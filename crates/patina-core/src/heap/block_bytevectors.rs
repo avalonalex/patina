@@ -285,7 +285,7 @@ mod tests {
     }
 
     /// Every length holds what it was made of, each byte read alone, as a
-    /// whole and through a range; its word is a headered object's `111` at a
+    /// whole and through a range; its word is a headered object's `1111` at a
     /// granule; its padding is 0; and it is large over 8 KiB alone.
     #[test]
     fn a_bytevector_of_every_length_holds_its_bytes_after_its_header() {
@@ -293,7 +293,7 @@ mod tests {
         for len in LENGTHS {
             let object = heap.alloc_bytevector(bytes(0..len));
             assert!(object.is_block_object() && heap.is_bytevector(object));
-            assert_eq!(object.raw() & 0xF, 0b0111, "{len}");
+            assert_eq!(object.raw() & 0xF, 0b1111, "{len}");
             assert_eq!(heap.bytevector_len(object), Some(len));
             assert_eq!(is_large(&heap, object), bytevector_bytes(len) > 8192);
             for i in 0..len {
@@ -449,7 +449,7 @@ mod tests {
             heap.alloc_str("ab"),
             heap.alloc_vector_fill(2, TaggedValue::NULL),
             heap.alloc_real(1.5),
-            heap.values_from(vec![]),
+            heap.alloc_vm_continuation(vec![]),
         ];
         for other in others {
             assert!(!heap.is_bytevector(other) && !heap.is_any_bytevector(other));
@@ -470,7 +470,7 @@ mod tests {
     fn a_bytevector_word_outside_the_reservation_is_refused_in_every_build() {
         let mut heap = Heap::new();
         let object = heap.alloc_bytevector([1]);
-        let tag = object.to_word().raw() & 0b111;
+        let tag = object.to_word().raw() & 0b1111;
         let below = heap.regions().data_base().get() as u64 - 64;
         // SAFETY: a forged word, read only by an accessor that must refuse
         // it.

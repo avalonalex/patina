@@ -261,7 +261,7 @@ impl CycleSearch {
             } else {
                 if let Some(vals) = heap.get_values(current) {
                     for val in vals.iter() {
-                        if !Self::finishes_within(*val, heap, budget) {
+                        if !Self::finishes_within(val, heap, budget) {
                             return false;
                         }
                     }
@@ -346,7 +346,7 @@ impl CycleSearch {
         } else {
             if let Some(vals) = heap.get_values(tv) {
                 for val in vals.iter() {
-                    self.visit(*val, heap);
+                    self.visit(val, heap);
                 }
             } else if let Some(content) = heap.read_mutable_cell(tv) {
                 self.visit(content, heap);
@@ -520,7 +520,7 @@ fn format_object(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &mut P
         }
         // Its type's name, read through the type's object (4g.4, #1022).
         HeapObjectType::Record => {
-            let (record_type, _fields) = heap.get_record(tv).expect(READ);
+            let record_type = heap.record_type_of(tv).expect(READ);
             let name = heap.record_type_name(record_type).unwrap_or("");
             write!(buf, "#<record {name}>").unwrap()
         }
@@ -537,7 +537,7 @@ fn format_object(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &mut P
                 if i > 0 {
                     buf.push('\n');
                 }
-                let val = heap.get_values(tv).expect(READ)[i];
+                let val = heap.get_values(tv).expect(READ).at(i);
                 format_tagged_impl(val, heap, buf, printer);
             }
         }

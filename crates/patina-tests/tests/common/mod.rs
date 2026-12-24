@@ -2802,6 +2802,51 @@ macro_rules! gc_shared_tests {
         }
 
         #[test]
+        fn records_and_values_past_a_blocks_size_keep_what_they_hold() {
+            // A record and a `values` object are objects of the collector's
+            // blocks since 5d.5 (#1056), and of the large-object space from
+            // 1,024 words on: 1,023 fields or values are the last that stay.
+            // Each here holds fresh lists nothing else does, across the
+            // program's collections, not zeal's, which took the tree-walker
+            // two minutes. A record's length is its type's to say, which the
+            // collector reads: one read short would lose the last field, and
+            // the store after the first collection is of a list made since.
+            // The constructor is the vector's, `define-record-type` of so
+            // many fields being slow to expand. Gauche refuses more than 20
+            // values, and chibi answers as here.
+            assert_gc_eval_to(
+                r#"
+                (import (scheme base) (patina debug) (patina internal records))
+                (define (lists n)
+                  (let loop ((i (- n 1)) (all '()))
+                    (if (< i 0) all (loop (- i 1) (cons (list i) all)))))
+                (define (sum lists)
+                  (let loop ((lists lists) (total 0))
+                    (if (null? lists) total (loop (cdr lists) (+ total (caar lists))))))
+                (define (names n)
+                  (map (lambda (l) (string->symbol (string-append "f" (number->string (car l)))))
+                       (lists n)))
+                (define (record-of n)
+                  (%make-record (%make-record-type 'wide (names n)) (list->vector (lists n))))
+                (define (fields record n)
+                  (let loop ((i (- n 1)) (all '()))
+                    (if (< i 0) all (loop (- i 1) (cons (%record-ref record i) all)))))
+                (define (try n)
+                  (let ((record (record-of n)))
+                    (gc)
+                    (%record-set! record (- n 1) (list 0))
+                    (gc)
+                    (list (sum (fields record n))
+                          (call-with-values
+                            (lambda () (let ((several (lists n))) (gc) (apply values several)))
+                            (lambda all (gc) (sum all))))))
+                (map try '(2 1023 1024 1500))
+                "#,
+                "((0 1) (521731 522753) (522753 523776) (1122751 1124250))",
+            );
+        }
+
+        #[test]
         fn a_read_that_missed_is_not_remembered_across_collections() {
             // `g` reads `later-836m` before anything binds it: the call
             // raises an unbound-variable error, which the program catches.

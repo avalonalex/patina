@@ -92,8 +92,8 @@ const _: () = {
 #[track_caller]
 fn read_poison() -> ! {
     panic!(
-        "a vector holds GC_POISON: a stale reference read granules the poisoning sweep freed \
-         (5b.1)"
+        "a vector, record or values object holds GC_POISON: a stale reference read granules \
+         the poisoning sweep freed (5b.1)"
     )
 }
 
@@ -115,7 +115,9 @@ fn read_element(slot: &HeapSlot) -> TaggedValue {
         read_poison();
     }
     // SAFETY: an element of a vector the allocation made, which only this
-    // module writes, each time with a value of this heap (`to_word`).
+    // module writes, each time with a value of this heap (`to_word`), or a
+    // word `VectorElements::of` was handed, a record's field or one of
+    // several values, which their modules write so.
     unsafe { TaggedValue::from_word(word) }
 }
 
@@ -167,6 +169,14 @@ pub struct VectorElements<'h> {
 }
 
 impl<'h> VectorElements<'h> {
+    /// The values of `slots`, words of one object, each a value: a record's
+    /// fields and a `values` object's values, which are read as a vector's
+    /// elements are (5d.5, #1056).
+    #[inline(always)]
+    pub(super) fn of(slots: &'h [HeapSlot]) -> Self {
+        Self { slots }
+    }
+
     /// No elements: an empty vector's, for a holder that has none.
     pub const EMPTY: VectorElements<'static> = VectorElements { slots: &[] };
 
@@ -237,6 +247,17 @@ pub struct Elements<'c, 'gc> {
 }
 
 impl<'c, 'gc> Elements<'c, 'gc> {
+    /// The values of the `values` object `object`, or `None` if it is none.
+    pub(super) fn of_values(heap: Ref<'c, Heap>, object: Value<'gc>) -> Option<Self> {
+        let slots = Ref::filter_map(heap, |heap| {
+            heap.get_values(object.tagged()).map(|values| values.slots)
+        });
+        Some(Self {
+            slots: slots.ok()?,
+            brand: PhantomData,
+        })
+    }
+
     /// The elements of `vector`, a value of the context whose heap `heap`
     /// borrows. Panics if it is no vector.
     #[inline]
@@ -805,7 +826,7 @@ mod tests {
             heap.alloc_pair(fixnum(1), fixnum(2)),
             heap.alloc_str("abcd"),
             heap.alloc_bytevector([1; 9]),
-            heap.values_from(vec![]),
+            heap.alloc_vm_continuation(vec![]),
         ];
         type Access = fn(&mut Heap, TaggedValue, TaggedValue);
         let accesses: [Access; 9] = [

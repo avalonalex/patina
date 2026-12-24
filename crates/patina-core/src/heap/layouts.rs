@@ -57,17 +57,15 @@
 //! for a pair's, nor a string's for a closure's, nor a closure's for a
 //! vector's.
 //!
-//! The bytevector's tag is `1110`, but its word keeps the transitional `111`
-//! that every other headered object's does until 5f. The map gives `111` one
-//! reading, `1111`, and the header's type code says the kind on either tag,
-//! so the bytevector is declared on `1111` until then.
-//!
-//! The descriptor's tag is `1111`, but its word keeps the transitional
-//! `111` until 5f, so the low four bits of a descriptor's word read
-//! `0111`, §5's final record tag. The map reads such a word as `1111`, by
-//! its header's type code (5c.3). An arena's `111` word sets none of the blocks'
-//! addresses (`TaggedValue::is_arena_object`), so the marker finds no
-//! block object at it and hands it to the foreign space.
+//! A `111` word needs no map since 5d.5: bit 3 of a block address is free,
+//! and it is clear in a record's word and set in every other object's, so
+//! the low four bits read `0111` and `1111`, §5's final tags of the two. The
+//! bytevector's final tag is `1110`, but its word is `1111` until 5f, as
+//! every other headered object's is: the header's type code says the kind on
+//! either tag, so the bytevector is declared on `1111` until then. An
+//! arena's `111` word sets none of the blocks' addresses
+//! (`TaggedValue::is_arena_object`), so the marker finds no block object at
+//! it, whatever its fourth bit, and hands it to the foreign space.
 //!
 //! The declaration's structure is checked where it compiles: the table is a
 //! free `const`, which Rust always evaluates, so a kind that breaks a rule
@@ -87,10 +85,10 @@ patina_gc::declare_layouts! {
     hosts: crate::heap::arena_space::CorePayloads;
     // The transitional tags of the kinds in the blocks, each a word's low
     // four bits at a granule, and the final tag it stands for until 5f
-    // (#1058): the pair's `011`, the vector's `100`, the string's `101`, the
-    // closure's `110` and a headered object's `111`.
-    tag_map: 0b011 => 0b0100, 0b0100 => 0b0110, 0b0101 => 0b1100, 0b0110 => 0b0101,
-        0b0111 => 0b1111;
+    // (#1058): the pair's `011`, the vector's `100`, the string's `101` and
+    // the closure's `110`. An object's `111` needs none: bit 3 of its word
+    // is set in every one but a record's (5d.5).
+    tag_map: 0b011 => 0b0100, 0b0100 => 0b0110, 0b0101 => 0b1100, 0b0110 => 0b0101;
     // An interned symbol, which an ephemeron holds (ruling 8 on #782).
     held_keys: crate::heap::block_ephemerons::holds_key;
     // An identifier's scope set and location, and a macro's template scopes'
@@ -398,6 +396,25 @@ patina_gc::declare_layouts! {
         never_barrier: true,
         fields { num: value, den: value }
     }
+    // A record (§6; 5d.5, #1056), in the small-object space, or in the
+    // large-object space over its 8 KiB: no header, its type, then as many
+    // fields as the type's `nfields`, a fixnum, says
+    // (`heap/block_record_instances.rs`).
+    kind Record = 33 {
+        tag: 0b0111,
+        fields { record_type: value },
+        tail: values,
+        length: bits 3..51 of RecordType.nfields
+    }
+    // Multiple values (§6; 5d.5), there too: as many as the header counts
+    // (`heap/block_values.rs`), and never written again.
+    kind Values = 34 {
+        tag: 0b1111,
+        header: 74,
+        never_barrier: true,
+        fields {},
+        tail: values
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -458,7 +475,11 @@ patina_gc::declare_layouts! {
 // characters, a bytevector's bytes and a bignum's limbs, none a reference, as
 // many as the header counts, which `Heap::take_units` writes, and nothing
 // after; a ratnum's parts are `value`, and `ratnum_of_words` writes them, and
-// nothing after.
+// nothing after. A record's type and fields are all `value`, as many fields
+// as its type's `nfields` counts, which `Heap::alloc_record` checks, and
+// nothing writes a record's type or a type's count after; a `values`
+// object's are too, as many as its header counts, and `alloc_values_of`
+// writes them, and nothing after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -474,7 +495,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 33);
+        assert_eq!(kinds.len(), 35);
         let pair = &Pair::LAYOUT;
         // By the map alone: its final tag, `0100`, is what a vector's word
         // reads until 5f (5d.2, #1056).
@@ -501,14 +522,14 @@ mod tests {
         );
 
         // The descriptor, `T_CODE` (5c.3, #1055): on `1111` by its header's
-        // type code, and on `0111`, the transitional map's `111` at a block
-        // address, by the tag map; written only by its initializing
-        // stores; its constants the tail.
+        // type code; written only by its initializing stores; its constants
+        // the tail.
         let code = &Code::LAYOUT;
         assert_eq!(code.header, HeaderRule::Typed { code: 46 });
         assert_eq!(table.kind_of(Tag::new(0b1111), Some(46)), Some(Code::KIND));
-        assert_eq!(table.kind_of(Tag::new(0b0111), Some(46)), Some(Code::KIND));
-        assert_eq!(table.kind_of(Tag::new(0b0111), Some(200)), None);
+        assert_eq!(table.kind_of(Tag::new(0b1111), Some(200)), None);
+        // `0111` is the record's alone (5d.5), whatever a header says.
+        assert_eq!(table.kind_of(Tag::new(0b0111), Some(46)), None);
         assert!(code.never_barrier);
         assert_eq!(code.size_for(0), Some(64));
         assert_eq!(code.size_for(1), Some(64));
@@ -581,14 +602,14 @@ mod tests {
         // first on `1100` by its header, and on `0101`, the transitional
         // map's `101` at a granule, by the map, which leaves the closure's
         // word its own reading; the second under the headered objects'
-        // `111`. Each one's units `8` bytes past its header, which counts
+        // `1111`. Each one's units `8` bytes past its header, which counts
         // them, a character four bytes and a byte one.
         for (layout, kind, tag, code, unit, sizes) in [
             (&Str::LAYOUT, Str::KIND, 0b0101, 3, 4, [16, 16, 32, 32]),
             (
                 &Bytevector::LAYOUT,
                 Bytevector::KIND,
-                0b0111,
+                0b1111,
                 5,
                 1,
                 [16, 16, 16, 16],
@@ -608,7 +629,7 @@ mod tests {
         assert_eq!(table.kind_of(Tag::new(0b0101), None), None);
 
         // The primitive and the parameter (5c.5, #1055), headered on `1111`
-        // and read through the header alias, each by its own type code.
+        // each by its own type code.
         let roles = |kind: &KindLayout| -> Vec<(&str, FieldRole)> {
             (kind.fields.iter().map(|field| (field.name, field.role))).collect()
         };
@@ -621,7 +642,7 @@ mod tests {
             (&NegativeBignum::LAYOUT, NegativeBignum::KIND, 72),
         ] {
             assert_eq!(layout.header, HeaderRule::Typed { code });
-            assert_eq!(table.kind_of(Tag::new(0b0111), Some(code)), Some(kind));
+            assert_eq!(table.kind_of(Tag::new(0b1111), Some(code)), Some(kind));
             assert!(layout.never_barrier && !layout.holds_values());
             assert_eq!(roles(layout), [("header", FieldRole::Header)]);
             let tail = layout.tail.expect("its limbs");
@@ -636,7 +657,7 @@ mod tests {
         let ratnum = &Ratnum::LAYOUT;
         assert_eq!(ratnum.header, HeaderRule::Typed { code: 73 });
         assert_eq!(
-            table.kind_of(Tag::new(0b0111), Some(73)),
+            table.kind_of(Tag::new(0b1111), Some(73)),
             Some(Ratnum::KIND)
         );
         assert!(ratnum.never_barrier);
@@ -649,6 +670,45 @@ mod tests {
             ]
         );
         assert_eq!(ratnum.size_for(0), Some(32));
+
+        // The record (5d.5, #1056), with no header, on the one tag §5 gives
+        // it: its type, whose `nfields` says how many fields follow; and
+        // multiple values, as many as the header counts.
+        let record = &Record::LAYOUT;
+        assert_eq!(record.header, HeaderRule::Headerless);
+        assert_eq!(table.kind_of(Tag::new(0b0111), None), Some(Record::KIND));
+        assert_eq!(roles(record), [("record_type", FieldRole::Value)]);
+        assert!(!record.never_barrier);
+        let tail = record.tail.expect("its fields");
+        assert_eq!((tail.offset, tail.unit), (8, 8));
+        assert_eq!(tail.role, patina_gc::layout::TailRole::Values);
+        assert_eq!(
+            tail.length,
+            patina_gc::layout::TailLength::Referent(patina_gc::layout::ReferentLength {
+                of: RecordType::KIND,
+                offset: 40,
+                shift: 3,
+                width: 48,
+            })
+        );
+        let values = &Values::LAYOUT;
+        assert_eq!(values.header, HeaderRule::Typed { code: 74 });
+        assert_eq!(
+            table.kind_of(Tag::new(0b1111), Some(74)),
+            Some(Values::KIND)
+        );
+        assert_eq!(roles(values), [("header", FieldRole::Header)]);
+        assert!(values.never_barrier && values.holds_values());
+        assert_eq!(
+            values.tail.expect("its values").length,
+            patina_gc::layout::TailLength::Header
+        );
+        for layout in [record, values] {
+            assert_eq!(
+                [0, 1, 2, 3].map(|n| layout.size_for(n).unwrap()),
+                [16, 16, 32, 32]
+            );
+        }
         // A pointer-free kind here is the one nothing writes again.
         for (layout, kind, bytes, pointer_free) in [
             (&Primitive::LAYOUT, Primitive::KIND, 16, true),
@@ -661,9 +721,7 @@ mod tests {
             let HeaderRule::Typed { code } = layout.header else {
                 panic!("{:?}", layout.header);
             };
-            for tag in [0b1111, 0b0111] {
-                assert_eq!(table.kind_of(Tag::new(tag), Some(code)), Some(kind));
-            }
+            assert_eq!(table.kind_of(Tag::new(0b1111), Some(code)), Some(kind));
             assert_eq!((layout.size_for(0), layout.tail), (Some(bytes), None));
             assert_eq!(layout.holds_values(), !pointer_free);
         }
@@ -698,7 +756,7 @@ mod tests {
             (&LoneSymbol::LAYOUT, LoneSymbol::KIND, 54),
         ] {
             assert_eq!(layout.header, HeaderRule::Typed { code });
-            assert_eq!(table.kind_of(Tag::new(0b0111), Some(code)), Some(kind));
+            assert_eq!(table.kind_of(Tag::new(0b1111), Some(code)), Some(kind));
             assert!(layout.never_barrier && !layout.holds_values());
         }
         for layout in [&Symbol::LAYOUT, &LoneSymbol::LAYOUT] {
@@ -726,7 +784,7 @@ mod tests {
             (&BindingRecord::LAYOUT, BindingRecord::KIND, 56),
         ] {
             assert_eq!(layout.header, HeaderRule::Typed { code });
-            assert_eq!(table.kind_of(Tag::new(0b0111), Some(code)), Some(kind));
+            assert_eq!(table.kind_of(Tag::new(0b1111), Some(code)), Some(kind));
             assert!(!layout.never_barrier && layout.holds_values());
             assert_eq!((layout.size_for(0), layout.tail), (Some(32), None));
         }
@@ -896,7 +954,7 @@ mod tests {
         ];
         for (layout, kind, code, bytes, fields, never_barrier) in rows {
             assert_eq!(layout.header, HeaderRule::Typed { code });
-            assert_eq!(table.kind_of(Tag::new(0b0111), Some(code)), Some(kind));
+            assert_eq!(table.kind_of(Tag::new(0b1111), Some(code)), Some(kind));
             assert_eq!((layout.size_for(0), layout.tail), (Some(bytes), None));
             assert_eq!(&roles(layout)[1..], fields);
             assert_eq!(layout.never_barrier, never_barrier);

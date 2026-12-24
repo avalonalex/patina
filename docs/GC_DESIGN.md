@@ -76,7 +76,7 @@ it points to have it as built: since 5a the contract traits are
 collector was designed against. Later stages amended §3.1–§3.3 in place
 where a fact changed, but their line references are that date's.*
 
-### 3.0 The heap as built (2026-12-23, after stage 5c and 5d.2 to 5d.4)
+### 3.0 The heap as built (2026-12-23, after stage 5c and 5d.2 to 5d.5)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps
 one arena, a `Vec` indexed by a value's `HeapIndex`, with a free list:
@@ -91,7 +91,7 @@ address, and since 5d.2 and 5d.3 (#1056) a vector and a string are objects of
 them, or of the large-object space, and their words their addresses too
 (§3.2).
 
-- `HeapObjectData` has 6 variants beside `Free` (`pub enum
+- `HeapObjectData` has 2 variants beside `Free` (`pub enum
   HeapObjectData`). A VM code descriptor is none of them since 5c.3
   (#1055): it is a `T_CODE` object in the non-moving space (§5.2's "Code
   descriptors"). Nor is a VM closure since 5c.4: it is a headerless object
@@ -106,8 +106,9 @@ them, or of the large-object space, and their words their addresses too
   placeholder and a syntactic keyword's marker, nor a flonum, a complex
   number, an ephemeron, an error object, a record type, an identifier, a
   port and a macro, nor since 5d.3 a bytevector, nor since 5d.4 a bignum and
-  a ratnum (§3.2). Those left are #1056's: a record, a `values` object and
-  the VM's two continuation objects, which the census asserts are all the arena is given.
+  a ratnum, nor since 5d.5 a record and a `values` object (§3.2). Those left
+  are the VM's two continuation objects, 5d.6's (#1056), which the census
+  asserts are all the arena is given.
 - The arena's allocator (the private `alloc_object` beneath the typed object
   allocators) pops a slot from the arena's free list, and pushes a new one
   only when the list is empty. The sweep fills the list: `sweep_arena`
@@ -146,13 +147,13 @@ them, or of the large-object space, and their words their addresses too
     error object, an identifier, a port, a macro, and a vector, a string or
     a bytevector of at most 8 KiB: 1,023 elements, 2,046 characters, 8,184
     bytes;
-  - the **large-object space** holds one over that (5d.2 and 5d.3, #1056);
+  - the **large-object space** holds one over that (5d.2 to 5d.5, #1056);
   - the **non-moving space** holds the code descriptor, the symbol, the
     global cell, the binding record and the record type;
   - the **immortal space** holds the primitive and the syntactic keyword's
     marker, which the binary and its hosts bound.
 
-  The six kinds left join the blocks at 5d (#1056), and stage 5e deletes
+  The two kinds left join the blocks at 5d.6 (#1056), and stage 5e deletes
   the arena (#1057).
 
 ### 3.1 Heap layout
@@ -326,6 +327,18 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   a difference, a negation and a product by one limb (`Heap::integer_sum`,
   `Heap::integer_product_by_a_limb`), which through `num-bigint` took 2.5
   times as long from 500 limbs on.
+- **Records** (5d.5, #1056; `heap/block_record_instances.rs`), in the
+  small-object space's pairs' lane, over 8 KiB, 1,023 fields, in the
+  large-object space: `record-type reference, f₀…`, `8 + 8n` bytes rounded
+  up, with no header. A record has as many fields as its type's `nfields`
+  counts, a fixnum the collector reads to size it ("A length in the
+  referent" in §3.2), so `Heap::alloc_record` takes a type of that count
+  alone, in every build. Its word is told from every other object's by bit 3
+  (§3.2). `Heap::write_record_field`, beneath the funnel, writes a field.
+- **Multiple values** (5d.5; `heap/block_values.rs`): `header(n), v₀…`, the
+  same size, in the apart lane, since a consumer takes one to pieces at once.
+  Nothing writes one after it is made. One value is itself and no object
+  (`Heap::values_from`).
 - **Ephemerons** (5c.10; `heap/block_ephemerons.rs`), in the small-object
   space's pairs' lane, since a program keeps them in the lists and tables it
   keeps: 32 B, a header, the key, the datum and a link, the collector's own
@@ -466,6 +479,13 @@ mix of its index (`TaggedValue::identity_bits`), until 5d moves it. A symbol has
 a symbol's hash and drop the symbol, and once the symbol table is weak the
 symbol it makes again from the name has another word.
 
+**Bit 3 of a `111` block address** (5d.5, #1056) is clear in a record's word
+and set in every other object's: a block address is 16-aligned, so the bit is
+free. The low four bits are then `0111` and `1111`, §5's final tags of the
+two, and a record needs no header to be told by. Until 5d.5 every `111`
+block word left it clear. An arena index may leave it clear or set it, so
+`TaggedValue::is_record_word` asks the magnitude too, until 5e.
+
 **The transitional tag map** (5d.2, #1056; an alias from 5b.5, and a header
 alias from 5c.3). A kind is declared on §5's final tag, but an object that
 moves into the blocks before 5f keeps the three-bit tag its words had in an
@@ -475,19 +495,18 @@ the low four bits of a word through one map (`LayoutTable::with_tag_map`,
 final tag it stands for. `object_at`, the marker, the verifier and
 `is_reference` all read a word's tag so (`LayoutTable::dispatch_word`,
 `names_block_object`, `kind_of`). A tag the map does not name reads as
-itself. Core's map has the pair's `011 => 0100` (5b.5), the vector's
-`0100 => 0110` (5d.2), the string's `0101 => 1100` (5d.3), the VM closure's
-`0110 => 0101` (5c.4) and a headered object's `0111 => 1111` (5c.3), and goes
-at 5f (#1058).
+itself, as `0111` and `1111` do in core's. Core's map has the pair's `011 => 0100` (5b.5), the vector's
+`0100 => 0110` (5d.2), the string's `0101 => 1100` (5d.3) and the VM
+closure's `0110 => 0101` (5c.4), and goes at 5f (#1058). A headered object's
+`0111 => 1111` was in it from 5c.3 to 5d.5.
 
 A word's tag may be another kind's final one: the closure's `0110` is the
 vector's, a vector's `0100` is the pair's, and a string's `0101` is the
 closure's. So the map is applied once and whole, and an entry hides what is
 declared on its first tag; the table refuses a map under which no word names
 a kind so hidden. The tag may have bit 2 clear only where it stands for a
-headerless kind's, as the pair's does. A word with bit 3 set, which no
-16-byte-aligned object's word has, is not a mapped one: no reference where
-bit 2 is clear too. `TestModel` takes `0111 => 1111`, so the collector's own
+headerless kind's, as the pair's does. A word with bit 3 set is not a mapped
+one: a headered object's `1111`, or no reference where bit 2 is clear too. `TestModel` takes `0111 => 1111`, so the collector's own
 tests reach its code descriptor through such a word, and the marker's tests
 mark a graph under the whole map 5d ends with.
 
@@ -523,6 +542,16 @@ of more free variables than the small-object space's 8 KiB holds, more than
 1,022, keeps them all in a vector, its one word after the descriptor's,
 until the large-object space (#1056): its descriptor counts one word and
 none in place.
+
+A record's length is its type's `nfields` (5d.5, #1056) by the same clause.
+The marker validates a referent once a marking, not once for every object
+that names it: it keeps the size it found, by the object's word 0
+(`Marker::counted`, 16 slots), and sizes the next object of the same kind and
+word 0 from there, since a marking frees nothing and nothing writes a count
+while it runs. It scans the two kinds as it scans a vector, every word a
+value. A million live records of four fields took 16.7 ms to mark without
+this and 13.3 with it, where vectors of their shape take 10.3, and in the
+object arena, before 5d.5, they took 8.2, and 0.4 to sweep (2026-12-23).
 
 **Tests say "swept", not "on a free list"** (5b.4, #1054). A pair never
 reaches a free list, and will be charged with the whole hole its refill
@@ -987,8 +1016,8 @@ Notes:
   any field, and the funnel writes them through `&mut Heap`. An ephemeron's
   key and datum are words of the blocks too (5c.10), which only the marker
   writes, breaking it once the fixpoint is over and before the sweep. A
-  record's fields are a plain field since 4g.6 (#1024), which
-  `Heap::write_record_field` writes. No payload
+  record's fields, a plain field from 4g.6 (#1024) and words of the blocks
+  since 5d.5, are written by `Heap::write_record_field`. No payload
   holds an `Interior` since 4g.6, and the type is gone.
 
 ### 4.2 Mark state
@@ -1042,11 +1071,11 @@ Object arena, by `HeapObjectData` variant (`heap/mod.rs`):
 | a complex number (5c.10: no arena variant, nor has a flonum, a leaf) | its real and imaginary parts |
 | an error object (5c.10: no arena variant) | its message, a string, its irritants, a list, and a custom kind's name, a string or `#f`; which kind it is, in its header, is no value |
 | a record type (5c.10: no arena variant) | its name, a symbol, and the vector of its fields' names, symbols (4g.5, #1023), which these edges keep, the intern table being weak (5c.6); its identity is its word, which `define-record-type`'s generativity needs |
-| `Record` | `record_type`, its type's `RecordType` object (4g.4, #1022), which `%record-type-of` answers, so the type a program reads from a record is one object and an ephemeron keyed by it holds while the record lives; each of `fields`, a plain `Box<[TaggedValue]>` since 4g.6 (#1024) |
+| a record (5d.5: no arena variant) | `record_type`, its type's object (4g.4, #1022), which `%record-type-of` answers, so the type a program reads from a record is one object and an ephemeron keyed by it holds while the record lives; each of its fields, as many as the type counts |
 | a parameter (5c.5: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: its value and its converter, fixnum 0 where it has none; the reference walks trace it the same way (`Heap::trace_block_object`) |
 | a promise (5c.10: no arena variant, nor has its box) | its box (4g.3, #1021): promises that SRFI 45's iterative forcing joins share one box: `Heap::promise_update` copies the inner box's state into the outer promise's box and re-points the inner promise at the outer's box, both through the funnel |
 | a promise's box | delayed thunk / forced value, a word written through the funnel; beside it a fixnum that says which |
-| `Values` | each element |
+| a `values` object (5d.5: no arena variant) | each value |
 | a captured variable's cell (5c.10: no arena variant) | inner value |
 | a label placeholder, a syntactic keyword's marker (5c.10: no arena variants) | nothing: a raw label; a fixnum, and the marker is immortal |
 | a VM closure (5c.4: no arena variant) | traced by the marker from core's layout table, not by `trace_object_children`: word 0, its code's descriptor (#942), then its free variables, the kind's tail, as many as the descriptor's `meta` counts (§3's length in the referent), a spilled closure's vector among them; the reference walks trace it the same way (`Heap::trace_vm_closure`). No environment: its unit's link table holds the namespace, which the descriptor traces (#836, #943) |
@@ -1808,8 +1837,7 @@ check build at the lend and at the loop). The walk reads each frame's register m
 **Code descriptors (#942; in the blocks since 5c.3, #1055).** A compiled
 procedure is a heap object, its descriptor: a `T_CODE` object in the
 non-moving space (`heap/block_code.rs`, core's layout kind `Code`), named
-by its address with the tag `111`, which the header alias reads as `1111`
-(§3's "The header alias"). Its words are a header, whose length is the
+by its address with the tag `111` and bit 3 set (§3.2). Its words are a header, whose length is the
 constants it holds inline; the body's address; its unit's link table's;
 its first constant's; the fixnum of its constants' number; `unit`, the
 VM's id of the code, which step 8 reports once it finds the descriptor
@@ -2363,7 +2391,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     operands, so that the emitters match every arm from the start.
 - **The byte account (#606, `heap/account.rs`; GC_PRD §15).** An object
   costs its slot in the arena plus its *payload*, the memory it owns outright
-  outside the slot: a record's fields, a `values` object's values, and a VM
+  outside the slot: a VM
   continuation's words — its head and its copy of the register stack, 8
   bytes a word (#945; its extents are heap vectors of their own, #944).
   Until 4e.5 a VM continuation's snapshot lived in a side table and was
@@ -3263,8 +3291,9 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   buckets overflowed it, and `hashtable0`'s longest mark rescanned 179
   blocks. A block ephemeron that drain meets waits for the trace's end
   (`after_trace`), since its key may be the lent space's. Vectors are in
-  the blocks since 5d.2, and pop so; a record, a `values` object and a
-  continuation's words are foreign until the rest of 5d (#1056). An object that would pass that cap, already marked,
+  the blocks since 5d.2, and a record's fields and a `values` object's
+  values since 5d.5, and pop so; a continuation's words are foreign until
+  5d.6 (#1056). An object that would pass that cap, already marked,
   sets its block's `RESCAN` flag instead, and a block whose flag goes
   from 0 to 1 joins the rescan list. Once the stack is empty the marker
   rescans a flagged block, its flag cleared first, tracing every object of
@@ -3789,13 +3818,15 @@ beside today's `SharedHeap` surface until they do.
   - so are a string's characters, one at a time (`string_char`), copied, or
     through a view (`Cx::string_chars`, `Heap::string_chars`), and nothing
     answers a `&[char]` or a `&str` of them (5d.3, #1056) but the deprecated
-    `Cx::get_string_chars`, as `vector_slice`, until 5e; and a bytevector's
+    `Cx::get_string_chars`, as `vector_slice`, until 5e; and so are the
+    several values of a `values` object (`Cx::values_elements`; 5d.5), the
+    deprecated `Cx::get_values` apart, until 5e; and a bytevector's
     bytes, one at a time or copied, whole or a range (`bytevector_range`),
     with nothing that answers a `&[u8]`. Each rule has its compile-fail
     doctest;
-  - records, parameters and promises are read and written as values: a
-    payload that changes is a plain field, which only core writes, through
-    `&mut Heap` (#708; an `Interior` held records' fields until 4g.6, #1024);
+  - records, parameters and promises are read and written as values: only
+    core writes one, through `&mut Heap` (#708; an `Interior` held records'
+    fields until 4g.6, #1024);
   - `string_fill`, `string_copy_chars` and `string_copy_from` write a string
     in place, and `bytevector_copy_from` a bytevector: the heap hands out no
     `&mut` into a vector, string or bytevector, and
@@ -5217,7 +5248,8 @@ runs it before stage 9, enabling it needs decision 7, and
 - **The funnel's word stores** land through `HeapSlot::store`, a relaxed
   atomic store there, so a reader never sees a torn word; `store_word`,
   which wrote the arenas' words so, went with the vector arena (5d.2). A
-  record's field, in the object arena until 5d.5, is a plain store.
+  record's field, a plain store while records were in the object arena,
+  lands so too since 5d.5.
 - **Every slot is reported where it lives**, as in the default build:
   root storage is `ValueSlot` since 5a.12a, whose `HeapSlot` is an atomic
   here. Until 5a.12a's PR 4 a `Cell<TaggedValue>` was reported by copy
@@ -5248,9 +5280,8 @@ from growing.
   the object is made needs no `Rc`, `RefCell` or `Cell`: every mutator store arrives with
   `&mut Heap`, through the funnel or `Heap::promise_update`, so such a
   payload can be a plain field, as `VmClosure.free_vars` was until 5c.4
-  moved the closure into the blocks (#1055). So can the
-  record's fields (4g.6, #1024), and the
-  promise's box, which `Heap::promise_update`
+  moved the closure into the blocks (#1055), and the record's fields from
+  4g.6 (#1024) until 5d.5. So can the promise's box, which `Heap::promise_update`
   re-points through the funnel (4g.3, #1021). The scan reads
   each payload's type as written, so a type that wraps one in a struct of its
   own is beyond it unless the scan is told of the struct (`SHARED_WRAPPERS`),

@@ -65,15 +65,16 @@ use super::layouts::{
     Bignum, BindingRecord, Bytevector, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum,
     GlobalCell, Identifier, LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell,
     NegativeBignum, Parameter, Port, Primitive, Promise, PromiseBox, PromptTag, Ratnum, RecordType,
-    Specifier, Symbol, TwClosure, TwContinuation,
+    Specifier, Symbol, TwClosure, TwContinuation, Values,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, HostId, Word};
 
-/// The transitional tag map's object tag, `111` (`PRD/GC_PRD.md` §5).
-const OBJECT_TAG: u64 = 0b111;
+/// The tag of an object with a header: `111`, and bit 3, which is clear in a
+/// record's word alone (5d.5, #1056; `PRD/GC_PRD.md` §5).
+pub(super) const OBJECT_TAG: u64 = 0b1111;
 
 /// The low 16 bits of a kind's header: its type code over the byte every
 /// header ends in. What is above them is the kind's own payload.
@@ -114,6 +115,7 @@ pub(super) const BYTEVECTOR: u64 = header_code(&Bytevector::LAYOUT);
 pub(super) const BIGNUM: u64 = header_code(&Bignum::LAYOUT);
 pub(super) const NEGATIVE_BIGNUM: u64 = header_code(&NegativeBignum::LAYOUT);
 pub(super) const RATNUM: u64 = header_code(&Ratnum::LAYOUT);
+pub(super) const VALUES: u64 = header_code(&Values::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -164,6 +166,11 @@ pub(super) enum BlockObject {
     /// 5d.4).
     Bignum,
     Ratnum,
+    /// A record, the one kind here with no header
+    /// (`heap/block_record_instances.rs`, 5d.5).
+    Record,
+    /// Multiple values (`heap/block_values.rs`, 5d.5).
+    Values,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -312,6 +319,33 @@ impl Heap {
         self.object_word(start)
     }
 
+    /// Take the space of an object of `bytes`, a kind's size for its length,
+    /// and charge it: its first word's address. Its caller writes every word
+    /// before it makes one that names it. Where the caller unwinds first, no
+    /// word names it, and the next collection frees it.
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    #[inline(always)]
+    pub(super) fn take_words(&mut self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u64> {
+        self.note_alloc(bytes);
+        self.block_objects_since_gc += 1;
+        self.block_bytes_since_gc += bytes;
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        // SAFETY: the heap's carrier, bound to this collector when the heap
+        // was made (`Carrier::new_bound`), and never unbound.
+        let start = unsafe {
+            match lane {
+                Lane::Pairs => region.alloc_bound(&self.mutator, bytes),
+                Lane::Apart => region.alloc_apart_bound(&self.mutator, bytes),
+            }
+        };
+        start.cast()
+    }
+
     /// An object of `words`, a whole kind's, header and padding included,
     /// allocated old in the non-moving space.
     ///
@@ -378,6 +412,9 @@ impl Heap {
             BYTEVECTOR => Some(BlockObject::Bytevector),
             BIGNUM | NEGATIVE_BIGNUM => Some(BlockObject::Bignum),
             RATNUM => Some(BlockObject::Ratnum),
+            VALUES => Some(BlockObject::Values),
+            // Its word 0 is its type's word, whose low byte is no header's.
+            _ if tv.is_record_word() => Some(BlockObject::Record),
             _ => None,
         }
     }
@@ -413,6 +450,8 @@ impl Heap {
             Some(BlockObject::Bytevector) => HeapObjectType::Bytevector,
             Some(BlockObject::Bignum) => HeapObjectType::BigInt,
             Some(BlockObject::Ratnum) => HeapObjectType::Rational,
+            Some(BlockObject::Record) => HeapObjectType::Record,
+            Some(BlockObject::Values) => HeapObjectType::Values,
             None => HeapObjectType::Free,
         }
     }
@@ -908,6 +947,17 @@ impl Heap {
                 edges.value(num);
                 edges.value(den);
             }
+            // Its type's object (4g.4, #1022), which a record keeps alive,
+            // and its fields.
+            Some(BlockObject::Record) => {
+                let (record_type, fields) = self.get_record(tv).expect("a record, by its word");
+                edges.value(record_type);
+                fields.iter().for_each(|field| edges.value(field));
+            }
+            Some(BlockObject::Values) => {
+                let values = self.get_values(tv).expect("values, by their header");
+                values.iter().for_each(|value| edges.value(value));
+            }
             // Weak key, SRFI 124: neither field is an edge. Tracing the key
             // would make the pair strong, and tracing the datum would let a
             // dead key keep it alive, so the marking resolves the two.
@@ -1048,6 +1098,13 @@ impl Heap {
             }
             Some(BlockObject::Bignum) => self.limbs(tv).expect("a bignum").bytes(),
             Some(BlockObject::Ratnum) => super::block_bignums::RATNUM_BYTES,
+            Some(BlockObject::Record) => {
+                let (_, fields) = self.get_record(tv).expect("a record");
+                super::block_record_instances::record_bytes(fields.len())
+            }
+            Some(BlockObject::Values) => {
+                super::block_values::values_bytes(self.get_values(tv).expect("values").len())
+            }
             Some(BlockObject::Macro) => {
                 let (.., carried) = self.macro_words(tv).expect("a macro, by its header");
                 super::block_macros::MACRO_BYTES
