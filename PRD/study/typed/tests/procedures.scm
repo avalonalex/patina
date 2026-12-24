@@ -103,4 +103,13 @@
   (define (f x . l) (apply + x (map (lambda (y) (* 2 y)) l)))
   (list (f 1) (f 1 2 3))
   (1 11))
+(good parts-of-each
+  (: seconds (-> (Listof (List Symbol Integer)) (Listof Integer)))
+  (define (seconds l) (map cadr l))
+  (: names (-> (Listof (List (List Symbol Integer) String)) (Listof Symbol)))
+  (define (names l) (map caar l))
+  (list (seconds '((a 1) (b 2))) (names '(((a 1) "x"))) (apply + (map cadr '((a 1) (b 2)))))
+  ((1 2) (a) 3))
+(bad no-second-part
+  (map cadr '((a 1) (b))))
 (finish)

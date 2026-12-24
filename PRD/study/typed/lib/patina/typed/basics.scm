@@ -329,13 +329,18 @@
     (procedure name (lambda ()
                       (make-rule f (parse (if (null? type) 'Procedure (car type)) types-only) #f))))
   (define (path name)      ; caddr: the letters between c and r say what to take, the last one first
-    (rule name (apply path-rule (map (lambda (c) (if (char=? c #\a) 'car 'cdr))
-                                     (string->list (substring (symbol->string name) 1
-                                                     (- (string-length (symbol->string name)) 1)))))
-          (case name
-            ((car) '(All (A D) (-> (Pairof A D) A)))
-            ((cdr) '(All (A D) (-> (Pairof A D) D)))
-            (else 'Procedure))))
+    (define takes
+      (let ((s (symbol->string name)))
+        (map (lambda (c) (if (char=? c #\a) 'car 'cdr))
+             (string->list (substring s 1 (- (string-length s) 1))))))
+    (define (argument takes names)      ; its type: pairs around a T
+      (cond ((null? takes) 'T)
+            ((eq? (car takes) 'car) (list 'Pairof (argument (cdr takes) (cdr names)) (car names)))
+            (else (list 'Pairof (car names) (argument (cdr takes) (cdr names))))))
+        (define others (map (lambda (take name) name) takes '(A B C D)))
+    (rule name (apply path-rule takes)
+          `(All (T ,@others) (-> ,(argument (reverse takes) others) T))))
+
   (define (form name f) (cons name (cons 'special f)))
   (define numeric
     '(case-> (-> Integer * Integer) (-> Rational * Rational) (-> Float * Float) (-> Real * Real)

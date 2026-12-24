@@ -3,8 +3,8 @@
 
 ;;; Decisions.  then and else are procedures of a scope, the one where the test said yes, or no.
 (define (branch test then else sc)
-  (let* ((sc (learn test sc)) (yes-scope (assume (result-then test) sc))
-         (no-scope (assume (result-else test) sc))
+  (let* ((sc (learn test sc)) (yes-scope (assume-if-possible (result-then test) sc))
+         (no-scope (assume-if-possible (result-else test) sc))
          (a (if yes-scope (then yes-scope) never)) (b (if no-scope (else no-scope) never)))
     (also (either a (if yes-scope (result-then test) no) b (if no-scope (result-else test) no))
           (result-after test))))

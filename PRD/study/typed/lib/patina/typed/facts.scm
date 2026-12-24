@@ -163,9 +163,11 @@
           (else (list (list 'holds '= b a) (list 'holds '<= a b) (list 'holds '<= b a)
                       (list 'fails '< a b) (list 'fails '< b a)))))))
 (define (such-fact-of t o) (substitute-in-fact (list (cons (such-name t) o)) (such-fact t)))
-(define (sensible? f sc)                ; can it be, as far as one can see at once?
-  (let ((new (looking 0 (lambda () (assume f sc)))) (sums (sums-said f)))
-    (and new (or (null? sums) (possible? (related sums new))))))
+(define (sensible? f sc) (looking 0 (lambda () (and (assume-if-possible f sc) #t))))
+(define (assume-if-possible f sc)     ; also #f if the numbers of f cannot be, for all that is known
+  (let ((new (assume f sc)) (sums (sums-said f)))
+    (and new (or (null? sums) (possible? (related sums new))) new)))
+
 (define (sums-said f)
   (case (car f) ((ge zero) (list (second f))) ((and) (append-map sums-said (cdr f))) (else '())))
 (define (possible? sums) (not (eq? 'no (car (checked-solve sums)))))

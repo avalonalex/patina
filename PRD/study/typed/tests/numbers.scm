@@ -138,4 +138,16 @@
   (define names (vector 'a 'b 'c))
   (: name (-> (i : Integer where (<= 0 i) (< i (vector-length names))) Symbol))
   (define (name i) (vector-ref names i)))
+;; a place that the numbers rule out is never reached
+(good never-reached
+  (: at (-> (v : (Vectorof Integer)) (i : Integer where (<= 0 i) (< i (vector-length v))) Integer))
+  (define (at v i) (if (< i (vector-length v)) (vector-ref v i) #f))
+  (: half (-> Integer Integer))
+  (define (half n) (if (= (* 2 n) 1) "no whole number" n))
+  (list (at (vector 1 2 3) 2) (half 7))
+  (3 7))
+(bad one-too-far
+  (: at (-> (v : (Vectorof Integer)) (i : Integer where (<= 0 i) (<= i (vector-length v))) Integer))
+  (define (at v i) (if (< i (vector-length v)) (vector-ref v i) #f))
+  (+ 1 (at (vector 1 2 3) 3)))
 (finish)
