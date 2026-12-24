@@ -60,8 +60,9 @@ cargo build --release
 Then `(import (scheme write) (patina proof))`, and type what you read. A declaration that is accepted answers with its
 name. A refusal is a Scheme error, and the REPL prints a few words more around the message that stands here. The Scheme
 blocks of one chapter belong together, in order. Start a new REPL for the next chapter, because a name can be declared
-only once. What a program prints stands below it. The Lean blocks can be pasted into
-[live.lean-lang.org](https://live.lean-lang.org/). The exercises have [answers](../study/proof/tests/exercises.scm).
+only once. What a program prints stands below it, with long lines broken like Scheme code. The Lean blocks can be pasted
+into [live.lean-lang.org](https://live.lean-lang.org/). The exercises have
+[answers](../study/proof/tests/exercises.scm).
 
 Some blocks are excerpts, and those are for reading, not for typing. Chapters 3 to 6 quote `kernel.scm`, chapter 7
 `prelude.scm`, chapter 11 `tactic.scm`, chapter 13 `reflection.scm` and chapter 14 `sort.scm`. Some need what stands
@@ -164,11 +165,19 @@ To find the factors of 8051 takes some work. To check that they are 83 and 97 ta
 matter who found them. Lean is built on that difference:
 
 ```text
-             ┌────────── finds: may be large, clever and wrong ──────────┐    ┌── checks: small ──┐
-
-  source ──▶ parser ──▶ Syntax ──▶ macros and elaborator ──▶ Expr ───────────▶ kernel ──▶ environment ──▶ .olean file
-                                      ▲           │                                           │
-                                      └─ tactics ◀┘                                           └──▶ compiler ──▶ C
+  finds: may be large, clever and wrong
+  ─────────────────────────────────────
+  source ──▶ parser ──▶ Syntax ──▶ macros and elaborator ──▶ Expr
+                                      ▲           │            │
+                                      └─ tactics ◀┘            │
+                                                               │
+  checks: small                                                │
+  ─────────────                                                │
+  kernel ◀─────────────────────────────────────────────────────┘
+    │
+    └──▶ environment ──▶ .olean file
+              │
+              └──▶ compiler ──▶ C
 ```
 
 | Stage | In Lean | In this library |
@@ -180,7 +189,7 @@ matter who found them. Lean is built on that difference:
 
 (An `.olean` file keeps the declarations of one source file after they were checked, so that other files can load them.)
 
-Only the kernel has to be right for a theorem to be true. Everything to its left may contain any number of mistakes. A
+Only the kernel has to be right for a theorem to be true. Everything above it may contain any number of mistakes. A
 mistake there makes a term that the kernel refuses, or a proof that is not found, or a true theorem that is not the one
 you meant.
 
@@ -670,7 +679,10 @@ What the kernel's version has, and Scheme's has not, is a type:
 (check Nat.rec)
 ```
 ```text
-Nat.rec : (forall ((motive : (-> Nat (Sort u)))) (-> (motive 0) (forall ((x : Nat)) (-> (motive x) (motive (Nat.succ x)))) (forall ((t : Nat)) (motive t))))
+Nat.rec : (forall ((motive : (-> Nat (Sort u))))
+            (-> (motive 0)
+                (forall ((x : Nat)) (-> (motive x) (motive (Nat.succ x))))
+                (forall ((t : Nat)) (motive t))))
 ```
 
 ```lean
@@ -714,7 +726,11 @@ into one of `(= (f a) (f b))`, so `(congrArg Nat.succ ih)` proves `(= (Nat.succ 
 (check Tree.rec)
 ```
 ```text
-Tree.rec : (forall ((motive : (-> Tree (Sort u)))) (-> (motive Tree.leaf) (forall ((x : Tree) (x1 : Nat) (x2 : Tree)) (-> (motive x) (motive x2) (motive (Tree.node x x1 x2)))) (forall ((t : Tree)) (motive t))))
+Tree.rec : (forall ((motive : (-> Tree (Sort u))))
+             (-> (motive Tree.leaf)
+                 (forall ((x : Tree) (x1 : Nat) (x2 : Tree))
+                   (-> (motive x) (motive x2) (motive (Tree.node x x1 x2))))
+                 (forall ((t : Tree)) (motive t))))
 ```
 
 The kernel makes four constants out of this: the type, its two constructors and the recursor, with one rule of computing
@@ -903,8 +919,12 @@ somebody who cannot tell related things apart.
 ```
 ```text
 Quot.mk : (forall ((implicit A : (Sort u)) (r : (-> A A Prop))) (-> A (Quot r)))
-Quot.lift : (forall ((implicit A : (Sort u)) (implicit r : (-> A A Prop)) (implicit B : (Sort v)) (f : (-> A B))) (-> (forall ((a b : A)) (-> (r a b) (= (f a) (f b)))) (Quot r) B))
-Quot.sound : (forall ((implicit A : (Sort u)) (implicit r : (-> A A Prop)) (implicit a b : A)) (-> (r a b) (= (Quot.mk r a) (Quot.mk r b))))
+Quot.lift : (forall ((implicit A : (Sort u)) (implicit r : (-> A A Prop))
+                     (implicit B : (Sort v)) (f : (-> A B)))
+              (-> (forall ((a b : A)) (-> (r a b) (= (f a) (f b)))) (Quot r) B))
+Quot.sound : (forall ((implicit A : (Sort u)) (implicit r : (-> A A Prop))
+                      (implicit a b : A))
+               (-> (r a b) (= (Quot.mk r a) (Quot.mk r b))))
 ```
 
 `Quot.mk` wraps a value. `Quot.lift` is the way out: it applies f to what is inside, and demands a proof that f gives
@@ -1162,7 +1182,8 @@ kernel was given:
 (display (term->core (declaration-value (environment-ref (proof-environment) 'chain))))
 ```
 ```text
-(fun ((a Nat) (b Nat) (c Nat) (h ((@ Eq 1) Nat a b)) (k ((@ Eq 1) Nat b c))) ((@ Eq.trans 1) Nat a b c h k))
+(fun ((a Nat) (b Nat) (c Nat) (h ((@ Eq 1) Nat a b)) (k ((@ Eq 1) Nat b c)))
+  ((@ Eq.trans 1) Nat a b c h k))
 ```
 
 (In this notation of the kernel's, `(@ Eq.trans 1)` is `Eq.trans` at the universe level 1. In what you type, `@` says
@@ -1279,7 +1300,14 @@ k : Nat
 ih : (= (+ 0 k) k)
 ⊢ (= (Nat.succ k) (Nat.succ k))
 theorem zero_add : (forall ((n : Nat)) (= (+ 0 n) n))
-  := (fun ((n : Nat)) (Nat.rec (fun ((t : Nat)) (= (+ 0 t) t)) Eq.refl (fun ((k : Nat) (ih : (= (+ 0 k) k))) (Eq.mpr (congrArg (fun ((x : Nat)) (= x (Nat.succ k))) (Nat.add.eq_2 0 k)) (Eq.mpr (congrArg (fun ((x : Nat)) (= (Nat.succ x) (Nat.succ k))) ih) Eq.refl))) n))
+  := (fun ((n : Nat))
+       (Nat.rec (fun ((t : Nat)) (= (+ 0 t) t))
+                Eq.refl
+                (fun ((k : Nat) (ih : (= (+ 0 k) k)))
+                  (Eq.mpr (congrArg (fun ((x : Nat)) (= x (Nat.succ k))) (Nat.add.eq_2 0 k))
+                    (Eq.mpr (congrArg (fun ((x : Nat)) (= (Nat.succ x) (Nat.succ k))) ih)
+                      Eq.refl)))
+                n))
 ```
 
 Above `⊢` stands what is known, after it what is wanted. `induction` made one goal for each constructor. `rewrite` with
@@ -1423,7 +1451,8 @@ every value. So a definition that calls itself has to be translated first, and o
 ```
 ```text
 definition double : (-> Nat Nat)
-  := (fun ((n : Nat)) (Nat.rec (fun ((t : Nat)) Nat) 0 (fun ((k ih : Nat)) (Nat.succ (Nat.succ ih))) n))
+  := (fun ((n : Nat))
+       (Nat.rec (fun ((t : Nat)) Nat) 0 (fun ((k ih : Nat)) (Nat.succ (Nat.succ ih))) n))
 ```
 
 The call `(double k)` has become `ih`, what the recursor has already made for k. That works because k is the next
@@ -1480,7 +1509,8 @@ name.)
 (print double.eq_2)
 ```
 ```text
-theorem double.eq_2 : (forall ((k : Nat)) (= (double (Nat.succ k)) (Nat.succ (Nat.succ (double k)))))
+theorem double.eq_2 : (forall ((k : Nat))
+                        (= (double (Nat.succ k)) (Nat.succ (Nat.succ (double k)))))
   := (fun ((k : Nat)) Eq.refl)
 ```
 
@@ -1578,7 +1608,11 @@ the steps into one proof. In Lean the list has thousands of entries, collected f
 ```
 ```text
 theorem example_1 : (forall ((a b : Nat)) (= (+ (+ 0 a) (+ 0 (+ 0 b))) (+ a b)))
-  := (fun ((a b : Nat)) (Eq.mpr (congrArg (fun ((x : Nat)) (= (+ x (+ 0 (+ 0 b))) (+ a b))) (zero_add a)) (Eq.mpr (congrArg (fun ((x : Nat)) (= (+ a x) (+ a b))) (zero_add (+ 0 b))) (Eq.mpr (congrArg (fun ((x : Nat)) (= (+ a x) (+ a b))) (zero_add b)) Eq.refl))))
+  := (fun ((a b : Nat))
+       (Eq.mpr (congrArg (fun ((x : Nat)) (= (+ x (+ 0 (+ 0 b))) (+ a b))) (zero_add a))
+         (Eq.mpr (congrArg (fun ((x : Nat)) (= (+ a x) (+ a b))) (zero_add (+ 0 b)))
+           (Eq.mpr (congrArg (fun ((x : Nat)) (= (+ a x) (+ a b))) (zero_add b))
+             Eq.refl))))
 ```
 
 **A calculation as certificate.** `omega` proves facts about whole numbers with addition and order, such as
@@ -1941,7 +1975,8 @@ The third group is the only way into an environment.
 (display (last-line (get-output-string file)))
 ```
 ```text
-(theorem id_imp () (forall p (sort 0) (forall _ (var 0) (var 1))) (fun p (sort 0) (fun h (var 0) (var 0))))
+(theorem id_imp () (forall p (sort 0) (forall _ (var 0) (var 1)))
+  (fun p (sort 0) (fun h (var 0) (var 0))))
 ```
 
 `(var 0)` is the variable of the nearest binder, and the names are there for the reader only. Two things are not written
@@ -2089,7 +2124,8 @@ the time. A second field says whether a free variable or a universe parameter oc
 ```scheme
 (import (patina proof kernel))
 (define body (mk-app (mk-bvar 0) (mk-const 'Nat.zero '())))
-(define f (mk-lam 'g (mk-pi '_ (mk-const 'Nat '()) (mk-const 'Nat '()) 'explicit) body 'explicit))
+(define Nat->Nat (mk-pi '_ (mk-const 'Nat '()) (mk-const 'Nat '()) 'explicit))
+(define f (mk-lam 'g Nat->Nat body 'explicit))
 (list (term-range body) (term-range f))
 ```
 ```text

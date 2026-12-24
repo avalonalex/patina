@@ -8,7 +8,9 @@ In the document:
 
   ```scheme            a session: every form is evaluated in order.  The blocks of
                        one chapter (one `## ` heading) make one session.
-  ```text              right after a scheme block: what that block prints.
+  ```text              right after a scheme block: what that block prints.  A long
+                       line may be broken: what is indented goes on the line
+                       before it, in the document and in what is printed.
   ```scheme FILE       code of the library: these lines must stand in FILE, as they are.
                        What a stage has moved to Patina's lib/patina/proof/ is
                        found there, the rest here in the prototype.  Lines that
@@ -158,6 +160,10 @@ def run(command, source):
     return out
 
 
+def unbroken(text):
+    return re.sub(r'\s*\n +', ' ', text)
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     options = {a for a in sys.argv[1:] if a.startswith('--')}
@@ -234,7 +240,7 @@ def main():
                 continue
             for k, b in enumerate(chapter):
                 want = '\n'.join(b.text.lines) if b.text else ''
-                if out.get(k, '') != want:
+                if unbroken(out.get(k, '')) != unbroken(want):
                     if '--update' in options and name == 'Patina' and b.text:
                         updates.append((b.text, out[k]))
                     else:
