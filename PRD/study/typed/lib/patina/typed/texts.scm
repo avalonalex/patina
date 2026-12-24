@@ -57,8 +57,8 @@
                           (car (third (assv (second out) s))))
                          (else #f)))
              (r ((text-run text) sc want)))
-        (if (fn-test b)
-            (check-test r (map (lambda (f) (substitute-in-fact names f)) (fn-test b)) sc))
+        (if (fn-test b) (check-test (last (text-forms text)) r
+                                    (map (lambda (f) (substitute-in-fact names f)) (fn-test b)) sc))
         (if (or (never? r) (not open?)) s
             (let* ((r (named r)) (sc (learn r sc)))
               (if (not sc) s
@@ -81,13 +81,13 @@
                                                   (if rest (list-of rest) 'null) (reverse ps)))
                   sc
                   (lambda (id sc) (finish sc names))))))))
-(define (check-test r facts sc)         ; a procedure that is declared a test must be one
+(define (check-test e r facts sc)       ; a procedure that is declared a test must be one
   (let ((sc (learn r sc)))
     (for-each (lambda (known f)
                 (if (not (prove f (assume known sc)))
-                    (complain (and (pair? places) (car places))
-                              (list "this says" (if (eq? f (first facts)) "yes" "no")
-                                    ", and I cannot see that then" (show-fact f)))))
+                    (complain e
+                      (list (if (eq? f (first facts)) "this can say yes," "this can say no,")
+                            "and I cannot see that then" (show-fact f)))))
               (list (result-then r) (result-else r)) facts)))
 
 ;;; For a call.  A text that does not call itself is read as if it stood at the call.  Otherwise one

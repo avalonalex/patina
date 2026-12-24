@@ -82,7 +82,10 @@
                          (conj (list 'is x t) (result-after r)))))))
 (define (still r sc)                    ; r again, where more is known of it
   (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
-(define (good? r t sc) (or (never? r) (not sc) (sub (type-now r sc) t sc '() (result-object r))))
+(define (good? r t sc)
+  (or (never? r) (not sc) (sub (type-now r sc) t sc '() (result-object r)) (good-by-cases? r t sc)))
+(define (good-by-cases? r t sc)
+  (let ((o (result-object r))) (and o (not (sum? o)) (by-cases? (list 'is o t) sc))))
 (define (also r f)                      ; f was known before
   (make-result (result-type r) (result-then r) (result-else r) (result-object r)
                (conj f (result-after r))))
@@ -312,10 +315,11 @@
               (let* ((r (list-ref rs i)) (want (list-ref wants i)) (type (type-now r sc)))
                 (if (eq? texts? (tagged? type 'lam 'both 'rule))
                     (or (sub type want sc s (result-object r))
+                        (and (not (open-in? want s)) (good-by-cases? r want sc) s)
                         (begin
                           (mismatch (argument e i) r
                                     (substitute
-                                      (filter (lambda (b) (not (none? (cdr b)))) (solution s)) want)
+                                     (filter (lambda (b) (not (none? (cdr b)))) (solution s)) want)
                                     sc)
                           s))
                     s)))
