@@ -187,6 +187,17 @@
   (: f (-> T Integer))
   (define (f x) (if (exact-integer? x) (car 5) 0))
   (f 1))
+;;; A type line that nothing fits.  What stands in such a procedure would be right, whatever it is.
+(strict nobody-can-call-this
+  (: f (-> (x : Integer where (< x 0) (> x 0)) Integer)) (define (f x) (car x)) 1)
+(strict nobody-can-call-this-with-two
+  (: f (-> (x : Integer) (y : Integer where (< x y) (< y x)) Integer)) (define (f x y) (car x)) 1)
+(strict nobody-can-call-this-with-anything
+  (: f (-> (x : String where (pair? x)) Integer)) (define (f x) (car x)) 1)
+(strict one-arrow-is-for-nobody
+  (: f (case-> (-> Integer Integer) (-> Integer (U) Integer)))
+  (define f (case-lambda ((x) x) ((x y) x)))
+  (f 1))
 (good a-condition-in-a-type-that-contains-itself
   (define-type (Not A) (x : Any where (not (: x A))))
   (define-type T (U Null (p : (Pairof Integer T) where (< 0 (car p)))))

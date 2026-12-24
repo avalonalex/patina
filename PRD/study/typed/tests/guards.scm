@@ -8,9 +8,10 @@
    (lambda (k)
      (with-exception-handler
       (lambda (e)
-        (k (begin
-             (display (error-object-message e))
-             (for-each show (error-object-irritants e))
+        (k (let ((m (error-object-message e)))
+             (if (and (> (string-length m) 6) (string=? "typed:" (string-copy m 0 6)))
+                 (begin (display m) (for-each show (error-object-irritants e)))
+                 (display "an error, and not from a guard"))
              (newline))))
       (lambda () (write (thunk)) (newline))))))
 (define-syntax tries (syntax-rules () ((_ e ...) (begin (try (lambda () e)) ...))))
@@ -101,3 +102,19 @@
  (tree-sum (make-node '() 1 (make-node '() 'two '())))
  (tree-sum (make-node '() 1 (make-node '() 2 '())))
  (make-node 5 1 '()) (span-size (make-span 1 4)) (span-size (make-span 1 1)) (make-span 2 1))
+
+;;; What a guard does not see: what lies inside of something that goes out as Any, Vector or
+;;; Procedure, and what is raised.  With these, code from outside can call typed code in a wrong
+;;; way, and the error comes up in there.
+(typed (export a-procedure a-list a-vector thrown)
+  (: a-procedure (-> Any))
+  (define (a-procedure) (lambda (x) (+ x 1)))
+  (: a-list (-> Any))
+  (define (a-list) (list (lambda (x) (+ x 1))))
+  (: a-vector (-> Vector))
+  (define (a-vector) (vector (lambda (x) (+ x 1))))
+  (: thrown (-> Any Nothing))
+  (define (thrown x) (raise (lambda (x) (+ x 1)))))
+(tries
+ ((a-procedure) "1") ((car (a-list)) "1") ((vector-ref (a-vector) 0) "1")
+ ((guard (e (#t e)) (thrown 0)) "1"))

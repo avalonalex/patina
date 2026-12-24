@@ -382,6 +382,10 @@
 (define (check-procedure p sc)          ; against each arrow of its type line
   (for-each
     (lambda (arrow)
+      (if (impossible? (fold (lambda (p sc) (and sc (assume (list 'is (first p) (second p)) sc)))
+                             sc (fn-params arrow))
+                       sc 3 8)
+          (wrong (procedure-name p) "nothing fits its type line, so nobody could ever call this"))
       (let ((text (find? (lambda (t) (takes? t (length (fn-params arrow)))) (procedure-texts p))))
         (text-has-type (or text (car (procedure-texts p))) arrow sc '())))
     (if (tagged? (procedure-type p) 'both) (cdr (procedure-type p)) (list (procedure-type p)))))

@@ -45,12 +45,13 @@
 (good "2.1"
   (: only-the-empty-list (-> (Listof Nothing) '()))
   (define (only-the-empty-list l) l)
-  (: no-value (-> (Pairof Integer Nothing) Nothing))
-  (define (no-value p) p)
   (: everything (-> Any (U Integer Any)))
   (define (everything x) x)
   (only-the-empty-list '())
   ())
+(says "nothing fits its type line"
+  (: no-value (-> (Pairof Integer Nothing) Nothing))
+  (define (no-value p) p))
 ;; 2. (car e) is an error for a symbol, and the checker finds that before anybody else does.  And
 ;; an evaluator with variables needs to know what they are.
 (says "e can be Symbol and has to be (Pairof Any Any)"
