@@ -7,7 +7,7 @@
 ;;
 ;;   - **this file** — 50 rows at the time, 45 of plain R7RS control flow plus
 ;;     Larceny family 27's four and one continuation-as-handler row moved in
-;;     from `larceny_families.rs`; 125 on 2026-12-23, with
+;;     from `larceny_families.rs`; 126 on 2026-12-23, with
 ;;     `backend_divergence.rs`'s rows (the last four sections, see below);
 ;;   - the delimited-continuation half — `make-continuation-prompt-tag`,
 ;;     `call-with-continuation-prompt`, `abort-current-continuation` — which
@@ -1484,6 +1484,17 @@
           (if (= b 1)
               (with-exception-handler (lambda (e) 'inner)
                 (lambda () (call/cc (lambda (k) (k #f)))))
+              (eq? 'outer (raise-continuable 'x))))))))
+
+(test-equal "…and when it does so from inside a nested primitive's callback" '(2)
+  (with-exception-handler (lambda (e) 'outer)
+    (lambda ()
+      (prim-member 0 '(1 2)
+        (lambda (a b)
+          (if (= b 1)
+              (with-exception-handler (lambda (e) 'inner)
+                (lambda ()
+                  (call/cc (lambda (k) (prim-member 0 '(1) (lambda (c d) (k #f)))))))
               (eq? 'outer (raise-continuable 'x))))))))
 
 ;; A callback that leaves for a continuation captured *outside* the primitive
