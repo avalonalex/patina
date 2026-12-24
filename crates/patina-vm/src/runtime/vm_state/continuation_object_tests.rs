@@ -148,7 +148,7 @@ fn a_carried_prompt_and_handler_are_traced() {
     let mut state = bare_state();
     let before = baseline(&mut state);
     let (tag, prompt_handler, exception_handler, prompt_stack, exception_handlers) = {
-        let mut heap = state.heap.borrow_mut();
+        let heap = state.heap.borrow_mut();
         let tag = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
         let prompt_handler = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
         let exception_handler = heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
