@@ -1020,7 +1020,7 @@
 ;; and its thunk goes on after the prompt's body has returned, so the next
 ;; raise is its own too. Until 2026-12-23 the VM put it back at the innermost
 ;; prompt's depth here as well, and it went with the prompt: each row answered
-;; `lost`, but for the last, and for three with a comment of their own. The
+;; `lost`, but for the last, and for five whose comments say what they did. The
 ;; tree-walker answered them all.
 ;; `control_flow_matrix.rs` has the plain shape, its `raise-in-prompt` rows.
 ;; Gauche 0.9.15, with `reset` from `(gauche partcont)` for the prompt, gives
@@ -1162,6 +1162,36 @@
                        (list a b))))))
     (list first second)))
 
+;; The same in an after thunk that a jump runs, `leave`'s. Its handlers are those
+;; of its `dynamic-wind` call, not what is live where the jump is made. The old
+;; VM answered `outer` for the second raise.
+(define (raises-in-an-after-thunk leave)
+  (let ((seen #f))
+    (or-lost (lambda (e) (list 'outer e))
+      (lambda ()
+        (list (call/cc
+          (lambda (k)
+            (with-exception-handler (lambda (e) (if (eq? e 'go) (k #f) (list 'h e)))
+              (lambda ()
+                (list (dynamic-wind
+                        (lambda () #f)
+                        (lambda () (list (leave k)))
+                        (lambda ()
+                          (let* ((a (call-with-continuation-prompt
+                                      (lambda () (list (raise-continuable 1))) t-1201))
+                                 (b (raise-continuable 2)))
+                            (set! seen (list a b)))))))))))))
+    seen))
+
+(test-equal "…also in an after thunk that a jump runs" '(((h 1)) (h 2))
+  (raises-in-an-after-thunk (lambda (k) (k #f))))
+
+;; Where the handler itself jumps, it is off the stack, and the VM still answers
+;; so: it cannot tell the thunk's from one that is not where it was (#922).
+(cond-expand (patina-vm (test-expect-fail 1)) (else))
+(test-equal "…and where the handler made the jump" '(((h 1)) (h 2))
+  (raises-in-an-after-thunk (lambda (k) (raise-continuable 'go))))
+
 ;; The control: the prompt is the tail of the handler's thunk, so the thunk
 ;; is over when the prompt is, and the handler with it.
 (test-equal "a handler whose thunk ends in the prompt goes with it"
@@ -1185,15 +1215,16 @@
 ;; jump runs has the handlers of its `dynamic-wind` call, and an abort out of it
 ;; keeps those. A running handler is off the stack, and an abort out of it keeps
 ;; one that it installed. Where a program has one handler for all of them, as
-;; here, the count gives the right answers; where it has several, that is #922.
+;; here, the count leaves it that one for the raise in the prompt's handler.
 ;; Going by the depth each was installed at, which was tried for #1201, loses
-;; them: for these that is a depth of another place.
+;; it: for these that is a depth of another place. How long it then stays is
+;; #922, and so is what it answers where a program has several.
 ;;
 ;; Each raise is owed to the handler of the thunk it is made in: 1 in the
 ;; prompt's handler, 2 after the prompt in the same thunk, 3 after that thunk.
 ;; Gauche 0.9.15, with the three procedures from `(gauche base)`, answers as
-;; here, except in the two rows with a composable continuation, for which it has
-;; no procedure.
+;; here, except in the rows with a composable continuation, for which it has no
+;; procedure.
 
 (define t-kept (make-continuation-prompt-tag 'kept))
 (define u-kept (make-continuation-prompt-tag 'kept-too))
@@ -1231,16 +1262,21 @@
             (set! armed #t)
             k))))))
 
+(define (raises-to-a-thunks-handler)
+  (raise-continuable 0))
+
+;; The answers with the continuation made deeper than it is resumed, about as
+;; deep, and less deep.
+(define (at-three-depths make)
+  (map (lambda (made site) (abort-and-raise make made site)) '(9 3 0) '(0 3 9)))
+
 (test-equal "an abort out of a before thunk that a jump runs keeps the handler"
-  '((((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)))
-  (map (lambda (made site) (abort-and-raise (left-before (lambda () #f)) made site))
-       '(9 3 0) '(0 3 9)))
+  '((x (h 1)) (x (h 1)) (x (h 1)))
+  (map caar (at-three-depths (left-before (lambda () #f)))))
 
 (test-equal "…also once the thunk has raised to it"
-  '((((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)))
-  (map (lambda (made site)
-         (abort-and-raise (left-before (lambda () (raise-continuable 0))) made site))
-       '(9 3 0) '(0 3 9)))
+  '((x (h 1)) (x (h 1)) (x (h 1)))
+  (map caar (at-three-depths (left-before raises-to-a-thunks-handler))))
 
 ;; The same where a running handler makes the jump. Its own place on the stack is
 ;; empty then, and the thunk's handler that stands in for it must not outlive it.
@@ -1277,6 +1313,33 @@
                   (list in after))))))))
     '(0 3 9) '(9 3 0)))
 
+;; The extent has another procedure above the program's handler, nine frames up,
+;; where the prompt was made under that handler twice. An abort keeps two, so
+;; this one comes along for the second (#922). It goes by its own depth, when the
+;; prompt returns. With the second's depth it would answer the raise after that,
+;; as it does on the tree-walker.
+(cond-expand (patina-tree-walker (test-expect-fail 1)) (else))
+(test-equal "…and one that only the thunk has does not take the place of the prompt's"
+  '((x) (h 2))
+  (let ((handler (lambda (e) (list 'h e))))
+    (define (under-handler f)
+      (with-exception-handler handler (lambda () (car (list (f))))))
+    (or-lost (lambda (e) (list 'outer e))
+      (lambda ()
+        (let ((k (under-handler
+                   (lambda ()
+                     (under 9
+                       (lambda ()
+                         ((left-before (lambda () #f)) (lambda (e) (list 'other e)))))))))
+          (under-handler
+            (lambda ()
+              (under-handler
+                (lambda ()
+                  (let* ((a (call-with-continuation-prompt (lambda () (list (k 'resumed)))
+                              t-kept (lambda (x) (list x))))
+                         (b (raise-continuable 2)))
+                    (list a b)))))))))))
+
 ;; An after thunk, of an extent a composable continuation brought along.
 (define (left-after handler)
   (let ((saved #f) (armed #f))
@@ -1295,8 +1358,17 @@
     saved))
 
 (test-equal "an abort out of a resumed extent's after thunk keeps the handler"
-  '((((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)) (((x (h 1)) (h 2)) (outer 3)))
-  (map (lambda (made site) (abort-and-raise left-after made site)) '(9 3 0) '(0 3 9)))
+  '((x (h 1)) (x (h 1)) (x (h 1)))
+  (map caar (at-three-depths left-after)))
+
+;; The VM keeps it by its depth in the other place, so for these it can be gone
+;; at 2, or still there at 3 (#922).
+(cond-expand (patina-vm (test-expect-fail 1)) (else))
+(test-equal "…for as long as the prompt's own would have stayed"
+  (let ((right '(((x (h 1)) (h 2)) (outer 3))))
+    (make-list 3 (make-list 3 right)))
+  (map at-three-depths
+       (list (left-before (lambda () #f)) (left-before raises-to-a-thunks-handler) left-after)))
 
 ;; The running handler installs the program's one handler again. In the second
 ;; the prompt's own handler leaves through a continuation, with no return.
@@ -1318,6 +1390,28 @@
                     t-kept (lambda (x) (call/cc (lambda (k) (k x))))))
                (b (raise-continuable 2)))
           (list a b))))))
+
+;; One kept so can have been installed further up than the frames that are left. A
+;; wind thunk that has it keeps it to its end all the same, whatever returns
+;; there. (The before thunk is a primitive: the return of a procedure would take
+;; the handler off, #922.)
+(test-equal "…and a wind thunk that runs further down keeps it to its end"
+  '((h 1) (h 2))
+  (let ((seen #f))
+    (define (far-up e)
+      (if (eq? e 'go) (under 40 (lambda () (again-and-abort e))) (list 'h e)))
+    (or-lost far-up
+      (lambda ()
+        (list (call/cc
+          (lambda (k)
+            (call-with-continuation-prompt (lambda () (list (raise-continuable 'go)))
+              t-kept
+              (lambda (x)
+                (dynamic-wind list (lambda () (k x))
+                  (lambda ()
+                    (let* ((a (raise-continuable 1)) (b (raise-continuable 2)))
+                      (set! seen (list a b))))))))))))
+    seen))
 
 ;; The same where that continuation is a composable one, resumed later. (The run
 ;; that captures it returns from the prompt's handler, and there the VM loses

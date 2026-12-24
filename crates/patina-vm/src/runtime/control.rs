@@ -1680,23 +1680,19 @@ fn push_wind_step(
 ///
 /// The depths inside a record's handlers are frame depths of a stack that
 /// need not be the live one: the record may have been made far below the jump
-/// site, or, on a re-entry, above it. Two things would take them literally.
+/// site, or, on a re-entry, above it. `pop_exception_handlers` reads them
+/// literally and would drop a handler as soon as a frame at or above its
+/// recorded depth returned, so each is clamped to the depth the thunk starts
+/// at: the depth the step's stub frame was pushed at, below it, which is the
+/// same at every step since the stub stays for the whole travel (#714).
+/// Clamping against one constant preserves the stack's non-decreasing order.
 ///
-/// `pop_exception_handlers` would drop a handler as soon as a frame at or
-/// above its recorded depth returned. So none is left above the step's stub
-/// frame, which the thunk is called above, and which is in the same place at
-/// every step since it stays for the whole travel (#714).
-///
-/// And an abort out of the thunk lands with as many of them as its prompt
-/// recorded, in place of the handlers the prompt was made under. They have to
-/// end where those do: one left deeper is gone before the raise it should
-/// answer, and one left less deep answers raises after its extent is over. So
-/// each takes the depth of the live handler whose place in the stack it has,
-/// where that one is outside the innermost prompt. One inside it is no
-/// prompt's: a running handler installed it where the running one had been.
-/// Then, or where no live handler has the place, the record's own depth stays.
-/// It is right if the jump leaves an extent of the stack it is made on, and is
-/// marked as one that may be another's ([`Depth::inside_frame`]).
+/// An abort out of the thunk keeps as many of them as its prompt recorded, in
+/// place of the handlers the prompt was made under (#922). An arrival and a
+/// raise read a handler's depth too, and must not take it for that one's. So
+/// each is marked ([`Depth::inside_frame`]), but for those that the live stack
+/// has in the same place, from the bottom up: an abort at the jump site would
+/// keep the same ones.
 ///
 /// There is no restore, and none is owed — *for a jump*, whose target replaces
 /// the machine. Every step installs a stack and arrival installs the target's
@@ -1715,9 +1711,9 @@ fn push_wind_step(
 ///
 /// # State contract
 ///
-/// Requires the step's stub frame on top. Replaces only handlers, at depths
-/// no further up than that frame; reads the live prompts and the record's
-/// extent in the heap (#944); does not call Scheme.
+/// Requires the step's stub frame on top. Replaces only handlers, clamping
+/// their saved depths to that frame's depth; reads the record's extent in
+/// the heap (#944); does not call Scheme.
 fn install_thunk_handlers(state: &mut VmState, handlers: Extent<ExceptionHandler>) {
     let (heap, execution) = state.heap_and_execution();
     execution.install_thunk_handlers(&heap.borrow(), handlers);

@@ -1084,14 +1084,11 @@ intercepted at call dispatch time.
   re-entered the *jump site's* frame instead — mid-sequence, at its
   `PopWind` (Track L §6, the `finally` rule)
 - The handler stack a thunk runs under comes from its record, not from the
-  machine. The depths in it belong to a stack that may have moved on, so
-  `install_thunk_handlers` places each handler anew: at the depth of the live
-  handler in the same place, counted from the bottom, where that one is
-  outside the innermost prompt, and otherwise at its recorded depth. An abort
-  out of the thunk keeps these in the live ones' stead (§5.5), so they have to
-  end where those do. None is put above the step's stub frame, which is in the
-  same place at every step: `pop_exception_handlers` reads them, and would drop
-  a deeper one at the thunk's first return
+  machine. `install_thunk_handlers` clamps the recorded frame depths to the
+  depth the stub frame was pushed at first, which is the same at every step;
+  `pop_exception_handlers` reads them, and they belong to a stack that may have
+  moved on. For the same reason it marks them (§5.5), but for those that the
+  live stack has in the same place, from the bottom up
 - The common prefix is keyed on `DynamicWindRecord::id`, unique per
   `dynamic-wind` *call* and minted by `patina_core::next_dynamic_wind_id`. The
   `before` thunk is not an identity — two calls may share one closure
@@ -1235,17 +1232,18 @@ prompt was made under. While a raise runs a handler from outside the prompt,
 that one is off the stack, the length counts a place too many, and one that the
 running handler has installed since may stand in it: a capture leaves that one
 out (#1212), and an abort lands with it, or with one fewer (#922). An abort out
-of a wind thunk lands with the thunk's, which are its record's. A program that
-has one handler in all these places gets the right answers from the count, so
-until #922 is fixed nothing may sort the ones that stay by their depth, which
-for these is that of another place. Tried for #1201, it left such a program's
-next raise uncaught; the rows are in `tests/scheme/control/prompts.scm`, under
-"An abort keeps as many handlers as its prompt recorded".
+of a wind thunk lands with the thunk's, which are its record's. Where a program
+has one handler in all these places, the count at least leaves it one for its
+next raise. So until #922 is fixed nothing may sort the ones that stay by their
+depth, which for these is that of another place. Tried for #1201, it left such a
+program's next raise uncaught; the rows are in
+`tests/scheme/control/prompts.scm`, under "An abort keeps as many handlers as
+its prompt recorded".
 
 One that stays so is marked by moving its depth a byte off the frame boundary
 (`Depth::inside_frame`, by `ExecutionState::displace_handlers` at an abort and
-by `install_thunk_handlers` for a recorded depth). It is then treated in every
-respect as handlers were before #1200 and #1201:
+by `install_thunk_handlers` for a thunk's that is not live in the same place).
+It is then treated in every respect as handlers were before #1200 and #1201:
 
 - a return drops it once the stack is at or below its depth;
 - an arrival, which closes the handlers of exactly the depth it restores, does

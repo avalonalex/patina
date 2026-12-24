@@ -1165,40 +1165,29 @@ impl ExecutionState {
         }
     }
     /// Make `handlers`, a wind record's extent read in `heap`, the live
-    /// handler stack for a wind step's thunk, each at the depth its place in
-    /// the live one has, counted from the bottom, where that is outside the
-    /// innermost prompt, and otherwise at its recorded depth, marked as one
-    /// that may not be this stack's (see `control::install_thunk_handlers`).
-    /// None is less deep than the one beneath it, nor above the step's stub
-    /// frame, the one on top, which the thunk is called above. The stub stays
-    /// for the whole travel (#714), so its place is the same at every step.
+    /// handler stack for a wind step's thunk, each recorded depth clamped to
+    /// the depth the step's stub frame, on top, was pushed at: the depth the
+    /// thunk is called above. The stub stays for the whole travel (#714), so
+    /// that depth is the same at every step. Those that the live stack has too,
+    /// from the bottom up, stay as they are, and the rest are marked (see
+    /// `control::install_thunk_handlers`).
     pub(super) fn install_thunk_handlers(
         &mut self,
         heap: &Heap,
         handlers: Extent<ExceptionHandler>,
     ) {
         let depth = self.top_frame_depth();
-        let prompt = (self.prompt_stack.last()).map_or(Depth::BASE, |p| p.stack_depth);
         let live = self.exception_handlers.edit();
-        let mut count = 0;
-        let mut beneath = Depth::BASE;
-        for h in handlers.iter(heap) {
-            let place = match live.get(count) {
-                Some(l) if l.stack_depth <= prompt => l.stack_depth,
-                _ => h.stack_depth.min(depth).inside_frame(),
-            };
-            beneath = beneath.max(place);
-            let handler = ExceptionHandler {
-                handler: h.handler,
-                stack_depth: beneath,
-            };
-            match live.get_mut(count) {
-                Some(slot) => *slot = handler,
-                None => live.push(handler),
-            }
-            count += 1;
-        }
-        live.truncate(count);
+        let common = handlers
+            .iter(heap)
+            .zip(live.iter())
+            .take_while(|(h, l)| h == *l && h.stack_depth <= depth)
+            .count();
+        live.truncate(common);
+        live.extend(handlers.iter(heap).skip(common).map(|h| ExceptionHandler {
+            stack_depth: h.stack_depth.min(depth).inside_frame(),
+            ..h
+        }));
     }
 
     /// The live handler stack as an extent, for the wind record a
