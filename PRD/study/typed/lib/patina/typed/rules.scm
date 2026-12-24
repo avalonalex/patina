@@ -172,8 +172,9 @@
 (define vector-rule
   (rule-of 0 #f
            (lambda (e rs sc want)
-             (let* ((x (fresh #f)) (wanted (filter (lambda (m) (tagged? m 'vec))
-                                                        (if want (members (plain want)) '())))
+             (let* ((x (fresh #f))
+                    (wanted (filter (lambda (m) (tagged? m 'vec))
+                                    (if want (members (plain want)) '())))
                     (t (if (and (pair? wanted) (all-are? (second (car wanted)) rs sc)) (car wanted)
                            (list 'vec (join* (map (lambda (r) (general (type-now r sc))) rs))))))
                (value t x (conj (list 'is x t)

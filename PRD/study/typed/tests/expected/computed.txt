@@ -22,3 +22,21 @@ line: in (format text n)
    this takes 1 argument and gets 2
 refused
 
+"ab"
+
+in (pick 0 (make-tree "a"))
+   this name means one type here and another one there
+"typed: this program is refused, and was not run"
+
+in (string-append (size "abc") "!")
+   (size "abc") is Integer and has to be String
+"typed: this program is refused, and was not run"
+
+in (+ 1 (size "abc"))
+   (size "abc") is Any and has to be Number
+"typed: this program is refused, and was not run"
+
+in a-rule-that-is-not-there
+   there is no type rule with this name
+"typed: this program is refused, and was not run"
+

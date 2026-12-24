@@ -8,9 +8,10 @@
   (call-with-current-continuation
    (lambda (k)
      (with-exception-handler
-      (lambda (e) (k (begin (display (error-object-message e))
-                            (for-each (lambda (x) (display " ") (write x)) (error-object-irritants e))
-                            (newline))))
+      (lambda (e)
+        (display (error-object-message e))
+        (for-each (lambda (x) (display " ") (write x)) (error-object-irritants e))
+        (k (newline)))
       (lambda ()
         (write (parameterize ((current-error-port (current-output-port))) (thunk)))
         (newline))))))
@@ -28,7 +29,9 @@
 
 (tries
  ;; what is used, under any name, from any library
- (a-type-and-a-procedure (use names gift total) (total (list (gift "rose"))) (names (list (gift "rose"))))
+ (a-type-and-a-procedure (use names gift total)
+                         (total (list (gift "rose")))
+                         (names (list (gift "rose"))))
  (another-name (use also-total make-item) (also-total (list (make-item "tea" 3))))
  (the-wrong-argument (use total) (total '(1 2)))
  (a-condition (use small? first-small) (let ((l (list 1 2))) (if (small? l) (first-small l) 0)))
@@ -73,7 +76,12 @@
 (define (cdr p) (car p))
 (define-syntax unless (syntax-rules () ((_ test e) (if test e #f))))
 (tries
- (another-cdr (: rest (-> (Pairof Integer String) String)) (define (rest p) (cdr p)) (rest '(1 . "a")))
+ (another-cdr (: rest (-> (Pairof Integer String) String))
+              (define (rest p) (cdr p))
+              (rest '(1 . "a")))
+ (another-cdr-in-a-type (: f (-> (l : Any where (pair? l) (null? (cdr l))) Integer))
+                        (define (f l) (length l))
+                        (f '(1)))
  (another-unless (: f (-> (U Integer #f) Integer)) (define (f n) (unless n 0) 1) (f 1))
  (not-imported (: up (-> Char Char)) (define (up c) (char-upcase c)) (up #\a))
  (a-parameter-of-that-name (: f (-> Integer Integer)) (define (f cdr) (+ cdr 1)) (f 1))

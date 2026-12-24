@@ -53,4 +53,32 @@
   (define (f n) (let ((if list)) (if n n n)))
   (f 1)
   (1 1 1))
+;; a macro can write type lines too
+(good macro-that-writes-a-type-line
+  (define-syntax define-lookup
+    (syntax-rules ()
+      ((_ name)
+       (begin (: name (-> (v : (Vectorof Integer))
+                          (i : Natural where (< i (vector-length v)) (or (= i 0) (> i 0))) Integer))
+              (define (name v i) (vector-ref v i))))))
+  (define-lookup look)
+  (look (vector 1 2) 1)
+  2)
+(bad macro-that-writes-a-type-line-and-a-wrong-call
+  (define-syntax define-lookup
+    (syntax-rules ()
+      ((_ name)
+       (begin (: name (-> (v : (Vectorof Integer)) (i : Natural where (< i (vector-length v)))
+                          Integer))
+              (define (name v i) (vector-ref v i))))))
+  (define-lookup look)
+  (look (vector 1 2) 2))
+(good macro-that-writes-a-type
+  (define-syntax define-index
+    (syntax-rules () ((_ name) (define-type (name (n : Integer)) (i : Natural where (< i n))))))
+  (define-index Below)
+  (: f (-> (i : (Below 2)) Integer))
+  (define (f i) (vector-ref (vector 1 2) i))
+  (f 1)
+  2)
 (finish)

@@ -4,7 +4,8 @@
 ;;;   (type head T)               a type, by define-type; without T, one that nobody can look into
 ;;;   (record name maker test fields)
 ;;;   (believed x T)              a name from elsewhere, with the type that it is believed to have
-;;;   (proved x T t)              the same, but the theorem t of (patina proof) says it
+;;;   (believed x T by r)         the same, and the type rule r computes a better one at each call
+;;;   (proved x T by t)           the same, but the theorem t of (patina proof) says it
 ;;;   (procedure x (formals form ...) ...)  a procedure; more than one, if it is a case-lambda
 ;;;   (value x e)  (values formals e)  another definition
 ;;;   (expression e)
@@ -32,12 +33,13 @@
                 ((eq? form type-begin) (next (append (cdr f) (cdr forms)) sc out))
                 ((eq? form type-form) (next (append (without-exports (cdr f)) (cdr forms)) sc out))
                 ((eq? form type-cond-expand)
-                                  (next (append (chosen-clause f) (cdr forms)) sc out))
-
+                 (next (append (chosen-clause f) (cdr forms)) sc out))
                 ((eq? form type-line-form) (item (list 'line (second f) (third f))))
                 ((eq? form type-type) (item (cons 'type (cdr f))))
-                ((eq? form type-belief) (item (list 'believed (second f) (third f))))
-                ((eq? form type-lemma) (item (list 'proved (second f) (third f) (list-ref f 4))))
+                ((or (eq? form type-belief) (eq? form type-lemma))
+                 (if (and (pair? (cdddr f)) (not (word? (fourth f) 'by)))
+                     (wrong f "this form is not written as it has to be"))
+                 (item (cons (if (eq? form type-lemma) 'proved 'believed) (cdr f))))
                 ((eq? form type-record)
                  (item (cons 'record (list (second f) (third f) (fourth f) (cddr (cddr f))))))
                 ((eq? form type-values) (item (list 'values (second f) (third f))))
@@ -61,7 +63,8 @@
         (else (list 'value x e))))
 (define (type-line-items forms)
   (append-map (lambda (f)
-                (if (and (pair? f) (eq? (car f) ':)) (list (list 'line (second f) (third f))) '()))
+                (if (and (pair? f) (word? (car f) ':))
+                    (list (list 'line (second f) (third f))) '()))
               forms))
 (define (type-line-form e sc want) (value 'void))
 (define (type-type e sc want) (type-definition e sc want))
@@ -99,11 +102,20 @@
          (sc (declare-types (kind-of-items 'type items) sc))
          (sc (fold (lambda (r sc) (declare-record r lines sc)) sc (kind-of-items 'record items)))
          (sc (fold (lambda (b sc)
-                     (with-name (first b) (cons 'procedure (cons (with-type-rule (first b)
-                                                                   (parse (second b) sc))
-                                                                 (fresh (first b))))
+                     (define type (parse (second b) sc))
+                     (with-name (first b)
+                                (cons 'procedure
+                                      (cons (if (null? (cddr b)) type
+                                                (with-type-rule (fourth b) type sc))
+                                            (fresh (first b))))
                                 sc))
-                   sc (append (kind-of-items 'believed items) (kind-of-items 'proved items))))
+                   sc (kind-of-items 'believed items)))
+         (sc (fold (lambda (l sc)       ; what a lemma says is read without the names of the program
+                     (with-name (first l)
+                                (cons 'procedure (cons (parse (strip (second l)) types-only)
+                                                       (fresh (first l))))
+                                sc))
+                   sc (kind-of-items 'proved items)))
          (defined (append-map defined-names items))
          (all (append (append-map defined-types items) defined))
          (sc (fold (lambda (x sc) (with-name x '(later . #f) sc)) sc
@@ -164,7 +176,7 @@
                 ps)
       (set! looked-at '())              ; now more is known
       (for-each (lambda (l)
-                  (let ((why (prover (strip (second l)) (strip (third l)))))
+                  (let ((why (prover (strip (second l)) (strip (fourth l)))))
                     (if (not (eq? why #t)) (apply wrong (first l) why))))
                 (kind-of-items 'proved items))
       (k (named sc ps (lambda (p) (or (procedure-type p) (text-type p)))) ps))))
@@ -196,24 +208,26 @@
                        (map (lambda (size) (same (part-of (car size) id) (part-of (car size) o)))
                             sizes))))))))
 
-;;; A type that is computed.  (type-rule! 'f compute): at a call of f, compute gets the types of the
-;;; arguments, written as in a program, and gives the type that f has for this call; or #f, if it
-;;; has nothing to add to what (believe f type) says.  A constant string or whole number stands
-;;; there for its type, and compute may do the same.
-(define computed? (make-parameter #f))
+;;; A type that is computed: after (type-rule! 'r compute) and (believe f type by r).  At a call of
+;;; f, compute gets the types of the arguments, written as in a program, and gives the type that f
+;;; has for this call; or #f, if it has nothing to add to the type in the line.  A constant string or
+;;; whole number stands there for its type, and compute may do the same.  Other names in its answer
+;;; mean what they mean where `believe` stands.
 (define type-rules '())
 (define (type-rule! name compute) (set! type-rules (cons (cons name compute) type-rules)))
-(define (with-type-rule name type)
-  (define rule (assq (strip name) type-rules))
+(define (with-type-rule name type here)
+  (define rule
+    (or (assq (strip name) type-rules) (wrong name "there is no type rule with this name")))
   (define (apply-rule e sc want)
-    (let* ((rs (map named (type-all (cdr e) sc))) (inside (learn* rs sc))
+    (let* ((rs (map named (type-all (cdr e) sc))) (inside (learn* rs sc)) (seen (list '()))
            (t (and inside (every? (lambda (r) (not (never? r))) rs)
                    ((cdr rule)
                     (map (lambda (r)
-                           (or (known-number (result-object r)) (show (type-now r inside))))
+                           (or (known-number (result-object r))
+                               (parameterize ((shown seen)) (show (type-now r inside)))))
                          rs)))))
-      (call-with (value (if t (parameterize ((computed? #t)) (parse t sc)) type)) rs e sc want)))
-  (if rule (make-rule apply-rule type #f) type))
+      (call-with (value (if t (parameterize ((shown seen)) (parse t here)) type)) rs e sc want)))
+  (make-rule apply-rule type #f))
 (define predicates '())                 ; ((id text . definition) ...)
 (define (predicate-type p) (let ((t (procedure-type (cddr p)))) (and t (tagged? t 'fn) t)))
 
@@ -290,7 +304,7 @@
                                 (accept x (value (procedure-of (car (third i)) (cdr (third i)) sc))
                                         sc want))))
                        (r (try x (lambda () (named (type-it e sc t))) #f)))
-                                    (cond (r (let ((after (learn r sc)))
+                  (cond (r (let ((after (learn r sc)))
                              (if (not after) (stops e sc)
                                  (let ((known (known-as x r after)))
                                    (names (list x) (list known) (learn known after)
@@ -342,7 +356,7 @@
                                        ids takes)))
                         (define-name! name ids (parse (second t) sc) takes))))
                 ts heads names ids))
-        (define-all (lambda (t sc) 'any))
+    (define-all (lambda (t sc) 'any))
     (parameterize ((types-known? #f)) (define-all parse))
     (for-each (lambda (t name)
                 (if (and (pair? (cdr t)) (bottomless? (list 'use name) '()))
@@ -351,7 +365,7 @@
     (define-all parse)
     sc))
 (define (number-in-type p)              ; (n : Integer)
-  (if (not (and (list? p) (= 3 (length p)) (identifier? (first p)) (eq? ': (second p))
+  (if (not (and (list? p) (= 3 (length p)) (identifier? (first p)) (word? (second p) ':)
                 (memq (strip (third p)) '(Integer Natural))))
       (wrong p "what a type takes is a type, or a whole number: (n : Integer) or (n : Natural)"))
   (third p))
@@ -376,7 +390,7 @@
   (if (not (and (every? field? (fourth r)) (or (not (third r)) (identifier? (third r)))))
       (wrong (first r) "this record type is not written as it has to be"))
   (let* ((line (assq (car (maker-of r)) lines)) (name (fresh (first r)))
-         (vars (if (and line (pair? (second line)) (eq? 'All (car (second line))))
+         (vars (if (and line (pair? (second line)) (word? (car (second line)) 'All))
                    (second (second line)) '())))
     (define-name! name '() (map (lambda (f) 'any) (fields-of r)) (map changes? (fields-of r))
                   (third r) (map reader-of (fields-of r)))

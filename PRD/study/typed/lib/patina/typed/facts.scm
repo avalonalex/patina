@@ -6,7 +6,7 @@
   (types scope-types)                   ; ((object . type) ...)
   (sums scope-sums)                     ; the sums that are at least 0
   (choices scope-choices)               ; the facts (or P ...) that are not decided
-    (said scope-said))                    ; `holds` and `fails`, and `isnt` where no type can say it
+  (said scope-said))                    ; `holds` and `fails`, and `isnt` where no type can say it
 (define empty-scope (make-scope '() '() '() '() '()))
 (define (with-names names sc)
   (make-scope names (scope-types sc) (scope-sums sc) (scope-choices sc) (scope-said sc)))

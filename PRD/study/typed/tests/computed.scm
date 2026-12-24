@@ -19,20 +19,20 @@
                   ((#\a) (cons 'Any (next (cddr cs)))) ((#\d) (cons 'Integer (next (cddr cs))))
                   ((#\s) (cons 'String (next (cddr cs))))
                   (else (next (cddr cs))))))))
-(type-rule! 'format
+(type-rule! 'format-type
   (lambda (arguments)
     (if (and (pair? arguments) (string? (car arguments)))
         `(-> String ,@(types-in (car arguments)) String)
         '(-> String String))))          ; a text that is only known at run time can have no holes
 
 (typed
-  (believe format (-> String Any * String))
+  (believe format (-> String Any * String) by format-type)
   (write (format "~a is ~d years old, ~~100%" "Tom" 9)) (newline))
 
 (define (try . forms)
   (forget-program!)
-  (display (if (check-forms (cons '(believe format (-> String Any * String)) forms)) "accepted"
-               "refused"))
+  (display (if (check-forms (cons '(believe format (-> String Any * String) by format-type) forms))
+               "accepted" "refused"))
   (newline)
   (newline))
 (try '(format "~a is ~d years old" "Tom" "nine"))
@@ -42,3 +42,37 @@
      '(greet 'tom))
 (try '(: line (-> String String)) '(define (line text) (format text)))
 (try '(: line (-> String Integer String)) '(define (line text n) (format text n)))
+
+;; The names in the answer mean what they mean where `believe` stands.  What was shown to the rule
+;; is still the same type.
+(define (pick n . xs) (list-ref xs n))
+(define (size x) (if (string? x) (string-length x) 0))
+(type-rule! 'pick-type
+  (lambda (arguments)
+    (let ((n (car arguments)) (xs (cdr arguments)))
+      (and (exact-integer? n) (< -1 n (length xs))
+           `(-> Integer ,@(map (lambda (x) 'Any) xs) ,(list-ref xs n))))))
+(type-rule! 'size-type (lambda (arguments) '(-> Any Integer)))
+(typed
+  (define-type tree Integer)
+  (believe pick (-> Integer Any * Any) by pick-type)
+  (believe size (-> Any Integer) by size-type))
+(define-syntax attempt
+  (syntax-rules ()
+    ((_ form ...)
+     (begin
+       (write (parameterize ((current-error-port (current-output-port)))
+                (guard (e (#t (error-object-message e))) (typed form ...))))
+       (newline)
+       (newline)))))
+(attempt (use pick)
+  (define-record-type leaf (make-leaf a) leaf? (a leaf-a))
+  (: make-leaf (-> String leaf))
+  (string-append (leaf-a (pick 0 (make-leaf "a") 1)) (pick 1 5 "b")))
+(attempt (use pick)
+  (define-record-type tree (make-tree a) tree? (a tree-a))
+  (: make-tree (-> String tree))
+  (tree-a (pick 0 (make-tree "a"))))
+(attempt (use size) (define-type Integer String) (string-append (size "abc") "!"))
+(attempt (believe size (-> Any Any)) (+ 1 (size "abc")))
+(attempt (believe size (-> Any Any) by a-rule-that-is-not-there) (size "abc"))

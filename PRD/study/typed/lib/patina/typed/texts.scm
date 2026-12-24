@@ -22,7 +22,7 @@
         (else (list formals))))
 (define (type-line x forms)             ; (: x T) at the start of a body
   (and (pair? forms) (pair? (car forms)) (memq (caar forms) '(: define-type))
-       (if (and (eq? (caar forms) ':) (eq? x (second (car forms)))) (third (car forms))
+       (if (and (word? (caar forms) ':) (eq? x (second (car forms)))) (third (car forms))
            (type-line x (cdr forms)))))
 ;; the type that a line says, if a value of type t has it; without a line, t
 (define (declared x text t o sc)
@@ -155,7 +155,7 @@
          (ids (map fresh formals)) (out-id (fresh 'result))
          (here (inside text sc)) (at-start (map (lambda (id r) (cons id (result-object r))) ids rs))
          (outer active)
-                  (lines (let ((sc (with-parameters formals ids here)))
+         (lines (let ((sc (with-parameters formals ids here)))
                   (parameterize ((types-known? #f))
                     (map (lambda (x) (line-for x forms sc)) formals))))
          (types (map (lambda (line r)
@@ -164,7 +164,7 @@
                                      (if (not (good? r t sc)) (mismatch e r t sc)))
                                    line)))
                      lines rs))
-                  (typed (fold (lambda (id t sc) (or (assume (list 'is id t) sc) sc))
+         (typed (fold (lambda (id t sc) (or (assume (list 'is id t) sc) sc))
                   (with-parameters formals ids here) ids types))
          (sizes (sizes-in forms typed))
          (round (make-round ids types (filter (still-true at-start sc)
@@ -175,7 +175,7 @@
       (set! active (cons (cons key round) outer))
       (let* ((inner (fold (lambda (x id t sc) (and sc (with-parameter x id t forms sc))) here
                           formals ids (round-types round)))
-                          (inner (begin (if watching? (show-round formals round inner))
+             (inner (begin (if watching? (show-round formals round inner))
                            (if inner (for-each (lambda (x) (line-for x forms inner)) formals))
                            (fold assume inner (round-facts round))))
              (r (named ((text-run text) inner want))) (after (learn r inner)))

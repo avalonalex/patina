@@ -41,6 +41,9 @@ two: 11
 another-cdr: rest: in (cdr p)
    I know no type for cdr - something here hides the one of standard Scheme
 typed: this program is refused, and was not run
+another-cdr-in-a-type: in cdr
+   here this is not the one of standard Scheme, so a type cannot use it
+typed: this program is refused, and was not run
 another-unless: f: in (unless n 0)
    I know no type for unless - something here hides the one of standard Scheme
 typed: this program is refused, and was not run

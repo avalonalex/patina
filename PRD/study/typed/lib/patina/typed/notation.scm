@@ -19,22 +19,25 @@
           (else (cdr b)))))
 
 ;; (x : A), (x : A where test ...)
-(define (named-item? t) (and (pair? t) (pair? (cdr t)) (eq? (second t) ':)))
+(define (named-item? t) (and (pair? t) (pair? (cdr t)) (word? (second t) ':)))
+(define (word? x w) (and (identifier? x) (eq? (strip x) w)))    ; a macro may have written it
+
 (define (parse t sc)
   (define (go t) (parse t sc))
   (define (takes n)
     (if (not (and (list? t) (= n (length (cdr t)))))
         (wrong t (list "this type takes" n (if (= n 1) "argument" "arguments")))))
-  (cond ((identifier? t) (parse-name t '() t sc))
+  (cond ((and (shown) (assq t (car (shown)))) => (lambda (w) (as-shown t (cdr w) sc)))
+        ((identifier? t) (parse-name t '() t sc))
         ((null? t) 'null) ((eq? t #t) 'true) ((eq? t #f) 'false)
-        ((and (computed?) (or (string? t) (number? t))) (type-of-datum t))
+        ((and (shown) (or (string? t) (number? t))) (type-of-datum t))
         ((not (pair? t)) (wrong t "this is not a type"))
         ((not (list? t)) (wrong t "a type is a list, and this ends with a dot and something else"))
         ((named-item? t) (parse-item t sc (lambda (id type sc) type)))
         ((and (identifier? (car t)) (eq? 'type (car (or (lookup (car t) sc) '(#f)))))
          (parse-name (car t) (cdr t) t sc))
         (else
-         (case (car t)
+         (case (strip (car t))
            ((quote) (takes 1) (if (symbol? (second t)) (list 'sym (second t)) (go (second t))))
            ((U) (join* (map go (cdr t))))
            ((Pairof) (takes 2) (pair-type (go (second t)) (go (third t))))
@@ -66,7 +69,7 @@
         (wrong t (list "this type takes" (length (second b))
                        (if (= 1 (length (second b))) "argument, and gets" "arguments, and gets")
                        (length arguments))))
-        (if (null? arguments) (third b)
+    (if (null? arguments) (third b)
         (append (third b)
                 (map (lambda (kind a takes)
                        (if (not (eq? kind 'value)) (parse a sc)
@@ -75,6 +78,16 @@
                                  (wrong t (list (vector a) "has to be" (vector (show takes)))))
                              (->sum o))))
                      (second b) arguments (what-it-takes (third b) arguments))))))
+;; A program that computes a type is shown other types.  What it puts into its answer is what it was
+;; shown, whatever the names in it mean at another place.
+(define shown (make-parameter #f))      ; (((as it was written . type) ...))
+(define (as-shown t type sc)
+  (define (other? u) (not (and (fits? u type) (fits? type u))))
+  (if (and (symbol? t)
+           (or (any? (lambda (w) (and (eq? t (car w)) (other? (cdr w)))) (car (shown)))
+               (and (lookup t sc) (other? (parse-name t '() t sc)))))
+      (wrong t "this name means one type here and another one there"))
+  type)
 (define (what-it-takes t arguments)     ; the types of the values
   (if (tagged? t 'use) (third (definition (second t))) (map (lambda (a) 'int) arguments)))
 (define (parse-item t sc k)          ; k gets the number of the name, its type, and the scope inside
@@ -84,7 +97,7 @@
       (wrong t "I want (name : type) or (name : type where test ...)"))
   (let ((id (fresh (car t))) (type (parse (third t) sc)))
     (cond ((null? (cdddr t)) (k id type (with id type)))
-          ((eq? (fourth t) 'where)
+          ((word? (fourth t) 'where)
            (let* ((x (fresh (car t)))
                   (such (make-such x type (parse-facts (cdr (cdddr t)) (with x type)))))
              (k id such (with id such))))
@@ -92,10 +105,11 @@
 (define (parse-procedure items sc)
   (let loop ((items items) (params '()) (rest #f) (sc sc))
     (cond ((null? items) (wrong '-> "a procedure type ends with the type of the result"))
-          ((or (null? (cdr items)) (eq? (second items) ':))
+          ((or (null? (cdr items)) (word? (second items) ':))
            (let* ((params (reverse params)) (about (and (pair? params) (first (car params)))))
              (define (known t)          ; a test, or a type that the first argument has
-               (if (and (pair? t) (memq (car t) '(: and or not < <= = > >=))) (parse-fact t sc)
+               (if (and (pair? t) (memq (strip (car t)) '(: and or not < <= = > >=)))
+                   (parse-fact t sc)
                    (list 'is about (parse t sc))))
              (make-fn '() params rest (parse (car items) sc)
                (and (pair? (cdr items))
@@ -103,20 +117,32 @@
                                           (wrong ': "after : comes what a true answer means")))))
                       (list yes
                         (cond ((null? (cdddr items)) (opposite yes))
-                              ((eq? (fourth items) '/) (opposite (known (list-ref items 4))))
+                              ((word? (fourth items) '/) (opposite (known (list-ref items 4))))
                               (else (wrong (car items) "I want  : type  or  : type / type")))))))))
-          ((eq? (second items) '*) (loop (cddr items) params (parse (car items) sc) sc))
+          ((word? (second items) '*) (loop (cddr items) params (parse (car items) sc) sc))
           ((named-item? (car items))
            (parse-item (car items) sc (lambda (id type sc)
                                         (loop (cdr items) (cons (list id type) params) rest sc))))
           (else (loop (cdr items) (cons (list (fresh 'argument) (parse (car items) sc)) params) rest
                       sc)))))
 
-;;; Terms and tests in types are written as a program would write them.
+;;; Terms and tests in types are written as a program would write them, and mean the same.  So the
+;;; words that are read here have to be what they are in standard Scheme.
+
 (define sizes                           ; and of what
   (list (cons 'length any-list) '(vector-length . vector) '(string-length . string)
         '(bytevector-length . bytes)))
 (define parts-in-types (append '((car pair any any) (cdr pair any any)) sizes))
+(define hidden? (make-parameter (lambda (name) #f)))    ; is it something else around the program?
+(define (word-in-type x sc)
+  (let ((b (lookup x sc)) (name (strip x)))
+    (if (and (or (assq name parts-in-types) (memq name '(+ - * quote and or not < <= = > >=)))
+             (if (not b) ((hidden?) name)
+                 (not (or (eq? (car b) 'special)
+                          (and (eq? (car b) 'procedure) (eq? (cddr b) name))))))
+        (wrong x "here this is not the one of standard Scheme, so a type cannot use it"))
+    name))
+
 ;; Each part has to be of the type that the procedure takes, as in a program; and + - * are only for
 ;; whole numbers here.  At a first look that may not be known yet.  Then there is a second one.
 (define types-known? (make-parameter #t))
@@ -125,7 +151,7 @@
       (apply wrong e (list (vector part) "has to be" (vector (show t))) why))
   o)
 (define (parse-term e sc)
-      (define (go part t) (part-in-type e part (parse-term part sc) t sc))
+  (define (go part t) (part-in-type e part (parse-term part sc) t sc))
   (define (sum-of part)
     (->sum (part-in-type e part (parse-term part sc) 'int sc
                          "in a type, + - * are for whole numbers")))
@@ -146,11 +172,11 @@
                                 (list "nothing with this name is known here;"
                                       "a type can mention the parameters that come before it")))))))
         ((not (and (pair? e) (list? e))) (wrong e "this cannot stand in a type"))
-                ((and (assq (car e) parts-in-types) (= 2 (length e)))
-         (part-of (car e) (go (second e) (cdr (assq (car e) parts-in-types)))))
-        ((and (eq? (car e) 'quote) (= 2 (length e))) (literal (strip (second e))))
+        ((and (assq (word-in-type (car e) sc) parts-in-types) (= 2 (length e)))
+         (part-of (strip (car e)) (go (second e) (cdr (assq (strip (car e)) parts-in-types)))))
+        ((and (word? (car e) 'quote) (= 2 (length e))) (literal (strip (second e))))
         (else
-         (case (car e)
+         (case (strip (car e))
            ((+) (sum->object (fold (lambda (a s) (plus s (sum-of a))) (constant 0) (cdr e))))
            ((-) (sum->object (if (null? (cdr e)) (wrong e "this needs a number")
                                  (if (null? (cddr e)) (negative (sum-of (second e)))
@@ -174,22 +200,23 @@
         (let ((f (parse-fact (car ps) sc)))
           (loop (cdr ps) (or (assume f sc) sc) (conj known f))))))
 (define (parse-fact p sc)
-    (cond ((eq? p #t) yes) ((eq? p #f) no)
+  (cond ((eq? p #t) yes) ((eq? p #f) no)
         ((identifier? p) (list 'isnt (parse-term p sc) 'false))
         ((not (and (pair? p) (list? p))) (wrong p "this is not a test"))
-        ((let ((n (assq (car p) '((not . 1) (: . 2))))) (and n (not (= (cdr n) (length (cdr p))))))
+        ((let ((n (assq (strip (car p)) '((not . 1) (: . 2)))))
+           (and n (not (= (cdr n) (length (cdr p))))))
          (wrong p "the number of arguments is not right"))
         (else
-         (case (car p)
+         (case (word-in-type (car p) sc)
            ((and) (parse-facts (cdr p) sc))
            ((or) (opposite (parse-facts (map (lambda (q) (list 'not q)) (cdr p)) sc)))
            ((not) (opposite (parse-fact (second p) sc)))
            ((< <= = > >=)
             (if (< (length p) 3) (wrong p "this needs two numbers"))
             (let ((os (map (lambda (e) (parse-term e sc)) (cdr p)))
-                  (t (if (eq? (car p) '=) number real)))
-                            (for-each (lambda (e o) (part-in-type p e o t sc)) (cdr p) os)
-              (compare (car p) os (lambda (o) (fits? (type-of-object o sc) 'int)))))
+                  (t (if (word? (car p) '=) number real)))
+              (for-each (lambda (e o) (part-in-type p e o t sc)) (cdr p) os)
+              (compare (strip (car p)) os (lambda (o) (fits? (type-of-object o sc) 'int)))))
            ((:) (list 'is (parse-term (second p) sc) (parse (third p) sc)))
            (else
             (let ((b (lookup (car p) sc)))
@@ -198,7 +225,7 @@
               (if (and (tagged? (second b) 'lam)
                        (not (same-length? (cdr p) (text-formals (text-of (second b))))))
                   (wrong p "the number of arguments is not right"))
-                            (let* ((os (map (lambda (e) (parse-term e sc)) (cdr p)))
+              (let* ((os (map (lambda (e) (parse-term e sc)) (cdr p)))
                      (rs (map (lambda (o) (named (value (type-of-object o sc) o))) os))
                      (type (second b)) (says (cons 'holds (cons (cddr b) os))))
                 (define (unclear)
@@ -253,6 +280,10 @@
 (define shorter
   `((,none Nothing) (,boolean Boolean) (,real Real) (,number Number) ((or int frac) Rational)))
 (define (show t)
+  (let ((w (written t)))
+    (if (shown) (set-car! (shown) (cons (cons w t) (car (shown)))))
+    w))
+(define (written t)
   (cond ((assq t atoms) => second) ((assoc t shorter) => second)
         (else
          (case (car t)
@@ -329,7 +360,6 @@
         (cons boolean 'boolean?) (cons 'int 'exact-integer?) (cons real 'real?)
         (cons number 'number?) (cons 'vector 'vector?) (cons 'procedure 'procedure?)))
 (define (show-fact f)
-
   (define (sides s k)                   ; what is subtracted goes to the other side
     (let ((up (filter (lambda (t) (> (cdr t) 0)) (terms-of s))) (c (constant-of s))
           (down (map (lambda (t) (cons (car t) (- (cdr t))))

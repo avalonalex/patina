@@ -21,7 +21,7 @@
     (,type-syntax (_ y (s l a ...)))
     (,type-record (_ y (x x ...) p f ...) (_ y y p f ...))
     (,type-line-form (_ y t)) (,type-type (_ y) (_ y t) (_ (y p ...)) (_ (y p ...) t))
-    (,type-belief (_ y t)) (,type-lemma (_ y t b z))))
+    (,type-belief (_ y t) (_ y t b z)) (,type-lemma (_ y t b z))))
 (define shape-of (make-macro-record '() '() '... empty-scope))
 (define (well-formed! e form)
   (define (names v)

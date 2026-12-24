@@ -3,7 +3,8 @@
 ;;; A lemma is a procedure that does nothing, and whose type says something about its arguments.
 ;;; Its type line is not checked: it is translated into a statement, and the kernel of (patina
 ;;; proof) says whether the theorem proves that statement.  So what has to be believed here is the
-;;; translation.
+;;; translation.  Both sides have to read the line in the same way.  The checker reads it without
+;;; the names of the program, and here a test can only mention what the lemma takes.
 (define-library (patina typed proof)
   (export statement-of)
   (import (scheme base) (patina typed) (patina proof) (patina proof kernel))
@@ -12,13 +13,14 @@
     (define (statement-of type)
       (define (no why x)
         (error (string-append "typed: this cannot be said in (patina proof), " why) x))
-      (define (term e)
-        (cond ((symbol? e) e) ((and (exact-integer? e) (>= e 0)) e)
-              ((and (list? e) (pair? e) (memq (car e) '(+ *)) (pair? (cdr e)))
-               (let next ((sum (term (cadr e))) (es (cddr e)))
-                 (if (null? es) sum (next (list (car e) sum (term (car es))) (cdr es)))))
-              (else (no "where numbers are 0, 1, 2 ... and there are only + and *:" e))))
       (define (test names)
+        (define (term e)
+          (cond ((memq e names) e) ((and (exact-integer? e) (>= e 0)) e)
+                ((symbol? e) (no "where a test can only mention what the lemma takes:" e))
+                ((and (list? e) (pair? e) (memq (car e) '(+ *)) (pair? (cdr e)))
+                 (let next ((sum (term (cadr e))) (es (cddr e)))
+                   (if (null? es) sum (next (list (car e) sum (term (car es))) (cdr es)))))
+                (else (no "where numbers are 0, 1, 2 ... and there are only + and *:" e))))
         (define some
           (let try ((x 'k))
             (if (memq x names) (try (string->symbol (string-append (symbol->string x) "'"))) x)))
@@ -51,9 +53,11 @@
                (tests (if (and named? (> (length i) 4) (eq? (list-ref i 3) 'where)) (list-tail i 4)
                           '())))
           (cond ((null? (cdr items))
-                 (if (null? tests) (no "a lemma ends with (y : Void where test ...):" i))
+                 (if (or (null? tests) (not (eq? (list-ref i 2) 'Void)))
+                     (no "a lemma ends with (y : Void where test ...):" i))
                  (list 'forall (map (lambda (x) (list x ': 'Nat)) (reverse names))
                        (append '(->) (reverse conditions) (list ((test names) (cons 'and tests))))))
+                ((and named? (memq (car i) names)) (no "two arguments have one name:" (car i)))
                 ((and named? (eq? (list-ref i 2) 'Natural))
                  (let ((names (cons (car i) names)))
                    (next (cdr items) names (append (reverse (map (test names) tests)) conditions))))
@@ -66,5 +70,10 @@
                                           (list (cons (error-object-message e)
                                                       (map vector (error-object-irritants e)))))))
          (declare! 'example (list (statement-of type) theorem))
-         (let ((as (axioms-used (proof-environment) theorem)))
-           (if (memq 'sorry as) (list (list "the proof of" theorem "has a hole: sorry")) #t)))))))
+         ;; Lean's own axioms are in order.  Another one is something that somebody believes.
+         (let next ((as (axioms-used (proof-environment) theorem)))
+           (cond ((null? as) #t)
+                 ((memq (car as) '(propext Quot.sound Classical.choice)) (next (cdr as)))
+                 ((eq? (car as) 'sorry) (list (list "the proof of" theorem "has a hole: sorry")))
+                 (else (list (list "the theorem" theorem "rests on the axiom" (car as))
+                             '("- if you believe it, say so with believe"))))))))))

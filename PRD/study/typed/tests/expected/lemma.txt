@@ -18,3 +18,27 @@ in of-integers
    typed: this cannot be said in (patina proof), where every argument is (x : Natural) or (x : Natural where test ...): (a : Integer)
 refused
 
+in limit
+   nothing with this name is known here; a type can mention the parameters that come before it
+refused
+
+f: in (not-negative n)
+   I cannot see that (<= 0 n)
+   it is not so if (= n -1)
+refused
+
+in small
+   the theorem itself has to prove (-> (a : Natural where (<= a 2)) (a : Natural) (p : Void where (<= a 2)))
+   typed: this cannot be said in (patina proof), two arguments have one name: a
+refused
+
+in one
+   the theorem zero_le has to prove (-> (a : Natural) (r : Integer where (<= 0 a)))
+   typed: this cannot be said in (patina proof), a lemma ends with (y : Void where test ...): (r : Integer where (<= 0 a))
+refused
+
+in equal
+   the theorem all_equal rests on the axiom all_equal
+   - if you believe it, say so with believe
+refused
+

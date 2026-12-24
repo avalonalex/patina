@@ -5,7 +5,7 @@
   (syntax-rules ()
     ((_ (name . parameters) . type) (define name (list 'type 'name)))
     ((_ name . type) (define name (list 'type 'name)))))
-(define-syntax believe (syntax-rules () ((_ name type) (begin))))
+(define-syntax believe (syntax-rules () ((_ name type . by) (begin))))
 (define-syntax define-lemma             ; there is nothing to do: that it can be called says it all
   (syntax-rules () ((_ name type by theorem) (define (name . arguments) (if #f #f)))))
 (define-syntax ann (syntax-rules () ((_ e type) e)))

@@ -8,17 +8,16 @@
 (define-syntax typed
   (syntax-rules (use export)
     ((_ (use x ...) (export name ...) form ...)
-          (begin
+     (begin
        (define-values ()
          (if (accepted? '(form ...) (meanings-in (form ...)) (list (cons 'x x) ...)) (values)
              (error "typed: this program is refused, and was not run")))
        (define-values (name ...)
          (let ()
-           form
-           ...
+           form ...
            (guard-exports '(name ...) (list name ...) (values-named () form ...))))))
     ((_ (use x ...) form ...)
-          (begin
+     (begin
        (define-values ()                ; a definition, since other definitions may follow
          (if (accepted? '(form ...) (meanings-in (form ...)) (list (cons 'x x) ...)) (values)
              (error "typed: this program is refused, and was not run")))
@@ -56,11 +55,10 @@
      (values-named ((cons 'name name) . found) more ...))
     ((_ found (define-type name . type) more ...)
      (values-named ((cons 'name name) . found) more ...))
-        ((_ found (define-lemma name . type) more ...)
+    ((_ found (define-lemma name . type) more ...)
      (values-named ((cons 'name name) . found) more ...))
-    ((_ found (believe name type) more ...)
+    ((_ found (believe name . type) more ...)
      (values-named ((cons 'name (belief-about (lambda () name))) . found) more ...))
-
     ((_ found (define-record-type type (maker . x) test field ...) more ...)
      (values-named ((cons 'maker maker) . found) (define-record-type type #f test field ...)
                    more ...))
@@ -84,7 +82,8 @@
 (define running '())                    ; the scopes of the forms that are being run, the last first
 (define strangers '())                  ; standard names that are something else in this form
 (define (accepted? forms names used)    ; if so, the form is run now, and `remember!` comes later
-  (parameterize ((current-output-port (current-error-port)) (hint-for hint-in-a-form))
+  (parameterize ((current-output-port (current-error-port)) (hint-for hint-in-a-form)
+                 (hidden? (lambda (name) (memq name strangers))))
     (let* ((start (catch (lambda ()
                            (fold use-it (with-names (names-here names) empty-scope) used))
                          (lambda (c) (print-complaint (cons #f c) "") #f)))

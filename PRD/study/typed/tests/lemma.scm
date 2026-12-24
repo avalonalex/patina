@@ -26,9 +26,10 @@
       (exists ((i : Nat)) (= (+ (+ (* r w) c) (Nat.succ i)) (* h w))))
   (by (intro in_h in_w)
       (cases in_h ((intro k ek)
-        (cases in_w ((intro j ej)
-          (exists (+ j (* k w)))
-          (rw (<- ek) add_mul succ_mul add_assoc (rest_of_row c j w (* k w) ej))))))))
+                                 (cases in_w ((intro j ej)
+                                               (exists (+ j (* k w)))
+                                               (rw (<- ek) add_mul succ_mul add_assoc
+                                                   (rest_of_row c j w (* k w) ej))))))))
 
 (typed
   (define-lemma index-in-matrix
@@ -62,3 +63,34 @@
 (try '((define-lemma everything-is-small (-> (a : Natural) (b : Natural) (p : Void where (<= a b)))
                      by wrong)))
 (try '((define-lemma of-integers (-> (a : Integer) (p : Void where (<= a (* a a)))) by wrong)))
+
+;; What a lemma says and what its theorem says are the same.  So a lemma does not see the names of
+;; the program, its arguments have different names, and it gives nothing back.
+(theorem (zero_le (n : Nat)) (exists ((k : Nat)) (= (+ Nat.zero k) n))
+  (by (exists n) (exact (zero_add n))))
+(def limit Nat 5)
+(theorem (upto (n : Nat))
+  (-> (exists ((k : Nat)) (= (+ n k) 5)) (exists ((k : Nat)) (= (+ n k) limit)))
+  (by (intro h) (exact h)))
+(theorem (itself (a b : Nat))
+  (-> (exists ((k : Nat)) (= (+ b k) 2)) (exists ((k : Nat)) (= (+ b k) 2)))
+  (by (intro h) (exact h)))
+(try '((define limit 1)
+       (define-lemma small (-> (a : Natural where (<= a 5)) (p : Void where (<= a limit))) by upto)
+       (: f (-> (n : Natural where (<= n 5)) Integer))
+       (define (f n) (small n) (vector-ref (vector 1 2) n))
+       (f 5)))
+(try '((define-type Natural Integer)
+       (define-lemma not-negative (-> (a : Natural) (p : Void where (<= 0 a))) by zero_le)
+       (: f (-> Integer Integer))
+       (define (f n) (not-negative n) (quotient 5 (+ n 1)))
+       (f -1)))
+(try '((define-lemma small
+                     (-> (a : Natural where (<= a 2)) (a : Natural) (p : Void where (<= a 2)))
+                     by itself)
+       (define (f n) (small 0 n) (vector-ref (vector 'a 'b 'c) n))
+       (f 3)))
+(try '((define-lemma one (-> (a : Natural) (r : Integer where (<= 0 a))) by zero_le)
+       (+ 1 (one 5))))
+(axiom (all_equal (a b : Nat)) (= a b))
+(try '((define-lemma equal (-> (a : Natural) (b : Natural) (p : Void where (= a b))) by all_equal)))

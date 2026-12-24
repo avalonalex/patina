@@ -405,16 +405,16 @@ round 3: l is (Listof Any); last is (U String #f)
         ((not (char=? (car cs) #\~)) (types-in (cdr cs)))
         (else (cons (case (cadr cs) ((#\d) 'Integer) ((#\s) 'Symbol) (else 'Any))
                     (types-in (cddr cs))))))
-(type-rule! 'format
+(type-rule! 'format-type
   (lambda (arguments)
     (if (and (pair? arguments) (string? (car arguments)))
         `(-> String ,@(types-in (string->list (car arguments))) String)
         '(-> String String))))
 (says "\"tea\" has to be Symbol"
-  (believe format (-> String Any * String))
+  (believe format (-> String Any * String) by format-type)
   (format "~d cups of ~s" 3 "tea"))
 ;; 2. If n is not a constant, any of them can be the answer.
-(type-rule! 'pick
+(type-rule! 'pick-type
   (lambda (arguments)
     (let* ((n (car arguments)) (xs (cdr arguments)) (any (map (lambda (x) 'Any) xs)))
       (if (and (exact-integer? n) (< -1 n (length xs)))
@@ -422,11 +422,11 @@ round 3: l is (Listof Any); last is (U String #f)
           `(-> (n : Integer where (<= 0 n) (< n ,(length xs))) ,@any (U ,@xs))))))
 (define (pick n . xs) (list-ref xs n))
 (typed
-  (believe pick (-> Integer Any * Any))
+  (believe pick (-> Integer Any * Any) by pick-type)
   (define size-of-the-text (string-length (pick 1 'a "text" 3))))
 (is "13.2" size-of-the-text 4)
 (says "I cannot see that (<= 0 n)"
-  (believe pick (-> Integer Any * Any))
+  (believe pick (-> Integer Any * Any) by pick-type)
   (: one-of-them (-> Integer (U Symbol String)))
   (define (one-of-them n) (pick n 'a "text")))
 

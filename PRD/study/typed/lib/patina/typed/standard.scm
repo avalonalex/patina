@@ -7,8 +7,8 @@
 ;;; `prefix`, under another one; and (name) for everything else.  On some systems a name that means
 ;;; nothing at all fits its literal as well; so the thunk uses the name, and fails if it is nothing.
 (define-syntax meanings-in
-  (syntax-rules (quote : define-type believe)
-    ((_ (quote x)) '()) ((_ (: . x)) '()) ((_ (define-type . x)) '()) ((_ (believe . x)) '())
+  (syntax-rules (quote)
+    ((_ (quote x)) '())
     ((_ (part ...)) (append (meanings-in part) ...))
     ((_ (part . rest)) (append (meanings-in part) (meanings-in rest)))
     ((_ x) (base-word x x))))

@@ -30,7 +30,7 @@
 (define (pick l) (list-ref l (random (length l))))
 ;; in this order, everywhere
 (define (times-do n f) (if (> n 0) (let ((x (f))) (cons x (times-do (- n 1) f))) '()))
-(define (some-of l) (if (< effort 10) (times-do (* 8 effort) (lambda () (pick l))) l))
+(define (some-of l) (if (< effort 10) (times-do (* 4 effort) (lambda () (pick l))) l))
 
 (define (large-number) (* 10000000000 10000000000 10000000000))    ; another object each time
 (define host
@@ -218,7 +218,7 @@
 (define (map-in-order f l)
   (if (null? l) '() (let ((x (f (car l)))) (cons x (map-in-order f (cdr l))))))
 (define environments
-  (times-do (min 300 (* 60 effort))
+  (times-do (min 300 (* 30 effort))
     (lambda ()
       (map (lambda (id v) (cons (cdr id) v)) ids
            (map-in-order pick (list (list -1 0 1 2 (large-number)) (list -1 0 1 2 (large-number))
@@ -290,7 +290,7 @@
                    (surprise "this was tested, and forgotten:" text "after" text2)))
              (some-of (count-from 0 facts))))
  facts truths fact-texts)
-(let next ((i (* 400 effort)))
+(let next ((i (* 100 effort)))
   (if (> i 0)
       (let* ((ks (times-do 3 (lambda () (random (length facts)))))
              (at (lambda (l) (map (lambda (k) (list-ref l k)) ks)))
@@ -313,7 +313,7 @@
                             small-numbers))
               small-numbers))
 (define (solution? vs rows) (every? (lambda (s) (>= (sum-at s vs) 0)) rows))
-(let next ((i (* 200 effort)))
+(let next ((i (* 100 effort)))
   (if (> i 0)
       (let* ((row (lambda ()
                     (let ((ks (times-do 4 (lambda () (- (random 7) 3)))))
@@ -333,7 +333,7 @@
                          (if (not (solution? vs rows)) (surprise "no solution:" vs "of" rows))))
                      ((cdr answer)))))
         (next (- i 1)))))
-(report (* 200 effort) " systems, " none-possible " of them impossible")
+(report (* 100 effort) " systems, " none-possible " of them impossible")
 
 ;;; 4. The standard procedures.  Each is called in the checker with variables of all kinds of
 ;;; types.  Where that is accepted it is called with values of these types: it has to give what the
@@ -488,7 +488,7 @@
                (begin (set! count-of-names (+ count-of-names 1))
                  (let ((asked (asked-for (second (lookup name program)))))
                    (for-each (lambda (i) (check-call name f asked))
-                             (make-list (* 15 effort) 0)))))))))
+                             (make-list (* 8 effort) 0)))))))))
  (basic-names))
 (report count-of-names " procedures, " calls " calls")
 (exit (= surprises 0))

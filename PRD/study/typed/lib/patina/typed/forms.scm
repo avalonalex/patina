@@ -306,15 +306,13 @@
         (eval (list 'cond-expand (list (list 'library name) #t) '(else #f))
               (environment '(scheme base)))))
   (define (holds? r)
-
     (cond ((symbol? r) (or (eq? r 'else) (and (memq r (features)) #t)))
           ((eq? (car r) 'library) (library? (second r)))
           ((eq? (car r) 'and) (every? holds? (cdr r))) ((eq? (car r) 'or) (any? holds? (cdr r)))
           (else (not (holds? (second r))))))
   (let ((c (find? (lambda (c) (holds? (strip (car c)))) (cdr e)))) (if c (cdr c) '())))
 (define (type-cond-expand e sc want)
-    (let ((forms (chosen-clause e)))
-
+  (let ((forms (chosen-clause e)))
     (if (null? forms) (void-result e sc want) (sequence forms sc want))))
 (define (type-form e sc want)           ; (typed form ...) inside a file that is checked
   (let ((forms (without-exports (cdr e))))

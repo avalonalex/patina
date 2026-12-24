@@ -337,10 +337,9 @@
       (cond ((null? takes) 'T)
             ((eq? (car takes) 'car) (list 'Pairof (argument (cdr takes) (cdr names)) (car names)))
             (else (list 'Pairof (car names) (argument (cdr takes) (cdr names))))))
-        (define others (map (lambda (take name) name) takes '(A B C D)))
+    (define others (map (lambda (take name) name) takes '(A B C D)))
     (rule name (apply path-rule takes)
           `(All (T ,@others) (-> ,(argument (reverse takes) others) T))))
-
   (define (form name f) (cons name (cons 'special f)))
   (define numeric
     '(case-> (-> Integer * Integer) (-> Rational * Rational) (-> Float * Float) (-> Real * Real)

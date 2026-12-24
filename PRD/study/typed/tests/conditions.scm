@@ -157,4 +157,16 @@
 (refused a-part-that-comes-too-early
   (: f (-> (x : Any where (number? (car x)) (pair? x)) Number))
   (define (f x) (car x)))
+;; A test in a type means what it means in the program.  If a word of it is something else there,
+;; there is no such type.
+(strict own-vector-length
+  (define (vector-length v) 1)
+  (: at (-> (v : (Vectorof Integer)) (i : Natural where (< i (vector-length v))) Integer))
+  (define (at v i) (vector-ref v i))
+  (at (vector 1 2) 0))
+(strict a-parameter-called-<
+  (: at (-> (< : (-> Integer Integer Boolean)) (v : (Vectorof Integer))
+            (i : Natural where (< i (vector-length v))) Integer))
+  (define (at < v i) (vector-ref v i))
+  (at > (vector 1 2) 0))
 (finish)

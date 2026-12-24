@@ -20,15 +20,13 @@
 (define (library-in set)                ; the one that an import set is about
   (if (and (pair? (cdr set)) (pair? (second set))) (library-in (second set)) set))
 (define (import-all sets note)
-
   (let ((basics (basic-names)))
     (define (import set)                ; ((name . entry) ...)
       (define (inner) (import (second set)))
-            (define (must-have x names)
+      (define (must-have x names)
         (or (assq x names)
             (if (equal? (library-in set) '(srfi 151)) (list x)       ; we know only a part of it
                 (wrong set (list x "is not exported there")))))
-
       (if (and (pair? set) (pair? (cdr set)) (pair? (second set)))
           (case (car set)
             ((only) (let ((names (inner)))
@@ -60,9 +58,8 @@
                                         (cdr standard)))
                   (else (note set) #f)))))
     (define facts empty-scope)
-        (let ((names (append-map (lambda (set) (or (import set) '())) sets)))
+    (let ((names (append-map (lambda (set) (or (import set) '())) sets)))
       (with-names (append (filter (lambda (b) (pair? (cdr b))) names) built-in-types) facts))))
-
 
 (define (hint-in-a-file x)
   (let ((home (home-of x)))
@@ -116,7 +113,7 @@
                            (import-all (if (null? beside) imports (cons '(patina typed) imports))
                                        (lambda (l) (set! unknown (cons l unknown)))))
                          (lambda (c) (complain-about (list (cons #f c))) #f))))
-            (if (not start) (begin (verdict name 1) (newline) #f)
+      (if (not start) (begin (verdict name 1) (newline) #f)
            (let* ((o (check-in start (scope-names start)
                                (append (append-map read-source beside) forms)))
                   (sc (outcome-scope o)) (complaints (outcome-complaints o)) (missing '()))
@@ -146,12 +143,11 @@
                            (newline))
                          (reverse missing))
                (summary name o unknown (+ (length complaints) (length missing))))))))
-    (define (verdict name wrong)
+  (define (verdict name wrong)
     (display file) (if name (begin (display " ") (write name)))
     (display (if (= wrong 0) ": accepted" ": refused, "))
     (if (> wrong 0) (begin (display wrong) (display (if (= wrong 1) " complaint" " complaints")))))
   (define (summary name o unknown wrong)
-
     (let* ((ps (outcome-procedures o)) (unread (not-read o))
            (lines (length (filter procedure-type ps)))
            (at-calls (- (length ps) lines (length unread))) (notes '()))
@@ -163,8 +159,7 @@
       (count (length unread) "not read" "not read")
       (count (outcome-believed o) "believed" "believed")
       (count (length (outcome-trusted o)) "trusted" "trusted")
-            (verdict name wrong)
-
+      (verdict name wrong)
       (for-each (lambda (n) (display "; ") (display n)) (reverse notes)) (newline)
       (if (pair? unread)
           (begin
@@ -190,21 +185,19 @@
               ((include-library-declarations)
                (gather (append (included (cdr d)) rest) imports exports forms))
               ((cond-expand)
-                              (gather (append (chosen-clause d) rest) imports exports forms))
-
+               (gather (append (chosen-clause d) rest) imports exports forms))
               (else (error "this is not a library declaration" d)))))))
-    (parameterize ((hint-for hint-in-a-file)
+  (parameterize ((hint-for hint-in-a-file)
                  (in-this-file?
                   (lambda (name) (any? (lambda (l) (equal? name (library-name l))) checked))))
-
-  (let next ((forms (read-source file)) (imports '()) (program '()) (fine? #t))
-    (cond ((null? forms) (if (and (null? imports) (null? program)) fine?
-                             (and (check #f imports '() (reverse program)) fine?)))
-          ((and (pair? (car forms)) (eq? (caar forms) 'define-library))
-           (let ((ok? (check-library (car forms))))
-             (next (cdr forms) imports program (and ok? fine?))))
-          ((and (null? program) (pair? (car forms)) (eq? (caar forms) 'import))
-           (next (cdr forms) (append imports (cdar forms)) program fine?))
-          ((and (pair? (car forms)) (eq? (caar forms) 'include))
-           (next (append (included (cdar forms)) (cdr forms)) imports program fine?))
-          (else (next (cdr forms) imports (cons (car forms) program) fine?))))))
+    (let next ((forms (read-source file)) (imports '()) (program '()) (fine? #t))
+      (cond ((null? forms) (if (and (null? imports) (null? program)) fine?
+                               (and (check #f imports '() (reverse program)) fine?)))
+            ((and (pair? (car forms)) (eq? (caar forms) 'define-library))
+             (let ((ok? (check-library (car forms))))
+               (next (cdr forms) imports program (and ok? fine?))))
+            ((and (null? program) (pair? (car forms)) (eq? (caar forms) 'import))
+             (next (cdr forms) (append imports (cdar forms)) program fine?))
+            ((and (pair? (car forms)) (eq? (caar forms) 'include))
+             (next (append (included (cdar forms)) (cdr forms)) imports program fine?))
+            (else (next (cdr forms) imports (cons (car forms) program) fine?))))))
