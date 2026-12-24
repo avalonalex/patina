@@ -1088,10 +1088,10 @@ after five million, which takes about seven seconds on Patina's VM and 75 on its
 fewer. Giving up is an error like the others, and says nothing about the truth. Lean's kernel has such a limit too: the
 message is `(kernel) deterministic timeout`. It is easy to forget a place where steps have to be counted. Ours did not
 count its walks over universe levels, until somebody wrote forty short definitions, each at a level that holds the one
-before it twice. Nor did it count its search for the new type in a constructor's fields, which was found by reading, long
-after all tests had passed ([#1240](https://github.com/avalonalex/patina/issues/1240)). And then one step turned out to
-be as long as you like: a function with 1,000 arguments was taken apart and put together again for the price of one. With
-2,000 arguments, `gave up` was still not there after 100 seconds
+before it twice. Nor did it count its search for the new type in a constructor's fields, which was found by reading,
+long after all tests had passed ([#1240](https://github.com/avalonalex/patina/issues/1240)). And then one step turned
+out to be as long as you like: a function with 1,000 arguments was taken apart and put together again for the price of
+one. With 2,000 arguments, `gave up` was still not there after 100 seconds
 ([#1244](https://github.com/avalonalex/patina/issues/1244)). A step is now one place in a term or one element of a list.
 
 **What you read.** A name helps only the reader, so the kernel took any value for the name of a variable. Then somebody
@@ -1131,11 +1131,11 @@ somebody had taken it out, no test would have told us.
 
 Now the script makes 3,810 mistakes, and no test notices 198 of them. We have read these one by one, and
 [`harmless.json`](../../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the
-point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could be
-found, because they did harm: with one, the kernel compared two large types without counting its steps, and might never
-have come back; with another it refused types that are right. So the tests got more rows. Now they find each single slip
-that anybody could name. What they cannot find is a rule that was misunderstood from the start, for
-then the tests are wrong as well. For that one needs another judge ([chapter 20](#20-how-it-is-tested)).
+point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could
+be found, because they did harm: with one, the kernel compared two large types without counting its steps, and might
+never have come back; with another it refused types that are right. So the tests got more rows. Now they find each
+single slip that anybody could name. What they cannot find is a rule that was misunderstood from the start, for then the
+tests are wrong as well. For that one needs another judge ([chapter 20](#20-how-it-is-tested)).
 
 Nor can they find what nobody thought of. So before the rest was built on the kernel, somebody who had not written it
 got the task to break it. They tried lists that change, error handlers that return, variables numbered 1/2 and types

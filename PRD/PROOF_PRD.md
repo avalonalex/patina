@@ -215,7 +215,8 @@ has in another form.
 
 <a id="e1"></a>**E1. What you may leave out.** Proofs that one would want to write: implicit arguments, `match`,
 recursion, the commands, and a prelude. None of it has to be right, because the kernel checks what comes out.
-**Done:** `(patina proof)` and `(patina proof elab)`. Every chapter of the course but the three with tactics runs on them.
+**Done:** `(patina proof)` and `(patina proof elab)`. Every chapter of the course runs on them, but for the three with
+tactics.
 
 <a id="t1"></a>**T1. Tactics.** The part of Lean that people see. A tactic is a Scheme procedure, so a user can write
 one.
