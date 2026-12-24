@@ -9,7 +9,8 @@
   (define (linked x o t)                ; that x is the value of type t that o names, as far as sums can say it
     (define (sizes which) (same (part-of which x) (part-of which o)))
     (cond ((not o) yes)
-          ((and (tagged? x 'values) (tagged? o 'values)) (conj* (map (lambda (x o t) (conj (list 'is x t) (linked x o t))) (cdr x) (cdr o) (cdr t))))
+          ((and (tagged? x 'values) (tagged? o 'values))
+           (disj* (map (lambda (m) (conj* (map (lambda (x o t) (conj* (list (list 'is x t) (list 'is o t) (linked x o t)))) (cdr x) (cdr o) (cdr m)))) (parts t))))
           ((fits? t 'int) (same x o)) ((fits? t any-list) (sizes 'length)) ((fits? t 'vector) (sizes 'vector-length))
           ((fits? t 'string) (sizes 'string-length)) ((fits? t 'bytes) (sizes 'bytevector-length)) (else yes)))
   (cond ((or (equal? when-b no) (never? b)) (also a when-a))
@@ -19,7 +20,7 @@
                 (fa (conj when-a (result-after a))) (fb (conj when-b (result-after b)))
                 (then (disj (conj fa (result-then a)) (conj fb (result-then b)))) (else (disj (conj fa (result-else a)) (conj fb (result-else b)))))
            (if (and oa (equal? oa ob)) (make-result t then else oa (disj fa fb))
-               (let ((x (if (tagged? t 'many) (cons 'values (map (lambda (t) (fresh #f)) (cdr t))) (fresh #f))))
+               (let ((x (fresh-for t)))
                  (make-result t then else x (conj (list 'is x t) (disj (conj fa (linked x oa (result-type a))) (conj fb (linked x ob (result-type b))))))))))))
 (define (void-result e sc want) (accept e (value 'void) sc want))
 (define (type-if e sc want)

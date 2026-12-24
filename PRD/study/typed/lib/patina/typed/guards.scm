@@ -97,8 +97,10 @@
     (define clauses
       (map (lambda (f)
              (define (guards t) (guard-for t (not in?)))
+             (define several (and (how-many (fn-result f)) (parts (fn-result f))))   ; several values, and all that they can be
              (list f (map (lambda (p) (guards (second p))) (fn-params f)) (and (fn-rest f) (guards (fn-rest f)))
-                   (if (tagged? (fn-result f) 'many) (map go (cdr (fn-result f))) (list (go (fn-result f))))))
+                   (if several (apply map (lambda ts (go (join* ts))) (map cdr several)) (list (go (fn-result f))))
+                   (and in? several (pair? (cdr several)) (map (lambda (m) (map go (cdr m))) several))))
            arrows))
     (define (fits? c xs env)
       (let next ((ps (fn-params (car c))) (gs (second c)) (xs xs) (env env))
@@ -125,9 +127,10 @@
               (apply f xs)              ; still a tail call
               (call-with-values (lambda () (apply f xs))
                 (lambda rs
-                  (let ((ts (if (tagged? t 'many) (cdr t) (list t))))
+                  (let ((ts (if (how-many t) (apply map (lambda ts (join* ts)) (map cdr (parts t))) (list t))) (together (list-ref c 4)))
                     (if (not (= (length rs) (length gs))) (error (words "typed: " who* " has to be " (length gs) " values, and there are") (length rs)))
                     (if in? (for-each (lambda (g t r) (tested g t r env who*)) gs ts rs))
+                    (if (and together (not (any? (lambda (gs) (every? (lambda (g r) ((car g) r env)) gs rs)) together))) (error (words "typed: " who* " has to be " (show t) ", and it is") rs))
                     (if (and test (not (true? ((if (car rs) first second) test) env))) (error (words "typed: " who " gives a wrong answer:") (car rs)))
                     (apply values (map (lambda (g r) (pass g r env who*)) gs rs))))))))
       (if (null? (cdr clauses)) (lambda xs (call (car clauses) xs))

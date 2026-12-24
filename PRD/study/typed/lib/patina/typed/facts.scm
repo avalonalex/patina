@@ -17,8 +17,9 @@
 (define (with-choices cs sc) (make-scope (scope-names sc) (scope-types sc) (scope-sums sc) cs (scope-said sc)))
 (define (with-said f sc) (make-scope (scope-names sc) (scope-types sc) (scope-sums sc) (scope-choices sc) (cons f (scope-said sc))))
 (define (both-scopes names a b)         ; everything that one of the two knows
-  (make-scope names (append (scope-types a) (scope-types b)) (append (scope-sums a) (scope-sums b))
-              (append (scope-choices a) (scope-choices b)) (append (scope-said a) (scope-said b))))
+  (define (together part)               ; most of it they have in common, and once is enough
+    (let ((l (part a))) (append l (filter (lambda (x) (not (memq x l))) (part b)))))
+  (make-scope names (together scope-types) (together scope-sums) (together scope-choices) (together scope-said)))
 
 ;;; The type of an object.
 (define (type-of o sc)
@@ -95,7 +96,9 @@
                        (else (with-choices (cons (cons 'or left) (scope-choices sc)) sc)))))
          ((is) (let ((o (second f)) (t (third f)))
                  (cond ((tagged? t 'such) (assume (such-fact-of t o) (assume (list 'is o (such-type t)) sc)))
-                       ((tagged? o 'values) (if (and (tagged? t 'many) (= (length o) (length t))) (fold (lambda (o t sc) (assume (list 'is o t) sc)) sc (cdr o) (cdr t)) sc))
+                       ((tagged? o 'values)
+                        (if (not (eqv? (how-many t) (length (cdr o)))) sc
+                            (assume (disj* (map (lambda (m) (conj* (map (lambda (o t) (list 'is o t)) (cdr o) (cdr m)))) (parts t))) sc)))
                        (else (narrow o (lambda (u) (meet u t)) sc)))))
          ((isnt) (if (tagged? (second f) 'values) sc (narrow (second f) (lambda (u) (minus u (third f))) sc)))
          ((ge) (let ((s (second f))) (if (null? (terms-of s)) (and (>= (constant-of s) 0) sc) (with-sum s sc))))

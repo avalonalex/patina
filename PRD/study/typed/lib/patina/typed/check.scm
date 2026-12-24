@@ -61,9 +61,11 @@
 (define (answer then else) (make-result boolean then else #f yes))      ; of a test
 (define never (make-result none no no #f no))                           ; of what does not return
 (define (never? r) (none? (result-type r)))
+(define (fresh-for t)                   ; a new object for a value of this type, or for several
+  (if (how-many t) (cons 'values (map (lambda (t) (fresh #f)) (cdar (parts t)))) (fresh #f)))
 (define (named r)                       ; the same, with an object
   (if (or (result-object r) (never? r)) r
-      (let* ((t (result-type r)) (then (result-then r)) (else (result-else r)) (x (if (tagged? t 'many) (cons 'values (map (lambda (t) (fresh #f)) (cdr t))) (fresh #f))))
+      (let* ((t (result-type r)) (then (result-then r)) (else (result-else r)) (x (fresh-for t)))
         (if (or (equal? then no) (equal? else no)) (make-result t then else x (conj (list 'is x t) (result-after r)))
             (make-result t (conj (list 'isnt x 'false) then) (conj (list 'is x 'false) else) x (conj (list 'is x t) (result-after r)))))))
 (define (still r sc)                    ; r again, where more is known of it
@@ -80,7 +82,12 @@
 (define (learn* rs sc) (fold learn sc rs))
 (define (afters rs) (conj* (map result-after rs)))
 (define (type-now r sc)                 ; the type of a value, with all that was learned since
-  (let ((o (result-object r))) (if (or (not o) (sum? o) (not sc)) (result-type r) (type-of o sc))))
+  (let ((o (result-object r)) (t (result-type r)))
+    (define (possible m)                ; of several values that go together, one possibility
+      (let ((ts (map (lambda (o t) (meet (type-of o sc) t)) (cdr o) (cdr m)))) (if (any? none? ts) none (cons 'many ts))))
+    (cond ((or (not o) (sum? o) (not sc)) t)
+          ((and (tagged? o 'values) (eqv? (how-many t) (length (cdr o)))) (join* (map possible (parts t))))
+          (else (type-of o sc)))))
 
 ;;; type-it: the result of the expression e in the scope sc; if want is a type, the value must have it.
 ;;; A scope of #f is a place that is never reached: nothing is wrong there.
@@ -124,7 +131,7 @@
   (let ((gap (first-gap f sc)))
     (if (not (memq (car gap) '(ge zero or))) (complain e (list "I cannot see that" (show-fact gap)))
         (let* ((sums (sums-of gap)) (near (filter (lambda (s) (not (member s sums))) (related sums sc)))
-               (example (any? (lambda (case) (let ((a (solve (append case near)))) (and (eq? (car a) 'yes) (second a)))) (cases-of (opposite gap))))
+               (example (any? (lambda (case) (let ((a (solve (append case near)))) (and (eq? (car a) 'yes) (any? (lambda (example) example) ((cdr a)))))) (cases-of (opposite gap))))
                (objects (fold (lambda (s os) (fold (lambda (t os) (if (member (car t) os) os (cons (car t) os))) os (terms-of s))) '() sums)))
           (complain e (list "I cannot see that" (show-fact gap))
             (if example (cons "it is not so if" (separated "and" (map (lambda (o) (list '= (show-object o) (let ((b (assoc o example))) (if b (cdr b) 0)))) (reverse objects))))
@@ -166,7 +173,6 @@
 (define (each-value r sc)               ; the results that r stands for: several, if it is made with `values`
   (let ((o (result-object r)) (t (type-now r sc)))
     (cond ((tagged? o 'values) (map (lambda (o) (result-named o sc)) (cdr o)))
-          ((tagged? t 'many) (map (lambda (t) (named (value t))) (cdr t)))
           (else (list (still (named r) sc))))))
 (define (constant-result d)
   (let ((o (literal d)) (t (type-of-datum d)))
@@ -259,12 +265,14 @@
 ;;; A type that has to hold for many values, made from the types of some.  What is only true of one of
 ;;; them goes; and a list that grows is a list of any length.
 (define (widen old new limit e)
-  (let* ((new (or (close (general-list (widened new)) limit) (wrong e "the type of this mentions something that is not known outside; say its type with ann")))
+  (let* ((new (or (close (in-each general-list (widened new)) limit) (wrong e "the type of this mentions something that is not known outside; say its type with ann")))
          (t (join old new)))
-    (if (equal? t old) old (general-list t))))
+    (if (equal? t old) old (in-each general-list t))))
+(define (in-each f t)                   ; f of the type t, or of each of several values
+  (if (several? t) (join* (map (lambda (m) (cons 'many (map f (cdr m)))) (parts t))) (f t)))
 (define (widened t)
   (cond ((tagged? t 'such) (if (equal? (such-fact t) (list 'ge (->sum (such-name t)))) t (widened (such-type t))))
-        ((tagged? t 'text) 'string) ((tagged? t 'or) (join* (map widened (cdr t)))) (else t)))
+        ((tagged? t 'text) 'string) ((tagged? t 'many) (cons 'many (map widened (cdr t)))) ((tagged? t 'or) (join* (map widened (cdr t)))) (else t)))
 (define (general-list t)                ; () or (x . ()) or (y . (x . ())) ... is a list
   (let* ((ms (parts t)) (lists (filter (lambda (m) (or (eq? m 'null) (list-type? m) (and (tagged? m 'pair) (fits? m any-list)))) ms)))
     (define (element t)

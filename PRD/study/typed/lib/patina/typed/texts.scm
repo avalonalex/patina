@@ -95,6 +95,13 @@
                            (bind (flatten (text-formals text)) rs (text-forms text) (inside text sc) (lambda (sc) ((text-run text) sc want)))))))))
           ((and want (attempt (lambda () (read (lambda () (in-rounds key text rs e sc want)))))))
           (else (read (lambda () (in-rounds key text rs e sc #f)))))))
+(define natural (let ((n (fresh 'n))) (list 'such n 'int (list 'ge (->sum n)))))
+(define (with-naturals r sc)            ; the type of r; where several values come at once, one that is not negative says so
+  (let ((t (type-now r sc)) (o (result-object r)))
+    (define (each m)
+      (let ((sc (assume (list 'is o m) sc)))
+        (cons 'many (map (lambda (o t) (if (and (eq? t 'int) (prove (list 'ge (->sum o)) sc)) natural t)) (cdr o) (cdr m)))))
+    (if (and (tagged? o 'values) (how-many t)) (join* (map each (parts t))) t)))
 (define (gather rs formals e)           ; the arguments of a rest parameter become one list
   (cond ((and (null? rs) (null? formals)) '())
         ((and (pair? rs) (pair? formals)) (cons (car rs) (gather (cdr rs) (cdr formals) e)))
@@ -118,7 +125,7 @@
              (inner (fold assume inner (round-facts round)))
              (r (named ((text-run text) inner want))) (after (learn r inner)))
         (if after
-            (let ((out (widen (round-out round) (type-now r after) limit e)) (first? (none? (round-out round))))
+            (let ((out (widen (round-out round) (with-naturals r after) limit e)) (first? (none? (round-out round))))
               (define same
                 (let ((o (result-object r)) (old (round-same round)))
                   (and o old (every? (lambda (id) (<= id limit)) (variables-of o)) (or (eq? old 'unknown) (equal? o old)) o)))

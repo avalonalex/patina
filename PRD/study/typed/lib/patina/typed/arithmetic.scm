@@ -60,19 +60,19 @@
   (and s (null? (terms-of s)) (< (constant-of s) 0)))
 
 ;;; Can all facts be true at once?  The answer is (no . proof), with a proof of something absurd;
-;;; (yes example ...), where an example is ((object . integer) ...); or (unknown).  The method is from
-;;; 1826: choose an unknown, add every fact that bounds it from below to every fact that bounds it from
-;;; above, and go on without it.  A row is a pair (sum . proof).
+;;; (yes . examples), where examples is a procedure that looks for some, each ((object . integer) ...);
+;;; or (unknown).  The method is from 1826: choose an unknown, add every fact that bounds it from below to
+;;; every fact that bounds it from above, and go on without it.  A row is a pair (sum . proof).
 (define row-limit 600)
 (define (solve facts) (solve-rows (map (lambda (s) (cons s (list 'known s))) facts)))
 (define (solve-rows rows)
   (let* ((rows (tidy (map rounded rows))) (wrong (find? (lambda (r) (absurd? (car r))) rows)))
     (cond (wrong (cons 'no (cdr wrong)))
-          ((null? rows) '(yes ()))
+          ((null? rows) (cons 'yes (lambda () '(()))))
           ((> (length rows) row-limit) '(unknown))
           (else
            (let* ((o (cheapest rows)) (answer (solve-rows (without o rows))))
-             (if (eq? (car answer) 'yes) (with-value-for o rows (cdr answer)) answer))))))
+             (if (eq? (car answer) 'yes) (cons 'yes (lambda () (with-value-for o rows ((cdr answer))))) answer))))))
 (define (rounded r)
   (let ((d (fold (lambda (t d) (gcd (cdr t) d)) 0 (terms-of (car r)))))
     (if (<= d 1) r
@@ -101,11 +101,17 @@
                   (bounds o rows -1)))
            (bounds o rows 1))))
 (define (cheapest rows)                 ; the unknown whose departure makes the fewest new rows
-  (define (cost o) (let ((n (length (bounds o rows 1))) (m (length (bounds o rows -1)))) (- (* n m) n m)))
-  (let loop ((os (fold (lambda (r os) (fold (lambda (t os) (if (member (car t) os) os (cons (car t) os))) os (terms-of (car r)))) '() rows))
+  (define (counted o k cs)              ; cs: ((unknown lows highs) ...)
+    (cond ((null? cs) (list (if (> k 0) (list o 1 0) (list o 0 1))))
+          ((equal? o (caar cs))
+           (let ((n (second (car cs))) (m (third (car cs)))) (cons (if (> k 0) (list o (+ n 1) m) (list o n (+ m 1))) (cdr cs))))
+          (else (cons (car cs) (counted o k (cdr cs))))))
+  (define (cost c) (let ((n (second c)) (m (third c))) (- (* n m) n m)))
+  (let loop ((cs (fold (lambda (r cs) (fold (lambda (t cs) (counted (car t) (cdr t) cs)) cs (terms-of (car r)))) '() rows))
              (best #f) (low #f))
-    (if (null? os) best
-        (let ((c (cost (car os)))) (if (or (not best) (< c low)) (loop (cdr os) (car os) c) (loop (cdr os) best low))))))
+    (cond ((null? cs) best)
+          ((or (not best) (< (cost (car cs)) low)) (loop (cdr cs) (caar cs) (cost (car cs))))
+          (else (loop (cdr cs) best low)))))
 (define example-limit 12)
 (define (with-value-for o rows examples)        ; each example, with integers for o near 0 that all rows allow
   (define (extend example)
@@ -118,8 +124,7 @@
            (filter (lambda (n) (and (or (not low) (<= low n)) (or (not high) (<= n high))))
                    (list start (+ start 1) (- start 1) (+ start 2) (- start 2))))))
   (let loop ((examples examples) (out '()))
-    (cond ((and (null? examples) (null? out)) '(unknown))
-          ((or (null? examples) (>= (length out) example-limit)) (cons 'yes out))
+    (cond ((or (null? examples) (>= (length out) example-limit)) out)
           (else (loop (cdr examples) (append out (extend (car examples))))))))
 (define (ceiling-quotient a b) (- (floor-quotient (- a) b)))
 (define (without-term o s) (cons 'sum (cons (constant-of s) (filter (lambda (t) (not (equal? o (car t)))) (terms-of s)))))

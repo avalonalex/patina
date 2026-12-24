@@ -96,14 +96,24 @@
 
 ;;; Unions.  Only what is plainly inside another member is left out.
 (define (join a b)
-  (if (and (tagged? a 'many) (tagged? b 'many) (= (length a) (length b))) (cons 'many (map join (cdr a) (cdr b))) (join-types a b)))
+  (if (and (several? a) (several? b)) (join* (fold add-values (parts a) (parts b)) join-types) (join-types a b)))
+;; Several values at once: (many A B) and (many C D) become (many (join A C) (join B D)), but for one case.
+;; Where a value of the one is #f and in the other cannot be, a test tells the two apart, and both stay.
+(define (several? t) (and (pair? (parts t)) (every? (lambda (m) (tagged? m 'many)) (parts t))))
+(define (how-many t)                    ; values there are, if that is always the same number; or #f
+  (and (several? t) (let ((n (length (cdar (parts t))))) (and (every? (lambda (m) (= n (length (cdr m)))) (parts t)) n))))
+(define (add-values m ms)
+  (define (never-false? t) (none? (meet t 'false)))
+  (define (told-apart? m u) (any? (lambda (a b) (or (and (eq? a 'false) (never-false? b)) (and (eq? b 'false) (never-false? a)))) (cdr m) (cdr u)))
+  (let ((u (find? (lambda (u) (and (= (length u) (length m)) (not (told-apart? m u)))) ms)))
+    (if u (map (lambda (x) (if (eq? x u) (cons 'many (map join (cdr u) (cdr m))) x)) ms) (append ms (list m)))))
 (define (join-types a b)
   (define (inside? t l) (any? (lambda (u) (plainly-inside? t u)) l))
   (let loop ((ts (append (parts a) (parts b))) (out '()))
     (cond ((null? ts) (if (and (pair? out) (null? (cdr out))) (car out) (cons 'or (reverse out))))
           ((or (inside? (car ts) out) (inside? (car ts) (cdr ts))) (loop (cdr ts) out))
           (else (loop (cdr ts) (cons (car ts) out))))))
-(define (join* ts) (fold (lambda (t u) (join u t)) none ts))
+(define (join* ts . how) (let ((join (if (pair? how) (car how) join))) (fold (lambda (t u) (join u t)) none ts)))
 (define (parts t) (if (tagged? t 'or) (cdr t) (list t)))
 (define (plainly-inside? t u)
   (or (eq? u 'any) (equal? t u)
