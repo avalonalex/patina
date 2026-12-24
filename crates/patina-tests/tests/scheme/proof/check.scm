@@ -1,16 +1,14 @@
-;; The checker of `(patina proof)`: declarations it must accept, declarations it
-;; must refuse, and five proofs of `False` that must not get through.
-;;
-;; Everything here is written out in full, with nothing left to guess.  There are
-;; no data types yet (#1222), so numbers, equality and the rest are axioms: they
-;; have the right types, and nothing computes with them.
+;; The checker of `(patina proof)`: declarations it must accept and declarations it
+;; must refuse, written out in full, with nothing left to guess.  What needs
+;; quotients comes with #1223.
 ;;
 ;; A kernel can go wrong in two ways.  It can refuse what is right, which somebody
 ;; notices sooner or later.  Or it can accept what is wrong, which nobody notices.
 ;; So every declaration in the second list was written to be accepted by a kernel
 ;; with one particular mistake in it, and says which.  The reason for each refusal
 ;; is compared as well: a crash inside the kernel is a refusal too, but not one
-;; that anybody meant.
+;; that anybody meant.  What gets through a kernel without one of its guards is in
+;; paradox.scm.
 
 (import (scheme base) (scheme cxr) (patina proof kernel) (patina proof core) (srfi 64))
 
@@ -37,24 +35,14 @@
 (theorem AND-swap () (forall ((p Prop) (q Prop)) (-> (AND p q) (AND q p)))
   (fun ((p Prop) (q Prop) (h (AND p q)) (r Prop) (k (-> q p r)))
     (h r (fun ((x p) (y q)) (k y x)))))
-(axiom True () Prop)
-(axiom True.intro () True)
-(axiom False () Prop)
-(axiom False.rec (u) (forall ((motive (-> False (Sort u))) (t False)) (motive t)))
+(inductive True () 0 Prop (True.intro True))
+(inductive False () 0 Prop)
 (def Not () (-> Prop Prop) (fun ((p Prop)) (-> p False)))
-(axiom And () (-> Prop Prop Prop))
-(axiom And.intro () (forall ((p Prop) (q Prop)) (-> p q (And p q))))
-(axiom And.rec (u)
-  (forall ((a Prop) (b Prop) (motive (-> (And a b) (Sort u))))
-    (-> (forall ((c a) (d b)) (motive (And.intro a b c d))) (forall ((t (And a b))) (motive t)))))
-(axiom Or () (-> Prop Prop Prop))
-(axiom Or.inl () (forall ((p Prop) (q Prop)) (-> p (Or p q))))
-(axiom Or.inr () (forall ((p Prop) (q Prop)) (-> q (Or p q))))
-(axiom Or.rec ()
-  (forall ((a Prop) (b Prop) (motive (-> (Or a b) Prop)))
-    (-> (forall ((c a)) (motive (Or.inl a b c)))
-        (forall ((c b)) (motive (Or.inr a b c)))
-        (forall ((t (Or a b))) (motive t)))))
+(inductive And () 2 (-> Prop Prop Prop)
+  (And.intro (forall ((p Prop) (q Prop)) (-> p q (And p q)))))
+(inductive Or () 2 (-> Prop Prop Prop)
+  (Or.inl (forall ((p Prop) (q Prop)) (-> p (Or p q))))
+  (Or.inr (forall ((p Prop) (q Prop)) (-> q (Or p q)))))
 (theorem And.left () (forall ((p Prop) (q Prop)) (-> (And p q) p))
   (fun ((p Prop) (q Prop) (h (And p q)))
     ((@ And.rec 0) p q (fun ((x (And p q))) p) (fun ((a p) (b q)) a) h)))
@@ -73,11 +61,8 @@
 (theorem not-not-em () (forall ((p Prop)) (Not (Not (Or p (Not p)))))
   (fun ((p Prop) (h (Not (Or p (Not p)))))
     (h (Or.inr p (Not p) (fun ((x p)) (h (Or.inl p (Not p) x)))))))
-(axiom Eq (u) (forall ((A (Sort u))) (-> A A Prop)))
-(axiom Eq.refl (u) (forall ((A (Sort u)) (a A)) ((@ Eq u) A a a)))
-(axiom Eq.rec (u_1 u)
-  (forall ((A (Sort u)) (a A) (motive (forall ((b A)) (-> ((@ Eq u) A a b) (Sort u_1)))))
-    (-> (motive a ((@ Eq.refl u) A a)) (forall ((b A) (t ((@ Eq u) A a b))) (motive b t)))))
+(inductive Eq (u) 2 (forall ((A (Sort u))) (-> A A Prop))
+  (Eq.refl (forall ((A (Sort u)) (a A)) ((@ Eq u) A a a))))
 (theorem Eq.symm (u) (forall ((A (Sort u)) (a A) (b A)) (-> ((@ Eq u) A a b) ((@ Eq u) A b a)))
   (fun ((A (Sort u)) (a A) (b A) (h ((@ Eq u) A a b)))
     ((@ Eq.rec 0 u) A a (fun ((x A) (e ((@ Eq u) A a x))) ((@ Eq u) A x a))
@@ -98,32 +83,64 @@
     ((@ Eq.rec 0 (imax u v)) (-> A B) f
       (fun ((k (-> A B)) (e ((@ Eq (imax u v)) (-> A B) f k))) ((@ Eq v) B (f a) (k a)))
       ((@ Eq.refl v) B (f a)) g h)))
-(axiom Nat () Type)
-(axiom Nat.zero () Nat)
-(axiom Nat.succ () (-> Nat Nat))
-(axiom Nat.rec (u)
-  (forall ((motive (-> Nat (Sort u))))
-    (-> (motive Nat.zero)
-        (forall ((a Nat)) (-> (motive a) (motive (Nat.succ a))))
-        (forall ((t Nat)) (motive t)))))
+(inductive Nat () 0 Type (Nat.zero Nat) (Nat.succ (-> Nat Nat)))
 (def Nat.add () (-> Nat Nat Nat)
   (fun ((n Nat) (m Nat))
     ((@ Nat.rec 1) (fun ((x Nat)) Nat) n (fun ((k Nat) (ih Nat)) (Nat.succ ih)) m)))
 (def Nat.mul () (-> Nat Nat Nat)
   (fun ((n Nat) (m Nat))
     ((@ Nat.rec 1) (fun ((x Nat)) Nat) Nat.zero (fun ((k Nat) (ih Nat)) (Nat.add ih n)) m)))
+(theorem two-plus-two () ((@ Eq 1) Nat (Nat.add (Nat.succ (Nat.succ Nat.zero)) (Nat.succ (Nat.succ Nat.zero)))
+                                       (Nat.succ (Nat.succ (Nat.succ (Nat.succ Nat.zero)))))
+  ((@ Eq.refl 1) Nat (Nat.succ (Nat.succ (Nat.succ (Nat.succ Nat.zero))))))
+(theorem add-zero () (forall ((n Nat)) ((@ Eq 1) Nat (Nat.add n Nat.zero) n))
+  (fun ((n Nat)) ((@ Eq.refl 1) Nat n)))
+(theorem zero-add () (forall ((n Nat)) ((@ Eq 1) Nat (Nat.add Nat.zero n) n))
+  (fun ((n Nat))
+    ((@ Nat.rec 0) (fun ((n Nat)) ((@ Eq 1) Nat (Nat.add Nat.zero n) n))
+      ((@ Eq.refl 1) Nat Nat.zero)
+      (fun ((k Nat) (ih ((@ Eq 1) Nat (Nat.add Nat.zero k) k)))
+        ((@ congrArg 1 1) Nat Nat Nat.succ (Nat.add Nat.zero k) k ih))
+      n)))
+(theorem succ-add () (forall ((n Nat) (m Nat)) ((@ Eq 1) Nat (Nat.add (Nat.succ n) m) (Nat.succ (Nat.add n m))))
+  (fun ((n Nat) (m Nat))
+    ((@ Nat.rec 0) (fun ((m Nat)) ((@ Eq 1) Nat (Nat.add (Nat.succ n) m) (Nat.succ (Nat.add n m))))
+      ((@ Eq.refl 1) Nat (Nat.succ n))
+      (fun ((k Nat) (ih ((@ Eq 1) Nat (Nat.add (Nat.succ n) k) (Nat.succ (Nat.add n k)))))
+        ((@ congrArg 1 1) Nat Nat Nat.succ (Nat.add (Nat.succ n) k) (Nat.succ (Nat.add n k)) ih))
+      m)))
+(theorem add-comm () (forall ((n Nat) (m Nat)) ((@ Eq 1) Nat (Nat.add n m) (Nat.add m n)))
+  (fun ((n Nat) (m Nat))
+    ((@ Nat.rec 0) (fun ((m Nat)) ((@ Eq 1) Nat (Nat.add n m) (Nat.add m n)))
+      ((@ Eq.symm 1) Nat (Nat.add Nat.zero n) n (zero-add n))
+      (fun ((k Nat) (ih ((@ Eq 1) Nat (Nat.add n k) (Nat.add k n))))
+        ((@ Eq.trans 1) Nat (Nat.succ (Nat.add n k)) (Nat.succ (Nat.add k n)) (Nat.add (Nat.succ k) n)
+          ((@ congrArg 1 1) Nat Nat Nat.succ (Nat.add n k) (Nat.add k n) ih)
+          ((@ Eq.symm 1) Nat (Nat.add (Nat.succ k) n) (Nat.succ (Nat.add k n)) (succ-add k n))))
+      m)))
+(theorem add-assoc () (forall ((a Nat) (b Nat) (c Nat))
+    ((@ Eq 1) Nat (Nat.add (Nat.add a b) c) (Nat.add a (Nat.add b c))))
+  (fun ((a Nat) (b Nat) (c Nat))
+    ((@ Nat.rec 0) (fun ((c Nat)) ((@ Eq 1) Nat (Nat.add (Nat.add a b) c) (Nat.add a (Nat.add b c))))
+      ((@ Eq.refl 1) Nat (Nat.add a b))
+      (fun ((k Nat) (ih ((@ Eq 1) Nat (Nat.add (Nat.add a b) k) (Nat.add a (Nat.add b k)))))
+        ((@ congrArg 1 1) Nat Nat Nat.succ (Nat.add (Nat.add a b) k) (Nat.add a (Nat.add b k)) ih))
+      c)))
 ;; 0 is not 1: compute a proposition from a number.
 (def is-zero () (-> Nat Prop)
   (fun ((n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) Prop) True (fun ((k Nat) (ih Prop)) False) n)))
+(theorem zero-ne-one () (Not ((@ Eq 1) Nat Nat.zero (Nat.succ Nat.zero)))
+  (fun ((h ((@ Eq 1) Nat Nat.zero (Nat.succ Nat.zero))))
+    ((@ Eq.rec 0 1) Nat Nat.zero (fun ((x Nat) (e ((@ Eq 1) Nat Nat.zero x))) (is-zero x))
+      True.intro (Nat.succ Nat.zero) h)))
 (def pred () (-> Nat Nat)
   (fun ((n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) Nat) Nat.zero (fun ((k Nat) (ih Nat)) k) n)))
+(theorem succ-inj () (forall ((a Nat) (b Nat)) (-> ((@ Eq 1) Nat (Nat.succ a) (Nat.succ b)) ((@ Eq 1) Nat a b)))
+  (fun ((a Nat) (b Nat) (h ((@ Eq 1) Nat (Nat.succ a) (Nat.succ b))))
+    ((@ congrArg 1 1) Nat Nat pred (Nat.succ a) (Nat.succ b) h)))
 ;; Cantor: no function from A to predicates on A reaches every predicate.
-(axiom Exists (u) (forall ((A (Sort u))) (-> (-> A Prop) Prop)))
-(axiom Exists.intro (u) (forall ((A (Sort u)) (P (-> A Prop)) (w A)) (-> (P w) ((@ Exists u) A P))))
-(axiom Exists.rec (u)
-  (forall ((A (Sort u)) (a (-> A Prop)) (motive (-> ((@ Exists u) A a) Prop)))
-    (-> (forall ((w A) (b (a w))) (motive ((@ Exists.intro u) A a w b)))
-        (forall ((t ((@ Exists u) A a))) (motive t)))))
+(inductive Exists (u) 2 (forall ((A (Sort u))) (-> (-> A Prop) Prop))
+  (Exists.intro (forall ((A (Sort u)) (P (-> A Prop)) (w A)) (-> (P w) ((@ Exists u) A P)))))
 (theorem cantor (u) (forall ((A (Sort u)) (f (-> A A Prop)))
     (Not (forall ((P (-> A Prop))) ((@ Exists u) A (fun ((a A)) ((@ Eq (max u 1)) (-> A Prop) (f a) P))))))
   (fun ((A (Sort u)) (f (-> A A Prop))
@@ -140,55 +157,46 @@
                 (fun ((g (-> A Prop)) (e ((@ Eq (max u 1)) (-> A Prop) (fun ((x A)) (Not (f x x))) g))) (g a))
                 no (f a) ((@ Eq.symm (max u 1)) (-> A Prop) (f a) (fun ((x A)) (Not (f x x))) h)))))
       (onto (fun ((x A)) (Not (f x x)))))))
-(axiom List (u) (-> (Type u) (Type u)))
-(axiom List.nil (u) (forall ((A (Type u))) ((@ List u) A)))
-(axiom List.cons (u) (forall ((A (Type u))) (-> A ((@ List u) A) ((@ List u) A))))
-(axiom List.rec (u_1 u)
-  (forall ((a (Type u)) (motive (-> ((@ List u) a) (Sort u_1))))
-    (-> (motive ((@ List.nil u) a))
-        (forall ((b a) (c ((@ List u) a))) (-> (motive c) (motive ((@ List.cons u) a b c))))
-        (forall ((t ((@ List u) a))) (motive t)))))
+(inductive List (u) 1 (-> (Type u) (Type u))
+  (List.nil (forall ((A (Type u))) ((@ List u) A)))
+  (List.cons (forall ((A (Type u))) (-> A ((@ List u) A) ((@ List u) A)))))
 (def List.append (u) (forall ((A (Type u))) (-> ((@ List u) A) ((@ List u) A) ((@ List u) A)))
   (fun ((A (Type u)) (xs ((@ List u) A)) (ys ((@ List u) A)))
     ((@ List.rec (succ u) u) A (fun ((x ((@ List u) A))) ((@ List u) A)) ys
       (fun ((h A) (t ((@ List u) A)) (ih ((@ List u) A))) ((@ List.cons u) A h ih)) xs)))
+(theorem append-assoc (u) (forall ((A (Type u)) (xs ((@ List u) A)) (ys ((@ List u) A)) (zs ((@ List u) A)))
+    ((@ Eq (succ u)) ((@ List u) A) ((@ List.append u) A ((@ List.append u) A xs ys) zs)
+                                    ((@ List.append u) A xs ((@ List.append u) A ys zs))))
+  (fun ((A (Type u)) (xs ((@ List u) A)) (ys ((@ List u) A)) (zs ((@ List u) A)))
+    ((@ List.rec 0 u) A
+      (fun ((xs ((@ List u) A)))
+        ((@ Eq (succ u)) ((@ List u) A) ((@ List.append u) A ((@ List.append u) A xs ys) zs)
+                                        ((@ List.append u) A xs ((@ List.append u) A ys zs))))
+      ((@ Eq.refl (succ u)) ((@ List u) A) ((@ List.append u) A ys zs))
+      (fun ((h A) (t ((@ List u) A))
+            (ih ((@ Eq (succ u)) ((@ List u) A) ((@ List.append u) A ((@ List.append u) A t ys) zs)
+                                        ((@ List.append u) A t ((@ List.append u) A ys zs)))))
+        ((@ congrArg (succ u) (succ u)) ((@ List u) A) ((@ List u) A) ((@ List.cons u) A h)
+          ((@ List.append u) A ((@ List.append u) A t ys) zs) ((@ List.append u) A t ((@ List.append u) A ys zs)) ih))
+      xs)))
 ;; An indexed family, and accessibility, whose recursive field is a function.
-(axiom vec (u) (-> (Type u) Nat (Type u)))
-(axiom vnil (u) (forall ((A (Type u))) ((@ vec u) A Nat.zero)))
-(axiom vcons (u) (forall ((A (Type u)) (n Nat)) (-> A ((@ vec u) A n) ((@ vec u) A (Nat.succ n)))))
-(axiom vec.rec (u_1 u)
-  (forall ((a (Type u)) (motive (forall ((b Nat)) (-> ((@ vec u) a b) (Sort u_1)))))
-    (-> (motive Nat.zero ((@ vnil u) a))
-        (forall ((n Nat) (b a) (c ((@ vec u) a n)))
-          (-> (motive n c) (motive (Nat.succ n) ((@ vcons u) a n b c))))
-        (forall ((b Nat) (t ((@ vec u) a b))) (motive b t)))))
-(axiom Acc (u) (forall ((A (Sort u))) (-> (-> A A Prop) A Prop)))
-(axiom Acc.intro (u)
-  (forall ((A (Sort u)) (r (-> A A Prop)) (x A))
-    (-> (forall ((y A)) (-> (r y x) ((@ Acc u) A r y))) ((@ Acc u) A r x))))
-(axiom Acc.rec (u)
-  (forall ((A (Sort u)) (a (-> A A Prop)) (motive (forall ((b A)) (-> ((@ Acc u) A a b) Prop))))
-    (-> (forall ((x A) (b (forall ((y A)) (-> (a y x) ((@ Acc u) A a y)))))
-          (-> (forall ((y A) (c (a y x))) (motive y (b y c)))
-              (motive x ((@ Acc.intro u) A a x b))))
-        (forall ((b A) (t ((@ Acc u) A a b))) (motive b t)))))
-(axiom Nonempty (u) (-> (Sort u) Prop))
-(axiom Nonempty.intro (u) (forall ((A (Sort u))) (-> A ((@ Nonempty u) A))))
-(axiom Nonempty.rec (u)
-  (forall ((a (Sort u)) (motive (-> ((@ Nonempty u) a) Prop)))
-    (-> (forall ((b a)) (motive ((@ Nonempty.intro u) a b)))
-        (forall ((t ((@ Nonempty u) a))) (motive t)))))
+(inductive vec (u) 1 (-> (Type u) Nat (Type u))
+  (vnil (forall ((A (Type u))) ((@ vec u) A Nat.zero)))
+  (vcons (forall ((A (Type u)) (n Nat)) (-> A ((@ vec u) A n) ((@ vec u) A (Nat.succ n))))))
+(inductive Acc (u) 2 (forall ((A (Sort u))) (-> (-> A A Prop) A Prop))
+  (Acc.intro (forall ((A (Sort u)) (r (-> A A Prop)) (x A))
+     (-> (forall ((y A)) (-> (r y x) ((@ Acc u) A r y))) ((@ Acc u) A r x)))))
+(inductive Nonempty (u) 1 (-> (Sort u) Prop)
+  (Nonempty.intro (forall ((A (Sort u))) (-> A ((@ Nonempty u) A)))))
+(inductive HEq (u) 2 (forall ((A (Sort u))) (-> A (forall ((B (Sort u))) (-> B Prop))))
+  (HEq.refl (forall ((A (Sort u)) (a A)) ((@ HEq u) A a A a))))
 ;; Proof irrelevance and eta are definitional.
 (theorem proof-irrel () (forall ((p Prop) (h p) (k p)) ((@ Eq 0) p h k))
   (fun ((p Prop) (h p) (k p)) ((@ Eq.refl 0) p h)))
 (theorem eta () (forall ((f (-> Nat Nat))) ((@ Eq 1) (-> Nat Nat) f (fun ((x Nat)) (f x))))
   (fun ((f (-> Nat Nat))) ((@ Eq.refl 1) (-> Nat Nat) f)))
-(axiom bool () Type)
-(axiom ff () bool)
-(axiom tt () bool)
-(axiom bool.rec (u)
-  (forall ((motive (-> bool (Sort u))))
-    (-> (motive ff) (motive tt) (forall ((t bool)) (motive t)))))
+;;;; The corners of equality and of inductive types
+(inductive bool () 0 Type (ff bool) (tt bool))
 ;; Universe laws.
 (def lv1 (u v) (-> (Sort (max u v)) (Sort (max v u))) (fun ((A (Sort (max u v)))) A))
 (def lv2 (u) (-> (Sort (imax u 0)) Prop) (fun ((A (Sort (imax u 0)))) A))
@@ -200,6 +208,13 @@
 (def cast (u) (forall ((A (Sort u)) (B (Sort u))) (-> ((@ Eq (succ u)) (Sort u) A B) A B))
   (fun ((A (Sort u)) (B (Sort u)) (h ((@ Eq (succ u)) (Sort u) A B)) (a A))
     ((@ Eq.rec u (succ u)) (Sort u) A (fun ((X (Sort u)) (e ((@ Eq (succ u)) (Sort u) A X))) X) a B h)))
+(theorem cast-id (u) (forall ((A (Sort u)) (h ((@ Eq (succ u)) (Sort u) A A)) (a A)) ((@ Eq u) A ((@ cast u) A A h a) a))
+  (fun ((A (Sort u)) (h ((@ Eq (succ u)) (Sort u) A A)) (a A)) ((@ Eq.refl u) A a)))
+(theorem cast-id-2 () (forall ((n Nat) (h ((@ Eq 2) Type ((@ id 2) Type Nat) Nat))) ((@ Eq 1) Nat ((@ cast 1) ((@ id 2) Type Nat) Nat h n) n))
+  (fun ((n Nat) (h ((@ Eq 2) Type Nat Nat))) ((@ Eq.refl 1) Nat n)))
+(theorem heq-k (u v) (forall ((A (Sort u)) (a A) (C (Sort v)) (c C) (h ((@ HEq u) A a A a)))
+    ((@ Eq v) C ((@ HEq.rec v u) A a (fun ((B (Sort u)) (b B) (h ((@ HEq u) A a B b))) C) c A a h) c))
+  (fun ((A (Sort u)) (a A) (C (Sort v)) (c C) (h ((@ HEq u) A a A a))) ((@ Eq.refl v) C c)))
 ;; Eta: on both sides, under a constructor, in a recursor's case.
 (theorem eta-2 () (forall ((g (-> Nat Nat Nat))) ((@ Eq 1) (-> Nat Nat Nat) (fun ((x Nat) (y Nat)) (g x y)) (fun ((x Nat)) (g x))))
   (fun ((g (-> Nat Nat Nat))) ((@ Eq.refl 1) (-> Nat Nat Nat) g)))
@@ -221,45 +236,109 @@
 ;; A conjunction may be taken apart to make data, for its parts are proofs.
 (def and-nat () (forall ((p Prop) (q Prop)) (-> (-> p q Nat) (And p q) Nat))
   (fun ((p Prop) (q Prop) (f (-> p q Nat)) (h (And p q))) ((@ And.rec 1) p q (fun ((x (And p q))) Nat) f h)))
+(theorem and-nat-intro () (forall ((p Prop) (q Prop) (f (-> p q Nat)) (a p) (b q)) ((@ Eq 1) Nat (and-nat p q f (And.intro p q a b)) (f a b)))
+  (fun ((p Prop) (q Prop) (f (-> p q Nat)) (a p) (b q)) ((@ Eq.refl 1) Nat (f a b))))
 ;; Types computed by recursion.
 (def fun-type () (-> Nat Type) (fun ((n Nat)) ((@ Nat.rec 2) (fun ((x Nat)) Type) Nat (fun ((k Nat) (T Type)) (-> Nat T)) n)))
+(def sum-of () (forall ((n Nat)) (-> Nat (fun-type n)))
+  (fun ((n Nat)) ((@ Nat.rec 1) (fun ((n Nat)) (-> Nat (fun-type n))) (fun ((Acc Nat)) Acc)
+     (fun ((k Nat) (ih (-> Nat (fun-type k))) (Acc Nat) (x Nat)) (ih (Nat.add Acc x))) n)))
+(theorem sum-3 () ((@ Eq 1) Nat (sum-of 3 0 5 6 7) 18) ((@ Eq.refl 1) Nat 18))
 ;; Vectors: a recursor with an index.
 (def vsum () (forall ((n Nat)) (-> ((@ vec 0) Nat n) Nat))
   (fun ((n Nat) (v ((@ vec 0) Nat n)))
     ((@ vec.rec 1 0) Nat (fun ((n Nat) (v ((@ vec 0) Nat n))) Nat) Nat.zero
        (fun ((n Nat) (x Nat) (v ((@ vec 0) Nat n)) (ih Nat)) (Nat.add x ih)) n v)))
-;; The step of an accessibility proof below.
+(theorem vsum-2 () ((@ Eq 1) Nat (vsum 2 ((@ vcons 0) Nat 1 4 ((@ vcons 0) Nat 0 5 ((@ vnil 0) Nat)))) 9) ((@ Eq.refl 1) Nat 9))
+(def vtail-type () (-> ((@ vec 0) Nat (Nat.add 1 1)) ((@ vec 0) Nat 2)) (fun ((v ((@ vec 0) Nat (Nat.add 1 1)))) v))
+;; Recursion over a proof: n is reached from all smaller by single steps.
 (def step () (-> Nat Nat Prop) (fun ((y Nat) (x Nat)) ((@ Eq 1) Nat x (Nat.succ y))))
+(theorem step-acc () (forall ((n Nat)) ((@ Acc 1) Nat step n))
+  (fun ((n Nat))
+    ((@ Nat.rec 0) (fun ((n Nat)) ((@ Acc 1) Nat step n))
+      ((@ Acc.intro 1) Nat step Nat.zero
+         (fun ((y Nat) (h (step y Nat.zero)))
+            ((@ False.elim 0) ((@ Acc 1) Nat step y)
+               ((@ Eq.rec 0 1) Nat Nat.zero (fun ((x Nat) (e ((@ Eq 1) Nat Nat.zero x))) (is-zero x)) True.intro (Nat.succ y) h))))
+      (fun ((k Nat) (ih ((@ Acc 1) Nat step k)))
+        ((@ Acc.intro 1) Nat step (Nat.succ k)
+           (fun ((y Nat) (h (step y (Nat.succ k))))
+              ((@ Eq.rec 0 1) Nat k (fun ((x Nat) (e ((@ Eq 1) Nat k x))) ((@ Acc 1) Nat step x)) ih y (succ-inj k y h)))))
+      n)))
 (def parity () (-> Nat bool) (fun ((n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) bool) ff (fun ((k Nat) (b bool)) ((@ bool.rec 1) (fun ((x bool)) bool) tt ff b)) n)))
 (def same-parity () (-> Nat Nat Prop) (fun ((a Nat) (b Nat)) ((@ Eq 1) bool (parity a) (parity b))))
 ;; Infinitely branching trees: the recursive field is a function.
-(axiom ord () Type)
-(axiom ozero () ord)
-(axiom osucc () (-> ord ord))
-(axiom olim () (-> (-> Nat ord) ord))
-(axiom ord.rec (u)
-  (forall ((motive (-> ord (Sort u))))
-    (-> (motive ozero)
-        (forall ((a ord)) (-> (motive a) (motive (osucc a))))
-        (forall ((a (-> Nat ord))) (-> (forall ((b Nat)) (motive (a b))) (motive (olim a))))
-        (forall ((t ord)) (motive t)))))
+(inductive ord () 0 Type (ozero ord) (osucc (-> ord ord)) (olim (-> (-> Nat ord) ord)))
 (def oadd () (-> ord ord ord)
   (fun ((a ord) (b ord)) ((@ ord.rec 1) (fun ((x ord)) ord) a (fun ((k ord) (ih ord)) (osucc ih))
                             (fun ((f (-> Nat ord)) (ih (-> Nat ord))) (olim ih)) b)))
+(theorem oadd-lim () (forall ((a ord) (f (-> Nat ord))) ((@ Eq 1) ord (oadd a (olim f)) (olim (fun ((n Nat)) (oadd a (f n))))))
+  (fun ((a ord) (f (-> Nat ord))) ((@ Eq.refl 1) ord (oadd a (olim f)))))
 ;; let: the value is known in the body and in its type.
 (def let-1 () (let ((T Type Nat)) (-> T T)) (fun ((x Nat)) x))
+(theorem let-2 () (let ((two Nat 2)) ((@ Eq 1) Nat (Nat.add two two) 4)) (let ((four Nat 4)) ((@ Eq.refl 1) Nat four)))
 (theorem let-3 () ((@ Eq 1) (-> Nat Nat) (fun ((x Nat)) (let ((y Nat (Nat.succ x))) (Nat.add y y))) (fun ((x Nat)) (Nat.add (Nat.succ x) (Nat.succ x))))
   ((@ Eq.refl 1) (-> Nat Nat) (fun ((x Nat)) (Nat.add (Nat.succ x) (Nat.succ x)))))
 ;; A function applied where it stands.
 (theorem redex () ((@ Eq 1) Nat ((fun ((f (-> Nat Nat)) (x Nat)) (f (f x))) Nat.succ 3) 5) ((@ Eq.refl 1) Nat ((fun ((x Nat)) (Nat.succ x)) 4)))
+;;;; Inductive types of unusual shapes
 (def TypeFam () (Type 1) (-> Nat Type))
 (def endo () (-> Type Type) (fun ((A Type)) (-> A A)))
 (def Ignore () (-> Type Type) (fun ((A Type)) Nat))
-(axiom punit (u) (Sort u))
-(axiom punit.unit (u) (@ punit u))
+;; the arity hidden behind a definition
+(inductive hidden-arity () 0 TypeFam (ha.zero (hidden-arity Nat.zero))
+  (ha.succ (forall ((n Nat)) (-> (hidden-arity n) (hidden-arity (Nat.succ n))))))
+;; a parameter binder hidden behind a redex; all arguments as indices
+(inductive eq0 (u) 0 (forall ((A (Sort u))) (-> A A Prop))
+  (eq0.refl (forall ((A (Sort u)) (a A)) ((@ eq0 u) A a a))))
+(inductive eq1 (u) 1 (forall ((A (Sort u))) (-> A A Prop))
+  (eq1.refl (forall ((A (Sort u)) (a A)) ((@ eq1 u) A a a))))
+(inductive W (u v) 2 (forall ((A (Type u))) (-> (-> A (Type v)) (Type (max u v))))
+  (W.sup (forall ((A (Type u)) (B (-> A (Type v))) (a A)) (-> (-> (B a) ((@ W u v) A B)) ((@ W u v) A B)))))
+(inductive redex-field () 0 Type (rf.leaf redex-field)
+  (rf.node (-> ((fun ((X Type)) (-> Nat X)) redex-field) redex-field)))
+(inductive let-field () 0 Type (lf.leaf let-field)
+  (lf.node (-> (let ((X Type let-field)) (-> Nat Nat X)) let-field)))
+(inductive ignored-self () 0 Type (is.mk (-> (Ignore ignored-self) ignored-self)))
+(inductive ignored-negative () 0 Type (in.mk (-> (Ignore (-> ignored-negative Nat)) ignored-negative)))
+(inductive ignored-at-parameter () 1 (-> Type Type)
+  (ip.mk (forall ((A Type)) (-> (Ignore (ignored-at-parameter A)) (ignored-at-parameter A)))))
+;; the type of a parameter, written another way than in the type itself
+(inductive parameter-redex () 1 (-> Type Type)
+  (pr.mk (forall ((A ((fun ((X (Type 1))) X) Type))) (-> Nat (parameter-redex A)))))
+;; a later field whose type mentions an earlier recursive one through a redex
+(inductive dep-on-rec () 0 Type (dr.base dep-on-rec)
+  (dr.step (forall ((x dep-on-rec) (n ((fun ((y dep-on-rec)) Nat) x))) dep-on-rec)))
+;; indices computed from fields
+(inductive fin () 0 (-> Nat Type) (fzero (forall ((n Nat)) (fin (Nat.succ n))))
+  (fsucc (forall ((n Nat)) (-> (fin n) (fin (Nat.succ n))))))
+(inductive image (u v) 3 (forall ((A (Sort u)) (B (Sort v))) (-> (-> A B) B Prop))
+  (image.mk (forall ((A (Sort u)) (B (Sort v)) (f (-> A B)) (a A)) ((@ image u v) A B f (f a)))))
+(inductive le () 1 (-> Nat Nat Prop) (le.refl (forall ((n Nat)) (le n n)))
+  (le.step (forall ((n Nat) (m Nat)) (-> (le n m) (le n (Nat.succ m))))))
+;; sorts that are Prop for some levels
+(inductive punit (u) 0 (Sort u) (punit.unit (@ punit u)))
+(inductive pempty (u) 0 (Sort u))
+(inductive pprod (u v) 2 (-> (Sort u) (Sort v) (Sort (max 1 (max u v))))
+  (pprod.mk (forall ((A (Sort u)) (B (Sort v))) (-> A B ((@ pprod u v) A B)))))
+(inductive mbox (u) 1 (-> (Sort u) (Sort u)) (mbox.mk (forall ((A (Sort u))) (-> A ((@ mbox u) A)))))
+(inductive ulift (u v) 1 (-> (Type u) (Type (max u v))) (ulift.up (forall ((A (Type u))) (-> A ((@ ulift u v) A)))))
+(inductive plift (u) 1 (-> (Sort u) (Type u)) (plift.up (forall ((A (Sort u))) (-> A ((@ plift u) A)))))
+;; propositions with data in the indices, large elimination allowed
+(inductive index-gives () 0 (-> Nat Type Prop) (ig.mk (forall ((n Nat) (A Type)) (-> True (index-gives n A)))))
+(inductive both () 0 Prop (both.mk (-> True True both)))
+;; a universe parameter called u and one called u_1, so that `u` must be avoided
+(inductive clash (u u_1) 2 (-> (Type u) (Type u_1) (Type (max u u_1)))
+  (clash.mk (forall ((A (Type u)) (B (Type u_1))) (-> A B ((@ clash u u_1) A B)))))
+;; field names that repeat, or look like what the kernel makes up
+(inductive names () 0 Type (names.base names)
+  (names.mk (forall ((motive names) (t names) (names.mk Nat) (motive names)) names)))
+(inductive exists2 (u) 2 (forall ((A (Sort u))) (-> (-> A Prop) Prop))
+  (exists2.intro (forall ((A (Sort u)) (P (-> A Prop)) (w A) (h (P w)) (w2 A) (h2 (P w2))) ((@ exists2 u) A P))))
 ;;;; `let`: the body must see the value, not only the type
 (def let-type () (-> Nat Nat) (let ((A Type Nat)) (fun ((x A)) (Nat.succ x))))
 (def let-in-type () (let ((A Type Nat)) (-> A A)) (fun ((x Nat)) x))
+(theorem let-value () ((@ Eq 1) Nat (Nat.add 2 2) 4) (let ((n Nat 2)) ((@ Eq.refl 1) Nat (Nat.add n n))))
 (theorem let-function () ((@ Eq 1) Nat 2 2) (let ((f (-> Nat Nat) (fun ((x Nat)) (Nat.succ x)))) ((@ Eq.refl 1) Nat (f 1))))
 (def let-nested () (-> (-> Nat Nat) Nat Nat)
   (let ((A Type Nat)) (let ((B Type (-> A A))) (fun ((f B) (x A)) (f (f x))))))
@@ -269,9 +348,12 @@
   (let ((P (-> Nat Prop) (fun ((n Nat)) ((@ Eq 1) Nat n n)))) (fun ((n Nat)) ((fun ((h (P n))) h) ((@ Eq.refl 1) Nat n)))))
 (def let-shadow () Nat (let ((x Nat 1)) (let ((x Nat (Nat.succ x))) (let ((x Nat (Nat.succ x))) x))))
 (theorem let-shadow-3 () ((@ Eq 1) Nat let-shadow 3) ((@ Eq.refl 1) Nat 3))
+(theorem let-argument () (is-zero (let ((z Nat Nat.zero)) z)) (let ((z Nat Nat.zero)) (let ((p (is-zero z) True.intro)) p)))
 (def let-recursor () (-> Nat Nat)
   (let ((C (-> Nat Type) (fun ((n Nat)) Nat))) (fun ((n Nat)) ((@ Nat.rec 1) C Nat.zero (fun ((k Nat) (ih (C k))) (Nat.succ (Nat.succ ih))) n))))
+(theorem let-recursor-3 () ((@ Eq 1) Nat (let-recursor 3) 6) ((@ Eq.refl 1) Nat 6))
 (def let-applied () Nat ((let ((k Nat 1)) (fun ((x Nat)) (Nat.add x k))) 2))
+(theorem let-applied-3 () ((@ Eq 1) Nat let-applied 3) ((@ Eq.refl 1) Nat 3))
 ;;;; The order of comparing
 ;; A number taken out of a proof.  Two proofs of one statement are equal, so the
 ;; first equation holds because the arguments are equal, if one looks at them
@@ -297,8 +379,8 @@
     (-> (P ((fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) (fun ((A Prop) (a A)) ((@ Eq.rec 0 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((X Prop) (e ((@ Eq 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) X))) X) (fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) A (h (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) A))))) (P (fun ((A Prop) (a A)) a))))
   (fun ((h (forall ((A Prop) (B Prop)) ((@ Eq 1) Prop A B))) (P (-> (forall ((A Prop)) (-> A A)) Prop)) (p (P ((fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) (fun ((A Prop) (a A)) ((@ Eq.rec 0 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((X Prop) (e ((@ Eq 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) X))) X) (fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) A (h (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) A))))))) p))
 ;; The same with nothing assumed but propext, one of the axioms of Lean's library.
-(axiom Iff () (-> Prop Prop Prop))
-(axiom Iff.intro () (forall ((p Prop) (q Prop)) (-> (-> p q) (-> q p) (Iff p q))))
+(inductive Iff () 2 (-> Prop Prop Prop)
+  (Iff.intro (forall ((p Prop) (q Prop)) (-> (-> p q) (-> q p) (Iff p q)))))
 (axiom propext () (forall ((p Prop) (q Prop)) (-> (Iff p q) ((@ Eq 1) Prop p q))))
 (def Same () Prop (forall ((A Prop)) (-> A A)))
 (def twice-itself () (-> Same Same) (fun ((z Same)) (z Same z)))
@@ -322,12 +404,22 @@
   (fun ((P (-> Nat Prop)) (h (P (@ zero-at u)))) h))
 ;; punit is a proposition at level 0, but at level 1 it has a value to be computed.
 (def unit-1 () (@ punit 1) (@ punit.unit 1))
+(theorem unit-1-computes () ((@ Eq 1) Nat ((@ punit.rec 1 1) (fun ((x (@ punit 1))) Nat) 3 unit-1) 3)
+  ((@ Eq.refl 1) Nat 3))
+;; A let to the left of an arrow in a field.
+(inductive let-domain () 0 Type (ld.leaf let-domain)
+  (ld.node (-> (-> (let ((X Type Nat)) X) let-domain) let-domain)))
 ;;;; Places where the kernel has to compute before it can see what it has
 (def Small () (Type 1) Type)
+(axiom Thing () Small)
+(axiom a-thing () Thing)
 (def Step () Type (-> Nat Nat))
 (theorem eta-hidden () (forall ((f Step)) ((@ Eq 1) Step f (fun ((x Nat)) (f x))))
   (fun ((f Step)) ((@ Eq.refl 1) Step f)))
 (def Equal () (-> Nat Nat Prop) ((@ Eq 1) Nat))
+(theorem K-hidden () (forall ((h (Equal 0 0)))          ; is h a proof of an equation?
+                       ((@ Eq 1) Nat ((@ Eq.rec 1 1) Nat 0 (fun ((b Nat) (e ((@ Eq 1) Nat 0 b))) Nat) 3 0 h) 3))
+  (fun ((h (Equal 0 0))) ((@ Eq.refl 1) Nat 3)))
 ))
 
 (define env (make-environment))
@@ -339,7 +431,7 @@
 
 ;; Each entry: what is wrong, what the kernel says, and one or more declarations.
 ;; All but the last must be accepted.  Lean's kernel gives the same verdicts, but
-;; for the one that says so.
+;; for those that begin with "Lean accepts it".
 (define bad '(
 ("Type is not a member of itself" "(kernel) type mismatch:"
   (def bad-univ () Type Type))
@@ -359,12 +451,28 @@
   (theorem bad-name () False nowhere))
 ("a definition may not use itself" "(kernel) unknown constant"
   (theorem loop () False loop))
+("declared twice" "(kernel) already declared"
+  (theorem add-comm () True True.intro))
 ("undeclared universe parameter" "(kernel) undeclared universe parameter"
   (def bad-level () (Type u) (Sort u)))
 ("universe parameter given twice" "(kernel) universe parameter given twice"
   (def bad-level2 (u u) (Type u) (Sort u)))
 ("wrong number of universe levels" "(kernel) wrong number of universe levels"
   (def bad-level3 () (-> Nat Nat Prop) ((@ Eq) Nat)))
+("Curry's paradox: the type occurs to the left of an arrow" "(kernel) the type occurs to the left of an arrow"
+  (inductive bad () 0 Type (bad.mk (-> (-> bad False) bad))))
+("negative occurrence two arrows deep is still not strictly positive" "(kernel) the type occurs to the left of an arrow"
+  (inductive bad () 0 Type (bad.mk (-> (-> (-> bad False) False) bad))))
+("constructor field too large" "(kernel) constructor field is in too large a universe"
+  (inductive bad () 0 Type (bad.mk (-> Type bad))))
+("a constructor must make its own type" "(kernel) constructor does not make its own type"
+  (inductive bad () 0 Type (bad.mk Nat)))
+("a parameter may not change in the result" "(kernel) the type occurs at parameters other than its own"
+  (inductive bad () 1 (-> Type Type) (bad.mk (forall ((A Type)) (-> A (bad Nat))))))
+("the type may not occur in its own index" "(kernel) constructor does not make its own type"
+  (inductive bad () 0 (-> Prop Prop) (bad.mk (bad (bad True)))))
+("two constructors, one name" "(kernel) already declared"
+  (inductive bad () 0 Type (bad.mk bad) (bad.mk bad)))
 ("a proposition with two constructors has no recursor into data" "(kernel) wrong number of universe levels"
   (def bad-or () (-> (Or True True) Nat)
     (fun ((h (Or True True)))
@@ -386,8 +494,23 @@
   (def bad-app () Nat (Nat.zero Nat.zero)))
 ("an argument of the wrong type" "(kernel) type mismatch:"
   (def bad-arg () Nat (Nat.succ True.intro)))
+("only here: a name must be a symbol" "(kernel) a name must be a symbol"
+  (def "zero" () Nat Nat.zero))
 ("what a variable ranges over must be a type" "(kernel) not a type"
   (def bad-binder () (-> Nat Nat) (fun ((n Nat.zero)) n)))
+("an inductive type must be a type" "(kernel) not a type"
+  (inductive bad () 0 Nat))
+("more parameters than arguments" "(kernel) fewer arguments than parameters"
+  (inductive bad () 2 (-> Type Type) (bad.mk (forall ((A Type)) (bad A)))))
+("a constructor must take the parameters of its type" "(kernel) constructor does not take the type's parameters"
+  (inductive bad () 1 (-> Type Type) (bad.mk (forall ((n Nat)) (bad Nat)))))
+("a constructor may not take the name of the recursor" "(kernel) already declared"
+  (inductive bad () 0 Type (bad.rec bad)))
+("the name of the recursor is taken" "(kernel) already declared"
+  (def taken.rec () Nat Nat.zero)
+  (inductive taken () 0 Type))
+("Lean accepts it: a type nested in another type" "(kernel) the type occurs in a place it may not"
+  (inductive tree () 0 Type (tree.node (-> ((@ List 0) tree) tree))))
 ;; (Eq.rec m) with the proof still missing is the function that gives m whatever
 ;; proof it gets.  Lean knows this since 4.38 (lean4#12520).
 ("Lean accepts it: a cast that still waits for its proof" "(kernel) type mismatch:"
@@ -399,6 +522,26 @@
         f))
     (fun ((f (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)))
       ((@ Eq.refl 1) (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat) f))))
+("a proposition with an index has no recursor into data, unless it is like equality" "(kernel) wrong number of universe levels"
+  (inductive even () 0 (-> Nat Prop) (even.zero (even Nat.zero))
+    (even.step (forall ((n Nat)) (-> (even n) (even (Nat.succ (Nat.succ n)))))))
+  (def bad-half () (forall ((n Nat)) (-> (even n) Nat))
+    (fun ((n Nat) (h (even n)))
+      ((@ even.rec 1) (fun ((i Nat) (x (even i))) Nat) Nat.zero (fun ((k Nat) (e (even k)) (ih Nat)) (Nat.succ ih)) n h))))
+("since Lean 4.38: a proposition that is written with itself gives no data" "(kernel) wrong number of universe levels"
+  (def Ignore-prop () (-> Prop Prop) (fun ((p Prop)) True))
+  (inductive seems () 0 Prop (seems.mk (-> (Ignore-prop seems) seems)))
+  (def data-from-seems () (-> seems Nat)
+    (fun ((h seems))
+      ((@ seems.rec 1) (fun ((x seems)) Nat) (fun ((x (Ignore-prop seems))) Nat.zero) h))))
+("since Lean 4.38: Acc has no recursor into data" "(kernel) wrong number of universe levels"
+  (inductive reach () 0 (-> Nat Prop)
+    (reach.intro (forall ((n Nat)) (-> (forall ((m Nat)) (-> ((@ Eq 1) Nat (Nat.succ m) n) (reach m))) (reach n)))))
+  (def bad-fix () (-> (reach Nat.zero) Nat)
+    (fun ((h (reach Nat.zero)))
+      ((@ reach.rec 1) (fun ((i Nat) (x (reach i))) Nat)
+        (fun ((n Nat) (f (forall ((m Nat)) (-> ((@ Eq 1) Nat (Nat.succ m) n) (reach m))))
+              (ih (forall ((m Nat)) (-> ((@ Eq 1) Nat (Nat.succ m) n) Nat)))) Nat.zero) Nat.zero h))))
 ;;;; Each of these was written to notice one mistake planted in the kernel
 ("let: the value must have the type given" "(kernel) type mismatch:"
   (theorem m1 () False (let ((h False True.intro)) h)))
@@ -414,6 +557,8 @@
   (axiom T (u) Type) (axiom t () (@ T 0)) (def m5 () (@ T 1) t))
 ("imax u v is 0 when v is" "(kernel) type mismatch:"
   (def m6 (u v) (-> (Sort (imax u v)) (Sort (max u v))) (fun ((A (Sort (imax u v)))) A)))
+("a field of type Sort u is too large for Sort (imax u v)" "(kernel) constructor field is in too large a universe"
+  (inductive box (u v) 1 (-> (Sort u) (Sort (imax u v))) (box.mk (forall ((A (Sort u))) (-> A ((@ box u v) A))))))
 ("max (u+2) 5 is not max (u+1) 5" "(kernel) type mismatch:"
   (def m7 (u) (-> (Sort (max (succ (succ u)) 5)) (Sort (max (succ u) 5))) (fun ((A (Sort (max (succ (succ u)) 5)))) A)))
 ("Sort u is not Sort (u+1)" "(kernel) type mismatch:"
@@ -422,6 +567,11 @@
   (theorem m8 () (forall ((n Nat) (m Nat) (e ((@ Eq 1) Nat n m)) (a Nat))
       ((@ Eq 1) Nat ((@ Eq.rec 1 1) Nat n (fun ((x Nat) (h ((@ Eq 1) Nat n x))) Nat) a m e) a))
     (fun ((n Nat) (m Nat) (e ((@ Eq 1) Nat n m)) (a Nat)) ((@ Eq.refl 1) Nat a))))
+("K is for propositions: an equality in Type does not compute on a variable" "(kernel) type mismatch:"
+  (inductive teq () 1 (-> Nat Nat Type) (teq.refl (forall ((a Nat)) (teq a a))))
+  (theorem m9 () (forall ((a Nat) (h (teq a a)) (x Nat))
+      ((@ Eq 1) Nat ((@ teq.rec 1) a (fun ((b Nat) (h (teq a b))) Nat) x a h) x))
+    (fun ((a Nat) (h (teq a a)) (x Nat)) ((@ Eq.refl 1) Nat x))))
 ("two variables are not equal" "(kernel) type mismatch:"
   (theorem m10 () (forall ((a Nat) (b Nat)) ((@ Eq 1) Nat a b)) (fun ((a Nat) (b Nat)) ((@ Eq.refl 1) Nat a))))
 ("nor is a function applied to them" "(kernel) type mismatch:"
@@ -435,6 +585,12 @@
     (fun ((P (-> Nat Prop)) (a Nat) (b Nat) (h (P a))) h)))
 ("a proof of p is not a proof of q" "(kernel) type mismatch:"
   (theorem m14 () (forall ((p Prop) (q Prop)) (-> p q)) (fun ((p Prop) (q Prop) (h p)) h)))
+("a type nested in another, and to the left of an arrow there: refused by Lean too" "(kernel) type mismatch:"
+  (inductive neg () 0 Type (neg.mk (-> ((@ List 0) (-> neg False)) neg))))
+("the parameters of a recursive argument may not change" "(kernel) the type occurs at parameters other than its own"
+  (inductive nest () 1 (-> Type Type) (nest.mk (forall ((A Type)) (-> (nest (-> A A)) (nest A))))))
+("a constructor's parameters are the type's, in order" "(kernel) constructor does not take the type's parameters"
+  (inductive swap () 2 (-> Prop Type Type) (swap.mk (forall ((A Type) (B Prop)) (swap B A)))))
 ("induction must prove the case it claims to" "(kernel) type mismatch:"
   (theorem m15 () (forall ((n Nat)) False)
     (fun ((n Nat)) ((@ Nat.rec 0) (fun ((n Nat)) False) True.intro (fun ((k Nat) (ih False)) ih) n))))
@@ -446,6 +602,8 @@
   (def m18 () Prop (forall ((n Nat)) n)))
 ("a type of functions into Type 0 is not small" "(kernel) type mismatch:"
   (def m19 () Type (-> Nat Type)))
+("one may not name a recursor before its type is there" "(kernel) unknown constant"
+  (inductive bad () 0 Type (bad.mk (-> ((@ bad.rec 1) (fun ((x bad)) Type)) bad))))
 ("the body of a function applied on the spot is checked" "(kernel) type mismatch:"
   (def m20 () Nat ((fun ((x Nat)) (Nat.succ True.intro)) Nat.zero)))
 ("a function's result type matters" "(kernel) type mismatch:"
@@ -502,6 +660,33 @@
   (def c1 () Nat (id Nat 3)))
 ("a universe level too many" "(kernel) wrong number of universe levels"
   (def c2 () Nat ((@ id 1 1) Nat 3)))
+;;;; A constructor may mention its type only at the type's own levels and
+;;;; parameters, whatever computing would make of it.  Lean's kernel gives the
+;;;; same verdict on each of these, asked in 4.38.0-rc2.
+("the type at another parameter, where computing would drop it" "(kernel) the type occurs at parameters other than its own"
+  (inductive um1 () 1 (-> Type Type) (um1.mk (forall ((A Type)) (-> (Ignore (um1 Nat)) (um1 A))))))
+("the type at another level, where computing would drop it" "(kernel) the type occurs at parameters other than its own"
+  (inductive um2 (u) 1 (-> (Type u) (Type u))
+   (um2.mk (forall ((A (Type u))) (-> (Ignore ((@ um2 0) Nat)) ((@ um2 u) A))))))
+("a parameter of the result that has to be computed first" "(kernel) the type occurs at parameters other than its own"
+  (inductive um3 () 1 (-> Type Type) (um3.mk (forall ((A Type)) (-> Nat (um3 ((fun ((X Type)) X) A)))))))
+("a level of the result, written another way" "(kernel) the type occurs at parameters other than its own"
+  (inductive um4 (u) 1 (-> (Type u) (Type u))
+   (um4.mk (forall ((A (Type u))) (-> Nat ((@ um4 (max u 0)) A))))))
+("the type in the type of a parameter, where computing would drop it" "(kernel) constructor does not take the type's parameters"
+  (inductive um5 () 1 (-> Type Type)
+   (um5.mk (forall ((A ((fun ((X Type)) Type) (um5 Nat)))) (-> Nat (um5 A))))))
+("the type of a constructor that has to be computed first" "(kernel) constructor does not take the type's parameters"
+  (inductive um6 () 1 (-> Type Type)
+   (um6.mk ((fun ((X (Type 1))) X) (forall ((A Type)) (-> Nat (um6 A)))))))
+("a result that has to be computed first" "(kernel) constructor does not make its own type"
+  (inductive um7 () 1 (-> Type Type)
+   (um7.mk (forall ((A Type)) (-> Nat ((fun ((X Type)) X) (um7 A)))))))
+;; To find the parameters Lean's kernel counts binders, and Z has the number that
+;; it expects of A.  Ours wants no mention in the type of a parameter at all.
+("Lean accepts it: the type in the type of a parameter, at a variable that counts as the parameter" "(kernel) constructor does not take the type's parameters"
+  (inductive um8 () 1 (-> Type Type)
+   (um8.mk (forall ((A ((fun ((X Type)) Type) ((fun ((Z Type)) (um8 Z)) Nat)))) (-> Nat (um8 A))))))
 ;;;; Each of these notices a mistake in the kernel that nothing above notices.
 ;;;; Somebody replaced every condition in it by "yes" and by "no", one at a time.
 ;; Levels.  Each pair is the same for u = 0, and for most other numbers it is not.
@@ -509,16 +694,76 @@
   (def n1 (u) (-> (Sort (max u 1)) (Sort (max u 2))) (fun ((A (Sort (max u 1)))) A)))
 ("imax 2 u is not u" "(kernel) type mismatch:"
   (def n2 (u) (-> (Sort (imax 2 u)) (Sort u)) (fun ((A (Sort (imax 2 u)))) A)))
+("a field of type Sort (imax 3 u) is too large for Sort (u+1)" "(kernel) constructor field is in too large a universe"
+  (inductive n3 (u) 1 (-> (Sort (imax 3 u)) (Sort (succ u)))
+    (n3.mk (forall ((A (Sort (imax 3 u)))) (-> A ((@ n3 u) A))))))
 ("an undeclared universe parameter, on the left side of a max" "(kernel) undeclared universe parameter"
   (axiom n4 (u) (Sort (max v 1))))
 ("an undeclared universe parameter, in the proof and not in the theorem" "(kernel) undeclared universe parameter"
   (theorem n5 () True ((fun ((A (Sort (succ v)))) True.intro) (Sort v))))
+("an undeclared universe parameter, in the type of an inductive type" "(kernel) undeclared universe parameter"
+  (inductive n6 () 0 (Sort (succ v))))
 ("an undeclared universe parameter, as the second level of a constant" "(kernel) undeclared universe parameter"
   (axiom two-levels (u v) Type)
   (axiom n7 (u) (@ two-levels u v)))
 ("the second level of a constant matters too" "(kernel) type mismatch:"
   (axiom at-1 (u) (@ two-levels u 1))
   (def n8 (u) (@ two-levels u 2) (@ at-1 u)))
+;; Declarations.
+("an inductive type may not take the name of a definition" "(kernel) already declared"
+  (def taken-too () Nat Nat.zero)
+  (inductive taken-too () 0 Type))
+;; Where the type being defined may be mentioned.
+("the type to the left of an arrow: in the type of a let" "(kernel) the type occurs to the left of an arrow"
+  (inductive n9 () 0 Type (n9.mk (forall ((x n9)) (-> (-> (let ((y n9 x)) Nat) Nat) n9)))))
+("the type to the left of an arrow: in the value of a let" "(kernel) the type occurs to the left of an arrow"
+  (inductive n10 () 0 Type (n10.mk (-> (-> (let ((X Type n10)) Nat) Nat) n10))))
+("the type to the left of an arrow: in the body of a let" "(kernel) the type occurs to the left of an arrow"
+  (inductive n11 () 0 Type (n11.mk (-> (-> (let ((n Nat Nat.zero)) n11) Nat) n11))))
+("the type at its own first parameter, twice" "(kernel) the type occurs at parameters other than its own"
+  (inductive n12 () 2 (-> Type Type Type)
+    (n12.mk (forall ((A Type) (B Type)) (-> (n12 A A) (n12 A B))))))
+("the type at its own parameters, exchanged" "(kernel) the type occurs at parameters other than its own"
+  (inductive n13 () 2 (-> Type Type Type)
+    (n13.mk (forall ((A Type) (B Type)) (-> (n13 B A) (n13 A B))))))
+("the type at another parameter, inside a function that is applied" "(kernel) the type occurs at parameters other than its own"
+  (inductive n14 () 1 (-> Type Type)
+    (n14.mk (forall ((A Type)) (-> ((fun ((n Nat)) (Ignore (n14 Nat))) Nat.zero) (n14 A))))))
+("the type at another parameter, in the value of a let" "(kernel) the type occurs at parameters other than its own"
+  (inductive n19 () 1 (-> Type Type)
+    (n19.mk (forall ((A Type)) (-> (Ignore (let ((X Type (n19 Nat))) Nat)) (n19 A))))))
+("the type at another parameter, in the body of a let" "(kernel) the type occurs at parameters other than its own"
+  (inductive n20 () 1 (-> Type Type)
+    (n20.mk (forall ((A Type)) (-> (Ignore (let ((n Nat Nat.zero)) (n20 Nat))) (n20 A))))))
+("the type may not occur in its own second index" "(kernel) constructor does not make its own type"
+  (inductive n15 () 0 (-> Nat Prop Prop) (n15.mk (n15 Nat.zero (n15 Nat.zero True)))))
+;; Data out of proofs.
+("since Lean 4.38: data out of a type with an index, only if it is never a proposition" "(kernel) wrong number of universe levels"
+  (inductive at-zero (u) 0 (-> Nat (Sort u)) (at-zero.mk ((@ at-zero u) Nat.zero)))
+  (def n16 (u) (forall ((n Nat)) (-> ((@ at-zero u) n) Nat))
+    (fun ((n Nat) (h ((@ at-zero u) n)))
+      ((@ at-zero.rec 1 u) (fun ((n Nat) (h ((@ at-zero u) n))) Nat) Nat.zero n h))))
+("since Lean 4.38: a proposition with an index and a field gives no data" "(kernel) wrong number of universe levels"
+  (inductive if-true () 0 (-> Nat Prop) (if-true.mk (-> True (if-true Nat.zero))))
+  (def n17 () (forall ((n Nat)) (-> (if-true n) Nat))
+    (fun ((n Nat) (h (if-true n)))
+      ((@ if-true.rec 1) (fun ((n Nat) (h (if-true n))) Nat) (fun ((t True)) Nat.zero) n h))))
+;; Neither kernel computes this proof.  But Lean's knows that a pair is the pair of
+;; its halves, and takes it apart all the same.  Ours waits until a pair stands there.
+("Lean accepts it: data out of a pair of proofs that is not written as a pair" "(kernel) type mismatch:"
+  (def pair-of-truths () (And True True) (And.intro True True True.intro True.intro))
+  (theorem n18 () ((@ Eq 1) Nat (one-of pair-of-truths) 1) ((@ Eq.refl 1) Nat 1)))
+;; Nothing tells two values of such a type apart, and Lean's kernel takes any two of
+;; them for equal without a proof: always if there is no field, and since 4.38 also if
+;; each field is a proof or again such a value.  Here one proves it by cases.
+("Lean accepts it: any two values of a type with one constructor and no fields" "(kernel) type mismatch:"
+  (inductive unit () 0 Type (unit.mk unit))
+  (theorem units () (forall ((a unit) (b unit)) ((@ Eq 1) unit a b))
+    (fun ((a unit) (b unit)) ((@ Eq.refl 1) unit a))))
+("Lean accepts it: any two values of a type whose only field is a proof" "(kernel) type mismatch:"
+  (inductive proved () 0 Type (proved.mk (-> True proved)))
+  (theorem proveds () (forall ((a proved) (b proved)) ((@ Eq 1) proved a b))
+    (fun ((a proved) (b proved)) ((@ Eq.refl 1) proved a))))
 ))
 
 (for-each
@@ -529,96 +774,6 @@
            (verdict env (car ds))
            (begin (run-core env (car ds)) (loop (cdr ds)))))))
  bad)
-
-;; ---------------------------------------------------------------------------
-;; Five proofs of False
-;; ---------------------------------------------------------------------------
-
-;; Why five guards of the kernel are there.  Each entry has the name of a guard,
-;; what goes wrong without it, the declaration that the kernel refuses with its
-;; reason, and the declarations, which start from nothing.  On a kernel without
-;; that one guard all of them are accepted, and the last is a theorem of type
-;; `False` that rests on no axiom.  (Tried by hand with the prototype's
-;; tests/weaken.scm; a script for it comes with #1224.)
-(define paradoxes '(
-;; Type : Type.  Hurkens' short form (1995) of Girard's paradox (1972).  U is a
-;; type of "sets of sets of itself"; Omega is the set of everything that is in all
-;; closed properties.
-(type-in-type "Type is a member of itself: Hurkens' paradox"
-  (U "(kernel) type mismatch:")
-  (def False () Prop (forall ((p Prop)) p))
-  (def Not () (-> Prop Prop) (fun ((p Prop)) (-> p False)))
-  (def U () Type
-    (forall ((X Type)) (-> (-> (-> (-> X Prop) Prop) X) (-> X Prop) Prop)))
-  (def tau () (-> (-> (-> U Prop) Prop) U)
-    (fun ((t (-> (-> U Prop) Prop)) (X Type) (f (-> (-> (-> X Prop) Prop) X)) (p (-> X Prop)))
-      (t (fun ((x U)) (p (f (x X f)))))))
-  (def sigma () (-> U (-> U Prop) Prop) (fun ((s U)) (s U tau)))
-  (def Delta () (-> U Prop)
-    (fun ((y U)) (Not (forall ((p (-> U Prop))) (-> (sigma y p) (p (tau (sigma y))))))))
-  (def Omega () U (tau (fun ((p (-> U Prop))) (forall ((x U)) (-> (sigma x p) (p x))))))
-  (theorem well-founded ()
-    (forall ((p (-> U Prop))) (-> (forall ((x U)) (-> (sigma x p) (p x))) (p Omega)))
-    (fun ((p (-> U Prop)) (one (forall ((x U)) (-> (sigma x p) (p x)))))
-      (one Omega (fun ((x U)) (one (tau (sigma x)))))))
-  (theorem paradox () False
-    (well-founded Delta
-      (fun ((x U) (two (sigma x Delta))
-            (three (forall ((p (-> U Prop))) (-> (sigma x p) (p (tau (sigma x)))))))
-        (three Delta two (fun ((p (-> U Prop))) (three (fun ((y U)) (p (tau (sigma y))))))))
-      (fun ((p (-> U Prop))) (well-founded (fun ((y U)) (p (tau (sigma y)))))))))
-;; The same term again, on a kernel where a function type lives where its result
-;; lives even if the result is data (only Prop may do that).  This is Girard's
-;; System U-.
-(impredicative-type "quantifying over all types gives a type of the same size"
-  (U "(kernel) type mismatch:")
-  . type-in-type)
-(proof-irrelevance "two things of one type are equal only when they are proofs"
-  (paradox "(kernel) type mismatch:")
-  (def False () Prop (forall ((p Prop)) p))
-  (def True () Prop (forall ((p Prop)) (-> p p)))
-  (theorem True.intro () True (fun ((p Prop) (h p)) h))
-  (theorem paradox () False True.intro))
-;; b equals a if it has every property of a.
-(undeclared-universe "a universe parameter that is not declared means whatever is around it"
-  (somewhere "(kernel) undeclared universe parameter")
-  (def False () Prop (forall ((p Prop)) p))
-  (def True () Prop (forall ((p Prop)) (-> p p)))
-  (theorem True.intro () True (fun ((p Prop) (h p)) h))
-  (def Eq (u) (forall ((A (Sort u))) (-> A A Prop))
-    (fun ((A (Sort u)) (a A) (b A)) (forall ((P (-> A Prop))) (-> (P a) (P b)))))
-  (theorem Eq.refl (u) (forall ((A (Sort u)) (a A)) ((@ Eq u) A a a))
-    (fun ((A (Sort u)) (a A) (P (-> A Prop)) (h (P a))) h))
-  (def all-equal (u) Prop (forall ((A (Sort u)) (a A) (b A)) ((@ Eq u) A a b)))
-  (def somewhere () Prop (@ all-equal u))
-  (theorem in (u) (-> (@ all-equal u) somewhere) (fun ((h (@ all-equal u))) h))
-  (theorem out (u) (-> somewhere (@ all-equal u)) (fun ((h somewhere)) h))
-  (theorem all-proofs-are-equal () (@ all-equal 0)
-    (fun ((A Prop) (a A) (b A)) ((@ Eq.refl 0) A a)))
-  (theorem all-propositions-are-equal () ((@ Eq 1) Prop True False)
-    ((@ out 1) ((@ in 0) all-proofs-are-equal) Prop True False))
-  (theorem paradox () False (all-propositions-are-equal (fun ((X Prop)) X) True.intro)))
-(declared-twice "a name declared again after it was used"
-  (P "(kernel) already declared")
-  (def False () Prop (forall ((p Prop)) p))
-  (def True () Prop (forall ((p Prop)) (-> p p)))
-  (theorem True.intro () True (fun ((p Prop) (h p)) h))
-  (def P () Prop True)
-  (theorem P-holds () P True.intro)
-  (def P () Prop False)
-  (theorem paradox () False P-holds))
-))
-
-(for-each
- (lambda (entry)
-   (test-equal (cadr entry) (caddr entry)
-     (let ((env (make-environment)))
-       (let loop ((ds (if (symbol? (cdddr entry)) (cdddr (assq (cdddr entry) paradoxes)) (cdddr entry))))
-         (if (null? ds)
-             'proved
-             (let ((v (verdict env (car ds))))
-               (if (eq? v 'accepted) (loop (cdr ds)) (list (cadar ds) v))))))))
- paradoxes)
 
 ;; ---------------------------------------------------------------------------
 ;; What is printed is what was checked

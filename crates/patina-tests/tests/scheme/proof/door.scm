@@ -18,12 +18,17 @@
 (define (start)
   (let ((env (make-environment)))
     (declare! env
-      '(axiom True () Prop) '(axiom True.intro () True) '(axiom False () Prop)
-      '(axiom Nat () Type) '(axiom Nat.zero () Nat) '(axiom Nat.succ () (-> Nat Nat))
+      '(inductive True () 0 Prop (True.intro True))
+      '(inductive False () 0 Prop)
+      '(inductive Nat () 0 Type (Nat.zero Nat) (Nat.succ (-> Nat Nat)))
+      '(inductive Eq (u) 2 (forall ((A (Sort u))) (-> A A Prop))
+         (Eq.refl (forall ((A (Sort u)) (a A)) ((@ Eq u) A a a))))
       '(axiom Pair () (-> Nat Nat Nat))
-      '(axiom Eq (u) (forall ((A (Sort u))) (-> A A Prop)))
-      '(axiom Eq.refl (u) (forall ((A (Sort u)) (a A)) ((@ Eq u) A a a)))
-      '(axiom zero-ne-one () (-> ((@ Eq 1) Nat 0 1) False))
+      '(def is-zero () (-> Nat Prop)
+         (fun ((n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) Prop) True (fun ((k Nat) (ih Prop)) False) n)))
+      '(theorem zero-ne-one () (-> ((@ Eq 1) Nat 0 1) False)
+         (fun ((h ((@ Eq 1) Nat 0 1)))
+           ((@ Eq.rec 0 1) Nat 0 (fun ((x Nat) (e ((@ Eq 1) Nat 0 x))) (is-zero x)) True.intro 1 h)))
       ;; At level 0 this is true, since any two proofs are equal.  At level 1 it is false.
       '(def AllEqual (u) Prop (forall ((A (Sort u)) (a A) (b A)) ((@ Eq u) A a b))))
     env))
@@ -68,7 +73,16 @@
       (set-car! params 'v) (set-car! (cdr params) 'u))
     (outcome (declare! env boom))))
 
-;; With these two nothing false could be proved: what the kernel would say of `a`
+;; The rule for 1 + n says what (is-zero 1) is.
+(test-equal "the rules recursor-rules answers" mismatch
+  (let ((env (start)))
+    (declare! env '(theorem one-not-zero () (-> (is-zero 1) False) (fun ((h (is-zero 1))) h)))
+    (set-cdr! (assq 'Nat.succ (recursor-rules (declaration-data (environment-ref env 'Nat.rec))))
+              (core->term '(fun ((m (-> Nat (Sort u))) (z (m 0))
+                                 (s (forall ((n Nat)) (-> (m n) (m (Nat.succ n))))) (n Nat)) z)))
+    (outcome (declare! env '(theorem boom () False (one-not-zero True.intro))))))
+
+;; With these nothing false could be proved: what the kernel would say of `a`
 ;; afterwards is a case of what it said before.  They are copied all the same.
 (test-equal "the parameters given to add-axiom!" '(u v)
   (let ((env (start)) (params (list 'u 'v)))
@@ -80,6 +94,16 @@
     (add-theorem! env 'a params (core->term 'True) (core->term 'True.intro))
     (set-car! params 'w)
     (declaration-params (environment-ref env 'a))))
+(test-equal "the parameters given to add-inductive!" '(u v)
+  (let ((env (start)) (params (list 'u 'v)))
+    (add-inductive! env 'a params 0 (core->term '(Sort (succ (max u v)))) '())
+    (set-car! params 'w)
+    (declaration-params (environment-ref env 'a))))
+;; add-quotient! (#1223) looks at this list: it must be the one of the declaration.
+(test-equal "the constructors inductive-constructors answers" '(Nat.zero Nat.succ)
+  (let* ((env (start)) (info (declaration-data (environment-ref env 'Nat))))
+    (set-cdr! (inductive-constructors info) '())
+    (inductive-constructors info)))
 (test-equal "the list environment-declarations answers" 'True
   (let ((env (start)))
     (set-car! (environment-declarations env) 'nothing)
@@ -169,6 +193,7 @@
         (list 'prop? (lambda () (prop? env nat)))
         (list 'add-axiom! (lambda () (add-axiom! env 'a1 '() nat)))
         (list 'add-definition! (lambda () (add-definition! env 'a2 '() nat sum)))
+        (list 'add-inductive! (lambda () (add-inductive! env 'a4 '() 0 (core->term 'Type) '())))
         (list 'add-theorem!
               (lambda () (add-theorem! env 'a3 '() (core->term 'True) (core->term 'True.intro))))))
 (test-equal "after giving up, each question is answered"

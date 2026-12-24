@@ -297,17 +297,43 @@
   (type declaration-type) (value declaration-value) (height declaration-height)
   (data declaration-data))
 
-;; log: a box holding all declarations, newest first.
+(define-record-type <inductive-info>
+  (make-inductive-info nparams nindices constructors recursor)
+  inductive-info?
+  (nparams inductive-nparams) (nindices inductive-nindices)
+  (constructors inductive-constructors) (recursor inductive-recursor))
+(define-record-type <constructor-info>
+  (make-constructor-info inductive nparams nfields)
+  constructor-info?
+  (inductive constructor-inductive)
+  (nparams constructor-nparams) (nfields constructor-nfields))
+;; rules: (constructor . function) for each constructor, or none if the recursor
+;; only proves things.  proofs?: may what it takes apart be a proof?
+(define-record-type <recursor-info>
+  (make-recursor-info inductive nparams nminors nindices rules k? proofs?)
+  recursor-info?
+  (inductive recursor-inductive) (nparams recursor-nparams)
+  (nminors recursor-nminors) (nindices recursor-nindices)
+  (rules recursor-rules) (k? recursor-k?) (proofs? recursor-proofs?))
+
+;; log: a box holding all declarations, newest first.  `pending` holds those of
+;; an inductive type that is still being checked; they reach the table only when
+;; all of it has passed.
 (define-record-type <environment>
-  (%make-environment table log)
+  (%make-environment table log pending)
   environment?
-  (table environment-table) (log environment-log))
-(define (make-environment) (%make-environment (make-hash-table eq?) (list '())))
+  (table environment-table) (log environment-log) (pending environment-pending))
+(define (make-environment) (%make-environment (make-hash-table eq?) (list '()) '()))
 
 (define (environment-ref env name)
-  (hash-table-ref/default (environment-table env) name #f))
+  (let ((p (assq name (environment-pending env))))
+    (if p (cdr p) (hash-table-ref/default (environment-table env) name #f))))
 (define (environment-declarations env) (reverse (car (environment-log env))))
 
+(define (with-pending env ds)
+  (%make-environment (environment-table env) (environment-log env)
+                     (append (map (lambda (d) (cons (declaration-name d) d)) ds)
+                             (environment-pending env))))
 (define (commit! env ds)
   (for-each (lambda (d)
               (hash-table-set! (environment-table env) (declaration-name d) d)
@@ -338,6 +364,9 @@
        (case (term-kind head)
          ((lam) (whnf-core env (beta head (term-args t))))
          ((let) (whnf-core env (apply-term (whnf-core env head) (term-args t))))
+         ((const)
+          (let ((r (reduce-constant env head t)))
+            (if r (whnf-core env r) t)))
          (else t))))
     ((let) (whnf-core env (instantiate (let-body t) (let-value t))))
     (else t)))
@@ -351,6 +380,44 @@
 (define (whnf env t)
   (let* ((t (whnf-core env t)) (u (unfold env t)))
     (if u (whnf env u) t)))
+
+(define (reduce-constant env head t)
+  (let ((d (environment-ref env (const-name head))))
+    (and d
+         (case (declaration-kind d)
+           ((recursor) (reduce-recursor env d head (term-args t)))
+           (else #f)))))
+
+(define (list-prefix l n)
+  (if (= n 0) '() (cons (car l) (list-prefix (cdr l) (- n 1)))))
+
+(define (reduce-recursor env d head args)
+  (let* ((r (declaration-data d))
+         (first-index (+ (recursor-nparams r) 1 (recursor-nminors r)))
+         (at (+ first-index (recursor-nindices r))))
+    (and (> (length args) at)
+         (let* ((major (list-ref args at))
+                (major (cond ((and (recursor-k? r) (nullary-constructor env r major)))
+                             ((and (recursor-proofs? r) (proof? env major)) major)
+                             (else (whnf env major))))
+                (c (term-head major))
+                (rule (and (const? c) (assq (const-name c) (recursor-rules r)))))
+           (and rule
+                (let* ((fields (list-tail (term-args major) (recursor-nparams r)))
+                       (rhs (instantiate-level-params (cdr rule) (declaration-params d)
+                                                      (const-levels head))))
+                  (beta rhs (append (list-prefix args first-index) fields
+                                    (list-tail args (+ at 1))))))))))
+
+;; "K": an inductive proposition with one constructor and no fields, such as
+;; equality, computes on any proof whose type fits that constructor.
+(define (nullary-constructor env r major)
+  (let* ((type (whnf env (infer env major #f))) (head (term-head type)))
+    (and (const? head)
+         (eq? (const-name head) (recursor-inductive r))
+         (let ((c (apply-term (mk-const (caar (recursor-rules r)) (const-levels head))
+                              (list-prefix (term-args type) (recursor-nparams r)))))
+           (and (def-eq? env (infer env c #f) type) c)))))
 
 ;;;; Typing
 ;;; With check? the term is not trusted and every part is checked.  Without it
@@ -557,6 +624,242 @@
   (check env value type)
   (add! env 'theorem name params type value 0 #f))
 
+;;;; Inductive types
+;;; constructors: a list of (name . type).  The first nparams arguments of
+;;; `type` are parameters, fixed throughout; the rest are indices.
+
+(define (add-inductive! env name params nparams type constructors)
+  (check-header env name params type)
+  (if (not (and (exact-integer? nparams) (>= nparams 0)))
+      (refuse "not a number of parameters" nparams))
+  (if (environment-ref env (recursor-name name))
+      (refuse "already declared" (recursor-name name)))
+  (let*-values
+      (((ps rest) (open-telescope env type nparams))
+       ((indices sort) (open-telescope env rest #f))
+       ((level) (if (sort? sort) (sort-level sort) (refuse "not a type" name type))))
+    (let* ((levels (map level-param params))
+           (self (mk-const name levels))
+           (self-ps (apply-term self ps))
+           (nindices (length indices))
+           (decl (make-declaration
+                  'inductive name params type #f 0
+                  (make-inductive-info nparams nindices (map car constructors)
+                                       (recursor-name name))))
+           (env1 (with-pending env (list decl)))
+           (cs (let loop ((cs constructors) (seen (list name (recursor-name name))))
+                 (if (null? cs)
+                     '()
+                     (let ((cname (caar cs)))
+                       (if (memq cname seen) (refuse "already declared" cname))
+                       (cons (check-constructor env1 name self-ps ps level nindices
+                                                cname params (cdar cs))
+                             (loop (cdr cs) (cons cname seen)))))))
+           (large? (large-elimination? level nindices cs))
+           (rec (make-recursor (with-pending env1 (map car cs))
+                               name params ps self-ps indices level large? cs))
+           (all (cons decl (append (map car cs) (list rec)))))
+      (commit! env all)
+      all)))
+
+(define (symbol-append a b)
+  (string->symbol (string-append (symbol->string a) (symbol->string b))))
+(define (recursor-name name) (symbol-append name '.rec))
+
+;; Open the first n binders of a function type (all of them if n is #f) with
+;; free variables: two values, the variables and the type under them.
+(define (open-telescope env type n)
+  (let loop ((type type) (n n) (vars '()))
+    (let ((type (whnf env type)))
+      (cond ((eqv? n 0) (values (reverse vars) type))
+            ((pi? type)
+             (let ((x (fresh-fvar (binder-name type) (binder-type type))))
+               (loop (instantiate (binder-body type) x) (and n (- n 1)) (cons x vars))))
+            (n (refuse "fewer arguments than parameters" type))
+            (else (values (reverse vars) type))))))
+
+(define (mentions? t name)
+  (let walk ((t t))
+    (case (term-kind t)
+      ((const) (eq? (const-name t) name))
+      ((app) (or (walk (app-fn t)) (walk (app-arg t))))
+      ((lam pi) (or (walk (binder-type t)) (walk (binder-body t))))
+      ((let) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
+      (else #f))))
+
+;; The type being defined may only be mentioned at its own levels and parameters.
+;; The text of t decides, before any computing can hide a mention.  Answers t.
+(define (check-mentions t self-ps cname)
+  (define self (term-head self-ps))
+  (define (begins? same? xs ys)
+    (or (null? ys)
+        (and (pair? xs) (same? (car xs) (car ys)) (begins? same? (cdr xs) (cdr ys)))))
+  (define (same-variable? a b) (and (fvar? a) (eqv? (fvar-id a) (fvar-id b))))
+  (let walk ((t t))
+    (case (term-kind t)
+      ((const app)
+       (let ((head (term-head t)) (args (term-args t)))
+         (cond ((not (and (const? head) (eq? (const-name head) (const-name self))))
+                (if (app? t) (walk head)))
+               ((not (and (begins? level-same? (const-levels head) (const-levels self))
+                          (begins? same-variable? args (term-args self-ps))))
+                (refuse "the type occurs at parameters other than its own" cname t)))
+         (for-each walk args)))
+      ((lam pi) (walk (binder-type t)) (walk (binder-body t)))
+      ((let) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))
+      (else #f)))
+  t)
+
+;; The indices, if t is the type being defined, with all its arguments.
+(define (self-application t name nps nindices)
+  (let ((args (term-args t)))
+    (and (const? (term-head t)) (eq? (const-name (term-head t)) name)
+         (= (length args) (+ nps nindices))
+         (let ((indices (list-tail args nps)))
+           (and (not (let any ((is indices))
+                       (and (pair? is) (or (mentions? (car is) name) (any (cdr is))))))
+                indices)))))
+
+;; Answers (declaration fields recursive-fields result-indices more?), where
+;; recursive-fields is a list of (field arguments indices).  A field may be no
+;; larger than the type itself, but a proposition may hold anything.  more? says
+;; that some field is larger, or is written with the type itself.
+(define (check-constructor env name self-ps ps level nindices cname params type)
+  (check-header env cname params type)
+  (let loop ((t (check-mentions (under-parameters env type ps name cname) self-ps cname))
+             (fields '()) (recs '()) (more? #f))
+    (cond
+     ((pi? t)
+      (let* ((s (binder-type t)) (fits? (level<=? (infer-sort env s #f) level)))
+        (if (not (or fits? (level=? level level-zero)))
+            (refuse "constructor field is in too large a universe" cname (binder-name t)))
+        (let* ((x (fresh-fvar (binder-name t) s))
+               (r (recursive-field env x s name (length ps) nindices cname)))
+          (loop (instantiate (binder-body t) x) (cons x fields)
+                (if r (cons r recs) recs)
+                (or more? (not fits?) (mentions? s name))))))
+     (else
+      (let ((indices (self-application t name (length ps) nindices)))
+        (if (not indices) (refuse "constructor does not make its own type" cname t))
+        (let ((fields (reverse fields)))
+          (list (make-declaration
+                 'constructor cname params type #f 0
+                 (make-constructor-info name (length ps) (length fields)))
+                fields (reverse recs) indices more?)))))))
+
+;; The type of a constructor, once its first arguments are the parameters ps.
+(define (under-parameters env t ps name cname)
+  (cond ((null? ps) t)
+        ((and (pi? t) (not (mentions? (binder-type t) name))
+              (def-eq? env (binder-type t) (fvar-type (car ps))))
+         (under-parameters env (instantiate (binder-body t) (car ps)) (cdr ps) name cname))
+        (else (refuse "constructor does not take the type's parameters" cname))))
+
+;; Strict positivity: the type being defined may occur in a field only as the
+;; final result of a function type.
+(define (recursive-field env x s name nps nindices cname)
+  (let loop ((s s) (args '()))
+    (let ((s (if (mentions? s name) (whnf env s) s)))
+      (cond ((not (mentions? s name)) #f)
+            ((pi? s)
+             (if (mentions? (binder-type s) name)
+                 (refuse "the type occurs to the left of an arrow" cname (fvar-name x)))
+             (let ((y (fresh-fvar (binder-name s) (binder-type s))))
+               (loop (instantiate (binder-body s) y) (cons y args))))
+            ((self-application s name nps nindices)
+             => (lambda (indices) (list x (reverse args) indices)))
+            (else (refuse "the type occurs in a place it may not" cname (fvar-name x)))))))
+
+;; May the recursor build something that is not a proof?  Always, if the type is
+;; never a proposition.  Otherwise what it builds may not depend on which proof
+;; it was given, since all proofs of a proposition are equal.  It cannot if
+;; there is no constructor, or one without fields, or one that only packs up
+;; other proofs.  Lean 4.38 allows the last only for a type without indices that
+;; is not written with itself, and so does this kernel.
+(define (large-elimination? level nindices cs)
+  (or (level-never-zero? level)
+      (null? cs)
+      (and (null? (cdr cs))
+           (let-values (((decl fields recs indices more?) (apply values (car cs))))
+             (or (and (null? fields) (level=? level level-zero))
+                 (and (= nindices 0) (not more?)))))))
+
+(define (fresh-parameter params)
+  (let loop ((u 'u) (i 1))
+    (if (memq u params)
+        (loop (string->symbol (string-append "u_" (number->string i))) (+ i 1))
+        u)))
+
+(define (make-recursor env name params ps self-ps indices level large? cs)
+  (let* ((u (fresh-parameter params))
+         (elim (if large? (level-param u) level-zero))
+         (rec-params (if large? (cons u params) params))
+         (rec-name (recursor-name name))
+         (rec (mk-const rec-name (map level-param rec-params)))
+         (levels (map level-param params))
+         (major (fresh-fvar 't (apply-term self-ps indices)))
+         (motive (fresh-fvar 'motive
+                             (pi-over (append indices (list major)) (mk-sort elim))))
+         (minors
+          (map (lambda (c)
+                 (let* ((cname (declaration-name (car c)))
+                        (fields (cadr c)) (recs (caddr c)) (result (cadddr c))
+                        (hyps (map (lambda (r)
+                                     (fresh-fvar
+                                      (let ((x (fvar-name (car r))))
+                                        (if (or (eq? x '_) (not (symbol? x))) 'ih
+                                            (symbol-append x '_ih)))
+                                      (pi-over (cadr r)
+                                               (mk-app (apply-term motive (caddr r))
+                                                       (apply-term (car r) (cadr r))))))
+                                   recs)))
+                   (fresh-fvar cname
+                               (pi-over (append fields hyps)
+                                        (mk-app (apply-term motive result)
+                                                (apply-term (mk-const cname levels)
+                                                            (append ps fields)))))))
+               cs))
+         (fixed (append ps (list motive) minors))
+         (type (pi-over (append (map implicit ps) (list motive) minors
+                                (map implicit indices) (list major))
+                        (mk-app (apply-term motive indices) major)))
+         ;; proofs are never evaluated, so a recursor that only proves has none
+         (rules
+          (if (not large?) '() (map (lambda (c minor)
+                 (let* ((fields (cadr c))
+                        (hyps (map (lambda (r)
+                                     (lam-over (cadr r)
+                                               (mk-app (apply-term rec (append fixed (caddr r)))
+                                                       (apply-term (car r) (cadr r)))))
+                                   (caddr c))))
+                   (cons (declaration-name (car c))
+                         (lam-over (append fixed fields)
+                                   (apply-term minor (append fields hyps))))))
+               cs minors)))
+         (k? (and (level=? level level-zero) (= 1 (length cs)) (null? (cadr (car cs)))))
+         (d (make-declaration
+             'recursor rec-name rec-params type #f 0
+             (make-recursor-info name (length ps) (length cs) (length indices)
+                                 rules k? (not (level-never-zero? level))))))
+    (check-recursor (with-pending env (list d)) rec type fixed ps cs rules)
+    d))
+
+;; Nobody gave us the recursor; we made it.  Check it all the same: its type is
+;; a type, and the two sides of each rule, if it has rules, have one type.
+(define (check-recursor env rec type fixed ps cs rules)
+  (infer-sort env type #t)
+  (for-each
+   (lambda (c rule)
+     (let* ((fields (cadr c))
+            (made (apply-term (mk-const (declaration-name (car c))
+                                        (map level-param (declaration-params (car c))))
+                              (append ps fields)))
+            (before (mk-app (apply-term rec (append fixed (cadddr c))) made))
+            (after (beta (cdr rule) (append fixed fields))))
+       (if (not (def-eq? env (infer env before #t) (infer env after #t)))
+           (refuse "the recursor made for this type is wrong" (declaration-name (car c))))))
+   cs rules))
+
 ;;;; The door: what other libraries get
 ;;; Whoever holds a pair can change it.  So no list of the kernel's own goes
 ;;; out and none from outside comes in: each is copied on the way.  Otherwise a
@@ -567,10 +870,13 @@
 
 (define (question f)
   (lambda args (set! steps-left step-limit) (apply f args)))
+(define (copy-pairs l) (map (lambda (p) (cons (car p) (cdr p))) l))
 
 (define (door:mk-const name levels) (mk-const name (list-copy levels)))
 (define (door:const-levels t) (list-copy (const-levels t)))
 (define (door:declaration-params d) (list-copy (declaration-params d)))
+(define (door:inductive-constructors i) (list-copy (inductive-constructors i)))
+(define (door:recursor-rules r) (copy-pairs (recursor-rules r)))
 
 (define door:level-substitute (question level-substitute))
 (define door:level=? (question level=?))
@@ -598,3 +904,7 @@
 (define door:add-theorem!
   (question (lambda (env name params type value)
               (add-theorem! env name (list-copy params) type value))))
+(define door:add-inductive!
+  (question (lambda (env name params nparams type constructors)
+              (add-inductive! env name (list-copy params) nparams type
+                              (copy-pairs constructors)))))
