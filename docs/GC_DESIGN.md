@@ -3532,6 +3532,10 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
     that failed is not made again for as many blocks until one is freed. A
     request nothing can hold stops the process, as any exhausted heap does,
     until #1057.
+    The run last allocated from stays out of the cache's two orders until
+    another is split or one is freed, and a sweep files dead neighbours as
+    one run (5d.6): the same pages are picked, and filing them each time cost
+    an abort that captures 16 KB 1,200 instructions.
   - *Charge.* An object is charged its own bytes at its allocation, as L
     counts it by its granules at marking, and not its pages'.
     `committed-bytes` and `metadata-bytes` count its blocks. The next
