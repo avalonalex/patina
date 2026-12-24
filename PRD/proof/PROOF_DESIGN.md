@@ -1088,10 +1088,10 @@ after five million, which takes about seven seconds on Patina's VM and 75 on its
 fewer. Giving up is an error like the others, and says nothing about the truth. Lean's kernel has such a limit too: the
 message is `(kernel) deterministic timeout`. It is easy to forget a place where steps have to be counted. Ours did not
 count its walks over universe levels, until somebody wrote forty short definitions, each at a level that holds the one
-before it twice. Nor did it count its search for the new type in a constructor's fields, which was found by reading, long
-after all tests had passed ([#1240](https://github.com/avalonalex/patina/issues/1240)). And then one step turned out to
-be as long as you like: a function with 1,000 arguments was taken apart and put together again for the price of one. With
-2,000 arguments, `gave up` was still not there after 100 seconds
+before it twice. Nor did it count its search for the new type in a constructor's fields, which was found by reading,
+long after all tests had passed ([#1240](https://github.com/avalonalex/patina/issues/1240)). And then one step turned
+out to be as long as you like: a function with 1,000 arguments was taken apart and put together again for the price of
+one. With 2,000 arguments, `gave up` was still not there after 100 seconds
 ([#1244](https://github.com/avalonalex/patina/issues/1244)). A step is now one place in a term or one element of a list.
 
 **What you read.** A name helps only the reader, so the kernel took any value for the name of a variable. Then somebody
@@ -1131,11 +1131,11 @@ somebody had taken it out, no test would have told us.
 
 Now the script makes 3,980 mistakes, and no test notices 206 of them. We have read these one by one, and
 [`harmless.json`](../../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the
-point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could be
-found, because they did harm: with one, the kernel compared two large types without counting its steps, and might never
-have come back; with another it refused types that are right. So the tests got more rows. Now they find each single slip
-that anybody could name. What they cannot find is a rule that was misunderstood from the start, for
-then the tests are wrong as well. For that one needs another judge ([chapter 20](#20-how-it-is-tested)).
+point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could
+be found, because they did harm: with one, the kernel compared two large types without counting its steps, and might
+never have come back; with another it refused types that are right. So the tests got more rows. Now they find each
+single slip that anybody could name. What they cannot find is a rule that was misunderstood from the start, for then the
+tests are wrong as well. For that one needs another judge ([chapter 20](#20-how-it-is-tested)).
 
 Nor can they find what nobody thought of. So before the rest was built on the kernel, somebody who had not written it
 got the task to break it. They tried lists that change, error handlers that return, variables numbered 1/2 and types
@@ -1547,8 +1547,11 @@ theorem double.eq_2 : (forall ((k : Nat))
   := (fun ((k : Nat)) Eq.refl)
 ```
 
-These theorems are also a test: if the translation had got something wrong, they would not hold. Lean makes such
-theorems too, with names of the same form.
+These theorems are also a test: if the translation had got something wrong, they would not hold. That happened. A
+function of two arguments called itself with `(Nat.succ m)` in the place of m, and because it answered another function,
+the call had a third argument. Our front end only looked for changed arguments in calls with two, and made a function
+that keeps m as it is. The kernel accepted it, since nothing is wrong with that function, except that nobody had written
+it. The equation did not hold, and so the mistake was found. Lean makes such theorems too, with names of the same form.
 
 **What Lean does when the argument is not the next smaller part.** Consider halving, where `half (n+2)` calls `half n`,
 or Euclid's algorithm. Lean has more ways. These are the usual ones, and the first is how it translates `double` as
@@ -1993,7 +1996,8 @@ parentheses around several tactics.)
 | add | `add-axiom!` `add-definition!` `add-theorem!` `add-inductive!` `add-quotient!` |
 | look | `environment-ref` `environment-declarations`, and the parts of a declaration |
 
-The third group is the only way into an environment.
+The third group is the only way into an environment. Of the second, only `infer` finds out whether a term has a type.
+The others take that for granted, so what they say about a term without one means nothing.
 
 **The file format.** The first line is `(patina-proof 1)`, the version of the format. Then one declaration is one datum,
 with every term complete:
@@ -2016,8 +2020,8 @@ with every term complete:
 `(var 0)` is the variable of the nearest binder, and the names are there for the reader only. Two things are not written
 down: the recursors, since the kernel makes them itself, and which arguments are implicit, since that matters to the
 front end alone. A declaration of more than 100,000 parts, or one nested more than 5,000 deep, is refused by the writer
-as well as by the reader. (`set-parts-limit!` allows more parts.) Such a file could be a trap: with datum labels a line of forty characters describes a term
-without end.
+as well as by the reader. (`set-parts-limit!` allows more parts.) Such a file could be a trap: with datum labels a line
+of forty characters describes a term without end.
 
 ## 19. What it asks of Patina
 

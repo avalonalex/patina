@@ -573,11 +573,20 @@ Patina's portable directory operations are bundled as `(patina filesystem)`:
 See the [filesystem API and VFS reference](docs/VFS_DESIGN.md) for its seven
 procedures, error behavior, and support for in-memory filesystems.
 
-`(patina proof …)` is the beginning of a small proof checker in portable
-Scheme, built like the kernel of Lean 4. It is an experiment: until
+`(patina proof)` is a small proof assistant in portable Scheme, built like Lean 4:
+a kernel checks every theorem, and nothing else has to be right.
+
+```scheme
+(import (patina proof))
+(theorem (And.symm (p q : Prop) (h : (and p q))) (and q p)
+  (And.intro (And.right h) (And.left h)))
+(print axioms And.symm)        ; 'And.symm' does not depend on any axioms
+```
+
+It is an experiment: until
 [it is finished](https://github.com/avalonalex/patina/issues/1229) its names may
-change without notice. [Its design](PRD/proof/PROOF_DESIGN.md) is also a course
-on how Lean 4 works.
+change without notice, and it has no tactics yet.
+[Its design](PRD/proof/PROOF_DESIGN.md) is also a course on how Lean 4 works.
 
 A limited Snow workflow is available for an explicitly selected set of source archives:
 
