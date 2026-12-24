@@ -40,7 +40,7 @@ pub(super) fn call_with_values<'gc>(
     let produced = ctx.apply_in(cx, producer, &[])?;
 
     // Unpack multiple values if present, otherwise use single value
-    let consumer_args: Vec<Value<'gc>> = match cx.get_values(produced) {
+    let consumer_args: Vec<Value<'gc>> = match cx.values_elements(produced) {
         Some(vals) => vals.to_vec(),
         None => vec![produced],
     };

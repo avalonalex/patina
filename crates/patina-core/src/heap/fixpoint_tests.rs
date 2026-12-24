@@ -820,6 +820,43 @@ fn exact_numbers_mark_the_same() {
     assert_eq!(outcome.marked, expected, "what each reached number keeps");
 }
 
+/// Records and `values` objects mark the same whichever marking reaches them
+/// (5d.5, #1056), as the tests above: a record keeps its type and its
+/// fields, a `values` object its values, a dead one nothing, and either keys
+/// an ephemeron, kept and dead; of a few, and of more than a block holds.
+#[test]
+fn records_and_values_mark_the_same() {
+    let (outcome, ..) = compare(|heap| {
+        let (mut made, mut roots) = (Vec::new(), Vec::new());
+        for keep in [true, false] {
+            for len in [2, 2_000] {
+                let [first, last, one, other] = [1, 2, 3, 4].map(|n| pair(heap, n));
+                let record_type = heap.alloc_record_type("t", &vec!["f"; len]);
+                let mut fields = vec![TaggedValue::NULL; len];
+                (fields[0], fields[len - 1]) = (first, last);
+                let record = heap.alloc_record(record_type, &fields);
+                (fields[0], fields[len - 1]) = (one, other);
+                let values = heap.alloc_values(fields);
+                let [by_record, by_values] = [5, 6].map(|n| pair(heap, n));
+                roots.push(heap.alloc_ephemeron(record, by_record));
+                roots.push(heap.alloc_ephemeron(values, by_values));
+                made.extend([record_type, first, last, record, by_record]);
+                made.extend([one, other, values, by_values]);
+                if keep {
+                    roots.extend([record, values]);
+                }
+            }
+        }
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    let expected: Vec<_> = (0..36).map(|i| Some(i < 18)).collect();
+    assert_eq!(outcome.marked, expected, "what each reached object keeps");
+}
+
 /// Error objects and record types mark the same whichever marking reaches
 /// them (5c.10, #1055), as the tests above: an error object keeps its three
 /// words, a record type its name and its fields' names, a dead one nothing,

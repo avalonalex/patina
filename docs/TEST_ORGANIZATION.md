@@ -447,6 +447,19 @@ through every limb; and a ratnum's parts. The sentinel is
 `heap::trace_sentinels::ratnum_parts`. The arithmetic itself is held to
 `num-bigint` by `heap::numeric::tests` (#1197, #1198).
 
+### Records and multiple values in the blocks (5d.5, #1056)
+
+`heap::block_record_instances::tests` and `heap::block_values::tests` check
+an object of each length that changes something (none, either side of a
+granule, the small-object space's last, 1,023 words, and the large-object
+space's first), before and after a major that only the object is rooted
+through; a record's word, with bit 3 clear; a field's write; the refusal, in
+every build, of a record of another count than its type's; and `equal?` and
+its hash through records, a cycle among them. The sentinels are
+`heap::trace_sentinels::record_type_and_fields` and `values_elements`, and
+the two markings are held together by
+`heap::fixpoint_tests::records_and_values_mark_the_same`.
+
 ### The address form of a pair (5b.2, #1054)
 
 `heap::block_pairs::tests` reads and writes a block pair through every twin
@@ -3293,7 +3306,8 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   fragmentation, small heaps, ports, `parameterize`, the two loops that must
   poll every iteration under stress, #606's 500 large vectors, promises in
   bulk (`promises`, #1043), exact integers past the fixnums and ratnums
-  (`bignums`, 5d.4 on #1056), #609's
+  (`bignums`, 5d.4 on #1056), records and multiple values (`records`,
+  5d.5), #609's
   ephemeron chain in both orders, and `many-heaps`, 300 interpreters in one
   process (the `many_heaps` example of `patina-interpreter`). And
   `libload-point-c`, on both backends: libload's libraries imported inside a
