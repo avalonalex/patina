@@ -55,9 +55,12 @@ Full `syntax-case` with `syntax->datum`, `datum->syntax`. See
 mechanization evaluation transferred from Track H.
 
 ### Phase 4: Gradual Typing
-**Status**: Planned
+**Status**: Proposed, with a working prototype
 
-Typed Racket-style type inference and checking. Requires VM (performance) and syntax-case (annotation processing).
+`(patina typed)`: write a type above a procedure, and a checker reads the code before it runs. The notation is that of
+Typed Racket, and types can mention values, such as "an index below the length of this vector". It is library work in
+portable Scheme. It needs no `syntax-case`, as was thought before, and nothing from the VM. See the
+[plan](TYPED_PRD.md) and the [design](typed/TYPED_DESIGN.md), which is also a course on how type checkers work.
 
 ### Phase 5: Reactive Streams
 **Status**: Planned
@@ -84,11 +87,15 @@ PRD/
 ├── GC_PRD.md                           # GC redesign: design and plan
 ├── JIT_PRD.md                          # Faster interpreter, then a Cranelift JIT (after GC stage 5)
 ├── PROOF_PRD.md                        # A small prover that works like Lean 4: plan
+├── TYPED_PRD.md                        # Types for Scheme programs, as a library: plan (proposed)
 ├── phase2/
 │   └── README.md                      # Phase 2A completion and follow-ons
 ├── macro/
 │   └── SYNTAX_CASE_DESIGN.md           # Includes deferred mechanization (H5)
-└── study/                              # Research records; study/gc/ backs GC_PRD.md, study/jit/ backs JIT_PRD.md
+├── typed/
+│   └── TYPED_DESIGN.md                 # How type checkers work, and the design of (patina typed)
+└── study/                              # Research records; study/gc/ backs GC_PRD.md, study/jit/ backs JIT_PRD.md,
+                                        # study/typed/ is the prototype of (patina typed)
 ```
 
 ## Deferred Ideas
