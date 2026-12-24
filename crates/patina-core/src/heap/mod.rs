@@ -31,6 +31,7 @@ mod block_bytevectors;
 mod block_closures;
 mod block_code;
 mod block_conditions;
+mod block_continuations;
 mod block_ephemerons;
 mod block_identifiers;
 mod block_macros;
@@ -46,6 +47,7 @@ mod block_units;
 mod block_values;
 mod block_vectors;
 pub use block_bytevectors::bytevector_bytes;
+pub use block_continuations::vm_continuation_bytes;
 use block_numbers::HeapNumber;
 use block_objects::BlockObject;
 #[cfg(test)]
@@ -497,8 +499,8 @@ pub struct IdentifierData {
 ///
 /// fn read_by_hand(heap: &Heap, values: TaggedValue) -> Option<usize> {
 ///     match heap.get_object(values) {
-///         HeapObjectData::VmContinuation { words } => Some(words.len()),
-///         _ => None,
+///         HeapObjectData::Free => None,
+///         _ => Some(1),
 ///     }
 /// }
 /// ```
@@ -529,32 +531,12 @@ pub struct IdentifierData {
 /// would name without owning.
 #[derive(Debug)]
 pub enum HeapObjectData {
-    /// A full VM continuation (`call/cc`), as decision 18's interim shape
-    /// has it (GC stage 4e.5, #945; Q1 (a) on #782): one object whose
-    /// payload is a boxed slice of words, written once, when the object is
-    /// made, and never again. The VM lays the words out (its
-    /// `types::continuation`): a head of its captured extents, each a heap
-    /// vector or `()` (#944), and of fixnums, then a copy of its register
-    /// stack's words, frames and registers (#908). Every word is a value
-    /// or a fixnum, so the payload is traced word by word as a vector is,
-    /// with no knowledge of frames, and charged as heap bytes from the
-    /// allocation (D6 on #782, the rule #606 set).
-    ///
-    /// The registers a frame's map calls dead hold what the VM retires them
-    /// with (`DEAD_SLOT` in a check build), which no store into the heap
-    /// accepts and which the VM alone reads, and refuses: the allocation
-    /// does not check the words, and only the VM makes one.
-    ///
-    /// Until 4e.5 the payload lived in a weak side table on `VmState`,
-    /// behind a handle charged its size, and traced only once marking had
-    /// reached the handle (`trace_weak_ids`).
-    VmContinuation {
-        /// The payload.
-        words: Box<[TaggedValue]>,
-    },
-    /// A delimited VM continuation: a full one's shape, with the VM's
-    /// delimited head (#945).
-    VmDelimitedContinuation {
+    /// A test's object, traced word by word: no kind of a program's is left
+    /// in the arena since the VM's continuations moved to the blocks (5d.6,
+    /// #1056), and until 5e.1 (#1057) deletes it, the tests of its free
+    /// list, its bitsets, its slot checks and its sweep make these.
+    #[cfg(test)]
+    Test {
         /// The payload.
         words: Box<[TaggedValue]>,
     },
@@ -570,10 +552,9 @@ impl HeapObjectData {
     #[inline]
     pub fn object_type(&self) -> HeapObjectType {
         match self {
-            HeapObjectData::VmContinuation { .. } => HeapObjectType::VmContinuation,
-            HeapObjectData::VmDelimitedContinuation { .. } => {
-                HeapObjectType::VmDelimitedContinuation
-            }
+            // Of no kind a program has.
+            #[cfg(test)]
+            HeapObjectData::Test { .. } => HeapObjectType::Free,
             HeapObjectData::Free => HeapObjectType::Free,
         }
     }
@@ -1343,6 +1324,37 @@ impl Heap {
         }
     }
 
+    /// [`Self::note_alloc`] for an object of the blocks whose size its
+    /// caller learns as it runs, which over 8 KiB is the large-object
+    /// space's.
+    #[inline(always)]
+    fn note_sized_alloc(&mut self, bytes: usize) {
+        if bytes > patina_gc::space::blocks::SMALL_MAX {
+            self.pace_by_pages(bytes);
+        }
+        self.note_alloc(bytes);
+    }
+
+    /// Take what a large object of `bytes` leaves of its last page off the
+    /// installed threshold (5d.6, #1056). The object is charged its own
+    /// bytes, as L counts it, and holds whole pages of 16 KiB until a
+    /// collection frees it, up to twice as much; so the next collection is
+    /// paced by what the space took, as the footprint's bound assumes
+    /// (`PRD/GC_PRD.md` §17.1), and the threshold it installs starts again.
+    /// A mode that counts no bytes has no threshold to lower.
+    #[cold]
+    fn pace_by_pages(&mut self, bytes: usize) {
+        let installed = self.gc_threshold.bytes;
+        if installed != usize::MAX {
+            let unused = bytes.wrapping_neg() % patina_gc::space::los::LARGE_PAGE;
+            let bytes = installed.saturating_sub(unused);
+            self.set_gc_threshold(GcThreshold {
+                bytes,
+                ..self.gc_threshold
+            });
+        }
+    }
+
     /// The heap's carrier (`heap/mutator.rs`, #699). A machine clones the
     /// handle once, at its construction, so that its safe point is a single
     /// load of the poll word with no `RefCell` borrow.
@@ -1364,7 +1376,9 @@ impl Heap {
     }
 
     /// The installed threshold: each count's limit, `usize::MAX` for one the
-    /// GC mode does not use. What `(gc-stats)` shows beside each count.
+    /// GC mode does not use. What `(gc-stats)` shows beside each count. The
+    /// bytes' falls by the unused end of each large object's last page
+    /// (`Heap::pace_by_pages`) until a collection installs the next.
     pub fn gc_threshold(&self) -> GcThreshold {
         self.gc_threshold
     }
@@ -1967,66 +1981,19 @@ impl Heap {
         self.handles.code().counts()
     }
 
-    /// Allocate a full VM continuation whose payload is `words` (#945),
-    /// charged its slot and 8 bytes a word: the VM's head and its copy of
-    /// the stack, which the VM writes before this and nothing writes after.
-    /// The words are not checked as a store's are: a copy's retired
-    /// registers hold `DEAD_SLOT` in a check build (the variant's comment).
-    ///
-    /// The vector is boxed at its length, so a caller that made it at its
-    /// exact capacity hands it over with no copy.
-    pub fn alloc_vm_continuation(&mut self, words: Vec<TaggedValue>) -> TaggedValue {
-        self.alloc_object(HeapObjectData::VmContinuation {
+    /// Allocate an object in the arena, of `words`: a test's, since no kind
+    /// is left there (5d.6, #1056).
+    #[cfg(test)]
+    pub(crate) fn alloc_arena_object(&mut self, words: Vec<TaggedValue>) -> TaggedValue {
+        self.alloc_object(HeapObjectData::Test {
             words: words.into_boxed_slice(),
         })
-    }
-
-    /// Allocate a delimited VM continuation whose payload is `words`, as
-    /// [`Heap::alloc_vm_continuation`] does a full one.
-    pub fn alloc_vm_delimited_continuation(&mut self, words: Vec<TaggedValue>) -> TaggedValue {
-        self.alloc_object(HeapObjectData::VmDelimitedContinuation {
-            words: words.into_boxed_slice(),
-        })
-    }
-
-    /// The payload of the full VM continuation `tv`, if it is one.
-    #[inline]
-    pub fn vm_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::VmContinuation { words } => Some(words),
-            _ => None,
-        }
-    }
-
-    /// The payload of the delimited VM continuation `tv`, if it is one.
-    #[inline]
-    pub fn vm_delimited_continuation_words(&self, tv: TaggedValue) -> Option<&[TaggedValue]> {
-        if !tv.is_arena_object() {
-            return None;
-        }
-        match self.get_object(tv) {
-            HeapObjectData::VmDelimitedContinuation { words } => Some(words),
-            _ => None,
-        }
-    }
-
-    /// Returns true if `tv` is a VM continuation (full or delimited).
-    pub fn is_vm_continuation(&self, tv: TaggedValue) -> bool {
-        if !tv.is_arena_object() {
-            return false;
-        }
-        matches!(
-            self.get_object(tv),
-            HeapObjectData::VmContinuation { .. } | HeapObjectData::VmDelimitedContinuation { .. }
-        )
     }
 
     /// Allocate a generic object, charging its slot and its payload.
     /// Inlined so that each `alloc_*` above, which names its variant, folds
     /// the payload's match to that variant's arm.
+    #[cfg(test)]
     #[inline]
     fn alloc_object(&mut self, data: HeapObjectData) -> TaggedValue {
         self.alloc_object_from(data)
@@ -2071,13 +2038,12 @@ impl Heap {
 
     /// [`Self::alloc_object`]: a slot from the object free list, or a new
     /// slot.
+    #[cfg(test)]
     #[inline(always)]
     fn alloc_object_from(&mut self, data: HeapObjectData) -> TaggedValue {
         let payload = data.payload_bytes();
         self.note_alloc(OBJECT_SLOT_BYTES + payload);
-        #[cfg(feature = "gc-census")]
-        let census = self.census.on.then(|| census::object_info(&data));
-        let object = if let Some(free) = self.free_objects.pop() {
+        if let Some(free) = self.free_objects.pop() {
             self.objects[free as usize] = data;
             // SAFETY: `free` is the object arena's slot just written with
             // the new object, in this heap.
@@ -2090,10 +2056,7 @@ impl Heap {
             // SAFETY: `index` is the object arena's slot just pushed with
             // the new object, in this heap.
             unsafe { TaggedValue::object(index) }
-        };
-        #[cfg(feature = "gc-census")]
-        self.census_alloc_object(object, census, payload);
-        object
+        }
     }
 
     /// Get object data reference, for the heap module alone (#1053): a
@@ -2195,15 +2158,15 @@ impl Heap {
     #[inline]
     pub fn is_procedure(&self, tv: TaggedValue) -> bool {
         tv.is_closure()
-            || (tv.is_arena_object()
-                && matches!(
-                    self.get_object(tv),
-                    HeapObjectData::VmContinuation { .. }
-                        | HeapObjectData::VmDelimitedContinuation { .. }
-                ))
             || matches!(
                 self.block_object(tv),
-                Some(BlockObject::Primitive | BlockObject::Parameter | BlockObject::TwClosure)
+                Some(
+                    BlockObject::Primitive
+                        | BlockObject::Parameter
+                        | BlockObject::TwClosure
+                        | BlockObject::VmContinuation
+                        | BlockObject::VmDelimitedContinuation
+                )
             )
     }
 
@@ -2249,13 +2212,7 @@ impl Heap {
     /// it asks for the payload, not the predicate.
     #[inline]
     pub fn is_continuation(&self, tv: TaggedValue) -> bool {
-        self.is_tree_walker_continuation(tv)
-            || (tv.is_arena_object()
-                && matches!(
-                    self.get_object(tv),
-                    HeapObjectData::VmContinuation { .. }
-                        | HeapObjectData::VmDelimitedContinuation { .. }
-                ))
+        self.is_tree_walker_continuation(tv) || self.is_vm_continuation(tv)
     }
 
     /// Get string contents as String, if the value is a string
@@ -2362,13 +2319,16 @@ impl Heap {
                 Some(BlockObject::Ratnum) => "rational",
                 Some(BlockObject::Record) => "record",
                 Some(BlockObject::Values) => "values",
+                Some(BlockObject::VmContinuation | BlockObject::VmDelimitedContinuation) => {
+                    "continuation"
+                }
                 None => "unknown",
             };
         }
         if tv.is_arena_object() {
             match self.get_object(tv) {
-                HeapObjectData::VmContinuation { .. } => "continuation",
-                HeapObjectData::VmDelimitedContinuation { .. } => "continuation",
+                #[cfg(test)]
+                HeapObjectData::Test { .. } => "test-object",
                 HeapObjectData::Free => "gc-freed-slot",
             }
         } else {
@@ -3412,9 +3372,9 @@ mod tests {
         // An object of the blocks hashes by its place in the data
         // (`an_object_of_the_blocks_keeps_one_hash_for_its_life`).
         let values = [
-            heap.alloc_vm_continuation(vec![TaggedValue::NULL; 2]),
-            heap.alloc_vm_continuation(vec![TaggedValue::NULL; 2]),
-            heap.alloc_vm_continuation(vec![]),
+            heap.alloc_arena_object(vec![TaggedValue::NULL; 2]),
+            heap.alloc_arena_object(vec![TaggedValue::NULL; 2]),
+            heap.alloc_arena_object(vec![]),
         ];
         let index_mix = |index: u64| {
             let h = index.wrapping_mul(0x9e3779b97f4a7c15);

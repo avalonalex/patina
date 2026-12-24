@@ -2409,6 +2409,32 @@ mod tests {
         }
     }
 
+    /// Every value of a large object's tail is marked, wherever it stands:
+    /// the scan passes over two words at once where neither can be a
+    /// reference (5d.6, #1056), so a reference is put beside a fixnum in
+    /// either place of its two, of each tag, on both sides of a chunk's
+    /// end, and last in a tail of an even and an odd length.
+    #[test]
+    fn each_value_of_a_large_object_is_marked_wherever_it_stands() {
+        for len in [PAGE_1, PAGE_1 + 1] {
+            let mut heap = Heap::new();
+            let mut elements = vec![fixnum(3); len];
+            let held: Vec<usize> = (0..len).step_by(3).chain([len - 1]).collect();
+            for (n, &k) in held.iter().enumerate() {
+                elements[k] = if n % 2 == 0 {
+                    heap.pair(fixnum(1), fixnum(2))
+                } else {
+                    heap.vector(&[fixnum(1)])
+                };
+            }
+            let v = heap.vector(&elements);
+            heap.major(&[v]);
+            for k in held {
+                assert!(heap.marked(elements[k]), "value {k} of {len}");
+            }
+        }
+    }
+
     /// A run allocated over a dead object's pages, large or small, starts
     /// unmarked, however many majors lie between: the epoch comes round
     /// every third, and a start byte left at it would read as marked

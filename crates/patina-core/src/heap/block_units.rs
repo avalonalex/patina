@@ -156,7 +156,7 @@ impl Heap {
         lane: Lane,
     ) -> *mut U {
         let bytes = unit_array_bytes(layout, len);
-        self.note_alloc(bytes);
+        self.note_sized_alloc(bytes);
         self.block_bytes_since_gc += bytes;
         let Some(region) = self.region.as_ref() else {
             collector_out()

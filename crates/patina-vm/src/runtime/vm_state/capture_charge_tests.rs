@@ -4,11 +4,14 @@
 //! test pinning the formula with no tolerance.
 //!
 //! Since 4e.5 (#945) a capture is one heap object (decision 18, ruled
-//! 2026-11-28), charged by the ruled formula: `OBJECT_SLOT_BYTES` plus 8
-//! bytes for each word of its payload — its head's eight words
-//! (`HEAD_WORDS`), a full one's re-entry boundary ids, and the words of the
-//! stack it copied — plus the charge of its extent objects, which is zero
-//! for the shared empty extent. Each extent it keeps is a heap vector
+//! 2026-11-28), and since 5d.6 (#1056) one in the collector's blocks, charged
+//! its layout's bytes: a header, 8 bytes for each word of its payload — its
+//! head's eight words (`HEAD_WORDS`), a full one's re-entry boundary ids, and
+//! the words of the stack it copied — rounded up to a granule of 16. Until
+//! 5d.6 it was charged the object arena's slot, 24 bytes by then, in place of
+//! the header and the rounding, so no capture is charged more than it was.
+//! Beside it is the charge of its extent objects, which is zero for the
+//! shared empty extent. Each extent it keeps is a heap vector
 //! (#944), charged as a vector is (`vector_bytes`: a header and 8 bytes a
 //! word, to a granule, since 5d.2, #1056),
 //! and a wind record's handler vector is shared with the live stack and is
@@ -29,9 +32,8 @@ use crate::types::continuation::HEAD_WORDS as CONTINUATION_HEAD_WORDS;
 use crate::types::{
     CallFrame, CodeRef, DynamicWindRecord, ExceptionHandler, Extent, ExtentEntry, PromptFrame,
 };
-use patina_core::heap::{OBJECT_SLOT_BYTES, vector_bytes};
+use patina_core::heap::{vector_bytes, vm_continuation_bytes};
 use patina_core::tagged_value::TaggedValue;
-use std::mem::size_of;
 
 /// The words in a frame's header (`frame_stack.rs`), restated so that a
 /// change to it shows here.
@@ -88,6 +90,15 @@ fn extent_bytes<T: ExtentEntry>(n: usize) -> usize {
 /// here.
 const HEAD_BYTES: usize = 8 * 8;
 
+/// What a continuation of `words` words after its head is charged: §6's
+/// `8 + 8n`, to a granule, restated so that a change to the layout shows
+/// here.
+fn continuation_bytes(words: usize) -> usize {
+    let bytes = (8 + HEAD_BYTES + 8 * words).next_multiple_of(16);
+    assert_eq!(bytes, vm_continuation_bytes(8 + words));
+    bytes
+}
+
 /// A full capture of the live state, as `call/cc` makes one, inside the
 /// re-entry boundaries `reentry`.
 fn capture_full(state: &mut VmState, reentry: &[u64]) -> TaggedValue {
@@ -96,9 +107,9 @@ fn capture_full(state: &mut VmState, reentry: &[u64]) -> TaggedValue {
 }
 
 /// A full capture at depth 101, frames of two codes, with no extent: the
-/// slot, the head, the words.
+/// header, the head, the words.
 #[test]
-fn a_full_capture_charges_its_slot_its_head_and_its_words() {
+fn a_full_capture_charges_its_header_its_head_and_its_words() {
     assert_eq!(CONTINUATION_HEAD_WORDS * 8, HEAD_BYTES);
     let mut state = VmState::on_a_fresh_heap();
     let deep = loaded(&mut state, 3);
@@ -107,7 +118,7 @@ fn a_full_capture_charges_its_slot_its_head_and_its_words() {
     let bytes = charged(&mut state, |state| capture_full(state, &[]));
     assert_eq!(
         bytes,
-        OBJECT_SLOT_BYTES + HEAD_BYTES + words * 8,
+        continuation_bytes(words),
         "a full capture of {words} words, its empty extents no vectors"
     );
 }
@@ -130,13 +141,10 @@ fn a_full_capture_under_extents_charges_each_record_it_copies() {
     let bytes = charged(&mut state, |state| capture_full(state, &[7, 8, 9]));
     assert_eq!(
         bytes,
-        OBJECT_SLOT_BYTES
-            + HEAD_BYTES
-            + words * 8
+        continuation_bytes(words + 3)
             + extent_bytes::<DynamicWindRecord>(1)
             + extent_bytes::<PromptFrame>(1)
-            + extent_bytes::<ExceptionHandler>(2)
-            + 3 * size_of::<u64>(),
+            + extent_bytes::<ExceptionHandler>(2),
         "a full capture of {words} words under one wind, one prompt and two handlers"
     );
 }
@@ -159,7 +167,7 @@ fn a_delimited_capture_charges_only_what_is_above_its_prompt() {
     let bytes = charged(&mut state, |state| capture_delimited(state, prompt, 1));
     assert_eq!(
         bytes,
-        OBJECT_SLOT_BYTES + HEAD_BYTES + words * 8 + extent_bytes::<ExceptionHandler>(1),
+        continuation_bytes(words) + extent_bytes::<ExceptionHandler>(1),
         "a delimited capture of the {words} words above its prompt and one handler"
     );
 }

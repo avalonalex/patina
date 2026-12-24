@@ -74,9 +74,25 @@ impl ValueSlot {
         unsafe { &*(std::ptr::from_mut(values) as *const [ValueSlot]) }
     }
 
+    /// The words of a heap object as a run of value slots, at their
+    /// addresses: a VM continuation's payload (5d.6, #1056), while the VM
+    /// makes it.
+    ///
+    /// # Safety
+    ///
+    /// Each slot holds a word a `TaggedValue` of the heap was written from,
+    /// for as long as the run is lent.
+    #[inline(always)]
+    pub(crate) unsafe fn of_slots(slots: &[HeapSlot]) -> &[ValueSlot] {
+        // SAFETY: `ValueSlot` is `repr(transparent)` over `HeapSlot`, so a
+        // slice of one is a slice of the other, of the same length, layout
+        // and lifetime; the caller promises that each word is a value's.
+        unsafe { &*(std::ptr::from_ref(slots) as *const [ValueSlot]) }
+    }
+
     /// The run of slots `run` is, at the same addresses.
     #[inline(always)]
-    fn slots(run: &[ValueSlot]) -> &[HeapSlot] {
+    pub(crate) fn slots(run: &[ValueSlot]) -> &[HeapSlot] {
         // SAFETY: `ValueSlot` is `repr(transparent)` over `HeapSlot`, so a
         // slice of one is a slice of the other, of the same length, layout
         // and lifetime.

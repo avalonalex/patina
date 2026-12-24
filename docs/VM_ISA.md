@@ -576,9 +576,8 @@ together they are the `finally` rule of Track L §6.
 ### 7.4 Continuation Storage
 
 A continuation is one heap object whose payload is words (GC stage 4e.5,
-#945): `HeapObjectData::VmContinuation` for a full one and
-`VmDelimitedContinuation` for a delimited one, written at the capture and
-never again. The VM lays the words out (`types::continuation`): an eight-word
+#945; in the collector's blocks since 5d.6, #1056), of one kind for a full one
+and another for a delimited one, written at the capture and never again. The VM lays the words out (`types::continuation`): an eight-word
 head of extents and fixnums, a full one's re-entry boundary ids, then the copy
 of the register stack. Core traces every word and charges the words as heap
 bytes (`VM_RUNTIME.md` §2.6). Until 4e.5 continuations lived in weak side

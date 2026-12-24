@@ -81,6 +81,7 @@ mod checked {
 
         /// A slot was appended to the arena. Its generation is 0, so the
         /// reference `alloc_*` returns for it needs no stamp.
+        #[cfg(test)]
         #[inline(always)]
         pub(crate) fn push(&mut self) {
             self.slots.push(0);
@@ -88,6 +89,7 @@ mod checked {
 
         /// The reuse branch of `alloc_*` took `fresh`'s slot off the free
         /// list. Returns `fresh` stamped with the slot's current generation.
+        #[cfg(test)]
         #[inline(always)]
         pub(crate) fn reuse(&mut self, fresh: TaggedValue) -> TaggedValue {
             let slot = &mut self.slots[fresh.heap_index() as usize];
@@ -189,9 +191,11 @@ mod unchecked {
             Self
         }
 
+        #[cfg(test)]
         #[inline(always)]
         pub(crate) fn push(&mut self) {}
 
+        #[cfg(test)]
         #[inline(always)]
         pub(crate) fn reuse(&mut self, fresh: TaggedValue) -> TaggedValue {
             fresh
@@ -433,9 +437,10 @@ mod tests {
         heap.alloc_record(record_type, &[TaggedValue::fixnum(1)])
     }
 
-    /// An object still in the arena, which 5d.6 moves (#1056).
+    /// An object in the arena, a test's: no kind is left there (5d.6,
+    /// #1056).
     fn object(heap: &mut Heap) -> TaggedValue {
-        heap.alloc_vm_continuation(vec![])
+        heap.alloc_arena_object(vec![])
     }
 
     /// A descriptor of no constants whose closures hold `nfree` free
@@ -558,6 +563,32 @@ mod tests {
         {
             let (heap, dead) = freed(|heap| heap.alloc_values(vec![TaggedValue::NULL; 2]));
             heap.get_values(dead);
+        }
+    );
+
+    fn continuation(heap: &mut Heap) -> TaggedValue {
+        heap.alloc_vm_continuation([TaggedValue::NULL; 3], std::iter::empty(), &[], |_, _| {})
+    }
+
+    control!(
+        /// And a VM continuation's, of either kind (5d.6), whose words are
+        /// lent as a slice once this read has passed.
+        words_of_a_freed_continuation,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(continuation);
+            heap.vm_continuation_words(dead);
+        }
+    );
+
+    control!(
+        words_of_a_freed_delimited_continuation,
+        "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
+        {
+            let (heap, dead) = freed(|heap| {
+                heap.alloc_vm_delimited_continuation([TaggedValue::NULL; 3], &[], |_, _| {})
+            });
+            heap.vm_delimited_continuation_words(dead);
         }
     );
 

@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has thirty kinds: the pair (§6's first row: no header, car and cdr),
+//! It has thirty-seven kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -21,19 +21,22 @@
 //! (`heap/block_numbers.rs`); and the vector, headered on §5's vector tag
 //! `0110`, since 5d.2 (#1056, `heap/block_vectors.rs`); and the string and
 //! the bytevector, headered on `1100` and `1110` with their units in place,
-//! since 5d.3 (`heap/block_strings.rs`, `heap/block_bytevectors.rs`).
+//! since 5d.3 (`heap/block_strings.rs`, `heap/block_bytevectors.rs`); and
+//! the bignum, a kind for each sign, and the ratnum, since 5d.4
+//! (`heap/block_bignums.rs`); and the record, with no header, and the
+//! `values` object, since 5d.5 (`heap/block_record_instances.rs`,
+//! `heap/block_values.rs`); and the VM's two continuations, since 5d.6
+//! (`heap/block_continuations.rs`), the last to leave the object arena.
 //! The collector's blocks hold them, and its marker reads this table to
-//! trace them. The other objects are still the
-//! arenas', foreign to a layout, which a major is lent as its foreign
-//! space until #1057 (`heap/arena_space.rs`). What
-//! the workspace reads beside the table is its walk state and its heap
+//! trace them. That arena, which only core's tests put an object in, a major
+//! is still lent as its foreign space until #1057 (`heap/arena_space.rs`).
+//! What the workspace reads beside the table is its walk state and its heap
 //! (5a.3, #1053): a visitor of the contract is generic over the model
 //! (`patina_gc::SlotVisitor<CoreModel>`), the marker drains its walk
 //! state, [`TreeWalks`](crate::heap::TreeWalks), through
 //! `CoreModel::drain_walks`, and the VM's walk of its frames reads the
 //! [`Heap`](crate::heap::Heap) a visitor lends, for its register maps (Q1
-//! (d) on #1053). The other kinds join as they move, at 5b to 5d, with
-//! type codes still to be assigned.
+//! (d) on #1053).
 //!
 //! The pair's tag is §5's final one, `0100`, which stage 5f brings (#1058).
 //! Stages 5b to 5e decode a transitional tag map, whose pair tag `011` a
@@ -415,6 +418,23 @@ patina_gc::declare_layouts! {
         fields {},
         tail: values
     }
+    // A VM continuation, full or delimited (§6, §13; 5d.6), there too: as
+    // many words as the header counts, each a value or a fixnum
+    // (`heap/block_continuations.rs`), and never written again.
+    kind VmContinuation = 35 {
+        tag: 0b1111,
+        header: 75,
+        never_barrier: true,
+        fields {},
+        tail: values
+    }
+    kind VmDelimitedContinuation = 36 {
+        tag: 0b1111,
+        header: 76,
+        never_barrier: true,
+        fields {},
+        tail: values
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -479,7 +499,9 @@ patina_gc::declare_layouts! {
 // as its type's `nfields` counts, which `Heap::alloc_record` checks, and
 // nothing writes a record's type or a type's count after; a `values`
 // object's are too, as many as its header counts, and `alloc_values_of`
-// writes them, and nothing after.
+// writes them, and nothing after; and so are a VM continuation's words, a
+// value or a fixnum each, which `fill_continuation` and the capture it calls
+// back write before any word names the object, and nothing after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 #[cfg(test)]
@@ -495,7 +517,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 35);
+        assert_eq!(kinds.len(), 37);
         let pair = &Pair::LAYOUT;
         // By the map alone: its final tag, `0100`, is what a vector's word
         // reads until 5f (5d.2, #1056).
@@ -703,7 +725,28 @@ mod tests {
             values.tail.expect("its values").length,
             patina_gc::layout::TailLength::Header
         );
-        for layout in [record, values] {
+        // The VM's two continuations (5d.6, #1056), one layout but for the
+        // code, as a `values` object's.
+        let continuations = [
+            (&VmContinuation::LAYOUT, VmContinuation::KIND, 75),
+            (
+                &VmDelimitedContinuation::LAYOUT,
+                VmDelimitedContinuation::KIND,
+                76,
+            ),
+        ];
+        for (layout, kind, code) in continuations {
+            assert_eq!(layout.header, HeaderRule::Typed { code });
+            assert_eq!(table.kind_of(Tag::new(0b1111), Some(code)), Some(kind));
+            assert_eq!(roles(layout), [("header", FieldRole::Header)]);
+            assert!(layout.never_barrier && layout.holds_values());
+            let tail = layout.tail.expect("its words");
+            assert_eq!((tail.offset, tail.unit), (8, 8));
+            assert_eq!(tail.role, patina_gc::layout::TailRole::Values);
+            assert_eq!(tail.length, patina_gc::layout::TailLength::Header);
+        }
+        let [(full, ..), (delimited, ..)] = continuations;
+        for layout in [record, values, full, delimited] {
             assert_eq!(
                 [0, 1, 2, 3].map(|n| layout.size_for(n).unwrap()),
                 [16, 16, 32, 32]

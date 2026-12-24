@@ -2129,8 +2129,7 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
     tv: TaggedValue,
 ) {
     // The byte account (`heap/account.rs`): the payload outside the
-    // slot, counted live with the object, a VM continuation's words
-    // among it (#945, D6 on #782).
+    // slot, counted live with the object.
     edges.payload(data.payload_bytes());
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     edges.set_tracing(tv);
@@ -2146,13 +2145,9 @@ pub(crate) fn trace_object_children<E: ArenaEdges + ?Sized>(
         // A swept slot.
         HeapObjectData::Free => {}
 
-        // A VM continuation's payload (#945): the VM's head, its
-        // extents' vectors and fixnums, and its copy of the register
-        // stack, frames' code words and closures and registers among
-        // fixnums. Every word, as a vector's: a fixnum and a retired
-        // register are no reference, and `visit` passes over them.
-        HeapObjectData::VmContinuation { words }
-        | HeapObjectData::VmDelimitedContinuation { words } => {
+        // A test's: every word, as a vector's.
+        #[cfg(test)]
+        HeapObjectData::Test { words } => {
             for &word in words.iter() {
                 edges.value(word);
             }
@@ -3714,15 +3709,18 @@ mod tests {
             h.alloc_vm_closure(code, &[TaggedValue::NULL; 8]);
         });
         assert_eq!(closure, 80);
-        // A VM continuation (#945): its slot and its words.
+        // A VM continuation (#945), in the blocks since 5d.6 (#1056): §6's
+        // 8 + 8n, its header and its words, rounded up to a granule.
+        let mut words = vec![TaggedValue::NULL; 20_000];
         let continuation = charged(heap, |h| {
-            h.alloc_vm_continuation(vec![TaggedValue::NULL; 20_000]);
+            let stack = crate::ValueSlot::from_mut_slice(&mut words);
+            h.alloc_vm_continuation([], std::iter::empty(), stack, |_, _| {});
         });
-        assert_eq!(continuation, OBJECT_SLOT_BYTES + 20_000 * value);
+        assert_eq!(continuation, 160_016);
         let continuation = charged(heap, |h| {
-            h.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 9]);
+            h.alloc_vm_delimited_continuation([TaggedValue::NULL; 9], &[], |_, _| {});
         });
-        assert_eq!(continuation, OBJECT_SLOT_BYTES + 9 * value);
+        assert_eq!(continuation, 80);
         // A tree-walker closure: its slot alone over a namespace, and over a
         // frame its slot and the frame, charged to the frame account at the
         // frame's first capture (#991). Its parameters, with their spilled
@@ -5031,8 +5029,13 @@ mod tests {
                     let code = h_code(&mut heap, 6);
                     heap.alloc_vm_closure(code, &[TaggedValue::NULL; 6])
                 },
-                heap.alloc_vm_continuation(vec![TaggedValue::NULL; 512]),
-                heap.alloc_vm_delimited_continuation(vec![TaggedValue::NULL; 256]),
+                heap.alloc_vm_continuation(
+                    [TaggedValue::NULL; 512],
+                    std::iter::empty(),
+                    &[],
+                    |_, _| {},
+                ),
+                heap.alloc_vm_delimited_continuation([TaggedValue::NULL; 256], &[], |_, _| {}),
                 heap.alloc_closure(lambda_shape(&["p", "q", "r"], Some("s")), Rc::clone(&env)),
                 heap.alloc_closure(lambda_shape(&["p"], None), Rc::clone(&frame)),
                 heap.alloc_continuation(capture_in(&captured_in)),
@@ -5246,12 +5249,15 @@ mod tests {
         let mut heap = Heap::new();
         let mut controller = GcController::new(GcMode::On);
         let snapshot = 4 << 20;
-        let words = || vec![TaggedValue::NULL; snapshot / 8];
+        let mut words = vec![TaggedValue::NULL; snapshot / 8];
+        let stack = crate::ValueSlot::from_mut_slice(&mut words);
         let mut roots = TestRoots::default();
         for _ in 0..3 {
-            roots.values.push(heap.alloc_vm_continuation(words()));
+            let ids = std::iter::empty();
+            let kept = heap.alloc_vm_continuation([], ids, stack, |_, _| {});
+            roots.values.push(kept);
         }
-        let _dead = heap.alloc_vm_delimited_continuation(words());
+        let _dead = heap.alloc_vm_delimited_continuation([], stack, |_, _| {});
 
         controller.collect(&mut heap, &[&roots], false);
         assert!(heap.live_bytes() >= 3 * snapshot);
@@ -5261,6 +5267,34 @@ mod tests {
         let threshold = controller.current_threshold();
         assert_eq!(threshold.bytes, 2 * heap.live_bytes());
         assert!(threshold.bytes > 3 * DEFAULT_MIN_BYTES);
+    }
+
+    /// A large object is charged its own bytes, and paces the next
+    /// collection by the pages it holds (5d.6, #1056): objects that take
+    /// little more than half of their page each bring it on when their pages
+    /// reach the threshold, not at about twice as many. What a collection
+    /// installs starts again, and a mode that counts no bytes counts no
+    /// page.
+    #[test]
+    fn large_objects_pace_a_collection_by_their_pages() {
+        const PAGE: usize = patina_gc::space::los::LARGE_PAGE;
+        let mut heap = Heap::new();
+        let mutator = Pin::clone(heap.mutator());
+        heap.set_gc_threshold(GcThreshold::bytes(64 * PAGE));
+        let bytes = vector_bytes(1024);
+        assert!(bytes > PAGE / 2 && bytes < PAGE / 2 + 64);
+        for made in 1..=64 {
+            assert!(!mutator.gc_posted(), "after {} pages", made - 1);
+            heap.alloc_vector([TaggedValue::NULL; 1024]);
+            assert_eq!(heap.bytes_allocated(), (made * bytes) as u64);
+        }
+        assert!(mutator.gc_posted());
+        assert_eq!(heap.gc_threshold().bytes, 64 * bytes);
+
+        let mut heap = Heap::new();
+        heap.set_gc_threshold(GcThreshold::allocations(3));
+        heap.alloc_vector([TaggedValue::NULL; 1024]);
+        assert_eq!(heap.gc_threshold(), GcThreshold::allocations(3));
     }
 
     /// External bytes (GC_PRD §15): charged like an allocation, counted in L
@@ -5728,7 +5762,7 @@ mod tests {
             // The heap now holds the environment, which holds the heap.
             heap.alloc_environment_specifier(env, false);
             heap.alloc_pair(symbol, vector);
-            heap.values_from(vec![symbol])
+            heap.alloc_arena_object(vec![symbol])
         };
         let heap = shared.downgrade();
         assert_eq!(shared.borrow().namespaces(), 1);
@@ -5756,7 +5790,9 @@ mod tests {
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 shared.borrow().get_object(kept);
             }));
-            assert!(read.is_err(), "a value read after teardown");
+            let message = read.expect_err("a value read after teardown");
+            let message = message.downcast_ref::<String>().expect("a message");
+            assert!(message.contains("use-after-free"), "{message}");
         }
         crate::heap::teardown(&shared);
         assert_eq!(shared.borrow().stats().gc_last_swept, 0);
@@ -6614,7 +6650,7 @@ mod tests {
     )]
     #[should_panic(expected = "dangling reference: object slot 0 is free, but marking reached it")]
     fn marking_a_free_object_panics() {
-        collect_with_a_root_naming_a_free_slot(|heap| heap.alloc_vm_continuation(vec![]));
+        collect_with_a_root_naming_a_free_slot(|heap| heap.alloc_arena_object(vec![]));
     }
 
     #[test]
