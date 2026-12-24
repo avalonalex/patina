@@ -413,12 +413,31 @@
         (loop (binder-body f) (cdr args) (cons (car args) vals))
         (apply-term (instantiate* f vals) args))))
 
+;; A part of declaration d, its type or its value or a rule, with these levels for the
+;; parameters.  A computation asks for the same rule of the same recursor at every step,
+;; so the last answer for each part is kept, until the question is answered.  One term
+;; can be a part of two declarations, with other parameters, so these belong to the key.
+(define copies (make-vector 61 '()))    ; lists of ((part . params) levels . answer)
+(define (at-levels d part levels)
+  (if (< (term-flags part) 2)            ; there is no parameter in it
+      part
+      (let* ((params (declaration-params d)) (slot (modulo (term-hash part) 61))
+             (last (recall (lambda (c) (and (eq? (caar c) part) (eq? (cdar c) params)))
+                           (vector-ref copies slot))))
+        (if (and last (levels-seen-same? (cadr last) levels))
+            (cddr last)
+            (let ((new (cons levels (instantiate-level-params part params levels))))
+              (if last
+                  (set-cdr! last new)
+                  (vector-set! copies slot
+                               (cons (cons (cons part params) new) (vector-ref copies slot))))
+              (cdr new))))))
+
 ;; Only definitions unfold.  What a theorem says matters, not how it was proved.
 (define (constant-value env head)
   (let ((d (environment-ref env (const-name head))))
     (and d (eq? (declaration-kind d) 'definition)
-         (instantiate-level-params (declaration-value d) (declaration-params d)
-                                   (const-levels head)))))
+         (at-levels d (declaration-value d) (const-levels head)))))
 
 ;; Everything but unfolding definitions.
 (define (whnf-core env t)
@@ -470,8 +489,7 @@
                 (rule (and (const? c) (entry (const-name c) (recursor-rules r)))))
            (and rule
                 (let* ((fields (list-tail (term-args major) (recursor-nparams r)))
-                       (rhs (instantiate-level-params (cdr rule) (declaration-params d)
-                                                      (const-levels head))))
+                       (rhs (at-levels d (cdr rule) (const-levels head))))
                   (beta rhs (append (list-prefix args first-index) fields
                                     (list-tail args (+ at 1))))))))))
 
@@ -516,8 +534,7 @@
        (if (not d) (refuse "unknown constant" (const-name t)))
        (if (not (= (size (const-levels t)) (size (declaration-params d))))
            (refuse "wrong number of universe levels" (const-name t)))
-       (instantiate-level-params (declaration-type d) (declaration-params d)
-                                 (const-levels t))))
+       (at-levels d (declaration-type d) (const-levels t))))
     ((app) (infer-app env t check?))
     ((lam)
      (if check? (infer-sort env (binder-type t) #t))
@@ -1067,6 +1084,7 @@
     (set! looks 0)
     (set! checked #f)
     (vector-fill! failed '())
+    (vector-fill! copies '())
     (apply f args)))
 ;; An index says how many binders to go outwards.
 (define (door:mk-bvar i)

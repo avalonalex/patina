@@ -105,8 +105,7 @@
     (levels-not-counted
      ("(if (not (= (size (const-levels t)) (size (declaration-params d))))" "(if #f"))
     (type-keeps-its-levels
-     ("(instantiate-level-params (declaration-type d) (declaration-params d)"
-      "((lambda (type params levels) type) (declaration-type d) (declaration-params d)"))
+     ("(at-levels d (declaration-type d) (const-levels t))" "(declaration-type d)"))
     ;; Computing.
     (arguments-after-beta-lost
      ("(apply-term (instantiate* f vals) args)" "(instantiate* f vals)"))
@@ -114,8 +113,13 @@
      ("((let) (whnf-core env (instantiate (let-body t) (let-value t))))"
       "((let) (whnf-core env (instantiate (let-body t) (let-type t))))"))
     (definition-keeps-its-levels
-     ("(instantiate-level-params (declaration-value d) (declaration-params d)"
-      "((lambda (value params levels) value) (declaration-value d) (declaration-params d)"))
+     ("(at-levels d (declaration-value d) (const-levels head))" "(declaration-value d)"))
+    (copy-for-any-levels ("(and last (levels-seen-same? (cadr last) levels))" "last"))
+    (copy-of-any-part
+     ("(and (eq? (caar c) part) (eq? (cdar c) params))" "(eq? (cdar c) params)"))
+    (copy-for-any-parameters
+     ("(and (eq? (caar c) part) (eq? (cdar c) params))" "(eq? (caar c) part)"))
+    (new-copy-under-the-old-levels ("(set-cdr! last new)" "(set-cdr! (cdr last) (cdr new))"))
     ;; Comparing.
     (sorts-all-equal ("((sort) (level=? (sort-level a) (sort-level b)))" "((sort) #t)"))
     (levels-of-constants-ignored
@@ -195,8 +199,7 @@
     (K-only-at-first-sight
      ("(type (whnf env (infer env major #f)))" "(type (infer env major #f))"))
     (rule-keeps-its-levels
-     ("(instantiate-level-params (cdr rule) (declaration-params d)"
-      "((lambda (rule params levels) rule) (cdr rule) (declaration-params d)"))
+     ("(at-levels d (cdr rule) (const-levels head))" "(cdr rule)"))
     (arguments-after-the-major-lost ("(list-tail args (+ at 1))" "'()"))
     (fields-with-parameters
      ("(list-tail (term-args major) (recursor-nparams r))" "(term-args major)"))

@@ -333,13 +333,33 @@
   ["term-same?", "(term-same? (let-type a) (let-type b))", "(let-type b)"],
   ["term-same?", "(let-type a)", "a"],
   ["term-same?", "(let-type b)", "b"]]},
+{"why": "A copy that is not kept or not found is made again.",
+ "mistakes": [
+  ["at-levels", "last", "#f"],
+  ["at-levels", "last", "#f", 2],
+  ["at-levels", "(set-cdr! last new)", "last"],
+  ["at-levels", "(set-cdr! last new)", "new"],
+  ["at-levels", "(recall (lambda (c) (and (eq? (caar c) part) (eq? (cdar c) params))) (vector-ref copies slot))", "(recall (vector-ref copies slot) (lambda (c) (and (eq? (caar c) part) (eq? (cdar c) params))))"],
+  ["at-levels", "(vector-ref copies slot)", "copies"],
+  ["at-levels", "(vector-ref copies slot)", "slot"],
+  ["at-levels", "(and last (levels-seen-same? (cadr last) levels))", "#f"],
+  ["at-levels", "(levels-seen-same? (cadr last) levels)", "#f"],
+  ["at-levels", "(levels-seen-same? (cadr last) levels)", "(levels-seen-same? levels (cadr last))"],
+  ["at-levels", "(if last (set-cdr! last new) (vector-set! copies slot (cons (cons (cons part params) new) (vector-ref copies slot))))", "#t"],
+  ["at-levels", "(vector-set! copies slot (cons (cons (cons part params) new) (vector-ref copies slot)))", "copies"],
+  ["at-levels", "(vector-set! copies slot (cons (cons (cons part params) new) (vector-ref copies slot)))", "slot"],
+  ["at-levels", "(vector-set! copies slot (cons (cons (cons part params) new) (vector-ref copies slot)))", "(cons (cons (cons part params) new) (vector-ref copies slot))"],
+  ["at-levels", "(cons (cons (cons part params) new) (vector-ref copies slot))", "(vector-ref copies slot)"],
+  ["at-levels", "(vector-ref copies slot)", "copies", 2],
+  ["at-levels", "(vector-ref copies slot)", "slot", 2]]},
 {"why": "Another place in the table for a pair that differed.  To write and to look up use the same function, and a pair is compared itself.",
  "mistakes": [
   ["failed", "61", "62"],
   ["failure-slot", "(failure-slot a b)", "(failure-slot b a)"],
   ["failure-slot", "(mix (term-hash a) (term-hash b))", "(term-hash a)"],
   ["failure-slot", "(mix (term-hash a) (term-hash b))", "(term-hash b)"],
-  ["failure-slot", "(mix (term-hash a) (term-hash b))", "(mix (term-hash b) (term-hash a))"]]},
+  ["failure-slot", "(mix (term-hash a) (term-hash b))", "(mix (term-hash b) (term-hash a))"],
+  ["copies", "61", "62"]]},
 {"why": "How long the kernel may look for a shortcut.  Without one the same answer comes from the longer way, and looks do not count for the step limit.",
  "mistakes": [
   ["looks", "0", "1"],
@@ -356,5 +376,9 @@
  "mistakes": [
   ["recall", "(recall fits? (cdr known))", "(recall (cdr known) fits?)"],
   ["remember-failure!", "(vector-ref failed slot)", "failed"],
-  ["remember-failure!", "(vector-ref failed slot)", "slot"]]}
+  ["remember-failure!", "(vector-ref failed slot)", "slot"]]},
+{"why": "Makes a copy of a part in which no level parameter occurs.  It is the same as the part.  (Such a part has no free variable either, so its flags are 0 or 2.)",
+ "mistakes": [
+  ["at-levels", "(< (term-flags part) 2)", "#f"],
+  ["at-levels", "(< (term-flags part) 2)", "(< 2 (term-flags part))"]]}
 ]
