@@ -21,7 +21,7 @@ first: each chapter explains one part of Lean and then shows the same part in Sc
 | What does the kernel do? | It checks types, and for that it has to run programs that contain unknown values | [3](#3-terms)–[8](#8-quotients-and-axioms) |
 | What does everything else do? | It fills in what you left out, runs tactics, turns recursion into something the kernel knows, and makes machine code | [10](#10-filling-in-what-you-left-out)–[14](#14-a-program-that-is-proved-right) |
 | Can Scheme do that? | Yes. A kernel of 800 lines, 1,900 more for everything around it, and a ladder of 48 theorems from "p implies p" to "p or not p" by way of `reverse` and Cantor | [16](#16-the-ladder) |
-| How sure are we? | Lean's own kernel was given the same declarations. It gives the same verdicts, but for a few that are marked, makes the same recursors, and accepts the whole ladder as this library wrote it. Our kernel refuses 15 complete proofs of `False`, and each of them gets through on a copy that lacks the guard against it. A second kernel, which computes in another way, and a checker in Python agree with it. The tests find all 72 mistakes that we planted in the kernel, and of the 3,800 that a script made by itself they miss only harmless ones | [20](#20-how-it-is-tested) |
+| How sure are we? | Lean's own kernel was given the same declarations. It gives the same verdicts, but for a few that are marked, makes the same recursors, and accepts the whole ladder as this library wrote it. Our kernel refuses 15 complete proofs of `False`, and each of them gets through on a copy that lacks the guard against it. A second kernel, which computes in another way, and a checker in Python agree with it. The tests find all 75 mistakes that we planted in the kernel, and of the 4,000 that a script made by itself they miss only harmless ones | [20](#20-how-it-is-tested) |
 | Is it fast enough? | A theorem takes a few milliseconds, loading the library a third of a second | [21](#21-how-fast-it-is) |
 | Does it need changes to Patina? | No. It is a library in portable Scheme | [19](#19-what-it-asks-of-patina) |
 
@@ -1129,7 +1129,7 @@ of them was to forget the search for free variables in the proof of a theorem. T
 and with it `False` is proved by a variable that nobody introduced. The guard had been there from the start. But if
 somebody had taken it out, no test would have told us.
 
-Now the script makes 3,810 mistakes, and no test notices 198 of them. We have read these one by one, and
+Now the script makes 3,980 mistakes, and no test notices 206 of them. We have read these one by one, and
 [`harmless.json`](../../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the
 point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could be
 found, because they did harm: with one, the kernel compared two large types without counting its steps, and might never
@@ -2074,7 +2074,7 @@ for the plan.
 | Are universe levels compared by what they mean? | [`levels.scm`](../study/proof/tests/levels.scm) makes levels at random and tries numbers for their parameters |
 | Are the kernel's answers right, and not only its verdicts? | [`questions.scm`](../study/proof/tests/questions.scm): what does this compute to, are these two equal, what does it rest on, is a term that was printed read back as the same one |
 | Is what you wrote what was checked? | [`written.scm`](../study/proof/tests/written.scm), 224 texts |
-| Would these tests notice a mistake? | [`weaken.scm`](../../scripts/proof/weaken.scm) makes 87 damaged kernels, 12 without a guard and 75 with a mistake, and each has to behave differently on some test. Ten more, each without one rule of [chapter 6](#6-equal-by-computing), show what the rule is for. [`mutate.py`](../../scripts/proof/mutate.py) makes every simple mistake, 3,810 of them, and lists those that no test notices and nobody has read ([chapter 9](#9-how-a-kernel-goes-wrong)) |
+| Would these tests notice a mistake? | [`weaken.scm`](../../scripts/proof/weaken.scm) makes 87 damaged kernels, 12 without a guard and 75 with a mistake, and each has to behave differently on some test. Ten more, each without one rule of [chapter 6](#6-equal-by-computing), show what the rule is for. [`mutate.py`](../../scripts/proof/mutate.py) makes every simple mistake, 3,980 of them, and lists those that no test notices and nobody has read ([chapter 9](#9-how-a-kernel-goes-wrong)) |
 | Is anything believed that a tactic only claims? | [`lying.scm`](../study/proof/tests/lying.scm) |
 | Does a fresh process agree? | [`forge.scm`](../study/proof/tests/forge.scm) and [`check-file.scm`](../study/proof/tests/check-file.scm) |
 | Do four engines agree? | [`run-all.sh`](../study/proof/run-all.sh) runs the tests on Patina's VM, on its tree-walker, on chibi and on Gauche, and compares what they print. The kernels with a mistake and those without a rule run on the VM only. It takes half a minute |
