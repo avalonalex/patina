@@ -1089,13 +1089,12 @@ impl ExecutionState {
     }
     /// How many handlers were installed further down than the stack's top: all
     /// but the last ones of that very depth, whose thunks end in the call made
-    /// there.
+    /// there. Found by halving, as those from further down all come first, and a
+    /// loop whose next round is the tail of a handler's thunk has one more of
+    /// the others in each round.
     fn handlers_below(&self) -> usize {
         let depth = self.depth();
-        let ending = (self.exception_handlers.iter().rev())
-            .take_while(|h| h.stack_depth == depth)
-            .count();
-        self.exception_handlers.len() - ending
+        (self.exception_handlers).partition_point(|h| h.stack_depth != depth)
     }
     pub(super) fn close_prompts(&mut self, index: usize) {
         self.prompt_stack.truncate(index);
@@ -1171,7 +1170,10 @@ impl ExecutionState {
         while index > 0 && self.exception_handlers[index - 1].stack_depth >= landing {
             index -= 1;
             let depth = self.exception_handlers[index].stack_depth;
-            if depth > landing || index < prompt.handlers_below {
+            if depth == landing && index >= prompt.handlers_below {
+                // The prompt's own, as are the others down to its first.
+                index = prompt.handlers_below;
+            } else {
                 self.exception_handlers.edit()[index].stack_depth = depth.inside_frame();
             }
         }
