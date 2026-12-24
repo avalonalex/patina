@@ -249,3 +249,13 @@ in proof.sld
   (: f (-> (n : Natural where (<= n 5)) Integer))
   (define (f n) (small n) (vector-ref (vector 1 2) n))
   (f 5))
+
+# what-is-not-in-it
+A type can say of its values that they are not in it.
+in bodies.scm
+- (in-a-condition? (list 'use name) (list 'use name) '())
++ #f
+(define-type T (x : Integer where (not (: x T))))
+(: f (-> T Integer))
+(define (f x) (car 5))
+(f 1)

@@ -176,7 +176,10 @@
           (complain e (if (equal? e (show unfit)) (list (vector e) "has to be" (vector (show want)))
                           (list (vector e) (if part? "can be" "is") (vector (show unfit))
                                 "and has to be" (vector (show want))))
-                    (why-unknown e t sc))))))
+                    (if (equal? (show unfit) (show want))
+                        (list "these are two types of the same name: a definition in a procedure or"
+                              "in a loop makes a new one each time")
+                        (why-unknown e t sc)))))))
 (define (unfit-part t fits?)
   (cond ((fits? t) none)
         ((tagged? t 'or) (join* (map (lambda (m) (unfit-part m fits?)) (cdr t))))

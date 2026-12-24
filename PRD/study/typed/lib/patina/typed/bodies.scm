@@ -360,7 +360,9 @@
     (parameterize ((types-known? #f)) (define-all parse))
     (for-each (lambda (t name)
                 (if (and (pair? (cdr t)) (bottomless? (list 'use name) '()))
-                    (wrong (first t) "this type is defined by nothing but itself")))
+                    (wrong (first t) "this type is defined by nothing but itself"))
+                (if (and (pair? (cdr t)) (in-a-condition? (list 'use name) (list 'use name) '()))
+                    (wrong (first t) "this type stands in a condition of its own")))
               ts names)
     (define-all parse)
     sc))
@@ -369,6 +371,29 @@
                 (memq (strip (third p)) '(Integer Natural))))
       (wrong p "what a type takes is a type, or a whole number: (n : Integer) or (n : Natural)"))
   (third p))
+;; "What is not in this type" would be a paradox: such a value is in the type exactly if it is not.
+;; So this asks whether a condition mentions what, a named type or a variable, somewhere in t.
+(define (in-a-condition? what t busy)   ; busy: the parameters of types that are being looked at
+  (define seen '())                     ; names, each with: was there a condition on the way?
+  (define (in? t condition?)
+    (define (in-one-of? l) (and (pair? l) (or (in? (car l) condition?) (in-one-of? (cdr l)))))
+    (define (in-definition? d)
+      (define this (cons (second t) condition?))
+      (or (and (not (member this seen))
+               (begin (set! seen (cons this seen)) (in? (second d) condition?)))
+          (any? (lambda (p a)
+                  (in? a (or condition?
+                             (and (not (memv p busy))
+                                  (in-a-condition? (list 'var p) (second d) (cons p busy))))))
+                (first d) (cddr t))))
+    (or (and condition? (pair? t) (eq? (car t) (car what)) (eqv? (second t) (second what)))
+        (case (tag t)
+          ((quote) #f)
+          ((such) (or (in? (such-type t) condition?) (in? (such-fact t) #t)))
+          ((fn) (or (in? (fn-test t) #t) (in-one-of? (all-but-last (cdr t)))))
+          ((use) (in-definition? (definition (second t))))
+          (else (and (pair? t) (in-one-of? t))))))
+  (in? t #f))
 (define (bottomless? t path)            ; would `members` go on for ever?
   (case (tag t)
     ((or) (any? (lambda (t) (bottomless? t path)) (cdr t)))

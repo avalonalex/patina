@@ -169,4 +169,31 @@
             (i : Natural where (< i (vector-length v))) Integer))
   (define (at < v i) (vector-ref v i))
   (at > (vector 1 2) 0))
+;;; A type in a condition of its own.  1 would be in the first type exactly if it is not.
+(bad what-is-not-in-it
+  (define-type T (x : Integer where (not (: x T))))
+  (: f (-> T Integer))
+  (define (f x) (car 5))
+  (f 1))
+(bad what-is-not-in-it-through-another-type
+  (define-type A (x : Integer where (not (: x B))))
+  (define-type B (x : Integer where (: x A)))
+  (: f (-> A Integer))
+  (define (f x) (car 5))
+  (f 1))
+(bad what-is-not-in-it-through-a-parameter
+  (define-type (Not A) (x : Any where (not (: x A))))
+  (define-type T (U (Not Integer) (Not T)))
+  (: f (-> T Integer))
+  (define (f x) (if (exact-integer? x) (car 5) 0))
+  (f 1))
+(good a-condition-in-a-type-that-contains-itself
+  (define-type (Not A) (x : Any where (not (: x A))))
+  (define-type T (U Null (p : (Pairof Integer T) where (< 0 (car p)))))
+  (: f (-> T Natural))
+  (define (f x) (if (null? x) 0 (+ (car x) (f (cdr x)))))
+  (: g (-> (Not T) Integer))
+  (define (g x) (if (eqv? x 5) 1 0))
+  (+ (f '(1 2 3)) (g 5))
+  7)
 (finish)
