@@ -159,8 +159,8 @@
                   (cond ((not r) (broken xs))
                         ((never? r) (stops (third i) sc))
                         (else
-                         (let ((rs (map (lambda (t) (named (value t))) (values-of (type-now r sc) (second i) (third i)))))
-                           (names xs rs (learn* rs (learn r sc)) (conj (result-after r) (afters rs))))))))
+                         (let* ((r (named r)) (sc (learn r sc)) (rs (values-for (second i) r sc (third i))))
+                           (names xs rs (learn* rs sc) (conj (result-after r) (afters rs))))))))
                (else                    ; (value x e), or a procedure that is assigned somewhere
                 (let* ((x (second i)) (t (line-of x sc))
                        (e (if (eq? (car i) 'value) (third i) (lambda (sc want) (accept x (value (procedure-of (car (third i)) (cdr (third i)) sc)) sc want))))

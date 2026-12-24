@@ -73,11 +73,12 @@
 ;;; a call breaks is dropped.  What is left when nothing changes any more holds in every round.
 (define active '())                     ; ((key . round) ...); instead of a round, a procedure to call if it is called again
 (define-record-type round
-  (make-round* ids types facts out out-id out-facts changed? number) round?
+  (make-round* ids types facts out out-id out-facts changed? number same) round?
   (ids round-ids) (types round-types set-round-types!) (facts round-facts set-round-facts!)
   (out round-out set-round-out!) (out-id round-out-id) (out-facts round-out-facts set-round-out-facts!) ; the type of the result, facts about it
-  (changed? round-changed? set-round-changed!) (number round-number set-round-number!))
-(define (make-round ids types facts out out-id out-facts changed?) (make-round* ids types facts out out-id out-facts changed? 0))
+  (changed? round-changed? set-round-changed!) (number round-number set-round-number!)
+  (same round-same set-round-same!))    ; the object that every round gives, if it is older than the loop; or #f
+(define (make-round ids types facts out out-id out-facts changed?) (make-round* ids types facts out out-id out-facts changed? 0 'unknown))
 (define (apply-text t rs e sc want)
   (let* ((key (second t)) (text (text-of t)) (rs (gather rs (text-formals text) e)) (busy (assv key active)) (outer (state)))
     (define (read f)                    ; f looks at the text; then everything is as before, but for the complaints
@@ -103,12 +104,13 @@
 (define (in-rounds key text rs e sc want)
   (let* ((limit counter) (forms (text-forms text)) (formals (flatten (text-formals text))) (ids (map fresh formals)) (out-id (fresh 'result))
          (here (inside text sc)) (at-start (map (lambda (id r) (cons id (result-object r))) ids rs)) (outer active)
-         (lines (let ((sc (fold (lambda (x id sc) (with-name x (cons 'variable id) sc)) here formals ids))) (map (lambda (x) (line-for x forms sc)) formals)))
+         (lines (let ((sc (with-parameters formals ids here))) (map (lambda (x) (line-for x forms sc)) formals)))
          (types (map (lambda (line r)
                        (cond ((not line) (widen none (type-now r sc) limit e))
                              (else (let ((t (substitute at-start line))) (if (not (good? r t sc)) (mismatch e r t sc))) line)))
                      lines rs))
-         (round (make-round ids types (filter (still-true at-start sc) (guesses formals ids types rs forms here)) none out-id '() #f)))
+         (sizes (sizes-in forms (with-parameters formals ids here)))
+         (round (make-round ids types (filter (still-true at-start sc) (guesses formals ids types rs forms here sizes)) none out-id '() #f)))
     (define (look)                      ; one round
       (set-round-changed! round #f)
       (set! active (cons (cons key round) outer))
@@ -117,16 +119,21 @@
              (r (named ((text-run text) inner want))) (after (learn r inner)))
         (if after
             (let ((out (widen (round-out round) (type-now r after) limit e)) (first? (none? (round-out round))))
+              (define same
+                (let ((o (result-object r)) (old (round-same round)))
+                  (and o old (every? (lambda (id) (<= id limit)) (variables-of o)) (or (eq? old 'unknown) (equal? o old)) o)))
+              (if (not (equal? same (round-same round))) (begin (set-round-same! round same) (set-round-changed! round #t)))
               (if (not (equal? out (round-out round))) (begin (set-round-out! round out) (set-round-changed! round #t)))
               (let ((facts (filter (still-true (list (cons out-id (result-object r))) after)
-                                   (if first? (guesses-about-result out out-id ids (round-types round)) (round-out-facts round)))))
+                                   (if first? (guesses-about-result out out-id ids (round-types round) sizes) (round-out-facts round)))))
                 (if (< (length facts) (length (round-out-facts round))) (set-round-changed! round #t))
                 (set-round-out-facts! round facts))))
         (set! active outer)))
     (last-look look (lambda (x) (set-round-number! round (+ 1 (round-number round))) (if (> (round-number round) 40) (wrong e "I find no type for this loop; say the types of its variables with (: x T)")) (round-changed? round)))
-    (let ((x (fresh #f)) (out (round-out round)))
-      (if (none? out) never
-          (value out x (conj (list 'is x out) (substitute-in-fact (cons (cons out-id x) at-start) (conj* (round-out-facts round)))))))))
+    (if (none? (round-out round)) never (result-of-rounds round at-start))))
+(define (result-of-rounds round names)  ; names: what the variables are where the loop is called
+  (let* ((out (round-out round)) (same (round-same round)) (r (if (and same (not (eq? same 'unknown))) (value out same) (named (value out)))))
+    (and-then r (conj (list 'is (result-object r) out) (substitute-in-fact (cons (cons (round-out-id round) (result-object r)) names) (conj* (round-out-facts round)))))))
 (define (still-true names sc) (lambda (f) (prove (substitute-in-fact names f) sc)))
 (define (again round rs e sc)           ; the text calls itself
   (let ((names (map (lambda (id r) (cons id (result-object r))) (round-ids round) rs)) (limit (- (apply min (round-out-id round) (round-ids round)) 1)))
@@ -137,20 +144,20 @@
            (round-types round) rs))
     (set-round-facts! round
       (filter (lambda (f) (or ((still-true names sc) f) (begin (set-round-changed! round #t) #f))) (round-facts round)))
-    (if (none? (round-out round)) never
-        (let ((x (fresh #f)))
-          (value (round-out round) x (conj (list 'is x (round-out round)) (substitute-in-fact (cons (cons (round-out-id round) x) names) (conj* (round-out-facts round)))))))))
+    (if (none? (round-out round)) never (result-of-rounds round names))))
 
 ;;; Guesses, for whole numbers and for the lengths of lists: that a variable never falls below, or rises
 ;;; above, what it starts with; the comparisons that stand in the text; that the sum or the difference of
 ;;; two variables stays what it was.
 (define (number-in o t)                 ; o, or its length, or #f
   (cond ((none? t) #f) ((fits? t 'int) o) ((and (fits? t any-list) (not (eq? t 'null))) (list 'length o)) (else #f)))
-(define (guesses formals ids types rs forms sc)
-  (let* ((sc (fold (lambda (x id sc) (with-name x (cons 'variable id) sc)) sc formals ids))
+(define (with-parameters formals ids sc) (fold (lambda (x id sc) (with-name x (cons 'variable id) sc)) sc formals ids))
+(define (guesses formals ids types rs forms sc sizes)
+  (let* ((sc (with-parameters formals ids sc))
          (numbers (append-map (lambda (p) (let ((n (number-in (first p) (second p)))) (if n (list (cons n (number-at-start n (third p)))) '()))) (map list ids types (map result-object rs)))))
     (append
      (append-map (lambda (n) (cons (list 'ge (->sum (car n))) (if (integer? (car n)) (list (at-most (cdr n) (car n)) (at-most (car n) (cdr n))) '()))) numbers)
+     (append-map (lambda (n) (if (integer? (car n)) (inside-sizes (car n) sizes) '())) numbers)
      (append-map (lambda (d) (map (lambda (s) (list 'ge s)) (list d (plus d (constant 1)) (negative d) (plus (negative d) (constant 1)))))
                  (filter (lambda (d) (any? (lambda (id) (memv id ids)) (variables-of d))) (comparisons forms sc)))
      (let pairs ((ns numbers))
@@ -161,11 +168,23 @@
                                (cdr ns))
                    (pairs (cdr ns))))))))
 (define (number-at-start n o) (if (integer? n) o (part-of 'length o)))
-(define (guesses-about-result out out-id ids types)
+(define (inside-sizes n sizes) (append-map (lambda (s) (list (at-most n s) (less n s))) sizes))
+(define (guesses-about-result out out-id ids types sizes)
   (let ((r (number-in out-id out)))
     (if (not r) '()
         (cons (list 'ge (->sum r))
-              (append-map (lambda (p) (let ((n (number-in (car p) (cdr p)))) (if n (list (same r n) (at-most r n) (at-most n r)) '()))) (map cons ids types))))))
+              (append (if (integer? r) (inside-sizes r sizes) '()) (append-map (lambda (p) (let ((n (number-in (car p) (cdr p)))) (if n (list (same r n) (at-most r n) (at-most n r)) '()))) (map cons ids types)))))))
+(define (sizes-in e sc)                 ; those of the vectors, strings and bytevectors that are read or written there with an index
+  (let ((found '()))
+    (somewhere?
+     (lambda (e)
+       (let* ((which (and (pair? e) (list? e) (> (length e) 2) (assq (car e) '((vector-ref . vector-length) (vector-set! . vector-length) (string-ref . string-length) (string-set! . string-length)
+                                                               (bytevector-u8-ref . bytevector-length) (bytevector-u8-set! . bytevector-length)))))
+              (size (and which (identifier? (second e)) (attempt (lambda () (parse-term (list (cdr which) (second e)) sc))))))
+         (if (and size (not (member size found))) (set! found (cons size found))))
+       #f)
+     e sc)
+    (reverse found)))
 (define (comparisons e sc)              ; b - a for every (< a b) and the like, if a and b can stand in a type
   (let ((found '()))
     (somewhere?

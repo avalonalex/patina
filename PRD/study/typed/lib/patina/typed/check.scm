@@ -63,7 +63,7 @@
 (define (never? r) (none? (result-type r)))
 (define (named r)                       ; the same, with an object
   (if (or (result-object r) (never? r)) r
-      (let ((x (fresh #f)) (t (result-type r)) (then (result-then r)) (else (result-else r)))
+      (let* ((t (result-type r)) (then (result-then r)) (else (result-else r)) (x (if (tagged? t 'many) (cons 'values (map (lambda (t) (fresh #f)) (cdr t))) (fresh #f))))
         (if (or (equal? then no) (equal? else no)) (make-result t then else x (conj (list 'is x t) (result-after r)))
             (make-result t (conj (list 'isnt x 'false) then) (conj (list 'is x 'false) else) x (conj (list 'is x t) (result-after r)))))))
 (define (still r sc)                    ; r again, where more is known of it
@@ -152,7 +152,7 @@
 (define (reference x sc)
   (let ((b (lookup x sc)))
     (case (and b (car b))
-      ((variable) (let ((o (cdr b))) (make-result (type-of o sc) (list 'isnt o 'false) (list 'is o 'false) o yes)))
+      ((variable) (result-named (cdr b) sc))
       ((result) (still (cdr b) sc))
       ((assigned) (value (cell-type (cdr b))))
       ((procedure) (value (second b)))
@@ -162,6 +162,12 @@
       ((special syntax) (wrong x "this is the name of a form, and not a value"))
       (else (wrong x (why-no-type x))))))
 (define (why-no-type x) (list "I know no type for" x))        ; the file checker knows where names come from, and says more
+(define (result-named o sc) (make-result (if (sum? o) 'int (type-of o sc)) (list 'isnt o 'false) (list 'is o 'false) o yes))
+(define (each-value r sc)               ; the results that r stands for: several, if it is made with `values`
+  (let ((o (result-object r)) (t (type-now r sc)))
+    (cond ((tagged? o 'values) (map (lambda (o) (result-named o sc)) (cdr o)))
+          ((tagged? t 'many) (map (lambda (t) (named (value t))) (cdr t)))
+          (else (list (still (named r) sc))))))
 (define (constant-result d)
   (let ((o (literal d)) (t (type-of-datum d)))
     (make-result t (if d yes no) (if d no yes) o (if (vector? d) (list 'is o t) yes))))

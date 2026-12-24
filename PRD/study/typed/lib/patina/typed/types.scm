@@ -96,6 +96,8 @@
 
 ;;; Unions.  Only what is plainly inside another member is left out.
 (define (join a b)
+  (if (and (tagged? a 'many) (tagged? b 'many) (= (length a) (length b))) (cons 'many (map join (cdr a) (cdr b))) (join-types a b)))
+(define (join-types a b)
   (define (inside? t l) (any? (lambda (u) (plainly-inside? t u)) l))
   (let loop ((ts (append (parts a) (parts b))) (out '()))
     (cond ((null? ts) (if (and (pair? out) (null? (cdr out))) (car out) (cons 'or (reverse out))))
@@ -146,6 +148,7 @@
 ;;;   (length o) (vector-length o) (string-length o) (bytevector-length o)
 ;;;   (sum c (o . k) ...)          of whole numbers
 ;;;   (times o o ...)              a product of whole numbers, none of which is known
+;;;   (values o ...)               several values at once
 (define (substitute-in-object s o)
   (cond ((integer? o) (let ((b (assv o s))) (if b (cdr b) o)))
         ((eq? (car o) 'quote) o)
@@ -153,7 +156,7 @@
          (sum->object (fold (lambda (t l) (combine 1 l (cdr t) (->sum (substitute-in-object s (car t)))))
                             (constant (constant-of o)) (terms-of o))))
         ((eq? (car o) 'times) (fold (lambda (o p) (times (->sum p) (->sum (substitute-in-object s o)))) (constant 1) (cdr o)))
-        ((eq? (car o) 'cons) (list 'cons (substitute-in-object s (second o)) (substitute-in-object s (third o))))
+        ((memq (car o) '(cons values)) (cons (car o) (map (lambda (o) (substitute-in-object s o)) (cdr o))))
         ((eq? (car o) 'field) (list 'field (second o) (substitute-in-object s (third o)) (fourth o)))
         (else (part-of (car o) (substitute-in-object s (second o))))))
 (define (part-of which o)               ; (car o), (length o) ...; computed, if the value is known

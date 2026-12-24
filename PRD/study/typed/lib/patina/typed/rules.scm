@@ -139,9 +139,8 @@
   (put-in-cell! (second t) e (if (= 1 (length rs)) (car rs) (named (value (cons 'many (map result-type rs))))) sc)
   never)
 (define values-rule
-  (rule-of 0 #f (lambda (e rs sc want) (if (= 1 (length rs)) (still (car rs) sc) (value (cons 'many (map (lambda (r) (type-now r sc)) rs)))))))
+  (rule-of 0 #f (lambda (e rs sc want) (if (= 1 (length rs)) (still (car rs) sc) (value (cons 'many (map (lambda (r) (type-now r sc)) rs)) (cons 'values (map result-object rs)))))))
 (define (receive-rule e sc want)        ; call-with-values
-  (let* ((r (call-with (type-it (second e) sc #f) '() e sc #f)) (inside (learn r sc)))
+  (let* ((r (named (call-with (type-it (second e) sc #f) '() e sc #f))) (inside (learn r sc)))
     (if (not inside) never
-        (let ((t (type-now r inside)))
-          (also (call-with (type-it (third e) sc #f) (map (lambda (t) (named (value t))) (if (tagged? t 'many) (cdr t) (list t))) e inside want) (result-after r))))))
+        (also (call-with (type-it (third e) sc #f) (each-value r inside) e inside want) (result-after r)))))

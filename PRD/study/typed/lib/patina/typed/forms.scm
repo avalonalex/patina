@@ -6,11 +6,12 @@
          (a (if yes-scope (then yes-scope) never)) (b (if no-scope (else no-scope) never)))
     (also (either a (if yes-scope (result-then test) no) b (if no-scope (result-else test) no)) (result-after test))))
 (define (either a when-a b when-b)      ; one result or the other
-  (define (linked x r)                  ; that x is the value of r, as far as sums can say it
-    (let ((o (result-object r)) (t (result-type r)))
-      (define (sizes which) (same (part-of which x) (part-of which o)))
-      (cond ((not o) yes) ((fits? t 'int) (same x o)) ((fits? t any-list) (sizes 'length)) ((fits? t 'vector) (sizes 'vector-length))
-            ((fits? t 'string) (sizes 'string-length)) ((fits? t 'bytes) (sizes 'bytevector-length)) (else yes))))
+  (define (linked x o t)                ; that x is the value of type t that o names, as far as sums can say it
+    (define (sizes which) (same (part-of which x) (part-of which o)))
+    (cond ((not o) yes)
+          ((and (tagged? x 'values) (tagged? o 'values)) (conj* (map (lambda (x o t) (conj (list 'is x t) (linked x o t))) (cdr x) (cdr o) (cdr t))))
+          ((fits? t 'int) (same x o)) ((fits? t any-list) (sizes 'length)) ((fits? t 'vector) (sizes 'vector-length))
+          ((fits? t 'string) (sizes 'string-length)) ((fits? t 'bytes) (sizes 'bytevector-length)) (else yes)))
   (cond ((or (equal? when-b no) (never? b)) (also a when-a))
         ((or (equal? when-a no) (never? a)) (also b when-b))
         (else
@@ -18,8 +19,8 @@
                 (fa (conj when-a (result-after a))) (fb (conj when-b (result-after b)))
                 (then (disj (conj fa (result-then a)) (conj fb (result-then b)))) (else (disj (conj fa (result-else a)) (conj fb (result-else b)))))
            (if (and oa (equal? oa ob)) (make-result t then else oa (disj fa fb))
-               (let ((x (fresh #f)))
-                 (make-result t then else x (conj (list 'is x t) (disj (conj fa (linked x a)) (conj fb (linked x b)))))))))))
+               (let ((x (if (tagged? t 'many) (cons 'values (map (lambda (t) (fresh #f)) (cdr t))) (fresh #f))))
+                 (make-result t then else x (conj (list 'is x t) (disj (conj fa (linked x oa (result-type a))) (conj fb (linked x ob (result-type b))))))))))))
 (define (void-result e sc want) (accept e (value 'void) sc want))
 (define (type-if e sc want)
   (branch (type-it (second e) sc #f)
@@ -111,7 +112,7 @@
 (define (taken b sc k)                  ; b is (formals e): k gets the names, their results, a scope that knows these, and what e shows
   (let ((r (type-it (second b) sc #f)))
     (if (never? r) never
-        (let* ((rs (map (lambda (t) (named (value t))) (values-of (type-now r sc) (car b) b))) (inside (learn* rs (learn r sc))))
+        (let* ((r (named r)) (sc (learn r sc)) (rs (if sc (values-for (car b) r sc b) '())) (inside (learn* rs sc)))
           (if inside (k (flatten (car b)) rs inside (conj (result-after r) (afters rs))) never)))))
 (define (type-let-values e sc want)     ; the names are known in the body, and not before
   (let next ((bs (second e)) (sc sc) (xs '()) (rs '()) (known yes))
@@ -124,13 +125,12 @@
     (if (null? bs) (body (cddr e) sc want)
         (taken (car bs) sc
           (lambda (xs rs sc new) (also (bind xs rs (append (cddr e) (cdr bs)) sc (lambda (sc) (next (cdr bs) sc))) new))))))
-(define (values-of t formals e)         ; the types of several values, one for each name
-  (let ((ts (if (tagged? t 'many) (cdr t) (list t))))
-    (let give ((ts ts) (formals formals))
-      (cond ((and (null? ts) (null? formals)) '())
-            ((and (pair? ts) (pair? formals)) (cons (car ts) (give (cdr ts) (cdr formals))))
-            ((or (null? formals) (pair? formals)) (wrong e "the number of values is not right"))
-            (else (list (fold (lambda (t d) (list 'pair t d)) 'null (reverse ts))))))))
+(define (values-for formals r sc e)     ; one result for each name
+  (let give ((rs (each-value r sc)) (formals formals))
+    (cond ((and (null? rs) (null? formals)) '())
+          ((and (pair? rs) (pair? formals)) (cons (car rs) (give (cdr rs) (cdr formals))))
+          ((or (null? formals) (pair? formals)) (wrong e "the number of values is not right"))
+          (else (list (named (value (fold (lambda (r d) (list 'pair (type-now r sc) d)) 'null (reverse rs)))))))))
 (define (type-set! e sc want)
   (let ((b (lookup (second e) sc)))
     (if (not (and b (eq? (car b) 'assigned)))

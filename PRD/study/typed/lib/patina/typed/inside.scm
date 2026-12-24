@@ -64,6 +64,8 @@
                  (let ((s (sub (second a) (second b) sc s (part 'car)))) (and s (sub (third a) (third b) sc s (part 'cdr))))))
     ((vec) (if (eq? b 'vector) s (and (tagged? b 'vec) (both-ways (second a) (second b) s))))
     ((own) (and (tagged? b 'own) (eqv? (second a) (second b)) (all-ways (cddr a) (cddr b) s)))
+    ((many) (and (tagged? b 'many) (= (length a) (length b))
+                 (fold (lambda (x y o s) (and s (sub x y sc s o))) s (cdr a) (cdr b) (if (tagged? o 'values) (cdr o) (map (lambda (x) #f) (cdr a))))))
     ((rec) (cond ((eq? b 'record) s)
                  ((not (and (tagged? b 'rec) (eqv? (second a) (second b)))) #f)
                  (else                  ; what counts is what the fields hold

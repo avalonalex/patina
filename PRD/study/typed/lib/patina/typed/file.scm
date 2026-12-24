@@ -79,7 +79,7 @@
   (define sources '())                  ; ((file item ...) ...), for the places
   (define beside                        ; area.types next to area.sld is one too, so that area.sld can stay as it is
     (let* ((n (string-length file)) (name (if (> n 4) (string-append (substring file 0 (- n 4)) ".types") file)))
-      (if (and (not (string=? name file)) (file-exists? name)) (cons name type-files) type-files)))
+      (if (or (string=? name file) (member name type-files) (not (file-exists? name))) type-files (cons name type-files))))
   (define (read-source file) (let ((items (call-with-input-file file read-everything))) (set! sources (cons (cons file items) sources)) (map car items)))
   (define (included names) (append-map (lambda (name) (read-source (string-append (directory file) name))) names))
   (define (where c)                     ; file:line:column: of a complaint, for the nearest expression that stands in a file
