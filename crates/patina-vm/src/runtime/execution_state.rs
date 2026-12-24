@@ -886,6 +886,13 @@ impl ExecutionState {
         self.stack.below(depth.bytes())
     }
 
+    /// A copy of the frames above `depth`, as a stack of its own: the region
+    /// a delimited capture takes, for the one that writes in its copy first
+    /// (`control::hold_raises_to_region`).
+    pub(super) fn stack_above(&self, depth: Depth) -> FrameStack {
+        self.stack.above(depth.bytes())
+    }
+
     /// Enter one loaded code object with its matching window, every register
     /// of it [`FILL`]ed (#714). Caller fills operands before the next safe
     /// point. Dynamic extents are unchanged. Refused, with nothing written,
@@ -1076,8 +1083,18 @@ impl ExecutionState {
             stack_depth: self.depth(),
             dynamic_wind_depth: self.dynamic_winds.len(),
             exception_handler_depth: self.exception_handlers.len(),
+            handlers_below: self.handlers_below(),
         });
         index
+    }
+    /// How many handlers were installed further down than the stack's top: all
+    /// but the last ones of that very depth, whose thunks end in the call made
+    /// there. Found by halving, as those from further down all come first, and a
+    /// loop whose next round is the tail of a handler's thunk has one more of
+    /// the others in each round.
+    fn handlers_below(&self) -> usize {
+        let depth = self.depth();
+        (self.exception_handlers).partition_point(|h| h.stack_depth != depth)
     }
     pub(super) fn close_prompts(&mut self, index: usize) {
         self.prompt_stack.truncate(index);
@@ -1128,11 +1145,46 @@ impl ExecutionState {
             self.exception_handlers.edit().pop();
         }
     }
+    /// Close each handler whose thunk ends exactly where the stack now does:
+    /// what a delivery owes them that is that thunk's return, its tail having
+    /// been the capture (#1200). Not a deeper one, which
+    /// [`Self::pop_resolved_handlers`] would close too: that one is live in
+    /// another's stead ([`Self::displace_handlers`]), and closes at the next
+    /// return, as it always has.
+    pub(super) fn pop_finished_handlers(&mut self) {
+        while self
+            .exception_handlers
+            .last()
+            .is_some_and(|h| h.stack_depth == self.depth())
+        {
+            self.exception_handlers.edit().pop();
+        }
+    }
+    /// Of the first `count` handlers, which an abort to `prompt` keeps since the
+    /// prompt recorded as many, mark each that only has the place of one the
+    /// prompt was made under (#922), so that its depth does not say when that
+    /// one's thunk ends. A running handler installed it, above `landing`; or it
+    /// was installed at `landing`, where the prompt had one from further down.
+    pub(super) fn displace_handlers(&mut self, prompt: &PromptFrame, count: usize, landing: Depth) {
+        let mut index = count;
+        while index > 0 && self.exception_handlers[index - 1].stack_depth >= landing {
+            index -= 1;
+            let depth = self.exception_handlers[index].stack_depth;
+            if depth == landing && index >= prompt.handlers_below {
+                // The prompt's own, as are the others down to its first.
+                index = prompt.handlers_below;
+            } else {
+                self.exception_handlers.edit()[index].stack_depth = depth.inside_frame();
+            }
+        }
+    }
     /// Make `handlers`, a wind record's extent read in `heap`, the live
     /// handler stack for a wind step's thunk, each recorded depth clamped to
     /// the depth the step's stub frame, on top, was pushed at: the depth the
     /// thunk is called above. The stub stays for the whole travel (#714), so
-    /// that depth is the same at every step.
+    /// that depth is the same at every step. Those that the live stack has too,
+    /// from the bottom up, stay as they are, and the rest are marked (see
+    /// `control::install_thunk_handlers`).
     pub(super) fn install_thunk_handlers(
         &mut self,
         heap: &Heap,
@@ -1140,10 +1192,15 @@ impl ExecutionState {
     ) {
         let depth = self.top_frame_depth();
         let live = self.exception_handlers.edit();
-        live.clear();
-        live.extend(handlers.iter(heap).map(|h| ExceptionHandler {
-            handler: h.handler,
-            stack_depth: h.stack_depth.min(depth),
+        let common = handlers
+            .iter(heap)
+            .zip(live.iter())
+            .take_while(|(h, l)| h == *l && h.stack_depth <= depth)
+            .count();
+        live.truncate(common);
+        live.extend(handlers.iter(heap).skip(common).map(|h| ExceptionHandler {
+            stack_depth: h.stack_depth.min(depth).inside_frame(),
+            ..h
         }));
     }
 
@@ -1331,6 +1388,7 @@ impl ExecutionState {
         // are: each records a distance to its caller, so only the outermost
         // one's is written, for the frame it now sits above (#908).
         let outermost = self.depth();
+        let below_outermost = self.handlers_below();
         if let Err(refused) = self
             .stack
             .append_words(VmDelimitedContinuation::stack(payload))
@@ -1365,6 +1423,18 @@ impl ExecutionState {
                     dc.handler_depth_at_capture,
                     handler_base,
                 ),
+                // Beside the carried handlers it counts the invoke site's, and
+                // not the ones of the capture site. A prompt at the outermost
+                // appended frame ends the thunks that the invoke ends.
+                handlers_below: match relocate_count(
+                    p.handlers_below,
+                    dc.handler_depth_at_capture,
+                    handler_base,
+                ) {
+                    below if below > handler_base => below,
+                    _ if stack_depth == outermost => below_outermost,
+                    _ => handler_base,
+                },
                 // A carried prompt sitting at the outermost appended frame — its
                 // `call-with-continuation-prompt` was tail-called, so it shares
                 // that frame's depth — has no captured frame below it to deliver
@@ -1384,11 +1454,16 @@ impl ExecutionState {
         // (`pop_resolved_extents`), which is when they stop applying — except at a
         // dispatch loop's own exit depth, where that sweep does nothing by design
         // and `run_loop_until_outcome`'s `handlers_at_entry` truncation is the
-        // backstop for both handlers and prompts. A prompt a *full*
-        // continuation's snapshot carries past its own body is swept on arrival
-        // instead (issue #176, full arrival in `step_wind_jump`); a composable invoke has no
-        // equivalent, because it appends to the live stacks rather than replacing
-        // them, and the frames it appends are the ones the depth sweep follows.
+        // backstop for both handlers and prompts.
+        //
+        // One whose extent the delivery below ends is swept here instead, as on a
+        // full continuation's arrival (issues #176 and #1200, `step_wind_jump`):
+        // the capture was the tail of a prompt's body or a handler's thunk, which
+        // has no frame to return. The invoke site's own prompts and handlers are
+        // out of the sweep's reach: a capture with a hole has a frame, which now
+        // stands above them all.
+        self.pop_resolved_prompts();
+        self.pop_finished_handlers();
 
         self.stack.set_return_reg_at(outermost.bytes(), dst);
         let deliver_reg = dc

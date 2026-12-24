@@ -33,6 +33,8 @@
 //! | abort/resume from body, before, or after | guile, racket |
 //! | abort+after-reenter, resume+thunk-reenter, resume+after-reenter | guile |
 //! | resume+outer-handler | none run; Racket's and Guile's documented semantics (below) |
+//! | escape+handler-tail, reenter+handler-tail | chibi, gauche |
+//! | resume+handler-tail, raise-in-prompt | gauche, through a shim (below), but on `value/tail` of the first none run |
 //!
 //! The ordinary before/after rows and the remaining #171 capture-site rows
 //! were measured 2026-09-11 with `dump_programs`, using the versions above.
@@ -47,8 +49,9 @@
 //! is the same procedure either way, and neither expression has an effect.
 //! Racket rejects full re-entry through a module-level `define` (assignment
 //! to a constant); that is an unusable oracle for these programs, not an
-//! answer about wind traversal. Chibi and Gauche have no tagged prompt API,
-//! so no prompt programs are emitted for them.
+//! answer about wind traversal. Chibi has no tagged prompt API, and
+//! Gauche's lacks the composable capture, so no prompt programs are emitted
+//! for them, except the two transfers Gauche is an oracle of (below).
 //!
 //! Chibi **does answer differently** on all four `escape+after-reenter` rows:
 //! `(escaped (in out-1 out-2 in out-2))`. Gauche and Guile answer
@@ -103,6 +106,30 @@
 //! for these rows: `racket/base` has no `with-exception-handler` or
 //! `raise-continuable`.
 //!
+//! **The handler rows (2026-12-23, #1200 and #1201)** ask which handler
+//! answers a `raise-continuable` made right after a transfer has landed, with
+//! no call returning between: on the VM such a return closes a finished
+//! handler, and hid both defects. All sixteen were wrong on the VM, and right
+//! on the tree-walker, when they were written. In the three `handler-tail`
+//! transfers the continuation is captured in the tail of a handler's thunk, so
+//! its arrival is the thunk's return, and the handler, `inner`, is done; the
+//! VM left it installed (#1200). In `raise-in-prompt` the handler, `outer`, is
+//! installed outside a prompt and answers a raise inside it, and a second
+//! after the prompt has returned; the VM had dropped it with the prompt
+//! (#1201). Measured against chibi 0.12 and Gauche 0.9.15; Guile and Racket
+//! were not installed. Gauche runs the two that need prompts under a shim, as
+//! Guile does ([`GAUCHE_PROMPT_SHIM`]), spelled with `(gauche partcont)`'s
+//! `reset` and `shift`. Its partial continuations carry the handlers they were
+//! captured under, which is why `resume+handler-tail` captures and resumes
+//! under one outer handler: the row asks about the handler inside the region,
+//! and a second outer one would make it `resume+outer-handler`'s question. On
+//! `value/tail` of that transfer Gauche answers `((out in out in) (in out in
+//! out))`, its after-thunk's value in place of the extent's, as it does for
+//! `resume+outer-handler`, so that row rests on Racket's and Guile's
+//! documented semantics: a handler is installed for the extent of its thunk.
+//! Every program written for chibi and Gauche was run again that day, and
+//! answers as its row records.
+//!
 //! # Re-measuring
 //!
 //! [`dump_programs`] writes every program out per oracle, ready to run. That
@@ -156,7 +183,8 @@
 //! # Capture-site coverage (#171)
 //!
 //! The 64 rows are 2 extent forms × 2 positions × 16 transfers; with
-//! `resume+outer-handler` (#944), 68 and 17. Capture site
+//! `resume+outer-handler` (#944), 68 and 17, and with the four handler
+//! transfers (#1200, #1201), 84 and 21. Capture site
 //! is expressed by transfer variants, avoiding meaningless combinations such
 //! as a capture site for `None` or a before-thunk run by abort's exit travel.
 //!
@@ -168,6 +196,8 @@
 //! | Full capture during a full jump's travel | — | JumpThenReenterBefore | EscapeThenReenterAfter |
 //! | Full capture during abort travel | — | — | AbortThenReenterAfter |
 //! | Full capture while running a resumed region | — | ResumeThenReenterThunk | ResumeThenReenterAfter |
+//! | Full capture in the tail of a handler's thunk, left or re-entered | EscapeHandlerTail, ReenterHandlerTail | — | — |
+//! | Resume a composable capture in the tail of a handler's thunk | ResumeHandlerTail | — | — |
 //!
 //! `JumpThenReenterBefore` and `ResumeThenReenterAfter` use a phase counter
 //! to capture only during the second entry. `ResumeThenReenterThunk` refreshes
@@ -274,6 +304,20 @@ enum Transfer {
     /// capture carries only the handlers inside its own extent, so the
     /// raise reaches the invoke site's handler, not the capture site's.
     ResumeUnderOtherHandler,
+    /// [`Transfer::Escape`], to a `call/cc` that is the tail of a handler's
+    /// thunk, then a raise: arriving is the thunk's return, so the handler
+    /// outside answers (#1200).
+    EscapeHandlerTail,
+    /// Re-enter a full continuation captured in the tail of the thunk of a
+    /// handler the body installs, after the thunk and the extent have
+    /// returned; the body then raises (#1200).
+    ReenterHandlerTail,
+    /// Resume the composable continuation `abort/k` captured there; the body
+    /// then raises (#1200).
+    ResumeHandlerTail,
+    /// Raise continuably in the body, inside a prompt, to a handler installed
+    /// outside it, then again once the prompt has returned (#1201).
+    RaiseInPrompt,
 }
 
 impl Extent {
@@ -328,11 +372,16 @@ impl Transfer {
             Transfer::ResumeFromBefore => "resume-from-before",
             Transfer::ResumeFromAfter => "resume-from-after",
             Transfer::ResumeUnderOtherHandler => "resume+outer-handler",
+            Transfer::EscapeHandlerTail => "escape+handler-tail",
+            Transfer::ReenterHandlerTail => "reenter+handler-tail",
+            Transfer::ResumeHandlerTail => "resume+handler-tail",
+            Transfer::RaiseInPrompt => "raise-in-prompt",
         }
     }
-    /// Whether the shape needs the prompt API — which chibi and Gauche do not
-    /// have, so [`dump_programs`] writes no file for them, and which the
-    /// tree-walker did not have until 2026-09-04.
+    /// Whether the shape needs the prompt API — which chibi does not have,
+    /// nor Gauche in full, so [`dump_programs`] writes no file for them but
+    /// those of [`Transfer::gauche_has_a_shim`], and which the tree-walker
+    /// did not have until 2026-09-04.
     fn needs_prompts(self) -> bool {
         matches!(
             self,
@@ -346,6 +395,24 @@ impl Transfer {
                 | Transfer::ResumeFromBefore
                 | Transfer::ResumeFromAfter
                 | Transfer::ResumeUnderOtherHandler
+                | Transfer::ResumeHandlerTail
+                | Transfer::RaiseInPrompt
+        )
+    }
+    /// The prompt shapes Gauche is an oracle of, under [`GAUCHE_PROMPT_SHIM`].
+    fn gauche_has_a_shim(self) -> bool {
+        matches!(self, Transfer::ResumeHandlerTail | Transfer::RaiseInPrompt)
+    }
+    /// Whether the program installs a handler, for which `racket/base` has no
+    /// `with-exception-handler`.
+    fn installs_a_handler(self) -> bool {
+        matches!(
+            self,
+            Transfer::ResumeUnderOtherHandler
+                | Transfer::EscapeHandlerTail
+                | Transfer::ReenterHandlerTail
+                | Transfer::ResumeHandlerTail
+                | Transfer::RaiseInPrompt
         )
     }
 }
@@ -375,6 +442,10 @@ const TRANSFERS: &[Transfer] = &[
     Transfer::ResumeFromBefore,
     Transfer::ResumeFromAfter,
     Transfer::ResumeUnderOtherHandler,
+    Transfer::EscapeHandlerTail,
+    Transfer::ReenterHandlerTail,
+    Transfer::ResumeHandlerTail,
+    Transfer::RaiseInPrompt,
 ];
 
 /// One point in the space.
@@ -450,6 +521,18 @@ const PATINA_PRELUDE: &str = "(define (abort/k tag v)\n\
      \x20   (lambda (k) (abort-current-continuation tag v k))\n\
      \x20   tag))\n";
 
+/// What Gauche needs in front of a prompt program it is an oracle of
+/// ([`Transfer::gauche_has_a_shim`]): Patina's prompt API in terms of
+/// `(gauche partcont)`'s `reset` and `shift`. The handler of an `abort/k`
+/// goes in the tag, since `shift` takes the code to run in place of the
+/// region where Patina's prompt names it.
+const GAUCHE_PROMPT_SHIM: &str = "(import (scheme base) (scheme write) (gauche partcont))\n\
+     (define (make-continuation-prompt-tag name) (vector name #f))\n\
+     (define (call-with-continuation-prompt body tag handler)\n\
+     \x20 (vector-set! tag 1 handler)\n\
+     \x20 (reset (body)))\n\
+     (define (abort/k tag v) (shift k ((vector-ref tag 1) v k)))\n";
+
 /// The program for one shape, as Patina runs it: [`PATINA_PRELUDE`] in front
 /// of [`program`]'s text.
 fn patina_program(shape: &Shape) -> String {
@@ -474,7 +557,9 @@ fn program(shape: &Shape) -> String {
     let out = "(note 'out)";
     let body = match shape.transfer {
         Transfer::None | Transfer::ReenterBefore | Transfer::ReenterAfter => "'body",
-        Transfer::Escape | Transfer::EscapeThenReenterAfter => "(k 'escaped)",
+        Transfer::Escape | Transfer::EscapeThenReenterAfter | Transfer::EscapeHandlerTail => {
+            "(k 'escaped)"
+        }
         Transfer::Reenter | Transfer::JumpThenReenterBefore => {
             "(call/cc (lambda (c) (set! k c) 'first))"
         }
@@ -487,6 +572,15 @@ fn program(shape: &Shape) -> String {
             "(list 'got (abort/k t 'ab))"
         }
         Transfer::ResumeUnderOtherHandler => "(list 'got (abort/k t 'ab) (raise-continuable 'c))",
+        Transfer::ReenterHandlerTail => {
+            "(let ((v (with-exception-handler (lambda (c) 'inner) \
+             (lambda () (call/cc (lambda (c) (set! k c) 'first)))))) (list v (raise-continuable 'c)))"
+        }
+        Transfer::ResumeHandlerTail => {
+            "(let ((v (with-exception-handler (lambda (c) 'inner) \
+             (lambda () (abort/k t 'ab))))) (list v (raise-continuable 'c)))"
+        }
+        Transfer::RaiseInPrompt => "(list 'got (raise-continuable 'b))",
     };
     // Thunk-capture transfers log both sides of the capture, distinguishing
     // resuming its remainder from incorrectly restarting the whole thunk.
@@ -567,6 +661,29 @@ fn program(shape: &Shape) -> String {
              (call-with-continuation-prompt (lambda () {core}) t (lambda (v k) (set! k* k) 'cap)))))\n\
              (define r (with-exception-handler (lambda (c) 'inner) (lambda () (k* 'resumed))))\n\
              (list r (reverse log))"
+        ),
+        Transfer::EscapeHandlerTail => format!(
+            "{prelude}\n(define r (with-exception-handler (lambda (c) 'outer) (lambda () \
+             (let ((v (with-exception-handler (lambda (c) 'inner) \
+             (lambda () (call/cc (lambda (k) {core})))))) (list v (raise-continuable 'c))))))\n\
+             (list r (reverse log))"
+        ),
+        Transfer::ReenterHandlerTail => format!(
+            "{prelude}\n(define k #f)\n(define n 0)\n\
+             (define r (with-exception-handler (lambda (c) 'outer) (lambda () {core})))\n\
+             (when (< n 1) (set! n 1) (k 'again))\n(list r (reverse log))"
+        ),
+        Transfer::ResumeHandlerTail => format!(
+            "{prelude}\n(define t (make-continuation-prompt-tag 'p))\n(define k* #f)\n\
+             (define r (with-exception-handler (lambda (c) 'outer) (lambda () \
+             (call-with-continuation-prompt (lambda () {core}) t (lambda (v k) (set! k* k) 'cap)) \
+             (k* 'resumed))))\n(list r (reverse log))"
+        ),
+        Transfer::RaiseInPrompt => format!(
+            "{prelude}\n(define t (make-continuation-prompt-tag 'p))\n\
+             (define r (with-exception-handler (lambda (c) 'outer) (lambda () \
+             (let ((v (call-with-continuation-prompt (lambda () {core}) t (lambda (v . _) (list 'h v))))) \
+             (list v (raise-continuable 'c))))))\n(list r (reverse log))"
         ),
         Transfer::ResumeThenReenterThunk => format!(
             "{prelude}\n(define t (make-continuation-prompt-tag 'p))\n(define k* #f)\n\
@@ -833,6 +950,63 @@ const MATRIX: &[Shape] = &[
     Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::ResumeUnderOtherHandler,
             correct: "((w (got resumed inner)) (in out in out))", vm: "((w (got resumed inner)) (in out in out))", tw: "((w (got resumed inner)) (in out in out))",
             oracles: "racket, guile (documented semantics; not run)", issue: "" },
+
+    // ---- a handler and a raise after the transfer (#1200, #1201) --------
+    // All sixteen answered wrong on the VM until 2026-12-23. First, out of the
+    // extent to a `call/cc` in the tail of a handler's thunk: the handler went
+    // on answering, `inner`.
+    Shape { extent: Extent::Head, position: Position::Tail, transfer: Transfer::EscapeHandlerTail,
+            correct: "((escaped outer) (in out))", vm: "((escaped outer) (in out))", tw: "((escaped outer) (in out))",
+            oracles: "chibi, gauche", issue: "" },
+    Shape { extent: Extent::Head, position: Position::NonTail, transfer: Transfer::EscapeHandlerTail,
+            correct: "((escaped outer) (in out))", vm: "((escaped outer) (in out))", tw: "((escaped outer) (in out))",
+            oracles: "chibi, gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::Tail, transfer: Transfer::EscapeHandlerTail,
+            correct: "((escaped outer) (in out))", vm: "((escaped outer) (in out))", tw: "((escaped outer) (in out))",
+            oracles: "chibi, gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::EscapeHandlerTail,
+            correct: "((escaped outer) (in out))", vm: "((escaped outer) (in out))", tw: "((escaped outer) (in out))",
+            oracles: "chibi, gauche", issue: "" },
+    // The same capture, inside the body, re-entered after its thunk returned.
+    Shape { extent: Extent::Head, position: Position::Tail, transfer: Transfer::ReenterHandlerTail,
+            correct: "((again outer) (in out in out))", vm: "((again outer) (in out in out))", tw: "((again outer) (in out in out))",
+            oracles: "chibi, gauche", issue: "" },
+    Shape { extent: Extent::Head, position: Position::NonTail, transfer: Transfer::ReenterHandlerTail,
+            correct: "((w (again outer)) (in out in out))", vm: "((w (again outer)) (in out in out))", tw: "((w (again outer)) (in out in out))",
+            oracles: "chibi, gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::Tail, transfer: Transfer::ReenterHandlerTail,
+            correct: "((again outer) (in out in out))", vm: "((again outer) (in out in out))", tw: "((again outer) (in out in out))",
+            oracles: "chibi, gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::ReenterHandlerTail,
+            correct: "((w (again outer)) (in out in out))", vm: "((w (again outer)) (in out in out))", tw: "((w (again outer)) (in out in out))",
+            oracles: "chibi, gauche", issue: "" },
+    // And a composable one, resumed: again `inner`.
+    Shape { extent: Extent::Head, position: Position::Tail, transfer: Transfer::ResumeHandlerTail,
+            correct: "((resumed outer) (in out in out))", vm: "((resumed outer) (in out in out))", tw: "((resumed outer) (in out in out))",
+            oracles: "gauche", issue: "" },
+    Shape { extent: Extent::Head, position: Position::NonTail, transfer: Transfer::ResumeHandlerTail,
+            correct: "((w (resumed outer)) (in out in out))", vm: "((w (resumed outer)) (in out in out))", tw: "((w (resumed outer)) (in out in out))",
+            oracles: "gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::Tail, transfer: Transfer::ResumeHandlerTail,
+            correct: "((resumed outer) (in out in out))", vm: "((resumed outer) (in out in out))", tw: "((resumed outer) (in out in out))",
+            oracles: "racket, guile (documented semantics; not run)", issue: "" },
+    Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::ResumeHandlerTail,
+            correct: "((w (resumed outer)) (in out in out))", vm: "((w (resumed outer)) (in out in out))", tw: "((w (resumed outer)) (in out in out))",
+            oracles: "gauche", issue: "" },
+    // The handler outside a prompt was gone once it had answered a raise inside
+    // it: the second raise here was an uncaught error.
+    Shape { extent: Extent::Head, position: Position::Tail, transfer: Transfer::RaiseInPrompt,
+            correct: "(((got outer) outer) (in out))", vm: "(((got outer) outer) (in out))", tw: "(((got outer) outer) (in out))",
+            oracles: "gauche", issue: "" },
+    Shape { extent: Extent::Head, position: Position::NonTail, transfer: Transfer::RaiseInPrompt,
+            correct: "(((w (got outer)) outer) (in out))", vm: "(((w (got outer)) outer) (in out))", tw: "(((w (got outer)) outer) (in out))",
+            oracles: "gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::Tail, transfer: Transfer::RaiseInPrompt,
+            correct: "(((got outer) outer) (in out))", vm: "(((got outer) outer) (in out))", tw: "(((got outer) outer) (in out))",
+            oracles: "gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::RaiseInPrompt,
+            correct: "(((w (got outer)) outer) (in out))", vm: "(((w (got outer)) outer) (in out))", tw: "(((w (got outer)) outer) (in out))",
+            oracles: "gauche", issue: "" },
 ];
 
 /// Write every program out, once per oracle, **ready to run**.
@@ -866,8 +1040,9 @@ const MATRIX: &[Shape] = &[
 /// for f in /tmp/cfm/racket/*.rkt; do racket "$f"; done
 /// ```
 ///
-/// chibi and Gauche have no tagged prompt API, so their directories hold only
-/// the shapes that do not need one.
+/// chibi has no tagged prompt API and Gauche only part of one, so their
+/// directories hold only the shapes that do not need it, and Gauche's the two
+/// it answers under [`GAUCHE_PROMPT_SHIM`].
 #[test]
 #[ignore]
 fn dump_programs() {
@@ -903,16 +1078,19 @@ fn dump_programs() {
         let sub = format!("{dir}/{oracle}");
         std::fs::create_dir_all(&sub).expect("create dump directory");
         for shape in MATRIX {
-            // chibi and Gauche cannot express a tagged prompt at all, so a
-            // file for them would only fail in a way that says nothing.
-            if shape.transfer.needs_prompts() && matches!(*oracle, "chibi" | "gauche") {
+            // chibi and Gauche cannot express these prompts, so a file for
+            // them would only fail in a way that says nothing, but for the
+            // two shapes Gauche runs under a shim.
+            let shimmed = *oracle == "gauche" && shape.transfer.gauche_has_a_shim();
+            if shape.transfer.needs_prompts() && matches!(*oracle, "chibi" | "gauche") && !shimmed {
                 continue;
             }
+            let prelude = if shimmed { GAUCHE_PROMPT_SHIM } else { prelude };
             // `racket/base` has no `with-exception-handler` or
             // `raise-continuable` (its handlers are
-            // `call-with-exception-handler`'s), so the `resume+outer-handler`
-            // program is not Racket's text; see the header.
-            if shape.transfer == Transfer::ResumeUnderOtherHandler && *oracle == "racket" {
+            // `call-with-exception-handler`'s), so a program that installs a
+            // handler is not Racket's text; see the header.
+            if shape.transfer.installs_a_handler() && *oracle == "racket" {
                 continue;
             }
             // Patina's file is what `shapes_score_as_recorded` runs, its

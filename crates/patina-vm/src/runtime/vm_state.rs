@@ -153,6 +153,11 @@ pub struct VmState {
     /// count is left, and each dispatch loop and `across_reentry` inside one
     /// unwinds rather than resuming. Cleared by the loop that resumes into
     /// the arrival, which is inside the boundaries kept, and by `execute`.
+    ///
+    /// [`Self::RETURNED_BOUNDARY`] where one of the boundaries it was captured
+    /// inside has returned: none is left on its account, since the frame
+    /// depths decide where it resumes, and no loop takes the arrival for its
+    /// own callback's return.
     #[trace(skip, reason = "a count")]
     pub(super) reentry_kept: Option<usize>,
     /// The loaded code, each in the slot its `CodeObjectId` names (#352),
@@ -213,6 +218,11 @@ pub struct VmState {
     /// (`raise_step_stub`). Built on the first raise that reaches a
     /// handler; a program that never raises never builds one.
     pub(super) raise_step_code: Option<TaggedValue>,
+    /// Whether a raise has ever run a handler installed outside its innermost
+    /// prompt. Until one has, no raise in progress reaches below a prompt,
+    /// and no delimited capture looks for one (`hold_raises_to_region`).
+    #[trace(skip, reason = "a flag")]
+    pub(super) raised_past_prompt: bool,
     /// The three-instruction stub a delayed promise's thunk is run in
     /// (`force_stub`). Built on the first `force` of a promise not yet done.
     pub(super) force_code: Option<TaggedValue>,
@@ -464,6 +474,10 @@ impl LoadedUnit {
 }
 
 impl VmState {
+    /// [`Self::reentry_kept`] for a continuation captured inside a boundary
+    /// that has returned: past the count of any boundary still there.
+    pub(super) const RETURNED_BOUNDARY: usize = usize::MAX;
+
     /// Call `handler`, a primitive that takes the context, on `args`: the
     /// context made where the call is, and the argument words handed over
     /// as its values with no copy (#706).
@@ -589,6 +603,7 @@ impl VmState {
             abort_handler_codes: [None; super::control::abort_step::SHAPES],
             invoke_step_code: None,
             raise_step_code: None,
+            raised_past_prompt: false,
             force_code: None,
             resume_codes: [None; super::control::resume_step::VARIANTS],
             parameter_set,
@@ -2604,7 +2619,20 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                 // to a `guard`. See `VmState::pending_escape`.
                 if let Some(value) = state.pending_escape.take() {
                     let left = state.reentry_kept.is_some_and(|kept| kept < reentry_level);
-                    if left || state.execution.depth() <= exit_depth {
+                    let landed = state.execution.depth();
+                    if left || landed <= exit_depth {
+                        // A callback that tail-called `call/cc` and was left
+                        // through the continuation has returned, as if by its
+                        // `Return`: what it opened closes here too (#1200).
+                        // One left for any other continuation has not, whether
+                        // that is from outside or a returned callback's, nor
+                        // has one an abort leaves: the stacks are the
+                        // destination's then, and the counts are not theirs.
+                        let own = state.reentry_kept.is_none_or(|kept| kept == reentry_level);
+                        if own && landed == exit_depth && !state.pending_transfer {
+                            state.execution.close_handlers(handlers_at_entry);
+                            state.execution.close_prompts(prompts_at_entry);
+                        }
                         // Still in flight: this loop does not own the frame
                         // the escape landed in, so the one that does must
                         // still find it parked. Returning it in `Escaped`

@@ -163,6 +163,7 @@ fn a_carried_prompt_and_handler_are_traced() {
                 dst: 0,
                 dynamic_wind_depth: 0,
                 exception_handler_depth: 0,
+                handlers_below: 0,
             }],
         );
         let exception_handlers = Extent::capture(
