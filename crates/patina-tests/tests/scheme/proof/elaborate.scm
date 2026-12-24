@@ -59,6 +59,10 @@
 (test-equal "an unknown name" "unknown name" (full '(f nobody)))
 (test-equal "not what is wanted" "type mismatch" (full '(f True)))
 (test-equal "a function applied to itself" "applied to too many arguments" (full '(fun (x) (x x))))
+;; Each argument was read three times if it was wrong, and so was each argument of that one.
+(define (nested n x) (if (= n 0) x (list '+ 1 (nested (- n 1) x))))
+(test-equal "something wrong 40 levels deep" '("unknown name" "type mismatch")
+  (list (full (nested 40 'nobody)) (full (nested 40 'True))))
 
 ;; ---------------------------------------------------------------------------
 ;; Making two terms equal
@@ -145,7 +149,7 @@
 (test-equal "have" '((fun ((h True)) h) True.intro) (full '(have (h : True) True.intro h)))
 (test-equal "have hides the proof" "type mismatch"
   (full '(have (n : Nat) 1 (the (= n 1) Eq.refl))))
-(test-equal "by needs tactics" "no tactics loaded" (full-as 'True '(by (rfl))))
+(test-equal "by" '((fun ((h True)) h) True.intro) (full-as 'True '(by (have (h : True) True.intro) (exact h))))
 
 (test-equal "match" '(fun ((n Nat)) ((@ Nat.rec 1) (fun ((t Nat)) Nat) Nat.zero (fun ((k Nat) (ih Nat)) k) n))
   (full '(fun ((n : Nat)) (match n (zero 0) ((succ k) k)))))
@@ -186,6 +190,20 @@
 (test-equal "two variables of one name" '(fun ((x x1 : Nat)) (+ x x1))
   (show-term (mk-lam 'x nat (mk-lam 'x nat (apply-term (mk-const 'Nat.add '()) (list (mk-bvar 1) (mk-bvar 0)))
                                     'explicit) 'explicit)))
+;; Nor because it has the name of a notation, a word of the language or a number.
+(define (one-two name) (mk-pi name (core->term '(-> Nat Nat Prop))
+                              (mk-pi '_ (core->term '((@ Eq 1) Nat 1 2)) (apply-term (mk-bvar 1) (list (read 1 '()) (read 2 '()))) 'explicit)
+                              'explicit))
+(test-equal "a variable with a name that means something else"
+  '((forall ((=1 : (-> Nat Nat Prop))) (-> (= 1 2) (=1 1 2)))
+    (forall ((->1 : (-> Nat Nat Prop))) (-> (= 1 2) (->1 1 2)))
+    (forall ((x1 : (-> Nat Nat Prop))) (-> (= 1 2) (x1 1 2))))
+  (begin (start!) (map show-term (list (one-two '=) (one-two '->) (one-two (string->symbol "1"))))))
+(test-equal "a bound variable with the name of a free one" '((exists ((y1 : Nat)) (= y y1)) (exists ((y : Nat)) (= y y)))
+  (let ((y (fresh-fvar 'y nat)))
+    (start!)
+    (map (lambda (x) (show-term (elaborate-type x (list (cons 'x y)))))
+         '((exists ((y : Nat)) (= x y)) (exists ((y : Nat)) (= y y))))))
 ;; Each statement of the prelude, printed and read again.
 (test-equal "what is printed can be read" '()
   (let loop ((ds (environment-declarations (proof-environment))) (wrong '()))

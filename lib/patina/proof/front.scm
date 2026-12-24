@@ -16,6 +16,9 @@
     ((_ axioms x) (answer (command print-axioms 'x)))
     ((_ x) (answer (command print-declaration 'x)))))
 (define-syntax axioms (syntax-rules () ((_ x) (axioms-used env 'x))))
+(define-syntax show-proof
+  (syntax-rules () ((_ x ...) (answer (command show-example 'example '(x ...))))))
+(define (show-example . args) (parameterize ((trace-proofs #t)) (apply declare! args)))
 
 ;;; An error is raised again where the command was written, so that an
 ;;; implementation which reports places points at the command, not in here.
@@ -24,6 +27,7 @@
 (define (answer r) (if (failure? r) (error (failure-text r)) r))
 (define (command p . args)
   (guard (e ((error-object? e) (make-failure (explain (car (reverse args)) args e))))
+    (set-current-tactic! #f)
     (apply p args)))
 
 (define (explain x args e)
@@ -39,8 +43,11 @@
                (if (and (pair? x) (not (eq? (car args) 'example)))
                    (begin (put " ") (put (if (pair? (car x)) (caar x) (car x)))))
                (put " is refused\n  ")))
-    (put (error-object-message e))
-    (for-each (lambda (i) (put " ") (put i)) (error-object-irritants e))
+    (let ((t (current-tactic)))
+      (if t (begin (put "at ") (put (car t)) (put "\n  ")))
+      (put (error-object-message e))
+      (for-each (lambda (i) (put " ") (put i)) (error-object-irritants e))
+      (if t (begin (put "\n  the goal was: ") (put (cdr t)))))
     (get-output-string out)))
 
 (define (start!) (reset-holes!) (set-current-env! env))
@@ -160,6 +167,10 @@
          ((moving) (map (lambda (n) (cdr (assq n context)))
                         (select (lambda (n) (memq n varying)) names)))
          ((ty d) (inductive-type-of t)))
+      ;; What a clause is about: x is the constructor with the clause's variables there.
+      (define (made-by cname fields)
+        (let ((n (inductive-nparams (declaration-data d))))
+          (apply-term (mk-const cname (const-levels (term-head ty))) (append (list-head (term-args ty) n) fields))))
       ;; the term for one clause
       (define (branch cname fields hyps want)
         (let*-values
@@ -179,6 +190,7 @@
                                            (map cons pattern fields)
                                            ;; in scope, under a name that nobody can write
                                            (map (lambda (h) (cons (string->symbol " ih") h)) hyps)
+                                           (list (cons x (made-by cname fields)))
                                            context)
                                    want))))
       (settle-levels!)
@@ -192,8 +204,16 @@
              (equations (map (lambda (i) (equation-name name i)) (count-to (length clauses)))))
         (for-each (lambda (e) (if (environment-ref env e) (proof-error "already declared" e)))
                   equations)
+        ;; Before anything is declared: is this the function that the clauses describe?
+        (for-each (lambda (clause)
+                    (if (not (holds? (equation-of name bs x clause d) name full-type value))
+                        (proof-error "this clause does not hold for the function that came out" (car clause))))
+                  clauses)
         (add-definition! env name (parameters-of full-type value) full-type value)
-        (for-each (lambda (equation clause) (declare-equation! equation name bs x clause d))
+        (set-equations! name equations)
+        (for-each (lambda (equation clause)
+                    (let ((e (equation-of name bs x clause d)))
+                      (declare! 'theorem (list (cons equation (car e)) (cadr e) 'Eq.refl))))
                   equations clauses)
         name))))
 
@@ -262,22 +282,35 @@
               (let ((a (elaborate-in (car as) context (binder-type type))))
                 (loop (cdr as) (instantiate (binder-body type) a) (mk-app f a)))))))))
 
-;; (= (@ f argument ...) what the clause says), with the pattern in the place of x.
-(define (declare-equation! equation name bs x clause d)
-  (let ((pattern (if (pair? (car clause)) (car clause) (list (car clause)))))
-    (declare! 'theorem
-              (list (cons equation
-                          (apply append
-                                 (map (lambda (b) (if (eq? (car b) x) (cdr pattern) (list (surface b))))
-                                      bs)))
-                    (list '=
-                          (cons '@
-                                (cons name
-                                      (map (lambda (b)
-                                             (if (eq? (car b) x) (constructor-pattern pattern d) (car b)))
-                                           bs)))
-                          (cadr clause))
-                    'Eq.refl))))
+;; (= (@ f argument ...) what the clause says), with the pattern in the place of x, and
+;; the binders before it.  Where x is mentioned it is the pattern, too.
+(define (equation-of name bs x clause d)
+  (let* ((pattern (if (pair? (car clause)) (car clause) (list (car clause))))
+         (whole (constructor-pattern pattern d))
+         (type-of-x (cdr (assq x bs))))
+    (define (with-x t)
+      (if (mentions-name? t x)
+          (list 'let (list (list x (if (pair? type-of-x) (list 'the (car type-of-x) whole) whole))) t)
+          t))
+    (list (let next ((bs bs) (seen? #f))
+            (cond ((null? bs) '())
+                  ((eq? (caar bs) x) (append (cdr pattern) (next (cdr bs) #t)))
+                  (else
+                   (let ((b (car bs)))
+                     (cons (surface (if (and seen? (pair? (cdr b))) (cons (car b) (cons (with-x (cadr b)) (cddr b))) b))
+                           (next (cdr bs) seen?))))))
+          (list '=
+                (cons '@ (cons name (map (lambda (b) (if (eq? (car b) x) whole (car b))) bs)))
+                ;; a variable of the pattern may have the name x, and then that one is meant
+                (if (memq x (cdr pattern)) (cadr clause) (with-x (cadr clause)))))))
+;; Does this equation hold by computing if name is a function with this value?
+(define (holds? equation name type value)
+  (let* ((f (fresh-fvar name type))
+         (statement (elaborate-type (wrap 'forall (car equation) (cadr equation)) (list (cons name f)))))
+    (let open ((t (instantiate (abstract statement f) value)))
+      (if (pi? t)
+          (open (instantiate (binder-body t) (fresh-fvar (binder-name t) (binder-type t))))
+          (let ((sides (cdr (term-args t)))) (def-eq? env (car sides) (cadr sides)))))))
 (define (equation-name name i)
   (string->symbol (string-append (symbol->string name) ".eq_" (number->string i))))
 (define (count-to n) (let loop ((n n) (l '())) (if (= n 0) l (loop (- n 1) (cons n l)))))

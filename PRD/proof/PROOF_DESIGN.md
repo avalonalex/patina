@@ -1418,6 +1418,15 @@ which disappears together with the first.)
 **Going back.** `(first t1 t2 …)` tries tactics until one works, and `try` and `repeat` are built on the same idea: if a
 tactic fails, everything it did is undone.
 
+**What `cases` knows about equations.** Lean's `cases h` also understands `h : (= a 0)`: a is a variable, so it can
+become 0 everywhere. This library does that too, with the variable on either side, unless the other side contains the
+variable. Neither does Lean take `(= a (f a))` apart, since a would still be there afterwards. (It does so with `(= a a)`
+and `(= a (+ a 0))`, where nothing is left to replace. Here these are refused as well.) But with `(= 0 1)`, or a proof of
+`(Even 3)`, Lean goes on. It compares 0 with 1, sees that no constructor could have made such a proof, and the goal is
+gone. Here `cases` refuses, because all it could do is to forget what h says, and that would leave a goal that is harder
+than before. ([Chapter 7](#7-inductive-types-and-recursors) shows by hand what Lean does in this case: a function that
+is `True` for one constructor and `False` for the other.)
+
 **Writing one.** In Lean a tactic is a Lean program, and this is one of its great strengths. Here a tactic is a Scheme
 procedure. This one looks for proofs in plain logic by trying one thing after another, down to a given depth.
 (`assumption` uses a hypothesis that says just what is wanted, `contradiction` looks for hypotheses that contradict each
@@ -1454,12 +1463,13 @@ there is no proof. It may also lie deeper.
 3](#3-terms)). But the proof that will stand in the place of `?new` does not exist yet, and it will mention h as a free
 variable. Lean solves this with *delayed assignments*, the most difficult part of its machinery of holes: the new hole
 is noted down as "to be closed over h when it is complete". In Scheme there is a shorter way. The value of a hole may be
-a procedure, which is called at the end. (`g` is the goal, `x` the free variable for h, and `g2` the new goal.)
+a procedure, which is called at the end. (`g` is the goal, `x` the free variable for h, and `g2` the new goal. `finish`
+gets `(fun (h) v)`. For `intro` that is the proof already, and `have` still applies it to the proof it was given.)
 
 ```scheme tactic.scm
-      (close-goal! g (lambda ()
-                       (let ((v (resolve g2)))
-                         (and (null? (holes-in v)) (close-lam (list x) v)))))
+    (close-goal! g (lambda ()
+                     (let ((v (resolve g2)))
+                       (and (null? (holes-in v)) (finish (close-lam (list x) v))))))
 ```
 
 **What a library cannot offer** is the experience of Lean's editor, which shows the goals wherever you put the cursor.
@@ -1551,7 +1561,10 @@ These theorems are also a test: if the translation had got something wrong, they
 function of two arguments called itself with `(Nat.succ m)` in the place of m, and because it answered another function,
 the call had a third argument. Our front end only looked for changed arguments in calls with two, and made a function
 that keeps m as it is. The kernel accepted it, since nothing is wrong with that function, except that nobody had written
-it. The equation did not hold, and so the mistake was found. Lean makes such theorems too, with names of the same form.
+it. The equation did not hold, and so the mistake was found. A second one was about a clause that mentions the variable
+which is matched, such as `((succ k) (+ n (tri k)))`: there n is `(succ k)`, but the function kept adding the n of the
+first call, and `(tri 4)` was 16 in place of 10. Now the equations are tried before anything is declared. Lean makes such
+theorems too, with names of the same form.
 
 **What Lean does when the argument is not the next smaller part.** Consider halving, where `half (n+2)` calls `half n`,
 or Euclid's algorithm. Lean has more ways. These are the usual ones, and the first is how it translates `double` as
@@ -1984,8 +1997,8 @@ in `(srfi 1)`. A program that wants both gives one another name: `(rename (patin
 **The tactics.** `intro` `exact` `refine` `apply` `assumption` `rfl` `constructor` `left` `right` `exists` `exfalso`
 `symm` `show` `have` `cases` `induction` `contradiction` `rw` `rewrite` `simp only` `unfold` `first` `try` `repeat`
 `all_goals` `begin` `skip` `trace_state` `sorry`. Each does what its namesake in Lean does, and most do less. `rw` and
-`simp only` do a little more: they end with a full `rfl`, where Lean tries a cheap one. (`begin` is Lean's pair of
-parentheses around several tactics.)
+`simp only` do a little more: they end with a full `rfl`, where Lean tries a cheap one. `simp only` gives up after 200
+steps and `repeat` after 1,000 rounds, and both say so. (`begin` is Lean's pair of parentheses around several tactics.)
 
 **The kernel's door.** A front end of your own needs four groups of procedures:
 

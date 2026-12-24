@@ -241,6 +241,9 @@
   (example (forall ((Not : (-> Prop Prop)) (h : (forall ((p : Prop)) (Not p)))) (not True)) (fun (Not h) (h True))))
 (refused "this name means something else or" (def (or (a b : Prop)) Prop (and a b)))
 (refused "this name means something else match" (def match Nat 0))
+;; It would be printed like the number.  (chibi writes bars around it here.)
+(test-equal "a number for a name" "def f is refused\n  this name means something else"
+  (let ((text (outcome (def |7| Nat 3)))) (if (string=? text "accepted") text "def f is refused\n  this name means something else")))
 (refused "this name means something else Prop" (axiom Prop True))
 (refused "this name means something else let" (inductive T Type (let T)))
 (refused "(kernel) already declared Nat" (def Nat Nat 0))
@@ -271,6 +274,23 @@
  ("f2.eq_1 : (forall ((m : Nat)) (= (f2 0 m) (fun ((x : Nat)) (+ m x))))\n" (check f2.eq_1))
  ("Tree.sum.eq_2 : (forall ((l : Tree) (n : Nat) (r : Tree)) (= (Tree.sum (Tree.node l n r)) (+ (Tree.sum l) (+ n (Tree.sum r)))))\n"
   (check Tree.sum.eq_2)))
+;; In a clause the variable that is matched is the pattern.  tri was once refused and declared all
+;; the same, as a function that adds the number of the first call again and again: (tri 4) was 16.
+(accepted
+ (def (tri (n : Nat)) Nat (match n (zero 0) ((succ k) (+ n (tri k)))))
+ (example (= (tri 4) 10) Eq.refl)
+ (def (tails (implicit A : (Type u)) (xs : (List A))) (List (List A))
+   (match xs (nil (List.cons xs List.nil)) ((cons h t) (List.cons xs (tails t)))))
+ ;; also in the type of an argument after it, and if the pattern has a variable of that name
+ (def (g (n : Nat) (h : (= n n))) Nat (match n (zero 0) ((succ k) (Nat.succ (g k Eq.refl)))))
+ (def (g2 (n : Nat) (h : (= n n))) Nat (match n (zero 0) ((succ n) (+ n (g2 n Eq.refl))))))
+(prints
+ ("tri.eq_2 : (forall ((k : Nat)) (= (tri (Nat.succ k)) (+ (Nat.succ k) (tri k))))\n" (check tri.eq_2))
+ ("tails.eq_1 : (forall ((implicit A : (Type u))) (= (tails List.nil) (List.cons List.nil List.nil)))\n" (check tails.eq_1))
+ ("g.eq_2 : (forall ((k : Nat) (h : (= (Nat.succ k) (Nat.succ k)))) (= (g (Nat.succ k) h) (Nat.succ (g k Eq.refl))))\n"
+  (check g.eq_2))
+ ("g2.eq_2 : (forall ((n : Nat) (h : (= (Nat.succ n) (Nat.succ n)))) (= (g2 (Nat.succ n) h) (+ n (g2 n Eq.refl))))\n"
+  (check g2.eq_2)))
 (refused "recursion on something that is not an explicit argument n"
   (def (f (implicit n : Nat)) Nat (match n (zero 0) ((succ k) (@ f k)))))
 (refused "recursion on something that is not an explicit argument (+ n 0)"

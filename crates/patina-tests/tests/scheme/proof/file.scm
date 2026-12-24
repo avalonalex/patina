@@ -163,6 +163,9 @@
 (without-end-is "a list of levels without end" "malformed" (list 'axiom 'a '() (circle 'const 'u)))
 (without-end-is "a list of parameters without end" "malformed" (list 'axiom 'a (circle 'u) '(const True)))
 (without-end-is "a list of constructors without end" "malformed" (circle 'inductive 'T '() 0 '(sort 0)))
+;; Levels count too, though a level that is 0 or a name has no parts.
+(let ((wide (cons 'const (cons 'True (let loop ((i 0) (l '())) (if (= i 800) l (loop (+ i 1) (cons (if (even? i) 0 'u) l))))))))
+  (without-end-is "a constant with many levels, three times" too-large (list 'axiom 'a '(u) (list 'app (list 'app wide wide) wide))))
 (test-equal "the same as a text"
   '(("refused: too large for a file" a) ("refused: malformed" (after nothing)) ("refused: malformed" a))
   (map (lambda (l) (refusal (joined (list (car lines) l))))

@@ -94,7 +94,7 @@
 ;; The kernel's `instantiate` wants a value with no loose bound variables.
 ;; `resolve` works under binders, where a value may have some: they must be
 ;; raised by the number of binders they are carried under.
-(define (raise t n)
+(define (raise-indices t n)
   (let walk ((t t) (depth 0))
     (cond ((<= (term-range t) depth) t)
           ((bvar? t) (mk-bvar (+ (bvar-index t) n)))
@@ -114,7 +114,7 @@
       (let walk ((t body) (depth 0))
         (cond ((<= (term-range t) depth) t)
               ((bvar? t)
-               (if (= (bvar-index t) depth) (raise v depth) (mk-bvar (- (bvar-index t) 1))))
+               (if (= (bvar-index t) depth) (raise-indices v depth) (mk-bvar (- (bvar-index t) 1))))
               (else (rebuild t depth walk))))))
 
 (define (beta-apply f args)
@@ -364,8 +364,10 @@
 ;; could ever mention what was declared.
 (define words
   '(Prop Type Sort @ _ : -> → forall ∀ fun λ exists ∃ let the have by match implicit))
+(define (taken? x) (or (memq x words) (assq x notations)))
+(define (numeral-name? x) (and (symbol? x) (string->number (symbol->string x)) #t))     ; |1|
 (define (free-name x)
-  (if (or (memq x words) (assq x notations)) (proof-error "this name means something else" x) x))
+  (if (or (taken? x) (numeral-name? x)) (proof-error "this name means something else" x) x))
 (define (notation-for constant)
   (let loop ((ns (reverse notations)))
     (cond ((null? ns) #f) ((eq? (cdar ns) constant) (caar ns)) (else (loop (cdr ns))))))
@@ -513,25 +515,46 @@
         (proof-error "argument mismatch" (car p) 'expected (show-term (resolve (cdr p)))))))
 
 ;; In order; but an argument that cannot be read yet waits for the others,
-;; and unification may not guess it meanwhile.
+;; and unification may not guess it meanwhile.  It is tried again when a hole
+;; that it could see has been filled.  Without that the answer would be the same,
+;; and since an argument has arguments, to ask twice at each level takes for ever.
 (define (fill-all ps context)
-  (let loop ((ps ps) (waiting '()) (progress? #f))
+  (define (try p k)                     ; k gets #f, or the error and the holes
+    (let ((h (hole-of (cdr p))) (seen (holes-around p context)) (m (mark)))
+      (set-hole-goal! h #f)
+      (let ((e (guard (e ((and (error-object? e) (not (hopeless? e))) e)) (fill p context) #f)))
+        (if e (begin (undo! m) (set-hole-goal! h #t)))
+        (k (and e (cons e seen))))))
+  ;; waiting: (argument error hole ...), the last one first
+  (let loop ((ps (map list ps)) (waiting '()))
     (cond
      ((pair? ps)
-      (let ((h (hole-of (cdar ps))))
-        (set-hole-goal! h #f)
-        (if (attempt (lambda () (fill (car ps) context) #t))
-            (loop (cdr ps) waiting #t)
-            (begin
-              (set-hole-goal! h #t)
-              (loop (cdr ps) (cons (car ps) waiting) progress?)))))
+      (if (and (pair? (cdar ps)) (not (any-solved? (cddar ps))))
+          (loop (cdr ps) (cons (car ps) waiting))
+          (try (caar ps)
+               (lambda (failed)
+                 (loop (cdr ps) (if failed (cons (cons (caar ps) failed) waiting) waiting))))))
      ((null? waiting) #t)
-     (progress? (loop (reverse waiting) '() #f))
-     (else                              ; stuck: report the first, or force it
-      (let ((ps (reverse waiting)))
-        (set-hole-goal! (hole-of (cdar ps)) #f)
-        (fill (car ps) context)
-        (loop (cdr ps) '() #t))))))
+     ((any-solved? (apply append (map cddr waiting))) (loop (reverse waiting) '()))
+     (else (raise (cadr (car (reverse waiting))))))))
+(define (any-solved? hs) (and (pair? hs) (or (hole-solved? (car hs)) (any-solved? (cdr hs)))))
+;; The open holes that decide how an argument is read: those of the type that is
+;; wanted, of the context, and of terms that stand in it already.
+(define (holes-around p context)
+  (append (holes-in (hole-type (cdr p)))
+          (apply append (map (lambda (e)
+                               (cond ((local? (cdr e)) (holes-in (hole-type (cdr e))))
+                                     ((term? (cdr e)) (holes-in (resolve (cdr e))))
+                                     (else '())))
+                             context))
+          (let walk ((x (car p)))
+            (cond ((term? x) (holes-in (resolve x)))
+                  ((pair? x) (append (walk (car x)) (walk (cdr x))))
+                  (else '())))))
+;; Nothing that another argument says could cure these.
+(define (hopeless? e)
+  (or (handed-on? e)
+      (member (error-object-message e) '("unknown name" "malformed" "not a name" "not a term" "not a universe level"))))
 ;; ((x y : A) z (implicit w : B)) -> ((x A) (y A) (z) (w B implicit))
 (define (expand-binders bs)
   (let loop ((bs (parts bs 0 'more)) (acc '()))
@@ -775,6 +798,13 @@
                          (if (eq? (car ds) d) (cdr ds) (cons (car ds) (drop (cdr ds))))))
         (deferred-runner (car d) (cdr d))
         (run-deferred!))))
+
+;; What thunk answers, once the `by` blocks that it left are done.  Those that waited
+;; before go on waiting: they may be about something that is being made just now.
+(define (with-own-blocks thunk)
+  (let ((older deferred))
+    (set! deferred '())
+    (let ((t (thunk))) (run-deferred!) (set! deferred older) t)))
 
 (define (finish t what)
   (run-deferred!)

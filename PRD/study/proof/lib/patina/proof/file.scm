@@ -37,8 +37,8 @@
     ((succ) (list 'succ (part (level-a l))))
     (else (list (level-kind l) (part (level-a l)) (part (level-b l))))))
 (define (datum->level x)
-  (cond ((eqv? x 0) level-zero)
-        ((symbol? x) (level-param x))
+  (cond ((eqv? x 0) (count!) level-zero)
+        ((symbol? x) (count!) (level-param x))
         (else
          (case (car (parts x 2 'more))
            ((succ) (level-succ (datum->level (cadr (parts x 2)))))

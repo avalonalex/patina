@@ -108,6 +108,10 @@
 (refused? "a number for a level parameter" env (add-axiom! env 'a '(5) nat))
 (refused? "a symbol for the level parameters" env (add-axiom! env 'a 'u nat))
 (refused? "an improper list of level parameters" env (add-axiom! env 'a '(u . v) nat))
+;; Without this a variable called 1 could be printed as if it were the number (#1245).
+(refused? "a number for a variable's name" env (mk-pi 1 nat nat 'explicit))
+(refused? "a string for a free variable's name" env (fresh-fvar "x" nat))
+(refused? "a question about a loose variable" env (whnf env (mk-bvar 0)))
 (refused? "half a variable" env
           (add-definition! env 'a '() (core->term '(-> Nat Nat Nat))
                            (mk-lam 'x nat (mk-lam 'y nat (mk-bvar 1/2) 'explicit) 'explicit)))

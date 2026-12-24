@@ -7,7 +7,7 @@
 ;;   (print axioms And.symm)
 ;;
 ;; This library is the commands, and a prelude of logic, equality, natural numbers
-;; and lists, with Lean's names.  Tactics come with #1227.
+;; and lists, with Lean's names.  `(patina proof tactic)` has what new tactics need.
 ;;
 ;; An experiment: until #1229 is finished, names here may change without notice.
 ;; PRD/proof/PROOF_DESIGN.md is manual and course in one; begin with its chapter 1.
@@ -15,7 +15,8 @@
 ;; sure that nothing in this one was tampered with.
 (define-library (patina proof)
   (import (scheme base) (scheme cxr) (scheme write)
-          (patina proof kernel) (patina proof elab))
+          (patina proof kernel) (patina proof elab) (patina proof tactic))
   (export def theorem inductive axiom example check reduce print axioms
+          show-proof define-tactic tactic! run-tactic trace-proofs
           proof-environment declare! notation!)
   (include "proof/front.scm" "proof/prelude.scm"))

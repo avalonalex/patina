@@ -580,12 +580,14 @@ a kernel checks every theorem, and nothing else has to be right.
 (import (patina proof))
 (theorem (And.symm (p q : Prop) (h : (and p q))) (and q p)
   (And.intro (And.right h) (And.left h)))
-(print axioms And.symm)        ; 'And.symm' does not depend on any axioms
+(theorem (zero_add (n : Nat)) (= (+ 0 n) n)
+  (by (induction n (zero (rfl)) ((succ k ih) (rw Nat.add ih)))))
+(print axioms zero_add)        ; 'zero_add' does not depend on any axioms
 ```
 
 It is an experiment: until
 [it is finished](https://github.com/avalonalex/patina/issues/1229) its names may
-change without notice, and it has no tactics yet.
+change without notice.
 [Its design](PRD/proof/PROOF_DESIGN.md) is also a course on how Lean 4 works.
 
 A limited Snow workflow is available for an explicitly selected set of source archives:

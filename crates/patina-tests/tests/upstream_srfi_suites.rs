@@ -566,6 +566,10 @@ const NO_SUITE: &[(&str, &str)] = &[
         "what (patina proof) does with holes and implicit arguments; tests/scheme/proof/elaborate.scm has its tests",
     ),
     (
+        "patina proof tactic",
+        "the tactics of (patina proof) and what one needs to write more; tests/scheme/proof/tactics.scm has the tests, tauto.scm a tactic of a user",
+    ),
+    (
         "patina proof core",
         "the notation of (patina proof kernel), a reader and a printer; tests/scheme/proof/terms.scm covers both",
     ),

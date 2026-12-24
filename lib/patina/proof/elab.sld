@@ -17,7 +17,7 @@
    ;; unification
    unify type-of whnf-r
    ;; elaboration
-   elaborate elaborate-type elaborate-in run-deferred! set-deferred-runner! finish
+   elaborate elaborate-type elaborate-in with-own-blocks set-deferred-runner! finish
    local? elab elab-head eliminate inductive-type-of generalize same-head-unify visible?
    filter-context settle-levels! beta-apply unfold-head without-unfolding
    close-lam constant-term expand-binders notation! notation-for free-name
