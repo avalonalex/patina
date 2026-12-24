@@ -38,10 +38,12 @@
   (set! assigned-somewhere '()) (set! expansions '()))
 (define (check-program forms)
   (if (not program) (forget-program!))
-  (let ((o (check-in program basic-entries forms))) (set! program (outcome-scope o)) o))
+  (let ((o (check-in program basic-entries forms)))
+    (if (null? (outcome-complaints o)) (set! program (outcome-scope o)))      ; what is refused does not run, so it defines nothing
+    o))
 (define (defined-names i)               ; those that stand for values
   (case (car i)
-    ((value procedure) (list (second i))) ((believed) (list (second i))) ((values) (flatten (second i)))
+    ((value procedure) (list (second i))) ((believed proved) (list (second i))) ((values) (flatten (second i)))
     ((record) (append (list (car (maker-of (cdr i)))) (if (fourth i) (list (fourth i)) '()) (append-map cdr (fields-of (cdr i)))))
     (else '())))
 (define (defined-types i) (case (car i) ((type) (list (if (pair? (second i)) (car (second i)) (second i)))) ((record) (list (second i))) (else '())))

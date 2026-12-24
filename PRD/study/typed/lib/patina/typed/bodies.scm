@@ -3,6 +3,7 @@
 ;;;   (type head T)                    a type, by define-type; without T it is one that nobody here can look into
 ;;;   (record name maker test fields)
 ;;;   (believed x T)                   a name from somewhere else, with the type that it is believed to have
+;;;   (proved x T t)                   the same, but the theorem t of (patina proof) says it
 ;;;   (procedure x (formals form ...) ...)      a procedure; more than one, if it is a case-lambda
 ;;;   (value x e)  (values formals e)  another definition
 ;;;   (expression e)
@@ -23,6 +24,7 @@
                 ((eq? form type-line-form) (item (list 'line (second f) (third f))))
                 ((eq? form type-type) (item (cons 'type (cdr f))))
                 ((eq? form type-belief) (item (list 'believed (second f) (third f))))
+                ((eq? form type-lemma) (item (list 'proved (second f) (third f) (list-ref f 4))))
                 ((eq? form type-record) (item (cons 'record (list (second f) (third f) (fourth f) (cddr (cddr f))))))
                 ((eq? form type-values) (item (list 'values (second f) (third f))))
                 ((eq? form type-syntax)
@@ -39,6 +41,7 @@
 (define (type-line-form e sc want) (value 'void))
 (define (type-type e sc want) (type-definition e sc want))
 (define (type-belief e sc want) (type-definition e sc want))
+(define (type-lemma e sc want) (type-definition e sc want))
 (define (type-record e sc want) (type-definition e sc want))
 (define (type-values e sc want) (type-definition e sc want))
 (define (type-syntax e sc want) (type-definition e sc want))
@@ -60,7 +63,8 @@
 (define (declare items forms sc k)      ; k gets the scope, and the definitions of procedures
   (let* ((lines (kind-of-items 'line items)) (sc (fold (lambda (r sc) (name-record r lines sc)) sc (kind-of-items 'record items)))
          (sc (declare-types (kind-of-items 'type items) sc)) (sc (fold (lambda (r sc) (declare-record r lines sc)) sc (kind-of-items 'record items)))
-         (sc (fold (lambda (b sc) (with-name (first b) (cons 'procedure (cons (parse (second b) sc) (fresh (first b)))) sc)) sc (kind-of-items 'believed items)))
+         (sc (fold (lambda (b sc) (with-name (first b) (cons 'procedure (cons (with-type-rule (first b) (parse (second b) sc)) (fresh (first b)))) sc))
+                   sc (append (kind-of-items 'believed items) (kind-of-items 'proved items))))
          (defined (append-map defined-names items)) (all (append (append-map defined-types items) defined))
          (later (append (map first (kind-of-items 'value items)) (append-map (lambda (d) (flatten (first d))) (kind-of-items 'values items))))
          (sc (fold (lambda (x sc) (with-name x '(later) sc)) sc later)) (procedures (kind-of-items 'procedure items)))
@@ -87,7 +91,24 @@
                   (let ((line (assq (procedure-name p) lines))) (if line (set-procedure-type! p (procedure-type-of (parse (second line) sc*) (second line))))))
                 ps)
       (set! looked-at '())              ; now more is known
+      (for-each (lambda (l) (let ((why (prover (strip (second l)) (strip (third l))))) (if (not (eq? why #t)) (apply wrong (first l) why)))) (kind-of-items 'proved items))
       (k (named sc ps (lambda (p) (or (procedure-type p) (text-type p)))) ps))))
+(define prover                          ; does this theorem say what this type says?  #t, or what to say
+  (lambda (type theorem) '("a lemma needs (import (patina typed proof))")))
+(define (set-prover! p) (set! prover p))
+
+;;; A type that is computed.  (type-rule! 'f compute): at a call of f, compute gets the types of the arguments,
+;;; written as in a program, and gives the type that f has for this call; or #f, if it has nothing to add to
+;;; what (believe f type) says.
+(define type-rules '())
+(define (type-rule! name compute) (set! type-rules (cons (cons name compute) type-rules)))
+(define (with-type-rule name type)
+  (define rule (assq (strip name) type-rules))
+  (define (apply-rule e sc want)
+    (let* ((rs (map named (type-all (cdr e) sc))) (inside (learn* rs sc))
+           (t (and inside (every? (lambda (r) (not (never? r))) rs) ((cdr rule) (map (lambda (r) (show (type-now r inside))) rs)))))
+      (call-with (value (if t (parse t sc) type)) rs e sc want)))
+  (if rule (make-rule apply-rule type #f) type))
 (define predicates '())                 ; ((id text . definition) ...)
 (define (predicate-type p) (let ((t (procedure-type (cddr p)))) (and t (tagged? t 'fn) t)))
 
@@ -107,7 +128,7 @@
     (for-each (lambda (p) (for-each (lambda (t) (set-text-scope! (text-of t) sc)) (procedure-texts p))) all))
   (define (check-now ps sc)
     (for-each (lambda (p) (if (procedure-type p) (try (procedure-name p) (lambda () (check-procedure p sc)) #f))) ps))
-  (define (waits? i) (or (memq (car i) '(line type record believed macro)) (and (eq? (car i) 'procedure) (not (assigned? (second i) forms sc)))))
+  (define (waits? i) (or (memq (car i) '(line type record believed proved macro)) (and (eq? (car i) 'procedure) (not (assigned? (second i) forms sc)))))
   (let next ((items items) (ps ps) (sc sc) (known yes))
     (see! sc)
     (cond ((null? items) (check-now ps sc) (finish sc (also (value 'void) known)))

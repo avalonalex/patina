@@ -1,0 +1,29 @@
+3
+typed: argument 2 of add has to be Integer, and it is "2"
+typed: add wants more arguments than (1)
+typed: add wants fewer arguments than (1 2 3)
+b
+typed: argument 2 of element has to be (i : Integer where (<= 0 i) (< i (vector-length v))), and it is 2
+typed: argument 1 of element has to be (Vectorof A), and it is (a b)
+18
+typed: the result of argument 1 of twice has to be Integer, and it is "no"
+typed: argument 1 of the result of twice has to be Integer, and it is "x"
+typed: argument 1 of twice has to be (-> Integer Integer), and it is 5
+3
+typed: argument 2 of shout has to be (Listof (U String #f)), and it is (#t "b")
+12
+6
+typed: argument 1 of make-box has to be (w : Real where (<= 0 w)), and it is -1
+typed: argument 1 of area has to be Shape, and it is (circle 2)
+#f
+(1 2 3)
+typed: argument 3 of push-all has to be Integer, and it is b
+typed: argument 1 of stack->list has to be (Stack Integer), and it is (1 . 2)
+("a" "c")
+typed: argument 1 of numbered gives a wrong answer: #t
+(1 2 3)
+typed: argument 2 of insert has to be (l : (Listof Integer) where (sorted? l)), and it is (3 1)
+3
+3
+typed: smallest does not accept (a)
+typed: smallest does not accept ()

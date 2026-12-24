@@ -1,0 +1,20 @@
+5
+matrix-ref: in (vector-ref cells (+ (* i width) j))
+   I cannot see that (< (+ j (* width i)) (vector-length cells))
+   it is not so if (= j 0) and (= (* width i) 0) and (= (vector-length cells) 0)
+refused
+
+in index-in-matrix
+   the theorem index_in_matrix has to prove (forall ((r : Nat) (c : Nat) (w : Nat) (h : Nat)) (-> (exists ((k : Nat)) (= (+ r (Nat.succ k)) h)) (exists ((k : Nat)) (= (+ (+ (* r w) c) (Nat.succ k)) (* h w)))))
+   type mismatch index_in_matrix has type (forall ((r c w h : Nat)) (-> (exists ((k : Nat)) (= (+ r (Nat.succ k)) h)) (exists ((j : Nat)) (= (+ c (Nat.succ j)) w)) (exists ((i : Nat)) (= (+ (+ (* r w) c) (Nat.succ i)) (* h w))))) but is expected to have type (forall ((r c w h : Nat)) (-> (exists ((k : Nat)) (= (+ r (Nat.succ k)) h)) (exists ((k : Nat)) (= (+ (+ (* r w) c) (Nat.succ k)) (* h w)))))
+refused
+
+in everything-is-small
+   the proof of wrong has a hole: sorry
+refused
+
+in of-integers
+   the theorem wrong has to prove (-> (a : Integer) (p : Void where (<= a (* a a))))
+   typed: this cannot be said in (patina proof), where every argument is (x : Natural) or (x : Natural where test ...): (a : Integer)
+refused
+

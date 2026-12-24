@@ -3,7 +3,7 @@
 (define (rule-of least most f)          ; most: how many arguments it takes, or #f
   (lambda (e sc want)
     (let ((n (length (cdr e))))
-      (if (or (< n least) (and most (> n most))) (wrong e (list "this takes" least (if (eqv? least most) "arguments" "arguments or more") "and gets" n)))
+      (if (or (< n least) (and most (> n most))) (wrong e (list "this takes" least (if (= least 1) "argument" "arguments") (if (eqv? least most) "and gets" "or more, and gets") n)))
       (let* ((rs (type-all (cdr e) sc)) (inside (learn* rs sc)))
         (if inside (also (f e rs inside want) (afters rs)) never)))))
 (define (all-are? t rs sc) (every? (lambda (r) (fits? (type-now r sc) t)) rs))

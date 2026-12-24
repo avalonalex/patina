@@ -183,7 +183,7 @@
          (form 'let-values type-let-values) (form 'let*-values type-let-values) (form 'quasiquote type-quasiquote) (form 'unquote type-unquote) (form 'unquote-splicing type-splicing)
          (form 'parameterize type-parameterize) (form 'delay type-delay) (form 'delay-force type-delay-force) (form 'ann type-ann) (form 'trust type-trust) (form 'assert type-assert)
          (form 'define type-define) (form 'define-values type-values) (form 'define-record-type type-record) (form 'define-syntax type-syntax)
-         (form 'let-syntax type-unknown) (form 'letrec-syntax type-unknown) (form 'cond-expand type-cond-expand) (form 'typed type-form) (form ': type-line-form) (form 'define-type type-type) (form 'believe type-belief))
+         (form 'let-syntax type-unknown) (form 'letrec-syntax type-unknown) (form 'cond-expand type-cond-expand) (form 'typed type-form) (form ': type-line-form) (form 'define-type type-type) (form 'believe type-belief) (form 'define-lemma type-lemma))
    (list (rule 'cons (rule-of 2 2 (lambda (e rs sc want) (made-pair (first rs) (second rs) sc))) '(All (A D) (-> A D (Pairof A D))))
          (rule 'list (rule-of 0 #f (lambda (e rs sc want) (fold (lambda (r d) (made-pair r d (learn d sc))) (constant-result '()) (reverse rs)))) '(All (A) (-> A * (Listof A))))
          (rule 'set-car! never-changes) (rule 'set-cdr! never-changes) (rule 'list-set! never-changes)

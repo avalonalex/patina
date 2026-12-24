@@ -10,7 +10,7 @@
     (,type-cond-expand (_ (r f ...) ...)) (,type-ann (_ e t)) (,type-trust (_ e t)) (,type-assert (_ e))
     (,type-define (_ y e) (_ (y . formals) f g ...)) (,type-values (_ formals e)) (,type-syntax (_ y (s l a ...)))
     (,type-record (_ y (x x ...) p f ...) (_ y y p f ...))
-    (,type-line-form (_ y t)) (,type-type (_ y) (_ y t) (_ (y p ...)) (_ (y p ...) t)) (,type-belief (_ y t))))
+    (,type-line-form (_ y t)) (,type-type (_ y) (_ y t) (_ (y p ...)) (_ (y p ...) t)) (,type-belief (_ y t)) (,type-lemma (_ y t b z))))
 (define shape-of (make-macro-record '() '() '... empty-scope))
 (define (well-formed! e form)
   (define (names v) (let flat ((depth (second v)) (f (cddr v))) (if (= depth 0) (list f) (append-map (lambda (f) (flat (- depth 1) f)) f))))

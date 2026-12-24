@@ -110,7 +110,7 @@
     (if (and (tagged? want 'such) (sub t (such-type want) sc '() o))
         (unproved e (such-fact-of want o) sc)
         (let* ((unfit (join* (filter (lambda (m) (not (sub m want sc '() o))) (parts t)))) (part? (not (equal? unfit t))))
-          (complain e (list (vector e) (if part? "can be" "is") (vector (show unfit)) "and has to be" (vector (show want))) (why-unknown e t sc))))))
+          (complain e (if (equal? e (show unfit)) (list (vector e) "has to be" (vector (show want))) (list (vector e) (if part? "can be" "is") (vector (show unfit)) "and has to be" (vector (show want)))) (why-unknown e t sc))))))
 (define (why-unknown e t sc)            ; a hint, for what a test cannot tell
   (let ((b (and (identifier? e) (lookup e sc))))
     (cond ((and b (eq? (car b) 'assigned)) (list e "is assigned somewhere, so a test does not tell what it is later: give the value a name with let, and test that"))
@@ -205,7 +205,7 @@
 (define (argument e i) (if (and (pair? e) (list? e) (> (length e) (+ i 1))) (list-ref e (+ i 1)) e))
 (define (apply-procedure t rs e sc want)
   (if (not (takes? t (length rs)))
-      (wrong e (list "this takes" (length (fn-params t)) (if (fn-rest t) "arguments or more, and gets" "arguments, and gets") (length rs))))
+      (wrong e (list "this takes" (length (fn-params t)) (if (= 1 (length (fn-params t))) "argument" "arguments") (if (fn-rest t) "or more, and gets" "and gets") (length rs))))
   (let* ((opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars t)))
          (t (instance t (map (lambda (o) (list 'var (car o))) opened)))
          (names (let loop ((ps (fn-params t)) (rs rs)) (if (null? ps) '() (cons (cons (first (car ps)) (result-object (car rs))) (loop (cdr ps) (cdr rs))))))

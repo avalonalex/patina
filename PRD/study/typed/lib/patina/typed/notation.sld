@@ -1,6 +1,6 @@
 ;;; The words of (patina typed) without the checker: programs mean the same, and nothing is checked.
 (define-library (patina typed notation)
-  (export typed : define-type believe ann trust assert)
+  (export typed : define-type believe define-lemma ann trust assert)
   (import (scheme base))
   (include "words.scm")
   (begin
