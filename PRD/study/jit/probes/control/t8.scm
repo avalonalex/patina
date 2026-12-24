@@ -1,0 +1,13 @@
+;; with guard around it, as a program would write it
+(import (scheme base) (scheme write))
+(define (first-odd lst)
+  (call/cc (lambda (return)
+    (for-each (lambda (x) (if (odd? x) (return x))) lst) #f)))
+(define (test)
+  (let ((v (with-exception-handler (lambda (e) 'inner) (lambda () (first-odd '(2 3 4))))))
+    (list v (guard (e (#t (list 'caught e))) (raise 'boom)))))
+(display (test)) (newline)
+(define (test2)
+  (let ((v (with-exception-handler (lambda (e) 'inner) (lambda () (first-odd '(2 3 4))))))
+    (error "real error" v)))
+(display (guard (e (#t (list 'caught (error-object-message e)))) (test2))) (newline)
