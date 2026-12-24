@@ -130,15 +130,18 @@
           ((and want (attempt (lambda () (read (lambda () (in-rounds key text rs e sc want)))))))
           (else (read (lambda () (in-rounds key text rs e sc #f)))))))
 (define natural (let ((n (fresh 'n))) (list 'such n 'int (list 'ge (->sum n)))))
-;; the type of r; where several values come at once, one that is not negative says so
+;; the type of r, where every number in it that is not negative says so
 (define (with-naturals r sc)
-  (let ((t (type-now r sc)) (o (result-object r)))
+  (let go ((t (type-now r sc)) (o (result-object r)) (sc sc))
     (define (each m)
       (let ((sc (assume (list 'is o m) sc)))
-        (cons 'many
-              (map (lambda (o t) (if (and (eq? t 'int) (prove (list 'ge (->sum o)) sc)) natural t))
-                   (cdr o) (cdr m)))))
-    (if (and (tagged? o 'values) (how-many t)) (join* (map each (parts t))) t)))
+        (cons 'many (map (lambda (o t) (go t o sc)) (cdr o) (cdr m)))))
+    (cond ((not (and o sc)) t)
+          ((eq? t 'int) (if (prove (list 'ge (->sum o)) sc) natural t))
+          ((and (tagged? o 'values) (how-many t)) (join* (map each (parts t))))
+          ((and (tagged? o 'cons) (tagged? t 'pair))
+           (pair-type (go (second t) (second o) sc) (go (third t) (third o) sc)))
+          (else t))))
 (define (gather rs formals e sc)        ; the arguments of a rest parameter become one list
   (let next ((left rs) (fs formals))
     (cond ((and (null? left) (null? fs)) '())
@@ -156,7 +159,7 @@
          (lines (let ((sc (with-parameters formals ids here)))
                   (map (lambda (x) (line-for x forms sc)) formals)))
          (types (map (lambda (line r)
-                       (cond ((not line) (widen none (type-now r sc) limit e))
+                       (cond ((not line) (widen none (with-naturals r sc) limit e))
                              (else (let ((t (substitute at-start line)))
                                      (if (not (good? r t sc)) (mismatch e r t sc)))
                                    line)))
@@ -212,7 +215,8 @@
                       (map (lambda (t r)
                              (let ((now (type-now r sc)))
                                (if (sub now (substitute names t) sc '() (result-object r)) t
-                                   (begin (set-round-changed! round #t) (widen t now limit e)))))
+                                   (begin (set-round-changed! round #t)
+                                          (widen t (with-naturals r sc) limit e)))))
                            (round-types round) rs))
     (set-round-facts! round
       (filter (lambda (f) (or ((still-true names sc) f) (begin (set-round-changed! round #t) #f)))
@@ -225,7 +229,7 @@
 (define (number-in o t)                 ; o, or its length, or #f
   (cond ((none? t) #f)
         ((fits? t 'int) o)
-        ((and (fits? t any-list) (not (eq? t 'null))) (list 'length o))
+        ((fits? t any-list) (list 'length o))
         (else #f)))
 (define (with-parameters formals ids sc)
   (fold (lambda (x id sc) (with-name x (cons 'variable id) sc)) sc formals ids))
@@ -263,10 +267,11 @@
     (if (not r) '()
         (cons (list 'ge (->sum r))
               (append (if (integer? r) (inside-sizes r sizes) '())
-                      (append-map (lambda (p)
-                                    (let ((n (number-in (car p) (cdr p))))
-                                      (if n (list (same r n) (at-most r n) (at-most n r)) '())))
-                                  (map cons ids types)))))))
+                (let pairs ((ns (filter (lambda (n) n) (map number-in ids types))))
+                  (if (null? ns) '()
+                      (append (list (same r (car ns)) (at-most r (car ns)) (at-most (car ns) r))
+                              (map (lambda (n) (same r (plus (->sum (car ns)) (->sum n)))) (cdr ns))
+                              (pairs (cdr ns))))))))))
 ;; those of the vectors, strings and bytevectors that are read or written there with an index
 (define (sizes-in e sc)
   (let ((found '()))

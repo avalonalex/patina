@@ -60,7 +60,7 @@
 (define (such-name t) (second t))
 (define (such-type t) (third t))
 (define (such-fact t) (fourth t))
-(define (plain t) (if (tagged? t 'such) (plain (such-type t)) t))
+(define (plain t) (let ((t (bare t))) (if (tagged? t 'such) (plain (such-type t)) t)))
 
 (define none '(or))
 (define (none? t) (equal? t none))
@@ -73,15 +73,21 @@
   '(null (pair any any) int frac float complex true false char string symbol vector bytes procedure
     record eof void port other))
 
-;;; Definitions: of a named type, name -> (parameters type); of a record type, name -> (parameters
-;;; field-types changes test readers), where changes says of each field whether it has a modifier.
+;;; Definitions: of a named type, name -> (parameters type types-of-the-values-it-takes); of a
+;;; record type, name -> (parameters field-types changes test readers), where changes says of each
+;;; field whether it has a modifier.
 (define definitions '())
 (define (define-name! name . definition)
   (set! definitions (cons (cons name definition) definitions)))
 (define (definition name) (cdr (assv name definitions)))
 (define (unfold t)                      ; a (use name A ...), one step
   (let ((d (definition (second t)))) (substitute (map cons (first d) (cddr t)) (second d))))
+(define (bare t)                        ; if t is the name of a condition, that condition
+  (let loop ((u t))
+    (cond ((tagged? u 'such) u) ((and (tagged? u 'use) (not (list-type? u))) (loop (unfold u)))
+          (else t))))
 (define (first l) (car l))
+
 (define (field-types t)                 ; of a (rec name A ...)
   (let ((d (definition (second t))))
     (map (lambda (f) (substitute (map cons (first d) (cddr t)) f)) (second d))))

@@ -64,4 +64,38 @@
   x)
 (bad letrec-too-early (: f (-> Integer)) (define (f) (letrec ((a (+ b 1)) (b (length '()))) a)) (f))
 ;; numbers
+;; A vector that nobody else knows yet can be made for what is wanted; an old one cannot.
+(good made-for-this
+  (: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
+  (define (halve! v) (vector-set! v 0 1/2) (vector-ref v 0))
+  (: put (All (A) (-> A (Vectorof A) A)))
+  (define (put x v) (if (< 0 (vector-length v)) (vector-set! v 0 x)) x)
+  (: first-is (-> Real Real))
+  (define (first-is r) (put r (vector 1 2)))
+  (list (halve! (vector 1 2 3)) (halve! (make-vector 2 0)) (first-is 1/2))
+  (1/2 1/2 1/2))
+(bad an-old-one
+  (: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
+  (define (halve! v) (vector-set! v 0 1/2) (vector-ref v 0))
+  (let ((v (vector 1 2 3))) (halve! v) (even? (vector-ref v 0))))
+(bad an-old-one-through-apply
+  (: halve! (-> Integer (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
+  (define (halve! n v) (vector-set! v 0 1/2) (vector-ref v 0))
+  (let ((v (vector 1 2 3))) (apply halve! 1 (list v)) (even? (vector-ref v 0))))
+(bad an-old-one-in-the-expression
+  (: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
+  (define (halve! v) (vector-set! v 0 1/2) (vector-ref v 0))
+  (let ((v (vector 1 2 3))) (halve! (begin v)) (even? (vector-ref v 0))))
+(bad an-old-one-that-is-kept
+  (: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
+  (define (halve! v) (vector-set! v 0 1/2) (vector-ref v 0))
+  (: keep (Vectorof Integer))
+  (define keep (vector 1))
+  (halve! (begin (set! keep (vector 1 2)) keep))
+  (even? (if (< 0 (vector-length keep)) (vector-ref keep 0) 0)))
+(refused one-more-kind-later
+  (: put (All (A) (-> A (v : (Vectorof A) where (< 0 (vector-length v))) A A)))
+  (define (put x v y) (vector-set! v 0 y) x)
+  (: f (-> Real Real))
+  (define (f r) (put r (vector 1 2) "three")))
 (finish)

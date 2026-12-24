@@ -108,9 +108,10 @@
                    sc (append (kind-of-items 'believed items) (kind-of-items 'proved items))))
          (defined (append-map defined-names items))
          (all (append (append-map defined-types items) defined))
-         (later (append (map first (kind-of-items 'value items))
-                  (append-map (lambda (d) (flatten (first d))) (kind-of-items 'values items))))
-         (sc (fold (lambda (x sc) (with-name x '(later) sc)) sc later))
+         (sc (fold (lambda (x sc) (with-name x '(later . #f) sc)) sc
+                   (append-map (lambda (d) (flatten (first d))) (kind-of-items 'values items))))
+         (sc (fold (lambda (v sc) (with-later (first v) (second v) lines forms sc)) sc
+                   (kind-of-items 'value items)))
          (procedures (kind-of-items 'procedure items)))
     ;; Types can use the tests that are defined here, so at first the procedures are names without a
     ;; type.
@@ -129,7 +130,8 @@
                         (make-procedure (first d) id #f texts)))
                     (filter (lambda (d) (not (assigned? (first d) forms sc))) procedures)))
            (sc (fold (lambda (d sc)
-                       (if (assigned? (first d) forms sc) (with-name (first d) '(later) sc) sc))
+                       (if (assigned? (first d) forms sc) (with-name (first d) '(later . #f) sc)
+                           sc))
                      sc procedures))
            (sc* (named sc ps text-type)))
       (define (parameter? x)
@@ -171,6 +173,28 @@
 (define prover                      ; does this theorem say what this type says?  #t, or what to say
   (lambda (type theorem) '("a lemma needs (import (patina typed proof))")))
 (define (set-prover! p) (set! prover p))
+
+;;; A type can mention a variable that has no value yet, if it is known what it will be: a constant,
+;;; or something of the type of its type line.  The conditions of that line are left out, because
+;;; there is no value yet that they are true of.
+(define mentioned '())                  ; the variables that a type has mentioned so early
+(define (with-later x e lines forms sc)
+  (let* ((line (assq x lines))
+         (o (cond ((assigned? x forms sc) #f)
+                  ((not (or (pair? e) (identifier? e) (procedure? e))) (literal e))
+                  ((and (pair? e) (is-form? (car e) type-quote sc)) (literal (strip (second e))))
+                  (else #f)))
+         (t (and line (not o) (not (assigned? x forms sc))
+                 (attempt (lambda () (plain (parse (second line) sc))))))
+         (id (if t (fresh x) o)) (sc (with-name x (cons 'later id) sc)))
+    (or (and t (assume (list 'is id t) sc)) sc)))
+(define (known-as x r sc)               ; r is the value of x, and types may have a name for it
+  (let ((id (cdr (lookup x sc))) (o (result-object r)))
+    (if (not (memv id mentioned)) r
+        (make-result (result-type r) (result-then r) (result-else r) id
+          (conj* (cons (list 'is id (type-now r sc))
+                   (if (fits? (result-type r) 'int) (list (same id o))
+                       (map (lambda (size) (same (part-of size id) (part-of size o))) sizes))))))))
 
 ;;; A type that is computed.  (type-rule! 'f compute): at a call of f, compute gets the types of the
 ;;; arguments, written as in a program, and gives the type that f has for this call; or #f, if it
@@ -261,9 +285,11 @@
                                 (accept x (value (procedure-of (car (third i)) (cdr (third i)) sc))
                                         sc want))))
                        (r (try x (lambda () (named (type-it e sc t))) #f)))
-                  (cond (r (let ((after (learn r sc)))
-                             (if after (names (list x) (list r) after (result-after r))
-                                 (stops e sc))))
+                                    (cond (r (let ((after (learn r sc)))
+                             (if (not after) (stops e sc)
+                                 (let ((known (known-as x r after)))
+                                   (names (list x) (list known) (learn known after)
+                                          (conj (result-after r) (result-after known)))))))
                         (t (names (list x) (list (named (value t))) sc yes))
                         (else (broken (list x))))))))))))
 (define (reachable x ps sc)             ; those of ps that x can call
@@ -285,7 +311,9 @@
         (text-has-type (or text (car (procedure-texts p))) arrow sc '())))
     (if (tagged? (procedure-type p) 'both) (cdr (procedure-type p)) (list (procedure-type p)))))
 
-;;; Types.  All names come first, because the types can mention each other.
+;;; Types.  They can mention each other, so all names come first.  And a condition in one can need
+;;; to know what another one is, so all are read a second time.
+
 (define (declare-types ts sc)
   (let* ((heads (map (lambda (t) (if (pair? (first t)) (first t) (list (first t)))) ts))
          (names (map (lambda (h) (fresh (car h))) heads))
@@ -296,19 +324,33 @@
                                               (list (if (null? (cdr t)) 'own 'use) name))
                                 sc))
                    sc ts heads names)))
-    (for-each (lambda (t h name ids)
-                (if (pair? (cdr t))
-                    (let ((sc (fold (lambda (p id sc)
-                                      (if (pair? p) (with-name (car p) (cons 'variable id) sc)
-                                          (with-name p (list 'type '() (list 'var id)) sc)))
-                                    sc (cdr h) ids)))
-                      (define-name! name ids (parse (second t) sc)))))
-              ts heads names ids)
+    (define (define-all parse)
+      (for-each (lambda (t h name ids)
+                  (if (pair? (cdr t))
+                      (let* ((sc (fold (lambda (p id sc)
+                                         (if (pair? p) (with-name (car p) (cons 'variable id) sc)
+                                             (with-name p (list 'type '() (list 'var id)) sc)))
+                                       sc (cdr h) ids))
+                             (takes (map (lambda (p) (and (pair? p) (parse (number-in-type p) sc)))
+                                         (cdr h)))
+                             (sc (fold (lambda (id t sc) (if t (assume (list 'is id t) sc) sc)) sc
+                                       ids takes)))
+                        (define-name! name ids (parse (second t) sc) takes))))
+                ts heads names ids))
+    (define-all (lambda (t sc) 'any))
+    (define-all parse)
+
     (for-each (lambda (t name)
                 (if (and (pair? (cdr t)) (bottomless? (list 'use name) '()))
                     (wrong (first t) "this type is defined by nothing but itself")))
               ts names)
+    (define-all parse)
     sc))
+(define (number-in-type p)              ; (n : Integer)
+  (if (not (and (list? p) (= 3 (length p)) (identifier? (first p)) (eq? ': (second p))
+                (memq (strip (third p)) '(Integer Natural))))
+      (wrong p "what a type takes is a type, or a whole number: (n : Integer) or (n : Natural)"))
+  (third p))
 (define (bottomless? t path)            ; would `members` go on for ever?
   (case (tag t)
     ((or) (any? (lambda (t) (bottomless? t path)) (cdr t)))
@@ -369,7 +411,7 @@
       (define types (map type-of-field numbers))
       (define always
         (if (or (pair? (cdr arrows))
-                (any? (lambda (p) (tagged? (second p) 'such)) (fn-params (car arrows))))
+                (any? (lambda (p) (tagged? (bare (second p)) 'such)) (fn-params (car arrows))))
             (disj* (map known arrows)) yes))
       (define (add x type id sc) (with-name x (cons 'procedure (cons type id)) sc))
       (for-each (lambda (a)

@@ -5,7 +5,8 @@
 ;;;   (result . r)             the same, and what is known of the value from where it was made
 ;;;   (assigned . cell)        a variable that is assigned somewhere
 ;;;   (procedure type . id)    a procedure with a type, or with a text; id is its number as a test
-;;;   (later)                  a variable whose definition comes further down
+;;;   (later . object)         a variable whose definition comes further down; #f instead of the
+;;;                            object if types cannot mention it
 ;;;   (type kinds make)        a name for types; kinds: what it takes, `type` or `value`
 ;;;   (special . f)            a special form
 ;;;   (syntax . m)             a macro
@@ -62,10 +63,17 @@
         (wrong t (list "this type takes" (length (second b))
                        (if (= 1 (length (second b))) "argument, and gets" "arguments, and gets")
                        (length arguments))))
-    (if (null? arguments) (third b)
+        (if (null? arguments) (third b)
         (append (third b)
-                (map (lambda (kind a) (if (eq? kind 'value) (->sum (parse-term a sc)) (parse a sc)))
-                     (second b) arguments)))))
+                (map (lambda (kind a takes)
+                       (if (not (eq? kind 'value)) (parse a sc)
+                           (let ((o (parse-term a sc)))
+                             (if (not (prove (list 'is o takes) sc))
+                                 (wrong t (list (vector a) "has to be" (vector (show takes)))))
+                             (->sum o))))
+                     (second b) arguments (what-it-takes (third b) arguments))))))
+(define (what-it-takes t arguments)     ; the types of the values
+  (if (tagged? t 'use) (third (definition (second t))) (map (lambda (a) 'int) arguments)))
 (define (parse-item t sc k)          ; k gets the number of the name, its type, and the scope inside
   (define (with x type)
     (let ((sc (with-name (car t) (cons 'variable x) sc))) (or (assume (list 'is x type) sc) sc)))
@@ -112,6 +120,13 @@
            (case (and b (car b))
              ((variable) (cdr b))
              ((result) (result-object (cdr b)))
+             ((later)
+              (if (not (cdr b))
+                  (wrong e
+                    (list "a type can mention this only if it has a type line, is never assigned,"
+                          "and is defined with define")))
+              (set! mentioned (cons (cdr b) mentioned))
+              (cdr b))
              (else (wrong e (if b "a type can only mention variables that are never assigned"
                                 (list "nothing with this name is known here;"
                                       "a type can mention the parameters that come before it")))))))

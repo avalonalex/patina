@@ -60,11 +60,13 @@
 
 ;;; The checker.  For an expression, in a scope, it finds a result: the type of the value; what is
 ;;; known if the value counts as true, and if it is #f; an object that names the value, or #f; and
-;;; what is known as soon as there is a value at all.
+;;; what is known as soon as there is a value at all.  The value of an argument also says which
+;;; expression has just made it.
 (define-record-type result
-  (make-result type then else object after) result?
+  (make-result* type then else object after source) result?
   (type result-type) (then result-then) (else result-else) (object result-object)
-  (after result-after))
+  (after result-after) (source result-source))
+(define (make-result type then else object after) (make-result* type then else object after #f))
 (define (value type . more)             ; a type, and perhaps the object, and what is known
   (make-result type (if (fits? type 'false) no yes) (if (none? (meet type 'false)) no yes)
     (and (pair? more) (car more)) (if (and (pair? more) (pair? (cdr more))) (second more) yes)))
@@ -83,7 +85,13 @@
 (define (still r sc)                    ; r again, where more is known of it
   (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
 (define (good? r t sc)
-  (or (never? r) (not sc) (sub (type-now r sc) t sc '() (result-object r)) (good-by-cases? r t sc)))
+  (or (never? r) (not sc) (sub (type-now r sc) t sc '() (result-object r)) (good-by-cases? r t sc)
+      (and (made-as? r (plain t) sc) (sub (plain t) t sc '() (result-object r)))))
+;; Nobody else knows the vector that an argument has just made.  So it can be made for what is
+;; wanted.
+(define (made-as? r t sc)
+  (and (pair? (result-source r)) (tagged? t 'vec)
+       (attempt (lambda () (type-it (result-source r) sc t)))))
 (define (good-by-cases? r t sc)
   (let ((o (result-object r))) (and o (not (sum? o)) (by-cases? (list 'is o t) sc))))
 (define (also r f)                      ; f was known before
@@ -96,7 +104,8 @@
   (make-result t (result-then r) (result-else r) (result-object r) (result-after r)))
 (define (learn r sc)                    ; the scope where the value of r is there
   (let ((sc (if (never? r) #f (assume (result-after r) sc))) (o (result-object r)))
-    (if (and sc o (not (sum? o)) (any? (lambda (t) (tagged? t 'such)) (parts (result-type r))))
+    (if (and sc o (not (sum? o))
+             (any? (lambda (t) (tagged? (bare t) 'such)) (parts (result-type r))))
         (assume (list 'is o (result-type r)) sc) sc)))
 (define (learn* rs sc) (fold learn sc rs))
 (define (afters rs) (conj* (map result-after rs)))
@@ -132,13 +141,18 @@
         ((null? e) (wrong e "an empty combination"))
         (else (accept e (constant-result e) sc want))))
 (define (type-all es sc) (map (lambda (e) (called e (named (type-it e sc #f)))) es))
-(define (called e r) (if (not (procedure? e)) (call-it! (result-object r) e)) r)
-(define (accept e r sc want)            ; r, if it is good enough
-  (if (not want) r
+(define (called e r)
+  (if (procedure? e) r
+      (begin (call-it! (result-object r) e)
+        (make-result* (result-type r) (result-then r) (result-else r) (result-object r)
+                      (result-after r) e))))
+(define (accept e r sc want)            ; r, if it is good enough; from here on it is what is wanted
+  (if (or (not want) (fits? (result-type r) want)) r
       (let* ((r (named r)) (sc (learn r sc)))
-        (if (good? r want sc) r (begin (mismatch e r want sc) (of-type want r))))))
+        (if (not (good? r want sc)) (mismatch e r want sc))
+        (of-type want r))))
 (define (mismatch e r want sc)
-  (let* ((t (type-now r sc)) (o (result-object r)))
+  (let* ((t (type-now r sc)) (o (result-object r)) (named want) (want (bare want)))
     (if (and (tagged? want 'such) (sub t (such-type want) sc '() o))
         (unproved e (such-fact-of want o) sc)
                 (let* ((some (unfit-part t (lambda (m) (sub m want sc '() o))))
@@ -316,6 +330,8 @@
                 (if (eq? texts? (tagged? type 'lam 'both 'rule))
                     (or (sub type want sc s (result-object r))
                         (and (not (open-in? want s)) (good-by-cases? r want sc) s)
+                        (let ((t (plain (substitute (solution s) want))))
+                          (and (made-as? r t sc) (sub t want sc s (result-object r))))
                         (begin
                           (mismatch (argument e i) r
                                     (substitute
@@ -330,9 +346,10 @@
           (let ((facts (map (lambda (f) (substitute-in-fact (append s names) f)) test)))
             (answer (first facts) (second facts)))
           (result-of-type out)))))
+
 (define (result-of-type t)             ; if its condition says which value it is, that is the object
-  (if (not (tagged? t 'such)) (value t)
-      (let* ((x (such-name t)) (facts (parts-of 'and (such-fact t)))
+  (if (not (tagged? (bare t) 'such)) (value t)
+      (let* ((t (bare t)) (x (such-name t)) (facts (parts-of 'and (such-fact t)))
              (equation (find? (lambda (f)
                                 (and (eq? (car f) 'zero) (memv (coefficient x (second f)) '(1 -1))))
                               facts)))
@@ -377,7 +394,8 @@
 (define (in-each f t)                   ; f of the type t, or of each of several values
   (if (several? t) (join* (map (lambda (m) (cons 'many (map f (cdr m)))) (parts t))) (f t)))
 (define (widened t)
-  (cond ((tagged? t 'such)
+  (cond ((not (eq? t (bare t))) (widened (bare t)))
+        ((tagged? t 'such)
          (if (equal? (such-fact t) (list 'ge (->sum (such-name t)))) t (widened (such-type t))))
         ((tagged? t 'text) 'string) ((tagged? t 'many) (cons 'many (map widened (cdr t))))
         ((tagged? t 'or) (join* (map widened (cdr t)))) (else t)))

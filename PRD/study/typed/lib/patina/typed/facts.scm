@@ -65,7 +65,8 @@
         (else 'other)))
 (define (general t)                     ; for a place that can be written to later: #f may become #t
   (cond ((tagged? t 'true 'false) boolean) ((tagged? t 'sym) 'symbol) ((tagged? t 'text) 'string)
-        ((tagged? t 'such) (general (such-type t))) ((tagged? t 'or) (join* (map general (cdr t))))
+        ((tagged? (bare t) 'such) (general (plain t)))
+        ((tagged? t 'or) (join* (map general (cdr t))))
         (else t)))
 
 ;;; What two types have in common, and what is left of a type without another.  Where the exact
@@ -118,7 +119,7 @@
                  (cond ((null? left) #f) ((null? (cdr left)) (assume (car left) sc))
                        ((member (cons 'or left) (scope-choices sc)) sc)
                        (else (with-choices (cons (cons 'or left) (scope-choices sc)) sc)))))
-         ((is) (let ((o (second f)) (t (third f)))
+         ((is) (let ((o (second f)) (t (bare (third f))))
                  (cond ((tagged? t 'such)
                         (assume (such-fact-of t o) (assume (list 'is o (such-type t)) sc)))
                        ((tagged? o 'values)
@@ -197,7 +198,8 @@
                          (members t))))
            (remembered o sc)))
         (else
-         (let* ((old (type-of o sc)) (t (change old)) (sc (if (equal? t old) sc (remembered o sc))))
+         (let* ((old (type-of o sc)) (t (bare (change old)))
+                (sc (if (equal? t old) sc (remembered o sc))))
            (cond ((none? t) #f)
                  ((equal? t old) sc)
                  ((tagged? t 'such)

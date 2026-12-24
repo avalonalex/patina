@@ -49,7 +49,7 @@ in basics.scm
 # the-first-round
 A loop does in every round what it does in the first: its variables have the types that they start with.
 in texts.scm
-- (if (sub now (substitute names t) sc '() (result-object r)) t (begin (set-round-changed! round #t) (widen t now limit e)))
+- (if (sub now (substitute names t) sc '() (result-object r)) t (begin (set-round-changed! round #t) (widen t (with-naturals r sc) limit e)))
 + t
 (let loop ((x 1) (n 0)) (if (< n 1) (loop "a" (+ n 1)) (+ x 1)))
 
@@ -172,3 +172,27 @@ in types.scm
 (define (outer x) (lambda (f) (if (f x) (+ x 1) 1)))
 (define fs (map outer '("text")))
 ((car fs) (lambda (w) #t))
+
+# an-old-vector-counts-as-new
+A new vector can be made for what is wanted.  Here one that already has a name still counts as new.
+in forms.scm
+- (map (lambda (b) (called (car b) (named
++ (map (lambda (b) (called (second b) (named
+in check.scm
+- (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
++ (make-result* (type-now r sc) (result-then r) (result-else r) (result-object r) yes (result-source r)))
+(: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
+(define (halve! v) (vector-set! v 0 1/2) (vector-ref v 0))
+(let ((v (vector 1 2 3))) (halve! v) (even? (vector-ref v 0)))
+
+# a-value-that-is-not-there-yet
+What the type line of a variable says is believed before the variable has a value.  If it cannot be true, nothing before the definition is ever reached.
+in bodies.scm
+- (attempt (lambda () (plain (parse (second line) sc))))
++ (attempt (lambda () (parse (second line) sc)))
+- (or (and t (assume (list 'is id t) sc)) sc)
++ (if t (assume (list 'is id t) sc) sc)
+(define (f) (car '()))
+(define before (f))
+(: n (n : Integer where (< n 0) (< 0 n)))
+(define n (f))

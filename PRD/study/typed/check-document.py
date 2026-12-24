@@ -31,7 +31,7 @@ QUIET = '''define define-record-type define-syntax define-values typed import ch
            check-forms forget-program! forget-files! type-rule! theorem def inductive axiom example check
            print reduce display newline for-each set! vector-set! begin'''.split()
 HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
-(define libraries '((scheme base) (scheme write) (scheme char) (scheme cxr) (scheme inexact) %s))
+(define libraries '((scheme base) (scheme write) (scheme char) (scheme cxr) (scheme inexact) (scheme case-lambda) %s))
 (define env
   (cond-expand (gauche (apply environment libraries)) (else (interaction-environment))))
 (cond-expand (gauche #f) (else (eval (cons 'import libraries) env)))
