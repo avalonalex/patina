@@ -116,10 +116,15 @@
            (else
             (let ((b (lookup (car p) sc)))
               (if (not (and b (eq? (car b) 'procedure))) (wrong p (list (car p) "is not a test that I know")))
-              (let ((os (map (lambda (e) (parse-term e sc)) (cdr p))) (type (if (tagged? (second b) 'rule) (third (second b)) (second b))))
-                (cond ((and (tagged? type 'fn) (fn-test type)) (substitute-in-fact (map (lambda (p o) (cons (first p) o)) (fn-params type) os) (first (fn-test type))))
-                      ((steady? (car p) sc) (cons 'holds (cons (cddr b) os)))
-                      (else (wrong p (list "the answer of" (car p) "can change, so it says nothing that a type could promise")))))))))))
+              (let* ((os (map (lambda (e) (parse-term e sc)) (cdr p))) (type (if (tagged? (second b) 'rule) (third (second b)) (second b)))
+                     (says (if (says-all? type) yes
+                               (if (steady? (car p) sc) (cons 'holds (cons (cddr b) os))
+                                   (wrong p (list "the answer of" (car p) "can change, so it says nothing that a type could promise"))))))
+                (if (tagged? type 'fn 'both)    ; the test has to take these values
+                    (apply-type type (map (lambda (o) (named (value (type-of-object o sc) o))) os) p sc #f))
+                (if (and (tagged? type 'fn) (fn-test type))
+                    (conj (substitute-in-fact (map (lambda (p o) (cons (first p) o)) (fn-params type) os) (first (fn-test type))) says)
+                    says))))))))
 ;; whole? tells whether an object is a whole number.  Sums are only about those.  Of other numbers it is
 ;; remembered what a test said, and no more.
 (define (compare op os whole?)

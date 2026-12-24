@@ -6,7 +6,10 @@
 ;;;
 ;;; A named type can contain itself, so a question can come back to itself.  Then there was no reason to
 ;;; say no, and there will be none: the answer is yes.  `asked` has the questions that are being answered.
+;;; But a question about one object may have been answered with what is known of that object.  If the same
+;;; types come back with another one, the question is asked once more for a value of which nothing is known.
 (define asked '())
+(define nesting-limit 60)               ; a type like (define-type (T A) (U Null (Pairof A (T (Listof A))))) is another type at each step
 (define (sub a b sc s o)
   (cond ((or (eq? b 'any) (none? a) (equal? a b)) s)
         ((and (open? a s) (open? b s)) (bound a b #f sc s))
@@ -20,16 +23,20 @@
          (let* ((x (or o (fresh (spelling (such-name b))))) (sc (if o sc (assume (list 'is x a) sc))) (s (sub a (such-type b) sc s x)))
            (and s (prove (such-fact-of b x) sc) s)))
         ((and (list-type? a) (list-type? b)) (sub (third a) (third b) sc s #f))
-        ((tagged? a 'use) (once a b s (lambda () (sub (unfold a) b sc s o))))
-        ((tagged? b 'use) (once a b s (lambda () (sub a (unfold b) sc s o))))
+        ((tagged? a 'use) (once a b o s (lambda (o) (sub (unfold a) b sc s o))))
+        ((tagged? b 'use) (once a b o s (lambda (o) (sub a (unfold b) sc s o))))
         ((tagged? b 'or) (sub-of-union a (cdr b) sc s o))
+        ((and o (tagged? b 'var 'own) (member (cons o b) (scope-types sc))) s)  ; it was known to be a b before a test told more
         ((eq? a 'any) #f)
         (else (sub-of-one a b sc s o))))
-(define (once a b s ask)
-  (if (member (cons a b) asked) s
-      (let ((outer asked))
-        (set! asked (cons (cons a b) asked))
-        (let ((answer (ask))) (set! asked outer) answer))))
+(define (once a b o s ask)
+  (define (same-types? q) (and (equal? a (first q)) (equal? b (second q))))
+  (cond ((member (list a b o) asked) s)
+        ((> (length asked) nesting-limit) #f)
+        ((and o (any? same-types? asked)) (once a b #f s ask))
+        (else (let ((outer asked))
+                (set! asked (cons (list a b o) asked))
+                (let ((answer (ask o))) (set! asked outer) answer)))))
 (define (sub-of-union a bs sc s o)
   (define (one-of bs) (and (pair? bs) (or (sub a (car bs) sc s o) (one-of (cdr bs)))))
   (or (one-of (filter (lambda (b) (not (open? b s))) bs))
@@ -53,8 +60,11 @@
     ((own) (and (tagged? b 'own) (eqv? (second a) (second b)) (all-ways (cddr a) (cddr b) s)))
     ((rec) (cond ((eq? b 'record) s)
                  ((not (and (tagged? b 'rec) (eqv? (second a) (second b)))) #f)
-                 ((record-changes? (second a)) (all-ways (cddr a) (cddr b) s))
-                 (else (fold (lambda (p s) (and s (sub (car p) (cdr p) sc s #f))) s (map cons (cddr a) (cddr b))))))
+                 (else                  ; what counts is what the fields hold
+                  (once a b #f s
+                    (lambda (o)
+                      (fold (lambda (changes? x y s) (and s (if changes? (both-ways x y s) (sub x y sc s #f))))
+                            s (record-changes (second a)) (field-types a) (field-types b)))))))
     ((fn both lam rule param escape)
      (cond ((eq? b 'procedure) s)
            ((and (tagged? a 'param) (tagged? b 'param)) (both-ways (second a) (second b) s))
@@ -62,7 +72,10 @@
            ((not (tagged? b 'fn)) #f)
            (else
             (case (car a)
-              ((both) (let one-of ((as (cdr a))) (and (pair? as) (or (sub (car as) b sc s #f) (one-of (cdr as))))))
+              ((both)                   ; for texts, the first one that takes this number of arguments is the one that will run
+               (let ((fitting (filter (lambda (a) (or (not (tagged? a 'lam)) (takes? a (length (fn-params b))))) (cdr a))))
+                 (if (and (pair? fitting) (tagged? (car fitting) 'lam)) (sub (car fitting) b sc s #f)
+                     (let one-of ((as fitting)) (and (pair? as) (or (sub (car as) b sc s #f) (one-of (cdr as))))))))
               ((rule) (sub (third a) b sc s #f))
               ((param) (sub (make-fn '() '() #f (second a) #f) b sc s #f))
               ((escape) (and (= 1 (length (fn-params b))) (begin (escape-with a (list (value (second (car (fn-params b))))) #f sc) s)))

@@ -71,8 +71,8 @@
                       (let ((texts (map (lambda (c) (procedure-of (car c) (cdr c) sc)) (cdr d))) (id (fresh (first d))))
                         (for-each (lambda (t) (set-text-name! (text-of t) (first d))) texts)
                         (make-procedure (first d) id #f texts)))
-                    (filter (lambda (d) (not (assigned? (first d) forms))) procedures)))
-           (sc (fold (lambda (d sc) (if (assigned? (first d) forms) (with-name (first d) '(later) sc) sc)) sc procedures))
+                    (filter (lambda (d) (not (assigned? (first d) forms sc))) procedures)))
+           (sc (fold (lambda (d sc) (if (assigned? (first d) forms sc) (with-name (first d) '(later) sc) sc)) sc procedures))
            (sc* (named sc ps text-type)))
       (for-each (lambda (l) (if (not (assq (first l) (scope-names sc*))) (wrong (first l) "this has a type line and no definition"))) lines)
       (for-each (lambda (p)
@@ -80,12 +80,16 @@
                   (if (null? (cdr (procedure-texts p))) (set! predicates (cons (cons (procedure-number p) (cons (text-of (car (procedure-texts p))) p)) predicates))))
                 ps)
       (for-each (lambda (p)
-                  (let ((line (assq (procedure-name p) lines))) (if line (set-procedure-type! p (parse (second line) sc*)))))
+                  (let ((line (assq (procedure-name p) lines))) (if line (set-procedure-type! p (procedure-type-of (parse (second line) sc*) (second line))))))
                 ps)
       (set! looked-at '())              ; now more is known
       (k (named sc ps (lambda (p) (or (procedure-type p) (text-type p)))) ps))))
 (define predicates '())                 ; ((id text . definition) ...)
 (define (predicate-type p) (let ((t (procedure-type (cddr p)))) (and t (tagged? t 'fn) t)))
+
+(define (procedure-type-of t line)       ; what a type line of a procedure says, without a name for it
+  (cond ((tagged? t 'use) (procedure-type-of (unfold t) line)) ((tagged? t 'fn 'both) t)
+        (else (wrong line "this is defined as a procedure, and its type line says something else"))))
 
 ;;; Then from top to bottom.  A procedure with a type line is checked when it can be called for the first
 ;;; time, with what is known there: ps are those that have not been checked.  try calls a thunk; at the
@@ -99,17 +103,20 @@
     (for-each (lambda (p) (for-each (lambda (t) (set-text-scope! (text-of t) sc)) (procedure-texts p))) all))
   (define (check-now ps sc)
     (for-each (lambda (p) (if (procedure-type p) (try (procedure-name p) (lambda () (check-procedure p sc)) #f))) ps))
-  (define (waits? i) (or (memq (car i) '(line type record believed macro)) (and (eq? (car i) 'procedure) (not (assigned? (second i) forms)))))
+  (define (waits? i) (or (memq (car i) '(line type record believed macro)) (and (eq? (car i) 'procedure) (not (assigned? (second i) forms sc)))))
   (let next ((items items) (ps ps) (sc sc) (known yes))
     (see! sc)
     (cond ((null? items) (check-now ps sc) (finish sc (also (value 'void) known)))
           ((waits? (car items)) (next (cdr items) ps sc known))
           (else
-           (let* ((i (car items)) (last? (null? (cdr items))) (needed (if last? ps (reachable (cdr i) ps))) (ps (filter (lambda (p) (not (memq p needed))) ps)))
+           (let* ((i (car items)) (last? (null? (cdr items))) (needed (if last? ps (reachable (cdr i) ps sc))) (ps (filter (lambda (p) (not (memq p needed))) ps)))
              (define (names xs rs sc more) ; from here on the xs stand for the values of rs
-               (let ((entries (map (lambda (x r) (try x (lambda () (entry x r (line-of x sc) (assigned? x forms) sc)) '(broken))) xs rs)))
+               (let ((entries (map (lambda (x r) (try x (lambda () (entry x r (line-of x sc) (assigned? x forms sc) sc)) '(broken))) xs rs)))
                  (settle (append-map (lambda (b) (if (eq? (car b) 'assigned) (list (cdr b)) '())) entries)
                          (lambda () (next (cdr items) ps (fold with-name sc xs entries) (conj known more))))))
+             (define (stops e sc)       ; this does not return
+               (try #f (lambda () (wrong e "what comes after this is never reached")) #f)
+               (finish sc never))
              (define (broken xs) (next (cdr items) ps (fold (lambda (x sc) (with-name x '(broken) sc)) sc xs) known))
              (check-now needed sc)
              (case (car i)
@@ -117,11 +124,11 @@
                 (let* ((r (try #f (lambda () (type-it (second i) sc (and last? want))) (value 'any))) (after (learn r sc)))
                   (cond (last? (finish (or after sc) (also r known)))
                         (after (next (cdr items) ps after (conj known (result-after r))))
-                        (else (finish sc never)))))
+                        (else (stops (second i) sc)))))
                ((values)
                 (let* ((xs (flatten (second i))) (r (try (car xs) (lambda () (type-it (third i) sc #f)) #f)))
                   (cond ((not r) (broken xs))
-                        ((never? r) (finish sc never))
+                        ((never? r) (stops (third i) sc))
                         (else
                          (let ((rs (map (lambda (t) (named (value t))) (values-of (type-now r sc) (second i) (third i)))))
                            (names xs rs (learn* rs (learn r sc)) (conj (result-after r) (afters rs))))))))
@@ -129,14 +136,15 @@
                 (let* ((x (second i)) (t (line-of x sc))
                        (e (if (eq? (car i) 'value) (third i) (lambda (sc want) (accept x (value (procedure-of (car (third i)) (cdr (third i)) sc)) sc want))))
                        (r (try x (lambda () (named (type-it e sc t))) #f)))
-                  (cond (r (if (never? r) (finish sc never) (names (list x) (list r) (learn r sc) (result-after r))))
+                  (cond (r (let ((after (learn r sc))) (if after (names (list x) (list r) after (result-after r)) (stops e sc))))
                         (t (names (list x) (list (named (value t))) sc yes))
                         (else (broken (list x))))))))))))
-(define (reachable x ps)                ; those of ps that x can call
-  (let find ((seen '()) (new (filter (lambda (p) (mentions? (procedure-name p) x)) ps)))
+(define (reachable x ps sc)             ; those of ps that x can call
+  (define (called? p x) (uses? (procedure-name p) x sc))
+  (let find ((seen '()) (new (filter (lambda (p) (called? p x)) ps)))
     (if (null? new) seen
         (let ((seen (append new seen)))
-          (find seen (filter (lambda (p) (and (not (memq p seen)) (any? (lambda (q) (any? (lambda (t) (mentions? (procedure-name p) (text-forms (text-of t)))) (procedure-texts q))) new))) ps))))))
+          (find seen (filter (lambda (p) (and (not (memq p seen)) (any? (lambda (q) (any? (lambda (t) (called? p (text-forms (text-of t)))) (procedure-texts q))) new))) ps))))))
 (define (check-procedure p sc)          ; against each arrow of its type line
   (for-each (lambda (arrow)
               (let ((text (find? (lambda (t) (takes? t (length (fn-params arrow)))) (procedure-texts p))))
@@ -172,7 +180,7 @@
 (define (name-record r lines sc)        ; the type takes the type variables of the maker
   (let* ((line (assq (car (maker-of r)) lines)) (name (fresh (first r)))
          (vars (if (and line (pair? (second line)) (eq? 'All (car (second line)))) (second (second line)) '())))
-    (define-name! name '() (map (lambda (f) 'any) (fields-of r)) (any? changes? (fields-of r)))
+    (define-name! name '() (map (lambda (f) 'any) (fields-of r)) (map changes? (fields-of r)))
     (with-name (first r) (list 'type (map (lambda (v) 'type) vars) (list 'rec name)) sc)))
 (define (declare-record r lines sc)
   (let* ((maker (maker-of r)) (test (third r)) (fields (fields-of r)) (numbers (count-from 0 fields)) (line (assq (car maker) lines))
@@ -195,7 +203,7 @@
         (if (or (pair? (cdr arrows)) (any? (lambda (p) (tagged? (second p) 'such)) (fn-params (car arrows)))) (disj* (map known arrows)) yes))
       (define (add x type id sc) (with-name x (cons 'procedure (cons type id)) sc))
       (for-each (lambda (a) (if (not (equal? (fn-result a) self)) (wrong (car maker) (list "this has to give" (show self)))) (if (not (= (length (fn-params a)) (length places))) (wrong (car maker) "one type for each field"))) arrows)
-      (define-name! name ids types (any? changes? fields))
+      (define-name! name ids types (map changes? fields))
       (fold (lambda (f t i sc)
               (let ((get (make-fn ids (list (list me self)) #f t #f)) (fixed? (not (changes? f))))
                 (define (read e sc want) (read-field get (and fixed? (lambda (o) (object i o))) me always e sc want))
@@ -209,7 +217,7 @@
 (define (make-record made objects e sc want)    ; a new record; its fields are what it is given
   (let* ((rs (type-all (cdr e) sc)) (r (named (call-with (value made) rs e sc want))))
     (if (never? r) r
-        (also r (conj* (map (lambda (object a)
+        (and-then r (conj* (map (lambda (object a)
                               (if (not object) yes
                                   (let ((o (object (result-object r))) (t (result-type a))) (conj (list 'is o t) (if (fits? t 'int) (same o (result-object a)) yes)))))
                             objects rs))))))

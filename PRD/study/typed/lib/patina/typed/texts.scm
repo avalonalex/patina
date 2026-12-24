@@ -1,16 +1,16 @@
 ;;; Procedures without a type line.  Such a procedure has no type of its own: its text is read again at
 ;;; every call, for the arguments there and with all that is known there.
 (define-record-type text
-  (make-text-record name formals forms scope run read?) text?
-  (name text-name set-text-name!) (formals text-formals) (forms text-forms)
+  (make-text-record name loop? formals forms scope run read?) text?
+  (name text-name set-text-name!) (loop? text-loop?) (formals text-formals) (forms text-forms)
   (scope text-scope set-text-scope!)    ; where it stands
   (run text-run)                        ; scope, wanted type => result: the body
   (read? text-read? set-text-read?!))   ; has anybody looked at it?
 (define texts '())                      ; ((key . text) ...)
 (define (text-of t) (cdr (assv (second t) texts)))
-(define (make-text name formals forms sc run)
+(define (make-text name formals forms sc run)     ; name: that of a loop, or #f
   (let ((key (fresh name)))
-    (set! texts (cons (cons key (make-text-record name formals forms sc run #f)) texts))
+    (set! texts (cons (cons key (make-text-record name (and name #t) formals forms sc run #f)) texts))
     (list 'lam key)))
 (define (inside text sc)                ; the names of the place where the text stands, and all that is known here or there
   (both-scopes (scope-names (text-scope text)) sc (text-scope text)))
@@ -25,7 +25,7 @@
           (if (not (sub t d sc '() o)) (mismatch x (value t o) d sc))
           d))))
 (define (with-parameter x id t forms sc)
-  (if (assigned? x forms) (with-name x (cons 'assigned (new-cell t #t)) sc)
+  (if (assigned? x forms sc) (with-name x (cons 'assigned (new-cell t #t)) sc)
       (assume (list 'is id t) (with-name x (cons 'variable id) sc))))
 
 ;;; Against a type: the question of `sub`, for a text a and a procedure type b.
@@ -81,12 +81,12 @@
 (define (apply-text t rs e sc want)
   (let* ((key (second t)) (text (text-of t)) (rs (gather rs (text-formals text) e)) (busy (assv key active)) (outer (state)))
     (define (read f)                    ; f looks at the text; then everything is as before, but for the complaints
-      (set! readings (cons e readings))
+      (if (not (text-loop? text)) (set! readings (cons e readings)))
       (let* ((r (f)) (new collected)) (set-state! outer) (set! collected new) r))
     (set-text-read?! text #t)
     (cond ((and busy (procedure? (cdr busy))) ((cdr busy) #f))
           (busy (again (cdr busy) rs e sc))
-          ((and (not (mentions? (text-name text) (text-forms text)))
+          ((and (not (and (text-name text) (uses? (text-name text) (text-forms text) (text-scope text))))
                 (read (lambda ()
                         (call-with-current-continuation
                          (lambda (k)
@@ -152,7 +152,7 @@
     (append
      (append-map (lambda (n) (cons (list 'ge (->sum (car n))) (if (integer? (car n)) (list (at-most (cdr n) (car n)) (at-most (car n) (cdr n))) '()))) numbers)
      (append-map (lambda (d) (map (lambda (s) (list 'ge s)) (list d (plus d (constant 1)) (negative d) (plus (negative d) (constant 1)))))
-                 (filter (lambda (d) (any? (lambda (id) (mentions? id d)) ids)) (comparisons forms sc)))
+                 (filter (lambda (d) (any? (lambda (id) (memv id ids)) (variables-of d))) (comparisons forms sc)))
      (let pairs ((ns numbers))
        (if (null? ns) '()
            (append (append-map (lambda (m)
@@ -167,8 +167,12 @@
         (cons (list 'ge (->sum r))
               (append-map (lambda (p) (let ((n (number-in (car p) (cdr p)))) (if n (list (same r n) (at-most r n) (at-most n r)) '()))) (map cons ids types))))))
 (define (comparisons e sc)              ; b - a for every (< a b) and the like, if a and b can stand in a type
-  (cond ((not (pair? e)) '())
-        ((eq? (car e) 'quote) '())
-        ((and (memq (car e) '(< <= = > >=)) (list? e) (= 3 (length e)))
-         (let ((d (attempt (lambda () (difference (->sum (parse-term (third e) sc)) (->sum (parse-term (second e) sc))))))) (if d (list d) '())))
-        (else (append (comparisons (car e) sc) (comparisons (cdr e) sc)))))
+  (let ((found '()))
+    (somewhere?
+     (lambda (e)
+       (if (and (pair? e) (memq (car e) '(< <= = > >=)) (list? e) (= 3 (length e)))
+           (let ((d (attempt (lambda () (difference (->sum (parse-term (third e) sc)) (->sum (parse-term (second e) sc)))))))
+             (if d (set! found (cons d found)))))
+       #f)
+     e sc)
+    (reverse found)))

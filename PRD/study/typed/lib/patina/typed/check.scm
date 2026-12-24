@@ -59,7 +59,10 @@
 (define (still r sc)                    ; r again, where more is known of it
   (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
 (define (good? r t sc) (or (never? r) (not sc) (sub (type-now r sc) t sc '() (result-object r))))
-(define (also r f) (make-result (result-type r) (result-then r) (result-else r) (result-object r) (conj f (result-after r))))
+(define (also r f)                      ; f was known before
+  (make-result (result-type r) (result-then r) (result-else r) (result-object r) (conj f (result-after r))))
+(define (and-then r f)                  ; f is known as soon as r is there
+  (make-result (result-type r) (result-then r) (result-else r) (result-object r) (conj (result-after r) f)))
 (define (of-type t r) (make-result t (result-then r) (result-else r) (result-object r) (result-after r)))
 (define (learn r sc)                    ; the scope where the value of r is there
   (let ((sc (if (never? r) #f (assume (result-after r) sc))) (o (result-object r)))
@@ -97,7 +100,7 @@
     (if (and (tagged? want 'such) (sub t (such-type want) sc '() o))
         (unproved e (such-fact-of want o) sc)
         (let* ((unfit (join* (filter (lambda (m) (not (sub m want sc '() o))) (parts t)))) (part? (not (equal? unfit t))))
-          (complain e (list (vector e) (if part? "can be" "is") (show unfit) "and has to be" (show want)) (why-unknown e t sc))))))
+          (complain e (list (vector e) (if part? "can be" "is") (vector (show unfit)) "and has to be" (vector (show want))) (why-unknown e t sc))))))
 (define (why-unknown e t sc)            ; a hint, for what a test cannot tell
   (let ((b (and (identifier? e) (lookup e sc))))
     (cond ((and b (eq? (car b) 'assigned)) (list e "is assigned somewhere, so a test does not tell what it is later: give the value a name with let, and test that"))
@@ -161,7 +164,8 @@
               (let ((said (cons (cddr (lookup (car e) sc)) (map result-object rs))))      ; this will always be its answer
                 (make-result (result-type r) (conj (cons 'holds said) (result-then r)) (conj (cons 'fails said) (result-else r)) (result-object r) (result-after r)))
               r)))))
-(define (says-all? f) (and (tagged? f 'fn) (fn-test f) #t))     ; its type tells what its answer means
+(define (says-all? f)                   ; does the type tell all that the answer means?
+  (and (tagged? f 'fn) (fn-test f) (equal? (second (fn-test f)) (opposite (first (fn-test f))))))
 (define (call-with f rs e sc want)      ; the procedure and the arguments are results
   (let* ((rs (map named rs)) (inside (learn* (cons f rs) sc)))
     (if (not inside) never (also (apply-type (result-type f) rs e inside want) (afters (cons f rs))))))
@@ -233,10 +237,6 @@
       (let ((r (last-look look (lambda (r) (let ((again? (any? cell-changed? cells))) (for-each (lambda (c) (set-cell-changed! c #f)) cells) again?)))))
         (for-each (lambda (c) (set-cell-closed! c #t)) cells)
         r)))
-(define (assigned? x forms)
-  (cond ((not (pair? forms)) #f) ((eq? (car forms) 'quote) #f)
-        ((and (eq? (car forms) 'set!) (pair? (cdr forms)) (eq? (second forms) x)) #t)
-        (else (or (assigned? x (car forms)) (assigned? x (cdr forms))))))
 
 ;;; A type that has to hold for many values, made from the types of some.  What is only true of one of
 ;;; them goes; and a list that grows is a list of any length.

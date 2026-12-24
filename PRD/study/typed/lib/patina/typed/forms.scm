@@ -79,7 +79,7 @@
 ;;; Names for values.
 (define (line-for x forms sc) (let ((line (type-line x forms))) (and line (parse line sc))))
 (define (bind xs rs forms sc run)       ; rs: named results, of which sc knows all; forms: with the type lines and assignments
-  (let ((entries (map (lambda (x r) (entry x r (line-for x forms sc) (assigned? x forms) sc)) xs rs)))
+  (let ((entries (map (lambda (x r) (entry x r (line-for x forms sc) (assigned? x forms sc) sc)) xs rs)))
     (settle (append-map (lambda (b) (if (eq? (car b) 'assigned) (list (cdr b)) '())) entries)
             (lambda () (run (fold with-name sc xs entries))))))
 (define (entry x r t assigned? sc)      ; what x stands for, if its value is that of r, and it was declared to be a t
@@ -194,4 +194,6 @@
   (let* ((r (type-it (second e) sc #f)) (t (plain (type-now r (learn r sc))))) (accept e (value (if (tagged? t 'own) t 'any)) sc want)))
 (define (type-ann e sc want)            ; (ann e T)
   (let* ((t (parse (third e) sc)) (r (type-it (second e) sc t))) (accept e (of-type t (named r)) sc want)))
+(define (type-trust e sc want)          ; (trust e T): nobody checks this
+  (let ((r (type-it (second e) sc #f))) (accept e (if (never? r) r (value (parse (third e) sc) #f (result-after r))) sc want)))
 (define (type-definition e sc want) (wrong e "a definition cannot stand here"))

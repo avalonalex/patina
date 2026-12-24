@@ -1,5 +1,9 @@
 ;;; Programs.
 (define program (with-names (basic-names) empty-scope))      ; everything that has been checked
+(define basic-entries (scope-names program))
+(define (forget-program!)
+  (set! program (with-names (basic-names) empty-scope)) (set! basic-entries (scope-names program))
+  (set! assigned-somewhere '()) (set! expansions '()))
 (define (check-program forms)           ; the complaints, each with the name of the definition that it is in
   (let ((complaints '()))
     (define (try x thunk otherwise)     ; look at one definition, or expression
@@ -11,12 +15,31 @@
     (try #f (lambda ()
               (items forms program
                 (lambda (items sc)
-                  (for-each (lambda (i) (if (and (eq? (car i) 'value) (assigned? (second i) forms) (not (type-line-of (second i) items)))
-                                            (wrong (second i) "a variable of the whole program that is assigned needs a type line"))) items)
-                  (declare items forms sc
-                    (lambda (sc ps) (run-items items forms ps sc #f try (lambda (sc r) (set! program sc))))))))
+                  (note-assignments! forms sc)
+                  (let ((names (append-map defined-names items)))
+                    (for-each (lambda (x) (if (memq x (cdr (memq x names))) (wrong x "this is defined twice"))) names)
+                    (for-each (lambda (i) (if (and (eq? (car i) 'value) (assigned? (second i) forms sc) (not (type-line-of (second i) items)))
+                                              (wrong (second i) "a variable of the whole program that is assigned needs a type line"))) items)
+                    (declare items forms sc
+                      (lambda (sc ps)
+                        (for-each (lambda (x) (keep-old-type x (find? (lambda (p) (eq? x (procedure-name p))) ps))) names)
+                        (run-items items forms ps sc #f try (lambda (sc r) (set! program sc)))))))))
          #f)
     (without-repetition (filter (lambda (c) (pair? (complaint-lines (cdr c)))) (reverse complaints)))))
+(define (defined-names i)               ; those that stand for values
+  (case (car i)
+    ((value procedure) (list (second i))) ((believed) (list (second i))) ((values) (flatten (second i)))
+    ((record) (append (maker-of (cdr i)) (if (fourth i) (list (fourth i)) '()) (append-map cdr (fields-of (cdr i)))))
+    (else '())))
+(define (keep-old-type x p)             ; what was checked before relies on what x was then
+  (let ((old (assq x (scope-names program))))
+    (define (text? t) (or (tagged? t 'lam) (and (tagged? t 'both) (any? text? (cdr t)))))
+    (if (and old (not (memq old basic-entries))
+             (not (and p (procedure-type p) (eq? (second old) 'procedure) (not (text? (third old)))
+                       (sub (procedure-type p) (third old) empty-scope '() #f))))
+        (wrong x (if (and (eq? (second old) 'procedure) (not (text? (third old))))
+                     "this was checked before with another type, and other code relies on that"
+                     "this was checked before, and other code relies on what it was; only a procedure with a type line can be defined again")))))
 (define (without-repetition cs)         ; a text that is read at two calls can have the same mistake twice
   (define (same? a b) (and (eq? (complaint-place (cdr a)) (complaint-place (cdr b))) (equal? (complaint-expression (cdr a)) (complaint-expression (cdr b)))))
   (if (null? cs) '() (cons (car cs) (without-repetition (filter (lambda (c) (not (same? c (car cs)))) (cdr cs))))))
@@ -29,21 +52,28 @@
           ((pair? x) (display "(") (print (car x)) (rest (cdr x)) (display ")"))
           (else (write x)))))
 (define (print-complaint x+c)
-  (let* ((x (car x+c)) (c (cdr x+c)) (where (or (complaint-place c) (complaint-expression c))))
-    (if x (begin (print x) (display ": "))) (display "in ") (print where) (newline)
-    (for-each (lambda (line)
-                (display "  ")
-                (for-each (lambda (part) (display " ") (cond ((string? part) (display part)) ((vector? part) (print (vector-ref part 0))) (else (print part)))) (if (pair? line) line (list line)))
-                (newline))
-              (complaint-lines c))))
-(define (check-forms forms)
+  (let* ((x (car x+c)) (c (cdr x+c)))
+    (define (print-line line)
+      (display "  ")
+      (for-each (lambda (part) (display " ") (cond ((string? part) (display part)) ((vector? part) (print (vector-ref part 0))) (else (print part))))
+                (if (pair? line) line (list line)))
+      (newline))
+    (if x (begin (print x) (display ": "))) (display "in ") (print (or (complaint-place c) (complaint-expression c))) (newline)
+    (for-each print-line (complaint-lines c))
+    (for-each (lambda (e) (print-line (list "this is what it does for" (vector e)))) (complaint-readings c))))
+(define (check-forms forms)             ; says what is wrong; #t if nothing is
   (let ((complaints (check-program forms)))
     (for-each print-complaint complaints)
     (null? complaints)))
+(define (check-or-stop forms)
+  (if (not (parameterize ((current-output-port (current-error-port))) (check-forms forms)))
+      (error "typed: this program is refused, and was not run")))
 
+;;; What a program writes.  All of it stands for ordinary Scheme, or for nothing.
 (define-syntax : (syntax-rules () ((_ name type) (begin))))
 (define-syntax define-type (syntax-rules () ((_ name type) (begin)) ((_ name) (begin))))
 (define-syntax believe (syntax-rules () ((_ name type) (begin))))
 (define-syntax ann (syntax-rules () ((_ e type) e)))
+(define-syntax trust (syntax-rules () ((_ e type) e)))
 (define (assert ok) (if (not ok) (error "assertion failed")))
-(define-syntax typed (syntax-rules () ((_ form ...) (begin (check-forms '(form ...)) form ...))))
+(define-syntax typed (syntax-rules () ((_ form ...) (begin (check-or-stop '(form ...)) form ...))))

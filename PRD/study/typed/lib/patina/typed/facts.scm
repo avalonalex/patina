@@ -33,10 +33,12 @@
                       (else (field-type (second o) (type-of (third o) sc))))))
              (if known (meet (cdr known) t) t)))
           (else 'int))))
-(define (part-type which t)
-  (join* (map (lambda (m) (if (tagged? m 'pair) (which m) none)) (members t))))
+(define (part-type which t)             ; which: `second` for the car, `third` for the cdr
+  (part-of-each (lambda (m) (if (tagged? m 'pair) (which m) none)) t))
 (define (field-type i t)
-  (join* (map (lambda (m) (if (tagged? m 'rec) (list-ref (field-types m) i) none)) (members t))))
+  (part-of-each (lambda (m) (cond ((tagged? m 'rec) (list-ref (field-types m) i)) ((eq? m 'record) 'any) (else none))) t))
+(define (part-of-each f t)              ; of a type that is not known here nobody knows the parts
+  (join* (map (lambda (m) (if (tagged? m 'own 'var) 'any (f m))) (members t))))
 (define (type-of-datum d)
   (cond ((null? d) 'null) ((eq? d #t) 'true) ((eq? d #f) 'false)
         ((symbol? d) (list 'sym d)) ((string? d) (list 'text d)) ((char? d) 'char) ((bytevector? d) 'bytes)
@@ -125,6 +127,9 @@
   (let ((answer (solve sums)))
     (if (and (eq? (car answer) 'no) (not (absurd? (conclusion (cdr answer) sums)))) (error "the arithmetic gave a wrong proof" answer))
     answer))
+;; A value of a type that is not known here can be found to be a string, say.  It is still of that type:
+;; both are kept, and `sub` looks at the older one too.
+(define (remembered o sc) (let ((t (type-of o sc))) (if (tagged? t 'var 'own) (with-type o t sc) sc)))
 (define (narrow o change sc)
   (cond ((or (sum? o) (and (pair? o) (memq (car o) '(length vector-length string-length bytevector-length times))))
          (and (not (none? (change 'int))) sc))
@@ -140,9 +145,9 @@
                                        ((eq? (car o) 'car) (pair-type (change (second m)) (third m)))
                                        (else (pair-type (second m) (change (third m))))))
                                (members t))))
-                 sc))
+                 (remembered o sc)))
         (else
-         (let* ((old (type-of o sc)) (t (change old)))
+         (let* ((old (type-of o sc)) (t (change old)) (sc (if (equal? t old) sc (remembered o sc))))
            (cond ((none? t) #f)
                  ((equal? t old) sc)
                  ((tagged? t 'such) (assume (such-fact-of t o) (decide o (with-type o (such-type t) sc))))

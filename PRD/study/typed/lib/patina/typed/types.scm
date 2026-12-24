@@ -72,7 +72,7 @@
   '(null (pair any any) int frac float complex true false char string symbol vector bytes procedure record eof void port other))
 
 ;;; Definitions: of a named type, name -> (parameters type); of a record type, name -> (parameters
-;;; field-types changes?), where changes? says that some field has a modifier.
+;;; field-types changes), where changes says of each field whether it has a modifier.
 (define definitions '())
 (define (define-name! name . definition) (set! definitions (cons (cons name definition) definitions)))
 (define (definition name) (cdr (assv name definitions)))
@@ -82,7 +82,7 @@
 (define (field-types t)                 ; of a (rec name A ...)
   (let ((d (definition (second t))))
     (map (lambda (f) (substitute (map cons (first d) (cddr t)) f)) (second d))))
-(define (record-changes? name) (third (definition name)))
+(define (record-changes name) (third (definition name)))
 
 ;;; The members of a type: what a union is a union of, with the names on top unfolded.
 (define (members t)
@@ -280,6 +280,6 @@
              ((use) (if (any? (lambda (a) (and (sum? a) (young-object? a limit own))) (cddr t)) (go (unfold t) own)
                         (cons 'use (cons (second t) (map (lambda (a) (if (sum? a) a (go a own))) (cddr t))))))
              ((rec) (if (> (second t) limit) (give-up #f))
-                    (cons 'rec (cons (second t) (map (lambda (a) ((if (record-changes? (second t)) fixed go) a own)) (cddr t)))))
+                    (cons 'rec (cons (second t) (map (lambda (a) (fixed a own)) (cddr t)))))
              (else (cons (car t) (map (lambda (a) (go a own)) (cdr t)))))))
      (go t own))))

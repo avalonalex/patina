@@ -18,17 +18,22 @@
                         ((eq? callee 'loop) (set! others-end? #f) #t)
                         (else (let ((l (look-at callee (cons id path)))) (if (not (cdr l)) (set! others-end? #f)) (car l)))))
                 (let* ((steady? (steady-forms? (text-forms text) (flatten formals) '() '() (text-scope text) call))
-                       (answer (cons steady? (and steady? others-end? (list? formals) (falls? formals calls (predicate-type p))))))
+                       (answer (cons steady? (and steady? others-end? (list? formals) (falls? formals calls (predicate-type p) (text-scope text))))))
                   (if (null? path) (set! looked-at (cons (cons id answer) looked-at)))
                   answer))))
         (else '(#f . #f))))
-(define (falls? formals calls type)     ; in one place every call inside gets a part of what this call got, or a smaller natural number
+(define (reads-field b)                 ; the entry b of a name: does it read a field that never changes?
+  (and (eq? (car b) 'procedure) (tagged? (second b) 'rule) (fourth (second b)) #t))
+(define (falls? formals calls type sc)  ; in one place every call inside gets a part of what this call got, or a smaller natural number
   (or (null? calls)
       (any? (lambda (i)
               (let ((x (list-ref formals i)) (natural? (and type (fits? (second (list-ref (fn-params type) i)) (parse 'Natural types-only)))))
                 (define (less? e)
-                  (and (pair? e) (or (and (memq (car e) '(car cdr caar cadr cdar cddr caddr cdddr cadddr)) (or (eq? (second e) x) (less? (second e))))
-                                     (and natural? (eq? (car e) '-) (= 3 (length e)) (eq? (second e) x) (whole? (third e)) (> (third e) 0)))))
+                  (let ((b (and (pair? e) (identifier? (car e)) (lookup (car e) sc))))
+                    (and b (eq? (car b) 'procedure)
+                         (or (and (or (reads-field b) (memq (cddr b) '(car cdr caar cadr cdar cddr caddr cdddr cadddr caadr cdadr cddar cadar)))
+                                  (or (eq? (second e) x) (less? (second e))))
+                             (and natural? (eq? (cddr b) '-) (= 3 (length e)) (eq? (second e) x) (whole? (third e)) (> (third e) 0))))))
                 (every? (lambda (c) (and (not (memq x (car c))) (= (length (cdr c)) (length formals)) (less? (list-ref (cdr c) i)))) calls)))
             (count-from 0 formals))))
 
@@ -47,9 +52,10 @@
            (case (and b (car b))
              ((procedure)
               (and (every? go (cdr e))
-                   (if (memq (cddr b) '(eq? eqv? memq memv assq assv))  ; two pairs with the same parts can differ for these
-                       (any? (lambda (e) (or (not (pair? e)) (is-form? (car e) type-quote sc))) (filter (lambda (e) (not (identifier? e))) (cdr e)))
-                       (call (cddr b) (cdr e) inner))))
+                   (cond ((reads-field b) #t)
+                         ((memq (cddr b) '(eq? eqv? memq memv assq assv))      ; two pairs with the same parts can differ for these
+                          (any? (lambda (e) (or (not (pair? e)) (is-form? (car e) type-quote sc))) (filter (lambda (e) (not (identifier? e))) (cdr e))))
+                         (else (call (cddr b) (cdr e) inner)))))
              ((syntax) (go (expand e (cdr b) sc)))
              ((special)
               (let ((form (cdr b)) (inside (lambda (names loops es) (steady-forms? es (append names locals) (append names inner) loops sc call))))
