@@ -64,3 +64,34 @@
   (def bad-app () Nat (Nat.zero Nat.zero)))
 ("an argument of the wrong type"
   (def bad-arg () Nat (Nat.succ True.intro)))
+("a name must be a symbol"
+  (def "zero" () Nat Nat.zero))
+("what a variable ranges over must be a type"
+  (def bad-binder () (-> Nat Nat) (fun ((n Nat.zero)) n)))
+("an inductive type must be a type"
+  (inductive bad () 0 Nat))
+("more parameters than arguments"
+  (inductive bad () 2 (-> Type Type) (bad.mk (forall ((A Type)) (bad A)))))
+("a constructor must take the parameters of its type"
+  (inductive bad () 1 (-> Type Type) (bad.mk (forall ((n Nat)) (bad Nat)))))
+("a constructor may not take the name of the recursor"
+  (inductive bad () 0 Type (bad.rec bad)))
+("the name of the recursor is taken"
+  (def taken.rec () Nat Nat.zero)
+  (inductive taken () 0 Type))
+("true in Lean, not supported here: a type nested in another type"
+  (inductive tree () 0 Type (tree.node (-> ((@ List 0) tree) tree))))
+("a proposition with an index has no recursor into data, unless it is like equality"
+  (inductive even () 0 (-> Nat Prop) (even.zero (even Nat.zero))
+    (even.step (forall ((n Nat)) (-> (even n) (even (Nat.succ (Nat.succ n)))))))
+  (def bad-half () (forall ((n Nat)) (-> (even n) Nat))
+    (fun ((n Nat) (h (even n)))
+      ((@ even.rec 1) (fun ((i Nat) (x (even i))) Nat) Nat.zero (fun ((k Nat) (e (even k)) (ih Nat)) (Nat.succ ih)) n h))))
+("since Lean 4.38: Acc has no recursor into data"
+  (inductive reach () 0 (-> Nat Prop)
+    (reach.intro (forall ((n Nat)) (-> (forall ((m Nat)) (-> ((@ Eq 1) Nat (Nat.succ m) n) (reach m))) (reach n)))))
+  (def bad-fix () (-> (reach Nat.zero) Nat)
+    (fun ((h (reach Nat.zero)))
+      ((@ reach.rec 1) (fun ((i Nat) (x (reach i))) Nat)
+        (fun ((n Nat) (f (forall ((m Nat)) (-> ((@ Eq 1) Nat (Nat.succ m) n) (reach m))))
+              (ih (forall ((m Nat)) (-> ((@ Eq 1) Nat (Nat.succ m) n) Nat)))) Nat.zero) Nat.zero h))))

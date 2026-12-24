@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Run every test of the proof prototype on Patina's two backends, chibi and
-# Gauche, and compare what they print.  It takes about ten seconds.
+# Gauche, and compare what they print.  It takes about fifteen seconds.
 #
 #   PRD/study/proof/run-all.sh target/release/patina
 #
@@ -9,10 +9,11 @@
 #
 #   target/release/patina -I PRD/study/proof/lib
 P=${1:?usage: run-all.sh PATINA-BINARY}; P=${P:A}; D=${0:A:h}; O=$(mktemp -d); T=$D/tests; cd $O
+K=lib/patina/proof
 typeset -A how args only
-how=(vm "$P -I $D/lib" tw "$P --tree-walker -I $D/lib"
-     chibi "chibi-scheme -I $D/lib" gauche "gosh -r7 -I $D/lib")
+how=(vm "$P -I" tw "$P --tree-walker -I" chibi "chibi-scheme -I" gauche "gosh -r7 -I")
 args=(run-good "$T/corpus-good.scm" run-bad "$T/corpus-good.scm $T/corpus-bad.scm"
+      run-paradox "$T/corpus-paradox.scm" raw ""
       fake-eq "" tour "" lying "" classical "" goals "" funext "" tauto ""
       extract "" sort "" forge "")
 only=(forge "vm tw")                    # uses Patina's own %record-set!
@@ -20,13 +21,27 @@ hosts=(vm tw)
 for h in chibi gauche; do
   if command -v ${how[$h]%% *} > /dev/null; then hosts+=$h; else echo "no $h here: skipped"; fi
 done
+start() {                               # output-name host library-root file argument ...
+  local o=$1.$2 h=$2 lib=$3; shift 3
+  ( timeout -s KILL 100 ${=how[$h]} $lib "$@" > $o 2>&1; echo $? > $o.rc ) &
+  while (( $(jobs -r | wc -l) >= 6 )); do sleep 0.05; done
+}
 for f in ${(k)args}; do for h in $hosts; do
   [[ -n ${only[$f]} && " ${only[$f]} " != *" $h "* ]] && continue
-  ( timeout -s KILL 100 ${=how[$h]} $T/$f.scm ${=args[$f]} > $f.$h 2>&1; echo $? > $f.$h.rc ) &
-  while (( $(jobs -r | wc -l) >= 6 )); do sleep 0.05; done
-done; done; wait
+  start $f $h $D/lib $T/$f.scm ${=args[$f]}
+done; done
+# Each paradox again, on a kernel without the one guard that refuses it.
+guards=(${(uo)$(grep -oE '^\([a-z-]+ "' $T/corpus-paradox.scm | tr -d '( "')})
+for g in $guards; do
+  mkdir -p without/$g/$K; cp $D/$K/kernel.sld $D/$K/core.* without/$g/$K
+  $P $T/weaken.scm $g $D/$K/kernel.scm without/$g/$K/kernel.scm || exit 1
+  for h in $hosts; do
+    start without-$g $h $O/without/$g/lib $T/run-paradox.scm $T/corpus-paradox.scm $g
+  done
+done
+wait
 bad=0
-for f in ${(ok)args}; do
+for f in ${(ok)args} without-$^guards; do
   line="$f:"
   for h in $hosts; do
     [[ -f $f.$h ]] || continue

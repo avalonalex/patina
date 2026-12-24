@@ -618,6 +618,8 @@
 
 (define (add-inductive! env name params nparams type constructors)
   (check-header env name params type)
+  (if (environment-ref env (recursor-name name))
+      (refuse "already declared" (recursor-name name)))
   (let*-values
       (((ps rest) (open-telescope env type nparams))
        ((indices sort) (open-telescope env rest #f))
@@ -629,9 +631,9 @@
            (decl (make-declaration
                   'inductive name params type #f 0
                   (make-inductive-info nparams nindices (map car constructors)
-                                       (symbol-append name '.rec))))
+                                       (recursor-name name))))
            (env1 (with-pending env (list decl)))
-           (cs (let loop ((cs constructors) (seen (list name)) (i 0))
+           (cs (let loop ((cs constructors) (seen (list name (recursor-name name))) (i 0))
                  (if (null? cs)
                      '()
                      (let ((cname (caar cs)))
@@ -640,16 +642,15 @@
                                                 cname params (cdar cs) i)
                              (loop (cdr cs) (cons cname seen) (+ i 1)))))))
            (large? (large-elimination? level nindices cs))
-           (env2 (with-pending env1 (map car cs)))
-           (rec (make-recursor env2 name params ps self-ps indices level large? cs)))
-      (if (environment-ref env2 (declaration-name rec))
-          (refuse "already declared" (declaration-name rec)))
-      (let ((all (cons decl (append (map car cs) (list rec)))))
-        (commit! env all)
-        all))))
+           (rec (make-recursor (with-pending env1 (map car cs))
+                               name params ps self-ps indices level large? cs))
+           (all (cons decl (append (map car cs) (list rec)))))
+      (commit! env all)
+      all)))
 
 (define (symbol-append a b)
   (string->symbol (string-append (symbol->string a) (symbol->string b))))
+(define (recursor-name name) (symbol-append name '.rec))
 
 ;; Open the first n binders of a function type (all of them if n is #f) with
 ;; free variables: two values, the variables and the type under them.
@@ -751,7 +752,7 @@
   (let* ((u (fresh-parameter params))
          (elim (if large? (level-param u) level-zero))
          (rec-params (if large? (cons u params) params))
-         (rec-name (symbol-append name '.rec))
+         (rec-name (recursor-name name))
          (rec (mk-const rec-name (map level-param rec-params)))
          (levels (map level-param params))
          (major (fresh-fvar 't (apply-term self-ps indices)))

@@ -30,7 +30,7 @@
   (fun ((p Prop) (q Prop) (h (Or p q)))
     (Or.rec p q (fun ((x (Or p q))) (Or q p))
       (fun ((a p)) (Or.inr q p a)) (fun ((b q)) (Or.inl q p b)) h)))
-(def False.elim (u) (forall ((C (Sort u))) (-> False C)) 
+(def False.elim (u) (forall ((C (Sort u))) (-> False C))
   (fun ((C (Sort u)) (h False)) ((@ False.rec u) (fun ((x False)) C) h)))
 (theorem not-not-em () (forall ((p Prop)) (Not (Not (Or p (Not p)))))
   (fun ((p Prop) (h (Not (Or p (Not p)))))
