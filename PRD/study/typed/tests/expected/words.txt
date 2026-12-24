@@ -1,6 +1,8 @@
 42
 (2 . 1)
 4
+accepted
+
 in (double "x")
    "x" has to be Integer
 refused

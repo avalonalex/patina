@@ -262,8 +262,9 @@
       ((type) (wrong x "this is a type, and not a value"))
       ((special syntax) (wrong x "this is the name of a form, and not a value"))
       (else (wrong x (why-no-type x))))))
-;; the file checker knows where names come from, and says more
-(define (why-no-type x) (list "I know no type for" x))
+;; Who knows more about a name says it with hint-for: (hint x) is the rest of a line, or ().
+(define hint-for (make-parameter (lambda (x) '())))
+(define (why-no-type x) (append (list "I know no type for" (vector x)) ((hint-for) (strip x))))
 (define (result-named o sc)
   (make-result (if (sum? o) 'int (type-of o sc)) (list 'isnt o 'false) (list 'is o 'false) o yes))
 (define (each-value r sc)      ; the results that r stands for: several, if it is made with `values`

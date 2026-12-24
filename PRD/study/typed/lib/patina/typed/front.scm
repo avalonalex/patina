@@ -66,7 +66,7 @@
       (begin (say (car l))
              (for-each (lambda (x) (display between (current-error-port)) (say x)) (cdr l)))))
 
-;; `typed` and `check-forms` add to one program.
+;; check-forms adds to one program, which is only looked at and never run.
 (define program #f)                     ; the scope with everything that has been checked
 (define basic-entries #f)
 (define (forget-program!)
@@ -149,8 +149,8 @@
       (define (say-first n es) (if (> n 0) (begin (say (car es)) (say-first (- n 1) (cdr es)))))
       (if (<= (length es) 6) (for-each say es)
           (begin (say-first 4 es) (display "   ...") (newline) (say (last es)))))))
-(define (check-forms forms)             ; says what is wrong; #t if nothing is
-  (let* ((o (check-program forms)) (complaints (outcome-complaints o)) (unread (not-read o)))
+(define (report o)                      ; says what is wrong; #t if nothing is
+  (let ((complaints (outcome-complaints o)) (unread (not-read o)))
     (for-each (lambda (c) (print-complaint c "")) complaints)
     (if (pair? unread)
         (begin
@@ -158,41 +158,4 @@
           (for-each (lambda (x) (display " ") (print x)) unread)
           (newline)))
     (null? complaints)))
-(define (check-or-stop forms)
-  (if (not (parameterize ((current-output-port (current-error-port))) (check-forms forms)))
-      (error "typed: this program is refused, and was not run")))
-
-;;; (typed form ...) checks the forms, and then they are what they are.  (typed (export name ...)
-;;; form ...) defines these names and no others, and guards them.
-(define-syntax typed
-  (syntax-rules (export)
-    ((_ (export name ...) form ...)
-     (begin
-       (check-or-stop '(form ...))
-       (define-values (name ...)
-         (let ()
-           form
-           ...
-           (know-names! (lambda () (values-named () form ...)))
-           (guard-exports '(name ...) (list name ...))))))
-    ((_ form ...) (begin
-                    (check-or-stop '(form ...))
-                    (know-names! (lambda () (values-named () form ...)))
-                    form
-                    ...))))
-(define-syntax values-named                 ; the values that conditions at the border can mention
-  (syntax-rules (define define-record-type begin)
-    ((_ found) (list . found))
-    ((_ found (begin form ...) more ...) (values-named found form ... more ...))
-    ((_ found (define (name . formals) . body) more ...)
-     (values-named ((cons 'name name) . found) more ...))
-    ((_ found (define name e) more ...) (values-named ((cons 'name name) . found) more ...))
-    ((_ found (define-record-type type maker test field ...) more ...)
-     (fields-named ((cons 'test test) . found) (field ...) more ...))
-    ((_ found form more ...) (values-named found more ...))))
-(define-syntax fields-named
-  (syntax-rules ()
-    ((_ found () form ...) (values-named found form ...))
-    ((_ found ((field reader . modifier) more ...) form ...)
-     (fields-named ((cons 'reader reader) . found) (more ...) form ...))
-    ((_ found (field more ...) form ...) (fields-named found (more ...) form ...))))
+(define (check-forms forms) (report (check-program forms)))

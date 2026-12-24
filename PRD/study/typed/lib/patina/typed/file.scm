@@ -1,60 +1,11 @@
 ;;; Programs and libraries in files.  Here the checker sees the imports, so it knows where each name
 ;;; comes from, and it can say where in the file a mistake stands.
-(define standard-libraries
-  '(((scheme base) => else and begin case cond cond-expand define define-record-type define-syntax
-     define-values do guard if include include-ci lambda let let*
-     let*-values let-syntax let-values letrec letrec* letrec-syntax or parameterize quasiquote quote
-     set! syntax-error unless unquote unquote-splicing when
-     * + - / < <= = > >= abs append apply assoc assq assv binary-port? boolean=? boolean? bytevector
-     bytevector-append bytevector-copy bytevector-copy!
-     bytevector-length bytevector-u8-ref bytevector-u8-set! bytevector? caar cadr
-     call-with-current-continuation call-with-port call-with-values call/cc car
-     cdar cddr cdr ceiling char->integer char-ready? char<=? char<? char=? char>=? char>? char?
-     close-input-port close-output-port close-port complex? cons
-     current-error-port current-input-port current-output-port denominator dynamic-wind eof-object
-     eof-object? eq? equal? eqv? error error-object-irritants
-     error-object-message error-object? even? exact exact-integer-sqrt exact-integer? exact? expt
-     features file-error? floor floor-quotient floor-remainder
-     floor/ flush-output-port for-each gcd get-output-bytevector get-output-string inexact inexact?
-     input-port-open? input-port? integer->char integer? lcm
-     length list list->string list->vector list-copy list-ref list-set! list-tail list?
-     make-bytevector make-list make-parameter make-string make-vector map
-     max member memq memv min modulo negative? newline not null? number->string number? numerator
-     odd? open-input-bytevector open-input-string
-     open-output-bytevector open-output-string output-port-open? output-port? pair? peek-char
-     peek-u8 port? positive? procedure? quotient raise
-     raise-continuable rational? rationalize read-bytevector read-bytevector! read-char read-error?
-     read-line read-string read-u8 real? remainder reverse
-     round set-car! set-cdr! square string string->list string->number string->symbol string->utf8
-     string->vector string-append string-copy string-copy!
-     string-fill! string-for-each string-length string-map string-ref string-set! string<=? string<?
-     string=? string>=? string>? string? substring
-     symbol->string symbol=? symbol? textual-port? truncate truncate-quotient truncate-remainder
-     truncate/ u8-ready? utf8->string values vector
-     vector->list vector->string vector-append vector-copy vector-copy! vector-fill! vector-for-each
-     vector-length vector-map vector-ref vector-set! vector?
-     with-exception-handler write-bytevector write-char write-string write-u8 zero?)
-    ((scheme case-lambda) case-lambda)
-    ((scheme char) char-alphabetic? char-ci<=? char-ci<? char-ci=? char-ci>=? char-ci>?
-     char-downcase char-foldcase char-lower-case? char-numeric? char-upcase
-     char-upper-case? char-whitespace? digit-value string-ci<=? string-ci<? string-ci=? string-ci>=?
-     string-ci>? string-downcase string-foldcase string-upcase)
-    ((scheme complex) angle imag-part magnitude make-polar make-rectangular real-part)
-    ((scheme cxr) caaar caadr cadar caddr cdaar cdadr cddar cdddr caaaar caaadr caadar caaddr cadaar
-     cadadr caddar cadddr cdaaar cdaadr cdadar cdaddr cddaar
-     cddadr cdddar cddddr)
-    ((scheme eval) environment eval)
-    ((scheme file) call-with-input-file call-with-output-file delete-file file-exists?
-     open-binary-input-file open-binary-output-file open-input-file
-     open-output-file with-input-from-file with-output-to-file)
-    ((scheme inexact) acos asin atan cos exp finite? infinite? log nan? sin sqrt tan)
-    ((scheme lazy) delay delay-force force make-promise promise?)
-    ((scheme process-context) command-line emergency-exit exit get-environment-variable
-     get-environment-variables)
-    ((scheme read) read) ((scheme time) current-jiffy current-second jiffies-per-second)
-    ((scheme write) display write write-shared write-simple)
-    ((srfi 151) bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift)
-    ((patina typed) : define-type believe ann trust assert typed)))
+(define standard-libraries              ; and what else is known without a file
+  (cons '((srfi 151) bitwise-and bitwise-ior bitwise-xor bitwise-not arithmetic-shift)
+        (map (lambda (l) (if (equal? (car l) '(patina typed)) (append l '(typed)) l))
+             standard-names)))
+(define (home-of x)                     ; of a standard name: the library that has it
+  (let ((l (find? (lambda (l) (memq x (cdr l))) standard-libraries))) (and l (car l))))
 
 ;; exports: ((name . entry) ...)
 (define-record-type library
@@ -104,14 +55,10 @@
     (let ((names (append-map (lambda (set) (or (import set) '())) sets)))
       (with-names (append names built-in-types) facts))))
 
-(define (home-of x)                     ; of a standard name: the library that has it
-  (let ((l (find? (lambda (l) (memq x (cdr l))) standard-libraries))) (and l (car l))))
-
-(define (why-not x)
-  (let ((home (and (symbol? x) (home-of x))))
-    (if home (list x "comes from" home "and that is not imported here")
-        (list "I know no type for" (vector x)
-              "- if it comes from a library that nobody has checked, say its type with believe"))))
+(define (hint-in-a-file x)
+  (let ((home (home-of x)))
+    (if home (list "-" home "is not imported here")
+        '("- if it comes from a library that nobody has checked, say its type with believe"))))
 
 ;;; Files.  A program is a file with imports and forms; a file may also have libraries, and nothing
 ;;; else.
@@ -238,7 +185,7 @@
     (or (and (assoc name standard-libraries) #t)
         (any? (lambda (l) (equal? name (library-name l))) checked)
         (error "cond-expand asks for a library that I do not know" name)))
-  (set! why-no-type why-not)
+  (parameterize ((hint-for hint-in-a-file))
   (let next ((forms (read-source file)) (imports '()) (program '()) (fine? #t))
     (cond ((null? forms) (if (and (null? imports) (null? program)) fine?
                              (and (check #f imports '() (reverse program)) fine?)))
@@ -249,4 +196,4 @@
            (next (cdr forms) (append imports (cdar forms)) program fine?))
           ((and (pair? (car forms)) (eq? (caar forms) 'include))
            (next (append (included (cdar forms)) (cdr forms)) imports program fine?))
-          (else (next (cdr forms) imports (cons (car forms) program) fine?)))))
+          (else (next (cdr forms) imports (cons (car forms) program) fine?))))))

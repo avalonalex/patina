@@ -41,7 +41,7 @@
           (lambda (sc) (type-it (third e) sc want))
           (lambda (sc) (if (null? (cdddr e)) (void-result e sc want) (type-it (fourth e) sc want)))
           sc))
-(define (cdddr l) (cdr (cddr l)))
+
 (define (type-when e sc want)
   (branch (type-it (second e) sc #f) (lambda (sc) (sequence (cddr e) sc want))
           (lambda (sc) (void-result e sc want)) sc))
@@ -309,6 +309,7 @@
                  (lambda (name) (wrong e (list "I cannot tell whether there is a library" name))))))
     (if (null? forms) (void-result e sc want) (sequence forms sc want))))
 (define (type-form e sc want)           ; (typed form ...) inside a file that is checked
-  (if (null? (cdr e)) (void-result e sc want) (sequence (cdr e) sc want)))
+  (let ((forms (without-exports (cdr e))))
+    (if (null? forms) (void-result e sc want) (sequence forms sc want))))
 (define (type-unknown e sc want) (wrong e "I do not know this form"))
 (define (type-definition e sc want) (wrong e "a definition cannot stand here"))

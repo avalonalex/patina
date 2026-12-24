@@ -97,8 +97,8 @@
 ;; ((key . round) ...); instead of a round, a procedure to call if it is called again
 (define active '())
 ;; the object that every round gives, if it is older than the loop; or #f
-(define-record-type round
-  (make-round* ids types facts out out-id out-facts changed? number same) round?
+(define-record-type one-round
+  (make-round* ids types facts out out-id out-facts changed? number same) one-round?
   (ids round-ids) (types round-types set-round-types!) (facts round-facts set-round-facts!)
   (out round-out set-round-out!) (out-id round-out-id)
   (out-facts round-out-facts set-round-out-facts!)          ; the type of the result, facts about it

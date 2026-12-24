@@ -3,7 +3,7 @@ files/use-shapes.scm:5:25: in (* 2 x)
    x is "three" and has to be Number
    this is what it does for (double "three")
 files/use-shapes.scm:9:11: in (sqrt 2)
-   sqrt comes from (scheme inexact) and that is not imported here
+   I know no type for sqrt - (scheme inexact) is not imported here
 files/use-shapes.scm:10:16: in (area '(circle 1))
    '(circle 1) is (List 'circle Integer) and has to be Shape
 files/use-shapes.scm: refused, 3 complaints; 1 read where it is called; 1 not read

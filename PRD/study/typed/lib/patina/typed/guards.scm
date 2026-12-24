@@ -5,25 +5,49 @@
 ;;; type, as far as that can be seen without a call.  (wrap v env) is what to pass on; wrap is #f
 ;;; where that is v itself.  Conditions mention variables, and env has their values: ((number .
 ;;; value) ...).
-(define run-time-names '())  ; procedures that give ((name . value) ...) for the names of typed code
-(define (know-names! names) (set! run-time-names (cons names run-time-names)))
-(define (run-time-value x)
-  (let ((b (or (any? (lambda (names) (assq x (names))) run-time-names) (assq x steady-values)
-               (assq x path-values))))
-    (if b (cdr b) (error "typed: this has no value at the border" x))))
+;; Values, by the numbers that things have in types: for a variable and a procedure its value; for a
+;; record type ((name . value) ...), where its test and its readers can be found.
+(define numbered-values '())
+(define (run-time-value o)              ; a standard procedure has its name instead of a number
+  (let ((b (or (assv o numbered-values) (assq o steady-values) (assq o path-values))))
+    (if b (cdr b) (error "typed: this has no value at the border" (spelling o)))))
+(define (record-value type name)
+  (let ((b (assq name (run-time-value type))))
+    (if b (cdr b) (error "typed: this has no value at the border" name))))
+(define (remember! names+values)        ; of what has just been defined, as it was checked
+  (let ((sc (car running)))
+    (set! running (cdr running))
+    (for-each
+      (lambda (n)
+        (let* ((x (car n)) (v (cdr n)) (b (assq x (scope-names sc))) (kind (and b (second b))))
+          (define (number! o v)
+            (if (integer? o) (set! numbered-values (cons (cons o v) numbered-values))))
+          (case kind
+            ((procedure) (number! (cdddr b) v)) ((variable) (number! (cddr b) v))
+            ((result) (number! (result-object (cddr b)) v))
+            ((type) (if (tagged? (fourth b) 'rec) (number! (second (fourth b)) names+values))))
+          (if (memq kind '(procedure variable result type))
+              (set! known (cons (list v x (cdr b) sc) known)))))
+      names+values)))
 
-(define (guard-exports names vs)        ; the values to export
-  (apply values
-    (map (lambda (x v)
-           (let* ((b (lookup x program))
-                  (t (case (car b) ((procedure) (second b))
-                       ((variable) (type-of-object (cdr b) program))
-                       ((result) (result-type (cdr b)))
-                       (else (error "typed: this is assigned somewhere, so it cannot be exported"
-                                    x)))))
-             (if (tagged? t 'lam) (error "typed: this is exported, so it needs a type line" x))
-             (pass (guard-for t #f) v '() x)))
-         names vs)))
+(define (guard-exports names vs names+values)      ; the values to export
+  (let ((sc (car running)))
+    (define (guarded x v)
+      (let ((b (or (lookup x sc) (error "typed: this is exported and not defined here" x))))
+        (define (guard t)
+          (if (or (tagged? t 'lam) (and (tagged? t 'both) (tagged? (second t) 'lam)))
+              (error "typed: this is exported, so it needs a type line" x))
+          (pass (guard-for t #f) v '() x))
+        (case (car b)
+          ((procedure) (guard (second b))) ((variable) (guard (type-of-object (cdr b) sc)))
+          ((result) (guard (result-type (cdr b)))) ((type) v)
+          ((assigned)
+           (error "typed: this is assigned somewhere, so it cannot be exported" x))
+          (else (error "typed: this cannot be exported" x)))))
+    (remember! names+values)
+    (let ((vs (map guarded names vs)))
+      (for-each (lambda (x v) (set! known (cons (list v x (lookup x sc) sc) known))) names vs)
+      (apply values vs))))
 (define (pass g v env who) (if (cdr g) ((cdr g) v env who) v))
 (define (words . parts)                 ; a message, as a string
   (let ((p (open-output-string)))
@@ -79,7 +103,8 @@
                         (lambda (whole) (lambda (v env who) (pass (whole) v env who))))
                  (lambda () (go (unfold t))))))
       ((rec)                   ; that its fields fit its type was seen to when it was made; but with
-       (let ((is? (if (record-test (second t)) (run-time-value (strip (record-test (second t))))
+       (let ((is? (if (record-test (second t))
+                      (record-value (second t) (strip (record-test (second t))))
                       ;; parameters there are other types than this
                       (refuse "this record type has no test"))))
          (if (null? (cddr t)) (test is?)
@@ -111,7 +136,7 @@
   (define (field t type as-written reader)       ; a guard for the record, that looks at one field
     (cond ((equal? type as-written) (cons always #f))      ; it does not depend on the parameters
           ((not reader) (refuse "nothing reads one of its fields"))
-          (else (let ((g (go type)) (read (run-time-value reader)))
+          (else (let ((g (go type)) (read (record-value (second t) reader)))
                   (if (cdr g) (refuse "a record cannot be shared and have its fields wrapped"))
                   (cons (lambda (v env) ((car g) (read v) env)) #f)))))
   (define (carries? t path)             ; can there be a procedure in it?
@@ -203,13 +228,13 @@
     ((ge) (>= (value-at (second f) env) 0)) ((zero) (= (value-at (second f) env) 0))
     ((is) ((car (guard-for (third f) #t)) (value-at (second f) env) env))
     ((isnt) (not (true? (cons 'is (cdr f)) env)))
-    ((holds) (and (apply (run-time-value (if (symbol? (second f)) (second f) (spelling (second f))))
+    ((holds) (and (apply (run-time-value (second f))
                          (map (lambda (o) (value-at o env)) (cddr f)))
                   #t))
     (else (not (true? (cons 'holds (cdr f)) env)))))
 (define (value-at o env)
   (define (at o) (value-at o env))
-  (cond ((integer? o) (let ((b (assv o env))) (if b (cdr b) (run-time-value (spelling o)))))
+  (cond ((integer? o) (let ((b (assv o env))) (if b (cdr b) (run-time-value o))))
         ((sum? o) (fold (lambda (t n) (+ n (* (cdr t) (at (car t))))) (constant-of o) (terms-of o)))
         (else
          (case (car o)
@@ -219,4 +244,4 @@
            ((string-length) (string-length (at (second o))))
            ((bytevector-length) (bytevector-length (at (second o))))
            ((times) (apply * (map at (cdr o))))
-           (else ((run-time-value (spelling (fourth o))) (at (third o))))))))
+           (else ((run-time-value (fourth o)) (at (third o))))))))

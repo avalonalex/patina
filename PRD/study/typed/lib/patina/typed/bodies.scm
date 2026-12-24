@@ -55,8 +55,10 @@
                            (list 'procedure (car (second f)) (cons (cdr (second f)) (cddr f)))
                            (value-item (second f) (third f) f sc))))
                 (else (item (list 'expression f))))))))
-(define (without-exports forms)
-  (if (and (pair? forms) (pair? (car forms)) (eq? 'export (strip (caar forms)))) (cdr forms) forms))
+(define (without-exports forms)         ; and without (use ...), because in a file that is known
+  (if (and (pair? forms) (pair? (car forms)) (memq (strip (caar forms)) '(export use)))
+      (without-exports (cdr forms))
+      forms))
 (define (value-item x e f sc)
   (cond ((and (pair? e) (is-form? (car e) type-lambda sc)) (list 'procedure x (cdr e)))
         ((and (pair? e) (is-form? (car e) type-case-lambda sc)) (cons 'procedure (cons x (cdr e))))
