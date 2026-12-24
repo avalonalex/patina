@@ -1,0 +1,893 @@
+;;; The kernel.  Everything that must be right for a theorem to be believed.
+
+;; Lean marks its kernel's messages in the same way.
+(define (refuse message . irritants)
+  (apply error (string-append "(kernel) " message) irritants))
+
+;;;; Universe levels
+;;; A level denotes a natural number that depends on the level parameters.
+
+(define-record-type <level>
+  (make-level kind a b)
+  level?
+  (kind level-kind) (a level-a) (b level-b))
+
+(define level-zero (make-level 'zero #f #f))
+(define (level-succ a) (make-level 'succ a #f))
+(define (level-param name) (make-level 'param name #f))
+(define (level-max a b) (if (eq? a b) a (make-level 'max a b)))
+(define (level-imax a b)
+  (case (level-kind b)
+    ((zero) level-zero)
+    ((succ) (level-max a b))
+    (else (if (eq? a b) a (make-level 'imax a b)))))
+
+;; The same tree, not merely the same number.
+(define (level-same? a b)
+  (or (eq? a b)
+      (and (eq? (level-kind a) (level-kind b))
+           (case (level-kind a)
+             ((zero) #t)
+             ((param) (eq? (level-a a) (level-a b)))
+             ((succ) (level-same? (level-a a) (level-a b)))
+             (else (and (level-same? (level-a a) (level-a b))
+                        (level-same? (level-b a) (level-b b))))))))
+
+(define (level-parameters l found)
+  (case (level-kind l)
+    ((zero) found)
+    ((param) (if (memq (level-a l) found) found (cons (level-a l) found)))
+    ((succ) (level-parameters (level-a l) found))
+    (else (level-parameters (level-a l) (level-parameters (level-b l) found)))))
+
+;; With each parameter known to be zero (it is in `zeros`) or positive, `imax`
+;; can be decided, and a level is the maximum of a constant and of terms
+;; `parameter + offset`.  Answer that: (constant (parameter . offset) ...).
+(define (level-normal l zeros)
+  (case (level-kind l)
+    ((zero) '(0))
+    ((param) (if (memq (level-a l) zeros) '(0) (list 0 (cons (level-a l) 0))))
+    ((succ)
+     (let ((n (level-normal (level-a l) zeros)))
+       (cons (+ 1 (car n))
+             (map (lambda (t) (cons (car t) (+ 1 (cdr t)))) (cdr n)))))
+    ((max) (normal-max (level-normal (level-a l) zeros)
+                       (level-normal (level-b l) zeros)))
+    ((imax)
+     (let ((b (level-normal (level-b l) zeros)))
+       (if (equal? b '(0))
+           b
+           (normal-max (level-normal (level-a l) zeros) b))))))
+
+(define (normal-max m n)
+  (let loop ((ts (cdr m)) (acc (cdr n)))
+    (if (null? ts)
+        (cons (max (car m) (car n)) acc)
+        (let ((old (assq (caar ts) acc)))
+          (loop (cdr ts)
+                (cond ((not old) (cons (car ts) acc))
+                      ((>= (cdr old) (cdar ts)) acc)
+                      (else (cons (car ts)
+                                  (let remove ((a acc))
+                                    (if (eq? (car a) old)
+                                        (cdr a)
+                                        (cons (car a) (remove (cdr a)))))))))))))
+
+;; m <= n for every positive value of the parameters.
+(define (normal<=? m n)
+  (and (or (<= (car m) (car n))
+           (let any ((ts (cdr n)))
+             (and (pair? ts)
+                  (or (<= (car m) (+ 1 (cdar ts))) (any (cdr ts))))))
+       (let every ((ts (cdr m)))
+         (or (null? ts)
+             (let ((t (assq (caar ts) (cdr n))))
+               (and t (<= (cdar ts) (cdr t)) (every (cdr ts))))))))
+
+;; Is a <= b whatever the parameters are?  Try each choice of which are zero.
+(define (level<=? a b)
+  (or (level-same? a b)
+      (let split ((ps (level-parameters a (level-parameters b '()))) (zeros '()))
+        (if (null? ps)
+            (normal<=? (level-normal a zeros) (level-normal b zeros))
+            (and (split (cdr ps) (cons (car ps) zeros))
+                 (split (cdr ps) zeros))))))
+
+(define (level=? a b)
+  (or (level-same? a b) (and (level<=? a b) (level<=? b a))))
+
+(define (level-never-zero? l) (level<=? (level-succ level-zero) l))
+
+(define (level-substitute l params values)
+  (let walk ((l l))
+    (case (level-kind l)
+      ((zero) l)
+      ((param)
+       (let loop ((ps params) (vs values))
+         (cond ((null? ps) l)
+               ((eq? (car ps) (level-a l)) (car vs))
+               (else (loop (cdr ps) (cdr vs))))))
+      ((succ) (level-succ (walk (level-a l))))
+      ((max) (level-max (walk (level-a l)) (walk (level-b l))))
+      (else (level-imax (walk (level-a l)) (walk (level-b l)))))))
+
+;;;; Terms
+;;; One record type for all eight kinds.  `range` is one more than the largest
+;;; bound-variable index that points outside the term, so 0 means there is
+;;; none.  `flags` is 1 if a free variable occurs, 2 if a level parameter
+;;; does, 3 for both.  They let a walk stop early.
+
+(define-record-type <term>
+  (make-term kind range flags a b c d)
+  term?
+  (kind term-kind) (range term-range) (flags term-flags)
+  (a term-a) (b term-b) (c term-c) (d term-d))
+
+(define (kind? k) (lambda (t) (eq? (term-kind t) k)))
+(define bvar? (kind? 'bvar))
+(define fvar? (kind? 'fvar))
+(define sort? (kind? 'sort))
+(define const? (kind? 'const))
+(define app? (kind? 'app))
+(define lam? (kind? 'lam))
+(define pi? (kind? 'pi))
+(define let? (kind? 'let))
+
+(define bvar-index term-a)
+(define fvar-id term-a)
+(define fvar-name term-b)
+(define fvar-type term-c)
+(define sort-level term-a)
+(define const-name term-a)
+(define const-levels term-b)
+(define app-fn term-a)
+(define app-arg term-b)
+(define binder-type term-a)
+(define binder-body term-b)
+(define binder-name term-c)
+(define binder-info term-d)
+(define let-type term-a)
+(define let-body term-b)
+(define let-name term-c)
+(define let-value term-d)
+
+(define (flags-or a b)
+  (cond ((= a b) a) ((= a 0) b) ((= b 0) a) (else 3)))
+
+(define (level-flags l) (if (null? (level-parameters l '())) 0 2))
+
+(define (mk-bvar i) (make-term 'bvar (+ i 1) 0 i #f #f #f))
+(define (mk-sort l) (make-term 'sort 0 (level-flags l) l #f #f #f))
+(define (mk-const name levels)
+  (make-term 'const 0
+             (let loop ((ls levels) (f 0))
+               (if (null? ls) f (loop (cdr ls) (flags-or f (level-flags (car ls))))))
+             name levels #f #f))
+(define (mk-app f a)
+  (make-term 'app (max (term-range f) (term-range a))
+             (flags-or (term-flags f) (term-flags a)) f a #f #f))
+(define (binder kind name type body info)
+  (make-term kind (max (term-range type) (- (term-range body) 1))
+             (flags-or (term-flags type) (term-flags body)) type body name info))
+(define (mk-lam name type body info) (binder 'lam name type body info))
+(define (mk-pi name type body info) (binder 'pi name type body info))
+(define (mk-let name type value body)
+  (make-term 'let
+             (max (term-range type) (term-range value) (- (term-range body) 1))
+             (flags-or (term-flags type)
+                       (flags-or (term-flags value) (term-flags body)))
+             type body name value))
+
+;; Does t mention a free variable or a level parameter?
+(define (term-open? t) (> (term-flags t) 0))
+
+(define next-id 0)
+;; info is what a binder made from the variable will say: explicit or implicit.
+;; The kernel never looks at it; it is for the reader and the elaborator.
+(define (fresh-fvar name type . info)
+  (set! next-id (+ next-id 1))
+  (make-term 'fvar 0 (if (< (term-flags type) 2) 1 3) next-id name type
+             (if (pair? info) (car info) 'explicit)))
+(define fvar-info term-d)
+(define (implicit v)
+  (make-term 'fvar 0 (term-flags v) (fvar-id v) (fvar-name v) (fvar-type v) 'implicit))
+
+(define (apply-term f args)
+  (if (null? args) f (apply-term (mk-app f (car args)) (cdr args))))
+(define (term-head t) (if (app? t) (term-head (app-fn t)) t))
+(define (term-args t)
+  (let loop ((t t) (args '()))
+    (if (app? t) (loop (app-fn t) (cons (app-arg t) args)) args)))
+
+;; Rebuild t with f applied to its immediate parts.  f takes a part and how
+;; many binders it is under.
+(define (map-parts t depth f)
+  (case (term-kind t)
+    ((app) (mk-app (f (app-fn t) depth) (f (app-arg t) depth)))
+    ((lam pi)
+     (binder (term-kind t) (binder-name t)
+             (f (binder-type t) depth) (f (binder-body t) (+ depth 1))
+             (binder-info t)))
+    ((let) (mk-let (let-name t) (f (let-type t) depth) (f (let-value t) depth)
+                   (f (let-body t) (+ depth 1))))
+    (else t)))
+
+;; Put vals for the outermost loose bound variables of t: index 0 gets the
+;; first.  vals have no loose variables themselves, so nothing needs shifting.
+(define (instantiate* t vals)
+  (if (null? vals)
+      t
+      (let ((n (length vals)))
+        (let walk ((t t) (depth 0))
+          (cond ((<= (term-range t) depth) t)
+                ((bvar? t)
+                 (let ((i (- (bvar-index t) depth)))
+                   (if (< i n) (list-ref vals i) (mk-bvar (- (bvar-index t) n)))))
+                (else (map-parts t depth walk)))))))
+(define (instantiate t val) (instantiate* t (list val)))
+
+;; The reverse: turn free variables into bound ones; the first of fvars gets
+;; the largest index, as the outermost binder would.
+(define (abstract* t fvars)
+  (if (null? fvars)
+      t
+      (let ((n (length fvars)))
+        (let walk ((t t) (depth 0))
+          (cond ((even? (term-flags t)) t)
+                ((fvar? t)
+                 (let loop ((vs fvars) (i (- n 1)))
+                   (cond ((null? vs) t)
+                         ((eqv? (fvar-id (car vs)) (fvar-id t)) (mk-bvar (+ i depth)))
+                         (else (loop (cdr vs) (- i 1))))))
+                (else (map-parts t depth walk)))))))
+(define (abstract t fvar) (abstract* t (list fvar)))
+
+(define (over kind)
+  (lambda (fvars body)
+    (let loop ((vs (reverse fvars)) (body (abstract* body fvars)))
+      (if (null? vs)
+          body
+          (loop (cdr vs)
+                (binder kind (fvar-name (car vs))
+                        (abstract* (fvar-type (car vs)) (reverse (cdr vs)))
+                        body (fvar-info (car vs))))))))
+(define lam-over (over 'lam))
+(define pi-over (over 'pi))
+
+(define (instantiate-level-params t params levels)
+  (if (null? params)
+      t
+      (let walk ((t t) (depth 0))
+        (cond ((< (term-flags t) 2) t)
+              ((sort? t) (mk-sort (level-substitute (sort-level t) params levels)))
+              ((const? t)
+               (mk-const (const-name t)
+                         (map (lambda (l) (level-substitute l params levels))
+                              (const-levels t))))
+              ((fvar? t) t)
+              (else (map-parts t depth walk))))))
+
+;;;; Environments
+
+(define-record-type <declaration>
+  (make-declaration kind name params type value height data)
+  declaration?
+  (kind declaration-kind) (name declaration-name) (params declaration-params)
+  (type declaration-type) (value declaration-value) (height declaration-height)
+  (data declaration-data))
+
+(define-record-type <inductive-info>
+  (make-inductive-info nparams nindices constructors recursor)
+  inductive-info?
+  (nparams inductive-nparams) (nindices inductive-nindices)
+  (constructors inductive-constructors) (recursor inductive-recursor))
+(define-record-type <constructor-info>
+  (make-constructor-info inductive index nparams nfields)
+  constructor-info?
+  (inductive constructor-inductive) (index constructor-index)
+  (nparams constructor-nparams) (nfields constructor-nfields))
+;; rules: (constructor . function) for each constructor, or none if the recursor
+;; only proves things.  proofs?: may what it takes apart be a proof?
+(define-record-type <recursor-info>
+  (make-recursor-info inductive nparams nminors nindices rules k? proofs?)
+  recursor-info?
+  (inductive recursor-inductive) (nparams recursor-nparams)
+  (nminors recursor-nminors) (nindices recursor-nindices)
+  (rules recursor-rules) (k? recursor-k?) (proofs? recursor-proofs?))
+(define (recursor-nmotives r) 1)
+
+;; log: a box holding all declarations, newest first.  `pending` holds those of
+;; an inductive type that is still being checked; they reach the table only when
+;; all of it has passed.
+(define-record-type <environment>
+  (%make-environment table log pending)
+  environment?
+  (table environment-table) (log environment-log) (pending environment-pending))
+(define (make-environment) (%make-environment (make-hash-table eq?) (list '()) '()))
+
+(define (environment-ref env name)
+  (let ((p (and (pair? (environment-pending env))
+                (assq name (environment-pending env)))))
+    (if p (cdr p) (hash-table-ref/default (environment-table env) name #f))))
+(define (environment-declarations env) (reverse (car (environment-log env))))
+
+(define (with-pending env ds)
+  (%make-environment (environment-table env) (environment-log env)
+                     (append (map (lambda (d) (cons (declaration-name d) d)) ds)
+                             (environment-pending env))))
+(define (commit! env ds)
+  (for-each (lambda (d)
+              (hash-table-set! (environment-table env) (declaration-name d) d)
+              (set-car! (environment-log env) (cons d (car (environment-log env)))))
+            ds))
+
+;;;; Computation
+
+(define (beta f args)
+  (let loop ((f f) (args args) (vals '()))
+    (if (and (lam? f) (pair? args))
+        (loop (binder-body f) (cdr args) (cons (car args) vals))
+        (apply-term (instantiate* f vals) args))))
+
+;; Only definitions unfold.  What a theorem says matters, not how it was proved.
+(define (constant-value env head)
+  (let ((d (environment-ref env (const-name head))))
+    (and d (eq? (declaration-kind d) 'definition)
+         (instantiate-level-params (declaration-value d) (declaration-params d)
+                                   (const-levels head)))))
+
+;; Everything but unfolding definitions.
+(define (whnf-core env t)
+  (case (term-kind t)
+    ((app)
+     (let ((head (term-head t)))
+       (case (term-kind head)
+         ((lam) (whnf-core env (beta head (term-args t))))
+         ((let) (whnf-core env (apply-term (whnf-core env head) (term-args t))))
+         ((const)
+          (let ((r (reduce-constant env head t)))
+            (if r (whnf-core env r) t)))
+         (else t))))
+    ((let) (whnf-core env (instantiate (let-body t) (let-value t))))
+    (else t)))
+
+(define (unfold env t)
+  (let ((head (term-head t)))
+    (and (const? head)
+         (let ((v (constant-value env head)))
+           (and v (beta v (term-args t)))))))
+
+(define (whnf env t)
+  (let* ((t (whnf-core env t)) (u (unfold env t)))
+    (if u (whnf env u) t)))
+
+(define (reduce-constant env head t)
+  (let ((d (environment-ref env (const-name head))))
+    (and d
+         (case (declaration-kind d)
+           ((recursor) (reduce-recursor env d head (term-args t)))
+           ((quotient) (reduce-quotient env d (term-args t)))
+           (else #f)))))
+
+(define (list-prefix l n)
+  (if (= n 0) '() (cons (car l) (list-prefix (cdr l) (- n 1)))))
+
+(define (reduce-recursor env d head args)
+  (let* ((r (declaration-data d))
+         (first-index (+ (recursor-nparams r) 1 (recursor-nminors r)))
+         (at (+ first-index (recursor-nindices r))))
+    (and (> (length args) at)
+         (let* ((major (list-ref args at))
+                (major (cond ((and (recursor-k? r) (nullary-constructor env r major)))
+                             ((and (recursor-proofs? r) (proof? env major)) major)
+                             (else (whnf env major))))
+                (c (term-head major))
+                (rule (and (const? c) (assq (const-name c) (recursor-rules r)))))
+           (and rule
+                (let* ((fields (list-tail (term-args major) (recursor-nparams r)))
+                       (rhs (instantiate-level-params (cdr rule) (declaration-params d)
+                                                      (const-levels head))))
+                  (beta rhs (append (list-prefix args first-index) fields
+                                    (list-tail args (+ at 1))))))))))
+
+;; "K": an inductive proposition with one constructor and no fields, such as
+;; equality, computes on any proof whose type fits that constructor.
+(define (nullary-constructor env r major)
+  (let* ((type (whnf env (infer env major #f))) (head (term-head type)))
+    (and (const? head)
+         (eq? (const-name head) (recursor-inductive r))
+         (let ((c (apply-term (mk-const (caar (recursor-rules r)) (const-levels head))
+                              (list-prefix (term-args type) (recursor-nparams r)))))
+           (and (def-eq? env (infer env c #f) type) c)))))
+
+;; quot.lift A r B f h (quot.mk A r a) = f a;  quot.ind likewise.
+(define (reduce-quotient env d args)
+  (let ((position (case (declaration-name d) ((Quot.lift) 5) ((Quot.ind) 4) (else #f))))
+    (and position (> (length args) position)
+         (let* ((q (whnf env (list-ref args position))) (c (term-head q)))
+           (and (const? c) (eq? (const-name c) 'Quot.mk) (= 3 (length (term-args q)))
+                (apply-term (list-ref args 3)
+                            (cons (list-ref (term-args q) 2)
+                                  (list-tail args (+ position 1)))))))))
+
+;;;; Typing
+;;; With check? the term is not trusted and every part is checked.  Without it
+;;; the term is known to have a type, and the shortest way to it is taken.
+
+(define (infer env t check?)
+  (case (term-kind t)
+    ((fvar) (fvar-type t))
+    ((sort) (mk-sort (level-succ (sort-level t))))
+    ((const)
+     (let ((d (environment-ref env (const-name t))))
+       (if (not d) (refuse "unknown constant" (const-name t)))
+       (if (not (= (length (const-levels t)) (length (declaration-params d))))
+           (refuse "wrong number of universe levels" (const-name t)))
+       (instantiate-level-params (declaration-type d) (declaration-params d)
+                                 (const-levels t))))
+    ((app) (infer-app env t check?))
+    ((lam)
+     (if check? (infer-sort env (binder-type t) #t))
+     (let* ((x (fresh-fvar (binder-name t) (binder-type t)))
+            (body (infer env (instantiate (binder-body t) x) check?)))
+       (mk-pi (binder-name t) (binder-type t) (abstract body x) (binder-info t))))
+    ((pi)
+     (let* ((l1 (infer-sort env (binder-type t) check?))
+            (x (fresh-fvar (binder-name t) (binder-type t)))
+            (l2 (infer-sort env (instantiate (binder-body t) x) check?)))
+       (mk-sort (level-imax l1 l2))))
+    ((let)
+     (if check?
+         (begin (infer-sort env (let-type t) #t)
+                (check env (let-value t) (let-type t))))
+     (infer env (instantiate (let-body t) (let-value t)) check?))
+    (else (refuse "loose bound variable" t))))
+
+(define (infer-app env t check?)
+  (let loop ((type (infer env (term-head t) check?)) (args (term-args t)) (vals '()))
+    (cond ((null? args) (instantiate* type vals))
+          ((pi? type)
+           (if check? (check env (car args) (instantiate* (binder-type type) vals)))
+           (loop (binder-body type) (cdr args) (cons (car args) vals)))
+          (else
+           (let ((type (whnf env (instantiate* type vals))))
+             (if (pi? type)
+                 (loop type args '())
+                 (refuse "applied, but not a function" t type)))))))
+
+(define (infer-sort env t check?)
+  (let ((s (whnf env (infer env t check?))))
+    (if (sort? s) (sort-level s) (refuse "not a type" t s))))
+
+(define (check env t type)
+  (let ((found (infer env t #t)))
+    (if (not (def-eq? env found type))
+        (refuse "type mismatch:" t "has type" found "but is expected to have type" type))))
+
+;; Is this type a proposition?  Something that is no type at all is an error,
+;; not a no: Lean's kernel once answered no, and that proved False.
+(define (prop? env type) (level=? (infer-sort env type #f) level-zero))
+(define (proof? env t) (prop? env (infer env t #f)))
+
+;;;; Definitional equality
+
+;; Same shape?  Two proofs of one thing?  If neither, compute, but unfold
+;; definitions one at a time and only when nothing else helps.
+(define (def-eq? env a b)
+  (let ((quick (quick-eq env a b)))
+    (cond ((boolean? quick) quick)
+          ((proof-eq env a b) => (lambda (r) (eq? r 'yes)))
+          (else (def-eq-again env a b)))))
+
+;; #t, #f, or 'unknown when the two must be computed further.
+(define (quick-eq env a b)
+  (cond ((eq? a b) #t)
+        ((not (eq? (term-kind a) (term-kind b))) 'unknown)
+        (else
+         (case (term-kind a)
+           ((sort) (level=? (sort-level a) (sort-level b)))
+           ((fvar) (if (eqv? (fvar-id a) (fvar-id b)) #t 'unknown))
+           ((const) (if (same-constant? a b) #t 'unknown))
+           ((lam pi) (binders-eq? env a b))
+           (else 'unknown)))))
+
+(define (same-constant? a b)
+  (and (eq? (const-name a) (const-name b))
+       (let loop ((x (const-levels a)) (y (const-levels b)))
+         (or (null? x) (and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))))))
+
+(define (binders-eq? env a b)
+  (and (def-eq? env (binder-type a) (binder-type b))
+       (let ((x (fresh-fvar (binder-name a) (binder-type a))))
+         (def-eq? env (instantiate (binder-body a) x)
+                  (instantiate (binder-body b) x)))))
+
+;; Two proofs of one proposition are equal.  #f: these are not proofs.
+(define (proof-eq env a b)
+  (let ((type (infer env a #f)))
+    (and (prop? env type)
+         (if (def-eq? env type (infer env b #f)) 'yes 'no))))
+
+(define (delta-height env t)
+  (let* ((head (term-head t))
+         (d (and (const? head) (environment-ref env (const-name head)))))
+    (and d (eq? (declaration-kind d) 'definition) (declaration-height d))))
+
+(define (lazy-delta env a b)
+  (let ((ha (delta-height env a)) (hb (delta-height env b)))
+    (cond ((and (not ha) (not hb)) (stuck-eq? env a b))
+          ((or (not hb) (and ha (> ha hb))) (def-eq-again env (unfold env a) b))
+          ((or (not ha) (< ha hb)) (def-eq-again env a (unfold env b)))
+          ((and (app? a) (app? b) (same-spine? env a b)) #t)
+          (else (def-eq-again env (unfold env a) (unfold env b))))))
+
+(define (def-eq-again env a b)
+  (let* ((a (whnf-core env a)) (b (whnf-core env b)) (quick (quick-eq env a b)))
+    (if (boolean? quick) quick (lazy-delta env a b))))
+
+(define (same-spine? env a b)
+  (let ((f (term-head a)) (g (term-head b)))
+    (and (eq? (term-kind f) (term-kind g))
+         (case (term-kind f)
+           ((const) (same-constant? f g))
+           ((fvar) (eqv? (fvar-id f) (fvar-id g)))
+           (else #f))
+         (let loop ((x (term-args a)) (y (term-args b)))
+           (cond ((null? x) (null? y))
+                 ((null? y) #f)
+                 (else (and (def-eq? env (car x) (car y)) (loop (cdr x) (cdr y)))))))))
+
+;; Neither side computes.
+(define (stuck-eq? env a b)
+  (or (same-spine? env a b)
+      (eta-eq? env a b)
+      (eta-eq? env b a)))
+
+;; f = (fun x (f x))
+(define (eta-eq? env a b)
+  (and (lam? a) (not (lam? b))
+       (let ((type (whnf env (infer env b #f))))
+         (and (pi? type)
+              (def-eq? env a
+                       (mk-lam (binder-name type) (binder-type type)
+                               (mk-app b (mk-bvar 0)) (binder-info type)))))))
+
+;;;; Declarations
+
+(define (check-header env name params type)
+  (if (not (symbol? name)) (refuse "a name must be a symbol" name))
+  (if (environment-ref env name) (refuse "already declared" name))
+  (let loop ((ps params))
+    (if (pair? ps)
+        (if (memq (car ps) (cdr ps))
+            (refuse "universe parameter given twice" name (car ps))
+            (loop (cdr ps)))))
+  (check-closed name params type)
+  (infer-sort env type #t))
+
+;; No loose or free variable, and no undeclared universe parameter.
+(define (check-closed name params t)
+  (if (> (term-range t) 0) (refuse "loose bound variable" name t))
+  (let walk ((t t) (depth 0))
+    (define (check-level l)
+      (for-each (lambda (p)
+                  (if (not (memq p params))
+                      (refuse "undeclared universe parameter" name p)))
+                (level-parameters l '())))
+    (cond ((= (term-flags t) 0) t)
+          ((fvar? t) (refuse "free variable" name (fvar-name t)))
+          ((sort? t) (check-level (sort-level t)) t)
+          ((const? t) (for-each check-level (const-levels t)) t)
+          (else (map-parts t depth walk)))))
+
+(define (term-height env t)
+  (let walk ((t t) (h 0))
+    (case (term-kind t)
+      ((const) (max h (or (delta-height env t) 0)))
+      ((app) (walk (app-fn t) (walk (app-arg t) h)))
+      ((lam pi) (walk (binder-type t) (walk (binder-body t) h)))
+      ((let) (walk (let-type t) (walk (let-value t) (walk (let-body t) h))))
+      (else h))))
+
+(define (add! env kind name params type value height data)
+  (let ((d (make-declaration kind name params type value height data)))
+    (commit! env (list d))
+    d))
+
+(define (add-axiom! env name params type)
+  (check-header env name params type)
+  (add! env 'axiom name params type #f 0 #f))
+
+(define (add-definition! env name params type value)
+  (check-header env name params type)
+  (check-closed name params value)
+  (check env value type)
+  (add! env 'definition name params type value (+ 1 (term-height env value)) #f))
+
+(define (add-theorem! env name params type value)
+  (let ((l (check-header env name params type)))
+    (if (not (level=? l level-zero))
+        (refuse "the type of a theorem must be a proposition" name type)))
+  (check-closed name params value)
+  (check env value type)
+  (add! env 'theorem name params type value 0 #f))
+
+;;;; Inductive types
+;;; constructors: a list of (name . type).  The first nparams arguments of
+;;; `type` are parameters, fixed throughout; the rest are indices.
+
+(define (add-inductive! env name params nparams type constructors)
+  (check-header env name params type)
+  (let*-values
+      (((ps rest) (open-telescope env type nparams))
+       ((indices sort) (open-telescope env rest #f))
+       ((level) (if (sort? sort) (sort-level sort) (refuse "not a type" name type))))
+    (let* ((levels (map level-param params))
+           (self (mk-const name levels))
+           (self-ps (apply-term self ps))
+           (nindices (length indices))
+           (decl (make-declaration
+                  'inductive name params type #f 0
+                  (make-inductive-info nparams nindices (map car constructors)
+                                       (symbol-append name '.rec))))
+           (env1 (with-pending env (list decl)))
+           (cs (let loop ((cs constructors) (seen (list name)) (i 0))
+                 (if (null? cs)
+                     '()
+                     (let ((cname (caar cs)))
+                       (if (memq cname seen) (refuse "already declared" cname))
+                       (cons (check-constructor env1 name self-ps ps level nindices
+                                                cname params (cdar cs) i)
+                             (loop (cdr cs) (cons cname seen) (+ i 1)))))))
+           (large? (large-elimination? level nindices cs))
+           (env2 (with-pending env1 (map car cs)))
+           (rec (make-recursor env2 name params ps self-ps indices level large? cs)))
+      (if (environment-ref env2 (declaration-name rec))
+          (refuse "already declared" (declaration-name rec)))
+      (let ((all (cons decl (append (map car cs) (list rec)))))
+        (commit! env all)
+        all))))
+
+(define (symbol-append a b)
+  (string->symbol (string-append (symbol->string a) (symbol->string b))))
+
+;; Open the first n binders of a function type (all of them if n is #f) with
+;; free variables: two values, the variables and the type under them.
+(define (open-telescope env type n)
+  (let loop ((type type) (n n) (vars '()))
+    (let ((type (if (or (pi? type) (eqv? n 0)) type (whnf env type))))
+      (cond ((eqv? n 0) (values (reverse vars) type))
+            ((pi? type)
+             (let ((x (fresh-fvar (binder-name type) (binder-type type))))
+               (loop (instantiate (binder-body type) x) (and n (- n 1)) (cons x vars))))
+            (n (refuse "fewer arguments than parameters" type))
+            (else (values (reverse vars) type))))))
+
+(define (mentions? t name)
+  (let walk ((t t))
+    (case (term-kind t)
+      ((const) (eq? (const-name t) name))
+      ((app) (or (walk (app-fn t)) (walk (app-arg t))))
+      ((lam pi) (or (walk (binder-type t)) (walk (binder-body t))))
+      ((let) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
+      (else #f))))
+
+;; The indices, if t is exactly the type being defined at its own parameters.
+(define (self-application env t name self-ps nindices)
+  (let* ((args (term-args t)) (nps (length (term-args self-ps))))
+    (and (const? (term-head t)) (eq? (const-name (term-head t)) name)
+         (= (length args) (+ nps nindices))
+         (def-eq? env (apply-term (term-head t) (list-prefix args nps)) self-ps)
+         (let ((indices (list-tail args nps)))
+           (and (not (let any ((is indices))
+                       (and (pair? is) (or (mentions? (car is) name) (any (cdr is))))))
+                indices)))))
+
+;; Answers (declaration fields recursive-fields result-indices data?), where
+;; recursive-fields is a list of (field arguments indices).  A field may be no
+;; larger than the type itself, but a proposition may hold anything; data? then
+;; says that it does.
+(define (check-constructor env name self-ps ps level nindices cname params type i)
+  (check-header env cname params type)
+  (let loop ((t type) (left ps) (fields '()) (recs '()) (data? #f))
+    (cond
+     ((pair? left)
+      (let ((t (if (pi? t) t (whnf env t))))
+        (if (not (and (pi? t) (def-eq? env (binder-type t) (fvar-type (car left)))))
+            (refuse "constructor does not take the type's parameters" cname))
+        (loop (instantiate (binder-body t) (car left)) (cdr left) fields recs #f)))
+     ((pi? t)
+      (let* ((s (binder-type t)) (fits? (level<=? (infer-sort env s #f) level)))
+        (if (not (or fits? (level=? level level-zero)))
+            (refuse "constructor field is in too large a universe" cname (binder-name t)))
+        (let* ((x (fresh-fvar (binder-name t) s))
+               (r (recursive-field env x s name self-ps nindices cname)))
+          (loop (instantiate (binder-body t) x) '() (cons x fields)
+                (if r (cons r recs) recs) (or data? (not fits?))))))
+     (else
+      (let ((indices (self-application env t name self-ps nindices)))
+        (if (not indices) (refuse "constructor does not make its own type" cname t))
+        (let ((fields (reverse fields)))
+          (list (make-declaration
+                 'constructor cname params type #f 0
+                 (make-constructor-info name i (length ps) (length fields)))
+                fields (reverse recs) indices data?)))))))
+
+;; Strict positivity: the type being defined may occur in a field only as the
+;; final result of a function type.
+(define (recursive-field env x s name self-ps nindices cname)
+  (let loop ((s s) (args '()))
+    (let ((s (if (mentions? s name) (whnf env s) s)))
+      (cond ((not (mentions? s name)) #f)
+            ((pi? s)
+             (if (mentions? (binder-type s) name)
+                 (refuse "the type occurs to the left of an arrow" cname (fvar-name x)))
+             (let ((y (fresh-fvar (binder-name s) (binder-type s))))
+               (loop (instantiate (binder-body s) y) (cons y args))))
+            ((self-application env s name self-ps nindices)
+             => (lambda (indices) (list x (reverse args) indices)))
+            (else (refuse "the type occurs in a place it may not" cname (fvar-name x)))))))
+
+;; May the recursor build something that is not a proof?  Always, if the type is
+;; never a proposition.  Otherwise what it builds may not depend on which proof
+;; it was given, since all proofs of a proposition are equal.  It cannot if
+;; there is no constructor, or one without fields, or one that only packs up
+;; other proofs.  (This is Lean 4.38's rule.)
+(define (large-elimination? level nindices cs)
+  (or (level-never-zero? level)
+      (null? cs)
+      (and (null? (cdr cs))
+           (let-values (((decl fields recs indices data?) (apply values (car cs))))
+             (or (and (null? fields) (level=? level level-zero))
+                 (and (= nindices 0) (null? recs) (not data?)))))))
+
+(define (fresh-parameter params)
+  (let loop ((u 'u) (i 1))
+    (if (memq u params)
+        (loop (string->symbol (string-append "u_" (number->string i))) (+ i 1))
+        u)))
+
+(define (make-recursor env name params ps self-ps indices level large? cs)
+  (let* ((u (fresh-parameter params))
+         (elim (if large? (level-param u) level-zero))
+         (rec-params (if large? (cons u params) params))
+         (rec-name (symbol-append name '.rec))
+         (rec (mk-const rec-name (map level-param rec-params)))
+         (levels (map level-param params))
+         (major (fresh-fvar 't (apply-term self-ps indices)))
+         (motive (fresh-fvar 'motive
+                             (pi-over (append indices (list major)) (mk-sort elim))))
+         (minors
+          (map (lambda (c)
+                 (let* ((cname (declaration-name (car c)))
+                        (fields (cadr c)) (recs (caddr c)) (result (cadddr c))
+                        (hyps (map (lambda (r)
+                                     (fresh-fvar
+                                      (if (eq? (fvar-name (car r)) '_) 'ih
+                                          (symbol-append (fvar-name (car r)) '_ih))
+                                      (pi-over (cadr r)
+                                               (mk-app (apply-term motive (caddr r))
+                                                       (apply-term (car r) (cadr r))))))
+                                   recs)))
+                   (fresh-fvar cname
+                               (pi-over (append fields hyps)
+                                        (mk-app (apply-term motive result)
+                                                (apply-term (mk-const cname levels)
+                                                            (append ps fields)))))))
+               cs))
+         (fixed (append ps (list motive) minors))
+         (type (pi-over (append (map implicit ps) (list motive) minors
+                                (map implicit indices) (list major))
+                        (mk-app (apply-term motive indices) major)))
+         ;; proofs are never evaluated, so a recursor that only proves has none
+         (rules
+          (if (not large?) '() (map (lambda (c minor)
+                 (let* ((fields (cadr c))
+                        (hyps (map (lambda (r)
+                                     (lam-over (cadr r)
+                                               (mk-app (apply-term rec (append fixed (caddr r)))
+                                                       (apply-term (car r) (cadr r)))))
+                                   (caddr c))))
+                   (cons (declaration-name (car c))
+                         (lam-over (append fixed fields)
+                                   (apply-term minor (append fields hyps))))))
+               cs minors)))
+         (k? (and (level=? level level-zero) (= 1 (length cs)) (null? (cadr (car cs)))))
+         (d (make-declaration
+             'recursor rec-name rec-params type #f 0
+             (make-recursor-info name (length ps) (length cs) (length indices)
+                                 rules k? (not (level-never-zero? level))))))
+    (check-recursor (with-pending env (list d)) rec type fixed ps cs rules)
+    d))
+
+;; Nobody gave us the recursor; we made it.  Check it all the same: its type is
+;; a type, and the two sides of each rule have one type.
+(define (check-recursor env rec type fixed ps cs rules)
+  (infer-sort env type #t)
+  (for-each
+   (lambda (c rule)
+     (let* ((fields (cadr c))
+            (made (apply-term (mk-const (declaration-name (car c))
+                                        (map level-param (declaration-params (car c))))
+                              (append ps fields)))
+            (before (mk-app (apply-term rec (append fixed (cadddr c))) made))
+            (after (beta (cdr rule) (append fixed fields))))
+       (if (not (def-eq? env (infer env before #t) (infer env after #t)))
+           (refuse "the recursor made for this type is wrong" (declaration-name (car c))))))
+   (if (pair? rules) cs '()) rules))
+
+;;;; Quotients: four constants and one rule of computation.
+;;; `quot.lift` asks for a proof about `eq`, so `eq` must be the real equality
+;;; and not something weaker that somebody declared under that name.
+
+(define (standard-equality? env)
+  (let ((d (environment-ref env 'Eq)) (c (environment-ref env 'Eq.refl)))
+    (and d c
+         (inductive-info? (declaration-data d))
+         (equal? (inductive-constructors (declaration-data d)) '(Eq.refl))
+         (= 1 (length (declaration-params d)))
+         (let* ((l (level-param (car (declaration-params d))))
+                (A (fresh-fvar 'A (mk-sort l)))
+                (a (fresh-fvar 'a A)) (b (fresh-fvar 'b A)))
+           (and (def-eq? env (declaration-type d)
+                         (pi-over (list A a b) (mk-sort level-zero)))
+                (def-eq? env (declaration-type c)
+                         (pi-over (list A a)
+                                  (apply-term (mk-const 'Eq (list l)) (list A a a)))))))))
+
+(define (add-quotient! env)
+  (if (not (standard-equality? env))
+      (refuse "quotients need the standard equality" 'Eq))
+  (let* ((u (level-param 'u)) (v (level-param 'v))
+         (A (fresh-fvar 'A (mk-sort u)))
+         (arrow (lambda (a b) (mk-pi '_ a b 'explicit)))
+         (prop (mk-sort level-zero))
+         (r (fresh-fvar 'r (arrow A (arrow A prop))))
+         (quot (lambda (A r) (apply-term (mk-const 'Quot (list u)) (list A r))))
+         (mk (lambda (a) (apply-term (mk-const 'Quot.mk (list u)) (list A r a))))
+         (a (fresh-fvar 'a A)) (b (fresh-fvar 'b A))
+         (B (fresh-fvar 'B (mk-sort v)))
+         (f (fresh-fvar 'f (arrow A B)))
+         (respects
+          (fresh-fvar 'h (pi-over (list a b)
+                                  (arrow (apply-term r (list a b))
+                                         (apply-term (mk-const 'Eq (list v))
+                                                     (list B (mk-app f a) (mk-app f b)))))))
+         (q (fresh-fvar 'q (quot A r)))
+         (P (fresh-fvar 'P (arrow (quot A r) prop)))
+         (all (fresh-fvar 'h (pi-over (list a) (mk-app P (mk a)))))
+         (declare
+          (lambda (name params type)
+            (check-header env name params type)
+            (add! env 'quotient name params type #f 0 #f))))
+    ;; never a proposition, even if A is one: as in Lean 4.38
+    (declare 'Quot '(u) (pi-over (list (implicit A) r) (mk-sort (level-max (level-succ level-zero) u))))
+    (declare 'Quot.mk '(u) (pi-over (list (implicit A) r a) (quot A r)))
+    (declare 'Quot.lift '(u v)
+             (pi-over (list (implicit A) (implicit r) (implicit B) f respects q) B))
+    (declare 'Quot.ind '(u)
+             (pi-over (list (implicit A) (implicit r) (implicit P) all q) (mk-app P q)))))
+
+;;;; What a declaration rests on
+
+(define (axioms-used env name)
+  (let ((seen (make-hash-table eq?)) (found '()))
+    (define (visit name)
+      (if (not (hash-table-ref/default seen name #f))
+          (let ((d (environment-ref env name)))
+            (hash-table-set! seen name #t)
+            (if d
+                (begin
+                  (if (eq? (declaration-kind d) 'axiom) (set! found (cons name found)))
+                  (walk (declaration-type d))
+                  (if (declaration-value d) (walk (declaration-value d)))
+                  (if (inductive-info? (declaration-data d))
+                      (for-each visit (inductive-constructors (declaration-data d)))))))))
+    (define (walk t)
+      (case (term-kind t)
+        ((const) (visit (const-name t)))
+        ((app) (walk (app-fn t)) (walk (app-arg t)))
+        ((lam pi) (walk (binder-type t)) (walk (binder-body t)))
+        ((let) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))))
+    (visit name)
+    (reverse found)))
