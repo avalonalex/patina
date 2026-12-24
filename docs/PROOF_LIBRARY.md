@@ -2549,8 +2549,8 @@ Lean, and six say in their [descriptions](https://github.com/leanprover/lean-ker
 they work by normalization by evaluation. A [tutorial by David Christiansen](https://davidchristiansen.dk/tutorials/nbe/)
 starts with an evaluator like the one above, in Racket, and goes on to a small language with types that mention values.
 
-**To try it,** put the second kernel in the place of the first. Every example in this document prints the same on it, and
-`check_document.py --hosts` checks that.
+**To try it,** put the second kernel in the place of the first. Every example in this document prints the same on it,
+and `check_document.py --hosts` checks that.
 
 ```bash
 python3 scripts/proof/second/assemble.py /tmp/second
