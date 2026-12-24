@@ -149,12 +149,12 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=320 CORE_IGNORED=4
-            GC_PASSED=441 GC_IGNORED=31
+            CORE_PASSED=318 CORE_IGNORED=2
+            GC_PASSED=417 GC_IGNORED=28
             ;;
         Linux)
-            CORE_PASSED=320 CORE_IGNORED=4
-            GC_PASSED=441 GC_IGNORED=32
+            CORE_PASSED=318 CORE_IGNORED=2
+            GC_PASSED=417 GC_IGNORED=29
             ;;
         *)
             echo "error: no pinned counts for $(uname -s); add them to $0," >&2

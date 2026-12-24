@@ -1314,9 +1314,11 @@ impl BlockPool {
 mod tests {
     use super::*;
     use crate::meta::{END, LOG};
-    use crate::vm::VecBacked;
+    use crate::vm::{VecBacked, VirtualMemory};
     use crate::word::Word;
+    use std::io;
     use std::mem::offset_of;
+    use std::ptr::NonNull;
 
     /// A pool over a 2 MiB allocation, the size the tests keep to, since an
     /// allocation is not lazy and Miri walks it.
@@ -1335,6 +1337,44 @@ mod tests {
         assert!(!addressable(END - BLOCK, BLOCK + 1));
         assert!(!addressable(END, BLOCK));
         assert!(!addressable(usize::MAX - BLOCK + 1, BLOCK));
+    }
+
+    /// A memory whose every region starts at 2⁴⁸. No region of it is memory:
+    /// what the test makes with it must refuse it before a read.
+    #[derive(Debug)]
+    struct PastAWord;
+
+    // SAFETY: `reserve` breaks the trait's contract, since its region is no
+    // memory. The one test that uses it hands the region to `Regions::new`,
+    // which reads the reservation's address and size and panics, and then
+    // drops the reservation, whose `release` here does nothing.
+    unsafe impl VirtualMemory for PastAWord {
+        fn page_size(&self) -> usize {
+            4096
+        }
+
+        fn reserve(&self, _: usize) -> io::Result<NonNull<u8>> {
+            Ok(NonNull::new(std::ptr::without_provenance_mut(1 << STAMP_SHIFT)).unwrap())
+        }
+
+        unsafe fn decommit(&self, _: NonNull<u8>, _: usize) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        unsafe fn release(&self, _: NonNull<u8>, _: usize) {}
+
+        fn lazy(&self) -> bool {
+            true
+        }
+    }
+
+    /// The heap's data is never carved from such a reservation.
+    #[test]
+    #[should_panic(expected = "ends past the 48 bits a heap word's address has")]
+    fn a_reservation_past_a_words_address_makes_no_regions() {
+        let size = 2 << 20;
+        let reservation = Reservation::new_in(Box::new(PastAWord), size, size).unwrap();
+        let _ = Regions::new(reservation);
     }
 
     #[test]

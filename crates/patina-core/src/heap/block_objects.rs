@@ -1232,12 +1232,11 @@ mod tests {
     /// at the trust boundary (§11.3).
     #[test]
     #[should_panic(expected = "not a word of the data")]
-    #[cfg_attr(miri, ignore = "Miri's reservation is not placed above 2^36")]
     fn an_object_word_outside_the_data_is_refused_in_every_build() {
         let heap = Heap::new();
-        // SAFETY: deliberately a word no object has: a block address by its
-        // magnitude, and past every reservation's end; the accessor refuses
-        // it before it reads anything.
+        // SAFETY: deliberately a word no object has: an address past every
+        // reservation's end; the accessor refuses it before it reads
+        // anything.
         let past = unsafe { TaggedValue::from_word(Word::from_raw(((1 << 47) - 16) | 0b111)) };
         heap.get_procedure(past);
     }
