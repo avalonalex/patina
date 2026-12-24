@@ -1242,6 +1242,41 @@
          (abort-and-raise (left-before (lambda () (raise-continuable 0))) made site))
        '(9 3 0) '(0 3 9)))
 
+;; The same where a running handler makes the jump. Its own place on the stack is
+;; empty then, and the thunk's handler that stands in for it must not outlive it.
+(test-equal "…and it does not outlive its thunk where a running handler jumped"
+  '(((x (h 2)) (outer 3)) ((x (h 2)) (outer 3)) ((x (h 2)) (outer 3)))
+  (map
+    (lambda (made site)
+      (let* ((k #f)
+             (armed #f)
+             (handler (lambda (e) (if (eq? e 'go) (k #f) (list 'h e))))
+             (before (lambda ()
+                       (if armed
+                           (begin (raise-continuable 0) (abort-current-continuation t-kept 'x)))))
+             (in-thunk (lambda ()
+                         (let* ((a (call-with-continuation-prompt
+                                     (lambda () (list (raise-continuable 'go)))
+                                     t-kept (lambda (x) (call/cc (lambda (q) (q x))))))
+                                (b (raise-continuable 2)))
+                           (list a b)))))
+        (or-lost (lambda (e) (list 'outer e))
+          (lambda ()
+            (under made
+              (lambda ()
+                (with-exception-handler handler
+                  (lambda ()
+                    (list (dynamic-wind before
+                            (lambda () (call/cc (lambda (c) (set! k c))))
+                            (lambda () #f)))))))
+            (set! armed #t)
+            (under site
+              (lambda ()
+                (let* ((in (car (list (with-exception-handler handler in-thunk))))
+                       (after (raise-continuable 3)))
+                  (list in after))))))))
+    '(0 3 9) '(9 3 0)))
+
 ;; An after thunk, of an extent a composable continuation brought along.
 (define (left-after handler)
   (let ((saved #f) (armed #f))

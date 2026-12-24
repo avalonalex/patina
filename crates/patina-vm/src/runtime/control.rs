@@ -1053,12 +1053,18 @@ pub(super) fn vm_raise_value(
         // distance, whatever prompts lie between: the handler's thunk may go
         // on after they have returned (issue #1201). A delimited capture
         // holds its own copy to the region (`hold_raises_to_region`).
-        let below = state
-            .execution
-            .depth()
-            .distance_above(handler_entry.stack_depth);
-        let innermost = state.execution.prompts().last();
-        if innermost.is_some_and(|prompt| handler_entry.stack_depth < prompt.stack_depth) {
+        //
+        // One that is live in another's stead has the depth of another place
+        // ([`Depth::inside_frame`]). It goes back no further down than the
+        // innermost prompt, as every handler did until #1201: lower, it could
+        // outlive the extent of the one it stands for.
+        let innermost = (state.execution.prompts().last()).map_or(Depth::BASE, |p| p.stack_depth);
+        let mut place = handler_entry.stack_depth;
+        if place.is_inside_frame() {
+            place = place.max(innermost.inside_frame());
+        }
+        let below = state.execution.depth().distance_above(place);
+        if place < innermost {
             state.raised_past_prompt = true;
         }
         let base = push_stub_frame(state, code, raise_step::NUM_REGS)?;

@@ -71,10 +71,18 @@ impl Depth {
     /// handler that is not where it was installed. A return drops it as it
     /// would have before, since the top it compares is a whole number of
     /// words. An arrival, which closes the handlers of exactly its own depth
-    /// (`pop_finished_handlers`), does not take it for one of those.
+    /// (`pop_finished_handlers`), does not take it for one of those, and a
+    /// raise does not put it back as far down as it was (`vm_raise_value`).
     #[inline(always)]
     pub(crate) fn inside_frame(self) -> Depth {
         Depth(self.0 | 1)
+    }
+
+    /// Whether [`Self::inside_frame`] made this depth, or one it was moved
+    /// from: every other is a whole number of words.
+    #[inline(always)]
+    pub(crate) fn is_inside_frame(self) -> bool {
+        self.0 & 1 == 1
     }
 
     /// How far this depth sits above `floor`, or 0 if it does not: a

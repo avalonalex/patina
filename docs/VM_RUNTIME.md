@@ -1032,7 +1032,8 @@ intercepted at call dispatch time.
   only once a raise has run a handler from outside its innermost prompt
   (`VmState::raised_past_prompt`). Until 2026-12-23 the raise itself measured
   from the innermost prompt, for every case: right for the replay, and where
-  the raise happened the handler went with the prompt
+  the raise happened the handler went with the prompt. It still does for a
+  handler that is live in another's stead (§5.5)
 - A raise does **not** touch the wind stack: R7RS 6.11 calls the handler "in the dynamic
   environment of the call to `raise`", and a raise crosses no dynamic extent,
   so no `after` thunk is due. Popping the handler is the only change a raise
@@ -1242,10 +1243,15 @@ next raise uncaught; the rows are in `tests/scheme/control/prompts.scm`, under
 
 One that stays so is marked by moving its depth a byte off the frame boundary
 (`Depth::inside_frame`, by `ExecutionState::displace_handlers` at an abort and
-by `install_thunk_handlers` for a recorded depth). A return drops it as it would
-have before. An arrival, which closes the handlers of exactly the depth it
-restores, does not take it for one whose thunk ends there, as a frame of the
-right size would otherwise make it.
+by `install_thunk_handlers` for a recorded depth). It is then treated in every
+respect as handlers were before #1200 and #1201:
+
+- a return drops it once the stack is at or below its depth;
+- an arrival, which closes the handlers of exactly the depth it restores, does
+  not take it for one whose thunk ends there, as a frame of the right size
+  would otherwise make it;
+- a raise that runs it puts it back no further down than the innermost prompt.
+  At its own depth it could outlive the extent of the one it stands for.
 
 What an invoke appended comes off again by the ordinary depth sweep as the
 resumed frames return (`pop_resolved_extents`), and at a dispatch loop's own
