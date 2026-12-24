@@ -1,10 +1,12 @@
 ;;; Typed code that unchecked code uses.  Every line says what comes out, or what the guard says.
 (import (scheme base) (scheme write) (scheme case-lambda) (patina typed))
+(define (show x)                        ; records look different on every Scheme
+  (display " ") (write (if (or (null? x) (pair? x) (number? x) (string? x) (symbol? x) (boolean? x)) x 'something)))
 (define (try thunk)
   (call-with-current-continuation
    (lambda (k)
      (with-exception-handler
-      (lambda (e) (k (begin (display (error-object-message e)) (for-each (lambda (i) (display " ") (write i)) (error-object-irritants e)) (newline))))
+      (lambda (e) (k (begin (display (error-object-message e)) (for-each show (error-object-irritants e)) (newline))))
       (lambda () (write (thunk)) (newline))))))
 (define-syntax tries (syntax-rules () ((_ e ...) (begin (try (lambda () e)) ...))))
 
@@ -50,3 +52,27 @@
  (numbered string? '(1 "a" b "c")) (numbered (lambda (x) #t) '(1 "a"))
  (insert 2 '(1 3)) (insert 2 '(3 1))
  (smallest 3) (smallest 4 3) (smallest 'a) (smallest))
+
+;;; Records at the border.  A record without type parameters was looked at when it was made.  With parameters
+;;; there are records of the same kind that do not fit: (make-node '() "x" '()) is a (node String).
+(typed (export make-node tree-sum tree-insert count-nodes make-span span-size)
+  (: make-node (All (A) (-> (Tree A) A (Tree A) (node A))))
+  (define-record-type node (make-node left key right) node? (left node-left) (key node-key) (right node-right))
+  (define-type (Tree A) (U Null (node A)))
+  (: tree-sum (-> (Tree Integer) Integer))
+  (define (tree-sum t) (if (null? t) 0 (+ (tree-sum (node-left t)) (node-key t) (tree-sum (node-right t)))))
+  (: count-nodes (All (A) (-> (Tree A) Integer)))
+  (define (count-nodes t) (if (null? t) 0 (+ 1 (count-nodes (node-left t)) (count-nodes (node-right t)))))
+  (: tree-insert (All (A) (-> (-> A A Any) A (Tree A) (Tree A))))
+  (define (tree-insert less? x t)
+    (cond ((null? t) (make-node '() x '()))
+          ((less? x (node-key t)) (make-node (tree-insert less? x (node-left t)) (node-key t) (node-right t)))
+          (else (make-node (node-left t) (node-key t) (tree-insert less? x (node-right t))))))
+  (: make-span (-> (lo : Integer) (hi : Integer where (<= lo hi)) span))
+  (define-record-type span (make-span lo hi) span? (lo span-lo) (hi span-hi))
+  (: span-size (-> (s : span where (< (span-lo s) (span-hi s))) Integer))
+  (define (span-size s) (- (span-hi s) (span-lo s))))
+(tries
+ (tree-sum (tree-insert < 1 (tree-insert < 3 (tree-insert < 2 '())))) (tree-sum (make-node '() "x" '())) (count-nodes (make-node '() "x" '()))
+ (tree-sum (make-node '() 1 (make-node '() 'two '()))) (tree-sum (make-node '() 1 (make-node '() 2 '())))
+ (make-node 5 1 '()) (span-size (make-span 1 4)) (span-size (make-span 1 1)) (make-span 2 1))

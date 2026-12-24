@@ -71,7 +71,7 @@
                (if (and (pair? t) (memq (car t) '(: and or not < <= = > >=))) (parse-fact t sc) (list 'is about (parse t sc))))
              (make-fn '() params rest (parse (car items) sc)
                       (and (pair? (cdr items))
-                           (let ((yes (known (third items))))
+                           (let ((yes (known (if (pair? (cddr items)) (third items) (wrong ': "after : comes what a true answer means")))))
                              (list yes (cond ((null? (cdddr items)) (opposite yes))
                                              ((eq? (fourth items) '/) (opposite (known (list-ref items 4))))
                                              (else (wrong (car items) "I want  : type  or  : type / type")))))))))

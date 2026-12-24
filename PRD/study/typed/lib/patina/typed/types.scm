@@ -72,7 +72,7 @@
   '(null (pair any any) int frac float complex true false char string symbol vector bytes procedure record eof void port other))
 
 ;;; Definitions: of a named type, name -> (parameters type); of a record type, name -> (parameters
-;;; field-types changes test), where changes says of each field whether it has a modifier.
+;;; field-types changes test readers), where changes says of each field whether it has a modifier.
 (define definitions '())
 (define (define-name! name . definition) (set! definitions (cons (cons name definition) definitions)))
 (define (definition name) (cdr (assv name definitions)))
@@ -84,6 +84,7 @@
     (map (lambda (f) (substitute (map cons (first d) (cddr t)) f)) (second d))))
 (define (record-changes name) (third (definition name)))
 (define (record-test name) (fourth (definition name)))   ; what it is called in the program
+(define (record-readers name) (list-ref (definition name) 4))      ; the names of the procedures that read the fields
 
 ;;; The members of a type: what a union is a union of, with the names on top unfolded.
 (define (members t)

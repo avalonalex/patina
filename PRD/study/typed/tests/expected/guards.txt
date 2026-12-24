@@ -27,3 +27,12 @@ typed: argument 2 of insert has to be (l : (Listof Integer) where (sorted? l)), 
 3
 typed: smallest does not accept (a)
 typed: smallest does not accept ()
+6
+typed: argument 1 of tree-sum has to be (Tree Integer), and it is something
+1
+typed: argument 1 of tree-sum has to be (Tree Integer), and it is something
+3
+typed: argument 1 of make-node has to be (Tree A), and it is 5
+3
+typed: argument 1 of span-size has to be (s : span where (< (span-lo s) (span-hi s))), and it is something
+typed: argument 2 of make-span has to be (hi : Integer where (<= lo hi)), and it is 1

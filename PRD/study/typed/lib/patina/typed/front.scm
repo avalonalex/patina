@@ -7,9 +7,9 @@
 (define (check-in start replaceable forms)      ; the entries in replaceable are of names that can be defined again
   (let ((complaints '()) (end start) (procedures '()) (believed 0))
     (define (try x thunk otherwise)     ; look at one definition, or expression
-      (set! collected '()) (set! work 0)
+      (set! collected '()) (start-work!)
       (let ((r (catch thunk (lambda (c) (set! collected (list c)) otherwise))))
-        (set! complaints (append (map (lambda (c) (cons x c)) collected) complaints)) (set! work 0)
+        (set! complaints (append (map (lambda (c) (cons x c)) collected) complaints)) (start-work!)
         r))
     (set-state! (list '() '() '() #f '() 1)) (set! trusted '())
     (try #f (lambda ()
@@ -102,6 +102,10 @@
     ((_ found (begin form ...) more ...) (values-named found form ... more ...))
     ((_ found (define (name . formals) . body) more ...) (values-named ((cons 'name name) . found) more ...))
     ((_ found (define name e) more ...) (values-named ((cons 'name name) . found) more ...))
-    ((_ found (define-record-type type (maker field ...) test (part . procedures) ...) more ...)
-     (values-named ((cons 'test test) (list 'maker) (list 'part . procedures) ... . found) more ...))
+    ((_ found (define-record-type type maker test field ...) more ...) (fields-named ((cons 'test test) . found) (field ...) more ...))
     ((_ found form more ...) (values-named found more ...))))
+(define-syntax fields-named
+  (syntax-rules ()
+    ((_ found () form ...) (values-named found form ...))
+    ((_ found ((field reader . modifier) more ...) form ...) (fields-named ((cons 'reader reader) . found) (more ...) form ...))
+    ((_ found (field more ...) form ...) (fields-named found (more ...) form ...))))

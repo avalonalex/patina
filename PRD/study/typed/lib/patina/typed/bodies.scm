@@ -49,8 +49,11 @@
 
 ;;; forms is where the assignments are looked for.
 (define (type-items items forms sc want)
+  (define (expression? i) (eq? 'expression (car i)))
+  (if (not (and (pair? items) (expression? (last items)))) (wrong forms "a body ends with an expression"))
+  (let ((rest (find-tail expression? items))) (if (not (every? expression? rest)) (wrong forms "in a body the definitions come first")))
   (if (every? (lambda (i) (memq (car i) '(expression line))) items)     ; the lines are those of parameters
-      (if (null? items) (wrong forms "a body needs an expression") (sequence (map first (kind-of-items 'expression items)) sc want))
+      (sequence (map first (kind-of-items 'expression items)) sc want)
       (declare items forms sc
         (lambda (sc ps) (run-items items forms ps sc want (lambda (x thunk otherwise) (thunk)) (lambda (sc r) r))))))
 
@@ -81,6 +84,7 @@
            (sc (fold (lambda (d sc) (if (assigned? (first d) forms sc) (with-name (first d) '(later) sc) sc)) sc procedures))
            (sc* (named sc ps text-type)))
       (define (parameter? x) (let ((b (assq x (scope-names sc*)))) (and b (memq (second b) '(variable result assigned)))))
+      (for-each (lambda (r) (for-each (lambda (x) (if (assq x lines) (wrong x (list "the type line of" (car (maker-of r)) "says what this does")))) (cdr (defined-names (cons 'record r))))) (kind-of-items 'record items))
       (for-each (lambda (l) (if (assq (first l) (cdr (memq l lines))) (wrong (first l) "this has two type lines"))) lines)
       (for-each (lambda (l) (if (not (or (memq (first l) defined) (parameter? (first l)))) (wrong (first l) "this has a type line and no definition"))) lines)
       (for-each (lambda (p)
@@ -202,12 +206,13 @@
 (define (maker-of r) (if (pair? (second r)) (second r) (list (second r))))
 (define (fields-of r) (map (lambda (f) (if (pair? f) f (list f))) (fourth r)))
 (define (changes? field) (= 3 (length field)))
+(define (reader-of field) (and (pair? (cdr field)) (strip (second field))))
 (define (field? f) (or (identifier? f) (and (list? f) (<= 1 (length f) 3) (every? identifier? f))))
 (define (name-record r lines sc)        ; the type takes the type variables of the maker
   (if (not (and (every? field? (fourth r)) (or (not (third r)) (identifier? (third r))))) (wrong (first r) "this record type is not written as it has to be"))
   (let* ((line (assq (car (maker-of r)) lines)) (name (fresh (first r)))
          (vars (if (and line (pair? (second line)) (eq? 'All (car (second line)))) (second (second line)) '())))
-    (define-name! name '() (map (lambda (f) 'any) (fields-of r)) (map changes? (fields-of r)) (third r))
+    (define-name! name '() (map (lambda (f) 'any) (fields-of r)) (map changes? (fields-of r)) (third r) (map reader-of (fields-of r)))
     (with-name (first r) (list 'type (map (lambda (v) 'type) vars) (list 'rec name)) sc)))
 (define (declare-record r lines sc)
   (let* ((maker (maker-of r)) (test (third r)) (fields (fields-of r)) (numbers (count-from 0 fields)) (line (assq (car maker) lines))
@@ -230,7 +235,7 @@
         (if (or (pair? (cdr arrows)) (any? (lambda (p) (tagged? (second p) 'such)) (fn-params (car arrows)))) (disj* (map known arrows)) yes))
       (define (add x type id sc) (with-name x (cons 'procedure (cons type id)) sc))
       (for-each (lambda (a) (if (not (equal? (fn-result a) self)) (wrong (car maker) (list "this has to give" (show self)))) (if (not (= (length (fn-params a)) (length places))) (wrong (car maker) "one type for each field"))) arrows)
-      (define-name! name ids types (map changes? fields) test)
+      (define-name! name ids types (map changes? fields) test (map reader-of fields))
       (fold (lambda (f t i sc)
               (let ((get (make-fn ids (list (list me self)) #f t #f)) (fixed? (not (changes? f))))
                 (define (read e sc want) (read-field get (and fixed? (lambda (o) (object i o))) me always e sc want))

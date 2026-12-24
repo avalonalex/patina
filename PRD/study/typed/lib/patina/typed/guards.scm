@@ -60,13 +60,13 @@
            (let ((a (go (third t))))
              (cons (lambda (v env) (and (list? v) (every? (lambda (v) ((car a) v env)) v)))
                    (and (cdr a) (lambda (v env who) (map (lambda (v) (pass a v env who)) v)))))
-           (let ((old (assoc t open)))
-             (if old (cdr old)
-                 (let* ((whole #f) (g (cons (lambda (v env) ((car whole) v env)) (and (carries? t '()) (lambda (v env who) (pass whole v env who))))))
-                   (set! open (cons (cons t g) open))
-                   (set! whole (go (unfold t)))
-                   g)))))
-      ((rec) (let ((is? (run-time-value (strip (record-test (second t)))))) (test is?)))   ; its fields were looked at when it was made
+           (once t (and (carries? t '()) (lambda (whole) (lambda (v env who) (pass (whole) v env who)))) (lambda () (go (unfold t))))))
+      ((rec)                               ; that its fields fit its type was seen to when it was made; but with
+       (let ((is? (if (record-test (second t)) (run-time-value (strip (record-test (second t)))) (refuse "this record type has no test"))))      ; parameters there are other types than this
+         (if (null? (cddr t)) (test is?)
+             (once t #f (lambda ()
+                          (let ((fields (map (lambda (type here x) (field t type here x)) (field-types t) (second (definition (second t))) (record-readers (second t)))))
+                            (cons (lambda (v env) (and (is? v) (every? (lambda (f) ((car f) v env)) fields))) #f)))))))
       ((such)
        (let ((g (go (such-type t))))
          (cons (lambda (v env) (and ((car g) v env) (true? (such-fact t) (cons (cons (such-name t) v) env)))) (cdr g))))
@@ -75,6 +75,19 @@
       ((both) (cons (lambda (v env) (procedure? v)) (wrapper (cdr t))))
       ((procedure) (cons (lambda (v env) (procedure? v)) (and (not in?) sealed)))
       (else (let ((p (assq t atom-tests))) (if p (test (cdr p)) (refuse "there is no test for it"))))))
+  (define (once t wrap make)            ; the guard of a type that can mention itself
+    (let ((old (assoc t open)))
+      (if old (cdr old)
+          (let* ((whole #f) (g (cons (lambda (v env) ((car whole) v env)) (and wrap (wrap (lambda () whole))))))
+            (set! open (cons (cons t g) open))
+            (set! whole (make))
+            g))))
+  (define (field t type as-written reader)       ; a guard for the record, that looks at one field
+    (cond ((equal? type as-written) (cons always #f))      ; it does not depend on the parameters
+          ((not reader) (refuse "nothing reads one of its fields"))
+          (else (let ((g (go type)) (read (run-time-value reader)))
+                  (if (cdr g) (refuse "a record cannot be shared and have its fields wrapped"))
+                  (cons (lambda (v env) ((car g) (read v) env)) #f)))))
   (define (carries? t path)             ; can there be a procedure in it?
     (case (tag t)
       ((fn both procedure) #t) ((any) (not in?))

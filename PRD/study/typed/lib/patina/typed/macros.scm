@@ -1,6 +1,6 @@
 ;;; Macros made with syntax-rules.  A name that a template brings in becomes an alias: a new name, which
 ;;; means what the old one means where the macro was defined, unless something binds the new one.
-(define-record-type alias (make-alias name macro) alias? (name alias-name) (macro alias-macro))
+(define-record-type alias (make-alias name macro uses) alias? (name alias-name) (macro alias-macro) (uses alias-uses set-alias-uses!))
 (define-record-type macro
   (make-macro-record literals rules dots scope) macro?
   (literals macro-literals) (rules macro-rules) (dots macro-dots) (scope macro-scope set-macro-scope!))
@@ -17,15 +17,20 @@
     (let ((m (make-macro-record (car rest) (cdr rest) (if own? (second spec) '...) sc)))
       (for-each (lambda (r) (if (twice? (map car (variables-in (cdar r) m))) (wrong r "a name stands twice in this pattern"))) (cdr rest))
       m)))
-(define expansion-limit 300)
-(define (steps x) (if (alias? x) (+ 1 (steps (alias-name x))) 0))      ; how many expansions, one in the other, brought in this name
-(define expansions '())                 ; ((form macro . expansion) ...): each use is expanded once
+(define expansions '())                 ; ((name (form macro . expansion) ...) ...): each use is expanded once
+(define expanded 0)                     ; how many uses were expanded for this definition
+(define expansion-limit 1000)
+(define (uses-of x) (if (alias? x) (alias-uses x) (let ((b (assq x expansions))) (if b (cdr b) '()))))
+(define (note-use! x use)               ; with the name that heads it: a name from a template has only a few
+  (if (alias? x) (set-alias-uses! x (cons use (alias-uses x)))
+      (let ((b (assq x expansions))) (if b (set-cdr! b (cons use (cdr b))) (set! expansions (cons (list x use) expansions))))))
 (define (expand e m sc)
-  (let ((old (find? (lambda (x) (and (eq? e (first x)) (eq? m (second x)))) expansions)))
-    (if old (cddr old)
-        (let ((new (expand-now e m sc))) (set! expansions (cons (cons e (cons m new)) expansions)) new))))
+  (work!)
+  (let ((old (find? (lambda (x) (and (eq? e (first x)) (eq? m (second x)))) (uses-of (car e)))))
+    (if old (cddr old) (let ((new (expand-now e m sc))) (note-use! (car e) (cons e (cons m new))) new))))
 (define (expand-now e m sc)
-  (if (> (steps (car e)) expansion-limit) (wrong e "this macro does not come to an end"))
+  (set! expanded (+ expanded 1))
+  (if (> expanded expansion-limit) (wrong e (list "after" expansion-limit "uses of macros there still is one: this does not seem to come to an end")))
   (let next ((rules (macro-rules m)))
     (if (null? rules) (wrong e "no rule of this macro fits"))
     (let ((found (match (cdr (first (car rules))) (cdr e) m sc)))
@@ -33,7 +38,7 @@
           (let ((renamed '()))
             (define (rename x)
               (let ((b (assq x renamed)))
-                (if b (cdr b) (let ((a (make-alias x m))) (set! renamed (cons (cons x a) renamed)) a))))
+                (if b (cdr b) (let ((a (make-alias x m '()))) (set! renamed (cons (cons x a) renamed)) a))))
             (fill (second (car rules)) found rename (macro-dots m)))))))
 (define (same-name? x y) (and y (identifier? x) (eq? (strip x) (strip y))))
 (define (repeated? p dots) (and (pair? p) (pair? (cdr p)) (same-name? (second p) dots)))
@@ -67,7 +72,7 @@
          (let more ((rest (cddr t)) (all (repeat (car t) found (lambda (found) (list (car t) found)))))
            (if (and (pair? rest) (same-name? (car rest) dots)) (more (cdr rest) (append-map (lambda (one) (repeat (first one) (second one) (lambda (found) (list (first one) found)))) all))
                (append (map (lambda (one) (fill (first one) (second one) rename dots)) all) (fill rest found rename dots)))))
-        ((pair? t) (cons (fill (car t) found rename dots) (fill (cdr t) found rename dots)))
+        ((pair? t) (work!) (cons (fill (car t) found rename dots) (fill (cdr t) found rename dots)))
         ((vector? t) (list->vector (fill (vector->list t) found rename dots)))
         (else t)))
 (define (repeat t found f)              ; f once for each round of the variables in t that have dots
@@ -75,7 +80,7 @@
     (if (null? driving) (wrong t "nothing here says how often to repeat this"))
     (let next ((lists (map cddr driving)))
       (if (any? null? lists) '()
-          (cons (f (append (map (lambda (b l) (cons (car b) (cons (- (second b) 1) (car l)))) driving lists) others)) (next (map cdr lists)))))))
+          (begin (work!) (cons (f (append (map (lambda (b l) (cons (car b) (cons (- (second b) 1) (car l)))) driving lists) others)) (next (map cdr lists))))))))
 ;;; Some things are asked of a text before its turn comes: is this variable assigned in it, does it use
 ;;; that name?  `somewhere?` asks the test of every part, and looks through macros.
 (define (opened e sc)                   ; what stands there, if e is the use of a macro
@@ -103,4 +108,6 @@
        (somewhere? (lambda (e) (and (assignment? e) (eq? x (second e)))) forms sc)))
 (define assigned-somewhere '())         ; names; most are not assigned, and then there is nothing to look for
 (define (note-assignments! forms sc)
-  (somewhere? (lambda (e) (if (assignment? e) (set! assigned-somewhere (cons (strip (second e)) assigned-somewhere))) #f) forms sc))
+  (define (look e) (if (assignment? e) (set! assigned-somewhere (cons (strip (second e)) assigned-somewhere))) #f)
+  (let next ((fs forms) (sc sc)) (if (pair? fs) (begin (start-work!) (somewhere? look (car fs) sc) (next (cdr fs) (with-macro-of (car fs) sc)))))
+  (start-work!))

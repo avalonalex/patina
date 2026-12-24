@@ -9,4 +9,5 @@
 (define (any? p l) (and (pair? l) (or (p (car l)) (any? p (cdr l)))))
 (define (every? p l) (or (null? l) (and (p (car l)) (every? p (cdr l)))))
 (define (find? p l) (and (pair? l) (if (p (car l)) (car l) (find? p (cdr l)))))
+(define (find-tail p l) (cond ((null? l) '()) ((p (car l)) l) (else (find-tail p (cdr l)))))
 (define (append-map f . ls) (apply append (apply map f ls)))

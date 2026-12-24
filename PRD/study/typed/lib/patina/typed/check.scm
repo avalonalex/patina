@@ -16,6 +16,7 @@
     (if collected (set! collected (cons c collected)) (raise c))))
 (define work 0)                         ; the questions and expressions so far, for one definition
 (define work-limit 200000)             ; so that there always is an answer
+(define (start-work!) (set! work 0) (set! expanded 0))
 (define (work!)
   (set! work (+ work 1))
   (if (> work work-limit) (wrong (if (pair? places) (car places) 'program) "this takes too long; type lines for the procedures and loops that are used here will help")))
