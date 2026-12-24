@@ -826,17 +826,22 @@ pub enum GcMode {
     /// collector indistinguishable from off, so enabling costs only the
     /// pauses themselves.
     On,
-    /// Collect once `n` allocations have happened since the last collection,
-    /// whatever their size, ignoring the adaptive floor. The
+    /// Collect at the `n`th poll since the last collection, whatever was
+    /// allocated, ignoring the adaptive floor (5e.4, #1057; the `n`th
+    /// allocation until then). A nested loop's polls count too, and the
+    /// collection they make due waits for a poll that may run it. The
     /// differential-testing lane.
     Stress(usize),
-    /// Collect at every outermost safe point, allocation or not
-    /// (`PATINA_GC_ZEAL=entry`, #625). Its threshold is 0, so the pending
-    /// flag is raised again as soon as a collection re-installs it. Stress
-    /// cannot express this: it counts allocations, so a stretch of
-    /// instructions that allocates nothing never collects under it, even at
-    /// `PATINA_GC_STRESS=1`. A torture lane, about 7x slower than stress 1:
-    /// it runs on a subset of the suite (`scripts/run_gc_zeal.sh`).
+    /// Collect once `n` allocations have happened since the last collection,
+    /// whatever their size: the survival of an `n`-allocation nursery, in the
+    /// census build alone (`PATINA_GC_CENSUS_NURSERY`, `census.rs`).
+    #[cfg(feature = "gc-census")]
+    Nursery(usize),
+    /// Collect at every outermost safe point (`PATINA_GC_ZEAL=entry`, #625).
+    /// Its threshold is 0, so the pending flag is raised again as soon as a
+    /// collection re-installs it: what stress does at an interval of 1,
+    /// under a name of its own. A torture lane, which runs on a subset of
+    /// the suite (`scripts/run_gc_zeal.sh`).
     Zeal,
     /// Collect as [`GcMode::Zeal`] does, with the verifier on before and
     /// after every collection, the heap's walk and the roots' both
@@ -863,10 +868,11 @@ impl GcMode {
     /// Read the mode from the environment. Adaptive collection is always on;
     /// the variables exist for the differential test lanes
     /// (`docs/GC_DESIGN.md` §11): `PATINA_GC=0` produces the no-collection
-    /// reference run, `PATINA_GC_STRESS` takes an optional allocation
-    /// count (`=1`, the default, collects at nearly every safe point that
-    /// follows an allocation; larger values trade coverage for runtime), and
-    /// `PATINA_GC_ZEAL=entry` collects at every outermost safe point.
+    /// reference run, `PATINA_GC_STRESS` takes an optional count of polls
+    /// (`=1`, the default, collects at every one; larger values trade
+    /// coverage for runtime), and `PATINA_GC_ZEAL=entry` collects at every
+    /// outermost safe point. A census build reads
+    /// `PATINA_GC_CENSUS_NURSERY` too, after those two.
     ///
     /// Zeal wins over stress, and stress over `PATINA_GC=0`. `entry` and
     /// `major` ([`GcMode::ZealMajor`], 5a.9) are the zeal modes today's
@@ -928,11 +934,26 @@ impl GcMode {
             }
         } else if let Some(v) = flag("PATINA_GC_STRESS") {
             GcMode::Stress(v.parse().unwrap_or(1).max(1))
+        } else if let Some(nursery) = Self::census_nursery() {
+            nursery
         } else if off {
             GcMode::Off
         } else {
             GcMode::On
         }
+    }
+
+    /// The nursery `PATINA_GC_CENSUS_NURSERY` asks a census build for.
+    fn census_nursery() -> Option<Self> {
+        #[cfg(feature = "gc-census")]
+        if let Ok(v) = std::env::var("PATINA_GC_CENSUS_NURSERY") {
+            let n = v.parse().ok().filter(|n| *n > 0);
+            let n = n.unwrap_or_else(|| {
+                panic!("PATINA_GC_CENSUS_NURSERY={v}: a number of allocations, over 0")
+            });
+            return Some(GcMode::Nursery(n));
+        }
+        None
     }
 }
 
@@ -944,6 +965,8 @@ impl std::fmt::Display for GcMode {
             GcMode::Off => f.write_str("PATINA_GC=0"),
             GcMode::On => f.write_str("adaptive"),
             GcMode::Stress(n) => write!(f, "PATINA_GC_STRESS={n}"),
+            #[cfg(feature = "gc-census")]
+            GcMode::Nursery(n) => write!(f, "PATINA_GC_CENSUS_NURSERY={n}"),
             GcMode::Zeal => f.write_str("PATINA_GC_ZEAL=entry"),
             GcMode::ZealMajor => f.write_str("PATINA_GC_ZEAL=major"),
             GcMode::Null => f.write_str("PATINA_GC=null"),
@@ -1012,8 +1035,8 @@ impl GcController {
     /// changes. A heap with no controller attached keeps its inert
     /// [`GcThreshold::NEVER`] default, where only `(gc)` raises the flag.
     ///
-    /// The adaptive default counts bytes (#606); stress counts allocations,
-    /// as its lanes' pinned collection counts assume. Every mode that
+    /// The adaptive default counts bytes (#606); stress counts polls, as its
+    /// lanes' pinned collection counts assume. Every mode that
     /// collects on its own counts descriptor pressure too (#607,
     /// `heap/account.rs`); `PATINA_GC=0` does not, so its reference run
     /// collects only where `(gc)`, or an open or a library read that ran
@@ -1022,10 +1045,12 @@ impl GcController {
         let threshold = match self.mode {
             GcMode::Off | GcMode::Null => return GcThreshold::NEVER,
             GcMode::On => GcThreshold::bytes(self.collector.auto_threshold()),
-            GcMode::Stress(n) => GcThreshold::allocations(n),
+            GcMode::Stress(n) => GcThreshold::polls(n),
+            #[cfg(feature = "gc-census")]
+            GcMode::Nursery(n) => GcThreshold::allocations(n),
             // Already crossed: installing it raises the pending flag, and
             // `collect` re-installs it after every sweep.
-            GcMode::Zeal | GcMode::ZealMajor => GcThreshold::allocations(0),
+            GcMode::Zeal | GcMode::ZealMajor => GcThreshold::polls(0),
         };
         threshold.with_descriptors(account::descriptor_pressure_threshold())
     }
@@ -1157,12 +1182,12 @@ impl GcController {
     /// its threshold, or a post (`Heap::defer_collection`) if none did.
     fn reason(&self, heap: &Heap) -> CollectReason {
         let threshold = heap.gc_threshold.get();
-        if heap.allocs_since_gc.get() >= threshold.allocations {
-            if matches!(self.mode, GcMode::Zeal | GcMode::ZealMajor) {
-                CollectReason::Zeal
-            } else {
-                CollectReason::Stress
-            }
+        if threshold.polls == 0 {
+            CollectReason::Zeal
+        } else if (threshold.polls != usize::MAX && heap.mutator().ticks() == 0)
+            || heap.nursery_full(threshold)
+        {
+            CollectReason::Stress
         } else if heap.bytes_since_gc() >= threshold.bytes {
             CollectReason::Bytes
         } else if heap.account.shared.descriptors.get() >= threshold.descriptors {
@@ -1194,7 +1219,8 @@ impl GcController {
     /// carrier, and one branch — no borrow of the heap, no mode dispatch. The
     /// collection *decision* was already made where it becomes true, in
     /// `Heap::note_alloc` / `Heap::request_gc`, which post it to the carrier
-    /// (design §6.1, #699).
+    /// (design §6.1, #699), or, under stress, by the backend's poll itself,
+    /// which counts before it comes here ([`GcController::post_counted`]).
     ///
     /// Returns whether a collection ran, for a backend with work to do after
     /// one (the VM's code release, #338). It cannot tell from the carrier:
@@ -1221,7 +1247,8 @@ impl GcController {
         with_roots: impl FnOnce(&mut dyn FnMut(&[&dyn RootProvider<CoreModel>])),
     ) -> bool {
         // The poll is due for a collection: the only event posted today
-        // (#699). An interrupt (#701) will be serviced beside it.
+        // (#699). An interrupt (#701) will be serviced beside it. A plain
+        // build under stress comes here at every poll, to count it.
         if !driver.mutator.gc_posted() {
             return false;
         }
@@ -1258,6 +1285,26 @@ impl GcController {
             super::finalize::finalize_after_collection(&driver.heap);
         }
         collected
+    }
+
+    /// Post the collection that a counted poll made due (`PATINA_GC_STRESS`;
+    /// 5e.4, #1057): a backend's poll calls it where
+    /// [`Carrier::count_poll`], or [`Carrier::count_held_poll`] on its slow
+    /// path, says that this is the poll.
+    #[cold]
+    #[inline(never)]
+    pub fn post_counted(heap: &SharedHeap) {
+        heap.borrow().request_gc();
+    }
+
+    /// Count a poll made outside every loop, off any hot path: where a
+    /// library's load ends at the top level (point B, #677), whose caller
+    /// then asks whether a collection is posted.
+    pub fn count_poll_outside(heap: &SharedHeap) {
+        let due = heap.borrow().mutator().tick();
+        if due {
+            Self::post_counted(heap);
+        }
     }
 
     /// Run the collection a primitive asked for at its call
@@ -4373,20 +4420,50 @@ mod tests {
         assert!(mutator.gc_posted(), "{} bytes", heap.bytes_since_gc());
     }
 
-    /// Stress counts allocations, whatever their size, so its lanes' pinned
-    /// collection counts do not move with the byte trigger.
+    /// Stress counts polls, whatever is allocated between them (5e.4,
+    /// #1057): each `n`th safe point collects and no other does, in either
+    /// build, whichever of its two paths counts. Zeal is an interval of 1.
     #[test]
-    fn stress_counts_allocations_not_bytes() {
-        let heap = Heap::new();
-        let mutator = Pin::clone(heap.mutator());
-        let controller = GcController::new(GcMode::Stress(3));
-        heap.set_gc_threshold(controller.current_threshold());
-
-        heap.alloc_vector_fill(2_000_000, TaggedValue::fixnum(0));
-        heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-        assert!(!mutator.gc_posted(), "16 MB in two allocations");
-        heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-        assert!(mutator.gc_posted(), "the third allocation");
+    fn stress_counts_polls_not_allocations() {
+        for (mode, every) in [
+            (GcMode::Stress(3), 3),
+            (GcMode::Stress(1), 1),
+            (GcMode::Zeal, 1),
+        ] {
+            let heap = crate::new_shared_heap();
+            let gc = RefCell::new(GcController::new(mode));
+            (heap.borrow()).set_gc_threshold(gc.borrow().current_threshold());
+            for _ in 0..100 {
+                heap.borrow().alloc_vector_fill(2000, TaggedValue::NULL);
+            }
+            assert_eq!(
+                heap.borrow().mutator().gc_posted(),
+                every == 1 && matches!(mode, GcMode::Zeal)
+            );
+            let mut driver = GcDriver::acquire(&heap).expect("no driver is out");
+            let collected: Vec<usize> = (1..=9)
+                .filter(|_| {
+                    // As a backend's poll does.
+                    let mutator = Pin::clone(heap.borrow().mutator());
+                    if mutator.count_poll() || (mutator.poll_due() && mutator.count_held_poll()) {
+                        GcController::post_counted(&heap);
+                    }
+                    GcController::safe_point(&gc, &mut driver, |collect| {
+                        collect(&[&TestRoots::default()])
+                    })
+                })
+                .collect();
+            let expected: Vec<usize> = (1..=9).filter(|poll| poll % every == 0).collect();
+            assert_eq!(collected, expected, "{mode}");
+            let reason = if matches!(mode, GcMode::Zeal) {
+                "zeal"
+            } else {
+                "stress"
+            };
+            let heap = heap.borrow();
+            let last = unfinished(&heap).expect("a record");
+            assert_eq!(last.reason.as_str(), reason, "{mode}");
+        }
     }
 
     /// K16's two high-water marks (#648): the bytes allocated inside one
@@ -4489,9 +4566,9 @@ mod tests {
         assert_eq!(heap.gc_threshold().bytes, 64 * bytes);
 
         let heap = Heap::new();
-        heap.set_gc_threshold(GcThreshold::allocations(3));
+        heap.set_gc_threshold(GcThreshold::polls(3));
         heap.alloc_vector([TaggedValue::NULL; 1024]);
-        assert_eq!(heap.gc_threshold(), GcThreshold::allocations(3));
+        assert_eq!(heap.gc_threshold(), GcThreshold::polls(3));
     }
 
     /// External bytes (GC_PRD §15): charged like an allocation, counted in L
@@ -5557,20 +5634,20 @@ mod tests {
     fn alloc_crossing_threshold_raises_pending_flag() {
         let mut heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
-        heap.set_gc_threshold(GcThreshold::allocations(3));
+        heap.set_gc_threshold(GcThreshold::bytes(3 * vector_bytes(0)));
 
-        heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
-        heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
+        heap.alloc_vector_fill(0, TaggedValue::NULL);
+        heap.alloc_vector_fill(0, TaggedValue::NULL);
         assert!(!mutator.gc_posted());
 
-        heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
+        heap.alloc_vector_fill(0, TaggedValue::NULL);
         assert!(mutator.gc_posted());
 
         // Sweep is the "collection happened" boundary: it lowers the flag
         // along with the counter.
         collect(&mut heap, &TestRoots::default());
         assert!(!mutator.gc_posted());
-        assert_eq!(heap.allocs_since_gc(), 0);
+        assert_eq!((heap.allocs_since_gc(), heap.bytes_since_gc()), (0, 0));
     }
 
     #[test]
@@ -5594,12 +5671,12 @@ mod tests {
     fn lowering_threshold_below_counter_raises_flag_immediately() {
         let heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
-        for i in 0..5 {
-            heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);
+        for _ in 0..5 {
+            heap.alloc_vector_fill(0, TaggedValue::NULL);
         }
         assert!(!mutator.gc_posted());
 
-        heap.set_gc_threshold(GcThreshold::allocations(4));
+        heap.set_gc_threshold(GcThreshold::bytes(4 * vector_bytes(0)));
         assert!(mutator.gc_posted());
     }
 

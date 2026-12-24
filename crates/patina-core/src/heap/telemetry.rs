@@ -28,7 +28,8 @@ pub(crate) fn epoch() -> Instant {
 pub enum CollectReason {
     /// The adaptive byte trigger (#606).
     Bytes,
-    /// The allocation count of `PATINA_GC_STRESS`.
+    /// The poll count of `PATINA_GC_STRESS` (allocations until 5e.4, #1057),
+    /// or a census build's nursery.
     Stress,
     /// `PATINA_GC_ZEAL=entry`: a collection at every safe point.
     Zeal,

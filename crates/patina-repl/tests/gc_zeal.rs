@@ -2,13 +2,13 @@
 //! or not, on both backends (#625), and so does `PATINA_GC_ZEAL=major`, with
 //! the verifier on (Q-Z1 (b) on #1053).
 //!
-//! Stress counts allocations: `PATINA_GC_STRESS=1` raises the pending flag
-//! after each one, so a stretch of instructions that allocates nothing never
-//! collects under it. Zeal's threshold is 0, so the collection that lowers
-//! the flag raises it again, and the next safe point collects too. A zeal
-//! mode that had decayed into stress, a threshold of 1 rather than 0, would
-//! still collect a great deal on any ordinary program; the control here is a
-//! loop that allocates nothing, which only zeal collects in.
+//! Zeal's threshold is 0, so the collection that lowers the pending flag
+//! raises it again, and the next safe point collects too. A mode that had
+//! decayed into one paced by what a program allocates would still collect a
+//! great deal on any ordinary program; the control here is a loop that
+//! allocates nothing, which only a mode that counts safe points collects in.
+//! Stress is one since 5e.4 (#1057), when it left counting allocations for
+//! counting polls: the loop holds it to its interval.
 //!
 //! The zeal lane (`scripts/run_gc_zeal.sh`) checks that each of its runs
 //! collected, which a decayed mode, or a binary that ignored the variable,
@@ -84,12 +84,26 @@ fn zeal_collects_in_a_loop_that_allocates_nothing() {
                 "{backend:?}: {major} collections under zeal-major across {ITERATIONS} iterations"
             );
         }
-        // The loop really allocates nothing: stress at its densest collects
-        // only for the `gc-stats` calls around it.
-        let stress = collections_during_the_loop(backend, ("PATINA_GC_STRESS", "1"));
+        // The loop really allocates nothing: the default trigger, which
+        // counts bytes, never collects in it.
+        let default = collections_during_the_loop(backend, ("PATINA_GC", "1"));
+        assert_eq!(default, 0, "{backend:?}: the loop allocates");
+    }
+}
+
+/// `PATINA_GC_STRESS=n` collects at every `n`th poll (5e.4, #1057): at 1
+/// where zeal does, and at 7 a seventh as often, in a loop that allocates
+/// nothing.
+#[test]
+fn stress_collects_at_every_nth_poll() {
+    for backend in BOTH_BACKENDS {
+        let zeal = collections_during_the_loop(backend, ("PATINA_GC_ZEAL", "entry"));
+        let every = collections_during_the_loop(backend, ("PATINA_GC_STRESS", "1"));
+        assert_eq!(every, zeal, "{backend:?}: at an interval of 1");
+        let seventh = collections_during_the_loop(backend, ("PATINA_GC_STRESS", "7"));
         assert!(
-            stress < ITERATIONS / 10,
-            "{backend:?}: {stress} collections at stress 1, so the loop allocates"
+            seventh.abs_diff(zeal / 7) <= 1,
+            "{backend:?}: {seventh} collections at 7, {zeal} at 1"
         );
     }
 }
