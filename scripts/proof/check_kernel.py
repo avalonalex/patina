@@ -10,14 +10,23 @@ changes lib/patina/proof/kernel.scm; it takes about a minute.
 2. Every guard, rule and mistake of weaken.scm: some test of the suite must notice.
 3. oracle.py: a checker in Python, which shares no code with the kernel, must give the same verdicts on
    the suite's declarations, on 1,000 declarations changed at random, and on 1,000 pairs of levels.
+4. The second kernel, second/compute.scm, which computes in another way: the suite's tests of the kernel
+   must pass on it, but for the rows in KNOWN, and oracle.py must agree with it as well.
 
 PATINA is target/release/patina if not given.  Not part of it: mutate.py, which makes every simple
 mistake by itself and takes longer, and ask_lean.py, which needs a Lean."""
-import os, shutil, subprocess, sys, tempfile
+import os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 import mutate, oracle
 
 PARADOXES = os.path.join(mutate.SUITE, 'paradox.scm')
+# Where the second kernel answers something else, and why that is right as well.
+KNOWN = {
+    ('check', 'Lean accepts it: a cast that still waits for its proof'),    # it knows that this is a function, as Lean does
+    ('door', 'a term that doubles 60 times'),                               # it sees that this is a small term
+    ('door', 'after giving up, each question is answered'),                 # so there is no giving up
+    ('questions', 'too few levels, or too many'),                           # it looks every constant up when it computes,
+    ('questions', 'a name that is not declared stays as it is')}            # and refuses what the first leaves alone
 
 
 def weakened(patina, name):
@@ -55,6 +64,28 @@ def gallery(hosts, guard, text):
     return wrong, proofs
 
 
+def second_kernel(patina, lib, jobs):
+    """What the suite's tests of the kernel say about the second one in lib: a list of complaints."""
+    def failed(test):
+        with tempfile.TemporaryDirectory() as d:
+            status, text = mutate.run(patina, lib, test, d)
+            if status != 0 or not re.search(r'(?m)^# of expected passes +[1-9]', text):
+                return {(test, '%s: %s' % (status, text.strip()[-300:]))}
+            log, = [os.path.join(d, f) for f in os.listdir(d) if f.endswith('.log')]
+            with open(log, encoding='utf-8') as f:
+                rows = f.read().split('\nTest begin:')[1:]
+            found = {(test, re.search(r'test-name: "?(.*?)"?\n', row).group(1))
+                     for row in rows if re.search(r'(?m)^  result-kind: (?!pass)', row)}
+            # The log is only for the names: what it does not tell must not pass.
+            lost = re.search(r'(?m)^# of failures +(\d+)', text)
+            if int(lost.group(1) if lost else 0) != len(found): found.add((test, 'the log does not name every failure'))
+            return found
+    with ThreadPoolExecutor(jobs) as pool:
+        found = set().union(*pool.map(failed, mutate.TESTS))
+    return (['on the second kernel, %s.scm: %s' % row for row in sorted(found - KNOWN)]
+            + ['the second kernel passes this now, though KNOWN has it: %s.scm: %s' % row for row in sorted(KNOWN - found)])
+
+
 def main(arguments):
     options = dict(a[2:].partition('=')[::2] for a in arguments if a.startswith('--'))
     patina = os.path.abspath(([a for a in arguments if not a.startswith('--')]
@@ -82,18 +113,28 @@ def main(arguments):
     bad += len(unnoticed)
     print('Planted: %d, not noticed: %s' % (len(verdict), ' '.join(unnoticed) or 'none'))
 
+    directory = tempfile.TemporaryDirectory()
+    second = os.path.join(directory.name, 'lib')
+    subprocess.run([sys.executable, os.path.join(mutate.HERE, 'second', 'assemble.py'), second], check=True)
+    wrong = second_kernel(patina, second, jobs)
+    bad += len(wrong)
+    print('The second kernel: %s' % ('the same but for %d known answers' % len(KNOWN) if not wrong else '\n'.join(wrong)))
+
     def compare(command):
         p = subprocess.run([sys.executable, os.path.join(mutate.HERE, 'oracle.py'), '--scheme=' + patina, *command],
                            capture_output=True, text=True)
         return ' '.join(command), p.returncode, p.stdout + p.stderr
     seed = options.get('seed', '1')
     with ThreadPoolExecutor(3) as pool:
-        for command, status, text in pool.map(compare, [['corpus'], ['changes', seed, options.get('changes', '1000')],
-                                                        ['levels', seed, options.get('levels', '1000')]]):
-            print('oracle.py %s: %s' % (command, (text.strip().splitlines() or ['nothing'])[-1]))
+        changes, levels = options.get('changes', '1000'), options.get('levels', '1000')
+        other = ['--lib=' + second, '--casts=yes']
+        for command, status, text in pool.map(compare, [['corpus'], ['changes', seed, changes], ['levels', seed, levels],
+                                                        [*other, 'corpus'], [*other, 'changes', seed, changes]]):
+            print('oracle.py %s: %s' % (command.replace(second, 'the second kernel'), (text.strip().splitlines() or ['nothing'])[-1]))
             if status:
                 bad += 1
                 print(text[:3000])
+    directory.cleanup()
     return 1 if bad else 0
 
 

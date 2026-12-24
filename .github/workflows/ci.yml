@@ -422,17 +422,23 @@ jobs:
       GAUCHE_VERSION: "0.9.15"
       GAUCHE_SHA256: 3643e27bc7c8822cfd6fb2892db185f658e8e364938bc2ccfcedb239e35af783
       ORACLES: /home/runner/oracles
+    outputs:
+      cache-key: ${{ steps.oracle-key.outputs.key }}
     steps:
     - uses: actions/checkout@v4
+
+    # The trailing number is the recipe's: bump it when the build steps
+    # below change, so a stale build is not restored under a new recipe.
+    - name: Name the oracles' cache
+      id: oracle-key
+      run: echo "key=oracles-${{ runner.os }}-chibi-${CHIBI_VERSION}-gauche-${GAUCHE_VERSION}-1" >> "$GITHUB_OUTPUT"
 
     - name: Cache the oracles
       id: oracle-cache
       uses: actions/cache@v4
       with:
         path: /home/runner/oracles
-        # The trailing number is the recipe's: bump it when the build steps
-        # below change, so a stale build is not restored under a new recipe.
-        key: oracles-${{ runner.os }}-chibi-${{ env.CHIBI_VERSION }}-gauche-${{ env.GAUCHE_VERSION }}-1
+        key: ${{ steps.oracle-key.outputs.key }}
 
     - name: Build chibi-scheme
       if: steps.oracle-cache.outputs.cache-hit != 'true'
@@ -469,6 +475,42 @@ jobs:
         chibi-scheme -V
         gosh -V | head -1
         SUITE_ORACLES_REQUIRE_ALL=1 ./scripts/run_suite_oracles.sh
+
+  # The manual of (patina proof), docs/PROOF_LIBRARY.md: every example prints
+  # what the text says, on both backends, chibi and Gauche, and every excerpt
+  # is what the library has (#1229). Then the attacks on its kernel: planted
+  # mistakes, and two checkers that work in another way. No other job has a
+  # release build and the oracles together. It takes them from the job above,
+  # and is skipped where that one is.
+  proof-library:
+    name: Proof library (manual and kernel)
+    needs: suite-oracles
+    runs-on: ubuntu-latest
+    env:
+      ORACLES: /home/runner/oracles
+    steps:
+    - uses: actions/checkout@v4
+    - name: Restore the oracles
+      uses: actions/cache/restore@v4
+      with:
+        path: /home/runner/oracles
+        key: ${{ needs.suite-oracles.outputs.cache-key }}
+        fail-on-cache-miss: true
+    - name: Install Rust
+      run: rustup show
+    - uses: Swatinem/rust-cache@v2
+    - name: Build release
+      run: cargo build --release
+    - name: Put the oracles on the path
+      run: |
+        echo "$ORACLES/bin" >> "$GITHUB_PATH"
+        echo "LD_LIBRARY_PATH=$ORACLES/lib" >> "$GITHUB_ENV"
+    - name: Check the manual's examples and excerpts
+      run: python3 scripts/proof/check_document.py --all-hosts
+    - name: Check the manual's table of rules
+      run: python3 scripts/proof/which_rules.py --check=docs/PROOF_LIBRARY.md
+    - name: Attack the kernel
+      run: python3 scripts/proof/check_kernel.py --jobs=4
 
   fmt:
     name: Rustfmt

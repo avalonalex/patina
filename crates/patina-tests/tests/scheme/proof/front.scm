@@ -168,10 +168,10 @@
   (def (f (A : Type) (xs : (List A))) Nat (match xs (nil 0) ((cons h t) (f t)))))
 (refused "applied to too many arguments f"
   (def (f (n : Nat)) Nat (match n (zero 0) ((succ k) (f k k)))))
-(refused "(kernel) a name must be a symbol 5"
+(refused "not a name 5"
   (def 5 Nat 0)
   (inductive T Type (5 T)))
-(refused "(kernel) a name must be a symbol ()"
+(refused "not a name ()"
   (def () Nat 0))
 (refused "malformed (t . x)"
   (theorem (t . x) True True.intro))
@@ -250,6 +250,56 @@
 (refused "unknown name nobody" (check nobody) (print nobody) (print axioms nobody) (reduce nobody))
 
 ;; ---------------------------------------------------------------------------
+;; Universe levels that nobody wrote (#1256)
+;; ---------------------------------------------------------------------------
+
+;; "Any two values of any type are equal" is wrong.  When the level of A was left open until
+;; the proof had been read, the proof made it 0, and what was declared was this theorem about
+;; proofs in its place.  Lean refuses all of these with the same words.
+(theorem (irrel (p : Prop) (a b : p)) (= a b) Eq.refl)
+(refused "type mismatch A has type (Sort u_1) but is expected to have type Prop"
+  (theorem (any-eq A (a b : A)) (= a b) (irrel A a b))
+  (def (any-eq A (a b : A)) (= a b) (irrel A a b))
+  (example (forall (A (a b : A)) (= a b)) (fun (A a b) (irrel A a b)))
+  (def (any-eq A (a b : A) (n : Nat)) (= a b) (match n (zero (irrel A a b)) ((succ k) (any-eq A a b k)))))
+(refused "at (exact (irrel A a b))\n  type mismatch A has type (Sort u_1) but is expected to have type Prop\n  the goal was: (= a b)"
+  (theorem (any-eq A (a b : A)) (= a b) (by (exact (irrel A a b)))))
+;; A definition of data may leave it open, for its value to decide.  What is open after that
+;; is a parameter, with a name that is not in use.
+(def (at-type A (x : A)) A ((the (forall ((B : Type)) (-> B B)) (fun (B y) y)) A x))
+(def (at-any A (x : A)) A x)
+(theorem (two-levels (C : (Sort u_1)) A B (x : A) (y : B) (z : C)) (and (= x x) (= y y)) (And.intro Eq.refl Eq.refl))
+(axiom (choose A) (-> A A))
+(def (count A (n : Nat) (x : A)) Nat (match n (zero 0) ((succ k) (count A k x))))
+(prints
+ ("definition at-type : (forall ((A : Type)) (-> A A))\n  := (fun ((A : Type) (x : A)) ((fun ((B : Type) (y : B)) y) A x))\n" (print at-type))
+ ("at-any : (forall ((A : (Sort u_1))) (-> A A))\n" (check at-any)))
+(define (levels-of name) (declaration-params (environment-ref (proof-environment) name)))
+(test-equal "parameters" '(() (u_1) (u_1 u_2 u_3) (u_1) (u_1) (u_1))
+  (map levels-of '(at-type at-any two-levels choose count count.eq_1)))
+(refused "not a universe level ?u1" (theorem (any-eq (A : (Sort ?u1)) (a b : A)) (= a b) Eq.refl))
+;; A variable without a type can be used like any other, as soon as something says what it is
+;; (#1257).  The kernel saw only that its type was not known when it was made.
+(theorem (ap A B (f : (-> A B)) (x y : A) (h : (= x y))) (= (f x) (f y)) (congrArg f h))
+(def (compose A B C (g : (-> B C)) (f : (-> A B)) (x : A)) C (g (f x)))
+(theorem (some-x A (P : (-> A Prop)) (a : A) (h : (forall (x) (P x)))) (exists (x) (P x)) (Exists.intro a (h a)))
+(theorem (append-nil A (xs : (List A))) (= (List.append xs List.nil) xs)
+  (by (induction xs (nil (rfl)) ((cons x xs ih) (rw List.append ih)))))
+(theorem (same-proof P (Q : (-> P Prop)) (a b : P) (h : (Q a)) (e : (the Prop P))) (Q b) h)
+(prints
+ ("ap : (forall ((A : (Sort u_1)) (B : (Sort u_2)) (f : (-> A B)) (x y : A)) (-> (= x y) (= (f x) (f y))))\n" (check ap))
+ ("compose : (forall ((A : (Sort u_1)) (B : (Sort u_2)) (C : (Sort u_3))) (-> (-> B C) (-> A B) A C))\n" (check compose))
+ ("some-x : (forall ((A : (Sort u_1)) (P : (-> A Prop))) (-> A (forall ((x : A)) (P x)) (exists ((x : A)) (P x))))\n" (check some-x))
+ ("append-nil : (forall ((A : (Type u_1)) (xs : (List A))) (= (List.append xs List.nil) xs))\n" (check append-nil))
+ ("same-proof : (forall ((P : Prop) (Q : (-> P Prop)) (a b : P)) (-> (Q a) P (Q b)))\n" (check same-proof)))
+
+;; The front end's own names cannot be written, nor can a name that is printed like a number.
+(for-each (lambda (name)
+            (test-equal name "not a universe level"
+              (string-copy (guard (e ((error-object? e) (error-object-message e))) (elaborate-type (list 'Sort (string->symbol name)) '()) (make-string 20 #\-)) 0 20)))
+          '("0" "+0" "" "?"))
+
+;; ---------------------------------------------------------------------------
 ;; Functions that call themselves
 ;; ---------------------------------------------------------------------------
 
@@ -310,6 +360,92 @@
 (refused "already declared q.eq_2" (def (q (n : Nat)) Nat (match n (zero 0) ((succ k) (q k)))))
 (refused "unknown name q" (check q))
 (refused "unknown name f" (check f))
+
+;; A function comes with its equations, or not at all.  Those of `sizes` were once about any two
+;; levels, so that the second one was refused, and the function was there all the same (#1263).
+(accepted
+ (axiom size-of (-> (Type u) Nat))
+ (def (sizes (n : Nat)) Nat (match n (zero 0) ((succ k) (+ (sizes k) (size-of (Sort u))))))
+ (check sizes.eq_2)
+ ;; a field that is a function, before the one that the recursion uses, and used itself
+ (inductive W Type (W.leaf W) (W.node (-> (-> Nat W) W W)))
+ (def (W.right (t : W)) Nat (match t (leaf 0) ((node f a) (Nat.succ (W.right a)))))
+ (def (W.third (t : W)) Nat (match t (leaf 0) ((node f a) (Nat.succ (W.third (f 3))))))
+ (example (= (W.right (W.node (fun (n) W.leaf) (W.node (fun (n) W.leaf) W.leaf))) 2) Eq.refl)
+ (example (= (W.third (W.node (fun (n) (W.node (fun (n) W.leaf) W.leaf)) W.leaf)) 2) Eq.refl)
+ ;; a variable of the pattern may have the name of the function
+ (def (before (n : Nat)) Nat (match n (zero 0) ((succ before) before)))
+ (example (= (before 7) 6) Eq.refl))
+
+;; ---------------------------------------------------------------------------
+;; What an attack found: what is read, and what is shown
+;; ---------------------------------------------------------------------------
+
+;; A constructor may be called like another without the type's name (#1260).
+(accepted (inductive T Type (own T) (T.own T) (T.T.own T)))
+(prints ("(fun ((x : T)) (T.rec (fun ((t : T)) Nat) 1 2 3 x)) : (forall ((x : T)) ((fun ((t : T)) Nat) x))\n"
+         (check (fun ((x : T)) (match x (T.T.own 3) (own 1) (T.own 2))))))
+(refused "a clause too many T.own" (reduce (match T.own (own 1) (T.own 2) (T.own 3))))
+(refused "no clause for T.own" (reduce (match T.own (own 1) (T.T.own 2))))
+(refused "this name stands in the pattern twice h"
+  (def (f (xs : (List Nat))) Nat (match xs (nil 0) ((cons h h) h)))
+  (example Nat (match (List.cons 1 List.nil) (nil 0) ((cons h h) h))))
+(prints ("1\n" (reduce (match (List.cons 1 List.nil) (nil 0) ((cons _ _) 1)))))
+
+;; What a word means no variable can change, and what a notation stands for neither (#1261).
+(refused "type mismatch h has type (Exists (fun ((x : Nat)) False)) but is expected to have type (exists ((x : Nat)) False)"
+  (theorem (t (Exists : (-> (-> Nat Prop) Prop)) (h : (Exists (fun (x) False)))) (exists ((x : Nat)) False) h))
+(refused "this name means something else fun" (example (forall ((fun : Nat)) True) (fun (n) True.intro)))
+(refused "this name means something else the" (check (fun ((the : Nat)) 0)) (check (let ((the 1)) 0)))
+(refused "this name means something else let" (check (fun ((n : Nat)) (match n (zero 0) ((succ let) 0)))))
+(refused "not a name 5" (check (let ((5 1)) 0)))
+(prints ("(fun ((x : Nat)) 0) : (-> Nat Nat)\n" (check (fun ((_ : Nat)) (let ((_ 1)) 0)))))
+
+;; Two universes that were left open are two (and `|_|` was once the name of a level).
+(prints ("two : (-> (Type u_1) (Type u_2) Prop)\n"
+         (begin (axiom two (-> (Type _) (Type _) Prop)) (check two))))
+
+;; A name that would be read as something else stands between bars.
+(accepted (def |(= 1 2)| Prop True) (theorem odd |(= 1 2)| True.intro) (axiom |a \| b| |(= 1 2)|))
+(prints
+ ("theorem odd : |(= 1 2)|\n  := True.intro\n" (print odd))
+ ("axiom |a \\| b| : |(= 1 2)|\n" (print |a \| b|))
+ ("'|a \\| b|' depends on axioms: (|a \\| b|)\n" (print axioms |a \| b|))
+ ;; `print` gives such a variable another name
+ ("(fun ((x+0 : Nat)) x+0) : (-> Nat Nat)\n" (check (fun ((|+0| : Nat)) |+0|)))
+ ("(Sort |x y|) : (Type |x y|)\n" (check (Sort |x y|))))
+(refused "type mismatch True.intro has type True but is expected to have type (-> |(= 1 2)| False)"
+  (example (-> |(= 1 2)| False) True.intro))
+
+;; The implicit arguments of a variable are left out like those of a constant.
+(prints ("(-> (forall ((implicit x : Nat)) (-> Nat Prop)) Prop)\n"
+         (reduce (-> (forall ((implicit x : Nat)) (-> Nat Prop)) Prop)))
+        ("(forall ((f : (forall ((implicit x : Nat)) (-> Nat Prop)))) (f 2))\n"
+         (reduce (forall ((f : (forall ((implicit x : Nat)) (-> Nat Prop)))) (@ f 1 2)))))
+
+;; A notation that got another meaning is no longer printed for the old one.
+(accepted (axiom MyEq (forall ((implicit A : Type)) (-> A A Prop))) (notation! '= 'MyEq))
+(prints ("(= 1 2)\n" (reduce (MyEq 1 2))) ("(Eq 1 2)\n" (reduce (@ Eq Nat 1 2))))
+(accepted (notation! '= 'Eq))
+(prints ("(MyEq 1 2)\n" (reduce (MyEq 1 2))) ("(= 1 2)\n" (reduce (@ Eq Nat 1 2))))
+
+;; To see that two terms differ can take for ever, so there is a limit (#1262).
+(set-step-limit! 20000)
+(set-attempts-limit! 2000)
+(refused "(kernel) gave up; steps allowed: 20000" (example (forall ((n m : Nat)) (= (* n 20) (* m 20))) (fun (n m) Eq.refl)))
+(refused "gave up comparing terms; attempts allowed: 2000"
+  (example (forall ((n m : Nat)) (exists (x) (= (* (+ n x) 20) (* m 20)))) (fun (n m) (Exists.intro _ Eq.refl))))
+(set-step-limit! 5000000)
+(set-attempts-limit! 100000)
+
+;; When a function is declared its equations cannot refuse it any more.  One that needs too many
+;; steps is left out.
+(set-step-limit! 740)
+(prints ("dear.eq_2 is left out: (kernel) gave up; steps allowed:\n"
+         (def (dear (n : Nat)) Nat (match n (zero (* 9 9)) ((succ k) (+ (dear k) (* 7 7)))))))
+(set-step-limit! 5000000)
+(accepted (example (= (dear 1) 130) Eq.refl)
+          (example (= (dear 0) 81) (by (rw dear))))
 
 ;; ---------------------------------------------------------------------------
 ;; A front end that lies
