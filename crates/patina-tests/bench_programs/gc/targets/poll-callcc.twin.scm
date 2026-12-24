@@ -1,12 +1,35 @@
-;; poll-callcc's twin: the same counter and allocation, looped by a named
-;; let instead of re-entering a continuation.
+;; poll-callcc's twin: the same counter and allocation, with no
+;; re-entry. Ten to a turn of the loop, so that an op is charged a tenth of
+;; the call that loops: a re-entry costs less than a call since 5d.5, and one
+;; call an op left nothing to measure (#1213). The loop is a procedure of its
+;; own and no named `let`, whose expansion the twin alone would be charged
+;; (#1188).
 (import (scheme base) (scheme write) (scheme process-context))
 (define (arg k default) (if (> (length (command-line)) k) (string->number (list-ref (command-line) k)) default))
 (define (run n)
   (let ((k #f) (count 0) (acc '()))
-    (let again ()
+    (define (again)
       (set! count (+ count 1))
       (set! acc (cons count (if (pair? acc) (cdr acc) '())))
-      (if (< count n) (again) count))))
+      (set! count (+ count 1))
+      (set! acc (cons count (if (pair? acc) (cdr acc) '())))
+      (set! count (+ count 1))
+      (set! acc (cons count (if (pair? acc) (cdr acc) '())))
+      (set! count (+ count 1))
+      (set! acc (cons count (if (pair? acc) (cdr acc) '())))
+      (set! count (+ count 1))
+      (set! acc (cons count (if (pair? acc) (cdr acc) '())))
+      (set! count (+ count 1))
+      (set! acc (cons count (if (pair? acc) (cdr acc) '())))
+      (set! count (+ count 1))
+      (set! acc (cons count (if (pair? acc) (cdr acc) '())))
+      (set! count (+ count 1))
+      (set! acc (cons count (if (pair? acc) (cdr acc) '())))
+      (set! count (+ count 1))
+      (set! acc (cons count (if (pair? acc) (cdr acc) '())))
+      (set! count (+ count 1))
+      (set! acc (cons count (if (pair? acc) (cdr acc) '())))
+      (if (< count n) (again) count))
+    (again)))
 (display (run (arg 1 2000000)))
 (newline)

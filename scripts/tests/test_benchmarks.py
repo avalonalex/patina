@@ -400,6 +400,8 @@ program = pathlib.Path(command[-1]).name
 name, which = program[:-len('.scm')].rsplit('.', 1)
 ops = {{p['name']: p['ops'] for p in table['probes']}}[name]
 factor = float(os.environ['FAKE_FACTOR']) if '/roots/b/' in command[0] else 1.0
+if '/roots/b/' in command[0] and name == os.environ.get('FAKE_CHEAP'):
+    factor = -0.1
 instructions = 10**9 + (int(1000 * ops * factor) if which == 'probe' else 0)
 cycles = instructions // 2
 # 10 us of user time a capture.
@@ -487,6 +489,22 @@ else:
         report = json.loads(failed.read_text())
         self.assertIn('samedepth1000 instructions', report['failed'])
         self.assertIn('geomean instructions', report['failed'])
+
+    def test_targets_judge_the_others_where_a_twin_costs_what_its_probe_does(self):
+        env = dict(self.targets_setup(), FAKE_CHEAP='samedepth1000')
+        result = self.run_script('run_gc_benchmarks.sh', 'targets', '--rounds', '2', env=env)
+        self.assertNotEqual(result.returncode, 0)
+        [failed] = list((self.root / 'target/benchmark-runs').glob('*/failed-report.json'))
+        report = json.loads(failed.read_text())
+        self.assertEqual(list(report['failed']), ['samedepth1000 instructions'])
+        self.assertIn('instructions per op is not positive', report['failed']['samedepth1000 instructions'])
+        rows = {m['probe']: m for m in report['measurements']}
+        self.assertEqual(rows['samedepth1000']['branch_instructions_per_op'], -100)
+        self.assertIsNone(rows['samedepth1000']['instructions_ratio'])
+        self.assertEqual(rows['samedepth1000']['verdicts']['bytes'], 'pass')
+        self.assertEqual(rows['retained-continuations']['verdicts']['instructions'], 'pass')
+        self.assertEqual((report['geomean'], report['geomean_verdict']), ([1.0, 1.0, 1.0], 'pass'))
+        self.assertIn('(without samedepth1000)', result.stdout)
 
     def test_targets_report_another_base_without_judging_its_ratios(self):
         env = self.targets_setup(factor='1.05')
@@ -1042,8 +1060,14 @@ class CaptureTargets(unittest.TestCase):
         for row in rows:
             if row['round'] == 3 and row['side'] == 'branch' and row['which'] == 'probe' and row['kind'] == 'ops':
                 row['metrics']['instructions'] = 0
-        with self.assertRaisesRegex(self.t.TargetsError, 'instructions per op is not positive'):
-            self.verdicts(rows)
+        entry, verdict, _, failures = self.verdicts(rows)
+        self.assertIsNone(entry['instructions_ratio'])
+        self.assertEqual(entry['verdicts']['instructions'], 'FAIL')
+        self.assertIn('instructions per op is not positive', failures['p instructions'])
+        self.assertEqual(verdict, 'no ratio')
+        # Nor does a run that judges no ratio pass it.
+        _, _, _, failures = self.verdicts(rows, gates={'ratios': 'attribution', 'basis': True})
+        self.assertIn('p instructions', failures)
 
     def test_the_targets_table(self):
         table = self.t.load_targets()
