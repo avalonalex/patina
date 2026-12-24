@@ -252,7 +252,8 @@ def main(arguments):
     jobs, source, file, rest = int(options.get('jobs', 6)), kernel(), 'harmless.json', (notices, LIB)
     todo = mistakes(source, 'all' in options)
     if 'second' in options:
-        import compare_kernels
+        import compare_kernels, oracle
+        oracle.OPTIONS['--scheme'] = patina
         directory = tempfile.TemporaryDirectory()
         library, source, own = compare_kernels.second_kernel(directory.name)
         todo = [m for m in mistakes(source, 'all' in options) if m.a in own]
