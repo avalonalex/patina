@@ -163,6 +163,8 @@
   (let ((a (if (flex a) a (resolve-head a))) (b (if (flex b) b (resolve-head b))))
     (cond
      ((eq? a b) #t)
+     ;; nothing to find out: the kernel knows best
+     ((not (or (term-open? a) (term-open? b) (not unfolding?))) (def-eq? (current-env) a b))
      ((and (sort? a) (sort? b)) (unify-level (sort-level a) (sort-level b)))
      ((and (fvar? a) (fvar? b) (eqv? (fvar-id a) (fvar-id b))) #t)
      ((or (flex a) (flex b)) (unify-flex a b))
@@ -664,6 +666,9 @@
                        (let ((vs (reverse vars)))
                          (close-lam vs (motive-body (list-head vs (- (length vs) 1))
                                                     (car vars))))))))
+    (if (not (or large? (unify-level (sort-level s) level-zero)))
+        (proof-error "a proof may only be taken apart to make another proof, and this is not one:"
+                     (motive-body indices t)))
     (let loop ((rt (instantiate (binder-body rt) motive)) (cs (inductive-constructors info)) (minors '()))
       (if (null? cs)
           (apply-term rec-const (append params (list motive) (reverse minors) indices (list t)))

@@ -20,7 +20,11 @@
   (case (level-kind l)
     ((zero) 0) ((param) (level-a l))
     ((succ) (let ((n (show-level (level-a l)))) (if (number? n) (+ n 1) (list 'succ n))))
-    (else (list (level-kind l) (show-level (level-a l)) (show-level (level-b l))))))
+    (else
+     (let ((a (show-level (level-a l))) (b (show-level (level-b l))))
+       (cond ((not (and (number? a) (number? b))) (list (level-kind l) a b))
+             ((and (eq? (level-kind l) 'imax) (= b 0)) 0)
+             (else (max a b)))))))
 
 (define (explicit-args head args)
   (let ((d (and (const? head) (current-env) (environment-ref (current-env) (const-name head)))))
