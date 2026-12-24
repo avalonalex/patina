@@ -104,7 +104,7 @@ TARGETS=(
     "raise_site_matrix 3 135495 7"            # 159549 (111441)
     "rooted_loading 3 645 9"                  # 1291 (22)
     "vm_callprimitive 13 11734 23"            # 23469 (0)
-    "scheme_suite 32749 14000 11"
+    "scheme_suite 32749 17560 11"             # 35121 (3143)
 )
 
 OUT=$(mktemp -d)

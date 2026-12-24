@@ -38,14 +38,19 @@ const SPIN: &str = "(import (scheme base) (scheme write) (patina debug))
 (newline)
 ";
 
-/// The collections the loop ran through under `mode`, on the backend that
+/// The collections the loop ran through under `mode`.
+fn collections_during_the_loop(backend: &[&str], mode: (&str, &str)) -> u64 {
+    collections_written_by(backend, mode, SPIN)
+}
+
+/// The count that `program` writes, run under `mode` on the backend that
 /// `backend` selects. Every GC variable is cleared first, since zeal wins
 /// over stress and stress over `PATINA_GC=0`.
-fn collections_during_the_loop(backend: &[&str], mode: (&str, &str)) -> u64 {
+fn collections_written_by(backend: &[&str], mode: (&str, &str), program: &str) -> u64 {
     let dir = TempDir::new().unwrap();
-    std::fs::write(dir.path().join("spin.scm"), SPIN).unwrap();
+    std::fs::write(dir.path().join("program.scm"), program).unwrap();
     let mut args = backend.to_vec();
-    args.push("spin.scm");
+    args.push("program.scm");
     let output = patina_command(dir.path(), &args, &[])
         .env_remove("PATINA_GC")
         .env_remove("PATINA_GC_STRESS")
@@ -105,6 +110,25 @@ fn stress_collects_at_every_nth_poll() {
             seventh.abs_diff(zeal / 7) <= 1,
             "{backend:?}: {seventh} collections at 7, {zeal} at 1"
         );
+    }
+}
+
+/// At an interval of 1 stress collects at every point zeal does, a poll
+/// outside every loop included: where a library's load ends at the top level
+/// (point B, #677).
+#[test]
+fn stress_at_one_collects_where_zeal_does_as_libraries_load() {
+    const IMPORTS: &str = "(import (scheme base) (scheme write) (patina debug))
+(define before (cdr (assq 'collections (gc-stats))))
+(import (scheme list))
+(import (scheme char))
+(write (- (cdr (assq 'collections (gc-stats))) before))
+";
+    for backend in BOTH_BACKENDS {
+        let zeal = collections_written_by(backend, ("PATINA_GC_ZEAL", "entry"), IMPORTS);
+        let stress = collections_written_by(backend, ("PATINA_GC_STRESS", "1"), IMPORTS);
+        assert!(zeal > 0, "{backend:?}: nothing collected in the loads");
+        assert_eq!(stress, zeal, "{backend:?}");
     }
 }
 
