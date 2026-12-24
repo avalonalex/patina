@@ -630,9 +630,7 @@ mod tests {
         assert_eq!(dead.len(), 2, "the entries of objects 5 and 7");
         assert_eq!(
             asked,
-            [5, 6, 7]
-                .map(|object| TaggedValue::test_object(object))
-                .to_vec(),
+            [5, 6, 7].map(TaggedValue::test_object).to_vec(),
             "the registry's entry is not asked about"
         );
         drop(dead);

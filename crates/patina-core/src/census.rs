@@ -141,8 +141,8 @@ impl Site {
 pub enum IdentityHash {
     /// An immediate, hashed by its bits.
     Immediate,
-    /// A heap object, any but a symbol, hashed by its place in the
-    /// collector's blocks (5c.7, #1055), or, in an arena, by its index.
+    /// A heap object, any but a symbol, hashed by its address (5c.7,
+    /// #1055).
     Object,
     /// A symbol, hashed by its name (5c.6, #1055).
     Name,
@@ -371,8 +371,11 @@ pub(crate) mod imp {
     // Kinds, lengths and sizes
     // -----------------------------------------------------------------
 
+    /// What an allocation is counted with: the study's four arenas, which
+    /// held the objects until GC stage 5 and still name the summary's
+    /// `*_by_arena` lines and the log's columns.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum Arena {
+    pub(crate) enum Group {
         Pair = 0,
         Vector = 1,
         String = 2,
@@ -419,12 +422,10 @@ pub(crate) mod imp {
         // that change beyond the survival class: its today-bytes counted the
         // 572 B frame estimate until #991 (`Procedure`'s read its 72 B slot
         // alone, the estimate charged on a path of its own), and since #991
-        // count its slot alone, its frame charged to the frame account; it
-        // has no drop glue (its
-        // shape and frame are in the host payload table), and `eq?`-hashing
-        // finds it by index, where it went by the `Rc`. So
-        // `bytes_ratio_account` rises, and `drop_share_objects` and `idhash`'s
-        // `rc` fall, by the closures' share.
+        // count its object alone, its frame charged to the frame account; and
+        // `eq?`-hashing finds it by address, where it went by the `Rc`. So
+        // `bytes_ratio_account` rises, and `idhash`'s `rc` falls, by the
+        // closures' share.
         "Closure",
         // A promise's box, a variant of its own since 4g.3 (#1021), where
         // the state was the promise's `Rc`: a promise's count is now two
@@ -489,12 +490,12 @@ pub(crate) mod imp {
         "other",
     ];
 
-    pub(crate) fn class_of(arena: Arena, variant: Variant) -> usize {
-        match arena {
-            Arena::Pair => 0,
-            Arena::Vector => 1,
-            Arena::String => 2,
-            Arena::Object => match variant.0 {
+    pub(crate) fn class_of(group: Group, variant: Variant) -> usize {
+        match group {
+            Group::Pair => 0,
+            Group::Vector => 1,
+            Group::String => 2,
+            Group::Object => match variant.0 {
                 V_REAL => 3,
                 V_CLOSURE | V_TW_CLOSURE => 4,
                 V_CELL => 5,
@@ -637,21 +638,16 @@ pub(crate) mod imp {
         string_len_bytes: [u64; NLEN],
         by_variant: PerVariant<u64>,
         variant_bytes: PerVariant<u64>,
-        /// Each variant's payload has `Drop` glue (#931), by its payload's
-        /// types (`heap::census::payload_needs_drop`): written at each
-        /// object allocated, with the same answer for every object of a
-        /// variant. A variant never allocated reads `false`, and its count
-        /// is 0.
-        variant_drop: PerVariant<bool>,
         closure_free_vars: [u64; NLEN],
         record_fields: [u64; NLEN],
         values_len: [u64; NLEN],
         size_hist: [u64; 16],
         size_hist_bytes: [u64; 16],
-        // Per slot: the allocation number and the collection number at
-        // allocation (`FREE` once swept).
-        sequence: [Vec<u64>; 4],
-        collection_of: [Vec<u32>; 4],
+        // Per granule, for the object last allocated there: the allocation
+        // number and the collection number at its allocation (`FREE` once
+        // swept).
+        sequence: Vec<u64>,
+        collection_of: Vec<u32>,
         /// The bytes and survival class of the object last allocated at each
         /// granule of the blocks, by its number (#1180).
         block_objects: Vec<(u32, u8)>,
@@ -686,8 +682,8 @@ pub(crate) mod imp {
         max_registers: u64,
         log: Option<std::io::BufWriter<std::fs::File>>,
         log_opened: bool,
-        /// The census's heap's data base, which a pair's slot counts its
-        /// granule from since pairs moved into the blocks (5b.5, #1054).
+        /// The census's heap's data base, from which a granule is numbered
+        /// (5b.5, #1054).
         pair_base: u64,
     }
 
@@ -699,20 +695,17 @@ pub(crate) mod imp {
             }
         }
 
-        /// The allocation and collection numbers of a heap value's slot,
-        /// and a key naming the slot.
+        /// The allocation and collection numbers of a heap value's granule,
+        /// and a key naming it.
         fn epoch(&self, value: TaggedValue) -> Option<(u64, u32, u64)> {
             // Every object is recorded by its granule (`Heap::census_alloc_block`).
             if value.is_immediate() {
                 return None;
             }
-            let arena = Arena::Pair;
             let address = patina_gc::Address::of_word(value.to_word()).get() as u64;
             let index = (address.wrapping_sub(self.pair_base) / 16) as usize;
-            let arena = arena as usize;
-            let sequence = *self.sequence[arena].get(index)?;
-            let collection = self.collection_of[arena][index];
-            Some((sequence, collection, ((arena as u64) << 32) | index as u64))
+            let sequence = *self.sequence.get(index)?;
+            Some((sequence, self.collection_of[index], index as u64))
         }
 
         fn young(&self, view: usize, sequence: u64, collection: u32) -> bool {
@@ -747,65 +740,39 @@ pub(crate) mod imp {
     // Hooks
     // -----------------------------------------------------------------
 
-    /// One allocation into `index` of `arena`: `today` the bytes the byte
-    /// account charged, `headered` the bytes in §6's layout, and for an
-    /// object whether its payload has `Drop` glue (#931; `false` for the
-    /// other arenas, which do not read it).
-    /// Record the census's heap's data base, from which a pair's slot is
+    /// Record the census's heap's data base, from which an object's slot is
     /// its granule's number (5b.5, #1054).
     pub(crate) fn set_pair_base(base: u64) {
         with_state(|s| s.pair_base = base);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// One allocation of `group` at the granule numbered `index`: `today`
+    /// the bytes the byte account charged, `headered` the bytes in §6's
+    /// layout.
     pub(crate) fn alloc(
-        arena: Arena,
+        group: Group,
         index: u32,
         variant: Variant,
         len: usize,
         today: u64,
         headered: u64,
-        drops: bool,
-    ) {
-        alloc_at(arena, index, arena, variant, len, today, headered, drops);
-    }
-
-    /// [`alloc`] of an object whose slot is `index` of `slots` and whose
-    /// counts are `arena`'s: a code descriptor, whose slot is its start
-    /// granule in the blocks, as a pair's is, and which is counted as the
-    /// object it was before it moved there (5c.3, #1055).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn alloc_at(
-        slots: Arena,
-        index: u32,
-        arena: Arena,
-        variant: Variant,
-        len: usize,
-        today: u64,
-        headered: u64,
-        drops: bool,
     ) {
         with_state(|s| {
-            let slot = slots as usize;
-            let a = arena as usize;
+            let a = group as usize;
             let i = index as usize;
-            if s.sequence[slot].len() <= i {
-                s.sequence[slot].resize(i + 1, 0);
-                s.collection_of[slot].resize(i + 1, FREE);
+            if s.sequence.len() <= i {
+                s.sequence.resize(i + 1, 0);
+                s.collection_of.resize(i + 1, FREE);
+                s.block_objects.resize(i + 1, (0, 0));
             }
-            s.sequence[slot][i] = s.allocations;
-            s.collection_of[slot][i] = s.collections;
+            s.sequence[i] = s.allocations;
+            s.collection_of[i] = s.collections;
             // What the survival scan counts it as, recorded here because the
             // scan cannot read a dead one: the major has handed its block
-            // back where nothing in it lived (#1180).
-            if let Arena::Pair = slots {
-                if s.block_objects.len() <= i {
-                    s.block_objects.resize(i + 1, (0, 0));
-                }
-                // A vector over 4 GiB is counted as 4 GiB.
-                let bytes = u32::try_from(headered.next_multiple_of(16)).unwrap_or(u32::MAX);
-                s.block_objects[i] = (bytes, class_of(arena, variant) as u8);
-            }
+            // back where nothing in it lived (#1180). A vector over 4 GiB is
+            // counted as 4 GiB.
+            let bytes = u32::try_from(headered.next_multiple_of(16)).unwrap_or(u32::MAX);
+            s.block_objects[i] = (bytes, class_of(group, variant) as u8);
             s.allocations += 1;
             s.by_arena[a] += 1;
             s.headered_bytes_by_arena[a] += headered;
@@ -813,18 +780,17 @@ pub(crate) mod imp {
             let bucket = size_bucket(headered);
             s.size_hist[bucket] += 1;
             s.size_hist_bytes[bucket] += headered;
-            match arena {
-                Arena::Vector => {
+            match group {
+                Group::Vector => {
                     s.vector_len[len_bucket(len)] += 1;
                     s.vector_len_bytes[len_bucket(len)] += headered;
                 }
-                Arena::String => {
+                Group::String => {
                     s.string_len[len_bucket(len)] += 1;
                     s.string_len_bytes[len_bucket(len)] += headered;
                 }
-                Arena::Object => {
+                Group::Object => {
                     s.by_variant[variant.0] += 1;
-                    s.variant_drop[variant.0] = drops;
                     s.variant_bytes[variant.0] += headered;
                     match variant.0 {
                         V_CLOSURE => s.closure_free_vars[len_bucket(len)] += 1,
@@ -833,7 +799,7 @@ pub(crate) mod imp {
                         _ => {}
                     }
                 }
-                Arena::Pair => {}
+                Group::Pair => {}
             }
         });
     }
@@ -962,44 +928,34 @@ pub(crate) mod imp {
         }
     }
 
-    /// Classify an arena's slots for the collection in progress:
-    /// `len` slots, `marked(i)` whether slot `i` is live, and `info(i)` its
-    /// headered bytes and survival class, not asked of the blocks' granules,
-    /// whose were recorded at allocation ([`alloc_at`]). Run between marking
-    /// and sweeping, on the primary heap.
-    pub(crate) fn scan_arena(
-        scan: &mut Scan,
-        arena: Arena,
-        len: usize,
-        marked: impl Fn(usize) -> bool,
-        info: impl Fn(usize) -> (u64, usize),
-    ) {
+    /// Classify the granules for the collection in progress: `len` of them,
+    /// `marked(i)` whether a live object starts at the one numbered `i`,
+    /// whose bytes and class were recorded at its allocation ([`alloc`]). Run
+    /// between marking and sweeping, on the primary heap.
+    pub(crate) fn scan(scan: &mut Scan, len: usize, marked: impl Fn(usize) -> bool) {
         with_state(|s| {
             let current = s.collections;
-            let collection_of = &mut s.collection_of[arena as usize];
+            let collection_of = &mut s.collection_of;
             if collection_of.len() < len {
                 collection_of.resize(len, FREE);
             }
             let block_objects = &s.block_objects;
-            scan.arena_len[arena as usize] = len as u64;
+            // In the first of the log's four columns, as every live object
+            // is.
+            scan.arena_len[0] = len as u64;
             for (i, born) in collection_of.iter_mut().enumerate().take(len) {
                 if *born == FREE {
                     continue;
                 }
-                let (bytes, class) = match arena {
-                    Arena::Pair => {
-                        let (bytes, class) = block_objects[i];
-                        (u64::from(bytes), usize::from(class))
-                    }
-                    _ => info(i),
-                };
+                let (bytes, class) = block_objects[i];
+                let (bytes, class) = (u64::from(bytes), usize::from(class));
                 let young = *born == current;
                 if young {
                     scan.young_allocated[class] += 1;
                     scan.young_allocated_bytes[class] += bytes;
                 }
                 if marked(i) {
-                    scan.live[arena as usize] += 1;
+                    scan.live[0] += 1;
                     scan.live_bytes += bytes;
                     scan.ages[age_bucket(current.wrapping_sub(*born))] += 1;
                     if young {
@@ -1151,14 +1107,6 @@ pub(crate) mod imp {
         let _ = writeln!(w, "variant_names {}", VARIANT_NAMES.join(","));
         let _ = writeln!(w, "obj_variant {:?}", *s.by_variant);
         let _ = writeln!(w, "obj_variant_bytes {:?}", *s.variant_bytes);
-        let _ = writeln!(
-            w,
-            "variant_drop {:?}",
-            s.variant_drop.map(|drops| drops as u8)
-        );
-        // Whether a vector's and a string's slot owns a buffer: no longer,
-        // since they are in the blocks (5d.2 and 5d.3, #1056).
-        let _ = writeln!(w, "slot_drop {:?}", [0u8; 2]);
         let _ = writeln!(w, "closure_fv {:?}", s.closure_free_vars);
         let _ = writeln!(w, "record_fields {:?}", s.record_fields);
         let _ = writeln!(w, "values_len {:?}", s.values_len);

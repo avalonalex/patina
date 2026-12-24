@@ -23,12 +23,14 @@
 //! line in the reason fails.
 //!
 //! The rest of the threading-readiness check (C9, #711; `PRD/GC_PRD.md`
-//! §18.6) reads the sources the same way: no crate declares a `static mut`,
-//! and no `HeapObjectData` payload holds an `Rc`, a `RefCell` or a `Cell`
-//! beyond the ones `SHARED_PAYLOADS` lists. Each scan has a positive
-//! control. Beside it, `DROP_PAYLOADS` holds the payload fields that still
-//! need `Drop`, each with the stage-5 sub-stage that takes it out: GC stage
-//! 4g's gate (#1027).
+//! §18.6) reads the sources the same way: no crate declares a `static mut`.
+//! Beside it, `Heap` holds no `Vec` of objects, the arenas GC stage 5e.1
+//! deleted (#1057), nor any `Vec` that `HEAP_VECS` does not list with what it
+//! holds. Each scan has a positive control. That no heap object holds an
+//! `Rc`, a `RefCell` or anything else that needs `Drop` is not scanned for
+//! since then: every object is laid out by `declare_layouts!`, which takes a
+//! field that is not a value only as bits (`patina_gc`'s `RawBits`) and
+//! refuses a kind that needs `Drop` where it compiles.
 //!
 //! The re-entry reasons are scanned too (#948, 4e.8a). Every
 //! `#[expect(clippy::disallowed_methods, reason = …)]` outside this file
@@ -259,76 +261,30 @@ fn no_crate_declares_a_static_mut() {
     assert!(scanned >= 300, "scanned {scanned} files");
 }
 
-/// The `HeapObjectData` payloads that hold an `Rc`, a `RefCell` or a `Cell`,
-/// as `Variant.field`, or `Variant.0` for a tuple variant's (an `Interior`,
-/// a `RefCell` only core could borrow, until 4g.6 deleted it, #1024). Rule 3 (`PRD/GC_PRD.md` §18.2) takes them out of the
-/// heap by stage 5 (§18.3), and an entry comes off as its payload goes. A new
-/// one is added on purpose: the test below fails until it is listed (C9).
-const SHARED_PAYLOADS: &[&str] = &[];
+/// The fields of `Heap` whose type names a `Vec`, each with what it holds: no
+/// objects, which are all in the collector's spaces since GC stage 5e.1
+/// (#1057). One that grows with what a program allocates is an arena again,
+/// whatever it is called.
+const HEAP_VECS: &[(&str, &str)] = &[(
+    "primitives",
+    "the primitives' Rust side, one for each the binary registers or a host does",
+)];
 
-/// The payloads of `HeapObjectData` holding an `Rc`, a `RefCell` or a
-/// `Cell` are the ones `SHARED_PAYLOADS` lists (C9). The scan reads
-/// each payload's type as written, so a type that wraps one inside a struct
-/// of its own is beyond it unless `SHARED_WRAPPERS` names the struct.
+/// `Heap` holds the `Vec`s `HEAP_VECS` lists, and no arena (5e.1's
+/// acceptance on #1057). The scan reads each field's type as written, so a
+/// `Vec` inside a type of its own is beyond it.
 #[test]
-fn heap_payloads_hold_no_new_shared_state() {
+fn the_heap_holds_no_arena() {
     let heap = Path::new(env!("CARGO_MANIFEST_DIR")).join("../patina-core/src/heap/mod.rs");
     let text = std::fs::read_to_string(heap).expect("read the heap's source");
-    let found: BTreeSet<String> = shared_payloads(&text, SHARED_WRAPPERS)
-        .into_iter()
-        .collect();
-    let listed: BTreeSet<String> = SHARED_PAYLOADS.iter().map(|s| s.to_string()).collect();
+    let listed: Vec<&str> = HEAP_VECS.iter().map(|(field, _)| *field).collect();
     assert_eq!(
-        found, listed,
-        "the payloads of `HeapObjectData` holding an `Rc`, `RefCell` or `Cell` \
-         (left) and `SHARED_PAYLOADS` (right) differ. A new one is shared state that rule 3 \
-         (`PRD/GC_PRD.md` §18.2) takes out by stage 5 (C9, #711): keep it out of the payload \
-         where it can be, and list it where not. One that has gone comes off the list"
+        fields_naming(&text, "pub struct Heap {", "Vec"),
+        listed,
+        "the fields of `Heap` that are a `Vec` (left) and `HEAP_VECS` (right) differ. A \
+         heap object is allocated in the collector's spaces, never in a `Vec` of the heap's \
+         (#1057): list one that holds no objects, with what it holds"
     );
-}
-
-/// The `HeapObjectData` payload fields whose type needs `Drop`, each with
-/// the stage-5 sub-stage that takes it out of the payload (`PRD/GC_PRD.md`
-/// §19 row 5): GC stage 4g's gate, the owner's ruling Q1 (a) of 2026-12-04
-/// (#1027). A sweep that frees such an object runs Rust code, and stage 5's
-/// blocks hold none (§6). 5c moved procedures and the fixed-size kinds
-/// (§6's condition, host handle, record type and descriptors), the last of
-/// them, a macro's literals, in 5c.10; 5d moved vectors, strings,
-/// bytevectors, bignums, records, values and, last, in 5d.6, 4e's
-/// continuation objects, so none is left. The
-/// census reports the share of allocations these variants take (K9;
-/// `scripts/gc_census.py`). A field that comes to need `Drop` is added on
-/// purpose, with its owner: the test below fails until it is listed.
-const DROP_PAYLOADS: &[(&str, &str)] = &[];
-
-/// GC stage 4g's gate (#1027): the payload fields that need `Drop`, as the
-/// compiler answers for each field's type
-/// (`patina_core::heap::payload_fields_needing_drop`), are the ones
-/// `DROP_PAYLOADS` lists, each owned by 5d; and every shared payload
-/// is among them, since an `Rc` needs `Drop`.
-#[test]
-fn heap_payloads_needing_drop_are_listed_with_their_owners() {
-    let found: BTreeSet<&str> = patina_core::heap::payload_fields_needing_drop()
-        .into_iter()
-        .collect();
-    let listed: BTreeSet<&str> = DROP_PAYLOADS.iter().map(|(field, _)| *field).collect();
-    assert_eq!(
-        found, listed,
-        "the payload fields of `HeapObjectData` that need `Drop` (left) and `DROP_PAYLOADS` \
-         (right) differ. A new one owns a Rust value that stage 5 has to take out (#1027): \
-         keep it plain where it can be, and list it with its stage-5 owner where not. One \
-         made plain comes off the list"
-    );
-    assert_eq!(listed.len(), DROP_PAYLOADS.len(), "each field listed once");
-    for (field, owner) in DROP_PAYLOADS {
-        assert_eq!(*owner, "5d", "{field}");
-    }
-    for shared in SHARED_PAYLOADS {
-        assert!(
-            listed.contains(shared),
-            "{shared} is shared, so it needs `Drop`"
-        );
-    }
 }
 
 /// Positive control: the scan finds a `static mut` declared outside a
@@ -347,39 +303,29 @@ fn the_static_scan_finds_a_static_mut() {
     assert_eq!(static_muts(&text), [declaration]);
 }
 
-/// Positive control: the payload scan finds a struct variant's `RefCell`
-/// field, a tuple variant's `Rc`, one that rustfmt split over lines and a
-/// wrapper it was told holds shared state, and passes the rest, comments
-/// and attributes among them.
+/// Positive control: the field scan finds a `Vec` behind a path, inside
+/// another type and split over lines, and passes the rest, comments and
+/// attributes among them.
 #[test]
-fn the_payload_scan_finds_new_shared_state() {
-    let text = "pub enum HeapObjectData {
-    Pair(TaggedValue, TaggedValue),
-    /// A counter. An `Rc<str>` in a comment is not a payload.
-    #[allow(dead_code)]
-    Counter {
-        hits: RefCell<u32>,
-        name: String, // nor is a Cell<u8> here
-    },
-    Shared(TaggedValue, Rc<str>),
-    Split(
-        std::collections::HashMap<String, std::rc::Rc<crate::port::Port>>,
-    ),
-    Callback(Box<dyn Fn(TaggedValue) -> TaggedValue>),
-    Counted(Arc<RefCellCount>),
-    Carrying {
-        words: Box<[TaggedValue]>,
-        relinks: Box<[crate::binding_record::CarriedRelink]>,
-        other: Box<[CarriedRelinkCount]>,
-    },
-    Free,
+fn the_field_scan_finds_a_vec() {
+    let text = "pub struct Other { objects: Vec<u8> }
+pub struct Heap {
+    /// A `Vec<u8>` in a comment is not a field.
+    handles: Rc<HandleTable>,
+    objects: Vec<HeapObjectData>,
+    #[cfg(feature = \"census\")]
+    pub(crate) free: std::vec::Vec<u32>, // nor is a Vec here
+    table: Box<dyn Fn(Vector) -> VecDeque<u32>>,
+    split: std::collections::HashMap<
+        String,
+        Option<Vec<u32>>,
+    >,
 }
+pub struct After { objects: Vec<u8> }
 ";
-    // The wrapper the list held until a macro's relinks moved to its host
-    // payload (4g.8, #1026), told to the scan here.
     assert_eq!(
-        shared_payloads(text, &["CarriedRelink"]),
-        ["Counter.hits", "Shared.1", "Split.0", "Carrying.relinks"]
+        fields_naming(text, "pub struct Heap {", "Vec"),
+        ["objects", "free", "split"]
     );
 }
 
@@ -1090,12 +1036,10 @@ fn static_muts(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Each payload of the `HeapObjectData` enum in `text` whose type names
-/// `Rc`, `RefCell` or `Cell`, or one of `wrappers`, as
-/// `Variant.field`, or `Variant.0` and on for a tuple variant's, in order.
-fn shared_payloads(text: &str, wrappers: &[&str]) -> Vec<String> {
-    const HEAD: &str = "pub enum HeapObjectData {";
-    let start = text.find(HEAD).expect("the HeapObjectData enum") + HEAD.len();
+/// The fields whose type names `word`, a whole word, of the struct whose
+/// declaration in `text` opens with `head`, in order.
+fn fields_naming(text: &str, head: &str, word: &str) -> Vec<String> {
+    let start = text.find(head).expect("the struct") + head.len();
     // The rest of the text on one line, without comments or attributes, and
     // with no `->` to unbalance the brackets.
     let body = text[start..]
@@ -1105,7 +1049,7 @@ fn shared_payloads(text: &str, wrappers: &[&str]) -> Vec<String> {
         .collect::<Vec<_>>()
         .join(" ")
         .replace("->", "  ");
-    // The enum's body ends at the brace that closes it.
+    // The struct's body ends at the brace that closes it.
     let mut depth = 0usize;
     let mut end = body.len();
     for (i, c) in body.char_indices() {
@@ -1119,29 +1063,16 @@ fn shared_payloads(text: &str, wrappers: &[&str]) -> Vec<String> {
             _ => {}
         }
     }
-    let mut found = Vec::new();
-    for variant in top_level_pieces(&body[..end]) {
-        let name: String = variant
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        let payload = variant[name.len()..].trim();
-        if let Some(fields) = payload.strip_prefix('(').and_then(|p| p.strip_suffix(')')) {
-            for (index, ty) in top_level_pieces(fields).into_iter().enumerate() {
-                if names_shared_state(ty, wrappers) {
-                    found.push(format!("{name}.{index}"));
-                }
-            }
-        } else if let Some(fields) = payload.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
-            for field in top_level_pieces(fields) {
-                let (field, ty) = field.split_once(':').expect("a named field and its type");
-                if names_shared_state(ty, wrappers) {
-                    found.push(format!("{name}.{}", field.trim()));
-                }
-            }
-        }
-    }
-    found
+    top_level_pieces(&body[..end])
+        .into_iter()
+        .filter_map(|field| {
+            let (name, ty) = field.split_once(':').expect("a named field and its type");
+            let named = ty
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|part| part == word);
+            named.then(|| name.rsplit(' ').next().unwrap_or(name).to_string())
+        })
+        .collect()
 }
 
 /// The pieces of `text` between its commas outside any bracket, trimmed,
@@ -1164,20 +1095,4 @@ fn top_level_pieces(text: &str) -> Vec<&str> {
     pieces.push(text[from..].trim());
     pieces.retain(|piece| !piece.is_empty());
     pieces
-}
-
-/// Core's structs that hold an `Rc`, a `RefCell` or a `Cell` in a field of
-/// their own, and that a payload names: the scan reads a
-/// payload's type as written and not into the types it names, so each is
-/// told to it here. None since 4g.8 (#1026): `CarriedRelink` (#837), which
-/// holds two `Rc<str>` spellings, is a macro's host payload's, not a
-/// payload's of `HeapObjectData`.
-const SHARED_WRAPPERS: &[&str] = &[];
-
-/// Whether a type, as written, names `Rc`, `RefCell` or `Cell`, or one of
-/// `wrappers`: a whole word, so neither `Arc` nor `RefCellCount`
-/// does.
-fn names_shared_state(ty: &str, wrappers: &[&str]) -> bool {
-    ty.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|word| matches!(word, "Rc" | "RefCell" | "Cell") || wrappers.contains(&word))
 }
