@@ -264,6 +264,7 @@ pub struct PromptFrame {
     pub dst:                     Reg,
     pub dynamic_wind_depth:      usize,
     pub exception_handler_depth: usize,  // the boundary an abort unwinds to
+    pub handlers_below:          usize,  // how many of those are from further down (§5.5)
 }
 ```
 
@@ -339,12 +340,12 @@ was recorded among, for a handler recorded below the prompt its continuation
 was delimited by, which `install_thunk_handlers`' clamp can produce. That
 depth can fall inside a frame of the stack it lands on. And
 `Depth::inside_frame` puts one inside a frame on purpose, for a handler that
-is live somewhere else than where it was installed (§5.5). Either is only
-compared, never cut at: the handler is dropped once the stack's top is at
-or below it. Under a count of frames the first named a frame boundary
-of the invoking stack that was no more the handler's own, so where the two
-readings differ is in how many of that stack's frames return before the
-stale handler goes. No test in the suites tells them apart.
+is live somewhere else than where it was installed, or in another's stead
+(§5.5). Either is only compared, never cut at: the handler is dropped once
+the stack's top is at or below it. Under a count of frames the first named a
+frame boundary of the invoking stack that was no more the handler's own, so
+where the two readings differ is in how many of that stack's frames return
+before the stale handler goes. No test in the suites tells them apart.
 
 ### 2.6 Continuation Objects
 
@@ -1223,7 +1224,9 @@ of a jump; see §5.3 for the one attempt at that and why it was reverted. A
 `PromptFrame` records a position in **three** stacks —
 frames, winds, handlers — and all three move: relocating only the frame depth
 left an abort to a carried prompt truncating the invoke site's wind and
-handler stacks at depths that meant nothing there.
+handler stacks at depths that meant nothing there. Its `handlers_below`
+(below) moves with the third, but over the invoke site's handlers it is counted
+anew: which of them end in the prompt depends on where the invoke is.
 
 A capture and an abort both tell the handlers installed inside the prompt by
 the length it recorded, as the tree-walker does: those past it go with the
@@ -1251,6 +1254,15 @@ It is then treated in every respect as handlers were before #1200 and #1201:
   would otherwise make it;
 - a raise that runs it puts it back no further down than the innermost prompt.
   At its own depth it could outlive the extent of the one it stands for.
+
+An abort knows one by its depth and its place. A running handler installs its own
+above the depth where the abort lands. One can also have that very depth: it was
+installed in the tail of the prompt's body, or by the handler of a prompt nested
+there, after an abort further up had lost the program's. But so can the prompt's
+own, where the prompt ends their thunks, and those are finished when its handler
+is, so they stay as they are. The place tells the two apart: a prompt records how
+many of its handlers were installed below it (`PromptFrame::handlers_below`), and
+one of its own depth within that count is marked.
 
 What an invoke appended comes off again by the ordinary depth sweep as the
 resumed frames return (`pop_resolved_extents`), and at a dispatch loop's own

@@ -1192,6 +1192,18 @@
 (test-equal "…and where the handler made the jump" '(((h 1)) (h 2))
   (raises-in-an-after-thunk (lambda (k) (raise-continuable 'go))))
 
+;; The handler's thunk ends in a prompt, and once the body has aborted in that
+;; prompt's own handler, whose raises are the thunk's as well. (Gauche answers so
+;; with the procedures from `(gauche base)`.)
+(test-equal "…and in the handler of a prompt that ends its thunk" '(((h 1)) (h 2))
+  (or-lost (lambda (e) (list 'h e))
+    (lambda ()
+      (call-with-continuation-prompt (lambda () (abort-current-continuation t-1201 'x)) t-1201
+        (lambda (x)
+          (let* ((a (call-with-continuation-prompt (lambda () (list (raise-continuable 1))) u-1201))
+                 (b (raise-continuable 2)))
+            (list a b)))))))
+
 ;; The control: the prompt is the tail of the handler's thunk, so the thunk
 ;; is over when the prompt is, and the handler with it.
 (test-equal "a handler whose thunk ends in the prompt goes with it"
@@ -1388,6 +1400,95 @@
       (lambda ()
         (let* ((a (call-with-continuation-prompt (lambda () (list (raise-continuable 'go)))
                     t-kept (lambda (x) (call/cc (lambda (k) (k x))))))
+               (b (raise-continuable 2)))
+          (list a b))))))
+
+;; The program's handler can also be lost to an abort inside the prompt's body, and
+;; installed again at the depth where the next one lands: by the handler of a
+;; prompt nested there, or by the body in its tail. It then has the place of one
+;; from further down, and is not over when the prompt's handler is, as one that
+;; ended in the prompt would be. In the last, one did, and that place is taken too.
+(define (to-u e)
+  (case e
+    ((go) (abort-current-continuation u-kept 'x))
+    ((go-by) (raise-continuable 'go))
+    (else (list 'h e))))
+(define (lose-by e then)
+  (call-with-continuation-prompt (lambda () (list (raise-continuable e))) u-kept then))
+(define (install-and-abort n)
+  (if (= n 0)
+      (abort-current-continuation t-kept 'y)
+      (with-exception-handler to-u (lambda () (install-and-abort (- n 1))))))
+(define (and-raise f) (let* ((a (f)) (b (raise-continuable 1))) (list a b)))
+(define (kept-where-it-lands within body)
+  (or-lost to-u
+    (lambda ()
+      (and-raise
+        (lambda ()
+          (within
+            (lambda ()
+              (call-with-continuation-prompt body
+                t-kept (lambda (x) (call/cc (lambda (k) (k x))))))))))))
+
+(test-equal "…also one installed where the abort lands" '((y (h 1)) (y (h 1)) (y (h 1)))
+  (list
+    (kept-where-it-lands (lambda (f) (f))
+      (lambda () (lose-by 'go (lambda (x) (install-and-abort 1)))))
+    (kept-where-it-lands (lambda (f) (f))
+      (lambda () (lose-by 'go (lambda (x) x)) (install-and-abort 1)))
+    (kept-where-it-lands (lambda (f) (with-exception-handler to-u f))
+      (lambda () (lose-by 'go-by (lambda (x) (install-and-abort 2)))))))
+
+;; A prompt that a composable continuation brings along is then under the handlers of
+;; the place where that one is resumed. Here the capture is made where the prompt
+;; ends a handler's thunk, and is resumed where it ends none. In the second the
+;; capture has left that handler out (#1212), and on the tree-walker the raise finds
+;; none (#922).
+(define s-kept (make-continuation-prompt-tag 'kept-outside))
+(define (resumed-in-a-prompt region site)
+  (let ((saved #f))
+    (define (once-resumed)
+      (call-with-continuation-prompt
+        (lambda ()
+          (when (call-with-composable-continuation (lambda (k) (set! saved k) #f) s-kept)
+            (lose-by 'go (lambda (x) x))
+            (install-and-abort 1)))
+        t-kept (lambda (x) (call/cc (lambda (k) (k x))))))
+    (or-lost to-u
+      (lambda () (call-with-continuation-prompt (lambda () (region once-resumed)) s-kept)))
+    (or-lost to-u (lambda () (site (lambda () (saved #t)))))))
+
+(test-equal "…also in a prompt of a composable continuation" '(y (h 1))
+  (resumed-in-a-prompt (lambda (f) (f)) and-raise))
+(cond-expand (patina-tree-walker (test-expect-fail 1)) (else))
+(test-equal "…where the capture has left a handler out" '(y (h 1))
+  (resumed-in-a-prompt
+    (lambda (f)
+      (lose-by 'go (lambda (x) x))
+      (and-raise (lambda () (with-exception-handler to-u f))))
+    (lambda (f) (f))))
+
+;; A handler of a wind thunk that is brought along goes back no further down than
+;; the innermost prompt after a raise, as in the thunk. Put back at its depth, which
+;; is from far below the capture's prompt, it would be there for good, and an abort
+;; would keep it for one that is lost.
+(test-equal "…and one brought along from a wind thunk is not there for good" '((x) (outer 2))
+  (let* ((saved #f)
+         (in-thunk (lambda ()
+                     (when (call-with-composable-continuation (lambda (k) (set! saved k) #f) t-kept)
+                       (call-with-continuation-prompt (lambda () (list (raise-continuable 0)))
+                         s-kept))))
+         (k ((left-before in-thunk) (lambda (e) (list 'other e)))))
+    (under 40
+      (lambda ()
+        (call-with-continuation-prompt (lambda () (list (k 'resumed))) t-kept (lambda (x) x))))
+    (or-lost (lambda (e) (list 'outer e))
+      (lambda ()
+        (let* ((a (with-exception-handler to-u
+                    (lambda ()
+                      (list (call-with-continuation-prompt
+                              (lambda () (lose-by 'go (lambda (x) x)) (list (saved #t)))
+                              t-kept (lambda (x) x))))))
                (b (raise-continuable 2)))
           (list a b))))))
 
@@ -1593,6 +1694,35 @@
                    (call-with-continuation-prompt
                      (lambda () (call/cc (lambda (k) (k 1)))) t-176)))))
         (list v (raise-continuable 'x))))))
+
+;; Nor one whose body is left by an abort: the prompt's handler is then the end
+;; of the thunk, and leaves through a continuation captured in its own tail.
+;; Gauche, with the procedures from `(gauche base)`, answers as here.
+(test-equal "…nor one that was aborted to" '(1 outer)
+  (with-exception-handler (lambda (e) 'outer)
+    (lambda ()
+      (let ((v (with-exception-handler (lambda (e) 'inner)
+                 (lambda ()
+                   (call-with-continuation-prompt
+                     (lambda () (abort-current-continuation t-176 1))
+                     t-176 (lambda (x) (call/cc (lambda (k) (k x)))))))))
+        (list v (raise-continuable 'x))))))
+
+;; Nor where the thunk ends in a composable continuation that brought the prompt
+;; along.
+(test-equal "…also where that prompt was brought along" '(1 outer)
+  (let ((saved #f))
+    (call-with-continuation-prompt
+      (lambda ()
+        (call-with-continuation-prompt
+          (lambda ()
+            (if (call-with-composable-continuation (lambda (k) (set! saved k) #f))
+                (abort-current-continuation t-176 1)))
+          t-176 (lambda (x) (call/cc (lambda (k) (k x)))))))
+    (with-exception-handler (lambda (e) 'outer)
+      (lambda ()
+        (let ((v (with-exception-handler (lambda (e) 'inner) (lambda () (saved #t)))))
+          (list v (raise-continuable 'x)))))))
 
 ;; An abort out of a Rust primitive's callback reaches its prompt — issue
 ;; #177, fixed 2026-09-05.

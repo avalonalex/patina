@@ -57,6 +57,15 @@ pub struct PromptFrame {
     /// length taken at push time tells them apart.
     #[trace(skip, reason = "a depth")]
     pub exception_handler_depth: usize,
+
+    /// How many of those handlers were installed further down than the prompt.
+    /// The others were installed at its own depth: its call was the end of their
+    /// thunks. What an abort finds at that depth can also have been installed
+    /// there since, in the place of one from further down that was lost (#922),
+    /// and by this count it knows the two apart
+    /// (`ExecutionState::displace_handlers`).
+    #[trace(skip, reason = "a depth")]
+    pub handlers_below: usize,
 }
 
 /// The VM's own wind record (GC stage 4e.4, #944; D5 on #782): the
@@ -189,7 +198,7 @@ impl ExtentEntry for ExceptionHandler {
 }
 
 impl ExtentEntry for PromptFrame {
-    const WORDS: usize = 6;
+    const WORDS: usize = 7;
     fn write(&self, out: &mut Vec<TaggedValue>) {
         let PromptFrame {
             tag,
@@ -198,6 +207,7 @@ impl ExtentEntry for PromptFrame {
             dst,
             dynamic_wind_depth,
             exception_handler_depth,
+            handlers_below,
         } = *self;
         out.extend([
             tag,
@@ -206,6 +216,7 @@ impl ExtentEntry for PromptFrame {
             count_word(dst as usize),
             count_word(dynamic_wind_depth),
             count_word(exception_handler_depth),
+            count_word(handlers_below),
         ]);
     }
     fn read(words: VectorElements<'_>, start: usize) -> Self {
@@ -216,6 +227,7 @@ impl ExtentEntry for PromptFrame {
             dst,
             dynamic_wind_depth,
             exception_handler_depth,
+            handlers_below,
         ] = words.array(start);
         PromptFrame {
             tag,
@@ -224,6 +236,7 @@ impl ExtentEntry for PromptFrame {
             dst: word_count(dst) as Reg,
             dynamic_wind_depth: word_count(dynamic_wind_depth),
             exception_handler_depth: word_count(exception_handler_depth),
+            handlers_below: word_count(handlers_below),
         }
     }
 }

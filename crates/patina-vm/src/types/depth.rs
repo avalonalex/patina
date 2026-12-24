@@ -21,10 +21,10 @@
 /// (`hold_raises_to_region`). Two are not such places. A handler's carried
 /// below the prompt its continuation was delimited by, [`Depth::relocate`]'s
 /// saturating case, can fall inside a frame of the stack it lands on. And a
-/// handler's that is live somewhere else than where it was installed is put
-/// inside one on purpose ([`Depth::inside_frame`]). Such a depth is only ever
-/// compared, never cut at: the handler is dropped once the stack's top is at
-/// or below it.
+/// handler's that is live somewhere else than where it was installed, or in
+/// another's stead, is put inside one on purpose ([`Depth::inside_frame`]).
+/// Such a depth is only ever compared, never cut at: the handler is dropped
+/// once the stack's top is at or below it.
 ///
 /// Every method is the integer operation it wraps, inlined, so a depth read
 /// or compare on the dispatch loop's paths costs what the `usize` did.
@@ -61,16 +61,18 @@ impl Depth {
     /// was delimited by, so `self < from` happens. Wrapping would send such
     /// a depth to about 2^64, where `pop_resolved_handlers`'
     /// `stack_depth >= depth()` test drops it on the next return instead of
-    /// keeping it for as long as the resumed frames run.
+    /// keeping it for as long as the resumed frames run. Such a depth is marked
+    /// ([`Self::inside_frame`]), and stays so at the base.
     #[inline(always)]
     pub(crate) fn relocate(self, from: Depth, to: Depth) -> Depth {
-        Depth((to.0 + self.0).saturating_sub(from.0))
+        Depth((to.0 + self.0).saturating_sub(from.0) | (self.0 & 1))
     }
 
     /// This depth moved a byte up, off the boundary between two frames: for a
-    /// handler that is not where it was installed. A return drops it as it
-    /// would have before, since the top it compares is a whole number of
-    /// words. An arrival, which closes the handlers of exactly its own depth
+    /// handler that is not where it was installed, or has another's place, so
+    /// that its extent does not end there. A return drops it as it would have
+    /// before, since the top it compares is a whole number of words. An
+    /// arrival, which closes the handlers of exactly its own depth
     /// (`pop_finished_handlers`), does not take it for one of those, and a
     /// raise does not put it back as far down as it was (`vm_raise_value`).
     #[inline(always)]

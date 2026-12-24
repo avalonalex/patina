@@ -3752,7 +3752,7 @@ pub(super) fn abort_to_prompt(
     // As many as the prompt recorded, whichever they are by now (#922).
     state
         .execution
-        .displace_handlers(handler_depth, landing_depth);
+        .displace_handlers(&prompt, handler_depth, landing_depth);
     // Nothing to leave — no extent between the abort and its prompt, which is
     // the common case — means there is no travel to run, and the landing can
     // be cut out of the live machine in place. Building it as a snapshot and

@@ -1083,8 +1083,19 @@ impl ExecutionState {
             stack_depth: self.depth(),
             dynamic_wind_depth: self.dynamic_winds.len(),
             exception_handler_depth: self.exception_handlers.len(),
+            handlers_below: self.handlers_below(),
         });
         index
+    }
+    /// How many handlers were installed further down than the stack's top: all
+    /// but the last ones of that very depth, whose thunks end in the call made
+    /// there.
+    fn handlers_below(&self) -> usize {
+        let depth = self.depth();
+        let ending = (self.exception_handlers.iter().rev())
+            .take_while(|h| h.stack_depth == depth)
+            .count();
+        self.exception_handlers.len() - ending
     }
     pub(super) fn close_prompts(&mut self, index: usize) {
         self.prompt_stack.truncate(index);
@@ -1150,17 +1161,18 @@ impl ExecutionState {
             self.exception_handlers.edit().pop();
         }
     }
-    /// Of the first `count` handlers, which an abort to `landing` keeps since
-    /// its prompt recorded as many, mark each that was installed above
-    /// `landing`. A running handler installed it, and it is kept in that one's
-    /// stead (#922): no thunk of its own ends where the abort lands or below.
-    pub(super) fn displace_handlers(&mut self, count: usize, landing: Depth) {
-        let kept = &self.exception_handlers[..count];
-        let own = kept.iter().rev().take_while(|h| h.stack_depth > landing);
-        let first = count - own.count();
-        if first < count {
-            for h in &mut self.exception_handlers.edit()[first..count] {
-                h.stack_depth = h.stack_depth.inside_frame();
+    /// Of the first `count` handlers, which an abort to `prompt` keeps since the
+    /// prompt recorded as many, mark each that only has the place of one the
+    /// prompt was made under (#922), so that its depth does not say when that
+    /// one's thunk ends. A running handler installed it, above `landing`; or it
+    /// was installed at `landing`, where the prompt had one from further down.
+    pub(super) fn displace_handlers(&mut self, prompt: &PromptFrame, count: usize, landing: Depth) {
+        let mut index = count;
+        while index > 0 && self.exception_handlers[index - 1].stack_depth >= landing {
+            index -= 1;
+            let depth = self.exception_handlers[index].stack_depth;
+            if depth > landing || index < prompt.handlers_below {
+                self.exception_handlers.edit()[index].stack_depth = depth.inside_frame();
             }
         }
     }
@@ -1374,6 +1386,7 @@ impl ExecutionState {
         // are: each records a distance to its caller, so only the outermost
         // one's is written, for the frame it now sits above (#908).
         let outermost = self.depth();
+        let below_outermost = self.handlers_below();
         if let Err(refused) = self
             .stack
             .append_words(VmDelimitedContinuation::stack(payload))
@@ -1408,6 +1421,18 @@ impl ExecutionState {
                     dc.handler_depth_at_capture,
                     handler_base,
                 ),
+                // Beside the carried handlers it counts the invoke site's, and
+                // not the ones of the capture site. A prompt at the outermost
+                // appended frame ends the thunks that the invoke ends.
+                handlers_below: match relocate_count(
+                    p.handlers_below,
+                    dc.handler_depth_at_capture,
+                    handler_base,
+                ) {
+                    below if below > handler_base => below,
+                    _ if stack_depth == outermost => below_outermost,
+                    _ => handler_base,
+                },
                 // A carried prompt sitting at the outermost appended frame — its
                 // `call-with-continuation-prompt` was tail-called, so it shares
                 // that frame's depth — has no captured frame below it to deliver

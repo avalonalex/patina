@@ -216,6 +216,7 @@ fn prompt(tag: TaggedValue, handler: TaggedValue) -> PromptFrame {
         dst: 0,
         dynamic_wind_depth: 0,
         exception_handler_depth: 0,
+        handlers_below: 0,
     }
 }
 
