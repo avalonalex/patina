@@ -20,7 +20,7 @@
 //! pool; past the frontier, the free blocks just below it included. It
 //! never collects, and where none of them has the pages the process stops.
 //! It charges the object's own bytes, the figure L counts it by, and not its
-//! pages'.
+//! pages', which the heap above paces its next collection by.
 //!
 //! **A major** marks a large object by its start byte, as any other, and
 //! gives its last granule `END`. In the pause (`Spaces::sweep_large`) each

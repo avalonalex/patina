@@ -5269,6 +5269,34 @@ mod tests {
         assert!(threshold.bytes > 3 * DEFAULT_MIN_BYTES);
     }
 
+    /// A large object is charged its own bytes, and paces the next
+    /// collection by the pages it holds (5d.6, #1056): objects that take
+    /// little more than half of their page each bring it on when their pages
+    /// reach the threshold, not at about twice as many. What a collection
+    /// installs starts again, and a mode that counts no bytes counts no
+    /// page.
+    #[test]
+    fn large_objects_pace_a_collection_by_their_pages() {
+        const PAGE: usize = patina_gc::space::los::LARGE_PAGE;
+        let mut heap = Heap::new();
+        let mutator = Pin::clone(heap.mutator());
+        heap.set_gc_threshold(GcThreshold::bytes(64 * PAGE));
+        let bytes = vector_bytes(1024);
+        assert!(bytes > PAGE / 2 && bytes < PAGE / 2 + 64);
+        for made in 1..=64 {
+            assert!(!mutator.gc_posted(), "after {} pages", made - 1);
+            heap.alloc_vector(&[TaggedValue::NULL; 1024]);
+            assert_eq!(heap.bytes_allocated(), (made * bytes) as u64);
+        }
+        assert!(mutator.gc_posted());
+        assert_eq!(heap.gc_threshold().bytes, 64 * bytes);
+
+        let mut heap = Heap::new();
+        heap.set_gc_threshold(GcThreshold::allocations(3));
+        heap.alloc_vector(&[TaggedValue::NULL; 1024]);
+        assert_eq!(heap.gc_threshold(), GcThreshold::allocations(3));
+    }
+
     /// External bytes (GC_PRD §15): charged like an allocation, counted in L
     /// at each collection until they are released, and never counted as
     /// reclaimed. `committed-bytes` is the arenas' alone: GC_PRD's footprint

@@ -136,7 +136,10 @@
 //! The policy that reads the account lives in the collector
 //! (`MarkSweepCollector::auto_threshold` in `gc.rs`): the next collection
 //! after `max(8 MiB, 2·L)` bytes, L being the bytes the last collection
-//! found live. L is the sweep's until the backend finishes the collection
+//! found live. An object over 8 KiB counts toward it by the 16 KiB pages it
+//! takes, though its charge is its own bytes: what it leaves of its last
+//! page comes off the threshold (`Heap::pace_by_pages`, 5d.6). L is the
+//! sweep's until the backend finishes the collection
 //! (`GcController::finish_collection`), which settles it once the backend's
 //! own work has given back what it holds for the dead, and arms the
 //! threshold again from the settled L: an L that counted a dead namespace

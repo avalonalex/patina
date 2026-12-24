@@ -428,7 +428,7 @@ impl Heap {
     #[inline(always)]
     fn take_vector(&mut self, len: usize) -> *mut u64 {
         let bytes = vector_bytes(len);
-        self.note_alloc(bytes);
+        self.note_sized_alloc(bytes);
         self.vectors_since_gc += 1;
         self.block_bytes_since_gc += bytes;
         let Some(region) = self.region.as_ref() else {

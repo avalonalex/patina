@@ -1324,6 +1324,37 @@ impl Heap {
         }
     }
 
+    /// [`Self::note_alloc`] for an object of the blocks whose size its
+    /// caller learns as it runs, which over 8 KiB is the large-object
+    /// space's.
+    #[inline(always)]
+    fn note_sized_alloc(&mut self, bytes: usize) {
+        if bytes > patina_gc::space::blocks::SMALL_MAX {
+            self.pace_by_pages(bytes);
+        }
+        self.note_alloc(bytes);
+    }
+
+    /// Take what a large object of `bytes` leaves of its last page off the
+    /// installed threshold (5d.6, #1056). The object is charged its own
+    /// bytes, as L counts it, and holds whole pages of 16 KiB until a
+    /// collection frees it, up to twice as much; so the next collection is
+    /// paced by what the space took, as the footprint's bound assumes
+    /// (`PRD/GC_PRD.md` §17.1), and the threshold it installs starts again.
+    /// A mode that counts no bytes has no threshold to lower.
+    #[cold]
+    fn pace_by_pages(&mut self, bytes: usize) {
+        let installed = self.gc_threshold.bytes;
+        if installed != usize::MAX {
+            let unused = bytes.wrapping_neg() % patina_gc::space::los::LARGE_PAGE;
+            let bytes = installed.saturating_sub(unused);
+            self.set_gc_threshold(GcThreshold {
+                bytes,
+                ..self.gc_threshold
+            });
+        }
+    }
+
     /// The heap's carrier (`heap/mutator.rs`, #699). A machine clones the
     /// handle once, at its construction, so that its safe point is a single
     /// load of the poll word with no `RefCell` borrow.
@@ -1345,7 +1376,9 @@ impl Heap {
     }
 
     /// The installed threshold: each count's limit, `usize::MAX` for one the
-    /// GC mode does not use. What `(gc-stats)` shows beside each count.
+    /// GC mode does not use. What `(gc-stats)` shows beside each count. The
+    /// bytes' falls by the unused end of each large object's last page
+    /// (`Heap::pace_by_pages`) until a collection installs the next.
     pub fn gc_threshold(&self) -> GcThreshold {
         self.gc_threshold
     }

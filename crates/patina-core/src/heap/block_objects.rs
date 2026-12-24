@@ -335,7 +335,7 @@ impl Heap {
     /// While a collection has the collector out.
     #[inline(always)]
     pub(super) fn take_words(&mut self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u64> {
-        self.note_alloc(bytes);
+        self.note_sized_alloc(bytes);
         self.block_objects_since_gc += 1;
         self.block_bytes_since_gc += bytes;
         let Some(region) = self.region.as_ref() else {

@@ -2817,7 +2817,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   last collection and not closed since, and `descriptor-collections`, the
   collections it has posted. Each limit sits beside its use (#663):
   `allocs-trigger` after `allocs-since-gc`, `bytes-trigger` (max(8 MiB,
-  2 × L)) after `bytes-since-gc`, `descriptors-trigger` (min(128,
+  2 × L), less what the large objects made since leave of their last pages)
+  after `bytes-since-gc`, `descriptors-trigger` (min(128,
   `RLIMIT_NOFILE` / 4)) after `descriptors-since-gc`, and `descriptor-limit`
   (the soft `RLIMIT_NOFILE`) after `open-file-ports`, the file ports open
   now. `ports`, just before it, counts the heap's port objects' entries in
@@ -3530,7 +3531,13 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
     until #1057.
   - *Charge.* An object is charged its own bytes at its allocation, as L
     counts it by its granules at marking, and not its pages'.
-    `committed-bytes` and `metadata-bytes` count its blocks.
+    `committed-bytes` and `metadata-bytes` count its blocks. The next
+    collection is paced by the pages since 5d.6 (#1056): what the object
+    leaves of its last page comes off the installed threshold
+    (`Heap::pace_by_pages`), which each collection installs anew. Paced by
+    their bytes, captures 1,000 frames deep, of 9.1 pages each, held 10 and
+    passed the footprint's bound (SS2 of `cont-churn-1000`, 1.02), and
+    objects of a little over 8 KiB would hold twice what they count for.
   - *Marking* leaves the small objects' path as it was: the block's space
     fails that path's test, and validation's cold side answers a span whose
     length is 0, which `Regions::granules_of` reads from the header where it
