@@ -2705,14 +2705,9 @@ picks up by their prefix, each held to having allocated nothing, wherever
 the refused relink stands among the object's; `heap/check.rs`'s
 `a_macro_literal_that_is_a_retired_register_panics`, the control of the
 literals' check (#718) that the same allocator makes; and
-`account.rs`'s `the_object_slots_size_is_watched` (64 bytes, 72
-until error objects left the arena in 5c.10) and `a_macros_relinks_are_charged_and_counted_live` (48
-bytes a relink at allocation, and live with the macro). The census's
-count of a relink as a word of the object is
-`a_macros_relinks_are_words_of_the_object`, in core's lib tests with the
-`gc-census` feature, which CI's census step runs beside the census's own
-lane (`cargo test -p patina-core --lib --features gc-census --
-heap::census::`): that lane runs programs, which need not make a relink.
+`account.rs`'s `the_object_slots_size_is_watched` (a relink's 48 bytes,
+beside the arena slot's) and `a_macros_relinks_are_charged_and_counted_live`
+(those bytes a relink at allocation, and live with the macro).
 The VM: `primitive_calls.rs`'s `a_relinked_callee_is_no_fast_path`
 (over the records an early-bound `car` gets its inline opcode through, an
 early-bound `length` its `CallPrimitive` and an early-bound
@@ -3603,10 +3598,9 @@ and it records:
 - **Other counts:** identity- and `equal-hash`, continuation copies, and
   the VM's stack at each safe point.
 - **Each variant's `Drop` flag** (#931): whether the variant's payload has
-  `Drop` glue, from `needs_drop` of its fields' types
-  (`heap::census::payload_needs_drop`, which names every field of every
-  variant, so that a payload made plain flips its flag with no table to
-  edit), as `variant_drop`. The runner reads it with `SHARED_PAYLOADS`
+  `Drop` glue, as `variant_drop`: 0 for each since 5d.6 (#1056), when the
+  last kind whose fields' types said so left the object arena, since nothing
+  in the collector's blocks needs `Drop`. The runner reads it with `SHARED_PAYLOADS`
   (`reentry_lint_control.rs`, whose variants it parses, so that the list
   has one home) and reports two shares of allocations: whose payload needs
   `Drop`, by object variants and counting every vector and string slot that

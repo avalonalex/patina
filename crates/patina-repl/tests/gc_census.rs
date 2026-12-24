@@ -196,8 +196,9 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
         );
         // Each variant's `Drop` flag (#931): none has one since the last
         // kind left the object arena, a VM continuation in 5d.6 (#1056),
-        // since nothing in the collector's blocks needs `Drop`. The bootstrap allocates the symbols
-        // and macros, the program the others; a variant nothing allocated reads 0.
+        // since nothing in the collector's blocks needs `Drop`. The
+        // bootstrap allocates the symbols and macros, the program the
+        // others; a variant nothing allocated reads 0.
         let drops = c.list("variant_drop");
         assert_eq!(drops.len(), c.list("obj_variant").len(), "{backend:?}");
         // The last variant, a promise's box (4g.3), which the program's

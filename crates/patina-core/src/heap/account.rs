@@ -1319,12 +1319,13 @@ mod tests {
 
     /// The object arena's slot: 16 bytes, a test's boxed words, whose
     /// pointer's niche tells the tombstone, and none in a build that is not
-    /// core's tests, where no variant holds anything since 5d.6 (#1056). It was 64 until 5d.4 moved
-    /// the ratnum, whose two `BigInt`s took 32 each, and 32 until 5d.5 moved
-    /// the record, its type beside its boxed fields, which left 24, two
-    /// kinds of boxed words. A carried relink (#837) is 48, which a macro is charged per relink
-    /// (`block_macros::relink_bytes`). Pinned exactly, so that a change that
-    /// moves it is seen and measured before it is accepted.
+    /// core's tests, where no variant holds anything since 5d.6 (#1056). It
+    /// was 64 until 5d.4 moved the ratnum, whose two `BigInt`s took 32 each,
+    /// 32 until 5d.5 moved the record, its type beside its boxed fields, and
+    /// 24 with two kinds of boxed words. A carried relink (#837) is 48, which
+    /// a macro is charged per relink (`block_macros::relink_bytes`). Pinned
+    /// exactly, so that a change that moves either is seen and measured
+    /// before it is accepted.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_object_slots_size_is_watched() {
