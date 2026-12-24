@@ -2706,9 +2706,9 @@ impl Heap {
     /// is taken (5c.7, #1055; `Regions::identity_hash`): a mix of its place
     /// in the heap's data, the same in every run of a program, with `HASHED`
     /// set in its metadata byte, by which stage 8, the first to move
-    /// objects, will know to carry the hash with the copy. An object still
-    /// in an arena hashes by its index, until 5d moves its kind
-    /// (`Self::object_identity_hash`).
+    /// objects, will know to carry the hash with the copy. An object
+    /// of the arena, which since 5d.6 (#1056) only a test makes, hashes by
+    /// its index (`Self::object_identity_hash`).
     ///
     /// A symbol hashes by its name instead ([`symbol_name_hash`], 5c.6,
     /// #1055), the hash [`Self::tagged_value_hash`] gives it too: its word
@@ -3364,8 +3364,8 @@ mod tests {
         assert_eq!(one.tagged_value_hash(*promise), *hash, "a promise");
     }
 
-    /// An arena object's identity hash is a mix of its index, in every build, a check build's stamp masked, until 5d moves its
-    /// kind into the blocks. A symbol's is its name's.
+    /// An arena object's identity hash is a mix of its index, in every
+    /// build, a check build's stamp masked. A symbol's is its name's.
     #[test]
     fn an_arena_object_hashes_as_its_index_did() {
         let mut heap = Heap::new();
