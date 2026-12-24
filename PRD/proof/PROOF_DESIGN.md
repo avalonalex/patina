@@ -1741,7 +1741,39 @@ by far than the kernel.
 Can a mistake in the compiler make a false theorem? It is not supposed to, but it can. `native_decide` trusts it, and
 parts of the kernel are Lean code that it compiled, among them the look-up of names and, from 4.38, the arithmetic with
 big numbers. More often it would make a program do something other than what was proved about it. The same is true of
-our extraction, which nothing checks.
+our extraction, which the kernel does not check.
+
+**What has no program.** `Classical.choice` says that there is something, and not which. So no program can come out of
+it. Lean refuses to compile such a definition, and every one that uses it, unless you mark it as `noncomputable`: then it
+is something to prove theorems about, and nothing to run. Here the mark is not needed, and `extract-definitions` refuses:
+
+```scheme
+(import (patina proof extract))
+(inductive (Nonempty (A : (Sort u))) Prop (Nonempty.intro (-> A (Nonempty A))))
+(axiom (Classical.choice (implicit A : (Sort u)) (h : (Nonempty A))) A)
+(def (chosen (n : Nat)) Nat (+ n (Classical.choice (Nonempty.intro 3))))
+(extract-definitions (proof-environment) 'chosen)
+```
+```text
+rests on an axiom, so there is nothing to run Classical.choice
+```
+
+An axiom about statements, such as `propext`, is no obstacle. It can only be used in a proof, and the proofs are gone.
+
+**What you still have to believe.** The kernel vouches for the theorem about `sort`. Between it and the sorted list
+stand four things that it does not see:
+
+- *The translation*, 240 lines. Its first version made mistakes: a loop took the name of a variable that was needed
+  inside of it, so that a function which should have squared a number did not. The proofs about the function were
+  right, and the program was wrong. That is why the tests compare: each function of the ladder on random numbers and
+  lists, and a thousand random programs, with what the kernel computes.
+- *That Scheme's integers are the natural numbers.* They are, from 0 up. Nothing stops you from giving the program −1,
+  and then its loop counts down for ever. The theorem says nothing about −1, because there is no such `Nat`. The same
+  goes for a list that is not one, and for an argument that needed a proof which you did not have.
+- *That a proof which was dropped was not needed.* With an axiom that says `Nat` and `(List Unit)` are the same type,
+  which does not contradict anything, a number can be cast to a list. In the program it is still a number.
+- *The Scheme system*, and that there is enough time and memory. The kernel computes only what it needs, and Scheme
+  computes each argument first.
 
 > **Try it.** Replace `(insert h (sort t))` by `(sort t)` in the definition of `sort`. Now both proofs are refused.
 > Which of the two theorems is still true? Prove it.
@@ -1975,7 +2007,7 @@ as usual or for division, which need a detour.
 | `(patina proof kernel)` | 820 | levels, terms, typing, equality, inductive types, quotients, the axiom report | **yes** |
 | `(patina proof file)` | 100 | writing declarations to a file, and checking such a file | for the second check, yes |
 | `(patina proof core)` | 130 | terms with nothing left out, as S-expressions; for tests and messages | no |
-| `(patina proof extract)` | 200 | Scheme code from definitions | for the code it makes, yes. For theorems, no |
+| `(patina proof extract)` | 240 | Scheme code from definitions | for the code it makes, yes. For theorems, no |
 
 **The commands.**
 
@@ -2038,7 +2070,7 @@ of forty characters describes a term without end.
 
 ## 19. What it asks of Patina
 
-**Is this library work? Yes.** The prototype is 2,750 lines of portable Scheme, and nothing in it needed a change to the
+**Is this library work? Yes.** The prototype is 3,130 lines of portable Scheme, and nothing in it needed a change to the
 runtime, the compiler or the collector. Outside `lib/` a pull request that bundles it adds its tests and changes a few
 lists:
 
