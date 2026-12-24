@@ -16,9 +16,9 @@
 /// **A depth read off a stack names a place between two frames,** and so
 /// does one moved with the frames it was recorded among: a carried prompt's
 /// ([`Depth::relocate`]), and the handler's a `raise-continuable` puts back
-/// a distance below its stub ([`Depth::lowered_by`]), whose distance is
-/// measured from a floor that every region able to replay the stub
-/// contains (`vm_raise_value`). One case moves a depth past the frames it
+/// a distance below its stub ([`Depth::lowered_by`]), whose distance in a
+/// delimited capture's copy is held to the region it copies
+/// (`hold_raises_to_region`). One case moves a depth past the frames it
 /// was recorded among: a handler's carried below the prompt its
 /// continuation was delimited by, [`Depth::relocate`]'s saturating case.
 /// It can fall inside a frame of the stack it lands on. Such a depth is

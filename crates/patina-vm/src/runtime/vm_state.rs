@@ -362,6 +362,10 @@ pub(super) enum CaptureFrames<'a> {
     /// the frames above a prompt's depth for a delimited one. Copied
     /// straight into the payload, with no copy between.
     Live(Depth),
+    /// As `Live`, for a delimited capture made while a raise in its region
+    /// runs a handler installed below this depth: the copy holds the raise
+    /// to the region (`control::hold_raises_to_region`, #1201).
+    LiveInRaise(Depth),
     /// A copy built beside the machine, all of it: an abort's landing,
     /// the stack under its prompt with the handler's stub on top, or a
     /// test's stack.
@@ -372,7 +376,9 @@ impl CaptureFrames<'_> {
     /// How many words the copy takes.
     fn words(&self, execution: &super::execution_state::ExecutionState) -> usize {
         match self {
-            CaptureFrames::Live(depth) => execution.stack().words_above(depth.bytes()),
+            CaptureFrames::Live(depth) | CaptureFrames::LiveInRaise(depth) => {
+                execution.stack().words_above(depth.bytes())
+            }
             CaptureFrames::Copy(stack) => stack.words_above(0),
         }
     }
@@ -385,7 +391,9 @@ impl CaptureFrames<'_> {
         payload: &mut Vec<TaggedValue>,
     ) -> usize {
         match self {
-            CaptureFrames::Live(depth) => execution.stack().copy_above_into(depth.bytes(), payload),
+            CaptureFrames::Live(depth) | CaptureFrames::LiveInRaise(depth) => {
+                execution.stack().copy_above_into(depth.bytes(), payload)
+            }
             CaptureFrames::Copy(stack) => stack.copy_above_into(0, payload),
         }
     }
@@ -1576,6 +1584,9 @@ impl VmState {
         set_payload_base(&mut payload, base);
         let copy = patina_core::ValueSlot::from_mut_slice(&mut payload[at..]);
         gc_roots::retire_snapshot(copy, base, head.deliver_reg, &self.heap.borrow());
+        if matches!(frames, CaptureFrames::LiveInRaise(_)) {
+            super::control::hold_raises_to_region(self, copy, base);
+        }
         let (frames, registers) = copy_census_shape(copy, base);
         patina_core::census::capture_delimited(frames, registers);
         debug_assert_eq!(payload.len(), payload.capacity(), "made at its size");
@@ -2615,7 +2626,18 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                 // to a `guard`. See `VmState::pending_escape`.
                 if let Some(value) = state.pending_escape.take() {
                     let left = state.reentry_kept.is_some_and(|kept| kept < reentry_level);
-                    if left || state.execution.depth() <= exit_depth {
+                    let landed = state.execution.depth();
+                    if left || landed <= exit_depth {
+                        // A callback that tail-called `call/cc` and was left
+                        // through the continuation has returned, as if by its
+                        // `Return`: what it opened closes here too (#1200).
+                        // One left for a continuation from outside has not,
+                        // nor has one an abort leaves: the stacks are the
+                        // destination's then, already cut to it.
+                        if !left && landed == exit_depth && !state.pending_transfer {
+                            state.execution.close_handlers(handlers_at_entry);
+                            state.execution.close_prompts(prompts_at_entry);
+                        }
                         // Still in flight: this loop does not own the frame
                         // the escape landed in, so the one that does must
                         // still find it parked. Returning it in `Escaped`

@@ -82,7 +82,9 @@
 //!    Primitive error conversion can wrap the sentinel in a `Runtime` error,
 //!    so matching only the error variant loses the transfer. If the frame depth
 //!    is at or below this driver's `exit_depth`, leave the value parked and
-//!    propagate `LoopExit::Escaped` to the enclosing driver. Otherwise consume
+//!    propagate `LoopExit::Escaped` to the enclosing driver, after closing
+//!    what the driver's callee opened where the callee itself returned so
+//!    (#1200). Otherwise consume
 //!    the parked value, clear `pending_transfer`, refresh code/frame state, and
 //!    resume dispatch. Never route a parked escape to a Scheme error handler.
 //!
@@ -131,13 +133,14 @@ use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMa
 use crate::types::continuation::{
     ExceptionHandler, Extent, VmContinuation, VmDelimitedContinuation,
 };
+use crate::types::frame_stack::{Frames, HEADER_WORDS, WORD_BYTES};
 use crate::types::instruction::{ControlForm, Instruction, PrimitiveFnId};
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack};
 use patina_core::continuation::{WindStep, next_wind_step_by_id};
 use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{AssertNoGc, CollectKind, GC_CHECK, LinkIdx, LinkTable};
+use patina_core::{AssertNoGc, CollectKind, GC_CHECK, LinkIdx, LinkTable, ValueSlot};
 use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
 use std::rc::Rc;
@@ -1046,28 +1049,14 @@ pub(super) fn vm_raise_value(
         let code = raise_step_stub(state)?;
         // How far below the stub's own frame the handler was installed.
         // Stored as a distance because the stub frame can be captured and
-        // replayed at another depth; see `raise_step::DEPTH_BELOW`.
-        // Measured from the floor of the smallest region that could replay
-        // this frame, not from the handler's own installation.
-        //
-        // A delimited capture is bounded below by a prompt, so a handler
-        // installed *outside* the innermost prompt sits at a depth no such
-        // region contains. Reinstating at that depth on a replay puts the
-        // entry below every frame the region owns, where
-        // `pop_exception_handlers` never reaches it — the handler then
-        // outlives the extent it belongs to, and which handler answers a
-        // later raise depends on how many frames happened to separate the
-        // `with-exception-handler` from the prompt. Clamping to the prompt's
-        // own depth makes the entry go when the resumed region does, which is
-        // what Guile answers.
-        let floor = state
+        // replayed at another depth; see `raise_step::DEPTH_BELOW`. The true
+        // distance, whatever prompts lie between: the handler's thunk may go
+        // on after they have returned (issue #1201). A delimited capture
+        // holds its own copy to the region (`hold_raises_to_region`).
+        let below = state
             .execution
-            .prompts()
-            .last()
-            .map_or(handler_entry.stack_depth, |prompt| {
-                handler_entry.stack_depth.max(prompt.stack_depth)
-            });
-        let below = state.execution.depth().distance_above(floor);
+            .depth()
+            .distance_above(handler_entry.stack_depth);
         let base = push_stub_frame(state, code, raise_step::NUM_REGS)?;
         // `push_stub_frame` leaves `return_reg` at 0, which is right for the
         // stubs that deliver their own value. This one returns through the
@@ -1515,7 +1504,22 @@ pub(super) fn step_wind_jump_with(
     // place it is invisible to every later sweep, since no Return will ever
     // cross its depth again, and the next abort in the program lands on a
     // prompt whose body returned long before.
-    pop_resolved_prompts(state);
+    //
+    // A handler goes the same way (issue #1200). Where the `call/cc` was the
+    // tail of the handler's thunk, this delivery is the thunk's return, and
+    // the handler left in place answered the program's later raises.
+    //
+    // Not where the value is a callback's return to a Rust primitive
+    // ([`CallFrame::NO_RETURN`]). A primitive has no frame, so one that is a
+    // prompt's whole body runs at the depth of that prompt, and of a handler
+    // whose thunk's tail the prompt is, and both are live until the
+    // *primitive* returns. The callback's loop closes what the callback
+    // opened, by its counts at entry (`dispatch_loop`); where no primitive is
+    // left to take the value, `route_error` closes both before it raises.
+    if cc.deliver_reg != CallFrame::NO_RETURN {
+        pop_resolved_prompts(state);
+        pop_exception_handlers(state);
+    }
     // Deliver into `deliver_reg` of the top frame. Any `base` the caller
     // hoisted is stale here — the whole register stack was just replaced.
     if !state.execution.is_empty() {
@@ -3802,7 +3806,8 @@ pub(super) mod raise_step {
     /// How far *below this frame* the handler's own `stack_depth` sat when
     /// the raise popped it. A distance, not an index: the frame can be
     /// captured and replayed at another depth, and only a distance survives
-    /// that (see the `ResumeRaise` arm).
+    /// that (see the `ResumeRaise` arm). In a delimited capture's copy, no
+    /// further than the copy's bottom ([`super::hold_raises_to_region`]).
     pub(in crate::runtime) const DEPTH_BELOW: u16 = 2;
     /// Whether this was `raise-continuable`.
     pub(in crate::runtime) const CONTINUABLE: u16 = 3;
@@ -3849,6 +3854,45 @@ fn raise_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
         instructions,
         raise_step::NUM_REGS,
     )
+}
+
+/// Hold each raise in `copy`, a delimited capture's copy of the stack whose
+/// top frame's registers start at `base`, to the region it copies: its stub
+/// frame puts the handler back no further down than the copy's bottom.
+///
+/// A handler installed outside the delimiting prompt sits below the region.
+/// Where the raise happened, that is where a continuable one owes it back: its
+/// thunk may go on after the prompt has returned (issue #1201). A replay does
+/// not have that thunk. Put back at the same distance there, the handler would
+/// sit below every frame the region owns, where no return of theirs closes it,
+/// and answer raises after the region is done, or not, by how many frames
+/// happened to separate the `with-exception-handler` from the prompt (issue
+/// #178). At the region's bottom it goes when the region returns, as Guile
+/// answers.
+///
+/// Done to the copy, because that is what the two cases differ in: the frame
+/// where the raise happened, and one a *full* continuation brings back with
+/// the whole stack below it, keep the true distance.
+///
+/// # State contract
+///
+/// Writes only fixnums, in the copy, before its object is made. Reads one
+/// field of `state`, and changes none.
+pub(super) fn hold_raises_to_region(state: &VmState, copy: &[ValueSlot], base: usize) {
+    let Some(stub) = state.raise_step_code else {
+        return;
+    };
+    for frame in Frames::of_copy(copy, base).filter(|frame| frame.desc == stub) {
+        let above_bottom = (frame.register_base - HEADER_WORDS) * WORD_BYTES;
+        let below = &copy[frame.register_base + raise_step::DEPTH_BELOW as usize];
+        if below
+            .get()
+            .as_fixnum()
+            .is_some_and(|distance| distance as usize > above_bottom)
+        {
+            below.set(TaggedValue::fixnum(above_bottom as i64));
+        }
+    }
 }
 
 /// The registers of the stub frame each `before` thunk of a composable
@@ -4112,6 +4156,21 @@ pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u1
     let handler_depth_at_capture = prompt
         .exception_handler_depth
         .min(state.execution.handlers().len());
+    // A raise in progress has its handler off the stack (`vm_raise_value`), so
+    // one inside the region that took a handler installed outside it shows
+    // here: the last handler the prompt recorded is gone, or one installed
+    // since, above the prompt, has its place. The copy then needs a walk
+    // (`hold_raises_to_region`, #1201), which every other capture is spared:
+    // 9% of the cycles of one 1,000 frames deep.
+    let takes_outer = prompt
+        .exception_handler_depth
+        .checked_sub(1)
+        .is_some_and(|last| {
+            let handlers = state.execution.handlers();
+            handlers
+                .get(last)
+                .is_none_or(|handler| handler.stack_depth > prompt.stack_depth)
+        });
     let empty = state
         .execution
         .stack()
@@ -4181,7 +4240,12 @@ pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u1
         prompt_stack,
         exception_handlers,
     };
-    state.alloc_vm_delimited_continuation(head, CaptureFrames::Live(depth_at_capture))
+    let frames = if takes_outer {
+        CaptureFrames::LiveInRaise(depth_at_capture)
+    } else {
+        CaptureFrames::Live(depth_at_capture)
+    };
+    state.alloc_vm_delimited_continuation(head, frames)
 }
 
 /// How an invoke of a delimited continuation ended.

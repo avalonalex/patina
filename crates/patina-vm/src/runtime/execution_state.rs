@@ -1384,11 +1384,16 @@ impl ExecutionState {
         // (`pop_resolved_extents`), which is when they stop applying — except at a
         // dispatch loop's own exit depth, where that sweep does nothing by design
         // and `run_loop_until_outcome`'s `handlers_at_entry` truncation is the
-        // backstop for both handlers and prompts. A prompt a *full*
-        // continuation's snapshot carries past its own body is swept on arrival
-        // instead (issue #176, full arrival in `step_wind_jump`); a composable invoke has no
-        // equivalent, because it appends to the live stacks rather than replacing
-        // them, and the frames it appends are the ones the depth sweep follows.
+        // backstop for both handlers and prompts.
+        //
+        // One whose extent the delivery below ends is swept here instead, as on a
+        // full continuation's arrival (issues #176 and #1200, `step_wind_jump`):
+        // the capture was the tail of a prompt's body or a handler's thunk, which
+        // has no frame to return. The invoke site's own prompts and handlers are
+        // out of the sweep's reach: a capture with a hole has a frame, which now
+        // stands above them all.
+        self.pop_resolved_prompts();
+        self.pop_resolved_handlers();
 
         self.stack.set_return_reg_at(outermost.bytes(), dst);
         let deliver_reg = dc

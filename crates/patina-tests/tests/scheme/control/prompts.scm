@@ -21,7 +21,7 @@
 ;; all since fixed; the tree-walker's last one, an abort out of a primitive's
 ;; callback, closed 2026-09-10.
 ;;
-;; The 64-shape transfer matrix behind `docs/VM_RUNTIME.md` §5.6 is
+;; The 84-shape transfer matrix behind `docs/VM_RUNTIME.md` §5.6 is
 ;; `control_flow_matrix.rs`, which stays Rust: it is a scoreboard, read as a
 ;; table. The rest of `cps_features.rs`'s prompt half moved here in #193
 ;; Phase 2 — the section on aborts, composable continuations and the dynamic
@@ -752,9 +752,11 @@
 ;; rest of the thunk's extent, so a replay of that debt has to end where the
 ;; replayed region does — otherwise a handler answers a raise long after its
 ;; `with-exception-handler` returned, and which one answers depends on frame
-;; counts nobody wrote down. The VM gives the entry a depth measured from the
-;; floor of the smallest region that could replay the frame; the tree-walker
-;; sweeps back to the prompt frame's `handler_depth` at the boundary.
+;; counts nobody wrote down. The VM holds the entry's depth, in the copy a
+;; delimited capture makes, to the floor of the region it copies
+;; (`hold_raises_to_region`); the tree-walker sweeps back to the prompt
+;; frame's `handler_depth` at the boundary. Where the raise happened the entry
+;; keeps its own depth: that is the section after this one.
 ;;
 ;; Finding programs that can see this is most of the work, and the ones that
 ;; cannot are worth naming, because each looks like it tests the property:
@@ -821,6 +823,26 @@
                (lambda () (let ((r (k* 'resumed))) (list r (raise-continuable 'after))))))))
        '(0 1 2 5 20)))
 
+;; Until the region ends the handler does answer, as it would have for the
+;; rest of the thunk. That is this section's rule applied, on both backends;
+;; no reference was run for it.
+(test-equal "but answers the rest of the region's own raises"
+  '(cap ((body resumed (INNER rc2)) (OUTER after)))
+  (let* ((t (make-continuation-prompt-tag 'raise-remainder))
+         (k* #f)
+         (cap (with-exception-handler
+                (lambda (e) (if (eq? e 'rc) (abort/k t 'ab) (list 'INNER e)))
+                (lambda ()
+                  (car (list
+                    (call-with-continuation-prompt
+                      (lambda ()
+                        (let* ((a (raise-continuable 'rc)) (b (raise-continuable 'rc2)))
+                          (list 'body a b)))
+                      t (lambda (v k) (set! k* k) 'cap))))))))
+    (list cap
+          (with-exception-handler (lambda (e) (list 'OUTER e))
+            (lambda () (let ((r (k* 'resumed))) (list r (raise-continuable 'after))))))))
+
 ;; Invoking the same continuation twice reinstalls once per resumption and
 ;; leaves nothing behind: the trailing raise reaches OUTER, which it would not
 ;; if the two re-pushes had accumulated.
@@ -831,6 +853,194 @@
       (with-exception-handler (lambda (e) (list 'OUTER e))
         (lambda () (let* ((a (k* 'one)) (b (k* 'two)))
                      (list a b (raise-continuable 'after))))))))
+
+;; The same with two raises in the region, the first handler having raised to
+;; a second. Both are owed back at its floor.
+(define (replay-under-outer handlers)
+  (let* ((t (make-continuation-prompt-tag 'raise-remainder))
+         (k* #f)
+         (cap (handlers t
+                (lambda ()
+                  (list 'L (call-with-continuation-prompt
+                             (lambda () (list 'body (raise-continuable 'rc)))
+                             t (lambda (v k) (set! k* k) 'cap)))))))
+    (with-exception-handler (lambda (e) (list 'OUTER e))
+      (lambda () (let ((r (k* 'resumed))) (list r (raise-continuable 'after)))))))
+
+(test-equal "nor are the two handlers of nested raises"
+  '((body (first (second resumed))) (OUTER after))
+  (replay-under-outer
+    (lambda (t thunk)
+      (with-exception-handler
+        (lambda (e) (if (eq? e 'again) (list 'second (abort/k t 'ab)) (list 'INNER2 e)))
+        (lambda ()
+          (with-exception-handler
+            (lambda (e) (if (eq? e 'rc) (list 'first (raise-continuable 'again)) (list 'INNER1 e)))
+            thunk))))))
+
+;; The VM looks for such raises only where the handlers it finds at the
+;; capture say that one is running a handler from outside the region. In the
+;; rows above there are fewer than the prompt recorded. Here the running
+;; handler has installed one of its own, so the count is right and the handler
+;; in that place is not. On the tree-walker the resumed region takes OUTER
+;; with it and leaves INNER, which is issue #1212.
+(cond-expand (patina-tree-walker (test-expect-fail 1)) (else))
+(test-equal "nor is one whose body had installed another"
+  '((body (own resumed)) (OUTER after))
+  (replay-under-outer
+    (lambda (t thunk)
+      (with-exception-handler
+        (lambda (e)
+          (if (eq? e 'rc)
+              (with-exception-handler (lambda (e) (list 'OWN e))
+                (lambda () (list 'own (abort/k t 'ab))))
+              (list 'INNER e)))
+        thunk))))
+
+;; A replay captured again, to a prompt it carries. The handler is inside the
+;; first region and outside the second.
+(test-equal "nor by a replay of part of a replay"
+  '(cap1 (L cap2) ((body (h 1 2)) (OUTER after)))
+  (let* ((outer (make-continuation-prompt-tag 'outer))
+         (inner (make-continuation-prompt-tag 'inner))
+         (k1 #f)
+         (k2 #f)
+         (cap1 (call-with-continuation-prompt
+                 (lambda ()
+                   (with-exception-handler
+                     (lambda (e)
+                       (if (eq? e 'rc)
+                           (let* ((a (abort/k outer 'one)) (b (abort/k inner 'two))) (list 'h a b))
+                           (list 'INNER e)))
+                     (lambda ()
+                       (list 'L (call-with-continuation-prompt
+                                  (lambda () (list 'body (raise-continuable 'rc)))
+                                  inner (lambda (v k) (set! k2 k) 'cap2))))))
+                 outer (lambda (v k) (set! k1 k) 'cap1)))
+         (cap2 (k1 1)))
+    (list cap1 cap2
+          (with-exception-handler (lambda (e) (list 'OUTER e))
+            (lambda () (let ((r (k2 2))) (list r (raise-continuable 'after))))))))
+
+;; ─ …and where the raise happened, the handler outlives the prompt (issue #1201)
+;;
+;; The other half of the property. The handler is installed outside the prompt
+;; and its thunk goes on after the prompt's body has returned, so the next
+;; raise is its own too. Until 2026-12-23 the VM put it back at the innermost
+;; prompt's depth here as well, and it went with the prompt: each row but the
+;; last answered `lost`. The tree-walker answered them all.
+;; `control_flow_matrix.rs` has the plain shape, its `raise-in-prompt` rows.
+;; Gauche 0.9.15, with `reset` from `(gauche partcont)` for the prompt, gives
+;; the same answers except where a comment says otherwise.
+
+(define t-1201 (make-continuation-prompt-tag 'p))
+(define u-1201 (make-continuation-prompt-tag 'q))
+
+;; Runs `thunk` under `handler`, and answers `lost` where a raise finds it
+;; gone: a number raised to nobody would end the file in SRFI 64's own
+;; handler instead of failing the row.
+(define (or-lost handler thunk)
+  (guard (e (#t (list 'lost e))) (with-exception-handler handler thunk)))
+
+(test-equal "a handler outside two prompts outlives both" '((((h 1)) (h 2)) (h 3))
+  (or-lost (lambda (e) (list 'h e))
+    (lambda ()
+      (let* ((a (call-with-continuation-prompt
+                  (lambda ()
+                    (let ((x (call-with-continuation-prompt
+                               (lambda () (list (raise-continuable 1))) u-1201)))
+                      (list x (raise-continuable 2))))
+                  t-1201))
+             (b (raise-continuable 3)))
+        (list a b)))))
+
+(test-equal "…also where the raise is the tail of the prompt's body" '((h 1) (h 2))
+  (or-lost (lambda (e) (list 'h e))
+    (lambda ()
+      (let* ((a (call-with-continuation-prompt (lambda () (raise-continuable 1)) t-1201))
+             (b (raise-continuable 2)))
+        (list a b)))))
+
+;; `guard` raises again, with `raise-continuable`, what its clauses decline.
+(test-equal "…where a guard inside the prompt declined it first" '(((h 1)) (h 2))
+  (or-lost (lambda (e) (list 'h e))
+    (lambda ()
+      (let* ((a (call-with-continuation-prompt
+                  (lambda () (list (guard (e ((string? e) 'str)) (raise-continuable 1))))
+                  t-1201))
+             (b (raise-continuable 2)))
+        (list a b)))))
+
+;; A full continuation captured in the handler carries the raise's frame with
+;; the whole stack below it, so the entry keeps its own depth: left through at
+;; once, and then re-entered when the prompt has returned. The second is the
+;; one Gauche does not answer, its `reset` refusing the return.
+(test-equal "…where the handler left through a continuation of its own"
+  '((((h 1)) (h 2)) ((again) (h 2) (h 3)))
+  (list
+    (or-lost
+      (lambda (e) (call/cc (lambda (k) (list 'x (k (list 'h e))))))
+      (lambda ()
+        (let* ((a (call-with-continuation-prompt (lambda () (list (raise-continuable 1))) t-1201))
+               (b (raise-continuable 2)))
+          (list a b))))
+    (let ((saved #f) (n 0))
+      (or-lost
+        (lambda (e) (call/cc (lambda (k) (if (eqv? e 1) (set! saved k)) (list 'h e))))
+        (lambda ()
+          (let* ((a (call-with-continuation-prompt (lambda () (list (raise-continuable 1))) t-1201))
+                 (b (raise-continuable 2)))
+            (set! n (+ n 1))
+            (if (= n 1) (saved 'again) (list a b (raise-continuable 3)))))))))
+
+;; Both halves at once: the handler is inside the region captured to the outer
+;; prompt and outside the inner prompt that region carries. A replay puts it
+;; back where its own copy of the handler's thunk goes on. Gauche cannot say
+;; this one: its `reset` has no tags. (`or-lost` would not do: its `guard`,
+;; left from a replay, goes back to the first run.)
+(test-equal "…and in a replay that holds the handler's own thunk"
+  '((o (((h 1)) (h 2))) ((o ((resumed) (h 2))) (other 3)))
+  (let* ((saved #f)
+         (first (call-with-continuation-prompt
+                  (lambda ()
+                    (list 'o
+                      (with-exception-handler (lambda (e) (list 'lost e))
+                        (lambda ()
+                          (car (list
+                            (with-exception-handler
+                              (lambda (e)
+                                (call-with-composable-continuation
+                                  (lambda (k) (if (not saved) (set! saved k)) (list 'h e))
+                                  t-1201))
+                              (lambda ()
+                                (let* ((a (call-with-continuation-prompt
+                                            (lambda () (list (raise-continuable 1))) u-1201))
+                                       (b (raise-continuable 2)))
+                                  (list a b))))))))))
+                  t-1201))
+         (second (with-exception-handler (lambda (e) (list 'other e))
+                   (lambda ()
+                     (let* ((a (call-with-continuation-prompt (lambda () (saved 'resumed)) t-1201))
+                            (b (raise-continuable 3)))
+                       (list a b))))))
+    (list first second)))
+
+;; The control: the prompt is the tail of the handler's thunk, so the thunk
+;; is over when the prompt is, and the handler with it.
+(test-equal "a handler whose thunk ends in the prompt goes with it"
+  '((((inner 1) (inner 2)) (outer 3)))
+  (with-exception-handler (lambda (e) (list 'outer e))
+    (lambda ()
+      (let ((test (lambda ()
+              (let* ((v (with-exception-handler (lambda (e) (list 'inner e))
+                          (lambda ()
+                            (call-with-continuation-prompt
+                              (lambda ()
+                                (let* ((a (raise-continuable 1)) (b (raise-continuable 2))) (list a b)))
+                              t-1201))))
+                     (r (raise-continuable 3)))
+                (list v r)))))
+        (list (test))))))
 
 ;; ── VM defects found by the review of #175 (issues #176–#179) ──────────────
 ;;
@@ -858,7 +1068,7 @@
 ;; arrival of a full continuation is the one moment the reading *is* exact —
 ;; the value is being delivered right then, so a prompt with no frame above
 ;; it has already delivered its own — and that is where the snapshot's
-;; resolved prompts are dropped (`restore_continuation`).
+;; resolved prompts are dropped (`step_wind_jump`).
 ;;
 ;; Both spellings are asserted: the top-level-forms version from the issue,
 ;; which re-enters a continuation captured in one top-level form from a later
@@ -901,6 +1111,20 @@
   (call-with-continuation-prompt
     (lambda () (call/cc (lambda (c) (abort-current-continuation t-176 'x))))
     t-176 (lambda (v . _) (list 'h v))))
+
+;; A handler goes on arrival as a prompt does (issue #1200, fixed 2026-12-23;
+;; `guard.scm` has the rows with no prompt). Here the two are over at once: the
+;; prompt is the tail of the handler's thunk, and its body leaves through a
+;; continuation captured in its own tail. The VM kept the handler, `inner`;
+;; Gauche 0.9.15, with `reset` for the prompt, answers as here.
+(test-equal "a handler does not outlive a prompt that ends its thunk" '(1 outer)
+  (with-exception-handler (lambda (e) 'outer)
+    (lambda ()
+      (let ((v (with-exception-handler (lambda (e) 'inner)
+                 (lambda ()
+                   (call-with-continuation-prompt
+                     (lambda () (call/cc (lambda (k) (k 1)))) t-176)))))
+        (list v (raise-continuable 'x))))))
 
 ;; An abort out of a Rust primitive's callback reaches its prompt — issue
 ;; #177, fixed 2026-09-05.
@@ -1068,6 +1292,27 @@
                      t-reloc-outer (lambda (v k) (set! kk k) v))))))
       (list first (kk 42)))))
 
+;; …unless its body is over once the value is in: captured in tail position
+;; of the inner prompt's body, the region holds the prompt and nothing left to
+;; run under it, so an abort to that tag goes to the invoker's prompt. The VM
+;; re-established it for good and landed the abort there, which panicked: the
+;; composable half of #176 (issue #1210, fixed with #1200).
+(test-equal "a carried prompt whose body the value finishes is not live" '(enclosing x)
+  (let* ((outer (make-continuation-prompt-tag 'outer))
+         (inner (make-continuation-prompt-tag 'inner))
+         (saved #f)
+         (resumed? #f)
+         (body (lambda ()
+                 (let ((v (call-with-continuation-prompt
+                            (lambda ()
+                              (call-with-composable-continuation (lambda (k) (set! saved k) 1) outer))
+                            inner (lambda (x) (list 'stale x)))))
+                   (list v (if resumed? (abort-current-continuation inner 'x) 'first)))))
+         (first (call-with-continuation-prompt (lambda () (list (body))) outer)))
+    (set! resumed? #t)
+    (call-with-continuation-prompt
+      (lambda () (list (saved 9))) inner (lambda (x) (list 'enclosing x)))))
+
 ;; The prompt body may be a primitive or a parameter object — issue #179,
 ;; fixed 2026-09-05.
 ;;
@@ -1163,6 +1408,69 @@
   (call/cc (lambda (k)
     (list (call-with-continuation-prompt prim-member t-186 (lambda (v) v)
             2 '(1 2 3) (lambda (a b) (k 'x)))))))
+
+;; Such a body has no frame, so the prompt, and a handler whose thunk the
+;; prompt ends, sit at the depth its callbacks return to, and both are live
+;; until the *primitive* returns. A callback that returns through its own
+;; continuation, captured in its tail, arrives at that depth: what an arrival
+;; closes (#176, #1200) must not reach them. The first comparison does that,
+;; and the second asks. The VM had closed the prompt since #176; the handler's
+;; row holds the fix for #1200 off it.
+(define (compare-after-own-return ask)
+  (lambda (a b) (if (= b 1) (call/cc (lambda (k) (k #f))) (ask))))
+
+(test-equal "the prompt a primitive runs under outlives a callback's own return" '(2)
+  (call-with-continuation-prompt prim-member t-186 (lambda (v) v)
+    0 '(1 2) (compare-after-own-return
+               (lambda () (call-with-composable-continuation (lambda (k) #t) t-186)))))
+
+(test-equal "…and so does the handler around it" '(2)
+  (with-exception-handler (lambda (e) 'outer)
+    (lambda ()
+      (with-exception-handler (lambda (e) 'inner)
+        (lambda ()
+          (call-with-continuation-prompt prim-member t-186 (lambda (v) v)
+            0 '(1 2) (compare-after-own-return
+                       (lambda () (eq? 'inner (raise-continuable 'x))))))))))
+
+;; What such a callback opened itself does close with it: the prompt whose
+;; body leaves by the callback's continuation is over when the second
+;; comparison aborts, which goes to the prompt outside.
+(test-equal "a prompt a callback opened goes when it returns through its own continuation"
+  '(enclosing x)
+  (call-with-continuation-prompt
+    (lambda ()
+      (list (prim-member 0 '(1 2)
+              (lambda (a b)
+                (if (= b 1)
+                    (call-with-continuation-prompt
+                      (lambda () (call/cc (lambda (k) (k #f)))) t-186 (lambda (x) (list 'stale x)))
+                    (abort-current-continuation t-186 'x))))))
+    t-186 (lambda (x) (list 'enclosing x))))
+
+;; A callback that leaves for a continuation captured outside the primitive
+;; has not returned, and the prompt it finds there is live. The turns give the
+;; jump the depth the callback would have returned to; the row for handlers in
+;; `cps-features.scm` says how.
+(test-equal "…but not the prompt of a continuation it leaves the primitive for"
+  '(0 1 (aborted x))
+  (let ((saved #f) (turn 0) (out '()))
+    (define (g)
+      (let ((v (if (= turn 2)
+                   (prim-member 0 '(1) (lambda (a b) (saved 'again)))
+                   (call/cc (lambda (k) (if (= turn 1) (set! saved k)) turn)))))
+        (if (eq? v 'again) (abort-current-continuation t-186 'x) v)))
+    (define (body) (car (list (g) 1 2 3 4 5 6 7)))
+    (define (prompted f)
+      (call-with-continuation-prompt f t-186 (lambda (x) (list 'aborted x))))
+    (define (plain f) (f))
+    (define (go)
+      (let ((r ((if (= turn 1) prompted plain) body)))
+        (set! out (cons r out))
+        (set! turn (+ turn 1))
+        (if (< turn 3) (go) (reverse out))))
+    (call-with-continuation-prompt (lambda () (car (list (go))))
+      t-186 (lambda (x) (list 'outer x)))))
 
 ;; ── guard, resumed through a composable continuation ───────────────────────
 ;;

@@ -7,8 +7,8 @@
 ;;
 ;;   - **this file** — 50 rows at the time, 45 of plain R7RS control flow plus
 ;;     Larceny family 27's four and one continuation-as-handler row moved in
-;;     from `larceny_families.rs`; 82 now, with `backend_divergence.rs`'s rows
-;;     (the last four sections, see below);
+;;     from `larceny_families.rs`; 125 on 2026-12-23, with
+;;     `backend_divergence.rs`'s rows (the last four sections, see below);
 ;;   - the delimited-continuation half — `make-continuation-prompt-tag`,
 ;;     `call-with-continuation-prompt`, `abort-current-continuation` — which
 ;;     migrates separately, because measured 2026-09-07 all three procedures are
@@ -1471,6 +1471,44 @@
   '((2 3) caught)
   (let ((m (prim-member 2 '(1 2 3) (lambda (a b) (call/cc (lambda (k2) (k2 (= a b))))))))
     (list m (guard (e (#t 'caught)) (car 5)))))
+
+;; #1200 — and a handler the callback installed goes with it. The first
+;; comparison leaves its handler's thunk through a continuation captured in
+;; the thunk's tail, which is the callback's return; the handler stayed for
+;; the rest of the primitive's callbacks, and answered the second one's raise.
+(test-equal "a callback's handler goes when it returns through its own continuation" '(2)
+  (with-exception-handler (lambda (e) 'outer)
+    (lambda ()
+      (prim-member 0 '(1 2)
+        (lambda (a b)
+          (if (= b 1)
+              (with-exception-handler (lambda (e) 'inner)
+                (lambda () (call/cc (lambda (k) (k #f)))))
+              (eq? 'outer (raise-continuable 'x))))))))
+
+;; A callback that leaves for a continuation captured *outside* the primitive
+;; has not returned, and the handlers it finds there are the continuation's.
+;; The capture (turn 1) and the primitive's call (turn 2) have the same frames
+;; beneath them, so the jump lands at the very depth the callback would have
+;; returned to, under a handler the primitive was called without. Turn 0 lets
+;; the frames reach their size.
+(test-equal "…but not the handler of a continuation it leaves the primitive for"
+  '((0 (outer x)) (1 (h x)) (again (h x)))
+  (let ((saved #f) (turn 0) (out '()))
+    (define (g)
+      (let ((v (if (= turn 2)
+                   (prim-member 0 '(1) (lambda (a b) (saved 'again)))
+                   (call/cc (lambda (k) (if (= turn 1) (set! saved k)) turn)))))
+        (list v (raise-continuable 'x))))
+    (define (body) (car (list (g) 1 2 3 4 5 6 7)))
+    (define (handled f) (with-exception-handler (lambda (e) (list 'h e)) f))
+    (define (plain f) (f))
+    (define (go)
+      (let ((r ((if (= turn 1) handled plain) body)))
+        (set! out (cons r out))
+        (set! turn (+ turn 1))
+        (if (< turn 3) (go) (reverse out))))
+    (with-exception-handler (lambda (e) (list 'outer e)) (lambda () (car (list (go)))))))
 
 ;; #471 — re-entering, after the call has returned, a continuation captured
 ;; inside the procedure a program passed: the comparator of `member` or
