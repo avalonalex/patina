@@ -5285,7 +5285,7 @@ mod tests {
         assert!(bytes > PAGE / 2 && bytes < PAGE / 2 + 64);
         for made in 1..=64 {
             assert!(!mutator.gc_posted(), "after {} pages", made - 1);
-            heap.alloc_vector(&[TaggedValue::NULL; 1024]);
+            heap.alloc_vector([TaggedValue::NULL; 1024]);
             assert_eq!(heap.bytes_allocated(), (made * bytes) as u64);
         }
         assert!(mutator.gc_posted());
@@ -5293,7 +5293,7 @@ mod tests {
 
         let mut heap = Heap::new();
         heap.set_gc_threshold(GcThreshold::allocations(3));
-        heap.alloc_vector(&[TaggedValue::NULL; 1024]);
+        heap.alloc_vector([TaggedValue::NULL; 1024]);
         assert_eq!(heap.gc_threshold(), GcThreshold::allocations(3));
     }
 

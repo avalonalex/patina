@@ -3296,6 +3296,9 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   before it pushes it, continues with the first child a scan marks and
   pushes the rest, so a pair continues with its car and pushes its cdr,
   and takes a tail of values 256 words a pop, its rest one range entry.
+  A large object's words go two at a time, both passed over by one test
+  where neither has a bit every reference has one of (`scan_run`, 5d.6):
+  most of a captured stack is fixnums and registers nothing was written to.
   Its stack is a `Vec` grown on demand to at most `max(1 MiB, committed
   block bytes / 32)`. A foreign object's trace reports every child at
   once, where a block object's tail goes 256 words a pop, so while one
