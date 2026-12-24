@@ -2337,8 +2337,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   `bytevector_bytes`, 5d.3), where the arenas charged a 24 B slot, or a
   64 B one for a bytevector, and the elements beside it. One function measures a
   payload, and allocation, marking and sweep all call it: marking adds the
-  payload of each object it reaches, sweep credits each dead slot's, and L, the
-  **live bytes** after a collection, is the marked slots, their payloads and
+  bytes of each object it reaches, sweep credits what died, and L, the
+  **live bytes** after a collection, is the marked objects' bytes and
   the external bytes held when the collection was finished, or when it
   swept if no backend finished it (§6.2). Payloads cannot grow after
   allocation, nor can a vector, a string or a bytevector, whose length is in
@@ -3357,8 +3357,8 @@ field last in `Heap`. Every heap object is allocated from it.
   validation refuses it, saying why (`Regions::locate`'s
   `Refusal::Immortal`, from the block's space that its range check reads
   anyway), so an immortal word is live (`liveness`, `is_marked`, an
-  ephemeron's key) and counted in `MarkCounts::immortal_refs`. So nothing immortal may hold anything
-  mortal (M1): the verifier walks an immortal object it reaches
+  ephemeron's key) and counted in `MarkCounts::immortal_refs`. So nothing
+  immortal may hold anything mortal (M1): the verifier walks an immortal object it reaches
   (`Regions::immortal_at`) and reports a reference it, or its payload,
   holds to a small, old or foreign object (`ImmortalToMortal`). Each
   immortal object gets `END` on its last granule and its block's live

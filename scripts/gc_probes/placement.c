@@ -7,7 +7,7 @@
  *
  * Maps, without a hint, 2 MiB and 64 MiB regions and six 16 GiB
  * MAP_NORESERVE reservations, and reports whether each lies below 2^35
- * (where arena references live today); then asks for 64 MiB at a hint of
+ * (where arena references lived until 5e.1); then asks for 64 MiB at a hint of
  * 2^40 without MAP_FIXED and reports whether it was placed there exactly;
  * then holds as many 16 GiB MAP_NORESERVE reservations as it can, up to
  * RESERVATIONS (default 4,096).
@@ -28,6 +28,11 @@
  * 4,096 more 16 GiB reservations held at once under heuristic overcommit.
  * So the hint, not the default placement, is what puts blocks where the
  * placement rule expects them on both systems.
+ *
+ * The placement rule went at 5e.1 (#1057), with the arena indices it told
+ * block addresses from: a heap's reservation has lain where the system puts
+ * it since. The probe is kept as the record of what the two systems do, and
+ * for K13's count of reservations.
  */
 #if defined(__linux__)
 #define _GNU_SOURCE
