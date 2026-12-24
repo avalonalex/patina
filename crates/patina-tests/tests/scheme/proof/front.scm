@@ -473,6 +473,10 @@
         ("axiom lv3 : (forall ((A : (Sort u_1)) (B : Prop)) (-> (= (-> A B) True) True))\n" (print lv3))
         ("axiom lv4 : (forall ((A B : (Sort u_1))) (-> (= (-> Nat A) (-> Nat B)) True))\n" (print lv4)))
 
+;; In the value of a function a level may be guessed, and so in its equations.
+(accepted (def (arrows (n : Nat)) Prop
+            (match n (zero True) ((succ k) (and (arrows k) (forall (A B C D) (= (-> A B) (-> C D))))))))
+
 ;; What means a constant cannot get another meaning, and _root_.x is the constant x (#1268).
 (accepted (axiom Rain Prop) (axiom rains Rain))
 (test-equal "a notation takes no name" "this name means something else"

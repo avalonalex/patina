@@ -334,7 +334,9 @@
       (if (mentions-name? t x)
           (list 'let (list (list x (if (pair? type-of-x) (list 'the (car type-of-x) whole) whole))) t)
           t))
-    (elaborate-type
+    ;; not `elaborate-type`: a level that the function's value may guess is no error here, and
+    ;; `holds?` compares the two
+    (elaborate
      (wrap 'forall
            (let next ((bs bs) (seen? #f))
              (cond ((null? bs) '())
@@ -347,7 +349,7 @@
                  (cons '@ (cons f (map (lambda (b) (if (eq? (car b) x) whole (car b))) bs)))
                  ;; a variable of the pattern may have the name x, and then that one is meant
                  (if (memq x (cdr pattern)) (cadr clause) (with-x (cadr clause)))))
-     (list (cons name f)))))
+     (list (cons name f)) (mk-sort (new-level-hole)))))
 ;; The proof of a statement that holds by computing, whatever its variables are.
 (define (by-computing statement)
   (let under ((t statement) (context '()))

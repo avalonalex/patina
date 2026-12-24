@@ -273,6 +273,16 @@
 (theorem (not_not_intro (p : Prop) (h : p)) (not (not p)) (by (unfold not) (intro k) (exact (k h))))
 (theorem (plus_zero (a : Nat)) (= (+ a 0) a) (by (rw +)))
 
+;; What a `let` has bound keeps its arguments, and _root_.x is the constant in `rw` and `unfold` too.
+(axiom (swap (a b : Nat)) (= (+ a b) (+ b a)))
+(theorem (let_bound (a b c : Nat)) (= (+ (+ a c) (+ b a)) (+ (+ a c) (+ a b)))
+  (let ((e (swap b a))) (by (rw e))))
+(axiom (hides (n : Nat)) (= (* n 7) 0))
+(theorem (root_rw (hides : Nat) (b : Nat)) (= (* b 7) 0) (by (rw _root_.hides)))
+(theorem (root_unfold (Neg : Nat)) (-> (_root_.Neg False) True) (by (unfold _root_.Neg) (intro h) (exact True.intro)))
+(theorem (root_rw_def (Neg : Nat)) (-> (_root_.Neg False) True) (by (rw _root_.Neg) (intro h) (exact True.intro)))
+(theorem (root_plus (Nat.add a : Nat)) (= (_root_.Nat.add a 0) a) (by (rw _root_.Nat.add)))
+
 ;; ---------------------------------------------------------------------------
 ;; Tactics that lie
 ;; ---------------------------------------------------------------------------

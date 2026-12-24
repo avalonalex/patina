@@ -340,14 +340,15 @@
 (define equations (make-hash-table eq?))
 (define (set-equations! name theorems) (hash-table-set! equations name theorems))
 (define (equations-of x)
-  (and (symbol? x) (not (assq x (goal-context (goal)))) (hash-table-ref/default equations x #f)))
+  (and (term? x) (const? x) (hash-table-ref/default equations (const-name x) #f)))
 (define (definition? x)
-  (let ((d (and (symbol? x) (not (assq x (goal-context (goal)))) (environment-ref (current-env) x))))
+  (let ((d (and (term? x) (const? x) (environment-ref (current-env) (const-name x)))))
     (and d (eq? (declaration-kind d) 'definition))))
-;; The constant that a name means here, which may be a notation for it, or the same x.
+;; The constant that a name means here, which may be a notation for it, or else the same x.  A name
+;; from the context stays: a `let` may have bound it to a constant with arguments.
 (define (meant x)
-  (let ((t (and (symbol? x) (attempt (lambda () (elab-now x #f))))))
-    (if (and t (const? (term-head t))) (const-name (term-head t)) x)))
+  (let ((t (and (symbol? x) (not (assq x (goal-context (goal)))) (attempt (lambda () (elab-now x #f))))))
+    (if (and t (const? (term-head t))) (term-head t) x)))
 ;; (<- h) -> h, and #f for anything else
 (define (turned x) (and (pair? x) (memq (car x) '(<- ←)) (cadr (parts x 2))))
 (define (rewrite! x)
@@ -355,7 +356,7 @@
     (if (not eqs)
         (rewrite-with! y back)
         (if (not (any (lambda (e) (save (lambda () (rewrite-with! e back) #t))) eqs))
-            (proof-error "no equation of" y "applies to" (show-goal (goal)))))))
+            (proof-error "no equation of" (or back x) "applies to" (show-goal (goal)))))))
 (define (rewrite-with! x back?)
   (let* ((g (goal)) (h (elab-now x #f)))
     (let open ((h h) (type (type-of h)))
@@ -417,7 +418,7 @@
 (define-tactic (simp only . xs)
   (if (not (eq? only 'only)) (proof-error "only (simp only equation ...) is understood here"))
   ;; A name that does not exist would look like an equation that never applies.
-  (for-each (lambda (x) (if (not (equations-of (or (turned x) x))) (elab-now (or (turned x) x) #f))) xs)
+  (for-each (lambda (x) (if (not (equations-of (meant (or (turned x) x)))) (elab-now (or (turned x) x) #f))) xs)
   (let loop ((n 0))
     (cond ((and (pair? goals) (any (lambda (x) (save (lambda () (rewrite! x) #t))) xs))
            (if (= n 200) (proof-error "simp only comes to no end; steps so far:" n))
@@ -428,7 +429,7 @@
 (define-tactic (unfold name . names) (for-each unfold! (cons name names)))
 (define (unfold! name)
   (if (not (definition? (meant name))) (proof-error "not a definition" name))
-  (let* ((g (goal)) (found #f) (name (meant name))
+  (let* ((g (goal)) (found #f) (name (const-name (meant name)))
          (t (let walk ((t (goal-type g)))
               (cond ((and (const? (term-head t)) (eq? (const-name (term-head t)) name))
                      (set! found #t)
