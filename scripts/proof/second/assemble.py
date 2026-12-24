@@ -21,7 +21,7 @@ CHANGES = {
         ('(after (beta (cdr rule) (append fixed fields))))',
          '(after (whnf-core env (apply-term (cdr rule) (append fixed fields)))))'),
         # a question knows nothing from the one before
-        ('    (set! looks 0)\n', '    (set! looks 0)\n    (set! seen (make-hash-table eq?))\n')],
+        ("    (vector-fill! failed '())\n", '    (set! seen (make-hash-table eq?))\n')],
     'kernel.sld': [
         ('(import (scheme base) (scheme cxr) (srfi 69))',
          '(import (scheme base) (scheme cxr) (scheme lazy) (srfi 69))')]}

@@ -350,6 +350,8 @@
   (let ((h (fresh-fvar 'h (core->term '(-> Nat (forall ((p Prop)) (-> p p)))))))
     (within 12000 (def-eq? numbers (mk-app h (doubled)) (mk-app h (doubled))))))
 
+;; Both are unfolded at each step, and the same two sums come up again and again.
+(test-equal "two factors that change places" #t (equal-within 400000 '(* 8 16) '(* 16 8)))
 ;; The kernel remembers which calls had different arguments.  Here are a hundred, which are
 ;; equal once both are unfolded, and then two calls that are equal for no other reason than their
 ;; arguments: two proofs of one statement.  Those have to be compared, whatever came before.

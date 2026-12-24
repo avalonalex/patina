@@ -126,7 +126,16 @@
     (same-shape-is-the-same
      ("((not (eq? (term-kind a) (term-kind b))) 'unknown)"
       "((and (app? a) (app? b)) #t) ((not (eq? (term-kind a) (term-kind b))) 'unknown)"))
-    (arguments-not-compared-first ("((and (app? a) (app? b) (same-spine? env a b)) #t)" "(#f #t)"))
+    (arguments-not-compared-first
+     ("(or (same-spine? env a b) (remember-failure! a b))" "(remember-failure! a b)"))
+    (different-calls-forgotten ("(or (same-spine? env a b) (remember-failure! a b))" "(same-spine? env a b)"))
+    (different-calls-kept-for-ever ("(vector-fill! failed '())" "#t"))
+    (different-calls-by-their-place-only
+     ("(and (term-same? a (car p)) (term-same? b (cdr p)))" "#t"))
+    (different-calls-by-the-first-only
+     ("(and (term-same? a (car p)) (term-same? b (cdr p)))" "(term-same? a (car p))"))
+    (different-calls-by-the-second-only
+     ("(and (term-same? a (car p)) (term-same? b (cdr p)))" "(term-same? b (cdr p))"))
     (heights-all-equal ("(+ 1 (term-height env value))" "1"))
     (eta-without-looking
      ("(and (pi? type)\n              (def-eq? env a" "(or (pi? type)\n             (def-eq? env a"))

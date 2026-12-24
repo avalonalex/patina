@@ -44,7 +44,9 @@
   ["term-same?", "(term-same? (binder-body a) (binder-body b))", "(term-same? (binder-body b) (binder-body a))"],
   ["term-same?", "(term-same? (let-type a) (let-type b))", "(term-same? (let-type b) (let-type a))"],
   ["term-same?", "(term-same? (let-value a) (let-value b))", "(term-same? (let-value b) (let-value a))"],
-  ["term-same?", "(term-same? (let-body a) (let-body b))", "(term-same? (let-body b) (let-body a))"]]},
+  ["term-same?", "(term-same? (let-body a) (let-body b))", "(term-same? (let-body b) (let-body a))"],
+  ["failed-before?", "(term-same? a (car p))", "(term-same? (car p) a)"],
+  ["failed-before?", "(term-same? b (cdr p))", "(term-same? (cdr p) b)"]]},
 {"why": "A shortcut.  Without it, or with it taken less often, the same answer comes from the longer way: the comparison in full, or a walk that changes nothing.",
  "mistakes": [
   ["level-imax", "(eq? a b)", "#f"],
@@ -325,6 +327,13 @@
   ["term-same?", "(term-same? (let-type a) (let-type b))", "(let-type b)"],
   ["term-same?", "(let-type a)", "a"],
   ["term-same?", "(let-type b)", "b"]]},
+{"why": "Another place in the table for a pair that differed.  To write and to look up use the same function, and a pair is compared itself.",
+ "mistakes": [
+  ["failed", "61", "62"],
+  ["failure-slot", "(failure-slot a b)", "(failure-slot b a)"],
+  ["failure-slot", "(mix (term-hash a) (term-hash b))", "(term-hash a)"],
+  ["failure-slot", "(mix (term-hash a) (term-hash b))", "(term-hash b)"],
+  ["failure-slot", "(mix (term-hash a) (term-hash b))", "(mix (term-hash b) (term-hash a))"]]},
 {"why": "How long the kernel may look for a shortcut.  Without one the same answer comes from the longer way, and looks do not count for the step limit.",
  "mistakes": [
   ["looks", "0", "1"],
@@ -334,5 +343,12 @@
   ["may-look?", "4", "5"],
   ["may-look?", "(- step-limit steps-left)", "step-limit"],
   ["may-look?", "(- step-limit steps-left)", "steps-left"],
-  ["question", "0", "1"]]}
+  ["recall", "(may-look?)", "#t"],
+  ["recall", "(cdr known)", "known"],
+  ["question", "0", "1"]]},
+{"why": "What was forgotten or not found is worked out again: a copy is made, two calls are compared.",
+ "mistakes": [
+  ["recall", "(recall fits? (cdr known))", "(recall (cdr known) fits?)"],
+  ["remember-failure!", "(vector-ref failed slot)", "failed"],
+  ["remember-failure!", "(vector-ref failed slot)", "slot"]]}
 ]

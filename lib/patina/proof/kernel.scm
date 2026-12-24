@@ -23,6 +23,9 @@
 (define (may-look?)
   (and (< (* 4 looks) (+ 4000 (- step-limit steps-left)))
        (begin (set! looks (+ looks 1)) #t)))
+(define (recall fits? known)            ; the first entry that fits
+  (and (pair? known) (may-look?)
+       (if (fits? (car known)) (car known) (recall fits? (cdr known)))))
 
 ;; A list can be long, so walks over lists count too: `length`, `memq` and `assq`.
 (define (size l)
@@ -604,8 +607,23 @@
     (cond ((and (not ha) (not hb)) (stuck-eq? env a b))
           ((or (not hb) (and ha (> ha hb))) (def-eq-again env (unfold env a) b))
           ((or (not ha) (< ha hb)) (def-eq-again env a (unfold env b)))
-          ((and (app? a) (app? b) (same-spine? env a b)) #t)
+          ((and (app? a) (app? b) (not (failed-before? a b))
+                (or (same-spine? env a b) (remember-failure! a b)))
+           #t)
           (else (def-eq-again env (unfold env a) (unfold env b))))))
+
+;; Two calls of one function whose arguments are not equal.  Both are unfolded, and
+;; what comes out often holds the same two calls again, twice.  So the kernel keeps
+;; such pairs, by their hashes, until the question is answered.
+(define failed (make-vector 61 '()))
+(define (failure-slot a b) (modulo (mix (term-hash a) (term-hash b)) 61))
+(define (failed-before? a b)
+  (recall (lambda (p) (and (term-same? a (car p)) (term-same? b (cdr p))))
+          (vector-ref failed (failure-slot a b))))
+(define (remember-failure! a b)
+  (let ((slot (failure-slot a b)))
+    (vector-set! failed slot (cons (cons a b) (vector-ref failed slot)))
+    #f))
 
 (define (def-eq-again env a b)
   (let* ((a (whnf-core env a)) (b (whnf-core env b)) (quick (quick-eq env a b)))
@@ -1036,6 +1054,7 @@
   (lambda args
     (set! steps-left step-limit)
     (set! looks 0)
+    (vector-fill! failed '())
     (apply f args)))
 ;; An index says how many binders to go outwards.
 (define (door:mk-bvar i)
