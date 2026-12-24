@@ -74,15 +74,22 @@ impl Sentinels {
         self.keep(field, value)
     }
 
-    /// A fresh object for `field`: a `values` object holding its number.
+    /// A fresh arena object for `field`: a VM continuation of one word, its
+    /// number.
     pub fn object(&mut self, heap: &mut Heap, field: impl Into<String>) -> TaggedValue {
-        let value = heap.alloc_values(vec![TaggedValue::fixnum(self.next())]);
+        let value = heap.alloc_vm_continuation(vec![TaggedValue::fixnum(self.next())]);
         self.keep(field, value)
     }
 
-    /// A fresh record type for `field`, named for its number (4g.4, #1022).
-    pub fn record_type(&mut self, heap: &mut Heap, field: impl Into<String>) -> TaggedValue {
-        let value = heap.alloc_record_type(&format!("sentinel {}", self.next()), &[]);
+    /// A fresh record type for `field`, named for its number (4g.4, #1022),
+    /// with the fields `fields`.
+    pub fn record_type(
+        &mut self,
+        heap: &mut Heap,
+        field: impl Into<String>,
+        fields: &[&str],
+    ) -> TaggedValue {
+        let value = heap.alloc_record_type(&format!("sentinel {}", self.next()), fields);
         self.keep(field, value)
     }
 
@@ -116,7 +123,7 @@ impl Sentinels {
                 number
             } else {
                 match heap.get_object(*value) {
-                    HeapObjectData::Values(values) => values[0],
+                    HeapObjectData::VmContinuation { words } => words[0],
                     other => panic!("{field}: its sentinel became {other:?}"),
                 }
             };

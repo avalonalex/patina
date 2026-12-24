@@ -620,6 +620,15 @@
    ]
   },
   {
+   "name": "records",
+   "group": "probe",
+   "kind": "patina",
+   "source": "probes/records.scm",
+   "sets": [
+    "probes"
+   ]
+  },
+  {
    "name": "string-ports",
    "group": "io",
    "kind": "patina",

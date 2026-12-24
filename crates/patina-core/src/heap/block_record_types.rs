@@ -21,13 +21,14 @@ use patina_gc::Address;
 
 pub(crate) const RECORD_TYPE_BYTES: usize = kind_bytes(&RecordType::LAYOUT);
 const FIELD_NAMES: usize = std::mem::offset_of!(RecordType, field_names);
+const NFIELDS: usize = std::mem::offset_of!(RecordType, nfields);
 
 // The words `alloc_record_type_over` writes are the kind's, in order.
 const _: () = {
     assert!(std::mem::offset_of!(RecordType, name) == 8 && RECORD_TYPE_BYTES == 64);
     assert!(std::mem::offset_of!(RecordType, parent) == SECOND);
     assert!(std::mem::offset_of!(RecordType, uid) == 24 && FIELD_NAMES == 32);
-    assert!(std::mem::offset_of!(RecordType, nfields) == 40);
+    assert!(NFIELDS == 40);
     assert!(std::mem::offset_of!(RecordType, flags) == 48);
     assert!(std::mem::offset_of!(RecordType, pointer_mask) == 56);
 };
@@ -77,6 +78,22 @@ impl Heap {
             RECORD_TYPE_BYTES,
         );
         record_type
+    }
+
+    /// How many fields a record of the type `tv` has, or `None` if `tv` is no
+    /// record type.
+    #[inline(always)]
+    pub(super) fn record_type_len(&self, tv: TaggedValue) -> Option<usize> {
+        self.headered_as(tv, RECORD_TYPE)?;
+        Some(self.fields_counted_by(tv))
+    }
+
+    /// [`Self::record_type_len`] of a record's word 0, which names a type.
+    #[inline(always)]
+    pub(super) fn fields_counted_by(&self, record_type: TaggedValue) -> usize {
+        let start = Address::of_word(record_type.to_word()).get();
+        let count = (self.regions()).word_slot(Address::new(start + NFIELDS));
+        (count.load().raw() >> 3) as usize
     }
 
     /// Check if value is a record type descriptor
