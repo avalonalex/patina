@@ -1293,7 +1293,7 @@ which the matrix's `resume+outer-handler` rows pin for a raise in the resumed bo
 their own calls' whole handler stacks, outer handlers included, which an escape out of a resumed region runs an `after`
 under, on both backends — whether to trim them is an owner's question on [#945], which 4e.5 left as it was.
 
-**The object, as built at 4e.5 ([#945]).** A continuation is one arena object, `HeapObjectData::VmContinuation` or
+**The object, as built at 4e.5 ([#945]; since 5d.6, [#1056], a headered object of the blocks, §6's `8 + 8n`, filled straight from the stack, its words and their meaning unchanged).** A continuation is one arena object, `HeapObjectData::VmContinuation` or
 `VmDelimitedContinuation`, whose payload is a boxed slice of words written at the capture and never again. The VM lays
 them out: an eight-word head — the three extents, the copy's base, the hole, and three fixnums of the kind's own (a full
 one's exit status, flags and count of re-entry boundaries, whose ids follow the head; a delimited one's three capture

@@ -826,7 +826,7 @@ mod tests {
             heap.alloc_pair(fixnum(1), fixnum(2)),
             heap.alloc_str("abcd"),
             heap.alloc_bytevector([1; 9]),
-            heap.alloc_vm_continuation(vec![]),
+            heap.alloc_arena_object(vec![]),
         ];
         type Access = fn(&mut Heap, TaggedValue, TaggedValue);
         let accesses: [Access; 9] = [

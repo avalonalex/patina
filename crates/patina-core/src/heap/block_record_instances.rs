@@ -322,8 +322,8 @@ mod tests {
             heap.alloc_vector_fill(2, record),
             heap.alloc_values(vec![record, record]),
             heap.alloc_real(1.5),
-            heap.alloc_vm_continuation(vec![record]),
-            heap.alloc_vm_continuation(vec![record]),
+            heap.alloc_arena_object(vec![record]),
+            heap.alloc_arena_object(vec![record]),
         ];
         for other in others {
             assert!(!heap.is_record(other) && heap.record_type_of(other).is_none());

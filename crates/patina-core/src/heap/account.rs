@@ -161,9 +161,11 @@ use crate::tagged_value::TaggedValue;
 
 /// Bytes of one pair slot: the whole of a pair.
 pub const PAIR_SLOT_BYTES: usize = size_of::<(TaggedValue, TaggedValue)>();
-/// Bytes of one object slot, before its payload.
+/// Bytes of one object slot, before its payload: 0 outside core's tests,
+/// whose arena alone holds anything since 5d.6 (#1056).
 pub const OBJECT_SLOT_BYTES: usize = size_of::<HeapObjectData>();
 
+#[cfg(test)]
 const VALUE_BYTES: usize = size_of::<TaggedValue>();
 
 /// What an open file port is charged as external bytes (#607): its buffer,
@@ -237,12 +239,9 @@ impl HeapObjectData {
     #[inline]
     pub fn payload_bytes(&self) -> usize {
         match self {
-            // A VM continuation's words, its head and its copy of the
-            // stack (#945): boxed at their length, so the box holds no
-            // slack. Until 4e.5 its handle was charged the size of the
-            // snapshot a side table held.
-            HeapObjectData::VmContinuation { words }
-            | HeapObjectData::VmDelimitedContinuation { words } => words.len() * VALUE_BYTES,
+            // A test's words, boxed at their length.
+            #[cfg(test)]
+            HeapObjectData::Test { words } => words.len() * VALUE_BYTES,
             // Nothing outside the slot.
             HeapObjectData::Free => 0,
         }
@@ -1318,13 +1317,14 @@ impl Heap {
 mod tests {
     use super::*;
 
-    /// Every object is charged a slot, so the slot's size is a cost of
-    /// every VM continuation, the kinds left to it: 24 bytes, its boxed words
-    /// beside the variant's tag. It was 64 until 5d.4 (#1056) moved the
-    /// ratnum, whose two `BigInt`s took 32 each, and 32 until 5d.5 moved the
-    /// record, its type beside its boxed fields. A carried relink (#837) is 48, which
-    /// a macro is charged per relink (`block_macros::relink_bytes`). Pinned exactly, so that a payload that moves the slot is
-    /// seen and measured before it is accepted.
+    /// The object arena's slot: 24 bytes, a test's boxed words beside the
+    /// variant's tag, and none in a build that is not core's tests, where no
+    /// variant holds anything since 5d.6 (#1056). It was 64 until 5d.4 moved
+    /// the ratnum, whose two `BigInt`s took 32 each, and 32 until 5d.5 moved
+    /// the record, its type beside its boxed fields. A carried relink (#837)
+    /// is 48, which a macro is charged per relink
+    /// (`block_macros::relink_bytes`). Pinned exactly, so that a change that
+    /// moves it is seen and measured before it is accepted.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_object_slots_size_is_watched() {

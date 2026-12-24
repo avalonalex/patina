@@ -293,16 +293,13 @@ fn heap_payloads_hold_no_new_shared_state() {
 /// (#1027). A sweep that frees such an object runs Rust code, and stage 5's
 /// blocks hold none (§6). 5c moved procedures and the fixed-size kinds
 /// (§6's condition, host handle, record type and descriptors), the last of
-/// them, a macro's literals, in 5c.10; 5d moved vectors, strings and
-/// bytevectors (5d.3), and moves bignums, records, values and 4e's
-/// continuation objects. The
+/// them, a macro's literals, in 5c.10; 5d moved vectors, strings,
+/// bytevectors, bignums, records, values and, last, in 5d.6, 4e's
+/// continuation objects, so none is left. The
 /// census reports the share of allocations these variants take (K9;
 /// `scripts/gc_census.py`). A field that comes to need `Drop` is added on
 /// purpose, with its owner: the test below fails until it is listed.
-const DROP_PAYLOADS: &[(&str, &str)] = &[
-    ("VmContinuation.words", "5d"),
-    ("VmDelimitedContinuation.words", "5d"),
-];
+const DROP_PAYLOADS: &[(&str, &str)] = &[];
 
 /// GC stage 4g's gate (#1027): the payload fields that need `Drop`, as the
 /// compiler answers for each field's type

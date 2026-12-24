@@ -65,7 +65,7 @@ use super::layouts::{
     Bignum, BindingRecord, Bytevector, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum,
     GlobalCell, Identifier, LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell,
     NegativeBignum, Parameter, Port, Primitive, Promise, PromiseBox, PromptTag, Ratnum, RecordType,
-    Specifier, Symbol, TwClosure, TwContinuation, Values,
+    Specifier, Symbol, TwClosure, TwContinuation, Values, VmContinuation, VmDelimitedContinuation,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
@@ -116,6 +116,8 @@ pub(super) const BIGNUM: u64 = header_code(&Bignum::LAYOUT);
 pub(super) const NEGATIVE_BIGNUM: u64 = header_code(&NegativeBignum::LAYOUT);
 pub(super) const RATNUM: u64 = header_code(&Ratnum::LAYOUT);
 pub(super) const VALUES: u64 = header_code(&Values::LAYOUT);
+pub(super) const VM_CONTINUATION: u64 = header_code(&VmContinuation::LAYOUT);
+pub(super) const VM_DELIMITED_CONTINUATION: u64 = header_code(&VmDelimitedContinuation::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -171,6 +173,10 @@ pub(super) enum BlockObject {
     Record,
     /// Multiple values (`heap/block_values.rs`, 5d.5).
     Values,
+    /// A VM continuation, full or delimited
+    /// (`heap/block_continuations.rs`, 5d.6).
+    VmContinuation,
+    VmDelimitedContinuation,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -413,6 +419,8 @@ impl Heap {
             BIGNUM | NEGATIVE_BIGNUM => Some(BlockObject::Bignum),
             RATNUM => Some(BlockObject::Ratnum),
             VALUES => Some(BlockObject::Values),
+            VM_CONTINUATION => Some(BlockObject::VmContinuation),
+            VM_DELIMITED_CONTINUATION => Some(BlockObject::VmDelimitedContinuation),
             // Its word 0 is its type's word, whose low byte is no header's.
             _ if tv.is_record_word() => Some(BlockObject::Record),
             _ => None,
@@ -452,6 +460,8 @@ impl Heap {
             Some(BlockObject::Ratnum) => HeapObjectType::Rational,
             Some(BlockObject::Record) => HeapObjectType::Record,
             Some(BlockObject::Values) => HeapObjectType::Values,
+            Some(BlockObject::VmContinuation) => HeapObjectType::VmContinuation,
+            Some(BlockObject::VmDelimitedContinuation) => HeapObjectType::VmDelimitedContinuation,
             None => HeapObjectType::Free,
         }
     }
@@ -958,6 +968,21 @@ impl Heap {
                 let values = self.get_values(tv).expect("values, by their header");
                 values.iter().for_each(|value| edges.value(value));
             }
+            // The VM's head, its extents' vectors and fixnums, and its copy
+            // of the register stack, frames' code words and closures and
+            // registers among fixnums (#945). Every word, as a vector's: a
+            // fixnum and a retired register are no reference, and `edges`
+            // passes over them.
+            Some(BlockObject::VmContinuation) => {
+                let words = self.vm_continuation_words(tv).expect("by its header");
+                words.iter().for_each(|&word| edges.value(word));
+            }
+            Some(BlockObject::VmDelimitedContinuation) => {
+                let words = self
+                    .vm_delimited_continuation_words(tv)
+                    .expect("by its header");
+                words.iter().for_each(|&word| edges.value(word));
+            }
             // Weak key, SRFI 124: neither field is an edge. Tracing the key
             // would make the pair strong, and tracing the datum would let a
             // dead key keep it alive, so the marking resolves the two.
@@ -1104,6 +1129,14 @@ impl Heap {
             }
             Some(BlockObject::Values) => {
                 super::block_values::values_bytes(self.get_values(tv).expect("values").len())
+            }
+            Some(BlockObject::VmContinuation) => {
+                let words = self.vm_continuation_words(tv).expect("a continuation");
+                super::vm_continuation_bytes(words.len())
+            }
+            Some(BlockObject::VmDelimitedContinuation) => {
+                let words = self.vm_delimited_continuation_words(tv);
+                super::vm_continuation_bytes(words.expect("a continuation").len())
             }
             Some(BlockObject::Macro) => {
                 let (.., carried) = self.macro_words(tv).expect("a macro, by its header");

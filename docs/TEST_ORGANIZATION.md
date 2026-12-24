@@ -3627,11 +3627,9 @@ and it records:
   compiler's `needs_drop` of each field's type, both ways, and holds every
   `SHARED_PAYLOADS` entry among it. Core's list behind that function
   (`heap/drop_fields.rs`) also makes a match with no `..`, so a variant or
-  field left off it fails to compile. `heap/census.rs`'s `Drop` test checks
-  the census's per-variant flags against that function's fields. Beside it,
-  the census asserts at each allocation in the object arena that the variant is
-  one of #1056's (`ARENA_VARIANTS`), and
-  `the_object_arena_holds_5ds_kinds_alone` holds that list to the enum.
+  field left off it fails to compile. The list is empty since 5d.6 (#1056),
+  which moved the last kinds out of the object arena, and `gc_census.rs` holds
+  the census's per-variant `Drop` flags to that.
 - **GC stage 4g's gate** (Q1 (a), the owner's ruling of 2026-12-04 on
   #782) is read from these: the VM's shared share at or below 0.05% on the
   GBS, and both `Drop` shares, the VM's and the tree-walker's, reported

@@ -14,12 +14,12 @@
 //! that names the field. One list names every field of every variant, and
 //! the same list makes a match with no `..` and no catch-all, so a variant
 //! or a field added to `HeapObjectData` and left off the list fails to
-//! compile here. The census reads the same answer per allocation
-//! (`census.rs`'s `payload_needs_drop`, by value, behind `gc-census`).
+//! compile here.
 
 use super::HeapObjectData;
 
 /// `needs_drop` of the type `project` reaches: the field's.
+#[cfg_attr(not(test), expect(dead_code, reason = "no variant has a field"))]
 fn needs_drop_of<T>(_project: for<'a> fn(&'a HeapObjectData) -> Option<&'a T>) -> bool {
     std::mem::needs_drop::<T>()
 }
@@ -51,9 +51,14 @@ macro_rules! payload_fields {
     };
 }
 
+// No kind is left in the arena since 5d.6 (#1056), but a test's.
+#[cfg(not(test))]
 payload_fields! {
-    VmContinuation { words }
-    VmDelimitedContinuation { words }
+    Free {}
+}
+#[cfg(test)]
+payload_fields! {
+    Test { words }
     Free {}
 }
 
@@ -74,18 +79,12 @@ pub fn payload_fields_needing_drop() -> Vec<&'static str> {
 mod tests {
     use super::*;
 
-    /// Positive control: the list answers what the types say. Every field
-    /// left owns a Rust value (5d.5, #1056); a variant of none is on no list.
+    /// Positive control: the list answers what the types say. The one field
+    /// left, a test object's, owns a Rust value; a variant of none is on no
+    /// list.
     #[test]
     fn the_list_reads_each_fields_type() {
-        let found = payload_fields_needing_drop();
-        for owning in ["VmContinuation.words", "VmDelimitedContinuation.words"] {
-            assert!(
-                found.contains(&owning),
-                "{owning} owns a Rust value: {found:?}"
-            );
-        }
-        assert!(!found.iter().any(|f| f.starts_with("Free")), "{found:?}");
-        assert_eq!(FIELDS.len(), 2, "every field of every variant");
+        assert_eq!(payload_fields_needing_drop(), ["Test.words"]);
+        assert_eq!(FIELDS.len(), 1, "every field of every variant");
     }
 }

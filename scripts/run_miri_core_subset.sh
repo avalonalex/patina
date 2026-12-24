@@ -91,6 +91,7 @@ SUBSET=(
     heap::block_bignums:: # bignums and ratnums: theirs (5d.4)
     heap::block_record_instances:: # a program's records, small and large: theirs (5d.5)
     heap::block_values:: # multiple values: theirs (5d.5)
+    heap::block_continuations:: # the VM's continuations: theirs (5d.6)
     heap::block_closures:: # VM closures in the blocks: their initializing stores and accessors (5c.4)
     heap::block_objects:: # the small headered kinds: theirs (5c.5)
     heap::block_boxes:: # cells, promises, tags, placeholders and markers: theirs (5c.10)

@@ -194,12 +194,9 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
             c.list("obj_variant_bytes")[2],
             16 * c.list("obj_variant")[2]
         );
-        // Each variant's `Drop` flag, from its payload's types (#931): a VM
-        // continuation holds its words in a box, until stage 5d.6, and the
-        // tree-walker allocates none; a flonum, a symbol (5c.6), a macro
-        // (5c.10), a bytevector (5d.3), a bignum (5d.4), a record and a
-        // `values` object (5d.5) are in the collector's blocks, where
-        // nothing needs `Drop`. The bootstrap allocates the symbols
+        // Each variant's `Drop` flag (#931): none has one since the last
+        // kind left the object arena, a VM continuation in 5d.6 (#1056),
+        // since nothing in the collector's blocks needs `Drop`. The bootstrap allocates the symbols
         // and macros, the program the others; a variant nothing allocated reads 0.
         let drops = c.list("variant_drop");
         assert_eq!(drops.len(), c.list("obj_variant").len(), "{backend:?}");
@@ -220,8 +217,13 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
         assert_eq!(drops[11], 0, "{backend:?}: Record");
         assert!(c.list("obj_variant")[17] >= 1, "{backend:?}: values");
         assert_eq!(drops[17], 0, "{backend:?}: Values");
-        let on_the_vm = u64::from(backend.is_empty());
-        assert_eq!(drops[24], on_the_vm, "{backend:?}: VmContinuation");
+        // Which the tree-walker allocates none of.
+        let on_the_vm = backend.is_empty();
+        assert_eq!(c.list("obj_variant")[24] >= 1, on_the_vm, "{backend:?}");
+        assert!(
+            drops.iter().all(|&flag| flag == 0),
+            "{backend:?}: {drops:?}"
+        );
         // Nor does a vector's or a string's (5d.2 and 5d.3).
         assert_eq!(c.list("slot_drop"), [0, 0], "{backend:?}");
         for (i, (&flag, &count)) in drops.iter().zip(c.list("obj_variant")).enumerate() {
