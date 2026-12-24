@@ -137,6 +137,7 @@
 ;; Add one declaration written in core notation:
 ;;   (axiom name (u ...) type)          (def name (u ...) type value)
 ;;   (theorem name (u ...) type value)
+;;   (inductive name (u ...) nparams type (constructor type) ...)
 (define (run-core env d)
   (case (car (parts d 1 'more))
     ((axiom) (parts d 4) (add-axiom! env (cadr d) (caddr d) (core->term (cadddr d))))
@@ -144,4 +145,9 @@
                             (core->term (car (cddddr d)))))
     ((theorem) (parts d 5) (add-theorem! env (cadr d) (caddr d) (core->term (cadddr d))
                              (core->term (car (cddddr d)))))
+    ((inductive)
+     (parts d 5 'more)
+     (add-inductive! env (cadr d) (caddr d) (cadddr d) (core->term (car (cddddr d)))
+                     (map (lambda (c) (parts c 2) (cons (car c) (core->term (cadr c))))
+                          (cdr (cddddr d)))))
     (else (error "unknown declaration" d))))
