@@ -69,6 +69,48 @@ impl HeapSlot {
         self.word.store(word.raw(), Ordering::Relaxed);
     }
 
+    /// Hold `new` in this slot if it holds `current`, with no other thread's
+    /// write between the test and the store (addition C5, `PRD/GC_PRD.md`
+    /// §18.6; D2 (a) on #1056): `Ok(current)` where it did, and otherwise
+    /// `Err` of the word it holds, which is left as it is. For the updates
+    /// that carriers of one heap will race to make (stage 9); nothing calls
+    /// it before then.
+    ///
+    /// Words are compared by their bits, so two that name one object under
+    /// different stamps, in a check build, differ, as they do under `eq?`;
+    /// and one that changed and changed back is not told from one that did
+    /// not.
+    ///
+    /// Like [`Self::store`] it runs no barrier: a store into the heap goes
+    /// through the funnel, which owes one for `new` where this answers `Ok`.
+    /// The threaded body is stronger than `store`'s, a release where it
+    /// writes and an acquire where it reads (§18.2, rule 4): it publishes
+    /// what `new` names and may answer a reference another thread published,
+    /// and a caller that loops on it has no other place to order the two.
+    #[inline(always)]
+    pub fn compare_exchange(&self, current: Word, new: Word) -> Result<Word, Word> {
+        #[cfg(not(feature = "threaded"))]
+        {
+            let held = self.word.get();
+            if held == current.raw() {
+                self.word.set(new.raw());
+                Ok(current)
+            } else {
+                Err(Word::from_raw(held))
+            }
+        }
+        #[cfg(feature = "threaded")]
+        self.word
+            .compare_exchange(
+                current.raw(),
+                new.raw(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map(Word::from_raw)
+            .map_err(Word::from_raw)
+    }
+
     /// The word `word` as a slot, for as long as it is borrowed.
     #[inline(always)]
     pub fn from_mut(word: &mut Word) -> &HeapSlot {
@@ -314,6 +356,68 @@ mod tests {
         ];
         assert_eq!(size_of_val(&run), 2 * size_of::<u64>());
         assert_eq!(run[1].load(), Word::from_raw(2));
+    }
+
+    /// A slot takes the new word only over the one expected, and answers the
+    /// word it held either way; a stamp or a tag is part of the word.
+    #[test]
+    fn a_slot_is_exchanged_only_over_the_word_expected() {
+        let [a, b, c] = [0x7000_0000_0013, 0x7000_0000_0023, 6].map(Word::from_raw);
+        let slot = HeapSlot::new(a);
+        assert_eq!(slot.compare_exchange(a, b), Ok(a));
+        assert_eq!(slot.load(), b);
+        assert_eq!(slot.compare_exchange(a, c), Err(b), "it was taken already");
+        assert_eq!(slot.load(), b, "a refused exchange writes nothing");
+        let stamped = Word::from_raw(b.raw() | 1 << crate::STAMP_SHIFT);
+        assert_eq!(slot.compare_exchange(stamped, c), Err(b), "another stamp");
+        assert_eq!(slot.compare_exchange(b, b), Ok(b), "the word it holds");
+        assert_eq!(slot.compare_exchange(b, c), Ok(b));
+        assert_eq!(slot.load(), c);
+    }
+
+    /// Of threads that race to exchange one slot, each step is one thread's:
+    /// none is lost, and what the winner wrote before it is seen by the one
+    /// that reads its word, the value each links to the last.
+    #[cfg(feature = "threaded")]
+    #[test]
+    fn threads_that_race_for_a_slot_lose_no_exchange() {
+        const THREADS: u64 = 4;
+        const EACH: u64 = if cfg!(miri) { 20 } else { 10_000 };
+        // A stack of nodes: the slot holds the top's number, and a node, once
+        // it is pushed, the number of the one below. 0 is no node.
+        let nodes: Vec<HeapSlot> = (0..=THREADS * EACH)
+            .map(|_| HeapSlot::new(Word::from_raw(0)))
+            .collect();
+        let top = HeapSlot::new(Word::from_raw(0));
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let (nodes, top) = (&nodes, &top);
+                scope.spawn(move || {
+                    for i in 1..=EACH {
+                        let number = thread * EACH + i;
+                        let mut below = top.load();
+                        loop {
+                            nodes[number as usize].store(Word::from_raw(below.raw() + (1 << 32)));
+                            match top.compare_exchange(below, Word::from_raw(number)) {
+                                Ok(_) => break,
+                                Err(held) => below = held,
+                            }
+                        }
+                        // The node below was written before it was the top.
+                        if below.raw() != 0 {
+                            let link = nodes[below.raw() as usize].load().raw();
+                            assert_eq!(link >> 32, 1, "node {} read unwritten", below.raw());
+                        }
+                    }
+                });
+            }
+        });
+        let (mut number, mut pushed) = (top.load().raw(), 0);
+        while number != 0 {
+            pushed += 1;
+            number = nodes[number as usize].load().raw() & u64::from(u32::MAX);
+        }
+        assert_eq!(pushed, THREADS * EACH, "an exchange was lost");
     }
 
     #[test]
