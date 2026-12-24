@@ -119,6 +119,13 @@ def material():
     return *oracle.corpora(), oracle.ladder()
 
 
+@functools.lru_cache(maxsize=2)         # mutate.py asks for the same piece again and again
+def changed(patina, seed, count):
+    """Declarations with a change in them, and what the first kernel says to each."""
+    cases = list(oracle.Changes(seed, *material()).cases(count))
+    return cases, answers(patina, mutate.LIB, cases)
+
+
 def answers(patina, lib, cases):
     """What the kernel in lib says to each declaration, as far as it gets."""
     with tempfile.TemporaryDirectory() as d:
@@ -127,14 +134,14 @@ def answers(patina, lib, cases):
             f.writelines(oracle.write([env, *(x for _, x in ds)]) + '\n' for env, ds in cases)
         _, text = mutate.watched([patina, '-I', lib, os.path.join(mutate.HERE, 'oracle.scm'), file], d, SECONDS)
     lines = [line for line in text.splitlines() if line.startswith('(') and line.endswith(')')]
-    return iter(oracle.read('\n'.join(lines)))
+    return oracle.read('\n'.join(lines))
 
 
 def changes(patina, second, seed, count, jobs):
     """Complaints, and what to say if there are none."""
     def ask(piece):
-        cases = list(oracle.Changes(piece[0], *material()).cases(piece[1]))
-        first, other = answers(patina, mutate.LIB, cases), answers(patina, second, cases)
+        cases, first = changed(patina, *piece)
+        first, other = iter(first), iter(answers(patina, second, cases))
         counts, declared = Counter(), {}
         for env, ds in cases:
             if env == 'new': declared[env] = []
