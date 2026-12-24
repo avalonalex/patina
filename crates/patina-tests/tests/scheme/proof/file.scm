@@ -73,6 +73,11 @@
   '(("refused: (kernel) unknown constant" same) ("refused: (kernel) unknown constant" two)
     ("refused: (kernel) unknown constant" same) accepted accepted accepted)
   (map (lambda (n) (refusal (joined (without n lines)))) '(1 2 3 4 5 6)))
+(test-equal "what is no declaration has no name" '(("refused: malformed" (after two)) ("refused: malformed" (after two)) ("refused: malformed" (after two)))
+  (map (lambda (l) (refusal (joined (instead 4 l lines)))) '("5" "(axiom)" "(axiom (a) 5 (sort 0))")))
+(test-equal "the terms of a refusal are written like the file" '(wrong (const Nat.zero) "has type" (const Nat) "but is expected to have type" (sort 0))
+  (guard (e ((error-object? e) (error-object-irritants e)))
+    (check-declarations (open-input-string (joined (instead 4 "(definition wrong () (sort 0) (const Nat.zero))" lines))))))
 (test-equal "a definition under another name" '("refused: (kernel) unknown constant" same)
   (refusal (joined (instead 3 "(definition too () (const Nat) (const Nat.zero))" lines))))
 (test-equal "a definition with another value" '("refused: (kernel) type mismatch:" same)
@@ -120,7 +125,7 @@
          '(definition T () (sort 0)) '(definition T () (sort 0) (const True) (const True))
          '(inductive T () 0) '(inductive T () 0 (sort (succ 0)) (T.mk)) '(inductive T () 0 (sort (succ 0)) T.mk)
          '(inductive T () 0 (sort (succ 0)) ()) '(inductive T () 0 (sort (succ 0)) (T.mk (const T) (const T)))
-         '(quotient Quot) '() 'T 5 "axiom")
+         '(quotient Quot) '(quotient Quot ()) '() 'T 5 "axiom")
 (refused "not a declaration" '(data T () (sort 0)) '(recursor T () (sort 0)) '((axiom) a ()))
 (refused "(kernel) a name must be a symbol" '(axiom 5 () (const True)) '(axiom (a) () (const True)))
 (refused "(kernel) universe parameters must be a list of symbols" '(axiom a (5) (const True)))
@@ -128,7 +133,7 @@
          '(inductive T () () (sort (succ 0))) '(inductive T () -1 (sort (succ 0))) '(inductive T () x (sort (succ 0))))
 (statement "malformed"
            '() 'x 5 "True" '(var) '(var -1) '(var x) '(var 1/2) '(var 0 0) '(sort) '(sort 0 0) '(sort ()) '(sort (succ))
-           '(sort (max 0)) '(sort (max 0 0 u)) '(sort (imax)) '(sort (succ 0 0)) '(sort 1) '(const)
+           '(sort (max 0)) '(sort (max 0 0 u)) '(sort (imax)) '(sort (imax 0 0 0)) '(sort (succ 0 0)) '(sort 1) '(const)
            '(app) '(app (const True)) '(app (const True) (const True) (const True)) '(app . x)
            '(fun) '(fun p (sort 0)) '(forall p) '(forall p (sort 0)) '(forall p (sort 0) (var 0) (const True))
            '(let) '(let p (sort 0) (const True)) '(let p (sort 0) (const True) (var 0) (var 0)))
@@ -175,6 +180,8 @@
 (define-syntax try (syntax-rules () ((_ body) (outcome (begin body 'done)))))
 (test-equal "too large as a tree, though small in memory" too-large
   (try (term->datum (let loop ((i 0) (t nat)) (if (= i 60) t (loop (+ i 1) (mk-app t t)))))))
+(test-equal "a level that is too large in the same way" too-large
+  (try (term->datum (mk-sort (let loop ((i 0) (l level-zero)) (if (= i 60) l (loop (+ i 1) (level-max l (level-succ l)))))))))
 ;; With 1,000 parts allowed, a tree with 500 leaves is the largest that is written, and it is
 ;; read.  (Then the kernel refuses it, for Nat is no function.)
 (test-equal "the largest tree" '("too large for a file" "(kernel) applied, but not a function")
@@ -203,10 +210,38 @@
 (test-equal "a theorem, and one that is not there"
   '("Checked: 14 declarations, 1 of them theorems.\nTheorem same\n  ((@ Eq 1) Nat two (Nat.succ (Nat.succ Nat.zero)))\n  It does not depend on any axioms.\n  To know what this says, read also: two\nThere is no theorem of this name: nobody\nThere is no theorem of this name: odd\n" #f)
   (said (joined lines) 'same 'nobody 'odd))
+(test-equal "a missing theorem counts, though the next one is there" #f (cadr (said (joined lines) 'nobody 'same)))
 (test-equal "a file that is refused" '("refused: (kernel) unknown constant two\n" #f)
   (said (joined (without 2 lines))))
 (test-equal "a file that cannot be read" '("refused: what follows this declaration cannot be read Eq\n" #f)
   (said (string-append (joined (list (car lines) (cadr lines))) "(axiom")))
+
+;; What has to be read is found in each place of a term, and in what stands behind a name:
+;; its type, its value if it is a definition, its constructors.  How something was proved, and
+;; what that proves, need not be read.
+(define web
+  (append
+   '((inductive True () 0 Prop (True.intro True))
+     (def Any () (-> Type Prop) (fun ((A Type)) True)) (def Kind () (Type 1) Type))
+   (map (lambda (name) (list 'def name '() 'Type 'Prop))
+        '(in-forall in-argument in-let-value in-let-body in-fun in-fun-body in-the-type in-value in-constructor
+          in-index in-theorem in-proof))
+   '((def Typed () in-the-type True) (def Valued () Type in-value)
+     (inductive T () 0 (-> in-index Type) (T.mk (-> in-constructor (T True))))
+     (def Of () (-> True Prop) (fun ((h True)) True)) (theorem proved () (Any in-theorem) True.intro)
+     (theorem t ()
+       (forall ((x in-forall))
+         (-> (Any in-argument) (Any (let ((y Kind in-let-value)) in-let-body))
+             (Any ((fun ((z in-fun)) in-fun-body) True)) Typed (Any Valued) (Any (T True)) (Of proved)))
+       (fun ((x Prop) (a True) (b True) (c True) (d True) (e True) (f True))
+         ((fun ((unused Type)) True.intro) in-proof))))))
+(test-equal "what has to be read"
+  "in-forall Any in-argument Kind in-let-value in-let-body in-fun in-fun-body Typed in-the-type Valued in-value T in-index in-constructor Of"
+  (let* ((out (car (said (text-of (apply environment-of web)) 't))) (label "read also: "))
+    (let find ((i 0))
+      (if (string=? label (string-copy out i (+ i (string-length label))))
+          (string-copy out (+ i (string-length label)) (- (string-length out) 1))
+          (find (+ i 1))))))
 
 ;; The file is right in itself.  But its sum is not what one thinks.
 (define false-sum
