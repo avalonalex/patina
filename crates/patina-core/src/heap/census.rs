@@ -23,11 +23,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         std::mem::needs_drop::<T>()
     }
     match data {
-        H::Record {
-            record_type,
-            fields,
-        } => nd(record_type) || nd(fields),
-        H::Values(v) => nd(v),
         H::VmContinuation { words } => nd(words),
         H::VmDelimitedContinuation { words } => nd(words),
         H::Free => false,
@@ -53,17 +48,14 @@ pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
         // 4 is a symbol's since 5c.6, 7 a primitive's, 14 a parameter's, 13 a tree-walker capture's,
         // 29 its closure's and 18 a specifier's, the rest since
         // 5c.5, and no arena object's (#1055): `Heap::census_alloc_block` counts them.
-        H::Record { fields, .. } => {
-            let n = fields.len();
-            (11, n, 8 + 8 * n as u64)
-        }
+        // 11 is a record's and 17 a `values` object's, no arena object's
+        // since 5d.5 (#1056): `Heap::census_alloc_run` counts them.
         // 15 and 30 are a promise's and its box's, 19 a prompt tag's, 20 a
         // label placeholder's, 21 a cell's and 26 a syntactic keyword's
         // marker's, no arena object's since 5c.10 (#1055):
         // `Heap::census_alloc_block` counts them.
         // 16 was `Library`, a variant nothing allocated (#930): reserved,
         // so that the others keep the numbers the study gave them.
-        H::Values(v) => (17, v.len(), 8 + 8 * v.len() as u64),
         // 22 is an ephemeron's, no arena object since 5c.10 (#1055).
         // 23 is a VM closure's, which is no arena object since 5c.4
         // (#1055): `Heap::census_alloc_closure` counts it.
@@ -195,6 +187,27 @@ impl Heap {
         );
     }
 
+    /// Record the block object `object` of `len` values just allocated, a
+    /// record or a `values` object (5d.5, #1056), as
+    /// [`Self::census_alloc_block`] does one of a fixed size.
+    pub(super) fn census_alloc_run(&self, object: TaggedValue, variant: usize, len: usize) {
+        if !self.census.on {
+            return;
+        }
+        let headered = 8 + 8 * len as u64;
+        imp::set_pair_base(self.regions().data_base().get() as u64);
+        imp::alloc_at(
+            Arena::Pair,
+            self.census_granule(object),
+            Arena::Object,
+            Variant(variant),
+            len,
+            headered.next_multiple_of(16),
+            headered,
+            false,
+        );
+    }
+
     /// The census's slot of the pair `value`: its granule's number in the
     /// data (5b.5, #1054).
     fn census_granule(&self, value: TaggedValue) -> u32 {
@@ -254,16 +267,16 @@ impl Heap {
             granules,
             |i| {
                 let at = data + 16 * i as u64;
-                // A large object is a vector (5d.2, #1056), a string or a
-                // bytevector (5d.3), whose run only a word of its own tag
-                // names.
+                // A large object is a vector (5d.2, #1056), a string (5d.3),
+                // a record (5d.5) or an object with a header (5d.3), whose
+                // run only a word of its own tag names.
                 let regions = self.regions();
                 let block = regions.block_of(patina_gc::Address::new(at as usize));
                 let large = block.is_some_and(|block| {
                     regions.entry(block).space() == patina_gc::space::blocks::space_id::LOS
                 });
                 let tags: &[u64] = if large {
-                    &[0b100, 0b101, 0b111]
+                    &[0b100, 0b101, 0b0111, 0b1111]
                 } else {
                     &[0b011]
                 };
@@ -310,11 +323,6 @@ mod tests {
     fn a_variants_drop_flag_is_its_payloads_types() {
         let rows: Vec<(&str, HeapObjectData, bool)> = vec![
             (
-                "Values",
-                HeapObjectData::Values(vec![TaggedValue::NULL]),
-                true,
-            ),
-            (
                 "VmContinuation",
                 HeapObjectData::VmContinuation {
                     words: Box::new([TaggedValue::NULL]),
@@ -322,15 +330,6 @@ mod tests {
                 true,
             ),
             ("Free", HeapObjectData::Free, false),
-            // Its fields, a `Box` of words (4g.6).
-            (
-                "Record",
-                HeapObjectData::Record {
-                    record_type: TaggedValue::FALSE,
-                    fields: Box::new([]),
-                },
-                true,
-            ),
         ];
         let listed = crate::heap::payload_fields_needing_drop();
         for (name, data, drops) in &rows {
@@ -348,11 +347,6 @@ mod tests {
     fn the_object_arena_holds_5ds_kinds_alone() {
         let words = || Box::<[TaggedValue]>::from([]);
         let kinds = [
-            HeapObjectData::Record {
-                record_type: TaggedValue::FALSE,
-                fields: words(),
-            },
-            HeapObjectData::Values(vec![]),
             HeapObjectData::VmContinuation { words: words() },
             HeapObjectData::VmDelimitedContinuation { words: words() },
         ];

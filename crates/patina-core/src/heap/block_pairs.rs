@@ -327,7 +327,7 @@ mod tests {
             heap.alloc_vector_fill(2, fixnum(1)),
             heap.alloc_str("ab"),
             heap.alloc_bytevector([1]),
-            heap.values_from(vec![]),
+            heap.alloc_vm_continuation(vec![]),
         ];
         type Access = fn(&mut Heap, TaggedValue);
         let accesses: [Access; 4] = [

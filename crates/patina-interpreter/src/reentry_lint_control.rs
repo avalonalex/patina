@@ -300,8 +300,6 @@ fn heap_payloads_hold_no_new_shared_state() {
 /// `scripts/gc_census.py`). A field that comes to need `Drop` is added on
 /// purpose, with its owner: the test below fails until it is listed.
 const DROP_PAYLOADS: &[(&str, &str)] = &[
-    ("Record.fields", "5d"),
-    ("Values.0", "5d"),
     ("VmContinuation.words", "5d"),
     ("VmDelimitedContinuation.words", "5d"),
 ];

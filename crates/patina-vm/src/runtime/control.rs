@@ -811,7 +811,7 @@ fn handle_control_primitive(
             // shows it, the tree-walker does the same). There is no side
             // channel: a register-only protocol cannot go stale when a
             // `values` call is discarded.
-            let packed = state.heap().borrow_mut().values_from(args.to_vec());
+            let packed = state.heap().borrow_mut().values_of(args);
             state.execution.return_into(ReturnFrame::Top, dst, packed)?;
         }
 
@@ -4387,7 +4387,7 @@ pub(super) fn tail_invoke_delimited(
 /// May allocate a multiple-values heap object; leaves all dynamic stacks
 /// and registers unchanged. Protect the result until it is stored or parked.
 fn deliver_value(state: &mut VmState, args: &[TaggedValue]) -> TaggedValue {
-    state.heap().borrow_mut().values_from(args.to_vec())
+    state.heap().borrow_mut().values_of(args)
 }
 
 /// Try to call `func_val` as a primitive. Returns `Some(result)` if it was a

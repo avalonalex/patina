@@ -81,7 +81,7 @@ crates/patina-core/src/
 ├── pvref.rs            # PVRef, MatchEnv, MatchValue
 ├── scope.rs            # ScopeId, ScopeSet
 └── heap/
-    ├── mod.rs          # HeapObjectData::Identifier, a syntax identifier
+    ├── block_identifiers.rs # a syntax identifier, in the collector's blocks
     └── scope_sets.rs   # the heap's scope-set table, which holds its sets (#788)
 ```
 

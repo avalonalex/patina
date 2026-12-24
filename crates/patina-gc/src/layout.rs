@@ -391,12 +391,13 @@ impl KindLayout {
     /// What the marker needs of it where it is plain: headered, with no
     /// tail, at most 32 words, and no word the collector visits but values,
     /// so neither an ephemeron's, nor a host payload's id, nor an entry; or
-    /// a run ([`Self::is_run`]).
+    /// a run ([`Self::is_run`]), or counted ([`Self::is_counted`]).
     const fn plain(&self) -> Plain {
-        if self.is_run() {
+        if self.is_run() || self.is_counted() {
             return Plain {
                 granules: 0,
-                run: true,
+                run: self.is_run(),
+                counted: self.is_counted(),
                 tag: self.tag.bits(),
                 values: 0,
             };
@@ -424,9 +425,28 @@ impl KindLayout {
         Plain {
             granules: (self.fields.len() * 8).div_ceil(GRANULE) as u8,
             run: false,
+            counted: false,
             tag: self.tag.bits(),
             values,
         }
+    }
+
+    /// Whether it is values from its first word to its last, headerless: a
+    /// value that names what counts the rest of them, and those (a VM
+    /// closure, a record; 5d.5, #1056).
+    const fn is_counted(&self) -> bool {
+        matches!(self.header, HeaderRule::Headerless)
+            && self.fields.len() == 1
+            && matches!(self.fields[0].role, FieldRole::Value)
+            && matches!(
+                self.tail,
+                Some(Tail {
+                    offset: 8,
+                    unit: 8,
+                    role: TailRole::Values,
+                    length: TailLength::Referent(_),
+                })
+            )
     }
 
     /// Whether the collector has nothing to visit in it: no value, no host
@@ -518,6 +538,10 @@ pub(crate) struct Plain {
     /// Whether it is a header and then values, as many as the header's
     /// length: no fixed size, and nothing in `values`.
     pub(crate) run: bool,
+    /// Whether every word of it is a value, the first naming what counts the
+    /// others ([`KindLayout::is_counted`]): no header, no fixed size, and
+    /// nothing in `values`.
+    pub(crate) counted: bool,
     /// Its tag's four bits.
     tag: u8,
     /// Its value words, one bit each by the word's index.
@@ -529,6 +553,7 @@ impl Plain {
     const NONE: Self = Self {
         granules: 0,
         run: false,
+        counted: false,
         tag: 0,
         values: 0,
     };
@@ -2187,7 +2212,7 @@ mod tests {
     /// and the continuation's, sized by the header as the layout sizes them.
     #[test]
     fn the_table_knows_its_plain_kinds() {
-        use crate::test_model::{Cell, Cont, Flonum, Name, TABLE, Vector};
+        use crate::test_model::{Cell, Cont, Flonum, Name, Proc, TABLE, Vector};
         let plain: Vec<_> = TABLE
             .kinds
             .iter()
@@ -2207,6 +2232,12 @@ mod tests {
         assert_eq!(
             runs.map(|kind| kind.id).collect::<Vec<_>>(),
             [Vector::KIND, Cont::KIND]
+        );
+        // And the one kind its first word's referent counts (5d.5).
+        let counted = (TABLE.kinds.iter()).filter(|kind| TABLE.plain(kind.id).counted);
+        assert_eq!(
+            counted.map(|kind| kind.id).collect::<Vec<_>>(),
+            [Proc::KIND]
         );
         // Words that are no values are no run's, whatever their size.
         let limbs = Tail {

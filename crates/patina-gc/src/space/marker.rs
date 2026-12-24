@@ -85,7 +85,7 @@
 use crate::foreign::{ForeignSpace, ForeignVisitor, NoForeign};
 use crate::host::HostId;
 use crate::layout::{
-    FieldRole, GRANULE, HeaderRule, ObjectModel, TagDispatch, TailLength, TailRole,
+    FieldRole, GRANULE, HeaderRule, KindId, ObjectModel, TagDispatch, TailLength, TailRole,
 };
 use crate::meta::{END, HASH_MOVED, KEYHINT, STATE};
 use crate::pending::PendingKeys;
@@ -244,6 +244,27 @@ fn recent_slot(word: Word) -> usize {
     (word.raw() >> 4) as usize & (RECENT - 1)
 }
 
+/// The size of the counted objects ([`crate::layout::Plain`]) of one referent:
+/// what validating the first of them this marking met found (5d.5, #1056).
+#[derive(Clone, Copy)]
+struct Counted {
+    /// Their word 0, which names the referent.
+    first: Word,
+    /// Their granules, without a moved hash's.
+    granules: u16,
+    /// Their kind's index; [`Counted::NONE`]'s is no kind's, a table holding
+    /// at most 255.
+    kind: u8,
+}
+
+impl Counted {
+    const NONE: Self = Self {
+        first: Word::from_raw(0),
+        granules: 0,
+        kind: u8::MAX,
+    };
+}
+
 /// The marker of one major collection over `spaces`, at the epoch
 /// [`Spaces::begin_major`] set. It is shown words as a [`SlotVisitor`],
 /// marks what they reach as it goes, and [`Self::drain`] finishes the
@@ -308,6 +329,14 @@ pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     /// instructions where an arena slot's bit test had cost next to
     /// nothing. 0, a fixnum's word, in every slot until it is filled.
     recent: [Word; RECENT],
+    /// The sizes this marking has found of objects their referents count, by
+    /// a hash of the referent's word ([`recent_slot`]). A program has many
+    /// records of a type and closures of a procedure, and each was sized
+    /// afresh, its referent validated as an object of its own: a record cost
+    /// 1.7 times what a vector of its shape did to mark (5d.5, #1056). A
+    /// marking frees nothing, and nothing writes a count while it runs, so
+    /// what the first one's validation found holds for the rest.
+    counted: [Counted; RECENT],
 }
 
 impl<'a, M: ObjectModel> Marker<'a, M> {
@@ -373,6 +402,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             last_root: Word::from_raw(0),
             by_kind: [KindMarks::default(); KINDS],
             recent: [Word::from_raw(0); RECENT],
+            counted: [Counted::NONE; RECENT],
         }
     }
 
@@ -698,7 +728,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             Met::Plain(span) => span,
             Met::Other => match self.spaces.regions().locate(M::LAYOUT, word) {
                 Ok(span) if span.is_large() => return self.mark_large(word, span),
-                Ok(span) => span,
+                Ok(span) => {
+                    self.note_counted(&span);
+                    span
+                }
                 Err(refusal) => {
                     self.refused(word, refusal);
                     return None;
@@ -738,7 +771,9 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// record or cell cost about 220 more instructions to mark and scan
     /// than the pair it had been (5c.8, #1055). So a vector in the
     /// small-object space, whose size its header gives (5d.2, #1056): a
-    /// large one's block is not of a swept space, and goes to `locate`.
+    /// large one's block is not of a swept space, and goes to `locate`. And
+    /// so an object its referent counts, where this marking has sized
+    /// another of that referent ([`Self::met_counted`]).
     #[inline(always)]
     fn met(&mut self, word: Word) -> Met {
         let regions = self.spaces.regions();
@@ -768,10 +803,15 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             regions.refuse_stale_stamp(word, start);
             return Met::Done;
         }
-        if header & 0xFF != HEADER_LOW || meta & HASH_MOVED != 0 {
+        if meta & HASH_MOVED != 0 {
             return Met::Other;
         }
-        let Some((kind, granules)) = M::LAYOUT.plain_of(word.raw() as u8, header) else {
+        let sized = if header & 0xFF == HEADER_LOW {
+            M::LAYOUT.plain_of(word.raw() as u8, header)
+        } else {
+            self.met_counted(word, Word::from_raw(header))
+        };
+        let Some((kind, granules)) = sized else {
             return Met::Other;
         };
         if granules * GRANULE > regions.room_from(start) {
@@ -784,6 +824,37 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             block,
             meta,
         })
+    }
+
+    /// The kind and granules of the headerless object `word` names, whose
+    /// word 0 is `first`, where its kind is counted and this marking has
+    /// sized one of the same kind and word 0 ([`Self::counted`]). Its caller
+    /// holds them to the block, as it does a run's.
+    #[inline(always)]
+    fn met_counted(&self, word: Word, first: Word) -> Option<(KindId, usize)> {
+        let TagDispatch::Kind(kind) = M::LAYOUT.dispatch_word(word) else {
+            return None;
+        };
+        let known = self.counted[recent_slot(first)];
+        (known.first == first && known.kind as usize == kind.index())
+            .then_some((kind, known.granules as usize))
+    }
+
+    /// Keep the size of the object validation found at `span`, a small one,
+    /// for the others its referent counts ([`Self::counted`]). One with a
+    /// moved hash is a granule longer than they are, and not kept.
+    #[inline(always)]
+    fn note_counted(&mut self, span: &ObjSpan) {
+        if !M::LAYOUT.plain(span.kind).counted || span.meta & HASH_MOVED != 0 {
+            return;
+        }
+        // SAFETY: the span's first word, which validation put in its block.
+        let first = unsafe { self.spaces.regions().slot_in_data(span.start) }.load();
+        self.counted[recent_slot(first)] = Counted {
+            first,
+            granules: span.granules,
+            kind: span.kind.index() as u8,
+        };
     }
 
     /// The pair `word` names, a word whose tag names a kind of a pair's
@@ -1250,24 +1321,32 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             }
             return first;
         }
-        // A run's values (5d.2, #1056), its first [`CHUNK`]; a large one's,
-        // and the rest of a longer one's, go the general way below.
-        if plain.run && from.is_none() && !span.is_large() {
-            // SAFETY: the span's first word, which validation put in its
-            // block.
-            let header = unsafe { regions.slot_in_data(span.start) }.load().raw();
-            // Held to the extent, as below: a word past the object is never
-            // read.
-            let length = (header >> 16).min(2 * u64::from(span.granules) - 1) as u32;
+        // A run's values (5d.2, #1056), its first [`CHUNK`], or a counted
+        // object's (5d.5), whose word 0 is one too; a large one's, and the
+        // rest of a longer one's, go the general way below.
+        if (plain.run || plain.counted) && from.is_none() && !span.is_large() {
+            let after = 2 * u32::from(span.granules) - 1;
+            let (start, length) = if plain.run {
+                // SAFETY: the span's first word, which validation put in its
+                // block.
+                let header = unsafe { regions.slot_in_data(span.start) }.load().raw();
+                // Held to the extent, as below: a word past the object is
+                // never read.
+                (1, (header >> 16).min(u64::from(after)) as u32)
+            } else {
+                // To the extent's end, but a moved hash's granule, as below.
+                let hash = if span.meta & HASH_MOVED != 0 { 2 } else { 0 };
+                (0, after.saturating_sub(hash))
+            };
             let end = length.min(CHUNK);
             if end < length {
                 self.push(Entry::Range { span, next: end });
             }
             let mut first = None;
-            for k in 1..=end {
+            for k in start..=end {
                 let at = Address::new(span.start.get() + 8 * k as usize);
-                // SAFETY: value `k - 1`, below the length held to the span's
-                // extent above, so inside the span.
+                // SAFETY: word 0, or value `k - 1`, below the length held to
+                // the span's extent above, so inside the span.
                 let word = unsafe { regions.slot_in_data(at) }.load();
                 self.tail_child(checked_value(word, at, span.start), &mut first);
             }
@@ -2790,6 +2869,68 @@ mod tests {
         let counts = heap.mark(&[f], None);
         assert!(free.iter().all(|&p| heap.marked(p)));
         assert_eq!(counts.marked_objects, n as u64 + 2);
+    }
+
+    /// An object its referent counts is sized once a referent and marking
+    /// (5d.5, #1056): the short path, which knows none of them at first,
+    /// answers validation's span for every later one of the same word 0,
+    /// and leaves to validation one of another descriptor, though it has
+    /// the same slot, one with a moved hash, whose extra granule it does not
+    /// count, and one whose extent would leave its block, which validation
+    /// refuses.
+    #[test]
+    fn the_short_path_knows_a_referents_count_once_one_is_marked() {
+        use crate::space::blocks::GRANULES_PER_BLOCK;
+        let mut heap = Heap::new();
+        let free = [fixnum(1), fixnum(2), fixnum(3)];
+        let code = heap.descriptor(3);
+        // The same slot of the cache, and another count.
+        let other = std::iter::repeat_with(|| heap.descriptor(5))
+            .find(|&other| recent_slot(other) == recent_slot(code))
+            .expect("a descriptor in every slot");
+        let [f, g] = [(); 2].map(|()| heap.procedure(code, &free));
+        // Two granules, as they are, and a moved hash's.
+        let moved = heap.procedure(code, &[fixnum(0); 5]);
+        let h = heap.procedure(other, &[fixnum(0); 5]);
+        // One in the last granule of its block, two granules long.
+        let blobs: Vec<Word> = (0..4)
+            .map(|_| heap.headered(Bytes::LAYOUT, BYTES, 8192 - 16))
+            .collect();
+        heap.start();
+        let regions = heap.spaces.regions();
+        let last =
+            Address::new(Address::of_word(blobs[0]).get() + (GRANULES_PER_BLOCK - 1) * GRANULE);
+        assert_eq!(regions.room_from(last), GRANULE);
+        regions.slot(last).store(code);
+        let tag = f.raw() & 0xF;
+        let at_the_end = regions.stamped(Word::from_raw(last.get() as u64 | tag));
+        let start = Address::of_word(moved);
+        regions.meta(start).fetch_or(HASH_MOVED);
+
+        let mut walks = ();
+        let mut marker = Marker::<TestModel>::new(&heap.spaces, &mut walks);
+        let locate = |word| regions.locate(TestModel::LAYOUT, word).ok();
+        for word in [f, g, h, moved, at_the_end] {
+            assert!(matches!(marker.met(word), Met::Other), "{word:?} at first");
+        }
+        let expected = locate(f);
+        assert_eq!(marker.mark(f), expected);
+        let Met::Plain(span) = marker.met(g) else {
+            panic!("a second procedure of the descriptor")
+        };
+        assert_eq!(Some(span), locate(g));
+        assert_eq!(span.granules, 2);
+        for word in [h, moved, at_the_end] {
+            assert!(matches!(marker.met(word), Met::Other), "{word:?}");
+        }
+        assert_eq!(locate(moved).map(|span| span.granules), Some(3));
+        assert_eq!(locate(at_the_end), None);
+        // One with a moved hash is not what the others are measured by; and
+        // the other descriptor takes the slot.
+        assert!(marker.mark(moved).is_some());
+        assert!(matches!(marker.met(g), Met::Plain(again) if again == span));
+        assert!(marker.mark(h).is_some());
+        assert!(matches!(marker.met(g), Met::Other));
     }
 
     /// Word 0 names no descriptor (a cell, a fixnum, a pair): no length,

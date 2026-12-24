@@ -418,6 +418,19 @@ impl TaggedValue {
         self.is_object() && !self.is_arena_object()
     }
 
+    /// Bit 3 of a `111` block address: clear in a record's word, set in
+    /// every other object's (5d.5, #1056; `PRD/GC_PRD.md` §5's `0111` and
+    /// `1111`). A block address is 16-aligned, so the bit is free.
+    const HEADERED: u64 = 0b1000;
+
+    /// Whether this word names a record in the collector's blocks: a `111`
+    /// block address whose bit 3 is clear. An arena index may leave it clear
+    /// too, so the magnitude is asked as well, until the arenas go (#1057).
+    #[inline(always)]
+    pub(crate) fn is_record_word(self) -> bool {
+        self.0 & (Self::TAG_MASK | Self::HEADERED) == Self::TAG_OBJECT && !self.is_arena_object()
+    }
+
     /// Whether this word names an object in the collector's blocks: a pair
     /// (`011`, since 5b.5), a vector (`100`, since 5d.2), a string (`101`,
     /// since 5d.3), a VM closure (`110`, since 5c.4), or a `111` block
@@ -903,11 +916,13 @@ mod tests {
     use super::*;
 
     /// A `111` word at the address of a block object of `heap`: a pair's
-    /// granule with the tag of `111`. Never read through the heap; the
+    /// granule with the tag of an object with a header. Never read through the heap; the
     /// encoding's decoding of it is what is tested (5c.2, #1055).
     fn block_object_word(heap: &mut crate::Heap) -> TaggedValue {
         let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-        TaggedValue((pair.0 & !TaggedValue::TAG_MASK) | TaggedValue::TAG_OBJECT)
+        TaggedValue(
+            (pair.0 & !TaggedValue::TAG_MASK) | TaggedValue::TAG_OBJECT | TaggedValue::HEADERED,
+        )
     }
 
     /// Both forms of a `111` word decode (5c.2, #1055): an arena index, an
@@ -921,9 +936,11 @@ mod tests {
             TaggedValue::test_word(TaggedValue::object, 0),
             TaggedValue::test_word(TaggedValue::object, 5),
             TaggedValue::test_word(TaggedValue::object, u32::MAX),
-            heap.alloc_values(vec![]),
+            heap.alloc_vm_continuation(vec![]),
         ] {
             assert!(arena.is_object() && arena.is_arena_object() && !arena.is_block_object());
+            // Whatever its fourth bit, an index's lowest: 0, 1 and 1 here.
+            assert!(!arena.is_record_word());
             assert_eq!(
                 arena.heap_index(),
                 (arena.0 >> TaggedValue::TAG_BITS) as HeapIndex

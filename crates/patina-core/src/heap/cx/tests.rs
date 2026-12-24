@@ -299,7 +299,7 @@ fn reads_that_handed_out_heap_references_answer_owned_or_borrowed() {
         assert_eq!(cx.get_symbol_name(sym).as_deref(), Some("hello"));
         let values = cx.alloc_values(vec![Value::fixnum(1), Value::TRUE]);
         assert_eq!(
-            cx.get_values(values).map(|vs| vs.to_vec()),
+            cx.values_elements(values).map(|vs| vs.to_vec()),
             Some(vec![Value::fixnum(1), Value::TRUE])
         );
     });

@@ -660,7 +660,7 @@ mod tests {
         let key = old.key();
         assert_eq!(
             key,
-            patina_gc::Address::of_word(old.0.to_word()).get() as u64 | 0b111
+            patina_gc::Address::of_word(old.0.to_word()).get() as u64 | 0b1111
         );
 
         collect_from(&mut heap, &[cell.0]);

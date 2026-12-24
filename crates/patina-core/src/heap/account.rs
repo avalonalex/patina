@@ -237,11 +237,6 @@ impl HeapObjectData {
     #[inline]
     pub fn payload_bytes(&self) -> usize {
         match self {
-            HeapObjectData::Record {
-                record_type: _,
-                fields,
-            } => fields.len() * VALUE_BYTES,
-            HeapObjectData::Values(values) => values.capacity() * VALUE_BYTES,
             // A VM continuation's words, its head and its copy of the
             // stack (#945): boxed at their length, so the box holds no
             // slack. Until 4e.5 its handle was charged the size of the
@@ -1324,15 +1319,16 @@ mod tests {
     use super::*;
 
     /// Every object is charged a slot, so the slot's size is a cost of
-    /// every record, `values` object and continuation: 32 bytes, a record's
-    /// type and its boxed fields beside the variant's tag. It was 64 until
-    /// 5d.4 (#1056) moved the ratnum, whose two `BigInt`s took 32 each. A carried relink (#837) is 48, which
+    /// every VM continuation, the kinds left to it: 24 bytes, its boxed words
+    /// beside the variant's tag. It was 64 until 5d.4 (#1056) moved the
+    /// ratnum, whose two `BigInt`s took 32 each, and 32 until 5d.5 moved the
+    /// record, its type beside its boxed fields. A carried relink (#837) is 48, which
     /// a macro is charged per relink (`block_macros::relink_bytes`). Pinned exactly, so that a payload that moves the slot is
     /// seen and measured before it is accepted.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_object_slots_size_is_watched() {
-        assert_eq!(OBJECT_SLOT_BYTES, 32);
+        assert_eq!(OBJECT_SLOT_BYTES, 24);
         assert_eq!(size_of::<crate::binding_record::CarriedRelink>(), 48);
     }
 

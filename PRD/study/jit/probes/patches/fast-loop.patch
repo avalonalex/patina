@@ -1,0 +1,854 @@
+diff --git a/crates/patina-core/src/heap/telemetry.rs b/crates/patina-core/src/heap/telemetry.rs
+index 80f228c4..b0d8e727 100644
+--- a/crates/patina-core/src/heap/telemetry.rs
++++ b/crates/patina-core/src/heap/telemetry.rs
+@@ -438,6 +438,14 @@ impl super::Heap {
+         self.account.shared.open_window.set(None);
+     }
+ 
++    /// THROWAWAY: whether a posted collection has waited for more than `line`
++    /// bytes of allocation.
++    #[cold]
++    #[inline(never)]
++    pub fn wait_past(&self, line: usize) -> bool {
++        self.account.shared.posted.get().is_some_and(|(at, _)| self.bytes_since_gc().saturating_sub(at) > line)
++    }
++
+     /// A collection starts at `now`: how long it waited since it was
+     /// posted, in bytes and in time, noted in K16's first high-water mark
+     /// and the time to safepoint. Zero for one nothing posted, which runs
+diff --git a/crates/patina-core/src/link_table.rs b/crates/patina-core/src/link_table.rs
+index 2c121c24..972a0922 100644
+--- a/crates/patina-core/src/link_table.rs
++++ b/crates/patina-core/src/link_table.rs
+@@ -287,6 +287,12 @@ impl LinkTable {
+         self.namespace.get()
+     }
+ 
++    /// THROWAWAY (JIT study): the records, as words.
++    #[inline(always)]
++    pub fn raw_entries(&self) -> *const TaggedValue {
++        self.entries.as_ptr().cast()
++    }
++
+     /// What operand `k` names in a linked table, read through its record:
+     /// `link[k] → record → cell → value`, two loads and a test, with `heap`
+     /// borrowed (#836). `None` where that cell holds `UNBOUND`: a
+diff --git a/crates/patina-core/src/tagged_value.rs b/crates/patina-core/src/tagged_value.rs
+index 61bccd95..cf3441a0 100644
+--- a/crates/patina-core/src/tagged_value.rs
++++ b/crates/patina-core/src/tagged_value.rs
+@@ -332,6 +332,12 @@ impl TaggedValue {
+         (self.0 & Self::TAG_MASK) == Self::TAG_PAIR
+     }
+ 
++    /// THROWAWAY (JIT study).
++    #[inline(always)]
++    pub fn is_unbound(self) -> bool {
++        self.0 == Self::UNBOUND.0
++    }
++
+     /// Check if this is a vector
+     #[inline(always)]
+     pub fn is_vector(self) -> bool {
+diff --git a/crates/patina-vm/src/runtime/control.rs b/crates/patina-vm/src/runtime/control.rs
+index 5017cacb..8a5d34e7 100644
+--- a/crates/patina-vm/src/runtime/control.rs
++++ b/crates/patina-vm/src/runtime/control.rs
+@@ -2266,7 +2266,7 @@ fn display_word(heap: &SharedHeap, tv: TaggedValue) -> String {
+ /// primitive call's hot path otherwise.
+ #[cold]
+ #[inline(never)]
+-fn eval_to_vm_error(e: patina_primitives::EvalError) -> VmError {
++pub(super) fn eval_to_vm_error(e: patina_primitives::EvalError) -> VmError {
+     let diagnostic = e.diagnostic();
+     VmError::Primitive(Box::new(e.without_diagnostic().clone())).with_diagnostic(diagnostic)
+ }
+diff --git a/crates/patina-vm/src/runtime/execution_state.rs b/crates/patina-vm/src/runtime/execution_state.rs
+index 96b817c2..55d64216 100644
+--- a/crates/patina-vm/src/runtime/execution_state.rs
++++ b/crates/patina-vm/src/runtime/execution_state.rs
+@@ -516,6 +516,11 @@ impl ExecutionState {
+     pub(super) fn stack(&self) -> &LiveStack {
+         &self.stack
+     }
++    /// THROWAWAY (JIT study): the stack, for the fast loop's write-back.
++    #[inline(always)]
++    pub(super) fn hot_stack(&mut self) -> &mut LiveStack {
++        &mut self.stack
++    }
+     /// The frames, top first, each as a view of its header.
+     #[inline(always)]
+     pub(super) fn frames(&self) -> Frames<'_> {
+diff --git a/crates/patina-vm/src/runtime/vm_state.rs b/crates/patina-vm/src/runtime/vm_state.rs
+index c2b79918..cf6fbbca 100644
+--- a/crates/patina-vm/src/runtime/vm_state.rs
++++ b/crates/patina-vm/src/runtime/vm_state.rs
+@@ -31,7 +31,7 @@ use crate::types::continuation::{
+ };
+ use crate::types::frame_stack::NoRoom;
+ use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
+-use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
++use crate::types::{Arity, CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
+ use patina_core::environment::Environment;
+ use patina_core::heap::SharedHeap;
+ use patina_core::procedure::Procedure;
+@@ -2583,6 +2583,9 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
+         route_error(state, e, exit_depth)?;
+     }
+ 
++    // THROWAWAY (JIT study): a new window's fill, opaque as `fill_value` is.
++    let fill = std::hint::black_box(TaggedValue::NULL);
++
+     loop {
+         // No poll here (#700): the machine polls where `PRD/GC_PRD.md` §12
+         // puts the poll sites, not before every instruction:
+@@ -2601,7 +2604,16 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
+ 
+         patina_core::census::vm_instruction();
+         state.execution.refresh_code(&mut cur_code, &state.heap);
+-        match dispatch_one_instruction(state, &cur_code, exit_depth) {
++        let raised = if !GC_CHECK && state.tracer.is_none() {
++            fast_loop(state, &mut cur_code, exit_depth, fill)
++        } else {
++            None
++        };
++        let stepped = match raised {
++            Some(e) => Err(e),
++            None => dispatch_one_instruction(state, &cur_code, exit_depth),
++        };
++        match stepped {
+             Ok(Some(val)) => {
+                 state.execution.close_handlers(handlers_at_entry);
+                 state.execution.close_prompts(prompts_at_entry);
+@@ -2980,6 +2992,691 @@ macro_rules! inline_primitive {
+     };
+ }
+ 
++// ── THROWAWAY (JIT study): the fast loop ─────────────────────────────────
++
++/// A build that counts, by kind, the instructions the fast loop runs and the
++/// ones it leaves to the slow path, printed at exit: never a timed build.
++const FL_COUNT: bool = option_env!("FL_COUNT").is_some();
++
++/// A build that reads the heap through the word alone, with no range check of
++/// an address (`FL_LEAN=heap`), and with `FL_LEAN=1` adds fixnums as words and
++/// leaves the argument loops as written: what those cost. Not correct for a
++/// closure of 1,000 or more free variables.
++const FL_LEAN: bool = option_env!("FL_LEAN").is_some();
++/// Keeps today's checks: a register's index and the pc (`FL_CHECK=1`).
++const FL_CHECK: bool = option_env!("FL_CHECK").is_some();
++/// A return polls as well (`FL_RETPOLL=1`).
++const FL_RETPOLL: bool = option_env!("FL_RETPOLL").is_some();
++/// `FL_RETPOLL=1` collects at the first return after the post, `FL_RETPOLL=64`
++/// only once the wait has passed K16's 64 MiB.
++#[cold]
++#[inline(never)]
++fn return_collects(state: &VmState) -> bool {
++    match option_env!("FL_RETPOLL") {
++        Some("1") => true,
++        _ => state.heap.borrow().wait_past(64 << 20),
++    }
++}
++#[cold]
++#[inline(never)]
++fn out_of_window() -> ! {
++    panic!("a register or a pc out of bounds")
++}
++/// Register `k` of a window of `n`.
++#[inline(always)]
++unsafe fn reg_at(regs: *mut TaggedValue, n: usize, k: usize) -> *mut TaggedValue {
++    if FL_CHECK && k >= n {
++        out_of_window()
++    }
++    // SAFETY: throwaway: inside the window, as checked or as compiled.
++    unsafe { regs.add(k) }
++}
++const FL_LEAN_OPS: bool = matches!(option_env!("FL_LEAN"), Some(s) if s.len() == 1);
++
++/// Word `i` of the block object `v` names, its address not checked.
++#[inline(always)]
++unsafe fn raw_word(v: TaggedValue, i: usize) -> TaggedValue {
++    // SAFETY: throwaway: the caller has tested the tag.
++    unsafe { *((v.raw() & 0xffff_ffff_fff0) as *const TaggedValue).add(i) }
++}
++
++/// `i`, in a way LLVM cannot count, so that it leaves a short loop alone.
++#[inline(always)]
++fn opaque(i: usize) -> usize {
++    let mut i = i;
++    if FL_LEAN_OPS {
++        // SAFETY: no instruction.
++        unsafe {
++            std::arch::asm!("/* {0} */", inout(reg) i, options(pure, nomem, nostack, preserves_flags));
++        }
++    }
++    i
++}
++
++mod fl_count {
++    use super::Instruction;
++    static mut FAST: [u64; 256] = [0; 256];
++    static mut SLOW: [u64; 256] = [0; 256];
++    static mut NAME: [Option<String>; 256] = [const { None }; 256];
++    unsafe extern "C" {
++        fn atexit(cb: extern "C" fn()) -> i32;
++    }
++    extern "C" fn report() {
++        if std::env::var_os("FL_STATS").is_none() {
++            return;
++        }
++        // SAFETY: throwaway, one thread.
++        unsafe {
++            #[allow(static_mut_refs)]
++            for i in 0..256 {
++                if let Some(n) = &NAME[i] {
++                    eprintln!("FL {n} {} {}", FAST[i], SLOW[i]);
++                }
++            }
++        }
++    }
++    pub(super) fn count(i: &Instruction, fast: bool) {
++        // SAFETY: throwaway: the tag is the first byte; one thread.
++        unsafe {
++            #[allow(static_mut_refs)]
++            if NAME.iter().all(Option::is_none) {
++                atexit(report);
++            }
++            let k = *(i as *const Instruction).cast::<u8>() as usize;
++            #[allow(static_mut_refs)]
++            if NAME[k].is_none() {
++                let s = format!("{i:?}");
++                NAME[k] = Some(s.split([' ', '{', '(']).next().unwrap_or("?").to_string());
++            }
++            if fast { FAST[k] += 1 } else { SLOW[k] += 1 }
++        }
++    }
++}
++
++/// Run the instructions the fast arms handle with the pc, the window's base
++/// and the running code in locals, up to the first one they do not: that one
++/// is left unexecuted, at the pc written back, for
++/// `dispatch_one_instruction`. An arm that cannot finish writes nothing.
++/// Answers the error a primitive it called raised, with the pc past the
++/// call, as `dispatch_one_instruction` leaves it.
++///
++/// Sound because nothing an arm does collects or touches the frames: an
++/// allocation and a primitive that takes the context only post.
++#[inline(always)]
++fn fast_loop(
++    state: &mut VmState,
++    cur_code: &mut CurCode,
++    exit_depth: Depth,
++    fill: TaggedValue,
++) -> Option<VmError> {
++    /// The most arguments a tail call or a primitive's call stages here.
++    const STAGED: usize = 8;
++    /// The product of two fixnums as words, as a word.
++    trait Times {
++        fn times(self, y: i64) -> Option<i64>;
++    }
++    impl Times for i64 {
++        #[inline(always)]
++        fn times(self, y: i64) -> Option<i64> {
++            (self >> 3).checked_mul(y)
++        }
++    }
++    /// A word of `raw` bits: a header's fixnums.
++    #[inline(always)]
++    fn word(raw: u64) -> TaggedValue {
++        // SAFETY: `TaggedValue` is transparent over the word.
++        unsafe { std::mem::transmute::<u64, TaggedValue>(raw) }
++    }
++    // SAFETY: throwaway. The registers and jump targets are the compiler's,
++    // inside the window and the code; the heap is not borrowed mutably here.
++    unsafe {
++        let heap: *const patina_core::Heap = state
++            .heap
++            .try_borrow_unguarded()
++            .expect("heap borrowed mutably");
++        // Made again at each use: an arm that allocates borrows it mutably.
++        macro_rules! heap {
++            () => {
++                (&*heap)
++            };
++        }
++        let mut raised = None;
++        let shadow = state.shadowed_primitives.as_ptr();
++        let shadow_len = state.shadowed_primitives.len();
++        let carrier: *const Carrier = &*state.mutator;
++        let (first, base, pc, len, granted) = state.execution.stack().hot();
++        let granted = first.add(granted);
++        let mut regs = first.add(base);
++        let mut top = first.add(len);
++        // A return to a depth above this ends no loop and closes no extent
++        // (`Return`'s exit test and `pop_resolved_extents`), and no fast arm
++        // opens or closes one.
++        let mut floor = exit_depth.bytes();
++        if let Some(p) = state.execution.prompts().last() {
++            floor = floor.max(p.stack_depth.bytes());
++        }
++        if let Some(h) = state.execution.handlers().last() {
++            floor = floor.max(h.stack_depth.bytes());
++        }
++        let floor = first.byte_add(floor);
++        let CurCode {
++            mut desc,
++            mut body,
++            mut consts,
++            mut nconst,
++            mut links,
++        } = *cur_code;
++        let mut insts = (*body).instructions.as_ptr();
++        let mut nregs_now = (*body).num_regs as usize;
++        let mut last = insts.add((*body).instructions.len());
++        let mut ip = insts.add(pc);
++
++        let mut staged = [const { std::mem::MaybeUninit::<TaggedValue>::uninit() }; STAGED];
++        macro_rules! r_checked {
++            ($w:expr, $n:expr, $r:expr) => {
++                *reg_at($w, $n, $r as usize)
++            };
++        }
++        'run: loop {
++            if FL_COUNT {
++                fl_count::count(&*ip, true);
++            }
++            // An arm ends by advancing `ip` and going round, or answers the
++            // primitive to call, the register of its result and the number
++            // of arguments staged.
++            let (func_id, dst, nargs) = 'arm: {
++        // The code `$desc` names becomes the running code's locals.
++        macro_rules! switch_to {
++            ($desc:expr) => {{
++                let parts = heap!().vm_code_parts_unchecked($desc);
++                desc = $desc;
++                body = parts.body.cast::<CodeBody>();
++                consts = parts.constants;
++                nconst = parts.len as u32;
++                links = parts.links;
++                insts = (*body).instructions.as_ptr();
++                nregs_now = (*body).num_regs as usize;
++                last = insts.add((*body).instructions.len());
++            }};
++        }
++        // The callee's code word and body, where it is a closure of a fixed
++        // arity that `$n` arguments fit; otherwise the slow path.
++        macro_rules! callee {
++            ($f:expr, $n:expr) => {{
++                let w = if FL_LEAN {
++                    if !$f.is_closure() {
++                        break 'run;
++                    }
++                    raw_word($f, 0)
++                } else {
++                    let Some(w) = heap!().get_vm_closure_code($f) else { break 'run };
++                    w
++                };
++                let code: *const CodeBody = if w.raw() == desc.raw() {
++                    body
++                } else if w.is_block_object() {
++                    heap!().vm_code_parts_unchecked(w).body.cast()
++                } else {
++                    break 'run;
++                };
++                if (*code).arity != Arity::Fixed($n as u16) {
++                    break 'run;
++                }
++                (w, code)
++            }};
++        }
++
++        macro_rules! r {
++            ($r:expr) => {
++                *reg_at(regs, nregs_now, $r as usize)
++            };
++        }
++        // `is_primitive_shadowed`, whose bits are almost never there.
++        macro_rules! unshadowed {
++            ($id:expr) => {
++                if shadow_len != 0 {
++                    let i = $id.0 as usize;
++                    if i / 64 < shadow_len && *shadow.add(i / 64) & (1 << (i % 64)) != 0 {
++                        break 'run;
++                    }
++                }
++            };
++        }
++        // The primitive's call for an operand its fast case does not take.
++        macro_rules! generic {
++            ($x:expr, $y:expr, $dst:expr, $id:expr) => {{
++                staged[0].write($x);
++                staged[1].write($y);
++                break 'arm ($id, $dst, 2);
++            }};
++        }
++        macro_rules! arith {
++            ($x:expr, $y:expr, $dst:expr, $id:expr, $op:ident, $whole:ident) => {{
++                unshadowed!($id);
++                let (x, y): (TaggedValue, TaggedValue) = ($x, $y);
++                let v = if FL_LEAN_OPS {
++                    (x.raw() as i64).$whole(y.raw() as i64).map(|v| word(v as u64))
++                } else {
++                    x.$op(y)
++                };
++                if x.is_fixnum() && y.is_fixnum() && let Some(v) = v {
++                    r!($dst) = v;
++                } else {
++                    generic!(x, y, $dst, $id);
++                }
++            }};
++        }
++        macro_rules! compare {
++            ($x:expr, $y:expr, $dst:expr, $id:expr, $op:ident) => {{
++                unshadowed!($id);
++                let (x, y): (TaggedValue, TaggedValue) = ($x, $y);
++                if !(x.is_fixnum() && y.is_fixnum()) {
++                    generic!(x, y, $dst, $id);
++                }
++                r!($dst) = TaggedValue::boolean(x.$op(y));
++            }};
++        }
++
++            if FL_CHECK && ip >= last {
++                out_of_window();
++            }
++            match *ip {
++                Instruction::Move { dst, src } => r!(dst) = r!(src),
++                Instruction::LoadImmediate { dst, val } => r!(dst) = val,
++                Instruction::LoadConst { dst, idx } => {
++                    if u32::from(idx) >= nconst {
++                        break 'run;
++                    }
++                    r!(dst) = *consts.add(idx as usize);
++                }
++                Instruction::LoadClosure { dst, slot } => {
++                    let closure = *regs.sub(1);
++                    if slot == u16::MAX {
++                        break 'run;
++                    }
++                    if FL_LEAN {
++                        if slot >= 1000 {
++                            break 'run;
++                        }
++                        r!(dst) = raw_word(closure, 1 + slot as usize);
++                    } else {
++                        let Some(v) = heap!().get_vm_closure_free_var(closure, slot as usize)
++                        else {
++                            break 'run;
++                        };
++                        r!(dst) = v;
++                    }
++                }
++                Instruction::LoadGlobal { dst, link } => {
++                    if FL_LEAN {
++                        let record = *(*links).raw_entries().add(link as usize);
++                        let v = raw_word(raw_word(record, 1), 1);
++                        if v.is_unbound() {
++                            break 'run;
++                        }
++                        r!(dst) = v;
++                    } else {
++                        let Some(v) = (*links).get(heap!(), link) else { break 'run };
++                        r!(dst) = v;
++                    }
++                }
++                Instruction::ReadCell { dst, cell } => {
++                    if FL_LEAN {
++                        r!(dst) = raw_word(r!(cell), 1);
++                    } else {
++                        let Some(v) = heap!().read_mutable_cell(r!(cell)) else { break 'run };
++                        r!(dst) = v;
++                    }
++                }
++                Instruction::Jump { target } => {
++                    ip = insts.add(target);
++                    continue 'run;
++                }
++                Instruction::JumpIf { cond, target } => {
++                    if r!(cond).is_truthy() {
++                        ip = insts.add(target);
++                        continue 'run;
++                    }
++                }
++                Instruction::JumpUnless { cond, target } => {
++                    if !r!(cond).is_truthy() {
++                        ip = insts.add(target);
++                        continue 'run;
++                    }
++                }
++                Instruction::TestJumpUnless { test, a, b, dst, target, func_id, .. } => {
++                    unshadowed!(func_id);
++                    let x = r!(a);
++                    let truthy = match test {
++                        TestOp::Not => !x.is_truthy(),
++                        TestOp::NullP => x.is_null(),
++                        TestOp::PairP => x.is_pair(),
++                        TestOp::VectorP => x.is_vector(),
++                        TestOp::Eq => x.raw() == r!(b).raw(),
++                        TestOp::Lt => {
++                            let y = r!(b);
++                            if !(x.is_fixnum() && y.is_fixnum()) {
++                                generic!(x, y, dst, func_id);
++                            }
++                            x.fixnum_lt(y)
++                        }
++                        TestOp::NumEq => {
++                            let y = r!(b);
++                            if !(x.is_fixnum() && y.is_fixnum()) {
++                                generic!(x, y, dst, func_id);
++                            }
++                            x.fixnum_eq(y)
++                        }
++                    };
++                    r!(dst) = TaggedValue::boolean(truthy);
++                    ip = if truthy { ip.add(2) } else { insts.add(target) };
++                    continue 'run;
++                }
++                Instruction::Add { a, b, dst, func_id, .. } => {
++                    arith!(r!(a), r!(b), dst, func_id, fixnum_add, checked_add);
++                }
++                Instruction::Sub { a, b, dst, func_id, .. } => {
++                    arith!(r!(a), r!(b), dst, func_id, fixnum_sub, checked_sub);
++                }
++                Instruction::Mul { a, b, dst, func_id, .. } => {
++                    arith!(r!(a), r!(b), dst, func_id, fixnum_mul, times);
++                }
++                Instruction::AddImm { a, imm, dst, func_id, .. } => {
++                    arith!(r!(a), imm, dst, func_id, fixnum_add, checked_add);
++                }
++                Instruction::SubImm { a, imm, dst, func_id, .. } => {
++                    arith!(r!(a), imm, dst, func_id, fixnum_sub, checked_sub);
++                }
++                Instruction::Lt { a, b, dst, func_id, .. } => {
++                    compare!(r!(a), r!(b), dst, func_id, fixnum_lt);
++                }
++                Instruction::NumEq { a, b, dst, func_id, .. } => {
++                    compare!(r!(a), r!(b), dst, func_id, fixnum_eq);
++                }
++                Instruction::LtImm { a, imm, dst, func_id, .. } => {
++                    compare!(r!(a), imm, dst, func_id, fixnum_lt);
++                }
++                Instruction::NumEqImm { a, imm, dst, func_id, .. } => {
++                    compare!(r!(a), imm, dst, func_id, fixnum_eq);
++                }
++                Instruction::Eq { a, b, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    r!(dst) = TaggedValue::boolean(r!(a).raw() == r!(b).raw());
++                }
++                Instruction::Not { src, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    r!(dst) = TaggedValue::boolean(!r!(src).is_truthy());
++                }
++                Instruction::NullP { src, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    r!(dst) = TaggedValue::boolean(r!(src).is_null());
++                }
++                Instruction::PairP { src, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    r!(dst) = TaggedValue::boolean(r!(src).is_pair());
++                }
++                Instruction::VectorP { src, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    r!(dst) = TaggedValue::boolean(r!(src).is_vector());
++                }
++                Instruction::Car { src, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    let x = r!(src);
++                    if !x.is_pair() {
++                        break 'run;
++                    }
++                    r!(dst) = if FL_LEAN { raw_word(x, 0) } else { heap!().car(x) };
++                }
++                Instruction::Cdr { src, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    let x = r!(src);
++                    if !x.is_pair() {
++                        break 'run;
++                    }
++                    r!(dst) = if FL_LEAN { raw_word(x, 1) } else { heap!().cdr(x) };
++                }
++                Instruction::Call { func, ref args, dst } => {
++                    let f = r!(func);
++                    let nargs = args.len();
++                    let (w, code) = callee!(f, nargs);
++                    let nregs = (*code).num_regs as usize;
++                    let end = top.add(5 + nregs);
++                    // The room `push` asks for, and the callee's entry poll.
++                    if end > granted || end as usize >= (*carrier).limit() {
++                        break 'run;
++                    }
++                    // Nothing below fails. The caller's pc into its header.
++                    let meta = regs.sub(2);
++                    let next = ip.add(1).offset_from(insts) as u64;
++                    *meta = word((*meta).raw() >> 35 << 35 | next << 3);
++                    let new = top.add(5);
++                    let distance = new.byte_offset_from(regs) as u64;
++                    *top = word(0);
++                    *top.add(1) = word((distance | (nregs as u64) << 32) << 3);
++                    *top.add(2) = w;
++                    *top.add(3) = word(u64::from(dst) << 35);
++                    *top.add(4) = f;
++                    let args = args.as_ptr();
++                    let mut i = 0;
++                    while i < nargs {
++                        *new.add(i) = r!(*args.add(i));
++                        i = opaque(i + 1);
++                    }
++                    while i < nregs {
++                        *new.add(i) = fill;
++                        i = opaque(i + 1);
++                    }
++                    regs = new;
++                    top = end;
++                    if w.raw() != desc.raw() {
++                        switch_to!(w);
++                    }
++                    ip = insts;
++                    continue 'run;
++                }
++                Instruction::TailCall { func, ref args } => {
++                    let f = r!(func);
++                    let nargs = args.len();
++                    let (w, code) = callee!(f, nargs);
++                    let own = w.raw() == desc.raw();
++                    let window = ((*regs.sub(4)).raw() >> 35) as u16;
++                    let grows = !own && (*code).num_regs > window;
++                    let end = if grows { regs.add((*code).num_regs as usize) } else { top };
++                    if nargs > STAGED || end > granted || end as usize >= (*carrier).limit() {
++                        break 'run;
++                    }
++                    let args = args.as_ptr();
++                    let mut i = 0;
++                    while i < nargs {
++                        staged[i].write(r!(*args.add(i)));
++                        i = opaque(i + 1);
++                    }
++                    i = 0;
++                    while i < nargs {
++                        *regs.add(i) = staged[i].assume_init();
++                        i = opaque(i + 1);
++                    }
++                    *regs.sub(1) = f;
++                    if !own {
++                        if grows {
++                            // As `replace_top_grown`: the new registers
++                            // filled, and their number in the link.
++                            for i in window as usize..(*code).num_regs as usize {
++                                *regs.add(i) = fill;
++                            }
++                            let link = &mut *regs.sub(4);
++                            let distance = link.raw() & ((1 << 35) - 1);
++                            *link = word(distance | u64::from((*code).num_regs) << 35);
++                            top = end;
++                        }
++                        *regs.sub(3) = w;
++                        switch_to!(w);
++                    }
++                    ip = insts;
++                    continue 'run;
++                }
++                Instruction::Return { val } => {
++                    let header = regs.sub(5);
++                    if header <= floor {
++                        break 'run;
++                    }
++                    if FL_RETPOLL && state.mutator.limit() == 0 && return_collects(state) {
++                        break 'run;
++                    }
++                    let link = (*header.add(1)).raw();
++                    let caller = regs.byte_sub((link >> 3) as u32 as usize);
++                    let slot = caller.add(((*header.add(3)).raw() >> 35) as u16 as usize);
++                    // A value with no destination (`return_into`).
++                    if slot >= header {
++                        break 'run;
++                    }
++                    *slot = r!(val);
++                    regs = caller;
++                    top = header;
++                    let w = *regs.sub(3);
++                    let pc = (*regs.sub(2)).raw() >> 3 & ((1 << 29) - 1);
++                    if w.raw() != desc.raw() {
++                        switch_to!(w);
++                    }
++                    ip = insts.add(pc as usize);
++                    continue 'run;
++                }
++                Instruction::VectorRef { v, i, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    let (vec, i) = (r!(v), r!(i));
++                    if !(vec.is_vector() && i.is_fixnum()) {
++                        break 'run;
++                    }
++                    // A negative index is past every length.
++                    let i = i.as_fixnum_unchecked() as usize;
++                    if FL_LEAN {
++                        if i as u64 >= raw_word(vec, 0).raw() >> 16 {
++                            break 'run;
++                        }
++                        r!(dst) = raw_word(vec, 1 + i);
++                    } else {
++                        let Some(x) = heap!().vector_get(vec, i) else { break 'run };
++                        r!(dst) = x;
++                    }
++                }
++                Instruction::VectorSet { v, i, val, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    let i = r!(i);
++                    if !i.is_fixnum() {
++                        break 'run;
++                    }
++                    let vec = patina_core::Value::from_tagged(r!(v));
++                    let x = patina_core::Value::from_tagged(r!(val));
++                    let i = i.as_fixnum_unchecked() as usize;
++                    if !state.heap.borrow_mut().try_store(patina_core::MachineVectorElem(vec, i), x) {
++                        break 'run;
++                    }
++                    r!(dst) = TaggedValue::UNSPECIFIED;
++                }
++                Instruction::Cons { a, b, dst, func_id, .. } => {
++                    unshadowed!(func_id);
++                    r!(dst) = state.heap.borrow_mut().alloc_pair(r!(a), r!(b));
++                }
++                Instruction::AllocCell { dst, src } => {
++                    r!(dst) = state.heap.borrow_mut().alloc_mutable_cell(r!(src));
++                }
++                Instruction::WriteCell { cell, src } => {
++                    let cell = patina_core::Value::from_tagged(r!(cell));
++                    let x = patina_core::Value::from_tagged(r!(src));
++                    if !state.heap.borrow_mut().try_store(patina_core::CellValue(cell), x) {
++                        break 'run;
++                    }
++                }
++                Instruction::MakeClosure { dst, code, ref free_vars } => {
++                    let k = code.constant_index();
++                    if k >= nconst as usize {
++                        break 'run;
++                    }
++                    let child = *consts.add(k);
++                    let from = free_vars.as_ptr();
++                    let closure = state.heap.borrow_mut().alloc_vm_closure_unchecked(
++                        child,
++                        free_vars.len(),
++                        |i| r!(*from.add(i)),
++                    );
++                    (*body).escaped.set();
++                    r!(dst) = closure;
++                }
++                Instruction::CallPrimitive { func_id, ref args, dst, .. } => {
++                    unshadowed!(func_id);
++                    let nargs = args.len();
++                    if nargs > STAGED {
++                        break 'run;
++                    }
++                    let args = args.as_ptr();
++                    let mut i = 0;
++                    while i < nargs {
++                        staged[i].write(r!(*args.add(i)));
++                        i = opaque(i + 1);
++                    }
++                    break 'arm (func_id, dst, nargs);
++                }
++                _ => break 'run,
++            }
++            ip = ip.add(1);
++            continue 'run;
++            };
++            let args = std::slice::from_raw_parts(staged.as_ptr().cast::<TaggedValue>(), nargs);
++            match context_primitive(state, func_id.0 as usize, args) {
++                Ok(Some(v)) => {
++                    r_checked!(regs, nregs_now, dst) = v;
++                    ip = ip.add(1);
++                }
++                Ok(None) => break 'run,
++                Err(e) => {
++                    raised = Some(e);
++                    ip = ip.add(1);
++                    break 'run;
++                }
++            }
++        }
++
++        if FL_COUNT && raised.is_none() {
++            fl_count::count(&*ip, false);
++        }
++        let pc = ip.offset_from(insts) as usize;
++        let base = regs.offset_from(first) as usize;
++        let len = top.offset_from(first) as usize;
++        state.execution.hot_stack().set_hot(base, pc, len, desc);
++        if desc.raw() != cur_code.desc.raw() {
++            *cur_code = CurCode {
++                desc,
++                body,
++                consts,
++                nconst,
++                links,
++            };
++            state.execution.set_running(desc);
++        }
++        raised
++    }
++}
++
++/// Call the primitive at `index` if it takes the context, as
++/// `exec_call_primitive_direct` does: it reaches no frame. `None` for any
++/// other kind, called nothing.
++#[inline(never)]
++fn context_primitive(
++    state: &VmState,
++    index: usize,
++    args: &[TaggedValue],
++) -> Result<Option<TaggedValue>, VmError> {
++    let registry = state.primitive_registry();
++    let Some(handler) = registry.cx_handler(index) else {
++        return Ok(None);
++    };
++    registry
++        .check_arity(index, args.len())
++        .map_err(super::control::eval_to_vm_error)?;
++    let value = state.call_cx(handler, args);
++    value.map(Some).map_err(super::control::eval_to_vm_error)
++}
++
+ /// Dispatch a single instruction. Returns `Ok(Some(val))` if the loop should
+ /// exit, `Ok(None)` to continue, or `Err` on error.
+ #[inline(always)]
+@@ -3337,6 +4034,9 @@ fn dispatch_one_instruction(
+                 .execution
+                 .return_into(ReturnFrame::Top, return_reg, result)?;
+             pop_resolved_extents(state, exit_depth);
++            if FL_RETPOLL && state.mutator.limit() == 0 && return_collects(state) {
++                poll_slow(state)?;
++            }
+         }
+ 
+         // ── call-with-values (instruction-level) ─────────────────────────
+diff --git a/crates/patina-vm/src/types/frame_stack.rs b/crates/patina-vm/src/types/frame_stack.rs
+index c7af6bc8..ff7e2d19 100644
+--- a/crates/patina-vm/src/types/frame_stack.rs
++++ b/crates/patina-vm/src/types/frame_stack.rs
+@@ -594,6 +594,24 @@ impl LiveStack {
+     pub(crate) fn top_address(&self) -> usize {
+         self.words.top_address()
+     }
++
++    /// THROWAWAY (JIT study): what the fast loop keeps in locals: the first
++    /// word's address, then the base, the pc, the length and the granted
++    /// end, in words and instructions.
++    #[inline(always)]
++    pub(crate) fn hot(&self) -> (*mut TaggedValue, usize, usize, usize, usize) {
++        let first = self.words.first().cast();
++        (first, self.base, self.pc, self.words.len, self.words.granted)
++    }
++
++    /// THROWAWAY (JIT study): the locals written back.
++    #[inline(always)]
++    pub(crate) fn set_hot(&mut self, base: usize, pc: usize, len: usize, code: TaggedValue) {
++        self.base = base;
++        self.pc = pc;
++        self.words.len = len;
++        self.top_code.set(code);
++    }
+ }
+ 
+ /// A copy of a captured copy.
