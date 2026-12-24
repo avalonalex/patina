@@ -43,7 +43,9 @@ All 5 priorities done. Archived at `PRD/ARCHIVE/phase1_cleanup_2026_03/PHASE1_CL
 
 `patina-vm` compiles `CoreExpr` IR to bytecode and implements the `Backend`
 trait. See the [VM decisions](../docs/VM_DECISIONS.md),
-[Track P](TRACK_P_PERFORMANCE_PRD.md) and the [GC PRD](GC_PRD.md).
+[Track P](TRACK_P_PERFORMANCE_PRD.md) and the [GC PRD](GC_PRD.md). The
+[JIT PRD](JIT_PRD.md), proposed on 2026-12-23, plans what follows the GC redesign:
+a faster interpreter, then compiled code.
 
 ### Phase 3: syntax-case (Procedural Macros)
 **Status**: Designed
@@ -73,11 +75,12 @@ miniKanren embedding.
 PRD/
 ├── MILESTONES.md                       # Achievement history
 ├── GC_PRD.md                           # GC redesign: design and plan
+├── JIT_PRD.md                          # Faster interpreter, then a Cranelift JIT (proposed)
 ├── phase2/
 │   └── README.md                      # Phase 2A completion and follow-ons
 ├── macro/
 │   └── SYNTAX_CASE_DESIGN.md           # Includes deferred mechanization (H5)
-└── study/                              # Research records; study/gc/ backs GC_PRD.md
+└── study/                              # Research records; study/gc/ backs GC_PRD.md, study/jit/ backs JIT_PRD.md
 ```
 
 ## Deferred Ideas
