@@ -220,7 +220,7 @@ fn make_record_from<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
             let Some(slot) = slot else {
                 return Err(EvalError::InvalidSyntax(format!(
                     "%make-record-from: index {position} names no field of record type {}",
-                    cx.record_type_spelling(args[0]).as_deref().unwrap_or("")
+                    cx.record_type_spelling(args[0]).unwrap_or("")
                 )));
             };
             *slot = *value;

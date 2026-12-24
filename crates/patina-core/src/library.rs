@@ -278,10 +278,10 @@ mod gc_edge_tests {
     #[test]
     fn library_exports_and_environment() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
-        let exported = s.pair(&mut h, "Library.exports");
-        let private = s.vector(&mut h, "Library.env");
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
+        let exported = s.pair(&h, "Library.exports");
+        let private = s.vector(&h, "Library.env");
         drop(h);
 
         // A free cell the environment does not reach, so the export alone

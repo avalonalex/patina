@@ -1,7 +1,7 @@
 use crate::Trace;
 use crate::binding_record::{BindingCell, BindingLink, Record};
 use crate::census::Site;
-use crate::heap::{ExternalBytes, Heap, HeapCell, SharedHeap};
+use crate::heap::{ExternalBytes, Heap, HeapCell, HeapRef, SharedHeap};
 use crate::introduced::{Defined, IntroducedGlobals, Recorded};
 use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
 use crate::scope::{ScopeId, ScopeSet};
@@ -2067,7 +2067,7 @@ impl Environment {
     /// frame, whose own bindings take no borrow.
     #[inline(always)]
     #[must_use = "the step's borrow must span the access"]
-    fn step<'h>(&self, heap: &'h HeapCell) -> Option<Ref<'h, Heap>> {
+    fn step<'h>(&self, heap: &'h HeapCell) -> Option<HeapRef<'h>> {
         if !self.is_namespace() {
             return None;
         }
@@ -2077,7 +2077,7 @@ impl Environment {
     /// The step's borrow whatever the kind, with the debug identity check:
     /// for a frame's import, which reads or writes its cell.
     #[inline(always)]
-    fn borrow_step<'h>(&self, heap: &'h HeapCell) -> Ref<'h, Heap> {
+    fn borrow_step<'h>(&self, heap: &'h HeapCell) -> HeapRef<'h> {
         let heap = heap.borrow();
         self.check_heap(&heap);
         heap
@@ -2332,7 +2332,7 @@ impl Environment {
             return specifier;
         }
         let specifier = heap
-            .borrow_mut()
+            .borrow()
             .alloc_environment_specifier(Rc::clone(self), true);
         rare.specifier.set(Some(specifier));
         specifier
@@ -6346,8 +6346,8 @@ mod shared_binding_tests {
         }
 
         let heap = new_shared_heap();
-        let mut s = Sentinels::new(&mut heap.borrow_mut());
-        let value = s.pair(&mut heap.borrow_mut(), "the library's cell's value");
+        let mut s = Sentinels::new(&heap.borrow_mut());
+        let value = s.pair(&heap.borrow_mut(), "the library's cell's value");
         let library = Rc::new(Environment::with_heap(&heap));
         library.define(&heap, "count", value);
         let cell = library.cell_of(&heap, "count").unwrap();
@@ -9446,13 +9446,13 @@ mod gc_edge_tests {
     #[test]
     fn environment_edges() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
-        let plain = s.pair(&mut h, "Environment.bindings");
-        let scoped = s.vector(&mut h, "Environment.scoped_bindings");
-        let imported = s.object(&mut h, "Environment.rare: RareTables.frame_imports");
-        let specifier = s.object(&mut h, "Environment.rare: RareTables.specifier");
-        let inherited = s.pair(&mut h, "Environment.parent");
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
+        let plain = s.pair(&h, "Environment.bindings");
+        let scoped = s.vector(&h, "Environment.scoped_bindings");
+        let imported = s.object(&h, "Environment.rare: RareTables.frame_imports");
+        let specifier = s.object(&h, "Environment.rare: RareTables.specifier");
+        let inherited = s.pair(&h, "Environment.parent");
         drop(h);
 
         let parent = Rc::new(Environment::with_heap(&heap));
@@ -9529,14 +9529,14 @@ mod gc_edge_tests {
     #[test]
     fn read_through_edges() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
         let unbound = s.pair(
-            &mut h,
+            &h,
             "Environment.rare: RareTables.read_through: ReadThrough.unbound",
         );
         let inherited = s.vector(
-            &mut h,
+            &h,
             "Environment.rare: RareTables.read_through: ReadThrough.records, through the parent's record",
         );
         let unbound = BindingCell::free(&h, unbound);
@@ -9592,13 +9592,10 @@ mod gc_edge_tests {
     #[test]
     fn a_namespace_record_keeps_its_cell_and_value() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
-        let slotted = s.pair(&mut h, "Environment.bindings: a slot's record's cell");
-        let scoped = s.vector(
-            &mut h,
-            "Environment.scoped_bindings: an entry's record's cell",
-        );
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
+        let slotted = s.pair(&h, "Environment.bindings: a slot's record's cell");
+        let scoped = s.vector(&h, "Environment.scoped_bindings: an entry's record's cell");
         drop(h);
 
         let ns = Rc::new(Environment::with_heap(&heap));
@@ -9628,9 +9625,9 @@ mod gc_edge_tests {
     #[test]
     fn a_cell_only_an_importer_holds_outlives_its_exporter() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
-        let exported = s.string(&mut h, "an imported cell, its exporter dropped");
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
+        let exported = s.string(&h, "an imported cell, its exporter dropped");
         drop(h);
 
         let importer = Rc::new(Environment::with_heap(&heap));

@@ -1041,11 +1041,11 @@ impl ExecutionState {
         // build's check below refuses, as it refuses any word not a live
         // descriptor. The loop dispatches only with a frame on the stack.
         let desc = self.stack.top_code_word();
-        // SAFETY: an unguarded borrow, refused if the heap is borrowed
-        // mutably now, and dropped before anything can borrow it mutably:
-        // the parts are read out here, before the instruction runs. Saves
-        // the guard's count on every switch of code.
-        let heap = unsafe { heap.try_borrow_unguarded() }.expect("heap borrowed mutably");
+        // SAFETY: the parts are read out here, before the instruction runs,
+        // and so before the machine's next safe point, where alone a
+        // collection takes the heap whole. Saves the guard's count on every
+        // switch of code.
+        let heap = unsafe { heap.reach() };
         // SAFETY: the top frame's code word is a live descriptor, which the
         // frame roots, and whose unit the frame keeps in use, so not
         // released (`CodeRef`'s comment). A debug build checks it.

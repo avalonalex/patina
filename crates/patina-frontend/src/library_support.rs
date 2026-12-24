@@ -720,7 +720,7 @@ mod tests {
     fn hoisted(source: &str, bindings: &[&str], fixnum: Option<&str>) -> Option<Vec<String>> {
         let heap = patina_core::new_shared_heap();
         let env = Environment::with_heap(&heap);
-        let marker = heap.borrow_mut().core_syntax(CoreForm::Import);
+        let marker = heap.borrow().core_syntax(CoreForm::Import);
         for name in bindings {
             env.define(&heap, *name, marker);
         }

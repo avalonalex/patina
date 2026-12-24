@@ -573,7 +573,7 @@ impl Heap {
     /// names no entry any more, so whichever of the two comes first takes
     /// the body, and the other finds nothing to take. The body at `body` is
     /// alive while its entry holds it, so no other body is at that address.
-    pub fn release_vm_code(&mut self, desc: TaggedValue, body: *const ()) -> Option<ReleasedCode> {
+    pub fn release_vm_code(&self, desc: TaggedValue, body: *const ()) -> Option<ReleasedCode> {
         let (start, id) = self.code_entry(desc)?;
         // SAFETY: `code_entry` found a descriptor at it.
         if !std::ptr::addr_eq(unsafe { Self::code_pointer(start, BODY) }, body) {

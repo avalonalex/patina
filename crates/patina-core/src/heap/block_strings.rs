@@ -33,7 +33,6 @@ use super::layouts::Str;
 use super::{GC_CHECK, Heap, add};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, UnitSlot, Word};
-use std::cell::Ref;
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -196,25 +195,25 @@ impl std::fmt::Debug for StringChars<'_> {
 /// context, and reads each character as it is asked for, as [`StringChars`]
 /// does.
 pub struct Chars<'c> {
-    units: Ref<'c, [UnitSlot<u32>]>,
+    units: &'c [UnitSlot<u32>],
 }
 
 impl<'c> Chars<'c> {
-    /// The characters of `string`, a word of the heap `heap` borrows. Panics
+    /// The characters of `string`, a word of `heap`. Panics
     /// if it is no string.
     #[inline]
     #[track_caller]
-    pub(super) fn new(heap: Ref<'c, Heap>, string: TaggedValue) -> Self {
+    pub(super) fn new(heap: &'c Heap, string: TaggedValue) -> Self {
         assert!(string.is_string(), "the characters of a non-string");
         Self {
-            units: Ref::map(heap, |heap| heap.string_chars(string).units),
+            units: heap.string_chars(string).units,
         }
     }
 
     /// The characters, as the heap's own view of them, which compares.
     #[inline]
     pub fn view(&self) -> StringChars<'_> {
-        StringChars { units: &self.units }
+        StringChars { units: self.units }
     }
 
     /// How many characters there are.

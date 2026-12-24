@@ -258,7 +258,7 @@ impl VmBackend {
         // covers every shape that reaches a `cond-expand` — a program, `eval`,
         // a library body, a `.sld` declaration, a quasiquote — because a
         // missed one does not error, it silently takes the `else` branch.
-        heap.borrow_mut().add_feature("patina-vm");
+        heap.borrow().add_feature("patina-vm");
         // The interpreter's file system, on its instance too (#704), for the
         // code that reaches it through a `Cx`.
         heap.borrow().instance().set_fs(fs.clone());

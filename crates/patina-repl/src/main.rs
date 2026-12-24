@@ -212,7 +212,7 @@ fn prepare_backend<B: Backend + LibraryPaths>(
     if let Some(filename) = script {
         backend
             .heap()
-            .borrow_mut()
+            .borrow()
             .set_command_line(filename.to_owned(), opts.script_args.clone());
     }
     // Prepend in reverse so the first -I listed is searched first.

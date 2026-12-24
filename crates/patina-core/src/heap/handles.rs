@@ -568,7 +568,7 @@ mod tests {
     fn handle_table_fields() {
         let shared = new_shared_heap();
         let mut heap = shared.borrow_mut();
-        let mut s = Sentinels::new(&mut heap);
+        let mut s = Sentinels::new(&heap);
         let h = &mut *heap;
         let value = s.pair(h, "HandleTable.entries.list[0]: Entry::Value");
         let bound = s.vector(h, "HandleTable.entries.list[2]: Entry::Environment");

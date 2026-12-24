@@ -46,7 +46,6 @@ use crate::tagged_value::TaggedValue;
 use crate::value::Value;
 use crate::value_slot::ValueSlot;
 use patina_gc::{Address, GC_POISON, HeapSlot, Word};
-use std::cell::Ref;
 use std::marker::PhantomData;
 use std::ops::Range;
 
@@ -258,38 +257,35 @@ impl<'h> VectorElements<'h> {
 /// the context, and reads each element by value as it is asked for, as
 /// [`VectorElements`] does.
 pub struct Elements<'c, 'gc> {
-    slots: Ref<'c, [HeapSlot]>,
+    slots: &'c [HeapSlot],
     /// Invariant in `'gc`, as [`Cx`](crate::Cx)'s brand is.
     brand: PhantomData<fn(&'gc ()) -> &'gc ()>,
 }
 
 impl<'c, 'gc> Elements<'c, 'gc> {
     /// The values of the `values` object `object`, or `None` if it is none.
-    pub(super) fn of_values(heap: Ref<'c, Heap>, object: Value<'gc>) -> Option<Self> {
-        let slots = Ref::filter_map(heap, |heap| {
-            heap.get_values(object.tagged()).map(|values| values.slots)
-        });
+    pub(super) fn of_values(heap: &'c Heap, object: Value<'gc>) -> Option<Self> {
         Some(Self {
-            slots: slots.ok()?,
+            slots: heap.get_values(object.tagged())?.slots,
             brand: PhantomData,
         })
     }
 
-    /// The elements of `vector`, a value of the context whose heap `heap`
-    /// borrows. Panics if it is no vector.
+    /// The elements of `vector`, a value of the context over `heap`. Panics
+    /// if it is no vector.
     #[inline]
     #[track_caller]
-    pub(super) fn new(heap: Ref<'c, Heap>, vector: Value<'gc>) -> Self {
+    pub(super) fn new(heap: &'c Heap, vector: Value<'gc>) -> Self {
         assert!(vector.is_vector(), "the elements of a non-vector");
         Self {
-            slots: Ref::map(heap, |heap| heap.vector_elements(vector.tagged()).slots),
+            slots: heap.vector_elements(vector.tagged()).slots,
             brand: PhantomData,
         }
     }
 
     #[inline]
     fn elements(&self) -> VectorElements<'_> {
-        VectorElements { slots: &self.slots }
+        VectorElements { slots: self.slots }
     }
 
     /// `word`, one of the elements, as a value.

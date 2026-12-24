@@ -318,7 +318,7 @@ impl<'gc> Compiler<'gc> {
         if items.len() != 2 || tail.is_some() {
             return depth;
         }
-        match cx.get_symbol_or_identifier_name(items[0]).as_deref() {
+        match cx.get_symbol_or_identifier_name(items[0]) {
             Some("quasiquote") => depth + 1,
             Some("unquote") | Some("unquote-splicing") => depth.saturating_sub(1),
             _ => depth,

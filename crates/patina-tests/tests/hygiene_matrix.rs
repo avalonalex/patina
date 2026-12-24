@@ -2212,7 +2212,7 @@ fn a_relink_target_with_no_record() -> String {
     let heap = interp.backend().heap().clone();
     let outer = Rc::new(Environment::with_parent(interp.global_env()));
     let inner = Rc::new(Environment::with_parent(Rc::clone(&outer)));
-    let symbol = |name: &str| heap.borrow_mut().intern_symbol(name);
+    let symbol = |name: &str| heap.borrow().intern_symbol(name);
     outer.define(&heap, "x", symbol("outer"));
     inner.define(&heap, "x", symbol("inner"));
     let held_outer = heap.borrow().hold_environment(Rc::clone(&outer));

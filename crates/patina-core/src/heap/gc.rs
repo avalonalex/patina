@@ -499,6 +499,31 @@ impl GcDriver {
     ) -> R {
         super::cx::enter(&self.heap, &self.mutator, instance, f)
     }
+
+    /// The driver's heap whole, for a collection: the one way there is to a
+    /// `&mut Heap` but a teardown's (5e.2, #1057).
+    ///
+    /// # Panics
+    ///
+    /// If a [`HeapCell::borrow`](super::HeapCell::borrow) is alive, or a
+    /// [`NoGcScope`] is open, which the callers ask about first.
+    #[track_caller]
+    fn heap_whole(&mut self) -> super::cell::HeapMut<'_> {
+        assert_eq!(
+            self.mutator.no_gc_depth(),
+            0,
+            "a collection beneath a `NoGcScope`"
+        );
+        // SAFETY: a reference that nothing counts is a context's, or a
+        // machine's own between its safe points, of which this is one. No
+        // context is alive: one the driver made borrows the driver, which
+        // this borrows; one made beneath a `NoGcScope` ends before the scope
+        // does, and none is open; and a machine's call of a primitive ends
+        // before the machine's next safe point (`cx::enter_call`'s
+        // contract). None is made while this lives: each of those borrows
+        // the heap first, or takes the driver.
+        unsafe { self.heap.exclusive() }
+    }
 }
 
 impl Drop for GcDriver {
@@ -537,7 +562,7 @@ impl NoGcScope {
         let site = std::panic::Location::caller();
         let mutator = Pin::clone(heap.borrow().mutator());
         if mutator.enter_no_gc() == 0 {
-            heap.borrow_mut().open_deferral_window(site);
+            heap.borrow().open_deferral_window(site);
         }
         Self {
             heap: heap.clone(),
@@ -614,7 +639,7 @@ impl NoGcScope {
 impl Drop for NoGcScope {
     fn drop(&mut self) {
         if self.mutator.exit_no_gc() == 0 {
-            self.heap.borrow_mut().close_deferral_window();
+            self.heap.borrow().close_deferral_window();
         }
     }
 }
@@ -1164,12 +1189,12 @@ impl GcController {
     /// the sweep's L and threshold until the next collection, whose record
     /// closes its own.
     pub fn finish_collection(gc: &RefCell<Self>, heap: &SharedHeap, after: std::time::Duration) {
-        gc.borrow_mut().finish(&mut heap.borrow_mut(), after);
+        gc.borrow_mut().finish(&heap.borrow(), after);
     }
 
     /// [`GcController::finish_collection`], with the controller and the
     /// heap in hand.
-    fn finish(&mut self, heap: &mut Heap, after: std::time::Duration) {
+    fn finish(&mut self, heap: &Heap, after: std::time::Duration) {
         if heap.settle_live_bytes() {
             self.collector.live_bytes_after_last = heap.live_bytes();
             heap.set_gc_threshold(self.current_threshold());
@@ -1267,7 +1292,7 @@ impl GcController {
         }
         let mut collected = false;
         with_roots(&mut |roots| {
-            let mut h = driver.heap.borrow_mut();
+            let mut h = driver.heap_whole();
             // A registered provider that cannot report its roots now, and
             // the collection waits, as when the backend's own are unavailable.
             if !h.root_set().ready() {
@@ -1326,7 +1351,7 @@ impl GcController {
         let mut collected = false;
         if driver.mutator.no_gc_depth() == 0 {
             with_roots(&mut |roots| {
-                let mut h = driver.heap.borrow_mut();
+                let mut h = driver.heap_whole();
                 if !h.root_set().ready() {
                     return;
                 }
@@ -1339,7 +1364,7 @@ impl GcController {
             // open retried finds the dead ports' descriptors closed (#785).
             super::finalize::finalize_after_collection(&driver.heap);
         } else {
-            driver.heap.borrow_mut().defer_collection();
+            driver.heap.borrow().defer_collection();
         }
         collected
     }
@@ -1352,7 +1377,7 @@ impl GcController {
     pub fn post_at_call(heap: &SharedHeap, kind: CollectKind) {
         AssertNoGcCount::of(heap).assert_none_open();
         let CollectKind::Major = kind;
-        heap.borrow_mut().defer_collection();
+        heap.borrow().defer_collection();
     }
 }
 
@@ -1941,7 +1966,7 @@ impl Heap {
         // reads the external bytes again and settles L
         // (`GcController::finish_collection`).
         let external = account.shared.external.get();
-        account.live = live.saturating_add(external);
+        account.live.set(live.saturating_add(external));
         self.allocs_since_gc.set(0);
         self.mutator.collected();
         self.gc_collections += 1;
@@ -2225,8 +2250,14 @@ impl MajorGc {
 /// build): a build that ships has no way to collect outside `safe_point`.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub fn collect_for_tests(heap: &mut Heap, roots: &[&dyn RootProvider<CoreModel>]) -> GcStats {
-    MajorGc::new().collect(heap, roots)
+pub fn collect_for_tests(
+    heap: &super::HeapCell,
+    roots: &[&dyn RootProvider<CoreModel>],
+) -> GcStats {
+    // SAFETY: no context lives, which a check build asserts, and a test
+    // that hands over the cell holds no other reach into it.
+    let mut heap = unsafe { heap.exclusive() };
+    MajorGc::new().collect(&mut heap, roots)
 }
 
 // ============================================================================
@@ -2248,6 +2279,12 @@ mod tests {
     use crate::procedure::Procedure;
     use std::cell::RefCell;
     use std::mem::size_of;
+
+    /// The record no backend has finished yet, copied out.
+    fn unfinished(heap: &Heap) -> Option<crate::heap::telemetry::CollectionRecord> {
+        heap.telemetry
+            .with(|telemetry| telemetry.unfinished.clone())
+    }
 
     /// `PATINA_GC=null` arms no threshold, so its polls stay on the fast
     /// path: the safe point's drop of a posted collection is what makes it
@@ -4053,7 +4090,8 @@ mod tests {
         }
         impl Drop for LeafFirst {
             fn drop(&mut self) {
-                if let Ok(mut heap) = self.heap.try_borrow_mut() {
+                // SAFETY: the test holds no reach into its heap.
+                if let Some(mut heap) = unsafe { self.heap.try_exclusive() } {
                     MajorGc::new().collect(&mut heap, &[&TestRoots::default()]);
                 }
                 crate::heap::finalize::finalize_after_collection(&self.heap);
@@ -4387,7 +4425,7 @@ mod tests {
         let wait = shared.borrow().wait_high_water();
         assert!(wait.bytes >= inside, "{wait:?}");
         assert_eq!(wait.site.map(|s| s.line()), Some(line));
-        controller.finish(&mut shared.borrow_mut(), std::time::Duration::ZERO);
+        controller.finish(&shared.borrow_mut(), std::time::Duration::ZERO);
         assert!(shared.borrow().pause_total() >= shared.borrow().last_pause());
         // A collection at a call waited for nothing.
         controller.collect(&mut shared.borrow_mut(), &[&roots], true);
@@ -4612,7 +4650,7 @@ mod tests {
             heap.bytes_since_gc()
         );
         // The record was completed: the pause counts the backend's time.
-        assert!(heap.telemetry.unfinished.is_none());
+        assert!(unfinished(&heap).is_none());
         assert!(heap.last_pause() >= std::time::Duration::from_millis(5));
     }
 
@@ -4622,8 +4660,8 @@ mod tests {
     #[test]
     fn settling_l_writes_the_unfinished_record() {
         let (shared, _gc, _roots, handle, marked) = collected_and_unfinished(GcMode::On);
-        let mut heap = shared.borrow_mut();
-        let before = heap.telemetry.unfinished.clone().expect("a record");
+        let heap = shared.borrow_mut();
+        let before = unfinished(&heap).expect("a record");
         assert_eq!(
             (before.live, before.external),
             (marked + DEAD + KEPT, DEAD + KEPT)
@@ -4631,7 +4669,7 @@ mod tests {
 
         handle.release(DEAD);
         assert!(heap.settle_live_bytes(), "L moved");
-        let record = heap.telemetry.unfinished.as_ref().expect("a record");
+        let record = unfinished(&heap).expect("a record");
         assert_eq!((record.live, record.external), (marked + KEPT, KEPT));
         assert_eq!(
             (record.number, record.allocated, record.freed),
@@ -4707,7 +4745,7 @@ mod tests {
             marked + DEAD + KEPT
         );
         assert_eq!(handle.held(), DEAD + KEPT);
-        assert!(heap.telemetry.unfinished.is_none(), "the record is closed");
+        assert!(unfinished(&heap).is_none(), "the record is closed");
     }
 
     /// A backend that never finishes a collection is as before the finish
@@ -4731,7 +4769,7 @@ mod tests {
         // The first collection's pause was counted when the second's record
         // took its place.
         assert!(shared.borrow().pause_total() > std::time::Duration::ZERO);
-        let number = |heap: &Heap| heap.telemetry.unfinished.as_ref().map(|r| r.number);
+        let number = |heap: &Heap| unfinished(heap).map(|r| r.number);
         assert_eq!(number(&shared.borrow()), Some(2));
 
         GcController::finish_collection(&gc, &shared, std::time::Duration::ZERO);
@@ -4756,7 +4794,7 @@ mod tests {
         MajorGc::new().collect(&mut shared.borrow_mut(), &[]);
         assert_eq!(shared.borrow().live_bytes(), DEAD + KEPT);
         let threshold = shared.borrow().gc_threshold();
-        let number = |heap: &Heap| heap.telemetry.unfinished.as_ref().map(|r| r.number);
+        let number = |heap: &Heap| unfinished(heap).map(|r| r.number);
         assert_eq!(number(&shared.borrow()), Some(1), "the first's, unfinished");
         assert_eq!(shared.borrow().gc_collections(), 2);
 
@@ -4775,7 +4813,7 @@ mod tests {
             marked + DEAD + KEPT,
             "the controller's own collection's"
         );
-        assert!(heap.telemetry.unfinished.is_none(), "the record is closed");
+        assert!(unfinished(&heap).is_none(), "the record is closed");
     }
 
     /// A teardown sweeps without recording, and leaves the count of
@@ -4791,10 +4829,7 @@ mod tests {
         crate::heap::teardown(&shared);
         {
             let heap = shared.borrow();
-            assert!(
-                heap.telemetry.unfinished.is_none(),
-                "closed by the teardown"
-            );
+            assert!(unfinished(&heap).is_none(), "closed by the teardown");
             assert!(
                 heap.pause_total() > std::time::Duration::ZERO,
                 "and counted"
@@ -4866,7 +4901,7 @@ mod tests {
         assert!(marked >= 1000 * size_of::<TaggedValue>(), "{marked}");
         {
             let heap = shared.borrow();
-            let record = heap.telemetry.unfinished.as_ref().expect("a record");
+            let record = unfinished(&heap).expect("a record");
             assert_eq!(
                 (record.live, record.external),
                 (swept, DEAD + KEPT),
@@ -5944,15 +5979,15 @@ mod tests {
                 |collect| collect(&[&TestRoots::default()]),
             ));
             assert_eq!(text("/at-call").as_deref(), Some("/at-call"));
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             assert_eq!((heap.port_entries(), heap.open_file_ports()), (0, 0));
             // The drain's time is in the record's `after`, and the backend's
             // is added to it.
-            let record = heap.telemetry.unfinished.as_ref().expect("a record");
+            let record = unfinished(&heap).expect("a record");
             let (drain, before) = (record.phases.after, record.phases.total());
             assert!(drain > std::time::Duration::ZERO);
             let backend = std::time::Duration::from_millis(5);
-            gc.borrow_mut().finish(&mut heap, backend);
+            gc.borrow_mut().finish(&heap, backend);
             assert_eq!(heap.last_pause(), before + backend);
         }
 

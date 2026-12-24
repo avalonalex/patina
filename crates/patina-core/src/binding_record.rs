@@ -871,16 +871,16 @@ mod tests {
     #[test]
     fn a_record_keeps_its_cell_and_the_cell_its_value() {
         let mut heap = Heap::new();
-        let mut s = Sentinels::new(&mut heap);
-        let value = s.pair(&mut heap, "a record's cell's value");
+        let mut s = Sentinels::new(&heap);
+        let value = s.pair(&heap, "a record's cell's value");
         let cell = BindingCell::new_own(&heap, value, 2);
         let record = Record::new(&heap, cell);
         collect_only(&mut heap, |visitor| record.trace(visitor));
         s.assert_survived(&heap);
         assert_eq!(record.value(&heap), value);
 
-        let mut s = Sentinels::new(&mut heap);
-        let value = s.vector(&mut heap, "a free cell's value");
+        let mut s = Sentinels::new(&heap);
+        let value = s.vector(&heap, "a free cell's value");
         let free = BindingCell::free(&heap, value);
         collect_only(&mut heap, |visitor| free.trace(visitor));
         s.assert_survived(&heap);

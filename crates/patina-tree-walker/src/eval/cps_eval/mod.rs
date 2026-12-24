@@ -1130,7 +1130,7 @@ mod tests {
         let cps = patina_ir::CpsTransformer::new(&literals).transform_toplevel(&expr);
 
         // The window: transformed, not yet run.
-        collect_for_tests(&mut evaluator.heap.borrow_mut(), &[&evaluator]);
+        collect_for_tests(&evaluator.heap, &[&evaluator]);
 
         let answer = CpsEvaluator::new(&evaluator)
             .eval_in_env_with(
@@ -1191,7 +1191,7 @@ mod tests {
             .expect("expands");
 
         // The window: the step made, not yet the trampoline's.
-        collect_for_tests(&mut evaluator.heap.borrow_mut(), &[&evaluator]);
+        collect_for_tests(&evaluator.heap, &[&evaluator]);
 
         let answer = cps
             .run_trampoline(step, None, types::TrampolineKind::Form)

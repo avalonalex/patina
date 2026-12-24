@@ -4233,8 +4233,8 @@ pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u1
     // but a release build that met a counter-example would silently re-enter
     // nothing and push records nothing pops.
     let (shared, execution) = state.heap_and_execution();
-    let mut guard = shared.borrow_mut();
-    let heap = &mut guard;
+    let guard = shared.borrow();
+    let heap = &guard;
     let dynamic_winds = if empty {
         Extent::EMPTY
     } else {

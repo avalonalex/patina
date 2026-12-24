@@ -157,7 +157,7 @@ impl Evaluator {
         let heap = patina_core::new_shared_heap();
         let global_env = Rc::new(Environment::with_heap(&heap));
         // Counterpart of the VM's, on the same seam — see that comment.
-        heap.borrow_mut().add_feature("patina-tree-walker");
+        heap.borrow().add_feature("patina-tree-walker");
         // The interpreter's file system, on its instance too (#704).
         heap.borrow().instance().set_fs(fs.clone());
 

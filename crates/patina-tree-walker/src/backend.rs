@@ -462,7 +462,7 @@ mod tests {
         let capture = backend.heap().borrow().get_continuation(k);
         let weak = Rc::downgrade(&capture.expect("a capture"));
         eval_str(&backend, "(set! k #f)").unwrap();
-        collect_for_tests(&mut backend.heap().borrow_mut(), &[backend.evaluator()]);
+        collect_for_tests(backend.heap(), &[backend.evaluator()]);
         assert!(
             weak.upgrade().is_some(),
             "the sweep dropped the dead capture's continuation"

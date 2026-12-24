@@ -387,9 +387,9 @@ mod tests {
     fn a_collection_keeps_a_pooled_literal() {
         let heap = new_shared_heap();
         let pool = LiteralPool::new(&heap.borrow());
-        let mut sentinels = Sentinels::new(&mut heap.borrow_mut());
-        let pair = sentinels.pair(&mut heap.borrow_mut(), "a pooled pair");
-        let string = sentinels.string(&mut heap.borrow_mut(), "a pooled string");
+        let mut sentinels = Sentinels::new(&heap.borrow_mut());
+        let pair = sentinels.pair(&heap.borrow_mut(), "a pooled pair");
+        let string = sentinels.string(&heap.borrow_mut(), "a pooled string");
         // SAFETY: both were allocated just now, and nothing has collected.
         let lits = unsafe { [pool.add_word(pair), pool.add_word(string)] };
         collect(&mut heap.borrow_mut());
@@ -407,8 +407,8 @@ mod tests {
     fn a_collection_keeps_a_pooled_links_record() {
         let heap = new_shared_heap();
         let pool = LiteralPool::new(&heap.borrow());
-        let mut sentinels = Sentinels::new(&mut heap.borrow_mut());
-        let value = sentinels.pair(&mut heap.borrow_mut(), "a linked record's cell's value");
+        let mut sentinels = Sentinels::new(&heap.borrow_mut());
+        let value = sentinels.pair(&heap.borrow_mut(), "a linked record's cell's value");
         let record = {
             let ns = std::rc::Rc::new(Environment::with_heap(&heap));
             ns.define(&heap, "x", value);

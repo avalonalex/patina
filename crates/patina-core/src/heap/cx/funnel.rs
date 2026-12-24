@@ -358,7 +358,7 @@ impl<'gc> Cx<'gc> {
     /// Write `v` into `slot`: the funnel. See the [module docs](self).
     #[inline]
     pub fn store<S: Slot<'gc>>(&self, slot: S, v: Value<'gc>) {
-        let written = slot.write(&self.heap.borrow(), v.tagged(), sealed::Token(()));
+        let written = slot.write(self.heap(), v.tagged(), sealed::Token(()));
         if let Err(slot) = written {
             no_such_slot(slot);
         }
@@ -373,7 +373,7 @@ impl<'gc> Cx<'gc> {
         start: usize,
         src: impl ExactSizeIterator<Item = Value<'gc>>,
     ) {
-        let heap = self.heap.borrow();
+        let heap = self.heap();
         if !vector.is_vector() || start + src.len() > heap.vector_len(vector.tagged()) {
             no_such_slot("a vector range of a non-vector, or past its end");
         }
@@ -384,7 +384,7 @@ impl<'gc> Cx<'gc> {
     /// one range entry under a barrier (C4). Panics as
     /// [`Cx::store_range`] does.
     pub fn fill_range(&self, vector: Value<'gc>, start: usize, len: usize, v: Value<'gc>) {
-        let heap = self.heap.borrow();
+        let heap = self.heap();
         if !vector.is_vector() || start + len > heap.vector_len(vector.tagged()) {
             no_such_slot("a vector range of a non-vector, or past its end");
         }

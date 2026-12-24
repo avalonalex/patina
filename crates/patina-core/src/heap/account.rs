@@ -329,7 +329,7 @@ pub(super) struct ByteAccount {
     /// when it was finished included, or when it swept if no backend has
     /// finished it ([`Heap::settle_live_bytes`]). Zero before the first
     /// collection.
-    pub(super) live: usize,
+    pub(super) live: Cell<usize>,
     /// The frame epoch (#991): what a frame's stamp names when it is in the
     /// frame account. Starts at 1 — 0 is never an epoch — and advances at
     /// every sweep, teardown's included, wrapping after `EPOCH_MAX` to 1
@@ -381,7 +381,7 @@ impl ByteAccount {
             }),
             through_last_gc: 0,
             reclaimed: 0,
-            live: 0,
+            live: Cell::new(0),
             frame_epoch: 1,
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             markings: Cell::new(0),
@@ -1011,7 +1011,7 @@ impl Heap {
     /// (`Heap::settle_live_bytes`), or when it swept, for a collection no
     /// backend finished. Zero before the first collection.
     pub fn live_bytes(&self) -> usize {
-        self.account.live
+        self.account.live.get()
     }
 
     /// Settle L for the collection whose record is unfinished, once the
@@ -1047,23 +1047,25 @@ impl Heap {
     /// a teardown, which does not and closes the record instead
     /// (`Heap::teardown`). Settled from that record, L would take an earlier
     /// collection's marked bytes for this sweep's.
-    pub(crate) fn settle_live_bytes(&mut self) -> bool {
-        let Some(record) = self.telemetry.unfinished.as_mut() else {
-            return false;
-        };
-        if record.number != self.gc_collections {
-            return false;
-        }
-        let external = self.account.shared.external.get();
-        if external == record.external {
-            return false;
-        }
-        let marked = record.live.saturating_sub(record.external);
-        let live = marked.saturating_add(external);
-        record.live = live;
-        record.external = external;
-        self.account.live = live;
-        true
+    pub(crate) fn settle_live_bytes(&self) -> bool {
+        self.telemetry.with_mut(|telemetry| {
+            let Some(record) = telemetry.unfinished.as_mut() else {
+                return false;
+            };
+            if record.number != self.gc_collections {
+                return false;
+            }
+            let external = self.account.shared.external.get();
+            if external == record.external {
+                return false;
+            }
+            let marked = record.live.saturating_sub(record.external);
+            let live = marked.saturating_add(external);
+            record.live = live;
+            record.external = external;
+            self.account.live.set(live);
+            true
+        })
     }
 
     /// Every byte charged since the heap was made: each allocation's slot and

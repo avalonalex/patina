@@ -152,7 +152,7 @@ pub use heap::gc::{
     RootSet, RootToken, SlotVisitor,
 };
 pub use heap::{
-    CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, SharedHeap, SpineEnd, TreeWalks,
+    CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, HeapRef, SharedHeap, SpineEnd, TreeWalks,
     VmCodeParts, WeakHeap, WeakRoots,
     attrs::{AllocAttrs, BarrierCall, BarrierKind, GcAttrs, PollKind, Publication, WatermarkKind},
     config::HeapConfig,

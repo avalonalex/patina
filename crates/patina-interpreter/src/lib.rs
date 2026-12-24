@@ -530,7 +530,7 @@ impl<B: Backend> Interpreter<B> {
         let arguments = arguments.into_iter().collect();
         self.backend
             .heap()
-            .borrow_mut()
+            .borrow()
             .set_command_line(program_name, arguments);
     }
 

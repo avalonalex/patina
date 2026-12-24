@@ -139,8 +139,7 @@ pub fn list_to_vec_with_tail<'gc>(
 ///
 /// Returns None for non-identifier values.
 pub fn get_identifier_name_tagged<'gc>(tv: Value<'gc>, cx: &Cx<'gc>) -> Option<Rc<str>> {
-    cx.get_symbol_or_identifier_name(tv)
-        .map(|name| Rc::from(&*name))
+    cx.get_symbol_or_identifier_name(tv).map(Rc::from)
 }
 
 /// Check if a TaggedValue is a pair (list node)

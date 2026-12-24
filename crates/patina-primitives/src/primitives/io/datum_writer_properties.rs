@@ -31,7 +31,7 @@ enum Number {
     Real(f64),
 }
 
-fn integer(heap: &mut Heap, value: BigInt) -> TaggedValue {
+fn integer(heap: &Heap, value: BigInt) -> TaggedValue {
     match value.to_i64().filter(|&n| TaggedValue::fits_fixnum(n)) {
         Some(n) => TaggedValue::fixnum(n),
         None => heap.alloc_bigint(value),
@@ -39,7 +39,7 @@ fn integer(heap: &mut Heap, value: BigInt) -> TaggedValue {
 }
 
 impl Number {
-    fn allocate(&self, heap: &mut Heap) -> TaggedValue {
+    fn allocate(&self, heap: &Heap) -> TaggedValue {
         match *self {
             Self::Integer(n) => integer(heap, BigInt::from(n)),
             Self::Rational(n, d) => {
@@ -102,7 +102,7 @@ enum Datum {
 }
 
 impl Datum {
-    fn allocate(&self, heap: &mut Heap) -> TaggedValue {
+    fn allocate(&self, heap: &Heap) -> TaggedValue {
         match self {
             Self::Null => TaggedValue::NULL,
             Self::Bool(b) => TaggedValue::boolean(*b),
@@ -206,7 +206,7 @@ proptest! {
     #[test]
     fn generated_data_round_trips(datum in data(), chunks in prop::collection::vec(any::<u8>(), 0..16)) {
         let heap = new_shared_heap();
-        let value = datum.allocate(&mut heap.borrow_mut());
+        let value = datum.allocate(&heap.borrow());
         for writer in [format_write_tagged, format_write_simple_tagged, format_write_shared_tagged] {
             let text = writer(value, &heap);
             read_back(value, &text, &heap);

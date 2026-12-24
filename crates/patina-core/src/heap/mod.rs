@@ -44,6 +44,7 @@ mod block_strings;
 mod block_units;
 mod block_values;
 mod block_vectors;
+mod cell;
 pub use block_bytevectors::bytevector_bytes;
 pub use block_continuations::vm_continuation_bytes;
 use block_numbers::HeapNumber;
@@ -113,6 +114,7 @@ pub use account::{
     ExternalAccounter, ExternalBytes, FILE_PORT_BYTES, GcThreshold, PAIR_SLOT_BYTES,
     descriptor_limit, descriptor_pressure_threshold,
 };
+pub use cell::{HeapCell, HeapRef};
 pub use check::CheckCell;
 pub(crate) use code_store::CodeStore;
 pub use code_store::DeadCode;
@@ -128,7 +130,7 @@ pub use port_table::PortId;
 pub use port_table::registered_port_tables;
 pub(crate) use port_table::{PortTable, open_output_files};
 use scope_sets::{ScopeSetId, ScopeSetTable};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::pin::Pin;
 use std::rc::Rc;
 use table::HeapTable;
@@ -143,11 +145,10 @@ use table::HeapTable;
 /// **In the embedding API's promise as a name** (#831, `docs/README.md`,
 /// "Changing the embedding API"): `SharedHeap` and [`new_shared_heap`] are
 /// inside, so a signature that names them changes only by #601's convention.
-/// What the handle holds is not promised: it is a type of its own since
-/// 5a.0.6 (#1053), so that stage 5e can change its inside, and what its
-/// `borrow()` reaches, [`Heap`]'s methods, are the raw layer, as
-/// [`HeapCell`] and [`WeakHeap`] are. Stage 5e deletes the `RefCell`
-/// (`PRD/GC_PRD.md` §19).
+/// What the handle holds is not promised: its `borrow()`, and what that
+/// reaches, [`Heap`]'s methods, are the raw layer, as [`HeapCell`] and
+/// [`WeakHeap`] are. The handle owns the heap (T2-13a (a) on #1053), which
+/// was behind a `RefCell` until 5e.2 (#1057; `heap/cell.rs`).
 #[derive(Clone)]
 pub struct SharedHeap(Rc<HeapCell>);
 
@@ -168,12 +169,6 @@ impl std::fmt::Debug for SharedHeap {
     }
 }
 
-impl std::fmt::Debug for HeapCell {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("HeapCell")
-    }
-}
-
 impl SharedHeap {
     /// A handle that does not keep the heap alive: for an observer of the
     /// heap's teardown. Raw, as [`WeakHeap`] is.
@@ -188,54 +183,6 @@ impl SharedHeap {
 #[inline(always)]
 fn add<T: Copy + std::ops::Add<Output = T>>(counter: &Cell<T>, n: T) {
     counter.set(counter.get() + n);
-}
-
-/// The cell a [`SharedHeap`] points to: the heap behind today's dynamic
-/// borrow check, with a `RefCell`'s `borrow` and `borrow_mut` and no other
-/// way in (5a.0.6, #1053). A function that borrows the heap for a call
-/// takes `&HeapCell`, to which a `&SharedHeap` coerces. Raw: outside the
-/// embedding API's promise.
-#[repr(transparent)]
-pub struct HeapCell(RefCell<Heap>);
-
-impl HeapCell {
-    /// [`RefCell::borrow`].
-    #[inline(always)]
-    #[track_caller]
-    pub fn borrow(&self) -> std::cell::Ref<'_, Heap> {
-        self.0.borrow()
-    }
-
-    /// [`RefCell::borrow_mut`].
-    #[inline(always)]
-    #[track_caller]
-    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, Heap> {
-        self.0.borrow_mut()
-    }
-
-    /// [`RefCell::try_borrow`].
-    #[inline(always)]
-    pub fn try_borrow(&self) -> Result<std::cell::Ref<'_, Heap>, std::cell::BorrowError> {
-        self.0.try_borrow()
-    }
-
-    /// [`RefCell::try_borrow_mut`].
-    #[inline(always)]
-    pub fn try_borrow_mut(&self) -> Result<std::cell::RefMut<'_, Heap>, std::cell::BorrowMutError> {
-        self.0.try_borrow_mut()
-    }
-
-    /// [`RefCell::try_borrow_unguarded`].
-    ///
-    /// # Safety
-    ///
-    /// As `RefCell::try_borrow_unguarded`: the heap must not be borrowed
-    /// mutably while the reference this answers is alive.
-    #[inline(always)]
-    pub unsafe fn try_borrow_unguarded(&self) -> Result<&Heap, std::cell::BorrowError> {
-        // SAFETY: the caller's contract is `RefCell::try_borrow_unguarded`'s.
-        unsafe { self.0.try_borrow_unguarded() }
-    }
 }
 
 /// A [`SharedHeap`] that does not keep the heap alive
@@ -339,7 +286,7 @@ fn stored_a_retired_register(into: &str) -> ! {
 /// Create a new shared heap, inside the embedding API's promise as
 /// [`SharedHeap`] is (#831).
 pub fn new_shared_heap() -> SharedHeap {
-    SharedHeap(Rc::new(HeapCell(RefCell::new(Heap::new()))))
+    SharedHeap(Rc::new(HeapCell::new(Heap::new())))
 }
 
 // ============================================================================
@@ -630,7 +577,7 @@ pub struct Heap {
 
     /// What each collection cost and why it ran, the pause and MMU
     /// figures, and K16's high-water marks (`heap/telemetry.rs`, #648).
-    telemetry: telemetry::Telemetry,
+    telemetry: HeapTable<telemetry::Telemetry>,
 
     /// The values and environments hosts keep across evaluations, each
     /// rooted until its handle is dropped, and the environments hosts hold by
@@ -680,7 +627,7 @@ pub struct Heap {
     ///
     /// [`GcController::safe_point`]: crate::GcController::safe_point
     #[cfg(feature = "test-support")]
-    skip_safe_points: bool,
+    skip_safe_points: Cell<bool>,
     /// This heap's part of the GC census (#651): counted among the
     /// process's heaps, and measured when it is the first.
     #[cfg(feature = "gc-census")]
@@ -772,13 +719,13 @@ impl Heap {
 
     /// Configure `(command-line)`, keeping its required program-name element
     /// separate so even a program with no arguments has a nonempty list.
-    pub fn set_command_line(&mut self, program_name: String, arguments: Vec<String>) {
+    pub fn set_command_line(&self, program_name: String, arguments: Vec<String>) {
         self.instance.set_command_line(program_name, arguments);
     }
 
     /// Install the runtime's non-loading library query before bootstrap.
     pub fn set_library_availability(
-        &mut self,
+        &self,
         availability: Rc<dyn crate::features::LibraryAvailability>,
     ) {
         self.instance.set_library_availability(availability);
@@ -801,7 +748,7 @@ impl Heap {
     /// the library parser, and the `features` primitive) read it through this
     /// rather than [`Heap::features`], which is what makes
     /// [`Heap::add_feature`]'s construction-only rule enforceable.
-    pub fn features_and_close(&mut self) -> std::cell::Ref<'_, crate::features::FeatureRegistry> {
+    pub fn features_and_close(&self) -> std::cell::Ref<'_, crate::features::FeatureRegistry> {
         self.instance.features_and_close()
     }
 
@@ -820,7 +767,7 @@ impl Heap {
     /// describe different implementations ([`Instance::add_feature`]).
     ///
     /// [`Instance::add_feature`]: crate::instance::Instance::add_feature
-    pub fn add_feature(&mut self, name: &str) {
+    pub fn add_feature(&self, name: &str) {
         self.instance.add_feature(name);
     }
 
@@ -887,7 +834,7 @@ impl Heap {
             account,
             gc_threshold: Cell::new(GcThreshold::NEVER),
             mutator,
-            telemetry,
+            telemetry: HeapTable::new(telemetry),
             handles,
             open_assert_no_gc: Rc::new(Cell::new(0)),
             gc_collections: 0,
@@ -897,7 +844,7 @@ impl Heap {
             gc_deferred_collections: Cell::new(0),
             descriptor_collections: Cell::new(0),
             #[cfg(feature = "test-support")]
-            skip_safe_points: false,
+            skip_safe_points: Cell::new(false),
             #[cfg(feature = "gc-census")]
             census: crate::census::imp::HeapCensus::new(),
             reservation_range,
@@ -1127,7 +1074,7 @@ impl Heap {
     /// ([`Environment::heap_id`](crate::environment::Environment::heap_id)).
     #[inline]
     pub fn id(&self) -> u64 {
-        self.telemetry.heap_id
+        self.telemetry.with(|telemetry| telemetry.heap_id)
     }
 
     // =========================================================================
@@ -1343,14 +1290,14 @@ impl Heap {
     /// `test-support`.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
-    pub fn set_skip_safe_points(&mut self, skip: bool) {
-        self.skip_safe_points = skip;
+    pub fn set_skip_safe_points(&self, skip: bool) {
+        self.skip_safe_points.set(skip);
     }
 
     /// Whether the test switch is on.
     #[cfg(feature = "test-support")]
     pub(crate) fn skips_safe_points(&self) -> bool {
-        self.skip_safe_points
+        self.skip_safe_points.get()
     }
 
     // =========================================================================

@@ -336,7 +336,7 @@ fn not_queued(id: PortId) -> ! {
 pub(crate) fn finalize_after_collection(heap: &SharedHeap) {
     let started = Instant::now();
     run_finalizers(heap);
-    heap.borrow_mut().note_finalized(started.elapsed());
+    heap.borrow().note_finalized(started.elapsed());
 }
 
 /// Free every slot of `heap` and finalize every entry, as its owner does
@@ -344,10 +344,25 @@ pub(crate) fn finalize_after_collection(heap: &SharedHeap) {
 /// under the borrow, which teardown's sweep needs, and finalized once the
 /// borrow is released, so that a file port's writer flushes with no heap
 /// borrow open. A heap someone still holds a borrow of is left as it is,
-/// leaking rather than freeing what the borrow may read. A second teardown
-/// frees and finalizes nothing.
+/// leaking rather than freeing what the borrow may read, and so is one a
+/// context may be alive over: while a [`NoGcScope`](crate::NoGcScope) is
+/// open or the driver is out. A second teardown frees and finalizes nothing.
 pub fn teardown(heap: &SharedHeap) {
-    let Ok(mut torn) = heap.try_borrow_mut() else {
+    let context_free = {
+        let Some(heap) = heap.try_borrow() else {
+            return;
+        };
+        heap.mutator().no_gc_depth() == 0 && !heap.mutator().driver_out()
+    };
+    if !context_free {
+        return;
+    }
+    // SAFETY: a reference that nothing counts is a context's or a machine's.
+    // No context is alive: each is made by the driver, which is in, or
+    // beneath a `NoGcScope`, and none is open, or by a machine for a call
+    // that does not tear the heap down (`cx::enter_call`'s contract), as a
+    // machine does not between its own safe points.
+    let Some(mut torn) = (unsafe { heap.try_exclusive() }) else {
         return;
     };
     torn.teardown();
