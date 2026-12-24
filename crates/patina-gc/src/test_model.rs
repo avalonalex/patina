@@ -314,7 +314,7 @@ mod tests {
             assert_eq!(table.kind(kind.id), kind);
         }
         // Every heap tag but the symbol's is in use: the procedure's since
-        // 5c.4, and the record's, until 5d, read as `1111` by the header
+        // 5c.4, and the record's old tag read as `1111` by the header
         // alias until 5f (5c.3). Asked of the tag alone: `kind_of` with a
         // code answers `None` for a kind on another tag too.
         assert_eq!(table.dispatch(Tag::new(0b1101)), TagDispatch::Unused);
