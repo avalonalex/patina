@@ -158,6 +158,18 @@
   (let ((env (start)))
     (list (outcome (declare! env big)) (environment-ref env 'big))))
 
+;; The same by functions, in a constructor.  To type it is quick, but what comes out
+;; when it is computed doubles, and the kernel looks through that for the type T.
+(define field
+  (let loop ((i 0) (arg 'Nat))
+    (if (= i 60)
+        `(-> ,arg T)
+        (let ((x (string->symbol (string-append "x" (number->string i)))))
+          `((fun ((,x Type)) ,(loop (+ i 1) `(-> ,x ,x))) ,arg)))))
+(test-equal "a constructor's field that doubles 60 times" (list gave-up #f)
+  (let ((env (start)))
+    (list (outcome (declare! env `(inductive T () 0 Type (T.mk (-> ,field T))))) (environment-ref env 'T))))
+
 ;; 26 parameters, each 0 or not: 2^26 cases.
 (define letters '(a b c d e f g h i j k l m n o p q r s t u v w x y z))
 (define (maximum names)

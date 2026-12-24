@@ -1,6 +1,5 @@
 ;; The checker of `(patina proof)`: declarations it must accept and declarations it
-;; must refuse, written out in full, with nothing left to guess.  What needs
-;; quotients comes with #1223.
+;; must refuse, written out in full, with nothing left to guess.
 ;;
 ;; A kernel can go wrong in two ways.  It can refuse what is right, which somebody
 ;; notices sooner or later.  Or it can accept what is wrong, which nobody notices.
@@ -16,7 +15,7 @@
   (guard (e ((error-object? e) (error-object-message e)))
     (run-core env d)
     'accepted))
-(define (name-of d) (if (symbol? (cadr d)) (symbol->string (cadr d)) (cadr d)))
+(define (name-of d) (symbol->string (if (null? (cdr d)) (car d) (cadr d))))   ; (quotient) has none
 
 (test-begin "proof check")
 
@@ -195,6 +194,30 @@
   (fun ((p Prop) (h p) (k p)) ((@ Eq.refl 0) p h)))
 (theorem eta () (forall ((f (-> Nat Nat))) ((@ Eq 1) (-> Nat Nat) f (fun ((x Nat)) (f x))))
   (fun ((f (-> Nat Nat))) ((@ Eq.refl 1) (-> Nat Nat) f)))
+(quotient)
+(axiom Quot.sound (u) (forall ((A (Sort u)) (r (-> A A Prop)) (a A) (b A))
+   (-> (r a b) ((@ Eq (max 1 u)) ((@ Quot u) A r) ((@ Quot.mk u) A r a) ((@ Quot.mk u) A r b)))))
+(theorem lift-mk (u v) (forall ((A (Sort u)) (r (-> A A Prop)) (B (Sort v)) (f (-> A B))
+      (h (forall ((a A) (b A)) (-> (r a b) ((@ Eq v) B (f a) (f b))))) (a A))
+    ((@ Eq v) B ((@ Quot.lift u v) A r B f h ((@ Quot.mk u) A r a)) (f a)))
+  (fun ((A (Sort u)) (r (-> A A Prop)) (B (Sort v)) (f (-> A B))
+        (h (forall ((a A) (b A)) (-> (r a b) ((@ Eq v) B (f a) (f b))))) (a A))
+    ((@ Eq.refl v) B (f a))))
+;; Function extensionality follows from quotients.
+(theorem funext (u v) (forall ((A (Sort u)) (B (Sort v)) (f (-> A B)) (g (-> A B)))
+    (-> (forall ((x A)) ((@ Eq v) B (f x) (g x))) ((@ Eq (imax u v)) (-> A B) f g)))
+  (fun ((A (Sort u)) (B (Sort v)) (f (-> A B)) (g (-> A B)) (h (forall ((x A)) ((@ Eq v) B (f x) (g x)))))
+    ((@ congrArg (max 1 (imax u v)) (imax u v))
+      ((@ Quot (imax u v)) (-> A B) (fun ((f (-> A B)) (g (-> A B))) (forall ((x A)) ((@ Eq v) B (f x) (g x)))))
+      (-> A B)
+      (fun ((q ((@ Quot (imax u v)) (-> A B) (fun ((f (-> A B)) (g (-> A B))) (forall ((x A)) ((@ Eq v) B (f x) (g x)))))) (x A))
+        ((@ Quot.lift (imax u v) v) (-> A B)
+          (fun ((f (-> A B)) (g (-> A B))) (forall ((x A)) ((@ Eq v) B (f x) (g x))))
+          B (fun ((f (-> A B))) (f x))
+          (fun ((f (-> A B)) (g (-> A B)) (h (forall ((x A)) ((@ Eq v) B (f x) (g x))))) (h x)) q))
+      ((@ Quot.mk (imax u v)) (-> A B) (fun ((f (-> A B)) (g (-> A B))) (forall ((x A)) ((@ Eq v) B (f x) (g x)))) f)
+      ((@ Quot.mk (imax u v)) (-> A B) (fun ((f (-> A B)) (g (-> A B))) (forall ((x A)) ((@ Eq v) B (f x) (g x)))) g)
+      ((@ Quot.sound (imax u v)) (-> A B) (fun ((f (-> A B)) (g (-> A B))) (forall ((x A)) ((@ Eq v) B (f x) (g x)))) f g h))))
 ;;;; The corners of equality and of inductive types
 (inductive bool () 0 Type (ff bool) (tt bool))
 ;; Universe laws.
@@ -265,8 +288,17 @@
            (fun ((y Nat) (h (step y (Nat.succ k))))
               ((@ Eq.rec 0 1) Nat k (fun ((x Nat) (e ((@ Eq 1) Nat k x))) ((@ Acc 1) Nat step x)) ih y (succ-inj k y h)))))
       n)))
+;; Quotients: lift and induction.
 (def parity () (-> Nat bool) (fun ((n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) bool) ff (fun ((k Nat) (b bool)) ((@ bool.rec 1) (fun ((x bool)) bool) tt ff b)) n)))
 (def same-parity () (-> Nat Nat Prop) (fun ((a Nat) (b Nat)) ((@ Eq 1) bool (parity a) (parity b))))
+(def z2 () Type ((@ Quot 1) Nat same-parity))
+(def z2-parity () (-> z2 bool) ((@ Quot.lift 1 1) Nat same-parity bool parity (fun ((a Nat) (b Nat) (h (same-parity a b))) h)))
+(theorem z2-3 () ((@ Eq 1) bool (z2-parity ((@ Quot.mk 1) Nat same-parity 3)) tt) ((@ Eq.refl 1) bool tt))
+(theorem z2-1-3 () ((@ Eq 1) z2 ((@ Quot.mk 1) Nat same-parity 1) ((@ Quot.mk 1) Nat same-parity 3))
+  ((@ Quot.sound 1) Nat same-parity 1 3 ((@ Eq.refl 1) bool tt)))
+(theorem z2-ind () (forall ((q z2)) ((@ Eq 1) bool (z2-parity q) (z2-parity q)))
+  (fun ((q z2)) ((@ Quot.ind 1) Nat same-parity (fun ((q z2)) ((@ Eq 1) bool (z2-parity q) (z2-parity q)))
+     (fun ((a Nat)) ((@ Eq.refl 1) bool (parity a))) q)))
 ;; Infinitely branching trees: the recursive field is a function.
 (inductive ord () 0 Type (ozero ord) (osucc (-> ord ord)) (olim (-> (-> Nat ord) ord)))
 (def oadd () (-> ord ord ord)
@@ -406,6 +438,12 @@
 (def unit-1 () (@ punit 1) (@ punit.unit 1))
 (theorem unit-1-computes () ((@ Eq 1) Nat ((@ punit.rec 1 1) (fun ((x (@ punit 1))) Nat) 3 unit-1) 3)
   ((@ Eq.refl 1) Nat 3))
+;; A lift that still waits for its last argument.
+(theorem lift-waits ()
+  ((@ Eq 1) (-> z2 bool)
+    ((@ Quot.lift 1 1) Nat same-parity bool parity (fun ((a Nat) (b Nat) (h (same-parity a b))) h))
+    (fun ((q z2)) (z2-parity q)))
+  ((@ Eq.refl 1) (-> z2 bool) z2-parity))
 ;; A let to the left of an arrow in a field.
 (inductive let-domain () 0 Type (ld.leaf let-domain)
   (ld.node (-> (-> (let ((X Type Nat)) X) let-domain) let-domain)))
@@ -420,6 +458,8 @@
 (theorem K-hidden () (forall ((h (Equal 0 0)))          ; is h a proof of an equation?
                        ((@ Eq 1) Nat ((@ Eq.rec 1 1) Nat 0 (fun ((b Nat) (e ((@ Eq 1) Nat 0 b))) Nat) 3 0 h) 3))
   (fun ((h (Equal 0 0))) ((@ Eq.refl 1) Nat 3)))
+(def class-of-3 () z2 ((@ Quot.mk 1) Nat same-parity 3))
+(theorem lift-hidden () ((@ Eq 1) bool (z2-parity class-of-3) tt) ((@ Eq.refl 1) bool tt))
 ))
 
 (define env (make-environment))
@@ -490,6 +530,9 @@
   (theorem bad-motive () (forall ((n Nat)) ((@ Eq 1) Nat n Nat.zero))
     (fun ((n Nat)) ((@ Nat.rec 0) (fun ((n Nat)) ((@ Eq 1) Nat n Nat.zero)) ((@ Eq.refl 1) Nat Nat.zero)
        (fun ((k Nat) (ih ((@ Eq 1) Nat k Nat.zero))) ih) n))))
+("Quot.lift needs a function that respects the relation" "(kernel) type mismatch:"
+  (def bad-lift () (-> ((@ Quot 1) Nat (fun ((a Nat) (b Nat)) True)) Nat)
+    ((@ Quot.lift 1 1) Nat (fun ((a Nat) (b Nat)) True) Nat (fun ((n Nat)) n) (fun ((a Nat) (b Nat) (h True)) ((@ Eq.refl 1) Nat a)))))
 ("applied, but not a function" "(kernel) applied, but not a function"
   (def bad-app () Nat (Nat.zero Nat.zero)))
 ("an argument of the wrong type" "(kernel) type mismatch:"
@@ -610,6 +653,11 @@
   (def m21 () (-> (-> Nat Nat) Nat True) (fun ((f (-> Nat Nat))) f)))
 ("a function's argument type matters" "(kernel) type mismatch:"
   (def m22 () (-> (-> Nat Nat) True Nat) (fun ((f (-> Nat Nat))) f)))
+("Quot.lift computes on Quot.mk and on nothing else" "(kernel) type mismatch:"
+  (axiom qx () (-> Nat Nat Nat ((@ Quot 1) Nat (fun ((a Nat) (b Nat)) False))))
+  (theorem m23 () ((@ Eq 1) Nat ((@ Quot.lift 1 1) Nat (fun ((a Nat) (b Nat)) False) Nat Nat.succ
+                      (fun ((a Nat) (b Nat) (h False)) ((@ False.elim 0) ((@ Eq 1) Nat (Nat.succ a) (Nat.succ b)) h)) (qx 1 2 3)) 4)
+    ((@ Eq.refl 1) Nat 4)))
 ;; Each of the next five let `False` through on a kernel with one mistake, and
 ;; nothing noticed, until somebody planted these mistakes.
 ("a definition means something else at other levels" "(kernel) type mismatch:"
@@ -620,6 +668,13 @@
 ("a function written with fun is not equal to every function" "(kernel) type mismatch:"
   (theorem same-as-succ () ((@ Eq 1) (-> Nat Nat) (fun ((n Nat)) n) Nat.succ)
     ((@ Eq.refl 1) (-> Nat Nat) Nat.succ)))
+("a function out of a quotient does not forget its argument" "(kernel) type mismatch:"
+  (def out-of-quotient () (-> Nat Nat)
+    ((@ Quot.lift 1 1) Nat (fun ((a Nat) (b Nat)) False) (-> Nat Nat) (fun ((a Nat) (x Nat)) x)
+      (fun ((a Nat) (b Nat) (h False)) ((@ Eq.refl 1) (-> Nat Nat) (fun ((x Nat)) x)))
+      ((@ Quot.mk 1) Nat (fun ((a Nat) (b Nat)) False) 0)))
+  (theorem all-the-same () ((@ Eq 1) Nat (out-of-quotient 1) (out-of-quotient 2))
+    ((@ Eq.refl 1) Nat (out-of-quotient 1))))
 ("the body of a forall is checked: Nat is no proposition" "(kernel) type mismatch:"
   (def number-as-statement () Prop (forall ((t True)) ((fun ((A Prop)) A) Nat))))
 ("so is what a forall ranges over: Type is no proposition" "(kernel) type mismatch:"

@@ -386,6 +386,7 @@
     (and d
          (case (declaration-kind d)
            ((recursor) (reduce-recursor env d head (term-args t)))
+           ((quotient) (reduce-quotient env d (term-args t)))
            (else #f)))))
 
 (define (list-prefix l n)
@@ -418,6 +419,16 @@
          (let ((c (apply-term (mk-const (caar (recursor-rules r)) (const-levels head))
                               (list-prefix (term-args type) (recursor-nparams r)))))
            (and (def-eq? env (infer env c #f) type) c)))))
+
+;; Quot.lift A r B f h (Quot.mk A r a) = f a;  Quot.ind likewise.
+(define (reduce-quotient env d args)
+  (let ((position (case (declaration-name d) ((Quot.lift) 5) ((Quot.ind) 4) (else #f))))
+    (and position (> (length args) position)
+         (let* ((q (whnf env (list-ref args position))) (c (term-head q)))
+           (and (const? c) (eq? (const-name c) 'Quot.mk) (= 3 (length (term-args q)))
+                (apply-term (list-ref args 3)
+                            (cons (list-ref (term-args q) 2)
+                                  (list-tail args (+ position 1)))))))))
 
 ;;;; Typing
 ;;; With check? the term is not trusted and every part is checked.  Without it
@@ -594,6 +605,7 @@
 
 (define (term-height env t)
   (let walk ((t t) (h 0))
+    (step!)
     (case (term-kind t)
       ((const) (max h (or (delta-height env t) 0)))
       ((app) (walk (app-fn t) (walk (app-arg t) h)))
@@ -680,6 +692,7 @@
 
 (define (mentions? t name)
   (let walk ((t t))
+    (step!)
     (case (term-kind t)
       ((const) (eq? (const-name t) name))
       ((app) (or (walk (app-fn t)) (walk (app-arg t))))
@@ -696,6 +709,7 @@
         (and (pair? xs) (same? (car xs) (car ys)) (begins? same? (cdr xs) (cdr ys)))))
   (define (same-variable? a b) (and (fvar? a) (eqv? (fvar-id a) (fvar-id b))))
   (let walk ((t t))
+    (step!)
     (case (term-kind t)
       ((const app)
        (let ((head (term-head t)) (args (term-args t)))
@@ -860,6 +874,91 @@
            (refuse "the recursor made for this type is wrong" (declaration-name (car c))))))
    cs rules))
 
+;;;; Quotients: four constants, two of which compute.
+;;; `Quot.lift` asks for a proof about `Eq`, so `Eq` must be the real equality
+;;; and not something weaker that somebody declared under that name.
+
+(define (standard-equality? env)
+  (let ((d (environment-ref env 'Eq)) (c (environment-ref env 'Eq.refl)))
+    (and d c
+         (inductive-info? (declaration-data d))
+         (equal? (inductive-constructors (declaration-data d)) '(Eq.refl))
+         (= 1 (length (declaration-params d)))
+         (let* ((l (level-param (car (declaration-params d))))
+                (A (fresh-fvar 'A (mk-sort l)))
+                (a (fresh-fvar 'a A)) (b (fresh-fvar 'b A)))
+           (and (def-eq? env (declaration-type d)
+                         (pi-over (list A a b) (mk-sort level-zero)))
+                (def-eq? env (declaration-type c)
+                         (pi-over (list A a)
+                                  (apply-term (mk-const 'Eq (list l)) (list A a a)))))))))
+
+(define (add-quotient! env)
+  (if (not (standard-equality? env))
+      (refuse "quotients need the standard equality" 'Eq))
+  (for-each (lambda (n)
+              (if (environment-ref env n) (refuse "already declared" n)))
+            '(Quot Quot.mk Quot.lift Quot.ind))
+  (let* ((u (level-param 'u)) (v (level-param 'v))
+         (A (fresh-fvar 'A (mk-sort u)))
+         (arrow (lambda (a b) (mk-pi '_ a b 'explicit)))
+         (prop (mk-sort level-zero))
+         (r (fresh-fvar 'r (arrow A (arrow A prop))))
+         (quot (lambda (A r) (apply-term (mk-const 'Quot (list u)) (list A r))))
+         (mk (lambda (a) (apply-term (mk-const 'Quot.mk (list u)) (list A r a))))
+         (a (fresh-fvar 'a A)) (b (fresh-fvar 'b A))
+         (B (fresh-fvar 'B (mk-sort v)))
+         (f (fresh-fvar 'f (arrow A B)))
+         (respects
+          (fresh-fvar 'h (pi-over (list a b)
+                                  (arrow (apply-term r (list a b))
+                                         (apply-term (mk-const 'Eq (list v))
+                                                     (list B (mk-app f a) (mk-app f b)))))))
+         (q (fresh-fvar 'q (quot A r)))
+         (P (fresh-fvar 'P (arrow (quot A r) prop)))
+         (all (fresh-fvar 'h (pi-over (list a) (mk-app P (mk a)))))
+         (constant (lambda (name params type)
+                     (make-declaration 'quotient name params type #f 0 #f)))
+         (ds (list
+              ;; never a proposition, even if A is one: as in Lean 4.38
+              (constant 'Quot '(u)
+                        (pi-over (list (implicit A) r)
+                                 (mk-sort (level-max (level-succ level-zero) u))))
+              (constant 'Quot.mk '(u) (pi-over (list (implicit A) r a) (quot A r)))
+              (constant 'Quot.lift '(u v)
+                        (pi-over (list (implicit A) (implicit r) (implicit B) f respects q) B))
+              (constant 'Quot.ind '(u)
+                        (pi-over (list (implicit A) (implicit r) (implicit P) all q)
+                                 (mk-app P q)))))
+         (env1 (with-pending env ds)))
+    (for-each (lambda (d) (infer-sort env1 (declaration-type d) #t)) ds)
+    (commit! env ds)))
+
+;;;; What a declaration rests on
+
+(define (axioms-used env name)
+  (let ((seen (make-hash-table eq?)) (found '()))
+    (define (visit name)
+      (if (not (hash-table-ref/default seen name #f))
+          (let ((d (environment-ref env name)))
+            (hash-table-set! seen name #t)
+            (if d
+                (begin
+                  (if (eq? (declaration-kind d) 'axiom) (set! found (cons name found)))
+                  (walk (declaration-type d))
+                  (if (declaration-value d) (walk (declaration-value d)))
+                  (if (inductive-info? (declaration-data d))
+                      (for-each visit (inductive-constructors (declaration-data d)))))))))
+    (define (walk t)
+      (case (term-kind t)
+        ((const) (visit (const-name t)))
+        ((app) (walk (app-fn t)) (walk (app-arg t)))
+        ((lam pi) (walk (binder-type t)) (walk (binder-body t)))
+        ((let) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))))
+    (if (not (environment-ref env name)) (refuse "not declared" name))
+    (visit name)
+    (reverse found)))
+
 ;;;; The door: what other libraries get
 ;;; Whoever holds a pair can change it.  So no list of the kernel's own goes
 ;;; out and none from outside comes in: each is copied on the way.  Otherwise a
@@ -896,6 +995,7 @@
 (define door:whnf-core (question whnf-core))
 (define door:def-eq? (question def-eq?))
 (define door:prop? (question prop?))
+(define door:add-quotient! (question add-quotient!))
 (define door:add-axiom!
   (question (lambda (env name params type) (add-axiom! env name (list-copy params) type))))
 (define door:add-definition!

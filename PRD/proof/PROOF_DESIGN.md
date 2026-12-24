@@ -1086,7 +1086,8 @@ after five million, which takes about seven seconds on Patina's VM and 75 on its
 fewer. Giving up is an error like the others, and says nothing about the truth. Lean's kernel has such a limit too: the
 message is `(kernel) deterministic timeout`. It is easy to forget a place where steps have to be counted. Ours did not
 count its walks over universe levels, until somebody wrote forty short definitions, each at a level that holds the one
-before it twice.
+before it twice. Nor did it count its search for the new type in a constructor's fields, which was found by reading, long
+after all tests had passed ([#1240](https://github.com/avalonalex/patina/issues/1240)).
 
 **What you wrote.** A kernel can be right about the wrong statement. An early version of our front end read
 `(forall ((p : Prop)) True False)` as "for every p, `True`", dropped the second body without a word, and proved it.
