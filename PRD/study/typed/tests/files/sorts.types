@@ -1,0 +1,17 @@
+(: vector-portion-copy
+   (All (A) (-> (vec : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length vec)))
+                (new : Vector where (= (vector-length new) (- end start))))))
+(: vector-portion-copy!
+   (All (A) (-> (target : (Vectorof A)) (src : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length src))
+                                     (<= (- end start) (vector-length target)))
+                Void)))
+(: %vector-insert-sort!
+   (All (A) (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= end (vector-length v)))
+                Void)))
+(: really-vector-heap-sort!
+   (All (A) (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length v)))
+                Void)))

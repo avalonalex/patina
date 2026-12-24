@@ -61,4 +61,11 @@
             (let ((v (make-vector i 0))) (set! last v) (loop (+ i 1)))
             (vector-ref last 0)))))
   (g 1))
+;;; Nothing calls sorted? when this runs; but the type of least speaks of it.
+(refused a-test-with-a-mistake
+  (: sorted? (-> (Listof Integer) Boolean))
+  (define (sorted? l) (or (null? l) (null? (cdr l)) (and (<= (car l) (cadr l)) (sorted? (cdr)))))
+  (: least (-> (l : (Listof Integer) where (sorted? l) (pair? l)) Integer))
+  (define (least l) (car l))
+  (least '(1 2)))
 (finish)

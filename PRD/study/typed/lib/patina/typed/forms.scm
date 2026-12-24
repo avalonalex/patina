@@ -78,7 +78,8 @@
                         (if (is-form? (second c) type-arrow sc) (accept c (call-with (type-it (third c) sc #f) (list (still r sc)) (list (third c) (second e)) sc want) sc want)
                             (sequence (cdr c) sc want)))))
             (if (is-form? (car c) type-else sc) (if (pair? (cdr cs)) (wrong c "else needs something to do, and it comes last") (run sc))
-                (let ((tests (map (lambda (d) (same-value (still r sc) (constant-result (strip d)))) (car c))))
+                (let ((tests (map (lambda (d) (same-value (still r sc) (constant-result (strip d))))
+                                  (if (list? (car c)) (car c) (wrong c "a clause of case begins with a list of data, or it is the last and begins with else")))))
                   (branch (answer (disj* (map first tests)) (conj* (map second tests))) run (lambda (sc) (next (cdr cs) sc)) sc))))))
     (if inside (also (next (cddr e) inside) (result-after r)) never)))
 

@@ -11,4 +11,62 @@
 (bad polymorphic-body-looks (: first-or (All (A) (-> (Listof A) A A))) (define (first-or l d) (if (null? l) 0 (car l))) (string-length (first-or '() "a")))
 (bad values-too-many (: f (-> (Values Integer Integer))) (define (f) (values 1 2)) (+ 1 (call-with-values f (lambda (a) a))))
 (bad values-of-another-kind (: f (-> Integer (Values Integer String))) (define (f n) (values n "a")) (call-with-values (lambda () (f 1)) +))
+;;; Any number of arguments, for procedures without a type line.
+(good a-rest-parameter-is-a-list
+  (define (f x . l) (+ x (length l)))
+  (define (total . l) (if (null? l) 0 (+ (car l) (apply total (cdr l)))))
+  (list (f 1) (f 1 2 3) (total 1 2 3))
+  (1 3 6))
+(good apply-takes-a-list-apart
+  (define (f x . l) (+ x (length l)))
+  (: g (-> (Listof Integer) Integer))
+  (define (g l) (if (pair? l) (apply f l) (apply f 7 l)))
+  (: h (-> (Listof Integer) (Listof Integer)))
+  (define (h l) (apply (lambda (x y . more) more) 1 2 l))
+  (list (g '()) (g '(1 2)) (h '(3 4)))
+  (7 2 (3 4)))
+(bad apply-to-too-few
+  (define (f x . l) (+ x (length l)))
+  (: g (-> (Listof Integer) Integer))
+  (define (g l) (apply f l))
+  (g '()))
+(bad apply-to-too-many
+  (define (f x y) (+ x y))
+  (: g (-> (Listof Integer) Integer))
+  (define (g l) (apply f l))
+  (g '(1 2 3)))
+(bad a-wrong-one-among-the-rest
+  (define (total . l) (if (null? l) 0 (+ (car l) (apply total (cdr l)))))
+  (total 1 "2" 3))
+(bad no-arguments-for-call/cc (call-with-current-continuation))
+(bad one-argument-for-call-with-values (call-with-values (lambda () 1)))
+;;; Standard procedures with optional arguments, and for any number of lists.
+(good parts-of-things
+  (define v (vector 1 2 3 4)) (define s (string-copy "abcd"))
+  (vector-copy! v 0 v 2) (vector-fill! v 0 3) (string-fill! s #\x 1 3)
+  (list (vector->list v 1 3) (string->vector "abc" 1) (vector->string (vector #\a #\b) 0 1) s (utf8->string (bytevector 65 66 67) 1) (bytevector-copy (bytevector 1 2 3) 1 2))
+  ((4 3) #(#\b #\c) "a" "axxd" "BC" #u8(2)))
+(bad a-part-too-far (vector->list (vector 1 2 3) 1 4))
+(refused a-copy-that-does-not-fit      ; an error, but chibi copies as much as there is room for
+  (vector-copy! (vector 1 2 3) 1 (vector 7 8 9 10) 1))
+(good into-a-vector-that-takes-more
+  (: grown (-> (v : (Vectorof Integer)) (Vectorof (U #f Integer))))
+  (define (grown v)
+    (let ((new (ann (make-vector (* 2 (vector-length v)) #f) (Vectorof (U #f Integer))))) (vector-copy! new 0 v) new))
+  (grown (vector 1 2))
+  #(1 2 #f #f))
+(bad into-a-vector-that-takes-less
+  (: f (-> (Vectorof Integer) (Vectorof (U #f Integer)) Integer))
+  (define (f to from) (vector-copy! to 0 from 0 (min (vector-length to) (vector-length from))) (+ 1 (vector-ref to 0)))
+  (f (vector 1) (vector #f)))
+(good many-lists
+  (define (inner a b) (apply + (map * a b)))
+  (list (inner '(1 2) '(3 4)) (map (lambda (a b c) (list c b a)) '(1 2) '(x y) '("p" "q")) (vector-map + #(1 2) #(10 20)) (string-map (lambda (a b) (if (char<? a b) a b)) "adc" "bbb")
+        (map car '()) (vector-map (lambda (a b c) (+ a (string-length b) c)) (vector 1) (vector "xy") (vector 3)))
+  (11 (("p" x 1) ("q" y 2)) #(11 22) "abb" () #(6)))
+(bad many-lists-in-the-wrong-order (map (lambda (n s) (+ n (string-length s))) '("p" "q") '(1 2)))
+(good nothing-left-for-apply
+  (define (f x . l) (apply + x (map (lambda (y) (* 2 y)) l)))
+  (list (f 1) (f 1 2 3))
+  (1 11))
 (finish)

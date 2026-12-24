@@ -66,7 +66,7 @@
 (define real '(or int frac float))
 (define number '(or int frac float complex))
 (define boolean '(or true false))
-(define (list-of t) (list 'use 'Listof t))
+(define (list-of t) (if (equal? t '(or)) 'null (list 'use 'Listof t)))   ; a list of nothing is ()
 (define any-list (list-of 'any))
 (define everything                      ; `any`, taken apart
   '(null (pair any any) int frac float complex true false char string symbol vector bytes procedure record eof void port other))
@@ -145,7 +145,7 @@
           ((such) (list 'such (such-name t) (go (such-type t)) (substitute-in-fact s (such-fact t))))
           ((or) (join* (map go (cdr t))))
           ((use rec own)
-           (cons (car t) (cons (second t) (map (lambda (a) (if (sum? a) (->sum (substitute-in-object s a)) (go a))) (cddr t)))))
+           (if (list-type? t) (list-of (go (third t))) (cons (car t) (cons (second t) (map (lambda (a) (if (sum? a) (->sum (substitute-in-object s a)) (go a))) (cddr t))))))
           (else (cons (car t) (map go (cdr t)))))))
   (if (null? s) t (go t)))
 

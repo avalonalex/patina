@@ -61,4 +61,22 @@
   (: f (-> (Listof Integer) Integer))
   (define (f l) (let loop ((l l) (acc 0)) (if (null? l) acc (let ((acc (number->string acc))) (loop (cdr l) (+ acc 1))))))
   (f '(1)))
+(refused a-word-that-is-defined-here   ; an error in R7RS, and (: get T) may be a call
+  (: get (-> (Listof Integer) Integer))
+  (define-record-type thing (make-thing x) : (x thing-x))
+  (define (get l) (car l))
+  (get '(1)))
+(refused a-form-that-is-defined-here
+  (define (f x) (if x 1 2))
+  (if #t (f 1) (f 2))
+  (define (if a b c) a)
+  (f 1))
+(good a-form-that-is-defined-further-out
+  (define (list . l) (length l))
+  (define (f assert) (assert 3))
+  (f (lambda (n) (list n n)))
+  2)
+(bad a-call-with-a-dot
+  (define (f x . rest) (f x . rest))
+  (f 1))
 (finish)

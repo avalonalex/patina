@@ -17,8 +17,10 @@
                   (cond ((eqv? callee id) (set! calls (cons (cons inner arguments) calls)) #t)
                         ((eq? callee 'loop) (set! others-end? #f) #t)
                         (else (let ((l (look-at callee (cons id path)))) (if (not (cdr l)) (set! others-end? #f)) (car l)))))
-                (let* ((steady? (steady-forms? (text-forms text) (flatten formals) '() '() (text-scope text) call))
-                       (answer (cons steady? (and steady? others-end? (list? formals) (falls? formals calls (predicate-type p) (text-scope text))))))
+                (define (answer-now)
+                  (let ((steady? (steady-forms? (text-forms text) (flatten formals) '() '() (text-scope text) call)))
+                    (cons steady? (and steady? others-end? (list? formals) (falls? formals calls (predicate-type p) (text-scope text))))))
+                (let ((answer (or (attempt answer-now) '(#f . #f))))        ; a badly written text gets its complaint elsewhere
                   (if (null? path) (set! looked-at (cons (cons id answer) looked-at)))
                   answer))))
         (else '(#f . #f))))

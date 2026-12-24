@@ -11,11 +11,14 @@
 ;;; All but the last two kinds are looked at first.  So they can be used further up.
 (define (body forms sc want) (items forms sc (lambda (items sc) (type-items items forms sc want))))
 (define (items forms sc k)              ; k gets the items, and the scope with the macros that are defined here
+  (define words '())                    ; what stood in front of a form, and is no procedure
+  (define (no-word x forms) (if (memq x words) (wrong forms (list x "is a word of the language in this body, and defined in it"))))
   (let next ((forms forms) (sc sc) (out '()))
-    (if (null? forms) (k (reverse out) sc)
+    (if (null? forms) (begin (for-each (lambda (x) (no-word x (list 'define x))) (append-map defined-names out)) (k (reverse out) sc))
         (let* ((f (car forms)) (b (and (pair? f) (identifier? (car f)) (lookup (car f) sc))) (form (and b (eq? (car b) 'special) (cdr b))))
           (define (item i) (next (cdr forms) sc (cons i out)))
           (if form (well-formed! f form))
+          (if (and b (memq (car b) '(special syntax))) (set! words (cons (car f) words)))
           (cond ((and b (eq? (car b) 'syntax)) (next (cons (expand f (cdr b) sc) (cdr forms)) sc out))
                 ((not form) (item (list 'expression f)))
                 ((eq? form type-begin) (next (append (cdr f) (cdr forms)) sc out))
@@ -28,6 +31,7 @@
                 ((eq? form type-record) (item (cons 'record (list (second f) (third f) (fourth f) (cddr (cddr f))))))
                 ((eq? form type-values) (item (list 'values (second f) (third f))))
                 ((eq? form type-syntax)
+                 (no-word (second f) f)
                  (let ((m (make-macro (third f) sc))) (next (cdr forms) (with-name (second f) (cons 'syntax m) sc) (cons (list 'macro m) out))))
                 ((eq? form type-define)
                  (item (if (pair? (second f)) (list 'procedure (car (second f)) (cons (cdr (second f)) (cddr f))) (value-item (second f) (third f) f sc))))

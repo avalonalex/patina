@@ -1,0 +1,4 @@
+files/vector-edit.sld (vector-edit): accepted; 3 procedures with type lines
+files/lists.sld (lists): accepted; 14 procedures with type lines; 1 read where it is called
+files/sorts.sld (sorts): accepted; 4 procedures with type lines; 9 not read
+  not read, because nothing here calls it and it has no type line: vector-copy has-element list-ref-or-default vector-start+end vectors-start+end-2 vector-insert-sort vector-insert-sort! vector-heap-sort! vector-heap-sort

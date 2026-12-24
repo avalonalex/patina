@@ -14,6 +14,7 @@
 ;;; Pairs.
 (define (made-pair a b sc)
   (make-result (list 'pair (type-now a sc) (type-now b sc)) yes no (list 'cons (result-object a) (result-object b)) yes))
+(define (list-of-results rs sc) (fold (lambda (r d) (made-pair r d (learn d sc))) (constant-result '()) (reverse rs)))
 (define (path-rule . steps)             ; (cadr x) is (car (cdr x))
   (rule-of 1 1 (lambda (e rs sc want) (take-parts (reverse steps) (car rs) (argument e 0) sc))))
 (define (take-parts steps r e sc)       ; e: the expression whose value is r
@@ -117,19 +118,69 @@
       (let* ((x (fresh 'vector)) (wanted (filter (lambda (m) (tagged? m 'vec)) (if want (members (plain want)) '())))
              (t (if (and (pair? wanted) (all-are? (second (car wanted)) rs sc)) (car wanted) (list 'vec (join* (map (lambda (r) (general (type-now r sc))) rs))))))
         (value t x (conj (list 'is x t) (same (part-of 'vector-length x) (constant (length rs)))))))))
-(define (type-assert e sc want)         ; (assert e): it stops if e is #f
-  (let ((r (type-it (second e) sc #f))) (accept e (value 'void #f (conj (result-after r) (result-then r))) sc want)))
-(define apply-rule                      ; the elements of the last argument, a list, are arguments
+(define (each-rule name)                ; map and its relatives, for as many lists as there are
+  (define types '())
+  (define (type-for n)
+    (let ((known (assv n types)))
+      (if known (cdr known) (let ((t (parse (each-type name n) types-only))) (set! types (cons (cons n t) types)) t))))
   (rule-of 2 #f
     (lambda (e rs sc want)
-      (let* ((f (type-now (car rs) sc)) (front (all-but-last (cdr rs))) (l (last rs)) (t (type-now l sc)))
-        (define (elements t) (cond ((eq? t 'null) '()) ((tagged? t 'pair) (let ((d (elements (third t)))) (and d (cons (named (value (second t))) d)))) (else #f)))
+      (if (and (any? (lambda (r) (eq? 'null (type-now r sc))) (cdr rs)) (good? (car rs) 'procedure sc))
+          (if (eq? name 'map) (constant-result '()) (value 'void))      ; there is nothing to do
+          (apply-type (type-for (- (length rs) 1)) rs e sc want)))))
+(define append-rule                     ; what is known of the elements stays known
+  (rule-of 0 #f
+    (lambda (e rs sc want)
+      (define (onto rs)                 ; the lists in rs, one after the other; #f if one of them has an unknown number of elements
+        (cond ((null? rs) (constant-result '())) ((null? (cdr rs)) (still (car rs) sc))
+              (else (let ((l (onto (cdr rs))) (front (known-elements (car rs) e sc))) (and l front (fold (lambda (r d) (made-pair r d (learn d sc))) l (reverse front)))))))
+      (or (and (all-are? any-list rs sc) (onto rs)) (apply-type (type-named 'append) rs e sc want)))))
+(define (known-elements r e sc)         ; of a list; #f if nobody knows how many there are
+  (let ((t (type-now r sc)))
+    (cond ((eq? t 'null) '())
+          ((tagged? t 'pair) (let ((more (known-elements (take-parts '(cdr) r e sc) e sc))) (and more (cons (take-parts '(car) r e sc) more))))
+          (else #f))))
+(define (sized-rule t size element)     ; (string c ...) and (bytevector b ...)
+  (rule-of 0 #f
+    (lambda (e rs sc want)
+      (let ((x (fresh #f))) (need (parse element types-only) e rs sc) (value t x (conj (list 'is x t) (same (part-of size x) (constant (length rs)))))))))
+(define copy-rule                       ; the source is only read, so there may be fewer kinds of elements in it than in the target
+  (rule-of 3 5
+    (lambda (e rs sc want)
+      (define (elements t) (let ((ts (map (lambda (m) (cond ((tagged? m 'vec) (second m)) ((eq? m 'vector) 'any) (else #f))) (members t)))) (and (pair? ts) (every? (lambda (t) t) ts) (join* ts))))
+      (let* ((from (third rs)) (a (elements (type-now (first rs) sc))) (b (elements (type-now from sc))) (x (fresh #f)) (size (lambda (o) (part-of 'vector-length o))))
+        (if (and a b (fits? b a) (tagged? (type-now (first rs) sc) 'vec))
+            (begin (call-it! x (argument e 2))
+                   (apply-type (type-named 'vector-copy!) (append (list (first rs) (second rs) (value (list 'vec a) x)) (cdddr rs)) e
+                               (assume (conj (list 'is x (list 'vec a)) (same (size x) (size (result-object from)))) sc) want))
+            (apply-type (type-named 'vector-copy!) rs e sc want))))))
+(define (type-assert e sc want)         ; (assert e): it stops if e is #f
+  (let ((r (type-it (second e) sc #f))) (accept e (value 'void #f (conj (result-after r) (result-then r))) sc want)))
+;; (apply f x ... l): the arguments are one list, and the parameters take it apart.  If nobody knows how long
+;; it is, f has to have a rest parameter, and before that no more parameters than the list surely has elements.
+(define apply-rule
+  (rule-of 2 #f
+    (lambda (e rs sc want)
+      (let ((f (type-now (car rs) sc)) (l (last rs)))
+        (define (part which r) (take-parts (list which) r (last e) sc))
+        (define (taken n r)             ; the first n, and a list of the others
+          (if (= n 0) (list r) (cons (part 'car r) (taken (- n 1) (part 'cdr r)))))
+        (define (rest-of formals) (if (pair? formals) (rest-of (cdr formals)) formals))
         (define (arrows t) (case (tag t) ((rule) (arrows (third t))) ((both) (append-map arrows (cdr t))) ((fn) (list t)) (else '())))
-        (if (not (fits? t any-list)) (mismatch (last e) l any-list sc))
-        (if (elements t) (apply-type f (append front (elements t)) e sc want)
-            (let ((one (named (value (element-of t)))))
-              (or (any? (lambda (f) (and (fn-rest f) (<= (length (fn-params f)) (length front)) (attempt (lambda () (apply-type f (append front (list one)) e (learn one sc) want))))) (arrows f))
-                  (wrong e "this list can have any number of elements, and I do not see that the procedure takes that"))))))))
+        (define (fitting a all)         ; the result, if a is a procedure type that takes them
+          (attempt (lambda ()
+                     (let* ((rs (taken (length (fn-params a)) all)) (one (named (value (element-of (type-now (last rs) sc))))))
+                       (apply-type a (append (all-but-last rs) (list one)) e (learn one sc) want)))))
+        (if (not (fits? (type-now l sc) any-list)) (mismatch (last e) l any-list sc))
+        (let* ((all (fold (lambda (r d) (made-pair r d (learn d sc))) (still l sc) (reverse (all-but-last (cdr rs))))) (known (known-elements all (last e) sc)))
+          (cond (known (apply-type f known e sc want))
+                ((and (tagged? f 'lam) (identifier? (rest-of (text-formals (text-of f)))))
+                 (apply-text f (taken (- (length (flatten (text-formals (text-of f)))) 1) all) e sc want 'taken))
+                ((any? (lambda (a) (and (fn-rest a) (fitting a all))) (arrows f)))
+                (else (wrong e "this list can have any number of elements, and I do not see that the procedure takes that"))))))))
+(define (with-count n rule)             ; for a rule that does not use rule-of
+  (lambda (e sc want)
+    (if (not (= n (length (cdr e)))) (wrong e (list "this takes" n (if (= n 1) "argument and gets" "arguments and gets") (length (cdr e)))) (rule e sc want))))
 (define (escape-rule e sc want)         ; call/cc: the continuation takes what the whole expression gives
   (let* ((f (type-it (second e) sc #f)) (c (new-cell (or want none) (and want #t)))
          (r (settle (list c) (lambda () (call-with f (list (named (value (list 'escape c)))) e sc want)))))

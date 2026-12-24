@@ -79,8 +79,8 @@
   (changed? round-changed? set-round-changed!) (number round-number set-round-number!)
   (same round-same set-round-same!))    ; the object that every round gives, if it is older than the loop; or #f
 (define (make-round ids types facts out out-id out-facts changed?) (make-round* ids types facts out out-id out-facts changed? 0 'unknown))
-(define (apply-text t rs e sc want)
-  (let* ((key (second t)) (text (text-of t)) (rs (gather rs (text-formals text) e)) (busy (assv key active)) (outer (state)))
+(define (apply-text t rs e sc want . taken)     ; taken: there is already one of rs for each parameter
+  (let* ((key (second t)) (text (text-of t)) (rs (if (pair? taken) rs (gather rs (text-formals text) e sc))) (busy (assv key active)) (outer (state)))
     (define (read f)                    ; f looks at the text; then everything is as before, but for the complaints
       (if (not (text-loop? text)) (set! readings (cons e readings)))
       (let* ((r (f)) (new collected)) (set-state! outer) (set! collected new) r))
@@ -102,11 +102,11 @@
       (let ((sc (assume (list 'is o m) sc)))
         (cons 'many (map (lambda (o t) (if (and (eq? t 'int) (prove (list 'ge (->sum o)) sc)) natural t)) (cdr o) (cdr m)))))
     (if (and (tagged? o 'values) (how-many t)) (join* (map each (parts t))) t)))
-(define (gather rs formals e)           ; the arguments of a rest parameter become one list
+(define (gather rs formals e sc)        ; the arguments of a rest parameter become one list
   (cond ((and (null? rs) (null? formals)) '())
-        ((and (pair? rs) (pair? formals)) (cons (car rs) (gather (cdr rs) (cdr formals) e)))
+        ((and (pair? rs) (pair? formals)) (cons (car rs) (gather (cdr rs) (cdr formals) e sc)))
         ((or (pair? formals) (null? formals)) (wrong e "the number of arguments is not right"))
-        (else (list (named (value (fold (lambda (r d) (list 'pair (result-type r) d)) 'null (reverse rs))))))))
+        (else (list (list-of-results rs sc)))))
 
 (define (in-rounds key text rs e sc want)
   (let* ((limit counter) (forms (text-forms text)) (formals (flatten (text-formals text))) (ids (map fresh formals)) (out-id (fresh 'result))

@@ -36,7 +36,7 @@
            ((Vectorof) (takes 1) (list 'vec (go (second t))))
            ((Parameterof) (takes 1) (list 'param (go (second t))))
            ((Values) (cons 'many (map go (cdr t))))
-           ((case->) (cons 'both (map go (cdr t))))
+           ((case->) (if (pair? (cdr t)) (cons 'both (map go (cdr t))) (wrong t "case-> takes procedure types, one or more")))
            ((->) (parse-procedure (cdr t) sc))
            ((All)
             (takes 2) (if (not (and (list? (second t)) (every? identifier? (second t)))) (wrong t "I want (All (A ...) type)"))
@@ -50,7 +50,7 @@
   (let ((b (or (lookup name sc) (wrong t (list "there is no type" name)))))
     (if (not (eq? (car b) 'type)) (wrong t (list name "is not a type")))
     (if (not (= (length arguments) (length (second b))))
-        (wrong t (list "this type takes" (length (second b)) "arguments, and gets" (length arguments))))
+        (wrong t (list "this type takes" (length (second b)) (if (= 1 (length (second b))) "argument, and gets" "arguments, and gets") (length arguments))))
     (if (null? arguments) (third b)
         (append (third b) (map (lambda (kind a) (if (eq? kind 'value) (->sum (parse-term a sc)) (parse a sc))) (second b) arguments)))))
 (define (parse-item t sc k)             ; k gets the number of the name, its type, and the scope inside
@@ -90,14 +90,14 @@
            (case (and b (car b))
              ((variable) (cdr b))
              ((result) (result-object (cdr b)))
-             (else (wrong e "a type can only mention variables that are never assigned")))))
+             (else (wrong e (if b "a type can only mention variables that are never assigned" "nothing with this name is known here; a type can mention the parameters that come before it"))))))
         ((not (and (pair? e) (list? e))) (wrong e "this cannot stand in a type"))
         ((and (memq (car e) sizes) (= 2 (length e))) (part-of (car e) (go (second e))))
         ((and (memq (car e) '(car cdr)) (= 2 (length e))) (part-of (car e) (go (second e))))
         (else
          (case (car e)
            ((+) (sum->object (fold (lambda (a s) (plus s (sum-of a))) (constant 0) (cdr e))))
-           ((-) (sum->object (if (null? (cddr e)) (negative (sum-of (second e))) (fold (lambda (a s) (difference s (sum-of a))) (sum-of (second e)) (cddr e)))))
+           ((-) (sum->object (if (null? (cdr e)) (wrong e "this needs a number") (if (null? (cddr e)) (negative (sum-of (second e))) (fold (lambda (a s) (difference s (sum-of a))) (sum-of (second e)) (cddr e))))))
            ((*) (fold (lambda (a o) (times (->sum o) (sum-of a))) (constant 1) (cdr e)))
            (else
             (let* ((b (lookup (car e) sc)) (i (and b (eq? (car b) 'procedure) (tagged? (second b) 'rule) (fourth (second b)))))
@@ -107,12 +107,13 @@
 (define (parse-fact p sc)
   (cond ((eq? p #t) yes) ((eq? p #f) no)
         ((not (and (pair? p) (list? p))) (wrong p "this is not a test"))
+        ((let ((n (assq (car p) '((not . 1) (: . 2))))) (and n (not (= (cdr n) (length (cdr p)))))) (wrong p "the number of arguments is not right"))
         (else
          (case (car p)
            ((and) (parse-facts (cdr p) sc))
            ((or) (disj* (map (lambda (q) (parse-fact q sc)) (cdr p))))
            ((not) (opposite (parse-fact (second p) sc)))
-           ((< <= = > >=) (if (null? (cddr p)) (wrong p "this needs two numbers")) (compare (car p) (map (lambda (e) (parse-term e sc)) (cdr p)) (lambda (o) (fits? (type-of-object o sc) 'int))))
+           ((< <= = > >=) (if (< (length p) 3) (wrong p "this needs two numbers")) (compare (car p) (map (lambda (e) (parse-term e sc)) (cdr p)) (lambda (o) (fits? (type-of-object o sc) 'int))))
            ((:) (list 'is (parse-term (second p) sc) (parse (third p) sc)))
            (else
             (let ((b (lookup (car p) sc)))
@@ -121,7 +122,7 @@
               (let* ((os (map (lambda (e) (parse-term e sc)) (cdr p))) (type (if (tagged? (second b) 'rule) (third (second b)) (second b)))
                      (says (if (says-all? type) yes
                                (if (steady? (car p) sc) (cons 'holds (cons (cddr b) os))
-                                   (wrong p (list "the answer of" (car p) "can change, so it says nothing that a type could promise"))))))
+                                   (wrong p (list "I do not see that" (car p) "always gives the same answer for the same arguments, so a type cannot speak of it"))))))
                 (if (tagged? type 'fn 'both)    ; the test has to take these values
                     (apply-type type (map (lambda (o) (named (value (type-of-object o sc) o))) os) p sc #f))
                 (if (and (tagged? type 'fn) (fn-test type))

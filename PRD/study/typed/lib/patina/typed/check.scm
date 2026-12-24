@@ -102,7 +102,8 @@
            (let ((r (case (and b (car b))
                       ((special) (well-formed! e (cdr b)) ((cdr b) e sc want))
                       ((syntax) (type-it (expand e (cdr b) sc) sc want))
-                      (else (accept e (call e sc want) sc want)))))
+                      (else (if (not (list? e)) (wrong e "a call is a list, and this ends with a dot and something else"))
+                            (accept e (call e sc want) sc want)))))
              (set! places outer)
              r)))
         ((null? e) (wrong e "an empty combination"))
@@ -205,7 +206,7 @@
     (else (wrong e (list "this is called, and it is" (vector (show t)))))))
 (define (apply-one-of fs rs e sc want)  ; the first that fits; if none does, the first with the right number of parameters
   (let* ((fitting (filter (lambda (f) (or (not (tagged? f 'fn 'lam)) (takes? f (length rs)))) fs)))
-    (if (null? fitting) (wrong e (list "this does not take" (length rs) "arguments")))
+    (if (null? fitting) (wrong e (list "this does not take" (length rs) (if (= 1 (length rs)) "argument" "arguments"))))
     (let loop ((left fitting))
       (cond ((null? left) (apply-type (car fitting) rs e sc want))
             ((attempt (lambda () (apply-type (car left) rs e sc want))))
