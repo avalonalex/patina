@@ -73,7 +73,7 @@
                          (cons (cons (fvar-id v) (if (car flags) n #f)) names)
                          (if (car flags) (cons n params) params))))
                 (else             ; fewer lambdas than arguments: add them
-                 (let* ((w (whnf env (infer env t #f))) (v (fresh-fvar 'x (binder-type w))))
+                 (let* ((w (whnf env (type-of-checked env t))) (v (fresh-fvar 'x (binder-type w))))
                    (loop (mk-lam 'x (binder-type w) (abstract (mk-app t v) v) 'explicit)
                          flags names params)))))))
 
@@ -87,7 +87,7 @@
     ;; names: for each variable, the Scheme expression that has its value.
     (define (compile t names)
       (cond
-       ((no-value-type? env (infer env t #f)) #f)
+       ((no-value-type? env (type-of-checked env t)) #f)
        ((fvar? t) (cdr (assv (fvar-id t) names)))
        ((lam? t)
         (let ((v (fresh-fvar (binder-name t) (binder-type t))) (n (new-name (binder-name t) (used names))))
@@ -112,7 +112,7 @@
           (cond
            ((and (< (length args) n) (memq #t (list-tail flags (length args))))
             ;; not all its arguments yet: wait for the rest
-            (let* ((t (apply-term head args)) (w (whnf env (infer env t #f)))
+            (let* ((t (apply-term head args)) (w (whnf env (type-of-checked env t)))
                    (v (fresh-fvar (binder-name w) (binder-type w))))
               (compile (mk-lam (binder-name w) (binder-type w) (abstract (mk-app t v) v) 'explicit) names)))
            ((constructor-info? data)
@@ -142,7 +142,7 @@
              (major (list-ref args (+ np 1 nm ni)))
              (rest (list-tail args (+ np 1 nm ni 1)))
              (value (compile major names)))
-        (if (no-value-type? env (infer env major #f))
+        (if (no-value-type? env (type-of-checked env major))
             (if (null? minors) #f         ; from false: never reached
                 (apply-values (minor-of-proof (car minors) names) rest names))
             (let* ((loop (new-name 'loop (used names))) (x (if (symbol? value) value (new-name 'x (used names))))
@@ -166,7 +166,7 @@
                                    (let hyps ((recs (reverse recs)) (t t) (names names))
                                      (if (null? recs)
                                          (list ((cadr rep) x) (compile t names))
-                                         (let* ((w (whnf env (infer env t #f)))
+                                         (let* ((w (whnf env (type-of-checked env t)))
                                                 (v (fresh-fvar 'ih (binder-type w))) (t2 (beta t v)))
                                            (if (mentions? t2 v) (set! looped? #t))
                                            (hyps (cdr recs) t2

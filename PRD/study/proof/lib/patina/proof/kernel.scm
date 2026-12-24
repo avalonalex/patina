@@ -634,6 +634,8 @@
 
 (define (add-inductive! env name params nparams type constructors)
   (check-header env name params type)
+  (if (not (and (exact-integer? nparams) (>= nparams 0)))
+      (refuse "not a number of parameters" nparams))
   (if (environment-ref env (recursor-name name))
       (refuse "already declared" (recursor-name name)))
   (let*-values
@@ -855,6 +857,9 @@
 (define (add-quotient! env)
   (if (not (standard-equality? env))
       (refuse "quotients need the standard equality" 'Eq))
+  (for-each (lambda (n)                 ; all four or none
+              (if (environment-ref env n) (refuse "already declared" n)))
+            '(Quot Quot.mk Quot.lift Quot.ind))
   (let* ((u (level-param 'u)) (v (level-param 'v))
          (A (fresh-fvar 'A (mk-sort u)))
          (arrow (lambda (a b) (mk-pi '_ a b 'explicit)))
@@ -906,6 +911,7 @@
         ((app) (walk (app-fn t)) (walk (app-arg t)))
         ((lam pi) (walk (binder-type t)) (walk (binder-body t)))
         ((let) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))))
+    (if (not (environment-ref env name)) (refuse "not declared" name))
     (visit name)
     (reverse found)))
 
@@ -936,7 +942,10 @@
 (define door:lam-over (question lam-over))
 (define door:pi-over (question pi-over))
 (define door:instantiate-level-params (question instantiate-level-params))
-(define door:infer (question infer))
+;; Two questions.  The second believes that t has a type and only looks which:
+;; quick, but its answer proves nothing.
+(define door:infer (question (lambda (env t) (infer env t #t))))
+(define type-of-checked (question (lambda (env t) (infer env t #f))))
 (define door:whnf (question whnf))
 (define door:whnf-core (question whnf-core))
 (define door:def-eq? (question def-eq?))

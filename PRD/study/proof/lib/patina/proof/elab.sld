@@ -15,7 +15,7 @@
    local? elab elab-head eliminate inductive-type-of generalize same-head-unify visible?
    filter-context settle-levels! beta-apply without-unfolding
    close-lam constant-term expand-binders notation! notation-for clause-for split-binders
-   proof-error attempt
+   proof-error attempt parts
    ;; printing
    show-term show-type)
   (include "elab.scm" "print.scm"))

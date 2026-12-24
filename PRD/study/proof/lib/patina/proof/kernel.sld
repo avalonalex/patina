@@ -37,7 +37,7 @@
    (rename door:add-theorem! add-theorem!) (rename door:add-inductive! add-inductive!)
    (rename door:add-quotient! add-quotient!)
    ;; the judgements
-   (rename door:infer infer) (rename door:whnf whnf) (rename door:whnf-core whnf-core)
+   (rename door:infer infer) type-of-checked (rename door:whnf whnf) (rename door:whnf-core whnf-core)
    (rename door:def-eq? def-eq?) (rename door:prop? prop?)
    set-step-limit! axioms-used)
   (include "kernel.scm"))

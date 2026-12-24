@@ -77,6 +77,10 @@
 (define (declare! kind x)
   (start!)
   (case kind
+    ((axiom example) (parts x 2))
+    ((theorem def) (parts x 3))
+    (else (for-each (lambda (c) (parts c 2)) (cddr (parts x 2 'more)))))
+  (case kind
     ((axiom)
      (let-values (((name bs rest) (header x)))
        (let ((type (elaborate-type (wrap 'forall bs (car rest)) '())))
@@ -138,6 +142,7 @@
 ;;; each clause is proved as an equation, f.constructor, by computation.
 
 (define (define-by-recursion! name bs type body)
+  (for-each (lambda (clause) (parts clause 2)) (cddr body))
   (let* ((names (map car bs)) (x (cadr body)) (clauses (cddr body))
          (position (let loop ((ns names) (i 0)) (cond ((null? ns) (proof-error "recursion on something that is not an argument" x))
                                                       ((eq? (car ns) x) i) (else (loop (cdr ns) (+ i 1))))))

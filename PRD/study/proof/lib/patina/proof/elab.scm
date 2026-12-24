@@ -149,7 +149,7 @@
             ((let? t) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))))
     (reverse found)))
 
-(define (type-of t) (infer (current-env) (resolve t) #f))
+(define (type-of t) (type-of-checked (current-env) (resolve t)))
 (define (whnf-r t) (whnf (current-env) (resolve t)))
 
 ;;;; Unification: make two terms equal by filling holes.
@@ -366,13 +366,23 @@
 (define (sort-hole) (mk-sort (new-level-hole)))
 (define (type-hole context) (new-hole (sort-hole) context))
 
+;; x, if it is a list of n parts (or more, if more? is given).  Whatever is
+;; written counts: a part too many is an error and never passed over.
+(define (parts x n . more?)
+  (if (and (list? x) ((if (pair? more?) >= =) (length x) n)) x (proof-error "malformed" x)))
+;; Forms of the language with a fixed number of parts, their name included.
+(define shapes
+  '((Type 2) (Sort 2) (forall 3) (∀ 3) (fun 3) (λ 3) (exists 3) (∃ 3) (let 3) (the 3) (have 4)))
+
 (define (read-level x)
   (cond ((and (exact-integer? x) (>= x 0)) (if (= x 0) level-zero (level-succ (read-level (- x 1)))))
         ((symbol? x) (level-param x))
-        ((eq? (car x) 'succ) (level-succ (read-level (cadr x))))
-        ((eq? (car x) 'max) (level-max (read-level (cadr x)) (read-level (caddr x))))
-        ((eq? (car x) 'imax) (level-imax (read-level (cadr x)) (read-level (caddr x))))
-        (else (proof-error "not a universe level" x))))
+        (else
+         (case (car (parts x 2 'more))
+           ((succ) (level-succ (read-level (cadr (parts x 2)))))
+           ((max) (level-max (read-level (cadr (parts x 3))) (read-level (caddr x))))
+           ((imax) (level-imax (read-level (cadr (parts x 3))) (read-level (caddr x))))
+           (else (proof-error "not a universe level" x))))))
 
 ;; A term whose type is `expected`.
 (define (elaborate-in x context expected)
@@ -396,11 +406,12 @@
    ((not (pair? x)) (proof-error "not a term" x))
    ((not (special? x context)) (elab-app (car x) (cdr x) context expected #f))
    (else
+    (let ((shape (assq (car x) shapes))) (if shape (parts x (cadr shape))))
     (case (car x)
       ((Type) (mk-sort (level-succ (read-level (cadr x)))))
       ((Sort) (mk-sort (read-level (cadr x))))
       ((-> →)
-       (if (null? (cddr x))
+       (if (null? (cddr (parts x 2 'more)))
            (elab-type (cadr x) context)
            (let* ((a (elab-type (cadr x) context))
                   (b (elab-type (cons '-> (cddr x)) context)))
@@ -422,7 +433,7 @@
          (if (null? bs)
              (elab (caddr x) context expected)
              (loop (cdr bs)
-                   (cons (cons (caar bs) (elab (cadar bs) context #f)) context)))))
+                   (cons (cons (car (parts (car bs) 2)) (elab (cadar bs) context #f)) context)))))
       ((the) (elaborate-in (caddr x) context (elab-type (cadr x) context)))
       ;; (have (h : p) proof body): like let, but body may not look at proof
       ((have)
@@ -432,7 +443,9 @@
       ((by) (let ((h (new-goal (or expected (type-hole context)) context)))
               (set! deferred (cons (cons h (cdr x)) deferred))
               h))
-      ((match) (elab-match (cadr x) (cddr x) context expected))
+      ((match)
+       (for-each (lambda (clause) (parts clause 2)) (cddr (parts x 2 'more)))
+       (elab-match (cadr x) (cddr x) context expected))
       ((@) (elab-app (cadr x) (cddr x) context expected #t))
       (else
        (let ((n (assq (car x) notations)))
@@ -510,6 +523,7 @@
     (if (null? bs)
         (reverse acc)
         (let ((b (car bs)))
+          (if (not (symbol? b)) (parts b 1 'more))
           (if (symbol? b)
               (loop (cdr bs) (cons (list b) acc))
               (let* ((implicit? (eq? (car b) 'implicit)) (b (if implicit? (cdr b) b)))
@@ -525,7 +539,7 @@
 (define (split-colon b)
   (let loop ((b b) (names '()))
     (cond ((null? b) (proof-error "binder without a type" (reverse names)))
-          ((eq? (car b) ':) (values (reverse names) (cadr b)))
+          ((eq? (car b) ':) (values (reverse names) (cadr (parts b 2))))
           (else (loop (cdr b) (cons (car b) names))))))
 (define (split-binders bs) (expand-binders bs))
 

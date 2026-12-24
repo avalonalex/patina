@@ -15,7 +15,7 @@ how=(vm "$P -I" tw "$P --tree-walker -I" chibi "chibi-scheme -I" gauche "gosh -r
 args=(run-good "$T/corpus-good.scm" run-bad "$T/corpus-good.scm $T/corpus-bad.scm"
       run-paradox "$T/corpus-paradox.scm" raw "" door "" environments "$T/corpus-good.scm"
       fake-eq "" tour "" ladder "" lying "" classical "" goals "" funext "" tauto ""
-      reflection "" extract "" sort "" forge "forged-HOST")
+      reflection "" extract "" sort "" written "" forge "forged-HOST")
 only=(forge "vm tw")                    # uses Patina's own %record-set!
 hosts=(vm tw)
 for h in chibi gauche; do
@@ -42,10 +42,10 @@ done
 # The corpora again, on a kernel with one mistake in it, which they must notice.
 mistakes=($($P $T/weaken.scm mistakes))
 for m in $mistakes; do
-  mkdir -p without/$m/$K; cp $D/$K/kernel.sld $D/$K/core.* without/$m/$K
+  mkdir -p without/$m/$K; cp $D/$K/*.s* without/$m/$K; cp $D/$K/../proof.sld without/$m/$K/..
   $P $T/weaken.scm $m $D/$K/kernel.scm without/$m/$K/kernel.scm || exit 1
   start mistake-$m vm $O/without/$m/lib $T/run-bad.scm $T/corpus-good.scm $T/corpus-bad.scm
-  for t in raw door; do start mistake-$t-$m vm $O/without/$m/lib $T/$t.scm; done
+  for t in raw door written; do start mistake-$t-$m vm $O/without/$m/lib $T/$t.scm; done
 done
 # The ladder of theorems again, on a kernel without one of its rules, to see
 # which theorems need it.
@@ -76,7 +76,7 @@ done
 missed=()
 for m in $mistakes; do          # a good declaration refused, or a bad one accepted
   [[ $(cat mistake-$m.vm.rc) == 0 ]] && ! grep -q ACCEPTED mistake-$m.vm &&
-    cmp -s mistake-raw-$m.vm raw.vm && cmp -s mistake-door-$m.vm door.vm && missed+=$m
+    cmp -s mistake-raw-$m.vm raw.vm && cmp -s mistake-door-$m.vm door.vm && cmp -s mistake-written-$m.vm written.vm && missed+=$m
 done
 echo "Planted mistakes: ${#mistakes}, not noticed: ${missed:-none}"; (( ${#missed} )) && bad=1
 for h in $hosts; do

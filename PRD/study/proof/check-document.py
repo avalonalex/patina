@@ -123,7 +123,7 @@ def head(form):
 def program(blocks):
     imports, body = '', []
     for k, b in enumerate(blocks):
-        body.append('(display "%s%d") (newline)' % (MARK, k))
+        body.append('(newline) (display "%s%d") (newline)' % (MARK, k))
         for f in forms('\n'.join(b.lines)):
             h = head(f)
             if h == 'import':

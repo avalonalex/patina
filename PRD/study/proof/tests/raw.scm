@@ -41,6 +41,6 @@
                                 (list (cons 'T.mk (core->term '(-> (Sort u) T)))))))
 (display (length (environment-declarations env)))
 (display " declarations: Nat, its constructors and its recursor") (newline)
-;; infer is for terms that are known to be good, so it answers here.  It must
+;; type-of-checked is for terms that are known to be good, so it answers here.  It must
 ;; not answer for a loose variable, which has no type at all.
-(try "infer, on a loose variable" (lambda () (infer env (mk-bvar 0) #f)))
+(try "type-of-checked, on a loose variable" (lambda () (type-of-checked env (mk-bvar 0))))
