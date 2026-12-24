@@ -117,6 +117,10 @@ impl Unread {
         &self.text[self.start..]
     }
 
+    fn is_empty(&self) -> bool {
+        self.start == self.text.len()
+    }
+
     fn consume(&mut self, bytes: usize) {
         self.start += bytes;
         debug_assert!(self.text.is_char_boundary(self.start));
@@ -983,11 +987,13 @@ impl Port {
             ));
         }
 
+        // Found once: a program can read a character at a time.
+        let input: &InputState = &self.input;
         // Deliver buffered pushback text before reading the source
-        {
-            let mut pb = self.input.unread.borrow_mut();
+        if !input.unread.borrow().is_empty() {
+            let mut pb = input.unread.borrow_mut();
             if let Some(ch) = pb.as_str().chars().next() {
-                self.input
+                input
                     .position
                     .borrow_mut()
                     .consume(&pb.as_str().as_bytes()[..ch.len_utf8()]);
@@ -1005,7 +1011,7 @@ impl Port {
                 // Get character at position (handle UTF-8)
                 let remaining = &s.content[s.position..];
                 if let Some(ch) = remaining.chars().next() {
-                    self.input
+                    input
                         .position
                         .borrow_mut()
                         .consume(&remaining.as_bytes()[..ch.len_utf8()]);
@@ -1056,7 +1062,7 @@ impl Port {
             // `decode_utf8_at` for why this is allowed at all.
             PortData::Bytevector(b) => match decode_utf8_at(&b.content, b.position)? {
                 Some((ch, len)) => {
-                    self.input
+                    input
                         .position
                         .borrow_mut()
                         .consume(&b.content[b.position..b.position + len]);
@@ -1341,7 +1347,7 @@ impl Port {
             ));
         }
 
-        if !self.input.unread.borrow().as_str().is_empty() {
+        if !self.input.unread.borrow().is_empty() {
             return Ok(true);
         }
 
