@@ -288,6 +288,275 @@
                               (const-levels t))))
               (else (map-parts t depth walk))))))
 
+;;;; Environments
+
+(define-record-type <declaration>
+  (make-declaration kind name params type value height data)
+  declaration?
+  (kind declaration-kind) (name declaration-name) (params declaration-params)
+  (type declaration-type) (value declaration-value) (height declaration-height)
+  (data declaration-data))
+
+;; log: a box holding all declarations, newest first.
+(define-record-type <environment>
+  (%make-environment table log)
+  environment?
+  (table environment-table) (log environment-log))
+(define (make-environment) (%make-environment (make-hash-table eq?) (list '())))
+
+(define (environment-ref env name)
+  (hash-table-ref/default (environment-table env) name #f))
+(define (environment-declarations env) (reverse (car (environment-log env))))
+
+(define (commit! env ds)
+  (for-each (lambda (d)
+              (hash-table-set! (environment-table env) (declaration-name d) d)
+              (set-car! (environment-log env) (cons d (car (environment-log env)))))
+            ds))
+
+;;;; Computation
+
+(define (beta f args)
+  (let loop ((f f) (args args) (vals '()))
+    (if (and (lam? f) (pair? args))
+        (loop (binder-body f) (cdr args) (cons (car args) vals))
+        (apply-term (instantiate* f vals) args))))
+
+;; Only definitions unfold.  What a theorem says matters, not how it was proved.
+(define (constant-value env head)
+  (let ((d (environment-ref env (const-name head))))
+    (and d (eq? (declaration-kind d) 'definition)
+         (instantiate-level-params (declaration-value d) (declaration-params d)
+                                   (const-levels head)))))
+
+;; Everything but unfolding definitions.
+(define (whnf-core env t)
+  (step!)
+  (case (term-kind t)
+    ((app)
+     (let ((head (term-head t)))
+       (case (term-kind head)
+         ((lam) (whnf-core env (beta head (term-args t))))
+         ((let) (whnf-core env (apply-term (whnf-core env head) (term-args t))))
+         (else t))))
+    ((let) (whnf-core env (instantiate (let-body t) (let-value t))))
+    (else t)))
+
+(define (unfold env t)
+  (let ((head (term-head t)))
+    (and (const? head)
+         (let ((v (constant-value env head)))
+           (and v (beta v (term-args t)))))))
+
+(define (whnf env t)
+  (let* ((t (whnf-core env t)) (u (unfold env t)))
+    (if u (whnf env u) t)))
+
+;;;; Typing
+;;; With check? the term is not trusted and every part is checked.  Without it
+;;; the term is known to have a type, and the shortest way to it is taken.
+
+(define (infer env t check?)
+  (step!)
+  (case (term-kind t)
+    ((fvar) (fvar-type t))
+    ((sort) (mk-sort (level-succ (sort-level t))))
+    ((const)
+     (let ((d (environment-ref env (const-name t))))
+       (if (not d) (refuse "unknown constant" (const-name t)))
+       (if (not (= (length (const-levels t)) (length (declaration-params d))))
+           (refuse "wrong number of universe levels" (const-name t)))
+       (instantiate-level-params (declaration-type d) (declaration-params d)
+                                 (const-levels t))))
+    ((app) (infer-app env t check?))
+    ((lam)
+     (if check? (infer-sort env (binder-type t) #t))
+     (let* ((x (fresh-fvar (binder-name t) (binder-type t)))
+            (body (infer env (instantiate (binder-body t) x) check?)))
+       (mk-pi (binder-name t) (binder-type t) (abstract body x) (binder-info t))))
+    ((pi)
+     (let* ((l1 (infer-sort env (binder-type t) check?))
+            (x (fresh-fvar (binder-name t) (binder-type t)))
+            (l2 (infer-sort env (instantiate (binder-body t) x) check?)))
+       (mk-sort (level-imax l1 l2))))
+    ((let)
+     (if check?
+         (begin (infer-sort env (let-type t) #t)
+                (check env (let-value t) (let-type t))))
+     (infer env (instantiate (let-body t) (let-value t)) check?))
+    (else (refuse "loose bound variable" t))))
+
+(define (infer-app env t check?)
+  (let loop ((type (infer env (term-head t) check?)) (args (term-args t)) (vals '()))
+    (cond ((null? args) (instantiate* type vals))
+          ((pi? type)
+           (if check? (check env (car args) (instantiate* (binder-type type) vals)))
+           (loop (binder-body type) (cdr args) (cons (car args) vals)))
+          (else
+           (let ((type (whnf env (instantiate* type vals))))
+             (if (pi? type)
+                 (loop type args '())
+                 (refuse "applied, but not a function" t type)))))))
+
+(define (infer-sort env t check?)
+  (let ((s (whnf env (infer env t check?))))
+    (if (sort? s) (sort-level s) (refuse "not a type" t s))))
+
+(define (check env t type)
+  (let ((found (infer env t #t)))
+    (if (not (def-eq? env found type))
+        (refuse "type mismatch:" t "has type" found "but is expected to have type" type))))
+
+;; Is this type a proposition?  Something that is no type at all is an error,
+;; not a no: Lean's kernel once answered no, and that proved False.
+(define (prop? env type) (level=? (infer-sort env type #f) level-zero))
+(define (proof? env t) (prop? env (infer env t #f)))
+
+;;;; Definitional equality
+
+;; Same shape?  Two proofs of one thing?  If neither, compute, but unfold
+;; definitions one at a time and only when nothing else helps.
+(define (def-eq? env a b)
+  (step!)
+  (let ((quick (quick-eq env a b)))
+    (cond ((boolean? quick) quick)
+          ((proof-eq env a b) => (lambda (r) (eq? r 'yes)))
+          (else (def-eq-again env a b)))))
+
+;; #t, #f, or 'unknown when the two must be computed further.
+(define (quick-eq env a b)
+  (cond ((eq? a b) #t)
+        ((not (eq? (term-kind a) (term-kind b))) 'unknown)
+        (else
+         (case (term-kind a)
+           ((sort) (level=? (sort-level a) (sort-level b)))
+           ((fvar) (if (eqv? (fvar-id a) (fvar-id b)) #t 'unknown))
+           ((const) (if (same-constant? a b) #t 'unknown))
+           ((lam pi) (binders-eq? env a b))
+           (else 'unknown)))))
+
+(define (same-constant? a b)
+  (and (eq? (const-name a) (const-name b))
+       (let loop ((x (const-levels a)) (y (const-levels b)))
+         (or (null? x) (and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))))))
+
+(define (binders-eq? env a b)
+  (and (def-eq? env (binder-type a) (binder-type b))
+       (let ((x (fresh-fvar (binder-name a) (binder-type a))))
+         (def-eq? env (instantiate (binder-body a) x)
+                  (instantiate (binder-body b) x)))))
+
+;; Two proofs of one proposition are equal.  #f: these are not proofs.
+(define (proof-eq env a b)
+  (let ((type (infer env a #f)))
+    (and (prop? env type)
+         (if (def-eq? env type (infer env b #f)) 'yes 'no))))
+
+(define (delta-height env t)
+  (let* ((head (term-head t))
+         (d (and (const? head) (environment-ref env (const-name head)))))
+    (and d (eq? (declaration-kind d) 'definition) (declaration-height d))))
+
+(define (lazy-delta env a b)
+  (let ((ha (delta-height env a)) (hb (delta-height env b)))
+    (cond ((and (not ha) (not hb)) (stuck-eq? env a b))
+          ((or (not hb) (and ha (> ha hb))) (def-eq-again env (unfold env a) b))
+          ((or (not ha) (< ha hb)) (def-eq-again env a (unfold env b)))
+          ((and (app? a) (app? b) (same-spine? env a b)) #t)
+          (else (def-eq-again env (unfold env a) (unfold env b))))))
+
+(define (def-eq-again env a b)
+  (let* ((a (whnf-core env a)) (b (whnf-core env b)) (quick (quick-eq env a b)))
+    (if (boolean? quick) quick (lazy-delta env a b))))
+
+(define (same-spine? env a b)
+  (let ((f (term-head a)) (g (term-head b)))
+    (and (eq? (term-kind f) (term-kind g))
+         (case (term-kind f)
+           ((const) (same-constant? f g))
+           ((fvar) (eqv? (fvar-id f) (fvar-id g)))
+           (else #f))
+         (let loop ((x (term-args a)) (y (term-args b)))
+           (cond ((null? x) (null? y))
+                 ((null? y) #f)
+                 (else (and (def-eq? env (car x) (car y)) (loop (cdr x) (cdr y)))))))))
+
+;; Neither side computes.
+(define (stuck-eq? env a b)
+  (or (same-spine? env a b)
+      (eta-eq? env a b)
+      (eta-eq? env b a)))
+
+;; f = (fun x (f x))
+(define (eta-eq? env a b)
+  (and (lam? a) (not (lam? b))
+       (let ((type (whnf env (infer env b #f))))
+         (and (pi? type)
+              (def-eq? env a
+                       (mk-lam (binder-name type) (binder-type type)
+                               (mk-app b (mk-bvar 0)) (binder-info type)))))))
+
+;;;; Declarations
+
+(define (check-header env name params type)
+  (if (not (symbol? name)) (refuse "a name must be a symbol" name))
+  (if (environment-ref env name) (refuse "already declared" name))
+  (let loop ((ps params))
+    (cond ((null? ps))
+          ((not (and (pair? ps) (symbol? (car ps))))
+           (refuse "universe parameters must be a list of symbols" name params))
+          ((memq (car ps) (cdr ps)) (refuse "universe parameter given twice" name (car ps)))
+          (else (loop (cdr ps)))))
+  (check-closed name params type)
+  (infer-sort env type #t))
+
+;; No loose or free variable, and no undeclared universe parameter.
+(define (check-closed name params t)
+  (if (> (term-range t) 0) (refuse "loose bound variable" name t))
+  (let walk ((t t) (depth 0))
+    (define (check-level l)
+      (for-each (lambda (p)
+                  (if (not (memq p params))
+                      (refuse "undeclared universe parameter" name p)))
+                (level-parameters l '())))
+    (cond ((= (term-flags t) 0) t)
+          ((fvar? t) (refuse "free variable" name (fvar-name t)))
+          ((sort? t) (check-level (sort-level t)) t)
+          ((const? t) (for-each check-level (const-levels t)) t)
+          (else (map-parts t depth walk)))))
+
+(define (term-height env t)
+  (let walk ((t t) (h 0))
+    (case (term-kind t)
+      ((const) (max h (or (delta-height env t) 0)))
+      ((app) (walk (app-fn t) (walk (app-arg t) h)))
+      ((lam pi) (walk (binder-type t) (walk (binder-body t) h)))
+      ((let) (walk (let-type t) (walk (let-value t) (walk (let-body t) h))))
+      (else h))))
+
+(define (add! env kind name params type value height data)
+  (let ((d (make-declaration kind name params type value height data)))
+    (commit! env (list d))
+    d))
+
+(define (add-axiom! env name params type)
+  (check-header env name params type)
+  (add! env 'axiom name params type #f 0 #f))
+
+(define (add-definition! env name params type value)
+  (check-header env name params type)
+  (check-closed name params value)
+  (check env value type)
+  (add! env 'definition name params type value (+ 1 (term-height env value)) #f))
+
+(define (add-theorem! env name params type value)
+  (let ((l (check-header env name params type)))
+    (if (not (level=? l level-zero))
+        (refuse "the type of a theorem must be a proposition" name type)))
+  (check-closed name params value)
+  (check env value type)
+  (add! env 'theorem name params type value 0 #f))
+
 ;;;; The door: what other libraries get
 ;;; Whoever holds a pair can change it.  So no list of the kernel's own goes
 ;;; out and none from outside comes in: each is copied on the way.  Otherwise a
@@ -301,6 +570,7 @@
 
 (define (door:mk-const name levels) (mk-const name (list-copy levels)))
 (define (door:const-levels t) (list-copy (const-levels t)))
+(define (door:declaration-params d) (list-copy (declaration-params d)))
 
 (define door:level-substitute (question level-substitute))
 (define door:level=? (question level=?))
@@ -312,3 +582,19 @@
 (define door:lam-over (question lam-over))
 (define door:pi-over (question pi-over))
 (define door:instantiate-level-params (question instantiate-level-params))
+;; Two questions.  The second believes that t has a type and only looks which:
+;; quick, but its answer proves nothing.
+(define door:infer (question (lambda (env t) (infer env t #t))))
+(define type-of-checked (question (lambda (env t) (infer env t #f))))
+(define door:whnf (question whnf))
+(define door:whnf-core (question whnf-core))
+(define door:def-eq? (question def-eq?))
+(define door:prop? (question prop?))
+(define door:add-axiom!
+  (question (lambda (env name params type) (add-axiom! env name (list-copy params) type))))
+(define door:add-definition!
+  (question (lambda (env name params type value)
+              (add-definition! env name (list-copy params) type value))))
+(define door:add-theorem!
+  (question (lambda (env name params type value)
+              (add-theorem! env name (list-copy params) type value))))

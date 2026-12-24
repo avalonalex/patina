@@ -3,5 +3,5 @@
 ;; #1229 is finished.
 (define-library (patina proof core)
   (import (scheme base) (scheme cxr) (patina proof kernel))
-  (export core->term core->level term->core level->core)
+  (export core->term core->level term->core level->core run-core)
   (include "core.scm"))

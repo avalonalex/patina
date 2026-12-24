@@ -1082,10 +1082,11 @@ by attacking the kernel on purpose, after all the tests above had passed.
 
 **It must also answer.** Sixty `let` lines, each of which uses the one before it twice, describe a term with 2⁶⁰ parts.
 A kernel that sets out to look at all of them is not wrong, but it will never say so. Ours counts its steps and gives up
-after five million, which takes about eight seconds. Giving up is an error like the others, and says nothing about the
-truth. Lean's kernel has such a limit too: the message is `(kernel) deterministic timeout`. It is easy to forget a place
-where steps have to be counted. Ours did not count its walks over universe levels, until somebody wrote forty short
-definitions, each at a level that holds the one before it twice.
+after five million, which takes about seven seconds on Patina's VM and 75 on its tree-walker; `set-step-limit!` allows
+fewer. Giving up is an error like the others, and says nothing about the truth. Lean's kernel has such a limit too: the
+message is `(kernel) deterministic timeout`. It is easy to forget a place where steps have to be counted. Ours did not
+count its walks over universe levels, until somebody wrote forty short definitions, each at a level that holds the one
+before it twice.
 
 **What you wrote.** A kernel can be right about the wrong statement. An early version of our front end read
 `(forall ((p : Prop)) True False)` as "for every p, `True`", dropped the second body without a word, and proved it.
