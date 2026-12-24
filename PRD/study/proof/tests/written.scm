@@ -1,17 +1,19 @@
 ;;; What is written is what is checked, and what is printed is what was proved.
 ;;; Text with a part too many or too few must be refused and not be read as
 ;;; something else, by each of the three readers: the commands, core notation
-;;; and the file format.  And two different things may not print alike.
+;;; and the file format.  The reason is printed, because the hosts word their own
+;;; errors differently: so a crash shows, which `guard` cannot tell from a refusal.
+;;; And two different terms may not look alike in core notation.
 (import (scheme base) (scheme write)
         (patina proof) (patina proof kernel) (patina proof core) (patina proof file)
         (only (patina proof elab) show-term))
 
 (define (outcome thunk)
-  (guard (e ((error-object? e) 'refused)) (thunk) '*accepted*))
+  (guard (e ((error-object? e) (error-object-message e))) (thunk) "*** ACCEPTED ***"))
 (define-syntax try
   (syntax-rules () ((_ form ...) (begin (try-one 'form (lambda () form)) ...))))
 (define (try-one form thunk)
-  (write (outcome thunk)) (display ": ") (write form) (newline))
+  (display (outcome thunk)) (display ": ") (write form) (newline))
 
 (try (example (-> True True) (fun (h) h True.intro))
      (example (forall ((p : Prop)) True False) (fun (p) True.intro))
@@ -35,7 +37,49 @@
      (example (= (Type 1 2) (Type 1)) Eq.refl)
      (example (= (Sort (max 1 2 3)) (Type 1)) Eq.refl)
      (example (= (Sort) (Type 1)) Eq.refl)
-     (example (-> True True) (by (intro h) (exact h h))))
+     (example (-> True True) (by (intro h) (exact h h)))
+     (example (match 0 (zero True) ((succ k) False) (zero False)) True.intro)
+     (example (match 0 (zero True) ((succ k) False) (zro False)) True.intro)
+     (def (f (n : Nat)) Nat (match n (zero 0) ((succ k) (f k)) (nil 7)))
+     (def (f (n : Nat)) Nat (match n (zero 0) ((succ k l) (f k))))
+     (example (-> True True) (by (intro h) (have (x : True False) h) (exact x)))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (cases n (zero (rfl)) ((succ k) (rfl)) (nil (rfl)))))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (cases n (zero (rfl)) ((succ k l) (rfl)))))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (induction n (zero (rfl)) ((succ k ih z) (rfl))))))
+
+;; Forms that lack a part, or have something else in its place.
+(define-syntax try-terms
+  (syntax-rules () ((_ term ...) (try (example term True.intro) ...))))
+(try-terms () (@) (@ 5) (Sort ()) (Sort (max 1)) (Sort (imax)) (Sort (succ)) (Sort True) (Type)
+           (->) (forall) (forall ((n : Nat))) (forall n True) (forall (5) True) (forall ((5 : Nat)) True)
+           (fun) (fun ((n : Nat))) (fun x) (exists) (exists (x))
+           (let) (let 5 True) (let (x) True) (let ((x)) True) (the) (the True) (have) (have (h : True) True.intro)
+           (match) (match 0 5) (match 0 (zero)) (match 0 ((5) True)) "True" (5 5))
+(try (example True (by (exact)))
+     (example True (by (exact True.intro True.intro)))
+     (example True (by (rfl 5)))
+     (example True (by (nothing)))
+     (example True (by 5))
+     (example True (by))
+     (example True (by (have h True.intro)))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (cases n 5)))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (cases n ())))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (cases n (5 (rfl)))))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (induction n (() (rfl)))))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (induction n (zero (rfl)) ((succ 5 ih) (rfl)))))
+     (def (f (n : Nat)) Nat (match n (zero 0) ((succ 5) (f 5))))
+     (def (f (n : Nat)) Nat (match n (zero 0) (() (f n))))
+     (def (f (5 : Nat)) Nat 0)
+     (def (f n) Nat 0)
+     (def (f (n : Nat Nat)) Nat 0)
+     (def 5 Nat 0)
+     (def () Nat 0)
+     (theorem (t . x) True True.intro)
+     (inductive (T . 5) Type)
+     (inductive (T n) Type)
+     (inductive (T (n : Nat) . m) Type)
+     (inductive T Type (5 T))
+     (theorem) (theorem t) (def) (axiom) (inductive) (inductive T) (example))
 
 (define env (make-environment))
 (define (core d) (outcome (lambda () (run-core env d))))
@@ -44,7 +88,7 @@
 (core '(inductive False () 0 Prop))
 (for-each
  (lambda (reader name ds)
-   (for-each (lambda (d) (write (reader d)) (display ": ") (display name) (write d) (newline)) ds))
+   (for-each (lambda (d) (display (reader d)) (display ": ") (display name) (write d) (newline)) ds))
  (list core file) '("core " "file ")
  '(((axiom a () True True)
     (axiom a () (Sort (max 1 2 3)))
@@ -56,7 +100,11 @@
     (theorem a () (forall ((_ Prop) (h (-> Prop _))) False)
       (fun ((p Prop) (h (forall ((q Prop)) q))) (h False)))
     (inductive T () 0 Type (T.mk T T))
-    (quotient Quot))
+    (inductive T () 0 Type (T.mk))
+    (inductive T () 0 Type T.mk)
+    (inductive T () 0 Type ())
+    (quotient Quot)
+    (axiom) (def T () Type) (axiom a 5 True) (axiom 5 () True) () T 5)
    ((axiom a () (const True) (const True))
     (axiom a () (sort (max 0 0 u)))
     (axiom a () (forall p (sort 0) (var 0) (const True)))
@@ -65,7 +113,21 @@
     (theorem a () (const True))
     (inductive T () 0 (sort (succ 0)) (T.mk (const T) (const T)))
     (inductive T () () (sort (succ 0)))
-    (quotient Quot))))
+    (inductive T () 0 (sort (succ 0)) (T.mk))
+    (inductive T () 0 (sort (succ 0)) T.mk)
+    (inductive T () 0 (sort (succ 0)) ())
+    (quotient Quot)
+    (axiom) (definition T () (sort 0)) (axiom a 5 (const True)) (axiom 5 () (const True)) () T 5)))
+(for-each
+ (lambda (reader name ts)
+   (for-each (lambda (t) (display (reader (list 'axiom 'a '() t))) (display ": ") (display name) (write t) (newline)) ts))
+ (list core file) '("core " "file ")
+ '((() (@) (@ 5) (Sort) (Sort ()) (Sort (max 1)) (Sort (imax)) (Sort (succ)) (Sort (True)) (Type) (->)
+    (forall) (forall ((p Prop))) (forall (()) True) (forall (p) True) (forall ((p)) True) (forall p True)
+    (fun) (fun ((p Prop))) (let) (let ((p Prop)) True) (let (p) True) (let p True) (let () True) (5 5) "True" -1 1.5)
+   (() (var) (var -1) (var x) (var 0) (sort) (sort ()) (sort (max 0)) (sort (imax)) (sort (succ)) (sort 1)
+    (const) (const 5) (const True ()) (app) (app (const True)) (fun) (fun p (sort 0)) (forall p) (forall p (sort 0))
+    (let) (let p (sort 0) (const True)) (True) True 5 "True")))
 
 ;; "for every p, p implies the constant p", and the same with the variable.
 (axiom p Prop)
@@ -74,3 +136,14 @@
   (list (mk-pi 'p prop (mk-pi 'h (mk-bvar 0) (mk-const 'p '()) 'explicit) 'explicit)
         (mk-pi 'p prop (mk-pi 'h (mk-bvar 0) (mk-bvar 1) 'explicit) 'explicit)
         (mk-const 'Prop '()) prop (mk-const 'Eq (list level-zero))))
+
+;; `print` leaves out implicit arguments, as Lean's #print does.  So there two
+;; different statements can look alike, and in core notation they do not.
+(axiom numbers (= (the (List Nat) List.nil) List.nil))
+(axiom lists (= (the (List (List Nat)) List.nil) List.nil))
+(print numbers)
+(print lists)
+(for-each (lambda (name)
+            (display (term->core (declaration-type (environment-ref (proof-environment) name))))
+            (newline))
+          '(numbers lists))

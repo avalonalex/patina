@@ -6,7 +6,8 @@
 ;;;   (fun x A b)  (forall x A B)  (let x A v b)
 
 ;; x, if it is a list of n parts (or more, if more? is given).  What is
-;; written must be all there is: nothing is passed over in silence.
+;; written must be all there is: nothing is passed over in silence.  Operands
+;; have no order in Scheme, so this comes before what takes x apart.
 (define (parts x n . more?)
   (if (and (list? x) ((if (pair? more?) >= =) (length x) n)) x (error "malformed" x)))
 
@@ -22,8 +23,8 @@
         (else
          (case (car (parts x 2 'more))
            ((succ) (level-succ (datum->level (cadr (parts x 2)))))
-           ((max) (level-max (datum->level (cadr (parts x 3))) (datum->level (caddr x))))
-           ((imax) (level-imax (datum->level (cadr (parts x 3))) (datum->level (caddr x))))
+           ((max) (parts x 3) (level-max (datum->level (cadr x)) (datum->level (caddr x))))
+           ((imax) (parts x 3) (level-imax (datum->level (cadr x)) (datum->level (caddr x))))
            (else (error "not a level" x))))))
 
 (define (term->datum t)
@@ -38,15 +39,19 @@
 (define (cons* a b rest) (cons a (cons b rest)))
 (define (datum->term x)
   (case (car (parts x 2 'more))
-    ((var) (mk-bvar (cadr (parts x 2))))
+    ((var)
+     (parts x 2)
+     (if (not (and (exact-integer? (cadr x)) (>= (cadr x) 0))) (error "malformed" x))
+     (mk-bvar (cadr x)))
     ((sort) (mk-sort (datum->level (cadr (parts x 2)))))
     ((const) (mk-const (cadr x) (map datum->level (cddr x))))
-    ((app) (mk-app (datum->term (cadr (parts x 3))) (datum->term (caddr x))))
+    ((app) (parts x 3) (mk-app (datum->term (cadr x)) (datum->term (caddr x))))
     ((fun forall)
-     ((if (eq? (car (parts x 4)) 'fun) mk-lam mk-pi)
+     (parts x 4)
+     ((if (eq? (car x) 'fun) mk-lam mk-pi)
       (cadr x) (datum->term (caddr x)) (datum->term (cadddr x)) 'explicit))
-    ((let) (mk-let (cadr (parts x 5)) (datum->term (caddr x)) (datum->term (cadddr x))
-                   (datum->term (list-ref x 4))))
+    ((let) (parts x 5) (mk-let (cadr x) (datum->term (caddr x)) (datum->term (cadddr x))
+                               (datum->term (list-ref x 4))))
     (else (error "not a term" x))))
 
 (define (declaration->datum env d)
@@ -84,7 +89,7 @@
     ((inductive)
      (parts x 5 'more)
      (add-inductive! env (cadr x) (caddr x) (cadddr x) (datum->term (list-ref x 4))
-                     (map (lambda (c) (cons (car (parts c 2)) (datum->term (cadr c)))) (list-tail x 5))))
+                     (map (lambda (c) (parts c 2) (cons (car c) (datum->term (cadr c)))) (list-tail x 5))))
     ((quotient) (parts x 1) (add-quotient! env))
     (else (error "not a declaration" x))))
 

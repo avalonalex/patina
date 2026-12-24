@@ -35,9 +35,10 @@
       (display (let show ((x x))
                  (cond ((term? x) (show-term x)) ((pair? x) (cons (show (car x)) (show (cdr x)))) (else x)))
                out))
-    (if (and (symbol? (car args)) (pair? x))
+    (if (and (symbol? (car args)) (list? x))
         (begin (put (car args))
-               (if (not (eq? (car args) 'example)) (begin (put " ") (put (if (pair? (car x)) (caar x) (car x)))))
+               (if (and (pair? x) (not (eq? (car args) 'example)))
+                   (begin (put " ") (put (if (pair? (car x)) (caar x) (car x)))))
                (put " is refused")))
     (let ((t (current-tactic)))
       (if t (begin (put "\n  at ") (put (car t))))
@@ -71,7 +72,9 @@
 
 ;; (name type body) or ((name binder ...) type body): the binders go into both.
 (define (header x)
-  (if (pair? (car x)) (values (caar x) (cdar x) (cdr x)) (values (car x) '() (cdr x))))
+  (if (pair? (car x))
+      (let ((h (parts (car x) 1 'more))) (values (car h) (cdr h) (cdr x)))
+      (values (car x) '() (cdr x))))
 (define (wrap what bs t) (if (null? bs) t (list what bs t)))
 
 (define (declare! kind x)
@@ -125,7 +128,8 @@
            (params (parameters-of type))
            (n (length (split-binders bs)))
            (holder (fresh-fvar name type))
-           (hidden (map (lambda (b) (if (eq? (car b) 'implicit) b (cons 'implicit b))) bs))
+           (hidden (map (lambda (b) (if (eq? (car (parts b 1 'more)) 'implicit) b (cons 'implicit b)))
+                        bs))
            (cs (map (lambda (c)
                       (cons (car c)
                             (abstract (elaborate-type (wrap 'forall hidden (cadr c))
@@ -168,6 +172,7 @@
          ((moving) (map (lambda (n) (cdr (assq n context))) (filter-names names varying)))
          ((goal) (pi-over moving result))
          ((ty d) (inductive-type-of t)))
+      (check-clauses clauses d)
       (let* ((value
               (eliminate
                t ty d (lambda (is major) (generalize goal t ty d is major)) (type-of goal)
@@ -226,7 +231,7 @@
 ;; (cons h t) or (List.cons h t) in a clause: the constructor's full name.
 (define (constructor-pattern pattern d)
   (let ((full (let loop ((cs (inductive-constructors (declaration-data d))))
-                (if (guard (e (#t #f)) (clause-for (car cs) (list (list pattern)))) (car cs) (loop (cdr cs))))))
+                (if (names? (car pattern) (car cs)) (car cs) (loop (cdr cs))))))
     (if (null? (cdr pattern)) full (cons full (cdr pattern)))))
 
 (define (elaborate-in* x context) (let ((t (elaborate-in x context (mk-sort (new-level-hole))))) (settle-levels!) (resolve t)))

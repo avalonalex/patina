@@ -1,5 +1,7 @@
 ;; Each entry: (why  good-declaration ...  bad-declaration).  All but the last
 ;; must be accepted, and the last refused.  Loaded on top of corpus-good.
+;; Lean's kernel gives the same verdicts (ask-lean.py), but for those that begin
+;; with "true in Lean".  "Only here" is what cannot be put to Lean.
 ("Type is not a member of itself"
   (def bad-univ () Type Type))
 ("Prop : Prop"
@@ -64,7 +66,7 @@
   (def bad-app () Nat (Nat.zero Nat.zero)))
 ("an argument of the wrong type"
   (def bad-arg () Nat (Nat.succ True.intro)))
-("a name must be a symbol"
+("only here: a name must be a symbol"
   (def "zero" () Nat Nat.zero))
 ("what a variable ranges over must be a type"
   (def bad-binder () (-> Nat Nat) (fun ((n Nat.zero)) n)))
@@ -81,12 +83,30 @@
   (inductive taken () 0 Type))
 ("true in Lean, not supported here: a type nested in another type"
   (inductive tree () 0 Type (tree.node (-> ((@ List 0) tree) tree))))
+;; (Eq.rec m) with the proof still missing is the function that gives m whatever
+;; proof it gets.  Lean knows this since 4.38 (lean4#12520).
+("true in Lean, not supported here: a cast that still waits for its proof"
+  (theorem cast-waits ()
+    (forall ((f (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)))
+      ((@ Eq 1) (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)
+        ((@ Eq.rec 1 1) Nat Nat.zero (fun ((v Nat) (e ((@ Eq 1) Nat Nat.zero v))) Nat)
+          (f ((@ Eq.refl 1) Nat Nat.zero)) Nat.zero)
+        f))
+    (fun ((f (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)))
+      ((@ Eq.refl 1) (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat) f))))
 ("a proposition with an index has no recursor into data, unless it is like equality"
   (inductive even () 0 (-> Nat Prop) (even.zero (even Nat.zero))
     (even.step (forall ((n Nat)) (-> (even n) (even (Nat.succ (Nat.succ n)))))))
   (def bad-half () (forall ((n Nat)) (-> (even n) Nat))
     (fun ((n Nat) (h (even n)))
       ((@ even.rec 1) (fun ((i Nat) (x (even i))) Nat) Nat.zero (fun ((k Nat) (e (even k)) (ih Nat)) (Nat.succ ih)) n h))))
+("since Lean 4.38: a proposition that is written with itself gives no data"
+  (def Ignore-prop () (-> Prop Prop) (fun ((p Prop)) True))
+  (inductive seems () 0 Prop (seems.mk (-> (Ignore-prop seems) seems)))
+  (def data-from-seems () (-> seems Nat)
+    (fun ((h seems))
+      ((@ seems.rec 1) (fun ((x seems)) Nat) (fun ((x (Ignore-prop seems))) Nat.zero) h))))
+
 ("since Lean 4.38: Acc has no recursor into data"
   (inductive reach () 0 (-> Nat Prop)
     (reach.intro (forall ((n Nat)) (-> (forall ((m Nat)) (-> ((@ Eq 1) Nat (Nat.succ m) n) (reach m))) (reach n)))))
@@ -140,8 +160,8 @@
     (fun ((P (-> Nat Prop)) (a Nat) (b Nat) (h (P a))) h)))
 ("a proof of p is not a proof of q"
   (theorem m14 () (forall ((p Prop) (q Prop)) (-> p q)) (fun ((p Prop) (q Prop) (h p)) h)))
-("a type nested in another type is not supported"
-  (inductive tree () 0 Type (tree.node (-> ((@ List 0) tree) tree))))
+("a type nested in another, and to the left of an arrow there: refused by Lean too"
+  (inductive neg () 0 Type (neg.mk (-> ((@ List 0) (-> neg False)) neg))))
 ("the parameters of a recursive argument may not change"
   (inductive nest () 1 (-> Type Type) (nest.mk (forall ((A Type)) (-> (nest (-> A A)) (nest A))))))
 ("a constructor's parameters are the type's, in order"
@@ -170,6 +190,28 @@
   (theorem m23 () ((@ Eq 1) Nat ((@ Quot.lift 1 1) Nat (fun ((a Nat) (b Nat)) False) Nat Nat.succ
                       (fun ((a Nat) (b Nat) (h False)) ((@ False.elim 0) ((@ Eq 1) Nat (Nat.succ a) (Nat.succ b)) h)) (qx 1 2 3)) 4)
     ((@ Eq.refl 1) Nat 4)))
+;; Each of the next five let `False` through on a kernel with one mistake, and
+;; nothing noticed, until somebody planted these mistakes.
+("a definition means something else at other levels"
+  (def Single (u) Prop (forall ((A (Sort u)) (a A) (b A)) ((@ Eq u) A a b)))
+  (theorem single-everywhere (u)
+    (-> (forall ((A (Sort u)) (a A) (b A)) ((@ Eq u) A a b)) (@ Single 0))
+    (fun ((h (forall ((A (Sort u)) (a A) (b A)) ((@ Eq u) A a b)))) h)))
+("a function written with fun is not equal to every function"
+  (theorem same-as-succ () ((@ Eq 1) (-> Nat Nat) (fun ((n Nat)) n) Nat.succ)
+    ((@ Eq.refl 1) (-> Nat Nat) Nat.succ)))
+("a function out of a quotient does not forget its argument"
+  (def out-of-quotient () (-> Nat Nat)
+    ((@ Quot.lift 1 1) Nat (fun ((a Nat) (b Nat)) False) (-> Nat Nat) (fun ((a Nat) (x Nat)) x)
+      (fun ((a Nat) (b Nat) (h False)) ((@ Eq.refl 1) (-> Nat Nat) (fun ((x Nat)) x)))
+      ((@ Quot.mk 1) Nat (fun ((a Nat) (b Nat)) False) 0)))
+  (theorem all-the-same () ((@ Eq 1) Nat (out-of-quotient 1) (out-of-quotient 2))
+    ((@ Eq.refl 1) Nat (out-of-quotient 1))))
+("the body of a forall is checked: Nat is no proposition"
+  (def number-as-statement () Prop (forall ((t True)) ((fun ((A Prop)) A) Nat))))
+("so is what a forall ranges over: Type is no proposition"
+  (def small () Type (forall ((X ((fun ((A Prop)) A) Type))) (-> X Nat))))
+
 ("let: the value is checked even if it is not used"
   (theorem m24 () True (let ((h Nat True.intro)) True.intro)))
 
@@ -202,3 +244,27 @@
 
 ("a universe level is missing" (def c1 () Nat (id Nat 3)))
 ("a universe level too many" (def c2 () Nat ((@ id 1 1) Nat 3)))
+
+;;;; A constructor may mention its type only at the type's own levels and
+;;;; parameters, whatever computing would make of it.  Lean's kernel gives the
+;;;; same verdict on each of these, asked in 4.38.0-rc2.
+
+("the type at another parameter, where computing would drop it"
+ (inductive um1 () 1 (-> Type Type) (um1.mk (forall ((A Type)) (-> (Ignore (um1 Nat)) (um1 A))))))
+("the type at another level, where computing would drop it"
+ (inductive um2 (u) 1 (-> (Type u) (Type u))
+   (um2.mk (forall ((A (Type u))) (-> (Ignore ((@ um2 0) Nat)) ((@ um2 u) A))))))
+("a parameter of the result that has to be computed first"
+ (inductive um3 () 1 (-> Type Type) (um3.mk (forall ((A Type)) (-> Nat (um3 ((fun ((X Type)) X) A)))))))
+("a level of the result, written another way"
+ (inductive um4 (u) 1 (-> (Type u) (Type u))
+   (um4.mk (forall ((A (Type u))) (-> Nat ((@ um4 (max u 0)) A))))))
+("the type in the type of a parameter, where computing would drop it"
+ (inductive um5 () 1 (-> Type Type)
+   (um5.mk (forall ((A ((fun ((X Type)) Type) (um5 Nat)))) (-> Nat (um5 A))))))
+("the type of a constructor that has to be computed first"
+ (inductive um6 () 1 (-> Type Type)
+   (um6.mk ((fun ((X (Type 1))) X) (forall ((A Type)) (-> Nat (um6 A)))))))
+("a result that has to be computed first"
+ (inductive um7 () 1 (-> Type Type)
+   (um7.mk (forall ((A Type)) (-> Nat ((fun ((X Type)) X) (um7 A)))))))

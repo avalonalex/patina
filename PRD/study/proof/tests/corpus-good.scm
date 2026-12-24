@@ -310,6 +310,11 @@
   (lf.node (-> (let ((X Type let-field)) (-> Nat Nat X)) let-field)))
 (inductive ignored-self () 0 Type (is.mk (-> (Ignore ignored-self) ignored-self)))
 (inductive ignored-negative () 0 Type (in.mk (-> (Ignore (-> ignored-negative Nat)) ignored-negative)))
+(inductive ignored-at-parameter () 1 (-> Type Type)
+  (ip.mk (forall ((A Type)) (-> (Ignore (ignored-at-parameter A)) (ignored-at-parameter A)))))
+;; the type of a parameter, written another way than in the type itself
+(inductive parameter-redex () 1 (-> Type Type)
+  (pr.mk (forall ((A ((fun ((X (Type 1))) X) Type))) (-> Nat (parameter-redex A)))))
 ;; a later field whose type mentions an earlier recursive one through a redex
 (inductive dep-on-rec () 0 Type (dr.base dep-on-rec)
   (dr.step (forall ((x dep-on-rec) (n ((fun ((y dep-on-rec)) Nat) x))) dep-on-rec)))
@@ -360,6 +365,23 @@
 (def let-applied () Nat ((let ((k Nat 1)) (fun ((x Nat)) (Nat.add x k))) 2))
 (theorem let-applied-3 () ((@ Eq 1) Nat let-applied 3) ((@ Eq.refl 1) Nat 3))
 
+;;;; The order of comparing
+;; A number taken out of a proof.  Two proofs of one statement are equal, so the
+;; first equation holds because the arguments are equal, if one looks at them
+;; first.  Whoever unfolds one-of first gets 1 on the right and waits on the left,
+;; since `two-truths` is a theorem and never unfolded.  The second holds because the
+;; higher definition is unfolded first, which makes it the same question.
+(theorem two-truths () (And True True) (And.intro True True True.intro True.intro))
+(def one-of () (-> (And True True) Nat)
+  (fun ((h (And True True))) (and-nat True True (fun ((a True) (b True)) 1) h)))
+(def one-of-too () (-> (And True True) Nat) (fun ((h (And True True))) (one-of h)))
+(theorem same-definition-first ()
+  ((@ Eq 1) Nat (one-of two-truths) (one-of (And.intro True True True.intro True.intro)))
+  ((@ Eq.refl 1) Nat (one-of two-truths)))
+(theorem higher-definition-first ()
+  ((@ Eq 1) Nat (one-of two-truths) (one-of-too (And.intro True True True.intro True.intro)))
+  ((@ Eq.refl 1) Nat (one-of two-truths)))
+
 ;;;; A proof that never finishes
 ;; The proof in the middle computes to itself for ever, by way of the K rule
 ;; (Abel and Coquand, https://arxiv.org/abs/1911.08174).  Nothing false is
@@ -368,3 +390,18 @@
 (theorem spin-proofs () (forall ((h (forall ((A Prop) (B Prop)) ((@ Eq 1) Prop A B))) (P (-> (forall ((A Prop)) (-> A A)) Prop)))
     (-> (P ((fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) (fun ((A Prop) (a A)) ((@ Eq.rec 0 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((X Prop) (e ((@ Eq 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) X))) X) (fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) A (h (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) A))))) (P (fun ((A Prop) (a A)) a))))
   (fun ((h (forall ((A Prop) (B Prop)) ((@ Eq 1) Prop A B))) (P (-> (forall ((A Prop)) (-> A A)) Prop)) (p (P ((fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) (fun ((A Prop) (a A)) ((@ Eq.rec 0 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((X Prop) (e ((@ Eq 1) Prop (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) X))) X) (fun ((z (forall ((A Prop)) (-> A A)))) (z (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) (fun ((x (forall ((A Prop)) (-> A A)))) x) z)) A (h (-> (forall ((A Prop)) (-> A A)) (forall ((A Prop)) (-> A A))) A))))))) p))
+;; The same with nothing assumed but propext, one of the axioms of Lean's library.
+(inductive Iff () 2 (-> Prop Prop Prop)
+  (Iff.intro (forall ((p Prop) (q Prop)) (-> (-> p q) (-> q p) (Iff p q)))))
+(axiom propext () (forall ((p Prop) (q Prop)) (-> (Iff p q) ((@ Eq 1) Prop p q))))
+(def Same () Prop (forall ((A Prop)) (-> A A)))
+(def twice-itself () (-> Same Same) (fun ((z Same)) (z Same z)))
+(theorem Same-is () (forall ((A Prop)) ((@ Eq 1) Prop (-> Same Same) (-> A A)))
+  (fun ((A Prop))
+    (propext (-> Same Same) (-> A A)
+      (Iff.intro (-> Same Same) (-> A A) (fun ((f (-> Same Same)) (a A)) a) (fun ((f (-> A A))) twice-itself)))))
+(def omega () Same
+  (fun ((A Prop)) ((@ Eq.rec 0 1) Prop (-> Same Same) (fun ((X Prop) (e ((@ Eq 1) Prop (-> Same Same) X))) X)
+                    twice-itself (-> A A) (Same-is A))))
+(theorem spin-closed () (forall ((x Same)) ((@ Eq 0) Same (twice-itself omega) x))
+  (fun ((x Same)) ((@ Eq.refl 0) Same x)))

@@ -367,9 +367,11 @@
 (define (type-hole context) (new-hole (sort-hole) context))
 
 ;; x, if it is a list of n parts (or more, if more? is given).  Whatever is
-;; written counts: a part too many is an error and never passed over.
+;; written counts: a part too many is an error and never passed over.  Operands
+;; have no order in Scheme, so this comes before what takes x apart.
 (define (parts x n . more?)
   (if (and (list? x) ((if (pair? more?) >= =) (length x) n)) x (proof-error "malformed" x)))
+(define (a-name x) (if (symbol? x) x (proof-error "not a name" x)))
 ;; Forms of the language with a fixed number of parts, their name included.
 (define shapes
   '((Type 2) (Sort 2) (forall 3) (∀ 3) (fun 3) (λ 3) (exists 3) (∃ 3) (let 3) (the 3) (have 4)))
@@ -380,8 +382,8 @@
         (else
          (case (car (parts x 2 'more))
            ((succ) (level-succ (read-level (cadr (parts x 2)))))
-           ((max) (level-max (read-level (cadr (parts x 3))) (read-level (caddr x))))
-           ((imax) (level-imax (read-level (cadr (parts x 3))) (read-level (caddr x))))
+           ((max) (parts x 3) (level-max (read-level (cadr x)) (read-level (caddr x))))
+           ((imax) (parts x 3) (level-imax (read-level (cadr x)) (read-level (caddr x))))
            (else (proof-error "not a universe level" x))))))
 
 ;; A term whose type is `expected`.
@@ -429,11 +431,11 @@
                                      (wrap (cdr bs))))))
                    context expected))))
       ((let)
-       (let loop ((bs (cadr x)) (context context))
+       (let loop ((bs (parts (cadr x) 0 'more)) (context context))
          (if (null? bs)
              (elab (caddr x) context expected)
-             (loop (cdr bs)
-                   (cons (cons (car (parts (car bs) 2)) (elab (cadar bs) context #f)) context)))))
+             (let ((b (parts (car bs) 2)))
+               (loop (cdr bs) (cons (cons (car b) (elab (cadr b) context #f)) context))))))
       ((the) (elaborate-in (caddr x) context (elab-type (cadr x) context)))
       ;; (have (h : p) proof body): like let, but body may not look at proof
       ((have)
@@ -446,7 +448,7 @@
       ((match)
        (for-each (lambda (clause) (parts clause 2)) (cddr (parts x 2 'more)))
        (elab-match (cadr x) (cddr x) context expected))
-      ((@) (elab-app (cadr x) (cddr x) context expected #t))
+      ((@) (parts x 2 'more) (elab-app (cadr x) (cddr x) context expected #t))
       (else
        (let ((n (assq (car x) notations)))
          (if n
@@ -519,9 +521,9 @@
         (loop (cdr ps) '() #t))))))
 ;; ((x y : A) z (implicit w : B)) -> ((x A) (y A) (z) (w B implicit))
 (define (expand-binders bs)
-  (let loop ((bs bs) (acc '()))
+  (let loop ((bs (parts bs 0 'more)) (acc '()))
     (if (null? bs)
-        (reverse acc)
+        (begin (for-each (lambda (b) (a-name (car b))) acc) (reverse acc))
         (let ((b (car bs)))
           (if (not (symbol? b)) (parts b 1 'more))
           (if (symbol? b)
@@ -620,20 +622,35 @@
                      'of 'type (show-term type)))))
 
 ;; A clause names a constructor in full, or by what follows the last dot.
+(define (names? x cname)
+  (or (eq? x cname)
+      (let* ((full (symbol->string cname)) (s (string-append "." (symbol->string x)))
+             (n (string-length full)) (m (string-length s)))
+        (and (> n m) (string=? s (substring full (- n m) n))))))
+(define (clause-name clause) (if (pair? (car clause)) (caar clause) (car clause)))
 (define (clause-for cname clauses)
-  (define (names-it? x)
-    (or (eq? x cname)
-        (let* ((full (symbol->string cname)) (s (string-append "." (symbol->string x)))
-               (n (string-length full)) (m (string-length s)))
-          (and (> n m) (string=? s (substring full (- n m) n))))))
   (let loop ((cs clauses))
     (cond ((null? cs) (proof-error "no clause for" cname))
-          ((names-it? (if (pair? (caar cs)) (caaar cs) (caar cs))) (car cs))
+          ((names? (clause-name (car cs)) cname) (car cs))
           (else (loop (cdr cs))))))
+;; A clause for no constructor of d, or a second one for the same, would never
+;; be read.
+(define (check-clauses clauses d)
+  (for-each (lambda (c)
+              (let ((pattern (car (parts c 1 'more))))
+                (for-each a-name (if (symbol? pattern) (list pattern) (parts pattern 1 'more)))))
+            clauses)
+  (let next ((cs clauses) (free (inductive-constructors (declaration-data d))))
+    (if (pair? cs)
+        (let find ((names free) (others '()))
+          (cond ((null? names) (proof-error "a clause too many" (caar cs)))
+                ((names? (clause-name (car cs)) (car names)) (next (cdr cs) (append others (cdr names))))
+                (else (find (cdr names) (cons (car names) others))))))))
 
 (define (elab-match x clauses context expected)
   (let* ((t (elab x context #f)) (goal (or expected (type-hole context))))
     (let-values (((type d) (inductive-type-of t)))
+      (check-clauses clauses d)
       (let* ((goal (resolve goal)) (t (resolve t)))
         (eliminate t type d (lambda (indices major) (generalize goal t type d indices major))
                    (type-of goal)

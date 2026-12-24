@@ -5,7 +5,8 @@
 ;;; Levels: 0 1 2 ... u (succ l) (max l l) (imax l l)
 
 ;; x, if it is a list of n parts (or more, if more? is given), so that nothing
-;; is passed over in silence.
+;; is passed over in silence.  Scheme may evaluate operands in any order, so this
+;; comes before everything that takes x apart.
 (define (parts x n . more?)
   (if (and (list? x) ((if (pair? more?) >= =) (length x) n)) x (error "malformed" x)))
 
@@ -16,8 +17,8 @@
         (else
          (case (car (parts x 2 'more))
            ((succ) (level-succ (core->level (cadr (parts x 2)))))
-           ((max) (level-max (core->level (cadr (parts x 3))) (core->level (caddr x))))
-           ((imax) (level-imax (core->level (cadr (parts x 3))) (core->level (caddr x))))
+           ((max) (parts x 3) (level-max (core->level (cadr x)) (core->level (caddr x))))
+           ((imax) (parts x 3) (level-imax (core->level (cadr x)) (core->level (caddr x))))
            (else (error "not a level" x))))))
 
 (define (position name names)
@@ -31,8 +32,9 @@
       (let loop ((bs (parts bs 0 'more)) (scope scope))
         (if (null? bs)
             (read body scope)
-            (make (car (parts (car bs) 2)) (read (cadar bs) scope)
-                  (loop (cdr bs) (cons (caar bs) scope)) 'explicit))))
+            (let ((b (parts (car bs) 2)))
+              (make (car b) (read (cadr b) scope)
+                    (loop (cdr bs) (cons (car b) scope)) 'explicit)))))
     (cond
      ((symbol? x)
       (cond ((position x scope) => mk-bvar)
@@ -44,11 +46,11 @@
         (if (= n 0) t (loop (- n 1) (mk-app (mk-const 'Nat.succ '()) t)))))
      (else
       (case (car (parts x 1 'more))
-        ((@) (mk-const (cadr (parts x 2 'more)) (map core->level (cddr x))))
+        ((@) (parts x 2 'more) (mk-const (cadr x) (map core->level (cddr x))))
         ((Sort) (mk-sort (core->level (cadr (parts x 2)))))
         ((Type) (mk-sort (level-succ (core->level (cadr (parts x 2))))))
-        ((forall) (binders mk-pi (cadr (parts x 3)) (caddr x)))
-        ((fun) (binders mk-lam (cadr (parts x 3)) (caddr x)))
+        ((forall) (parts x 3) (binders mk-pi (cadr x) (caddr x)))
+        ((fun) (parts x 3) (binders mk-lam (cadr x) (caddr x)))
         ((->)
          (if (null? (cddr (parts x 2 'more)))
              (read (cadr x) scope)
@@ -144,7 +146,7 @@
     ((inductive)
      (parts d 5 'more)
      (add-inductive! env (cadr d) (caddr d) (cadddr d) (core->term (car (cddddr d)))
-                     (map (lambda (c) (cons (car (parts c 2)) (core->term (cadr c))))
+                     (map (lambda (c) (parts c 2) (cons (car c) (core->term (cadr c))))
                           (cdr (cddddr d)))))
     ((quotient) (parts d 1) (add-quotient! env))
     (else (error "unknown declaration" d))))

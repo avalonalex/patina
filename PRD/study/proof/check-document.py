@@ -161,6 +161,8 @@ def main():
     blocks = blocks_of(lines)
 
     if '--lean' in options:
+        if len(args) != 2 or not args[1].endswith('.lean'):
+            sys.exit('usage: check-document.py DOCUMENT --lean OUT.lean')
         chapters, imports = [], []
         for b in blocks:
             if b.lang == 'lean':

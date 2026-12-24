@@ -9,7 +9,13 @@
 (define-syntax define-tactic
   (syntax-rules ()
     ((_ (name . args) body ...)
-     (tactic! 'name (lambda (all) (apply (lambda args body ...) all))))))
+     (tactic! 'name (lambda (all) (count! 'args all) (apply (lambda args body ...) all))))))
+;; Said here, because each host would say it in its own words.
+(define (count! wanted given)
+  (let loop ((w wanted) (g given))
+    (if (if (pair? w) (null? g) (and (null? w) (pair? g)))
+        (proof-error "wrong number of arguments, wanted are" wanted))
+    (if (pair? w) (loop (cdr w) (cdr g)))))
 
 (define (goal)
   (if (null? goals) (proof-error "no goals left") (car goals)))
@@ -181,6 +187,7 @@
 
 ;; (have (name : type) proof)
 (define-tactic (have b proof)
+  (parts b 3)
   (let* ((g (goal)) (type (elab-now (caddr b) #f)) (p (elab-now proof type))
          (x (fresh-fvar (car b) type))
          (g2 (new-goal (goal-type g) (cons (cons (car b) x) (goal-context g)))))
@@ -214,6 +221,7 @@
 (define (split-goal! x clauses keep-hyps?)
   (let* ((g (goal)) (t (elab-now x #f)))
     (let-values (((type d) (inductive-type-of t)))
+      (check-clauses clauses d)
       (let* ((nparams (inductive-nparams (declaration-data d)))
              (indices (list-tail (term-args type) nparams))
              (vars (append (if (fvar? t) (list t) '())
@@ -243,6 +251,8 @@
                                                          (if (or (null? ns) (null? vs)) '()
                                                              (cons (cons (car ns) (car vs)) (name (cdr ns) (cdr vs))))))
                                               context))))
+                   (if (and clause (> (length names) (length vars)))
+                       (proof-error "too many names" (car clause)))
                    (set! new (cons (cons g2 clause) new))
                    g2)))))
         (close-goal! g (apply-term value (map cdr deps)))

@@ -14,7 +14,7 @@
           (begin
             (set! total (+ total 1))
             (guard (e ((error-object? e)
-                       (set! refused (cons (cadr x) refused))
+                       (set! refused (cons (if (pair? (cdr x)) (cadr x) (car x)) refused))
                        (guard (e ((error-object? e) #f))
                          (add-datum! env (list 'axiom (cadr x) (car (cddr x)) (cadr (cddr x)))))))
               (add-datum! env x))

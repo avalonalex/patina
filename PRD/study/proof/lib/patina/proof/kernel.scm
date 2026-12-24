@@ -691,50 +691,77 @@
       ((let) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
       (else #f))))
 
-;; The indices, if t is exactly the type being defined at its own parameters.
-(define (self-application env t name self-ps nindices)
-  (let* ((args (term-args t)) (nps (length (term-args self-ps))))
+;; The type being defined may only be mentioned at its own levels and parameters.
+;; The text of t decides, before any computing can hide a mention.  Answers t.
+(define (check-mentions t self-ps cname)
+  (define self (term-head self-ps))
+  (define (begins? same? xs ys)
+    (or (null? ys)
+        (and (pair? xs) (same? (car xs) (car ys)) (begins? same? (cdr xs) (cdr ys)))))
+  (define (same-variable? a b) (and (fvar? a) (eqv? (fvar-id a) (fvar-id b))))
+  (let walk ((t t))
+    (case (term-kind t)
+      ((const app)
+       (let ((head (term-head t)) (args (term-args t)))
+         (cond ((not (and (const? head) (eq? (const-name head) (const-name self))))
+                (if (app? t) (walk head)))
+               ((not (and (begins? level-same? (const-levels head) (const-levels self))
+                          (begins? same-variable? args (term-args self-ps))))
+                (refuse "the type occurs at parameters other than its own" cname t)))
+         (for-each walk args)))
+      ((lam pi) (walk (binder-type t)) (walk (binder-body t)))
+      ((let) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))
+      (else #f)))
+  t)
+
+;; The indices, if t is the type being defined, with all its arguments.
+(define (self-application t name nps nindices)
+  (let ((args (term-args t)))
     (and (const? (term-head t)) (eq? (const-name (term-head t)) name)
          (= (length args) (+ nps nindices))
-         (def-eq? env (apply-term (term-head t) (list-prefix args nps)) self-ps)
          (let ((indices (list-tail args nps)))
            (and (not (let any ((is indices))
                        (and (pair? is) (or (mentions? (car is) name) (any (cdr is))))))
                 indices)))))
 
-;; Answers (declaration fields recursive-fields result-indices data?), where
+;; Answers (declaration fields recursive-fields result-indices more?), where
 ;; recursive-fields is a list of (field arguments indices).  A field may be no
-;; larger than the type itself, but a proposition may hold anything; data? then
-;; says that it does.
+;; larger than the type itself, but a proposition may hold anything.  more? says
+;; that some field is larger, or is written with the type itself.
 (define (check-constructor env name self-ps ps level nindices cname params type i)
   (check-header env cname params type)
-  (let loop ((t type) (left ps) (fields '()) (recs '()) (data? #f))
+  (let loop ((t (check-mentions (under-parameters env type ps name cname) self-ps cname))
+             (fields '()) (recs '()) (more? #f))
     (cond
-     ((pair? left)
-      (let ((t (if (pi? t) t (whnf env t))))
-        (if (not (and (pi? t) (def-eq? env (binder-type t) (fvar-type (car left)))))
-            (refuse "constructor does not take the type's parameters" cname))
-        (loop (instantiate (binder-body t) (car left)) (cdr left) fields recs #f)))
      ((pi? t)
       (let* ((s (binder-type t)) (fits? (level<=? (infer-sort env s #f) level)))
         (if (not (or fits? (level=? level level-zero)))
             (refuse "constructor field is in too large a universe" cname (binder-name t)))
         (let* ((x (fresh-fvar (binder-name t) s))
-               (r (recursive-field env x s name self-ps nindices cname)))
-          (loop (instantiate (binder-body t) x) '() (cons x fields)
-                (if r (cons r recs) recs) (or data? (not fits?))))))
+               (r (recursive-field env x s name (length ps) nindices cname)))
+          (loop (instantiate (binder-body t) x) (cons x fields)
+                (if r (cons r recs) recs)
+                (or more? (not fits?) (mentions? s name))))))
      (else
-      (let ((indices (self-application env t name self-ps nindices)))
+      (let ((indices (self-application t name (length ps) nindices)))
         (if (not indices) (refuse "constructor does not make its own type" cname t))
         (let ((fields (reverse fields)))
           (list (make-declaration
                  'constructor cname params type #f 0
                  (make-constructor-info name i (length ps) (length fields)))
-                fields (reverse recs) indices data?)))))))
+                fields (reverse recs) indices more?)))))))
+
+;; The type of a constructor, once its first arguments are the parameters ps.
+(define (under-parameters env t ps name cname)
+  (cond ((null? ps) t)
+        ((and (pi? t) (not (mentions? (binder-type t) name))
+              (def-eq? env (binder-type t) (fvar-type (car ps))))
+         (under-parameters env (instantiate (binder-body t) (car ps)) (cdr ps) name cname))
+        (else (refuse "constructor does not take the type's parameters" cname))))
 
 ;; Strict positivity: the type being defined may occur in a field only as the
 ;; final result of a function type.
-(define (recursive-field env x s name self-ps nindices cname)
+(define (recursive-field env x s name nps nindices cname)
   (let loop ((s s) (args '()))
     (let ((s (if (mentions? s name) (whnf env s) s)))
       (cond ((not (mentions? s name)) #f)
@@ -743,7 +770,7 @@
                  (refuse "the type occurs to the left of an arrow" cname (fvar-name x)))
              (let ((y (fresh-fvar (binder-name s) (binder-type s))))
                (loop (instantiate (binder-body s) y) (cons y args))))
-            ((self-application env s name self-ps nindices)
+            ((self-application s name nps nindices)
              => (lambda (indices) (list x (reverse args) indices)))
             (else (refuse "the type occurs in a place it may not" cname (fvar-name x)))))))
 
@@ -751,14 +778,15 @@
 ;; never a proposition.  Otherwise what it builds may not depend on which proof
 ;; it was given, since all proofs of a proposition are equal.  It cannot if
 ;; there is no constructor, or one without fields, or one that only packs up
-;; other proofs.  (This is Lean 4.38's rule.)
+;; other proofs.  Lean 4.38 allows the last only for a type without indices that
+;; is not written with itself, and so does this kernel.
 (define (large-elimination? level nindices cs)
   (or (level-never-zero? level)
       (null? cs)
       (and (null? (cdr cs))
-           (let-values (((decl fields recs indices data?) (apply values (car cs))))
+           (let-values (((decl fields recs indices more?) (apply values (car cs))))
              (or (and (null? fields) (level=? level level-zero))
-                 (and (= nindices 0) (null? recs) (not data?)))))))
+                 (and (= nindices 0) (not more?)))))))
 
 (define (fresh-parameter params)
   (let loop ((u 'u) (i 1))
@@ -835,7 +863,7 @@
            (refuse "the recursor made for this type is wrong" (declaration-name (car c))))))
    (if (pair? rules) cs '()) rules))
 
-;;;; Quotients: four constants and one rule of computation.
+;;;; Quotients: four constants, two of which compute.
 ;;; `quot.lift` asks for a proof about `eq`, so `eq` must be the real equality
 ;;; and not something weaker that somebody declared under that name.
 

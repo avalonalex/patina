@@ -1,7 +1,6 @@
-;;; The ladder: some forty theorems, from "p implies p" to excluded middle, in
-;;; groups that each need a little more of the kernel than the one before.
-;;; Where Lean's library has the theorem, the name is Lean's.  The same ladder
-;;; in Lean is ladder.lean.
+;;; The ladder: 48 theorems, from "p implies p" to excluded middle, in groups
+;;; that each need a new idea.  Where Lean's library has the theorem, the name is
+;;; Lean's.  The same ladder in Lean is ladder.lean.
 (import (scheme base) (patina proof))
 
 ;;;; A. Functions only
@@ -157,7 +156,7 @@
       (have (key : (= (f a a) (not (f a a)))) (congrFun h a)
         (have (no : (not (f a a))) (fun (y) (Eq.mp key y y))
           (no (Eq.mpr key no))))))))
-;; What 11, 32 and the Y combinator have in common.
+;; What iff_not_self, cantor and the Y combinator have in common.
 (theorem (lawvere (A B : Type) (f : (-> A A B))
                   (onto : (forall ((s : (-> A B))) (exists ((a : A)) (= (f a) s))))
                   (g : (-> B B)))

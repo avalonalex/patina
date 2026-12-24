@@ -104,6 +104,17 @@
    (fun ((b bad)) ((@ bad.rec 0) (fun ((x bad)) (-> bad False)) (fun ((f (-> bad False))) f) b b)))
  (theorem paradox () False (no-bad (bad.mk no-bad))))
 
+;; The same without any `False` in the type.  A field that is a function from the
+;; type to itself looks harmless, but its induction hypothesis says too much: what
+;; is to be shown holds for f x, whatever x is.
+(positivity "a type of functions from itself to itself: its induction hypothesis"
+ (inductive False () 0 Prop)
+ (inductive fn () 0 Type (fn.mk (-> (-> fn fn) fn)))
+ (theorem paradox () False
+   ((@ fn.rec 0) (fun ((x fn)) False)
+     (fun ((f (-> fn fn)) (ih (forall ((x fn)) False))) (ih (fn.mk f)))
+     (fn.mk (fun ((x fn)) x)))))
+
 ;; 5. The same guard, two arrows deep: `cp` occurs positively, but not strictly.
 ;; Coquand and Paulin (1988).  Without strictness a type can contain a copy of
 ;; the predicates on its predicates, which is Cantor's theorem upside down.
