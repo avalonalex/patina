@@ -25,7 +25,7 @@ design document.
 | What is it? | A library, `(patina proof)`. You state a theorem and prove it, with a term or with tactics, and a small program checks the proof by the rules of Lean 4 | chapters 1, 2 |
 | What is it for? | To understand Lean 4 by having one that can be read in an afternoon. The design document is the course and the library its second half | chapters 1–15 |
 | What can it prove? | 48 theorems, from "p implies p" by way of `reverse (reverse xs) = xs` and Cantor's theorem to "p or not p". And a sorting procedure that is proved right and then runs as Scheme | chapters 14, 16 |
-| Is that a plan or does it work? | It works, in a prototype of 2,750 lines of code. Patina's two backends, chibi and Gauche agree on every answer. Lean proves the same theorems, and Lean's own kernel accepts every declaration that our front end wrote for them. A second kernel, which computes in another way, and a checker in Python give the same verdicts, but for a few answers that chapter 20 names | chapter 20 |
+| Is that a plan or does it work? | It works, in a prototype of 3,130 lines of code. Patina's two backends, chibi and Gauche agree on every answer. Lean proves the same theorems, and Lean's own kernel accepts every declaration that our front end wrote for them. A second kernel, which computes in another way, and a checker in Python give the same verdicts, but for a few answers that chapter 20 names | chapter 20 |
 | Is it library work? | Yes. It needs no change to the runtime, the compiler or the collector. Outside `lib/` it adds tests, scripts, one CI job and rows in lists | [§6](#6-beside-the-collector-and-the-jit) |
 | What is left to do? | To bring the prototype into `lib/` in parts small enough to be read, each with its tests and its chapter | [§4](#stages) |
 | What must the owner decide? | Which rules, which name, what it may be built on, what "proved" promises, and where it ends | [§3](#decisions) |
@@ -167,7 +167,7 @@ around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DE
 | [C1](#c1) ✓ | The second check, in a fresh process | 100 | K3, [D4](#d4) | 2, 9 | [#1225](https://github.com/avalonalex/patina/issues/1225) |
 | [E1](#e1) ✓ | What you may leave out: the elaborator, `match`, recursion, the commands; the prelude | 1,070 | K3 | 1, 10, 12 | [#1226](https://github.com/avalonalex/patina/issues/1226) |
 | [T1](#t1) ✓ | Tactics | 370 | E1 | 11, 13 | [#1227](https://github.com/avalonalex/patina/issues/1227) |
-| [X1](#x1) | From a definition to Scheme code | 200 | E1, T1 | 14 | [#1228](https://github.com/avalonalex/patina/issues/1228) |
+| [X1](#x1) ✓ | From a definition to Scheme code | 240 | E1, T1 | 14 | [#1228](https://github.com/avalonalex/patina/issues/1228) |
 | [L1](#l1) | The ladder; the course moves to `docs/` | tests | T1, X1, G1, C1 | 15, 16, 18 | [#1229](https://github.com/avalonalex/patina/issues/1229) |
 
 **Later, each a proposal of its own:**
@@ -221,7 +221,8 @@ recursion, the commands, and a prelude. None of it has to be right, because the 
 one. **Done:** `(patina proof tactic)`, with the ladder of 48 theorems as its test.
 
 <a id="x1"></a>**X1. From a definition to Scheme code.** Types and proofs disappear, and a program is left. A sorting
-procedure is proved right and then sorts.
+procedure is proved right and then sorts. **Done:** `(patina proof extract)`. The kernel does not check this step, so
+its tests compare the programs with what the kernel computes.
 
 <a id="l1"></a>**L1. The library.** The ladder of theorems, the answers to the exercises, and the examples of the design
 document in CI. The document moves to `docs/` as manual and course, after somebody who had not seen it has read it and

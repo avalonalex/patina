@@ -570,6 +570,10 @@ const NO_SUITE: &[(&str, &str)] = &[
         "the tactics of (patina proof) and what one needs to write more; tests/scheme/proof/tactics.scm has the tests, tauto.scm a tactic of a user",
     ),
     (
+        "patina proof extract",
+        "Scheme programs out of definitions of (patina proof); tests/scheme/proof/extract.scm compares them with the kernel, sort.scm has one that is proved right",
+    ),
+    (
         "patina proof core",
         "the notation of (patina proof kernel), a reader and a printer; tests/scheme/proof/terms.scm covers both",
     ),
