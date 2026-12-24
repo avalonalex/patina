@@ -3504,7 +3504,11 @@ whose figures the file keeps. A twin must charge
 what its probe charges once, since the figure divides that by ops too:
 `reenter1000`'s twin had a named `let` that its probe lacks, whose expansion
 read as −17 B per re-entry, and lost it on 2026-12-23, when that probe's basis
-was taken again from the same revision (#1188).
+was taken again from the same revision (#1188). And a twin must cost less
+than its probe: `poll-callcc`'s looped once an op, and since 5d.5 a re-entry
+costs less than that call, which left a figure below zero. It has ten ops to
+a turn of its loop since 2026-12-24, and its basis was taken again, on the
+owner's word (#1213).
 
 - Each round runs every probe and its twin back to back on each side,
   base, branch, base, under one environment size, probe first in even
@@ -3527,7 +3531,8 @@ a basis is taken only that way:
 - **Instructions per op:** a probe fails when the 95% interval of its
   ratio, branch over the mean of its round's two base runs, lies wholly
   above 1.02. The probes' geomean, taken per round, fails when its interval
-  lies wholly above 1.01.
+  lies wholly above 1.01. A probe whose figure is not positive has no ratio:
+  it fails, the geomean leaves it out, and the others are judged (#1213).
 - **Charged bytes per op:** identical in every run, and never above the
   basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
   bytes between runs of one binary, under 0.01 B per op (measured

@@ -4,7 +4,8 @@
 ;; A term has no environment of its own, so the same term can be right in one and
 ;; wrong in the other.  A kernel that remembers what it has found out must remember
 ;; it with the environment.  This one remembers nothing so far, and passes for that
-;; reason.
+;; reason.  The second kernel (scripts/proof/second/) remembers constants while it answers
+;; one question.  check_kernel.py lets it keep them, and then some of these rows must fail.
 
 (import (scheme base) (scheme cxr) (patina proof kernel) (patina proof core) (srfi 64))
 
@@ -62,6 +63,13 @@
                   (fun ((t two)) ((@ two.rec 1) (fun ((t two)) Nat) 7 (fun ((n Nat)) n) t))))
 (test-equal "the second type computes, and in its own order" `(accepted accepted ,mismatch)
   (list (equals? '(f tb) 7) (equals? '(f (ta 5)) 5) (equals? '(f tb) 5)))
+;; The first time it is a type for each number, and the second time a type.
+(test-equal "a type that fails, and then one of the same name and another kind"
+  '("(kernel) the type occurs to the left of an arrow" accepted accepted)
+  (let* ((first (declare! here '(inductive three () 0 (-> Nat Type) (three.a (-> (-> (three 0) Nat) (three 0))))))
+         (second (declare! here '(inductive three () 0 Type (three.a three))))
+         (used (declare! here '(def c2 () three three.a))))
+    (list first second used)))
 
 ;; ---------------------------------------------------------------------------
 ;; One term before and after its name is declared

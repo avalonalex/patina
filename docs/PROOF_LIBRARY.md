@@ -28,7 +28,7 @@ first: each chapter explains one part of Lean and then shows the same part in Sc
 **Ways to read.** *To learn how Lean works:* chapters 1 to 15 in order, with a REPL open. The first two can be read
 alone, and so can the ninth, except for its tables. Words you do not know are in [appendix F](#f-words). *To use the
 library:* [chapter 18](#18-the-library-from-outside) and [appendix A](#a-lean-and-this-library-side-by-side). *To judge
-or change it:* chapters 16 to 21.
+or change it:* chapters 16 to 21. *If you like interpreters:* [chapter 22](#22-a-second-kernel), after chapter 6.
 
 **Contents.** Lean, and the same in Scheme: [1. A proof is a program](#1-a-proof-is-a-program) · [2. Finding is hard,
 checking is easy](#2-finding-is-hard-checking-is-easy) · [3. Terms](#3-terms) · [4. Universes](#4-universes) · [5.
@@ -40,10 +40,10 @@ search](#13-letting-the-machine-search) · [14. A program that is proved right](
 [15. One argument, three times](#15-one-argument-three-times). The library: [16. The ladder](#16-the-ladder) · [17.
 Decisions and their reasons](#17-decisions-and-their-reasons) · [18. The library from
 outside](#18-the-library-from-outside) · [19. What it asks of Patina](#19-what-it-asks-of-patina) · [20. How it is
-tested](#20-how-it-is-tested) · [21. How fast it is](#21-how-fast-it-is). Appendices: [A. Lean and this library, side by
-side](#a-lean-and-this-library-side-by-side) · [B. Often said, and not so](#b-often-said-and-not-so) · [C. What is known
-about the theory](#c-what-is-known-about-the-theory) · [D. What is left out](#d-what-is-left-out) · [E. Where to read
-on](#e-where-to-read-on) · [F. Words](#f-words)
+tested](#20-how-it-is-tested) · [21. How fast it is](#21-how-fast-it-is) · [22. A second kernel](#22-a-second-kernel).
+Appendices: [A. Lean and this library, side by side](#a-lean-and-this-library-side-by-side) · [B. Often said, and not
+so](#b-often-said-and-not-so) · [C. What is known about the theory](#c-what-is-known-about-the-theory) · [D. What is
+left out](#d-what-is-left-out) · [E. Where to read on](#e-where-to-read-on) · [F. Words](#f-words)
 
 ### Running the examples
 
@@ -66,9 +66,9 @@ today opens with Lean 4.38.0-rc2; the menu at its top has 4.37.1 as "Stable Rele
 [answers](../crates/patina-tests/tests/scheme/proof/exercises.scm).
 
 Some blocks are excerpts, and those are for reading, not for typing. Chapters 3 to 6 quote `kernel.scm`, chapter 7
-`prelude.scm`, chapter 11 `tactic.scm`, chapter 13 `reflection.scm` and chapter 14 `sort.scm`. Some need what stands
-before them in their file, some are in the library already, and one would put the kernel's `check` in the place of the
-command.
+`prelude.scm`, chapter 11 `tactic.scm`, chapter 13 `reflection.scm`, chapter 14 `sort.scm` and chapter 22 `compute.scm`.
+Some need what stands before them in their file, some are in the library already, and one would put the kernel's `check`
+in the place of the command.
 
 None of this was typed from memory. A [script](../scripts/proof/check_document.py) runs every Scheme example on Patina's
 two backends, on chibi and on Gauche, and compares the output with the text. The Lean examples were run in Lean 4.37.1
@@ -1158,7 +1158,7 @@ of them was to forget the search for free variables in the proof of a theorem. T
 and with it `False` is proved by a variable that nobody introduced. The guard had been there from the start. But if
 somebody had taken it out, no test would have told us.
 
-Now the script makes 3,980 mistakes, and no test notices 206 of them. We have read these one by one, and
+Now the script makes 3,980 mistakes, and no test notices 203 of them. We have read these one by one, and
 [`harmless.json`](../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the
 point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could
 be found, because they did harm: with one, the kernel compared two large types without counting its steps, and might
@@ -2062,7 +2062,7 @@ and compare:
 They give the same verdicts, but for the two that [chapter 20](#20-how-it-is-tested) names. We keep the first. It can be
 read side by side with Lean's, it is shorter, and on small theorems there is nothing between them. The second is not
 wasted. Two kernels that were written differently and agree are worth more than one, so it is the second opinion in the
-tests. A chapter that explains it is [proposed](https://github.com/avalonalex/patina/issues/1231).
+tests. [Chapter 22](#22-a-second-kernel) explains it.
 
 ### Remembering
 
@@ -2197,10 +2197,12 @@ source runs 70 to 130 times as fast. So it would make a good benchmark for a [JI
 
 | | What it does | Time |
 |---|---|---|
-| `scripts/proof/check_document.py --hosts` | every example of this document, on four engines | 10 s |
+| `scripts/proof/check_document.py --hosts` | every example of this document, on four engines and on the second kernel | 15 s |
 | `scripts/proof/check_kernel.py` | the gallery, 97 damaged kernels, the second kernel, and the checker in Python | 40 s |
 | `scripts/proof/which_rules.py` | the table in [chapter 16](#16-the-ladder) | 3 s |
 | `scripts/proof/mutate.py --all` | every simple mistake in the kernel | 15 min |
+| `scripts/proof/compare_kernels.py` | 50,000 changed declarations and 50,000 random equations, put to both kernels | 2 min |
+| `scripts/proof/mutate.py --all --second` | every simple mistake in the second kernel | 10 min |
 
 **What somebody who changes it should know.**
 
@@ -2239,11 +2241,11 @@ here.
 | Is anything believed that a tactic only claims? | the last group of [`tactics.scm`](../crates/patina-tests/tests/scheme/proof/tactics.scm) |
 | Does a fresh process agree? | [`proof_file.rs`](../crates/patina-repl/tests/proof_file.rs), and [`file.scm`](../crates/patina-tests/tests/scheme/proof/file.scm) |
 | Do four engines agree? | [`scheme_suite.rs`](../crates/patina-tests/tests/scheme_suite.rs) runs the tests on Patina's VM and on its tree-walker, and [`run_suite_oracles.sh`](../scripts/run_suite_oracles.sh) on chibi and on Gauche. The damaged kernels run on the VM only |
-| Does a kernel that computes differently agree? | [`check_kernel.py`](../scripts/proof/check_kernel.py) runs the tests of the kernel a second time with the one of [chapter 17](#substitution-or-closures). See below |
+| Does a kernel that computes differently agree? | [`check_kernel.py`](../scripts/proof/check_kernel.py) runs the tests of the kernel a second time with the one of [chapter 22](#22-a-second-kernel), and [`compare_kernels.py`](../scripts/proof/compare_kernels.py) puts random questions to both. See below |
 | Does a program that shares no code with it agree? | [`oracle.py`](../scripts/proof/oracle.py), in Python. See below |
 | Does Lean prove the same? | [`ladder.lean`](../scripts/proof/ladder.lean), in two versions of Lean |
 | Does Lean's kernel agree with ours? | [`ask_lean.py`](../scripts/proof/ask_lean.py). See below |
-| Is this document true? | [`check_document.py`](../scripts/proof/check_document.py) `--hosts` runs every Scheme example on all four and compares the output with what is printed here. CI does that too. [`exercises.scm`](../crates/patina-tests/tests/scheme/proof/exercises.scm) does every exercise |
+| Is this document true? | [`check_document.py`](../scripts/proof/check_document.py) `--hosts` runs every Scheme example on all four, and on the second kernel, and compares the output with what is printed here. CI does that too. [`exercises.scm`](../crates/patina-tests/tests/scheme/proof/exercises.scm) does every exercise |
 | Not yet: do Lean's own test cases agree? | [Proposed](https://github.com/avalonalex/patina/issues/1232). The [Lean Kernel Arena](https://arena.lean-lang.org/) has 138 small cases that lead through a kernel step by step, 169 about the rules that are new in 4.38, and 57 made from mistakes in real kernels. About half of those 57 cannot happen in a kernel that has no literals, no `proj` and no nested types, and that works out for itself what others read from the file |
 
 Whether the tests would notice a mistake is the question most often forgotten, and the one that taught us most.
@@ -2271,8 +2273,8 @@ checked at the door, so a mistake there would be in both. Typing, computing and 
 five rows come out differently. In three of them it sees more: it has no trouble with sixty `let` lines that double each
 time, and it knows that a cast which still waits for its proof is a function, as Lean 4.38 does. In the other two it is
 stricter: asked to compute with a constant that is not declared, or that has too few levels, it refuses, where the first
-leaves the constant alone. 109,000 declarations,
-changed at random or built on a changed one, and 60,000 equations between open terms brought no other difference.
+leaves the constant alone. 113,035 declarations, changed at random or built on a changed one, and 50,000 equations
+between open terms brought no other difference ([chapter 22](#22-a-second-kernel)).
 
 The checker in Python shares no code with either, and one method with both: of two definitions the higher one is
 unfolded first, and two calls of one definition are compared by their arguments before that. For the rest it goes its
@@ -2365,6 +2367,214 @@ should help did not: hash-consing made everything 1.7 times slower, and tables k
 **What it will not do.** Once the kernel can read Lean's files, we expect it to need between seconds and a minute for
 `Init.Prelude`; a checker in plain Python needs five seconds. Mathlib took Lean's own kernel eleven minutes in December
 2026. That is not what this library is for.
+
+## 22. A second kernel
+
+[Chapter 6](#6-equal-by-computing) computes as one does on paper. To call a function, copy its body and put the argument
+in the place of the variable. Lean's kernel works like that, and ours follows it. But whoever has written an interpreter
+for Scheme would do it differently. There a call copies nothing. The body runs in an environment that knows what the
+variable stands for. This chapter builds an evaluator for terms in that way, out of Scheme's own procedures. A second
+kernel rests on it, [`second/compute.scm`](../scripts/proof/second/compute.scm), and the tests set it against the first.
+
+**An evaluator.** The terms are those of [chapter 3](#3-terms), without types: a number is a bound variable, `(fun b)` a
+function, `(f a)` a call, and a name is a constant. `vals` has the values of the bound variables, innermost first.
+
+```scheme
+(define (evaluate t vals)
+  (cond ((number? t) (list-ref vals t))
+        ((symbol? t) t)
+        ((eq? (car t) 'fun) (lambda (x) (evaluate (cadr t) (cons x vals))))
+        (else (apply-value (evaluate (car t) vals) (evaluate (cadr t) vals)))))
+
+(define (apply-value f a) (if (procedure? f) (f a) (list f a)))
+
+(evaluate '(((fun (fun 1)) a) b) '())
+(evaluate '((fun (g 0)) ((fun 0) a)) '())
+```
+```text
+a
+(g a)
+```
+
+A `fun` of the term becomes a `lambda` of Scheme. `(cons x vals)` is all that is left of substitution: no term is put
+into another, and no number ever has to change.
+
+`apply-value` is there because sometimes nothing can be run. An interpreter for programs never meets that, but a kernel
+works with constants that have no definition, and inside of functions that nobody has called. Then the call stands as it
+is, and `(g a)` is a value too. Such a value is called *stuck*, or *neutral*.
+
+**Back to a term.** A Scheme procedure is a closed box. But one can call it. Call it with a new variable, and out comes
+its body, computed. So values can be turned into terms again:
+
+```scheme
+(define (read-back v depth)
+  (cond ((procedure? v) (list 'fun (read-back (v (vector depth)) (+ depth 1))))
+        ((vector? v) (- depth (vector-ref v 0) 1))
+        ((pair? v) (list (read-back (car v) depth) (read-back (cadr v) depth)))
+        (else v)))
+(define (normal t) (read-back (evaluate t '()) 0))
+```
+
+`depth` counts the binders around the place where we are. A new variable is a vector that holds this count, so it is
+numbered from the outside, and more binders inside do not change it. The second line makes it an index, which is counted
+from the inside.
+
+To evaluate and then to read back brings a term into its normal form. That is *normalization by evaluation*. The idea
+stood in [a paper by Berger and Schwichtenberg](https://doi.org/10.1109/LICS.1991.151645) in 1991. Here is 2 + 2, where
+the number 2 is the function that calls f twice:
+
+```scheme
+(define two '(fun (fun (1 (1 0)))))
+(define plus '(fun (fun (fun (fun ((3 1) ((2 1) 0)))))))
+(normal `((,plus ,two) ,two))
+```
+```text
+(fun (fun (1 (1 (1 (1 0))))))
+```
+
+Nobody called the result with an f and an x. `read-back` did, with two variables, and so the sum was computed inside of
+a function.
+
+**Comparing.** A kernel seldom needs a normal form. It asks whether two terms are equal, and for that their values will
+do:
+
+```scheme
+(define (same? v w depth)
+  (cond ((or (procedure? v) (procedure? w))
+         (let ((x (vector depth)))
+           (same? (apply-value v x) (apply-value w x) (+ depth 1))))
+        ((and (pair? v) (pair? w))
+         (and (same? (car v) (car w) depth) (same? (cadr v) (cadr w) depth)))
+        (else (equal? v w))))
+(define (equal-terms? a b) (same? (evaluate a '()) (evaluate b '()) 0))
+
+(equal-terms? `((,plus ,two) ,two) '(fun (fun (1 (1 (1 (1 0)))))))
+(equal-terms? '(fun (f 0)) 'f)
+(equal-terms? '(fun 0) 'f)
+```
+```text
+#t
+#t
+#f
+```
+
+Look at the `or`. If only one of the two is a function, the other one gets the variable as well, and stays stuck. So `f`
+equals `(fun (f 0))`. This is the rule that chapter 6 calls eta, and nothing in the program is about it.
+
+**Types make it simpler.** Above, the values say what is to be done. In a language with types the type can say it. This
+is the heart of the second kernel. (`t` is the type, computed until its outermost form is known, and `vpi?` asks whether
+it is a function type.)
+
+```scheme compute.scm
+(define (equal-at? type a b)
+  (or (eq? a b)
+      (proposition? type)
+      (let loop ((type type) (a a) (b b))
+        (let ((t (head-normal type)))
+          (if (vpi? t)
+              (let ((x (list (variable-for t))))
+                (loop ((closure-body t) (car x)) (apply-value a x) (apply-value b x)))
+              (same? a b))))))
+```
+
+Two values are compared *at their type*. If that is a statement, the answer is yes, and nobody looks at the two proofs:
+that is proof irrelevance. If it is a function type, both are called with one new variable: that is eta. Otherwise their
+heads are compared. The first kernel has a step of its own for proofs and for eta. Here both follow from the question.
+
+**What the real one does besides.**
+
+| In this chapter | In `compute.scm` | Why |
+|---|---|---|
+| `evaluate` looks at the term each time | `compile` looks at it once and answers a procedure that takes `vals` | the rule of a recursor runs thousands of times |
+| an argument is computed before the call | it waits until somebody asks for it, and is computed once at most | hardly anybody asks for a proof, and running one [need not come to an end](#6-equal-by-computing) |
+| no constant has a definition | the value of a definition is two things: the call as it was written, and a promise of what comes out | the short ones are compared first, and messages show them. Kovács calls it *glued evaluation* in [smalltt](https://github.com/AndrasKovacs/smalltt) |
+| a variable is a number | it knows its type | the type of a stuck value follows from the type of its head |
+| | recursors and `Quot.lift` are procedures that look at one of their arguments | that is iota and K |
+
+The first line of this table is a small compiler, and worth seeing:
+
+```scheme
+(define (compile t)
+  (cond ((number? t) (lambda (vals) (list-ref vals t)))
+        ((symbol? t) (lambda (vals) t))
+        ((eq? (car t) 'fun)
+         (let ((body (compile (cadr t)))) (lambda (vals) (lambda (x) (body (cons x vals))))))
+        (else
+         (let ((f (compile (car t))) (a (compile (cadr t))))
+           (lambda (vals) (apply-value (f vals) (a vals)))))))
+(read-back ((compile `((,plus ,two) ,two)) '()) 0)
+```
+```text
+(fun (fun (1 (1 (1 (1 0))))))
+```
+
+`cond` has done its work before anything runs. What is left are procedures that call each other. "Checking a proof is
+running a program" is more than a way of speaking here. The proof has become a Scheme program, and Scheme runs it.
+
+**What it may remember.** The first kernel remembers nothing from one question to the next. The second keeps the value
+of each constant that it meets, or it would compile the same definition over and over. That is dangerous. A term does
+not say which environment it belongs to, and `foo` may be 1 in one and 2 in another. A type can fail at its second
+constructor and then be declared in another form. So the table is emptied before each question. The tests in
+[`environments.scm`](../crates/patina-tests/tests/scheme/proof/environments.scm) ask about just these cases, and they
+fail if the table is kept.
+
+**Where the two differ.** In five rows of the tests of the kernel:
+
+| Question | The first | The second |
+|---|---|---|
+| Is `(Eq.rec m)`, a cast that still waits for its proof, the function that gives m whatever proof it gets? | no | yes, as in Lean 4.38. Called with a variable, the cast computes by K |
+| A term that doubles sixty times (two rows) | gives up | sees that it is a small term, used often |
+| What does a constant compute to that is not declared, or has too few levels? (two rows) | to itself | refuses |
+
+**What it is good for.** Speed is not the reason to have it, though it is faster on long computations ([chapter
+17](#substitution-or-closures)). Two programs that were written differently seldom have the same mistake in the same
+place. So [`compare_kernels.py`](../scripts/proof/compare_kernels.py) asks both the same questions, made at random, and
+stops at the first that they answer differently. Half of them are declarations with something changed. The others are
+pairs of terms with free variables: is `(F (fun (v) (fst (f v) n)))` equal to `(F f)`? A third of the pairs are equal by
+the way they were made, so that a no is wrong even if both say it. On 24 December 2026 it asked about 113,035
+declarations and 50,000 equations. Both kernels accepted 58,646 of the declarations and refused 54,312. Both believed
+33,179 of the equations, and neither believed 16,251. What is left, 77 declarations and 570 equations, only the second
+kernel believes, because of the cast in the table above. There the program does not take our word for it. It asks the
+checker in Python, which must refuse the thing by the rule of the first kernel and accept it by the rule of the second.
+
+Would it notice a mistake? [`mutate.py`](../scripts/proof/mutate.py) `--second` plants them in `compute.scm`, as it does
+in the first kernel, and asks the tests and then a thousand random questions of each kind. The first time it made 1,574
+mistakes, and 182 of them went unnoticed. Most did no harm, but some did. With one of them you could prove `x = y` for
+any two numbers, if only you said it inside of a function. While the kernel checked the body, x and y both had the same
+value, namely their type. With another, `fst x` was the same as `fst y`, because the short form of a call had lost its
+first argument. With a third, sixty small functions that each call the last one twice kept the kernel busy for ever.
+
+The kernel had none of these mistakes, but if it had, nobody would have told us. The tests were written for the first
+kernel, and there the same slip, the type in the place of the variable, makes more than a hundred of them fail. A second
+kernel can go wrong in ways of its own. Random questions did not help with this one, for they are well-typed terms, and
+the mistake lets in what is not. So the tests got more rows. Now 127 of 1,545 are left, and
+[`harmless.json`](../scripts/proof/second/harmless.json) says why each does no harm. The random questions have their use
+as well: twelve mistakes were noticed by nothing else.
+
+What the two share is not tested by this: how levels are compared, how recursors are made, and what is checked at the
+door. The checker in Python shares nothing with either, and there is Lean's own kernel ([chapter
+20](#20-how-it-is-tested)).
+
+**Who else does it.** On 24 December 2026 the [Lean Kernel Arena](https://arena.lean-lang.org/) had 28 checkers for
+Lean, and six say in their [descriptions](https://github.com/leanprover/lean-kernel-arena/tree/master/checkers) that
+they work by normalization by evaluation. A [tutorial by David Christiansen](https://davidchristiansen.dk/tutorials/nbe/)
+starts with an evaluator like the one above, in Racket, and goes on to a small language with types that mention values.
+
+**To try it,** put the second kernel in the place of the first. Every example in this document prints the same on it,
+and `check_document.py --hosts` checks that.
+
+```bash
+python3 scripts/proof/second/assemble.py /tmp/second
+```
+
+```bash
+./target/release/patina -I /tmp/second
+```
+
+> **Try it.** Give `evaluate` a third form, `(let v b)`, in which 0 stands for v inside of b. Which line of the kernel
+> did you just write? Then ask for `(normal '(((fun (fun 1)) a) ((fun (0 0)) (fun (0 0)))))`, but be ready to press
+> Ctrl-C. The answer ought to be `a`. Which argument does nobody need? Change `evaluate` so that it finds that out by
+> itself. `delay-force` or `delay` from `(scheme lazy)` will help, and so will the second line of the table above.
 
 ## A. Lean and this library, side by side
 
@@ -2520,6 +2730,7 @@ In the order in which we would read them:
 | metavariable, hole | a part of a term that is not known yet, printed `?m` |
 | minor premise | one case of a recursor. There is one for each constructor |
 | motive | what a recursor is to prove or make, as a function of the value it takes apart |
+| normalization by evaluation | running a term as a program of the host language, and turning the result into a term again |
 | parameter | an argument of an inductive type that is the same throughout, as `A` in `List A` |
 | predicate | a function whose answers are statements, as in `(-> A Prop)`. In Scheme it is one that answers `#t` or `#f` |
 | proof irrelevance | any two proofs of one statement are equal |
@@ -2527,6 +2738,7 @@ In the order in which we would read them:
 | propositional equality | the statement `a = b`, which needs a proof |
 | recursor | the function that Lean makes for each inductive type, with which its values are taken apart |
 | sort, universe | a type whose values are types: `Prop`, `Type`, `Type 1` and so on |
+| stuck, neutral | what cannot be computed any further because a variable or a constant stands in front |
 | tactic | a program that fills holes and leaves new ones |
 | unfolding | putting the value of a definition in the place of its name |
 | unification | finding values for holes so that two terms become equal |

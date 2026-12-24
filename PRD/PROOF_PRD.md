@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-23, repository `main` at `2f1bf52c` |
-| Status | **Built,** up to stage [L1](#l1), on 2026-12-24. The stages after it are [proposals](#stages), and none is begun without the owner |
+| Status | **Built,** up to stage [L1](#l1), on 2026-12-24, and [K4](#k4) on the same day. The two stages that are left are [proposals](#stages), and none is begun without the owner |
 | Manual | [`docs/PROOF_LIBRARY.md`](../docs/PROOF_LIBRARY.md) explains how Lean 4 works and how the library does the same. This file says what was to be built, in which order, and what had to be decided |
 | Builds on | R7RS-small and SRFI 69. No Rust |
 | Work items | [#1219](https://github.com/avalonalex/patina/issues/1219) and its sub-issues, one for each stage |
@@ -174,7 +174,7 @@ around a library and put a false theorem into memory ([chapter 9](../docs/PROOF_
 | Stage | What | After | Issue |
 |---|---|---|---|
 | [S1](#s1) | Speed, and the inputs that explode | G1 | [#1230](https://github.com/avalonalex/patina/issues/1230) |
-| [K4](#k4) | A second kernel, written differently | G1 | [#1231](https://github.com/avalonalex/patina/issues/1231) |
+| [K4](#k4) ✓ | A second kernel, written differently. Built, with chapter 22 | G1 | [#1231](https://github.com/avalonalex/patina/issues/1231) |
 | [I1](#i1) | Read real Lean proofs | L1, [D5](#d5) | [#1232](https://github.com/avalonalex/patina/issues/1232) |
 
 K0 to K3 are the trusted part and go one after the other. Then G1, C1 and E1 do not depend on each other. For the other
@@ -231,9 +231,11 @@ exercises, was stopped in nine places, and those are mended. The prototype is go
 and three changes that together take a third off the time of everything else. They were tried and measured, and would
 add 80 lines to the kernel ([chapter 21](../docs/PROOF_LIBRARY.md#21-how-fast-it-is)).
 
-<a id="k4"></a>**K4. A second kernel.** It computes with Scheme closures in place of substitution. There is
-one in [`scripts/proof/second/`](../scripts/proof/second/), and it is the second opinion in the tests. This stage
-gives it a chapter on normalization by evaluation.
+<a id="k4"></a>**K4. A second kernel.** It computes with Scheme closures in place of substitution, and it is the
+second opinion in the tests. **Done** at the owner's word of 2026-12-24: the kernel is in
+[`scripts/proof/second/`](../scripts/proof/second/), `compare_kernels.py` puts random questions to both kernels,
+`mutate.py --second` plants mistakes in this one, and [chapter 22](../docs/PROOF_LIBRARY.md#22-a-second-kernel)
+explains it.
 
 <a id="i1"></a>**I1. Real Lean proofs.** The other direction, from our kernel to Lean's, exists already. This stage
 reads what Lean exports, so that `Nat.add_comm` is checked as it stands in Lean, and Lean's own test cases with it. The
