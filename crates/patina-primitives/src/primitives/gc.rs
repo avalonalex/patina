@@ -21,7 +21,9 @@
 //!   objects it marked, their payloads (a VM continuation's snapshot among
 //!   them) and the external bytes held once the collection was finished,
 //!   after the VM's code release (#836). 0 before the first collection.
-//!   The adaptive trigger collects again after `max(8 MiB, 2 × live-bytes)`.
+//!   The adaptive trigger collects again after `max(8 MiB, 2 × live-bytes)`,
+//!   half as much again once two of its collections in a row freed under 1%
+//!   and until one frees over 10%.
 //! - `live-objects`: the objects the last collection found live, of every
 //!   kind, symbols and code included: `live-bytes`' count, which moves only
 //!   at a collection, and 0 before the first (5a.0.8b, #1053). An exact leak
@@ -101,8 +103,8 @@
 //! count allocations, count no bytes.
 //!
 //! - `bytes-since-gc` and `bytes-trigger`: bytes charged since the last
-//!   collection, and the count that posts one, `max(8 MiB, 2 × live-bytes)`
-//!   as the last collection set it.
+//!   collection, and the count that posts one, `max(8 MiB, 2 × live-bytes)`,
+//!   or half as much again (above), as the last collection set it.
 //! - `descriptors-since-gc` and `descriptors-trigger`: descriptor pressure's
 //!   count, above, and its threshold, `min(128, RLIMIT_NOFILE / 4)`.
 //! - `ports`: the heap's port objects' entries in its `PortTable` (#785),

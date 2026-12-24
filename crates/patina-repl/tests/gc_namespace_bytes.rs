@@ -207,11 +207,11 @@ fn the_interaction_environment_is_charged_once() {
 }
 
 /// Namespaces a program keeps are live bytes, which raise the interval: 2,200
-/// kept environments, about 80 MB, collect three times, where a trigger that
-/// left their tables out of L would collect at every 8 MiB of them, nine
-/// times. 2,200 since #834 took each namespace's import links and owners
-/// out: an environment is about 37 KB with its binding records, where it
-/// was about 41 KB, and 2,000 of them stopped short of the third collection.
+/// kept environments, about 80 MB, collect twice (three times until 5e.4's
+/// boost, #1057, put the third past the end), where a trigger that left their
+/// tables out of L would collect at every 8 MiB of them, nine times. An
+/// environment is about 37 KB with its binding records since #834, where it
+/// was about 41 KB.
 #[test]
 fn kept_namespaces_raise_the_interval() {
     let program = "(gc)
@@ -231,10 +231,10 @@ fn kept_namespaces_raise_the_interval() {
         };
         let what = format!("{backend:?}: {counts:?}");
         assert!(allocated as u64 > 2200 * 30_000, "{what}");
-        assert!(collections >= 1, "{what}");
-        // L counted the namespaces the last collection kept: most of what was
-        // made before it.
-        assert!(live > allocated / 2, "{what}");
+        assert!(collections >= 2, "{what}");
+        // L counted the namespaces: the first collection, at the floor, found
+        // them all live, and so did the second, after twice that.
+        assert!(live as u64 > 3 * FLOOR, "{what}");
         assert!(
             (collections as u64) * 2 < allocated as u64 / FLOOR,
             "{what}"

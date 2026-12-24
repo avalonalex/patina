@@ -2271,7 +2271,18 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   collection, as `GcController::finish_collection` does once more when the
   backend's work after the collection moved L (§6.2) — the only points the
   adaptive term changes. `request_gc` posts
-  one from elsewhere, honored in every mode; sweep takes the post. `(gc)`
+  one from elsewhere, honored in every mode; sweep takes the post. The
+  adaptive term is raised by half while its **boost** is on (`Boost` in
+  `heap/gc.rs`; 5e.4, #1057, `PRD/GC_PRD.md` §15): two majors in a row that
+  the byte trigger brought and that each freed under 1% of what the heap
+  held (L as it stood and the bytes charged since) turn it on, since the
+  program is growing and the next major would find as little, and the first
+  major that frees over 10% turns it off. It is raised once, whatever
+  follows, so the target stays under 3·L, or 12 MiB; a major something else
+  brought, a `(gc)` say, neither makes the pair nor breaks it, and the finish
+  judges again by the L it settles. The free reserve that §15 names with the
+  boost has nothing to hold yet, since the heap grows as it needs to: it
+  comes with the blocks 5e.5 gives back. `(gc)`
   does not wait for it: it collects at its call (below, and §7).
 - **The carrier, the `Mutator` (#699; `PRD/GC_PRD.md` §12 and §14).** A post
   goes to the heap's `Mutator`: a `#[repr(C)]`, 128-byte-aligned block of
@@ -2693,7 +2704,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   zeal or stress (#1053):
   | Mode | Selected by | Behavior |
   |------|-------------|----------|
-  | On (default) | — | adaptive threshold above: `max(8 MiB, 2·L)` bytes |
+  | On (default) | — | adaptive threshold above: `max(8 MiB, 2·L)` bytes, ×1.5 while the boost is on |
   | Off | `PATINA_GC=0` *(testing lanes only — the no-collection reference run the differential suite diffs against, §11)* | collect only when `(gc)` has been called, or an open or a library read has run out of descriptors (#607, #783); no descriptor pressure |
   | Null | `PATINA_GC=null` *(measurement only — the GC benchmark set's lower bound, GC_PRD §16; 5a.9)* | never collect: no threshold is armed, `(gc)` and a descriptor retry do nothing, and a collection posted anyway (descriptor pressure, a nested loop's `(gc)`) is dropped at the next safe point. Memory grows without bound |
   | Stress | `PATINA_GC_STRESS[=n]` | collect once `n` allocations (default 1) have happened, whatever their size, **bypassing the adaptive `2·L` floor**; it still counts allocations, so the stress lanes' pinned counts do not depend on the byte account |
@@ -2771,7 +2782,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   pressure (#607): `descriptors-since-gc`, the file ports opened since the
   last collection and not closed since, and `descriptor-collections`, the
   collections it has posted. Each limit sits beside its use (#663):
-  `bytes-trigger` (max(8 MiB, 2 × L), less what the large objects made since leave of their last pages)
+  `bytes-trigger` (max(8 MiB, 2 × L), ×1.5 while the boost is on, less what the large objects made since leave of their last pages)
   after `bytes-since-gc`, `descriptors-trigger` (min(128,
   `RLIMIT_NOFILE` / 4)) after `descriptors-since-gc`, and `descriptor-limit`
   (the soft `RLIMIT_NOFILE`) after `open-file-ports`, the file ports open
