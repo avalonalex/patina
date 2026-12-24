@@ -31,13 +31,13 @@
     (apply p args)))
 
 (define (explain x args e)
-  (let ((out (open-output-string)))
-    (define (put x)
-      (display (let show ((x x))
-                 (cond ((term? x) (show-term x))
-                       ((pair? x) (cons (show (car x)) (show (cdr x))))
-                       (else x)))
-               out))
+  (define (put x)
+    (show-datum (let show ((x x))
+                  (cond ((term? x) (show-term x))
+                        ((pair? x) (cons (show (car x)) (show (cdr x))))
+                        (else x)))
+                #t))
+  (define (put-all)
     (if (and (symbol? (car args)) (list? x))
         (begin (put (car args))
                (if (and (pair? x) (not (eq? (car args) 'example)))
@@ -47,7 +47,9 @@
       (if t (begin (put "at ") (put (car t)) (put "\n  ")))
       (put (error-object-message e))
       (for-each (lambda (i) (put " ") (put i)) (error-object-irritants e))
-      (if t (begin (put "\n  the goal was: ") (put (cdr t)))))
+      (if t (begin (put "\n  the goal was: ") (put (cdr t))))))
+  (let ((out (open-output-string)))
+    (parameterize ((current-output-port out)) (put-all))
     (get-output-string out)))
 
 (define (start!) (reset-holes!) (set-current-env! env))
@@ -73,6 +75,17 @@
      ts)
     (reverse found)))
 
+;; A level that was left open becomes a parameter, u_1 and so on.  For a statement that happens
+;; before anybody looks at the proof, as in Lean: a proof must not choose what it proves.
+(define (close-levels! . ts)
+  (let ((all (apply parameters-of (map resolve ts))))
+    (let loop ((names all) (i 1))
+      (if (pair? names)
+          (let ((hole (level-param (car names))) (n (string->symbol (string-append "u_" (number->string i)))))
+            (cond ((not (level-hole? hole)) (loop (cdr names) i))
+                  ((memq n all) (loop names (+ i 1)))
+                  (else (level-assign! hole (level-param n)) (loop (cdr names) (+ i 1)))))))))
+
 ;; (name type body) or ((name binder ...) type body): the binders go into both.
 (define (header x)
   (if (pair? (car x))
@@ -89,14 +102,15 @@
   (case kind
     ((axiom)
      (let-values (((name bs rest) (header x)))
-       (let ((type (elaborate-type (wrap 'forall bs (car rest)) '())))
+       (let ((type (closed-type (wrap 'forall bs (car rest)))))
          (add-axiom! env name (parameters-of type) type) name)))
     ((inductive) (declare-inductive! x))
-    ((example) (elaborate-both x (lambda (type value)
+    ((example) (elaborate-both x #f (lambda (type value)
                                    (add-example! (parameters-of type value) type value) 'ok)))
     ((theorem)
      (let-values (((name bs rest) (header x)))
        (elaborate-both (list (wrap 'forall bs (car rest)) (explicit-fun bs (cadr rest)))
+                       'theorem
                        (lambda (type value)
                          (add-theorem! env name (parameters-of type value) type value) name))))
     ((def)
@@ -105,6 +119,7 @@
                 (mentions-name? (cddr (parts (cadr rest) 2 'more)) name))
            (define-by-recursion! name (split-binders bs) (car rest) (cadr rest))
            (elaborate-both (list (wrap 'forall bs (car rest)) (explicit-fun bs (cadr rest)))
+                           #f
                            (lambda (type value)
                              (add-definition! env name (parameters-of type value) type value) name)))))))
 
@@ -112,9 +127,14 @@
 (define (explicit-fun bs body)
   (wrap 'fun (map (lambda (b) (if (and (pair? b) (eq? (car b) 'implicit)) (cdr b) b)) bs) body))
 
-(define (elaborate-both x k)
-  (let* ((type (elaborate-type (car x) '())) (value (elaborate (cadr x) '() type)))
-    (k (resolve type) value)))
+(define (closed-type x)
+  (let ((type (elaborate-type x '()))) (close-levels! type) (resolve type)))
+(define (elaborate-both x theorem? k)
+  (let ((type (elaborate-type (car x) '())))
+    (if (or theorem? (statement? type)) (close-levels! type))
+    (let ((value (elaborate (cadr x) '() (resolve type))))
+      (close-levels! type value)
+      (k (resolve type) (resolve value)))))
 ;; Checked like a definition, under a name nobody can write.
 (define (add-example! params type value)
   (set! examples (+ examples 1))
@@ -130,7 +150,7 @@
 ;; (name type (constructor type) ...), or with parameters after the name.
 (define (declare-inductive! x)
   (let-values (((name bs rest) (header x)))
-    (let* ((type (elaborate-type (wrap 'forall bs (car rest)) '()))
+    (let* ((type (closed-type (wrap 'forall bs (car rest))))
            (params (parameters-of type))
            (n (length (split-binders bs)))
            (holder (fresh-fvar name type))
@@ -159,7 +179,9 @@
          (place (or (index-of x explicit)
                     (proof-error "recursion on something that is not an explicit argument" x)))
          (varying (changed-arguments name x explicit clauses))
-         (full-type (elaborate-type (wrap 'forall (map surface bs) type) '())))
+         (full-type (let ((t (elaborate-type (wrap 'forall (map surface bs) type) '())))
+                      (if (statement? t) (close-levels! t))
+                      (resolve t))))
     (let*-values
         (((context vars) (open-binders bs full-type))
          ((result) (elaborate-in type context (mk-sort (new-level-hole))))
@@ -174,7 +196,7 @@
       ;; the term for one clause
       (define (branch cname fields hyps want)
         (let*-values
-            (((clause) (clause-for cname clauses))
+            (((clause) (clause-for cname clauses d))
              ((pattern) (clause-variables clause fields))
              ((movers want) (open-arrows moving want))
              ((call) (recursive-call name x place explicit moving context
@@ -185,37 +207,53 @@
                     pattern)
           (close-lam movers
                      (elaborate-in (cadr clause)
-                                   (append (list (cons name call))
+                                   ;; the function comes last: as in Lean, a variable can have its name
+                                   (append (map cons pattern fields)
                                            (map (lambda (m v) (cons (fvar-name m) v)) moving movers)
-                                           (map cons pattern fields)
                                            ;; in scope, under a name that nobody can write
                                            (map (lambda (h) (cons (string->symbol " ih") h)) hyps)
                                            (list (cons x (made-by cname fields)))
-                                           context)
+                                           context
+                                           (list (cons name call)))
                                    want))))
       (settle-levels!)
       (check-clauses clauses d)
       (let* ((goal (pi-over moving (resolve result)))
              (cases (eliminate t ty d (lambda (is major) (generalize goal t ty d is major))
                                (type-of goal)
-                               (lambda (cname) (pattern-variables (clause-for cname clauses)))
+                               (lambda (cname) (pattern-variables (clause-for cname clauses d)))
                                branch))
-             (value (finish (close-lam vars (apply-term cases moving)) name))
+             (value (let ((v (finish (close-lam vars (apply-term cases moving)) name)))
+                      (close-levels! full-type v)
+                      (resolve v)))
+             (full-type (resolve full-type)) (params (parameters-of full-type value))
              (equations (map (lambda (i) (equation-name name i)) (count-to (length clauses)))))
         (for-each (lambda (e) (if (environment-ref env e) (proof-error "already declared" e)))
                   equations)
         ;; Before anything is declared: is this the function that the clauses describe?
         (for-each (lambda (clause)
-                    (if (not (holds? (equation-of name bs x clause d) name full-type value))
+                    (if (not (holds? name bs x clause d full-type value))
                         (proof-error "this clause does not hold for the function that came out" (car clause))))
                   clauses)
-        (add-definition! env name (parameters-of full-type value) full-type value)
-        (set-equations! name equations)
+        (add-definition! env name params full-type value)
+        ;; The function is declared now, so nothing that follows may refuse it.  An equation can
+        ;; still need more steps than are allowed, and is then left out.
         (for-each (lambda (equation clause)
-                    (let ((e (equation-of name bs x clause d)))
-                      (declare! 'theorem (list (cons equation (car e)) (cadr e) 'Eq.refl))))
+                    (guard (e ((error-object? e)
+                               (show-datum equation #t) (display " is left out: ")
+                               (display (error-object-message e)) (newline)))
+                      (declare-equation! equation name params bs x clause d)))
                   equations clauses)
+        (let ((there (select (lambda (e) (environment-ref env e)) equations)))
+          (set-equations! name (and (pair? there) there)))
         name))))
+
+(define (declare-equation! equation name params bs x clause d)
+  (start!)
+  (let ((statement (equation-of name (mk-const name (map level-param params)) bs x clause d)))
+    (close-levels! statement)
+    (let* ((statement (resolve statement)) (proof (by-computing statement)))
+      (add-theorem! env equation (parameters-of statement proof) statement proof))))
 
 ;; A binder is (name), (name type) or (name type implicit), as `split-binders` answers it.
 (define (implicit? b) (= (length b) 3))
@@ -266,15 +304,16 @@
     (if (< (length args) (length explicit))
         (proof-error "recursive call without all its arguments" (cons name args)))
     (let* ((at (list-ref args place))
-           (part (elaborate-in at context (fvar-type (cdr (assq x outer)))))
-           (h (assq (resolve part) hypotheses))
+           (part (resolve (elaborate-in at context (fvar-type (cdr (assq x outer))))))
+           ;; the field itself, or what comes out of it if it is a function
+           (h (assq (term-head part) hypotheses))
            (own (list-head args (length explicit))))
       (if (not h)
           (proof-error "recursive call on something that is not the next smaller part of" x at))
       (for-each (lambda (n arg) (still-the-same n arg context)) explicit own)
       (let loop ((as (append (map (lambda (m) (list-ref own (index-of (fvar-name m) explicit))) moving)
                              (list-tail args (length explicit))))
-                 (type (type-of (cdr h))) (f (cdr h)))
+                 (type (type-of (apply-term (cdr h) (term-args part)))) (f (apply-term (cdr h) (term-args part))))
         (if (null? as)
             f
             (let ((type (whnf-r type)))
@@ -282,9 +321,9 @@
               (let ((a (elaborate-in (car as) context (binder-type type))))
                 (loop (cdr as) (instantiate (binder-body type) a) (mk-app f a)))))))))
 
-;; (= (@ f argument ...) what the clause says), with the pattern in the place of x, and
-;; the binders before it.  Where x is mentioned it is the pattern, too.
-(define (equation-of name bs x clause d)
+;; The binders and then  (= (@ f argument ...) what the clause says),  with the pattern in the
+;; place of x.  Where x is mentioned it is the pattern, too.  f stands for the function.
+(define (equation-of name f bs x clause d)
   (let* ((pattern (if (pair? (car clause)) (car clause) (list (car clause))))
          (whole (constructor-pattern pattern d))
          (type-of-x (cdr (assq x bs))))
@@ -292,21 +331,30 @@
       (if (mentions-name? t x)
           (list 'let (list (list x (if (pair? type-of-x) (list 'the (car type-of-x) whole) whole))) t)
           t))
-    (list (let next ((bs bs) (seen? #f))
-            (cond ((null? bs) '())
-                  ((eq? (caar bs) x) (append (cdr pattern) (next (cdr bs) #t)))
-                  (else
-                   (let ((b (car bs)))
-                     (cons (surface (if (and seen? (pair? (cdr b))) (cons (car b) (cons (with-x (cadr b)) (cddr b))) b))
-                           (next (cdr bs) seen?))))))
-          (list '=
-                (cons '@ (cons name (map (lambda (b) (if (eq? (car b) x) whole (car b))) bs)))
-                ;; a variable of the pattern may have the name x, and then that one is meant
-                (if (memq x (cdr pattern)) (cadr clause) (with-x (cadr clause)))))))
-;; Does this equation hold by computing if name is a function with this value?
-(define (holds? equation name type value)
-  (let* ((f (fresh-fvar name type))
-         (statement (elaborate-type (wrap 'forall (car equation) (cadr equation)) (list (cons name f)))))
+    (elaborate-type
+     (wrap 'forall
+           (let next ((bs bs) (seen? #f))
+             (cond ((null? bs) '())
+                   ((eq? (caar bs) x) (append (cdr pattern) (next (cdr bs) #t)))
+                   (else
+                    (let ((b (car bs)))
+                      (cons (surface (if (and seen? (pair? (cdr b))) (cons (car b) (cons (with-x (cadr b)) (cddr b))) b))
+                            (next (cdr bs) seen?))))))
+           (list (constant-term 'Eq)
+                 (cons '@ (cons f (map (lambda (b) (if (eq? (car b) x) whole (car b))) bs)))
+                 ;; a variable of the pattern may have the name x, and then that one is meant
+                 (if (memq x (cdr pattern)) (cadr clause) (with-x (cadr clause)))))
+     (list (cons name f)))))
+;; The proof of a statement that holds by computing, whatever its variables are.
+(define (by-computing statement)
+  (let under ((t statement) (context '()))
+    (if (pi? t)
+        (let ((x (fresh-fvar (binder-name t) (binder-type t))))
+          (close-lam (list x) (under (instantiate (binder-body t) x) (cons (cons (binder-name t) x) context))))
+        (elaborate 'Eq.refl context t))))
+;; Does what this clause says hold by computing if name is a function with this value?
+(define (holds? name bs x clause d type value)
+  (let* ((f (fresh-fvar name type)) (statement (equation-of name f bs x clause d)))
     (let open ((t (instantiate (abstract statement f) value)))
       (if (pi? t)
           (open (instantiate (binder-body t) (fresh-fvar (binder-name t) (binder-type t))))
@@ -316,8 +364,7 @@
 (define (count-to n) (let loop ((n n) (l '())) (if (= n 0) l (loop (- n 1) (cons n l)))))
 ;; (cons h t) or (List.cons h t) in a clause: the constructor's full name.
 (define (constructor-pattern pattern d)
-  (let ((full (let loop ((cs (inductive-constructors (declaration-data d))))
-                (if (names? (car pattern) (car cs)) (car cs) (loop (cdr cs))))))
+  (let ((full (constructor-named (car pattern) d)))
     (if (null? (cdr pattern)) full (cons full (cdr pattern)))))
 
 (define (open-binders bs type)
@@ -327,10 +374,14 @@
         (let ((v (fresh-fvar (caar bs) (binder-type type))))
           (loop (cdr bs) (instantiate (binder-body type) v)
                 (cons (cons (caar bs) v) context) (cons v vars))))))
-;; Each recursive field with its hypothesis: they come in the same order.
+;; Each recursive field with its hypothesis: they come in the same order.  A field may also be
+;; a function to the type.
 (define (recursive-fields fields hyps d)
   (define (recursive? field)
-    (let ((head (term-head (fvar-type field))))
+    (let ((head (let target ((t (whnf-r (fvar-type field))))
+                  (if (pi? t)
+                      (target (whnf-r (instantiate (binder-body t) (fresh-fvar (binder-name t) (binder-type t)))))
+                      (term-head t)))))
       (and (const? head) (eq? (const-name head) (declaration-name d)))))
   (let loop ((fs fields) (hs hyps))
     (cond ((or (null? fs) (null? hs)) '())
@@ -339,18 +390,18 @@
 
 ;;; Looking
 
-(define (say x) (display x) (newline))
+(define (say x) (show-datum x #t) (newline))
 (define (check-term x)
   (start!)
   (if (and (symbol? x) (environment-ref env x))
-      (begin (display x) (display " : ") (say (show-term (declaration-type (environment-ref env x)))))
+      (begin (show-datum x #t) (display " : ") (say (show-term (declaration-type (environment-ref env x)))))
       (check-elaborated x)))
 ;; The front end may have a level wrong, so the kernel is asked as well.
 (define (elaborate-and-ask x)
   (let ((t (elaborate x '() #f))) (infer env t) t))
 (define (check-elaborated x)
   (let ((t (elaborate-and-ask x)))
-    (display (show-term t)) (display " : ") (say (show-type t))))
+    (show-datum (show-term t) #t) (display " : ") (say (show-type t))))
 (define (normalize t)
   (let ((t (whnf env t)))
     (cond ((app? t) (apply-term (term-head t) (map normalize (term-args t))))
@@ -363,9 +414,9 @@
 (define (print-axioms name)
   (if (not (environment-ref env name)) (proof-error "unknown name" name))
   (let ((as (axioms-used env name)))
-    (display "'") (display name)
+    (display "'") (show-datum name #t)
     (if (null? as)
-        (say "' does not depend on any axioms")
+        (begin (display "' does not depend on any axioms") (newline))
         (begin (display "' depends on axioms: ") (say as)))))
 (define (reduce-term x)
   (start!)
@@ -374,7 +425,7 @@
   (start!)
   (let ((d (environment-ref env name)))
     (if (not d) (proof-error "unknown name" name))
-    (display (declaration-kind d)) (display " ") (display name) (display " : ")
+    (display (declaration-kind d)) (display " ") (show-datum name #t) (display " : ")
     (say (show-term (declaration-type d)))
     (if (declaration-value d)
         (begin (display "  := ") (say (show-term (declaration-value d)))))))

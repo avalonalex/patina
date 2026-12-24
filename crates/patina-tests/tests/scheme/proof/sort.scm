@@ -1,6 +1,6 @@
 
 ;; Insertion sort: written, specified, proved, and then run as a Scheme program.
-;; Chapter 14 of `PRD/proof/PROOF_DESIGN.md` is about it.
+;; Chapter 14 of `docs/PROOF_LIBRARY.md` is about it.
 
 (import (scheme base) (patina proof) (patina proof kernel) (patina proof extract) (srfi 64))
 

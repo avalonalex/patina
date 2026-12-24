@@ -585,10 +585,8 @@ a kernel checks every theorem, and nothing else has to be right.
 (print axioms zero_add)        ; 'zero_add' does not depend on any axioms
 ```
 
-It is an experiment: until
-[it is finished](https://github.com/avalonalex/patina/issues/1229) its names may
-change without notice.
-[Its design](PRD/proof/PROOF_DESIGN.md) is also a course on how Lean 4 works.
+[Its manual](docs/PROOF_LIBRARY.md) is also a course on how Lean 4 works, with
+exercises. No knowledge of Lean or of type theory is needed for it.
 
 A limited Snow workflow is available for an explicitly selected set of source archives:
 

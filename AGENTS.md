@@ -119,6 +119,7 @@ required-check considerations.
 | GC zeal (`gc-zeal.yml`, path-filtered and weekly) | `run_gc_zeal.sh` on the same release `gc-check` build — the control suite files under `PATINA_GC_ZEAL=major` (zeal's trigger with the heap verifier on around every collection, 5a.9), with `PATINA_GC_PROTECT_FREE=1` (`PROT_NONE` on wholly free runs, 5b.1), both backends — then the lent load (#948), whose values must match GC-off, with on the VM at least `LENT_FLOOR` collections in the load, and `finished_forms_release_code` under zeal-major, for changes to the VM's runtime, compiler or types, `patina-gc`, the heap or `TaggedValue`, environments with their binding records, link tables, placeholder stores and namespace view, the literal pool and `CpsExpr`, libraries and import sets, the library loader or registry, either backend's `backend.rs`, the tree-walker's evaluator, the toolchain or the lane itself, and weekly on `main` |
 | Rustfmt / Clippy | `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo clippy --release --all-targets -- -D warnings` for the plain release build without the checks; `scripts/check_gc_trace_names.py`, that the trace code names every field (#623); `patina-gc`'s unit tests over the `threaded` build's bodies (5d.7, #1056); and the GC census's tests, with its feature (#651) |
 | Suite oracles | `run_suite_oracles.sh` under chibi 0.12 and Gauche 0.9.15, pinned and built from source, against `DIVERGENCES.tsv` |
+| Proof library | On a release build with the same chibi and Gauche: `scripts/proof/check_document.py --all-hosts`, that every example and excerpt of `docs/PROOF_LIBRARY.md` is what the library does; `which_rules.py`, the manual's table of rules; and `check_kernel.py`, the attacks on the kernel of `(patina proof)` (#1229) |
 | Miri | `run_miri_core_subset.sh` on ubuntu, under the nightly the script pins (Q2 (a) on #1053): `patina-gc`'s unit tests and core's subset, under Stacked Borrows with strict provenance, each part in a job of its own (5d.1) and held to its pinned counts of tests passed and ignored (5a.10) |
 | Nightly (`nightly.yml`, daily and when its lanes change) | `run_larceny_gc_stress.sh`, R7RS and `(r6rs ...)`, on each backend: Larceny's suites at the pinned commit under stress in the release `gc-check` build, each tally held to `scheme_tests/reports/larceny_gc_stress.tsv` (#626); and every row of the steady-state lane (`run_steady_state.py`, #652), its `stack-returned` row a 10 M-frame recursion whose stack pages go back, read through `committed-stack-bytes` (#910); and the soak (`run_soak.py`, 5a.13 on #1053), an hour of the REPL on each backend, L after every major slope-tested |
 
@@ -171,7 +172,8 @@ issues and the archive before filing**, for the same reason.
 - `PRD/macro/SYNTAX_CASE_DESIGN.md` — syntax-case design, and the
   resolve-once-before-the-backends decision recorded for that rewrite
 - `PRD/PROOF_PRD.md` — plan for `(patina proof)`, a small prover in portable Scheme that works like Lean 4;
-  `PRD/proof/PROOF_DESIGN.md` is its design and a course on how Lean 4 works, with the prototype in `PRD/study/proof/`
+  `docs/PROOF_LIBRARY.md` is its manual and a course on how Lean 4 works. Before a change to `lib/patina/proof/`
+  read its chapter 19, which names the scripts to run (`scripts/proof/`)
 - `PRD/ARCHIVE/numeric_research/NUMERIC_SUMMARY.md` — canonical numeric tower guide
 
 **Completed compatibility work:**

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""assemble.py OUT: a copy of ../lib in OUT with the second kernel in the place of the first.
+"""assemble.py OUT: a copy of lib/ in OUT with the second kernel of (patina proof) in the place of the first.
 
 The second kernel has the first one's text, but for three sections: "Computation", "Typing" and
 "Definitional equality".  Those come from compute.scm, which never puts a term into a term.  What is
 checked before anything is computed is the same text in both: levels, terms and declarations.  To try it:
 
-  python3 PRD/study/proof/second/assemble.py /tmp/second
+  python3 scripts/proof/second/assemble.py /tmp/second
   target/release/patina -I /tmp/second
 """
 import os, re, shutil, sys
@@ -35,7 +35,7 @@ def read(path):
 
 def main(out):
     if os.path.exists(out): sys.exit(out + ' is there already')
-    shutil.copytree(os.path.join(HERE, '..', 'lib'), out)
+    shutil.copytree(os.path.join(HERE, '..', '..', '..', 'lib'), out)
     kernel = os.path.join(out, 'patina', 'proof')
     for name, changes in CHANGES.items():
         text = read(os.path.join(kernel, name))
