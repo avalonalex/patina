@@ -1982,8 +1982,6 @@ mod tests {
         assert!(port.char_ready().unwrap());
     }
 
-    /// Every standard input port reads the one stream, so text one of them
-    /// read ahead and left unconsumed is there for the others.
     /// A port whose input nothing else reads keeps its state in itself, so a
     /// collection that drops the port frees nothing for it (#1250); a file's
     /// is its reader's, and standard input's is every such port's.
@@ -2027,6 +2025,8 @@ mod tests {
         );
     }
 
+    /// Every standard input port reads the one stream, so text one of them
+    /// read ahead and left unconsumed is there for the others.
     #[test]
     fn stdin_ports_share_their_unread_text() {
         let reader = Port::stdin();

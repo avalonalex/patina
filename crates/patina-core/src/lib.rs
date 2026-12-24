@@ -17,7 +17,8 @@
     clippy::disallowed_macros,
     reason = "the crate's `thread_local!` statics, per thread and none a heap value: \
               `cont_value::EMPTY_CONT_ENV`, the shared empty node; `port`'s `STDIN_INPUT` \
-              and `STDIN_CARRY`, standard input's state, shared on purpose by every port that reads the one standard input (per thread, so a \
+              and `STDIN_CARRY`, standard input's state, shared on purpose by every port that \
+              reads the one standard input (per thread, so a \
               second thread would keep a read-ahead of its own, C9); `heap::port_table`'s \
               `PORT_TABLES`, every heap's `PortTable` on the thread and the open file output ports \
               a table let go of that a host still holds, held weakly, for exit to write out the \
