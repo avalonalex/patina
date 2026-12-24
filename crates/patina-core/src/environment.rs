@@ -4361,13 +4361,7 @@ impl Environment {
                 let mut scoped = env.scoped_bindings.borrow_mut();
                 match scoped.get_mut(name).and_then(|bs| bs.get_mut(position)) {
                     Some(binding) => {
-                        write_entry(
-                            step.as_deref(),
-                            binding,
-                            value,
-                            Site::EnvSetScoped,
-                            false,
-                        );
+                        write_entry(step.as_deref(), binding, value, Site::EnvSetScoped, false);
                         drop(scoped);
                         crate::scope_trace::wrote(name, scopes, "scoped");
                         Ok(())
@@ -4450,13 +4444,7 @@ impl Environment {
                         let step = env.step(heap);
                         let mut table = env.scoped_bindings.borrow_mut();
                         if let Some(binding) = table.get_mut(name).and_then(|bs| bs.get_mut(i)) {
-                            write_entry(
-                                step.as_deref(),
-                                binding,
-                                value,
-                                Site::EnvSetScoped,
-                                false,
-                            );
+                            write_entry(step.as_deref(), binding, value, Site::EnvSetScoped, false);
                             return Ok(());
                         }
                         return Err(name.to_string());

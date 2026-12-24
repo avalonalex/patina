@@ -566,12 +566,11 @@ impl<'a> CpsEvaluator<'a> {
                     // This is an error - raise secondary exception through CPS
                     // Create secondary exception directly as TaggedValue
                     let irritants: Vec<TaggedValue> = original_exception.into_iter().collect();
-                    let secondary_exception_tagged =
-                        self.evaluator.heap.borrow().alloc_exception(
-                            patina_core::ExceptionKind::Error,
-                            "exception handler returned from non-continuable exception".to_string(),
-                            irritants,
-                        );
+                    let secondary_exception_tagged = self.evaluator.heap.borrow().alloc_exception(
+                        patina_core::ExceptionKind::Error,
+                        "exception handler returned from non-continuable exception".to_string(),
+                        irritants,
+                    );
 
                     // Try to raise through the exception handler stack
                     if let Some(handler_entry) = exception_handlers.last().cloned() {

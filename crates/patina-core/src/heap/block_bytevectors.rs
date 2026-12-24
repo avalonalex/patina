@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn a_store_changes_its_bytes_alone() {
         for len in [100, if cfg!(miri) { 101 } else { 9_000 }] {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             let object = heap.alloc_bytevector_fill(len, 0xFF);
             let next = heap.alloc_bytevector(bytes(0..len));
             assert!(heap.bytevector_u8_set(object, len - 1, 1));
@@ -382,7 +382,7 @@ mod tests {
     /// and of what is left after it.
     #[test]
     fn bytevectors_compare_by_their_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in [0, 1, 15, 16, 17, 40] {
             let one = heap.alloc_bytevector_fill(len, 5);
             let longer = heap.alloc_bytevector_fill(len + 1, 5);
@@ -439,7 +439,7 @@ mod tests {
     /// the blocks or not.
     #[test]
     fn an_accessor_answers_a_word_of_another_kind() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let others = [
             TaggedValue::fixnum(1),
             heap.alloc_str("ab"),

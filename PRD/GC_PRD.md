@@ -48,7 +48,7 @@ mechanism walkthroughs, derivations, inventories and work-item detail this file 
 differences. Stage numbers are this plan's; the archived stage-5 PRD and the GC history in `PRD/MILESTONES.md`,
 `PRD/TRACK_P_PERFORMANCE_PRD.md` and `PRD/VM_OPTIMIZATION_ROADMAP.md` use the earlier GC staging (stages 1–4c, then
 "5+"). K*n* is a kill criterion of [§20](#20-risks-mitigations-and-kill-criteria). "The matrix" is
-`crates/patina-tests/tests/control_flow_matrix.rs` (68 rows [S]); "the hygiene matrix" is
+`crates/patina-tests/tests/control_flow_matrix.rs` (84 rows [S]); "the hygiene matrix" is
 `crates/patina-tests/tests/hygiene_matrix.rs` (139 shapes).
 
 **Terms.**
@@ -1278,7 +1278,7 @@ invocation stays the VM's control intercept. What a continuation is between 4e a
 on 2026-11-28: design A's interim shape (§2, row 18).
 
 **The extents, as built at 4e.4 ([#944]).** A snapshot's winds, prompts and handlers are each one immutable heap vector
-of its records' words (a handler two words, a wind record four, a prompt six; counts and depths as fixnums), or `()`
+of its records' words (a handler two words, a wind record four, a prompt six, seven since #1215; counts and depths as fixnums), or `()`
 when empty, which allocates nothing and replaced the `EMPTY_HANDLERS` thread-local. The VM has its own wind record,
 whose handler stack is such a vector, shared by reference with every snapshot that copies the record; core's
 `WindRecord<H>` stays the tree-walker's until 4f (D5 on [#782]). The live stacks stay Rust `Vec`s: a capture writes

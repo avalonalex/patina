@@ -72,10 +72,7 @@ impl<'gc> Cx<'gc> {
         env: Rc<crate::environment::Environment>,
         mutable: bool,
     ) -> Value<'gc> {
-        let r = self
-            .heap
-            .borrow()
-            .alloc_environment_specifier(env, mutable);
+        let r = self.heap.borrow().alloc_environment_specifier(env, mutable);
         self.brand(r)
     }
 
@@ -91,11 +88,7 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::alloc_identifier`](crate::Heap::alloc_identifier) on this context's heap.
     #[inline]
-    pub fn alloc_identifier(
-        &self,
-        name: Rc<str>,
-        scopes: crate::scope::ScopeSet,
-    ) -> Value<'gc> {
+    pub fn alloc_identifier(&self, name: Rc<str>, scopes: crate::scope::ScopeSet) -> Value<'gc> {
         let r = self.heap.borrow().alloc_identifier(name, scopes);
         self.brand(r)
     }
@@ -186,10 +179,7 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::alloc_pair`](crate::Heap::alloc_pair) on this context's heap.
     #[inline]
     pub fn alloc_pair(&self, car: Value<'gc>, cdr: Value<'gc>) -> Value<'gc> {
-        let r = self
-            .heap
-            .borrow()
-            .alloc_pair(car.tagged(), cdr.tagged());
+        let r = self.heap.borrow().alloc_pair(car.tagged(), cdr.tagged());
         self.brand(r)
     }
 
@@ -344,11 +334,7 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::bytevector_copy`](crate::Heap::bytevector_copy) on this context's heap.
     #[inline]
     #[track_caller]
-    pub fn bytevector_copy(
-        &self,
-        source: Value<'gc>,
-        range: Range<usize>,
-    ) -> Option<Value<'gc>> {
+    pub fn bytevector_copy(&self, source: Value<'gc>, range: Range<usize>) -> Option<Value<'gc>> {
         let r = (self.heap.borrow()).bytevector_copy(source.tagged(), range);
         r.map(|v| self.brand(v))
     }
@@ -945,11 +931,7 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::numeric_add`](crate::Heap::numeric_add) on this context's heap.
     #[inline]
-    pub fn numeric_add(
-        &self,
-        a: Value<'gc>,
-        b: Value<'gc>,
-    ) -> Result<Value<'gc>, NumericError> {
+    pub fn numeric_add(&self, a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, NumericError> {
         let r = self.heap.borrow().numeric_add(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
@@ -970,11 +952,7 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::numeric_atan2`](crate::Heap::numeric_atan2) on this context's heap.
     #[inline]
-    pub fn numeric_atan2(
-        &self,
-        y: Value<'gc>,
-        x: Value<'gc>,
-    ) -> Result<Value<'gc>, NumericError> {
+    pub fn numeric_atan2(&self, y: Value<'gc>, x: Value<'gc>) -> Result<Value<'gc>, NumericError> {
         let r = self.heap.borrow().numeric_atan2(y.tagged(), x.tagged());
         r.map(|w| self.brand(w))
     }
@@ -995,11 +973,7 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::numeric_div`](crate::Heap::numeric_div) on this context's heap.
     #[inline]
-    pub fn numeric_div(
-        &self,
-        a: Value<'gc>,
-        b: Value<'gc>,
-    ) -> Result<Value<'gc>, NumericError> {
+    pub fn numeric_div(&self, a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, NumericError> {
         let r = self.heap.borrow().numeric_div(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
@@ -1131,47 +1105,28 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::numeric_max`](crate::Heap::numeric_max) on this context's heap.
     #[inline]
-    pub fn numeric_max(
-        &self,
-        a: Value<'gc>,
-        b: Value<'gc>,
-    ) -> Result<Value<'gc>, NumericError> {
+    pub fn numeric_max(&self, a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, NumericError> {
         let r = self.heap.borrow().numeric_max(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_min`](crate::Heap::numeric_min) on this context's heap.
     #[inline]
-    pub fn numeric_min(
-        &self,
-        a: Value<'gc>,
-        b: Value<'gc>,
-    ) -> Result<Value<'gc>, NumericError> {
+    pub fn numeric_min(&self, a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, NumericError> {
         let r = self.heap.borrow().numeric_min(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_modulo`](crate::Heap::numeric_modulo) on this context's heap.
     #[inline]
-    pub fn numeric_modulo(
-        &self,
-        a: Value<'gc>,
-        b: Value<'gc>,
-    ) -> Result<Value<'gc>, NumericError> {
-        let r = self
-            .heap
-            .borrow()
-            .numeric_modulo(a.tagged(), b.tagged());
+    pub fn numeric_modulo(&self, a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_modulo(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_mul`](crate::Heap::numeric_mul) on this context's heap.
     #[inline]
-    pub fn numeric_mul(
-        &self,
-        a: Value<'gc>,
-        b: Value<'gc>,
-    ) -> Result<Value<'gc>, NumericError> {
+    pub fn numeric_mul(&self, a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, NumericError> {
         let r = self.heap.borrow().numeric_mul(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
@@ -1190,10 +1145,7 @@ impl<'gc> Cx<'gc> {
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
-        let r = self
-            .heap
-            .borrow()
-            .numeric_quotient(a.tagged(), b.tagged());
+        let r = self.heap.borrow().numeric_quotient(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
@@ -1204,10 +1156,7 @@ impl<'gc> Cx<'gc> {
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
-        let r = self
-            .heap
-            .borrow()
-            .numeric_remainder(a.tagged(), b.tagged());
+        let r = self.heap.borrow().numeric_remainder(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
@@ -1241,11 +1190,7 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::numeric_sub`](crate::Heap::numeric_sub) on this context's heap.
     #[inline]
-    pub fn numeric_sub(
-        &self,
-        a: Value<'gc>,
-        b: Value<'gc>,
-    ) -> Result<Value<'gc>, NumericError> {
+    pub fn numeric_sub(&self, a: Value<'gc>, b: Value<'gc>) -> Result<Value<'gc>, NumericError> {
         let r = self.heap.borrow().numeric_sub(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
@@ -1312,9 +1257,7 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::record_source`](crate::Heap::record_source) on this context's heap.
     #[inline]
     pub fn record_source(&self, value: Value<'gc>, location: SourceLocation) {
-        self.heap
-            .borrow()
-            .record_source(value.tagged(), location)
+        self.heap.borrow().record_source(value.tagged(), location)
     }
 
     /// [`Heap::scope_sets`](crate::Heap::scope_sets) on this context's heap.
@@ -1385,9 +1328,7 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::string_set_char`](crate::Heap::string_set_char) on this context's heap.
     #[inline]
     pub fn string_set_char(&self, ptr: Value<'gc>, index: usize, ch: char) {
-        self.heap
-            .borrow()
-            .string_set_char(ptr.tagged(), index, ch)
+        self.heap.borrow().string_set_char(ptr.tagged(), index, ch)
     }
 
     /// [`Heap::tagged_value_hash`](crate::Heap::tagged_value_hash) on this context's heap.

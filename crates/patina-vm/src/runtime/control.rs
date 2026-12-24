@@ -4012,10 +4012,7 @@ fn abort_handler_call(
         ),
         [first, second] => (prompt.handler, *first, *second, abort_step::TWO),
         _ => {
-            let args = state
-                .heap()
-                .borrow()
-                .list_from_iter(values.iter().copied());
+            let args = state.heap().borrow().list_from_iter(values.iter().copied());
             (
                 prompt.handler,
                 args,

@@ -385,7 +385,7 @@ mod tests {
         vector_set_of_a_freed_vector,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(vector);
+            let (heap, dead) = freed(vector);
             heap.vector_set(dead, 0, TaggedValue::NULL);
         }
     );
@@ -403,7 +403,7 @@ mod tests {
         vector_init_of_a_freed_vector,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(vector);
+            let (heap, dead) = freed(vector);
             heap.vector_init(dead, 0, TaggedValue::NULL);
         }
     );
@@ -442,7 +442,7 @@ mod tests {
         string_fill_chars_of_a_freed_string,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(string);
+            let (heap, dead) = freed(string);
             heap.string_fill_chars(dead, 0..1, 'x');
         }
     );
@@ -451,7 +451,7 @@ mod tests {
         string_copy_chars_into_a_freed_string,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(string);
+            let (heap, dead) = freed(string);
             heap.string_copy_chars(dead, 0, &['x']);
         }
     );
@@ -460,7 +460,7 @@ mod tests {
         string_set_char_of_a_freed_string,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(string);
+            let (heap, dead) = freed(string);
             heap.string_set_char(dead, 0, 'x');
         }
     );
@@ -564,7 +564,7 @@ mod tests {
         set_vm_closure_free_var_of_a_freed_closure,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(vm_closure);
+            let (heap, dead) = freed(vm_closure);
             heap.set_vm_closure_free_var(dead, 0, TaggedValue::NULL);
         }
     );
@@ -785,7 +785,7 @@ mod tests {
         bytevector_u8_set_of_a_freed_bytevector,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(bytevector);
+            let (heap, dead) = freed(bytevector);
             heap.bytevector_u8_set(dead, 0, 9);
         }
     );
@@ -794,7 +794,7 @@ mod tests {
         bytevector_copy_into_a_freed_bytevector,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (mut heap, dead) = freed(bytevector);
+            let (heap, dead) = freed(bytevector);
             heap.bytevector_copy_into(dead, 0, &[9]);
         }
     );

@@ -1494,11 +1494,9 @@ impl VmState {
     /// object until it is stored.
     pub(super) fn capture_full(&mut self, deliver_reg: Reg) -> TaggedValue {
         let stack_reserve_open = self.stack_reserve_open();
-        let head = self.execution.capture_full(
-            &self.heap.borrow(),
-            deliver_reg,
-            stack_reserve_open,
-        );
+        let head =
+            self.execution
+                .capture_full(&self.heap.borrow(), deliver_reg, stack_reserve_open);
         self.alloc_vm_continuation(head, CaptureFrames::Live(Depth::BASE))
     }
 

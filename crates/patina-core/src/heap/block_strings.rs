@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn a_store_changes_its_characters_alone() {
         for len in [8, 40, if cfg!(miri) { 41 } else { 3_000 }] {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             let string = heap.alloc_string_fill(len, 'a');
             let next = heap.alloc_string_with(len, nth);
             heap.string_set_char(string, len - 1, '𝔘');
@@ -599,7 +599,7 @@ mod tests {
     /// had been read first (R7RS 6.7, `string-copy!`).
     #[test]
     fn a_copy_within_a_string_reads_before_it_writes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let len = 100;
         for (at, from) in [(0, 0..60), (5, 0..60), (0, 5..60), (40, 0..60), (3, 3..9)] {
             let string = heap.alloc_string_with(len, nth);
@@ -616,7 +616,7 @@ mod tests {
     /// comparison steps over and of what is left after it.
     #[test]
     fn strings_compare_by_their_characters() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in [0, 1, 15, 16, 17, 40] {
             let one = heap.alloc_string_fill(len, 'b');
             let longer = heap.alloc_string_fill(len + 1, 'b');

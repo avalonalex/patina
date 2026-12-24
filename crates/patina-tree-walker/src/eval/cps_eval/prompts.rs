@@ -407,10 +407,7 @@ impl<'a> CpsEvaluator<'a> {
             &exception_handlers[handler_depth..],
             &inner_prompts,
         );
-        self.evaluator
-            .heap
-            .borrow()
-            .alloc_continuation(delimited)
+        self.evaluator.heap.borrow().alloc_continuation(delimited)
     }
 
     /// `(k value)` for a composable continuation `k`.

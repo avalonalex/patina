@@ -796,7 +796,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "the vector's length is 2 but the index is 3")]
     fn a_range_store_past_the_end_is_refused_before_it_writes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let vector = heap.alloc_vector_fill(2, fixnum(1));
         heap.vector_store_range(vector, 1, [fixnum(5), fixnum(6)].into_iter());
     }

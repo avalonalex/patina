@@ -3401,7 +3401,7 @@ mod tests {
 
     #[test]
     fn test_vector_set() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let vec = heap.alloc_vector(vec![TaggedValue::fixnum(1), TaggedValue::fixnum(2)]);
 
         heap.vector_set(vec, 0, TaggedValue::fixnum(10));

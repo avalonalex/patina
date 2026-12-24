@@ -155,7 +155,7 @@ fn a_carried_prompt_and_handler_are_traced() {
         // The extents are heap vectors (#944), reached only through the
         // continuation's words as the values in them are.
         let prompt_stack = Extent::capture(
-            &mut heap,
+            &heap,
             &[PromptFrame {
                 tag,
                 stack_depth: Depth::BASE,
@@ -166,7 +166,7 @@ fn a_carried_prompt_and_handler_are_traced() {
             }],
         );
         let exception_handlers = Extent::capture(
-            &mut heap,
+            &heap,
             &[ExceptionHandler {
                 handler: exception_handler,
                 stack_depth: Depth::BASE,

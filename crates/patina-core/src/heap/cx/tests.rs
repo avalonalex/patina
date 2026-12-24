@@ -109,7 +109,7 @@ fn every_slot_kind_stores_through_the_funnel() {
 #[test]
 fn the_heap_stores_through_the_funnel() {
     let heap = new_shared_heap();
-    let mut h = heap.borrow_mut();
+    let h = heap.borrow_mut();
     let vector = h.alloc_vector(vec![TaggedValue::FALSE; 2]);
     let promise = h.alloc_promise(PromiseState::Delayed(TaggedValue::FALSE));
     let param = h.alloc_parameter(TaggedValue::fixnum(0), None);
@@ -146,7 +146,7 @@ fn the_heap_stores_through_the_funnel() {
 #[test]
 fn the_heap_tries_a_store_into_a_slot_that_may_not_exist() {
     let heap = new_shared_heap();
-    let mut h = heap.borrow_mut();
+    let h = heap.borrow_mut();
     let vector = h.alloc_vector(vec![TaggedValue::FALSE; 2]);
     let cell = h.alloc_mutable_cell(TaggedValue::FALSE);
     // SAFETY: each word was allocated above, on this heap, which nothing

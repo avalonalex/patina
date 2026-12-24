@@ -351,9 +351,7 @@ impl<'gc> Cx<'gc> {
     /// is no string or the range exceeds it; the caller checks both first.
     pub fn string_fill(&self, s: Value<'gc>, ch: char, range: std::ops::Range<usize>) {
         assert!(s.is_string(), "Cx::string_fill: not a string");
-        self.heap
-            .borrow()
-            .string_fill_chars(s.tagged(), range, ch);
+        self.heap.borrow().string_fill_chars(s.tagged(), range, ch);
     }
 
     /// `string-copy!`'s write: `chars` into the string `s` from `at`. Panics
@@ -361,9 +359,7 @@ impl<'gc> Cx<'gc> {
     /// both first.
     pub fn string_copy_chars(&self, s: Value<'gc>, at: usize, chars: &[char]) {
         assert!(s.is_string(), "Cx::string_copy_chars: not a string");
-        self.heap
-            .borrow()
-            .string_copy_chars(s.tagged(), at, chars);
+        self.heap.borrow().string_copy_chars(s.tagged(), at, chars);
     }
 
     /// `string-copy!`'s write from a string: the characters `range` of
@@ -995,15 +991,8 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::record_head_source`]: the reader's, for a list's head it has
     /// just made, when the list closes.
     #[inline]
-    pub fn record_head_source(
-        &self,
-        v: Value<'gc>,
-        own: &SourceLocation,
-        form: &SourceLocation,
-    ) {
-        self.heap
-            .borrow()
-            .record_head_source(v.tagged(), own, form)
+    pub fn record_head_source(&self, v: Value<'gc>, own: &SourceLocation, form: &SourceLocation) {
+        self.heap.borrow().record_head_source(v.tagged(), own, form)
     }
 
     /// [`Heap::documents`]: `(gc-stats)`'s `documents` (#791).
@@ -1060,10 +1049,7 @@ impl<'gc> Cx<'gc> {
     /// If `record_type` is no record type, or has another number of fields.
     pub fn alloc_record(&self, record_type: Value<'gc>, fields: &[Value<'gc>]) -> Value<'gc> {
         let words = Value::tagged_slice(fields);
-        let r = self
-            .heap
-            .borrow()
-            .alloc_record(record_type.tagged(), words);
+        let r = self.heap.borrow().alloc_record(record_type.tagged(), words);
         self.brand(r)
     }
 
@@ -1103,11 +1089,7 @@ impl<'gc> Cx<'gc> {
 
     /// A parameter object whose value is `init`, with `converter` if it has
     /// one.
-    pub fn alloc_parameter(
-        &self,
-        init: Value<'gc>,
-        converter: Option<Value<'gc>>,
-    ) -> Value<'gc> {
+    pub fn alloc_parameter(&self, init: Value<'gc>, converter: Option<Value<'gc>>) -> Value<'gc> {
         let r = self
             .heap
             .borrow()
@@ -1371,11 +1353,10 @@ impl<'gc> Cx<'gc> {
         name: &RelinkedName<'gc>,
         scopes: ScopeSet,
     ) -> Value<'gc> {
-        let word = self.heap.borrow().alloc_relinked_copy(
-            original.tagged(),
-            name.name.tagged(),
-            scopes,
-        );
+        let word =
+            self.heap
+                .borrow()
+                .alloc_relinked_copy(original.tagged(), name.name.tagged(), scopes);
         self.brand(word)
     }
 

@@ -379,7 +379,7 @@ mod relinked_tests {
         (input, use_site): (Ident, &Rc<Environment>),
     ) -> bool {
         patina_core::NoGcScope::with_cx(&world.heap, |cx| {
-            let mut make = |(name, scope): Ident| match scope {
+            let make = |(name, scope): Ident| match scope {
                 Some(scope) => cx.alloc_identifier(Rc::from(name), one(scope)),
                 None => cx.intern_symbol(name),
             };

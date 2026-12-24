@@ -431,10 +431,7 @@ impl<'gc> Fresh<'_, 'gc> {
     /// Initialize element `index`. Panics past the end.
     pub fn init(&mut self, index: usize, v: Value<'gc>) {
         let object = self.object.tagged();
-        self.cx
-            .heap
-            .borrow()
-            .vector_init(object, index, v.tagged());
+        self.cx.heap.borrow().vector_init(object, index, v.tagged());
     }
 
     /// The initialized object.

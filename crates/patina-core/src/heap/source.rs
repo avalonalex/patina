@@ -450,7 +450,7 @@ mod tests {
     /// is copied with its flag kept.
     #[test]
     fn a_stamped_flip_shares_one_link_for_each_prefix() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut map = SourceMap::new();
         map.set_source_text("(m a b)".into());
         let call_site = map.location("test.scm", 1, 1, 1, 8);
