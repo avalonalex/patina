@@ -131,6 +131,11 @@
   (wrong (lambda (a b) (level=? (level-substitute a '(u v) (list b level-zero)) b))
          (lambda (a b a-at-b) (= a-at-b b))))
 
+;; A level that is a part of the other one, the same object in memory.
+(test-equal "a level and the one above it" '(#f #f #t #f)
+  (let* ((a (level-max (level-param 'u) (level-succ (level-param 'v)))) (b (level-succ a)) (c (level-succ b)))
+    (list (level=? b c) (level=? c b) (level<=? b c) (level<=? c b))))
+
 ;; ---------------------------------------------------------------------------
 ;; Every question ends
 ;; ---------------------------------------------------------------------------
@@ -153,6 +158,10 @@
   (outcome (level=? (doubling (level-param 'u)) (doubling (level-param 'u)))))
 (test-equal "the same without a parameter" gave-up
   (outcome (level<=? (doubling level-zero) (doubling level-zero))))
+(test-equal "one of them and a small one" gave-up
+  (outcome (level=? (doubling (level-param 'u)) (level-param 'v))))
+(test-equal "something to put into it" gave-up
+  (outcome (level-substitute (doubling (level-param 'u)) '(u) (list level-zero))))
 (test-equal "nothing to put in, so nothing to walk over" #t
   (outcome (let ((l (doubling level-zero))) (eq? l (level-substitute l '(u) (list level-zero))))))
 ;; Zero or not, for each parameter: that doubles with each.

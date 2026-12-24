@@ -163,7 +163,7 @@ around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DE
 | [K1](#k1) ✓ | The checker: typing, computing, comparing | 240 | K0, [D1](#d1) | 5, 6 | [#1221](https://github.com/avalonalex/patina/issues/1221) |
 | [K2](#k2) ✓ | Inductive types | 260 | K1 | 7 | [#1222](https://github.com/avalonalex/patina/issues/1222) |
 | [K3](#k3) ✓ | Quotients, axioms, and the report on them | 90 | K2 | 8 | [#1223](https://github.com/avalonalex/patina/issues/1223) |
-| [G1](#g1) | Try to break it | tests | K3 | 9 | [#1224](https://github.com/avalonalex/patina/issues/1224) |
+| [G1](#g1) ✓ | Try to break it | tests | K3 | 9 | [#1224](https://github.com/avalonalex/patina/issues/1224) |
 | [C1](#c1) | The second check, in a fresh process | 100 | K3, [D4](#d4) | 2, 9 | [#1225](https://github.com/avalonalex/patina/issues/1225) |
 | [E1](#e1) | What you may leave out: the elaborator, `match`, recursion, the commands; the prelude | 1,070 | K3 | 1, 10, 12 | [#1226](https://github.com/avalonalex/patina/issues/1226) |
 | [T1](#t1) | Tactics | 370 | E1 | 11, 13 | [#1227](https://github.com/avalonalex/patina/issues/1227) |
@@ -205,6 +205,8 @@ proofs of `False`.
 <a id="g1"></a>**G1. Try to break it.** Before anybody relies on the kernel, somebody tries to prove `False` with it:
 with damaged copies, with declarations changed at random, with a checker in another language, with Lean's own kernel as
 the judge, and with a day of attacks. The tools exist in the prototype. Here they become scripts that anybody can run.
+**Done:** the tools are in `scripts/proof/`, and what was tried is in
+[#1224](https://github.com/avalonalex/patina/issues/1224).
 
 <a id="c1"></a>**C1. The second check.** A theorem goes into a file, and a fresh process checks it with the kernel and
 nothing else. That is what "proved" means ([D4](#d4)), so the stage also makes the program with which a user does it.
@@ -260,8 +262,10 @@ optimization (measured 2026-12-23, whole process):
 
 The stress lane runs the suite a second time. Only `check-document.py` needs a job of its own ([L1](#l1)), because no
 job has a release build, chibi and Gauche together. (A plain `cargo build` leaves the VM without optimization. There the
-ladder takes half a minute on each backend, but no lane runs these files with it.) The planted mistakes are run by hand
-before a pull request that touches the kernel, like the collector's own lanes.
+ladder takes half a minute on each backend, but no lane runs these files with it.) Before a pull request
+that touches the kernel two commands are run by hand, like the collector's own lanes: `scripts/proof/check_kernel.py`,
+half a minute, for the gallery, the planted mistakes and the Python checker, and `scripts/proof/mutate.py --all`, ten
+minutes, for every simple mistake.
 
 ## 6. Beside the collector and the JIT
 

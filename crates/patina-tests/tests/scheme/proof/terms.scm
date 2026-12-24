@@ -119,6 +119,8 @@
   (failing (lambda (at loose) (same? (at x) (instantiate* (loose 1) (list nat x zero))))))
 (test-equal "filling in, what points further out moves closer" '()
   (failing (lambda (at loose) (same? (loose 1) (instantiate* (loose 3) (list nat x))))))
+(test-equal "filling in, the first that points further out" '()
+  (failing (lambda (at loose) (same? (loose 0) (instantiate* (loose 2) (list nat x))))))
 (define (levels-change? around)
   (failing (lambda (at loose)
              (same? (at (around two))

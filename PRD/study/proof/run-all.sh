@@ -11,7 +11,9 @@
 # import (patina proof):
 #
 #   target/release/patina -I PRD/study/proof/lib
-P=${1:?usage: run-all.sh PATINA-BINARY}; P=${P:A}; D=${0:A:h}; O=$(mktemp -d); T=$D/tests; cd $O
+P=${1:?usage: run-all.sh PATINA-BINARY}; P=${P:A}; D=${0:A:h}; O=$(mktemp -d); T=$D/tests
+S=${D:h:h:h}/scripts/proof                # the tools that attack the kernel moved there; see #1224
+cd $O
 K=lib/patina/proof
 typeset -A how args only
 how=(vm "$P -I" tw "$P --tree-walker -I" chibi "chibi-scheme -I" gauche "gosh -r7 -I")
@@ -41,7 +43,7 @@ done; done
 guards=(${(uo)$(grep -oE '^\([a-z-]+ "' $T/corpus-paradox.scm | tr -d '( "')})
 for g in $guards; do
   mkdir -p without/$g/$K; cp $D/$K/kernel.sld $D/$K/core.* without/$g/$K
-  $P $T/weaken.scm $g $D/$K/kernel.scm without/$g/$K/kernel.scm || exit 1
+  $P $S/weaken.scm $g $D/$K/kernel.scm without/$g/$K/kernel.scm || exit 1
   for h in $hosts; do
     start without-$g $h $O/without/$g/lib $T/run-paradox.scm $T/corpus-paradox.scm $g
   done
@@ -49,10 +51,10 @@ done
 # The tests again with the second kernel, which computes in another way.
 python3 $D/second/assemble.py second || exit 1
 for f in ${(k)args}; do [[ $f == forge ]] || start second-$f vm $O/second $T/$f.scm ${=args[$f]}; done
-# A checker in Python that shares no code with either: the corpora, the ladder,
+# A checker in Python that shares no code with either: the lists of the suite, the ladder,
 # and 1,000 declarations changed at random.
 python() {                              # output-name argument ...
-  local o=$1; shift; ( python3 $T/oracle.py --scheme=$P "$@" > $o 2>&1; echo $? > $o.rc ) &
+  local o=$1; shift; ( python3 $S/oracle.py --scheme=$P --lib=$D/lib "$@" > $o 2>&1; echo $? > $o.rc ) &
 }
 python python-1 corpus; python python-2 changes 1 1000
 python python-3 --lib=$O/second --casts=yes corpus; python python-4 --lib=$O/second --casts=yes changes 2 1000
@@ -64,7 +66,7 @@ $P -I $D/lib $T/write-ladder.scm ladder.scm ladder-declarations.scm || exit 1
 start needs-all vm $D/lib $T/needs.scm ladder-declarations.scm
 for r in $rules; do
   mkdir -p without/$r/$K; cp $D/$K/kernel.sld $D/$K/file.* without/$r/$K
-  $P $T/weaken.scm $r $D/$K/kernel.scm without/$r/$K/kernel.scm || exit 1
+  $P $S/weaken.scm $r $D/$K/kernel.scm without/$r/$K/kernel.scm || exit 1
   start needs-$r vm $O/without/$r/lib $T/needs.scm ladder-declarations.scm
 done
 wait
@@ -79,10 +81,10 @@ notice() {
   done
   echo $m >> missed
 }
-mistakes=($($P $T/weaken.scm mistakes)); : > missed
+mistakes=($($P $S/weaken.scm mistakes)); : > missed
 for m in $mistakes; do
   mkdir -p without/$m/$K; cp $D/$K/*.s* without/$m/$K; cp $D/$K/../proof.sld without/$m/$K/..
-  $P $T/weaken.scm $m $D/$K/kernel.scm without/$m/$K/kernel.scm || exit 1
+  $P $S/weaken.scm $m $D/$K/kernel.scm without/$m/$K/kernel.scm || exit 1
   notice $m &
   while (( $(jobs -r | wc -l) >= 6 )); do sleep 0.05; done
 done

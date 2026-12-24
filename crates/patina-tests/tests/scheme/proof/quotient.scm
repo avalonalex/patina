@@ -50,6 +50,10 @@
 (refused "an Eq that is data"
          '(inductive Eq (u) 2 (forall ((A (Sort u))) (-> A A Type))
             (Eq.refl (forall ((A (Sort u)) (a A)) ((@ Eq u) A a a)))))
+(refused "an Eq without universe parameters"
+         '(inductive Eq () 2 (forall ((A Type)) (-> A A Prop)) (Eq.refl (forall ((A Type) (a A)) (Eq A a a)))))
+(refused "Eq.refl without Eq" '(axiom Eq.refl () Type))
+(refused "two constructors called Eq and Eq.refl" '(inductive T () 0 Type (Eq T) (Eq.refl T)))
 (refused "an Eq with two universe parameters"
          '(inductive Eq (u v) 2 (forall ((A (Sort u))) (-> A A Prop))
             (Eq.refl (forall ((A (Sort u)) (a A)) ((@ Eq u v) A a a)))))

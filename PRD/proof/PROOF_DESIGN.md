@@ -1109,7 +1109,7 @@ sounds. The first version of our corpora had been written with care, and it miss
 that were planted, several of which let `False` through. So we mended the corpora, until they found every mistake we
 could think of. Then somebody else planted 23 others, and five that let `False` through went unnoticed again.
 
-So in the end we left it to nobody's imagination. A second script, [`mutate.py`](../study/proof/tests/mutate.py), makes
+So in the end we left it to nobody's imagination. A second script, [`mutate.py`](../../scripts/proof/mutate.py), makes
 every simple mistake there is. It replaces each condition in the kernel by "yes" and by "no", changes each comparison
 and each number, puts one of its arguments in the place of each call, exchanges two arguments, and leaves out a step. At
 that time all 57 mistakes that anybody had thought of were noticed. Of the script's first 734, 159 were not. Most of
@@ -1118,8 +1118,12 @@ of them was to forget the search for free variables in the proof of a theorem. T
 and with it `False` is proved by a variable that nobody introduced. The guard had been there from the start. But if
 somebody had taken it out, no test would have told us.
 
-Now the script makes 3,800 mistakes, and no test notices 309 of them. We have read these one by one, and they are
-harmless. So the tests find each single slip. What they cannot find is a rule that was misunderstood from the start, for
+Now the script makes 3,810 mistakes, and no test notices 198 of them. We have read these one by one, and
+[`harmless.json`](../../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the
+point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could be
+found, because they did harm: with one, the kernel compared two large types without counting its steps, and might never
+have come back; with another it refused types that are right. So the tests got more rows. Now they find each single slip
+that anybody could name. What they cannot find is a rule that was misunderstood from the start, for
 then the tests are wrong as well. For that one needs another judge ([chapter 20](#20-how-it-is-tested)).
 
 **The program around the kernel.** The kernel hands out records, and `define-record-type` hides their constructor by
@@ -2040,21 +2044,21 @@ for the plan.
 | Are universe levels compared by what they mean? | [`levels.scm`](../study/proof/tests/levels.scm) makes levels at random and tries numbers for their parameters |
 | Are the kernel's answers right, and not only its verdicts? | [`questions.scm`](../study/proof/tests/questions.scm): what does this compute to, are these two equal, what does it rest on, is a term that was printed read back as the same one |
 | Is what you wrote what was checked? | [`written.scm`](../study/proof/tests/written.scm), 224 texts |
-| Would these tests notice a mistake? | [`weaken.scm`](../study/proof/tests/weaken.scm) makes 84 damaged kernels, 12 without a guard and 72 with a mistake, and each has to behave differently on some test. Ten more, each without one rule of [chapter 6](#6-equal-by-computing), show what the rule is for. [`mutate.py`](../study/proof/tests/mutate.py) makes every simple mistake, 3,800 of them, and lists those that no test notices ([chapter 9](#9-how-a-kernel-goes-wrong)) |
+| Would these tests notice a mistake? | [`weaken.scm`](../../scripts/proof/weaken.scm) makes 84 damaged kernels, 12 without a guard and 72 with a mistake, and each has to behave differently on some test. Ten more, each without one rule of [chapter 6](#6-equal-by-computing), show what the rule is for. [`mutate.py`](../../scripts/proof/mutate.py) makes every simple mistake, 3,810 of them, and lists those that no test notices and nobody has read ([chapter 9](#9-how-a-kernel-goes-wrong)) |
 | Is anything believed that a tactic only claims? | [`lying.scm`](../study/proof/tests/lying.scm) |
 | Does a fresh process agree? | [`forge.scm`](../study/proof/tests/forge.scm) and [`check-file.scm`](../study/proof/tests/check-file.scm) |
 | Do four engines agree? | [`run-all.sh`](../study/proof/run-all.sh) runs the tests on Patina's VM, on its tree-walker, on chibi and on Gauche, and compares what they print. The kernels with a mistake and those without a rule run on the VM only. It takes half a minute |
 | Does a kernel that computes differently agree? | `run-all.sh` runs the tests a second time with the kernel of [chapter 17](#substitution-or-closures). See below |
-| Does a program that shares no code with it agree? | [`oracle.py`](../study/proof/tests/oracle.py), in Python. See below |
+| Does a program that shares no code with it agree? | [`oracle.py`](../../scripts/proof/oracle.py), in Python. See below |
 | Does Lean prove the same? | [`ladder.lean`](../study/proof/tests/ladder.lean), in two versions of Lean |
-| Does Lean's kernel agree with ours? | [`ask-lean.py`](../study/proof/tests/ask-lean.py). See below |
+| Does Lean's kernel agree with ours? | [`ask_lean.py`](../../scripts/proof/ask_lean.py). See below |
 | Is this document true? | [`check-document.py`](../study/proof/check-document.py) `--hosts` runs every Scheme example on all four and compares the output with what is printed here. [`exercises.scm`](../study/proof/tests/exercises.scm) does every exercise |
 | Later: do Lean's own test cases agree? | [Stage I1](../PROOF_PRD.md#i1). The [Lean Kernel Arena](https://arena.lean-lang.org/) has 138 small cases that lead through a kernel step by step, 169 about the rules that are new in 4.38, and 57 made from mistakes in real kernels. About half of those 57 cannot happen in a kernel that has no literals, no `proj` and no nested types, and that works out for itself what others read from the file |
 
 Whether the tests would notice a mistake is the question most often forgotten, and the one that taught us most.
 
 **Lean's kernel as the judge.** That Lean proves the same theorem shows that the theorem is right. It does not show that
-*our* proof is one. So `ask-lean.py` writes our declarations into a Lean file as they are, and that file hands them to
+*our* proof is one. So `ask_lean.py` writes our declarations into a Lean file as they are, and that file hands them to
 Lean's kernel, one after the other, in an environment that is empty at the start. Nothing of Lean's front end takes
 part. What Lean 4.38.0-rc2 says:
 

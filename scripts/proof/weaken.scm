@@ -1,8 +1,8 @@
 ;;; weaken.scm NAME KERNEL OUT: copy kernel.scm with one guard or one rule
 ;;; switched off, or with one mistake in it.  Without a guard the kernel accepts
-;;; something false (see corpus-paradox.scm); without a rule it refuses something
-;;; true (see needs.scm); and each mistake must be noticed by some test.
-;;; weaken.scm mistakes: list the mistakes.
+;;; something false (see gallery.scm); without a rule it refuses something true;
+;;; and each of them must be noticed by some test.  check_kernel.py tries them all.
+;;; weaken.scm guards | mistakes: list the guards and rules, or the mistakes.
 ;;; The text to change must be there exactly once, so this fails when the kernel
 ;;; is edited and nobody looked at what that does.
 ;;;
@@ -203,8 +203,11 @@
                    (substring text (+ at (string-length from)) (string-length text)))))
 
 (define args (command-line))
-(if (equal? (cadr args) "mistakes")
-    (begin (for-each (lambda (m) (display (car m)) (newline)) mistakes) (exit 0)))
+(for-each
+ (lambda (what list)
+   (if (equal? (cadr args) what)
+       (begin (for-each (lambda (m) (display (car m)) (newline)) list) (exit 0))))
+ '("guards" "mistakes") (list guards mistakes))
 (define guard-name (string->symbol (list-ref args 1)))
 (define entry (or (assq guard-name guards) (assq guard-name mistakes)
                   (error "no such guard, rule or mistake" guard-name)))
