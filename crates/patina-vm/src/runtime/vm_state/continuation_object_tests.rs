@@ -324,14 +324,16 @@ fn full_and_delimited_continuations_reach_each_other() {
 
 /// The §9.5 blowup in miniature: repeated capture-and-drop cycles with
 /// periodic collections leave nothing live, and commit no more after the
-/// tenth round than after the first.
+/// tenth round than after the fourth, by when a check build's quarantine,
+/// which keeps what a major freed for two more, holds all it will (the
+/// continuations are in the collector's blocks since 5d.6, #1056).
 #[test]
 fn capture_churn_stays_bounded() {
     let mut state = bare_state();
     let before = baseline(&mut state);
 
-    let mut committed_after_first = None;
-    for round in 0..10 {
+    let mut settled = None;
+    for round in 1..=10 {
         for i in 0..100 {
             let pin = state
                 .heap
@@ -342,10 +344,13 @@ fn capture_churn_stays_bounded() {
         // Every round's continuations and their pins were reclaimed.
         assert_eq!(live_after_collecting(&state), before, "round {round}");
         let committed = state.heap.borrow().committed_bytes();
-        let first = *committed_after_first.get_or_insert(committed);
+        if round < 4 {
+            continue;
+        }
+        let settled = *settled.get_or_insert(committed);
         assert!(
-            committed <= first,
-            "round {round} committed {committed} bytes, the first {first}"
+            committed <= settled,
+            "round {round} committed {committed} bytes, the fourth {settled}"
         );
     }
 }
