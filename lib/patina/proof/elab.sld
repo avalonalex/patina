@@ -24,7 +24,7 @@
    close-lam constant-term expand-binders notation! notation-for free-name
    clause-for clause-variables pattern-variables check-clauses constructor-named
    split-binders one-binder list-head
-   proof-error attempt parts a-variable
+   proof-error attempt attempt-freely parts a-variable
    ;; printing
    show-term show-type show-in)
   (include "elab.scm" "print.scm"))
