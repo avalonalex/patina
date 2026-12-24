@@ -253,7 +253,7 @@ in proof.sld
 # what-is-not-in-it
 A type can say of its values that they are not in it.
 in bodies.scm
-- (in-a-condition? (list 'use name) (list 'use name) '())
+- (in-a-condition? this this)
 + #f
 (define-type T (x : Integer where (not (: x T))))
 (: f (-> T Integer))
