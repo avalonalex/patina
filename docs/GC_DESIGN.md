@@ -3496,8 +3496,8 @@ field last in `Heap`. Its pairs are allocated from it since 5b.5 (#1054).
   counted in `MarkCounts::immortal_refs`, and a foreign object's immortal
   child is not handed back to it. A second lookup of the refused word
   instead cost ctakdeep 2.9% of its instructions: core's arena words of
-  tag 7 have bit 2 set, so validation refuses them, tens of thousands a
-  collection, until 5d moves their objects into the blocks. So nothing immortal may hold anything
+  tag 7 had bit 2 set, so validation refused them, tens of thousands a
+  collection, until 5d moved their objects into the blocks. So nothing immortal may hold anything
   mortal (M1): the verifier walks an immortal object it reaches
   (`Regions::immortal_at`) and reports a reference it, or its payload,
   holds to a small, old or foreign object (`ImmortalToMortal`). Each

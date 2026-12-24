@@ -2226,8 +2226,8 @@ impl Heap {
     /// and tombstone the slot. Tombstoning drops `Rc` payloads eagerly, which
     /// is what breaks cycles through them (design §8; a tree-walker closure's
     /// or capture's environment is a host payload, which the drain after the
-    /// collection drops, #988, #990) — it is load-bearing for the objects that
-    /// own a buffer, until 5d moves them. A dead port's `PortTable` entry is taken out here too,
+    /// collection drops, #988, #990) — it was load-bearing for the objects that
+    /// own a buffer, until 5d moved the last of them (#1056). A dead port's `PortTable` entry is taken out here too,
     /// except a file port's, which the drain after the collection takes
     /// (`heap/finalize.rs`, #785), and so is every namespace's placeholder
     /// and weak read-through record that nothing marked (`PlaceholderList`,

@@ -25,6 +25,11 @@
   (let loop ((ns names) (i 0))
     (cond ((null? ns) #f) ((eq? (car ns) name) i) (else (loop (cdr ns) (+ i 1))))))
 
+;; The name of a variable.  With one of our own words for a name, or a number, the
+;; body would be read as something else.
+(define (variable x)
+  (if (and (symbol? x) (not (memq x reserved))) x (error "not a name for a variable" x)))
+
 ;; An arrow binds a variable that nothing can name: #f stands for it.
 (define (core->term x)
   (let read ((x x) (scope '()))
@@ -33,7 +38,7 @@
         (if (null? bs)
             (read body scope)
             (let ((b (parts (car bs) 2)))
-              (make (car b) (read (cadr b) scope)
+              (make (variable (car b)) (read (cadr b) scope)
                     (loop (cdr bs) (cons (car b) scope)) 'explicit)))))
     (cond
      ((symbol? x)
@@ -58,7 +63,7 @@
                     (read (cons '-> (cddr x)) (cons #f scope)) 'explicit)))
         ((let)
          (let ((b (parts (car (parts (cadr (parts x 3)) 1)) 3)))
-           (mk-let (car b) (read (cadr b) scope) (read (caddr b) scope)
+           (mk-let (variable (car b)) (read (cadr b) scope) (read (caddr b) scope)
                    (read (caddr x) (cons (car b) scope)))))
         (else
          (apply-term (read (car x) scope)

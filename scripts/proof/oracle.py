@@ -15,11 +15,13 @@ comments give.  No code was taken from there.
 Each gives the same input to the kernel, through oracle.scm, and prints the declarations on which the
 two differ.  The recursors that the kernel makes are compared as well.  The exit status is 1 if
 anything differed.  Options:
-  --proof=DIR        where tests/ and lib/ are; the directory above this one if not given
   --lib=DIR          another lib/, such as one with a kernel that weaken.scm has damaged
   --scheme=COMMAND   a Scheme that takes -I; patina if not given
   --casts=yes        believe also that a cast which still waits for its proof is the function that
                      ignores it.  Lean 4.38 and the second kernel do, the first kernel does not
+
+The corpora are the lists `good` and `bad` in check.scm and `paradoxes` in paradox.scm, which are
+tests of the suite.  The ladder is the prototype's, until its theorems are in the suite as well.
 """
 import itertools, os, random, re, subprocess, sys, tempfile, threading
 from collections import Counter, namedtuple
@@ -27,7 +29,10 @@ from functools import lru_cache
 from types import SimpleNamespace as Record
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OPTIONS = {'--proof': os.path.dirname(HERE), '--lib': '', '--scheme': 'patina', '--casts': ''}
+REPOSITORY = os.path.dirname(os.path.dirname(HERE))
+SUITE = os.path.join(REPOSITORY, 'crates', 'patina-tests', 'tests', 'scheme', 'proof')
+PROTOTYPE = os.path.join(REPOSITORY, 'PRD', 'study', 'proof')
+OPTIONS = {'--lib': os.path.join(REPOSITORY, 'lib'), '--scheme': 'patina', '--casts': ''}
 
 class Refused(Exception): "The declaration is wrong."
 class Slow(Exception): "Too many steps.  That says nothing about the declaration."
@@ -552,7 +557,7 @@ class Checker:
 # ---- The kernel, and the comparison ------------------------------------------------------
 
 def run_scheme(lib, *arguments):
-    command = OPTIONS['--scheme'].split() + ['-I', lib or os.path.join(OPTIONS['--proof'], 'lib'), *arguments]
+    command = OPTIONS['--scheme'].split() + ['-I', lib, *arguments]
     return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode()
 
 def ask(cases):
@@ -748,25 +753,44 @@ class Changes:
 
 # ---- Commands ----------------------------------------------------------------------------
 
+def listed(file, name):
+    "The list that a test of the suite defines under this name."
+    with open(os.path.join(SUITE, file), encoding='utf-8') as f:
+        form, = [x for x in read(f.read()) if x[:2] == ['define', name]]
+    return form[-1]
+
 def corpora():
-    "The three corpora, and the declarations of the ladder."
-    tests = os.path.join(OPTIONS['--proof'], 'tests')
-    load = lambda name: read(open(os.path.join(tests, name)).read())
+    """What must be accepted, what must be refused, and the proofs of False.  An entry of the second
+    is [what is wrong, declaration ...], one of the third [guard, what goes wrong, declaration ...]."""
+    paradoxes, first = listed('paradox.scm', 'paradoxes'), {}
+    for guard, what, _, *ds in paradoxes:
+        if ds[0] != '.': first.setdefault(guard, ds)            # `. guard`: the declarations of that one
+    return (listed('check.scm', 'good'), [[e[0]] + e[2:] for e in listed('check.scm', 'bad')],
+            [[guard, what] + (first[ds[1]] if ds[0] == '.' else ds) for guard, what, _, *ds in paradoxes])
+
+def in_file(file):
+    "The declarations of a file that write-declarations wrote, without its first line."
+    with open(file, encoding='utf-8') as f: header, *declarations = read(f.read())
+    if header != ['patina-proof', 1]: raise ValueError('not a file of declarations, version 1: ' + file)
+    return declarations
+
+def ladder():
+    "The declarations of the ladder of theorems."
     with tempfile.TemporaryDirectory() as tmp:
-        ladder = os.path.join(tmp, 'declarations.scm')
-        run_scheme('', os.path.join(tests, 'write-ladder.scm'), os.path.join(tests, 'ladder.scm'), ladder)
-        return *map(load, ('corpus-good.scm', 'corpus-bad.scm', 'corpus-paradox.scm')), [from_file(d) for d in load(ladder)]
+        file, tests = os.path.join(tmp, 'declarations.scm'), os.path.join(PROTOTYPE, 'tests')
+        run_scheme(os.path.join(PROTOTYPE, 'lib'), os.path.join(tests, 'write-ladder.scm'), os.path.join(tests, 'ladder.scm'), file)
+        return list(map(from_file, in_file(file)))
 
 def main(arguments):
     while arguments[0].startswith('--'):
         name, _, OPTIONS[name] = arguments.pop(0).partition('=')
     command, *numbers = arguments
     if command == 'levels': return compare_levels(*map(int, numbers))
-    good, bad, paradox, ladder = corpora()
+    (good, bad, paradox), theorems = corpora(), ladder()
     if command == 'changes':
         seed, count = map(int, numbers)
-        return compare(Changes(seed, good, bad, paradox, ladder).cases(count))
-    return compare([('good', [('good', d) for d in good]), ('ladder', [('ladder', d) for d in ladder])]
+        return compare(Changes(seed, good, bad, paradox, theorems).cases(count))
+    return compare([('good', [('good', d) for d in good]), ('ladder', [('ladder', d) for d in theorems])]
                    + [('good', [('bad, before the last', d) for d in e[1:-1]] + [('bad, the last', e[-1])]) for e in bad]
                    + [('new', [('paradox', d) for d in e[2:]]) for e in paradox])
 

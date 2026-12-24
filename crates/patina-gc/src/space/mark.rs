@@ -178,9 +178,9 @@ impl Regions {
     /// and never stale, nothing there being freed; [`Refusal::Other`] for
     /// any other word, the foreign space's to answer for. The block's
     /// space is read once, by the check `object_at` makes: a second lookup
-    /// of each refused word cost ctakdeep 2.9% of its instructions, core's
-    /// arena words of tag 7 being refused tens of thousands of times a
-    /// collection until 5d moves their objects.
+    /// of each refused word cost ctakdeep 2.9% of its instructions while
+    /// core's arena words of tag 7 were refused tens of thousands of times a
+    /// collection, until 5d.6 moved the last of their objects (#1056).
     #[inline(always)]
     pub(crate) fn locate(&self, table: &LayoutTable, word: Word) -> Result<ObjSpan, Refusal> {
         let headerless = match table.dispatch_word(word) {

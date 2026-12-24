@@ -36,17 +36,20 @@
                  (cons (car args) (loop (binder-body type) (cdr args)))))
             (else args)))))
 
-;; A name for a bound variable: none that is in use around it, and not that of
-;; a constant inside.  What is printed must not read as something else.
+;; A name for a bound variable: none that is in use around it, not that of a
+;; constant or a free variable inside, and none that means something by itself.
+;; What is printed must not read as something else.
 (define (new-name name scope body)
-  (let ((name (if (eq? name '_) 'x name)))
+  (let ((name (cond ((eq? name '_) 'x) ((numeral-name? name) (symbol-append 'x name)) (else name))))
     (let loop ((n name) (i 1))
-      (if (or (memq n scope) (memq n '(Prop Type)) (mentions-constant? body n))
+      (if (or (memq n scope) (taken? n) (mentions-name? body n))
           (loop (string->symbol (string-append (symbol->string name) (number->string i))) (+ i 1))
           n))))
-(define (mentions-constant? t name)
+(define (symbol-append a b) (string->symbol (string-append (symbol->string a) (symbol->string b))))
+(define (mentions-name? t name)
   (let walk ((t t))
     (cond ((const? t) (eq? (const-name t) name))
+          ((fvar? t) (eq? (fvar-name t) name))
           ((app? t) (or (walk (app-fn t)) (walk (app-arg t))))
           ((or (lam? t) (pi? t)) (or (walk (binder-type t)) (walk (binder-body t))))
           ((let? t) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
@@ -56,13 +59,14 @@
 (define (group-binders bs)
   (let loop ((bs bs) (acc '()))
     (cond ((null? bs)
-           (map (lambda (g) (append (if (cddr g) '(implicit) '()) (reverse (car g)) (list ': (cadr g))))
+           (map (lambda (g)
+                  (append (if (cddr g) '(implicit) '()) (reverse (car g)) (list ': (cadr g))))
                 (reverse acc)))
           ((and (pair? acc) (equal? (cadr (car bs)) (cadr (car acc)))
                 (eq? (caddr (car bs)) (cddr (car acc))))
            (loop (cdr bs) (cons (cons (cons (caar bs) (caar acc)) (cdar acc)) (cdr acc))))
           (else (loop (cdr bs)
-                      (cons (cons (list (caar bs)) (cons (cadr (car bs)) (caddr (car bs)))) acc))))))
+                      (cons (cons (list (caar bs)) (cons (cadar bs) (caddr (car bs)))) acc))))))
 
 (define (show-term t)
   (let show ((t (resolve t)) (scope '()))
@@ -71,7 +75,8 @@
         (if (pred t)
             (let ((n (new-name (binder-name t) scope (binder-body t))))
               (loop (binder-body t) (cons n scope)
-                    (cons (list n (show (binder-type t) scope) (eq? (binder-info t) 'implicit)) bs)))
+                    (cons (list n (show (binder-type t) scope) (eq? (binder-info t) 'implicit))
+                          bs)))
             (values (group-binders (reverse bs)) (show t scope)))))
     (cond
      ((numeral t))
@@ -103,8 +108,11 @@
                                  t)))
             (list 'forall bs body))
           (let ((d (show (binder-type t) scope)) (rest (show (binder-body t) (cons '_ scope))))
-            (if (and (pair? rest) (eq? (car rest) '->)) (cons '-> (cons d (cdr rest))) (list '-> d rest)))))
+            (if (and (pair? rest) (eq? (car rest) '->))
+                (cons '-> (cons d (cdr rest)))
+                (list '-> d rest)))))
      (else
       (let ((n (new-name (let-name t) scope (let-body t))))
-        (list 'let (list (list n (show (let-value t) scope))) (show (let-body t) (cons n scope))))))))
+        (list 'let (list (list n (show (let-value t) scope)))
+              (show (let-body t) (cons n scope))))))))
 (define (show-type t) (show-term (type-of t)))
