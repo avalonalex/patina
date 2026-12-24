@@ -181,18 +181,9 @@ in forms.scm
 in check.scm
 - (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
 + (make-result* (type-now r sc) (result-then r) (result-else r) (result-object r) yes (result-source r)))
+in check.scm
+- (result-after r) e))))
++ (result-after r) (or (result-source r) e)))))
 (: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
 (define (halve! v) (vector-set! v 0 1/2) (vector-ref v 0))
 (let ((v (vector 1 2 3))) (halve! v) (even? (vector-ref v 0)))
-
-# a-value-that-is-not-there-yet
-What the type line of a variable says is believed before the variable has a value.  If it cannot be true, nothing before the definition is ever reached.
-in bodies.scm
-- (attempt (lambda () (plain (parse (second line) sc))))
-+ (attempt (lambda () (parse (second line) sc)))
-- (or (and t (assume (list 'is id t) sc)) sc)
-+ (if t (assume (list 'is id t) sc) sc)
-(define (f) (car '()))
-(define before (f))
-(: n (n : Integer where (< n 0) (< 0 n)))
-(define n (f))

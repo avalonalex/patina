@@ -127,8 +127,8 @@
                            (set! active (cons (cons key k) active))
                            (bind (flatten (text-formals text)) rs (text-forms text) (inside text sc)
                                  (lambda (sc) ((text-run text) sc want)))))))))
-          ((and want (attempt (lambda () (read (lambda () (in-rounds key text rs e sc want)))))))
-          (else (read (lambda () (in-rounds key text rs e sc #f)))))))
+
+          (else (read (lambda () (in-rounds key text rs e sc want)))))))
 (define natural (let ((n (fresh 'n))) (list 'such n 'int (list 'ge (->sum n)))))
 ;; the type of r, where every number in it that is not negative says so
 (define (with-naturals r sc)

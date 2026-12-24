@@ -276,14 +276,22 @@
                      (if (= c 0) '() (list c)))))
     (cond ((null? all) 0) ((null? (cdr all)) (car all)) (else (cons '+ all)))))
 (define (show-facts f) (map show-fact (parts-of 'and f)))
+(define tests-for-kinds                 ; a test in a type says what a type says; show the test
+  (list (cons 'null 'null?) (cons '(pair any any) 'pair?) (cons any-list 'list?)
+        (cons 'string 'string?) (cons 'symbol 'symbol?) (cons 'char 'char?) (cons 'false 'not)
+        (cons boolean 'boolean?) (cons 'int 'exact-integer?) (cons real 'real?)
+        (cons number 'number?) (cons 'vector 'vector?) (cons 'procedure 'procedure?)))
 (define (show-fact f)
+
   (define (sides s k)                   ; what is subtracted goes to the other side
     (let ((up (filter (lambda (t) (> (cdr t) 0)) (terms-of s))) (c (constant-of s))
           (down (map (lambda (t) (cons (car t) (- (cdr t))))
                      (filter (lambda (t) (< (cdr t) 0)) (terms-of s)))))
       (k down up c)))
   (case (car f)
-    ((is) (list ': (show-object (second f)) (show (third f))))
+        ((is) (let ((test (assoc (third f) tests-for-kinds)))
+            (if test (list (cdr test) (show-object (second f)))
+                (list ': (show-object (second f)) (show (third f))))))
     ((isnt) (list 'not (show-fact (cons 'is (cdr f)))))
     ((holds) (cons (spelling (second f)) (map show-object (cddr f))))
     ((fails) (list 'not (show-fact (cons 'holds (cdr f)))))
