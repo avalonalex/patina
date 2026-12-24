@@ -71,6 +71,8 @@
 (test-equal "without definitions" '((swap Nat.zero) one (f one))
   (map normal-core '(((fun ((g (-> Nat Nat Nat))) (g 0)) swap) (let ((x Nat one)) x)
                      (let ((x Nat one)) ((fun ((y Nat)) (f y)) x)))))
+(test-equal "a name that is not declared stays as it is" '(nobody (nobody Nat.zero))
+  (map (lambda (x) (outcome (normal x))) '(nobody (nobody 0))))
 (test-equal "a theorem is not unfolded" '(self True) (normal '(self True)))
 (test-equal "a function with one binder, given two arguments" '(f Nat.zero)
   (normal '((fun ((g (-> Nat Nat Nat))) g) f 0)))
@@ -86,11 +88,11 @@
        '((one 1) (one-too one) (Number Nat) ((-> Number Nat) (-> Nat Number)) ((swap 1 one) (f one 1))
          (f (fun ((x Nat) (y Nat)) (f x y))) ((Sort (max 1 0)) Type)
          ((fun ((x Nat)) (id x)) (fun ((y Nat)) y)))))
-(test-equal "not equal" '(#f #f #f #f #f #f #f #f #f #f #f)
+(test-equal "not equal" '(#f #f #f #f #f #f #f #f #f #f #f #f #f)
   (map (lambda (p) (same? (car p) (cadr p)))
        '((one 2) (swap f) (Nat Type) (Nat (-> Nat Nat)) ((f 1) (f 2)) ((f 1) (f 1 1)) ((f 1 1) (f 1)) (Prop Type)
          ((swap 1 2) (swap 2 1)) ((id 1) (swap 1 1))
-         ((fun ((x Nat)) x) (fun ((x Nat)) one)))))
+         ((fun ((x Nat)) x) (fun ((x Nat)) one)) ((fun ((x Nat)) x) 1) (1 (fun ((x Nat)) x)))))
 ;; Two proofs are equal if they prove the same, and only then.
 (define self-too '(fun ((p Prop) (h p)) ((fun ((k p)) k) h)))
 (test-equal "two proofs of one statement" '(#t #t)
@@ -111,6 +113,11 @@
     (outcome (def-eq? env (core->term '(D40 0)) (core->term '(D40 zero-too)))))
   (test-equal "the higher definition is unfolded first" #t
     (outcome (def-eq? env (core->term '(D40 0)) (core->term '(D39 (D39 zero-too))))))
+  ;; Two trees with 2^60 leaves.  Nothing in them computes, but comparing counts too.
+  (let ((tree (lambda () (let loop ((i 0) (t (mk-const 'Nat '())))
+                           (if (= i 60) t (loop (+ i 1) (mk-pi '_ t t 'explicit)))))))
+    (test-equal "comparing two large types gives up" "(kernel) gave up; steps allowed:"
+      (outcome (def-eq? env (tree) (tree)))))
   (set-step-limit! 5000000))
 
 ;; ---------------------------------------------------------------------------
