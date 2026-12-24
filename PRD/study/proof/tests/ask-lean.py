@@ -243,13 +243,13 @@ print('''#eval show IO Unit from do
     match declare st ds.getLast! with
     | .ok st' =>
       st := st'
-      if label.startsWith "true in Lean" then
+      if label.startsWith "Lean accepts it" then
         known := known + 1
         IO.println s!"  accepted: {label}"
       else
         IO.println s!"NOT AS EXPECTED: accepted: {label}"
     | .error e => refused := refused + 1; IO.println s!"  {label}: {e}"
-  IO.println s!"bad: {refused} refused, {known} accepted that this library does not support"
+  IO.println s!"bad: {refused} refused, {known} accepted that this library refuses"
   let mut stopped := 0
   for entry in readAll paradox do
     let .list (.atom guard :: .atom _ :: ds) := entry | continue

@@ -109,7 +109,7 @@ done > second.txt
 cmp - second.txt <<'END' && echo "The second kernel: the same, but for two known answers" || { cat second.txt; bad=1 }
 door: a term that doubles 60 times: *** ACCEPTED ***
 run-bad: *** ACCEPTED ***
-run-bad: 92 wrong declarations, 1 accepted
+run-bad: 93 wrong declarations, 1 accepted
 END
 for i in 1 2 3 4; do
   echo "The checker in Python, $i: $(tail -1 python-$i)"; [[ $(cat python-$i.rc) == 0 ]] || bad=1

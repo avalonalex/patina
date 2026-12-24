@@ -1,7 +1,7 @@
 ;; Each entry: (why  good-declaration ...  bad-declaration).  All but the last
 ;; must be accepted, and the last refused.  Loaded on top of corpus-good.
 ;; Lean's kernel gives the same verdicts (ask-lean.py), but for those that begin
-;; with "true in Lean".  "Only here" is what cannot be put to Lean.
+;; with "Lean accepts it".  "Only here" is what cannot be put to Lean.
 ("Type is not a member of itself"
   (def bad-univ () Type Type))
 ("Prop : Prop"
@@ -81,11 +81,11 @@
 ("the name of the recursor is taken"
   (def taken.rec () Nat Nat.zero)
   (inductive taken () 0 Type))
-("true in Lean, not supported here: a type nested in another type"
+("Lean accepts it: a type nested in another type"
   (inductive tree () 0 Type (tree.node (-> ((@ List 0) tree) tree))))
 ;; (Eq.rec m) with the proof still missing is the function that gives m whatever
 ;; proof it gets.  Lean knows this since 4.38 (lean4#12520).
-("true in Lean, not supported here: a cast that still waits for its proof"
+("Lean accepts it: a cast that still waits for its proof"
   (theorem cast-waits ()
     (forall ((f (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)))
       ((@ Eq 1) (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)
@@ -268,3 +268,8 @@
 ("a result that has to be computed first"
  (inductive um7 () 1 (-> Type Type)
    (um7.mk (forall ((A Type)) (-> Nat ((fun ((X Type)) X) (um7 A)))))))
+;; To find the parameters Lean's kernel counts binders, and Z has the number that
+;; it expects of A.  Ours wants no mention in the type of a parameter at all.
+("Lean accepts it: the type in the type of a parameter, at a variable that counts as the parameter"
+ (inductive um8 () 1 (-> Type Type)
+   (um8.mk (forall ((A ((fun ((X Type)) Type) ((fun ((Z Type)) (um8 Z)) Nat)))) (-> Nat (um8 A))))))

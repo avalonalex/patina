@@ -437,6 +437,7 @@ class Checker:
                 if written(v).head[0] != 'forall': refuse('hidden parameter')                # check_constructors
                 v = self.force(v)
                 if type(v) is not Pi or not self.same_type(v.dom, p.head[2]): refuse('not the parameters')
+                if mentions(v.dom, name): refuse('other parameters')    # Lean lets some pass: um8 in corpus-bad.scm
                 v = v.cod(p)
             while written(v).head[0] == 'forall':
                 v = self.force(v)
