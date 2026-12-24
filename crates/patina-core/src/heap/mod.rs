@@ -625,7 +625,7 @@ pub struct Heap {
     /// The values and environments hosts keep across evaluations, each
     /// rooted until its handle is dropped, and the environments hosts hold by
     /// their own `Rc` (`heap/handles.rs`, #605, #620). Rooted in
-    /// `GcVisitor::new`.
+    /// `gc::trace_heap_roots`.
     handles: Rc<HandleTable>,
 
     /// Open `AssertNoGc` scopes: windows that must not reach a GC poll
@@ -636,7 +636,7 @@ pub struct Heap {
     /// out of its loop.
     open_assert_no_gc: Rc<Cell<u32>>,
 
-    /// Collections performed, and slots reclaimed by the last one. Recorded
+    /// Collections performed, and objects reclaimed by the last one. Recorded
     /// by `sweep` so `(gc-stats)` can report real collector activity without
     /// reaching into a backend-private collector.
     gc_collections: u64,
@@ -645,7 +645,7 @@ pub struct Heap {
     pub(crate) gc_last_ephemeron_checks: u64,
     /// The objects the last collection found live, of every kind, by count
     /// (5a.0.8b, #1053): `live-bytes`' count, which like it moves only at a
-    /// collection, and which no arena's layout decides.
+    /// collection.
     gc_live_objects: usize,
 
     /// Collections a primitive asked for at its call (`(gc)`, through
@@ -690,9 +690,8 @@ pub struct Heap {
     /// a loan is dropped rather than put back, its reservation unmapped.
     region_lent: Rc<Cell<bool>>,
     /// The heap's collector (5a.12c, #1053): `MarkRegion<CoreModel>` over
-    /// the heap's reservation, which drives every collection, with the
-    /// arenas lent as its foreign space (`heap/major.rs`). Its blocks
-    /// hold the heap's pairs since 5b.5 (#1054). `None` only
+    /// the heap's reservation, which holds every object of the heap and
+    /// drives every collection (`heap/major.rs`). `None` only
     /// while a collection has it out ([`Heap::take_region`]). Dropped with
     /// the heap, its reservation is unmapped. Last, so that it goes after
     /// everything else the heap holds.
@@ -940,10 +939,9 @@ impl Heap {
     /// Whether the last collection swept the object `value` named and
     /// nothing has been allocated in its place since: how a test shows a
     /// collection reclaimed something, in words that hold for every
-    /// representation (5b.4, #1054). An arena slot answers from its free
-    /// list. A pair, or another object of the blocks, answers from its
+    /// representation (5b.4, #1054). An object answers from its first
     /// granule (5b.5): in a check build, the
-    /// granule moved a generation when the pair died, so the word's stamp
+    /// granule moved a generation when the object died, so the word's stamp
     /// is stale; in a release build, which keeps no stamps, the granule is
     /// unmarked, as one freed by the last major is and one allocated since
     /// is too. So read it right after a collection, before anything
@@ -1072,7 +1070,7 @@ impl Heap {
     /// Panics as `Environment::host_namespace` does on any other parent.
     ///
     /// Borrow-free beyond `&self`: the namespace's charge goes through the
-    /// heap's account handle, and nothing is allocated in the arenas.
+    /// heap's account handle, and no heap object is allocated.
     pub fn new_host_namespace(
         &self,
         parent: &Rc<crate::environment::Environment>,
@@ -1255,7 +1253,7 @@ impl Heap {
     /// The collector attributes of this heap (`patina_gc::attrs`, #699), fixed
     /// for its life.
     pub fn gc_attrs(&self) -> attrs::GcAttrs {
-        attrs::GcAttrs::ARENA
+        attrs::GcAttrs::non_moving(<layouts::CoreModel as patina_gc::ObjectModel>::LAYOUT)
     }
 
     /// The installed threshold: each count's limit, `usize::MAX` for one the
@@ -2519,9 +2517,7 @@ impl Heap {
     /// is taken (5c.7, #1055; `Regions::identity_hash`): a mix of its place
     /// in the heap's data, the same in every run of a program, with `HASHED`
     /// set in its metadata byte, by which stage 8, the first to move
-    /// objects, will know to carry the hash with the copy. An object still
-    /// in an arena hashes by its index, until 5d moves its kind
-    /// (`Self::object_identity_hash`).
+    /// objects, will know to carry the hash with the copy.
     ///
     /// A symbol hashes by its name instead ([`symbol_name_hash`], 5c.6,
     /// #1055), the hash [`Self::tagged_value_hash`] gives it too: its word
@@ -3002,7 +2998,7 @@ impl Default for Heap {
 pub struct HeapStats {
     /// The pairs the last collection kept and those allocated since: what
     /// the collector's blocks hold, live or not yet found dead (5b.5,
-    /// #1054), as an arena's slots counted what it held.
+    /// #1054).
     pub pairs: usize,
     /// The same of vectors, since 5d.2 (#1056).
     pub vectors: usize,
@@ -3042,9 +3038,10 @@ pub struct HeapStats {
     pub bytes_allocated: u64,
     /// [`Heap::bytes_reclaimed`]: every byte the collections have freed.
     pub bytes_reclaimed: u64,
-    /// [`Heap::committed_bytes`]: what the arenas hold now, live or not.
+    /// [`Heap::committed_bytes`]: the blocks the heap has committed, live or
+    /// not.
     pub committed_bytes: usize,
-    /// [`Heap::external_bytes`]: what is held outside the arenas on heap
+    /// [`Heap::external_bytes`]: what is held outside the blocks on heap
     /// objects' behalf, now.
     pub external_bytes: usize,
 }
@@ -3059,7 +3056,7 @@ mod tests {
     use super::*;
 
     /// `equal?`'s hash tells apart the objects `equal?` compares by their
-    /// slots, in the arena or in the blocks (#1179), and so does a list's
+    /// slots (#1179), and so does a list's
     /// that holds one: a table keyed by either would be one bucket.
     #[test]
     fn equals_hash_tells_objects_without_contents_apart() {

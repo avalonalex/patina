@@ -39,9 +39,9 @@ impl<T: Trace + 'static> WeakRoots<T> {
 // SAFETY: it reports exactly what `T`'s `Trace` reports, which is meant to
 // be every value `T` holds (completeness rests on that trace, a safe trait:
 // the contract's first two clauses, and decision 13 on #1053, which defers
-// an unsafe `Trace` to stage 5b). A word that trace forges is a logic error,
-// not undefined behaviour, until stage 5b: the marker bounds-checks every
-// index it reads (`MarkBits::set`, the arenas, `check_reached`). It lends
+// an unsafe `Trace`). A word that trace forges is a logic error, not
+// undefined behaviour: the marker checks that an address is an object's
+// start before it reads one (`Regions::object_start`). It lends
 // the visitor to that trace only and keeps nothing of it; `ready` answers
 // false while `T` is mutably borrowed, so the shared borrow held across the
 // reports succeeds and nothing mutates `T` during them.

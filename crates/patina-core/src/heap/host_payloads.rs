@@ -1,5 +1,5 @@
 //! The `HostPayloadTable`: what a heap object holds in Rust that the heap
-//! cannot lay out in its arenas, kept out of the object's slot (#987, GC
+//! cannot lay out in its spaces, kept out of the object itself (#987, GC
 //! stage 4f.2; `PRD/GC_PRD.md` §9.5, §9.9 and §14, in the interim form the
 //! plan's D2 chose).
 //!
@@ -736,7 +736,7 @@ impl HostPayloadTable {
                             // word.
                             env.forget_specifier(owner.word());
                         }
-                        // What a queued entry holds outside the arenas
+                        // What a queued entry holds outside the spaces
                         // leaves the external bytes at classification,
                         // before the sweep settles L (#1026).
                         HostPayload::Macro(m) => released += m.bytes,

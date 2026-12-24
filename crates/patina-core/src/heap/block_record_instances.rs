@@ -313,9 +313,8 @@ mod tests {
         }
     }
 
-    /// Every accessor answers "no record" for a word of another kind, in the
-    /// blocks, the arena (at an even index and an odd one, whose words'
-    /// fourth bits differ) or neither.
+    /// Every accessor answers "no record" for a word of another kind, an
+    /// object's or an immediate.
     #[test]
     fn an_accessor_answers_a_word_of_another_kind() {
         let mut heap = Heap::new();

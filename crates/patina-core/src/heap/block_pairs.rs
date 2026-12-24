@@ -28,7 +28,7 @@
 //! heap's carrier, bound to its collector when the heap was made
 //! (`Carrier::new_bound`), then writes the car and the cdr as initializing
 //! stores: the object is young and no one has seen it (§10), so the stores
-//! owe no barrier. It charges the account 16 B, as the arena's slot did:
+//! owe no barrier. It charges the account 16 B:
 //! core counts every pair in Rust, so the trigger needs no slow path of
 //! the region's (5b.5).
 

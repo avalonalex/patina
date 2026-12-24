@@ -5,8 +5,7 @@
 //! the heap's table holds the port itself, an `Rc<Port>` per entry. So the
 //! object holds no `Rc`,
 //! and what changes about a port, its buffers, its position, its file, lives
-//! in Rust beside the heap, not in a payload stage 5 would have to take
-//! apart (`SHARED_PAYLOADS`, #711). The table is behind [`HeapTable`] (C3),
+//! in Rust beside the heap. The table is behind [`HeapTable`] (C3),
 //! and every read clones the `Rc` within one access, so a port operation
 //! does its I/O after the access has ended. The read, on every port
 //! operation, does not mark the table borrowed ([`HeapTable::with_unguarded`],
@@ -111,8 +110,8 @@ struct Entries {
     finalized: Vec<bool>,
     /// The word each entry's object was allocated as: the sweep's pass
     /// finds a dead plain port's entry by its object's mark bit (#818), and
-    /// a check build's read compares it with the word it was given, as the
-    /// arenas' generation stamps are compared (#621), so an id that does not
+    /// a check build's read compares it with the word it was given, as a
+    /// granule's stamp is compared (#621), so an id that does not
     /// name its own object's entry panics where it is read. `DEAD_SLOT` for
     /// a free entry. Compared by its bits, never traced: a trace through it
     /// would keep every port object alive. A collector that moves objects

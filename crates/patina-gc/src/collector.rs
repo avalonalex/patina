@@ -163,7 +163,7 @@ pub enum CollectionKind {
 /// pub struct Gc;
 /// impl Collector<Model> for Gc {
 ///     fn new(_: &HeapConfig, _: Box<dyn VirtualMemory>) -> Result<Self, HeapError> { Ok(Gc) }
-///     fn attrs(&self) -> GcAttrs { GcAttrs::ARENA }
+///     fn attrs(&self) -> GcAttrs { GcAttrs::non_moving(&TABLE) }
 ///     fn bind_mutator(&self, _: &mut Mutator) {}
 ///     fn unbind_mutator(&self, _: &mut Mutator) {}
 ///     fn alloc_slow(&self, _: &Mutator, _: usize, _: AllocKind) -> NonNull<u8> { unimplemented!() }
@@ -199,7 +199,7 @@ pub enum CollectionKind {
 /// // collects nothing, so it frees nothing.
 /// unsafe impl Collector<Model> for Gc {
 ///     fn new(_: &HeapConfig, _: Box<dyn VirtualMemory>) -> Result<Self, HeapError> { Ok(Gc) }
-///     fn attrs(&self) -> GcAttrs { GcAttrs::ARENA }
+///     fn attrs(&self) -> GcAttrs { GcAttrs::non_moving(&TABLE) }
 ///     fn bind_mutator(&self, _: &mut Mutator) {}
 ///     fn unbind_mutator(&self, _: &mut Mutator) {}
 ///     fn alloc_slow(&self, _: &Mutator, _: usize, _: AllocKind) -> NonNull<u8> { unimplemented!() }
@@ -674,6 +674,7 @@ impl<M: ObjectModel> std::fmt::Debug for WeakRegistry<'_, M> {
 mod tests {
     use super::*;
     use crate::host::HostId;
+    use crate::layout::LayoutTable;
     use crate::mutator::event;
     use crate::roots::RootSet;
     use crate::slot::HeapSlot;
@@ -754,7 +755,7 @@ mod tests {
             Ok(Self::default())
         }
         fn attrs(&self) -> GcAttrs {
-            GcAttrs::ARENA
+            GcAttrs::non_moving(&LayoutTable::EMPTY)
         }
         fn bind_mutator(&self, _: &mut Mutator) {}
         fn unbind_mutator(&self, _: &mut Mutator) {}

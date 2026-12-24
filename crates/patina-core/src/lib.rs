@@ -2,7 +2,7 @@
 //!
 //! This crate provides the foundational data types shared across all Patina components:
 //! - `TaggedValue`: Compact NaN-boxed value representation (8 bytes)
-//! - `Heap`: Arena-based storage for heap-allocated objects
+//! - `Heap`: the heap's objects, in the collector's blocks, and its tables
 //! - `Environment`: Lexical environment for variable bindings
 //! - `CoreExpr`: Core intermediate representation for evaluation
 //! - `ScopeId`, `ScopeSet`: Scope tracking for macro hygiene

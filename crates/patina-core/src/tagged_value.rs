@@ -681,8 +681,8 @@ impl fmt::Display for TaggedValue {
                 _ if !c.is_control() && !c.is_whitespace() => write!(f, "#\\{}", c),
                 _ => write!(f, "#\\x{:04x}", c as u32),
             }
-        // A heap reference shows what it names as bits, an arena slot's
-        // index or a block object's address over 8 (5b.5, #1054).
+        // A heap reference shows what it names as bits, its object's address
+        // over 8 (5b.5, #1054).
         } else if self.is_pair() {
             write!(f, "#<pair:{}>", self.identity_bits())
         } else if self.is_vector() {

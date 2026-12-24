@@ -12,7 +12,7 @@
 //! write a run of a vector's elements (addition C4); [`Fresh`] takes the
 //! initializing stores into an object no one else has seen yet.
 //!
-//! **Today it is a plain store.** The arena heap reports
+//! **Today it is a plain store.** The heap reports
 //! [`BarrierKind::None`](crate::BarrierKind), so a store checks its holder
 //! and writes, as `Heap`'s mutators do. It is the one place stage 7's
 //! barrier and, under `threaded`, publication will go, so stores route

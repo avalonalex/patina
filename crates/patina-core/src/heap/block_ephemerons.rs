@@ -160,8 +160,7 @@ mod tests {
     }
 
     /// Several ephemerons on one key, which chain through their links, for
-    /// a key in the blocks and for one still in an arena: all kept while the
-    /// key is, all broken with it, their links at rest after each.
+    /// a pair and for a string: all kept while the key is, all broken with it, their links at rest after each.
     #[test]
     fn ephemerons_sharing_a_key_break_together() {
         let mut heap = Heap::new();

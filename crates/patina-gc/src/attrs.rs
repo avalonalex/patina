@@ -8,8 +8,9 @@
 //! **A heap's attributes are fixed for its life** (§9), so no body runs
 //! under a policy it was not compiled for.
 //!
-//! **The arena heap** is today's collector: non-moving, whole-heap, with no
-//! barrier and no inline allocation. Its attributes are [`GcAttrs::ARENA`].
+//! **Today's collector** is non-moving and whole-heap, with no barrier, and
+//! compiled code allocates through the runtime. Its attributes are
+//! [`GcAttrs::non_moving`]'s.
 //!
 //! **Arms no heap constructs yet.** [`BarrierKind::Card`] waits for stage
 //! 7 and [`BarrierKind::Call`] for stage 6, which fix their operands; they
@@ -31,9 +32,9 @@ pub struct GcAttrs {
     pub barrier: BarrierKind,
     /// The bit that tells a heap value from an immediate, which a barrier
     /// tests to skip immediates.
-    /// - `None` for the arena heap, whose NaN-boxed encoding has no single such
-    ///   bit (and which has no barrier).
-    /// - `Some(2)` in §5's encoding.
+    /// - `None` in the transitional encoding, whose pair tag, `011`, leaves no
+    ///   single such bit (and today's heap has no barrier).
+    /// - `Some(2)` in §5's encoding, which 5f brings (#1058).
     pub value_filter_bit: Option<u8>,
     /// How code polls.
     pub poll: PollKind,
@@ -54,9 +55,8 @@ pub struct GcAttrs {
     /// configuration §14 ships.
     pub initializing_stores_need_barrier: bool,
     /// The heap's layout table (5a.4), which a JIT's allocation and trace
-    /// paths read. The arena heap's is [`LayoutTable::EMPTY`]: its objects
-    /// are all foreign to a layout. `GcAttrs`' equality compares the table
-    /// by value.
+    /// paths read: the heap's model's. `GcAttrs`' equality compares the
+    /// table by value.
     pub layout: &'static LayoutTable,
 }
 
@@ -64,8 +64,7 @@ pub struct GcAttrs {
 #[repr(C, u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AllocAttrs {
-    /// No inline allocation: the arena heap allocates only through the
-    /// runtime, until 5a's blocks.
+    /// No inline allocation: the heap allocates only through the runtime.
     Runtime,
     /// Bump allocation from the `Mutator`'s buffer (§8), in granules, up to
     /// `max_inline` bytes.
@@ -156,22 +155,25 @@ pub enum Publication {
 }
 
 impl GcAttrs {
-    /// Today's collector: non-moving and whole-heap, no barrier, no inline
-    /// allocation, and a poll on `reg_limit`.
-    pub const ARENA: GcAttrs = GcAttrs {
-        alloc: AllocAttrs::Runtime,
-        barrier: BarrierKind::None,
-        value_filter_bit: None,
-        poll: PollKind::LimitFold {
-            limit_off: Mutator::REG_LIMIT_OFFSET,
-        },
-        watermark: WatermarkKind::None,
-        publication: None,
-        can_move: false,
-        can_pin: false,
-        initializing_stores_need_barrier: false,
-        layout: &LayoutTable::EMPTY,
-    };
+    /// Today's collector, over the kinds of `layout`: non-moving and
+    /// whole-heap, no barrier, no inline allocation, and a poll on
+    /// `reg_limit`.
+    pub const fn non_moving(layout: &'static LayoutTable) -> GcAttrs {
+        GcAttrs {
+            alloc: AllocAttrs::Runtime,
+            barrier: BarrierKind::None,
+            value_filter_bit: None,
+            poll: PollKind::LimitFold {
+                limit_off: Mutator::REG_LIMIT_OFFSET,
+            },
+            watermark: WatermarkKind::None,
+            publication: None,
+            can_move: false,
+            can_pin: false,
+            initializing_stores_need_barrier: false,
+            layout,
+        }
+    }
 }
 
 // The shape a JIT will read (§14), pinned until stage 6 freezes it, so a
@@ -191,17 +193,12 @@ mod tests {
     use crate::{Address, LayoutTable, Mutator, Word};
 
     #[test]
-    fn the_arena_heap_polls_the_word_a_post_zeroes() {
-        assert_eq!(GcAttrs::ARENA.poll, PollKind::LimitFold { limit_off: 0x30 });
+    fn the_heap_polls_the_word_a_post_zeroes() {
+        assert_eq!(
+            GcAttrs::non_moving(&LayoutTable::EMPTY).poll,
+            PollKind::LimitFold { limit_off: 0x30 }
+        );
         assert_eq!(Mutator::REG_LIMIT_OFFSET, 0x30);
-    }
-
-    /// The arena heap's objects are all foreign to a layout. Compared by
-    /// value: `EMPTY` is an associated `const`, so two references to it
-    /// need not share an address.
-    #[test]
-    fn the_arena_heap_names_the_empty_layout_table() {
-        assert_eq!(*GcAttrs::ARENA.layout, LayoutTable::EMPTY);
     }
 
     unsafe extern "C" fn first(_m: *const Mutator, _slot: Address, _value: Word) {

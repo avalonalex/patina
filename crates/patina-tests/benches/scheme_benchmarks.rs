@@ -158,7 +158,7 @@ fn expand(interp: &BenchInterp) -> (CoreExpr, patina_core::LiteralPool) {
 fn heap_counters(interp: &BenchInterp) -> serde_json::Value {
     let s = interp.heap().borrow().stats();
     json!({
-        "arena_slots": {"pairs": s.pairs, "vectors": s.vectors, "strings": s.strings, "objects": s.objects},
+        "objects": {"pairs": s.pairs, "vectors": s.vectors, "strings": s.strings, "objects": s.objects},
         "free_slots": {"pairs": s.free_pairs, "vectors": s.free_vectors, "strings": s.free_strings, "objects": s.free_objects},
         "symbols": s.symbols, "allocations_since_gc": s.allocs_since_gc,
         "collections": s.gc_collections, "last_swept": s.gc_last_swept

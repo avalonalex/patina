@@ -880,8 +880,7 @@ impl Heap {
     }
 
     /// The object trace of the `111` block object `tv`, for the walks that
-    /// trace by `trace_children`: the reference marker's (`GcVisitor`) and
-    /// the verifier's. A major traces it by the layout table instead, which
+    /// trace by `trace_children`: the reference marker's and the verifier's. A major traces it by the layout table instead, which
     /// each arm matches.
     pub(crate) fn trace_block_object<E: super::gc::ObjectEdges + ?Sized>(
         &self,

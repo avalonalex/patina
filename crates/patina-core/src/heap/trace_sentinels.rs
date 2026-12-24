@@ -1352,8 +1352,7 @@ fn a_units_members_share_their_link_table() {
 
 /// A descriptor's body and link table are dropped only after the
 /// descriptor dies, and not in the sweep that frees it: the store's pass
-/// moves the body to the pending list with its unit, the arena's sweep the
-/// table, and the drain's caller drops both (#942, #943, the code-release
+/// moves the body to the pending list with its unit and its table, and the drain's caller drops both (#942, #943, the code-release
 /// hook). Meanwhile its entry is free, and taken by the next descriptor.
 #[test]
 fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {

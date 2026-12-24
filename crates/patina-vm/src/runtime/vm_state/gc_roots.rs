@@ -27,8 +27,8 @@
 //! traces: until 4e.3 marking queued the code id each descriptor, frame and
 //! closure reported, and this impl traced the table of the unit each one
 //! named, in a fixpoint round of its own. Since #943 a unit's descriptors
-//! hold its table, and the marker traces it from them, once a collection
-//! (`GcVisitor::visit_link_table`): a unit's code, its constants and its
+//! hold its table, and the marker traces it from them, once a collection:
+//! a unit's code, its constants and its
 //! table live while any of its descriptors is marked.
 //!
 //! The registers and the frames' closures and code words are reported as

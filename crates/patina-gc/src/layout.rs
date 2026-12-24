@@ -560,8 +560,8 @@ impl Plain {
 }
 
 impl LayoutTable {
-    /// A table of no kinds: the arena heap's, whose objects are all in a
-    /// foreign space until stage 5b moves pairs into blocks (#1054).
+    /// A table of no kinds: a collector's with no objects, as the contract's
+    /// examples have.
     pub const EMPTY: Self = Self::new("empty", &[]);
 
     /// The table of `kinds`, checked.
@@ -690,8 +690,8 @@ impl LayoutTable {
     /// stages 5b to 5e): each entry's first tag, the low four bits of a word
     /// as core writes them today, reads as its second, the final tag that
     /// 5f gives those words (#1058). A kind is declared on its final tag,
-    /// and an object moved into the blocks keeps the three-bit tag its
-    /// words had in an arena, whose bit 3 is clear at a 16-aligned address:
+    /// and an object's word keeps until then the three-bit tag it had
+    /// before stage 5, whose bit 3 is clear at a 16-aligned address:
     /// a pair its `011` (#1054), whose bit 2 is clear, a headered object its
     /// `111` (5c.3, #1055), a VM closure its `110` (5c.4). A tag the map
     /// does not name reads as itself.
@@ -1051,10 +1051,9 @@ pub unsafe trait ObjectModel: LayoutPromise + Sized + 'static {
     type Walks: WalkState<Self>;
 
     /// What a visitor over this model lends a provider to read
-    /// ([`SlotVisitor::heap`], Q1 (d) on #1053): core's arena heap until
-    /// stage 5e, whose code descriptors hold the VM's register maps. `()`
-    /// for a model with none, `declare_layouts!`' default. Stage 5e may
-    /// delete it.
+    /// ([`SlotVisitor::heap`], Q1 (d) on #1053): core's heap, whose code
+    /// descriptors hold the VM's register maps. `()` for a model with none,
+    /// `declare_layouts!`' default.
     type Heap: 'static;
 
     /// The embedder's host payload table ([`HostTable`](crate::HostTable),

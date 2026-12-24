@@ -114,8 +114,7 @@ pub struct TreeWalks {
 /// The entries of the heap's scope-set table (#788) and document tables
 /// (#791) that the marked identifiers and macro objects name, a bit each:
 /// [`MarkBits`]' own two sets, which a marking keeps here while it runs, so
-/// that an object of the arenas and one of the blocks note theirs alike
-/// (5c.10, #1055).
+/// that every trace of an object notes them alike (5c.10, #1055).
 struct MarkedEntries {
     scope_sets: BitSet,
     sources: BitSet,
@@ -193,8 +192,8 @@ impl ScopeWatch {
 impl TreeWalks {
     /// The walk state of a marking of `heap`: its frame account, in the
     /// epoch the heap counts in, and its watch on scopes, where the heap has
-    /// held a definition that asks for one. `GcVisitor::new` and
-    /// `mark_with_region` call it.
+    /// held a definition that asks for one. `mark_with_region` calls it, and
+    /// the reference marker.
     pub(crate) fn marking(heap: &Heap) -> Self {
         let epoch = heap.account.frame_epoch;
         Self {
@@ -298,7 +297,7 @@ impl TreeWalks {
         }
     }
 
-    /// The frame bytes the account has counted, for `GcVisitor::finish` to
+    /// The frame bytes the account has counted, for the marking's end to
     /// add to `MarkBits::frame_bytes`; 0 without an account.
     pub(crate) fn take_frame_bytes(&mut self) -> usize {
         self.account
@@ -468,8 +467,7 @@ pub(crate) fn expr_literals<V: SlotVisitor + ?Sized>(visitor: &mut V, expr: &Cps
 }
 
 /// The walk state's drain (`walks::drain`) for the collector, which calls it
-/// through `CoreModel::drain_walks` whenever its own worklist is empty
-/// (`GcVisitor::drain`). The drain is the collector's alone: a check build
+/// through `CoreModel::drain_walks` whenever its own worklist is empty. The drain is the collector's alone: a check build
 /// panics on one entered from inside another, from a trace or a visitor's
 /// report during a walk, since the inner one would count a frame the outer
 /// is still walking, and so undercount the frame account (#991).
@@ -497,7 +495,7 @@ impl patina_gc::WalkState<CoreModel> for TreeWalks {
 /// Walk queued work: one item, if any is queued, answering whether there
 /// was any. The marker calls it, through `TreeWalks`' `WalkState::drain`,
 /// whenever its own worklist is empty, until it answers false
-/// (`GcVisitor::drain`, `CoreModel::drain_walks`). Environments first, then
+/// (`CoreModel::drain_walks`). Environments first, then
 /// continuations, then continuation environments, then the introduced
 /// definitions whose scopes a live holder was found to carry (5c.9), then
 /// the scopes of a set a marked object was found to hold.

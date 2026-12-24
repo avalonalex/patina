@@ -161,8 +161,8 @@ pub trait EmbedderSteps<M: ObjectModel> {
 impl<M: ObjectModel> EmbedderSteps<M> for () {}
 
 /// What the marker counted in the last major, with the blocks as the
-/// pause's classification left them. Beside [`GcStats`], which keeps its
-/// arena-shaped fields until §15's fold into them at 5a.12c.
+/// pause's classification left them. Beside [`GcStats`], which counts the
+/// objects by the groups the arenas had until 5e.3 (#1057).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MarkStats {
     /// The marker's counts.

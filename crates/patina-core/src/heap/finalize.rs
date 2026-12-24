@@ -57,12 +57,10 @@
 //!
 //! **The lists are `patina-gc`'s** (5a.7's PR 5, Q-W2 (a) on #1053): this
 //! registry is `patina_gc::FinalRegistry` behind the table's guard, with
-//! its young and old lists, keyed by the arena word (`TaggedValue::to_word`)
-//! and the kind with the id, as `MarkRegion` classifies it once 5a.12c
-//! hands it core's heap. Until then core's collector classifies it
-//! (`classify_major`, with the mark bits), and a young entry its first
-//! collection finds live becomes old, which changes no drain: a major
-//! classifies both lists. `queue` waits for its first caller, a terminated
+//! its young and old lists, keyed by the object's word
+//! (`TaggedValue::to_word`) and the kind with the id, as `MarkRegion`
+//! classifies it. A young entry its first collection finds live becomes
+//! old, which changes no drain: a major classifies both lists. `queue` waits for its first caller, a terminated
 //! thread (stage 9).
 
 use std::rc::Rc;

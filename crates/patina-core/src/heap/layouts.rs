@@ -26,10 +26,10 @@
 //! (`heap/block_bignums.rs`); and the record, with no header, and the
 //! `values` object, since 5d.5 (`heap/block_record_instances.rs`,
 //! `heap/block_values.rs`); and the VM's two continuations, since 5d.6
-//! (`heap/block_continuations.rs`), the last to leave the object arena.
-//! The collector's blocks hold them, and its marker reads this table to
-//! trace them. That arena, which only core's tests put an object in, a major
-//! is still lent as its foreign space until #1057 (`heap/major.rs`).
+//! (`heap/block_continuations.rs`), the last to leave the object arena,
+//! which 5e.1 deleted (#1057): every heap object is of a kind this table
+//! names. The collector's blocks hold them, and its marker reads the table
+//! to trace them.
 //! What the workspace reads beside the table is its walk state and its heap
 //! (5a.3, #1053): a visitor of the contract is generic over the model
 //! (`patina_gc::SlotVisitor<CoreModel>`), the marker drains its walk
@@ -45,7 +45,7 @@
 //! the `tag_map:` clause; an alias at 5b.5, one map since 5d.2): a word of
 //! tag `011` names the pair in the blocks at its address, for the marker,
 //! the verifier and `ObjectModel::is_reference` alike. The map goes at 5f.
-//! The arenas' other tags have bit 2 set, so the model needs no foreign tag.
+//! The other tags have bit 2 set, so the model needs no foreign tag.
 //!
 //! The closure's tag is `0101`, §5's procedure tag, but its word keeps the
 //! transitional `110` until 5f, whose low four bits read `0110`, §5's final
@@ -65,10 +65,7 @@
 //! the low four bits read `0111` and `1111`, §5's final tags of the two. The
 //! bytevector's final tag is `1110`, but its word is `1111` until 5f, as
 //! every other headered object's is: the header's type code says the kind on
-//! either tag, so the bytevector is declared on `1111` until then. An
-//! arena's `111` word sets none of the blocks' addresses
-//! (`TaggedValue::is_arena_object`), so the marker finds no block object at
-//! it, whatever its fourth bit, and hands it to the foreign space.
+//! either tag, so the bytevector is declared on `1111` until then.
 //!
 //! The declaration's structure is checked where it compiles: the table is a
 //! free `const`, which Rust always evaluates, so a kind that breaks a rule
@@ -453,11 +450,8 @@ patina_gc::declare_layouts! {
 // none of them a value, and never `meta`; (3) of the tags whose bit 2 is
 // clear, `000` (fixnum), `001` (special) and `010` (character) are
 // immediates, and `011`, the pair's, names a pair in the blocks, which the
-// map says; the arenas' one tag, `111`, has bit 2 set, so no foreign tag
-// is needed: an arena `111` word sets none of the blocks' addresses
-// (`TaggedValue::is_arena_object`), so the marker finds no block object
-// there and hands it to the foreign space, and no arena word has tag `100`,
-// the vector's, `101`, the string's, or `110`, the closure's; (4) a closure's length is in its descriptor's
+// map says; the other four tags have bit 2 set and name only objects in
+// the blocks, so no foreign tag is needed; (4) a closure's length is in its descriptor's
 // `meta`, which `Heap::alloc_vm_code` writes as it makes the descriptor
 // and nothing writes after (see (2)), and a closure's word 0, its
 // descriptor, is written only by its allocation's initializing stores
@@ -1006,9 +1000,9 @@ mod tests {
 
     /// The model's reference predicate agrees with the heap values' own,
     /// for every tag: the pair's `011`, whose bit 2 is clear, through the
-    /// tag map, the arenas' tags through bit 2, and no immediate.
+    /// tag map, the other tags through bit 2, and no immediate.
     #[test]
-    fn every_arena_reference_is_one_of_the_model() {
+    fn every_heap_reference_is_one_of_the_model() {
         let mut heap = crate::heap::Heap::new();
         let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
         let values = [

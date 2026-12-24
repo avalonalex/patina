@@ -328,7 +328,7 @@ impl Trace for RunningCode {
 
 /// The dispatch loop's cache of the code it runs (#942): the descriptor,
 /// which [`RunningCode`] roots, its body and its constants' buffer, both
-/// outside the object arena, and their number; and its unit's link table,
+/// outside the blocks, and their number; and its unit's link table,
 /// which the descriptor holds by `Rc` and the body does not (#946). The
 /// loop compares the descriptor with the top frame's code word before each
 /// instruction and refreshes the cache where they differ
