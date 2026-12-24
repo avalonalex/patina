@@ -43,7 +43,7 @@
 use super::block_objects::HEADER_CODE;
 use super::block_pairs::{another_kind, collector_out};
 use super::layouts::Vector;
-use super::{GC_CHECK, Heap, check_storable};
+use super::{GC_CHECK, Heap, add, check_storable};
 use crate::census::Site;
 use crate::tagged_value::TaggedValue;
 use crate::value::Value;
@@ -448,8 +448,8 @@ impl Heap {
     fn take_vector(&mut self, len: usize) -> *mut u64 {
         let bytes = vector_bytes(len);
         self.note_sized_alloc(bytes);
-        self.vectors_since_gc += 1;
-        self.block_bytes_since_gc += bytes;
+        add(&self.vectors_since_gc, 1);
+        add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };

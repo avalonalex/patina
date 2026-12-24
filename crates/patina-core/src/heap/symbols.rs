@@ -41,7 +41,7 @@ use super::block_objects::{HEADER_CODE, LONE_SYMBOL, LONG_SYMBOL, SYMBOL};
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{LoneSymbol, LongSymbol, Symbol};
-use super::{GC_CHECK, Heap};
+use super::{GC_CHECK, Heap, add};
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::SMALL_MAX;
 use patina_gc::{Address, HostId};
@@ -298,8 +298,8 @@ impl Heap {
         let long = name.len() > INLINE_MAX;
         let charged = charged_bytes(name.len());
         self.note_alloc(charged);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += charged;
+        add(&self.block_objects_since_gc, 1);
+        add(&self.block_bytes_since_gc, charged);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };

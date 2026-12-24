@@ -246,10 +246,10 @@ impl MarkBits {
         // The immortal objects, primitives (5c.5, #1055) and syntactic
         // keywords' markers (5c.10), are live before anything is marked, and
         // no marking marks one.
-        marks.blocks = heap.immortals;
+        marks.blocks = heap.immortals.get();
         #[cfg(test)]
         {
-            marks.immortals = heap.immortals.0;
+            marks.immortals = heap.immortals.get().0;
         }
         marks
     }
@@ -1180,8 +1180,8 @@ impl GcController {
     /// Why the pending flag brought a collection: the count that crossed
     /// its threshold, or a post (`Heap::defer_collection`) if none did.
     fn reason(&self, heap: &Heap) -> CollectReason {
-        let threshold = heap.gc_threshold;
-        if heap.allocs_since_gc >= threshold.allocations {
+        let threshold = heap.gc_threshold.get();
+        if heap.allocs_since_gc.get() >= threshold.allocations {
             if matches!(self.mode, GcMode::Zeal | GcMode::ZealMajor) {
                 CollectReason::Zeal
             } else {
@@ -1841,28 +1841,28 @@ impl Heap {
         let renumbering = self.documents.sweep(&marks.sources);
         // What died is what was there less what the major kept.
         let pairs_kept = marks.marked().pairs;
-        let pairs_freed = (self.pairs_kept + self.pairs_since_gc).saturating_sub(pairs_kept);
+        let pairs_freed = (self.pairs_kept + self.pairs_since_gc.get()).saturating_sub(pairs_kept);
         self.pairs_kept = pairs_kept;
-        self.pairs_since_gc = 0;
+        self.pairs_since_gc.set(0);
         // The vectors' and strings' bytes are with the other objects',
         // below.
         let vectors_freed =
-            (self.vectors_kept + self.vectors_since_gc).saturating_sub(marks.vectors);
+            (self.vectors_kept + self.vectors_since_gc.get()).saturating_sub(marks.vectors);
         self.vectors_kept = marks.vectors;
-        self.vectors_since_gc = 0;
+        self.vectors_since_gc.set(0);
         let strings_freed =
-            (self.strings_kept + self.strings_since_gc).saturating_sub(marks.strings);
+            (self.strings_kept + self.strings_since_gc.get()).saturating_sub(marks.strings);
         self.strings_kept = marks.strings;
-        self.strings_since_gc = 0;
+        self.strings_since_gc.set(0);
         let (blocks_kept, block_bytes_kept) = marks.blocks;
-        let blocks_freed =
-            (self.block_objects_kept + self.block_objects_since_gc).saturating_sub(blocks_kept);
-        let block_bytes_freed =
-            (self.block_bytes_kept + self.block_bytes_since_gc).saturating_sub(block_bytes_kept);
+        let blocks_freed = (self.block_objects_kept + self.block_objects_since_gc.get())
+            .saturating_sub(blocks_kept);
+        let block_bytes_freed = (self.block_bytes_kept + self.block_bytes_since_gc.get())
+            .saturating_sub(block_bytes_kept);
         self.block_objects_kept = blocks_kept;
         self.block_bytes_kept = block_bytes_kept;
-        self.block_objects_since_gc = 0;
-        self.block_bytes_since_gc = 0;
+        self.block_objects_since_gc.set(0);
+        self.block_bytes_since_gc.set(0);
         // The document table compacted (#791): each live identifier takes
         // its entry's new id. A pass over the blocks' marks, only in a sweep
         // that freed an entry below a live one, which a collection that
@@ -1942,7 +1942,7 @@ impl Heap {
         // (`GcController::finish_collection`).
         let external = account.shared.external.get();
         account.live = live.saturating_add(external);
-        self.allocs_since_gc = 0;
+        self.allocs_since_gc.set(0);
         self.mutator.collected();
         self.gc_collections += 1;
         // The marking that preceded this sweep re-stamped every frame it
@@ -4124,7 +4124,7 @@ mod tests {
                 // (5c.4), the immortal ones among them (5c.5), and the
                 // vectors and strings (5d.2, 5d.3).
                 + heap.block_bytes_kept
-                + heap.block_bytes_since_gc;
+                + heap.block_bytes_since_gc.get();
             (objects + frames(heap)) as u64
         }
         // The frame account: what marking counted, which a check build's

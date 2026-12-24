@@ -27,7 +27,7 @@ use super::block_objects::{Lane, MACRO, SECOND, kind_bytes};
 use super::host_payloads::{HostPayload, MacroPayload};
 use super::layouts::Macro;
 use super::scope_sets::ScopeSetId;
-use super::{GC_CHECK, Heap, HostId, check_storable};
+use super::{GC_CHECK, Heap, HostId, add, check_storable};
 use crate::binding_record::CarriedRelink;
 use crate::compiled_macro::{CompiledMacro, LiteralId};
 use crate::tagged_value::TaggedValue;
@@ -150,7 +150,7 @@ impl Heap {
         // The relinks' bytes with the object's, as a major finds them live.
         let relinks = relink_bytes(carried as usize);
         self.account.shared.count(relinks);
-        self.block_bytes_since_gc += relinks;
+        add(&self.block_bytes_since_gc, relinks);
         let object = self.alloc_words(
             [
                 MACRO | u64::from(carried) << 16,

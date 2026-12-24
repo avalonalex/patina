@@ -21,12 +21,12 @@
 //! ([`Heap::integer_product_by_a_limb`]), which through `num-bigint` took
 //! 2.5 times as long from 500 limbs on.
 
-use super::Heap;
 use super::block_objects::{
     BIGNUM, HEADER_CODE, Lane, NEGATIVE_BIGNUM, PADDING, RATNUM, kind_bytes,
 };
 use super::block_units::{start_of, unit_array_bytes};
 use super::layouts::{Bignum, NegativeBignum, Ratnum};
+use super::{Heap, add};
 use crate::tagged_value::TaggedValue;
 use num_bigint::{BigInt, BigUint, Sign};
 use num_rational::BigRational;
@@ -307,7 +307,7 @@ impl Heap {
 
     /// The word of the bignum whose `len` limbs, written, are at `limbs`.
     fn bignum_made(&mut self, limbs: *mut u64, len: usize) -> TaggedValue {
-        self.block_objects_since_gc += 1;
+        add(&self.block_objects_since_gc, 1);
         let bignum = self.object_word(start_of(limbs));
         #[cfg(feature = "gc-census")]
         {

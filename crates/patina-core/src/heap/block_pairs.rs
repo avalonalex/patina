@@ -32,7 +32,7 @@
 //! core counts every pair in Rust, so the trigger needs no slow path of
 //! the region's (5b.5).
 
-use super::{GC_CHECK, Heap, PAIR_SLOT_BYTES, check_storable};
+use super::{GC_CHECK, Heap, PAIR_SLOT_BYTES, add, check_storable};
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::Regions;
 use patina_gc::{GC_POISON, HeapSlot, Word};
@@ -124,7 +124,7 @@ impl Heap {
         check_storable(car, "pair");
         check_storable(cdr, "pair");
         self.note_alloc(PAIR_SLOT_BYTES);
-        self.pairs_since_gc += 1;
+        add(&self.pairs_since_gc, 1);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };

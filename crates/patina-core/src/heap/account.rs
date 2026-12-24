@@ -154,8 +154,8 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use super::Heap;
 use super::mutator::{Carrier, event};
+use super::{Heap, add};
 use crate::cont_value::{ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, DynamicWindRecord};
 use crate::environment::RC_COUNTS;
@@ -1249,9 +1249,9 @@ impl Heap {
         counts
             .open_file_ports
             .set(counts.open_file_ports.get().saturating_add(1));
-        if open >= self.gc_threshold.descriptors && !self.mutator.gc_posted() {
+        if open >= self.gc_threshold.get().descriptors && !self.mutator.gc_posted() {
             counts.raise_pending();
-            self.descriptor_collections += 1;
+            add(&self.descriptor_collections, 1);
         }
         FilePortCharge {
             counts: Rc::clone(counts),
@@ -1275,7 +1275,7 @@ impl Heap {
     /// opened since the last collection, and not closed, reached the
     /// threshold with no collection pending already.
     pub fn descriptor_collections(&self) -> u64 {
-        self.descriptor_collections
+        self.descriptor_collections.get()
     }
 }
 

@@ -33,7 +33,7 @@ use super::block_units::{
     units_equal, write_run,
 };
 use super::layouts::Str;
-use super::{GC_CHECK, Heap};
+use super::{GC_CHECK, Heap, add};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, UnitSlot, Word};
 use std::cell::Ref;
@@ -377,7 +377,7 @@ impl Heap {
     /// written with a `char`'s bits.
     #[inline(always)]
     unsafe fn string_made(&mut self, units: *mut u32) -> TaggedValue {
-        self.strings_since_gc += 1;
+        add(&self.strings_since_gc, 1);
         let word = Word::from_raw(start_of(units).addr().get() as u64 | STRING_TAG);
         // SAFETY: the word names the string just made in this heap's spaces
         // (this function's contract), stamped as its granule is.

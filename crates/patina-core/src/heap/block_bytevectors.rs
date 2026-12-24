@@ -9,12 +9,12 @@
 //! bytevector is told from them by its header's type code. It is counted
 //! with them too, as a block object.
 
-use super::Heap;
 use super::block_objects::{BYTEVECTOR, Lane};
 use super::block_units::{
     Extent, copy_units, start_of, unit_array_bytes, unit_array_header, units_equal, write_run,
 };
 use super::layouts::Bytevector;
+use super::{Heap, add};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, UnitSlot};
 use std::ops::Range;
@@ -103,7 +103,7 @@ impl Heap {
     /// answer.
     #[inline(always)]
     fn bytevector_made(&mut self, units: *mut u8) -> TaggedValue {
-        self.block_objects_since_gc += 1;
+        add(&self.block_objects_since_gc, 1);
         let object = self.object_word(start_of(units));
         #[cfg(feature = "gc-census")]
         {

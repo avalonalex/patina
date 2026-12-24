@@ -439,7 +439,7 @@ pub(crate) fn finalizing(heap: &SharedHeap, run: impl FnOnce()) {
 /// and the bytes, which external charges count too.
 fn allocations(heap: &SharedHeap) -> (usize, u64) {
     let heap = heap.borrow();
-    (heap.allocs_since_gc, heap.bytes_allocated())
+    (heap.allocs_since_gc.get(), heap.bytes_allocated())
 }
 
 #[cold]

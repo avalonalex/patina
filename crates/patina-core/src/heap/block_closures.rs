@@ -39,7 +39,7 @@
 use super::block_code::{ClosureCounts, META};
 use super::block_pairs::collector_out;
 use super::layouts::Closure;
-use super::{GC_CHECK, Heap, check_storable};
+use super::{GC_CHECK, Heap, add, check_storable};
 use crate::census::Site;
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, Word};
@@ -176,8 +176,8 @@ impl Heap {
         };
         let bytes = closure_bytes(counts.words);
         self.note_alloc(bytes);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += bytes;
+        add(&self.block_objects_since_gc, 1);
+        add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };

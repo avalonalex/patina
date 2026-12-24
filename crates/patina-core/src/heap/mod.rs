@@ -177,6 +177,13 @@ impl SharedHeap {
     }
 }
 
+/// `n` more in one of the heap's counters, which are `Cell`s so that an
+/// allocation counts itself through a shared heap (5e.2, #1057).
+#[inline(always)]
+fn add<T: Copy + std::ops::Add<Output = T>>(counter: &Cell<T>, n: T) {
+    counter.set(counter.get() + n);
+}
+
 /// The cell a [`SharedHeap`] points to: the heap behind today's dynamic
 /// borrow check, with a `RefCell`'s `borrow` and `borrow_mut` and no other
 /// way in (5a.0.6, #1053). A function that borrows the heap for a call
@@ -552,31 +559,31 @@ pub struct Heap {
     instance: Rc<crate::instance::Instance>,
 
     /// Allocations since the last GC: what `PATINA_GC_STRESS` counts.
-    allocs_since_gc: usize,
+    allocs_since_gc: Cell<usize>,
 
     /// Pairs allocated since the last collection, and the pairs the last
     /// collection kept: what a sweep's count of the pairs it freed is
     /// figured from (5b.5, #1054), the collector's blocks keeping no count
     /// per collection of what they freed. Core counts every pair, so the
     /// figure is exact.
-    pairs_since_gc: usize,
+    pairs_since_gc: Cell<usize>,
     pairs_kept: usize,
 
     /// The same for vectors (5d.2, #1056), whose bytes are counted with the
     /// other block objects', below.
-    vectors_since_gc: usize,
+    vectors_since_gc: Cell<usize>,
     vectors_kept: usize,
 
     /// The same for strings (5d.3, #1056).
-    strings_since_gc: usize,
+    strings_since_gc: Cell<usize>,
     strings_kept: usize,
 
     /// The same for the blocks' other objects but the code descriptors,
     /// whose store counts them, and their bytes: the VM closures since 5c.4
     /// (#1055), the primitives and the parameters since 5c.5. Allocated
     /// since the last collection, and kept by it.
-    block_objects_since_gc: usize,
-    block_bytes_since_gc: usize,
+    block_objects_since_gc: Cell<usize>,
+    block_bytes_since_gc: Cell<usize>,
     block_objects_kept: usize,
     block_bytes_kept: usize,
 
@@ -584,7 +591,7 @@ pub struct Heap {
     /// (5c.5) and the syntactic keywords' markers (5c.10). No major marks
     /// one, so a marking counts them from its start
     /// ([`MarkBits::begin_marking`](gc::MarkBits)).
-    immortals: (usize, usize),
+    immortals: Cell<(usize, usize)>,
 
     /// The primitives, by the index their objects hold (5c.5, #1055), each
     /// for the heap's life, as its object is. They hold no heap value and
@@ -606,7 +613,7 @@ pub struct Heap {
     /// and `GcController::collect` re-installs it after each collection, as
     /// does `GcController::finish_collection` when the collection's finish
     /// moved L (the adaptive `2·L` term changes only at those two).
-    gc_threshold: GcThreshold,
+    gc_threshold: Cell<GcThreshold>,
 
     /// The carrier (`heap/mutator.rs`), over its `Mutator`'s words
     /// (`patina_gc::mutator`, #699): `note_alloc` and `request_gc` post a
@@ -653,11 +660,11 @@ pub struct Heap {
     /// that were posted for a later safe point instead
     /// ([`Heap::defer_collection`], #639): `(gc-stats)`'s
     /// `deferred-collections`, which keeps the deferred windows visible.
-    gc_deferred_collections: u64,
+    gc_deferred_collections: Cell<u64>,
 
     /// Collections that descriptor pressure posted (`Heap::charge_file_port`,
     /// #607): `(gc-stats)`'s `descriptor-collections`.
-    descriptor_collections: u64,
+    descriptor_collections: Cell<u64>,
 
     /// A test's switch (#639): while set, [`GcController::safe_point`]
     /// collects nothing on this heap, so the only collections are the ones
@@ -860,22 +867,22 @@ impl Heap {
             documents,
             core_syntax_table: std::collections::HashMap::new(),
             default_prompt_tag: None,
-            allocs_since_gc: 0,
-            pairs_since_gc: 0,
+            allocs_since_gc: Cell::new(0),
+            pairs_since_gc: Cell::new(0),
             pairs_kept: 0,
-            vectors_since_gc: 0,
+            vectors_since_gc: Cell::new(0),
             vectors_kept: 0,
-            strings_since_gc: 0,
+            strings_since_gc: Cell::new(0),
             strings_kept: 0,
-            block_objects_since_gc: 0,
-            block_bytes_since_gc: 0,
+            block_objects_since_gc: Cell::new(0),
+            block_bytes_since_gc: Cell::new(0),
             block_objects_kept: 0,
             block_bytes_kept: 0,
-            immortals: (0, 0),
+            immortals: Cell::new((0, 0)),
             primitives: Vec::new(),
             shared_primitives: Default::default(),
             account,
-            gc_threshold: GcThreshold::NEVER,
+            gc_threshold: Cell::new(GcThreshold::NEVER),
             mutator,
             telemetry,
             handles,
@@ -884,8 +891,8 @@ impl Heap {
             gc_last_swept: 0,
             gc_last_ephemeron_checks: 0,
             gc_live_objects: 0,
-            gc_deferred_collections: 0,
-            descriptor_collections: 0,
+            gc_deferred_collections: Cell::new(0),
+            descriptor_collections: Cell::new(0),
             #[cfg(feature = "test-support")]
             skip_safe_points: false,
             #[cfg(feature = "gc-census")]
@@ -1126,7 +1133,7 @@ impl Heap {
 
     /// Allocations since the last collection.
     pub fn allocs_since_gc(&self) -> usize {
-        self.allocs_since_gc
+        self.allocs_since_gc.get()
     }
 
     /// The single invariant of the trigger design: the pending flag is up
@@ -1135,8 +1142,8 @@ impl Heap {
     /// (`Heap::charge_file_port`), the only place its count grows.
     #[inline]
     fn refresh_gc_pending(&self) {
-        if self.allocs_since_gc >= self.gc_threshold.allocations
-            || self.bytes_since_gc() >= self.gc_threshold.bytes
+        if self.allocs_since_gc.get() >= self.gc_threshold.get().allocations
+            || self.bytes_since_gc() >= self.gc_threshold.get().bytes
         {
             self.account.shared.raise_pending();
         }
@@ -1181,7 +1188,7 @@ impl Heap {
             return;
         }
         self.account.frames_charged += bytes;
-        if self.account.shared.count(bytes) >= self.gc_threshold.bytes {
+        if self.account.shared.count(bytes) >= self.gc_threshold.get().bytes {
             self.account.shared.raise_pending();
         }
     }
@@ -1196,10 +1203,10 @@ impl Heap {
     /// (`heap/account.rs`), which add to it without the heap.
     #[inline]
     fn note_alloc(&mut self, bytes: usize) {
-        self.allocs_since_gc += 1;
+        add(&self.allocs_since_gc, 1);
         let since_gc = self.account.shared.count(bytes);
-        if self.allocs_since_gc >= self.gc_threshold.allocations
-            || since_gc >= self.gc_threshold.bytes
+        if self.allocs_since_gc.get() >= self.gc_threshold.get().allocations
+            || since_gc >= self.gc_threshold.get().bytes
         {
             self.account.shared.raise_pending();
         }
@@ -1225,13 +1232,13 @@ impl Heap {
     /// A mode that counts no bytes has no threshold to lower.
     #[cold]
     fn pace_by_pages(&mut self, bytes: usize) {
-        let installed = self.gc_threshold.bytes;
+        let installed = self.gc_threshold.get().bytes;
         if installed != usize::MAX {
             let unused = bytes.wrapping_neg() % patina_gc::space::los::LARGE_PAGE;
             let bytes = installed.saturating_sub(unused);
             self.set_gc_threshold(GcThreshold {
                 bytes,
-                ..self.gc_threshold
+                ..self.gc_threshold.get()
             });
         }
     }
@@ -1261,7 +1268,7 @@ impl Heap {
     /// bytes' falls by the unused end of each large object's last page
     /// (`Heap::pace_by_pages`) until a collection installs the next.
     pub fn gc_threshold(&self) -> GcThreshold {
-        self.gc_threshold
+        self.gc_threshold.get()
     }
 
     /// Install the threshold at which `note_alloc` raises the pending flag.
@@ -1271,7 +1278,7 @@ impl Heap {
     /// at those two). Raises the flag immediately if a count already exceeds
     /// the new threshold, and never lowers it.
     pub fn set_gc_threshold(&mut self, threshold: GcThreshold) {
-        self.gc_threshold = threshold;
+        self.gc_threshold.set(threshold);
         // Mirrored where an external charge, which has no heap, compares.
         self.account.shared.threshold.set(threshold.bytes);
         self.refresh_gc_pending();
@@ -1293,7 +1300,7 @@ impl Heap {
     /// `GcController::collect_at_call` does when it cannot collect.
     pub fn defer_collection(&mut self) {
         self.request_gc();
-        self.gc_deferred_collections += 1;
+        add(&self.gc_deferred_collections, 1);
     }
 
     /// Collections performed against this heap.
@@ -1325,7 +1332,7 @@ impl Heap {
     /// Collections asked for at a call that were posted instead, because
     /// collection was deferred there ([`Heap::defer_collection`]).
     pub fn gc_deferred_collections(&self) -> u64 {
-        self.gc_deferred_collections
+        self.gc_deferred_collections.get()
     }
 
     /// Turn every safe point's collection on this heap off, or back on: the
@@ -2962,22 +2969,22 @@ impl Heap {
     /// The heap's statistics: for diagnostics, not a hot path.
     pub fn stats(&self) -> HeapStats {
         HeapStats {
-            pairs: self.pairs_kept + self.pairs_since_gc,
-            vectors: self.vectors_kept + self.vectors_since_gc,
-            strings: self.strings_kept + self.strings_since_gc,
+            pairs: self.pairs_kept + self.pairs_since_gc.get(),
+            vectors: self.vectors_kept + self.vectors_since_gc.get(),
+            strings: self.strings_kept + self.strings_since_gc.get(),
             objects: 0,
             symbols: self.intern_table.len(),
             free_pairs: 0,
             free_vectors: 0,
             free_strings: 0,
             free_objects: 0,
-            allocs_since_gc: self.allocs_since_gc,
+            allocs_since_gc: self.allocs_since_gc.get(),
             gc_collections: self.gc_collections,
             gc_last_swept: self.gc_last_swept,
             gc_live_objects: self.gc_live_objects,
-            gc_deferred_collections: self.gc_deferred_collections,
+            gc_deferred_collections: self.gc_deferred_collections.get(),
             descriptors_since_gc: self.descriptors_since_gc(),
-            descriptor_collections: self.descriptor_collections,
+            descriptor_collections: self.descriptor_collections.get(),
             live_bytes: self.live_bytes(),
             bytes_allocated: self.bytes_allocated(),
             bytes_reclaimed: self.bytes_reclaimed(),
