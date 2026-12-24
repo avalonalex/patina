@@ -160,7 +160,7 @@
 (define (extreme-rule bound)
   (rule-of 1 #f
     (lambda (e rs sc want)
-            (define good (need real e rs sc))
+      (define good (need real e rs sc))
       (if (or (< (length good) (length rs)) (not (all-are? 'int rs sc)))
           (value (kind-of-number good sc))
           (let ((x (fresh #f)))

@@ -218,3 +218,34 @@ in islands.scm
 (import (scheme base) (patina typed))
 (define (vector-length v) "three")
 (typed (+ 1 (vector-length (vector 1 2 3))))
+
+# a-type-from-another-place
+The names in a type that is computed mean what they mean where the procedure is called.
+in bodies.scm
+- (parse t here)
++ (parse t sc)
+(import (scheme base) (patina typed))
+(define (size x) (if (string? x) (string-length x) 0))
+(type-rule! 'size-type (lambda (arguments) '(-> Any Integer)))
+(typed (believe size (-> Any Integer) by size-type))
+(typed (use size) (define-type Integer String) (string-append (size "abc") "!"))
+
+# a-lemma-about-another-limit
+A lemma and its theorem mean the same thing by one name.
+in bodies.scm
+- (parse (strip (second l)) types-only)
++ (parse (second l) sc)
+in proof.sld
+- (cond ((memq e names) e)
++ (cond ((symbol? e) e)
+(import (scheme base) (patina proof) (patina typed) (patina typed proof))
+(def limit Nat 5)
+(theorem (upto (n : Nat))
+  (-> (exists ((k : Nat)) (= (+ n k) 5)) (exists ((k : Nat)) (= (+ n k) limit)))
+  (by (intro h) (exact h)))
+(typed (define limit 1))
+(typed (use limit)
+  (define-lemma small (-> (a : Natural where (<= a 5)) (p : Void where (<= a limit))) by upto)
+  (: f (-> (n : Natural where (<= n 5)) Integer))
+  (define (f n) (small n) (vector-ref (vector 1 2) n))
+  (f 5))
