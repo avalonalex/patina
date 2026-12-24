@@ -1,0 +1,174 @@
+What goes wrong when a rule of the checker is weakened: see gallery.py.
+
+# vectors-can-be-shared
+A vector of integers is a vector of integers and strings.
+in inside.scm
+- (and (tagged? b 'vec) (both-ways (second a) (second b) s))
++ (and (tagged? b 'vec) (sub (second a) (second b) sc s #f))
+(: spoil! (-> (Vectorof (U Integer String)) Void))
+(define (spoil! v) (vector-fill! v "gone"))
+(define v (vector 1 2))
+(spoil! v)
+(+ 1 (vector-ref v 0))
+
+# a-variable-that-is-assigned
+What a test said of a variable stays true, although the variable is assigned somewhere.
+in check.scm
+- ((assigned) (value (cell-type (cdr b))))
++ ((assigned) (let* ((o (object-of-cell (cdr b))) (t (type-of o sc))) (make-result (meet t (cell-type (cdr b))) (list 'isnt o 'false) (list 'is o 'false) o yes)))
+in check.scm
+- (define (reference x sc)
++ (define objects-of-cells '())
++ (define (object-of-cell c)
++   (let ((old (assq c objects-of-cells))) (if old (cdr old) (let ((new (fresh 'cell))) (set! objects-of-cells (cons (cons c new) objects-of-cells)) new))))
++ (define (reference x sc)
+(define (f)
+  (let ((x "abc"))
+    (: x (U String Integer))
+    (if (string? x) (begin (set! x 5) (string-length x)) 0)))
+(f)
+
+# a-field-that-can-change
+What a test said of a field stays true, although the field has a modifier.
+in bodies.scm
+- (read-field get (and fixed? (lambda (o) (object i o))) me always e sc want)
++ (read-field get (lambda (o) (object i o)) me always e sc want)
+(: make-box (-> (U Integer String) box))
+(define-record-type box (make-box it) box? (it box-it set-box-it!))
+(define (f b) (if (string? (box-it b)) (begin (set-box-it! b 5) (string-length (box-it b))) 0))
+(f (make-box "abc"))
+
+# a-list-that-can-change
+A pair can be changed, and what a test said of its car stays true.
+in basics.scm
+- (rule 'set-car! never-changes)
++ (rule 'set-car! (rule-of 2 2 (lambda (e rs sc want) (value 'void))))
+(define (f l) (if (string? (car l)) (begin (set-car! l 5) (string-length (car l))) 0))
+(f (list "abc"))
+
+# the-first-round
+A loop does in every round what it does in the first: its variables have the types that they start with.
+in texts.scm
+- (if (sub now (substitute names t) sc '() (result-object r)) t (begin (set-round-changed! round #t) (widen t now limit e)))
++ t
+(let loop ((x 1) (n 0)) (if (< n 1) (loop "a" (+ n 1)) (+ x 1)))
+
+# the-first-guess
+What is guessed about the variables of a loop holds in every round, because it holds in the first.
+in texts.scm
+- (filter (lambda (f) (or ((still-true names sc) f) (begin (set-round-changed! round #t) #f))) (round-facts round))
++ (round-facts round)
+(define (last-zero v)
+  (let loop ((i (- (vector-length v) 1)))
+    (if (= 0 (vector-ref v i)) i (loop (- i 1)))))
+(let ((v (vector 1 2 3))) (if (< 0 (vector-length v)) (last-zero v) 0))
+
+# one-element-is-not-all
+A question about a type that contains itself is answered with yes when it comes back, although it was asked about the first element and comes back about another one.
+in inside.scm
+- (cond ((member (list a b o) asked) s)
++ (cond ((any? same-types? asked) s)
+(define-type Positives (U Null (Pairof (x : Integer where (< 0 x)) Positives)))
+(: inverses (-> Positives (Listof Rational)))
+(define (inverses l) (if (null? l) '() (cons (/ 1 (car l)) (inverses (cdr l)))))
+(: f (-> (Listof Integer) (Listof Rational)))
+(define (f l) (if (and (pair? l) (< 0 (car l))) (inverses l) '()))
+(f '(1 0))
+
+# a-test-that-never-ends
+The meaning of a test is used, although the test may never end: this one says yes exactly when it says no.
+in steady.scm
+- (m (and type (cdr (look-at id '())) (not (fn-rest type))
++ (m (and type (not (fn-rest type))
+(: liar? (-> Integer Boolean))
+(define (liar? x) (not (liar? x)))
+(: say (-> (x : Integer) (r : Void where (liar? x))))
+(define (say x) (if #f #f))
+(: f (-> (x : Integer) Integer))
+(define (f x) (say x) (if (liar? x) 1 (car x)))
+(f 1)
+
+# a-test-that-changes-its-mind
+A test that a program defines gives the same answer each time, although it looks at a vector.
+in steady.scm
+- (define (steady? x sc)                  ; x: a name in the scope sc
++ (define (steady? x sc) (let ((b (lookup x sc))) (and b (eq? (car b) 'procedure) (integer? (cddr b))))) (define (steady-as-it-is? x sc)
+(: ready? (-> (Vectorof Boolean) Boolean))
+(define (ready? v) (and (< 0 (vector-length v)) (vector-ref v 0)))
+(: use (-> (v : (Vectorof Boolean) where (ready? v)) Integer))
+(define (use v) (if (ready? v) 1 (car v)))
+(define v (vector #t))
+(if (ready? v) (begin (vector-set! v 0 #f) (use v)) 0)
+
+# not-a-number
+Of two numbers, one is less than the other, or they are equal, or it is the other way round.
+in rules.scm
+- (let ((f (compare op (map result-object rs) (lambda (o) (fits? (type-of-object o sc) 'int)))))
++ (let ((f (compare op (map result-object rs) (lambda (o) #t))))
+(: where-is (-> Integer Real Symbol))
+(define (where-is i x) (cond ((< i x) 'below) ((<= x i) 'here-or-above) (else (vector-ref (vector 'nowhere) i))))
+(where-is 7 +nan.0)
+
+# integer?
+What integer? says yes to is an exact integer.
+in basics.scm
+- ((integer?) (-> Any Boolean : (U Integer Float) / Integer))
++ ((integer?) (-> Any Boolean : Integer))
+(define (color n) (if (and (integer? n) (<= 0 n) (< n 3)) (vector-ref (vector 'red 'green 'blue) n) 'none))
+(color 1.0)
+
+# infinity
+Every real number is near a rational one.
+in basics.scm
+- (-> (x : Real where (finite? x)) Rational)))
++ (-> Real Rational)))
+(define (f x) (exact x))
+(f +inf.0)
+
+# one-too-many
+The last index of a vector is its length.
+in basics.scm
+- ((vector-ref) (case-> (All (A) (-> (v : (Vectorof A)) (i : Integer where (<= 0 i) (< i (vector-length v))) A))
++ ((vector-ref) (case-> (All (A) (-> (v : (Vectorof A)) (i : Integer where (<= 0 i) (<= i (vector-length v))) A))
+(define (sum v)
+  (let loop ((i 0) (s 0)) (if (<= i (vector-length v)) (loop (+ i 1) (+ s (vector-ref v i))) s)))
+(sum (vector 1 2 3))
+
+# too-early
+A procedure can use everything that is defined in the program, whenever it is called.
+in bodies.scm
+- (needed (if last? ps (reachable (cdr i) ps sc)))
++ (needed (if last? ps '()))
+(: size (-> Integer))
+(define (size) (string-length name))
+(define n (size))
+(define name "abc")
+n
+
+# two-names-that-look-the-same
+A name in the template of a macro is the name that the program uses.
+in macros.scm
+- (let ((a (make-alias x m '())))
++ (let ((a x))
+(define-syntax add-one (syntax-rules () ((_ e) (let ((x 1)) (+ x e)))))
+(define (f x) (add-one x))
+(f "a")
+
+# let-values-is-not-let*-values
+A name of a let-values is known in the next binding.  This was in the prototype until it was found by reading.
+in basics.scm
+- (form 'let-values type-let-values)
++ (form 'let-values type-let*-values)
+(: f (-> Integer Integer))
+(define (f a) (let-values (((a) "x") ((b) (string-length a))) b))
+(f 5)
+
+# what-was-true-of-another
+What a type says about one element of a list is left out in the type for all of them, also where the type of a parameter gets larger by that.  Typed Racket has a relative of this mistake (arXiv 2609.16299).
+in types.scm
+- (define (fixed t own) (if (equal? t (go t own)) t (give-up #f)))
++ (define (fixed t own) (go t own))
+(: outer (-> (x : Any) (-> (f : (-> Any Boolean : (: x Number))) Number)))
+(define (outer x) (lambda (f) (if (f x) (+ x 1) 1)))
+(define fs (map outer '("text")))
+((car fs) (lambda (w) #t))

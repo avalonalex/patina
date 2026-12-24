@@ -110,7 +110,7 @@
   (let* ((t (type-now r sc)) (o (result-object r)))
     (if (and (tagged? want 'such) (sub t (such-type want) sc '() o))
         (unproved e (such-fact-of want o) sc)
-        (let* ((unfit (join* (filter (lambda (m) (not (sub m want sc '() o))) (parts t)))) (part? (not (equal? unfit t))))
+        (let* ((some (join* (filter (lambda (m) (not (sub m want sc '() o))) (parts t)))) (unfit (if (none? some) t some)) (part? (not (equal? unfit t))))
           (complain e (if (equal? e (show unfit)) (list (vector e) "has to be" (vector (show want))) (list (vector e) (if part? "can be" "is") (vector (show unfit)) "and has to be" (vector (show want)))) (why-unknown e t sc))))))
 (define (why-unknown e t sc)            ; a hint, for what a test cannot tell
   (let ((b (and (identifier? e) (lookup e sc))))
@@ -218,7 +218,7 @@
       (fold (lambda (i s)
               (let* ((r (list-ref rs i)) (want (list-ref wants i)) (type (type-now r sc)))
                 (if (eq? texts? (tagged? type 'lam 'both 'rule))
-                    (or (sub type want sc s (result-object r)) (begin (mismatch (argument e i) r (substitute (solution s) want) sc) s))
+                    (or (sub type want sc s (result-object r)) (begin (mismatch (argument e i) r (substitute (filter (lambda (b) (not (none? (cdr b)))) (solution s)) want) sc) s))
                     s)))
             s (count-from 0 rs)))
     (let* ((s (solution (fit #t (fit #f hinted)))) (out (substitute s (substitute names (fn-result t)))) (test (fn-test t)))
