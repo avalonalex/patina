@@ -12,7 +12,8 @@ changes lib/patina/proof/kernel.scm; it takes about a minute.
    the suite's declarations, on 1,000 declarations changed at random, and on 1,000 pairs of levels.
 4. The second kernel, second/compute.scm, which computes in another way: the suite's tests of the kernel
    must pass on it, but for the rows in KNOWN, and oracle.py must agree with it as well.  And
-   compare_kernels.py puts 1,000 declarations and 1,000 equations, made at random, to both.
+   compare_kernels.py puts 1,000 declarations and 1,000 equations, made at random, to both.  A second
+   kernel that keeps what it knows about constants from one question to the next must be noticed.
 
 PATINA is target/release/patina if not given.  Not part of it: mutate.py, which makes every simple
 mistake by itself and takes longer, and ask_lean.py, which needs a Lean."""
@@ -70,6 +71,23 @@ def second_kernel(patina, lib, jobs):
             + ['the second kernel passes this now, though KNOWN has it: %s.scm: %s' % row for row in sorted(KNOWN - found)])
 
 
+def forgetful(patina, second):
+    """The second kernel empties its table of constants before each question.  Does environments.scm notice
+    if it does not?  Else its passing would show nothing.  A list of complaints."""
+    path = os.path.join(second, mutate.KERNEL)
+    with open(path, encoding='utf-8') as f: text = f.read()
+    keeps = text
+    for old, new in (('    (set! seen (make-hash-table eq?))\n', ''), ('(define seen #f)', '(define seen (make-hash-table eq?))')):
+        if keeps.count(old) != 1: return ['the second kernel no longer has this once: ' + old.strip()]
+        keeps = keeps.replace(old, new)
+    with tempfile.TemporaryDirectory() as d:
+        lib = shutil.copytree(second, os.path.join(d, 'lib'))
+        with open(os.path.join(lib, mutate.KERNEL), 'w', encoding='utf-8') as f: f.write(keeps)
+        found = mutate.failures(patina, lib, 'environments', d)
+    rows = {'foo is 2 there', 'a type that fails, and then one of the same name and another kind'}
+    return [] if rows <= found else ['a second kernel that keeps its table is not noticed: %s' % sorted(found)]
+
+
 def main(arguments):
     options = dict(a[2:].partition('=')[::2] for a in arguments if a.startswith('--'))
     patina = os.path.abspath(([a for a in arguments if not a.startswith('--')]
@@ -100,7 +118,7 @@ def main(arguments):
     directory = tempfile.TemporaryDirectory()
     second = os.path.join(directory.name, 'lib')
     subprocess.run([sys.executable, os.path.join(mutate.HERE, 'second', 'assemble.py'), second], check=True)
-    wrong = second_kernel(patina, second, jobs)
+    wrong = second_kernel(patina, second, jobs) + forgetful(patina, second)
     bad += len(wrong)
     print('The second kernel: %s' % ('the same but for %d known answers' % len(KNOWN) if not wrong else '\n'.join(wrong)))
 
