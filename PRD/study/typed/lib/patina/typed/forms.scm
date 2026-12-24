@@ -297,16 +297,24 @@
   (if (not (memq e trusted)) (set! trusted (cons e trusted)))
   (let ((r (type-it (second e) sc #f)))
     (accept e (if (never? r) r (value (parse (third e) sc) #f (result-after r))) sc want)))
-(define (chosen-clause e library?)      ; of a cond-expand: the forms in it
+(define in-this-file? (make-parameter (lambda (name) #f)))     ; is there such a library in it?
+;; Of a cond-expand: the forms in the clause that counts.  Which one that is, the system knows that
+;; runs the checker.
+(define (chosen-clause e)
+  (define (library? name)
+    (or ((in-this-file?) name)
+        (eval (list 'cond-expand (list (list 'library name) #t) '(else #f))
+              (environment '(scheme base)))))
   (define (holds? r)
+
     (cond ((symbol? r) (or (eq? r 'else) (and (memq r (features)) #t)))
           ((eq? (car r) 'library) (library? (second r)))
           ((eq? (car r) 'and) (every? holds? (cdr r))) ((eq? (car r) 'or) (any? holds? (cdr r)))
           (else (not (holds? (second r))))))
   (let ((c (find? (lambda (c) (holds? (strip (car c)))) (cdr e)))) (if c (cdr c) '())))
 (define (type-cond-expand e sc want)
-  (let ((forms (chosen-clause e
-                 (lambda (name) (wrong e (list "I cannot tell whether there is a library" name))))))
+    (let ((forms (chosen-clause e)))
+
     (if (null? forms) (void-result e sc want) (sequence forms sc want))))
 (define (type-form e sc want)           ; (typed form ...) inside a file that is checked
   (let ((forms (without-exports (cdr e))))

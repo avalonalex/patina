@@ -13,3 +13,14 @@ files/use-shapes.scm: refused, 3 complaints; 1 read where it is called; 1 not re
 ../../../../lib/patina/bitvector.sld (patina bitvector): accepted; 7 procedures with type lines; 3 read where they are called
 => accepted
 
+files/choices.scm:5:55: in (bitwise-and n 255)
+   n is "7" and has to be Natural
+   this is what it does for (even-bits? "7")
+files/choices.scm: refused, 1 complaint; 2 read where they are called; 1 believed
+=> refused
+
+files/bad-import.sld:3:11: in (only (scheme base) define stirng-append)
+   stirng-append is not exported there
+files/bad-import.sld (bad import): refused, 1 complaint
+=> refused
+

@@ -32,12 +32,8 @@
                 ((eq? form type-begin) (next (append (cdr f) (cdr forms)) sc out))
                 ((eq? form type-form) (next (append (without-exports (cdr f)) (cdr forms)) sc out))
                 ((eq? form type-cond-expand)
-                 (next (append (chosen-clause f (lambda (name)
-                                                  (wrong f
-                                                    (list "I cannot tell whether there is a library"
-                                                          name))))
-                               (cdr forms))
-                       sc out))
+                                  (next (append (chosen-clause f) (cdr forms)) sc out))
+
                 ((eq? form type-line-form) (item (list 'line (second f) (third f))))
                 ((eq? form type-type) (item (cons 'type (cdr f))))
                 ((eq? form type-belief) (item (list 'believed (second f) (third f))))
