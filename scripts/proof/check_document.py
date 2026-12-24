@@ -20,8 +20,8 @@ PATINA is target/release/patina if not given.  In the document:
                        blocks to a file, one namespace for each chapter, to be
                        pasted into https://live.lean-lang.org/.
 
---hosts also runs the sessions on Patina's tree-walker, and on chibi and Gauche if they are
-there; with --all-hosts a missing one is an error.  --update writes what is printed into the
+--hosts also runs the sessions on Patina's tree-walker, on the second kernel (chapter 22), and on
+chibi and Gauche if they are there; with --all-hosts a missing one is an error.  --update writes what is printed into the
 text blocks.  The exit status is 1 if anything is not as the document says.
 """
 import os, re, shutil, subprocess, sys, tempfile
@@ -203,6 +203,9 @@ def main():
         shutil.copytree(os.path.join(LIB, 'patina', 'proof'), os.path.join(only, 'patina', 'proof'))
         shutil.copy(os.path.join(LIB, 'patina', 'proof.sld'), os.path.join(only, 'patina'))
         hosts.append(('Patina --tree-walker', [patina, '--tree-walker', '-I', LIB]))
+        second = os.path.join(own.name, 'second')               # chapter 22 says that all of it runs there
+        subprocess.run([sys.executable, os.path.join(HERE, 'second', 'assemble.py'), second], check=True)
+        hosts.append(('Patina with the second kernel', [patina, '-I', second]))
         for name, command in (('chibi', ['chibi-scheme', '-I', only]), ('Gauche', ['gosh', '-r7', '-I', only])):
             if shutil.which(command[0]):
                 hosts.append((name, command))

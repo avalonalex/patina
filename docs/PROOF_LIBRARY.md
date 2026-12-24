@@ -2197,11 +2197,11 @@ source runs 70 to 130 times as fast. So it would make a good benchmark for a [JI
 
 | | What it does | Time |
 |---|---|---|
-| `scripts/proof/check_document.py --hosts` | every example of this document, on four engines | 10 s |
+| `scripts/proof/check_document.py --hosts` | every example of this document, on four engines and on the second kernel | 15 s |
 | `scripts/proof/check_kernel.py` | the gallery, 97 damaged kernels, the second kernel, and the checker in Python | 40 s |
 | `scripts/proof/which_rules.py` | the table in [chapter 16](#16-the-ladder) | 3 s |
 | `scripts/proof/mutate.py --all` | every simple mistake in the kernel | 15 min |
-| `scripts/proof/compare_kernels.py` | 50,000 changed declarations and 50,000 random equations, put to both kernels | @@CMPTIME@@ |
+| `scripts/proof/compare_kernels.py` | 50,000 changed declarations and 50,000 random equations, put to both kernels | 2 min |
 | `scripts/proof/mutate.py --all --second` | every simple mistake in the second kernel | @@MUTTIME@@ |
 
 **What somebody who changes it should know.**
@@ -2245,7 +2245,7 @@ here.
 | Does a program that shares no code with it agree? | [`oracle.py`](../scripts/proof/oracle.py), in Python. See below |
 | Does Lean prove the same? | [`ladder.lean`](../scripts/proof/ladder.lean), in two versions of Lean |
 | Does Lean's kernel agree with ours? | [`ask_lean.py`](../scripts/proof/ask_lean.py). See below |
-| Is this document true? | [`check_document.py`](../scripts/proof/check_document.py) `--hosts` runs every Scheme example on all four and compares the output with what is printed here. CI does that too. [`exercises.scm`](../crates/patina-tests/tests/scheme/proof/exercises.scm) does every exercise |
+| Is this document true? | [`check_document.py`](../scripts/proof/check_document.py) `--hosts` runs every Scheme example on all four, and on the second kernel, and compares the output with what is printed here. CI does that too. [`exercises.scm`](../crates/patina-tests/tests/scheme/proof/exercises.scm) does every exercise |
 | Not yet: do Lean's own test cases agree? | [Proposed](https://github.com/avalonalex/patina/issues/1232). The [Lean Kernel Arena](https://arena.lean-lang.org/) has 138 small cases that lead through a kernel step by step, 169 about the rules that are new in 4.38, and 57 made from mistakes in real kernels. About half of those 57 cannot happen in a kernel that has no literals, no `proj` and no nested types, and that works out for itself what others read from the file |
 
 Whether the tests would notice a mistake is the question most often forgotten, and the one that taught us most.
@@ -2273,8 +2273,8 @@ checked at the door, so a mistake there would be in both. Typing, computing and 
 five rows come out differently. In three of them it sees more: it has no trouble with sixty `let` lines that double each
 time, and it knows that a cast which still waits for its proof is a function, as Lean 4.38 does. In the other two it is
 stricter: asked to compute with a constant that is not declared, or that has too few levels, it refuses, where the first
-leaves the constant alone. 109,000 declarations,
-changed at random or built on a changed one, and 60,000 equations between open terms brought no other difference.
+leaves the constant alone. 113,035 declarations, changed at random or built on a changed one, and 50,000 equations
+between open terms brought no other difference ([chapter 22](#22-a-second-kernel)).
 
 The checker in Python shares no code with either, and one method with both: of two definitions the higher one is
 unfolded first, and two calls of one definition are compared by their arguments before that. For the rest it goes its
@@ -2531,9 +2531,11 @@ fail if the table is kept.
 place. So [`compare_kernels.py`](../scripts/proof/compare_kernels.py) asks both the same questions, made at random, and
 stops at the first that they answer differently. Half of them are declarations with something changed. The others are
 pairs of terms with free variables: is `(F (fun (v) (fst (f v) n)))` equal to `(F f)`? A third of the pairs are equal by
-the way they were made, so that a no is wrong even if both say it. @@RUNS@@ The one difference was the cast above, and
-there the program does not take our word for it. It asks the checker in Python, which must refuse the thing by the rule
-of the first kernel and accept it by the rule of the second.
+the way they were made, so that a no is wrong even if both say it. On 24 December 2026 it asked about 113,035
+declarations and 50,000 equations. Both kernels accepted 58,646 of the declarations and refused 54,312. Both believed
+33,179 of the equations, and neither believed 16,251. What is left, 77 declarations and 570 equations, only the second
+kernel believes, because of the cast in the table above. There the program does not take our word for it. It asks the
+checker in Python, which must refuse the thing by the rule of the first kernel and accept it by the rule of the second.
 
 Would it notice a mistake? [`mutate.py`](../scripts/proof/mutate.py) `--second` plants them in `compute.scm`, as it does
 in the first kernel. @@MUTANTS@@
@@ -2547,7 +2549,8 @@ Lean, and six say in their [descriptions](https://github.com/leanprover/lean-ker
 they work by normalization by evaluation. A [tutorial by David Christiansen](https://davidchristiansen.dk/tutorials/nbe/)
 starts with an evaluator like the one above, in Racket, and goes on to a small language with types that mention values.
 
-**To try it,** put the second kernel in the place of the first. Everything in this document runs on it.
+**To try it,** put the second kernel in the place of the first. Every example in this document prints the same on it, and
+`check_document.py --hosts` checks that.
 
 ```bash
 python3 scripts/proof/second/assemble.py /tmp/second
