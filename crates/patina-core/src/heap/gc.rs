@@ -2141,6 +2141,11 @@ impl MajorGc {
     /// Judge what the collection just run freed of the `held` bytes there
     /// were: L as it stood, and what was charged since. `paced`: the byte
     /// trigger brought it.
+    ///
+    /// Out of line, as [`Self::settle`] is: inlined, the two moved code that
+    /// no collection runs, and the tree-walker ran 0.09% more instructions
+    /// (2026-12-24).
+    #[inline(never)]
     fn judge_yield(&mut self, held: usize, paced: bool) {
         self.boost.before = self.boost.now;
         self.boost.held = held;
@@ -2150,6 +2155,7 @@ impl MajorGc {
 
     /// Take the L the backend's finish settled, and judge the collection
     /// again by it.
+    #[inline(never)]
     fn settle(&mut self, live: usize) {
         self.live_bytes_after_last = live;
         self.boost.judge(live);
