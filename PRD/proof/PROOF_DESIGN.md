@@ -1419,7 +1419,9 @@ which disappears together with the first.)
 tactic fails, everything it did is undone.
 
 **What `cases` knows about equations.** Lean's `cases h` also understands `h : (= a 0)`: a is a variable, so it can
-become 0 everywhere. This library does that too, with the variable on either side. But with `(= 0 1)`, or a proof of
+become 0 everywhere. This library does that too, with the variable on either side, unless the other side contains the
+variable. Neither does Lean take `(= a (f a))` apart, since a would still be there afterwards. (It does so with `(= a a)`
+and `(= a (+ a 0))`, where nothing is left to replace. Here these are refused as well.) But with `(= 0 1)`, or a proof of
 `(Even 3)`, Lean goes on. It compares 0 with 1, sees that no constructor could have made such a proof, and the goal is
 gone. Here `cases` refuses, because all it could do is to forget what h says, and that would leave a goal that is harder
 than before. ([Chapter 7](#7-inductive-types-and-recursors) shows by hand what Lean does in this case: a function that
@@ -1559,7 +1561,10 @@ These theorems are also a test: if the translation had got something wrong, they
 function of two arguments called itself with `(Nat.succ m)` in the place of m, and because it answered another function,
 the call had a third argument. Our front end only looked for changed arguments in calls with two, and made a function
 that keeps m as it is. The kernel accepted it, since nothing is wrong with that function, except that nobody had written
-it. The equation did not hold, and so the mistake was found. Lean makes such theorems too, with names of the same form.
+it. The equation did not hold, and so the mistake was found. A second one was about a clause that mentions the variable
+which is matched, such as `((succ k) (+ n (tri k)))`: there n is `(succ k)`, but the function kept adding the n of the
+first call, and `(tri 4)` was 16 in place of 10. Now the equations are tried before anything is declared. Lean makes such
+theorems too, with names of the same form.
 
 **What Lean does when the argument is not the next smaller part.** Consider halving, where `half (n+2)` calls `half n`,
 or Euclid's algorithm. Lean has more ways. These are the usual ones, and the first is how it translates `double` as

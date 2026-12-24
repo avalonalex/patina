@@ -100,11 +100,13 @@
 (define-tactic (sorry) (run-tactic '(exact sorry)))
 
 (define (elab-now x expected)
-  (let* ((g (goal))
-         (t (if expected
-                (elaborate-in x (goal-context g) expected)
-                (elab x (goal-context g) #f))))
-    (let ((outer goals)) (run-deferred!) (set! goals outer))
+  (let* ((g (goal)) (outer goals)
+         (t (with-own-blocks
+             (lambda ()
+               (if expected
+                   (elaborate-in x (goal-context g) expected)
+                   (elab x (goal-context g) #f))))))
+    (set! goals outer)
     (settle-levels!)
     (resolve t)))
 
@@ -231,8 +233,14 @@
 ;; The term to take apart, put so that nothing is forgotten about it.
 (define (subject t)
   (let-values (((type d) (inductive-type-of t)))
-    (let ((indices (list-tail (term-args type) (inductive-nparams (declaration-data d)))))
-      (cond ((and (equation? type) (not (variable? (car indices))) (variable? (cadr (term-args type))))
+    (let* ((n (inductive-nparams (declaration-data d)))
+           (parameters (list-head (term-args type) n)) (indices (list-tail (term-args type) n)))
+      (define (circular? xs ts)         ; is one of the variables xs in one of the terms ts?
+        (any (lambda (x) (and (variable? x) (any (lambda (t) (mentions-var? t x)) ts))) xs))
+      (cond ((or (circular? indices parameters)
+                 (and (equation? type) (not (variable? (car indices))) (circular? (cdr parameters) indices)))
+             (proof-error "a variable cannot be replaced by something that contains it:" (show-term type)))
+            ((and (equation? type) (not (variable? (car indices))) (variable? (cadr (term-args type))))
              ;; x = 5 says what x is as well as 5 = x does
              (apply-term (mk-const 'Eq.symm (const-levels (term-head type)))
                          (append (term-args type) (list t))))

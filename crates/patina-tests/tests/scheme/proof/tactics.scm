@@ -133,6 +133,11 @@
 ;; Lean would compare 0 and 1 here.  This library refuses rather than forget what h says.
 (refused (-> (= 0 1) False) ((intro h) (cases h))
          "this says more than a new goal could keep, since a part of its type is not a variable: (= 0 1)")
+;; Here the goal would still mention a, which is gone.
+(refused (forall ((a : Nat)) (-> (= a (f a)) (= a 0))) ((intro a h) (cases h))
+         "a variable cannot be replaced by something that contains it: (= a (f a))")
+(refused (forall ((a : Nat)) (-> (= (f a) a) (= a 0))) ((intro a h) (cases h))
+         "a variable cannot be replaced by something that contains it: (= (f a) a)")
 (refused (forall ((n : Nat)) (= n n)) ((intro n) (cases n (zero (rfl)))) "no clause for Nat.succ")
 (refused (forall ((n : Nat)) (= n n)) ((intro n) (cases n (zero (skip)) ((succ k) (rfl))))
          "unsolved goals ⊢ (= 0 0)")
@@ -186,6 +191,11 @@
 (leaves (and (= 1 1) p) ((constructor) (all_goals (try (rfl)))) "⊢ p")
 (leaves (-> p p) ((begin (intro h) (skip))) "h : p" "⊢ p")
 (proves (and p p) (constructor) (first (rfl) (begin (sorry) (sorry))))
+;; What a `by` proves can depend on what the one before it makes.
+(test-equal "two blocks in one term" 'ok
+  (example (exists ((n : Nat)) (= n 3)) (Exists.intro (by (exact 3)) (by (rfl)))))
+(proves (-> p (exists ((n : Nat)) (and p (= n 3))))
+        (intro h) (refine (Exists.intro (by (exact 3)) (And.intro (by (first (rfl) (exact h))) (by (rfl))))))
 ;; A step that fails deep inside takes everything back, also the goals of a `by` in a term.
 (leaves (and True p) ((constructor) (try (exact (by (have (x : True) True.intro) (exact False))))) "⊢ True" "⊢ p")
 (leaves (and True p) ((constructor) (try (simp only (the (= 1 2) (by (rfl)))))) "⊢ True" "⊢ p")

@@ -36,17 +36,20 @@
                  (cons (car args) (loop (binder-body type) (cdr args)))))
             (else args)))))
 
-;; A name for a bound variable: none that is in use around it, and not that of
-;; a constant inside.  What is printed must not read as something else.
+;; A name for a bound variable: none that is in use around it, not that of a
+;; constant or a free variable inside, and none that means something by itself.
+;; What is printed must not read as something else.
 (define (new-name name scope body)
-  (let ((name (if (eq? name '_) 'x name)))
+  (let ((name (cond ((eq? name '_) 'x) ((numeral-name? name) (symbol-append 'x name)) (else name))))
     (let loop ((n name) (i 1))
-      (if (or (memq n scope) (memq n '(Prop Type)) (mentions-constant? body n))
+      (if (or (memq n scope) (taken? n) (mentions-name? body n))
           (loop (string->symbol (string-append (symbol->string name) (number->string i))) (+ i 1))
           n))))
-(define (mentions-constant? t name)
+(define (symbol-append a b) (string->symbol (string-append (symbol->string a) (symbol->string b))))
+(define (mentions-name? t name)
   (let walk ((t t))
     (cond ((const? t) (eq? (const-name t) name))
+          ((fvar? t) (eq? (fvar-name t) name))
           ((app? t) (or (walk (app-fn t)) (walk (app-arg t))))
           ((or (lam? t) (pi? t)) (or (walk (binder-type t)) (walk (binder-body t))))
           ((let? t) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
