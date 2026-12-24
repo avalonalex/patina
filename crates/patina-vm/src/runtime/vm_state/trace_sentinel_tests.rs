@@ -216,6 +216,7 @@ fn prompt(tag: TaggedValue, handler: TaggedValue) -> PromptFrame {
         dst: 0,
         dynamic_wind_depth: 0,
         exception_handler_depth: 0,
+        handlers_below: 0,
     }
 }
 
@@ -320,6 +321,7 @@ fn every_vm_state_root_is_traced() {
         abort_handler_codes: std::array::from_fn(|i| Some(aborts[i])),
         invoke_step_code: Some(stubs[3]),
         raise_step_code: Some(stubs[4]),
+        raised_past_prompt: false,
         force_code: Some(stubs[5]),
         resume_codes: std::array::from_fn(|i| Some(resume[i])),
         parameter_set: None,

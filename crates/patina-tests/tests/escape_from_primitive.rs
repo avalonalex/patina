@@ -637,6 +637,10 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
 /// destination.
 ///
 /// The tree-walker abandons the form (#972's table) and is not asked.
+///
+/// At the depth another call of the primitive waits at, the return is not
+/// refused yet but taken for that call's answer (#1066). The last two programs
+/// hold what that must leave alone: the handlers and prompts of the first call.
 #[test]
 fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
     const PRELUDE: &str = "(import (scheme base) \
@@ -744,6 +748,59 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
             )),
             expected,
             "{call}"
+        );
+    }
+
+    // The callback of a second call, at the depth of the first, invokes the
+    // continuation the first call's callback captured in its tail. Both lists
+    // have one element, so the answer the second call takes is the one the
+    // first would have, and the first call's caller goes on. The loop the
+    // value reaches had counted the second call's handlers and prompts, and
+    // must not close by them (#1200's sweep did, until it told the two apart):
+    // it took a handler still in force, and left a prompt that was over.
+    for (program, expected) in [
+        (
+            "(let ((k #f) (used #f)) \
+               (define (body) \
+                 (prim-member 0 '(1) \
+                   (lambda (a b) \
+                     (cond ((not k) (call/cc (lambda (c) (set! k c) #f))) \
+                           (used #f) \
+                           (else (set! used #t) (k #f))))) \
+                 (note (raise-continuable 'after))) \
+               (with-exception-handler (lambda (e) 'around) \
+                 (lambda () \
+                   (with-exception-handler (lambda (e) 'first) body) \
+                   (body) \
+                   (reverse log))))",
+            "(first first around)",
+        ),
+        (
+            "(let ((k #f) (used #f) (t (make-continuation-prompt-tag 't))) \
+               (define (in-prompt thunk name) \
+                 (call-with-continuation-prompt thunk t (lambda (v) (list name v)))) \
+               (define (body) \
+                 (prim-member 0 '(1) \
+                   (lambda (a b) \
+                     (cond ((not k) \
+                            (in-prompt (lambda () (call/cc (lambda (c) (set! k c) #f))) \
+                                       'finished)) \
+                           (else (set! used #t) (k #f))))) \
+                 (if used (abort-current-continuation t 'after))) \
+               (in-prompt (lambda () (body) (in-prompt body 'second) 'not-aborted) \
+                          'around))",
+            "(around after)",
+        ),
+    ] {
+        let rust = format!("{PRELUDE} {program}");
+        assert_eq!(common::eval_program_vm(&rust), expected, "{program}");
+        // The right answer: over the Scheme `member`, the first call goes on.
+        let scheme = rust.replace("(patina internal lists)", "(scheme base)");
+        assert_eq!(common::eval_program_vm(&scheme), expected, "{program}");
+        assert_eq!(
+            common::eval_program_tree_walker(&scheme),
+            expected,
+            "{program}"
         );
     }
 }
