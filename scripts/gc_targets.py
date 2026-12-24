@@ -20,7 +20,9 @@ rounds, and a base that is the basis):
 - instructions per op: a probe fails when the 95% interval of its per-op
   ratio, branch over the mean of its round's two base runs, lies wholly
   above the limit (1.02); the probes' geomean, taken per round, fails when
-  its interval lies wholly above 1.01;
+  its interval lies wholly above 1.01. A probe whose per-op figure is not
+  positive, a twin that costs as much as it does, has no ratio: it fails,
+  is left out of the geomean, and the others are judged (#1213);
 - charged bytes per op, from `bytes-allocated` read with no collection
   forced: identical in every run and never above the basis, to the
   targets' resolution (0.1 B): a probe's charge moves by tens of bytes
@@ -285,11 +287,12 @@ def per_op(rows, ops):
 def round_ratios(figures, probe, metric, order, dropped=None):
     """Per round: branch over the mean of the round's base runs.
 
-    A non-positive per-op figure means the probe measured nothing, and
-    fails the run, for a gated metric. For a metric only reported, where
-    `dropped` is a list, it is noise on a short probe (poll-callcc's cycles
-    per op are tens, #969): that round is left out of the metric's ratios
-    and its number appended to `dropped`, for the report to say."""
+    A non-positive per-op figure means the probe measured nothing: for a
+    gated metric it raises, and `summarize` fails that probe. For a metric
+    only reported, where `dropped` is a list, it is noise on a short probe
+    (poll-callcc's cycles per op are tens, #969): that round is left out of
+    the metric's ratios and its number appended to `dropped`, for the
+    report to say."""
     rounds = {}
     for (name, round_number, side, _), f in figures.items():
         if name == probe and f.get(metric) is not None:
@@ -356,9 +359,13 @@ def summarize(rows, table, order):
                                            if n == name and s == side and f['footprint']]
         entry['footprint_modes'] = modes(entry.get(f'{measured}_footprints', []))
         if 'base' in order:
-            instructions = round_ratios(figures, name, 'instructions', order)
-            ratios_by_probe[name] = instructions
-            entry['instructions_ratio'] = interval(instructions)
+            # A probe with no ratio fails alone: the others were measured too.
+            try:
+                ratios_by_probe[name] = round_ratios(figures, name, 'instructions', order)
+                entry['instructions_ratio'] = interval(ratios_by_probe[name])
+            except TargetsError as error:
+                entry['instructions_ratio'] = None
+                entry['instructions_note'] = str(error)
             dropped = []
             entry['cycles_ratio'] = interval(round_ratios(figures, name, 'cycles', order, dropped))
             entry['cycles_dropped_rounds'] = dropped
@@ -400,7 +407,8 @@ def judge(summary, geomean, retention, table, gates):
 
     for entry in summary:
         name = entry['probe']
-        verdicts = {'instructions': ratio_verdict(entry.get('instructions_ratio'), limits['instructions'])}
+        verdicts = {'instructions': 'FAIL' if entry.get('instructions_note')
+                    else ratio_verdict(entry.get('instructions_ratio'), limits['instructions'])}
         stored = basis[name]
         span = entry.get('branch_bytes_per_op_range')
         resolution = table['resolution']['bytes_per_op']
@@ -426,7 +434,7 @@ def judge(summary, geomean, retention, table, gates):
         entry['verdicts'] = verdicts
         for gate, verdict in verdicts.items():
             if verdict == 'FAIL':
-                failures[f'{name} {gate}'] = entry.get('bytes_note') if gate == 'bytes' else verdict
+                failures[f'{name} {gate}'] = entry.get(f'{gate}_note') or verdict
     geomean_verdict = ratio_verdict(geomean, limits['geomean'])
     if geomean_verdict == 'FAIL':
         failures['geomean instructions'] = 'FAIL'
@@ -546,8 +554,13 @@ def print_table(summary, geomean, geomean_verdict, retention, order):
                  f' | footprint {min(fps) / 2**20:.1f}-{max(fps) / 2**20:.1f} MiB '
                  f'({e["footprint_modes"]} modes) {v.get("footprint", "")}')
         print(line)
+    unmeasured = [e['probe'] for e in summary if e.get('instructions_note')]
+    for e in summary:
+        if e.get('instructions_note'):
+            print(f'FAILED {e["instructions_note"]}')
     if geomean:
-        print(f'geomean instructions per op: {pct(geomean)} {geomean_verdict}')
+        left_out = f' (without {", ".join(unmeasured)})' if unmeasured else ''
+        print(f'geomean instructions per op: {pct(geomean)} {geomean_verdict}{left_out}')
     print(f'retention ({retention["probe"]}): {retention.get(f"{measured}_live_bytes_per_kept")} live bytes per kept '
           f'capture {retention.get("verdict", "")}')
 
