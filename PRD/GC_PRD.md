@@ -552,8 +552,8 @@ around them, and initializing stores need no barrier (JEP 475's condition). The 
 events and fails only at hard limits; it never collects and never runs Scheme.
 
 **Fast paths.** In Rust, `alloc_small(bytes)` (a multiple of 16, at most 256) bumps `Mutator.ap` against `alloc_limit`
-and otherwise calls the cold `alloc_slow`; the receiver is `&mut Cx` while the heap is behind a `RefCell`, `&Cx` once
-it is not (5e.2). Constructors write **every word**, padding as fixnum 0; hole data is never zeroed, only a hole's
+and otherwise calls the cold `alloc_slow`; the receiver is `&Cx`, and was `&mut Cx` until 5e.2
+([#1057]). Constructors write **every word**, padding as fixnum 0; hole data is never zeroed, only a hole's
 metadata bytes (debug builds fill holes with `GC_POISON`). In JIT code `ap` and `limit` (`Mutator` offsets 0 and 8,
 MMTk's `BumpPointer` offsets) stay in SSA; one `add; cmp; b.hi` covers a basic block's summed allocation (OCaml's
 Comballoc); tags are applied with `add`, never `orr`; the refill is a `Leaf` helper. Only `NoAlloc` helpers keep
@@ -1077,8 +1077,8 @@ which a pattern or template names by index and a context reads through the macro
 access today [S]), and `deny` with an audited allow for `patina-repl`'s two `std::env::set_var` calls; unsafe heap
 access is confined to `patina-core`, `patina-gc`, `patina-vm`, `patina-tree-walker` and the JIT crate. `Word → Value`
 and raw slot access are `pub unsafe fn`; release-mode reservation range checks guard the trust boundaries;
-`PENDING_ESCAPE` leaves `thread_local!`. **Borrowing:** reads take `&Cx`; mutation and allocation take `&mut Cx` until
-5e, `&Cx` after; bulk reads return `&[HeapSlot<'gc>]` tied to a `&Cx` borrow; no public API returns `&BigInt`,
+`PENDING_ESCAPE` leaves `thread_local!`. **Borrowing:** reads, mutation and allocation take `&Cx` since 5e.2 ([#1057]);
+bulk reads answer a view tied to a `&Cx` borrow, which reads each slot as it is asked for; no public API returns `&BigInt`,
 `&mut Vec<char>` or `&mut [Word]` into the heap.
 
 **Crossing while the codemod converts.** Stage 3 converts the safe crates bottom-up (DESIGN E.5), so for a while a

@@ -8,8 +8,7 @@
 //! It is allocated apart (`Lane::Apart`): its consumer takes it to pieces at
 //! once, so it is nearly always dead by the next major. Nothing writes one
 //! after it is made. No reader is lent a slice of its values, as none is of
-//! a vector's elements (5d.2), but the deprecated
-//! [`Cx::get_values`](crate::Cx::get_values)'s, until 5e.
+//! a vector's elements (5d.2).
 
 use super::block_objects::{Lane, VALUES};
 use super::layouts::Values;

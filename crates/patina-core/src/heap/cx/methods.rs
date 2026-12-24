@@ -1,7 +1,7 @@
 //! The `Heap` methods the safe crates call, on a context: generated from
 //! their signatures once (#703), with `Value<'gc>` for every `TaggedValue`,
-//! and kept by hand since. A read borrows the heap for its call, an
-//! allocation or a store borrows it mutably; a word the heap answers is
+//! and kept by hand since. Each borrows the heap for its call, shared,
+//! an allocation and a store as a read does (5e.2, #1057); a word the heap answers is
 //! branded as it leaves ([`Cx::brand`]). Each is `#[inline]`, as most of the
 //! accessors it wraps are: a call from another crate is not inlined without
 //! it, and every read a safe crate made was a call (#704).
@@ -29,38 +29,38 @@ use crate::value::Value;
 impl<'gc> Cx<'gc> {
     /// [`Heap::alloc_bigint`](crate::Heap::alloc_bigint) on this context's heap.
     #[inline]
-    pub fn alloc_bigint(&mut self, n: BigInt) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_bigint(n);
+    pub fn alloc_bigint(&self, n: BigInt) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_bigint(n);
         self.brand(r)
     }
 
     /// [`Heap::alloc_bytevector`](crate::Heap::alloc_bytevector) on this context's heap.
     #[inline]
-    pub fn alloc_bytevector(&mut self, bytes: Vec<u8>) -> Value<'gc> {
+    pub fn alloc_bytevector(&self, bytes: Vec<u8>) -> Value<'gc> {
         self.alloc_bytevector_from(&bytes)
     }
 
     /// [`Self::alloc_bytevector`] of bytes a caller keeps, copied from the
     /// slice once (5d.3, #1056).
     #[inline]
-    pub fn alloc_bytevector_from(&mut self, bytes: &[u8]) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_bytevector(bytes);
+    pub fn alloc_bytevector_from(&self, bytes: &[u8]) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_bytevector(bytes);
         self.brand(r)
     }
 
     /// [`Heap::alloc_bytevector_fill`](crate::Heap::alloc_bytevector_fill) on this context's heap.
     #[inline]
-    pub fn alloc_bytevector_fill(&mut self, len: usize, fill: u8) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_bytevector_fill(len, fill);
+    pub fn alloc_bytevector_fill(&self, len: usize, fill: u8) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_bytevector_fill(len, fill);
         self.brand(r)
     }
 
     /// [`Heap::alloc_complex`](crate::Heap::alloc_complex) on this context's heap.
     #[inline]
-    pub fn alloc_complex(&mut self, real: Value<'gc>, imag: Value<'gc>) -> Value<'gc> {
+    pub fn alloc_complex(&self, real: Value<'gc>, imag: Value<'gc>) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_complex(real.tagged(), imag.tagged());
         self.brand(r)
     }
@@ -68,23 +68,23 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::alloc_environment_specifier`](crate::Heap::alloc_environment_specifier) on this context's heap.
     #[inline]
     pub fn alloc_environment_specifier(
-        &mut self,
+        &self,
         env: Rc<crate::environment::Environment>,
         mutable: bool,
     ) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_environment_specifier(env, mutable);
         self.brand(r)
     }
 
     /// [`Heap::alloc_ephemeron`](crate::Heap::alloc_ephemeron) on this context's heap.
     #[inline]
-    pub fn alloc_ephemeron(&mut self, key: Value<'gc>, datum: Value<'gc>) -> Value<'gc> {
+    pub fn alloc_ephemeron(&self, key: Value<'gc>, datum: Value<'gc>) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_ephemeron(key.tagged(), datum.tagged());
         self.brand(r)
     }
@@ -92,11 +92,11 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::alloc_identifier`](crate::Heap::alloc_identifier) on this context's heap.
     #[inline]
     pub fn alloc_identifier(
-        &mut self,
+        &self,
         name: Rc<str>,
         scopes: crate::scope::ScopeSet,
     ) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_identifier(name, scopes);
+        let r = self.heap.borrow().alloc_identifier(name, scopes);
         self.brand(r)
     }
 
@@ -104,21 +104,21 @@ impl<'gc> Cx<'gc> {
     /// Raw (`docs/README.md`, #790).
     #[inline]
     pub fn alloc_identifier_for(
-        &mut self,
+        &self,
         symbol: Value<'gc>,
         scopes: crate::scope::ScopeSet,
     ) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_identifier_for(symbol.tagged(), scopes);
         self.brand(r)
     }
 
     /// [`Heap::alloc_label_placeholder`](crate::Heap::alloc_label_placeholder) on this context's heap.
     #[inline]
-    pub fn alloc_label_placeholder(&mut self, label: usize) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_label_placeholder(label);
+    pub fn alloc_label_placeholder(&self, label: usize) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_label_placeholder(label);
         self.brand(r)
     }
 
@@ -131,13 +131,13 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::alloc_macro`](crate::Heap::alloc_macro) on this context's heap.
     #[inline]
     pub fn alloc_macro(
-        &mut self,
+        &self,
         body: Rc<crate::compiled_macro::CompiledMacro>,
         literals: Vec<Value<'gc>>,
     ) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_macro(body, literals.into_iter().map(Value::tagged).collect());
         self.brand(r)
     }
@@ -151,12 +151,12 @@ impl<'gc> Cx<'gc> {
     /// binding branded. Raw: names `Carried`.
     #[inline]
     pub fn alloc_macro_with_relinks(
-        &mut self,
+        &self,
         body: Rc<crate::compiled_macro::CompiledMacro>,
         literals: Vec<Value<'gc>>,
         relinks: Vec<crate::Carried<'gc>>,
     ) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_macro_with_relinks(
+        let r = self.heap.borrow().alloc_macro_with_relinks(
             body,
             literals.into_iter().map(Value::tagged).collect(),
             relinks
@@ -185,140 +185,140 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::alloc_pair`](crate::Heap::alloc_pair) on this context's heap.
     #[inline]
-    pub fn alloc_pair(&mut self, car: Value<'gc>, cdr: Value<'gc>) -> Value<'gc> {
+    pub fn alloc_pair(&self, car: Value<'gc>, cdr: Value<'gc>) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_pair(car.tagged(), cdr.tagged());
         self.brand(r)
     }
 
     /// [`Heap::alloc_port`](crate::Heap::alloc_port) on this context's heap.
     #[inline]
-    pub fn alloc_port(&mut self, port: Rc<crate::port::Port>) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_port(port);
+    pub fn alloc_port(&self, port: Rc<crate::port::Port>) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_port(port);
         self.brand(r)
     }
 
     /// [`Heap::alloc_prompt_tag`](crate::Heap::alloc_prompt_tag) on this context's heap.
     #[inline]
-    pub fn alloc_prompt_tag(&mut self, name: &str) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_prompt_tag(name);
+    pub fn alloc_prompt_tag(&self, name: &str) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_prompt_tag(name);
         self.brand(r)
     }
 
     /// [`Heap::alloc_rational`](crate::Heap::alloc_rational) on this context's heap.
     #[inline]
-    pub fn alloc_rational(&mut self, r: BigRational) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_rational(r);
+    pub fn alloc_rational(&self, r: BigRational) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_rational(r);
         self.brand(r)
     }
 
     /// [`Heap::alloc_real`](crate::Heap::alloc_real) on this context's heap.
     #[inline]
-    pub fn alloc_real(&mut self, f: f64) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_real(f);
+    pub fn alloc_real(&self, f: f64) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_real(f);
         self.brand(r)
     }
 
     /// [`Heap::alloc_record_type`](crate::Heap::alloc_record_type) on this context's heap.
     #[inline]
-    pub fn alloc_record_type(&mut self, name: &str, fields: &[&str]) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_record_type(name, fields);
+    pub fn alloc_record_type(&self, name: &str, fields: &[&str]) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_record_type(name, fields);
         self.brand(r)
     }
 
     /// [`Heap::alloc_source_identifier`](crate::Heap::alloc_source_identifier) on this context's heap.
     #[inline]
-    pub fn alloc_source_identifier(&mut self, name: Rc<str>) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_source_identifier(name);
+    pub fn alloc_source_identifier(&self, name: Rc<str>) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_source_identifier(name);
         self.brand(r)
     }
 
     /// [`Heap::alloc_source_identifier_for`](crate::Heap::alloc_source_identifier_for) on this context's heap.
     /// Raw (`docs/README.md`, #790).
     #[inline]
-    pub fn alloc_source_identifier_for(&mut self, symbol: Value<'gc>) -> Value<'gc> {
+    pub fn alloc_source_identifier_for(&self, symbol: Value<'gc>) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_source_identifier_for(symbol.tagged());
         self.brand(r)
     }
 
     /// [`Heap::alloc_string`](crate::Heap::alloc_string) on this context's heap.
     #[inline]
-    pub fn alloc_string(&mut self, s: String) -> Value<'gc> {
+    pub fn alloc_string(&self, s: String) -> Value<'gc> {
         self.alloc_str(&s)
     }
 
     /// [`Self::alloc_string`] of text a caller keeps, copied from it once
     /// (5d.3, #1056).
     #[inline]
-    pub fn alloc_str(&mut self, s: &str) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_str(s);
+    pub fn alloc_str(&self, s: &str) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_str(s);
         self.brand(r)
     }
 
     /// [`Heap::alloc_string_chars`](crate::Heap::alloc_string_chars) on this context's heap.
     #[inline]
-    pub fn alloc_string_chars(&mut self, chars: Vec<char>) -> Value<'gc> {
+    pub fn alloc_string_chars(&self, chars: Vec<char>) -> Value<'gc> {
         self.alloc_string_chars_from(&chars)
     }
 
     /// [`Self::alloc_string_chars`] of characters a caller keeps, copied
     /// from the slice once (5d.3, #1056).
     #[inline]
-    pub fn alloc_string_chars_from(&mut self, chars: &[char]) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_string_chars(chars);
+    pub fn alloc_string_chars_from(&self, chars: &[char]) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_string_chars(chars);
         self.brand(r)
     }
 
     /// [`Heap::alloc_string_fill`](crate::Heap::alloc_string_fill) on this context's heap.
     #[inline]
-    pub fn alloc_string_fill(&mut self, len: usize, fill: char) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_string_fill(len, fill);
+    pub fn alloc_string_fill(&self, len: usize, fill: char) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_string_fill(len, fill);
         self.brand(r)
     }
 
     /// [`Heap::alloc_values`](crate::Heap::alloc_values) on this context's heap.
     #[inline]
-    pub fn alloc_values(&mut self, values: Vec<Value<'gc>>) -> Value<'gc> {
+    pub fn alloc_values(&self, values: Vec<Value<'gc>>) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_values(values.into_iter().map(Value::tagged).collect());
         self.brand(r)
     }
 
     /// [`Heap::alloc_vector`](crate::Heap::alloc_vector) on this context's heap.
     #[inline]
-    pub fn alloc_vector(&mut self, elements: Vec<Value<'gc>>) -> Value<'gc> {
+    pub fn alloc_vector(&self, elements: Vec<Value<'gc>>) -> Value<'gc> {
         self.alloc_vector_from(&elements)
     }
 
     /// [`Self::alloc_vector`] of elements a caller keeps, copied from the
     /// slice once (5d.2, #1056).
     #[inline]
-    pub fn alloc_vector_from(&mut self, elements: &[Value<'gc>]) -> Value<'gc> {
+    pub fn alloc_vector_from(&self, elements: &[Value<'gc>]) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_vector(Value::tagged_slice(elements));
         self.brand(r)
     }
 
     /// [`Heap::alloc_vector_fill`](crate::Heap::alloc_vector_fill) on this context's heap.
     #[inline]
-    pub fn alloc_vector_fill(&mut self, len: usize, fill: Value<'gc>) -> Value<'gc> {
-        let r = self.heap.borrow_mut().alloc_vector_fill(len, fill.tagged());
+    pub fn alloc_vector_fill(&self, len: usize, fill: Value<'gc>) -> Value<'gc> {
+        let r = self.heap.borrow().alloc_vector_fill(len, fill.tagged());
         self.brand(r)
     }
 
     /// [`Heap::angle`](crate::Heap::angle) on this context's heap.
     #[inline]
-    pub fn angle(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().angle(a.tagged());
+    pub fn angle(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().angle(a.tagged());
         r.map(|w| self.brand(w))
     }
 
@@ -336,8 +336,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::bytevector_append`](crate::Heap::bytevector_append) on this context's heap.
     #[inline]
-    pub fn bytevector_append(&mut self, sources: &[Value<'gc>]) -> Option<Value<'gc>> {
-        let r = (self.heap.borrow_mut()).bytevector_append(Value::tagged_slice(sources));
+    pub fn bytevector_append(&self, sources: &[Value<'gc>]) -> Option<Value<'gc>> {
+        let r = (self.heap.borrow()).bytevector_append(Value::tagged_slice(sources));
         r.map(|v| self.brand(v))
     }
 
@@ -345,11 +345,11 @@ impl<'gc> Cx<'gc> {
     #[inline]
     #[track_caller]
     pub fn bytevector_copy(
-        &mut self,
+        &self,
         source: Value<'gc>,
         range: Range<usize>,
     ) -> Option<Value<'gc>> {
-        let r = (self.heap.borrow_mut()).bytevector_copy(source.tagged(), range);
+        let r = (self.heap.borrow()).bytevector_copy(source.tagged(), range);
         r.map(|v| self.brand(v))
     }
 
@@ -357,20 +357,20 @@ impl<'gc> Cx<'gc> {
     #[inline]
     #[track_caller]
     pub fn bytevector_copy_from(
-        &mut self,
+        &self,
         to: Value<'gc>,
         at: usize,
         from: Value<'gc>,
         range: Range<usize>,
     ) -> bool {
-        (self.heap.borrow_mut()).bytevector_copy_from(to.tagged(), at, from.tagged(), range)
+        (self.heap.borrow()).bytevector_copy_from(to.tagged(), at, from.tagged(), range)
     }
 
     /// [`Heap::bytevector_copy_into`](crate::Heap::bytevector_copy_into) on this context's heap.
     #[inline]
-    pub fn bytevector_copy_into(&mut self, tv: Value<'gc>, at: usize, src: &[u8]) -> bool {
+    pub fn bytevector_copy_into(&self, tv: Value<'gc>, at: usize, src: &[u8]) -> bool {
         self.heap
-            .borrow_mut()
+            .borrow()
             .bytevector_copy_into(tv.tagged(), at, src)
     }
 
@@ -395,9 +395,9 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::bytevector_u8_set`](crate::Heap::bytevector_u8_set) on this context's heap.
     #[inline]
-    pub fn bytevector_u8_set(&mut self, tv: Value<'gc>, index: usize, byte: u8) -> bool {
+    pub fn bytevector_u8_set(&self, tv: Value<'gc>, index: usize, byte: u8) -> bool {
         self.heap
-            .borrow_mut()
+            .borrow()
             .bytevector_u8_set(tv.tagged(), index, byte)
     }
 
@@ -446,8 +446,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::core_syntax`](crate::Heap::core_syntax) on this context's heap.
     #[inline]
-    pub fn core_syntax(&mut self, form: crate::core_syntax::CoreForm) -> Value<'gc> {
-        let r = self.heap.borrow_mut().core_syntax(form);
+    pub fn core_syntax(&self, form: crate::core_syntax::CoreForm) -> Value<'gc> {
+        let r = self.heap.borrow().core_syntax(form);
         self.brand(r)
     }
 
@@ -460,8 +460,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::defer_collection`](crate::Heap::defer_collection) on this context's heap.
     #[inline]
-    pub fn defer_collection(&mut self) {
-        self.heap.borrow_mut().defer_collection()
+    pub fn defer_collection(&self) {
+        self.heap.borrow().defer_collection()
     }
 
     /// [`Heap::deferral_high_water`](crate::Heap::deferral_high_water) on this context's heap.
@@ -472,8 +472,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::denominator`](crate::Heap::denominator) on this context's heap.
     #[inline]
-    pub fn denominator(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().denominator(a.tagged());
+    pub fn denominator(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().denominator(a.tagged());
         r.map(|w| self.brand(w))
     }
 
@@ -492,8 +492,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::gcd_many`](crate::Heap::gcd_many) on this context's heap.
     #[inline]
-    pub fn gcd_many(&mut self, args: &[Value<'gc>]) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().gcd_many(Value::tagged_slice(args));
+    pub fn gcd_many(&self, args: &[Value<'gc>]) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().gcd_many(Value::tagged_slice(args));
         r.map(|w| self.brand(w))
     }
 
@@ -528,8 +528,8 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::identifier_datum`](crate::Heap::identifier_datum) on this context's heap.
     /// Raw (`docs/README.md`, #790).
     #[inline]
-    pub fn identifier_datum(&mut self, tv: Value<'gc>) -> Option<Value<'gc>> {
-        let r = self.heap.borrow_mut().identifier_datum(tv.tagged())?;
+    pub fn identifier_datum(&self, tv: Value<'gc>) -> Option<Value<'gc>> {
+        let r = self.heap.borrow().identifier_datum(tv.tagged())?;
         Some(self.brand(r))
     }
 
@@ -605,8 +605,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::imag_part`](crate::Heap::imag_part) on this context's heap.
     #[inline]
-    pub fn imag_part(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().imag_part(a.tagged());
+    pub fn imag_part(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().imag_part(a.tagged());
         r.map(|w| self.brand(w))
     }
 
@@ -618,12 +618,12 @@ impl<'gc> Cx<'gc> {
                 located copies), and a list is located by its head identifier"
     )]
     #[inline]
-    pub fn inherit_source(&mut self, _original: Value<'gc>, _copy: Value<'gc>) {}
+    pub fn inherit_source(&self, _original: Value<'gc>, _copy: Value<'gc>) {}
 
     /// [`Heap::intern_symbol`](crate::Heap::intern_symbol) on this context's heap.
     #[inline]
-    pub fn intern_symbol(&mut self, name: &str) -> Value<'gc> {
-        let r = self.heap.borrow_mut().intern_symbol(name);
+    pub fn intern_symbol(&self, name: &str) -> Value<'gc> {
+        let r = self.heap.borrow().intern_symbol(name);
         self.brand(r)
     }
 
@@ -753,8 +753,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::default_prompt_tag`](crate::Heap::default_prompt_tag) on this context's heap.
     #[inline]
-    pub fn default_prompt_tag(&mut self) -> Value<'gc> {
-        let r = self.heap.borrow_mut().default_prompt_tag();
+    pub fn default_prompt_tag(&self) -> Value<'gc> {
+        let r = self.heap.borrow().default_prompt_tag();
         self.brand(r)
     }
 
@@ -826,17 +826,17 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::lcm_many`](crate::Heap::lcm_many) on this context's heap.
     #[inline]
-    pub fn lcm_many(&mut self, args: &[Value<'gc>]) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().lcm_many(Value::tagged_slice(args));
+    pub fn lcm_many(&self, args: &[Value<'gc>]) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().lcm_many(Value::tagged_slice(args));
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::list_append`](crate::Heap::list_append) on this context's heap.
     #[inline]
-    pub fn list_append(&mut self, first: Value<'gc>, second: Value<'gc>) -> Option<Value<'gc>> {
+    pub fn list_append(&self, first: Value<'gc>, second: Value<'gc>) -> Option<Value<'gc>> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .list_append(first.tagged(), second.tagged());
         r.map(|w| self.brand(w))
     }
@@ -856,8 +856,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::list_reverse`](crate::Heap::list_reverse) on this context's heap.
     #[inline]
-    pub fn list_reverse(&mut self, tv: Value<'gc>) -> Option<Value<'gc>> {
-        let r = self.heap.borrow_mut().list_reverse(tv.tagged());
+    pub fn list_reverse(&self, tv: Value<'gc>) -> Option<Value<'gc>> {
+        let r = self.heap.borrow().list_reverse(tv.tagged());
         r.map(|w| self.brand(w))
     }
 
@@ -877,21 +877,21 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::magnitude`](crate::Heap::magnitude) on this context's heap.
     #[inline]
-    pub fn magnitude(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().magnitude(a.tagged());
+    pub fn magnitude(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().magnitude(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::make_polar`](crate::Heap::make_polar) on this context's heap.
     #[inline]
     pub fn make_polar(
-        &mut self,
+        &self,
         magnitude: Value<'gc>,
         angle: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .make_polar(magnitude.tagged(), angle.tagged());
         r.map(|w| self.brand(w))
     }
@@ -899,13 +899,13 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::make_rectangular`](crate::Heap::make_rectangular) on this context's heap.
     #[inline]
     pub fn make_rectangular(
-        &mut self,
+        &self,
         real: Value<'gc>,
         imag: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .make_rectangular(real.tagged(), imag.tagged());
         r.map(|w| self.brand(w))
     }
@@ -924,83 +924,83 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::numerator`](crate::Heap::numerator) on this context's heap.
     #[inline]
-    pub fn numerator(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numerator(a.tagged());
+    pub fn numerator(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numerator(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_abs`](crate::Heap::numeric_abs) on this context's heap.
     #[inline]
-    pub fn numeric_abs(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_abs(a.tagged());
+    pub fn numeric_abs(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_abs(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_acos`](crate::Heap::numeric_acos) on this context's heap.
     #[inline]
-    pub fn numeric_acos(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_acos(a.tagged());
+    pub fn numeric_acos(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_acos(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_add`](crate::Heap::numeric_add) on this context's heap.
     #[inline]
     pub fn numeric_add(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_add(a.tagged(), b.tagged());
+        let r = self.heap.borrow().numeric_add(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_asin`](crate::Heap::numeric_asin) on this context's heap.
     #[inline]
-    pub fn numeric_asin(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_asin(a.tagged());
+    pub fn numeric_asin(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_asin(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_atan`](crate::Heap::numeric_atan) on this context's heap.
     #[inline]
-    pub fn numeric_atan(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_atan(a.tagged());
+    pub fn numeric_atan(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_atan(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_atan2`](crate::Heap::numeric_atan2) on this context's heap.
     #[inline]
     pub fn numeric_atan2(
-        &mut self,
+        &self,
         y: Value<'gc>,
         x: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_atan2(y.tagged(), x.tagged());
+        let r = self.heap.borrow().numeric_atan2(y.tagged(), x.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_ceiling`](crate::Heap::numeric_ceiling) on this context's heap.
     #[inline]
-    pub fn numeric_ceiling(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_ceiling(a.tagged());
+    pub fn numeric_ceiling(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_ceiling(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_cos`](crate::Heap::numeric_cos) on this context's heap.
     #[inline]
-    pub fn numeric_cos(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_cos(a.tagged());
+    pub fn numeric_cos(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_cos(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_div`](crate::Heap::numeric_div) on this context's heap.
     #[inline]
     pub fn numeric_div(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_div(a.tagged(), b.tagged());
+        let r = self.heap.borrow().numeric_div(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
@@ -1012,42 +1012,42 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::numeric_exp`](crate::Heap::numeric_exp) on this context's heap.
     #[inline]
-    pub fn numeric_exp(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_exp(a.tagged());
+    pub fn numeric_exp(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_exp(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_expt`](crate::Heap::numeric_expt) on this context's heap.
     #[inline]
     pub fn numeric_expt(
-        &mut self,
+        &self,
         base: Value<'gc>,
         power: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .numeric_expt(base.tagged(), power.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_floor`](crate::Heap::numeric_floor) on this context's heap.
     #[inline]
-    pub fn numeric_floor(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_floor(a.tagged());
+    pub fn numeric_floor(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_floor(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_floor_quotient`](crate::Heap::numeric_floor_quotient) on this context's heap.
     #[inline]
     pub fn numeric_floor_quotient(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .numeric_floor_quotient(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
@@ -1055,13 +1055,13 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::numeric_floor_remainder`](crate::Heap::numeric_floor_remainder) on this context's heap.
     #[inline]
     pub fn numeric_floor_remainder(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .numeric_floor_remainder(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
@@ -1104,21 +1104,21 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::numeric_log`](crate::Heap::numeric_log) on this context's heap.
     #[inline]
-    pub fn numeric_log(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_log(a.tagged());
+    pub fn numeric_log(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_log(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_log_base`](crate::Heap::numeric_log_base) on this context's heap.
     #[inline]
     pub fn numeric_log_base(
-        &mut self,
+        &self,
         x: Value<'gc>,
         base: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .numeric_log_base(x.tagged(), base.tagged());
         r.map(|w| self.brand(w))
     }
@@ -1132,35 +1132,35 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::numeric_max`](crate::Heap::numeric_max) on this context's heap.
     #[inline]
     pub fn numeric_max(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_max(a.tagged(), b.tagged());
+        let r = self.heap.borrow().numeric_max(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_min`](crate::Heap::numeric_min) on this context's heap.
     #[inline]
     pub fn numeric_min(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_min(a.tagged(), b.tagged());
+        let r = self.heap.borrow().numeric_min(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_modulo`](crate::Heap::numeric_modulo) on this context's heap.
     #[inline]
     pub fn numeric_modulo(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .numeric_modulo(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
@@ -1168,31 +1168,31 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::numeric_mul`](crate::Heap::numeric_mul) on this context's heap.
     #[inline]
     pub fn numeric_mul(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_mul(a.tagged(), b.tagged());
+        let r = self.heap.borrow().numeric_mul(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_neg`](crate::Heap::numeric_neg) on this context's heap.
     #[inline]
-    pub fn numeric_neg(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_neg(a.tagged());
+    pub fn numeric_neg(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_neg(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_quotient`](crate::Heap::numeric_quotient) on this context's heap.
     #[inline]
     pub fn numeric_quotient(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .numeric_quotient(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
@@ -1200,60 +1200,60 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::numeric_remainder`](crate::Heap::numeric_remainder) on this context's heap.
     #[inline]
     pub fn numeric_remainder(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .numeric_remainder(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_round`](crate::Heap::numeric_round) on this context's heap.
     #[inline]
-    pub fn numeric_round(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_round(a.tagged());
+    pub fn numeric_round(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_round(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_sin`](crate::Heap::numeric_sin) on this context's heap.
     #[inline]
-    pub fn numeric_sin(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_sin(a.tagged());
+    pub fn numeric_sin(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_sin(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_sqrt`](crate::Heap::numeric_sqrt) on this context's heap.
     #[inline]
-    pub fn numeric_sqrt(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_sqrt(a.tagged());
+    pub fn numeric_sqrt(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_sqrt(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_square`](crate::Heap::numeric_square) on this context's heap.
     #[inline]
-    pub fn numeric_square(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_square(a.tagged());
+    pub fn numeric_square(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_square(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_sub`](crate::Heap::numeric_sub) on this context's heap.
     #[inline]
     pub fn numeric_sub(
-        &mut self,
+        &self,
         a: Value<'gc>,
         b: Value<'gc>,
     ) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_sub(a.tagged(), b.tagged());
+        let r = self.heap.borrow().numeric_sub(a.tagged(), b.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::numeric_tan`](crate::Heap::numeric_tan) on this context's heap.
     #[inline]
-    pub fn numeric_tan(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_tan(a.tagged());
+    pub fn numeric_tan(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_tan(a.tagged());
         r.map(|w| self.brand(w))
     }
 
@@ -1265,8 +1265,8 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::numeric_truncate`](crate::Heap::numeric_truncate) on this context's heap.
     #[inline]
-    pub fn numeric_truncate(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().numeric_truncate(a.tagged());
+    pub fn numeric_truncate(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().numeric_truncate(a.tagged());
         r.map(|w| self.brand(w))
     }
 
@@ -1296,24 +1296,24 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::promise_update`](crate::Heap::promise_update) on this context's heap.
     #[inline]
-    pub fn promise_update(&mut self, outer: Value<'gc>, inner: Value<'gc>) {
+    pub fn promise_update(&self, outer: Value<'gc>, inner: Value<'gc>) {
         self.heap
-            .borrow_mut()
+            .borrow()
             .promise_update(outer.tagged(), inner.tagged())
     }
 
     /// [`Heap::real_part`](crate::Heap::real_part) on this context's heap.
     #[inline]
-    pub fn real_part(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().real_part(a.tagged());
+    pub fn real_part(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().real_part(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::record_source`](crate::Heap::record_source) on this context's heap.
     #[inline]
-    pub fn record_source(&mut self, value: Value<'gc>, location: SourceLocation) {
+    pub fn record_source(&self, value: Value<'gc>, location: SourceLocation) {
         self.heap
-            .borrow_mut()
+            .borrow()
             .record_source(value.tagged(), location)
     }
 
@@ -1357,8 +1357,8 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::string_append`](crate::Heap::string_append) on this context's heap.
     #[inline]
     #[track_caller]
-    pub fn string_append(&mut self, sources: &[Value<'gc>]) -> Value<'gc> {
-        let r = (self.heap.borrow_mut()).string_append(Value::tagged_slice(sources));
+    pub fn string_append(&self, sources: &[Value<'gc>]) -> Value<'gc> {
+        let r = (self.heap.borrow()).string_append(Value::tagged_slice(sources));
         self.brand(r)
     }
 
@@ -1371,8 +1371,8 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::string_copy`](crate::Heap::string_copy) on this context's heap.
     #[inline]
     #[track_caller]
-    pub fn string_copy(&mut self, source: Value<'gc>, range: Range<usize>) -> Value<'gc> {
-        let r = self.heap.borrow_mut().string_copy(source.tagged(), range);
+    pub fn string_copy(&self, source: Value<'gc>, range: Range<usize>) -> Value<'gc> {
+        let r = self.heap.borrow().string_copy(source.tagged(), range);
         self.brand(r)
     }
 
@@ -1384,9 +1384,9 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::string_set_char`](crate::Heap::string_set_char) on this context's heap.
     #[inline]
-    pub fn string_set_char(&mut self, ptr: Value<'gc>, index: usize, ch: char) {
+    pub fn string_set_char(&self, ptr: Value<'gc>, index: usize, ch: char) {
         self.heap
-            .borrow_mut()
+            .borrow()
             .string_set_char(ptr.tagged(), index, ch)
     }
 
@@ -1412,15 +1412,15 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::to_exact`](crate::Heap::to_exact) on this context's heap.
     #[inline]
-    pub fn to_exact(&mut self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
-        let r = self.heap.borrow_mut().to_exact(a.tagged());
+    pub fn to_exact(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {
+        let r = self.heap.borrow().to_exact(a.tagged());
         r.map(|w| self.brand(w))
     }
 
     /// [`Heap::to_inexact`](crate::Heap::to_inexact) on this context's heap.
     #[inline]
-    pub fn to_inexact(&mut self, a: Value<'gc>) -> Value<'gc> {
-        let r = self.heap.borrow_mut().to_inexact(a.tagged());
+    pub fn to_inexact(&self, a: Value<'gc>) -> Value<'gc> {
+        let r = self.heap.borrow().to_inexact(a.tagged());
         self.brand(r)
     }
 
@@ -1472,10 +1472,10 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::values_from`](crate::Heap::values_from) on this context's heap.
     #[inline]
-    pub fn values_from(&mut self, values: Vec<Value<'gc>>) -> Value<'gc> {
+    pub fn values_from(&self, values: Vec<Value<'gc>>) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .values_from(values.into_iter().map(Value::tagged).collect());
         self.brand(r)
     }
@@ -1483,18 +1483,18 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::vector_copy`](crate::Heap::vector_copy) on this context's heap.
     #[inline]
     #[track_caller]
-    pub fn vector_copy(&mut self, source: Value<'gc>, range: Range<usize>) -> Value<'gc> {
-        let r = self.heap.borrow_mut().vector_copy(source.tagged(), range);
+    pub fn vector_copy(&self, source: Value<'gc>, range: Range<usize>) -> Value<'gc> {
+        let r = self.heap.borrow().vector_copy(source.tagged(), range);
         self.brand(r)
     }
 
     /// [`Heap::vector_append`](crate::Heap::vector_append) on this context's heap.
     #[inline]
     #[track_caller]
-    pub fn vector_append(&mut self, sources: &[Value<'gc>]) -> Value<'gc> {
+    pub fn vector_append(&self, sources: &[Value<'gc>]) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .vector_append(Value::tagged_slice(sources));
         self.brand(r)
     }

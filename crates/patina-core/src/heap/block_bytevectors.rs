@@ -207,7 +207,7 @@ impl Heap {
     /// Returns true if successful, false if not a bytevector.
     /// Panics if index is out of bounds (caller should validate).
     #[track_caller]
-    pub fn bytevector_u8_set(&mut self, tv: TaggedValue, index: usize, byte: u8) -> bool {
+    pub fn bytevector_u8_set(&self, tv: TaggedValue, index: usize, byte: u8) -> bool {
         let Some(extent) = self.bytevector_extent(tv) else {
             return false;
         };
@@ -222,7 +222,7 @@ impl Heap {
     /// Returns true if successful, false if not a bytevector. Panics past
     /// the end, with nothing written.
     #[track_caller]
-    pub fn bytevector_copy_into(&mut self, tv: TaggedValue, at: usize, src: &[u8]) -> bool {
+    pub fn bytevector_copy_into(&self, tv: TaggedValue, at: usize, src: &[u8]) -> bool {
         let Some(extent) = self.bytevector_extent(tv) else {
             return false;
         };
@@ -240,7 +240,7 @@ impl Heap {
     /// written.
     #[track_caller]
     pub fn bytevector_copy_from(
-        &mut self,
+        &self,
         to: TaggedValue,
         at: usize,
         from: TaggedValue,

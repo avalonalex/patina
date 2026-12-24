@@ -57,7 +57,7 @@ pub trait Slot<'gc>: sealed::Sealed {
     /// the token: a slot is written through [`Cx::store`], or by the trusted
     /// crates through [`Heap::store`] and [`Heap::try_store`].
     #[doc(hidden)]
-    fn write(self, heap: &mut Heap, v: TaggedValue, token: sealed::Token) -> sealed::Written;
+    fn write(self, heap: &Heap, v: TaggedValue, token: sealed::Token) -> sealed::Written;
 }
 
 mod sealed {
@@ -150,7 +150,7 @@ fn no_such_slot(slot: &str) -> ! {
 
 impl<'gc> Slot<'gc> for PairCar<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         if !self.0.is_pair() {
             return Err("a pair's car of a non-pair");
         }
@@ -161,7 +161,7 @@ impl<'gc> Slot<'gc> for PairCar<'gc> {
 
 impl<'gc> Slot<'gc> for PairCdr<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         if !self.0.is_pair() {
             return Err("a pair's cdr of a non-pair");
         }
@@ -172,7 +172,7 @@ impl<'gc> Slot<'gc> for PairCdr<'gc> {
 
 impl<'gc> Slot<'gc> for VectorElem<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         let VectorElem(vector, index) = self;
         write_vector_elem(heap, vector, index, v, Site::VectorSet)
     }
@@ -180,7 +180,7 @@ impl<'gc> Slot<'gc> for VectorElem<'gc> {
 
 impl<'gc> Slot<'gc> for MachineVectorElem<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         let MachineVectorElem(vector, index) = self;
         write_vector_elem(heap, vector, index, v, Site::VmVectorSet)
     }
@@ -190,7 +190,7 @@ impl<'gc> Slot<'gc> for MachineVectorElem<'gc> {
 /// census at `site`.
 #[inline]
 fn write_vector_elem(
-    heap: &mut Heap,
+    heap: &Heap,
     vector: Value<'_>,
     index: usize,
     v: TaggedValue,
@@ -204,7 +204,7 @@ fn write_vector_elem(
 
 impl<'gc> Slot<'gc> for CellValue<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         if !heap.write_mutable_cell(self.0.tagged(), v) {
             return Err("a cell's value of a non-cell");
         }
@@ -214,7 +214,7 @@ impl<'gc> Slot<'gc> for CellValue<'gc> {
 
 impl<'gc> Slot<'gc> for RecordField<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         let RecordField(record, index) = self;
         heap.write_record_field(record.tagged(), index, v)
     }
@@ -222,7 +222,7 @@ impl<'gc> Slot<'gc> for RecordField<'gc> {
 
 impl<'gc> Slot<'gc> for ClosureFree<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         let ClosureFree(closure, slot) = self;
         if !heap.set_vm_closure_free_var(closure.tagged(), slot, v) {
             return Err("a closure's free variable of a non-closure, or past its last");
@@ -233,14 +233,14 @@ impl<'gc> Slot<'gc> for ClosureFree<'gc> {
 
 impl<'gc> Slot<'gc> for PromiseBox<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         write_promise(heap, self.0, v, Site::PromiseForcePrimitive)
     }
 }
 
 impl<'gc> Slot<'gc> for MachinePromiseBox<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         write_promise(heap, self.0, v, Site::PromiseForceVm)
     }
 }
@@ -283,14 +283,14 @@ pub(crate) fn write_promise_box_word(heap: &Heap, promise: TaggedValue, promise_
 
 impl<'gc> Slot<'gc> for ParamValue<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         write_parameter(heap, self.0, v, Site::ParameterInstall)
     }
 }
 
 impl<'gc> Slot<'gc> for ConvertedParamValue<'gc> {
     #[inline]
-    fn write(self, heap: &mut Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
+    fn write(self, heap: &Heap, v: TaggedValue, _: sealed::Token) -> sealed::Written {
         write_parameter(heap, self.0, v, Site::ParameterInstallConverted)
     }
 }
@@ -338,7 +338,7 @@ impl Heap {
     /// (`Value::from_tagged`): the machines' own `force` and the
     /// tree-walker's parameter call (#708). Panics as [`Cx::store`] does.
     #[inline]
-    pub fn store<'gc, S: Slot<'gc>>(&mut self, slot: S, v: Value<'gc>) {
+    pub fn store<'gc, S: Slot<'gc>>(&self, slot: S, v: Value<'gc>) {
         if let Err(slot) = slot.write(self, v.tagged(), sealed::Token(())) {
             no_such_slot(slot);
         }
@@ -349,7 +349,7 @@ impl Heap {
     /// would repeat the funnel's: the VM's inline `vector-set!` and
     /// `WriteCell` (#708).
     #[inline]
-    pub fn try_store<'gc, S: Slot<'gc>>(&mut self, slot: S, v: Value<'gc>) -> bool {
+    pub fn try_store<'gc, S: Slot<'gc>>(&self, slot: S, v: Value<'gc>) -> bool {
         slot.write(self, v.tagged(), sealed::Token(())).is_ok()
     }
 }
@@ -357,8 +357,8 @@ impl Heap {
 impl<'gc> Cx<'gc> {
     /// Write `v` into `slot`: the funnel. See the [module docs](self).
     #[inline]
-    pub fn store<S: Slot<'gc>>(&mut self, slot: S, v: Value<'gc>) {
-        let written = slot.write(&mut self.heap.borrow_mut(), v.tagged(), sealed::Token(()));
+    pub fn store<S: Slot<'gc>>(&self, slot: S, v: Value<'gc>) {
+        let written = slot.write(&self.heap.borrow(), v.tagged(), sealed::Token(()));
         if let Err(slot) = written {
             no_such_slot(slot);
         }
@@ -368,12 +368,12 @@ impl<'gc> Cx<'gc> {
     /// range entry under a barrier (C4). Panics if `vector` is no vector or
     /// the run passes its end.
     pub fn store_range(
-        &mut self,
+        &self,
         vector: Value<'gc>,
         start: usize,
         src: impl ExactSizeIterator<Item = Value<'gc>>,
     ) {
-        let mut heap = self.heap.borrow_mut();
+        let heap = self.heap.borrow();
         if !vector.is_vector() || start + src.len() > heap.vector_len(vector.tagged()) {
             no_such_slot("a vector range of a non-vector, or past its end");
         }
@@ -383,8 +383,8 @@ impl<'gc> Cx<'gc> {
     /// Write `v` into `len` of the vector `vector`'s elements from `start`:
     /// one range entry under a barrier (C4). Panics as
     /// [`Cx::store_range`] does.
-    pub fn fill_range(&mut self, vector: Value<'gc>, start: usize, len: usize, v: Value<'gc>) {
-        let mut heap = self.heap.borrow_mut();
+    pub fn fill_range(&self, vector: Value<'gc>, start: usize, len: usize, v: Value<'gc>) {
+        let heap = self.heap.borrow();
         if !vector.is_vector() || start + len > heap.vector_len(vector.tagged()) {
             no_such_slot("a vector range of a non-vector, or past its end");
         }
@@ -393,26 +393,25 @@ impl<'gc> Cx<'gc> {
 
     /// Store into a pair's car: [`Cx::store`] with [`PairCar`].
     #[inline]
-    pub fn set_car(&mut self, pair: Value<'gc>, v: Value<'gc>) {
+    pub fn set_car(&self, pair: Value<'gc>, v: Value<'gc>) {
         self.store(PairCar(pair), v);
     }
 
     /// Store into a pair's cdr: [`Cx::store`] with [`PairCdr`].
     #[inline]
-    pub fn set_cdr(&mut self, pair: Value<'gc>, v: Value<'gc>) {
+    pub fn set_cdr(&self, pair: Value<'gc>, v: Value<'gc>) {
         self.store(PairCdr(pair), v);
     }
 
     /// Store into a vector's element: [`Cx::store`] with [`VectorElem`].
     #[inline]
-    pub fn vector_set(&mut self, vector: Value<'gc>, index: usize, v: Value<'gc>) {
+    pub fn vector_set(&self, vector: Value<'gc>, index: usize, v: Value<'gc>) {
         self.store(VectorElem(vector, index), v);
     }
 
     /// A vector of `len` elements, each `fill`, to be initialized through
-    /// the [`Fresh`] it answers before anything else is done with this
-    /// context.
-    pub fn fresh_vector(&mut self, len: usize, fill: Value<'gc>) -> Fresh<'_, 'gc> {
+    /// the [`Fresh`] it answers.
+    pub fn fresh_vector(&self, len: usize, fill: Value<'gc>) -> Fresh<'_, 'gc> {
         let object = self.alloc_vector_fill(len, fill);
         Fresh { cx: self, object }
     }
@@ -420,11 +419,11 @@ impl<'gc> Cx<'gc> {
 
 /// An object just allocated and not yet seen by anyone, whose fields take
 /// initializing stores: no barrier is owed for them, since the object is
-/// young (`PRD/GC_PRD.md` §10). It holds the context's `&mut` borrow, so
-/// nothing else is done with the context, and nothing else sees the object,
-/// until [`Fresh::finish`] answers it.
+/// young (`PRD/GC_PRD.md` §10): nothing beneath a context collects, so it
+/// stays young while this is held, and nothing else sees the object until
+/// [`Fresh::finish`] answers it.
 pub struct Fresh<'m, 'gc> {
-    cx: &'m mut Cx<'gc>,
+    cx: &'m Cx<'gc>,
     object: Value<'gc>,
 }
 
@@ -434,7 +433,7 @@ impl<'gc> Fresh<'_, 'gc> {
         let object = self.object.tagged();
         self.cx
             .heap
-            .borrow_mut()
+            .borrow()
             .vector_init(object, index, v.tagged());
     }
 

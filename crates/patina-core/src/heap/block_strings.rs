@@ -20,11 +20,8 @@
 //! `heap/block_units.rs` says what is a bytevector's too: what an accessor
 //! checks, how a string is made and charged, and that none lends a slice. So
 //! a reader takes one character, an owned copy, or a [`StringChars`], on a
-//! context a [`Chars`]. The one exception is the deprecated
-//! [`Cx::get_string_chars`](crate::Cx::get_string_chars), a promised method,
-//! which keeps the heap borrowed as its slice is held, and goes at 5e. Core
-//! counts its strings as it counts its vectors, kept by a major and made
-//! since.
+//! context a [`Chars`]. Core counts its strings as it counts its vectors,
+//! kept by a major and made since.
 
 use super::block_objects::{HEADER_CODE, Lane};
 use super::block_pairs::another_kind;
@@ -196,7 +193,8 @@ impl std::fmt::Debug for StringChars<'_> {
 
 /// A string's characters on a context: what
 /// [`Cx::string_chars`](crate::Cx::string_chars) answers. It borrows the
-/// context, so nothing allocates or stores while it is held.
+/// context, and reads each character as it is asked for, as [`StringChars`]
+/// does.
 pub struct Chars<'c> {
     units: Ref<'c, [UnitSlot<u32>]>,
 }
@@ -217,25 +215,6 @@ impl<'c> Chars<'c> {
     #[inline]
     pub fn view(&self) -> StringChars<'_> {
         StringChars { units: &self.units }
-    }
-
-    /// The characters as a slice, under the same borrow of the heap: the
-    /// deprecated [`Cx::get_string_chars`](crate::Cx::get_string_chars)'s,
-    /// until stage 5e.
-    pub(super) fn into_slice(self) -> Ref<'c, [char]> {
-        if GC_CHECK {
-            // Each read, for the refusal of what is no character.
-            self.view().iter().for_each(drop);
-        }
-        Ref::map(self.units, |units| {
-            // SAFETY: a `UnitSlot<u32>` is `repr(transparent)` over a cell of
-            // a `u32`'s size and alignment, which are `char`'s, and each unit
-            // is a `char`'s bits (the module's comment). No unit is written
-            // while the slice is held: the `Ref` it is answered in holds the
-            // heap's `RefCell` borrowed, and a store takes `&mut Heap` (until
-            // stage 5e, which removes this).
-            unsafe { &*(std::ptr::from_ref(units) as *const [char]) }
-        })
     }
 
     /// How many characters there are.
@@ -438,7 +417,7 @@ impl Heap {
     /// Set character `index` of the string `ptr`. Panics past the end.
     #[inline]
     #[track_caller]
-    pub fn string_set_char(&mut self, ptr: TaggedValue, index: usize, ch: char) {
+    pub fn string_set_char(&self, ptr: TaggedValue, index: usize, ch: char) {
         let extent = self.string_extent(ptr);
         match self.unit_in(extent, index) {
             Some(unit) => unit.set(ch as u32),
@@ -450,7 +429,7 @@ impl Heap {
     /// Panics past the end, with nothing written.
     #[inline]
     #[track_caller]
-    pub(crate) fn string_fill_chars(&mut self, ptr: TaggedValue, range: Range<usize>, ch: char) {
+    pub(crate) fn string_fill_chars(&self, ptr: TaggedValue, range: Range<usize>, ch: char) {
         for unit in self.units_in(WHAT, self.string_extent(ptr), range) {
             unit.set(ch as u32);
         }
@@ -460,7 +439,7 @@ impl Heap {
     /// with nothing written.
     #[inline]
     #[track_caller]
-    pub(crate) fn string_copy_chars(&mut self, ptr: TaggedValue, at: usize, chars: &[char]) {
+    pub(crate) fn string_copy_chars(&self, ptr: TaggedValue, at: usize, chars: &[char]) {
         let range = at..at.saturating_add(chars.len());
         let units = self.units_in(WHAT, self.string_extent(ptr), range);
         for (unit, &ch) in units.iter().zip(chars) {
@@ -474,7 +453,7 @@ impl Heap {
     /// written.
     #[track_caller]
     pub(crate) fn string_copy_from(
-        &mut self,
+        &self,
         to: TaggedValue,
         at: usize,
         from: TaggedValue,
