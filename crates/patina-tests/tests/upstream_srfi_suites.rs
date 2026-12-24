@@ -558,6 +558,14 @@ const NO_SUITE: &[(&str, &str)] = &[
         "Patina's own proof checker (#1219); tests/scheme/proof/ holds its tests, which chibi and Gauche run too",
     ),
     (
+        "patina proof",
+        "Patina's own commands for the proof checker, with a prelude; tests/scheme/proof/front.scm and prelude.scm have the tests",
+    ),
+    (
+        "patina proof elab",
+        "what (patina proof) does with holes and implicit arguments; tests/scheme/proof/elaborate.scm has its tests",
+    ),
+    (
         "patina proof core",
         "the notation of (patina proof kernel), a reader and a printer; tests/scheme/proof/terms.scm covers both",
     ),

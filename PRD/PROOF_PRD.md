@@ -165,7 +165,7 @@ around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DE
 | [K3](#k3) ✓ | Quotients, axioms, and the report on them | 90 | K2 | 8 | [#1223](https://github.com/avalonalex/patina/issues/1223) |
 | [G1](#g1) ✓ | Try to break it | tests | K3 | 9 | [#1224](https://github.com/avalonalex/patina/issues/1224) |
 | [C1](#c1) ✓ | The second check, in a fresh process | 100 | K3, [D4](#d4) | 2, 9 | [#1225](https://github.com/avalonalex/patina/issues/1225) |
-| [E1](#e1) | What you may leave out: the elaborator, `match`, recursion, the commands; the prelude | 1,070 | K3 | 1, 10, 12 | [#1226](https://github.com/avalonalex/patina/issues/1226) |
+| [E1](#e1) ✓ | What you may leave out: the elaborator, `match`, recursion, the commands; the prelude | 1,070 | K3 | 1, 10, 12 | [#1226](https://github.com/avalonalex/patina/issues/1226) |
 | [T1](#t1) | Tactics | 370 | E1 | 11, 13 | [#1227](https://github.com/avalonalex/patina/issues/1227) |
 | [X1](#x1) | From a definition to Scheme code | 200 | E1, T1 | 14 | [#1228](https://github.com/avalonalex/patina/issues/1228) |
 | [L1](#l1) | The ladder; the course moves to `docs/` | tests | T1, X1, G1, C1 | 15, 16, 18 | [#1229](https://github.com/avalonalex/patina/issues/1229) |
@@ -215,6 +215,7 @@ has in another form.
 
 <a id="e1"></a>**E1. What you may leave out.** Proofs that one would want to write: implicit arguments, `match`,
 recursion, the commands, and a prelude. None of it has to be right, because the kernel checks what comes out.
+**Done:** `(patina proof)` and `(patina proof elab)`. Every chapter of the course but the three with tactics runs on them.
 
 <a id="t1"></a>**T1. Tactics.** The part of Lean that people see. A tactic is a Scheme procedure, so a user can write
 one.

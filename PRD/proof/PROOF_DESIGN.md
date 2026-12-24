@@ -1547,8 +1547,11 @@ theorem double.eq_2 : (forall ((k : Nat))
   := (fun ((k : Nat)) Eq.refl)
 ```
 
-These theorems are also a test: if the translation had got something wrong, they would not hold. Lean makes such
-theorems too, with names of the same form.
+These theorems are also a test: if the translation had got something wrong, they would not hold. That happened. A
+function of two arguments called itself with `(Nat.succ m)` in the place of m, and because it answered another function,
+the call had a third argument. Our front end only looked for changed arguments in calls with two, and made a function
+that keeps m as it is. The kernel accepted it, since nothing is wrong with that function, except that nobody had written
+it. The equation did not hold, and so the mistake was found. Lean makes such theorems too, with names of the same form.
 
 **What Lean does when the argument is not the next smaller part.** Consider halving, where `half (n+2)` calls `half n`,
 or Euclid's algorithm. Lean has more ways. These are the usual ones, and the first is how it translates `double` as
@@ -1993,7 +1996,8 @@ parentheses around several tactics.)
 | add | `add-axiom!` `add-definition!` `add-theorem!` `add-inductive!` `add-quotient!` |
 | look | `environment-ref` `environment-declarations`, and the parts of a declaration |
 
-The third group is the only way into an environment.
+The third group is the only way into an environment. Of the second, only `infer` finds out whether a term has a type.
+The others take that for granted, so what they say about a term without one means nothing.
 
 **The file format.** The first line is `(patina-proof 1)`, the version of the format. Then one declaration is one datum,
 with every term complete:
@@ -2016,8 +2020,8 @@ with every term complete:
 `(var 0)` is the variable of the nearest binder, and the names are there for the reader only. Two things are not written
 down: the recursors, since the kernel makes them itself, and which arguments are implicit, since that matters to the
 front end alone. A declaration of more than 100,000 parts, or one nested more than 5,000 deep, is refused by the writer
-as well as by the reader. (`set-parts-limit!` allows more parts.) Such a file could be a trap: with datum labels a line of forty characters describes a term
-without end.
+as well as by the reader. (`set-parts-limit!` allows more parts.) Such a file could be a trap: with datum labels a line
+of forty characters describes a term without end.
 
 ## 19. What it asks of Patina
 
