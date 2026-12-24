@@ -149,5 +149,11 @@
   ["value-of", "(if (> (term-range t) 0) (refuse \"loose bound variable\" t))", "#t"],
   ["value-of", "(> (term-range t) 0)", "#f"],
   ["value-of", "(> (term-range t) 0)", "(> 0 (term-range t))"],
-  ["value-of", "0", "1"]]}
+  ["value-of", "0", "1"]]},
+{"why": "Asked of a term that is no call.  Its parts are a name and levels, or the type, the value and the body of a `let`.  They would have to be the function and the argument of what comes out, and the type of a variable is never a function.",
+ "mistakes": [
+  ["same-spine?", "(app? t)", "#t"],
+  ["same-spine?", "(app? u)", "#t"],
+  ["same-spine?", "(app? t)", "t"],
+  ["same-spine?", "(app? u)", "u"]]}
 ]

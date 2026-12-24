@@ -1158,7 +1158,7 @@ of them was to forget the search for free variables in the proof of a theorem. T
 and with it `False` is proved by a variable that nobody introduced. The guard had been there from the start. But if
 somebody had taken it out, no test would have told us.
 
-Now the script makes 3,980 mistakes, and no test notices 206 of them. We have read these one by one, and
+Now the script makes 3,980 mistakes, and no test notices 203 of them. We have read these one by one, and
 [`harmless.json`](../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the
 point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could
 be found, because they did harm: with one, the kernel compared two large types without counting its steps, and might
@@ -2202,7 +2202,7 @@ source runs 70 to 130 times as fast. So it would make a good benchmark for a [JI
 | `scripts/proof/which_rules.py` | the table in [chapter 16](#16-the-ladder) | 3 s |
 | `scripts/proof/mutate.py --all` | every simple mistake in the kernel | 15 min |
 | `scripts/proof/compare_kernels.py` | 50,000 changed declarations and 50,000 random equations, put to both kernels | 2 min |
-| `scripts/proof/mutate.py --all --second` | every simple mistake in the second kernel | @@MUTTIME@@ |
+| `scripts/proof/mutate.py --all --second` | every simple mistake in the second kernel | 10 min |
 
 **What somebody who changes it should know.**
 
@@ -2547,9 +2547,9 @@ first argument. With a third, sixty small functions that each call the last one 
 The kernel had none of these mistakes, but if it had, nobody would have told us. The tests were written for the first
 kernel, and there the same slip, the type in the place of the variable, makes more than a hundred of them fail. A second
 kernel can go wrong in ways of its own. Random questions did not help with this one, for they are well-typed terms, and
-the mistake lets in what is not. So the tests got more rows. Now @@LEFT@@ of @@ALL@@ mistakes are left, and
+the mistake lets in what is not. So the tests got more rows. Now 127 of 1,545 are left, and
 [`harmless.json`](../scripts/proof/second/harmless.json) says why each does no harm. The random questions have their use
-as well: @@RANDOM@@ mistakes were noticed by nothing else.
+as well: twelve mistakes were noticed by nothing else.
 
 What the two share is not tested by this: how levels are compared, how recursors are made, and what is checked at the
 door. The checker in Python shares nothing with either, and there is Lean's own kernel ([chapter
