@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Date | 2026-12-23, repository `main` at `a8469135`. Line numbers quoted from other files are that revision's |
-| Status | **Proposed.** Every decision in [§2](#2-owner-decisions) is open. What exists is throwaway prototypes of the interpreter changes. No Cranelift code has been compiled: its packages may be fetched only after decision [D4](#d4) |
-| When | After stage 5 of the garbage-collector redesign ([#647]). Two parts can come earlier: a one-week probe of Cranelift, [J1](#j1), and the bug fixes in the first interpreter stage, [V1](#v1) |
+| Status | **Waiting for the GC work** (owner, 2026-12-24). That settles [D9](#d9) and [D10](#d10); the other eight decisions in [§2](#2-owner-decisions) are open. What exists is throwaway prototypes of the interpreter changes. No Cranelift code has been compiled: its packages may be fetched only after decision [D4](#d4) |
+| When | After stage 5 of the garbage-collector redesign ([#647]), the one-week probe of Cranelift, [J1](#j1), included. Only the two bug fixes in the first interpreter stage, [V1](#v1), went ahead ([#1215]) |
 | Takes over from | [`VM_OPTIMIZATION_ROADMAP.md`](VM_OPTIMIZATION_ROADMAP.md): its §10 (JIT) and §2 (flat encoding), and the parts of §4 and §5 that [V2](#v2) names |
 | Builds on | [`GC_PRD.md`](GC_PRD.md) §11.2, §13, §14 and stage 6, the collector's contract with compiled code. [§7](#7-fit-with-the-gc-plan) says what this plan uses, what it leaves out and what it asks to change |
 | Research record | [`PRD/study/jit/`](study/jit/README.md): measurements, prototypes, nine records on prior art and on Patina, four checks of their claims, and three competing designs with two reviews |
@@ -53,9 +53,9 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | How would the JIT work? | The interpreter counts how often each procedure is entered. A hot one is cut into pieces that end at calls, and Cranelift turns each piece, bytecode by bytecode, into machine code. That code works on the VM's own frames and jumps from procedure to procedure, so the native stack does not grow. It tests everything it relies on; when a test fails, it hands over to the interpreter at that bytecode | [§5](#5-design-of-the-compiled-tier) |
 | Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
-| When can it start? | The probe [J1](#j1) once [D2](#d2) is decided and its download approved. The interpreter's stages after GC stage 5, if [D9](#d9) and [D10](#d10) are decided as recommended, and the trial after them | [§9](#9-stages) |
+| When can it start? | After GC stage 5, as the owner decided on 2026-12-24: the interpreter's stages, and the probe [J1](#j1) once [D2](#d2) is decided and its download approved. The trial comes after them | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide now? | For the probe: the first half of [D4](#d4), the download, and [D2](#d2), the mark it is judged by. Before GC 5e.4 starts: [D9](#d9) and [D10](#d10). The rest can wait for the stages that need it | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | Nothing now. Before GC 5f closes: [D6](#d6), and Q1 on [#1058], because the probe will not have answered for K6 by then. When stage 5 is done, for the probe: the first half of [D4](#d4), the download, and [D2](#d2), the mark it is judged by. The rest can wait for the stages that need it | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -95,7 +95,8 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 ## 2. Owner decisions
 
 **How to decide.** Write "Decided YYYY-MM-DD" and the option chosen in place of the recommendation. A decision still
-proposed when the stage that needs it starts blocks that stage's issue. All ten are **proposed**.
+proposed when the stage that needs it starts blocks that stage's issue. [D9](#d9) and [D10](#d10) are decided; the
+other eight are **proposed**.
 
 | # | Question | Recommended | Needed by |
 |---|---|---|---|
@@ -107,8 +108,8 @@ proposed when the stage that needs it starts blocks that stage's issue. All ten 
 | [D6](#d6) | What becomes of GC stage 6? | The probe and the trial replace it, and freeze nothing | GC 5f's closing |
 | [D7](#d7) | May the tier ship for arm64 alone? | No. The trial must pass on x86-64 Linux too | [J2](#j2) |
 | [D8](#d8) | Is the JIT on by default? | In the `patina` command, after 30 clean nights | [J4](#j4) |
-| [D9](#d9) | Does the GC plan wait for [V2](#v2)? | No: [V2](#v2) follows GC stage 5 | GC 5e.4 |
-| [D10](#d10) | When may [V1](#v1)'s speed-ups merge? | After GC stage 5's exit, unless that is still over a month away once 5e.3 has landed | GC 5e.4 |
+| [D9](#d9) | Does the GC plan wait for [V2](#v2)? | **Decided 2026-12-24:** no, [V2](#v2) follows GC stage 5 | GC 5e.4 |
+| [D10](#d10) | When may [V1](#v1)'s speed-ups merge? | **Decided 2026-12-24:** after GC stage 5's exit | GC 5e.4 |
 
 <a id="d1"></a>**D1. What comes first?**
 
@@ -218,8 +219,8 @@ it in a register that a procedure's map names. Today they pass over it.
   it.
 
 **Recommended: (b).** Stage 6 was also to settle three of the GC plan's kill criteria. The probe answers what K6 still
-asks, before 5f closes. K11 and the first half of K7 concern compiled code only, so they lapse if there is none. If
-[D4](#d4) refuses the download, Q1 on [#1058] must be answered before 5f closes.
+asks, but only once stage 5 is over ([D9](#d9)), so Q1 on [#1058] must be answered before 5f closes. K11 and the first
+half of K7 concern compiled code only, so they lapse if there is none.
 
 <a id="d7"></a>**D7. May the tier ship for arm64 alone?** GitHub's hosted x86-64 machines cannot count cycles or
 instructions, only time.
@@ -260,12 +261,13 @@ pull requests lower the ones they move, and GC stage 5e.4 measures all of them a
 - **(c) Both at once, in two sessions.** *For:* nobody waits. *Against:* [V2](#v2) and GC 5f.2 edit the same compiler
   pass.
 
-**Recommended: (b).** The GC work is under way, and nothing here is urgent.
+**Decided 2026-12-24: (b).** The owner's decision was wider than the question: this whole track waits until the GC work
+is done. That is read here as the end of GC stage 5.
 
 <a id="d10"></a>**D10. When may [V1](#v1)'s speed-ups merge?** They are one attribute and two functions. The GC plan's
 criterion K9 asks stage 5 to end at least 5% faster than the build of stage 4's end, built again (ruling of 2026-11-28,
 decision 25 on [#782]). Each sub-stage's own check reads against the same build. The attribute alone would pass that,
-whatever the new heap did. The rest of [V1](#v1), two bug fixes and a benchmark set, waits for nothing.
+whatever the new heap did. The rest of [V1](#v1), two bug fixes and a benchmark set, does not touch those readings.
 
 - **(a) After stage 5's exit.** *For:* the ruling stands, and the GC work is left alone. *Against:* the cheapest gain of
   this plan waits: 27–40 weeks by the GC plan's estimate, about two at the pace of its stages 5a–5c [I].
@@ -275,8 +277,8 @@ whatever the new heap did. The rest of [V1](#v1), two bug fixes and a benchmark 
   ruling too, and it makes the test easier: they take a quarter off both times, so a saving of about 4% of the old time
   would read as 5% [I].
 
-**Recommended: (a) while the GC work keeps its pace.** If stage 5's exit is still over a month away when 5e.3 has
-landed, then (b).
+**Decided 2026-12-24: (a),** by the same decision, and without a date after which (b) would apply. The benchmark set
+waits too. Only the two bug fixes went ahead ([#1215]).
 
 ## 3. What there is to win
 
@@ -810,7 +812,7 @@ while a fragment waits below it. Here no fragment ever waits.
 
 | | Question | First answer, from the C model [P] | Who settles it |
 |---|---|---|---|
-| K6 | Do self-tagged floats make compiled float code at least 1.3 times as fast? | 3.3–6.1 times, but only if the compiler carries the decoded number; 0.6–1.1 times otherwise | [J1](#j1), with Cranelift, before 5f.6 gives its verdict, on the form that carries the decoded number. Without a probe this clause stays unread, and the owner answers Q1 on [#1058]: close 5f on K6's other four clauses, or keep the new floats switched off |
+| K6 | Do self-tagged floats make compiled float code at least 1.3 times as fast? | 3.3–6.1 times, but only if the compiler carries the decoded number; 0.6–1.1 times otherwise | [J1](#j1), with Cranelift, on the form that carries the decoded number. The probe waits for stage 5's end, so 5f.6 gives its verdict with this clause unread, and the owner answers Q1 on [#1058]: close 5f on K6's other four clauses, or keep the new floats switched off |
 | K7 | Does a call through two loads cost over 3% more than through one? | No measurable cost | [J1](#j1), on `fib` and `tak`. Only compiled code asks |
 | K11 | Are fragments over 8% slower than native calls and returns? | No: 5.4 against 5.5 cycles in `fib`, 5.6 against 6.0 in `tak` | [J1](#j1), on `fib` and `tak`. The kernel of 64 return places is reported, not judged: in the model a jump already costs it 41% more than a native return. Only compiled code asks |
 
@@ -829,12 +831,12 @@ while a fragment waits below it. Here no fragment ever waits.
 
 | This plan | Waits for | Because | Does not wait for |
 |---|---|---|---|
-| [V1](#v1) | [D10](#d10), for its attribute and two functions | They move every later reading, criterion K9's among them | anything else. But [#1052] wants no other work between 5d's end and 5e.3 |
-| [V2](#v2) | [D1](#d1), [D9](#d9), [#1205] in GC 5e | As [D9](#d9) decides: after stage 5's exit, or between 5e.3 and 5e.4. In the second case its own pull requests still lower the pins they move; GC 5e brings the bound of [#1205] before V2 starts on `let`, on the byte counts as they are before 5e.4, and 5e.4 and 5e.7 adapt it; and if 5f.2 comes first, V2 waits for that, because both edit the same compiler pass | – |
+| [V1](#v1) | GC stage 5's exit ([D10](#d10)) | Its attribute and two functions move every later reading, criterion K9's among them. Its benchmark set waits by the owner's decision alone | anything, for its two bug fixes |
+| [V2](#v2) | [D1](#d1); GC stage 5's exit ([D9](#d9)), and in it [#1205] | The exit then compares the heap and nothing else, and 5f.2, which edits the same compiler pass, is done. V2 may start on `let` only once the bound of [#1205] is there | – |
 | [V3](#v3) | [V2](#v2), [D3](#d3), GC 5e.2 and 5f.2 | They edit the same instructions, and 5e.2 removes the borrow checks inside them. Never beside 5f.3, which must land alone | 5g, row C |
 | [V4](#v4) | [V3](#v3) or its refusal | Profile first. It changes the primitive calls, whose arms [V3](#v3) rewrites and from which GC 5e.2 takes the heap borrows. Allocation belongs to 5e, continuation copies to 5d.6, floats to 5f.2 | – |
-| [J1](#j1) | [D4](#d4), first half; [D2](#d2) | It runs outside the repository. K6 needs its answer before 5f.6 | anything else |
-| [J2](#j2) | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) | Exact root maps; a fair baseline; inline allocation; the float encoding | row C and stages 7–9. Nor 5g by itself, but [#1052] runs 5g before 5f, partly because K6 waits for the spike. With [J1](#j1)'s answer in hand the owner could put 5f first |
+| [J1](#j1) | the end of GC stage 5, by the owner's decision of 2026-12-24; [D4](#d4), first half; [D2](#d2) | It runs outside the repository and would disturb nothing there. The price of the wait is that 5f.6 judges K6 without it | anything else |
+| [J2](#j2) | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) | Exact root maps; a fair baseline; inline allocation; the float encoding | row C and stages 7–9. Nor 5g by itself, but [#1052] runs 5g before 5f, partly because K6 waits for the spike. |
 | [J3](#j3) | a passed trial, [D4](#d4), GC decisions 20 and 25, the owner's word on item 9 of [§7.3](#73-what-it-asks-to-change) | Code memory; fixed attributes; the test for redefined primitives | row C, stages 7–9 |
 
 **Later GC stages.** Stage 7 (generations) finds stores in helpers, and its mark in the stack needs the rule of
@@ -912,8 +914,8 @@ a poor guide in this project, so the limits in [§10](#10-kill-criteria-and-risk
 **If the JIT is refused** at [J1](#j1) or [J2](#j2), the project keeps an interpreter about 2.5 times as fast as
 today's, checked root maps, the benchmark set, and no new dependency.
 
-**What can start now.** [V1](#v1)'s bug fixes and benchmark set, and [J1](#j1) once [D2](#d2) is decided and the
-download approved. A week spent on anything else here is a week the GC plan waits.
+**What can start now.** Nothing: the track waits for the end of GC stage 5 (owner, 2026-12-24). The one
+exception is [V1](#v1)'s two bug fixes, which had started by then ([#1215]).
 
 ## 10. Kill criteria and risks
 
@@ -997,3 +999,4 @@ source is listed in the study's records.
 [#1204]: https://github.com/avalonalex/patina/issues/1204
 [#1205]: https://github.com/avalonalex/patina/issues/1205
 [#1207]: https://github.com/avalonalex/patina/issues/1207
+[#1215]: https://github.com/avalonalex/patina/pull/1215

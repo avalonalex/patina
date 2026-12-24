@@ -537,6 +537,7 @@ pub struct PromptFrame {
     pub dst:                     Reg,
     pub dynamic_wind_depth:      usize,
     pub exception_handler_depth: usize,  // the boundary an abort unwinds to
+    pub handlers_below:          usize,  // how many of those are from further down
 }
 ```
 

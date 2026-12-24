@@ -201,8 +201,14 @@
 ;; head-position spellings blind to the branches they were labelled with,
 ;; and `(values 1)` labelled `TailCallWithValues` when it takes the control
 ;; primitive branch.
+;;
+;; The last element returns through none of them (issue #1200, fixed
+;; 2026-12-23). `call/cc` in tail position has popped the thunk's frame before
+;; it captures, so the arrival at `k` is the thunk's return, and no `Return`
+;; crosses the handler's depth. The VM swept its finished prompts there and
+;; not its handlers.
 (test-equal "a handler thunk ending in a tail call still pops its handler"
-  '(car-error car-error car-error car-error car-error car-error car-error car-error)
+  '(car-error car-error car-error car-error car-error car-error car-error car-error car-error)
   (let ((p (make-parameter 1))
         (f car)
         (ap apply))
@@ -214,7 +220,23 @@
                (lambda () (p))                          ; a parameter
                (lambda () (call-with-values (lambda () (values 1 2)) +)) ; TailCallWithValues
                (lambda () (car '(1)))                   ; an inline primitive, through Return
-               (lambda () (call/cc (lambda (k) 1))))))) ; call/cc's frame, through Return
+               (lambda () (call/cc (lambda (k) 1)))     ; call/cc's frame, through Return
+               (lambda () (call/cc (lambda (k) (k 1)))))))) ; the same, left through k (#1200)
+
+;; #1200's usual spelling, an early exit from a loop. The leaked handler
+;; answered the unrelated error after it, and returning from a `raise` is an
+;; error of its own, which is what the `guard` got in place of the real one.
+(test-equal "an early exit through call/cc leaves no handler to mask a later error"
+  '(caught "real error")
+  (let ()
+    (define (first-odd lst)
+      (call/cc (lambda (return)
+        (for-each (lambda (x) (if (odd? x) (return x))) lst)
+        #f)))
+    (define (test)
+      (let ((v (with-exception-handler (lambda (e) 'inner) (lambda () (first-odd '(2 3 4))))))
+        (error "real error" v)))
+    (guard (e (#t (list 'caught (error-object-message e)))) (test))))
 
 ;; The same pop where the thunk returns to a *nested* run loop — a
 ;; `call-with-port` callback, or `call-with-values` reached as a value —
@@ -228,14 +250,20 @@
 ;; which has not run a nested loop since #157 — its body is frames of a stub
 ;; now — so it could no longer fail; `call-with-values` as a value still
 ;; does.
+;;
+;; In the last element the callback returns by its own continuation (#1200),
+;; which the loop sees as an escape that has landed at its exit depth.
 (test-equal "a handler installed inside a nested run is popped when the run returns"
-  '(car-error car-error)
+  '(car-error car-error car-error)
   (let ((cwv call-with-values))
     (list (probe-after
             (prim-call-with-port (open-input-string "a")
               (lambda (port) (leak (lambda () 'x)))))
           (probe-after
-            (cwv (lambda () (leak (lambda () 'x))) list)))))
+            (cwv (lambda () (leak (lambda () 'x))) list))
+          (probe-after
+            (prim-call-with-port (open-input-string "a")
+              (lambda (port) (leak (lambda () (call/cc (lambda (k) (k 'x)))))))))))
 
 ;; The other side: a handler that a nested run loop was *started under* must
 ;; survive that run. The thunk tail-calls into a nested run, so its own frame

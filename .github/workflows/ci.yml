@@ -131,12 +131,13 @@ jobs:
     # reach, under PATINA_GC_STRESS=16, and scheme_suite.rs at 4096, in this
     # debug build, whose stale-reference checks turn a lost root into a
     # panic. Each target must pass and report at least its pinned number of
-    # collections. It took about a minute locally (2026-10-02); the limit,
-    # near ten times that, stops a target that a collector regression makes
+    # collections. The limit stops a target that a collector regression makes
     # crawl, and the targets that finished are in the log above the one that
-    # did not.
+    # did not. It was 15 minutes until 2026-12-24, when a slow ubuntu runner
+    # reached it with every finished target passing; the jobs of the 14 runs
+    # before that took 9 to 18 minutes, the build included.
     - name: GC stress lane (debug, collector and control-flow targets)
-      timeout-minutes: 15
+      timeout-minutes: 25
       run: ./scripts/run_gc_stress_tests.sh
 
   chibi:
