@@ -1234,9 +1234,9 @@
 ;;
 ;; Each raise is owed to the handler of the thunk it is made in: 1 in the
 ;; prompt's handler, 2 after the prompt in the same thunk, 3 after that thunk.
-;; Gauche 0.9.15, with the three procedures from `(gauche base)`, answers as
-;; here, except in the rows with a composable continuation, for which it has no
-;; procedure.
+;; Gauche 0.9.15, with the three procedures from `(gauche base)` and each row in
+;; a process of its own, answers as here, except in the rows with a composable
+;; continuation, for which it has no procedure.
 
 (define t-kept (make-continuation-prompt-tag 'kept))
 (define u-kept (make-continuation-prompt-tag 'kept-too))
@@ -1537,6 +1537,21 @@
             u-kept)))))
     (or-lost (lambda (e) (list 'outer e))
       (lambda () (let* ((a (saved 'y)) (b (raise-continuable 3))) (list a b))))))
+
+;; A handler that aborts with none of its own installed has no such stand-in. It is
+;; lost, and the raise after the prompt finds the next one out (#922). In the
+;; second the prompt's handler leaves one through a continuation. While that one
+;; stayed for good (#1200), it answered for the lost one.
+(test-expect-fail 1)
+(test-equal "an abort out of a handler leaves that handler installed" '((x (h 1)) (x (h 1)))
+  (map
+    (lambda (then)
+      (or-lost (lambda (e) (list 'outer e))
+        (lambda ()
+          (car (list (with-exception-handler to-u
+                       (lambda () (and-raise (lambda () (lose-by 'go then))))))))))
+    (list (lambda (x) x)
+          (lambda (x) (with-exception-handler to-u (lambda () (call/cc (lambda (k) (k x)))))))))
 
 ;; An arrival closes the handlers whose thunk ends where it lands (#1200), and
 ;; knows them by their depth. A handler kept as above has the depth of another
