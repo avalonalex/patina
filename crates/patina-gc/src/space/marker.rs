@@ -997,19 +997,28 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         if let Entry::Object(span) = entry
             && M::LAYOUT.is_pair(span.kind)
         {
-            let mut first = None;
-            let cdr_at = Address::new(span.start.get() + 8);
-            // SAFETY: a pair's two words, inside its span, which validation
-            // put in its block.
-            let (car, cdr) = unsafe {
-                (
-                    regions.slot_in_data(span.start).load(),
-                    regions.slot_in_data(cdr_at).load(),
-                )
-            };
-            self.child(checked_value(car, span.start, span.start), &mut first);
-            self.child(checked_value(cdr, cdr_at, span.start), &mut first);
-            return first;
+            // While the child to continue with is a pair, here, as a list's
+            // are: handed to the caller and back, each pair's span went
+            // through memory before its words were read (5e.1, #1057).
+            let mut start = span.start;
+            loop {
+                let mut first = None;
+                let cdr_at = Address::new(start.get() + 8);
+                // SAFETY: a pair's two words, inside its span, which
+                // validation put in its block.
+                let (car, cdr) = unsafe {
+                    (
+                        regions.slot_in_data(start).load(),
+                        regions.slot_in_data(cdr_at).load(),
+                    )
+                };
+                self.child(checked_value(car, start, start), &mut first);
+                self.child(checked_value(cdr, cdr_at, start), &mut first);
+                match first {
+                    Some(next) if M::LAYOUT.is_pair(next.kind) => start = next.start,
+                    first => return first,
+                }
+            }
         }
         let (span, from) = match entry {
             Entry::Object(span) => (span, None),
