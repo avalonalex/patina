@@ -438,6 +438,15 @@
 (set-step-limit! 5000000)
 (set-attempts-limit! 100000)
 
+;; When a function is declared its equations cannot refuse it any more.  One that needs too many
+;; steps is left out.
+(set-step-limit! 740)
+(prints ("dear.eq_2 is left out: (kernel) gave up; steps allowed:\n"
+         (def (dear (n : Nat)) Nat (match n (zero (* 9 9)) ((succ k) (+ (dear k) (* 7 7)))))))
+(set-step-limit! 5000000)
+(accepted (example (= (dear 1) 130) Eq.refl)
+          (example (= (dear 0) 81) (by (rw dear))))
+
 ;; ---------------------------------------------------------------------------
 ;; A front end that lies
 ;; ---------------------------------------------------------------------------

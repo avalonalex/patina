@@ -145,7 +145,7 @@ const SUITE: &[(&str, i64)] = &[
     ("proof/exercises.scm", 36),
     ("proof/extract.scm", 26),
     ("proof/file.scm", 125),
-    ("proof/front.scm", 227),
+    ("proof/front.scm", 230),
     ("proof/inductive.scm", 59),
     ("proof/ladder.scm", 66),
     ("proof/levels.scm", 34),

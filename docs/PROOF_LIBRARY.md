@@ -1641,8 +1641,9 @@ the call had a third argument. Our front end only looked for changed arguments i
 that keeps m as it is. The kernel accepted it, since nothing is wrong with that function, except that nobody had written
 it. The equation did not hold, and so the mistake was found. A second one was about a clause that mentions the variable
 which is matched, such as `((succ k) (+ n (tri k)))`: there n is `(succ k)`, but the function kept adding the n of the
-first call, and `(tri 4)` was 16 in place of 10. Now the equations are tried before anything is declared. Lean makes
-such theorems too, with names of the same form.
+first call, and `(tri 4)` was 16 in place of 10. Now the equations are tried before anything is declared. (If one of
+them then needs more steps than the kernel allows, the function stays and the equation is left out, and a line says so.)
+Lean makes such theorems too, with names of the same form.
 
 **What Lean does when the argument is not the next smaller part.** Consider halving, where `half (n+2)` calls `half n`,
 or Euclid's algorithm. Lean has more ways. These are the usual ones, and the first is how it translates `double` as

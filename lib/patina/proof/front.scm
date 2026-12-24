@@ -236,16 +236,24 @@
                         (proof-error "this clause does not hold for the function that came out" (car clause))))
                   clauses)
         (add-definition! env name params full-type value)
-        (set-equations! name equations)
+        ;; The function is declared now, so nothing that follows may refuse it.  An equation can
+        ;; still need more steps than are allowed, and is then left out.
         (for-each (lambda (equation clause)
-                    (start!)
-                    (let* ((f (mk-const name (map level-param params)))
-                           (statement (equation-of name f bs x clause d)))
-                      (close-levels! statement)
-                      (let* ((statement (resolve statement)) (proof (by-computing statement)))
-                        (add-theorem! env equation (parameters-of statement proof) statement proof))))
+                    (guard (e ((error-object? e)
+                               (show-datum equation #t) (display " is left out: ")
+                               (display (error-object-message e)) (newline)))
+                      (declare-equation! equation name params bs x clause d)))
                   equations clauses)
+        (let ((there (select (lambda (e) (environment-ref env e)) equations)))
+          (set-equations! name (and (pair? there) there)))
         name))))
+
+(define (declare-equation! equation name params bs x clause d)
+  (start!)
+  (let ((statement (equation-of name (mk-const name (map level-param params)) bs x clause d)))
+    (close-levels! statement)
+    (let* ((statement (resolve statement)) (proof (by-computing statement)))
+      (add-theorem! env equation (parameters-of statement proof) statement proof))))
 
 ;; A binder is (name), (name type) or (name type implicit), as `split-binders` answers it.
 (define (implicit? b) (= (length b) 3))
