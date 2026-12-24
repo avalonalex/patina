@@ -1,0 +1,8 @@
+(import (scheme base) (scheme write) (scheme time) (probe none))
+(noop)
+(define p (cons 1 2))
+(define (loop i acc) (if (= i 0) acc (loop (- i 1) (+ acc (car p)))))
+(define t0 (current-jiffy))
+(define r (loop 5000000 0))
+(define t1 (current-jiffy))
+(display (list 'none r 'ms (/ (* 1000. (- t1 t0)) (jiffies-per-second)))) (newline)

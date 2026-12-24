@@ -1,0 +1,390 @@
+diff --git a/crates/patina-vm/src/compiler/lets.rs b/crates/patina-vm/src/compiler/lets.rs
+new file mode 100644
+index 0000000..71b87e1
+--- /dev/null
++++ b/crates/patina-vm/src/compiler/lets.rs
+@@ -0,0 +1,166 @@
++//! THROWAWAY measurement prototype (not for merging): compile `((lambda (x ...) body ...) a ...)` in place.
++//! Restricted: fixed arity, no parameter assigned, no internal definition in the body.
++#![allow(clippy::all)]
++use patina_core::core_expr::{CoreExpr, CoreExprKind, Formals, Symbol};
++use std::cell::RefCell;
++use std::collections::{HashMap, HashSet};
++use std::rc::Rc;
++
++thread_local! { static NAMES: RefCell<HashSet<Symbol>> = RefCell::new(HashSet::new()); static SETS: RefCell<HashMap<Symbol, usize>> = RefCell::new(HashMap::new()); }
++
++/// `letrec`, named `let` and internal definitions of a `lambda` that nothing assigns again and no earlier statement
++/// names: no box, and the procedure finds itself in its frame's closure word.
++pub fn rec() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("EXP_REC").is_some())
++}
++pub const SELF: &str = "%self";
++fn sets(n: &Symbol) -> usize { SETS.with(|s| s.borrow().get(n).copied().unwrap_or(0)) }
++fn mark(n: &Symbol) { NAMES.with(|s| s.borrow_mut().insert(n.clone())); }
++fn is_lambda(e: &CoreExpr) -> bool { matches!(e.kind, CoreExprKind::Lambda { .. }) }
++fn refs(e: &CoreExpr, n: &Symbol) -> bool {
++    patina_core::walk::ensure_sufficient_stack(|| match &e.kind {
++        CoreExprKind::Var { name, .. } => name == n,
++        CoreExprKind::Set { var, value, .. } => var == n || refs(value, n),
++        CoreExprKind::Lambda { body, .. } | CoreExprKind::Begin(body) => body.iter().any(|b| refs(b, n)),
++        CoreExprKind::If { test, then, else_ } => refs(test, n) || refs(then, n) || refs(else_, n),
++        CoreExprKind::Define { value, .. } => refs(value, n),
++        CoreExprKind::App { func, args } | CoreExprKind::Apply { func, args } => refs(func, n) || args.iter().any(|a| refs(a, n)),
++        _ => false,
++    })
++}
++fn define(name: &Symbol, value: CoreExpr, at: &CoreExpr) -> CoreExpr {
++    let mut d = CoreExpr::new(CoreExprKind::Define { name: name.clone(), scopes: Default::default(), value: Rc::new(value) });
++    d.source = at.source.clone();
++    d
++}
++fn begin(b: Vec<CoreExpr>, at: &CoreExpr) -> CoreExpr {
++    let mut b = CoreExpr::new(CoreExprKind::Begin(b));
++    b.source = at.source.clone();
++    b
++}
++/// `name`'s lambda, its own name bound to the closure of the running frame.
++fn self_lambda(name: &Symbol, e: &CoreExpr, set: &HashSet<Symbol>) -> CoreExpr {
++    let CoreExprKind::Lambda { params, body, binding_scopes } = &e.kind else { unreachable!() };
++    let mut b = lambda_body(body, set);
++    if body.iter().any(|x| refs(x, name)) {
++        let me = CoreExpr::new(CoreExprKind::Var { name: Symbol::from(SELF), scopes: Default::default(), link: None });
++        b.insert(0, define(name, me, e));
++        b = vec![begin(b, e)];
++    }
++    let mut l = CoreExpr::new(CoreExprKind::Lambda { params: params.clone(), body: b, binding_scopes: binding_scopes.clone() });
++    l.source = e.source.clone();
++    l
++}
++fn lambda_body(body: &[CoreExpr], set: &HashSet<Symbol>) -> Vec<CoreExpr> {
++    let ok = |i: usize| match &body[i].kind {
++        CoreExprKind::Define { name, value, .. } => is_lambda(value) && sets(name) == 0 && !body[..i].iter().any(|b| refs(b, name)),
++        _ => false,
++    };
++    if !rec() || !(0..body.len()).any(ok) { return all(body, true, set); }
++    for i in 0..body.len() { if ok(i) && let CoreExprKind::Define { name, .. } = &body[i].kind { mark(name) } }
++    let out = (0..body.len()).map(|i| match &body[i].kind {
++        CoreExprKind::Define { name, value, .. } if ok(i) => define(name, self_lambda(name, value, set), &body[i]),
++        _ => walk(&body[i], true, set),
++    }).collect();
++    vec![begin(out, &body[0])]
++}
++
++pub fn enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("EXP_LET").is_some())
++}
++pub fn reuse() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("EXP_REUSE").is_some())
++}
++pub fn is_let(name: &Symbol) -> bool {
++    enabled() && NAMES.with(|n| n.borrow().contains(name))
++}
++fn assigned(e: &CoreExpr, out: &mut HashSet<Symbol>) {
++    patina_core::walk::ensure_sufficient_stack(|| match &e.kind {
++        CoreExprKind::Set { var, value, .. } => { out.insert(var.clone()); SETS.with(|s| *s.borrow_mut().entry(var.clone()).or_default() += 1); assigned(value, out) }
++        CoreExprKind::Lambda { body, .. } | CoreExprKind::Begin(body) => body.iter().for_each(|b| assigned(b, out)),
++        CoreExprKind::If { test, then, else_ } => { assigned(test, out); assigned(then, out); assigned(else_, out) }
++        CoreExprKind::Define { value, .. } => assigned(value, out),
++        CoreExprKind::App { func, args } | CoreExprKind::Apply { func, args } => { assigned(func, out); args.iter().for_each(|a| assigned(a, out)) }
++        _ => {}
++    })
++}
++pub fn inline(e: &CoreExpr) -> CoreExpr {
++    let mut set = HashSet::new();
++    SETS.with(|s| s.borrow_mut().clear());
++    assigned(e, &mut set);
++    NAMES.with(|n| n.borrow_mut().clear());
++    walk(e, false, &set)
++}
++fn all(es: &[CoreExpr], inl: bool, set: &HashSet<Symbol>) -> Vec<CoreExpr> { es.iter().map(|e| walk(e, inl, set)).collect() }
++fn walk(e: &CoreExpr, inl: bool, set: &HashSet<Symbol>) -> CoreExpr {
++    patina_core::walk::ensure_sufficient_stack(|| {
++        let r = |x: &Rc<CoreExpr>| Rc::new(walk(x, inl, set));
++        let kind = match &e.kind {
++            CoreExprKind::Lambda { params, body, binding_scopes } => CoreExprKind::Lambda {
++                params: params.clone(), body: lambda_body(body, set), binding_scopes: binding_scopes.clone() },
++            CoreExprKind::If { test, then, else_ } => CoreExprKind::If { test: r(test), then: r(then), else_: r(else_) },
++            CoreExprKind::Set { var, scopes, value, link } => CoreExprKind::Set { var: var.clone(), scopes: scopes.clone(), value: r(value), link: *link },
++            CoreExprKind::Begin(b) => CoreExprKind::Begin(all(b, inl, set)),
++            CoreExprKind::Define { name, scopes, value } => CoreExprKind::Define { name: name.clone(), scopes: scopes.clone(), value: r(value) },
++            CoreExprKind::App { func, args } => {
++                if inl && let CoreExprKind::Lambda { params: Formals::Fixed(ps), body, .. } = &func.kind {
++                    let mut defs = false;
++                    super::for_each_define(body, &mut |_, _| defs = true);
++                    let lead = body.iter().take_while(|b| matches!(&b.kind, CoreExprKind::Set { var, value, .. } if is_lambda(value) && ps.iter().any(|p| p.name == *var))).count();
++                    let once = |p: &Symbol| sets(p) == 1 && (0..lead).any(|i| matches!(&body[i].kind, CoreExprKind::Set { var, .. } if var == p) && !body[..i].iter().any(|b| refs(b, p)));
++                    if rec() && lead > 0 && lead < body.len() && ps.len() == args.len() && !defs
++                        && ps.iter().zip(args).all(|(p, a)| !set.contains(&p.name) || once(&p.name) && matches!(a.kind, CoreExprKind::Literal(_)))
++                    {
++                        let mut out = Vec::new();
++                        for (p, a) in ps.iter().zip(args) {
++                            mark(&p.name);
++                            if !set.contains(&p.name) { out.push(define(&p.name, walk(a, inl, set), a)); }
++                        }
++                        for b in &body[..lead] {
++                            let CoreExprKind::Set { var, value, .. } = &b.kind else { unreachable!() };
++                            out.push(define(var, self_lambda(var, value, set), b));
++                        }
++                        out.extend(all(&body[lead..], inl, set));
++                        return begin(out, e);
++                    }
++                    if ps.len() == args.len() && !defs && ps.iter().all(|p| !set.contains(&p.name)) {
++                        let mut out = Vec::with_capacity(ps.len() + body.len());
++                        for (p, a) in ps.iter().zip(args) {
++                            NAMES.with(|n| n.borrow_mut().insert(p.name.clone()));
++                            let mut d = CoreExpr::new(CoreExprKind::Define { name: p.name.clone(), scopes: Default::default(), value: Rc::new(walk(a, inl, set)) });
++                            d.source = a.source.clone();
++                            out.push(d);
++                        }
++                        out.extend(all(body, inl, set));
++                        let mut b = CoreExpr::new(CoreExprKind::Begin(out));
++                        b.source = e.source.clone();
++                        return b;
++                    }
++                }
++                CoreExprKind::App { func: r(func), args: all(args, inl, set) }
++            }
++            CoreExprKind::Apply { func, args } => CoreExprKind::Apply { func: r(func), args: all(args, inl, set) },
++            other => other.clone(),
++        };
++        let mut n = CoreExpr::new(kind);
++        n.source = e.source.clone();
++        n
++    })
++}
++/// The let names a lambda body binds: every marked definition not beneath a nested lambda.
++pub fn names_in(body: &[CoreExpr], out: &mut Vec<Symbol>) {
++    fn go(e: &CoreExpr, out: &mut Vec<Symbol>) {
++        patina_core::walk::ensure_sufficient_stack(|| match &e.kind {
++            CoreExprKind::Define { name, value, .. } => { if is_let(name) { out.push(name.clone()) } go(value, out) }
++            CoreExprKind::Begin(b) => b.iter().for_each(|x| go(x, out)),
++            CoreExprKind::If { test, then, else_ } => { go(test, out); go(then, out); go(else_, out) }
++            CoreExprKind::Set { value, .. } => go(value, out),
++            CoreExprKind::App { func, args } | CoreExprKind::Apply { func, args } => { go(func, out); args.iter().for_each(|x| go(x, out)) }
++            _ => {}
++        })
++    }
++    if enabled() { body.iter().for_each(|e| go(e, out)) }
++}
+diff --git a/crates/patina-vm/src/compiler/mod.rs b/crates/patina-vm/src/compiler/mod.rs
+index f0b7fc9..3130fdb 100644
+--- a/crates/patina-vm/src/compiler/mod.rs
++++ b/crates/patina-vm/src/compiler/mod.rs
+@@ -16,6 +16,7 @@
+ 
+ pub(crate) mod alpha_rename;
+ mod body_defines;
++pub(crate) mod lets;
+ pub mod pass1_analysis;
+ pub mod pass2_closure;
+ pub mod pass3_tail;
+@@ -142,6 +143,7 @@ fn compile_pipeline(
+         introduced_globals,
+     } = alpha_rename::alpha_rename(expr, resolver.map(|(_, env, _)| env))?;
+ 
++    let renamed = if lets::enabled() { lets::inline(&renamed) } else { renamed };
+     let analysis = pass1_analysis::Pass1Analysis::run(&renamed);
+     let closed = pass2_closure::Pass2Closure::run(&renamed, &analysis, literals);
+     let tailed = pass3_tail::Pass3Tail::run(&closed);
+diff --git a/crates/patina-vm/src/compiler/pass1_analysis.rs b/crates/patina-vm/src/compiler/pass1_analysis.rs
+index cb66e46..1f3eb82 100644
+--- a/crates/patina-vm/src/compiler/pass1_analysis.rs
++++ b/crates/patina-vm/src/compiler/pass1_analysis.rs
+@@ -153,8 +153,10 @@ fn collect_inner(
+             let mut bound: HashSet<Symbol> = formals_names(params).into_iter().collect();
+ 
+             // Scan body for internal defines — these are `letrec*`-scoped bindings.
+-            let internal_defines = collect_internal_define_names(body);
+-            for name in &internal_defines {
++            let internal_defines: Vec<Symbol> = collect_internal_define_names(body).into_iter().filter(|n| !super::lets::is_let(n)).collect();
++            let mut let_names = Vec::new();
++            super::lets::names_in(body, &mut let_names);
++            for name in internal_defines.iter().chain(&let_names) {
+                 bound.insert(name.clone());
+             }
+ 
+@@ -189,7 +191,7 @@ fn collect_inner(
+             let mut free_sorted = free.clone();
+             free_sorted.sort();
+             entry.free_vars = free_sorted;
+-            entry.internal_defines = internal_defines.clone();
++            entry.internal_defines = internal_defines.iter().chain(&let_names).cloned().collect();
+             // Also mark internal defines in this lambda's own mutated_bindings.
+             for name in &internal_defines {
+                 entry.mutated_bindings.insert(name.clone());
+diff --git a/crates/patina-vm/src/compiler/pass4_registers.rs b/crates/patina-vm/src/compiler/pass4_registers.rs
+index f39fca9..d58717b 100644
+--- a/crates/patina-vm/src/compiler/pass4_registers.rs
++++ b/crates/patina-vm/src/compiler/pass4_registers.rs
+@@ -186,6 +186,7 @@ pub struct RegLambda {
+     pub boxed_params: HashSet<u16>,
+     /// Registers allocated for internal define bindings (initialized to UNSPECIFIED).
+     pub internal_define_regs: Vec<u16>,
++    pub scratch: u16,
+ }
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+@@ -271,6 +272,17 @@ fn allocate(expr: &TailedExpr, dst: u16, alloc: &mut RegAlloc) -> RegExpr {
+     allocate_ctx(expr, dst, alloc, &[])
+ }
+ 
++fn direct_ok(e: &TailedExpr) -> bool {
++    match &e.kind {
++        TailedExprKind::Literal(_) | TailedExprKind::Quote(_) | TailedExprKind::LocalRef(_) | TailedExprKind::ClosureRef { .. }
++        | TailedExprKind::GlobalRef { .. } | TailedExprKind::ReadLocalCell(_) | TailedExprKind::ReadClosureCell { .. }
++        | TailedExprKind::App { .. } | TailedExprKind::Apply { .. } => true,
++        TailedExprKind::If { then, else_, .. } => direct_ok(then) && direct_ok(else_),
++        TailedExprKind::Begin(b) => b.last().is_some_and(direct_ok),
++        _ => false,
++    }
++}
++
+ /// Core allocator. `own_captures` is the capture list of the immediately
+ /// enclosing lambda — needed so nested lambda nodes can resolve which parent
+ /// closure slot each free variable comes from.
+@@ -296,6 +308,7 @@ fn allocate_ctx_inner(
+     // frame-wide peak can include registers that a later sibling will use:
+     // codegen sometimes loads a control operator after its operands (#442).
+     let previous_peak = alloc.num_regs;
++    let entry_next = alloc.next;
+     alloc.num_regs = alloc.next;
+     let source = expr.source.clone();
+     let kind = match &expr.kind {
+@@ -327,11 +340,12 @@ fn allocate_ctx_inner(
+         TailedExprKind::Lambda(lam) => {
+             // own_captures is the parent lambda's capture list — nested lambdas
+             // use it to resolve ParentClosureSlot sources.
+-            let reg_lam = allocate_lambda(lam, alloc, own_captures);
++            let mut reg_lam = allocate_lambda(lam, alloc, own_captures);
++            if super::lets::enabled() || super::lets::reuse() { reg_lam.scratch = alloc.next.max(dst + 1); } else { reg_lam.scratch = dst + 1; }
+             // Reserve scratch regs for MakeClosure capture loads: dst+1..dst+n_captures.
+             let n_captures = reg_lam.captures.len() as u16;
+             if n_captures > 0 {
+-                let needed = dst + 1 + n_captures;
++                let needed = reg_lam.scratch + n_captures;
+                 if needed > alloc.num_regs {
+                     alloc.num_regs = needed;
+                 }
+@@ -354,7 +368,7 @@ fn allocate_ctx_inner(
+ 
+         TailedExprKind::SetLocal { var, value } => {
+             let var_reg = alloc.lookup(var).unwrap_or(0);
+-            let tmp = alloc.alloc();
++            let tmp = if super::lets::is_let(var) && direct_ok(value) { var_reg } else { alloc.alloc() };
+             let val_expr = allocate_ctx(value, tmp, alloc, own_captures);
+             RegExprKind::SetLocal {
+                 value: Box::new(val_expr),
+@@ -398,8 +412,21 @@ fn allocate_ctx_inner(
+                 .enumerate()
+                 .map(|(i, e)| {
+                     // Only the last expr's result goes to `dst`.
++                    if let TailedExprKind::SetLocal { var, .. } = &e.kind && super::lets::is_let(var) {
++                        // The variable's register, then the initialiser's temporaries above it.
++                        let reg = alloc.alloc();
++                        alloc.bind(var.clone(), reg);
++                        let mark = alloc.next;
++                        let d = alloc.alloc();
++                        let r = allocate_ctx(e, d, alloc, own_captures);
++                        alloc.free_above(mark);
++                        return r;
++                    }
++                    let mark = alloc.next;
+                     let d = if i == n - 1 { dst } else { alloc.alloc() };
+-                    allocate_ctx(e, d, alloc, own_captures)
++                    let r = allocate_ctx(e, d, alloc, own_captures);
++                    if super::lets::reuse() && i != n - 1 { alloc.free_above(mark); }
++                    r
+                 })
+                 .collect();
+             RegExprKind::Begin(regs)
+@@ -475,6 +502,7 @@ fn allocate_ctx_inner(
+     };
+ 
+     let temp_end = alloc.num_regs;
++    if super::lets::reuse() { alloc.free_above(entry_next); }
+     alloc.num_regs = previous_peak.max(temp_end);
+     RegExpr {
+         kind,
+@@ -523,7 +551,7 @@ fn allocate_lambda(
+ 
+     // Allocate registers for internal defines (after params).
+     let mut internal_define_regs = Vec::new();
+-    for name in &lam.internal_defines {
++    for name in lam.internal_defines.iter().filter(|n| !super::lets::is_let(n)) {
+         let reg = alloc.alloc();
+         alloc.bind(name.clone(), reg);
+         internal_define_regs.push(reg);
+@@ -556,6 +584,7 @@ fn allocate_lambda(
+         captures,
+         boxed_params,
+         internal_define_regs,
++        scratch: 0,
+     }
+ }
+ 
+diff --git a/crates/patina-vm/src/compiler/pass5_codegen.rs b/crates/patina-vm/src/compiler/pass5_codegen.rs
+index 0a3293b..bded13a 100644
+--- a/crates/patina-vm/src/compiler/pass5_codegen.rs
++++ b/crates/patina-vm/src/compiler/pass5_codegen.rs
+@@ -1084,6 +1084,10 @@ fn gen_expr_value_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(
+             });
+         }
+ 
++        RegExprKind::GlobalRef { name, .. } if name.as_ref() == super::lets::SELF => {
++            cg.emit(Instruction::LoadClosure { dst: expr.dst, slot: u16::MAX });
++        }
++
+         RegExprKind::GlobalRef { name, link } => {
+             let link = cg.link(name, *link)?;
+             cg.emit(Instruction::LoadGlobal {
+@@ -1150,6 +1154,9 @@ fn gen_expr_value_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(
+ 
+         RegExprKind::SetLocal { value, var_reg } => {
+             gen_expr(value, cg)?;
++            if value.dst == *var_reg && super::lets::enabled() {
++                return Ok(());
++            }
+             cg.emit(Instruction::Move {
+                 dst: *var_reg,
+                 src: value.dst,
+@@ -1561,8 +1568,12 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
+     // register in the *parent* frame, then emit MakeClosure.
+     let mut capture_regs: Vec<u16> = Vec::with_capacity(lam.captures.len());
+     for (i, src) in lam.captures.iter().enumerate() {
+-        let scratch = dst + 1 + i as u16;
++        let scratch = lam.scratch + i as u16;
+         match src {
++            CaptureSource::ParentReg(reg) if super::lets::enabled() || super::lets::reuse() => {
++                capture_regs.push(*reg);
++                continue;
++            }
+             CaptureSource::ParentReg(reg) => {
+                 cg.emit(Instruction::Move {
+                     dst: scratch,
+diff --git a/crates/patina-vm/src/runtime/vm_state.rs b/crates/patina-vm/src/runtime/vm_state.rs
+index e5a19fa..c2b7991 100644
+--- a/crates/patina-vm/src/runtime/vm_state.rs
++++ b/crates/patina-vm/src/runtime/vm_state.rs
+@@ -2982,6 +2982,7 @@ macro_rules! inline_primitive {
+ 
+ /// Dispatch a single instruction. Returns `Ok(Some(val))` if the loop should
+ /// exit, `Ok(None)` to continue, or `Err` on error.
++#[inline(always)]
+ fn dispatch_one_instruction(
+     state: &mut VmState,
+     cur_code: &CurCode,
+@@ -3060,6 +3061,10 @@ fn dispatch_one_instruction(
+                 .ok_or_else(|| VmError::Runtime {
+                     message: "LoadClosure in non-closure frame".into(),
+                 })?;
++            if slot == u16::MAX {
++                state.execution.set_top(base, dst, closure);
++                return Ok(None);
++            }
+             let val = state
+                 .heap
+                 .borrow()
