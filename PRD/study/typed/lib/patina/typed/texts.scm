@@ -127,7 +127,6 @@
                            (set! active (cons (cons key k) active))
                            (bind (flatten (text-formals text)) rs (text-forms text) (inside text sc)
                                  (lambda (sc) ((text-run text) sc want)))))))))
-
           (else (read (lambda () (in-rounds key text rs e sc want)))))))
 (define natural (let ((n (fresh 'n))) (list 'such n 'int (list 'ge (->sum n)))))
 ;; the type of r, where every number in it that is not negative says so
@@ -173,7 +172,8 @@
       (set! active (cons (cons key round) outer))
       (let* ((inner (fold (lambda (x id t sc) (and sc (with-parameter x id t forms sc))) here
                           formals ids (round-types round)))
-             (inner (fold assume inner (round-facts round)))
+             (inner (begin (if watching? (show-round formals round inner))
+                           (fold assume inner (round-facts round))))
              (r (named ((text-run text) inner want))) (after (learn r inner)))
         (if after
             (let ((out (widen (round-out round) (with-naturals r after) limit e))

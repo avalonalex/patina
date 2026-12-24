@@ -150,4 +150,26 @@
   (: at (-> (v : (Vectorof Integer)) (i : Integer where (<= 0 i) (<= i (vector-length v))) Integer))
   (define (at v i) (if (< i (vector-length v)) (vector-ref v i) #f))
   (+ 1 (at (vector 1 2 3) 3)))
+;; what stays true here says something of three variables, and nobody guesses that
+(define-syntax merging
+  (syntax-rules ()
+    ((_ kind name line result)
+     (kind name
+      (: merge (-> (a : (Vectorof Real)) (b : (Vectorof Real))
+                   (r : (Vectorof Real)
+                      where (= (vector-length r) (+ (vector-length a) (vector-length b))))))
+      (define (merge a b)
+        (let ((r (make-vector (+ (vector-length a) (vector-length b)) 0)))
+          (: r (Vectorof Real))
+          (let loop ((i 0) (j 0) (k 0))
+            line
+            (cond ((= k (vector-length r)) r)
+                  ((or (= j (vector-length b))
+                       (and (< i (vector-length a)) (< (vector-ref a i) (vector-ref b j))))
+                   (vector-set! r k (vector-ref a i)) (loop (+ i 1) j (+ k 1)))
+                  (else (vector-set! r k (vector-ref b j)) (loop i (+ j 1) (+ k 1)))))))
+      (vector->list (merge (vector 1 4 6) (vector 2 3)))
+      . result))))
+(merging good two-vectors-in-order (: k (k : Integer where (= k (+ i j)))) ((1 2 3 4 6)))
+(merging strict two-vectors-without-help (begin) ())
 (finish)

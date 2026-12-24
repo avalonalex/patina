@@ -137,12 +137,15 @@
   (cond (assigned? (cons 'assigned (if t (new-cell t #t)
                                        (new-cell (widen none (type-now r sc) counter x) #f))))
         (else (cons 'result (if t (of-type t r) r)))))
-(define (start-values bs forms sc)      ; of the bindings ((x e) ...)
-  (map (lambda (b) (called (car b) (named (type-it (second b) sc (line-for (car b) forms sc)))))
+(define (start-values bs forms sc lines) ; of the bindings ((x e) ...); lines: scope for type lines
+  (map (lambda (b)
+         (let ((line (if (eq? lines sc) (line-for (car b) forms sc)
+                         (attempt (lambda () (line-for (car b) forms lines))))))
+           (called (car b) (named (type-it (second b) sc line)))))
        bs))
 (define (type-let e sc want)
   (if (identifier? (second e)) (type-named-let e sc want)
-      (let* ((bs (second e)) (forms (cddr e)) (rs (start-values bs forms sc))
+      (let* ((bs (second e)) (forms (cddr e)) (rs (start-values bs forms sc sc))
              (inside (learn* rs sc)))
         (if inside (also (bind (map car bs) rs forms inside (lambda (sc) (body forms sc want)))
                          (afters rs))
@@ -151,7 +154,7 @@
   (let ((forms (cddr e)))
     (let next ((bs (second e)) (sc sc))
       (if (null? bs) (body forms sc want)
-          (let* ((rs (start-values (list (car bs)) forms sc)) (inside (learn* rs sc)))
+          (let* ((rs (start-values (list (car bs)) forms sc sc)) (inside (learn* rs sc)))
             (if (not inside) never
                 (also (bind (list (caar bs)) rs (append forms (cdr bs)) inside
                             (lambda (sc) (next (cdr bs) sc)))
@@ -209,7 +212,10 @@
   (accept e (value (cons 'both (map (lambda (c) (procedure-of (car c) (cdr c) sc)) (cdr e)))) sc
           want))
 (define (type-named-let e sc want)
-  (let* ((name (second e)) (bs (third e)) (forms (cdddr e)) (rs (start-values bs forms sc))
+  (let* ((name (second e)) (bs (third e)) (forms (cdddr e))
+         ;; a type line can mention the other variables of the loop; out here they do not exist
+         (outside (fold (lambda (b sc) (with-name (car b) '(broken) sc)) sc bs))
+         (rs (start-values bs forms sc outside))
          (t (make-text name (map car bs) forms sc (lambda (sc want) (body forms sc want)))))
     (set-text-scope! (text-of t) (with-name name (cons 'procedure (cons t (second t))) sc))
     (accept e (call-with (value t) rs (cons name (map second bs)) sc want) sc want)))

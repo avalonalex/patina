@@ -12,7 +12,7 @@
       (let ((r (catch thunk (lambda (c) (set! collected (list c)) otherwise))))
         (set! complaints (append (map (lambda (c) (cons x c)) collected) complaints)) (start-work!)
         r))
-    (set-state! (list '() '() '() #f '() 1)) (set! trusted '())
+    (set-state! (list '() '() '() #f '() 1 0)) (set! trusted '())
     (try #f
          (lambda ()
            (items forms start
@@ -46,6 +46,25 @@
                  (and (not (procedure-type p))
                       (every? (lambda (t) (not (text-read? (text-of t)))) (procedure-texts p))))
                (outcome-procedures o))))
+
+;; To see how a loop is understood: what is guessed of its variables, round by round.
+(define watching? #f)
+(define (watch-loops! yes?) (set! watching? yes?))
+(define (show-round formals round sc)   ; sc: with the types of the variables, without the facts
+  (define (say . things) (for-each (lambda (x) (display x (current-error-port))) things))
+  (say "round " (+ 1 (round-number round)) ": ")
+  (say-separated "; " (lambda (p) (say (first p) " is ") (write (second p) (current-error-port)))
+                 (map (lambda (x t) (list x (show t))) formals (round-types round)))
+  (let* ((news (filter (lambda (f) (not (prove f sc))) (round-facts round)))
+         (sums (append-map (lambda (f) (append-map (lambda (l) l) (cases-of f))) news))
+         (facts (paired (needed-only (fold (lambda (s l) (if (member s l) l (cons s l))) '() sums)
+                                     (if sc (scope-sums sc) '())))))
+    (for-each (lambda (f) (say "; ") (write (show-fact f) (current-error-port))) facts))
+  (newline (current-error-port)))
+(define (say-separated between say l)
+  (if (pair? l)
+      (begin (say (car l))
+             (for-each (lambda (x) (display between (current-error-port)) (say x)) (cdr l)))))
 
 ;; `typed` and `check-forms` add to one program.
 (define program #f)                     ; the scope with everything that has been checked

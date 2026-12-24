@@ -12,6 +12,9 @@
 ;; because a loop is looked at several times, and only the last look counts.
 (define collected #f)                   ; a list; or #f, if the first complaint is to end everything
 (define (wrong e . lines) (raise (make-complaint places readings e (filter (lambda (l) l) lines))))
+;; how many there were when we came to the expression that is being looked at
+(define complaints-before 0)
+(define (complaints-now) (if collected (length collected) 0))
 (define (complain e . lines)
   (let ((c (make-complaint places readings e (filter (lambda (l) l) lines))))
     (if collected (set! collected (cons c collected)) (raise c))))
@@ -23,11 +26,11 @@
   (if (> work work-limit)
     (wrong (if (pair? places) (car places) 'program)
       "this takes too long; type lines for the procedures and loops that are used here will help")))
-(define (state) (list active places readings collected asked look-ahead))
+(define (state) (list active places readings collected asked look-ahead complaints-before))
 (define (set-state! s)
   (set! active (first s)) (set! places (second s)) (set! readings (third s))
   (set! collected (fourth s)) (set! asked (list-ref s 4))
-  (set! look-ahead (list-ref s 5)))
+  (set! look-ahead (list-ref s 5)) (set! complaints-before (list-ref s 6)))
 (define (catch thunk k)                 ; k gets the complaint that ended the thunk, if one did
   (let* ((outer (state))
          (c (call-with-current-continuation
@@ -123,6 +126,10 @@
 ;;; it.  A scope of #f is a place that is never reached: nothing is wrong there.
 (define (type-it e sc want)
   (work!)
+  (let ((before complaints-before))
+    (set! complaints-before (complaints-now))
+    (let ((r (type-of-expression e sc want))) (set! complaints-before before) r)))
+(define (type-of-expression e sc want)
   (cond ((not sc) never)
         ((procedure? e) (e sc want))    ; an expression that the checker made itself
         ((identifier? e) (accept e (reference e sc) sc want))
@@ -149,9 +156,11 @@
 (define (accept e r sc want)            ; r, if it is good enough; from here on it is what is wanted
   (if (or (not want) (fits? (result-type r) want)) r
       (let* ((r (named r)) (sc (learn r sc)))
-                (if (good? r want sc) (of-type want r)
-            ;; as if it was, and nothing else is known of it: so nobody complains again
-            (begin (mismatch e r want sc) (also (value want) (result-after r)))))))
+        (if (good? r want sc) (of-type want r)
+            ;; If a part of e has a mistake, that is the reason.  And then we go on as if it was
+            ;; good, and nothing else is known of it: so nobody complains again.
+            (begin (if (<= (complaints-now) complaints-before) (mismatch e r want sc))
+                   (also (value want) (result-after r)))))))
 (define (mismatch e r want sc)
   (let* ((t (type-now r sc)) (o (result-object r)) (named want) (want (bare want)))
     (if (and (tagged? want 'such)
@@ -196,14 +205,15 @@
                                       os (terms-of s)))
                               '() sums)))
           (complain e (list "I cannot see that" (show-fact gap))
-                        (if example
+            (if example
                 (if (null? objects) "it is never so"
                     (cons "it is not so if"
                           (separated "and" (map (lambda (o)
                                                   (list '= (show-object o)
                                                     (let ((b (assoc o example))) (if b (cdr b) 0))))
                                                 (reverse objects)))))
-                (let ((known (needed-only (filter (lambda (s) (member s (scope-sums sc))) near))))
+                (let ((known (needed-only (filter (lambda (s) (member s (scope-sums sc))) near)
+                                          '())))
                   (and (pair? known) (cons "I do see that"
                                            (separated "and" (map show-fact (paired known))))))))))))
 (define (separated word l)
@@ -218,10 +228,10 @@
                    (append-map (lambda (a) (map (lambda (b) (append a b)) out)) (cases-of g)))
                  '(()) (cdr f)))
     (else '())))
-(define (needed-only sums)              ; without those that follow from the others
+(define (needed-only sums known)        ; without those that follow from the others and from known
   (let loop ((left sums) (kept '()))
     (cond ((null? left) (reverse kept))
-          ((possible? (cons (second (below-zero (car left))) (append kept (cdr left))))
+          ((possible? (cons (second (below-zero (car left))) (append kept (cdr left) known)))
            (loop (cdr left) (cons (car left) kept)))
           (else (loop (cdr left) kept)))))
 (define (paired sums)                   ; s >= 0 and -s >= 0 are s = 0
