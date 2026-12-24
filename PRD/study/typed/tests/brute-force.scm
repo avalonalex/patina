@@ -2,8 +2,8 @@
 ;;; rule that no program reaches stays hidden there.  Here the rules are asked one by one about
 ;;; everything in a small world.
 (import (scheme base) (scheme write) (scheme cxr) (scheme char) (scheme inexact) (scheme file)
-        (scheme eval) (scheme lazy)
-        (scheme complex) (scheme process-context))
+        (scheme eval) (scheme lazy) (scheme complex) (scheme process-context)
+        (patina typed standard))
 (include "../lib/patina/typed/lists.scm" "../lib/patina/typed/arithmetic.scm"
          "../lib/patina/typed/types.scm" "../lib/patina/typed/facts.scm"
          "../lib/patina/typed/inside.scm" "../lib/patina/typed/notation.scm"
@@ -12,7 +12,7 @@
          "../lib/patina/typed/bodies.scm" "../lib/patina/typed/rules.scm"
          "../lib/patina/typed/steady.scm" "../lib/patina/typed/shapes.scm"
          "../lib/patina/typed/basics.scm" "../lib/patina/typed/front.scm"
-         "../lib/patina/typed/guards.scm")
+         "../lib/patina/typed/guards.scm" "../lib/patina/typed/islands.scm")
 (define effort                          ; how many times as much as usual
   (let ((e (get-environment-variable "EFFORT"))) (if e (string->number e) 1)))
 (define surprises 0)
@@ -59,10 +59,12 @@
         (define (small-ones? l)
           (or (null? l) (and (exact-integer? (car l)) (small? (car l)) (small-ones? (cdr l))))))))
     (surprise "the world is refused"))
-(know-names!
- (lambda ()
-   (list (cons 'point? point?) (cons 'point-x point-x) (cons 'point-y point-y) (cons 'slot? slot?)
-         (cons 'slot-content slot-content) (cons 'small? small?) (cons 'small-ones? small-ones?))))
+;; now the checker knows the types of these, and a guard can find their values
+(set! running (list program))
+(remember!
+ (list (cons 'point point) (cons 'point? point?) (cons 'point-x point-x) (cons 'point-y point-y)
+       (cons 'slot slot) (cons 'slot? slot?) (cons 'slot-content slot-content)
+       (cons 'small? small?) (cons 'small-ones? small-ones?)))
 (define world
   (append '(0 1 2 -1 5 1/2 0.5 1.0 +nan.0 #t #f a b "" "text" "12" #\a () (0) (1) (1 2) (2 1) (a)
             (a b) (a . 1) (b . 2) (b . "x")
