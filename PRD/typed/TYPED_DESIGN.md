@@ -145,8 +145,7 @@ tests/files/three-mistakes.scm:13:46: in (vector-ref v i)
    it is not so if (= i 3) and (= (vector-length (vector 1 2 3)) 3)
    this is what it does for (sum (vector 1 2 3))
 tests/files/three-mistakes.scm:15:43: in (quotient (apply + l) (length l))
-   I cannot see that (< 0 0)
-   it is never so
+   (length l) is 0 and has to be (b : Integer where (not (= 0 b)))
    this is what it does for (average '())
 tests/files/three-mistakes.scm: refused, 3 complaints; 3 read where they are called
 ```
@@ -1082,10 +1081,11 @@ in (total2 small)
 ```
 
 (`small` still has the 1/2 in it.) The second program shows an exception that makes life easier. `(vector 1 2 3)` is
-new, and nobody else has a name for it. So it can just as well be made as a vector of real numbers. In the third
-program `small` has another name that says `Integer`. Here something is missing: a type for vectors that are only
-read. TypeScript has one, `readonly number[]`, and Kotlin has two kinds of lists for this reason. It could be added
-([appendix C](#c-what-is-left-out)).
+new, and nobody else has a name for it. So it can just as well be made as a vector of real numbers. (The same is true
+of a constant such as `'#(1 2 3)`, because nobody may change it.) In the third program `small` has another name that
+says `Integer`. Here something is missing: a type for vectors that are only read. TypeScript has one,
+`readonly number[]`, and Kotlin has two kinds of lists for this reason. It could be added ([appendix
+C](#c-what-is-left-out)).
 
 ### Variables and records
 
@@ -1569,9 +1569,11 @@ cannot be part of a library for Scheme, and its answers are harder to check.
 1. Do it by hand: known are 0 ≤ i, i < n and n ≤ 10. Is i < 10?
 2. `impossible?` multiplies when it combines two lines. By what, and why may it, although multiplying an inequality by
    a negative number turns it round?
-3. Add rounding to `impossible?`. Only `combine` has to change.
-4. A line with one unknown and 10 lines that bound it from below, 10 from above: how many lines are there afterwards?
-   How many after three such steps, in the worst case? This is why the real one has a limit.
+3. Write `(rounded s)`: it divides the factors of a line by their greatest common divisor and rounds the constant
+   down. At which two places must `impossible?` use it, so that it answers `#t` for 2x = 1?
+4. Ten lines bound an unknown from below, and ten from above. How many lines are there without it? And after two more
+   steps, if each time half of the lines bound the next unknown from below and half from above? This is why the real
+   one has a limit.
 
 ## 11. What stays true in every round
 
@@ -1741,7 +1743,7 @@ and the output says so.
 1. In `search`, replace `(loop (+ mid 1) hi)` by `(loop mid hi)`. The checker does not complain, and it is right not
    to. What goes wrong? Which promise would you need that this checker does not give?
 2. In `merge`, change the type line of `k` into `(k : Integer where (<= k (+ i j)))`. Is it still an invariant? Is it
-   still enough?
+   still enough to know that `i` is a good index? The checker accepts the program. Watch the loop to see why.
 3. Write a procedure that reverses a vector in place, with one variable that goes up and one that goes down. Does it
    need help?
 
@@ -1969,9 +1971,10 @@ line: in (format text n)
    this takes 1 argument and gets 2
 ```
 
-In Scheme this is little work, because types are lists and symbols, like everything else. `"~a is ~d years old"` can
-be read by the rule because a constant has a type of its own that contains it, as `'tea` had in chapter 2. In the last
-program the text is not known. The rule sees `String`, and falls back on what is safe for any text without a `~`.
+In Scheme this is little work, because types are lists and symbols, like everything else. The rule can read
+`"~a is ~d years old"` because it gets a constant string, or a constant number, as it is and not as `String` or
+`Integer`. In the last program the text is not known. The rule sees `String`, and falls back on what is safe for any
+text without a `~`.
 
 (`believe` gives the type of something that is defined elsewhere, and nobody checks it. The rule is believed as well:
 if it says something wrong about `format`, the checker is wrong.)
@@ -1987,7 +1990,8 @@ thing](https://dl.acm.org/doi/10.1145/289423.289451). That is the next chapter.
 
 1. Give `format` a third letter: `~s` for a symbol. What has to be changed, and where would you notice if you forgot
    one of the places?
-2. Write a rule for `(pick n x ...)`, which gives its argument number `n`. What does it say if `n` is not a constant?
+2. `(pick n x ...)` gives the argument number `n` of those that come after `n`. Write a rule for it. The rule gets a
+   constant `n` as a number. What does it say if `n` is not a constant?
 
 ## 14. When types are programs
 
@@ -2120,9 +2124,12 @@ left column ends, one can walk over to the right one, for a single fact, and com
 
 **Try it.**
 
-1. What is the type of `(add-up 2 0)`? Ask with `check`, and then ask for `(add-up 2 0 5)`.
-2. Declare `Vec.append` with `def`: its type is `(-> (Vec A m) (Vec A n) (Vec A (+ m n)))`, with `m` and `n` before
-   it. You will need a theorem about `+` in one of the two cases, or you exchange `m` and `n` in the result. Why?
+1. What is the type of `(add-up 2 0)`, and what does this type stand for? Ask with `check`, then give `(add-up 2 0)`
+   two more arguments, one, and three.
+2. Put two such lists together. `Vec.append` takes `A`, `m`, `n`, a `(Vec A m)` with the name `v` and a `(Vec A n)`,
+   and gives a `(Vec A (+ n m))`. Write it with
+   `(by (induction v (nil (exact ...)) ((cons k x rest ih) (exact ...))))`, where `ih` is what comes out for `rest`.
+   Why does the result say `(+ n m)`? Try `(+ m n)`.
 3. Read chapters 1 and 2 of [the other course](../../docs/PROOF_LIBRARY.md). They fit in here.
 
 ## 15. A proof where the machine gives up
@@ -2419,9 +2426,9 @@ middle of a loop. And do not use `export` at all where both sides are checked: t
 1. Export the identity: `(: same (All (A) (-> A A)))`. What does its guard have to look at? Then let the outside give
    a wrong `f` to `(: twice (-> (-> Integer Integer) (-> Integer Integer)))`, and to the procedure that comes out a
    wrong argument. Who is named in the messages?
-2. `(: nth (-> (l : (Listof Any)) (i : Natural where (< i (length l))) Any))` is exported, and the outside calls it in
-   a loop for all `i`. How many steps does it take for a list of 1,000 elements without the guard, and how many with
-   it?
+2. `(: first (-> (l : (Listof Integer) where (pair? l)) Integer))` is exported. A loop outside calls it for a list of
+   1,000 numbers, then for the cdr of this list, and so on to the end. How many numbers does the guard look at? What
+   would you export instead?
 3. Why does the guard for `(-> Integer Integer)` not call the procedure once with 0, to see at once whether an integer
    comes out? Find two reasons.
 
@@ -2518,9 +2525,9 @@ it accepted and that failed.
 * `let-values` was treated as `let*-values`. In the second binding, `a` was already the new one. That was a slip,
   found by reading.
 * A question about a type that contains itself can come back while it is being answered, and then the answer is yes
-  ([chapter 7](#7-things-that-change)). But it was compared too loosely: a question about *the first element* of a
-  list, about which a test had said something, came back as a question about *the next one*, about which nothing was
-  known.
+  ([chapter 2](#2-a-type-is-a-set-of-values)). But it was compared too loosely: a question about *the first element*
+  of a list, about which a test had said something, came back as a question about *the next one*, about which nothing
+  was known.
 * A program could define `:` itself, and the lines that looked like types to the checker were calls for the program.
 
 None of them has to do with deep theory. They are what one expects in a program of nearly five thousand lines.
@@ -2533,17 +2540,17 @@ program that is refused only because of this rule*.
 
 `gallery.txt` has eighteen of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
 its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These are
-some, and you know the reasons:
+some, and you know most of the reasons:
 
-| the weakened checker believes that ... | then this is accepted, and fails |
-|---|---|
-| a vector of integers is a vector of integers and strings | somebody writes a string into it (chapter 7) |
-| what a test said of a variable holds, although it is assigned | the assignment comes after the test (chapter 7) |
-| a loop does in every round what it does in the first | the type of a variable changes in the second round (chapter 8) |
-| the last index of a vector is its length | the index is one too large (chapter 9) |
-| one of two numbers is always less, or they are equal | one of them is `+nan.0` (chapter 10) |
-| what holds in the first round holds in all | the index goes down below 0 (chapter 11) |
-| a test may be used in a type although it may never end | it says yes exactly if it says no (chapter 12) |
+| entry | the weakened checker believes that ... | then this is accepted, and fails |
+|---|---|---|
+| `a-variable-that-is-assigned` | what a test said of a variable stays true, although it is assigned | the assignment comes after the test (chapter 4) |
+| `vectors-can-be-shared` | a vector of integers is a vector of integers and strings | somebody writes a string into it (chapter 7) |
+| `the-first-round` | a loop does in every round what it does in the first | a variable gets another type in the second round (chapter 8) |
+| `the-first-guess` | what is guessed about a loop holds in every round, because it holds in the first | the index goes down below 0 (chapter 8) |
+| `one-too-many` | the last index of a vector is its length | the index is one too large (chapter 9) |
+| `a-test-that-never-ends` | the meaning of a test may be used, although the test may never end | it says yes exactly if it says no (chapter 12) |
+| `not-a-number` | of two numbers, one is less than the other, or they are equal | one of them is `+nan.0`, which is neither |
 
 If you write a checker, this is the best advice in this chapter: do not only test that a rule says no. Take the rule
 away, and see that something breaks. A rule for which nothing breaks is either not needed, or you have not understood

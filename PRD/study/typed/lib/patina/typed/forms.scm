@@ -234,7 +234,7 @@
     (accept e (call-with (value t) (type-all (map second bs) sc) e sc want) sc want)))
 
 ;;; The rest.
-(define (type-quote e sc want) (accept e (constant-result (strip (second e))) sc want))
+(define (type-quote e sc want) (accept-constant e (strip (second e)) sc want))
 (define (type-begin e sc want)
   (if (null? (cdr e)) (void-result e sc want) (sequence (cdr e) sc want)))
 (define (sequence es sc want)           ; each knows what the ones before it have shown

@@ -199,7 +199,9 @@
 
 ;;; A type that is computed.  (type-rule! 'f compute): at a call of f, compute gets the types of the
 ;;; arguments, written as in a program, and gives the type that f has for this call; or #f, if it
-;;; has nothing to add to what (believe f type) says.
+;;; has nothing to add to what (believe f type) says.  A constant string or
+;;; whole number stands there for its type, and compute may do the same.
+(define computed? (make-parameter #f))
 (define type-rules '())
 (define (type-rule! name compute) (set! type-rules (cons (cons name compute) type-rules)))
 (define (with-type-rule name type)
@@ -207,8 +209,11 @@
   (define (apply-rule e sc want)
     (let* ((rs (map named (type-all (cdr e) sc))) (inside (learn* rs sc))
            (t (and inside (every? (lambda (r) (not (never? r))) rs)
-                   ((cdr rule) (map (lambda (r) (show (type-now r inside))) rs)))))
-      (call-with (value (if t (parse t sc) type)) rs e sc want)))
+                   ((cdr rule)
+                    (map (lambda (r)
+                           (or (known-number (result-object r)) (show (type-now r inside))))
+                         rs)))))
+      (call-with (value (if t (parameterize ((computed? #t)) (parse t sc)) type)) rs e sc want)))
   (if rule (make-rule apply-rule type #f) type))
 (define predicates '())                 ; ((id text . definition) ...)
 (define (predicate-type p) (let ((t (procedure-type (cddr p)))) (and t (tagged? t 'fn) t)))

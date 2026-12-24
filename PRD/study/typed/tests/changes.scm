@@ -98,4 +98,43 @@
   (define (put x v y) (vector-set! v 0 y) x)
   (: f (-> Real Real))
   (define (f r) (put r (vector 1 2) "three")))
+;; what stands in the program never changes, so a vector there can be taken for what is wanted
+(good a-constant-with-vectors-in-it
+  (: total (-> (Vectorof Real) Real))
+  (define (total v)
+    (let loop ((i 0) (s 0)) (if (= i (vector-length v)) s (loop (+ i 1) (+ s (vector-ref v i))))))
+  (: totals (-> (Listof (Pairof Symbol (Vectorof Real))) (Listof Real)))
+  (define (totals l) (map (lambda (p) (total (cdr p))) l))
+  (cons (total '#(1 2 3)) (totals '((a . #(1 2)) (b . #(1/2)))))
+  (6 3 1/2))
+(good a-literal-without-quote
+  (: total (-> (Vectorof Real) Real))
+  (define (total v) (if (= 0 (vector-length v)) 0 (vector-ref v 0)))
+  (total #(1 2 3))
+  1)
+(bad a-constant-is-what-it-is
+  (: f (-> (Vectorof String) Integer))
+  (define (f v) (if (= 0 (vector-length v)) 0 (string-length (vector-ref v 0))))
+  (f '#(1)))
+(bad a-constant-that-has-a-name
+  (: spoil! (-> (Vectorof (U Integer String)) Void))
+  (define (spoil! v) (if (< 0 (vector-length v)) (vector-set! v 0 "gone")))
+  (define v '#(1 2 3))
+  (spoil! v)
+  (+ 1 (vector-ref v 0)))
+(bad a-constant-that-has-a-name-with-let
+  (: spoil! (-> (Vectorof (U Integer String)) Void))
+  (define (spoil! v) (if (< 0 (vector-length v)) (vector-set! v 0 "gone")))
+  (let ((v '#(1 2 3)))
+    (spoil! v)
+    (+ 1 (vector-ref v 0))))
+(bad a-constant-too-short
+  (: second-of (-> (v : (Vectorof Real) where (< 1 (vector-length v))) Real))
+  (define (second-of v) (vector-ref v 1))
+  (second-of '#(1)))
+(good a-constant-long-enough
+  (: second-of (-> (v : (Vectorof Real) where (< 1 (vector-length v))) Real))
+  (define (second-of v) (vector-ref v 1))
+  (second-of '#(1 2))
+  2)
 (finish)

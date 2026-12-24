@@ -91,10 +91,11 @@
   (or (never? r) (not sc) (sub (type-now r sc) t sc '() (result-object r)) (good-by-cases? r t sc)
       (and (made-as? r (plain t) sc) (sub (plain t) t sc '() (result-object r)))))
 ;; Nobody else knows the vector that an argument has just made.  So it can be made for what is
-;; wanted.
+;; wanted.  And the vectors in a constant never change.
 (define (made-as? r t sc)
-  (and (pair? (result-source r)) (tagged? t 'vec)
-       (attempt (lambda () (type-it (result-source r) sc t)))))
+  (let ((e (result-source r)))
+    (and (or (vector? e) (and (pair? e) (or (tagged? t 'vec) (eq? (strip (car e)) 'quote))))
+         (attempt (lambda () (type-it e sc t))))))
 (define (good-by-cases? r t sc)
   (let ((o (result-object r))) (and o (not (sum? o)) (by-cases? (list 'is o t) sc))))
 (define (also r f)                      ; f was known before
@@ -146,7 +147,7 @@
              (set! places outer)
              r)))
         ((null? e) (wrong e "an empty combination"))
-        (else (accept e (constant-result e) sc want))))
+        (else (accept-constant e e sc want))))
 (define (type-all es sc) (map (lambda (e) (called e (named (type-it e sc #f)))) es))
 (define (called e r)
   (if (procedure? e) r
@@ -162,10 +163,14 @@
             (begin (if (<= (complaints-now) complaints-before) (mismatch e r want sc))
                    (also (value want) (result-after r)))))))
 (define (mismatch e r want sc)
-  (let* ((t (type-now r sc)) (o (result-object r)) (named want) (want (bare want)))
+  (let* ((t (type-now r sc)) (o (result-object r)) (named want) (want (bare want))
+         (n (and (not (number? e)) (known-number o))))
     (if (and (tagged? want 'such)
              (or (sub t (such-type want) sc '() o) (made-as? r (plain want) sc)))
-        (unproved e (such-fact-of want o) sc)
+        (let ((f (such-fact-of want o)))
+          (if (not (plainly-false? (first-gap f sc))) (unproved e f sc)
+              (complain e (append (list (vector e)) (if n (list "is" n "and") '())
+                                  (list "has to be" (vector (show named)))))))
         (let* ((some (unfit-part t (lambda (m) (sub m want sc '() o))))
                (unfit (if (none? some) t some)) (part? (not (equal? unfit t))))
           (complain e (if (equal? e (show unfit)) (list (vector e) "has to be" (vector (show want)))
@@ -206,16 +211,18 @@
                               '() sums)))
           (complain e (list "I cannot see that" (show-fact gap))
             (if example
-                (if (null? objects) "it is never so"
-                    (cons "it is not so if"
-                          (separated "and" (map (lambda (o)
-                                                  (list '= (show-object o)
-                                                    (let ((b (assoc o example))) (if b (cdr b) 0))))
-                                                (reverse objects)))))
+                (cons "it is not so if"
+                      (separated "and" (map (lambda (o)
+                                              (list '= (show-object o)
+                                                (let ((b (assoc o example))) (if b (cdr b) 0))))
+                                            (reverse objects))))
                 (let ((known (needed-only (filter (lambda (s) (member s (scope-sums sc))) near)
                                           '())))
                   (and (pair? known) (cons "I do see that"
                                            (separated "and" (map show-fact (paired known))))))))))))
+(define (plainly-false? f)
+  (case (car f)
+    ((ge zero) (null? (terms-of (second f)))) ((or) (every? plainly-false? (cdr f))) (else #f)))
 (define (separated word l)
   (if (or (null? l) (null? (cdr l))) l (cons (car l) (cons word (separated word (cdr l))))))
 (define (sums-of f)
@@ -263,9 +270,29 @@
   (let ((o (result-object r)) (t (type-now r sc)))
     (cond ((tagged? o 'values) (map (lambda (o) (result-named o sc)) (cdr o)))
           (else (list (still (named r) sc))))))
+(define (known-number o) (and (sum? o) (null? (terms-of o)) (constant-of o)))
 (define (constant-result d)
   (let ((o (literal d)) (t (type-of-datum d)))
     (make-result t (if d yes no) (if d no yes) o (if (vector? d) (list 'is o t) yes))))
+;; What stands in the program never changes.  So a vector there can be taken for what is wanted,
+;; element by element, as a list can.
+(define (accept-constant e d sc want)
+  (let ((r (constant-result d)))
+    (if (and want (not (good? r want sc)) (constant-in? d want sc)) (value want)
+        (accept e r sc want))))
+(define (constant-in? d t sc)
+  (work!)
+  (cond ((tagged? t 'use) (constant-in? d (unfold t) sc))
+        ((tagged? t 'or) (any? (lambda (t) (constant-in? d t sc)) (cdr t)))
+        ((tagged? t 'such)
+         (and (constant-in? d (such-type t) sc) (prove (such-fact-of t (literal d)) sc)))
+        ((and (pair? d) (tagged? t 'pair))
+         (and (constant-in? (car d) (second t) sc) (constant-in? (cdr d) (third t) sc)))
+        ((and (vector? d) (tagged? t 'vec))
+         (every? (lambda (d) (constant-in? d (second t) sc)) (vector->list d)))
+        ((pair? d) (eq? t 'any))
+        ((vector? d) (or (eq? t 'any) (eq? t 'vector)))
+        (else (sub (type-of-datum d) t sc '() (literal d)))))
 
 ;;; Calls.  Here want is a hint: a type that the value will have to have.
 (define (wrong-count takes exactly? gets)
