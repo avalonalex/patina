@@ -76,7 +76,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub(super) fn alloc_identifier_data(&mut self, data: IdentifierData) -> TaggedValue {
+    pub(super) fn alloc_identifier_data(&self, data: IdentifierData) -> TaggedValue {
         let IdentifierData {
             name,
             scopes,
@@ -146,7 +146,7 @@ impl Heap {
     /// the reader's, a template's instantiation, and an expansion's stamp of
     /// the copies the expansion made (`heap/documents.rs`, "Ids are set
     /// before a collection sees them").
-    pub(crate) fn set_identifier_source(&mut self, value: TaggedValue, source: SourceId) {
+    pub(crate) fn set_identifier_source(&self, value: TaggedValue, source: SourceId) {
         assert!(
             self.is_identifier(value),
             "set_identifier_source on a non-identifier"

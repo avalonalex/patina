@@ -1224,14 +1224,14 @@ impl Heap {
     ///
     /// Saturating, so a size an embedder got wrong cannot wrap the count the
     /// trigger compares and put off the next collection.
-    pub fn charge_external_bytes(&mut self, bytes: usize) {
+    pub fn charge_external_bytes(&self, bytes: usize) {
         self.account.shared.charge_external(bytes);
     }
 
     /// Give back external bytes charged with
     /// [`Heap::charge_external_bytes`]: [`ExternalBytes::release`], for a
     /// caller that holds the heap.
-    pub fn release_external_bytes(&mut self, bytes: usize) {
+    pub fn release_external_bytes(&self, bytes: usize) {
         self.external_bytes_handle().release(bytes);
     }
 
@@ -1241,7 +1241,7 @@ impl Heap {
     /// no collection is pending already, post one for the next safe point
     /// and count it in [`Heap::descriptor_collections`]. The port holds what
     /// this returns until it closes. `alloc_port` calls it, once per port.
-    pub(crate) fn charge_file_port(&mut self) -> FilePortCharge {
+    pub(crate) fn charge_file_port(&self) -> FilePortCharge {
         let counts = &self.account.shared;
         counts.charge_external(FILE_PORT_BYTES);
         let open = counts.descriptors.get().saturating_add(1);

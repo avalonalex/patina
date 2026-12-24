@@ -370,7 +370,7 @@ impl Heap {
     /// While a collection has the collector out, or for 2²⁰ constants or
     /// more, which no code's operands index.
     pub fn alloc_vm_code(
-        &mut self,
+        &self,
         body: Box<dyn std::any::Any>,
         constants: Box<[TaggedValue]>,
         unit: u64,

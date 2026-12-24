@@ -107,7 +107,7 @@ impl Heap {
     /// Where `code` is not a live descriptor of this heap, or its count is
     /// not `free_vars.len()`; while a collection has the collector out.
     pub fn alloc_vm_closure(
-        &mut self,
+        &self,
         code: TaggedValue,
         free_vars: &[TaggedValue],
     ) -> TaggedValue {
@@ -134,7 +134,7 @@ impl Heap {
     /// the collector out.
     #[inline]
     pub unsafe fn alloc_vm_closure_unchecked(
-        &mut self,
+        &self,
         code: TaggedValue,
         nfree: usize,
         free_var: impl FnMut(usize) -> TaggedValue,
@@ -148,7 +148,7 @@ impl Heap {
     /// `counts`, and the `nfree` free variables `free_var` answers.
     #[inline(always)]
     fn alloc_closure_with(
-        &mut self,
+        &self,
         code: TaggedValue,
         counts: ClosureCounts,
         nfree: usize,
@@ -382,7 +382,7 @@ impl Heap {
     /// or `slot` is past its last.
     #[inline]
     pub(crate) fn set_vm_closure_free_var(
-        &mut self,
+        &self,
         closure: TaggedValue,
         slot: usize,
         val: TaggedValue,

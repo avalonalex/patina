@@ -39,7 +39,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_port(&mut self, port: Rc<Port>) -> TaggedValue {
+    pub fn alloc_port(&self, port: Rc<Port>) -> TaggedValue {
         let file = port.hold_file_charge(|| self.charge_file_port());
         let id = self.handles.ports().insert(port, file);
         let object = self.alloc_port_over(id);
@@ -51,7 +51,7 @@ impl Heap {
     }
 
     /// The object of [`Self::alloc_port`], over the entry `id`.
-    pub(super) fn alloc_port_over(&mut self, id: PortId) -> TaggedValue {
+    pub(super) fn alloc_port_over(&self, id: PortId) -> TaggedValue {
         let id = TaggedValue::fixnum(i64::from(id.number()));
         let object = self.alloc_words([PORT, id.raw()], Lane::Apart);
         #[cfg(feature = "gc-census")]

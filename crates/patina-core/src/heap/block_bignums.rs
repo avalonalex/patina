@@ -256,7 +256,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_bigint(&mut self, n: BigInt) -> TaggedValue {
+    pub fn alloc_bigint(&self, n: BigInt) -> TaggedValue {
         let layout = match n.sign() {
             Sign::Minus => &NegativeBignum::LAYOUT,
             Sign::NoSign | Sign::Plus => &Bignum::LAYOUT,
@@ -277,7 +277,7 @@ impl Heap {
 
     /// The integer of the sign and the limbs given, 0 at the top or not: a
     /// fixnum where it fits one.
-    fn integer_of_limbs(&mut self, negative: bool, limbs: &[u64]) -> TaggedValue {
+    fn integer_of_limbs(&self, negative: bool, limbs: &[u64]) -> TaggedValue {
         let len = limbs
             .iter()
             .rposition(|&limb| limb != 0)
@@ -306,7 +306,7 @@ impl Heap {
     }
 
     /// The word of the bignum whose `len` limbs, written, are at `limbs`.
-    fn bignum_made(&mut self, limbs: *mut u64, len: usize) -> TaggedValue {
+    fn bignum_made(&self, limbs: *mut u64, len: usize) -> TaggedValue {
         add(&self.block_objects_since_gc, 1);
         let bignum = self.object_word(start_of(limbs));
         #[cfg(feature = "gc-census")]
@@ -342,7 +342,7 @@ impl Heap {
     /// `a + b`, or `a - b` where `subtract`, of two exact integers, or
     /// `None` where either is none.
     pub(super) fn integer_sum(
-        &mut self,
+        &self,
         a: TaggedValue,
         b: TaggedValue,
         subtract: bool,
@@ -377,7 +377,7 @@ impl Heap {
     /// `a * b` of two exact integers, one of them of one limb at most, or
     /// `None` for any others.
     pub(super) fn integer_product_by_a_limb(
-        &mut self,
+        &self,
         a: TaggedValue,
         b: TaggedValue,
     ) -> Option<TaggedValue> {
@@ -407,7 +407,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_rational(&mut self, r: BigRational) -> TaggedValue {
+    pub fn alloc_rational(&self, r: BigRational) -> TaggedValue {
         let (num, den) = r.into_raw();
         let num = self.bigint_to_tagged(num);
         let den = self.bigint_to_tagged(den);
@@ -415,7 +415,7 @@ impl Heap {
     }
 
     /// The ratnum of the exact integers `num` and `den`, in lowest terms.
-    pub(super) fn ratnum_of_words(&mut self, num: TaggedValue, den: TaggedValue) -> TaggedValue {
+    pub(super) fn ratnum_of_words(&self, num: TaggedValue, den: TaggedValue) -> TaggedValue {
         let ratnum = self.alloc_words([RATNUM, num.raw(), den.raw(), PADDING], Lane::Apart);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(

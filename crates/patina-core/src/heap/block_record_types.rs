@@ -53,7 +53,7 @@ impl Heap {
     /// The object of [`Self::alloc_record_type`], over the name and the
     /// vector of fields' names it made.
     pub(super) fn alloc_record_type_over(
-        &mut self,
+        &self,
         name: TaggedValue,
         fields: TaggedValue,
     ) -> TaggedValue {

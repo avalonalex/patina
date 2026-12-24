@@ -150,7 +150,7 @@ impl Heap {
     /// While a collection has the collector out.
     #[inline(always)]
     pub(super) fn take_units<U: Copy>(
-        &mut self,
+        &self,
         layout: &KindLayout,
         len: usize,
         lane: Lane,

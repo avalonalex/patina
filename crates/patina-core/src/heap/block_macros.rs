@@ -141,7 +141,7 @@ impl Heap {
     /// `id`, the vector `literals`, or `#f`, the set `scopes`, and the count
     /// of the relinks the payload carries.
     pub(super) fn alloc_macro_over(
-        &mut self,
+        &self,
         id: HostId,
         literals: TaggedValue,
         scopes: ScopeSetId,

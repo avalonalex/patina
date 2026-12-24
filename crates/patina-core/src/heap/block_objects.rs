@@ -296,7 +296,7 @@ impl Heap {
     /// While a collection has the collector out.
     #[inline(always)]
     pub(super) fn alloc_words<const N: usize>(
-        &mut self,
+        &self,
         words: [u64; N],
         lane: Lane,
     ) -> TaggedValue {
@@ -334,7 +334,7 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     #[inline(always)]
-    pub(super) fn take_words(&mut self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u64> {
+    pub(super) fn take_words(&self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u64> {
         self.note_sized_alloc(bytes);
         add(&self.block_objects_since_gc, 1);
         add(&self.block_bytes_since_gc, bytes);
@@ -358,7 +358,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub(super) fn alloc_old_words<const N: usize>(&mut self, words: [u64; N]) -> TaggedValue {
+    pub(super) fn alloc_old_words<const N: usize>(&self, words: [u64; N]) -> TaggedValue {
         const { assert!(N > 0 && N.is_multiple_of(2), "a kind of whole granules") };
         let bytes = N * 8;
         self.note_alloc(bytes);
@@ -509,7 +509,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub(super) fn alloc_immortal_words(&mut self, words: [u64; 2]) -> TaggedValue {
+    pub(super) fn alloc_immortal_words(&self, words: [u64; 2]) -> TaggedValue {
         const BYTES: usize = 16;
         self.note_alloc(BYTES);
         let (count, bytes) = self.immortals.get();
@@ -577,7 +577,7 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     pub fn alloc_parameter(
-        &mut self,
+        &self,
         init: TaggedValue,
         converter: Option<TaggedValue>,
     ) -> TaggedValue {
@@ -626,7 +626,7 @@ impl Heap {
     /// kind whose header is `header`, in the apart lane where `apart`. What
     /// the entry charges beside it is the caller's to have counted.
     #[inline]
-    fn alloc_handle(&mut self, header: u64, id: HostId, apart: bool) -> TaggedValue {
+    fn alloc_handle(&self, header: u64, id: HostId, apart: bool) -> TaggedValue {
         add(&self.block_objects_since_gc, 1);
         let Some(region) = self.region.as_ref() else {
             collector_out()
@@ -834,7 +834,7 @@ impl Heap {
     /// allocator makes: for the positive controls of the checks that refuse
     /// one.
     #[cfg(test)]
-    pub(crate) fn alloc_handle_like(&mut self, like: TaggedValue) -> TaggedValue {
+    pub(crate) fn alloc_handle_like(&self, like: TaggedValue) -> TaggedValue {
         let id = self.payload_id(like).expect("a handle");
         let (header, _) = self.headered(like).expect("a handle");
         self.note_alloc(HANDLE_BYTES);
@@ -871,7 +871,7 @@ impl Heap {
     /// core a parameter is read by value ([`Self::parameter_parts`]) and
     /// written through [`ParamValue`](crate::ParamValue) (#708).
     #[inline]
-    pub(crate) fn write_parameter(&mut self, tv: TaggedValue, val: TaggedValue) -> bool {
+    pub(crate) fn write_parameter(&self, tv: TaggedValue, val: TaggedValue) -> bool {
         let Some((_, value)) = self.headered_as(tv, PARAMETER) else {
             return false;
         };

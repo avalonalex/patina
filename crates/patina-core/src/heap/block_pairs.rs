@@ -120,7 +120,7 @@ impl Heap {
     ///
     /// While a collection has the collector out, which allocates nothing.
     #[inline]
-    pub fn alloc_pair(&mut self, car: TaggedValue, cdr: TaggedValue) -> TaggedValue {
+    pub fn alloc_pair(&self, car: TaggedValue, cdr: TaggedValue) -> TaggedValue {
         check_storable(car, "pair");
         check_storable(cdr, "pair");
         self.note_alloc(PAIR_SLOT_BYTES);
@@ -193,7 +193,7 @@ impl Heap {
     /// Set car of a pair (for set-car!)
     #[inline(always)]
     #[track_caller]
-    pub(crate) fn set_car(&mut self, ptr: TaggedValue, value: TaggedValue) {
+    pub(crate) fn set_car(&self, ptr: TaggedValue, value: TaggedValue) {
         check_storable(value, "pair");
         crate::census::store(crate::census::Site::SetCar, Some(ptr), value);
         self.pair_slots(ptr).0.store(value.to_word());
@@ -202,7 +202,7 @@ impl Heap {
     /// Set cdr of a pair (for set-cdr!)
     #[inline(always)]
     #[track_caller]
-    pub(crate) fn set_cdr(&mut self, ptr: TaggedValue, value: TaggedValue) {
+    pub(crate) fn set_cdr(&self, ptr: TaggedValue, value: TaggedValue) {
         check_storable(value, "pair");
         crate::census::store(crate::census::Site::SetCdr, Some(ptr), value);
         self.pair_slots(ptr).1.store(value.to_word());

@@ -51,7 +51,7 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     #[inline]
-    pub fn alloc_real(&mut self, f: f64) -> TaggedValue {
+    pub fn alloc_real(&self, f: f64) -> TaggedValue {
         let real = self.alloc_words([FLONUM, f.to_bits()], Lane::Apart);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(real, crate::census::imp::V_REAL, FLONUM_BYTES, FLONUM_BYTES);
@@ -63,7 +63,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_complex(&mut self, real: TaggedValue, imag: TaggedValue) -> TaggedValue {
+    pub fn alloc_complex(&self, real: TaggedValue, imag: TaggedValue) -> TaggedValue {
         let words = [
             COMPLEX,
             real.raw(),

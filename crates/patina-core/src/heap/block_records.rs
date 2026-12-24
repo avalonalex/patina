@@ -71,7 +71,7 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     pub(crate) fn alloc_global_cell(
-        &mut self,
+        &self,
         value: TaggedValue,
         owner: TaggedValue,
     ) -> TaggedValue {
@@ -100,7 +100,7 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     pub(crate) fn alloc_binding_record(
-        &mut self,
+        &self,
         cell: TaggedValue,
         parent: Option<TaggedValue>,
         flags: TaggedValue,
@@ -211,7 +211,7 @@ impl Heap {
     /// see.
     #[inline(always)]
     #[track_caller]
-    pub(crate) fn store_cell(&mut self, cell: TaggedValue, value: TaggedValue, site: Site) {
+    pub(crate) fn store_cell(&self, cell: TaggedValue, value: TaggedValue, site: Site) {
         check_storable(value, "binding cell");
         crate::census::store(site, Some(cell), value);
         self.record_slot(cell, GLOBAL_CELL, "binding cell")
@@ -222,7 +222,7 @@ impl Heap {
     /// logged at `EnvRecordRepoint` with the record as holder.
     #[inline]
     #[track_caller]
-    pub(crate) fn set_record_cell(&mut self, record: TaggedValue, cell: TaggedValue) {
+    pub(crate) fn set_record_cell(&self, record: TaggedValue, cell: TaggedValue) {
         if GC_CHECK {
             self.record_slot(cell, GLOBAL_CELL, "binding cell");
         }
@@ -237,7 +237,7 @@ impl Heap {
     /// logged at the same site as an immediate store.
     #[inline]
     #[track_caller]
-    pub(crate) fn adopt_record(&mut self, record: TaggedValue, cell: TaggedValue) {
+    pub(crate) fn adopt_record(&self, record: TaggedValue, cell: TaggedValue) {
         self.set_record_cell(record, cell);
         let none = TaggedValue::fixnum(0);
         crate::census::store(Site::EnvRecordRepoint, Some(record), none);

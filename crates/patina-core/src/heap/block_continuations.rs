@@ -74,7 +74,7 @@ impl Heap {
     /// If `more` answers fewer items than its length says.
     #[inline]
     pub fn alloc_vm_continuation<const N: usize>(
-        &mut self,
+        &self,
         head: [TaggedValue; N],
         more: impl ExactSizeIterator<Item = TaggedValue>,
         stack: &[ValueSlot],
@@ -87,7 +87,7 @@ impl Heap {
     /// `stack`, as [`Self::alloc_vm_continuation`] does a full one.
     #[inline]
     pub fn alloc_vm_delimited_continuation<const N: usize>(
-        &mut self,
+        &self,
         head: [TaggedValue; N],
         stack: &[ValueSlot],
         finish: impl FnOnce(&Heap, &[ValueSlot]),
@@ -98,7 +98,7 @@ impl Heap {
 
     #[inline]
     fn fill_continuation<const N: usize>(
-        &mut self,
+        &self,
         code: u64,
         head: [TaggedValue; N],
         mut more: impl ExactSizeIterator<Item = TaggedValue>,

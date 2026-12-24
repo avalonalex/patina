@@ -91,7 +91,7 @@ impl Heap {
     /// If `record_type` is no record type, or its count of fields is not
     /// `fields.len()`; while a collection has the collector out.
     pub fn alloc_record(
-        &mut self,
+        &self,
         record_type: TaggedValue,
         fields: &[TaggedValue],
     ) -> TaggedValue {
@@ -208,7 +208,7 @@ impl Heap {
     /// The funnel's write of the record `record`'s field `index` (4g.6,
     /// #1024), as [`Self::write_mutable_cell`] writes a cell's value.
     pub(crate) fn write_record_field(
-        &mut self,
+        &self,
         record: TaggedValue,
         index: usize,
         value: TaggedValue,

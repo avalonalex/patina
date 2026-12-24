@@ -286,14 +286,14 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub(super) fn alloc_symbol(&mut self, name: &str) -> TaggedValue {
+    pub(super) fn alloc_symbol(&self, name: &str) -> TaggedValue {
         self.make_symbol(name, false)
     }
 
     /// A symbol object named `name`, with its name's hash
     /// ([`symbol_name_hash`]): the one constructor of a symbol. Its header
     /// says whether its caller puts it in the intern table, `interned`.
-    fn make_symbol(&mut self, name: &str, interned: bool) -> TaggedValue {
+    fn make_symbol(&self, name: &str, interned: bool) -> TaggedValue {
         let bytes = symbol_bytes(name.len());
         let long = name.len() > INLINE_MAX;
         let charged = charged_bytes(name.len());

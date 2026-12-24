@@ -283,12 +283,12 @@ impl<'c> Chars<'c> {
 
 impl Heap {
     /// [`Self::alloc_str`] of text built for it.
-    pub fn alloc_string(&mut self, s: String) -> TaggedValue {
+    pub fn alloc_string(&self, s: String) -> TaggedValue {
         self.alloc_str(&s)
     }
 
     /// Allocate a string of the characters of `s`.
-    pub fn alloc_str(&mut self, s: &str) -> TaggedValue {
+    pub fn alloc_str(&self, s: &str) -> TaggedValue {
         let len = s.chars().count();
         let units = self.take_units::<u32>(&Str::LAYOUT, len, Lane::Pairs);
         for (i, ch) in s.chars().enumerate() {
@@ -301,20 +301,20 @@ impl Heap {
     }
 
     /// Allocate a string of `chars`.
-    pub fn alloc_string_chars(&mut self, chars: impl AsRef<[char]>) -> TaggedValue {
+    pub fn alloc_string_chars(&self, chars: impl AsRef<[char]>) -> TaggedValue {
         let chars = chars.as_ref();
         self.alloc_string_with(chars.len(), |i| chars[i])
     }
 
     /// Allocate a string of `len` characters, each `fill`.
-    pub fn alloc_string_fill(&mut self, len: usize, fill: char) -> TaggedValue {
+    pub fn alloc_string_fill(&self, len: usize, fill: char) -> TaggedValue {
         self.alloc_string_with(len, |_| fill)
     }
 
     /// Allocate a string of the `len` characters `ch` answers for each
     /// index, in order.
     pub fn alloc_string_with(
-        &mut self,
+        &self,
         len: usize,
         mut ch: impl FnMut(usize) -> char,
     ) -> TaggedValue {
@@ -335,7 +335,7 @@ impl Heap {
     ///
     /// Where the range passes the end of `source`.
     #[track_caller]
-    pub fn string_copy(&mut self, source: TaggedValue, range: Range<usize>) -> TaggedValue {
+    pub fn string_copy(&self, source: TaggedValue, range: Range<usize>) -> TaggedValue {
         let extent = self.string_extent(source);
         let units = self.take_units::<u32>(&Str::LAYOUT, range.len(), Lane::Pairs);
         // SAFETY: `take_units`', of as many characters as the run has, all
@@ -350,7 +350,7 @@ impl Heap {
     /// another's: `string-append`, each read from its place and written
     /// once.
     #[track_caller]
-    pub fn string_append(&mut self, sources: &[TaggedValue]) -> TaggedValue {
+    pub fn string_append(&self, sources: &[TaggedValue]) -> TaggedValue {
         // A sum past `usize` saturates, and `take_units` refuses it.
         let lengths = sources.iter().map(|&source| self.string_char_len(source));
         let len = lengths.fold(0, usize::saturating_add);
@@ -360,7 +360,7 @@ impl Heap {
             let run = self.string_chars(source).units;
             // SAFETY: `take_units`', of as many characters as the sources
             // have together, whose lengths nothing changes under this
-            // `&mut self`; `at` counts the sources' before this one.
+            // `&self`; `at` counts the sources' before this one.
             unsafe { write_run(units, at, run) };
             at += run.len();
         }
@@ -376,7 +376,7 @@ impl Heap {
     /// layout, with no collection since, and each of its characters has been
     /// written with a `char`'s bits.
     #[inline(always)]
-    unsafe fn string_made(&mut self, units: *mut u32) -> TaggedValue {
+    unsafe fn string_made(&self, units: *mut u32) -> TaggedValue {
         add(&self.strings_since_gc, 1);
         let word = Word::from_raw(start_of(units).addr().get() as u64 | STRING_TAG);
         // SAFETY: the word names the string just made in this heap's spaces

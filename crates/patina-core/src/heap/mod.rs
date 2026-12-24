@@ -1202,7 +1202,7 @@ impl Heap {
     /// The byte count is shared with the external-bytes handles
     /// (`heap/account.rs`), which add to it without the heap.
     #[inline]
-    fn note_alloc(&mut self, bytes: usize) {
+    fn note_alloc(&self, bytes: usize) {
         add(&self.allocs_since_gc, 1);
         let since_gc = self.account.shared.count(bytes);
         if self.allocs_since_gc.get() >= self.gc_threshold.get().allocations
@@ -1216,7 +1216,7 @@ impl Heap {
     /// caller learns as it runs, which over 8 KiB is the large-object
     /// space's.
     #[inline(always)]
-    fn note_sized_alloc(&mut self, bytes: usize) {
+    fn note_sized_alloc(&self, bytes: usize) {
         if bytes > patina_gc::space::blocks::SMALL_MAX {
             self.pace_by_pages(bytes);
         }
@@ -1231,7 +1231,7 @@ impl Heap {
     /// (`PRD/GC_PRD.md` §17.1), and the threshold it installs starts again.
     /// A mode that counts no bytes has no threshold to lower.
     #[cold]
-    fn pace_by_pages(&mut self, bytes: usize) {
+    fn pace_by_pages(&self, bytes: usize) {
         let installed = self.gc_threshold.get().bytes;
         if installed != usize::MAX {
             let unused = bytes.wrapping_neg() % patina_gc::space::los::LARGE_PAGE;
@@ -1277,7 +1277,7 @@ impl Heap {
     /// when the collection's finish moved L (the adaptive term changes only
     /// at those two). Raises the flag immediately if a count already exceeds
     /// the new threshold, and never lowers it.
-    pub fn set_gc_threshold(&mut self, threshold: GcThreshold) {
+    pub fn set_gc_threshold(&self, threshold: GcThreshold) {
         self.gc_threshold.set(threshold);
         // Mirrored where an external charge, which has no heap, compares.
         self.account.shared.threshold.set(threshold.bytes);
@@ -1290,7 +1290,7 @@ impl Heap {
     /// threshold — and `sweep` lowers it. `(gc)` no longer comes here: it
     /// collects at its call (`GcController::collect_at_call`, #639), and
     /// posts through [`Heap::defer_collection`] only where it cannot.
-    pub fn request_gc(&mut self) {
+    pub fn request_gc(&self) {
         self.account.shared.raise_pending();
     }
 
@@ -1298,7 +1298,7 @@ impl Heap {
     /// deferred — a nested loop, a library body loaded under a holder's guard
     /// — for the next safe point that may collect, and count it (#639). What
     /// `GcController::collect_at_call` does when it cannot collect.
-    pub fn defer_collection(&mut self) {
+    pub fn defer_collection(&self) {
         self.request_gc();
         add(&self.gc_deferred_collections, 1);
     }
@@ -1408,7 +1408,7 @@ impl Heap {
     /// [`Heap::alloc_source_identifier`] for a spelling already interned:
     /// the reader's, which interns each spelling it reads once and makes an
     /// identifier for each occurrence (#790).
-    pub fn alloc_source_identifier_for(&mut self, symbol: TaggedValue) -> TaggedValue {
+    pub fn alloc_source_identifier_for(&self, symbol: TaggedValue) -> TaggedValue {
         debug_assert!(
             self.is_interned_symbol(symbol),
             "an identifier's name is an interned symbol of its heap"
@@ -1426,7 +1426,7 @@ impl Heap {
     /// table does not hold, for [`Heap::alloc_relinked_identifier`]. Nothing
     /// but the identifiers that carry it holds it, so the sweep frees it
     /// with them and `symbols` never counts it.
-    pub(crate) fn alloc_relinked_name(&mut self, spelling: &str) -> TaggedValue {
+    pub(crate) fn alloc_relinked_name(&self, spelling: &str) -> TaggedValue {
         self.alloc_symbol(spelling)
     }
 
@@ -1539,7 +1539,7 @@ impl Heap {
     /// An identifier for the interned symbol `name` whose set is the
     /// table's entry `scopes`, interned already (#788).
     pub(crate) fn alloc_identifier_with_set(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: ScopeSetId,
     ) -> TaggedValue {
@@ -1551,7 +1551,7 @@ impl Heap {
     /// and its original's location, `source`, with no write to the document
     /// tables (#791). The copy is no written name.
     pub(crate) fn alloc_identifier_copy(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: ScopeSetId,
         relinked: bool,
@@ -1563,7 +1563,7 @@ impl Heap {
     /// [`Heap::alloc_identifier_copy`] with `written` as the original's: the
     /// stamped output flip's copy, which copies a written name too (#794).
     pub(crate) fn alloc_identifier_copy_written(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: ScopeSetId,
         relinked: bool,
@@ -1811,7 +1811,7 @@ impl Heap {
     /// table does not hold, which only the tag's trace keeps: interned, every
     /// distinct name a program gave a tag would stay a root until 5c, after
     /// its tag was swept (the review of 4g's stack S).
-    pub fn alloc_prompt_tag(&mut self, name: &str) -> TaggedValue {
+    pub fn alloc_prompt_tag(&self, name: &str) -> TaggedValue {
         // Numbers a tag in its written form only: identity is the word. One
         // counter for the process, as the written form needs no more.
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2765,7 +2765,7 @@ impl Heap {
     // =========================================================================
 
     /// Build a proper list from an iterator of values
-    pub fn list_from_iter<I>(&mut self, iter: I) -> TaggedValue
+    pub fn list_from_iter<I>(&self, iter: I) -> TaggedValue
     where
         I: IntoIterator<Item = TaggedValue>,
         I::IntoIter: DoubleEndedIterator,
@@ -2781,7 +2781,7 @@ impl Heap {
     /// caller with a forward-only iterator should restructure toward a
     /// reversible source rather than collect into a `Vec` here; the staging
     /// is exactly what this method avoids.
-    pub fn list_from_iter_with_tail<I>(&mut self, iter: I, tail: TaggedValue) -> TaggedValue
+    pub fn list_from_iter_with_tail<I>(&self, iter: I, tail: TaggedValue) -> TaggedValue
     where
         I: IntoIterator<Item = TaggedValue>,
         I::IntoIter: DoubleEndedIterator,
@@ -2951,13 +2951,13 @@ impl Heap {
     }
 
     /// Reverse a proper list. Validate before allocating any output pairs.
-    pub fn list_reverse(&mut self, tv: TaggedValue) -> Option<TaggedValue> {
+    pub fn list_reverse(&self, tv: TaggedValue) -> Option<TaggedValue> {
         let elements = self.list_to_vec(tv)?;
         Some(self.list_from_iter(elements.into_iter().rev()))
     }
 
     /// Copy the first list's spine onto second, which may be any value.
-    pub fn list_append(&mut self, first: TaggedValue, second: TaggedValue) -> Option<TaggedValue> {
+    pub fn list_append(&self, first: TaggedValue, second: TaggedValue) -> Option<TaggedValue> {
         let elements = self.list_to_vec(first)?;
         Some(self.list_from_iter_with_tail(elements, second))
     }

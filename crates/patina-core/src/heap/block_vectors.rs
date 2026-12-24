@@ -373,20 +373,20 @@ impl<'c, 'gc> Elements<'c, 'gc> {
 
 impl Heap {
     /// Allocate a vector of `elements`.
-    pub fn alloc_vector(&mut self, elements: impl AsRef<[TaggedValue]>) -> TaggedValue {
+    pub fn alloc_vector(&self, elements: impl AsRef<[TaggedValue]>) -> TaggedValue {
         let elements = elements.as_ref();
         self.alloc_vector_with(elements.len(), |i| elements[i])
     }
 
     /// Allocate a vector of `len` elements, each `fill`.
-    pub fn alloc_vector_fill(&mut self, len: usize, fill: TaggedValue) -> TaggedValue {
+    pub fn alloc_vector_fill(&self, len: usize, fill: TaggedValue) -> TaggedValue {
         self.alloc_vector_with(len, |_| fill)
     }
 
     /// Allocate a vector of the `len` elements `element` answers for each
     /// index, in order.
     pub fn alloc_vector_with(
-        &mut self,
+        &self,
         len: usize,
         mut element: impl FnMut(usize) -> TaggedValue,
     ) -> TaggedValue {
@@ -408,7 +408,7 @@ impl Heap {
     ///
     /// Where the range passes the end of `source`.
     #[track_caller]
-    pub fn vector_copy(&mut self, source: TaggedValue, range: Range<usize>) -> TaggedValue {
+    pub fn vector_copy(&self, source: TaggedValue, range: Range<usize>) -> TaggedValue {
         let start = self.take_vector(range.len());
         let run = self.vector_slots(source, range);
         // SAFETY: `take_vector`'s, of as many elements as the run has, all
@@ -423,7 +423,7 @@ impl Heap {
     /// another's: `vector-append`, each element read from its slot and
     /// written once.
     #[track_caller]
-    pub fn vector_append(&mut self, sources: &[TaggedValue]) -> TaggedValue {
+    pub fn vector_append(&self, sources: &[TaggedValue]) -> TaggedValue {
         // A sum past `usize` saturates, and `take_vector` refuses it.
         let lengths = sources.iter().map(|&source| self.vector_len(source));
         let start = self.take_vector(lengths.fold(0, usize::saturating_add));
@@ -432,7 +432,7 @@ impl Heap {
             let run = self.vector_slots(source, 0..self.vector_len(source));
             // SAFETY: `take_vector`'s, of as many elements as the sources
             // have together, whose lengths nothing changes under this
-            // `&mut self`; `at` counts the sources' before this one.
+            // `&self`; `at` counts the sources' before this one.
             unsafe { write_run(start, at, run) };
             at += run.len();
         }
@@ -445,7 +445,7 @@ impl Heap {
     /// caller writes before [`Self::vector_made`] names it. Where the caller
     /// unwinds first, no word names it, and the next collection frees it.
     #[inline(always)]
-    fn take_vector(&mut self, len: usize) -> *mut u64 {
+    fn take_vector(&self, len: usize) -> *mut u64 {
         let bytes = vector_bytes(len);
         self.note_sized_alloc(bytes);
         add(&self.vectors_since_gc, 1);
@@ -481,7 +481,7 @@ impl Heap {
     /// collection since, and each of its elements has been written with a
     /// value of this heap.
     #[inline(always)]
-    unsafe fn vector_made(&mut self, start: *mut u64) -> TaggedValue {
+    unsafe fn vector_made(&self, start: *mut u64) -> TaggedValue {
         let word = Word::from_raw(start.addr() as u64 | VECTOR_TAG);
         // SAFETY: the word names the vector just made in this heap's spaces
         // (this function's contract), stamped as its granule is.
@@ -560,7 +560,7 @@ impl Heap {
     /// Set vector element (for vector-set!)
     #[inline(always)]
     #[track_caller]
-    pub(crate) fn vector_set(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
+    pub(crate) fn vector_set(&self, ptr: TaggedValue, index: usize, value: TaggedValue) {
         self.vector_store(Site::VectorSet, ptr, index, value);
     }
 
@@ -569,7 +569,7 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     pub(crate) fn vector_store(
-        &mut self,
+        &self,
         site: Site,
         ptr: TaggedValue,
         index: usize,
@@ -585,7 +585,7 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     pub(crate) fn try_vector_store(
-        &mut self,
+        &self,
         site: Site,
         ptr: TaggedValue,
         index: usize,
@@ -619,7 +619,7 @@ impl Heap {
     /// Panics where the run passes the end, with nothing written.
     #[track_caller]
     pub(crate) fn vector_store_range(
-        &mut self,
+        &self,
         ptr: TaggedValue,
         start: usize,
         values: impl ExactSizeIterator<Item = TaggedValue>,
@@ -648,7 +648,7 @@ impl Heap {
     /// into objects already made. Panics past the end.
     #[inline]
     #[track_caller]
-    pub(crate) fn vector_init(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
+    pub(crate) fn vector_init(&self, ptr: TaggedValue, index: usize, value: TaggedValue) {
         check_storable(value, "vector");
         match self.vector_slot(ptr, index) {
             Ok(slot) => slot.store(value.to_word()),

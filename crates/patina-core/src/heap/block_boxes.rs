@@ -71,7 +71,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_mutable_cell(&mut self, val: TaggedValue) -> TaggedValue {
+    pub fn alloc_mutable_cell(&self, val: TaggedValue) -> TaggedValue {
         check_storable(val, "cell");
         let cell = self.alloc_words([MUTABLE_CELL, val.raw()], Lane::Apart);
         #[cfg(feature = "gc-census")]
@@ -96,7 +96,7 @@ impl Heap {
     ///
     /// Returns `false` if `ptr` does not point to a `MutableCell`.
     #[inline(always)]
-    pub(crate) fn write_mutable_cell(&mut self, ptr: TaggedValue, val: TaggedValue) -> bool {
+    pub(crate) fn write_mutable_cell(&self, ptr: TaggedValue, val: TaggedValue) -> bool {
         let Some((_, value)) = self.headered_as(ptr, MUTABLE_CELL) else {
             return false;
         };
@@ -123,7 +123,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_promise(&mut self, state: PromiseState) -> TaggedValue {
+    pub fn alloc_promise(&self, state: PromiseState) -> TaggedValue {
         let (done, value) = state.words();
         check_storable(value, "promise");
         let words = [PROMISE_BOX, done.raw(), value.raw(), PADDING];
@@ -140,7 +140,7 @@ impl Heap {
 
     /// A promise whose box is `promise_box`: a new promise's, or in a test
     /// one another promise has.
-    pub(super) fn alloc_promise_over(&mut self, promise_box: TaggedValue) -> TaggedValue {
+    pub(super) fn alloc_promise_over(&self, promise_box: TaggedValue) -> TaggedValue {
         let promise = self.alloc_words([PROMISE, promise_box.raw()], Lane::Pairs);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(
@@ -207,7 +207,7 @@ impl Heap {
     /// (`heap/cx/funnel.rs`), which check the value and count the store.
     #[inline]
     #[track_caller]
-    pub(super) fn set_promise_box_state(&mut self, promise_box: TaggedValue, state: PromiseState) {
+    pub(super) fn set_promise_box_state(&self, promise_box: TaggedValue, state: PromiseState) {
         let (done, value) = state.words();
         self.box_done(promise_box).store(done);
         self.second_slot(promise_box).store(value.to_word());
@@ -218,7 +218,7 @@ impl Heap {
     /// `promise_box`.
     #[inline]
     #[track_caller]
-    pub(super) fn set_promise_box_word(&mut self, promise: TaggedValue, promise_box: TaggedValue) {
+    pub(super) fn set_promise_box_word(&self, promise: TaggedValue, promise_box: TaggedValue) {
         match self.headered_as(promise, PROMISE) {
             Some((_, held)) => held.store(promise_box.to_word()),
             None => unreachable!("re-pointing a promise's box on a non-promise"),
@@ -231,7 +231,7 @@ impl Heap {
 
     /// A prompt tag of the number `id` and the name `name`, a symbol
     /// ([`Heap::alloc_prompt_tag`]).
-    pub(super) fn alloc_prompt_tag_named(&mut self, id: u64, name: TaggedValue) -> TaggedValue {
+    pub(super) fn alloc_prompt_tag_named(&self, id: u64, name: TaggedValue) -> TaggedValue {
         // A process makes fewer tags than a fixnum counts.
         let id = TaggedValue::fixnum(id as i64);
         let tag = self.alloc_words([PROMPT_TAG, id.raw(), name.raw(), PADDING], Lane::Pairs);
@@ -259,7 +259,7 @@ impl Heap {
     }
 
     /// Allocate a parser label placeholder
-    pub fn alloc_label_placeholder(&mut self, label: usize) -> TaggedValue {
+    pub fn alloc_label_placeholder(&self, label: usize) -> TaggedValue {
         let placeholder = self.alloc_words([LABEL_PLACEHOLDER, label as u64], Lane::Pairs);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(

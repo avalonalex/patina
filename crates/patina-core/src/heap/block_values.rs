@@ -38,12 +38,12 @@ const _: () = assert!(values_bytes(0) == 16 && values_bytes(1) == 16 && values_b
 
 impl Heap {
     /// Allocate a native Values object (multiple return values)
-    pub fn alloc_values(&mut self, values: Vec<TaggedValue>) -> TaggedValue {
+    pub fn alloc_values(&self, values: Vec<TaggedValue>) -> TaggedValue {
         self.alloc_values_of(&values)
     }
 
     /// [`Self::alloc_values`], of values the caller keeps.
-    fn alloc_values_of(&mut self, values: &[TaggedValue]) -> TaggedValue {
+    fn alloc_values_of(&self, values: &[TaggedValue]) -> TaggedValue {
         let start = self.take_words(values_bytes(values.len()), Lane::Apart);
         // SAFETY: initializing stores into the bytes `take_words` just took,
         // the layout's size for as many values as there are, so the header
@@ -77,13 +77,13 @@ impl Heap {
     /// `#<unspecified>`, so `(call-with-values (lambda () (values)) list)`
     /// answered `(#<unspecified>)` on the tree-walker where every other path
     /// and both references answer `()`.
-    pub fn values_from(&mut self, values: Vec<TaggedValue>) -> TaggedValue {
+    pub fn values_from(&self, values: Vec<TaggedValue>) -> TaggedValue {
         self.values_of(&values)
     }
 
     /// [`Self::values_from`], of values the caller keeps: a machine's
     /// arguments, copied once.
-    pub fn values_of(&mut self, values: &[TaggedValue]) -> TaggedValue {
+    pub fn values_of(&self, values: &[TaggedValue]) -> TaggedValue {
         match values {
             &[value] => value,
             values => self.alloc_values_of(values),

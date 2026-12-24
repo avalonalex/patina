@@ -148,14 +148,14 @@ impl Heap {
                 Heap::map_syntax_identifiers, Heap::alloc_identifier_relocated, \
                 Cx::alloc_relinked_copy), and a list is located by its head identifier"
     )]
-    pub fn inherit_source(&mut self, _original: TaggedValue, _copy: TaggedValue) {}
+    pub fn inherit_source(&self, _original: TaggedValue, _copy: TaggedValue) {}
 
     /// Locate the identifier `copy`, made in the calling context, where the
     /// identifier `original` is: it takes its original's source id, with no
     /// write to the document tables (#791). A no-op for a pair of values
     /// that are not both identifiers. The syntax walks' (#793), for a copy a
     /// caller's transform made.
-    pub(crate) fn locate_copy(&mut self, original: TaggedValue, copy: TaggedValue) {
+    pub(crate) fn locate_copy(&self, original: TaggedValue, copy: TaggedValue) {
         if original == copy {
             return;
         }

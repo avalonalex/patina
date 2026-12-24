@@ -40,7 +40,7 @@ const _: () = {
 
 impl Heap {
     /// Allocate a bytevector of `bytes`.
-    pub fn alloc_bytevector(&mut self, bytes: impl AsRef<[u8]>) -> TaggedValue {
+    pub fn alloc_bytevector(&self, bytes: impl AsRef<[u8]>) -> TaggedValue {
         let bytes = bytes.as_ref();
         let units = self.take_units::<u8>(&Bytevector::LAYOUT, bytes.len(), Lane::Pairs);
         // SAFETY: the `bytes.len()` bytes `take_units` took, which no
@@ -50,7 +50,7 @@ impl Heap {
     }
 
     /// Allocate a bytevector of `len` bytes, each `fill`.
-    pub fn alloc_bytevector_fill(&mut self, len: usize, fill: u8) -> TaggedValue {
+    pub fn alloc_bytevector_fill(&self, len: usize, fill: u8) -> TaggedValue {
         let units = self.take_units::<u8>(&Bytevector::LAYOUT, len, Lane::Pairs);
         // SAFETY: the `len` bytes `take_units` took.
         unsafe { units.write_bytes(fill, len) };
@@ -66,7 +66,7 @@ impl Heap {
     /// Where the range passes the end of `source`.
     #[track_caller]
     pub fn bytevector_copy(
-        &mut self,
+        &self,
         source: TaggedValue,
         range: Range<usize>,
     ) -> Option<TaggedValue> {
@@ -80,7 +80,7 @@ impl Heap {
     /// Allocate a bytevector of the bytes of `sources`, one's after
     /// another's: `bytevector-append`, each read from its place and written
     /// once. `None` where one of them is no bytevector.
-    pub fn bytevector_append(&mut self, sources: &[TaggedValue]) -> Option<TaggedValue> {
+    pub fn bytevector_append(&self, sources: &[TaggedValue]) -> Option<TaggedValue> {
         // A sum past `usize` saturates, and `take_units` refuses it.
         let mut len = 0usize;
         for &source in sources {
@@ -92,7 +92,7 @@ impl Heap {
             let run = self.bytevector_units(source)?;
             // SAFETY: `take_units`', of as many bytes as the sources have
             // together, whose lengths nothing changes under this
-            // `&mut self`; `at` counts the sources' before this one.
+            // `&self`; `at` counts the sources' before this one.
             unsafe { write_run(units, at, run) };
             at += run.len();
         }
@@ -102,7 +102,7 @@ impl Heap {
     /// The word of the bytevector whose bytes are at `units`, `take_units`'
     /// answer.
     #[inline(always)]
-    fn bytevector_made(&mut self, units: *mut u8) -> TaggedValue {
+    fn bytevector_made(&self, units: *mut u8) -> TaggedValue {
         add(&self.block_objects_since_gc, 1);
         let object = self.object_word(start_of(units));
         #[cfg(feature = "gc-census")]
