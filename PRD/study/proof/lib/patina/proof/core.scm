@@ -106,8 +106,10 @@
      ((const? t)
       (let ((n (const-name t)) (ls (map level->core (const-levels t))))
         (if (or (pair? ls) (memq n scope) (memq n reserved)) (cons '@ (cons n ls)) n)))
-     ((app? t) (cons (show (term-head t) scope)
-                     (map (lambda (a) (show a scope)) (term-args t))))
+     ((app? t)
+      (let ((f (show (term-head t) scope)))              ; (Type a) is a universe
+        (cons (if (eq? f 'Type) '(Type 0) f)
+              (map (lambda (a) (show a scope)) (term-args t)))))
      ((lam? t)
       (let loop ((t t) (scope scope) (bs '()))
         (if (lam? t)

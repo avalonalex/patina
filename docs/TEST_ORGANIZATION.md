@@ -124,6 +124,7 @@ workspace/
 │           │   ├── data/     #   values and conversions
 │           │   ├── stdlib/   #   the (scheme …) libraries
 │           │   ├── srfi/     #   bundled SRFI behaviour
+│           │   ├── proof/    #   (patina proof), all tests of one library
 │           │   └── libraries/#   import/export machinery visible from Scheme
 │           └── *.rs          # Feature-specific tests
 ```
@@ -710,8 +711,9 @@ heap ceiling. The first guards the failure #317 hid: an in-process alarm that
 Gauche caught let a spinning `test-error` row pass.
 
 **Where a new `.scm` file goes: directory by kind, filename by concern.** The
-directory is one of the seven above and says what *sort* of thing the file is
-about; the filename keeps the concern name the test has always had
+directory is one of the eight above and says what *sort* of thing the file is
+about (`proof/` is the exception: it holds all tests of one library, `(patina
+proof)`, #1219); the filename keeps the concern name the test has always had
 (`tail-recursion.scm`, `wind-thunk-exceptions.scm`), because several of these
 files are named after defect classes rather than spec sections and the name is
 the documentation. Deliberately *not* by R7RS section: a concern often spans several — `data/`

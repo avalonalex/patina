@@ -61,11 +61,15 @@ Only what is hard to change later. Everything else is decided in
 [chapter 17](proof/PROOF_DESIGN.md#17-decisions-and-their-reasons), with reasons, and may be changed by whoever builds a
 stage. To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
-| # | Question | Recommended | Needed by |
+On 2026-12-23 the owner decided [D2](#d2) and [D3](#d3) and gave the word to build the stages up to [L1](#l1). The other
+three were not taken up one by one: work goes ahead on what is recommended, and each can still be decided otherwise. For
+[D1](#d1) that gets expensive once [K1](#k1) has landed.
+
+| # | Question | Recommended or decided | Needed by |
 |---|---|---|---|
 | [D1](#d1) | Whose rules? | Lean 4.38's, a part of them | [K1](#k1) |
-| [D2](#d2) | Where does it live, and under what name? | `(patina proof)`, bundled, marked as an experiment | [K0](#k0) |
-| [D3](#d3) | What may it be built on? | Portable Scheme only | [K0](#k0) |
+| [D2](#d2) | Where does it live, and under what name? | Decided: `(patina proof)`, bundled, marked as an experiment | [K0](#k0) |
+| [D3](#d3) | What may it be built on? | Decided: portable Scheme only | [K0](#k0) |
 | [D4](#d4) | What does "proved" promise? | What a fresh process has checked | [C1](#c1) |
 | [D5](#d5) | Where does it end? | With [L1](#l1) | [E1](#e1), if the answer is (c), otherwise [L1](#l1) |
 
@@ -97,8 +101,8 @@ stage. To decide, write "Decided YYYY-MM-DD" and the option in place of the reco
 - **(c) A repository of its own.** *For:* it is portable, so other Schemes could use it. *Against:* a second project to
   look after, and Patina's CI would not run it.
 
-**Recommended: (a)**, with a sentence in the library's header and in the README that names may change until [L1](#l1) is
-finished. The kernel's file format gets a version number for the same reason.
+**Decided 2026-12-23: (a)**, with a sentence in the library's header and in the README that names may change until
+[L1](#l1) is finished. The kernel's file format gets a version number for the same reason.
 
 <a id="d3"></a>**D3. What may it be built on?**
 
@@ -112,8 +116,8 @@ finished. The kernel's file format gets a version number for the same reason.
   source runs 70 to 130 times as fast.) *Against:* the code that must be right would move to where a reader of the
   library does not see it, and into the crates that the collector and the JIT are changing.
 
-**Recommended: (a).** It leaves the other two open. A theorem of the ladder costs the kernel three milliseconds on
-average today ([chapter 21](proof/PROOF_DESIGN.md#21-how-fast-it-is)).
+**Decided 2026-12-23: (a).** It leaves the other two open. A theorem of the ladder costs the kernel three milliseconds
+on average today ([chapter 21](proof/PROOF_DESIGN.md#21-how-fast-it-is)).
 
 <a id="d4"></a>**D4. What does "proved" promise?** In Patina, as in chibi, Gauche and Lean itself, a program can reach
 around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DESIGN.md#9-how-a-kernel-goes-wrong)).
@@ -155,7 +159,7 @@ around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DE
 
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
-| [K0](#k0) | Universe levels, terms, and a place where four engines run the tests | 360 | [D2](#d2), [D3](#d3) | 3, 4 | [#1220](https://github.com/avalonalex/patina/issues/1220) |
+| [K0](#k0) ✓ | Universe levels, terms, and a place where four engines run the tests | 360 | [D2](#d2), [D3](#d3) | 3, 4 | [#1220](https://github.com/avalonalex/patina/issues/1220) |
 | [K1](#k1) | The checker: typing, computing, comparing | 240 | K0, [D1](#d1) | 5, 6 | [#1221](https://github.com/avalonalex/patina/issues/1221) |
 | [K2](#k2) | Inductive types | 260 | K1 | 7 | [#1222](https://github.com/avalonalex/patina/issues/1222) |
 | [K3](#k3) | Quotients, axioms, and the report on them | 90 | K2 | 8 | [#1223](https://github.com/avalonalex/patina/issues/1223) |
@@ -182,7 +186,8 @@ Each issue says what is taken from the prototype, what one knows about Lean afte
 
 <a id="k0"></a>**K0. Levels and terms.** The data of the kernel, and the one hard question about universe levels: are
 these two always equal? It also lays the ground for all later stages, so that every test runs on four engines from the
-first day.
+first day. **Done:** `(patina proof kernel)` and `(patina proof core)` are in `lib/patina/proof/`, their tests in
+`crates/patina-tests/tests/scheme/proof/`.
 
 <a id="k1"></a>**K1. The checker.** The heart of it: typing, computing, comparing. After this stage one can check a
 proof of "p implies p". Data types are still axioms, and nothing computes with them.

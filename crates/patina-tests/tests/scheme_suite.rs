@@ -137,6 +137,8 @@ const SUITE: &[(&str, i64)] = &[
     ("expansion/syntax-rules.scm", 37),
     ("expansion/syntax-rules-literals.scm", 30),
     ("expansion/template-references.scm", 27),
+    ("proof/levels.scm", 27),
+    ("proof/terms.scm", 88),
     ("reader/at-identifiers.scm", 11),
     ("reader/fold-case.scm", 15),
     ("reader/fold-case-state.scm", 12),

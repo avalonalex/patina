@@ -166,8 +166,8 @@ with_timeout() {
 run_oracle() {
     local oracle=$1 file=$2
     case "$oracle" in
-        chibi)  with_timeout "$CHIBI" -h "2M/$CHIBI_HEAP" "$file" 2>&1 </dev/null || true ;;
-        gauche) with_timeout env GC_MAXIMUM_HEAP_SIZE="$GAUCHE_HEAP" "$GOSH" -r7 "$file" 2>&1 </dev/null || true ;;
+        chibi)  with_timeout "$CHIBI" -h "2M/$CHIBI_HEAP" -I "$WORK/lib" "$file" 2>&1 </dev/null || true ;;
+        gauche) with_timeout env GC_MAXIMUM_HEAP_SIZE="$GAUCHE_HEAP" "$GOSH" -r7 -I "$WORK/lib" "$file" 2>&1 </dev/null || true ;;
     esac
 }
 
@@ -177,6 +177,13 @@ run_oracle() {
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 REPO=$(pwd)
+
+# `(patina proof …)` is portable Scheme, so the oracles run its tests like any
+# other file (#1220). They find that one library through these links and nothing
+# else of Patina's: `lib/` has a `(scheme base)` of its own, which would shadow
+# theirs. `proof.sld` comes with #1226; until then its link points at nothing.
+mkdir -p "$WORK/lib/patina"
+ln -s "$REPO/lib/patina/proof.sld" "$REPO/lib/patina/proof" "$WORK/lib/patina/"
 
 # Prove each oracle actually runs SRFI 64 before trusting a single result from
 # it. Without this, an oracle that produces nothing at all is indistinguishable
