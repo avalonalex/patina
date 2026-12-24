@@ -44,13 +44,13 @@ def assemble(directory):
     return lib
 
 
-def second_kernel():
-    """The text of the second kernel, and where in it the part stands that is its own."""
-    with tempfile.TemporaryDirectory() as d, open(os.path.join(SECOND, 'compute.scm'), encoding='utf-8') as f:
-        with open(os.path.join(assemble(d), mutate.KERNEL), encoding='utf-8') as g: text = g.read()
-        own = f.read()
+def second_kernel(directory):
+    """The library with the second kernel, the text of that, and where in it the part stands that is its own."""
+    lib = assemble(directory)
+    with open(os.path.join(lib, mutate.KERNEL), encoding='utf-8') as f: text = f.read()
+    with open(os.path.join(SECOND, 'compute.scm'), encoding='utf-8') as f: own = f.read()
     at = text.index(own)
-    return text, range(at, at + len(own))
+    return lib, text, range(at, at + len(own))
 
 
 def notices(patina, lib, cwd):

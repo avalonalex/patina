@@ -359,6 +359,25 @@
 
 ;;;; All of them
 
+;; The same answer?  Universe levels may be written differently: (Sort (max 1 1)) is Type.
+(define (same-answer? x y)
+  (define (sort? x) (or (memq x '(Prop Type)) (and (pair? x) (memq (car x) '(Sort Type)))))
+  (define (same-levels? xs ys)
+    (if (or (null? xs) (null? ys))
+        (eq? xs ys)
+        (and (k1:level=? (k1:core->level (car xs)) (k1:core->level (car ys)))
+             (same-levels? (cdr xs) (cdr ys)))))
+  (cond ((and (sort? x) (sort? y))
+         (k1:level=? (k1:sort-level (k1:core->term x)) (k1:sort-level (k1:core->term y))))
+        ((not (and (pair? x) (pair? y))) (equal? x y))
+        ((and (eq? (car x) '@) (eq? (car y) '@))
+         (and (eq? (cadr x) (cadr y)) (same-levels? (cddr x) (cddr y))))
+        (else
+         (let loop ((x x) (y y))        ; by elements: (Type A) at the end of (-> Type A) is no sort
+           (if (or (null? x) (null? y))
+               (eq? x y)
+               (and (same-answer? (car x) (car y)) (loop (cdr x) (cdr y))))))))
+
 (define equal-ones 0)
 (define only-second '())
 (define (theorem type a b)
@@ -377,7 +396,7 @@
     (for-each
      (lambda (x y)
        (cond ((or (eq? (cadr x) 'gave-up) (eq? (cadr y) 'gave-up)) (set! silent (+ silent 1)))
-             ((not (equal? x y)) (complain 'DIFFERENT a b x y))
+             ((not (same-answer? x y)) (complain 'DIFFERENT a b x y))
              ((and (pair? (cadr x)) (eq? (caadr x) 'error)) (complain 'NOT-A-TERM a b x y))
              ((and (eq? kind 'same) (eq? (cadr x) #f)) (complain 'NOT-EQUAL a b x y))))
      (if only-second? (cddr first) first) (if only-second? (cddr second) second))

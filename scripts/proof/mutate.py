@@ -209,15 +209,15 @@ def notices(patina, lib, cwd, known=()):
     return None
 
 
-def try_all(patina, kernels, jobs, notices=notices):
-    """Which test notices each of these kernels, given as {name: text}."""
+def try_all(patina, kernels, jobs, notices=notices, library=LIB):
+    """Which test notices each of these kernels, given as {name: text}.  Each is put into a copy of the library."""
     waiting, verdict = queue.Queue(), {}
     for name in kernels:
         waiting.put(name)
 
     def worker():
         with tempfile.TemporaryDirectory() as directory:
-            lib = os.path.join(directory, 'lib'); shutil.copytree(LIB, lib)
+            lib = os.path.join(directory, 'lib'); shutil.copytree(library, lib)
             while True:
                 try:
                     name = waiting.get_nowait()
@@ -249,23 +249,24 @@ def main(arguments):
     options = dict(a[2:].partition('=')[::2] for a in arguments if a.startswith('--'))
     patina = os.path.abspath(([a for a in arguments if not a.startswith('--')]
                               or [os.path.join(REPOSITORY, 'target', 'release', 'patina')])[0])
-    jobs, source, notice, file = int(options.get('jobs', 6)), kernel(), notices, 'harmless.json'
+    jobs, source, file, rest = int(options.get('jobs', 6)), kernel(), 'harmless.json', (notices, LIB)
     todo = mistakes(source, 'all' in options)
     if 'second' in options:
         import compare_kernels
-        source, own = compare_kernels.second_kernel()
+        directory = tempfile.TemporaryDirectory()
+        library, source, own = compare_kernels.second_kernel(directory.name)
         todo = [m for m in mistakes(source, 'all' in options) if m.a in own]
-        notice, file = compare_kernels.notices, 'second/harmless.json'
+        file, rest = 'second/harmless.json', (compare_kernels.notices, library)
     if 'again' in options:
         with open(options['again'], encoding='utf-8') as f:
             again = {tuple(place) for entry in json.load(f) for place in entry['mistakes']}
         todo = [m for m in todo if tuple(m.place) in again]
-    healthy = try_all(patina, {'as it is': source}, 1, notice)['as it is']
+    healthy = try_all(patina, {'as it is': source}, 1, *rest)['as it is']
     if healthy:
         print('The kernel as it is does not pass this: %s.' % healthy)
         return 1
     known = harmless(file)
-    verdict = try_all(patina, {tuple(m.place): source[:m.a] + m.new + source[m.b:] for m in todo}, jobs, notice)
+    verdict = try_all(patina, {tuple(m.place): source[:m.a] + m.new + source[m.b:] for m in todo}, jobs, *rest)
     silent = [m for m in todo if verdict[tuple(m.place)] is None]
     new = [m for m in silent if tuple(m.place) not in known]
     for m in new:

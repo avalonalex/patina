@@ -40,11 +40,10 @@ search](#13-letting-the-machine-search) · [14. A program that is proved right](
 [15. One argument, three times](#15-one-argument-three-times). The library: [16. The ladder](#16-the-ladder) · [17.
 Decisions and their reasons](#17-decisions-and-their-reasons) · [18. The library from
 outside](#18-the-library-from-outside) · [19. What it asks of Patina](#19-what-it-asks-of-patina) · [20. How it is
-tested](#20-how-it-is-tested) · [21. How fast it is](#21-how-fast-it-is) ·
-[22. A second kernel](#22-a-second-kernel). Appendices: [A. Lean and this library, side by
-side](#a-lean-and-this-library-side-by-side) · [B. Often said, and not so](#b-often-said-and-not-so) · [C. What is known
-about the theory](#c-what-is-known-about-the-theory) · [D. What is left out](#d-what-is-left-out) · [E. Where to read
-on](#e-where-to-read-on) · [F. Words](#f-words)
+tested](#20-how-it-is-tested) · [21. How fast it is](#21-how-fast-it-is) · [22. A second kernel](#22-a-second-kernel).
+Appendices: [A. Lean and this library, side by side](#a-lean-and-this-library-side-by-side) · [B. Often said, and not
+so](#b-often-said-and-not-so) · [C. What is known about the theory](#c-what-is-known-about-the-theory) · [D. What is
+left out](#d-what-is-left-out) · [E. Where to read on](#e-where-to-read-on) · [F. Words](#f-words)
 
 ### Running the examples
 
@@ -67,9 +66,9 @@ today opens with Lean 4.38.0-rc2; the menu at its top has 4.37.1 as "Stable Rele
 [answers](../crates/patina-tests/tests/scheme/proof/exercises.scm).
 
 Some blocks are excerpts, and those are for reading, not for typing. Chapters 3 to 6 quote `kernel.scm`, chapter 7
-`prelude.scm`, chapter 11 `tactic.scm`, chapter 13 `reflection.scm`, chapter 14 `sort.scm` and chapter 22 `compute.scm`. Some need what stands
-before them in their file, some are in the library already, and one would put the kernel's `check` in the place of the
-command.
+`prelude.scm`, chapter 11 `tactic.scm`, chapter 13 `reflection.scm`, chapter 14 `sort.scm` and chapter 22 `compute.scm`.
+Some need what stands before them in their file, some are in the library already, and one would put the kernel's `check`
+in the place of the command.
 
 None of this was typed from memory. A [script](../scripts/proof/check_document.py) runs every Scheme example on Patina's
 two backends, on chibi and on Gauche, and compares the output with the text. The Lean examples were run in Lean 4.37.1
@@ -2202,6 +2201,8 @@ source runs 70 to 130 times as fast. So it would make a good benchmark for a [JI
 | `scripts/proof/check_kernel.py` | the gallery, 97 damaged kernels, the second kernel, and the checker in Python | 40 s |
 | `scripts/proof/which_rules.py` | the table in [chapter 16](#16-the-ladder) | 3 s |
 | `scripts/proof/mutate.py --all` | every simple mistake in the kernel | 15 min |
+| `scripts/proof/compare_kernels.py` | 50,000 changed declarations and 50,000 random equations, put to both kernels | @@CMPTIME@@ |
+| `scripts/proof/mutate.py --all --second` | every simple mistake in the second kernel | @@MUTTIME@@ |
 
 **What somebody who changes it should know.**
 
