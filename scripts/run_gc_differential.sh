@@ -25,7 +25,7 @@
 # use-after-free into a confusing type error at an unrelated call site, or
 # into nothing at all once the slot is reused, while a check build panics at
 # the first use of the stale value, or at the next collection that reaches
-# it. CI's release lane runs the check build at stress 1.
+# it. CI's release lane runs the check build at stress 1, every poll.
 set -euo pipefail
 
 # Apply before bootstrap, including the generated reclamation probes below.

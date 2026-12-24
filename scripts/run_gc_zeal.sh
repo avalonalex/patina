@@ -4,18 +4,19 @@
 # (PATINA_GC_ZEAL=entry), which collects at every outermost safe point,
 # allocation or not, on both backends.
 #
-# Stress collects only once allocations cross its interval, so a stretch of
-# instructions that allocates nothing never collects under it, and most poll
-# sites never have their liveness maps checked. Zeal collects at every poll a
-# collection may run at: on the VM every frame's entry and generic call's
-# return (#700), on the tree-walker every trampoline step. Run it against a
-# check build, where retirement fills each
+# Zeal collects at every poll a collection may run at: on the VM every
+# frame's entry and generic call's return (#700), on the tree-walker every
+# trampoline step. So every pc a collection can run at has its liveness map
+# checked. Stress collects there too at an interval of 1, since it counts
+# polls (5e.4, #1057), and the differential's release lane runs the chibi
+# suite so on the VM; `major`, CI's mode here, adds the heap verifier around
+# every collection. Run it against a check build, where retirement fills each
 # register a map calls dead with DEAD_SLOT and the VM panics on reading one:
 # a debug build, or release built with `--features patina-core/gc-check`.
 # CI's zeal job runs the release check build.
 #
-# Zeal costs about 7x stress 1, so it runs on a subset, never the whole chibi
-# suite (882-920 s on the VM alone, measured 2026-10-01): the files of
+# The verifier walks the heap twice a collection, so the lane runs on a
+# subset, never the whole chibi suite: the files of
 # crates/patina-tests/tests/scheme/control/ except tail-recursion.scm, whose
 # long loops that allocate little collect on every iteration (277 s on the VM
 # and 627 s on the tree-walker by itself, against 176 s and 275 s for the

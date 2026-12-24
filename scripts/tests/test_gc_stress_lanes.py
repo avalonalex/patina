@@ -152,7 +152,7 @@ class Lanes(unittest.TestCase):
         self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='zero'),
                                'FAIL gc_vm at 13: ok. 99 passed')
         self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='zero'),
-                               '0 collections, pinned minimum 76725')
+                               '0 collections, pinned minimum 77778')
 
     def test_per_pr_lane_fails_a_run_the_variables_did_not_reach(self):
         self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='no-record'),
@@ -177,7 +177,7 @@ class Lanes(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('OK   alpha at 5: pass 10/10, 1000 collections', result.stdout)
         self.assertIn('OK   stream at 10007: pass 10/10', result.stdout)
-        self.assertIn('OK   ephemeron at 262144: pass 10/10', result.stdout)
+        self.assertIn('OK   ephemeron at 250007: pass 10/10', result.stdout)
 
     def test_nightly_lane_fails_a_changed_tally(self):
         result = self.run_script('run_larceny_gc_stress.sh', mode='tally')

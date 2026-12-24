@@ -4,10 +4,11 @@ name: GC zeal
 # lanes"): PATINA_GC_ZEAL=entry collects at every outermost safe point,
 # allocation or not, so every pc a collection can run at has its register
 # liveness map checked, in a build that fills each register a map calls dead
-# with DEAD_SLOT and panics where one is read. Stress cannot do this: it
-# collects only after allocations, and most pcs follow none.
+# with DEAD_SLOT and panics where one is read. Stress at 1 collects
+# at the same pcs since it counts polls (5e.4, #1057); what this lane adds is
+# the verifier, below.
 #
-# Zeal costs about 7x stress 1, so it runs a subset (tests/scheme/control/
+# The verifier makes it slow, so it runs a subset (tests/scheme/control/
 # without tail-recursion.scm, both backends, about 9 minutes on a runner).
 # Since 5a.9 (#1053) it runs as PATINA_GC_ZEAL=major: entry's trigger with
 # the heap verifier walking before and after every collection (Q-Z1 (b),

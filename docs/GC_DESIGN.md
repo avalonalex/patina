@@ -5487,12 +5487,13 @@ visitor exists, and the stress lane is the real safety net.
 ## 11. Testing Strategy
 
 1. **Differential lanes:** the default (non-collecting) build must be
-   bit-identical to today; `PATINA_GC_STRESS=1` must produce identical output
-   on the full chibi suite for **both** backends. Tree-walker:
+   bit-identical to today; `PATINA_GC_STRESS` must produce identical output
+   on the full chibi suite for **both** backends, at 1 on the VM and at 7 on
+   the tree-walker, which polls several times as often. Tree-walker:
    ```bash
    S=(-A test-lib scheme_tests/chibi/r7rs-tests.scm)   # (chibi test) is supplied, not bundled
    ./target/release/patina --tree-walker "${S[@]}" > base.txt 2>&1
-   PATINA_GC_STRESS=1 ./target/release/patina --tree-walker "${S[@]}" > stress.txt 2>&1
+   PATINA_GC_STRESS=7 ./target/release/patina --tree-walker "${S[@]}" > stress.txt 2>&1
    grep -qE '^1226 out of 1226 .*tests passed' base.txt \
      || echo "suite did not run in full — the diff below proves nothing"
    diff base.txt stress.txt   # must be empty
@@ -5582,10 +5583,11 @@ visitor exists, and the stress lane is the real safety net.
    `crates/patina-tests/tests/scheme/control/` except `tail-recursion.scm`
    under `PATINA_GC_ZEAL=entry` (§6), on both backends, in a check build,
    and requires each to be byte-identical to GC-off, to exit 0 and to have
-   collected. Stress collects only after allocations, so it never checks the
-   maps at a pc no allocation precedes; zeal collects at every outermost safe
-   point. It costs about 7× stress 1 (the full chibi suite under zeal: 882–920
-   s on the VM, measured 2026-10-01), so it runs on that subset, in CI's
+   collected. Zeal collects at every outermost safe point, so it checks the
+   maps at each pc a collection can run at. Stress at 1 collects there too
+   since 5e.4 (#1057), when it left counting allocations for counting polls;
+   what this lane has beside it is the verifier around every collection
+   (`major`, below), whose cost keeps it on that subset, in CI's
    `gc-zeal.yml`, path-filtered and weekly (docs/TEST_ORGANIZATION.md, "GC
    lanes"). The
    VM learns that a collection ran from `maybe_collect`'s answer, not from the
@@ -5594,7 +5596,7 @@ visitor exists, and the stress lane is the real safety net.
    finished form's code would be let go (#338). The positive control for the
    mode itself is `crates/patina-repl/tests/gc_zeal.rs`: a loop that
    allocates nothing collects at least once an iteration under zeal and
-   hardly at all at stress 1, on both backends. That test runs in `ci.yml`,
+   never by the default trigger, on both backends. That test runs in `ci.yml`,
    not against the lane's binary, and the lane's check that each file
    collected cannot see a binary that ignores the variable, since a control
    file can collect under the default GC too (`cps-features.scm` does once;
@@ -5649,9 +5651,9 @@ visitor exists, and the stress lane is the real safety net.
    ephemeron holding a continuation, which that suite never builds, and
    #605 and #620 are reachable only through the embedding API. So two more
    lanes run under stress in a check build. Per pull request,
-   `scripts/run_gc_stress_tests.sh` runs sixteen `cargo test` targets that
+   `scripts/run_gc_stress_tests.sh` runs seventeen `cargo test` targets that
    drive the collector, control flow and library loading from Rust at
-   `PATINA_GC_STRESS=3`, but the four that run longest at 13 or 101, and
+   `PATINA_GC_STRESS=3`, but the five that poll most at 13 or 101, and
    `scheme_suite.rs` at 32749 (one of its files,
    `srfi/regex-graphemes.scm`, polls hundreds of millions of times), in a
    debug build. Nightly,
