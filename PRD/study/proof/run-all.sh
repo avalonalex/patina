@@ -13,9 +13,9 @@ K=lib/patina/proof
 typeset -A how args only
 how=(vm "$P -I" tw "$P --tree-walker -I" chibi "chibi-scheme -I" gauche "gosh -r7 -I")
 args=(run-good "$T/corpus-good.scm" run-bad "$T/corpus-good.scm $T/corpus-bad.scm"
-      run-paradox "$T/corpus-paradox.scm" raw "" environments "$T/corpus-good.scm"
+      run-paradox "$T/corpus-paradox.scm" raw "" door "" environments "$T/corpus-good.scm"
       fake-eq "" tour "" ladder "" lying "" classical "" goals "" funext "" tauto ""
-      reflection "" extract "" sort "" forge "")
+      reflection "" extract "" sort "" forge "forged-HOST")
 only=(forge "vm tw")                    # uses Patina's own %record-set!
 hosts=(vm tw)
 for h in chibi gauche; do
@@ -28,7 +28,7 @@ start() {                               # output-name host library-root file arg
 }
 for f in ${(k)args}; do for h in $hosts; do
   [[ -n ${only[$f]} && " ${only[$f]} " != *" $h "* ]] && continue
-  start $f $h $D/lib $T/$f.scm ${=args[$f]}
+  start $f $h $D/lib $T/$f.scm ${=args[$f]//HOST/$h}
 done; done
 # Each paradox again, on a kernel without the one guard that refuses it.
 guards=(${(uo)$(grep -oE '^\([a-z-]+ "' $T/corpus-paradox.scm | tr -d '( "')})
@@ -45,7 +45,7 @@ for m in $mistakes; do
   mkdir -p without/$m/$K; cp $D/$K/kernel.sld $D/$K/core.* without/$m/$K
   $P $T/weaken.scm $m $D/$K/kernel.scm without/$m/$K/kernel.scm || exit 1
   start mistake-$m vm $O/without/$m/lib $T/run-bad.scm $T/corpus-good.scm $T/corpus-bad.scm
-  start mistake-raw-$m vm $O/without/$m/lib $T/raw.scm
+  for t in raw door; do start mistake-$t-$m vm $O/without/$m/lib $T/$t.scm; done
 done
 # The ladder of theorems again, on a kernel without one of its rules, to see
 # which theorems need it.
@@ -60,6 +60,8 @@ for r in $rules; do
 done
 wait
 bad=0
+# Two theorems forged in memory are in this file.  A fresh process must notice.
+for h in $hosts; do start forged-checked $h $D/lib $T/check-file.scm forged-vm; done; wait
 for f in ${(ok)args} without-$^guards; do
   line="$f:"
   for h in $hosts; do
@@ -74,9 +76,12 @@ done
 missed=()
 for m in $mistakes; do          # a good declaration refused, or a bad one accepted
   [[ $(cat mistake-$m.vm.rc) == 0 ]] && ! grep -q ACCEPTED mistake-$m.vm &&
-    cmp -s mistake-raw-$m.vm raw.vm && missed+=$m
+    cmp -s mistake-raw-$m.vm raw.vm && cmp -s mistake-door-$m.vm door.vm && missed+=$m
 done
 echo "Planted mistakes: ${#mistakes}, not noticed: ${missed:-none}"; (( ${#missed} )) && bad=1
+for h in $hosts; do
+  [[ $(cat forged-checked.$h) == "refused: (kernel) type mismatch: dishonest" ]] || { echo "forged and not noticed: $h"; bad=1 }
+done
 echo "The ladder, with all rules: $(cat needs-all.vm)"
 for r in $rules; do echo "  without $r: $(cat needs-$r.vm)"; done
 echo "outputs in $O"; exit $bad

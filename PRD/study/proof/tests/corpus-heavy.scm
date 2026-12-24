@@ -3,7 +3,6 @@
   (fun ((n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) Nat) 1 (fun ((k Nat) (ih Nat)) (Nat.mul (Nat.succ k) ih)) n)))
 (theorem fact-5 () ((@ Eq 1) Nat (fact 5) 120) ((@ Eq.refl 1) Nat 120))
 (theorem mul-20-20 () ((@ Eq 1) Nat (Nat.mul 20 20) 400) ((@ Eq.refl 1) Nat 400))
-(inductive bool () 0 Type (ff bool) (tt bool))
 (def bnot () (-> bool bool) (fun ((b bool)) ((@ bool.rec 1) (fun ((x bool)) bool) tt ff b)))
 (def even? () (-> Nat bool)
   (fun ((n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) bool) tt (fun ((k Nat) (ih bool)) (bnot ih)) n)))

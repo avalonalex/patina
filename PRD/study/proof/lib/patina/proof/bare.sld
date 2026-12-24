@@ -1,5 +1,0 @@
-(define-library (patina proof bare)
-  (import (scheme base) (scheme cxr) (scheme write)
-          (patina proof kernel) (patina proof elab) (patina proof tactic))
-  (export def theorem inductive axiom example check reduce print axioms show-proof declare! notation! proof-environment start!)
-  (include "front.scm"))

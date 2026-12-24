@@ -4,6 +4,16 @@
 (define (refuse message . irritants)
   (apply error (string-append "(kernel) " message) irritants))
 
+;; Every question ends: with a yes, with a refusal, or by giving up.  A short
+;; term can ask for more computation than anybody wants to wait for, so steps
+;; are counted.  Giving up says nothing about the truth.
+(define step-limit 5000000)
+(define steps-left step-limit)
+(define (set-step-limit! n) (set! step-limit n))
+(define (step!)
+  (set! steps-left (- steps-left 1))
+  (if (< steps-left 0) (refuse "gave up; steps allowed:" step-limit)))
+
 ;;;; Universe levels
 ;;; A level denotes a natural number that depends on the level parameters.
 
@@ -44,6 +54,7 @@
 ;; can be decided, and a level is the maximum of a constant and of terms
 ;; `parameter + offset`.  Answer that: (constant (parameter . offset) ...).
 (define (level-normal l zeros)
+  (step!)
   (case (level-kind l)
     ((zero) '(0))
     ((param) (if (memq (level-a l) zeros) '(0) (list 0 (cons (level-a l) 0))))
@@ -202,6 +213,7 @@
 ;; Rebuild t with f applied to its immediate parts.  f takes a part and how
 ;; many binders it is under.
 (define (map-parts t depth f)
+  (step!)
   (case (term-kind t)
     ((app) (mk-app (f (app-fn t) depth) (f (app-arg t) depth)))
     ((lam pi)
@@ -338,6 +350,7 @@
 
 ;; Everything but unfolding definitions.
 (define (whnf-core env t)
+  (step!)
   (case (term-kind t)
     ((app)
      (let ((head (term-head t)))
@@ -415,6 +428,7 @@
 ;;; the term is known to have a type, and the shortest way to it is taken.
 
 (define (infer env t check?)
+  (step!)
   (case (term-kind t)
     ((fvar) (fvar-type t))
     ((sort) (mk-sort (level-succ (sort-level t))))
@@ -474,6 +488,7 @@
 ;; Same shape?  Two proofs of one thing?  If neither, compute, but unfold
 ;; definitions one at a time and only when nothing else helps.
 (define (def-eq? env a b)
+  (step!)
   (let ((quick (quick-eq env a b)))
     (cond ((boolean? quick) quick)
           ((proof-eq env a b) => (lambda (r) (eq? r 'yes)))
@@ -558,10 +573,11 @@
   (if (not (symbol? name)) (refuse "a name must be a symbol" name))
   (if (environment-ref env name) (refuse "already declared" name))
   (let loop ((ps params))
-    (if (pair? ps)
-        (if (memq (car ps) (cdr ps))
-            (refuse "universe parameter given twice" name (car ps))
-            (loop (cdr ps)))))
+    (cond ((null? ps))
+          ((not (and (pair? ps) (symbol? (car ps))))
+           (refuse "universe parameters must be a list of symbols" name params))
+          ((memq (car ps) (cdr ps)) (refuse "universe parameter given twice" name (car ps)))
+          (else (loop (cdr ps)))))
   (check-closed name params type)
   (infer-sort env type #t))
 
@@ -892,3 +908,49 @@
         ((let) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))))
     (visit name)
     (reverse found)))
+
+;;;; The door: what other libraries get
+;;; Whoever holds a pair can change it.  So no list of the kernel's own goes
+;;; out and none from outside comes in: each is copied on the way.  Otherwise a
+;;; theorem could be checked, and its levels changed afterwards.  And every
+;;; question starts with a full supply of steps.
+;;; One thing the door cannot see to: threads.  The kernel counts variables and
+;;; steps, so only one thread may use it at a time.
+
+(define (question f)
+  (lambda args (set! steps-left step-limit) (apply f args)))
+(define (copy-pairs l) (map (lambda (p) (cons (car p) (cdr p))) l))
+
+(define (door:mk-const name levels) (mk-const name (list-copy levels)))
+(define (door:const-levels t) (list-copy (const-levels t)))
+(define (door:declaration-params d) (list-copy (declaration-params d)))
+(define (door:inductive-constructors i) (list-copy (inductive-constructors i)))
+(define (door:recursor-rules r) (copy-pairs (recursor-rules r)))
+
+(define door:level=? (question level=?))
+(define door:level<=? (question level<=?))
+(define door:instantiate (question instantiate))
+(define door:instantiate* (question instantiate*))
+(define door:abstract (question abstract))
+(define door:abstract* (question abstract*))
+(define door:lam-over (question lam-over))
+(define door:pi-over (question pi-over))
+(define door:instantiate-level-params (question instantiate-level-params))
+(define door:infer (question infer))
+(define door:whnf (question whnf))
+(define door:whnf-core (question whnf-core))
+(define door:def-eq? (question def-eq?))
+(define door:prop? (question prop?))
+(define door:add-quotient! (question add-quotient!))
+(define door:add-axiom!
+  (question (lambda (env name params type) (add-axiom! env name (list-copy params) type))))
+(define door:add-definition!
+  (question (lambda (env name params type value)
+              (add-definition! env name (list-copy params) type value))))
+(define door:add-theorem!
+  (question (lambda (env name params type value)
+              (add-theorem! env name (list-copy params) type value))))
+(define door:add-inductive!
+  (question (lambda (env name params nparams type constructors)
+              (add-inductive! env name (list-copy params) nparams type
+                              (copy-pairs constructors)))))

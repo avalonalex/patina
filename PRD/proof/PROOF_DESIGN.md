@@ -218,10 +218,11 @@ Lean uses it as well.
                 (else (map-parts t depth walk)))))))
 ```
 
-**What a node remembers.** The first test of `walk` is the most useful line of the kernel. Each term stores its
-*range*: one more than the largest index that points outside of it, so 0 means there is none. A walk that meets a part
-without loose indices leaves it alone, and the part is shared, not copied. On our corpora this saves between 70 and 85%
-of the copying. A second field says whether a free variable or a universe parameter occurs in the term.
+**What a node remembers.** The first test of `walk` deserves a look. Each term stores its *range*: one more than the
+largest index that points outside of it, so 0 means there is none. A walk that meets a part without loose indices leaves
+it alone, and the part is shared, not copied. For small terms this hardly matters; it saves 4 to 16% of the time on our
+corpora. But without it a large closed term is copied once for every binder around it, and six binders around the number
+1500 already double the time. A second field says whether a free variable or a universe parameter occurs in the term.
 
 ```scheme
 (import (patina proof kernel))
@@ -450,7 +451,7 @@ equal by computing. To swap one for the other in a statement you need a tool tha
 |---|---|---|
 | beta | `((fun (x) b) a)` → b with a for x | everything |
 | delta | the name of a definition → its value | everything that uses a definition |
-| iota | `(Nat.rec z s (Nat.succ n))` → `(s n (Nat.rec z s n))`, and so on for each inductive type | 33 theorems, among them `two_add_two` and `Nat.zero_add` |
+| iota | `(Nat.rec z s (Nat.succ n))` → `(s n (Nat.rec z s n))`, and so on for each inductive type | 34 declarations, among them `two_add_two` and `Nat.zero_add` |
 | zeta | `(let ((x v)) b)` → b with v for x | |
 | quotient | `(Quot.lift f h (Quot.mk r a))` → `(f a)` | `funext` |
 | K | `(Eq.rec m h)` → m, for any `h` that proves `a = a` | `cast_eq` |
@@ -497,13 +498,24 @@ That is Lean's order, from its `is_def_eq`, without the shortcuts. Step 4 is cal
 
 Heights only choose the order. A wrong height makes the kernel slow, never wrong.
 
+*The trap in step 4.* Compare `(* 8 16)` with `(* 16 8)`. Both have the same definition in front, so the arguments are
+compared; they differ, but one finds that out only at the bottom. Then both sides are unfolded, and the same thing
+happens again one level down. Each round contains two of the next, so the time doubles with every step: 0.5 seconds for
+8 and 16, 1.2 for 9 and 18. Yet only a few dozen *different* pairs are ever compared. Lean's kernel keeps a table of the
+pairs that failed and asks about none of them twice. Ours has no such table yet
+([chapter 17](#17-decisions-and-their-reasons)).
+
 **A yes is safe, a no may be a mistake.** Each yes rests on a chain of legal steps. A no means that this procedure did
-not find one. In Lean's theory as a whole the question cannot be decided by any program, and in practice Lean's test is
-not even transitive: a may equal b, and b equal c, while a against c is answered no. The [reference
-manual](https://lean-lang.org/doc/reference/latest/The-Type-System/) says so. This costs convenience and not
-correctness, as long as nothing in the kernel ever concludes something from a no, or from two yeses combined. Lean's
-kernel once did the second, by remembering equal terms in classes. In August 2026 that became a proof of `False`
-([lean4#14806](https://github.com/leanprover/lean4/pull/14806)).
+not find one. Up to version 4.37 Lean's rules were such that no program could always decide the question. For the
+simpler rules of 4.38 nobody has settled it. And Lean's test is not even transitive: a may equal b, and b equal c, while
+a against c is answered no. The [reference manual](https://lean-lang.org/doc/reference/latest/The-Type-System/) says so.
+This costs convenience and not correctness, as long as nothing in the kernel ever concludes something from a no, or from
+two yeses combined. Lean's kernel once did the second, by remembering equal terms in classes. In August 2026 that became
+a proof of `False` ([lean4#14806](https://github.com/leanprover/lean4/pull/14806)).
+
+**Nor must it come to an end.** There is a proof, true and complete, whose computation goes round in a circle for ever
+([Abel and Coquand](https://arxiv.org/abs/1911.08174)). It is in our corpus of things to accept, and it is accepted at
+once, because of step 2: whoever compares two proofs looks at the statements and never runs them.
 
 > **Try it.** Prove `(= (* 1000 1000) (* 1000 1000))` by `Eq.refl`, then `(= (* 10 10) 100)`, then
 > `(= (* 30 30) 900)`. Which step of the list answers the first? What does the time of the last two tell you?
@@ -706,14 +718,16 @@ def side (h : True ∨ True) : Nat :=
   | .inr _ => 1
 ```
 ```text
+Tactic `cases` failed with a nested error:
+Tactic `induction` failed: recursor `Or.casesOn` can only eliminate into `Prop`
 ```
 
 Some statements have nothing to tell, and their recursors may make data. `False` has no proof at all. A proof of `And`
 is only a parcel of other proofs. `Eq` has one constructor without fields. Programs need this: `(Eq.mp h x)` moves a
 *value* x from one type to an equal one, by the recursor of `Eq`. The exact rule, and why it is what it is, stands in
 the comment above `large-elimination?` in [`kernel.scm`](../study/proof/lib/patina/proof/kernel.scm). It is the rule of
-Lean 4.38. Up to 4.37 one more statement was let through, `Acc`, on which recursion without a structure rests
-([chapter 12](#12-recursion)).
+Lean 4.38. Up to 4.37 a few more were let through. The one that matters is `Acc`, on which recursion without a structure
+used to rest ([chapter 12](#12-recursion)).
 
 **Left out here.** Lean also takes *mutual* types, which refer to each other, and *nested* ones such as
 `node : List Tree → Tree`. Its kernel turns a nested type into a mutual one by making a private copy of `List`, and in
@@ -811,6 +825,9 @@ theorem cheat (n : Nat) : n = 0 := sorry
 #print axioms cheat
 ```
 ```text
+'not_not'' depends on axioms: [propext, Classical.choice, Quot.sound]
+declaration uses `sorry`
+'cheat' depends on axioms: [sorryAx]
 ```
 
 `sorry` stands for a proof you have not written yet. In Lean and here it is an axiom that proves anything, so it shows up
@@ -861,28 +878,30 @@ each, and the test runner tries it twice: on the kernel, which must refuse it, a
 guard taken out, which must accept it. Without the second half one would not know that the test tests anything.
 
 **What happened to Lean.** In July and August 2026 eight ways were found to make Lean's kernel accept `False`. Two were
-reported from outside. The other six came out of a hunt in which language models attacked the kernel on purpose. None
-could be reached by writing ordinary Lean, and all were repaired. The lessons are the best guide to writing a kernel
-that I know of:
+reported from outside. The other six came out of a hunt in which language models attacked the kernel on purpose. Most
+needed a program that hands the kernel a declaration which cannot even be written in Lean's own syntax, and all were
+repaired. The lessons are the best guide to writing a kernel that we know of:
 
 | Bug | What was wrong | What we take from it |
 |---|---|---|
 | [#14484](https://github.com/leanprover/lean4/issues/14484) | the value of one kind of declaration was not searched for free variables | one check at the door, for every kind |
-| [#14576](https://github.com/leanprover/lean4/issues/14576) | arguments of nested types were dropped before anybody checked them. A "disproof" of the Collatz conjecture used it | check what you were given before you rewrite it. No nested types |
+| [#14576](https://github.com/leanprover/lean4/issues/14576) | arguments of nested types were dropped before anybody checked them. It was found in a 300-line "proof" of the Collatz conjecture | check what you were given before you rewrite it. No nested types |
 | [#14613](https://github.com/leanprover/lean4/pull/14613) | `Sort (imax 1 0)` was not recognised as `Prop` | compare levels by their value |
 | [#14616](https://github.com/leanprover/lean4/pull/14616) | a user could take a name that the kernel uses for itself | the kernel makes one name, `T.rec`, and checks that it is free |
 | [#14806](https://github.com/leanprover/lean4/pull/14806) | equal terms were remembered in classes | remember only what was asked and answered |
 | [#14807](https://github.com/leanprover/lean4/pull/14807) | "is this a statement?" said no to something that was not a type at all | yes, no and nonsense are three answers |
-| [#14833](https://github.com/leanprover/lean4/pull/14833) | an old library for big integers had a bug | no built-in arithmetic |
+| [#14833](https://github.com/leanprover/lean4/pull/14833) | Linux builds used an old library for big integers, which computes wrongly in a corner case | no built-in arithmetic |
 | [#14838](https://github.com/leanprover/lean4/pull/14838) | a reference count overflowed after 18 GB | the runtime is trusted too. Check on a second one |
 
 A kernel that leaves out nested types, built-in arithmetic, fields of fixed width and caches cannot have most of these.
 Of the seventeen bugs in Lean 4's history that led to `False`, we count five in rules that this kernel has: one about
 levels, three about data out of a proof, and one about a type in its own index.
 
-**How the guards are kept.** Besides the gallery there are a corpus of declarations that must be accepted and one of
-declarations that must be refused, and everything runs on Patina's two backends, on chibi and on Gauche. A script
-removes each of the kernel's refusals in turn and looks for a test that notices.
+**How the guards are kept.** Besides the gallery there are a corpus of 133 declarations that must be accepted and one of
+78 that must be refused, and everything runs on Patina's two backends, on chibi and on Gauche. But who tests the tests?
+A script plants mistakes in the kernel, one at a time, and some test has to notice each. This is worth more than it
+sounds. The first version of our corpora had been written with care, and it missed ten of the first nineteen mistakes
+that were planted, several of which let `False` through. Now there are 28, and none is missed.
 
 **The program around the kernel.** The kernel hands out records, and `define-record-type` hides their constructor by
 scope. That is a convenience and no wall. In Patina a program can reach into any record, and
@@ -1062,8 +1081,28 @@ The term at the end is all that the kernel sees. No trace of the script is left 
 `rewrite` deserves a second look. For `h : (= a b)` it searches the goal for a, puts a variable in its place, and has
 the function `(fun (x) …)`: the goal with a gap, the motive of [chapter 7](#7-inductive-types-and-recursors). `congrArg`
 turns h into a proof that the goal with a *equals* the goal with b, as statements, and `Eq.mpr` crosses that bridge from
-the new goal to the old. `rw` is the same, followed by an attempt at `rfl`. Lean builds the same term, for the same
-script. (It names the recursor `Nat.recAux`, a copy stated with `0` and `n + 1`.)
+the new goal to the old. `rw` is the same, followed by an attempt at `rfl`.
+
+Lean builds the same term from the same script. Compare it with the one above, part by part:
+
+```lean
+theorem zero_add' (n : Nat) : 0 + n = n := by
+  induction n with
+  | zero => rfl
+  | succ k ih => rw [Nat.add_succ, ih]
+#print zero_add'
+```
+```text
+theorem zero_add' : ∀ (n : Nat), 0 + n = n :=
+fun n =>
+  Nat.recAux (Eq.refl (0 + 0))
+    (fun k ih =>
+      Eq.mpr (id (congrArg (fun _a => _a = k + 1) (Nat.add_succ 0 k)))
+        (Eq.mpr (id (congrArg (fun _a => _a.succ = k + 1) ih)) (Eq.refl k.succ)))
+    n
+```
+
+`Nat.recAux` is `Nat.rec`, stated with `0` and `n + 1`. `id` is a note on what the type should look like.
 
 **One hole, two goals.** f is a function that changes nothing. Then it changes nothing if applied twice:
 
@@ -1092,10 +1131,11 @@ a : A
 
 `(apply Eq.trans)` wants to go through some value in the middle, and does not know which. Both goals mention it, as the
 same hole. `(apply h)` solves the first goal with `(= (f (f a)) (f a))`, which fills the hole with `(f a)`, and the second
-goal now says `(= (f a) a)`. Nobody passed on a message.
+goal now says `(= (f a) a)`. Nobody passed on a message. (Lean calls the hole `?b` and lists it as a third goal, which
+disappears together with the first.)
 
-**Going back.** `(first t1 t2 …)` tries tactics until one works, and `try`, `repeat` and `all_goals` are built on the
-same idea: if a tactic fails, everything it did is undone.
+**Going back.** `(first t1 t2 …)` tries tactics until one works, and `try` and `repeat` are built on the same idea: if a
+tactic fails, everything it did is undone.
 
 **Writing one.** In Lean a tactic is a Lean program, and this is one of its great strengths. Here a tactic is a Scheme
 procedure. This one proves statements of plain logic by trying everything that could help, down to a given depth:
@@ -1176,6 +1216,15 @@ def spin is refused
 def spin (n : Nat) : Nat := spin n
 ```
 ```text
+fail to show termination for
+  spin
+with errors
+failed to infer structural recursion:
+Not considering parameter n of spin:
+  it is unchanged in the recursive calls
+no parameters suitable for structural recursion
+
+well-founded recursion cannot be used, `spin` does not take any (non-fixed) arguments
 ```
 
 This is where the second demand of [chapter 1](#1-a-proof-is-a-program), that programs always finish, is met. There is
@@ -1216,7 +1265,7 @@ algorithm. Lean has three more ways:
 |---|---|
 | recursion on some smaller part, not just the next one | still a recursor, but it makes a *table* of the results for all smaller values, and each call is a look-up (`brecOn`) |
 | something gets smaller, by a measure you name | *well-founded recursion*. If the measure is a number, the recursion runs on that number as fuel. Otherwise the function is obtained from the axiom of choice |
-| `partial def` | none. The logic learns that a function of this type exists, and nothing else. It checks that the type is not empty, or `partial def f : False := f` would be a proof |
+| `partial def` | none. The logic learns that a function of this type exists, and nothing else. Lean checks that there is one, or `partial def f (n : Nat) : False := f n` would be a proof |
 
 Fuel is an old trick: a loop that may take n steps becomes a structural recursion on n that also does the work.
 
@@ -1235,9 +1284,12 @@ The proof obligation is that the fuel never runs out. For other measures Lean us
 decreases, by the recursor of a statement called `Acc`. Since version 4.37 it does not, because in 4.38 `Acc` can no longer
 make data. Older texts describe that way, and it is out of date.
 
-One consequence can surprise: a function that Lean defined through choice does not compute in the kernel, so
-`(f 8) = 0` may be true and `rfl` still fail. The equations still work, with `rw` or `simp`. This library takes the first
-step only: recursion on the next smaller part.
+One consequence can surprise. Written the usual way, with three equations, Ackermann's function goes through choice in
+Lean, and then it does not compute in the kernel: `ack 2 3 = 9` is true, and `rfl` and `decide` both fail. The equations
+still work, so `simp [ack]` proves it. Our version with a function as its result computes in either system, and rests on
+no axiom.
+
+This library takes the first step only: recursion on the next smaller part.
 
 **The program you wrote is still there.** Lean's compiler does not see the translation. It gets the definition with its
 recursion as written, and so `#eval` runs your loop and not a recursor. The logic and the machine each get the version
@@ -1272,7 +1324,7 @@ The proof of `(Even 100)` has a handful of nodes, and so has the one of `(Even 1
 is `(Even 100)` *by computing*, so checking the type runs the test. This is called *proof by reflection*. Lean's `decide`
 is the same idea made general. A statement is `Decidable` if it comes with a test and a proof that the test is right, and
 `decide` runs the test. `native_decide` runs it as compiled code, which the kernel cannot see, so it adds an axiom that
-says what the answer was.
+says what the answer was. From 4.38 on Lean refuses that unless you ask for it in so many words.
 
 **Rewriting as certificate.** `simp` holds a list of equations, rewrites with any that fits until none does, and joins
 the steps into one proof. In Lean the list has thousands of entries, collected from the whole library. Here you pass it:
@@ -1294,7 +1346,7 @@ theorem example_1 : (forall ((a b : Nat)) (= (+ (+ 0 a) (+ 0 (+ 0 b))) (+ a b)))
 combination did it, and builds a proof from that. `grind` keeps classes of terms that are known to be equal, tries lemmas
 that match, splits cases and asks special solvers, in the style of an SMT solver; its proof is a term as well.
 `bv_decide` hands a statement about machine words to a SAT solver and gets a certificate back. That one is checked by a
-program which has been proved right and is run as compiled code, so it too leaves an axiom in the report.
+program which has been proved right but runs as compiled code, so it too leaves an axiom in the report.
 
 **And language models.** A model that writes a proof is one more untrusted front end, and the arrangement does not
 change. This is the reason why Lean is used to train and test them: nobody has to read the proof to know that it is one.
@@ -1400,11 +1452,13 @@ proof, `(f a a)` with a for `(fun (x) (g (f x x)))`, and write `(x x)` for `(f x
 3628800
 ```
 
-This is the Y combinator. It finds a fixed point for everything, and so it gives Scheme recursion for free. Under
-[chapter 1](#1-a-proof-is-a-program)'s reading it would also give a statement that equals its own negation. The rule in
-[chapter 7](#7-inductive-types-and-recursors) that a type must not take itself as an argument is there to keep exactly
-this program out: `Bad`, in [chapter 9](#9-how-a-kernel-goes-wrong), is `(x x)` with types.
+This is the Y combinator. It finds a fixed point for everything, and so it gives Scheme recursion for free. Now read its
+type the way [chapter 1](#1-a-proof-is-a-program) taught: `(-> (-> p p) p)`, for every p. Hand it the identity, and it
+proves p, whatever p says. The rule in [chapter 7](#7-inductive-types-and-recursors) that a type must not take itself as
+an argument is there to keep exactly this program out: `Bad`, in [chapter 9](#9-how-a-kernel-goes-wrong), is `(x x)` with
+types.
 
 So the two languages differ in one place, and each has what the other had to give up. Scheme can express every
-computation, and cannot be read as logic. Lean's kernel can be read as logic, and every program in it ends.
+computation, and cannot be read as logic. The kernel's language can be read as logic, and each of its functions has a
+value for every argument.
 

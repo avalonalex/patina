@@ -79,7 +79,14 @@
     (free-variable-in-value
      ("((fvar? t) (refuse \"free variable\" name (fvar-name t)))" "((fvar? t) t)"))
     (hypotheses-forgotten ("(pi-over (append fields hyps)" "(pi-over (append fields '())"))
-    (hypotheses-first ("(apply-term minor (append fields hyps))" "(apply-term minor (append hyps fields))"))))
+    (hypotheses-first ("(apply-term minor (append fields hyps))" "(apply-term minor (append hyps fields))"))
+    (levels-kept-as-given ("(mk-const name (list-copy levels))" "(mk-const name levels)"))
+    (parameters-kept-as-given
+     ("(add-definition! env name (list-copy params) type value)"
+      "(add-definition! env name params type value)"))
+    (levels-lent-out ("(list-copy (const-levels t))" "(const-levels t)"))
+    (parameters-lent-out ("(list-copy (declaration-params d))" "(declaration-params d)"))
+    (rules-lent-out ("(copy-pairs (recursor-rules r))" "(recursor-rules r)"))))
 
 (define (read-text file)
   (call-with-input-file file

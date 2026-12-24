@@ -1,7 +1,10 @@
-;;; Forging a theorem.  Patina's (scheme base) exports `%record-set!`, which
-;;; can change any record, so a program can edit what a checked theorem says.
-;;; In memory nobody notices.  Written to a file and checked again, it falls.
-(import (scheme base) (scheme write)
+;;; forge.scm OUT: forging a theorem, in two ways that Patina does not prevent,
+;;; and what comes of it.  Patina's (scheme base) exports `%record-set!`, which
+;;; can change any record.  And assigning to an imported name, which R7RS calls
+;;; an error, reaches the library that uses the name too.
+;;; In this process nobody notices.  But the declarations are written to OUT,
+;;; and check-file.scm, in a process of its own, does.
+(import (scheme base) (scheme write) (scheme file) (scheme process-context)
         (patina proof) (patina proof kernel) (patina proof elab) (patina proof file))
 
 (define (check-again)
@@ -25,3 +28,9 @@
 (theorem anything (= 1 2) (False.elim dishonest))
 (print axioms anything)
 (check-again)
+
+;; Now even a second look in the same process is worth nothing.
+(set! error (lambda message #f))
+(check-again)
+(call-with-output-file (cadr (command-line))
+  (lambda (port) (write-declarations (proof-environment) port)))
