@@ -155,11 +155,11 @@ struct Entries {
     /// the constants the entry holds for it, which marking counts live
     /// for each descriptor it reaches, and a sweep frees for each it freed.
     bytes: Vec<usize>,
-    /// The descriptors freed since the last sweep read them, and their
-    /// bytes: those step 8 found dead, and those the VM released, whose
+    /// The bytes of the descriptors freed since the last sweep read them:
+    /// those step 8 found dead, and those the VM released, whose
     /// granules the non-moving space's sweep frees
-    /// ([`CodeStore::take_swept`]).
-    swept: (usize, usize),
+    /// ([`CodeStore::take_swept_bytes`]).
+    swept: usize,
     /// The registration each entry holds, which its id carries in a check
     /// build, so that a stale id is refused ([`CodeStore::id_of`]):
     /// nothing in a release build.
@@ -198,8 +198,7 @@ impl Entries {
     /// list. `None` for a free entry.
     fn free_entry(&mut self, index: usize) -> Option<FreedEntry> {
         let body = self.bodies[index].take()?;
-        self.swept.0 += 1;
-        self.swept.1 += self.bytes[index];
+        self.swept += self.bytes[index];
         if let Some(constants) = self.spilled[index].take() {
             // SAFETY: the pointer came from `Box::into_raw`, and the entry,
             // its one owner, gives it up here: no other box of it exists.
@@ -415,18 +414,18 @@ impl CodeStore {
         })
     }
 
-    /// How many descriptors were freed since the last call, and their
-    /// bytes: what step 8 found dead, and what the VM released, whose
-    /// granules the non-moving space's sweep frees. The sweep's count of
-    /// what it freed, which a collection reads once.
-    pub(crate) fn take_swept(&self) -> (usize, usize) {
+    /// The bytes of the descriptors freed since the last call: what step 8
+    /// found dead, and what the VM released, whose granules the non-moving
+    /// space's sweep frees. The sweep's figure of what it freed, which a
+    /// collection reads once.
+    pub(crate) fn take_swept_bytes(&self) -> usize {
         self.entries
             .with_mut(|entries| std::mem::take(&mut entries.swept))
     }
 
     /// The bytes the descriptors charged that no sweep has freed: those
     /// whose entries are held, and those freed since the last sweep read
-    /// them ([`Self::take_swept`]), for the byte account's test.
+    /// them ([`Self::take_swept_bytes`]), for the byte account's test.
     #[cfg(test)]
     pub(crate) fn occupied_bytes(&self) -> usize {
         self.entries.with(|entries| {
@@ -434,7 +433,7 @@ impl CodeStore {
                 .filter(|&i| entries.bodies[i].is_some())
                 .map(|i| entries.bytes[i])
                 .sum();
-            held + entries.swept.1
+            held + entries.swept
         })
     }
 
@@ -500,8 +499,8 @@ mod tests {
         assert_eq!(Rc::strong_count(&alive), 2, "the pass dropped nothing");
         assert_eq!(Rc::strong_count(&links), 2, "nor the table");
         assert_eq!(store.counts(), (0, 1));
-        assert_eq!(store.take_swept(), (1, 64), "the sweep's count");
-        assert_eq!(store.take_swept(), (0, 0), "read once");
+        assert_eq!(store.take_swept_bytes(), 64, "the sweep's figure");
+        assert_eq!(store.take_swept_bytes(), 0, "read once");
         let dead = store.drain_dead();
         assert_eq!(dead.bodies.len(), 1);
         assert_eq!(dead.bodies[0].0, 41, "the hook reports the unit");
@@ -554,8 +553,8 @@ mod tests {
         );
         assert_eq!(store.counts(), (0, 0));
         assert_eq!(
-            store.take_swept(),
-            (1, 64),
+            store.take_swept_bytes(),
+            64,
             "a release frees its descriptor too"
         );
     }

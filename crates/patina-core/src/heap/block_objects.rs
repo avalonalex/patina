@@ -299,7 +299,6 @@ impl Heap {
         const { assert!(N == 2 || N == 4, "a kind of one granule or two") };
         let bytes = N * 8;
         self.note_alloc(bytes);
-        add(&self.block_objects_since_gc, 1);
         add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
@@ -332,7 +331,6 @@ impl Heap {
     #[inline(always)]
     pub(super) fn take_words(&self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u64> {
         self.note_sized_alloc(bytes);
-        add(&self.block_objects_since_gc, 1);
         add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
@@ -358,7 +356,6 @@ impl Heap {
         const { assert!(N > 0 && N.is_multiple_of(2), "a kind of whole granules") };
         let bytes = N * 8;
         self.note_alloc(bytes);
-        add(&self.block_objects_since_gc, 1);
         add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
@@ -513,7 +510,6 @@ impl Heap {
         self.note_alloc(BYTES);
         let (count, bytes) = self.immortals.get();
         self.immortals.set((count + 1, bytes + BYTES));
-        add(&self.block_objects_since_gc, 1);
         add(&self.block_bytes_since_gc, BYTES);
         let Some(region) = self.region.as_ref() else {
             collector_out()
@@ -593,7 +589,6 @@ impl Heap {
             check_storable(converter, "parameter");
         }
         self.note_alloc(PARAMETER_BYTES);
-        add(&self.block_objects_since_gc, 1);
         add(&self.block_bytes_since_gc, PARAMETER_BYTES);
         let Some(region) = self.region.as_ref() else {
             collector_out()
@@ -634,7 +629,6 @@ impl Heap {
     /// the entry charges beside it is the caller's to have counted.
     #[inline]
     fn alloc_handle(&self, header: u64, id: HostId, apart: bool) -> TaggedValue {
-        add(&self.block_objects_since_gc, 1);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };

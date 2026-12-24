@@ -124,7 +124,7 @@ impl Heap {
         check_storable(car, "pair");
         check_storable(cdr, "pair");
         self.note_alloc(PAIR_SLOT_BYTES);
-        add(&self.pairs_since_gc, 1);
+        add(&self.block_bytes_since_gc, PAIR_SLOT_BYTES);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };

@@ -1,29 +1,13 @@
 //! What a collector reports of its collections (`PRD/GC_PRD.md` §14's
 //! `collect -> GcStats`, §15): moved here from core with the contract's
 //! other types (5a.3, #1053). Core re-exports each at its old path
-//! (`patina_core::GcStats`, `patina_core::ArenaCounts` and
-//! `patina_core::heap::telemetry::PhaseTimes`).
+//! (`patina_core::GcStats` and `patina_core::heap::telemetry::PhaseTimes`).
 //!
-//! The counts are objects, by the four groups the arenas had, which went at
-//! 5e.1 (#1057); 5e.3 reshapes the record. `MarkRegion` reports its marking
-//! beside it, in bytes and blocks (`MarkStats`).
+//! The counts are objects of every kind together; the four groups the arenas
+//! had went at 5e.3 (#1057). `MarkRegion` reports its marking beside them, in
+//! bytes and blocks (`MarkStats`), and by kind (`MarkRegion::last_marked_of`).
 
 use std::time::Duration;
-
-/// Counts of objects: the pairs, the vectors, the strings, and the rest.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ArenaCounts {
-    pub pairs: usize,
-    pub vectors: usize,
-    pub strings: usize,
-    pub objects: usize,
-}
-
-impl ArenaCounts {
-    pub fn total(&self) -> usize {
-        self.pairs + self.vectors + self.strings + self.objects
-    }
-}
 
 /// Cumulative collector statistics plus a snapshot of the last collection.
 #[derive(Debug, Clone, Copy, Default)]
@@ -31,9 +15,9 @@ pub struct GcStats {
     /// Number of collections performed.
     pub collections: u64,
     /// Objects found live in the last collection.
-    pub last_marked: ArenaCounts,
+    pub last_marked: usize,
     /// Objects reclaimed in the last collection.
-    pub last_swept: ArenaCounts,
+    pub last_swept: usize,
     /// Duration of the last collection in microseconds: its marking and
     /// sweep, without the work after it.
     pub last_pause_micros: u128,
@@ -92,7 +76,7 @@ mod tests {
         let stats = GcStats::default();
         assert!(!stats.complete);
         assert_eq!(stats.collections, 0);
-        assert_eq!(stats.last_marked.total(), 0);
+        assert_eq!(stats.last_marked, 0);
         assert_eq!(stats.last_phases.total(), Duration::ZERO);
     }
 }

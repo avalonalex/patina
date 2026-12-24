@@ -149,8 +149,8 @@ The architecture is designed to support future exploration:
   `stack-limit`, the VM's stack cap in bytes (0 on the tree-walker, #907),
   and `committed-stack-bytes`, the bytes of its stack the VM holds
   committed, which `committed-bytes` does not count (0 on the tree-walker,
-  #909), beside its arena counts
-  (`docs/GC_DESIGN.md` §6), and the pauses, the MMU at 10 ms, how much was
+  #909), beside the counts of collections and of the objects the last one
+  found live (`docs/GC_DESIGN.md` §6), and the pauses, the MMU at 10 ms, how much was
   allocated where collection was deferred, and the process's resident size
   and CPU time (§6.2). The key set is diagnostic: a key may be added,
   renamed or removed between releases. `PATINA_GC_LOG=<path>` writes a CSV line per

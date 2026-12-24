@@ -563,7 +563,7 @@ mod tests {
         drop(pool);
         assert_eq!(registered(), before, "the pool is gone from the root set");
         let stats = collect(&mut heap.borrow_mut());
-        assert_eq!(stats.last_swept.pairs, 1, "{stats:?}");
+        assert_eq!(stats.last_swept, 1, "{stats:?}");
     }
 
     /// An immediate needs no entry, and a heap word is refused inline.

@@ -168,11 +168,11 @@ comparison results must not be mixed with these measurements.
 
 The allocation report also includes a separate probe of **1,000 calls × 256
 pairs**, after a requested full collection. Snapshots before/after the workload
-and after another requested collection report arena slots, free slots, symbols,
-allocations since the latest collection, collection count and the latest swept
-count. Subtract collection counts to see automatic collections during the
+and after another requested collection report the objects the latest collection
+found live, symbols, allocations since it, the collection count and the latest
+swept count. Subtract collection counts to see automatic collections during the
 probe, which also includes parsing/compilation of its driver and answer check.
-Slot counts are not bytes or RSS; `allocations_since_gc` is not total
+Object counts are not bytes or RSS; `allocations_since_gc` is not total
 allocation count, and `last_swept` is not cumulative. No GC pause latency or
 allocation-throughput claim can be made from these counters.
 

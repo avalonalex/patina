@@ -303,7 +303,6 @@ impl Heap {
         let long = name.len() > INLINE_MAX;
         let charged = charged_bytes(name.len());
         self.note_alloc(charged);
-        add(&self.block_objects_since_gc, 1);
         add(&self.block_bytes_since_gc, charged);
         let Some(region) = self.region.as_ref() else {
             collector_out()

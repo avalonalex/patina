@@ -508,34 +508,20 @@ pub struct Heap {
     /// (#618), which teardown ([`teardown`]) puts back to the standard ones.
     instance: Rc<crate::instance::Instance>,
 
-    /// Allocations since the last GC: what `PATINA_GC_STRESS` counts.
+    /// Objects allocated since the last collection, each counted once, where
+    /// it is charged ([`Heap::note_alloc`]): what `PATINA_GC_STRESS` counts.
     allocs_since_gc: Cell<usize>,
 
-    /// Pairs allocated since the last collection, and the pairs the last
-    /// collection kept: what a sweep's count of the pairs it freed is
-    /// figured from (5b.5, #1054), the collector's blocks keeping no count
-    /// per collection of what they freed. Core counts every pair, so the
-    /// figure is exact.
-    pairs_since_gc: Cell<usize>,
-    pairs_kept: usize,
+    /// The objects the last collection found live, of every kind: with
+    /// [`Self::allocs_since_gc`], what a sweep's count of what it freed is
+    /// figured from, the collector's blocks keeping no count per collection
+    /// of that (5b.5, #1054). By kind until 5e.3 (#1057).
+    objects_kept: usize,
 
-    /// The same for vectors (5d.2, #1056), whose bytes are counted with the
-    /// other block objects', below.
-    vectors_since_gc: Cell<usize>,
-    vectors_kept: usize,
-
-    /// The same for strings (5d.3, #1056).
-    strings_since_gc: Cell<usize>,
-    strings_kept: usize,
-
-    /// The same for the blocks' other objects but the code descriptors,
-    /// whose store counts them, and their bytes: the VM closures since 5c.4
-    /// (#1055), the primitives and the parameters since 5c.5. Allocated
-    /// since the last collection, and kept by it.
-    block_objects_since_gc: Cell<usize>,
+    /// The same of their bytes, but the code descriptors', which their store
+    /// counts: allocated since the last collection, and kept by it.
     block_bytes_since_gc: Cell<usize>,
-    block_objects_kept: usize,
-    block_bytes_kept: usize,
+    bytes_kept: usize,
 
     /// The immortal objects among those, and their bytes: the primitives
     /// (5c.5) and the syntactic keywords' markers (5c.10). No major marks
@@ -600,10 +586,6 @@ pub struct Heap {
     gc_last_swept: usize,
     /// [`Heap::gc_last_ephemeron_checks`].
     pub(crate) gc_last_ephemeron_checks: u64,
-    /// The objects the last collection found live, of every kind, by count
-    /// (5a.0.8b, #1053): `live-bytes`' count, which like it moves only at a
-    /// collection.
-    gc_live_objects: usize,
 
     /// Collections a primitive asked for at its call (`(gc)`, through
     /// `patina_primitives::Step::Collect`) where collection is deferred, and
@@ -818,16 +800,9 @@ impl Heap {
             core_syntax_table: HeapTable::new(std::collections::HashMap::new()),
             default_prompt_tag: Cell::new(None),
             allocs_since_gc: Cell::new(0),
-            pairs_since_gc: Cell::new(0),
-            pairs_kept: 0,
-            vectors_since_gc: Cell::new(0),
-            vectors_kept: 0,
-            strings_since_gc: Cell::new(0),
-            strings_kept: 0,
-            block_objects_since_gc: Cell::new(0),
+            objects_kept: 0,
             block_bytes_since_gc: Cell::new(0),
-            block_objects_kept: 0,
-            block_bytes_kept: 0,
+            bytes_kept: 0,
             immortals: Cell::new((0, 0)),
             primitives: HeapTable::new(Vec::new()),
             shared_primitives: Default::default(),
@@ -840,7 +815,6 @@ impl Heap {
             gc_collections: 0,
             gc_last_swept: 0,
             gc_last_ephemeron_checks: 0,
-            gc_live_objects: 0,
             gc_deferred_collections: Cell::new(0),
             descriptor_collections: Cell::new(0),
             #[cfg(feature = "test-support")]
@@ -1276,7 +1250,7 @@ impl Heap {
     /// The objects the most recent collection found live, of every kind:
     /// 0 before the first.
     pub fn gc_live_objects(&self) -> usize {
-        self.gc_live_objects
+        self.objects_kept
     }
 
     /// Collections asked for at a call that were posted instead, because
@@ -2943,19 +2917,10 @@ impl Heap {
     /// The heap's statistics: for diagnostics, not a hot path.
     pub fn stats(&self) -> HeapStats {
         HeapStats {
-            pairs: self.pairs_kept + self.pairs_since_gc.get(),
-            vectors: self.vectors_kept + self.vectors_since_gc.get(),
-            strings: self.strings_kept + self.strings_since_gc.get(),
-            objects: 0,
             symbols: self.intern_table.with(|table| table.len()),
-            free_pairs: 0,
-            free_vectors: 0,
-            free_strings: 0,
-            free_objects: 0,
-            allocs_since_gc: self.allocs_since_gc.get(),
             gc_collections: self.gc_collections,
             gc_last_swept: self.gc_last_swept,
-            gc_live_objects: self.gc_live_objects,
+            gc_live_objects: self.gc_live_objects(),
             gc_deferred_collections: self.gc_deferred_collections.get(),
             descriptors_since_gc: self.descriptors_since_gc(),
             descriptor_collections: self.descriptor_collections.get(),
@@ -2977,29 +2942,10 @@ impl Default for Heap {
 /// Heap statistics
 #[derive(Debug, Clone)]
 pub struct HeapStats {
-    /// The pairs the last collection kept and those allocated since: what
-    /// the collector's blocks hold, live or not yet found dead (5b.5,
-    /// #1054).
-    pub pairs: usize,
-    /// The same of vectors, since 5d.2 (#1056).
-    pub vectors: usize,
-    /// And of strings, since 5d.3.
-    pub strings: usize,
-    /// 0 since 5d.6 (#1056): the object arena's slots, which 5e.1 (#1057)
-    /// deleted. The key goes at 5e.3.
-    pub objects: usize,
+    /// The interned symbols.
     pub symbols: usize,
-    /// 0 since 5b.5 (#1054): the blocks keep no free list of pairs, and
-    /// their free granules are in `committed_bytes`.
-    pub free_pairs: usize,
-    /// 0 since 5d.2 (#1056), as `free_pairs`.
-    pub free_vectors: usize,
-    /// 0 since 5d.3 (#1056), as `free_pairs`.
-    pub free_strings: usize,
-    /// 0, as `objects`.
-    pub free_objects: usize,
-    pub allocs_since_gc: usize,
     pub gc_collections: u64,
+    /// [`Heap::gc_last_swept`]: the objects the last collection freed.
     pub gc_last_swept: usize,
     /// [`Heap::gc_live_objects`]: the objects the last collection found
     /// live, of every kind.
@@ -3154,10 +3100,8 @@ mod tests {
     #[test]
     fn test_heap_new() {
         let heap = Heap::new();
-        let stats = heap.stats();
-        assert_eq!(stats.pairs, 0);
-        assert_eq!(stats.vectors, 0);
-        assert_eq!(stats.strings, 0);
+        assert_eq!(heap.allocs_since_gc(), 0);
+        assert_eq!(heap.stats().symbols, 0);
     }
 
     // -------------------------------------------------------------------------
@@ -3243,11 +3187,11 @@ mod tests {
                     heap.set_cdr(pair[0], pair[1]);
                 }
                 heap.set_cdr(*nodes.last().unwrap(), nodes[prefix as usize]);
-                let before = heap.stats().allocs_since_gc;
+                let before = heap.allocs_since_gc();
                 assert_eq!(heap.list_to_vec(nodes[0]), None);
                 assert_eq!(heap.list_reverse(nodes[0]), None);
                 assert_eq!(heap.list_append(nodes[0], TaggedValue::NULL), None);
-                assert_eq!(heap.stats().allocs_since_gc, before);
+                assert_eq!(heap.allocs_since_gc(), before);
                 assert_eq!(heap.spine(nodes[0]).1, SpineEnd::Circular);
                 assert!(heap.spine_is_circular(nodes[0]));
             }

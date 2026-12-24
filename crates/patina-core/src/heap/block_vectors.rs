@@ -422,7 +422,6 @@ impl Heap {
     fn take_vector(&self, len: usize) -> *mut u64 {
         let bytes = vector_bytes(len);
         self.note_sized_alloc(bytes);
-        add(&self.vectors_since_gc, 1);
         add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
@@ -697,7 +696,7 @@ mod tests {
             }
             assert!(heap.block_word_is_live(vector));
         }
-        assert_eq!(heap.stats().vectors, LENGTHS.len());
+        assert_eq!(heap.allocs_since_gc(), LENGTHS.len());
     }
 
     /// Each constructor makes the same vector, charged its bytes.
@@ -899,7 +898,7 @@ mod tests {
             heap.alloc_vector_fill(len, fixnum(2));
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &kept);
-        assert_eq!(heap.stats().vectors, LENGTHS.len());
+        assert_eq!(heap.gc_live_objects(), LENGTHS.len());
         assert_eq!(heap.stats().gc_last_swept, LENGTHS.len());
         let bytes: usize = LENGTHS.iter().map(|&len| vector_bytes(len)).sum();
         assert_eq!(heap.live_bytes(), bytes);
@@ -907,6 +906,6 @@ mod tests {
             assert_eq!(heap.vector_elements(vector).to_vec(), vec![fixnum(1); len]);
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
-        assert_eq!((heap.stats().vectors, heap.live_bytes()), (0, 0));
+        assert_eq!((heap.gc_live_objects(), heap.live_bytes()), (0, 0));
     }
 }

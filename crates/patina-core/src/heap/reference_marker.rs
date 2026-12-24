@@ -120,24 +120,23 @@ impl<'h> ReferenceMarker<'h> {
         if !self.marked.insert(Address::of_word(tv.to_word()).get()) {
             return;
         }
-        // Counted by kind, as a major counts them. A descriptor's bytes are
-        // its trace's to report (`Heap::trace_vm_code`).
+        // Counted as a major counts them. A descriptor's bytes are its
+        // trace's to report (`Heap::trace_vm_code`).
         let marks = &mut self.marks;
-        if tv.is_vector() {
-            marks.vectors += 1;
-            marks.blocks.1 += super::vector_bytes(heap.vector_len(tv));
+        marks.objects += 1;
+        marks.bytes += if tv.is_pair() {
+            super::PAIR_SLOT_BYTES
+        } else if tv.is_vector() {
+            super::vector_bytes(heap.vector_len(tv))
         } else if tv.is_string() {
-            marks.strings += 1;
-            marks.blocks.1 += super::string_bytes(heap.string_char_len(tv));
+            super::string_bytes(heap.string_char_len(tv))
         } else if tv.is_closure() {
-            marks.blocks.0 += 1;
-            marks.blocks.1 += heap.closure_size(tv);
+            heap.closure_size(tv)
         } else if heap.is_vm_code(tv) {
-            marks.code.0 += 1;
-        } else if !tv.is_pair() {
-            marks.blocks.0 += 1;
-            marks.blocks.1 += heap.block_object_size(tv);
-        }
+            0
+        } else {
+            heap.block_object_size(tv)
+        };
         self.worklist.push(tv);
     }
 
