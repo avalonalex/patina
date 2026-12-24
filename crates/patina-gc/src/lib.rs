@@ -14,9 +14,8 @@
 //! - [`HostId`] and its [`Generation`], which core's host payload table
 //!   keys its entries by;
 //! - [`Reservation`], a range of address space that never moves, which the
-//!   VM's register stack lives in, and each heap holds one of, placed
-//!   ([`Reservation::placed`]), over a [`VirtualMemory`]: the system's
-//!   mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]);
+//!   VM's register stack lives in, and each heap holds one of,
+//!   over a [`VirtualMemory`]: the system's mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]);
 //! - [`LayoutTable`], the layouts of a heap's kinds of object, checked as it
 //!   is made, which an [`ObjectModel`] names, and [`declare_layouts!`],
 //!   which declares both from Rust structures (5a.4);

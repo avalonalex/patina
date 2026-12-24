@@ -235,8 +235,7 @@ pub struct MarkRegion<M: ObjectModel> {
 impl<M: ObjectModel> MarkRegion<M> {
     /// The collector of one heap, its address space reserved through `vm`
     /// as core reserves its heap's: the budget's size where `vm` is lazy,
-    /// the floor where it commits what it reserves, placed in the window
-    /// (`Reservation::placed`). `config` sets nothing it reads yet; 5e's
+    /// the floor where it commits what it reserves. `config` sets nothing it reads yet; 5e's
     /// limits come through it.
     ///
     /// # Errors
@@ -252,7 +251,7 @@ impl<M: ObjectModel> MarkRegion<M> {
             HEAP_RESERVATION_FLOOR
         };
         let bytes = |size: u64| usize::try_from(size).unwrap_or(usize::MAX);
-        let reservation = Reservation::placed(vm, bytes(wanted), bytes(HEAP_RESERVATION_FLOOR))?;
+        let reservation = Reservation::new_in(vm, bytes(wanted), bytes(HEAP_RESERVATION_FLOOR))?;
         Self::with_reservation(reservation)
     }
 
