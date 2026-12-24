@@ -139,7 +139,7 @@ const SUITE: &[(&str, i64)] = &[
     ("expansion/template-references.scm", 27),
     ("proof/axioms.scm", 39),
     ("proof/check.scm", 281),
-    ("proof/door.scm", 23),
+    ("proof/door.scm", 24),
     ("proof/environments.scm", 14),
     ("proof/inductive.scm", 54),
     ("proof/levels.scm", 31),

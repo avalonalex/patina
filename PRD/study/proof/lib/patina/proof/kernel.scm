@@ -605,6 +605,7 @@
 
 (define (term-height env t)
   (let walk ((t t) (h 0))
+    (step!)
     (case (term-kind t)
       ((const) (max h (or (delta-height env t) 0)))
       ((app) (walk (app-fn t) (walk (app-arg t) h)))
@@ -691,6 +692,7 @@
 
 (define (mentions? t name)
   (let walk ((t t))
+    (step!)
     (case (term-kind t)
       ((const) (eq? (const-name t) name))
       ((app) (or (walk (app-fn t)) (walk (app-arg t))))
@@ -707,6 +709,7 @@
         (and (pair? xs) (same? (car xs) (car ys)) (begins? same? (cdr xs) (cdr ys)))))
   (define (same-variable? a b) (and (fvar? a) (eqv? (fvar-id a) (fvar-id b))))
   (let walk ((t t))
+    (step!)
     (case (term-kind t)
       ((const app)
        (let ((head (term-head t)) (args (term-args t)))
