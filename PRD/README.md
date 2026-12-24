@@ -44,8 +44,8 @@ All 5 priorities done. Archived at `PRD/ARCHIVE/phase1_cleanup_2026_03/PHASE1_CL
 `patina-vm` compiles `CoreExpr` IR to bytecode and implements the `Backend`
 trait. See the [VM decisions](../docs/VM_DECISIONS.md),
 [Track P](TRACK_P_PERFORMANCE_PRD.md) and the [GC PRD](GC_PRD.md). The
-[JIT PRD](JIT_PRD.md), proposed on 2026-12-23, plans what follows the GC redesign:
-a faster interpreter, then compiled code.
+[JIT PRD](JIT_PRD.md) plans what follows the GC redesign: a faster interpreter,
+then compiled code. It waits until stage 5 of that redesign is done.
 
 ### Phase 3: syntax-case (Procedural Macros)
 **Status**: Designed
@@ -82,7 +82,7 @@ the [manual](../docs/PROOF_LIBRARY.md), which is also a course on how Lean 4 wor
 PRD/
 ├── MILESTONES.md                       # Achievement history
 ├── GC_PRD.md                           # GC redesign: design and plan
-├── JIT_PRD.md                          # Faster interpreter, then a Cranelift JIT (proposed)
+├── JIT_PRD.md                          # Faster interpreter, then a Cranelift JIT (after GC stage 5)
 ├── PROOF_PRD.md                        # A small prover that works like Lean 4: plan
 ├── phase2/
 │   └── README.md                      # Phase 2A completion and follow-ons
