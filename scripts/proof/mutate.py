@@ -171,15 +171,15 @@ def run(patina, lib, test, cwd):
 def watched(command, cwd, seconds=SECONDS, most=BYTES):
     """How a program ends and what it prints.  It is stopped if it takes too long or fills the memory."""
     p = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    stopped = []
+    stopped, ended = [], threading.Event()
 
     def watch(began=time.time()):
-        while p.poll() is None:
+        while not ended.is_set():
             if memory(p.pid) > most or time.time() - began > seconds:
                 stopped.append(True); p.kill(); return
-            time.sleep(0.1)
+            ended.wait(0.1)
     watcher = threading.Thread(target=watch); watcher.start()
-    text = p.communicate()[0].decode('utf-8', 'replace'); watcher.join()
+    text = p.communicate()[0].decode('utf-8', 'replace'); ended.set(); watcher.join()
     return ('stopped' if stopped else p.returncode), text
 
 

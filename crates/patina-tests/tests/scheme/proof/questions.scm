@@ -43,9 +43,23 @@
 (test-equal "a wrong argument, checked and believed" '("(kernel) type mismatch:" (-> Nat Nat))
   (list (type-of '(f True.intro)) (believed '(f True.intro))))
 (test-equal "no type"
-  '("(kernel) unknown constant" "(kernel) wrong number of universe levels" "(kernel) applied, but not a function"
-    "(kernel) not a type" "(kernel) not a type")
-  (map type-of '(nobody (@ Nat 1) (1 1) (fun ((x 1)) x) (-> Nat 1))))
+  '("(kernel) unknown constant" "(kernel) wrong number of universe levels" "(kernel) wrong number of universe levels"
+    "(kernel) applied, but not a function" "(kernel) not a type" "(kernel) not a type")
+  (map type-of '(nobody (@ Nat 1) same (1 1) (fun ((x 1)) x) (-> Nat 1))))
+;; The type of `at` does not mention its level, so nobody else would miss it.
+(test-equal "a level too few, and it makes no difference to the type" "(kernel) wrong number of universe levels"
+  (let ((env (make-environment)))
+    (for-each (lambda (d) (run-core env d)) '((axiom Nat () Type) (axiom at (u) Nat)))
+    (outcome (infer env (core->term 'at)))))
+
+;; Two variables of one type are two things, also while the kernel is inside of the function or of
+;; the type that binds them.  One that filled in the same for both would take h for a proof of (P y).
+(test-equal "a proof about another variable" '("(kernel) type mismatch:" "(kernel) type mismatch:")
+  (let ((env (make-environment)))
+    (for-each (lambda (d) (run-core env d))
+              '((axiom Nat () Type) (axiom P () (-> Nat Prop)) (axiom use () (forall ((n Nat)) (-> (P n) Prop)))))
+    (map (lambda (x) (outcome (term->core (infer env (core->term x)))))
+         '((fun ((x Nat) (y Nat) (h (P x))) (use y h)) (forall ((x Nat) (y Nat) (h (P x))) (use y h))))))
 
 ;; Three answers, not two.  Lean once took the third for "no" (lean4#14807).
 (test-equal "is it a proposition?" '(#t #t #f #f "(kernel) not a type")
@@ -106,6 +120,31 @@
 (test-equal "a let with arguments behind it" '(f Nat.zero one)
   (normal '((let ((x Nat 0)) (fun ((y Nat)) (f x y))) one)))
 
+;; Whoever asks can see with eq? that there was nothing to compute.
+(test-equal "nothing to compute, and the answer is the very same term" '()
+  (let loop ((ts (map core->term '(Prop Nat (Nat.succ (id 0)) (f 1 (id 0)) (fun ((n Nat)) (id n)) (-> Number Nat)
+                                   (self True))))
+             (others '()))
+    (cond ((null? ts) others)
+          ((and (eq? (car ts) (whnf env (car ts))) (eq? (car ts) (whnf-core env (car ts)))) (loop (cdr ts) others))
+          (else (loop (cdr ts) (cons (term->core (car ts)) others))))))
+;; A recursor may look at a proof if a pair stands there: also when a variable stands for the
+;; beginning of the pair, or when the pair is half of another.
+(test-equal "a pair of proofs that is put together on the way" '(Nat.zero Nat.zero)
+  (let ((env (make-environment)))
+    (for-each (lambda (d) (run-core env d))
+              '((axiom Nat () Type) (axiom Nat.zero () Nat) (axiom p () Prop) (axiom q () Prop)
+                (inductive And () 2 (-> Prop Prop Prop) (And.intro (forall ((p Prop) (q Prop)) (-> p q (And p q)))))
+                (def of-pair () (-> (And p q) Nat)
+                  (fun ((h (And p q))) ((@ And.rec 1) p q (fun ((h (And p q))) Nat) (fun ((a p) (b q)) 0) h)))
+                (def of-first () (-> (And (And p q) q) Nat)
+                  (fun ((h (And (And p q) q)))
+                    ((@ And.rec 1) (And p q) q (fun ((h (And (And p q) q))) Nat) (fun ((h (And p q)) (c q)) (of-pair h)) h)))
+                (axiom a () p) (axiom b () q)))
+    (map (lambda (x) (term->core (whnf env (core->term x))))
+         '((let ((h (-> q (And (And p q) q)) (And.intro (And p q) q (And.intro p q a b)))) (of-first (h b)))
+           (of-first (And.intro (And p q) q (And.intro p q a b) b))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Equal by computing
 ;; ---------------------------------------------------------------------------
@@ -115,11 +154,16 @@
        '((one 1) (one-too one) (Number Nat) ((-> Number Nat) (-> Nat Number)) ((swap 1 one) (f one 1))
          (f (fun ((x Nat) (y Nat)) (f x y))) ((Sort (max 1 0)) Type)
          ((fun ((x Nat)) (id x)) (fun ((y Nat)) y)))))
-(test-equal "not equal" '(#f #f #f #f #f #f #f #f #f #f #f #f #f)
+(test-equal "not equal" '(#f #f #f #f #f #f #f #f #f #f #f #f #f #f #f)
   (map (lambda (p) (same? (car p) (cadr p)))
        '((one 2) (swap f) (Nat Type) (Nat (-> Nat Nat)) ((f 1) (f 2)) ((f 1) (f 1 1)) ((f 1 1) (f 1)) (Prop Type)
-         ((swap 1 2) (swap 2 1)) ((id 1) (swap 1 1))
+         ((swap 1 2) (swap 2 1)) ((id 1) (swap 1 1)) ((swap 1) (swap 2)) ((swap 1) (fun ((y Nat)) (swap y 1)))
          ((fun ((x Nat)) x) (fun ((x Nat)) one)) ((fun ((x Nat)) x) 1) (1 (fun ((x Nat)) x)))))
+;; What f gives has the type that it is given.  A kernel that tried f on its own type would get a
+;; function again, and go on for ever.
+(test-equal "two unknown functions from types" #f
+  (let ((some (lambda (name) (fresh-fvar name (core->term '(forall ((X Type)) X))))))
+    (def-eq? env (some 'f) (some 'g))))
 ;; Two proofs are equal if they prove the same, and only then.
 (define self-too '(fun ((p Prop) (h p)) ((fun ((k p)) k) h)))
 (test-equal "two proofs of one statement" '(#t #t)
