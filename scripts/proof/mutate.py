@@ -160,13 +160,17 @@ else:
 
 def run(patina, lib, test, cwd):
     """How a test ends and what it prints, on the kernel in lib.  It leaves a log in cwd."""
-    p = subprocess.Popen([patina, '--stack-max', '512M', '-I', lib, os.path.join(SUITE, test + '.scm')], cwd=cwd,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return watched([patina, '--stack-max', '512M', '-I', lib, os.path.join(SUITE, test + '.scm')], cwd)
+
+
+def watched(command, cwd, seconds=SECONDS, most=BYTES):
+    """How a program ends and what it prints.  It is stopped if it takes too long or fills the memory."""
+    p = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     stopped = []
 
     def watch(began=time.time()):
         while p.poll() is None:
-            if memory(p.pid) > BYTES or time.time() - began > SECONDS:
+            if memory(p.pid) > most or time.time() - began > seconds:
                 stopped.append(True); p.kill(); return
             time.sleep(0.1)
     watcher = threading.Thread(target=watch); watcher.start()
