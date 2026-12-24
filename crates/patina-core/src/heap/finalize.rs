@@ -706,6 +706,38 @@ mod tests {
         assert_eq!(text(&fs, "/out"), None);
     }
 
+    /// A heap a context may be alive over is not torn down: a context
+    /// counts no borrow, so while a scope is open, or the driver is out, the
+    /// heap is left alone (5e.2, #1057). Its file is written out when the
+    /// heap goes, with the last handle.
+    #[test]
+    fn teardown_leaves_a_heap_a_context_may_be_over_alone() {
+        let fs = crate::vfs::MemoryFs::new();
+        let shared: SharedHeap = crate::new_shared_heap();
+        let port = Port::open_output_file("/out", &fs).unwrap();
+        port.write_string("out").unwrap();
+        shared.borrow().alloc_port(port);
+
+        crate::NoGcScope::with_cx(&shared, |cx| {
+            let pair = cx.alloc_pair(crate::Value::fixnum(1), crate::Value::NULL);
+            teardown(&shared);
+            assert_eq!(cx.car(pair), crate::Value::fixnum(1));
+        });
+        assert_eq!(shared.borrow().handles.finals().counts(), (1, 0));
+
+        let driver = crate::GcDriver::acquire(&shared).expect("the driver is in");
+        teardown(&shared);
+        assert_eq!(shared.borrow().handles.finals().counts(), (1, 0));
+        drop(driver);
+
+        let scope = crate::NoGcScope::enter(&shared);
+        teardown(&shared);
+        assert_eq!(text(&fs, "/out"), None);
+        drop(shared);
+        drop(scope);
+        assert_eq!(text(&fs, "/out").as_deref(), Some("out"));
+    }
+
     /// A check build refuses a sweep that frees a port object whose entry is
     /// the registry's but was never registered, so a constructor that forgot
     /// to register panics rather than leaking its descriptor.
