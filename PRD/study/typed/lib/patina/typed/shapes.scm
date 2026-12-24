@@ -4,7 +4,7 @@
   `((,type-quote (_ d)) (,type-if (_ a b) (_ a b c)) (,type-lambda (_ formals f g ...)) (,type-case-lambda (_ (formals f g ...) ...))
     (,type-set! (_ y e)) (,type-begin (_ a ...)) (,type-form (_ a ...)) (,type-and (_ a ...)) (,type-or (_ a ...))
     (,type-let (_ ((x e) ...) f g ...) (_ y ((x e) ...) f g ...)) (,type-let* (_ ((y e) ...) f g ...)) (,type-letrec (_ ((x e) ...) f g ...))
-    (,type-let-values (_ ((formals e) ...) f g ...)) (,type-do (_ ((x a) ...) (t r ...) c ...) (_ ((x a b ...) ...) (t r ...) c ...))
+    (,type-let-values (_ ((formals e) ...) f g ...)) (,type-let*-values (_ ((formals e) ...) f g ...)) (,type-do (_ ((x a) ...) (t r ...) c ...) (_ ((x a b ...) ...) (t r ...) c ...))
     (,type-when (_ a f g ...)) (,type-unless (_ a f g ...)) (,type-cond (_ (a b ...) ...)) (,type-case (_ k (d a b ...) ...))
     (,type-guard (_ (y (a b ...) ...) f g ...)) (,type-parameterize (_ ((p e) ...) f g ...)) (,type-quasiquote (_ d)) (,type-delay (_ e)) (,type-delay-force (_ e))
     (,type-cond-expand (_ (r f ...) ...)) (,type-ann (_ e t)) (,type-trust (_ e t)) (,type-assert (_ e))

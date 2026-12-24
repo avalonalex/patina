@@ -180,7 +180,7 @@
    (list (form 'quote type-quote) (form 'if type-if) (form 'lambda type-lambda) (form 'case-lambda type-case-lambda) (form 'set! type-set!) (form 'begin type-begin)
          (form 'let type-let) (form 'let* type-let*) (form 'letrec type-letrec) (form 'letrec* type-letrec) (form 'do type-do) (form 'cond type-cond) (form 'case type-case)
          (form 'and type-and) (form 'or type-or) (form 'when type-when) (form 'unless type-unless) (form 'else type-else) (form '=> type-arrow) (form 'guard type-guard)
-         (form 'let-values type-let-values) (form 'let*-values type-let-values) (form 'quasiquote type-quasiquote) (form 'unquote type-unquote) (form 'unquote-splicing type-splicing)
+         (form 'let-values type-let-values) (form 'let*-values type-let*-values) (form 'quasiquote type-quasiquote) (form 'unquote type-unquote) (form 'unquote-splicing type-splicing)
          (form 'parameterize type-parameterize) (form 'delay type-delay) (form 'delay-force type-delay-force) (form 'ann type-ann) (form 'trust type-trust) (form 'assert type-assert)
          (form 'define type-define) (form 'define-values type-values) (form 'define-record-type type-record) (form 'define-syntax type-syntax)
          (form 'let-syntax type-unknown) (form 'letrec-syntax type-unknown) (form 'cond-expand type-cond-expand) (form 'typed type-form) (form ': type-line-form) (form 'define-type type-type) (form 'believe type-belief) (form 'define-lemma type-lemma))

@@ -108,15 +108,22 @@
   (type-items (append (type-line-items (cddr e)) (map (lambda (b) (value-item (car b) (second b) e sc)) (second e))
                       (list (list 'expression (lambda (sc want) (body (cddr e) sc want)))))
               (cdr e) sc want))
-(define (type-let-values e sc want)     ; this is let*-values: more is seen than let-values shows, but names are names
-  (let ((forms (cddr e)))
-    (let next ((bs (second e)) (sc sc))
-      (if (null? bs) (body forms sc want)
-          (let ((r (type-it (cadar bs) sc #f)))
-            (if (never? r) never
-                (let* ((xs (flatten (caar bs))) (rs (map (lambda (t) (named (value t))) (values-of (type-now r sc) (caar bs) (car bs)))) (inside (learn* rs (learn r sc))))
-                  (if (not inside) never
-                      (also (bind xs rs (append forms (cdr bs)) inside (lambda (sc) (next (cdr bs) sc))) (conj (result-after r) (afters rs)))))))))))
+(define (taken b sc k)                  ; b is (formals e): k gets the names, their results, a scope that knows these, and what e shows
+  (let ((r (type-it (second b) sc #f)))
+    (if (never? r) never
+        (let* ((rs (map (lambda (t) (named (value t))) (values-of (type-now r sc) (car b) b))) (inside (learn* rs (learn r sc))))
+          (if inside (k (flatten (car b)) rs inside (conj (result-after r) (afters rs))) never)))))
+(define (type-let-values e sc want)     ; the names are known in the body, and not before
+  (let next ((bs (second e)) (sc sc) (xs '()) (rs '()) (known yes))
+    (if (pair? bs) (taken (car bs) sc (lambda (ys ss sc new) (next (cdr bs) sc (append xs ys) (append rs ss) (conj known new))))
+        (let twice ((l xs))
+          (cond ((null? l) (also (bind xs rs (cddr e) sc (lambda (sc) (body (cddr e) sc want))) known))
+                ((memq (car l) (cdr l)) (wrong e "a name stands here twice")) (else (twice (cdr l))))))))
+(define (type-let*-values e sc want)
+  (let next ((bs (second e)) (sc sc))
+    (if (null? bs) (body (cddr e) sc want)
+        (taken (car bs) sc
+          (lambda (xs rs sc new) (also (bind xs rs (append (cddr e) (cdr bs)) sc (lambda (sc) (next (cdr bs) sc))) new))))))
 (define (values-of t formals e)         ; the types of several values, one for each name
   (let ((ts (if (tagged? t 'many) (cdr t) (list t))))
     (let give ((ts ts) (formals formals))
