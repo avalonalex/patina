@@ -152,6 +152,11 @@ pub struct VmState {
     /// count is left, and each dispatch loop and `across_reentry` inside one
     /// unwinds rather than resuming. Cleared by the loop that resumes into
     /// the arrival, which is inside the boundaries kept, and by `execute`.
+    ///
+    /// [`Self::RETURNED_BOUNDARY`] where one of the boundaries it was captured
+    /// inside has returned: none is left on its account, since the frame
+    /// depths decide where it resumes, and no loop takes the arrival for its
+    /// own callback's return.
     #[trace(skip, reason = "a count")]
     pub(super) reentry_kept: Option<usize>,
     /// The loaded code, each in the slot its `CodeObjectId` names (#352),
@@ -476,6 +481,10 @@ impl LoadedUnit {
 }
 
 impl VmState {
+    /// [`Self::reentry_kept`] for a continuation captured inside a boundary
+    /// that has returned: past the count of any boundary still there.
+    pub(super) const RETURNED_BOUNDARY: usize = usize::MAX;
+
     /// Call `handler`, a primitive that takes the context, on `args`: the
     /// context made where the call is, and the argument words handed over
     /// as its values with no copy (#706).
@@ -2620,10 +2629,12 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                         // A callback that tail-called `call/cc` and was left
                         // through the continuation has returned, as if by its
                         // `Return`: what it opened closes here too (#1200).
-                        // One left for a continuation from outside has not,
-                        // nor has one an abort leaves: the stacks are the
-                        // destination's then, already cut to it.
-                        if !left && landed == exit_depth && !state.pending_transfer {
+                        // One left for any other continuation has not, whether
+                        // that is from outside or a returned callback's, nor
+                        // has one an abort leaves: the stacks are the
+                        // destination's then, and the counts are not theirs.
+                        let own = state.reentry_kept.is_none_or(|kept| kept == reentry_level);
+                        if own && landed == exit_depth && !state.pending_transfer {
                             state.execution.close_handlers(handlers_at_entry);
                             state.execution.close_prompts(prompts_at_entry);
                         }

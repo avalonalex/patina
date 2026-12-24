@@ -1262,6 +1262,13 @@ prompt's depth, and at that of a handler whose thunk the prompt ends, and both
 are live until the *primitive* returns. The callback's dispatch loop, which
 the arrival ends, closes what the callback opened, by its counts at entry.
 
+Where that primitive has itself returned (`VmState::RETURNED_BOUNDARY`), the
+loop the value reaches is another callback's, and its counts are not these
+stacks': closing by them would take a handler still in force around the first
+call. The return is refused (§4.4), and `route_error` closes both by depth; or
+it is taken for the other callback's answer (#1066), with the finished prompts
+closed at the arrival and the handlers left.
+
 A loop-exit backstop was tried first and is not enough: it closes the
 two-top-level-form spelling of the issue and leaves the same sequence inside a
 single `let` body dying exactly as before, since no loop returns between the

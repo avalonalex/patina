@@ -1479,7 +1479,12 @@ pub(super) fn step_wind_jump_with(
         Ok(counts) => counts,
         Err(refused) => return Err(state.no_stack_room(refused)),
     };
-    state.reentry_kept = (kept == inside && kept < state.reentry.len()).then_some(kept);
+    let returned = kept < inside;
+    state.reentry_kept = if returned {
+        Some(VmState::RETURNED_BOUNDARY)
+    } else {
+        (kept < state.reentry.len()).then_some(kept)
+    };
     // A continuation's arrival has replaced the stack, and the stack's
     // limit goes with it (#907): the reserve is open again where the
     // continuation was captured in it, and the soft limit is armed anywhere
@@ -1514,10 +1519,18 @@ pub(super) fn step_wind_jump_with(
     // prompt's whole body runs at the depth of that prompt, and of a handler
     // whose thunk's tail the prompt is, and both are live until the
     // *primitive* returns. The callback's loop closes what the callback
-    // opened, by its counts at entry (`dispatch_loop`); where no primitive is
-    // left to take the value, `route_error` closes both before it raises.
-    if cc.deliver_reg != CallFrame::NO_RETURN {
+    // opened, by its counts at entry (`dispatch_loop`).
+    //
+    // Where that primitive has itself returned, the loop the value reaches is
+    // not this callback's, and its counts are not these stacks'. The return
+    // is refused, and `route_error` closes both before it raises; or, at the
+    // depth another callback's primitive waits at, it is taken for that one's
+    // answer (#1066), with the prompts closed here and the handlers left.
+    let to_primitive = cc.deliver_reg == CallFrame::NO_RETURN;
+    if !to_primitive || returned {
         pop_resolved_prompts(state);
+    }
+    if !to_primitive {
         pop_exception_handlers(state);
     }
     // Deliver into `deliver_reg` of the top frame. Any `base` the caller
@@ -1525,7 +1538,7 @@ pub(super) fn step_wind_jump_with(
     if !state.execution.is_empty() {
         state
             .execution
-            .deliver_arrival(cc.deliver_reg, value, kept == inside)?;
+            .deliver_arrival(cc.deliver_reg, value, !returned)?;
     }
     drop(window);
     Ok(())
