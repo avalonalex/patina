@@ -693,7 +693,7 @@ Nat.rec : (forall ((motive : (-> Nat (Sort u))))
   motive Nat.zero → ((n : Nat) → motive n → motive n.succ) → (t : Nat) → motive t
 ```
 
-Read it from left to right. The *motive* is a function from a number to a type; it says what is to be made for each
+Read it from top to bottom. The *motive* is a function from a number to a type; it says what is to be made for each
 number. Then come the thing for 0, a step that makes the thing for x+1 out of the thing for x, and the number t. The
 result is the thing for t.
 
@@ -2072,7 +2072,7 @@ between universe levels which it does not find.
 **Two more judges.** The second kernel shares with the first how levels are compared, how recursors are made and what is
 checked at the door, so a mistake there would be in both. Typing, computing and comparing are its own. In all our tests
 it answers differently twice, and both times it sees more: it has no trouble with sixty `let` lines that double each
-time, and it knows that a cast which still waits for its proof is a function, as Lean 4.38 does. 105,000 declarations,
+time, and it knows that a cast which still waits for its proof is a function, as Lean 4.38 does. 109,000 declarations,
 changed at random or built on a changed one, and 60,000 equations between open terms brought no other difference.
 
 The checker in Python shares no code with either, and one method with both: of two definitions the higher one is
