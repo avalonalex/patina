@@ -1097,6 +1097,20 @@ impl ExecutionState {
     pub(super) fn pop_handler(&mut self) -> Option<ExceptionHandler> {
         self.exception_handlers.edit().pop()
     }
+    /// How many of the live handlers were installed outside `prompt`: as many
+    /// as it recorded, but while a raise runs one of those, which is then off
+    /// the stack. The handlers the running one has installed since may stand
+    /// in the places the prompt counted, and are told by their depth: they are
+    /// inside the prompt, so a capture up to it takes them along and an abort
+    /// to it closes them.
+    pub(super) fn handlers_outside(&self, prompt: &PromptFrame) -> usize {
+        let recorded = prompt.exception_handler_depth;
+        let mut outside = recorded.min(self.exception_handlers.len());
+        while outside > 0 && self.exception_handlers[outside - 1].stack_depth > prompt.stack_depth {
+            outside -= 1;
+        }
+        outside
+    }
     pub(super) fn close_handlers(&mut self, index: usize) {
         if index < self.exception_handlers.len() {
             self.exception_handlers.edit().truncate(index);
@@ -1248,7 +1262,7 @@ impl ExecutionState {
         );
         let landing_depth = prompt.stack_depth.min(self.depth());
         self.stack.truncate(landing_depth.bytes());
-        let handler_depth = prompt.exception_handler_depth;
+        let handler_depth = self.handlers_outside(prompt);
         self.close_handlers(handler_depth);
         self.prompt_stack.truncate(prompt_idx);
         self.mark_awaiting();

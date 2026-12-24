@@ -1217,6 +1217,13 @@ frames, winds, handlers — and all three move: relocating only the frame depth
 left an abort to a carried prompt truncating the invoke site's wind and
 handler stacks at depths that meant nothing there.
 
+The handlers installed inside the prompt are those above the length it
+recorded, except while a raise runs a handler from outside it. That one is off
+the stack, so the length counts a place too many, and a handler the running
+one has installed since may stand in it. Capture and abort both ask
+`ExecutionState::handlers_outside`, which tells such a one by its frame depth:
+it is inside the prompt, so a capture takes it along and an abort closes it.
+
 They come off again by the ordinary depth sweep as the resumed frames return
 (`pop_resolved_extents`), and at a dispatch loop's own exit depth, where that
 sweep does nothing by design, by the loop's truncation of both stacks to their

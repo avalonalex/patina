@@ -3716,9 +3716,7 @@ pub(super) fn abort_to_prompt(
     };
     let landing_depth = prompt.stack_depth.min(state.execution.depth());
     let wind_depth = prompt.dynamic_wind_depth.min(state.execution.winds().len());
-    let handler_depth = prompt
-        .exception_handler_depth
-        .min(state.execution.handlers().len());
+    let handler_depth = state.execution.handlers_outside(&prompt);
     // Nothing to leave — no extent between the abort and its prompt, which is
     // the common case — means there is no travel to run, and the landing can
     // be cut out of the live machine in place. Building it as a snapshot and
@@ -4153,24 +4151,14 @@ pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u1
     // shrunk" applies to a jump popping winds mid-travel. Slicing panicked.
     let depth_at_capture = prompt.stack_depth.min(state.execution.depth());
     let wind_depth_at_capture = prompt.dynamic_wind_depth.min(state.execution.winds().len());
-    let handler_depth_at_capture = prompt
-        .exception_handler_depth
-        .min(state.execution.handlers().len());
-    // A raise in progress has its handler off the stack (`vm_raise_value`), so
-    // one inside the region that took a handler installed outside it shows
-    // here: the last handler the prompt recorded is gone, or one installed
-    // since, above the prompt, has its place. The copy then needs a walk
-    // (`hold_raises_to_region`, #1201), which every other capture is spared:
-    // 9% of the cycles of one 1,000 frames deep.
-    let takes_outer = prompt
-        .exception_handler_depth
-        .checked_sub(1)
-        .is_some_and(|last| {
-            let handlers = state.execution.handlers();
-            handlers
-                .get(last)
-                .is_none_or(|handler| handler.stack_depth > prompt.stack_depth)
-        });
+    let handler_depth_at_capture = state.execution.handlers_outside(prompt);
+    // Fewer than the prompt recorded: a raise in progress inside the region
+    // took a handler installed outside it (`vm_raise_value` has it off the
+    // stack). The copy then needs a walk (`hold_raises_to_region`, #1201),
+    // which every other capture is spared: 9% of the cycles of one 1,000
+    // frames deep. The prompts the region carries are counted from the same
+    // place, so a replay's own captures find its raises as this one does.
+    let takes_outer = handler_depth_at_capture < prompt.exception_handler_depth;
     let empty = state
         .execution
         .stack()

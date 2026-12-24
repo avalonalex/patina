@@ -897,6 +897,100 @@
               (list 'INNER e)))
         thunk))))
 
+;; What the running handler installed is inside the region, so it goes with the
+;; capture and answers there. Gauche 0.9.15, with `reset` and `call/pc` from
+;; `(gauche partcont)`, answers `in` with `own` too; the tree-walker leaves it
+;; out (#1212).
+(cond-expand (patina-tree-walker (test-expect-fail 1)) (else))
+(test-equal "and the one it installed is the region's own"
+  '(((region (body (own in))) (invoker after)))
+  (let* ((t (make-continuation-prompt-tag 'raise-own))
+         (saved #f)
+         (first (with-exception-handler
+                  (lambda (e)
+                    (if (eq? e 'start)
+                        (with-exception-handler (lambda (e) (list 'own e))
+                          (lambda ()
+                            (call-with-composable-continuation (lambda (k) (set! saved k)) t)
+                            (list 'body (raise-continuable 'in))))
+                        (list 'first e)))
+                  (lambda ()
+                    (list (call-with-continuation-prompt
+                            (lambda () (list 'region (raise-continuable 'start))) t))))))
+    (with-exception-handler (lambda (e) (list 'invoker e))
+      (lambda ()
+        (list (let ((v (saved #f))) (list v (raise-continuable 'after))))))))
+
+;; The region carries prompts, which count the handlers outside them, the one
+;; taken by the raise among them. In a replay the count has to come out the
+;; same: a second raise there takes the same handler, and what is captured
+;; while it runs, up to the prompt carried, owes it back at its own floor. The
+;; nesting gives the first run more frames than the replays have.
+(test-equal "nor by a capture made in a replay of such a region"
+  '((((o r1) (b r2)) (OUTER after)))
+  (let* ((t (make-continuation-prompt-tag 'outer))
+         (u (make-continuation-prompt-tag 'inner))
+         (k1 #f)
+         (k2 #f)
+         (first
+           (letrec ((nest (lambda (n f) (if (= n 0) (f) (list (nest (- n 1) f))))))
+             (with-exception-handler
+               (lambda (e)
+                 (cond ((eq? e 'a)
+                        (with-exception-handler (lambda (e) (list 'own e))
+                          (lambda ()
+                            (list 'o (call-with-composable-continuation
+                                       (lambda (k) (set! k1 k) 'one) t)))))
+                       ((eq? e 'b)
+                        (list 'b (call-with-composable-continuation
+                                   (lambda (k) (set! k2 k) 'two) u)))
+                       (else (list 'h e))))
+               (lambda ()
+                 (nest 8
+                   (lambda ()
+                     (call-with-continuation-prompt
+                       (lambda ()
+                         (list 'L (call-with-continuation-prompt
+                                    (lambda ()
+                                      (let* ((x (raise-continuable 'a)) (y (raise-continuable 'b)))
+                                        (list x y)))
+                                    u)))
+                       t)))))))
+         (second (with-exception-handler (lambda (e) (list 'other e))
+                   (lambda () (list (k1 'r1))))))
+    (with-exception-handler (lambda (e) (list 'OUTER e))
+      (lambda ()
+        (list (let* ((v (k2 'r2)) (w (raise-continuable 'after))) (list v w)))))))
+
+;; And an abort to the prompt carried leaves the running handler's extent, so
+;; what that installed does not answer for the prompt's handler. (In the first
+;; run it is the taken handler that should, and does not: #922.)
+(test-equal "nor does it answer once an abort in a replay has left it"
+  '(((L (ab r1 (OUTER in-ab))) (OUTER after)))
+  (let* ((t (make-continuation-prompt-tag 'outer))
+         (u (make-continuation-prompt-tag 'inner))
+         (saved #f)
+         (first (with-exception-handler
+                  (lambda (e)
+                    (if (eq? e 'a)
+                        (with-exception-handler (lambda (e) (list 'own e))
+                          (lambda ()
+                            (list (let ((v (call-with-composable-continuation
+                                             (lambda (k) (set! saved k) 'one) t)))
+                                    (abort-current-continuation u v)))))
+                        (list 'h e)))
+                  (lambda ()
+                    (list (call-with-continuation-prompt
+                            (lambda ()
+                              (list 'L (call-with-continuation-prompt
+                                         (lambda () (list 'body (raise-continuable 'a)))
+                                         u (lambda (x)
+                                             (list 'ab x (if (eq? x 'one) 1 (raise-continuable 'in-ab)))))))
+                            t))))))
+    (with-exception-handler (lambda (e) (list 'OUTER e))
+      (lambda ()
+        (list (let* ((v (saved 'r1)) (w (raise-continuable 'after))) (list v w)))))))
+
 ;; A replay captured again, to a prompt it carries. The handler is inside the
 ;; first region and outside the second.
 (test-equal "nor by a replay of part of a replay"
