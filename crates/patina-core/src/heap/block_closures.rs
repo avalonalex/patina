@@ -355,13 +355,12 @@ impl Heap {
     }
 
     /// The object trace of the closure `closure`, for the walks that trace
-    /// by `trace_children`: the reference marker's (`GcVisitor`) and the
-    /// verifier's. A major of the heap's collector traces a closure by the
+    /// by `trace_children`: the reference marker's and the verifier's. A major of the heap's collector traces a closure by the
     /// layout table instead, its descriptor as its one field and its free
     /// variables as its tail, sized by the descriptor's count (the kind's
     /// `length:` clause), which this matches: the descriptor, then every
     /// word after it, a spilled closure's vector among them.
-    pub(crate) fn trace_vm_closure<E: super::gc::ArenaEdges + ?Sized>(
+    pub(crate) fn trace_vm_closure<E: super::gc::ObjectEdges + ?Sized>(
         &self,
         edges: &mut E,
         closure: TaggedValue,

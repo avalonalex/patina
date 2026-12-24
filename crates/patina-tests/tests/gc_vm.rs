@@ -93,11 +93,12 @@ fn dead_captures_are_collected() {
     // gone, where `live-bytes`, fixed between collections, would read the
     // last automatic one's figure. 2,172 B, against 8.0 MB with the last
     // `(gc)` removed and 6.9 MB with the captures kept (2026-12-06). The
-    // collections must have run and reclaimed the captures' slots. The
+    // collections must have run and reclaimed the captures, each a granule
+    // or more. The
     // bound allows one block beside the noise: the `(gc-stats)` read after
     // the last `(gc)` conses, and a block pair's refill charges its whole
     // hole, up to a block, at once (5b.4, #1054).
-    let object_bytes = patina_core::heap::OBJECT_SLOT_BYTES as i64;
+    let granule = patina_gc::layout::GRANULE as i64;
     let block = patina_gc::space::blocks::BLOCK as i64;
     let code = r#"
         (import (patina debug))
@@ -120,11 +121,11 @@ fn dead_captures_are_collected() {
     };
     assert!(ran >= 1, "no collection ran across the captures");
     assert!(
-        freed >= 20_000 * object_bytes,
-        "the collections freed {freed} bytes, under 20,000 captures' slots"
+        freed >= 20_000 * granule,
+        "the collections freed {freed} bytes, under 20,000 captures"
     );
     assert!(
-        grown < 200 * object_bytes + block,
+        grown < 200 * granule + block,
         "allocated less reclaimed grew by {grown} across 20,000 dead captures and a collection"
     );
 }

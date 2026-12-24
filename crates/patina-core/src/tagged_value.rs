@@ -22,11 +22,6 @@
 
 use std::fmt;
 
-/// Index into a heap arena (32-bit for compact representation)
-///
-/// This allows up to 4 billion objects per heap arena.
-pub type HeapIndex = u32;
-
 /// Compact 8-byte value representation using tagged pointers
 ///
 /// This is the unified value type for all of Patina. It replaces the
@@ -356,89 +351,15 @@ impl TaggedValue {
         (self.0 & Self::TAG_MASK) == Self::TAG_OBJECT
     }
 
-    /// Bits 36–47 of a word: any of them set in a `111` word means a block
-    /// address, none an arena index (5c.2, #1055; the rule is #1052's).
-    /// An arena index is below 2³² and the word `index << 3 | tag`, so an
-    /// arena reference sets nothing at or above bit 35; every reservation a
-    /// heap's blocks live in starts at or above 2³⁶ and ends at or below 2⁴⁸
-    /// (`patina_gc::reservation::PLACEMENT_LOWEST` and `PLACEMENT_END`),
-    /// so a block address sets one of them, and a check build's stamp sits
-    /// above them, in bits 48–63. The test goes with the arenas (#1057).
-    const BLOCK_BITS: u64 = (patina_gc::reservation::PLACEMENT_END - 1)
-        & !(patina_gc::reservation::PLACEMENT_LOWEST - 1);
-
-    /// Whether this is a `111` word that names an object of the object
-    /// arena: its tag, and none of [`Self::BLOCK_BITS`]. One mask and one
-    /// comparison, as [`Self::is_object`] is. The gate before anything reads
-    /// the object arena by a word's index ([`Self::heap_index`]): a `111`
-    /// word that is a block address names an object laid out in a block
-    /// (5c.3 lays out the first), which no arena holds. A kind's predicate
-    /// asks this, so a block word answers "not this kind" until its kind
-    /// moves, and the kind's own arm reads it then.
-    #[inline(always)]
-    pub fn is_arena_object(self) -> bool {
-        self.0 & (Self::ARENA_GATE | Self::MIRI_ARENA) == Self::TAG_OBJECT | Self::MIRI_ARENA
-    }
-
-    /// The bit an arena `111` word sets under Miri, and nothing elsewhere
-    /// (5c.3, #1055). Miri's reservation is an allocation it places where
-    /// it likes, a few megabytes up, so its block addresses set none of
-    /// [`Self::BLOCK_BITS`], and an arena index could fall inside it. Under
-    /// Miri an arena `111` word sets bit 35, which no index reaches
-    /// (`index << 3` ends at bit 34) and no address of its reservation
-    /// does (`Heap::alloc_vm_code` asserts it): so the gate tells the two
-    /// apart there as the magnitude test does in every other build, and an
-    /// arena word lies outside the blocks, where the marker reads it as the
-    /// foreign space's. [`Self::heap_index`]'s cast drops the bit.
-    #[cfg(miri)]
-    pub(crate) const MIRI_ARENA: u64 = 1 << 35;
-    #[cfg(not(miri))]
-    pub(crate) const MIRI_ARENA: u64 = 0;
-
-    /// [`Self::is_arena_object`]'s mask: the tag, and the bits whose being
-    /// clear makes a `111` word an arena index. A check build asks
-    /// [`Self::BLOCK_BITS`], beneath its stamp; a plain build has no stamp,
-    /// and no `111` word of it sets a bit at or above 48, so it asks every
-    /// bit from 36 up, the same answer for every word it makes. That mask,
-    /// `0xFFFF_FFF0_0000_0007`, is one run of ones around the word, which
-    /// arm64 takes as a single logical immediate, as it does `is_object`'s
-    /// `7`; the check build's two runs cost an `and` more at every site
-    /// (+0.47% instructions on the VM's default sets, measured 2026-12-20).
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    const ARENA_GATE: u64 = Self::BLOCK_BITS | Self::TAG_MASK;
-    #[cfg(not(any(debug_assertions, feature = "gc-check")))]
-    const ARENA_GATE: u64 = !(patina_gc::reservation::PLACEMENT_LOWEST - 1) | Self::TAG_MASK;
-
-    /// Whether this is a `111` word that is a block address, the other
-    /// half of [`Self::is_object`] beside [`Self::is_arena_object`]: the
-    /// two are the decoding by magnitude, and the encoding's tests hold
-    /// them together.
-    #[inline(always)]
-    pub fn is_block_object(self) -> bool {
-        self.is_object() && !self.is_arena_object()
-    }
-
-    /// Bit 3 of a `111` block address: clear in a record's word, set in
+    /// Bit 3 of a `111` word: clear in a record's word, set in
     /// every other object's (5d.5, #1056; `PRD/GC_PRD.md` §5's `0111` and
     /// `1111`). A block address is 16-aligned, so the bit is free.
     const HEADERED: u64 = 0b1000;
 
-    /// Whether this word names a record in the collector's blocks: a `111`
-    /// block address whose bit 3 is clear. An arena index may leave it clear
-    /// too, so the magnitude is asked as well, until the arenas go (#1057).
+    /// Whether this word names a record: a `111` word whose bit 3 is clear.
     #[inline(always)]
     pub(crate) fn is_record_word(self) -> bool {
-        self.0 & (Self::TAG_MASK | Self::HEADERED) == Self::TAG_OBJECT && !self.is_arena_object()
-    }
-
-    /// Whether this word names an object in the collector's blocks: a pair
-    /// (`011`, since 5b.5), a vector (`100`, since 5d.2), a string (`101`,
-    /// since 5d.3), a VM closure (`110`, since 5c.4), or a `111` block
-    /// address (since 5c.3). Each of those tags names nothing else, but
-    /// `111`, which the magnitude test splits ([`Self::is_block_object`]).
-    #[inline(always)]
-    pub fn is_in_blocks(self) -> bool {
-        self.is_heap_pointer() && !self.is_arena_object()
+        self.0 & (Self::TAG_MASK | Self::HEADERED) == Self::TAG_OBJECT
     }
 
     /// Check if this is the null value (empty list)
@@ -478,132 +399,66 @@ impl TaggedValue {
     // Heap Pointer Operations
     // =========================================================================
     //
-    // The index constructors are crate-private and `unsafe` (5a.0.8c,
-    // #1053): a heap reference comes from the heap that owns the slot, which
-    // stamps it with the slot's generation in a check build
-    // (`heap/check.rs`). A reference minted anywhere else would carry no
-    // stamp, so it would be refused as stale once its slot had been reused,
-    // and would not be `eq?` to the heap's own reference.
-    //
-    // Their contract, the same for each: `index` is a slot of the tag's
-    // arena, in the heap the word will be read through, that holds the
-    // object the word is to name — one the heap has just written (the
-    // allocators), or one it is freeing (the sweep, which hands the word
-    // only to its slot checks). A word made from any other index names no
-    // object, or another one. Today such a word is a logic error but not
-    // undefined behaviour: every read through it is bounds-checked, so it
-    // panics or reads the wrong object, but for
-    // `Heap::vm_code_parts_unchecked`, which is `unsafe` and reads its slot
-    // unchecked. Once stage 5b makes a word an address, a read through such
-    // a word is undefined behaviour. The contract is stated now, while every
-    // caller is in this crate. A test that only compares words builds them
-    // with `Self::test_word`; the two other ways to build a word from bits,
-    // [`Self::split_flag`] and `Self::from_word` (a word a `SlotVisitor`
-    // loaded or left in a slot, 5a.3), are `unsafe` too.
+    // A heap reference is its object's address in the collector's spaces,
+    // with the tag of its kind in the low three bits. Only the heap that
+    // holds the object makes one, as it allocates it: a check build stamps
+    // it with its granule's generation (`patina_gc::Regions::stamped`), so a
+    // word made anywhere else would be refused as stale and would not be
+    // `eq?` to the heap's own. The two ways to build one from bits are
+    // `unsafe` and crate-private: [`Self::split_flag`] and
+    // `Self::from_word` (a word a `SlotVisitor` loaded or left in a slot,
+    // 5a.3).
 
-    /// The word of tag `011` over `bits`, for the encoding's own tests: no
-    /// pair is at an index since pairs moved into the collector's blocks,
-    /// whose words only `Heap::alloc_pair` makes (5b.5, #1054).
-    ///
-    /// # Safety
-    ///
-    /// The word is never read through a heap.
+    /// A pair's word over the bits `n`, for a test that compares words and
+    /// takes them apart and never reads one through a heap: a table keyed by
+    /// its owners' words, or the encoding itself. The same for the tags
+    /// below. Safe only because it is a test's: no object is there, so a
+    /// read through a heap is refused by the range check its accessors make.
     #[cfg(test)]
-    #[inline(always)]
-    pub(crate) unsafe fn pair(bits: HeapIndex) -> Self {
-        Self(((bits as u64) << Self::TAG_BITS) | Self::TAG_PAIR)
+    pub(crate) fn test_pair(n: u32) -> Self {
+        Self((u64::from(n) << Self::TAG_BITS) | Self::TAG_PAIR)
     }
 
-    /// A vector's word of index-shaped bits, for the encoding's tests: no
-    /// arena allocates one since vectors moved into the collector's blocks
-    /// (5d.2, #1056), whose words are addresses (`heap/block_vectors.rs`).
-    ///
-    /// # Safety
-    ///
-    /// As [`Self::pair`]'s.
+    /// [`Self::test_pair`] for a vector's word.
     #[cfg(test)]
-    pub(crate) unsafe fn vector(index: HeapIndex) -> Self {
-        Self(((index as u64) << Self::TAG_BITS) | Self::TAG_VECTOR)
+    pub(crate) fn test_vector(n: u32) -> Self {
+        Self((u64::from(n) << Self::TAG_BITS) | Self::TAG_VECTOR)
     }
 
-    /// A string's word of index-shaped bits, for the encoding's tests: no
-    /// arena allocates one since strings moved into the collector's blocks
-    /// (5d.3, #1056), whose words are addresses (`heap/block_strings.rs`).
-    ///
-    /// # Safety
-    ///
-    /// As [`Self::pair`]'s.
+    /// [`Self::test_pair`] for a string's word.
     #[cfg(test)]
-    pub(crate) unsafe fn string(index: HeapIndex) -> Self {
-        Self(((index as u64) << Self::TAG_BITS) | Self::TAG_STRING)
+    pub(crate) fn test_string(n: u32) -> Self {
+        Self((u64::from(n) << Self::TAG_BITS) | Self::TAG_STRING)
     }
 
-    /// Create a closure word from a heap index, for the encoding's tests. No
-    /// arena allocates a `TAG_CLOSURE` value: a VM closure is a `110` word
-    /// at its address in the blocks since 5c.4 (`heap/block_closures.rs`).
-    ///
-    /// # Safety
-    ///
-    /// No arena holds a `TAG_CLOSURE` object, so no index meets the
-    /// contract above: the word may be compared and taken apart, never read
-    /// through a heap.
+    /// [`Self::test_pair`] for a VM closure's word.
     #[cfg(test)]
-    #[inline(always)]
-    pub(crate) unsafe fn closure(index: HeapIndex) -> Self {
-        Self(((index as u64) << Self::TAG_BITS) | Self::TAG_CLOSURE)
+    pub(crate) fn test_closure(n: u32) -> Self {
+        Self((u64::from(n) << Self::TAG_BITS) | Self::TAG_CLOSURE)
     }
 
-    /// Create a generic object pointer from a heap index.
-    ///
-    /// # Safety
-    ///
-    /// `index` is a slot of the object arena that holds the object the word
-    /// is to name, in the heap the word will be read through: the contract
-    /// above.
-    #[inline(always)]
-    pub(crate) unsafe fn object(index: HeapIndex) -> Self {
-        Self(((index as u64) << Self::TAG_BITS) | Self::TAG_OBJECT | Self::MIRI_ARENA)
-    }
-
-    /// The word `make` builds from `index`, for a test that compares words
-    /// and takes them apart but never reads one through a heap: a table
-    /// keyed by its owners' words (the port, code, host-payload and
-    /// finalization tables), or the encoding itself.
-    ///
-    /// Test-only, and safe to call because a word outside the constructors'
-    /// contract is memory-safe until stage 5b (the contract above): read
-    /// through a heap, it panics or reads the wrong object. Stage 5b, which
-    /// makes a word an address, turns this into an `unsafe fn`.
+    /// [`Self::test_pair`] for the word of any other object but a record:
+    /// the granule numbered `n`.
     #[cfg(test)]
-    pub(crate) fn test_word(make: unsafe fn(HeapIndex) -> Self, index: HeapIndex) -> Self {
-        // SAFETY: test-only; every caller compares the word or takes it
-        // apart, and a read through a word outside the contract is
-        // bounds-checked until 5b.
-        unsafe { make(index) }
+    pub(crate) fn test_object(n: u32) -> Self {
+        Self((u64::from(n) << 4) | Self::HEADERED | Self::TAG_OBJECT)
     }
 
-    /// Where a check build keeps a heap reference's allocation generation:
-    /// bits 48–63 of the word, above the 32-bit index in bits 3–34 that
-    /// [`Self::heap_index`] reads, so the index needs no masking. Bits 35–47
-    /// stay zero in an arena reference ([`Self::BETWEEN_INDEX_AND_STAMP`]):
-    /// stage 5's block addresses are told from arena indices by a bit set
-    /// there, and a stamp at bits 40–55, where it sat until #1053, would
-    /// have read as one.
+    /// The `n` of [`Self::test_object`].
+    #[cfg(test)]
+    pub(crate) fn test_object_number(self) -> u32 {
+        (self.0 >> 4) as u32
+    }
+
+    /// Where a check build keeps a heap reference's stamp (#621): bits 48–63,
+    /// above every address (`patina_gc::STAMP_SHIFT`).
     #[cfg(any(debug_assertions, feature = "gc-check"))]
-    const GENERATION_SHIFT: u32 = 48;
+    const STAMP: u64 = 0xFFFF << patina_gc::STAMP_SHIFT;
 
-    /// Bits 35–47 of the word: above an arena index, below a check build's
-    /// stamp. No arena reference sets one.
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    const BETWEEN_INDEX_AND_STAMP: u64 = (((1 << 13) - 1) << 35) & !Self::MIRI_ARENA;
-
-    /// This reference with its generation stamp set to `generation` (#621).
-    /// Only the heap stamps, with the generation of the slot it names.
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    #[inline(always)]
-    pub(crate) fn with_generation(self, generation: u16) -> Self {
-        const MASK: u64 = 0xFFFF << TaggedValue::GENERATION_SHIFT;
-        Self((self.0 & !MASK) | (u64::from(generation) << Self::GENERATION_SHIFT))
+    /// This reference with its stamp set to `stamp`, for the tests.
+    #[cfg(all(test, any(debug_assertions, feature = "gc-check")))]
+    pub(crate) fn with_stamp(self, stamp: u16) -> Self {
+        Self((self.0 & !Self::STAMP) | (u64::from(stamp) << patina_gc::STAMP_SHIFT))
     }
 
     /// The bit a table clears in an object's word to keep a flag of its own
@@ -628,23 +483,21 @@ impl TaggedValue {
     ///
     /// `bits` came from [`Self::with_flag`] on a word that is still a
     /// reference of this heap, or an immediate: this rebuilds a word from
-    /// bits, as the index constructors build one from an index, and the
-    /// answer is read as a reference (5a.0.8c, #1053).
+    /// bits, and the answer is read as a reference (5a.0.8c, #1053).
     #[inline(always)]
     pub(crate) unsafe fn split_flag(bits: u64) -> (Self, bool) {
         (Self(bits | Self::TABLE_FLAG), bits & Self::TABLE_FLAG == 0)
     }
 
-    /// This word's bits less a check build's generation stamp (#621): the
-    /// same in every build for one slot, whoever its tenant is. For a key
-    /// that must not tell a slot's tenants apart (a binding record's, by
-    /// the rulings of 2026-11-03), taken from the word itself and not
-    /// rebuilt from an index (5a.0.7, #1053).
+    /// This word's bits less a check build's stamp (#621): the same in every
+    /// build for one address, whoever its tenant is. For a key that must not
+    /// tell an address's tenants apart (a binding record's, by the rulings
+    /// of 2026-11-03).
     #[inline(always)]
     pub(crate) fn stamp_free_bits(self) -> u64 {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         {
-            self.with_generation(0).0
+            self.0 & !Self::STAMP
         }
         #[cfg(not(any(debug_assertions, feature = "gc-check")))]
         {
@@ -652,46 +505,18 @@ impl TaggedValue {
         }
     }
 
-    /// The generation a check build stamped into this heap reference: that of
-    /// its slot when the reference was made.
+    /// The stamp a check build put in this heap reference: its granule's
+    /// generation when the object was made.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     #[inline(always)]
-    pub(crate) fn generation(self) -> u16 {
-        (self.0 >> Self::GENERATION_SHIFT) as u16
+    pub(crate) fn stamp(self) -> u16 {
+        (self.0 >> patina_gc::STAMP_SHIFT) as u16
     }
 
-    /// Extract heap index (unchecked)
-    ///
-    /// # Safety
-    ///
-    /// Caller must ensure this is a heap pointer via `is_heap_pointer()`.
-    #[inline(always)]
-    pub fn heap_index(self) -> HeapIndex {
-        debug_assert!(self.is_heap_pointer());
-        // The cast below would drop these bits and index an arena with what
-        // is left, so a word that is not an arena index is refused first
-        // (#1053). Until stage 5 moves a kind into blocks no heap makes one.
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        // Under Miri a block address sets none of those bits, and a `111`
-        // word is an index only with `MIRI_ARENA` set.
-        assert!(
-            self.is_immediate()
-                || (self.0 & Self::BETWEEN_INDEX_AND_STAMP == 0
-                    && (Self::MIRI_ARENA == 0 || !self.is_object() || self.is_arena_object())),
-            "a heap reference with a bit set between its index and its stamp \
-             is not an arena index: {:#018x}",
-            self.0
-        );
-        (self.0 >> Self::TAG_BITS) as HeapIndex
-    }
-
-    /// What a heap reference names, as bits, for the formatters and an arena
-    /// object's identity hash (5b.3, #1054): the word less a check build's
-    /// stamp, its tag shifted out. An object of the blocks hashes by its
-    /// place in the data (5c.7, #1055). An arena reference's is its
-    /// index ([`Self::heap_index`]), the same bits; a block pair's is its
-    /// address over 8, which `heap_index` would cut to 32 bits, or refuse in
-    /// a check build.
+    /// What a heap reference names, as bits, for the formatters (5b.3,
+    /// #1054): the word less a check build's stamp, its tag shifted out, so
+    /// the object's address over 8, with the bit that tells a record's word
+    /// from another object's.
     #[inline(always)]
     pub(crate) fn identity_bits(self) -> u64 {
         const STAMP: u64 = 0xFFFF << patina_gc::STAMP_SHIFT;
@@ -726,14 +551,12 @@ impl TaggedValue {
     ///
     /// # Safety
     ///
-    /// The index constructors' contract (above), for a word: `word` is one
-    /// core made — a value's ([`Self::to_word`]), or a slot's that a
-    /// `SlotVisitor` left there under its contract's first clause, the word
-    /// the slot held — or, where the answer goes only to the marker, any
-    /// bits: today the marker accepts any word without undefined behaviour,
-    /// since it bounds-checks every index it reads (`MarkBits::set`, the
-    /// arenas, `check_reached`), and a forged word is a logic error. At
-    /// stage 5b, when a word is an address, only a word core made.
+    /// `word` is one core made: a value's ([`Self::to_word`]), or a slot's
+    /// that a `SlotVisitor` left there under its contract's first clause,
+    /// the word the slot held. Or the answer goes only to a check that
+    /// refuses a word naming nothing in the heap's spaces before it reads
+    /// anything: the marker's, the verifier's and a validating accessor's
+    /// do.
     #[inline(always)]
     pub(crate) unsafe fn from_word(word: patina_gc::Word) -> Self {
         Self(word.raw())
@@ -816,14 +639,13 @@ impl fmt::Debug for TaggedValue {
             } else {
                 "object"
             };
-            // What it names, as bits: an arena slot's index, or a block
-            // object's address over 8 (5b.5, #1054), which has no index.
+            // What it names: its object's address over 8 (5b.5, #1054).
             write!(f, "TaggedValue::{kind}({}", self.identity_bits())?;
-            // Two references to one slot differ only in their stamps once the
-            // slot is reused, so a check build shows it: without it a failed
+            // Two references to one address differ only in their stamps once
+            // it is reused, so a check build shows it: without it a failed
             // `assert_eq!` prints the same text on both sides.
             #[cfg(any(debug_assertions, feature = "gc-check"))]
-            write!(f, ", gen {}", self.generation())?;
+            write!(f, ", gen {}", self.stamp())?;
             write!(f, ")")
         } else {
             write!(f, "TaggedValue({:#018x})", self.0)
@@ -859,8 +681,8 @@ impl fmt::Display for TaggedValue {
                 _ if !c.is_control() && !c.is_whitespace() => write!(f, "#\\{}", c),
                 _ => write!(f, "#\\x{:04x}", c as u32),
             }
-        // A heap reference shows what it names as bits, an arena slot's
-        // index or a block object's address over 8 (5b.5, #1054).
+        // A heap reference shows what it names as bits, its object's address
+        // over 8 (5b.5, #1054).
         } else if self.is_pair() {
             write!(f, "#<pair:{}>", self.identity_bits())
         } else if self.is_vector() {
@@ -881,12 +703,8 @@ impl fmt::Display for TaggedValue {
 // Tests
 // =========================================================================
 
-// A word of `patina-gc` is this type's bits (5a.2, #1053), and its stamp is
-// where a check build stamps an arena index (T2-1 (a) on #1052), so that
-// `patina_gc::Address::of_word` masks both forms.
+// A word of `patina-gc` is this type's bits (5a.2, #1053).
 const _: () = assert!(size_of::<TaggedValue>() == size_of::<patina_gc::Word>());
-#[cfg(any(debug_assertions, feature = "gc-check"))]
-const _: () = assert!(TaggedValue::GENERATION_SHIFT == patina_gc::STAMP_SHIFT);
 // The collector's poison and dead-register words are core's specials of the
 // same bits (5b.1, #1054): its poisoning sweep writes the one, and its
 // marker and verifier refuse both in an object.
@@ -894,99 +712,9 @@ const _: () = assert!(TaggedValue::GC_POISON.0 == patina_gc::GC_POISON.raw());
 const _: () = assert!(TaggedValue::DEAD_SLOT.0 == patina_gc::DEAD_SLOT.raw());
 // And the word its marker breaks an ephemeron with (5c.10, #1055).
 const _: () = assert!(TaggedValue::BWP.0 == patina_gc::BWP.raw());
-// The magnitude test under `111` (5c.2, #1055): no arena reference sets a
-// block bit, at the index's top (`u32::MAX << 3`, bit 34) nor in a check
-// build's stamp, and the bits are exactly 36 to 47.
-const _: () = assert!(TaggedValue::BLOCK_BITS == 0x0000_FFF0_0000_0000);
-const _: () = assert!(((u32::MAX as u64) << TaggedValue::TAG_BITS) & TaggedValue::BLOCK_BITS == 0);
-#[cfg(any(debug_assertions, feature = "gc-check"))]
-const _: () = assert!((0xFFFF_u64 << TaggedValue::GENERATION_SHIFT) & TaggedValue::BLOCK_BITS == 0);
-// The gate's mask asks the block bits and nothing an arena reference
-// sets; a plain build's asks the bits above them too, which only a stamp
-// would set, and a plain build stamps nothing.
-const _: () = assert!(TaggedValue::ARENA_GATE & TaggedValue::BLOCK_BITS == TaggedValue::BLOCK_BITS);
-const _: () = assert!(((u32::MAX as u64) << TaggedValue::TAG_BITS) & TaggedValue::ARENA_GATE == 0);
-const _: () = assert!(
-    TaggedValue::ARENA_GATE & (patina_gc::reservation::PLACEMENT_LOWEST - 1)
-        == TaggedValue::TAG_MASK
-);
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A `111` word at the address of a block object of `heap`: a pair's
-    /// granule with the tag of an object with a header. Never read through the heap; the
-    /// encoding's decoding of it is what is tested (5c.2, #1055).
-    fn block_object_word(heap: &mut crate::Heap) -> TaggedValue {
-        let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-        TaggedValue(
-            (pair.0 & !TaggedValue::TAG_MASK) | TaggedValue::TAG_OBJECT | TaggedValue::HEADERED,
-        )
-    }
-
-    /// Both forms of a `111` word decode (5c.2, #1055): an arena index, an
-    /// arena object the heap made among them, as an index; a block
-    /// address, stamp and all in a check build, as the word. And a block
-    /// word answers no kind of the arena's: a predicate reads no index.
-    #[test]
-    fn an_arena_and_a_block_111_word_both_decode() {
-        let mut heap = crate::Heap::new();
-        for arena in [
-            TaggedValue::test_word(TaggedValue::object, 0),
-            TaggedValue::test_word(TaggedValue::object, 5),
-            TaggedValue::test_word(TaggedValue::object, u32::MAX),
-            heap.alloc_arena_object(vec![]),
-        ] {
-            assert!(arena.is_object() && arena.is_arena_object() && !arena.is_block_object());
-            // Whatever its fourth bit, an index's lowest: 0, 1 and 1 here.
-            assert!(!arena.is_record_word());
-            assert_eq!(
-                arena.heap_index(),
-                (arena.0 >> TaggedValue::TAG_BITS) as HeapIndex
-            );
-        }
-
-        let block = block_object_word(&mut heap);
-        // The kinds' predicates first: with the magnitude test forced to
-        // "arena", each reads an index, and the check build panics there.
-        assert!(!heap.is_symbol(block) && !heap.is_procedure(block) && !heap.is_record(block));
-        assert!(block.is_object() && block.is_block_object() && !block.is_arena_object());
-        let address = patina_gc::Address::of_word(block.to_word()).get() as u64;
-        // Miri places its reservation below the bit its arena words set
-        // (`MIRI_ARENA`); every other build, where the magnitude test sees.
-        let placed = if cfg!(miri) {
-            0..TaggedValue::MIRI_ARENA
-        } else {
-            patina_gc::reservation::PLACEMENT_LOWEST..patina_gc::reservation::PLACEMENT_END
-        };
-        assert!(
-            placed.contains(&address),
-            "a block address is placed where the gate sees it: {address:#x}"
-        );
-
-        for other in [
-            TaggedValue::fixnum(-1),
-            TaggedValue::NULL,
-            heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL),
-            TaggedValue::test_word(TaggedValue::vector, 3),
-        ] {
-            assert!(!other.is_arena_object() && !other.is_block_object());
-        }
-    }
-
-    /// The positive control of the decoding (5c.2, #1055): a block address
-    /// that reached [`TaggedValue::heap_index`] would index the object arena
-    /// with its low bits, so a check build refuses it there. With the
-    /// magnitude test forced to "arena", the test above panics here.
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    #[test]
-    #[should_panic(expected = "is not an arena index")]
-    fn a_block_address_reaching_heap_index_panics() {
-        let mut heap = crate::Heap::new();
-        let block = block_object_word(&mut heap);
-        let _ = block.heap_index();
-    }
 
     #[test]
     fn test_size() {
@@ -1198,43 +926,44 @@ mod tests {
 
     #[test]
     fn test_pair_pointer() {
-        let v = TaggedValue::test_word(TaggedValue::pair, 42);
+        let v = TaggedValue::test_pair(42);
         assert!(v.is_pair());
         assert!(v.is_heap_pointer());
         assert!(!v.is_immediate());
-        assert_eq!(v.heap_index(), 42);
+        assert_eq!(v.identity_bits(), 42);
     }
 
     #[test]
     fn test_vector_pointer() {
-        let v = TaggedValue::test_word(TaggedValue::vector, 123);
+        let v = TaggedValue::test_vector(123);
         assert!(v.is_vector());
         assert!(v.is_heap_pointer());
-        assert_eq!(v.heap_index(), 123);
+        assert_eq!(v.identity_bits(), 123);
     }
 
     #[test]
     fn test_string_pointer() {
-        let v = TaggedValue::test_word(TaggedValue::string, 456);
+        let v = TaggedValue::test_string(456);
         assert!(v.is_string());
         assert!(v.is_heap_pointer());
-        assert_eq!(v.heap_index(), 456);
+        assert_eq!(v.identity_bits(), 456);
     }
 
     #[test]
     fn test_closure_pointer() {
-        let v = TaggedValue::test_word(TaggedValue::closure, 789);
+        let v = TaggedValue::test_closure(789);
         assert!(v.is_closure());
         assert!(v.is_heap_pointer());
-        assert_eq!(v.heap_index(), 789);
+        assert_eq!(v.identity_bits(), 789);
     }
 
     #[test]
     fn test_object_pointer() {
-        let v = TaggedValue::test_word(TaggedValue::object, 999);
+        let v = TaggedValue::test_object(999);
         assert!(v.is_object());
         assert!(v.is_heap_pointer());
-        assert_eq!(v.heap_index(), 999);
+        assert!(!v.is_record_word());
+        assert_eq!(v.test_object_number(), 999);
     }
 
     // -------------------------------------------------------------------------
@@ -1247,11 +976,11 @@ mod tests {
         let boolean = TaggedValue::TRUE;
         let null = TaggedValue::NULL;
         let char = TaggedValue::character('x');
-        let pair = TaggedValue::test_word(TaggedValue::pair, 0);
-        let vector = TaggedValue::test_word(TaggedValue::vector, 0);
-        let string = TaggedValue::test_word(TaggedValue::string, 0);
-        let closure = TaggedValue::test_word(TaggedValue::closure, 0);
-        let object = TaggedValue::test_word(TaggedValue::object, 0);
+        let pair = TaggedValue::test_pair(0);
+        let vector = TaggedValue::test_vector(0);
+        let string = TaggedValue::test_string(0);
+        let closure = TaggedValue::test_closure(0);
+        let object = TaggedValue::test_object(0);
 
         // Each type should only match its own predicate
         assert!(fixnum.is_fixnum() && !fixnum.is_char() && !fixnum.is_pair());
@@ -1287,10 +1016,7 @@ mod tests {
         } else {
             "TaggedValue::pair(5)"
         };
-        assert_eq!(
-            format!("{:?}", TaggedValue::test_word(TaggedValue::pair, 5)),
-            expected
-        );
+        assert_eq!(format!("{:?}", TaggedValue::test_pair(5)), expected);
         assert_eq!(
             format!("{:?}", TaggedValue::DEAD_SLOT),
             "TaggedValue::DEAD_SLOT"
@@ -1366,14 +1092,14 @@ mod tests {
     /// `DEAD_SLOT`, which a table keeps where it has no reference yet.
     #[test]
     fn a_table_flag_splits_back_out_of_the_word() {
-        let object = TaggedValue::test_word(TaggedValue::object, 0xFFFF_FFFF);
+        let object = TaggedValue::test_object(0xFFFF_FFFF);
         #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let object = object.with_generation(0xFFFF);
+        let object = object.with_stamp(0xFFFF);
         for word in [
             object,
-            TaggedValue::test_word(TaggedValue::object, 0),
-            // A block's address with every bit it can have (5c.5, #1055).
-            TaggedValue((patina_gc::reservation::PLACEMENT_END - 16) | 0b111),
+            TaggedValue::test_object(0),
+            // An address with every bit it can have (5c.5, #1055).
+            TaggedValue(((1 << patina_gc::STAMP_SHIFT) - 16) | 0b111),
             TaggedValue::DEAD_SLOT,
         ] {
             assert_eq!(
@@ -1394,12 +1120,12 @@ mod tests {
     /// direction masks. `fixnum_of` reads a fixnum's word and nothing else.
     #[test]
     fn a_word_round_trips() {
-        let object = TaggedValue::test_word(TaggedValue::object, 0xFFFF_FFFF);
+        let object = TaggedValue::test_object(0xFFFF_FFFF);
         #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let object = object.with_generation(0xFFFF);
-        let pair = TaggedValue::test_word(TaggedValue::pair, 7);
+        let object = object.with_stamp(0xFFFF);
+        let pair = TaggedValue::test_pair(7);
         #[cfg(any(debug_assertions, feature = "gc-check"))]
-        let pair = pair.with_generation(3);
+        let pair = pair.with_stamp(3);
         let values = [
             TaggedValue::fixnum(TaggedValue::FIXNUM_MIN),
             TaggedValue::fixnum(-1),
@@ -1409,9 +1135,9 @@ mod tests {
             TaggedValue::NULL,
             TaggedValue::DEAD_SLOT,
             pair,
-            TaggedValue::test_word(TaggedValue::vector, 1),
-            TaggedValue::test_word(TaggedValue::string, 2),
-            TaggedValue::test_word(TaggedValue::closure, 3),
+            TaggedValue::test_vector(1),
+            TaggedValue::test_string(2),
+            TaggedValue::test_closure(3),
             object,
             TaggedValue(u64::MAX),
         ];
@@ -1432,58 +1158,20 @@ mod tests {
 
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     #[test]
-    fn generation_stamp_leaves_the_index_and_tag_alone() {
-        let max_index = TaggedValue::test_word(TaggedValue::object, HeapIndex::MAX);
-        let stamped = max_index.with_generation(u16::MAX);
-        assert_eq!(stamped.heap_index(), HeapIndex::MAX);
+    fn a_stamp_leaves_the_address_and_tag_alone() {
+        let object = TaggedValue::test_object(u32::MAX);
+        let stamped = object.with_stamp(u16::MAX);
+        assert_eq!(stamped.identity_bits(), object.identity_bits());
+        assert_eq!(stamped.stamp_free_bits(), object.raw());
         assert!(stamped.is_object());
-        assert_eq!(stamped.generation(), u16::MAX);
-        assert_eq!(stamped.with_generation(3).generation(), 3);
-        assert_ne!(stamped, max_index, "the stamp is part of identity");
+        assert_eq!(stamped.stamp(), u16::MAX);
+        assert_eq!(stamped.with_stamp(3).stamp(), 3);
+        assert_ne!(stamped, object, "the stamp is part of identity");
         assert_eq!(
-            format!(
-                "{:?}",
-                TaggedValue::test_word(TaggedValue::pair, 7).with_generation(2)
-            ),
+            format!("{:?}", TaggedValue::test_pair(7).with_stamp(2)),
             "TaggedValue::pair(7, gen 2)"
         );
-        // The stamp is the word's top 16 bits and leaves bits 35–47 alone.
+        // The word's top 16 bits.
         assert_eq!(stamped.raw() >> 48, u64::from(u16::MAX));
-        assert_eq!(stamped.raw() & TaggedValue::BETWEEN_INDEX_AND_STAMP, 0);
-    }
-
-    /// A positive control (#1053): each bit between the index and the stamp
-    /// makes `heap_index` refuse the word, under each heap tag. A plain
-    /// release build has no check and reports this ignored.
-    #[test]
-    #[cfg_attr(
-        not(any(debug_assertions, feature = "gc-check")),
-        ignore = "needs a check build"
-    )]
-    fn a_check_build_refuses_an_index_with_a_bit_between_it_and_the_stamp() {
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        {
-            let references = [
-                TaggedValue::test_word(TaggedValue::pair, 7),
-                TaggedValue::test_word(TaggedValue::vector, 7),
-                TaggedValue::test_word(TaggedValue::string, 7),
-                TaggedValue::test_word(TaggedValue::closure, 7),
-                TaggedValue::test_word(TaggedValue::object, 7),
-            ];
-            for reference in references {
-                assert_eq!(reference.with_generation(u16::MAX).heap_index(), 7);
-                for bit in 35..48 {
-                    // Under Miri an arena `111` word sets bit 35 itself.
-                    if 1 << bit == TaggedValue::MIRI_ARENA {
-                        continue;
-                    }
-                    let word = TaggedValue(reference.0 | 1 << bit);
-                    let refused = std::panic::catch_unwind(|| word.heap_index());
-                    let message = refused.expect_err("heap_index accepted the word");
-                    let message = message.downcast_ref::<String>().expect("a message");
-                    assert!(message.contains("is not an arena index"), "{message}");
-                }
-            }
-        }
     }
 }

@@ -106,7 +106,7 @@ mod tests {
         assert!(heap.is_port(dead));
         for entries in [3, 2] {
             for (port, made) in ports.iter().zip(&made) {
-                assert!(port.is_block_object() && heap.is_port(*port));
+                assert!(port.is_object() && heap.is_port(*port));
                 assert_eq!(heap.get_object_type(*port), HeapObjectType::Port);
                 assert_eq!(heap.type_name(*port), "port");
                 assert!(Rc::ptr_eq(&heap.get_port(*port).unwrap(), made));

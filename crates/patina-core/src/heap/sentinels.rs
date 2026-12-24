@@ -8,8 +8,8 @@
 //! that can hold one; roots the struct and nothing else; collects; and asks
 //! [`Sentinels::assert_survived`] whether each value is still there.
 //!
-//! The answer comes from the arenas' free lists, so it holds in every build
-//! and names the field whose value was swept. The read that follows is the
+//! The answer comes from the granules' metadata (`Heap::was_swept`), so it
+//! holds in every build and names the field whose value was swept. The read that follows is the
 //! stale-reference check's (#621) in a check build, and compares contents in
 //! any build. A decoy, rooted nowhere, must be swept by the same collection,
 //! so a test cannot pass because nothing was collected.

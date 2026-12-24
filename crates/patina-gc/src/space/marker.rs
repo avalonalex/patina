@@ -69,26 +69,12 @@
 //! validates as an ephemeron and the slots lent are its own; any other
 //! report is marked strongly and counted.
 //!
-//! **A foreign space** (5a.12c's groundwork, `crate::foreign`). Where one
-//! is lent, a reference the blocks refuse is the foreign space's to mark: a
-//! word it marks is queued, unbounded, and traced through it with the
-//! marker as its visitor once the stack and the rescans are done. While
-//! the space traces it is lent out, so the foreign words its trace reports
-//! are kept and marked when it returns. A foreign ephemeron is resolved by
-//! the marker, not traced. Any wait with a foreign side (a foreign key, or
-//! a foreign ephemeron on a block key) is parked by the key's word in a
-//! [`PendingKeys`], a block key by its start, which also gets `KEYHINT`;
-//! a block ephemeron parked so holds [`FOREIGN_WAIT`] in its link, so a
-//! rescan does not park it twice. Step 2 resolves what a mark woke, step 3
-//! breaks the rest, the foreign ones through the space.
 
-use crate::foreign::{ForeignSpace, ForeignVisitor, NoForeign};
 use crate::host::HostId;
 use crate::layout::{
     FieldRole, GRANULE, HeaderRule, KindId, ObjectModel, TagDispatch, TailLength, TailRole,
 };
 use crate::meta::{END, HASH_MOVED, KEYHINT, STATE};
-use crate::pending::PendingKeys;
 use crate::slot::HeapSlot;
 use crate::space::blocks::{BlockIndex, GRANULES_PER_BLOCK, block_flags, space_id};
 use crate::space::mark::{HEADER_LOW, ObjSpan, Refusal, checked_value};
@@ -105,10 +91,6 @@ pub(crate) const END_OF_CHAIN: Word = Word::from_raw(1 << 3);
 
 /// A link word at rest: fixnum 0.
 const AT_REST: Word = Word::from_raw(0);
-
-/// The link word of a block ephemeron parked on a foreign key, in the
-/// marker's [`PendingKeys`] rather than in a chain: fixnum 2.
-pub(crate) const FOREIGN_WAIT: Word = Word::from_raw(2 << 3);
 
 /// The words of a tail of values a scan takes at a time: a longer tail is
 /// scanned in chunks, its rest one range entry (§9.3).
@@ -157,7 +139,7 @@ pub struct MarkCounts {
     /// Reports of an ephemeron validation refused, marked strongly.
     pub strong_ephemerons: u64,
     /// Ephemerons' keys validation refused, taken as live.
-    pub foreign_keys: u64,
+    pub refused_keys: u64,
     /// Host payloads traced, each once per marking.
     pub hosts_traced: u64,
     /// What went untraced for want of a table: each payload a trace
@@ -166,8 +148,6 @@ pub struct MarkCounts {
     pub hosts_untraced: u64,
     /// Host fields' words the table decoded to no payload.
     pub stale_host_words: u64,
-    /// Objects of the foreign space it marked.
-    pub foreign_marked: u64,
     /// References to immortal objects it met, each time met: live, and
     /// neither marked nor traced (5c.1, #1055).
     pub immortal_refs: u64,
@@ -196,8 +176,8 @@ enum Entry {
 #[derive(Debug, Default)]
 struct Pending {
     /// Each key not yet marked, by its start, with the first ephemeron of
-    /// the chain waiting on it. Hashed as [`PendingKeys`] hashes: a key is an
-    /// address, and one is inserted and removed for each chain of a marking.
+    /// the chain waiting on it. Hashed cheaply: a key is an address, and one
+    /// is inserted and removed for each chain of a marking.
     heads: FxHashMap<usize, Address>,
     /// Chains whose key was marked since, by their first ephemeron, for
     /// [`Marker::fixpoint`].
@@ -213,8 +193,6 @@ enum Key {
     /// An object of the space not marked yet, which every reference holds
     /// ([`ObjectModel::holds_key`]): to be marked with the datum.
     Held(Word),
-    /// An object of the foreign space not marked yet, by its word.
-    Foreign(Word),
 }
 
 /// The stack's cap in entries for spaces that have committed `blocks`
@@ -269,7 +247,7 @@ impl Counted {
 /// [`Spaces::begin_major`] set. It is shown words as a [`SlotVisitor`],
 /// marks what they reach as it goes, and [`Self::drain`] finishes the
 /// marking.
-pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
+pub(crate) struct Marker<'a, M: ObjectModel> {
     spaces: &'a Spaces,
     walks: &'a mut M::Walks,
     stack: Vec<Entry>,
@@ -290,23 +268,9 @@ pub(crate) struct Marker<'a, M: ObjectModel, F: ForeignSpace<M> = NoForeign> {
     #[cfg(any(test, debug_assertions, feature = "gc-check"))]
     in_payload: bool,
     pending: Pending,
-    /// The foreign space, where one is lent; `None` while its own trace
-    /// runs ([`Self::foreign_lent`]).
-    foreign: Option<&'a mut F>,
-    /// Whether the foreign space is lent out to its own trace.
-    foreign_lent: bool,
-    /// Foreign words marked and not yet traced.
-    foreign_queue: Vec<Word>,
-    /// Foreign words the foreign space's trace reported, to mark when it
-    /// returns.
-    foreign_reported: Vec<Word>,
-    /// Ephemerons in the blocks met by a drain inside a foreign trace
-    /// ([`Self::push_from_foreign`]), whose keys may be the lent space's,
-    /// which cannot answer then: scanned once the trace returns.
-    after_trace: Vec<Entry>,
-    /// Every wait with a foreign side, by its key's word or, for a block
-    /// key, its start.
-    foreign_waits: PendingKeys,
+    /// The heap being marked, where the major was lent one: what it lends
+    /// each provider that must read an object to know what to report.
+    heap: Option<&'a M::Heap>,
     /// The last reference [`Self::root`] marked, whose repeats need
     /// nothing: a walk of frames reports one word again and again, a
     /// deep recursion's closure in each frame. Marking is monotonic, so a
@@ -354,31 +318,17 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
     }
 }
 
-impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
-    /// A marker that marks the references the blocks refuse in `space`,
-    /// with the default cap: one of the space's type, so that the space's
-    /// trace and the marker's mark of each child it reports inline into one
-    /// loop (the study on #1053, 2026-12-15).
-    #[cfg(test)]
-    pub(crate) fn with_foreign(
-        spaces: &'a Spaces,
-        walks: &'a mut M::Walks,
-        space: &'a mut F,
-    ) -> Self {
-        Self::lent(spaces, walks, None, Some(space))
-    }
-
+impl<'a, M: ObjectModel> Marker<'a, M> {
     /// A marker with a cap of `cap` entries, at least 1, or the default
-    /// where `None`, lent `foreign` where `Some`.
+    /// where `None`, lent the `heap` it marks where `Some`.
     pub(crate) fn lent(
         spaces: &'a Spaces,
         walks: &'a mut M::Walks,
         cap: Option<usize>,
-        foreign: Option<&'a mut F>,
+        heap: Option<&'a M::Heap>,
     ) -> Self {
         let cap = cap.unwrap_or_else(|| default_cap(spaces.pool().committed_blocks()));
         assert!(cap >= 1, "a mark stack of no entries");
-        const { assert!(M::FOREIGN_TAGS & 1 == 0, "a foreign tag of 0, a fixnum's") };
         for tag in (0..16).filter(|tag| tag & Self::REFERENCE_BITS == 0) {
             assert!(
                 !M::is_reference(Word::from_raw(tag)),
@@ -399,23 +349,12 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             #[cfg(any(test, debug_assertions, feature = "gc-check"))]
             in_payload: false,
             pending: Pending::default(),
-            foreign,
-            foreign_lent: false,
-            foreign_queue: Vec::new(),
-            foreign_reported: Vec::new(),
-            after_trace: Vec::new(),
-            foreign_waits: PendingKeys::default(),
+            heap,
             last_root: Word::from_raw(0),
             by_kind: [KindMarks::default(); KINDS],
             recent: [Word::from_raw(0); RECENT],
             counted: [Counted::NONE; RECENT],
         }
-    }
-
-    /// The foreign space it was lent, for the steps after marking.
-    pub(crate) fn foreign_mut(&mut self) -> Option<&mut F> {
-        debug_assert!(!self.foreign_lent);
-        self.foreign.as_deref_mut()
     }
 
     /// What it has counted so far.
@@ -464,92 +403,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 self.push(entry);
                 continue;
             }
-            if let Some(word) = self.foreign_queue.pop() {
-                self.scan_foreign(word);
-                continue;
-            }
             if M::drain_walks(self) {
                 continue;
             }
             break;
-        }
-    }
-
-    /// A foreign object marked: an ephemeron resolved, anything else traced
-    /// through the space, which is lent out meanwhile.
-    fn scan_foreign(&mut self, word: Word) {
-        let space = self
-            .foreign
-            .take()
-            .expect("a foreign word with no foreign space");
-        match space.ephemeron(word) {
-            Some(pair) => {
-                self.foreign = Some(space);
-                if let Some((key, datum)) = pair {
-                    self.meet_foreign_ephemeron(word, key, datum);
-                }
-            }
-            None => {
-                self.foreign_lent = true;
-                space.trace(word, self);
-                self.foreign_lent = false;
-                self.foreign = Some(space);
-                if !self.after_trace.is_empty() {
-                    self.requeue_after_trace();
-                }
-                // Each was a reference the blocks refused when it was
-                // reported, so it goes to the space without validating it
-                // again; and the buffer keeps its capacity for the next.
-                while let Some(reported) = self.foreign_reported.pop() {
-                    self.mark_foreign(reported);
-                }
-            }
-        }
-    }
-
-    /// A foreign ephemeron with its key and datum: the datum traced where
-    /// the key is live, or else parked on the key.
-    fn meet_foreign_ephemeron(&mut self, e: Word, key: Word, datum: Word) {
-        self.counts.ephemerons_scanned += 1;
-        match self.key(key) {
-            Key::Live => self.root(datum),
-            Key::Held(key) => {
-                self.root(key);
-                self.root(datum);
-            }
-            Key::Waiting(start) => {
-                self.spaces.regions().meta(start).fetch_or(KEYHINT);
-                self.foreign_waits
-                    .park(Word::from_raw(start.get() as u64), e);
-                self.counts.ephemerons_pended += 1;
-            }
-            Key::Foreign(key) => {
-                self.foreign_waits.park(key, e);
-                self.counts.ephemerons_pended += 1;
-            }
-        }
-    }
-
-    /// A waiter a mark woke: a foreign ephemeron's datum traced through
-    /// what the space answers, or a block ephemeron's, its link put back at
-    /// rest.
-    fn resolve_foreign_wait(&mut self, waiter: Word) {
-        self.counts.ephemerons_woken += 1;
-        if M::is_reference(waiter) {
-            let pair = self
-                .foreign
-                .as_deref()
-                .expect("a foreign wait with no foreign space")
-                .ephemeron(waiter);
-            if let Some(Some((_, datum))) = pair {
-                self.root(datum);
-            }
-        } else {
-            let e = Address::new(waiter.raw() as usize);
-            let (_, datum, link) = self.slots_of(e).expect("a parked ephemeron was validated");
-            let regions = self.spaces.regions();
-            regions.slot(link).store(AT_REST);
-            self.root(regions.slot(datum).load());
         }
     }
 
@@ -568,11 +425,6 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         loop {
             if let Some(e) = self.pending.woken.pop() {
                 self.resolve_chain(e);
-                self.drain();
-                continue;
-            }
-            if let Some(waiter) = self.foreign_waits.next_woken() {
-                self.resolve_foreign_wait(waiter);
                 self.drain();
                 continue;
             }
@@ -634,32 +486,10 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 && self.rescan.is_empty()
                 && self.large_aside.is_empty()
                 && self.host_queue.is_empty()
-                && self.host_words.is_empty()
-                && self.foreign_queue.is_empty(),
+                && self.host_words.is_empty(),
             "ephemerons broken before the fixpoint ended"
         );
         let regions = self.spaces.regions();
-        for (key, waiter) in self.foreign_waits.take_unwoken() {
-            if !M::is_reference(key) {
-                regions
-                    .meta(Address::new(key.raw() as usize))
-                    .fetch_and(!KEYHINT);
-            }
-            self.counts.ephemerons_broken += 1;
-            if M::is_reference(waiter) {
-                self.foreign
-                    .as_deref_mut()
-                    .expect("a foreign wait with no foreign space")
-                    .break_ephemeron(waiter);
-            } else {
-                let e = Address::new(waiter.raw() as usize);
-                let (key, datum, link) =
-                    self.slots_of(e).expect("a parked ephemeron was validated");
-                regions.slot(key).store(BWP);
-                regions.slot(datum).store(BWP);
-                regions.slot(link).store(AT_REST);
-            }
-        }
         for (key, mut e) in std::mem::take(&mut self.pending.heads) {
             regions.meta(Address::new(key)).fetch_and(!KEYHINT);
             loop {
@@ -690,7 +520,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         match regions.locate(M::LAYOUT, word) {
             Ok(span) => Some(regions.meta(span.start).load() & STATE == self.spaces.epoch().get()),
             Err(Refusal::Immortal) => Some(true),
-            Err(Refusal::Other) => self.foreign.as_deref()?.is_marked(word),
+            Err(Refusal::Other) => None,
         }
     }
 
@@ -714,12 +544,6 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             return self.mark_span(span);
         }
         if !M::is_reference(word) {
-            return None;
-        }
-        // A foreign tag's word, bit 2 clear and unmapped: `object_at`'s
-        // first refusal, without the call, as in `child`.
-        if !M::LAYOUT.names_block_object(word) {
-            self.mark_foreign(word);
             return None;
         }
         let slot = recent_slot(word);
@@ -868,8 +692,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     /// for that one shape, a block of the data whose entry says the
     /// small-object space, and a granule's extent, which a granule's address
     /// always has inside its block. `None` sends the word down the general
-    /// path, which refuses it, hands it to the foreign space, or validates
-    /// the rare pair whose `HASH_MOVED` gives it a second granule. Through
+    /// path, which refuses it, or validates the rare pair whose `HASH_MOVED` gives it a second granule. Through
     /// `object_at`, a scattered pair cost 159 instructions to mark and
     /// scan, against the arena's 94 (5b.7, #1054).
     #[inline(always)]
@@ -899,9 +722,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         })
     }
 
-    /// A word of a block object's tag that validation refused: an immortal
-    /// object's, live and nothing to do (5c.1, #1055), else the foreign
-    /// space's ([`Self::mark_foreign`]).
+    /// A reference validation refused: an immortal object's, live and
+    /// nothing to do (5c.1, #1055), or no object's, counted.
     #[inline(never)]
     fn refused(&mut self, word: Word, refusal: Refusal) {
         if refusal == Refusal::Immortal {
@@ -910,39 +732,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         }
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         self.spaces.regions().refuse_poisoned_target(word);
-        self.mark_foreign(word);
-    }
-
-    /// A reference the blocks refused: the foreign space's to mark, and to
-    /// queue where this marked it, its waiters woken. Kept for later while
-    /// the space traces; refused and counted where there is none, or it
-    /// names none of its objects.
-    #[inline(never)]
-    fn mark_foreign(&mut self, word: Word) {
-        if self.foreign_lent {
-            self.foreign_reported.push(word);
-            return;
-        }
-        match self
-            .foreign
-            .as_deref_mut()
-            .and_then(|space| space.mark(word))
-        {
-            None => self.counts.refused_words += 1,
-            Some(false) => {}
-            Some(true) => self.queue_foreign(word),
-        }
-    }
-
-    /// A foreign object marked just now: queued to be traced, and the
-    /// ephemerons waiting on it woken.
-    #[inline]
-    fn queue_foreign(&mut self, word: Word) {
-        self.counts.foreign_marked += 1;
-        self.foreign_queue.push(word);
-        if !self.foreign_waits.is_empty() {
-            self.foreign_waits.wake(word);
-        }
+        let _ = word;
+        self.counts.refused_words += 1;
     }
 
     /// [`Self::mark`] for an object validation found at `span`. A key an
@@ -988,9 +779,6 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             self.pending.woken.push(head);
             self.counts.chains_woken += 1;
         }
-        if !self.foreign_waits.is_empty() {
-            self.foreign_waits.wake(Word::from_raw(start.get() as u64));
-        }
     }
 
     /// Where the key of the ephemeron `key` names is.
@@ -1003,22 +791,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             Ok(span) => span,
             Err(Refusal::Immortal) => return Key::Live,
             Err(Refusal::Other) => {
-                debug_assert!(
-                    !self.foreign_lent,
-                    "a key resolved while the foreign space traces"
-                );
-                return match self
-                    .foreign
-                    .as_deref()
-                    .and_then(|space| space.is_marked(key))
-                {
-                    Some(true) => Key::Live,
-                    Some(false) => Key::Foreign(key),
-                    None => {
-                        self.counts.foreign_keys += 1;
-                        Key::Live
-                    }
-                };
+                self.counts.refused_keys += 1;
+                return Key::Live;
             }
         };
         // A key whose object an earlier major freed was broken to `BWP`
@@ -1064,15 +838,6 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
                 if next.is_none() {
                     regions.meta(start).fetch_or(KEYHINT);
                 }
-                self.counts.ephemerons_pended += 1;
-            }
-            Key::Foreign(key) => {
-                let link = regions.slot(link);
-                if link.load() != AT_REST {
-                    return;
-                }
-                link.store(FOREIGN_WAIT);
-                self.foreign_waits.park(key, Word::from_raw(e.get() as u64));
                 self.counts.ephemerons_pended += 1;
             }
         }
@@ -1121,7 +886,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             return;
         }
         // A repeat of the reference just marked: what marking it did (the
-        // push, the foreign space's queue, a refusal's count) is done.
+        // push, a refusal's count) is done.
         if word == self.last_root {
             return;
         }
@@ -1152,67 +917,6 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
             return;
         }
         self.push_slow(entry);
-    }
-
-    /// Push a block object a foreign object's trace reported, and drain the
-    /// stack where it has reached half its cap. A foreign object reports
-    /// every child at once, where a block object's tail is pushed in
-    /// chunks of [`CHUNK`] words (`PRD/GC_PRD.md` §9.3): a hash table's
-    /// arena vector of 100 k buckets passed the cap, and `hashtable0`'s
-    /// longest mark rescanned 179 blocks after 21,273 overflows (5b.7,
-    /// #1054). Draining inside the trace is sound: the space is lent, so a
-    /// foreign word the drain meets is kept in `foreign_reported` for after
-    /// it, and the order of marking is no part of its meaning. Vectors are
-    /// in the blocks since 5d.2 (#1056), and a continuation object, which has
-    /// as many children, since 5d.6.
-    #[inline(always)]
-    fn push_from_foreign(&mut self, span: ObjSpan) {
-        self.push(Entry::Object(span));
-        if self.stack.len() >= self.cap / 2 {
-            self.drain_foreign_children();
-        }
-    }
-
-    /// [`Self::push_from_foreign`]'s drain, out of line: [`Self::drain_stack`]
-    /// but that an ephemeron, whose key may be the lent space's, which
-    /// cannot answer while it traces, waits in `after_trace` for the trace
-    /// to return. Kept out of [`Self::scan`]: a test there for every object
-    /// doubled `queue3`'s longest mark, which is all foreign.
-    #[cold]
-    #[inline(never)]
-    fn drain_foreign_children(&mut self) {
-        debug_assert!(
-            self.foreign_lent,
-            "children of a foreign object are drained only inside its trace"
-        );
-        while let Some(entry) = self.stack.pop() {
-            let mut next = self.scan_in_trace(entry);
-            while let Some(span) = next {
-                next = self.scan_in_trace(Entry::Object(span));
-            }
-        }
-    }
-
-    /// [`Self::scan`] inside a foreign trace, an ephemeron set aside.
-    fn scan_in_trace(&mut self, entry: Entry) -> Option<ObjSpan> {
-        let span = match entry {
-            Entry::Object(span) | Entry::Range { span, .. } => span,
-        };
-        if M::LAYOUT.ephemeron_offsets(span.kind).is_some() {
-            self.after_trace.push(entry);
-            return None;
-        }
-        self.scan(entry)
-    }
-
-    /// The ephemerons a drain inside the trace that just returned set
-    /// aside, pushed to be scanned now that their keys can be asked.
-    #[cold]
-    #[inline(never)]
-    fn requeue_after_trace(&mut self) {
-        while let Some(entry) = self.after_trace.pop() {
-            self.push(entry);
-        }
     }
 
     /// [`Self::push`] where the stack must grow or is at its cap.
@@ -1261,8 +965,8 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     }
 
     /// [`Self::child`] for a value of a tail, a fixnum first: no tag of
-    /// three zeros names an object, in the blocks (`LayoutTable::with_tag_map`)
-    /// or a foreign space (asserted by [`Self::lent`]). Through `mark`'s
+    /// three zeros names an object (`LayoutTable::with_tag_map`, asserted
+    /// by [`Self::lent`]). Through `mark`'s
     /// tests a vector of a million fixnums cost 44% more cycles to scan than
     /// it had in the arena (5d.2, #1056).
     #[inline(always)]
@@ -1293,19 +997,28 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
         if let Entry::Object(span) = entry
             && M::LAYOUT.is_pair(span.kind)
         {
-            let mut first = None;
-            let cdr_at = Address::new(span.start.get() + 8);
-            // SAFETY: a pair's two words, inside its span, which validation
-            // put in its block.
-            let (car, cdr) = unsafe {
-                (
-                    regions.slot_in_data(span.start).load(),
-                    regions.slot_in_data(cdr_at).load(),
-                )
-            };
-            self.child(checked_value(car, span.start, span.start), &mut first);
-            self.child(checked_value(cdr, cdr_at, span.start), &mut first);
-            return first;
+            // While the child to continue with is a pair, here, as a list's
+            // are: handed to the caller and back, each pair's span went
+            // through memory before its words were read (5e.1, #1057).
+            let mut start = span.start;
+            loop {
+                let mut first = None;
+                let cdr_at = Address::new(start.get() + 8);
+                // SAFETY: a pair's two words, inside its span, which
+                // validation put in its block.
+                let (car, cdr) = unsafe {
+                    (
+                        regions.slot_in_data(start).load(),
+                        regions.slot_in_data(cdr_at).load(),
+                    )
+                };
+                self.child(checked_value(car, start, start), &mut first);
+                self.child(checked_value(cdr, cdr_at, start), &mut first);
+                match first {
+                    Some(next) if M::LAYOUT.is_pair(next.kind) => start = next.start,
+                    first => return first,
+                }
+            }
         }
         let (span, from) = match entry {
             Entry::Object(span) => (span, None),
@@ -1526,7 +1239,7 @@ impl<'a, M: ObjectModel, F: ForeignSpace<M>> Marker<'a, M, F> {
     }
 }
 
-impl<M: ObjectModel, F: ForeignSpace<M>> Drop for Marker<'_, M, F> {
+impl<M: ObjectModel> Drop for Marker<'_, M> {
     /// Undo what a marking that ends early (a panic, or a marker dropped
     /// before [`Marker::break_ephemerons`]) leaves behind: links back to
     /// fixnum 0, keys' `KEYHINT` and blocks' `RESCAN` cleared, so the next
@@ -1541,24 +1254,6 @@ impl<M: ObjectModel, F: ForeignSpace<M>> Drop for Marker<'_, M, F> {
         let heads = std::mem::take(&mut self.pending.heads);
         for &key in heads.keys() {
             regions.meta(Address::new(key)).fetch_and(!KEYHINT);
-        }
-        let (keys, waiters) = self.foreign_waits.abandon();
-        for key in keys {
-            if !M::is_reference(key) {
-                regions
-                    .meta(Address::new(key.raw() as usize))
-                    .fetch_and(!KEYHINT);
-            }
-        }
-        for waiter in waiters {
-            if M::is_reference(waiter) {
-                continue;
-            }
-            if let Some((_, _, link)) = self.slots_of(Address::new(waiter.raw() as usize))
-                && regions.slot(link).load() == FOREIGN_WAIT
-            {
-                regions.slot(link).store(AT_REST);
-            }
         }
         let woken = std::mem::take(&mut self.pending.woken);
         for mut e in heads.into_values().chain(woken) {
@@ -1581,11 +1276,10 @@ impl<M: ObjectModel, F: ForeignSpace<M>> Drop for Marker<'_, M, F> {
 // dead-key ephemeron's key and datum, `BWP`, which the clause lets a
 // collector store and the embedder reads as broken;
 // (2) `walks` answers the state it was made with, which `MarkRegion::major`
-// is lent; (3) `heap` answers what the lent space answers, which
-// `ForeignSpace`'s clause 5 holds to the heap being marked, or `None` where
-// none is lent, or the space is lent out to its own trace, whose edges
-// answer for themselves.
-unsafe impl<M: ObjectModel, F: ForeignSpace<M>> SlotVisitor<M> for Marker<'_, M, F> {
+// is lent; (3) `heap` answers the heap the major was lent, which
+// `MarkRegion::major_with_steps`' caller holds to the one being marked, or
+// `None` where none is.
+unsafe impl<M: ObjectModel> SlotVisitor<M> for Marker<'_, M> {
     fn slot(&mut self, slot: &HeapSlot) {
         self.root(slot.load());
     }
@@ -1628,73 +1322,7 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> SlotVisitor<M> for Marker<'_, M,
 
     #[inline]
     fn heap(&self) -> Option<&M::Heap> {
-        self.foreign.as_deref().and_then(ForeignSpace::heap)
-    }
-}
-
-// SAFETY: (1) `child` answers `false` only where `object_at` refused a
-// reference (a word with bit 2 clear is refused before it, as `object_at`
-// refuses it first), and otherwise marks it as `root` does, pushing what it
-// marked; (2) `foreign_marked` queues the word, and `drain` traces every
-// queued foreign word before it ends.
-unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_, M, F> {
-    /// Inlined into the foreign space's trace: most edges of core's arena
-    /// objects are to pairs, which since 5b.5 are the blocks' (#1054), and
-    /// out of line the call was a tenth of `eqtable`'s marking, whose
-    /// vectors were in the arena then.
-    #[inline(always)]
-    fn child(&mut self, word: Word) -> bool {
-        if !M::is_reference(word) {
-            return true;
-        }
-        // A foreign tag's word, bit 2 clear and unmapped
-        // (`LayoutTable::with_tag_map`): `object_at`'s first refusal, without
-        // the call.
-        if !M::LAYOUT.names_block_object(word) {
-            return false;
-        }
-        let slot = recent_slot(word);
-        if self.recent[slot] == word {
-            return true;
-        }
-        let span = match self.met(word) {
-            Met::Done => {
-                self.recent[slot] = word;
-                return true;
-            }
-            Met::Plain(span) => span,
-            Met::Other => match self.spaces.regions().locate(M::LAYOUT, word) {
-                Ok(span) if span.is_large() => {
-                    if let Some(span) = self.mark_large(word, span) {
-                        self.push_from_foreign(span);
-                    }
-                    return true;
-                }
-                Ok(span) => span,
-                // An immortal object: live, and the blocks' to answer for.
-                Err(Refusal::Immortal) => {
-                    self.counts.immortal_refs += 1;
-                    return true;
-                }
-                Err(Refusal::Other) => {
-                    #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    self.spaces.regions().refuse_poisoned_target(word);
-                    return false;
-                }
-            },
-        };
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        self.spaces.regions().refuse_stale_stamp(word, span.start);
-        self.recent[slot] = word;
-        if let Some(span) = self.mark_span(span) {
-            self.push_from_foreign(span);
-        }
-        true
-    }
-
-    #[inline]
-    fn foreign_marked(&mut self, word: Word) {
-        self.queue_foreign(word);
+        self.heap
     }
 }
 
@@ -1702,7 +1330,6 @@ unsafe impl<M: ObjectModel, F: ForeignSpace<M>> ForeignVisitor<M> for Marker<'_,
 mod tests {
     use super::*;
     use crate::ObjectModel;
-    use crate::foreign::test_space::{Object as Foreign, TestForeign};
     use crate::layout::KindLayout;
     use crate::reservation::Reservation;
     use crate::space::blocks::MEDIUM_MAX;
@@ -1854,20 +1481,19 @@ mod tests {
             cap: Option<usize>,
             hosts: Option<&dyn HostTable<TestModel>>,
         ) -> MarkCounts {
-            self.mark_lent(roots, cap, hosts, None)
+            self.mark_over(roots, cap, hosts)
         }
 
-        /// [`Self::mark_hosts`], with `foreign` lent too.
-        fn mark_lent<M: ObjectModel<Walks = ()>>(
+        /// [`Self::mark_hosts`], over model `M`.
+        fn mark_over<M: ObjectModel<Walks = ()>>(
             &mut self,
             roots: &[Word],
             cap: Option<usize>,
             hosts: Option<&dyn HostTable<M>>,
-            foreign: Option<&mut TestForeign>,
         ) -> MarkCounts {
             self.start();
             let mut walks = ();
-            let mut marker = Marker::<M, TestForeign>::lent(&self.spaces, &mut walks, cap, foreign);
+            let mut marker = Marker::<M>::lent(&self.spaces, &mut walks, cap, None);
             for &root in roots {
                 marker.pinned(root);
             }
@@ -2317,7 +1943,7 @@ mod tests {
     /// An immediate key is live; a key validation refuses is live and
     /// counted.
     #[test]
-    fn immediate_and_foreign_keys_are_live() {
+    fn immediate_and_refused_keys_are_live() {
         let mut heap = Heap::new();
         let (d1, d2) = (
             heap.pair(fixnum(1), fixnum(0)),
@@ -2328,7 +1954,7 @@ mod tests {
         let counts = heap.mark(&[e1, e2], None);
         assert!(heap.marked(d1) && heap.marked(d2));
         assert_eq!(heap.get(e2, 1), forged);
-        assert_eq!((counts.foreign_keys, counts.ephemerons_broken), (1, 0));
+        assert_eq!((counts.refused_keys, counts.ephemerons_broken), (1, 0));
     }
 
     /// An ephemeron a rescan meets again after its scan chained it is
@@ -2423,7 +2049,7 @@ mod tests {
     /// another object's, either way round, is no report of it: both words
     /// are marked strongly and counted, and the ephemeron is left alone.
     #[test]
-    fn a_report_with_one_foreign_slot_is_strong() {
+    fn a_report_with_one_slot_of_another_object_is_strong() {
         let mut heap = Heap::new();
         let (x, y) = (
             heap.pair(fixnum(1), fixnum(0)),
@@ -2629,30 +2255,6 @@ mod tests {
         assert_eq!((counts.chains_woken, counts.ephemerons_broken), (1, 0));
         assert_eq!(counts.large_objects, 2);
         assert!(at_rest(&heap, &[e]));
-    }
-
-    /// A large object a foreign object holds is marked and scanned, by the
-    /// path of a foreign child and by a report handed back after the trace.
-    #[test]
-    fn a_foreign_object_s_large_child_is_marked_and_scanned() {
-        let mut heap = Heap::new();
-        let held: Vec<Word> = (0..2).map(|k| heap.pair(fixnum(k), fixnum(0))).collect();
-        let large: Vec<Word> = held
-            .iter()
-            .map(|&h| {
-                let mut elements = vec![fixnum(0); 1100];
-                elements[1099] = h;
-                heap.vector(&elements)
-            })
-            .collect();
-        let mut foreign = TestForeign::default();
-        let roots: Vec<Word> = large
-            .iter()
-            .map(|&v| foreign.add(Foreign::Node(vec![v]), OTHER as u64))
-            .collect();
-        let counts = heap.mark_lent::<TestModel>(&roots, None, None, Some(&mut foreign));
-        assert!(large.iter().chain(&held).all(|&o| heap.marked(o)));
-        assert_eq!(counts.large_objects, 2);
     }
 
     /// A marker dropped with blocks still to rescan clears their flags: the
@@ -3114,9 +2716,8 @@ mod tests {
                 fields { car: value, cdr: value }
             }
         }
-        // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-        // is written after its initialization unless it has a barrier, and no
-        // tag names a foreign object but those `foreign_tags:` names.
+        // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+        // is written after its initialization unless it has a barrier.
         unsafe impl crate::LayoutPromise for WalkModel {}
     }
 
@@ -3147,9 +2748,8 @@ mod tests {
                 fields { id: host }
             }
         }
-        // SAFETY: no field declared fixnum, raw or host holds a reference, no
-        // kind is written after its initialization unless it has a barrier,
-        // and no tag names a foreign object.
+        // SAFETY: no field declared fixnum, raw or host holds a reference, and
+        // no kind is written after its initialization unless it has a barrier.
         unsafe impl crate::LayoutPromise for PlainModel {}
     }
 
@@ -3660,125 +3260,6 @@ mod tests {
         let _ = <TestModel as ObjectModel>::LAYOUT;
     }
 
-    /// A block object reaches a foreign one, which reaches a block one and
-    /// another foreign one: all are marked, each foreign one traced once,
-    /// and a foreign word the space does not know is refused and counted.
-    #[test]
-    fn what_a_foreign_object_reaches_is_marked_wherever_it_lives() {
-        let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
-        let (inner, outer) = (
-            heap.pair(fixnum(1), fixnum(0)),
-            heap.pair(fixnum(2), fixnum(0)),
-        );
-        let unreached = heap.pair(fixnum(3), fixnum(0));
-        let n2 = foreign.add(Foreign::Node(vec![inner]), OTHER as u64);
-        let n1 = foreign.add(Foreign::Node(vec![n2, outer, n2]), OTHER as u64);
-        let n3 = foreign.add(Foreign::Node(vec![unreached]), OTHER as u64);
-        let forged = Word::from_raw((0x7f00_0000_0000 + 16 * 99) | OTHER as u64);
-        let root = heap.vector(&[n1, forged]);
-        let counts = heap.mark_lent::<TestModel>(&[root], None, None, Some(&mut foreign));
-        assert!(heap.marked(inner) && heap.marked(outer) && !heap.marked(unreached));
-        assert_eq!(foreign.marks, [true, true, false]);
-        let mut traced = foreign.traced.clone();
-        traced.sort_unstable();
-        assert_eq!(traced, [0, 1]);
-        assert_eq!((counts.foreign_marked, counts.refused_words), (2, 1));
-        let _ = n3;
-    }
-
-    /// A foreign object that reports more block children than the cap
-    /// holds: the marker drains the stack inside the trace whenever it
-    /// reaches half its cap, so nothing overflows (5b.7, #1054). Without
-    /// that drain the pushes past the cap overflowed and rescanned blocks,
-    /// as a hash table's arena vector made `hashtable0`'s longest mark do.
-    #[test]
-    fn a_foreign_objects_children_past_the_cap_never_overflow() {
-        let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
-        let pairs: Vec<Word> = (0..200)
-            .map(|k| {
-                let car = heap.pair(fixnum(k), fixnum(0));
-                heap.pair(car, fixnum(0))
-            })
-            .collect();
-        // Index 0, an even node: its values go through `child`.
-        let node = foreign.add(Foreign::Node(pairs.clone()), OTHER as u64);
-        let root = heap.vector(&[node]);
-        let counts = heap.mark_lent::<TestModel>(&[root], Some(16), None, Some(&mut foreign));
-        assert!(
-            pairs
-                .iter()
-                .all(|&p| heap.marked(p) && heap.marked(heap.get(p, 0)))
-        );
-        assert_eq!(counts.marked_objects, 1 + 400);
-        assert_eq!(
-            (counts.overflows, counts.rescanned_blocks),
-            (0, 0),
-            "{counts:?}"
-        );
-        assert!(counts.stack_peak <= 16, "{counts:?}");
-    }
-
-    /// A block ephemeron that such a drain meets while the foreign space is
-    /// lent waits for the trace to return, when its foreign key can be
-    /// asked: the key, marked later in the same trace, keeps the datum, and
-    /// no key is taken for live unasked (`foreign_keys`). Scanned inside
-    /// the trace, the key's question had no space to answer it.
-    #[test]
-    fn a_block_ephemeron_met_inside_a_foreign_trace_waits_for_its_end() {
-        let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
-        // Index 0, traced through `child`; the key is index 1.
-        let node = foreign.add(Foreign::Node(Vec::new()), OTHER as u64);
-        let key = foreign.add(Foreign::Node(Vec::new()), OTHER as u64);
-        let datum = heap.pair(fixnum(7), fixnum(0));
-        let e = heap.ephemeron(key, datum);
-        let mut values = vec![e];
-        values.extend((0..20).map(|k| heap.pair(fixnum(k), fixnum(0))));
-        values.push(key);
-        foreign.set(node, Foreign::Node(values));
-        let root = heap.vector(&[node]);
-        let counts = heap.mark_lent::<TestModel>(&[root], Some(4), None, Some(&mut foreign));
-        assert!(heap.marked(e) && heap.marked(datum), "{counts:?}");
-        assert_eq!(
-            (counts.foreign_keys, counts.ephemerons_broken),
-            (0, 0),
-            "{counts:?}"
-        );
-        assert_eq!(counts.overflows, 0, "{counts:?}");
-        assert_eq!(heap.get(e, 2), datum);
-    }
-
-    /// An ephemeron of the blocks waiting on a foreign key, which a rescan
-    /// meets again, is parked once, and broken once its key is found dead,
-    /// its link back at rest.
-    #[test]
-    fn a_block_ephemeron_on_a_foreign_key_is_parked_once() {
-        let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
-        let key = foreign.add(Foreign::Node(Vec::new()), OTHER as u64);
-        let datum = heap.pair(fixnum(2), fixnum(0));
-        let e = heap.ephemeron(key, datum);
-        let other = heap.pair(fixnum(3), fixnum(0));
-        let counts = heap.mark_lent::<TestModel>(&[e, other], Some(1), None, Some(&mut foreign));
-        assert_eq!(counts.rescanned_blocks, 1);
-        assert_eq!(
-            (
-                counts.ephemerons_scanned,
-                counts.ephemerons_pended,
-                counts.ephemerons_broken,
-                counts.foreign_keys
-            ),
-            (2, 1, 1, 0)
-        );
-        assert!(!heap.marked(datum));
-        assert_eq!(
-            (heap.get(e, 1), heap.get(e, 2), heap.get(e, 3)),
-            (BWP, BWP, fixnum(0))
-        );
-    }
-
     /// `object`'s granule moved to its next generation, as a free moves it
     /// (5b.1 PR 3, #1054): `object`'s word is stale from here on, while
     /// the granule still holds it, so no poison sees it.
@@ -3788,27 +3269,6 @@ mod tests {
             .regions()
             .next_generation(Address::of_word(object));
         object
-    }
-
-    /// 5b.1's positive control for the stamp on the foreign path (PR 3,
-    /// #1054): a stale word a foreign object reports is refused where the
-    /// marker meets it. In CI's controls step; with that check deleted,
-    /// the marker marks the pair.
-    #[test]
-    #[cfg_attr(
-        not(any(debug_assertions, feature = "gc-check")),
-        ignore = "the stamp is a check build's"
-    )]
-    #[should_panic(expected = "the marker followed a stale reference")]
-    fn a_stale_reference_a_foreign_object_reports_is_refused() {
-        let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
-        let pair = heap.pair(fixnum(1), fixnum(0));
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        stale(&heap, pair);
-        let node = foreign.add(Foreign::Node(vec![pair]), OTHER as u64);
-        let root = heap.vector(&[node]);
-        heap.mark_lent::<TestModel>(&[root], None, None, Some(&mut foreign));
     }
 
     /// 5b.1's positive control for the stamp on an ephemeron's key (PR 3,
@@ -3829,80 +3289,6 @@ mod tests {
         let datum = heap.pair(fixnum(2), fixnum(0));
         let e = heap.ephemeron(key, datum);
         heap.mark(&[e], None);
-    }
-
-    /// A marker dropped before its break leaves no wait behind: a block
-    /// ephemeron parked on a foreign key has its link at rest, and a block
-    /// key a foreign ephemeron waits on has no `KEYHINT`.
-    #[test]
-    fn a_marker_dropped_early_leaves_no_foreign_wait() {
-        let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
-        let fkey = foreign.add(Foreign::Node(Vec::new()), OTHER as u64);
-        let bkey = heap.pair(fixnum(1), fixnum(0));
-        let e = heap.ephemeron(fkey, fixnum(2));
-        let fe = foreign.add(Foreign::Ephemeron(Some((bkey, fixnum(3)))), OTHER as u64);
-        heap.start();
-        let mut walks = ();
-        let mut marker =
-            Marker::<TestModel, _>::with_foreign(&heap.spaces, &mut walks, &mut foreign);
-        marker.pinned(e);
-        marker.pinned(fe);
-        marker.drain();
-        assert_eq!(marker.counts().ephemerons_pended, 2);
-        drop(marker);
-        assert_eq!(heap.get(e, 3), fixnum(0));
-        let meta = heap
-            .spaces
-            .regions()
-            .meta(Address::new(Address::of_word(bkey).get()));
-        assert_eq!(meta.load() & KEYHINT, 0);
-    }
-
-    /// Random graphs of block and foreign objects and ephemerons, marked
-    /// with stacks of one entry, two and the default, against a marking by
-    /// rounds over the same graph: the same objects marked, the same
-    /// ephemerons broken, each foreign object traced once.
-    #[test]
-    fn mixed_graphs_mark_as_a_marking_by_rounds_does() {
-        mixed_graphs::<TestModel>(OTHER as u64);
-    }
-
-    /// `TestModel`'s kinds, with tag `011` a foreign object's though its
-    /// bit 2 is clear, as core's arena pair is (`ObjectModel::FOREIGN_TAGS`).
-    enum ForeignPairs {}
-
-    // SAFETY: test-only; `TestModel`'s checked table, no walk state.
-    unsafe impl ObjectModel for ForeignPairs {
-        const LAYOUT: &'static crate::layout::LayoutTable = TestModel::LAYOUT;
-        type Walks = ();
-        type Heap = ();
-        type Hosts = ();
-        const FOREIGN_TAGS: u8 = 1 << 0b011;
-    }
-
-    // SAFETY: test-only; `TestModel`'s kinds, whose promise holds, with the
-    // foreign tag its tests' foreign objects carry named.
-    unsafe impl crate::LayoutPromise for ForeignPairs {}
-
-    /// The same graphs, their foreign objects of tag `011`, under a model
-    /// that names it: without `FOREIGN_TAGS` the marker would take them for
-    /// immediates, and nothing they reach would be marked.
-    #[test]
-    fn mixed_graphs_mark_alike_where_a_foreign_tag_has_bit_2_clear() {
-        mixed_graphs::<ForeignPairs>(0b011);
-    }
-
-    /// The model's predicate: bit 2, or a foreign tag.
-    #[test]
-    fn a_foreign_tag_is_a_reference_of_its_model_alone() {
-        let pairish = Word::from_raw((5 << 4) | 0b011);
-        assert!(ForeignPairs::is_reference(pairish));
-        assert!(!TestModel::is_reference(pairish));
-        for model_says in [ForeignPairs::is_reference, TestModel::is_reference] {
-            assert!(!model_says(fixnum(9)) && !model_says(BWP));
-            assert!(model_says(Word::from_raw(0x1000 | OTHER as u64)));
-        }
     }
 
     /// `TestModel`'s kinds, with tag `011` naming its pair in the blocks
@@ -3974,26 +3360,13 @@ mod tests {
         let inner = mapped(heap.pair(leaf, fixnum(0)));
         let outer = mapped(heap.pair(fixnum(1), inner));
         let lost = mapped(heap.pair(fixnum(2), fixnum(3)));
-        let counts = heap.mark_lent::<MappedPairs>(&[outer], None, None, None);
+        let counts = heap.mark_over::<MappedPairs>(&[outer], None, None);
         assert!(heap.marked(outer) && heap.marked(inner) && heap.marked(leaf));
         assert!(!heap.marked(lost));
         assert_eq!(counts.marked_objects, 3);
 
-        let counts = heap.mark_lent::<TestModel>(&[outer], None, None, None);
+        let counts = heap.mark_over::<TestModel>(&[outer], None, None);
         assert_eq!(counts.marked_objects, 0, "{counts:?}");
-    }
-
-    /// A foreign object's child of a mapped tag is the blocks' object,
-    /// marked as the foreign space reports it (`ForeignVisitor::child`):
-    /// core's arena objects holding pairs, from 5b.5 to #1057.
-    #[test]
-    fn a_foreign_objects_mapped_child_is_marked_in_the_blocks() {
-        let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
-        let pair = mapped(heap.pair(fixnum(1), fixnum(2)));
-        let node = foreign.add(Foreign::Node(vec![pair]), OTHER as u64);
-        heap.mark_lent::<MappedPairs>(&[node], None, None, Some(&mut foreign));
-        assert!(heap.marked(pair));
     }
 
     /// `TestModel`'s kinds under the whole map core's words have at 5d's end,
@@ -4044,7 +3417,7 @@ mod tests {
         let outer = worn(heap.pair(closure, fixnum(0)), 0b011);
         let root = worn(heap.vector(&[outer, fixnum(3)]), 0b0100);
         let lost = worn(heap.vector(&[held]), 0b0100);
-        let counts = heap.mark_lent::<Transitional>(&[root], None, None, None);
+        let counts = heap.mark_over::<Transitional>(&[root], None, None);
         for word in [root, outer, closure, code, cell, inner, held, string] {
             assert!(heap.marked(word), "{word:?}");
         }
@@ -4070,105 +3443,67 @@ mod tests {
     // SAFETY: test-only; `TestModel`'s kinds, whose promise holds.
     unsafe impl crate::LayoutPromise for HeldCells {}
 
-    /// A key the model holds is marked with the datum, for an ephemeron of
-    /// the blocks and for a foreign one, and neither waits nor is broken;
-    /// a key of another kind, a headerless one among them, is weak still,
-    /// and under a model that holds none so is the cell.
+    /// A key the model holds is marked with the datum, and its ephemeron
+    /// neither waits nor is broken; a key of another kind, a headerless one
+    /// among them, is weak still, and under a model that holds none so is
+    /// the cell.
     #[test]
     fn a_key_the_model_holds_is_marked_with_the_datum() {
-        for foreign_e in [false, true] {
-            let mut heap = Heap::new();
-            let mut foreign = TestForeign::default();
-            let mut keyed = |heap: &Heap, key: Word, within: Word| {
-                let datum = heap.pair(within, fixnum(1));
-                let e = if foreign_e {
-                    foreign.add(Foreign::Ephemeron(Some((key, datum))), OTHER as u64)
-                } else {
-                    heap.ephemeron(key, datum)
-                };
-                (e, datum)
-            };
-            let under = heap.pair(fixnum(3), fixnum(4));
-            let cell = heap.headered(Cell::LAYOUT, OTHER, 0);
-            heap.set(cell, 1, under);
-            // The held key is reached through its ephemeron alone, not its
-            // datum; the weak one through its datum, which keeps neither.
-            let (held, datum) = keyed(&heap, cell, fixnum(2));
-            let pair = heap.pair(fixnum(5), fixnum(6));
-            let (weak, lost) = keyed(&heap, pair, pair);
-
-            let roots = [held, weak];
-            let counts = heap.mark_lent::<HeldCells>(&roots, None, None, Some(&mut foreign));
-            assert!(heap.marked(cell) && heap.marked(under) && heap.marked(datum));
-            assert!(!heap.marked(pair) && !heap.marked(lost));
-            assert_eq!((counts.ephemerons_pended, counts.ephemerons_broken), (1, 1));
-
-            // `mark_lent` clears the blocks' marks and leaves the foreign ones.
-            foreign.marks.fill(false);
-            let counts = heap.mark_lent::<TestModel>(&[held], None, None, Some(&mut foreign));
-            assert!(!heap.marked(cell) && !heap.marked(datum));
-            assert_eq!(counts.ephemerons_broken, 1);
-        }
-    }
-
-    /// Steps 6 and 7 judge a foreign object of tag `011` by its mark,
-    /// under a model that names the tag: live where marking reached it,
-    /// dead where it did not, and never refused.
-    #[test]
-    fn liveness_judges_a_foreign_object_of_a_foreign_tag() {
         let mut heap = Heap::new();
-        let mut foreign = TestForeign::default();
-        let reached = foreign.add(Foreign::Node(Vec::new()), 0b011);
-        let unreached = foreign.add(Foreign::Node(Vec::new()), 0b011);
-        heap.start();
-        let mut walks = ();
-        let mut marker =
-            Marker::<ForeignPairs, _>::with_foreign(&heap.spaces, &mut walks, &mut foreign);
-        marker.pinned(reached);
-        marker.drain();
-        marker.fixpoint(None);
-        marker.break_ephemerons();
-        assert_eq!(marker.liveness(reached), Some(true));
-        assert_eq!(marker.liveness(unreached), Some(false));
-        assert_eq!(marker.liveness(fixnum(3)), Some(true));
+        let keyed = |heap: &Heap, key: Word, within: Word| {
+            let datum = heap.pair(within, fixnum(1));
+            (heap.ephemeron(key, datum), datum)
+        };
+        let under = heap.pair(fixnum(3), fixnum(4));
+        let cell = heap.headered(Cell::LAYOUT, OTHER, 0);
+        heap.set(cell, 1, under);
+        // The held key is reached through its ephemeron alone, not its
+        // datum; the weak one through its datum, which keeps neither.
+        let (held, datum) = keyed(&heap, cell, fixnum(2));
+        let pair = heap.pair(fixnum(5), fixnum(6));
+        let (weak, lost) = keyed(&heap, pair, pair);
+
+        let counts = heap.mark_over::<HeldCells>(&[held, weak], None, None);
+        assert!(heap.marked(cell) && heap.marked(under) && heap.marked(datum));
+        assert!(!heap.marked(pair) && !heap.marked(lost));
+        assert_eq!((counts.ephemerons_pended, counts.ephemerons_broken), (1, 1));
+
+        let counts = heap.mark(&[held], None);
+        assert!(!heap.marked(cell) && !heap.marked(datum));
+        assert_eq!(counts.ephemerons_broken, 1);
     }
 
-    /// [`mixed_graphs_mark_as_a_marking_by_rounds_does`]' body, over model
-    /// `M`, the foreign objects' words of tag `tag`.
-    fn mixed_graphs<M: ObjectModel<Walks = ()>>(tag: u64) {
+    /// Random graphs of vectors and ephemerons, marked with stacks of one
+    /// entry, two and the default, against a marking by rounds over the
+    /// same graph: the same objects marked, the same ephemerons broken, and
+    /// every link at rest.
+    #[test]
+    fn random_graphs_mark_as_a_marking_by_rounds_does() {
         const VEC: u64 = 0;
         const EPH: u64 = 1;
-        const FNODE: u64 = 2;
-        const FEPH: u64 = 3;
         let (seeds, n): (u64, usize) = if cfg!(miri) { (6, 12) } else { (96, 48) };
+        let (mut met, mut broke) = (0, 0);
         for seed in 0..seeds {
             let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             let mut heap = Heap::new();
-            let mut foreign = TestForeign::default();
-            let kinds: Vec<u64> = (0..n).map(|_| rng.below(4)).collect();
+            let kinds: Vec<u64> = (0..n).map(|_| rng.below(2)).collect();
             let words: Vec<Word> = kinds
                 .iter()
                 .map(|&kind| match kind {
                     VEC => heap.vector(&[fixnum(0); 3]),
-                    EPH => heap.ephemeron(fixnum(0), fixnum(0)),
-                    FNODE => foreign.add(Foreign::Node(Vec::new()), tag),
-                    _ => foreign.add(Foreign::Ephemeron(Some((fixnum(0), fixnum(0)))), tag),
+                    _ => heap.ephemeron(fixnum(0), fixnum(0)),
                 })
                 .collect();
-            // Each slot another object, three times in four, or a fixnum.
+            // Each slot another object, two times in four, or a fixnum:
+            // sparse enough that some keys stay unreached.
             let mut edges: Vec<Vec<Option<usize>>> = Vec::new();
             for (i, &kind) in kinds.iter().enumerate() {
-                let len = if kind == EPH || kind == FEPH { 2 } else { 3 };
+                let len = if kind == EPH { 2 } else { 3 };
                 let slots: Vec<Option<usize>> = (0..len)
-                    .map(|_| (rng.below(4) != 0).then(|| rng.below(n as u64) as usize))
+                    .map(|_| (rng.below(4) < 2).then(|| rng.below(n as u64) as usize))
                     .collect();
-                let value = |s: Option<usize>| s.map_or(fixnum(7), |j| words[j]);
-                let values: Vec<Word> = slots.iter().map(|&s| value(s)).collect();
-                match kind {
-                    VEC => (0..3).for_each(|k| heap.set(words[i], 1 + k, values[k])),
-                    EPH => (0..2).for_each(|k| heap.set(words[i], 1 + k, values[k])),
-                    FNODE => foreign.set(words[i], Foreign::Node(values)),
-                    _ => foreign.set(words[i], Foreign::Ephemeron(Some((values[0], values[1])))),
+                for (k, slot) in slots.iter().enumerate() {
+                    heap.set(words[i], 1 + k, slot.map_or(fixnum(7), |j| words[j]));
                 }
                 edges.push(slots);
             }
@@ -4181,13 +3516,12 @@ mod tests {
                     if std::mem::replace(&mut reached[i], true) {
                         continue;
                     }
-                    if kinds[i] == VEC || kinds[i] == FNODE {
+                    if kinds[i] == VEC {
                         work.extend(edges[i].iter().flatten());
                     }
                 }
                 for i in 0..n {
-                    let eph = kinds[i] == EPH || kinds[i] == FEPH;
-                    if eph
+                    if kinds[i] == EPH
                         && reached[i]
                         && edges[i][0].is_none_or(|k| reached[k])
                         && let Some(d) = edges[i][1]
@@ -4202,34 +3536,24 @@ mod tests {
             }
             let cap = [Some(1), Some(2), None][(seed % 3) as usize];
             let root_words: Vec<Word> = roots.iter().map(|&i| words[i]).collect();
-            heap.mark_lent::<M>(&root_words, cap, None, Some(&mut foreign));
+            heap.mark(&root_words, cap);
             for i in 0..n {
                 let at = format!("seed {seed}, object {i} of kind {}", kinds[i]);
-                let marked = if kinds[i] < FNODE {
-                    heap.marked(words[i])
-                } else {
-                    foreign.marks[foreign.index(words[i]).unwrap()]
-                };
-                assert_eq!(marked, reached[i], "{at}");
-                let traced = foreign
-                    .traced
-                    .iter()
-                    .filter(|&&t| Some(t) == foreign.index(words[i]))
-                    .count();
-                assert_eq!(traced, usize::from(kinds[i] == FNODE && reached[i]), "{at}");
-                if !reached[i] || !(kinds[i] == EPH || kinds[i] == FEPH) {
+                assert_eq!(heap.marked(words[i]), reached[i], "{at}");
+                if !reached[i] || kinds[i] == VEC {
                     continue;
                 }
                 let broken = edges[i][0].is_some_and(|k| !reached[k]);
-                if kinds[i] == EPH {
-                    let pair = (heap.get(words[i], 1), heap.get(words[i], 2));
-                    assert_eq!(pair == (BWP, BWP), broken, "{at}");
-                    assert_eq!(heap.get(words[i], 3), fixnum(0), "{at}");
-                } else {
-                    let object = &foreign.objects[foreign.index(words[i]).unwrap()];
-                    assert_eq!(*object == Foreign::Ephemeron(None), broken, "{at}");
-                }
+                let pair = (heap.get(words[i], 1), heap.get(words[i], 2));
+                assert_eq!(pair == (BWP, BWP), broken, "{at}");
+                assert_eq!(heap.get(words[i], 3), fixnum(0), "{at}");
+                met += 1;
+                broke += u32::from(broken);
             }
         }
+        assert!(
+            broke > 0 && broke < met,
+            "{broke} of {met} broken: the graphs show both ends"
+        );
     }
 }

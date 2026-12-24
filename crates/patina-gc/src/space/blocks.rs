@@ -141,6 +141,16 @@ pub const fn carve(base: usize, size: usize) -> Option<Carve> {
     })
 }
 
+/// Whether every address of a reservation of `size` bytes based at `base`
+/// is one a heap word can hold: a word keeps an address in the bits below
+/// [`STAMP_SHIFT`], those above being a check build's stamp.
+const fn addressable(base: usize, size: usize) -> bool {
+    match base.checked_add(size) {
+        Some(end) => end as u64 <= 1 << STAMP_SHIFT,
+        None => false,
+    }
+}
+
 /// A block, by its index in the data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockIndex(u32);
@@ -395,8 +405,20 @@ const fn identity_mix(offset: u64) -> u64 {
 
 impl Regions {
     /// `reservation`, carved; `None` where it is too small for one block.
+    ///
+    /// # Panics
+    ///
+    /// Where the reservation ends past 2⁴⁸, whose addresses a word cannot
+    /// hold ([`addressable`]). No system Patina runs on answers a mapping
+    /// there unless one is asked for.
     pub fn new(reservation: Reservation) -> Option<Self> {
         let base = reservation.base().addr().get();
+        assert!(
+            addressable(base, reservation.size()),
+            "a reservation of {} bytes at {base:#x} ends past the 48 bits a heap word's \
+             address has",
+            reservation.size()
+        );
         let carve = carve(base, reservation.size())?;
         let data_base = base + carve.data_off;
         Some(Self {
@@ -1292,9 +1314,11 @@ impl BlockPool {
 mod tests {
     use super::*;
     use crate::meta::{END, LOG};
-    use crate::vm::VecBacked;
+    use crate::vm::{VecBacked, VirtualMemory};
     use crate::word::Word;
+    use std::io;
     use std::mem::offset_of;
+    use std::ptr::NonNull;
 
     /// A pool over a 2 MiB allocation, the size the tests keep to, since an
     /// allocation is not lazy and Miri walks it.
@@ -1302,6 +1326,55 @@ mod tests {
         let size = 2 << 20;
         let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
         BlockPool::new(reservation).unwrap()
+    }
+
+    /// A reservation's addresses are a word's: up to 2⁴⁸ and no further.
+    #[test]
+    fn a_reservation_past_a_words_address_is_refused() {
+        const END: usize = 1 << STAMP_SHIFT;
+        assert!(addressable(END - BLOCK, BLOCK));
+        assert!(addressable(4096, BLOCK));
+        assert!(!addressable(END - BLOCK, BLOCK + 1));
+        assert!(!addressable(END, BLOCK));
+        assert!(!addressable(usize::MAX - BLOCK + 1, BLOCK));
+    }
+
+    /// A memory whose every region starts at 2⁴⁸. No region of it is memory:
+    /// what the test makes with it must refuse it before a read.
+    #[derive(Debug)]
+    struct PastAWord;
+
+    // SAFETY: `reserve` breaks the trait's contract, since its region is no
+    // memory. The one test that uses it hands the region to `Regions::new`,
+    // which reads the reservation's address and size and panics, and then
+    // drops the reservation, whose `release` here does nothing.
+    unsafe impl VirtualMemory for PastAWord {
+        fn page_size(&self) -> usize {
+            4096
+        }
+
+        fn reserve(&self, _: usize) -> io::Result<NonNull<u8>> {
+            Ok(NonNull::new(std::ptr::without_provenance_mut(1 << STAMP_SHIFT)).unwrap())
+        }
+
+        unsafe fn decommit(&self, _: NonNull<u8>, _: usize) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        unsafe fn release(&self, _: NonNull<u8>, _: usize) {}
+
+        fn lazy(&self) -> bool {
+            true
+        }
+    }
+
+    /// The heap's data is never carved from such a reservation.
+    #[test]
+    #[should_panic(expected = "ends past the 48 bits a heap word's address has")]
+    fn a_reservation_past_a_words_address_makes_no_regions() {
+        let size = 2 << 20;
+        let reservation = Reservation::new_in(Box::new(PastAWord), size, size).unwrap();
+        let _ = Regions::new(reservation);
     }
 
     #[test]

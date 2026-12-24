@@ -20,8 +20,7 @@
 //! `111` word at a block address as `1111` by its header (the header alias,
 //! `heap/layouts.rs`), so the marker follows it into the blocks, scans the
 //! constants, and traces the entry through the host field
-//! (`CorePayloads::trace`). An arena's `111` word is told from it by
-//! magnitude (`TaggedValue::is_arena_object`).
+//! (`CorePayloads::trace`).
 //!
 //! **What each accessor checks.** The safe ones validate the word as the
 //! marker does (`Regions::object_start`: a block of a swept space, a
@@ -33,18 +32,17 @@
 //! calls it for a word it knows is a live descriptor.
 //!
 //! **What keeps a stale word from reading as a new descriptor** (O4 on
-//! #1055, PRD §19). The arena gave descriptors a free list of their own, so
-//! that no other object's slot became a descriptor's. The non-moving space
-//! keeps that property by its blocks: the descriptors have a class of their
+//! #1055, PRD §19). No other object's place becomes a descriptor's while
+//! anything lives beside it, by the non-moving space's blocks: the descriptors have a class of their
 //! own in it (`Regions`' `space_id::CODE`,
 //! [`patina_gc::MarkRegion::alloc_code`]; 5c.6), so that no other kind's
 //! object leaves a hole a descriptor is allocated in. Only a block with
 //! nothing live left passes from another kind to the descriptors, over the
-//! one free list. A stale word of a pair (`011`), of a VM closure (`110`)
-//! or of an arena index names no block object under `111` at all. A stale
+//! one free list. A stale word of a pair (`011`) or of a VM closure
+//! (`110`) names no block object under `111` at all. A stale
 //! word of a descriptor whose entry step 8 took reads as no live descriptor
 //! (its host word); one whose granules a new descriptor took reads as the
-//! new one, as a freed arena slot did.
+//! new one.
 
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -206,13 +204,12 @@ fn descriptor_size(n: usize) -> (usize, bool) {
 impl Heap {
     /// The first byte of the descriptor `desc` names, validated as the
     /// marker validates a word (`Regions::object_start`), and its stamp in
-    /// a check build; `None` for any word that names no descriptor in the
-    /// blocks, an arena's included. While a collection has the region out
+    /// a check build; `None` for any word that names no descriptor. While a collection has the region out
     /// (the VM's walk of its frames reads their bodies then), by the code
     /// store instead ([`Self::code_start_in_collection`]).
     #[inline(always)]
     fn code_start(&self, desc: TaggedValue) -> Option<NonNull<u8>> {
-        if !desc.is_block_object() {
+        if !desc.is_object() {
             return None;
         }
         let Some(region) = self.region.as_ref() else {
@@ -300,7 +297,7 @@ impl Heap {
     /// The address at byte `offset` of the descriptor at `start`, read as
     /// the pointer [`Heap::alloc_vm_code`] wrote there, so with the
     /// provenance of the allocation it points into (a body's box, a link
-    /// table's `Rc`, the constants), as an arena field of pointer type kept
+    /// table's `Rc`, the constants), as a field of pointer type would keep
     /// it.
     ///
     /// # Safety
@@ -450,10 +447,6 @@ impl Heap {
             }
         }
         let address = start.addr().get() as u64;
-        // Under Miri an arena `111` word is told from this one by a bit no
-        // address of Miri's reservation sets (`TaggedValue::MIRI_ARENA`).
-        #[cfg(miri)]
-        assert!(address < TaggedValue::MIRI_ARENA);
         let word = region
             .spaces()
             .regions()
@@ -675,15 +668,14 @@ impl Heap {
     }
 
     /// The object trace of the descriptor `desc`, for the walks that trace
-    /// by `trace_children`: the reference marker's (`GcVisitor`) and the
-    /// verifier's. A major of the heap's collector traces a descriptor by
+    /// by `trace_children`: the reference marker's and the verifier's. A major of the heap's collector traces a descriptor by
     /// the layout table instead, its constants as the kind's tail and its
     /// entry through the host field (`CorePayloads::trace`), which these
     /// walks match: each constant, inline or the entry's; the entry's link
     /// table; and the descriptor's bytes, live with it. A released
     /// descriptor is refused in a check build, as the payload table refuses
     /// it in a major (#943).
-    pub(crate) fn trace_vm_code<E: super::gc::ArenaEdges + ?Sized>(
+    pub(crate) fn trace_vm_code<E: super::gc::ObjectEdges + ?Sized>(
         &self,
         edges: &mut E,
         desc: TaggedValue,

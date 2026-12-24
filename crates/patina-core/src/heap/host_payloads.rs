@@ -1,5 +1,5 @@
 //! The `HostPayloadTable`: what a heap object holds in Rust that the heap
-//! cannot lay out in its arenas, kept out of the object's slot (#987, GC
+//! cannot lay out in its spaces, kept out of the object itself (#987, GC
 //! stage 4f.2; `PRD/GC_PRD.md` §9.5, §9.9 and §14, in the interim form the
 //! plan's D2 chose).
 //!
@@ -50,7 +50,7 @@
 //!   never traced, as the `PortTable` and the `CodeStore` record theirs. The
 //!   owner's trace arm (`trace_object_children`) reports the id
 //!   (`SlotVisitor::host`), or a major's marker reads it from a block
-//!   owner's host field (`CorePayloads`, `heap/arena_space.rs`), and
+//!   owner's host field (`CorePayloads`, `heap/major.rs`), and
 //!   `trace_payload` traces what it holds, one arm per kind: the read
 //!   clones the payload's `Rc`s out (a capture's one, a closure's two, a
 //!   specifier's one, a macro's one) under one short access
@@ -466,26 +466,19 @@ impl HostPayloadTable {
     }
 
     /// [`Self::register`] and [`Self::set_owner`] at once, for a test of
-    /// the table alone: an entry owned by the object slot `slot`.
+    /// the table alone: an entry owned by the test object numbered `slot`.
     #[cfg(test)]
-    pub(crate) fn register_at(
-        &self,
-        slot: crate::tagged_value::HeapIndex,
-        payload: HostPayload,
-    ) -> HostId {
+    pub(crate) fn register_at(&self, slot: u32, payload: HostPayload) -> HostId {
         let id = self.register(payload);
-        self.set_owner(id, TaggedValue::test_word(TaggedValue::object, slot));
+        self.set_owner(id, TaggedValue::test_object(slot));
         id
     }
 
     /// [`Self::queue_dead`] with `live` asked the owner's slot index, for
     /// a test of the table alone, whose owners are slots no heap holds.
     #[cfg(test)]
-    pub(crate) fn queue_dead_slots(
-        &self,
-        mut live: impl FnMut(crate::tagged_value::HeapIndex, HostId) -> bool,
-    ) -> Vec<u32> {
-        self.queue_dead(|owner, id| live(owner.heap_index(), id))
+    pub(crate) fn queue_dead_slots(&self, mut live: impl FnMut(u32, HostId) -> bool) -> Vec<u32> {
+        self.queue_dead(|owner, id| live(owner.test_object_number(), id))
     }
 
     /// The capture `id` names, its `Rc` cloned out under one short access.
@@ -743,7 +736,7 @@ impl HostPayloadTable {
                             // word.
                             env.forget_specifier(owner.word());
                         }
-                        // What a queued entry holds outside the arenas
+                        // What a queued entry holds outside the spaces
                         // leaves the external bytes at classification,
                         // before the sweep settles L (#1026).
                         HostPayload::Macro(m) => released += m.bytes,

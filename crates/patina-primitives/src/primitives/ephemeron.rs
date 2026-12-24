@@ -8,7 +8,8 @@
 //! both fields read as `#f`.
 //!
 //! The behaviour lives in the collector (`heap::gc`'s ephemeron fixpoint);
-//! these procedures are the SRFI's surface over `HeapObjectData::Ephemeron`.
+//! these procedures are the SRFI's surface over its ephemerons
+//! (`heap/block_ephemerons.rs`).
 //! Each takes the context (#706).
 
 use crate::registry::{PrimitiveFn, PrimitiveRegistry, expect_arity};

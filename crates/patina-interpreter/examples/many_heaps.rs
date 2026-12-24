@@ -13,15 +13,13 @@
 //!
 //! Since 5a.2 (#1053) each heap reserves its address space when it is made,
 //! and CI runs this on both legs: it fails where a heap got less than the
-//! budget asks ([`MemoryLimits::heap_reservation_bytes`]) or the system
-//! refused a size, which are K13's reservation failures, and it writes to
-//! stderr how the placements went, which shows whether the system honoured
-//! the hints at 2⁴⁰. Stdout stays the count, which the benchmark compares.
+//! budget asks ([`MemoryLimits::heap_reservation_bytes`]), as it does once
+//! the system has refused a size, which is K13's reservation failure.
+//! Stdout stays the count, which the benchmark compares.
 //!
 //! [K13]: https://github.com/avalonalex/patina/blob/main/PRD/GC_PRD.md#k13
 
 use patina_core::heap::budget::MemoryLimits;
-use patina_gc::reservation::placement_stats;
 use patina_interpreter::{VmInterpreter, format_interpreter_error};
 
 fn main() {
@@ -52,17 +50,5 @@ fn main() {
         }
         held.push(interpreter);
     }
-    let stats = placement_stats();
-    eprintln!(
-        "many-heaps: {} heaps of {expected} bytes each; placed at the hint {}, elsewhere in the \
-         window {}, unhinted {}; {} missed the window, {} sizes refused",
-        held.len(),
-        stats.placed_at_hint,
-        stats.placed_hinted - stats.placed_at_hint,
-        stats.placed_unhinted,
-        stats.misses,
-        stats.refused,
-    );
-    assert_eq!(stats.refused, 0, "a heap's reservation was refused a size");
     println!("{}", held.len());
 }

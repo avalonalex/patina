@@ -369,7 +369,7 @@ mod tests {
     use super::{Link, LinkKind, Lit, LiteralPool};
     use crate::binding_record::{BindingLink, Linkable};
     use crate::environment::Environment;
-    use crate::heap::gc::{Collector, MarkSweepCollector};
+    use crate::heap::gc::MajorGc;
     use crate::heap::new_shared_heap;
     use crate::heap::sentinels::Sentinels;
     use crate::heap::{Heap, gc::GcStats};
@@ -378,7 +378,7 @@ mod tests {
     /// A collection with no roots but the heap's own: its registered
     /// providers, among them every live pool.
     fn collect(heap: &mut Heap) -> GcStats {
-        MarkSweepCollector::new().collect(heap, &[])
+        MajorGc::new().collect(heap, &[])
     }
 
     /// #705's sentinel: with a pool alive, a collection keeps a literal

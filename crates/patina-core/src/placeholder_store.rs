@@ -114,7 +114,7 @@ struct StoreState {
 }
 
 impl StoreState {
-    /// What the store holds outside the arenas now: its allocation in its
+    /// What the store holds outside the heap's spaces now: its allocation in its
     /// `Rc`, its table's buffer at its capacity, and the names. The records
     /// and cells are objects of the heap, charged in the live bytes.
     fn bytes(&self) -> usize {
@@ -264,7 +264,7 @@ impl PlaceholderStore {
         }
     }
 
-    /// A check build's part of the sweep, after the arenas, for this store
+    /// A check build's part of the sweep, after the blocks', for this store
     /// ([`PlaceholderList::check_swept`]).
     fn check_swept(&self, heap: &Heap) {
         self.state.with(|state| {
@@ -363,7 +363,7 @@ impl PlaceholderList {
         })
     }
 
-    /// A check build's part of the sweep, after the arenas, beside the port
+    /// A check build's part of the sweep, after the blocks', beside the port
     /// table's: every entry the pass left names a live record in its
     /// generation, which reaches live ones, a placeholder's cell, and
     /// a weak read-through record's cell and parent; and a placeholder is
@@ -626,7 +626,7 @@ mod tests {
     /// `check_swept`'s control through the heap's own sweep, for Rule 1: a
     /// placeholder a define adopted, put back in its namespace's store as an
     /// adoption that left it there would leave it. Its slot marks it, so the
-    /// pass keeps it, and the check the sweep runs after the arenas refuses
+    /// pass keeps it, and the check the sweep runs at its end refuses
     /// a bound entry in a store, which the pass could later drop under the
     /// binding.
     #[test]

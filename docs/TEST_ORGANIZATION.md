@@ -465,27 +465,24 @@ the two markings are held together by
 
 ### The address form of a pair (5b.2, #1054)
 
-`heap::block_pairs::tests` reads and writes a block pair through every twin
-of an arena pair accessor and through both funnel slots, in debug, release
-`gc-check` and plain release, and under Miri (`scripts/run_miri_core_subset.sh`'s
-subset; the test of an arena accessor's refusal is ignored there, since it
-rests on the reservation's placement above 2³⁶, which Miri's allocation does
-not have). Its controls:
+`heap::block_pairs::tests` reads and writes a pair through every accessor
+and through both funnel slots, in debug, release `gc-check` and plain
+release, and under Miri (`scripts/run_miri_core_subset.sh`'s subset). The
+accessors were twins of an arena pair's until 5b.5. Its controls:
 
 - `a_word_outside_the_reservation_is_refused_in_every_build`: a pair word
-  whose address is outside the reservation's data panics at the twin, in the
+  whose address is outside the reservation's data panics at the accessor, in the
   plain release build too, where CI runs it beside the defer-balance
   control, and beside the same refusal of a VM closure's word (5c.4) and of
   a small headered object's (`an_object_word_outside_the_data_is_refused_in_every_build`,
   5c.5);
-- `a_stale_block_pair_is_refused_by_its_twins`, `a_twin_refuses_to_read_gc_poison`
-  and `an_arena_accessor_refuses_a_block_pair`: a check build's refusals of a
-  stale stamp, of a `GC_POISON` word and of a block word at an arena
-  accessor, in CI's core `gc-check` controls line.
+- `a_stale_pair_is_refused_by_its_accessors` and
+  `an_accessor_refuses_to_read_gc_poison`: a check build's refusals of a
+  stale stamp and of a `GC_POISON` word, in CI's core `gc-check` controls
+  line.
 
-Each was run with its detector deleted, and failed: the twins' stamp check,
-their poison check, `Regions::slot`'s range check, and either funnel slot's
-block branch (`both_funnel_slots_store_into_a_block_pair`).
+Each was run with its detector deleted, and failed: the accessors' stamp
+check, their poison check, and `Regions::slot`'s range check.
 
 ### Miri over the collector's unsafe code (5a.0.4 and 5a.10, #1053)
 
@@ -2054,9 +2051,9 @@ extra pairs' bytes, `bytes-reclaimed` to grow in it and not in the other.
 Since 5a.0.8a (#1053) none of them reads an arena's slot counts. One
 of them pins identity rather than bytes: `closure_identity_survives_a_collection`
 holds `eq?`, `eqv?`, `equal?` and an `eq?` table's answers for closures
-unchanged across a collection that frees 2,000 garbage closures, whose slots
+unchanged across a collection that frees 2,000 garbage closures, whose places
 the next ones reuse (#990, where the tree-walker's closures became heap
-objects compared by their slot).
+objects compared by their word).
 `crates/patina-repl/tests/gc_byte_trigger.rs`, in the Test Suite, runs #606's,
 #637's and #656's shapes through the CLI with no GC variable, each bound on the
 growth of a key across the workload, after the same `(gc)`, so that the
@@ -2602,8 +2599,8 @@ them, went with the alias tables in the second PR's last part (below).
 
 S1's tests (#839) re-pinned `host_environments`'s stress count: two tests
 more, and the `eval_in` routes its #620 tests and raw frames gained. The
-other targets' counts stayed where they were, a handle allocating nothing in
-the arenas.
+other targets' counts stayed where they were, a handle allocating no heap
+object.
 
 The second PR (#837) starts with a scoreboard: the relinking shapes no
 lane held, each a row that passed before the PR, on both backends, and
@@ -2709,8 +2706,7 @@ picks up by their prefix, each held to having allocated nothing, wherever
 the refused relink stands among the object's; `heap/check.rs`'s
 `a_macro_literal_that_is_a_retired_register_panics`, the control of the
 literals' check (#718) that the same allocator makes; and
-`account.rs`'s `the_object_slots_size_is_watched` (a relink's 48 bytes,
-beside the arena slot's) and `a_macros_relinks_are_charged_and_counted_live`
+`account.rs`'s `a_carried_relinks_size_is_watched` (48 bytes) and `a_macros_relinks_are_charged_and_counted_live`
 (those bytes a relink at allocation, and live with the macro).
 The VM: `primitive_calls.rs`'s `a_relinked_callee_is_no_fast_path`
 (over the records an early-bound `car` gets its inline opcode through, an
@@ -3088,8 +3084,8 @@ continuation tables' prune, went with the tables in 4e.5, #945), `wait_us` and `
 collection being posted to its start; zero at a call), `allocated_bytes`
 (since the collection before), `live_bytes`, `freed_bytes`,
 `external_bytes` (without the tree-walker's captured frames, which
-`(gc-stats)`'s `external-bytes` holds since 5c.11, #1055), and the slots
-marked and swept per arena. `(gc-stats)`
+`(gc-stats)`'s `external-bytes` holds since 5c.11, #1055), and the objects
+marked and swept, by the groups the arenas had. `(gc-stats)`
 reports the pause and MMU figures, K16's two high-water marks with their
 sites, and the process's `resident-bytes` and `cpu-us`.
 `crates/patina-repl/tests/gc_log.rs` pins the log and the keys on both
@@ -3601,38 +3597,16 @@ and it records:
   `documents` and `document-bytes` read the tables that replaced it.
 - **Other counts:** identity- and `equal-hash`, continuation copies, and
   the VM's stack at each safe point.
-- **Each variant's `Drop` flag** (#931): whether the variant's payload has
-  `Drop` glue, as `variant_drop`: 0 for each since 5d.6 (#1056), when the
-  last kind whose fields' types said so left the object arena, since nothing
-  in the collector's blocks needs `Drop`. The runner reads it with `SHARED_PAYLOADS`
-  (`reentry_lint_control.rs`, whose variants it parses, so that the list
-  has one home) and reports two shares of allocations: whose payload needs
-  `Drop`, by object variants and counting every vector and string slot that
-  owns a buffer, none since GC stages 5d.2 and 5d.3 (#1056), as the binary's
-  `slot_drop` says; and whose payload is shared state, to three
-  decimals. Since GC stage 4g.9 (#1027) it also reports each kind's share
-  of both (`drop_by_variant` and `shared_by_variant`, printed as the lines
-  "payloads needing Drop by kind: …" and "payloads holding shared state by
-  kind: …"), and names any variant the binary flags that `DROP_PAYLOADS`
-  does not list (`drop_unlisted`; `null`, printed as "not read", in a
-  checkout without the list). K9 reads the
-  share by slots (decision 25 on #782).
-- **`DROP_PAYLOADS`** (#1027), beside `SHARED_PAYLOADS` in
-  `reentry_lint_control.rs`: each payload field whose type still needs
-  `Drop`, as `Variant.field`, with the stage-5 sub-stage that takes it out
-  (5d for each, since 5c.10 took the last of 5c's off, #1055). Its test, `heap_payloads_needing_drop_are_listed_with_their_owners`,
-  holds the list equal to `heap::payload_fields_needing_drop()`, the
-  compiler's `needs_drop` of each field's type, both ways, and holds every
-  `SHARED_PAYLOADS` entry among it. Core's list behind that function
-  (`heap/drop_fields.rs`) also makes a match with no `..`, so a variant or
-  field left off it fails to compile. The list is empty since 5d.6 (#1056),
-  which moved the last kinds out of the object arena, and `gc_census.rs` holds
-  the census's per-variant `Drop` flags to that.
-- **GC stage 4g's gate** (Q1 (a), the owner's ruling of 2026-12-04 on
-  #782) is read from these: the VM's shared share at or below 0.05% on the
+- **The payloads' `Drop` and sharing, until 5e.1 (#1057).** The census told
+  each object-arena variant whose payload needed `Drop` (#931), and the
+  runner read `SHARED_PAYLOADS` and `DROP_PAYLOADS` (#1027) beside it for the
+  shares of allocations that did, or that shared state. All were 0 since
+  5d.6 (#1056), and nothing in the collector's blocks can need `Drop`: a kind
+  that did would not compile (`declare_layouts!`). GC stage 4g's gate (Q1 (a),
+  the owner's ruling of 2026-12-04 on
+  #782) was read from these: the VM's shared share at or below 0.05% on the
   GBS, and both `Drop` shares, the VM's and the tree-walker's, reported
-  without a threshold, against the census of 2026-11-26 at `c3ae4ecc`
-  (#931). At 4g.9 the VM's shared share was 0.013%, from 1.154%
+  without a threshold, against the census of 2026-11-26 at `c3ae4ecc`. At 4g.9 the VM's shared share was 0.013%, from 1.154%
   (`PRD/GC_PRD.md` §19, row 4g).
 
 The output goes to three places:

@@ -66,7 +66,7 @@ pub struct Evaluator {
     /// among them: an environment keeps no handle to its heap (#704).
     #[trace(
         skip,
-        reason = "a handle to the arenas the collector is marking: not an edge into them"
+        reason = "a handle to the heap the collector is marking: not an edge into it"
     )]
     pub heap: patina_core::SharedHeap,
     #[trace(skip, reason = "which debug stages print")]

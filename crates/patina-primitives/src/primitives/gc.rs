@@ -10,7 +10,7 @@
 //! the next safe point that may collect instead, as every `(gc)` was before
 //! #639, and counted in `deferred-collections`.
 //!
-//! `(gc-stats)` reports arena and collector counters, and the byte account
+//! `(gc-stats)` reports the heap's and the collector's counters, and the byte account
 //! (`patina_core::heap` `account.rs`, #606). Its key set is diagnostic: a
 //! key may be added, renamed or removed between releases (owner ruling of
 //! 2026-12-03 on #782); what a key names holds while it is there.
@@ -25,8 +25,7 @@
 //! - `live-objects`: the objects the last collection found live, of every
 //!   kind, symbols and code included: `live-bytes`' count, which moves only
 //!   at a collection, and 0 before the first (5a.0.8b, #1053). An exact leak
-//!   proof reads it after `(gc)`, where the arenas' slot counts below would
-//!   tie it to their layout.
+//!   proof reads it after `(gc)`.
 //! - `bytes-allocated`: every byte charged since the heap was made: each
 //!   object's slot and payload, and the external bytes charged, a
 //!   namespace's tables and their growth among them. External bytes are
@@ -38,9 +37,9 @@
 //!   reclamation proof that sees it above 0 cannot have passed without
 //!   collecting. The tree-walker's captured frames, which leave the frame
 //!   account at a collection (#991), were in it until 5c.11 (#1055).
-//! - `committed-bytes`: what the arenas hold now, live or not: every arena's
-//!   capacity in slots and the payloads of the occupied slots, and the
-//!   collector's committed blocks.
+//! - `committed-bytes`: the blocks the collector has committed for its
+//!   spaces, 32 KiB each, live or not: the small-object, non-moving and
+//!   immortal spaces' and the large-object space's runs (5e.1, #1057).
 //! - `host-frame-bytes`: the part of `external-bytes` that is the
 //!   tree-walker's frames (#991): every frame a closure or capture holds,
 //!   and on either backend a raw frame a host's environment specifier holds
@@ -52,7 +51,7 @@
 //!   a host has built a specifier over a raw frame or a macro is defined
 //!   over one. A part of `committed-bytes` until 5c.11 (#1055; the owner's
 //!   ruling of 2026-12-03 on #782).
-//! - `external-bytes`: what is held outside the arenas on heap objects'
+//! - `external-bytes`: what is held outside those blocks on heap objects'
 //!   behalf now (GC_PRD §15), charged by its holders: today the tables of
 //!   the live namespaces — the global environment, the libraries', and those
 //!   `environment` and the R5RS constructors build (#615) — the buffers of
@@ -80,8 +79,10 @@
 //! closure over a namespace charges no frame: the namespace's tables are
 //! external bytes already. `host-frame-bytes` reports the frames alone.
 //!
-//! The slot counts before them (`pairs`, `free-pairs`, `allocs-since-gc`,
-//! `last-swept` and the rest) stay, as diagnostics of the arenas.
+//! The object counts before them (`pairs`, `allocs-since-gc`, `last-swept`
+//! and the rest) are the arenas', which went at 5e.1: `objects` and the
+//! `free-` ones read 0, and 5e.3 (#1057) retires those that no longer mean
+//! anything.
 //!
 //! `deferred-collections` counts the collections asked for at a call where
 //! collection was deferred, and posted instead (`Heap::defer_collection`,
@@ -258,7 +259,7 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         "patina.debug",
         "gc-stats",
         Arity::Exact(0),
-        "Return an alist of heap arena sizes, free-list lengths, GC counters, byte totals, pause and MMU figures, K16's high-water marks, and the process's resident size and CPU time.",
+        "Return an alist of heap object counts, GC counters, byte totals, pause and MMU figures, K16's high-water marks, and the process's resident size and CPU time.",
         gc_stats,
     ));
 }

@@ -1,51 +1,33 @@
-//! Core's object arena as `MarkRegion`'s foreign space (5a.12c's
-//! groundwork, #1053): [`ArenaSpace`] marks and traces what the arena
-//! holds when `MarkRegion<CoreModel>` drives a major, by the same object
-//! trace [`GcVisitor`](super::gc::GcVisitor) runs today
-//! ([`trace_children`], over [`ArenaEdges`], #1129).
+//! A major of the heap's collector: what core lends `MarkRegion<CoreModel>`
+//! for one collection, and what it reads back ([`run_major`]).
 //!
-//! **How it splits the work with the marker.** The marker owns the
-//! traversal: it marks each arena word through [`ForeignSpace::mark`],
-//! queues it, and resolves the ephemerons, which are all the blocks' since
-//! 5c.10 (#1055), in its own fixpoint. The space owns the mark
-//! bits ([`MarkBits`], sized to the arenas as core's marking sizes them)
-//! and the object trace. A value an object holds goes back to the marker
-//! as a pinned report; a host payload is traced here, inline, as
-//! `GcVisitor` traces one, since `major_with_foreign` lends the marker no
-//! payload table and the marker would only count the id (the study on
-//! #1053, 2026-12-15); scope sets, document entries and payload bytes are
-//! counted into the bits; a unit's link table is traced once a marking.
+//! **What is lent.** The heap being marked, which each root provider may
+//! read an object through; the heap's own roots ([`HeapRoots`]) before the
+//! caller's; core's payload table ([`CorePayloads`]), which the marker's
+//! fixpoint traces and the epilogue's step 6 prunes; core's own tables'
+//! passes ([`CoreSteps`], steps 6 and 8); and core's finalization lists,
+//! which step 7 classifies: §9.9's contract order. What is left runs once
+//! the major returns ([`Heap::sweep_after_epilogue`]).
 //!
-//! **Nothing is freed through it.** It holds the heap shared, as a marking
-//! does, so [`ForeignSpace::sweep`] records and does not write: the caller
-//! sweeps with the bits through `&mut Heap` once the major returns, inside
-//! the same pause ([`mark_with_region`]).
+//! **What frees.** The collector sweeps its own spaces, and the heap only
+//! settles its counts and its tables by what was marked ([`MarkBits`]).
 //!
-//! **The epilogue runs in contract order** (§9.9): the major is lent
-//! core's payload table ([`CorePayloads`]), which its step 6 prunes,
-//! core's own tables' passes ([`CoreSteps`], steps 6 and 8) and core's
-//! finalization lists, which its step 7 classifies; the sweep that follows
-//! runs only what is left ([`Heap::sweep_after_epilogue`]).
-//!
-//! It drives every production collection since the switch (5a.12c, #1053):
-//! `MarkSweepCollector` lends it the heap's collector. The tests hold it to
-//! `run_mark_phase` followed by core's classification and sweep, which
-//! they keep as the reference (`heap/fixpoint_tests.rs`).
+//! The tests hold it to a marking by rounds over the same heap
+//! (`heap/fixpoint_tests.rs`), which shares no line with the marker.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use patina_gc::foreign::{ForeignSpace, ForeignVisitor};
 use patina_gc::{
-    Address, EmbedderSteps, FinalRegistry, HeapSlot, HostId, HostTable, MarkRegion, MutatorSet,
-    RootPass, RootProvider, RootSet, Roots, SlotVisitor, WeakRegistry, Word,
+    EmbedderSteps, FinalRegistry, HostId, HostTable, MarkRegion, MutatorSet, RootPass,
+    RootProvider, RootSet, Roots, SlotVisitor, WeakRegistry, Word,
 };
 use rustc_hash::FxHashSet;
 
 use super::Heap;
 use super::account;
 use super::code_store::{CODE_ID, CodeStore};
-use super::gc::{ArenaEdges, MarkBits, PairMarks, trace_children, trace_heap_roots, trace_payload};
+use super::gc::{Judge, MarkBits, trace_heap_roots, trace_payload};
 use super::host_payloads::{HostPayload, HostPayloadTable};
 use super::layouts::{Code, CoreModel, Pair, Str, Vector};
 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -54,251 +36,11 @@ use super::trace::Trace;
 use super::walks::TreeWalks;
 use crate::tagged_value::TaggedValue;
 
-/// The arenas of one heap, lent to one major as its foreign space.
-pub(crate) struct ArenaSpace<'h> {
-    heap: &'h Heap,
-    marks: MarkBits,
-    /// What the last sweep kept, for L.
-    live: u64,
-}
-
-impl<'h> ArenaSpace<'h> {
-    /// A marking of `heap`'s arenas: the bits sized to them, the roots that
-    /// are only marked already set ([`MarkBits::begin_marking`]), and a
-    /// check build's count of markings moved on. A sweep must follow, as it
-    /// must follow any marking (#991): [`mark_with_region`] is the one
-    /// caller.
-    fn new(heap: &'h Heap) -> Self {
-        Self {
-            heap,
-            marks: MarkBits {
-                pairs: PairMarks::Region { marked: 0 },
-                ..MarkBits::begin_marking(heap)
-            },
-            live: 0,
-        }
-    }
-
-    /// The bits, once the major is done.
-    fn finish(self) -> MarkBits {
-        self.marks
-    }
-
-    /// The value `word` names, where it is an arena's object of this heap:
-    /// a word of an arena's tag whose index the arena holds.
-    #[inline]
-    fn arena_value(&self, word: Word) -> Option<TaggedValue> {
-        // SAFETY: the value only indexes the bits and the arenas, each read
-        // bounds-checked below, and goes nowhere else: a word no heap made
-        // is refused here (`TaggedValue::from_word`'s contract).
-        let tv = unsafe { TaggedValue::from_word(word) };
-        // The tag first: a word of the blocks has no index, and the marker
-        // hands none here.
-        let held = tv.is_arena_object() && (tv.heap_index() as usize) < self.heap.objects.len();
-        held.then_some(tv)
-    }
-}
-
-// SAFETY: (1) `mark` sets the arena's bit and answers whether it was clear,
-// so `Some(true)` comes once for each object a marking reaches, and `None`
-// only for a word `arena_value` refuses, which names no arena object;
-// (2) `trace` runs core's object trace, which reports every value an
-// object holds (each arm names its fields, #623) and traces host payloads
-// inline, and reports no ephemeron's pair, since no arena object is one;
-// (3) `is_marked` reads the same
-// bits; (4) `sweep` frees nothing: the caller sweeps with these bits after
-// the major (`mark_with_region`), and `Heap::sweep` frees only unmarked
-// slots; (5) `heap` answers the heap the space borrows shared for the
-// major, whose arenas the marking's arena words name.
-unsafe impl ForeignSpace<CoreModel> for ArenaSpace<'_> {
-    /// Inlined into every edge of the trace ([`ArenaTrace::value`]): out of
-    /// line it was 5% of earley's run on the VM, a quarter of its marking
-    /// (5a.12c's budget, #1053).
-    #[inline(always)]
-    fn mark(&mut self, word: Word) -> Option<bool> {
-        let tv = self.arena_value(word)?;
-        self.heap.object_checks.check_reached("object", tv);
-        Some(self.marks.objects.set(tv.heap_index() as usize))
-    }
-
-    #[inline]
-    fn is_marked(&self, word: Word) -> Option<bool> {
-        self.marks.is_marked(self.arena_value(word)?)
-    }
-
-    /// No arena object is one since 5c.10 (#1055): the marker resolves an
-    /// ephemeron of the blocks itself.
-    #[inline(always)]
-    fn ephemeron(&self, _word: Word) -> Option<Option<(Word, Word)>> {
-        None
-    }
-
-    fn trace<V: ForeignVisitor<CoreModel> + ?Sized>(&mut self, word: Word, visitor: &mut V) {
-        // A word this space marked, so `arena_value` took it already; the
-        // trace's slice reads check its index again.
-        debug_assert!(
-            self.arena_value(word).is_some(),
-            "a traced word this space marked"
-        );
-        // SAFETY: as `arena_value`'s.
-        let tv = unsafe { TaggedValue::from_word(word) };
-        let heap = self.heap;
-        let mut edges = ArenaTrace {
-            out: visitor,
-            space: self,
-            #[cfg(any(debug_assertions, feature = "gc-check"))]
-            tracing: TaggedValue::DEAD_SLOT,
-        };
-        trace_children(&mut edges, heap, tv);
-    }
-
-    fn break_ephemeron(&mut self, _word: Word) {
-        unreachable!("an ephemeron of an arena, where `ephemeron` answers that none is")
-    }
-
-    fn sweep(&mut self) {
-        // Recorded, not run: the caller sweeps with the bits through
-        // `&mut Heap` (`mark_with_region`). What the bits keep is what the
-        // sweep will keep, the walks' frame bytes apart, which the caller
-        // adds when the walk state hands them over.
-        self.live = self.marks.live_bytes() as u64;
-    }
-
-    fn live_bytes(&self) -> u64 {
-        self.live
-    }
-
-    /// The heap whose arenas these are, which the space borrows shared for
-    /// the whole major (clause 5): what the marker lends a root provider,
-    /// the VM's frame walk among them.
-    #[inline]
-    fn heap(&self) -> Option<&Heap> {
-        Some(self.heap)
-    }
-}
-
-/// The edges of one arena object, as [`ArenaSpace::trace`] runs core's
-/// object trace: values go to the marker, the rest stays in the space.
-/// Generic over the marker, so that a value's mark inlines: the marker
-/// takes a value its blocks hold, and the space marks an arena object in
-/// its own bits there and then, and hands it to the marker to queue
-/// (`ForeignVisitor`).
-struct ArenaTrace<'s, 'h, 'v, V: ForeignVisitor<CoreModel> + ?Sized> {
-    out: &'v mut V,
-    space: &'s mut ArenaSpace<'h>,
-    /// The object being traced, in a check build ([`ArenaEdges::tracing`]).
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    tracing: TaggedValue,
-}
-
-impl<V: ForeignVisitor<CoreModel> + ?Sized> ArenaEdges for ArenaTrace<'_, '_, '_, V> {
-    /// An immediate, or an object of the marker's blocks: the marker's. An
-    /// arena object: marked here, and queued by the marker where this
-    /// marked it. Any other word is reported, for the marker to refuse and
-    /// count.
-    #[inline(always)]
-    fn value(&mut self, tv: TaggedValue) {
-        let word = tv.to_word();
-        if self.out.child(word) {
-            return;
-        }
-        match ForeignSpace::mark(self.space, word) {
-            Some(true) => self.out.foreign_marked(word),
-            Some(false) => {}
-            None => self.out.pinned(word),
-        }
-    }
-
-    #[inline(always)]
-    fn payload(&mut self, bytes: usize) {
-        self.space.marks.live_payload += bytes;
-    }
-
-    fn scope_set(&mut self, _index: usize) {
-        no_arena_edge("a scope set")
-    }
-
-    fn source(&mut self, _index: usize) {
-        no_arena_edge("a location")
-    }
-
-    fn link_table(&mut self, _links: &Rc<crate::link_table::LinkTable>) {
-        no_arena_edge("a link table")
-    }
-
-    fn ephemeron_pair(&mut self, _tv: TaggedValue, _pair: Option<(TaggedValue, TaggedValue)>) {
-        no_arena_edge("an ephemeron's pair")
-    }
-
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    fn set_tracing(&mut self, tv: TaggedValue) {
-        self.tracing = tv;
-    }
-
-    #[cfg(any(debug_assertions, feature = "gc-check"))]
-    fn tracing(&self) -> TaggedValue {
-        self.tracing
-    }
-}
-
-// SAFETY: (1) it stores into no slot: each report goes to the marker as it
-// came, a value an arena holds as a pinned word, since arena objects never
-// move; (2) `walks` answers the marker's state, the one the major was lent;
-// (3) `heap` answers the heap whose arenas are being marked, which the
-// space borrows shared for the whole major, so no `&mut Heap` coexists with
-// it, and whose objects the reported words name.
-unsafe impl<V: ForeignVisitor<CoreModel> + ?Sized> SlotVisitor<CoreModel>
-    for ArenaTrace<'_, '_, '_, V>
-{
-    #[inline]
-    fn slot(&mut self, slot: &HeapSlot) {
-        self.out.slot(slot);
-    }
-
-    #[inline]
-    fn slots(&mut self, slots: &[HeapSlot]) {
-        self.out.slots(slots);
-    }
-
-    #[inline]
-    fn pinned(&mut self, word: Word) {
-        self.out.pinned(word);
-    }
-
-    fn host(&mut self, _id: HostId) {
-        no_arena_edge("a host payload")
-    }
-
-    #[inline]
-    fn ephemeron(&mut self, ephemeron: Address, key: &HeapSlot, datum: &HeapSlot) {
-        self.out.ephemeron(ephemeron, key, datum);
-    }
-
-    #[inline]
-    fn walks(&mut self) -> &mut TreeWalks {
-        self.out.walks()
-    }
-
-    #[inline]
-    fn heap(&self) -> Option<&Heap> {
-        Some(self.space.heap)
-    }
-}
-
-/// The kinds the arenas still hold (5d's) hold values alone: every kind that
-/// named a table's entry is in the blocks since 5c.10 (#1055), traced by the
-/// marker from its layout.
-#[cold]
-#[inline(never)]
-fn no_arena_edge(what: &str) -> ! {
-    unreachable!("{what} reported by an arena object, none of which holds one")
-}
-
 /// The heap's own roots ([`trace_heap_roots`]) as a provider, lent to the
 /// major before the caller's.
 struct HeapRoots<'h>(&'h Heap);
 
-// SAFETY: test- and groundwork-only lender: it reports what
+// SAFETY: it reports what
 // `trace_heap_roots` reports, every handle's value and the default prompt
 // tag, keeps nothing of the visitor, and is lent for one major, during
 // which the heap it borrows does not change.
@@ -322,12 +64,9 @@ unsafe impl RootProvider<CoreModel> for HeapRoots<'_> {
 /// specifier, in the blocks since 5c.5 (#1055), and a macro, since 5c.10,
 /// name an entry of the payload table. The host field of a code descriptor (5c.3) names its entry in
 /// the code store ([`CodeStore::id_of`]), whose link table and out-of-line
-/// constants
-/// [`HostTable::trace`] reports, the table once a major however many of its
-/// unit's descriptors are marked, as `GcVisitor::visit_link_table` traced
-/// it. A
-/// code entry is never queued here: step 8 takes a dead descriptor's
-/// ([`CoreSteps::release_code`]).
+/// constants [`HostTable::trace`] reports, the table once a major however
+/// many of its unit's descriptors are marked. A code entry is never queued
+/// here: step 8 takes a dead descriptor's ([`CoreSteps::release_code`]).
 #[doc(hidden)]
 pub struct CorePayloads {
     table: Rc<HostPayloadTable>,
@@ -496,9 +235,8 @@ fn traced_apart_from_its_owner(id: HostId, owner: TaggedValue, live: bool) -> ! 
 }
 
 /// Core's epilogue steps (§9.9's 6 and 8; Q-N3 (ii) on #1053), lent to a
-/// major of `MarkRegion` beside its arenas: the passes `Heap::sweep` ran
-/// before its arenas' sweep, moved into contract order, each judging by
-/// the major's marks (`live`).
+/// major of `MarkRegion`: the passes over core's weak tables, in contract
+/// order, each judging by the major's marks (`live`).
 struct CoreSteps<'h> {
     heap: &'h Heap,
     /// The reservation's base, for step 8's writes to the dead
@@ -506,7 +244,7 @@ struct CoreSteps<'h> {
     /// ([`Heap::forget_dead_descriptors`]).
     base: std::ptr::NonNull<u8>,
     /// The intern table's entries whose symbols died, which step 6 finds
-    /// and [`mark_with_region`] drops from the table once the major gives
+    /// and [`run_major`] drops from the table once the major gives
     /// the heap back.
     dead_symbols: Vec<super::symbols::Slot>,
 }
@@ -557,20 +295,17 @@ impl EmbedderSteps<CoreModel> for CoreSteps<'_> {
     }
 }
 
-/// A major of `collector` over `heap`'s arenas, its epilogue in contract
-/// order (§9.9; 5a.12c, #1053): the arenas lent as its foreign space, the
-/// heap's own roots before `roots`, core's payload table pruned at step 6
-/// with core's own tables ([`CoreSteps`]), the registry classified at step
-/// 7, the code store's dead entries taken at step 8. Once it returns, the
-/// classification's port charges are taken
-/// ([`Heap::finish_lent_classification`]). Answers the bits for
-/// [`Heap::sweep_after_epilogue`], which must follow, as a sweep follows
-/// any marking (#991), and runs nothing the epilogue ran. The heap's
-/// carrier, which pairs are allocated for (5b.5, #1054), is lent in the
-/// major's `MutatorSet`, which retires its buffers; the bits leave the
-/// pairs' marks to the collector, with their count
-/// ([`PairMarks::Region`]).
-pub(crate) fn mark_with_region(
+/// A major of `collector`, `heap`'s own, its epilogue in contract order
+/// (§9.9; 5a.12c, #1053): the heap's own roots before `roots`, core's
+/// payload table pruned at step 6 with core's own tables ([`CoreSteps`]),
+/// the registry classified at step 7, the code store's dead entries taken
+/// at step 8. Once it returns, the classification's port charges are taken
+/// ([`Heap::finish_lent_classification`]). Answers what the marking found,
+/// for [`Heap::sweep_after_epilogue`], which must follow, as a sweep
+/// follows any marking (#991), and runs nothing the epilogue ran. The
+/// heap's carrier, for which every object is allocated, is lent in the
+/// major's `MutatorSet`, which retires its buffers.
+pub(crate) fn run_major(
     collector: &mut MarkRegion<CoreModel>,
     heap: &mut Heap,
     roots: &[&dyn RootProvider<CoreModel>],
@@ -582,8 +317,8 @@ pub(crate) fn mark_with_region(
     let (mut marks, frame_bytes, watch, finals, dead_symbols) = {
         let shared = &*heap;
         let mut walks = TreeWalks::marking(shared);
-        let mut space = ArenaSpace::new(shared);
-        walks.take_entries(&mut space.marks);
+        let mut marks = MarkBits::begin_marking(shared);
+        walks.take_entries(&mut marks);
         let own = HeapRoots(shared);
         let mut lent: Vec<&dyn RootProvider<CoreModel>> = vec![&own];
         lent.extend_from_slice(roots);
@@ -603,16 +338,19 @@ pub(crate) fn mark_with_region(
             base,
             dead_symbols: Vec::new(),
         };
-        collector.major_with_foreign(
-            &mut mutators,
-            &view,
-            &mut walks,
-            &mut weak,
-            &mut space,
-            &mut steps,
-        );
+        // SAFETY: `shared` is the heap `collector` was taken out of, whose
+        // objects every root names; it is borrowed for the whole major.
+        unsafe {
+            collector.major_with_steps(
+                &mut mutators,
+                &view,
+                &mut walks,
+                &mut weak,
+                Some(shared),
+                &mut steps,
+            );
+        }
         let finals = std::mem::take(&mut weak.finals);
-        let mut marks = space.finish();
         walks.give_entries_back(&mut marks);
         let frame_bytes = walks.take_frame_bytes();
         let watch = walks.take_watch();
@@ -667,7 +405,7 @@ pub(crate) fn mark_with_region(
             "handles marked against payloads traced: an object naming another's entry"
         );
     }
-    marks.pairs = PairMarks::Region { marked: pairs };
+    marks.judge = Judge::Region { pairs };
     let queued = finals.queued()[before..].to_vec();
     heap.handles.finals().restore(finals);
     heap.finish_lent_classification(&queued);
@@ -698,8 +436,7 @@ mod tests {
         }
     }
 
-    /// A root provider of a major `MarkRegion` drives over the arenas is
-    /// lent the heap being marked, as `run_mark_phase` lends it: the VM's
+    /// A root provider of a major is lent the heap being marked: the VM's
     /// frame walk reads each frame's register maps through it (#943), and
     /// reports conservatively without it.
     #[test]
@@ -710,9 +447,8 @@ mod tests {
             heap: &raw const heap,
             lent: &lent,
         };
-        // The heap's own collector, which holds its pairs (5b.5, #1054).
         let mut collector = heap.take_region();
-        let mut marks = mark_with_region(&mut collector, &mut heap, &[&provider]);
+        let mut marks = run_major(&mut collector, &mut heap, &[&provider]);
         heap.put_region(collector);
         heap.sweep_after_epilogue(&mut marks);
         assert_eq!(lent.get(), Some(true), "the provider was lent this heap");

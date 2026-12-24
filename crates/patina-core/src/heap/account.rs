@@ -3,14 +3,14 @@
 //!
 //! The trigger used to count objects, so a 100,000-element vector cost it
 //! what a pair costs, and a VM continuation's snapshot of a thousand frames
-//! cost it one slot. Now every `alloc_*` charges **bytes**: an object's in the
-//! collector's blocks, a vector's elements, a string's characters, a
-//! bytevector's bytes and a bignum's limbs among them, or its slot in the
-//! object arena, and its *payload*, the memory it owns outright outside them
-//! — a record's fields, a VM continuation's words (#945), a tree-walker capture's
-//! own allocation and stacks. One function per arena measures a payload, and allocation,
-//! marking and sweep all call it, so what an object was charged at birth is
-//! what marking counts while it lives and what sweep credits when it dies.
+//! cost it one slot. Now every `alloc_*` charges **bytes**: an object's own,
+//! a vector's elements, a string's characters, a record's fields, a VM
+//! continuation's words (#945), a bytevector's bytes and a bignum's limbs
+//! among them, and its *payload*, the memory it owns outright outside the
+//! heap — a tree-walker capture's own allocation and stacks, a macro's
+//! relinks. An object's size is its layout's, and one function measures each
+//! payload, which allocation and marking both call, so what an object was
+//! charged at birth is what marking counts while it lives.
 //! The frames a tree-walker closure or capture holds are not its payload:
 //! the frame account charges them at capture, counts them at mark and
 //! settles them after the sweep, on terms of its own (**Frames**, below), and
@@ -21,17 +21,17 @@
 //! A vector's, a string's and a bytevector's length is in its header, which
 //! nothing writes after its allocation; a record's field count and a
 //! closure's free variables are fixed at construction, and the heap writes
-//! them in place; the other payloads charged — a `values` object, a
-//! continuation's snapshot — are never written after allocation. A
-//! parameter's value is a field of its slot (#930): a `parameterize`
-//! saves and restores it through `%parameterize-swap!`, in its own frames.
+//! them in place; a `values` object and a continuation's snapshot are never
+//! written after allocation. A parameter's value is a field of it (#930): a
+//! `parameterize` saves and restores it through `%parameterize-swap!`, in
+//! its own frames.
 //!
-//! **Shared `Rc` payloads are not charged to their slot** — a procedure's
+//! **Shared `Rc` payloads are not charged to their object** — a procedure's
 //! body and environment, a macro's body and frames, a library, an
 //! environment specifier's environment (a host payload since #992), a
 //! tree-walker closure's frame and a tree-walker capture's
 //! frames and levels, which are `Rc` links shared with every other capture.
-//! Attributing them to one slot would charge the same memory once per
+//! Attributing them to one object would charge the same memory once per
 //! object that names it. What a namespace holds GC_PRD §15 charges as
 //! **external bytes**, once per holder; so is a macro's body, once, by its
 //! host payload, from its registration until classification queues it
@@ -44,20 +44,19 @@
 //! tables, once when it is made and again as they grow, and gives them back
 //! when it drops (#615; `Environment`'s `NamespaceCharge` says what it
 //! counts). So does the heap's scope-set table (#788), which holds each set
-//! an identifier carries once: an identifier's slot holds its set's id, and
+//! an identifier carries once: an identifier holds its set's id, and
 //! the table charges what it holds beyond the empty set's entry as it grows,
 //! and gives it back as the sweep frees sets and it shrinks.
 //! [`Heap::charge_external_bytes`] is the entry point
 //! for a holder with the heap in hand, and an [`ExternalBytes`] handle for
 //! one without: the handle needs no heap borrow, because such a holder
-//! usually dies when the last `Rc` naming it drops, and that can be inside
-//! a sweep, which holds the heap's `RefCell` mutably while it drops the
-//! tombstoned slots' payloads, or in the drain, where a macro's body drops
-//! (#1026), or at classification, under the
-//! same borrow, where a namespace only dead host payload entries hold gives
-//! its charge up (ruling 6 (iv) on #782, #992), and a namespace's tables
-//! grow wherever a definition lands. The sweep settles L after the arenas are swept, so what
-//! those drops give back is out of the L it sets. A holder that a backend
+//! usually dies when the last `Rc` naming it drops, and that can be in the
+//! drain, where a macro's body drops (#1026), or at classification, which
+//! holds the heap's `RefCell` mutably, where a namespace only dead host
+//! payload entries hold gives its charge up (ruling 6 (iv) on #782, #992),
+//! and a namespace's tables grow wherever a definition lands. The sweep
+//! settles L after classification, so what that gave back is out of the L it
+//! sets. A holder that a backend
 //! drops after the sweep, in its own work after the collection, gives back
 //! later than that: on the VM a namespace whose last holder is a dead unit's
 //! link table drops at code release (#836). So the collection's finish
@@ -74,12 +73,12 @@
 //! closes the dead ones: it queues each dead file port's object with the
 //! `FinalRegistry`, and the drain after it takes the entry out of the heap's
 //! `PortTable`, and a port's file closes as its last `Rc` drops (#785). A
-//! port's slot holds only the entry's number, so its payload is charged
+//! port holds only the entry's number, so its payload is charged
 //! nothing. A [`FilePortCharge`] that the port's data holds gives both back
 //! when the port closes, explicitly or by dropping, or when the collection
 //! that queues it takes the charge out first, with no heap borrow. The
 //! rule for every kind the registry finalizes: what a queued entry holds
-//! outside the arenas leaves the external bytes at classification, before
+//! outside the heap leaves the external bytes at classification, before
 //! the sweep settles L, so L counts nothing dead. A
 //! loop that closes what it opens never reaches the descriptor threshold,
 //! though its charges still count toward the byte trigger like the
@@ -89,7 +88,7 @@
 //! (`patina_primitives::Step::Collect`).
 //!
 //! **Frames** (#991, ruling 6 on #782). A tree-walker closure's payload,
-//! its object's, is its slot alone: its lambda's shape is code (#989), and
+//! its object's, is nothing: its lambda's shape is code (#989), and
 //! its slab entry the host payload table's capacity (#990). A capture's is
 //! its `Rc<CpsContinuation>` allocation and the three stacks it copies
 //! ([`cps_continuation_payload`]). What they hold beside that, the frames
@@ -124,7 +123,7 @@
 //! was charged an estimate of one frame, `CAPTURED_FRAME_BYTES` (#637),
 //! and a capture an estimate of each level, `CAPTURED_LEVEL_BYTES` (#656),
 //! under a latch that never cleared; before
-//! those, charged their slots alone, closure-heavy programs peaked at
+//! those, charged their objects alone, closure-heavy programs peaked at
 //! 64–126 MB under the 8 MiB interval, and 6,000 captures at the bottom of
 //! a 1,000-deep recursion made no collection and peaked at 5.36 GiB.
 //!
@@ -134,7 +133,7 @@
 //! closure is a variant of its own with a constant arm, a leaf.
 //!
 //! The policy that reads the account lives in the collector
-//! (`MarkSweepCollector::auto_threshold` in `gc.rs`): the next collection
+//! (`MajorGc::auto_threshold` in `gc.rs`): the next collection
 //! after `max(8 MiB, 2·L)` bytes, L being the bytes the last collection
 //! found live. An object over 8 KiB counts toward it by the 16 KiB pages it
 //! takes, though its charge is its own bytes: what it leaves of its last
@@ -155,8 +154,8 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use super::Heap;
 use super::mutator::{Carrier, event};
-use super::{Heap, HeapObjectData};
 use crate::cont_value::{ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, DynamicWindRecord};
 use crate::environment::RC_COUNTS;
@@ -164,12 +163,6 @@ use crate::tagged_value::TaggedValue;
 
 /// Bytes of one pair slot: the whole of a pair.
 pub const PAIR_SLOT_BYTES: usize = size_of::<(TaggedValue, TaggedValue)>();
-/// Bytes of one object slot, before its payload: 0 outside core's tests,
-/// whose arena alone holds anything since 5d.6 (#1056).
-pub const OBJECT_SLOT_BYTES: usize = size_of::<HeapObjectData>();
-
-#[cfg(test)]
-const VALUE_BYTES: usize = size_of::<TaggedValue>();
 
 /// What an open file port is charged as external bytes (#607): its buffer,
 /// at the 8 KiB capacity that `NativeFs` gives the `BufReader` and
@@ -233,22 +226,6 @@ pub(crate) fn cps_continuation_payload(k: &CpsContinuation) -> usize {
         + k.dynamic_winds.capacity() * size_of::<DynamicWindRecord>()
         + k.prompt_stack.capacity() * size_of::<PromptFrame>()
         + k.exception_handlers.capacity() * size_of::<ExceptionHandler>()
-}
-
-impl HeapObjectData {
-    /// The bytes this object owns outside its slot (the module comment says
-    /// what counts). Every variant is matched, so a new one does not compile
-    /// until it says what it owns.
-    #[inline]
-    pub fn payload_bytes(&self) -> usize {
-        match self {
-            // A test's words, boxed at their length.
-            #[cfg(test)]
-            HeapObjectData::Test { words } => words.len() * VALUE_BYTES,
-            // Nothing outside the slot.
-            HeapObjectData::Free => 0,
-        }
-    }
 }
 
 /// What raises the collection-pending flag: allocations since the last
@@ -436,7 +413,7 @@ pub(super) struct SharedCounts {
     /// Bytes charged since the last collection, by allocations and external
     /// charges both: what the trigger compares.
     pub(super) since_gc: Cell<usize>,
-    /// Bytes held outside the arenas on behalf of heap objects, now.
+    /// Bytes held outside the heap on behalf of its objects, now.
     pub(super) external: Cell<usize>,
     /// The installed [`GcThreshold::bytes`]: `Heap::set_gc_threshold` writes
     /// it, and an external charge compares `since_gc` against it.
@@ -540,7 +517,7 @@ impl SharedCounts {
         since_gc
     }
 
-    /// Hold `bytes` more outside the arenas and count them like an
+    /// Hold `bytes` more outside the heap and count them like an
     /// allocation, raising the pending flag if they cross the byte threshold.
     fn charge_external(&self, bytes: usize) {
         self.external.set(self.external.get().saturating_add(bytes));
@@ -549,7 +526,7 @@ impl SharedCounts {
         }
     }
 
-    /// Hold `bytes` fewer outside the arenas ([`ExternalBytes::release`]).
+    /// Hold `bytes` fewer outside the heap ([`ExternalBytes::release`]).
     fn release_external(&self, bytes: usize) {
         let held = self.external.get();
         debug_assert!(
@@ -766,13 +743,13 @@ impl Drop for FilePortCharge {
 /// dies, with no heap borrow either way.
 ///
 /// A holder of external bytes, such as an environment's tables, usually dies
-/// when the last `Rc` naming it drops, and that can be inside a sweep:
-/// tombstoning a dead slot drops its `Rc` payload while the sweep holds the
-/// heap mutably, so a `Drop` that borrowed the heap would panic. A
+/// when the last `Rc` naming it drops, and that can be while the heap is
+/// borrowed, so a `Drop` that borrowed the heap would panic. A
 /// namespace only dead host payload entries hold gives its charge up at
-/// classification, under the same borrow (ruling 6 (iv) on #782, #992). The handle
-/// shares the total with the heap instead, and the sweep reads it after the
-/// arenas are swept, so bytes given back by the drops a sweep causes are out
+/// classification, under a collection's borrow (ruling 6 (iv) on #782,
+/// #992). The handle
+/// shares the total with the heap instead, and the sweep reads it after
+/// classification, so bytes given back there are out
 /// of the L that collection sets, as are those the backend's work after the
 /// sweep gives back, since the collection's finish reads the total again
 /// (`Heap::settle_live_bytes`). A file port's buffer shares the total
@@ -790,7 +767,7 @@ impl ExternalBytes {
         self.0.external.get()
     }
 
-    /// Charge `bytes` held outside the arenas: [`Heap::charge_external_bytes`]
+    /// Charge `bytes` held outside the heap: [`Heap::charge_external_bytes`]
     /// without the heap. They count toward the next collection like an
     /// allocation, raising the pending flag if they cross the threshold, and
     /// into L at every collection until they are given back.
@@ -1039,7 +1016,7 @@ impl Heap {
 
     /// Settle L for the collection whose record is unfinished, once the
     /// backend's work after it is done: what marking found live in the
-    /// arenas, plus the external bytes held now. The record's `live` and
+    /// heap, plus the external bytes held now. The record's `live` and
     /// `external` follow, so the log and `(gc-stats)` read the same L. The
     /// sweep read the external bytes as it ended, and a holder the backend
     /// drops after it gives back later: the VM's code release drops each
@@ -1054,7 +1031,7 @@ impl Heap {
     /// payloads, and a namespace whose last holder was one gives its charge
     /// back there, before the finish, which reads it out of L.
     ///
-    /// The arenas' part is the record's `live` less its `external`. Both
+    /// The heap's part is the record's `live` less its `external`. Both
     /// are the sweep's own: the L it set, and the external bytes it read to
     /// set it, handed up with what it swept (`Heap::sweep`) and not read a
     /// second time, so their difference is the figure the sweep had and
@@ -1113,7 +1090,7 @@ impl Heap {
         self.account.reclaimed + self.account.frames_released
     }
 
-    /// Bytes held outside the arenas on behalf of heap objects, now: what
+    /// Bytes held outside the heap on behalf of its objects, now: what
     /// holders have charged ([`Heap::charge_external_bytes`]), and the frames
     /// the tree-walker's payloads captured, the frame account
     /// ([`Heap::host_frame_bytes`]), which `committed_bytes` held until 5c.11
@@ -1203,34 +1180,20 @@ impl Heap {
         self.scope_sets.len()
     }
 
-    /// The memory the arenas hold now, live or not: every arena's capacity in
-    /// slots (occupied, free, or reserved by its `Vec`) and the payloads of
-    /// the occupied slots; and the pairs' blocks, 32 KiB each block the
-    /// collector has committed, whatever it holds (5b.5, #1054), without
-    /// their metadata (`metadata-bytes`). A free slot holds a tombstone and no payload. It
-    /// does not count the external bytes, which [`Heap::external_bytes`]
-    /// reports apart (GC_PRD's footprint is the two together), the frames the
-    /// tree-walker's payloads captured among them, the free
-    /// lists, the mark bits of a collection in progress, the symbol table or
-    /// the check build's stamps.
-    ///
-    /// A walk of the arenas, not a running total: for `(gc-stats)`, not for
-    /// a hot path.
+    /// The memory the heap's objects have, live or not: each block the
+    /// collector has committed, whole (5b.5, #1054), and each large object's
+    /// run of pages. It does not count the metadata (`metadata-bytes`), the
+    /// external bytes, which [`Heap::external_bytes`] reports apart (GC_PRD's
+    /// footprint is the two together), the frames the tree-walker's payloads
+    /// captured among them, or the tables beside the heap.
     pub fn committed_bytes(&self) -> usize {
-        // The pairs' blocks, each whole, live or free (5b.5, #1054).
-        let pairs = self
-            .region
+        self.region
             .as_ref()
             .expect("the heap's collector, not out for a collection")
             .spaces()
             .pool()
             .committed_blocks() as usize
-            * patina_gc::space::blocks::BLOCK;
-        let slots = pairs + self.objects.capacity() * OBJECT_SLOT_BYTES;
-        let payloads = (self.objects.iter())
-            .map(HeapObjectData::payload_bytes)
-            .sum::<usize>();
-        slots + payloads
+            * patina_gc::space::blocks::BLOCK
     }
 
     /// The frames a payload holds (#991, ruling 6): the tree-walker's that
@@ -1251,7 +1214,7 @@ impl Heap {
         self.account.frames_held + self.account.frames_charged + self.account.shared.frames_grown()
     }
 
-    /// Charge `bytes` held outside the arenas on a heap object's behalf: they
+    /// Charge `bytes` held outside the heap on an object's behalf: they
     /// count toward the next collection like an allocation, and into L at
     /// every collection until they are given back, through
     /// [`Heap::release_external_bytes`] or, from a holder's `Drop`, an
@@ -1320,19 +1283,12 @@ impl Heap {
 mod tests {
     use super::*;
 
-    /// The object arena's slot: 16 bytes, a test's boxed words, whose
-    /// pointer's niche tells the tombstone, and none in a build that is not
-    /// core's tests, where no variant holds anything since 5d.6 (#1056). It
-    /// was 64 until 5d.4 moved the ratnum, whose two `BigInt`s took 32 each,
-    /// 32 until 5d.5 moved the record, its type beside its boxed fields, and
-    /// 24 with two kinds of boxed words. A carried relink (#837) is 48, which
-    /// a macro is charged per relink (`block_macros::relink_bytes`). Pinned
-    /// exactly, so that a change that moves either is seen and measured
-    /// before it is accepted.
+    /// A carried relink (#837) is 48 bytes, which a macro is charged per
+    /// relink (`block_macros::relink_bytes`). Pinned exactly, so that a
+    /// change that moves it is seen and measured before it is accepted.
     #[test]
     #[cfg(target_pointer_width = "64")]
-    fn the_object_slots_size_is_watched() {
-        assert_eq!(OBJECT_SLOT_BYTES, 16);
+    fn a_carried_relinks_size_is_watched() {
         assert_eq!(size_of::<crate::binding_record::CarriedRelink>(), 48);
     }
 

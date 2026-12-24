@@ -2224,11 +2224,7 @@ mod tests {
             closed.close();
             let expected: Vec<*const Port> = [&a, &b, &twice, &queued].map(Rc::as_ptr).to_vec();
             drop((a, b, twice, queued, closed));
-            crate::heap::gc::Collector::collect(
-                &mut crate::heap::gc::MarkSweepCollector::new(),
-                &mut second,
-                &[],
-            );
+            crate::heap::gc::MajorGc::new().collect(&mut second, &[]);
             assert_eq!(second.port_entries(), 2, "queued, and not yet drained");
 
             let ports: Vec<*const Port> = open_output_files_in_order()
@@ -2270,11 +2266,7 @@ mod tests {
             let mut heap = crate::Heap::new();
             let past_object = open("object");
             heap.alloc_port(Rc::clone(&past_object));
-            crate::heap::gc::Collector::collect(
-                &mut crate::heap::gc::MarkSweepCollector::new(),
-                &mut heap,
-                &[],
-            );
+            crate::heap::gc::MajorGc::new().collect(&mut heap, &[]);
             heap.finalize_queued();
             assert_eq!(heap.port_entries(), 0, "the drain took the entry out");
             let shared = crate::heap::new_shared_heap();

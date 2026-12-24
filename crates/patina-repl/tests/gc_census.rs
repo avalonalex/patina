@@ -194,45 +194,21 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
             c.list("obj_variant_bytes")[2],
             16 * c.list("obj_variant")[2]
         );
-        // Each variant's `Drop` flag (#931): none has one since the last
-        // kind left the object arena, a VM continuation in 5d.6 (#1056),
-        // since nothing in the collector's blocks needs `Drop`. The
-        // bootstrap allocates the symbols and macros, the program the
-        // others; a variant nothing allocated reads 0.
-        let drops = c.list("variant_drop");
-        assert_eq!(drops.len(), c.list("obj_variant").len(), "{backend:?}");
+        // What the bootstrap and the program allocate, by variant.
+        let variant = |i: usize| c.list("obj_variant")[i];
         // The last variant, a promise's box (4g.3), which the program's
         // promises allocate: the per-variant tables have a row for it (the
         // review of 4g's stack S found them a row short, which panicked).
-        assert!(c.list("obj_variant")[30] >= 1, "{backend:?}: PromiseBox");
-        assert_eq!(drops[2], 0, "{backend:?}: Real");
-        assert!(c.list("obj_variant")[4] >= 1, "{backend:?}: symbols");
-        assert_eq!(drops[4], 0, "{backend:?}: Symbol");
-        assert!(c.list("obj_variant")[9] >= 1, "{backend:?}: macros");
-        assert_eq!(drops[9], 0, "{backend:?}: Macro");
-        assert!(c.list("obj_variant")[5] >= 1, "{backend:?}: bytevectors");
-        assert_eq!(drops[5], 0, "{backend:?}: Bytevector");
-        assert!(c.list("obj_variant")[0] >= 1, "{backend:?}: bignums");
-        assert_eq!(drops[0], 0, "{backend:?}: BigInt");
-        assert!(c.list("obj_variant")[11] >= 1, "{backend:?}: records");
-        assert_eq!(drops[11], 0, "{backend:?}: Record");
-        assert!(c.list("obj_variant")[17] >= 1, "{backend:?}: values");
-        assert_eq!(drops[17], 0, "{backend:?}: Values");
+        assert!(variant(30) >= 1, "{backend:?}: PromiseBox");
+        assert!(variant(4) >= 1, "{backend:?}: symbols");
+        assert!(variant(9) >= 1, "{backend:?}: macros");
+        assert!(variant(5) >= 1, "{backend:?}: bytevectors");
+        assert!(variant(0) >= 1, "{backend:?}: bignums");
+        assert!(variant(11) >= 1, "{backend:?}: records");
+        assert!(variant(17) >= 1, "{backend:?}: values");
         // Which the tree-walker allocates none of.
         let on_the_vm = backend.is_empty();
-        assert_eq!(c.list("obj_variant")[24] >= 1, on_the_vm, "{backend:?}");
-        assert!(
-            drops.iter().all(|&flag| flag == 0),
-            "{backend:?}: {drops:?}"
-        );
-        // Nor does a vector's or a string's (5d.2 and 5d.3).
-        assert_eq!(c.list("slot_drop"), [0, 0], "{backend:?}");
-        for (i, (&flag, &count)) in drops.iter().zip(c.list("obj_variant")).enumerate() {
-            assert!(
-                flag <= 1 && (count > 0 || flag == 0),
-                "{backend:?}: variant {i}"
-            );
-        }
+        assert_eq!(variant(24) >= 1, on_the_vm, "{backend:?}");
         // set-car! stores a fixnum: an immediate, which a barrier's filter
         // drops. vector-set! stores the pair: the VM writes it inline.
         assert!(c.site("set_car", "total") >= 100_000, "{backend:?}");

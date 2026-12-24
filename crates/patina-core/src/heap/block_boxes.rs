@@ -365,7 +365,7 @@ mod tests {
         let before = heap.bytes_allocated();
         let cell = heap.alloc_mutable_cell(pair);
         assert_eq!(heap.bytes_allocated() - before, CELL_BYTES as u64);
-        assert!(cell.is_block_object() && !cell.is_arena_object());
+        assert!(cell.is_object() && !cell.is_record_word());
         assert!(heap.is_mutable_cell(cell) && !heap.is_promise(cell));
         assert_eq!(heap.get_object_type(cell), HeapObjectType::MutableCell);
         assert_eq!(heap.type_name(cell), "mutable-cell");
