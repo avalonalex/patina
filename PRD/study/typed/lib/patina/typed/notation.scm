@@ -39,7 +39,7 @@
            ((case->) (cons 'both (map go (cdr t))))
            ((->) (parse-procedure (cdr t) sc))
            ((All)
-            (takes 2)
+            (takes 2) (if (not (and (list? (second t)) (every? identifier? (second t)))) (wrong t "I want (All (A ...) type)"))
             (let* ((ids (map fresh (second t)))
                    (sc (fold (lambda (a id sc) (with-name a (list 'type '() (list 'var id)) sc)) sc (second t) ids))
                    (body (parse (third t) sc)))
@@ -102,6 +102,7 @@
            (else
             (let* ((b (lookup (car e) sc)) (i (and b (eq? (car b) 'procedure) (tagged? (second b) 'rule) (fourth (second b)))))
               (if i (list 'field i (go (second e)) (cddr b)) (wrong e "this cannot stand in a type"))))))))
+(define (same-length? es formals) (cond ((pair? formals) (and (pair? es) (same-length? (cdr es) (cdr formals)))) (else (or (not (null? formals)) (null? es)))))
 (define (parse-facts tests sc) (conj* (map (lambda (p) (parse-fact p sc)) tests)))
 (define (parse-fact p sc)
   (cond ((eq? p #t) yes) ((eq? p #f) no)
@@ -111,11 +112,12 @@
            ((and) (parse-facts (cdr p) sc))
            ((or) (disj* (map (lambda (q) (parse-fact q sc)) (cdr p))))
            ((not) (opposite (parse-fact (second p) sc)))
-           ((< <= = > >=) (compare (car p) (map (lambda (e) (parse-term e sc)) (cdr p)) (lambda (o) (fits? (type-of-object o sc) 'int))))
+           ((< <= = > >=) (if (null? (cddr p)) (wrong p "this needs two numbers")) (compare (car p) (map (lambda (e) (parse-term e sc)) (cdr p)) (lambda (o) (fits? (type-of-object o sc) 'int))))
            ((:) (list 'is (parse-term (second p) sc) (parse (third p) sc)))
            (else
             (let ((b (lookup (car p) sc)))
               (if (not (and b (eq? (car b) 'procedure))) (wrong p (list (car p) "is not a test that I know")))
+              (if (and (tagged? (second b) 'lam) (not (same-length? (cdr p) (text-formals (text-of (second b)))))) (wrong p "the number of arguments is not right"))
               (let* ((os (map (lambda (e) (parse-term e sc)) (cdr p))) (type (if (tagged? (second b) 'rule) (third (second b)) (second b)))
                      (says (if (says-all? type) yes
                                (if (steady? (car p) sc) (cons 'holds (cons (cddr b) os))

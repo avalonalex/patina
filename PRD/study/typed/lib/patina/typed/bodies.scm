@@ -77,6 +77,7 @@
            (sc (fold (lambda (d sc) (if (assigned? (first d) forms sc) (with-name (first d) '(later) sc) sc)) sc procedures))
            (sc* (named sc ps text-type)))
       (define (parameter? x) (let ((b (assq x (scope-names sc*)))) (and b (memq (second b) '(variable result assigned)))))
+      (for-each (lambda (l) (if (assq (first l) (cdr (memq l lines))) (wrong (first l) "this has two type lines"))) lines)
       (for-each (lambda (l) (if (not (or (memq (first l) defined) (parameter? (first l)))) (wrong (first l) "this has a type line and no definition"))) lines)
       (for-each (lambda (p)
                   (for-each (lambda (t) (set-text-scope! (text-of t) sc*)) (procedure-texts p))
@@ -195,7 +196,7 @@
     (define readers (map (lambda (f) (fresh (if (pair? (cdr f)) (second f) (first f)))) fields))
     (define (object i o) (list 'field i o (list-ref readers i)))
     (if (not (or line (null? (cdr maker)))) (wrong (car maker) "the type line of this procedure has to say what the fields hold"))
-    (let* ((made (if line (parse (second line) sc) (make-fn '() '() #f (list 'rec name) #f))) (arrows (if (tagged? made 'both) (cdr made) (list made))) (ids (fn-vars (car arrows)))
+    (let* ((made (if line (procedure-type-of (parse (second line) sc) (second line)) (make-fn '() '() #f (list 'rec name) #f))) (arrows (if (tagged? made 'both) (cdr made) (list made))) (ids (fn-vars (car arrows)))
            (self (cons 'rec (cons name (map (lambda (v) (list 'var v)) ids)))))
       (define (known arrow)             ; of the fields, if the record was made in this way
         (let ((names (map (lambda (p i) (cons (first p) (object i me))) (fn-params arrow) places)))

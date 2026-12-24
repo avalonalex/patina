@@ -14,6 +14,11 @@
 (define (complain e . lines)
   (let ((c (make-complaint places readings e (filter (lambda (l) l) lines))))
     (if collected (set! collected (cons c collected)) (raise c))))
+(define work 0)                         ; the questions and expressions so far, for one definition
+(define work-limit 200000)             ; so that there always is an answer
+(define (work!)
+  (set! work (+ work 1))
+  (if (> work work-limit) (wrong (if (pair? places) (car places) 'program) "this takes too long; type lines for the procedures and loops that are used here will help")))
 (define (state) (list active places readings collected asked look-ahead))
 (define (set-state! s)
   (set! active (first s)) (set! places (second s)) (set! readings (third s)) (set! collected (fourth s)) (set! asked (list-ref s 4))
@@ -23,7 +28,10 @@
          (c (call-with-current-continuation
              (lambda (out)
                (with-exception-handler
-                (lambda (c) (if (complaint? c) (out c) (raise-continuable c)))
+                (lambda (c)             ; a mistake in the checker, or a form it does not expect: that is a refusal too
+                  (cond ((complaint? c) (out c))
+                        ((error-object? c) (out (make-complaint places readings (if (pair? places) (car places) 'program) (list (list "I stumble over this:" (error-object-message c))))))
+                        (else (raise-continuable c))))
                 (lambda () (let ((x (thunk))) (lambda () x))))))))
     (if (complaint? c) (begin (set-state! outer) (k c)) (c))))
 (define (attempt thunk)                 ; its value, or #f if something is wrong
@@ -76,6 +84,7 @@
 ;;; type-it: the result of the expression e in the scope sc; if want is a type, the value must have it.
 ;;; A scope of #f is a place that is never reached: nothing is wrong there.
 (define (type-it e sc want)
+  (work!)
   (cond ((not sc) never)
         ((procedure? e) (e sc want))    ; an expression that the checker made itself
         ((identifier? e) (accept e (reference e sc) sc want))

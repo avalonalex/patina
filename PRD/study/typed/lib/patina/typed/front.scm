@@ -7,9 +7,9 @@
 (define (check-in start replaceable forms)      ; the entries in replaceable are of names that can be defined again
   (let ((complaints '()) (end start) (procedures '()) (believed 0))
     (define (try x thunk otherwise)     ; look at one definition, or expression
-      (set! collected '())
+      (set! collected '()) (set! work 0)
       (let ((r (catch thunk (lambda (c) (set! collected (list c)) otherwise))))
-        (set! complaints (append (map (lambda (c) (cons x c)) collected) complaints))
+        (set! complaints (append (map (lambda (c) (cons x c)) collected) complaints)) (set! work 0)
         r))
     (set-state! (list '() '() '() #f '() 1)) (set! trusted '())
     (try #f (lambda ()
@@ -42,7 +42,7 @@
 (define (defined-names i)               ; those that stand for values
   (case (car i)
     ((value procedure) (list (second i))) ((believed) (list (second i))) ((values) (flatten (second i)))
-    ((record) (append (maker-of (cdr i)) (if (fourth i) (list (fourth i)) '()) (append-map cdr (fields-of (cdr i)))))
+    ((record) (append (list (car (maker-of (cdr i)))) (if (fourth i) (list (fourth i)) '()) (append-map cdr (fields-of (cdr i)))))
     (else '())))
 (define (defined-types i) (case (car i) ((type) (list (if (pair? (second i)) (car (second i)) (second i)))) ((record) (list (second i))) (else '())))
 (define (keep-old-type x p sc replaceable)     ; what was checked before relies on what x was then

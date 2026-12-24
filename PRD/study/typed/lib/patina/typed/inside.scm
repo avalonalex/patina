@@ -9,8 +9,10 @@
 ;;; But a question about one object may have been answered with what is known of that object.  If the same
 ;;; types come back with another one, the question is asked once more for a value of which nothing is known.
 (define asked '())
+(define give-up #f)                     ; says no to the question that was asked first
 (define nesting-limit 60)               ; a type like (define-type (T A) (U Null (Pairof A (T (Listof A))))) is another type at each step
 (define (sub a b sc s o)
+  (work!)
   (cond ((or (eq? b 'any) (none? a) (equal? a b)) s)
         ((and (open? a s) (open? b s)) (bound a b #f sc s))
         ((open? b s) (bound b a #t sc s))
@@ -32,11 +34,15 @@
 (define (once a b o s ask)
   (define (same-types? q) (and (equal? a (first q)) (equal? b (second q))))
   (cond ((member (list a b o) asked) s)
-        ((> (length asked) nesting-limit) #f)
+        ((null? asked)
+         (call-with-current-continuation (lambda (k) (set! give-up (lambda () (set! asked '()) (k #f))) (ask-once a b o ask))))
+        ((> (length asked) nesting-limit) (give-up))
         ((and o (any? same-types? asked)) (once a b #f s ask))
-        (else (let ((outer asked))
-                (set! asked (cons (list a b o) asked))
-                (let ((answer (ask o))) (set! asked outer) answer)))))
+        (else (ask-once a b o ask))))
+(define (ask-once a b o ask)
+  (let ((outer asked))
+    (set! asked (cons (list a b o) asked))
+    (let ((answer (ask o))) (set! asked outer) answer)))
 (define (sub-of-union a bs sc s o)
   (define (one-of bs) (and (pair? bs) (or (sub a (car bs) sc s o) (one-of (cdr bs)))))
   (or (one-of (filter (lambda (b) (not (open? b s))) bs))

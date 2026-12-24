@@ -51,7 +51,7 @@
           (let ((facts (map (lambda (d) (same-value (still (first rs) inside) (constant-result d))) (second l))))
             (make-result (result-type r) (conj (result-then r) (disj* (map first facts))) (conj (result-else r) (conj* (map second facts))) (result-object r) (result-after r)))))))
 (define (compare-rule op)
-  (rule-of 1 #f
+  (rule-of 2 #f
     (lambda (e rs sc want)
       (need (if (eq? op '=) number real) e rs sc)
       (let ((f (compare op (map result-object rs) (lambda (o) (fits? (type-of-object o sc) 'int))))) (answer f (opposite f))))))
