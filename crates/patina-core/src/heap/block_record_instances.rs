@@ -181,6 +181,15 @@ impl Heap {
         Some((record_type, fields))
     }
 
+    /// How many fields the record `tv` has, or `None` if `tv` is no record:
+    /// its type's count, read with no view of the fields, since a store asks
+    /// it of the record it is about to write.
+    #[inline]
+    pub(crate) fn record_len(&self, tv: TaggedValue) -> Option<usize> {
+        let (record_type, _) = self.record_start(tv)?;
+        Some(self.fields_counted_by(record_type))
+    }
+
     /// The slot of field `index` of the record `tv`, or `None` where `tv` is
     /// no record, or `Some(None)` where it has no such field.
     #[inline(always)]
@@ -268,6 +277,7 @@ mod tests {
                 assert_eq!(heap.record_type_len(record_type), Some(len));
                 let (read_type, fields) = heap.get_record(record).unwrap();
                 assert_eq!((read_type, fields.len()), (record_type, len));
+                assert_eq!(heap.record_len(record), Some(len));
                 assert!(fields.iter().eq((0..len).map(fixnum)));
                 assert_eq!(heap.record_ref(record, len), None);
                 for i in 0..len {
@@ -328,6 +338,7 @@ mod tests {
         for other in others {
             assert!(!heap.is_record(other) && heap.record_type_of(other).is_none());
             assert!(heap.get_record(other).is_none() && heap.record_ref(other, 0).is_none());
+            assert_eq!(heap.record_len(other), None);
             assert!(heap.write_record_field(other, 0, fixnum(1)).is_err());
             assert_ne!(heap.type_name(other), "record");
         }
