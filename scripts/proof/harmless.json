@@ -104,7 +104,11 @@
   ["add-quotient!", "(implicit A)", "A", 4],
   ["add-quotient!", "(implicit r)", "r", 2],
   ["add-quotient!", "(implicit P)", "P"],
-  ["over", "(fvar-info (car vs))", "(car vs)"]]},
+  ["over", "(fvar-info (car vs))", "(car vs)"],
+  ["infer-anew", "(const-name t)", "t", 2],
+  ["infer-anew", "(const-name t)", "t", 3],
+  ["infer-anew", "(binder-name t)", "t"],
+  ["infer-anew", "(binder-name t)", "t", 3]]},
 {"why": "A number that only tells one variable from another, or a height that nobody asks for: only definitions are unfolded, so only theirs is read.",
  "mistakes": [
   ["next-id", "0", "1"],
@@ -186,7 +190,9 @@
   ["with-pending", "(append (map (lambda (d) (cons (declaration-name d) d)) ds) (environment-pending env))", "(append (environment-pending env) (map (lambda (d) (cons (declaration-name d) d)) ds))"]]},
 {"why": "A check where none is asked for, of a term that has been checked before.  It costs time and passes.",
  "mistakes": [
-  ["infer", "check?", "#t"]]},
+  ["infer", "check?", "#t"],
+  ["infer-anew", "check?", "#t"],
+  ["infer-anew", "check?", "#t", 2]]},
 {"why": "The terms that are computed have a type, so this holds already: the number of arguments, and which type a proof belongs to.  For a term without a type the comparison of types that follows decides, or the check of the whole constructor before it.",
  "mistakes": [
   ["nullary-constructor", "(eq? (const-name head) (recursor-inductive r))", "#t"],

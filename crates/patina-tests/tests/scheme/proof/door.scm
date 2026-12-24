@@ -246,6 +246,8 @@
               `(let ((,y Nat (Pair ,x ,x))) ,(loop (+ i 1) y)))))))
 (define big `(def big () (forall ((x Nat)) ((@ Eq 1) Nat x x)) ,(doubling (lambda (x) `((@ Eq.refl 1) Nat ,x)))))
 (set-step-limit! 20000)
+(test-equal "a term that doubles 60 times" 'accepted
+  (outcome (declare! (start) `(def small () (-> Nat Nat) ,(doubling (lambda (x) x))))))
 (test-equal "a type that doubles 60 times" (list gave-up #f)
   (let ((env (start)))
     (list (outcome (declare! env big)) (environment-ref env 'big))))

@@ -499,8 +499,15 @@
 ;;; With check? the term is not trusted and every part is checked.  Without it
 ;;; the term is known to have a type, and the shortest way to it is taken.
 
+;; Terms that have been checked, each with its type: the values of `let`.  A value takes
+;; the place of a variable, so one object can stand in many places.
+(define checked #f)                     ; a table, once there is something in it
 (define (infer env t check?)
   (step!)
+  (or (and check? checked (hash-table-ref/default checked t #f))
+      (infer-anew env t check?)))
+
+(define (infer-anew env t check?)
   (case (term-kind t)
     ((fvar) (fvar-type t))
     ((sort) (mk-sort (level-succ (sort-level t))))
@@ -524,8 +531,10 @@
        (mk-sort (level-imax l1 l2))))
     ((let)
      (if check?
-         (begin (infer-sort env (let-type t) #t)
-                (check env (let-value t) (let-type t))))
+         (let ((value (let-value t)))
+           (infer-sort env (let-type t) #t)
+           (if (not checked) (set! checked (make-hash-table eq?)))
+           (hash-table-set! checked value (check env value (let-type t)))))
      (infer env (instantiate (let-body t) (let-value t)) check?))
     (else (refuse "loose bound variable" t))))
 
@@ -545,9 +554,11 @@
   (let ((s (whnf env (infer env t check?))))
     (if (sort? s) (sort-level s) (refuse "not a type" t s))))
 
+;; The type of t, which must be equal to this one.
 (define (check env t type)
   (let ((found (infer env t #t)))
-    (if (not (def-eq? env found type))
+    (if (def-eq? env found type)
+        found
         (refuse "type mismatch:" t "has type" found "but is expected to have type" type))))
 
 ;; Is this type a proposition?  Something that is no type at all is an error,
@@ -1054,6 +1065,7 @@
   (lambda args
     (set! steps-left step-limit)
     (set! looks 0)
+    (set! checked #f)
     (vector-fill! failed '())
     (apply f args)))
 ;; An index says how many binders to go outwards.

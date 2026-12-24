@@ -231,6 +231,23 @@
 (define (equal-within steps a b) (within steps (def-eq? numbers (core->term a) (core->term b))))
 
 (test-equal "the factor is computed before the cube of it" #t (equal-within 2000 '(cube (+ 10 10)) '(cube 20)))
+(test-equal "two hundred lines, and each uses the one before it twice" '(-> Nat Nat)
+  (let ((x (lambda (i) (string->symbol (string-append "x" (number->string i))))))
+    (within 5000 (term->core
+      (infer numbers (core->term
+        `(fun ((x0 Nat))
+           ,(let loop ((i 0))
+              (if (= i 200) (x i) `(let ((,(x (+ i 1)) Nat (g ,(x i) ,(x i)))) ,(loop (+ i 1))))))))))))
+;; The same with the three lines before it.  A memory that is searched from its end finds the last one
+;; at once and these not so soon.
+(test-equal "a hundred lines, and each uses the three before it" '(-> Nat Nat)
+  (let ((x (lambda (i) (string->symbol (string-append "x" (number->string (max i 0)))))))
+    (within 5000 (term->core
+      (infer numbers (core->term
+        `(fun ((x0 Nat))
+           ,(let loop ((i 0))
+              (if (= i 100) (x i)
+                  `(let ((,(x (+ i 1)) Nat (g ,(x (- i 2)) (g ,(x (- i 1)) ,(x i))))) ,(loop (+ i 1))))))))))))
 ;; Three hundred variables, each of a type that is the first of them.  To open them all at once is
 ;; no good idea: then each type has to look for that one behind all the others.
 (test-equal "three hundred binders" '(Type #t)

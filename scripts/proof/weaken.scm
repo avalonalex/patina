@@ -88,7 +88,8 @@
       "(l2 (infer-sort env (instantiate (binder-body t) x) #f))"))
     (not-a-type-is-fine ("(refuse \"not a type\" t s)" "level-zero"))
     (type-of-types-stays ("((sort) (mk-sort (level-succ (sort-level t))))" "((sort) t)"))
-    (let-value-not-checked ("(check env (let-value t) (let-type t))" "#t"))
+    (let-value-not-checked ("(check env value (let-type t))" "(infer env value #f)"))
+    (let-value-of-another-type ("(check env value (let-type t))" "(infer env value #t)"))
     (let-type-not-checked ("(infer-sort env (let-type t) #t)" "#t"))
     (let-body-not-checked
      ("(infer env (instantiate (let-body t) (let-value t)) check?)"
@@ -96,6 +97,11 @@
     (let-value-lost-in-typing
      ("(infer env (instantiate (let-body t) (let-value t)) check?)"
       "(infer env (instantiate (let-body t) (fresh-fvar (let-name t) (let-type t))) check?)"))
+    (let-value-has-the-written-type
+     ("(hash-table-set! checked value (check env value (let-type t)))"
+      "(begin (check env value (let-type t)) (hash-table-set! checked value (let-type t)))"))
+    (let-value-not-remembered ("(hash-table-set! checked value (check" "(begin (check"))
+    (checked-in-another-question ("(set! checked #f)" "#t"))
     (levels-not-counted
      ("(if (not (= (size (const-levels t)) (size (declaration-params d))))" "(if #f"))
     (type-keeps-its-levels
