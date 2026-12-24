@@ -2538,7 +2538,18 @@ kernel believes, because of the cast in the table above. There the program does 
 checker in Python, which must refuse the thing by the rule of the first kernel and accept it by the rule of the second.
 
 Would it notice a mistake? [`mutate.py`](../scripts/proof/mutate.py) `--second` plants them in `compute.scm`, as it does
-in the first kernel. @@MUTANTS@@
+in the first kernel, and asks the tests and then a thousand random questions of each kind. The first time it made 1,574
+mistakes, and 182 of them went unnoticed. Most did no harm, but some did. With one of them you could prove `x = y` for
+any two numbers, if only you said it inside of a function. While the kernel checked the body, x and y both had the same
+value, namely their type. With another, `fst x` was the same as `fst y`, because the short form of a call had lost its
+first argument. With a third, sixty small functions that each call the last one twice kept the kernel busy for ever.
+
+The kernel had none of these mistakes, but if it had, nobody would have told us. The tests were written for the first
+kernel, and there the same slip, the type in the place of the variable, makes more than a hundred of them fail. A second
+kernel can go wrong in ways of its own. Random questions did not help with this one, for they are well-typed terms, and
+the mistake lets in what is not. So the tests got more rows. Now @@LEFT@@ of @@ALL@@ mistakes are left, and
+[`harmless.json`](../scripts/proof/second/harmless.json) says why each does no harm. The random questions have their use
+as well: @@RANDOM@@ mistakes were noticed by nothing else.
 
 What the two share is not tested by this: how levels are compared, how recursors are made, and what is checked at the
 door. The checker in Python shares nothing with either, and there is Lean's own kernel ([chapter
