@@ -151,8 +151,9 @@ and the allocation path needs zero changes.
 `RefCell<Heap>` until stage 5e (`heap/mod.rs`; an alias of
 `Rc<RefCell<Heap>>` until 5a.0.6, #1053). One heap instance is shared by
 the parser, macro expander, environments, and both backends. Primitives take
-short-lived `borrow()`/`borrow_mut()` guards constantly — any GC entry point
-must hold no outstanding borrow.
+short-lived `borrow()` guards constantly, for a read, a store and an
+allocation alike since 5e.2 (#1057) — any GC entry point must hold no
+outstanding borrow, since a collection takes `borrow_mut()`.
 
 ### 3.2 Value encoding
 
@@ -976,9 +977,11 @@ Notes:
   accessor lends an object's words as a plain slice, which a store through
   the shared heap would write under its reader: the deprecated
   `Cx::vector_slice`, `Cx::get_string_chars` and `Cx::get_values`, which
-  did, went with the last of the exclusive stores. A context's methods and
-  a namespace's step borrow the heap shared too. The heap is still behind
-  its `RefCell`, which goes once every crate borrows it shared.
+  did, went with the last of the exclusive stores. A context's methods, a
+  namespace's step and the machines borrow the heap shared too, and
+  `borrow_mut()` is left to a collection, the drain, a finished form's code
+  (`release_vm_code`) and the calls that set the heap up. The heap is still
+  behind its `RefCell`, which goes next.
 - Borrow discipline: `collect` needs `&mut Heap`, so the caller must hold the
   single `borrow_mut()` for the whole collection — which is exactly why safe
   points must be borrow-free (§7). But the environment walk

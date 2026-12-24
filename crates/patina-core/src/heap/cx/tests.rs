@@ -620,7 +620,7 @@ fn a_borrow_of_the_context_stands_beside_a_store_and_an_allocation() {
         assert_eq!(chars.to_utf8(), "λλλ");
         assert_eq!(values.to_vec(), [vector, string]);
         assert_eq!(&*name, "lent");
-        let defined = cx.environment_get(&namespace, "lent");
+        let defined = cx.lookup(&namespace, "lent");
         assert_eq!(defined, Some(made));
     });
 }

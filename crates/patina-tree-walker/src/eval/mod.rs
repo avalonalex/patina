@@ -177,7 +177,7 @@ impl Evaluator {
         // flag the safe point reads.
         let gc = patina_core::GcController::new(mode);
         patina_core::GcController::note_backend("tree-walker");
-        heap.borrow_mut().set_gc_threshold(gc.current_threshold());
+        heap.borrow().set_gc_threshold(gc.current_threshold());
         let mutator = Pin::clone(heap.borrow().mutator());
         let instance = Rc::clone(heap.borrow().instance());
 

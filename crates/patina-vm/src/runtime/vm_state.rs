@@ -563,7 +563,7 @@ impl VmState {
         // flag the safe point reads.
         let gc = GcController::new(mode);
         GcController::note_backend("vm");
-        heap.borrow_mut().set_gc_threshold(gc.current_threshold());
+        heap.borrow().set_gc_threshold(gc.current_threshold());
         let mutator = Pin::clone(heap.borrow().mutator());
         let instance = Rc::clone(heap.borrow().instance());
         let assert_no_gc = AssertNoGcCount::of(&heap);
@@ -943,7 +943,7 @@ impl VmState {
         for (index, name, qualified_name, arity) in prims {
             let proc =
                 Procedure::primitive(name, arity, Rc::from(qualified_name.as_str()), Some(index));
-            let tv = self.heap.borrow_mut().alloc_procedure(proc);
+            let tv = self.heap.borrow().alloc_procedure(proc);
             NamespaceView::of(&self.globals).define(&self.heap, name, tv);
         }
     }
@@ -994,7 +994,7 @@ impl VmState {
         // collector and the heap's closure accessors (5c.4, #1055).
         let num_free = code.num_free;
         let (desc, body) = {
-            let heap = self.heap.borrow_mut();
+            let heap = self.heap.borrow();
             let desc = heap.alloc_vm_code(
                 Box::new(code),
                 constants.into_boxed_slice(),
@@ -1473,8 +1473,7 @@ impl VmState {
             .frames()
             .nth(frame_from_top)
             .expect("the reading frame is on the stack");
-        // The heap may be borrowed mutably here: a rest list's allocation
-        // reads its arguments (`call_closure_from_regs`).
+        // Asked for, not taken: a panic of its own would hide this one.
         let id = (self.heap.try_borrow().ok())
             .and_then(|heap| CodeRef::of(&heap, frame.desc).map(|code| code.id));
         panic!(
@@ -1496,7 +1495,7 @@ impl VmState {
     pub(super) fn capture_full(&mut self, deliver_reg: Reg) -> TaggedValue {
         let stack_reserve_open = self.stack_reserve_open();
         let head = self.execution.capture_full(
-            &mut self.heap.borrow_mut(),
+            &self.heap.borrow(),
             deliver_reg,
             stack_reserve_open,
         );
@@ -1542,7 +1541,7 @@ impl VmState {
         let (stack, base) = frames.words(&self.execution);
         let ids = self.reentry.iter().map(|&id| count_word(id as usize));
         let at = HEAD_WORDS + ids.len();
-        self.heap.borrow_mut().alloc_vm_continuation(
+        self.heap.borrow().alloc_vm_continuation(
             head.words(ids.len(), base),
             ids,
             stack,
@@ -1563,7 +1562,7 @@ impl VmState {
         frames: CaptureFrames<'_>,
     ) -> TaggedValue {
         let (stack, base) = frames.words(&self.execution);
-        self.heap.borrow_mut().alloc_vm_delimited_continuation(
+        self.heap.borrow().alloc_vm_delimited_continuation(
             head.words(base),
             stack,
             |heap, payload| {
@@ -2662,7 +2661,7 @@ fn route_error(state: &mut VmState, e: VmError, exit_depth: Depth) -> Result<(),
         let irritants = super::control::exception_irritants(&e);
         let exception = state
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_exception(kind, message, irritants);
         // The raise pushes `raise_step_stub` and the loop drives
         // it. Register 0 as the destination is a placeholder: this
@@ -3090,7 +3089,7 @@ fn dispatch_one_instruction(
             match target {
                 Some((cell, old)) => {
                     mark_if_shadowing_primitive_value(state, old, val);
-                    LinkTable::assign(&state.heap.borrow_mut(), cell, val);
+                    LinkTable::assign(&state.heap.borrow(), cell, val);
                 }
                 None => store_global_cold(state, cur.links(), link, val)?,
             }
@@ -3147,7 +3146,7 @@ fn dispatch_one_instruction(
             let closure_val = unsafe {
                 state
                     .heap
-                    .borrow_mut()
+                    .borrow()
                     .alloc_vm_closure_unchecked(child, free_vars.len(), |i| {
                         state.reg_at(base, free_vars[i])
                     })
@@ -3453,7 +3452,7 @@ fn dispatch_one_instruction(
                 // is raised in the same dynamic environment as the handler."
                 // That environment is the one standing right here — the entry
                 // this raise popped has deliberately not been put back.
-                let secondary = state.heap.borrow_mut().alloc_exception(
+                let secondary = state.heap.borrow().alloc_exception(
                     patina_core::ExceptionKind::Error,
                     "exception handler returned from non-continuable exception".to_string(),
                     vec![exception],
@@ -3735,7 +3734,7 @@ fn dispatch_one_instruction(
         } => {
             let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
             inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
-                Some(state.heap.borrow_mut().alloc_pair(x, y))
+                Some(state.heap.borrow().alloc_pair(x, y))
             });
         }
 
@@ -4018,7 +4017,7 @@ fn dispatch_one_instruction(
                             // end stores nothing and falls back.
                             let stored = state
                                 .heap
-                                .borrow_mut()
+                                .borrow()
                                 .try_store(patina_core::MachineVectorElem(vec, i), x);
                             stored.then_some(TaggedValue::UNSPECIFIED)
                         })
@@ -4029,7 +4028,7 @@ fn dispatch_one_instruction(
 
         Instruction::AllocCell { dst, src } => {
             let val = state.reg_at(base, src);
-            let cell = state.heap.borrow_mut().alloc_mutable_cell(val);
+            let cell = state.heap.borrow().alloc_mutable_cell(val);
             state.execution.set_top(base, dst, cell);
         }
 
@@ -4060,7 +4059,7 @@ fn dispatch_one_instruction(
             // Through the funnel (#708), which checks the holder.
             let stored = state
                 .heap
-                .borrow_mut()
+                .borrow()
                 .try_store(patina_core::CellValue(cell), val);
             if !stored {
                 return Err(VmError::Runtime {
@@ -4392,7 +4391,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 vec![Instruction::Return { val: 2 }],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(b, &[]);
+            let closure = state.heap.borrow().alloc_vm_closure(b, &[]);
             let a = state.load(code(
                 "unwritten-control-a",
                 3,
@@ -4436,7 +4435,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 ],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(c, &[]);
+            let closure = state.heap.borrow().alloc_vm_closure(c, &[]);
             let c = state.code_ref(c).expect("the control's code is loaded");
             let base = state.execution.push_frame(c, closure, 0).unwrap();
             state.execution.init_arg(base, 0, closure);

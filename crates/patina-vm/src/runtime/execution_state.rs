@@ -154,7 +154,7 @@ impl HandlerStack {
 
     /// The stack as an extent: the one made last if the stack has not
     /// changed since, or a new one made in `heap` and kept.
-    fn extent(&mut self, heap: &mut Heap) -> Extent<ExceptionHandler> {
+    fn extent(&mut self, heap: &Heap) -> Extent<ExceptionHandler> {
         if let Some(extent) = self.extent {
             debug_assert!(
                 extent.iter(heap).eq(self.live.iter().copied()),
@@ -1151,7 +1151,7 @@ impl ExecutionState {
     /// `dynamic-wind` call pushes (#944): a vector made in `heap`, or the
     /// empty extent where no handler is installed, as most calls run, or the
     /// one made last while the stack has not changed ([`HandlerStack`]).
-    pub(super) fn capture_handlers(&mut self, heap: &mut Heap) -> Extent<ExceptionHandler> {
+    pub(super) fn capture_handlers(&mut self, heap: &Heap) -> Extent<ExceptionHandler> {
         self.exception_handlers.extent(heap)
     }
 
@@ -1161,7 +1161,7 @@ impl ExecutionState {
     /// slice made in `heap` (or the empty extent, for an empty one).
     pub(super) fn capture_handler_range(
         &mut self,
-        heap: &mut Heap,
+        heap: &Heap,
         range: Range<usize>,
     ) -> Extent<ExceptionHandler> {
         if range.start == 0 && range.end == self.exception_handlers.len() {
@@ -1184,7 +1184,7 @@ impl ExecutionState {
     /// since it was added.
     pub(super) fn capture_full(
         &mut self,
-        heap: &mut Heap,
+        heap: &Heap,
         deliver_reg: u16,
         stack_reserve_open: bool,
     ) -> VmContinuation {

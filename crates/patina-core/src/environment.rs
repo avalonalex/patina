@@ -1149,16 +1149,16 @@ fn fresh_env_id() -> u64 {
 /// Each read or write of a namespace's binding takes `heap: &HeapCell`,
 /// the first parameter after the receiver, and borrows it at the
 /// **namespace step**, where a hit is read and where a binding is written:
-/// shared for both since 5e.2 (#1057). The borrow covers the binding's record, which is the word in
-/// a namespace's slot or scoped entry, and the cell it names
-/// (`binding_record.rs`), with a debug check that `heap` is this
-/// environment's. A caller that holds the heap exclusively across a
+/// shared for both since 5e.2 (#1057). The borrow covers the binding's
+/// record, which is the word in a namespace's slot or scoped entry, and the
+/// cell it names (`binding_record.rs`), with a debug check that `heap` is
+/// this environment's. A caller that holds the heap exclusively across a
 /// namespace access panics, in every build.
 ///
 /// A frame's own binding takes no borrow. A frame's import borrows the heap
-/// to read it and to write it, since it reads or writes a cell on the heap: the library's, or a declaration's free cell that a
-/// declaration view imports through `Cx::import_cell_in_frame`. Installing
-/// it takes none. The step is found by the environment's kind where a
+/// to read it and to write it, since it reads or writes a cell on the heap:
+/// the library's, or a declaration's free cell that a declaration view
+/// imports through `Cx::import_cell_in_frame`. Installing it takes none. The step is found by the environment's kind where a
 /// binding is hit, never by whether it has a parent, and a miss takes no
 /// borrow.
 ///

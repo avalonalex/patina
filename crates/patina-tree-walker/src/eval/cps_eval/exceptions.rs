@@ -47,7 +47,7 @@ impl<'a> CpsEvaluator<'a> {
 
         // If there are exception handlers, route through them
         if let Some(handler_entry) = exception_handlers.last().cloned() {
-            let exception_tagged = self.evaluator.heap.borrow_mut().alloc_exception(
+            let exception_tagged = self.evaluator.heap.borrow().alloc_exception(
                 exception_kind,
                 message,
                 vec![], // No irritants for runtime errors

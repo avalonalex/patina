@@ -203,7 +203,7 @@ impl<'a> CpsEvaluator<'a> {
             exception_handlers,
             prompt_stack,
         );
-        self.evaluator.heap.borrow_mut().alloc_continuation(k)
+        self.evaluator.heap.borrow().alloc_continuation(k)
     }
 
     /// Invoke a continuation with a value, returning the next trampoline step
@@ -293,7 +293,7 @@ impl<'a> CpsEvaluator<'a> {
                 // Use heap methods to check and extract Values type without full conversion
                 let heap = &self.evaluator.heap;
                 let consumer_args_tagged: Vec<TaggedValue> =
-                    if let Some(vals) = heap.borrow_mut().get_values_as_tagged(value) {
+                    if let Some(vals) = heap.borrow().get_values_as_tagged(value) {
                         vals
                     } else {
                         vec![value] // Not a Values type - use single value directly
@@ -376,7 +376,7 @@ impl<'a> CpsEvaluator<'a> {
                 // around the old one per link, which made a chain of a
                 // hundred thousand a hundred-thousand-deep continuation.
                 if heap.borrow().is_promise(value) {
-                    heap.borrow_mut().promise_update(promise, value);
+                    heap.borrow().promise_update(promise, value);
                     return self.force_promise_cps(
                         promise,
                         *original_cont,
@@ -398,7 +398,7 @@ impl<'a> CpsEvaluator<'a> {
                         patina_core::Value::from_tagged(value),
                     )
                 };
-                heap.borrow_mut()
+                heap.borrow()
                     .store(patina_core::MachinePromiseBox(box_of), forced);
 
                 // Continue with the forced value
@@ -567,7 +567,7 @@ impl<'a> CpsEvaluator<'a> {
                     // Create secondary exception directly as TaggedValue
                     let irritants: Vec<TaggedValue> = original_exception.into_iter().collect();
                     let secondary_exception_tagged =
-                        self.evaluator.heap.borrow_mut().alloc_exception(
+                        self.evaluator.heap.borrow().alloc_exception(
                             patina_core::ExceptionKind::Error,
                             "exception handler returned from non-continuable exception".to_string(),
                             irritants,

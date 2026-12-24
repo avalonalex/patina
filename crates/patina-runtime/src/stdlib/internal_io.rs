@@ -112,7 +112,7 @@ pub fn build_internal_io(
         "%error-port-converter",
     ];
     let parameters = heap
-        .borrow_mut()
+        .borrow()
         .standard_port_parameters(converters.map(converter));
     let names = [
         "current-input-port",
