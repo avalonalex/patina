@@ -2,7 +2,7 @@
 """Make every simple mistake in the kernel of (patina proof), one at a time, and list those that no
 test of the suite notices.
 
-    scripts/proof/mutate.py [PATINA] [--all] [--jobs=N] [--again=FILE] [--out=FILE]
+    scripts/proof/mutate.py [PATINA] [--all] [--second] [--jobs=N] [--again=FILE] [--out=FILE]
 
 Each condition is replaced by "yes" and by "no", each small number is raised by one, and each step
 that is done only for its effect is left out: some 700 mistakes, two minutes with six jobs.  --all
@@ -15,7 +15,12 @@ Most of what no test notices is harmless: a shortcut that saves time and changes
 of a variable, a second check of something that is checked already.  But somebody has to say so.
 harmless.json has what somebody has read, with the reason, and only the others are printed.  If there
 are any the exit status is 1: write a test, or read it and put it into that file.  --out writes them
-to a file as harmless.json wants them, and --again tries only those in such a file."""
+to a file as harmless.json wants them, and --again tries only those in such a file.
+
+--second makes them in the second kernel, in the part that is its own: second/compute.scm.  There a
+mistake is noticed if a test of the suite does not answer as it does on the second kernel as it is, or if
+compare_kernels.py finds a difference between it and the first in a few random questions.  What is
+harmless there is in second/harmless.json."""
 import collections, ctypes, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPOSITORY = os.path.dirname(os.path.dirname(HERE))
@@ -178,16 +183,33 @@ def watched(command, cwd, seconds=SECONDS, most=BYTES):
     return ('stopped' if stopped else p.returncode), text
 
 
-def notices(patina, lib, cwd):
-    """The test that notices what is wrong with this kernel, or None."""
+def failures(patina, lib, test, cwd):
+    """The rows of a test that fail on the kernel in lib, as a set.  If it does not get to its end, how it ended."""
+    for f in os.listdir(cwd):
+        if f.endswith('.log'): os.remove(os.path.join(cwd, f))
+    status, text = run(patina, lib, test, cwd)
+    if status != 0 or not re.search(r'(?m)^# of expected passes +[1-9]', text):
+        return {'%s: %s' % (status, text.strip()[-300:])}
+    number = re.search(r'(?m)^# of failures +(\d+)', text)
+    if not number: return set()
+    log, = [os.path.join(cwd, f) for f in os.listdir(cwd) if f.endswith('.log')]
+    with open(log, encoding='utf-8') as f:
+        rows = f.read().split('\nTest begin:')[1:]
+    found = {re.search(r'test-name: "?(.*?)"?\n', row).group(1)
+             for row in rows if re.search(r'(?m)^  result-kind: (?!pass)', row)}
+    # The log is only for the names: what it does not tell must not pass.
+    return found if len(found) == int(number.group(1)) else found | {'the log does not name every failure'}
+
+
+def notices(patina, lib, cwd, known=()):
+    """The test that notices what is wrong with this kernel, or None.  known: the rows (test, name) that
+    fail even if nothing is wrong."""
     for test in TESTS:
-        status, text = run(patina, lib, test, cwd)
-        if status != 0 or not re.search(r'(?m)^# of expected passes +[1-9]', text) or re.search(r'(?m)^# of failures', text):
-            return test
+        if failures(patina, lib, test, cwd) != {name for t, name in known if t == test}: return test
     return None
 
 
-def try_all(patina, kernels, jobs):
+def try_all(patina, kernels, jobs, notices=notices):
     """Which test notices each of these kernels, given as {name: text}."""
     waiting, verdict = queue.Queue(), {}
     for name in kernels:
@@ -215,9 +237,9 @@ def kernel():
         return f.read()
 
 
-def harmless():
+def harmless(file):
     """{place: reason} for what somebody has read."""
-    with open(os.path.join(HERE, 'harmless.json'), encoding='utf-8') as f:
+    with open(os.path.join(HERE, file), encoding='utf-8') as f:
         return {tuple(place): entry['why'] for entry in json.load(f) for place in entry['mistakes']}
 
 
@@ -227,28 +249,33 @@ def main(arguments):
     options = dict(a[2:].partition('=')[::2] for a in arguments if a.startswith('--'))
     patina = os.path.abspath(([a for a in arguments if not a.startswith('--')]
                               or [os.path.join(REPOSITORY, 'target', 'release', 'patina')])[0])
-    jobs, source = int(options.get('jobs', 6)), kernel()
+    jobs, source, notice, file = int(options.get('jobs', 6)), kernel(), notices, 'harmless.json'
     todo = mistakes(source, 'all' in options)
+    if 'second' in options:
+        import compare_kernels
+        source, own = compare_kernels.second_kernel()
+        todo = [m for m in mistakes(source, 'all' in options) if m.a in own]
+        notice, file = compare_kernels.notices, 'second/harmless.json'
     if 'again' in options:
         with open(options['again'], encoding='utf-8') as f:
             again = {tuple(place) for entry in json.load(f) for place in entry['mistakes']}
         todo = [m for m in todo if tuple(m.place) in again]
-    healthy = try_all(patina, {'as it is': source}, 1)['as it is']
+    healthy = try_all(patina, {'as it is': source}, 1, notice)['as it is']
     if healthy:
-        print('The kernel as it is does not pass %s.scm.' % healthy)
+        print('The kernel as it is does not pass this: %s.' % healthy)
         return 1
-    known = harmless()
-    verdict = try_all(patina, {tuple(m.place): source[:m.a] + m.new + source[m.b:] for m in todo}, jobs)
+    known = harmless(file)
+    verdict = try_all(patina, {tuple(m.place): source[:m.a] + m.new + source[m.b:] for m in todo}, jobs, notice)
     silent = [m for m in todo if verdict[tuple(m.place)] is None]
     new = [m for m in silent if tuple(m.place) not in known]
     for m in new:
         print('%4d  %-10s %s  ->  %s' % (source.count('\n', 0, m.a) + 1, m.why, m.place[1][:90], m.place[2][:60]))
     for m in todo:
         if verdict[tuple(m.place)] and tuple(m.place) in known:
-            print('noticed by %s.scm, though harmless.json has it: %s' % (verdict[tuple(m.place)], json.dumps(m.place)))
+            print('noticed by %s, though %s has it: %s' % (verdict[tuple(m.place)], file, json.dumps(m.place)))
     if 'all' in options and 'again' not in options:
         for place in set(known) - {tuple(m.place) for m in todo}:
-            print('no longer in the kernel, though harmless.json has it: %s' % json.dumps(place))
+            print('no longer in the kernel, though %s has it: %s' % (file, json.dumps(place)))
     print('%d mistakes; noticed first by: %s; by none: %d, of which nobody has read %d' % (len(todo), ', '.join(
         '%s %d' % (t, n) for t, n in collections.Counter(v for v in verdict.values() if v).most_common()),
         len(silent), len(new)))

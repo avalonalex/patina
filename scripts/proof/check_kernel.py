@@ -15,18 +15,12 @@ changes lib/patina/proof/kernel.scm; it takes about a minute.
 
 PATINA is target/release/patina if not given.  Not part of it: mutate.py, which makes every simple
 mistake by itself and takes longer, and ask_lean.py, which needs a Lean."""
-import os, re, shutil, subprocess, sys, tempfile
+import os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-import mutate, oracle
+import compare_kernels, mutate, oracle
+from compare_kernels import KNOWN
 
 PARADOXES = os.path.join(mutate.SUITE, 'paradox.scm')
-# Where the second kernel answers something else, and why that is right as well.
-KNOWN = {
-    ('check', 'Lean accepts it: a cast that still waits for its proof'),    # it knows that this is a function, as Lean does
-    ('door', 'a term that doubles 60 times'),                               # it sees that this is a small term
-    ('door', 'after giving up, each question is answered'),                 # so there is no giving up
-    ('questions', 'too few levels, or too many'),                           # it looks every constant up when it computes,
-    ('questions', 'a name that is not declared stays as it is')}            # and refuses what the first leaves alone
 
 
 def weakened(patina, name):
@@ -68,18 +62,7 @@ def second_kernel(patina, lib, jobs):
     """What the suite's tests of the kernel say about the second one in lib: a list of complaints."""
     def failed(test):
         with tempfile.TemporaryDirectory() as d:
-            status, text = mutate.run(patina, lib, test, d)
-            if status != 0 or not re.search(r'(?m)^# of expected passes +[1-9]', text):
-                return {(test, '%s: %s' % (status, text.strip()[-300:]))}
-            log, = [os.path.join(d, f) for f in os.listdir(d) if f.endswith('.log')]
-            with open(log, encoding='utf-8') as f:
-                rows = f.read().split('\nTest begin:')[1:]
-            found = {(test, re.search(r'test-name: "?(.*?)"?\n', row).group(1))
-                     for row in rows if re.search(r'(?m)^  result-kind: (?!pass)', row)}
-            # The log is only for the names: what it does not tell must not pass.
-            lost = re.search(r'(?m)^# of failures +(\d+)', text)
-            if int(lost.group(1) if lost else 0) != len(found): found.add((test, 'the log does not name every failure'))
-            return found
+            return {(test, name) for name in mutate.failures(patina, lib, test, d)}
     with ThreadPoolExecutor(jobs) as pool:
         found = set().union(*pool.map(failed, mutate.TESTS))
     return (['on the second kernel, %s.scm: %s' % row for row in sorted(found - KNOWN)]

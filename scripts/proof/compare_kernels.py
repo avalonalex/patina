@@ -19,15 +19,22 @@ declaration or an equation, the checker of oracle.py decides: it must refuse it,
 
 50,000 of each if not given, which takes some minutes.  check_kernel.py does it with a few.  PATINA is
 target/release/patina if not given.  The exit status is 1 if anything differed."""
-import os, shutil, subprocess, sys, tempfile
+import functools, os, shutil, subprocess, sys, tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import mutate, oracle
 
 SECOND = os.path.join(mutate.HERE, 'second')
+# Tests of the suite to which the second kernel answers something else, and why that is right as well.
+KNOWN = {
+    ('check', 'Lean accepts it: a cast that still waits for its proof'),    # it knows that this is a function, as Lean does
+    ('door', 'a term that doubles 60 times'),                               # it sees that this is a small term
+    ('door', 'after giving up, each question is answered'),                 # so there is no giving up
+    ('questions', 'too few levels, or too many'),                           # it looks every constant up when it computes,
+    ('questions', 'a name that is not declared stays as it is')}            # and refuses what the first leaves alone
 STEPS = 200000
 PIECE = 1000                            # questions in one process
-SECONDS, BYTES = 600, 2 << 30           # and what it may use
+SECONDS = 120                           # and how long it may take
 
 
 def assemble(directory):
@@ -35,6 +42,24 @@ def assemble(directory):
     lib = os.path.join(directory, 'second-lib')
     subprocess.run([sys.executable, os.path.join(SECOND, 'assemble.py'), lib], check=True)
     return lib
+
+
+def second_kernel():
+    """The text of the second kernel, and where in it the part stands that is its own."""
+    with tempfile.TemporaryDirectory() as d, open(os.path.join(SECOND, 'compute.scm'), encoding='utf-8') as f:
+        with open(os.path.join(assemble(d), mutate.KERNEL), encoding='utf-8') as g: text = g.read()
+        own = f.read()
+    at = text.index(own)
+    return text, range(at, at + len(own))
+
+
+def notices(patina, lib, cwd):
+    """What notices that something is wrong with the second kernel in lib, or None."""
+    test = mutate.notices(patina, lib, cwd, KNOWN)
+    if test: return test
+    with tempfile.TemporaryDirectory() as d:
+        if equations(patina, side_by_side(d, lib), 1, 1000, 1)[0]: return 'equations'
+    return 'changes' if changes(patina, lib, 1, 1000, 1)[0] else None
 
 
 def side_by_side(directory, second):
@@ -66,7 +91,7 @@ def equations(patina, both, seed, count, jobs):
 
         def ask(piece):
             status, text = mutate.watched([patina, '-I', both, os.path.join(SECOND, 'equations.scm'), good,
-                                           str(piece[0]), str(piece[1]), str(STEPS)], d, SECONDS, BYTES)
+                                           str(piece[0]), str(piece[1]), str(STEPS)], d, SECONDS)
             if status: return 'seed %d: %s\n%s' % (piece[0], status, text[:4000]), ()
             (numbers, more, *theorems), = oracle.read(text)
             for t in not_a_cast(corpus + more, theorems):
@@ -89,14 +114,27 @@ def gather(ask, todo, jobs):
     return [], sums
 
 
+@functools.lru_cache
+def material():
+    return *oracle.corpora(), oracle.ladder()
+
+
+def answers(patina, lib, cases):
+    """What the kernel in lib says to each declaration, as far as it gets."""
+    with tempfile.TemporaryDirectory() as d:
+        file = os.path.join(d, 'cases.scm')
+        with open(file, 'w', encoding='utf-8') as f:
+            f.writelines(oracle.write([env, *(x for _, x in ds)]) + '\n' for env, ds in cases)
+        _, text = mutate.watched([patina, '-I', lib, os.path.join(mutate.HERE, 'oracle.scm'), file], d, SECONDS)
+    lines = [line for line in text.splitlines() if line.startswith('(') and line.endswith(')')]
+    return iter(oracle.read('\n'.join(lines)))
+
+
 def changes(patina, second, seed, count, jobs):
     """Complaints, and what to say if there are none."""
-    (good, bad, paradox), theorems = oracle.corpora(), oracle.ladder()
-
     def ask(piece):
-        cases = list(oracle.Changes(piece[0], good, bad, paradox, theorems).cases(piece[1]))
-        first, other = [oracle.ask([[env, *(d for _, d in ds)] for env, ds in cases], lib)
-                        for lib in (mutate.LIB, second)]
+        cases = list(oracle.Changes(piece[0], *material()).cases(piece[1]))
+        first, other = answers(patina, mutate.LIB, cases), answers(patina, second, cases)
         counts, declared = Counter(), {}
         for env, ds in cases:
             if env == 'new': declared[env] = []

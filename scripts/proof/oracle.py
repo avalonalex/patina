@@ -561,12 +561,12 @@ def run_scheme(lib, *arguments):
     command = OPTIONS['--scheme'].split() + ['-I', lib, *arguments]
     return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode()
 
-def ask(cases, lib=None):
+def ask(cases):
     "What the kernel answers to these cases."
     with tempfile.NamedTemporaryFile('w', suffix='.scm') as f:
         f.writelines(write(case) + '\n' for case in cases)
         f.flush()
-        out = run_scheme(lib or OPTIONS['--lib'], os.path.join(HERE, 'oracle.scm'), f.name)
+        out = run_scheme(OPTIONS['--lib'], os.path.join(HERE, 'oracle.scm'), f.name)
     return iter(read(out[:out.rfind('\n') + 1]))
 
 def compare(cases):
