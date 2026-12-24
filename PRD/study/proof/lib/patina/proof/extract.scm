@@ -26,6 +26,9 @@
 (define (cons* a . rest)
   (if (null? rest) a (cons a (apply cons* rest))))
 
+;; The code needs these names for itself, so nothing else may be called so.
+(define needed '(define lambda let if quote not eq? = + - car cdr cons null? list list-ref))
+
 ;; A type, a family of types or a proof: nothing at run time depends on it.
 (define (no-value-type? env type)
   (let ((w (whnf env type)))
@@ -61,6 +64,7 @@
       (let ((d (environment-ref env name)))
         (if (not (and d (eq? (declaration-kind d) 'definition)))
             (error "not a definition, so there is nothing to run" name))
+        (if (memq name needed) (error "the code needs this name for itself" name))
         (let loop ((t (declaration-value d)) (flags (relevance env (declaration-type d)))
                    (names '()) (params '()))
           (cond ((null? flags)
@@ -80,7 +84,7 @@
     (define (new-name name used)
       (let ((name (if (eq? name '_) 'x name)))
         (let loop ((n name) (i 1))
-          (if (memq n used)
+          (if (or (memq n used) (memq n needed) (environment-ref env n))
               (loop (string->symbol (string-append (symbol->string name) (number->string i))) (+ i 1))
               n))))
 
@@ -144,7 +148,9 @@
              (value (compile major names)))
         (if (no-value-type? env (type-of-checked env major))
             (if (null? minors) #f         ; from false: never reached
-                (apply-values (minor-of-proof (car minors) names) rest names))
+                (let ((ctor (environment-ref env (car (inductive-constructors (declaration-data ind))))))
+                  (apply-values (from-proof (car minors) (constructor-nfields (declaration-data ctor)) names)
+                                rest names)))
             (let* ((loop (new-name 'loop (used names))) (x (if (symbol? value) value (new-name 'x (used names))))
                    (looped? #f)
                    (cases
@@ -179,11 +185,13 @@
                      (else (list 'let (list (list x value)) body)))
                rest names)))))
 
-    (define (minor-of-proof minor names)
-      (let loop ((t minor))
-        (if (lam? t) (loop (instantiate (binder-body t) (let ((v (fresh-fvar '_ (binder-type t))))
-                                                          (set! names (cons (cons (fvar-id v) #f) names)) v)))
-            (compile t names))))
+    ;; A value made from a proof, as in a cast.  The n parts of that proof are
+    ;; proofs too, or the kernel would not allow it, so nothing is passed for them.
+    (define (from-proof minor n names)
+      (if (= n 0)
+          (compile minor names)
+          (let ((v (fresh-fvar '_ (binder-type (whnf env (type-of-checked env minor))))))
+            (from-proof (beta minor v) (- n 1) (cons (cons (fvar-id v) #f) names)))))
     (define (beta f x) (if (lam? f) (instantiate (binder-body f) x) (mk-app f x)))
     (define (constructor-type ctor params head)
       (let loop ((t (instantiate-level-params (declaration-type ctor) (declaration-params ctor)

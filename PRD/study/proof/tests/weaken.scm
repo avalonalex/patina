@@ -48,11 +48,9 @@
     (K ("(and (recursor-k? r) (nullary-constructor env r major))" "#f"))
     (eta ("(and (lam? a) (not (lam? b))" "(and #f"))
     (level-laws ("(or (level-same? a b) (and (level<=? a b) (level<=? b a)))" "(level-same? a b)"))))
-;; Mistakes one could make while editing the kernel.  Three more change nothing,
-;; since another check catches the same thing: to compare two applications without
-;; asking whether one has more arguments, or two proofs without asking whether
-;; they prove one statement, or to let a constructor name the type of a parameter
-;; as it likes.
+;; Mistakes one could make while editing the kernel.  mutate.py makes all the simple
+;; ones, thousands; these are the ones that somebody thought of, or that a test had
+;; to be written for.
 (define mistakes
   '(
     ;; Levels.
@@ -61,6 +59,12 @@
     (constants-ignored ("(or (<= (car m) (car n))" "(or #t"))
     (parameters-never-zero ("(and (split (cdr ps) (cons (car ps) zeros))" "(and #t"))
     (less-is-equal ("(and (level<=? a b) (level<=? b a))" "(level<=? a b)"))
+    ;; Terms.
+    (value-of-a-let-overlooked
+     ("(flags-or (term-flags value) (term-flags body))" "(term-flags body)"))
+    (first-level-overlooked
+     ("(loop (cdr ls) (flags-or f (level-flags (car ls))))"
+      "(loop (cdr ls) (level-flags (car ls)))"))
     ;; Typing.
     (argument-not-checked
      ("(if check? (check env (car args) (instantiate* (binder-type type) vals)))" "#t"))
@@ -102,9 +106,12 @@
     (sorts-all-equal ("((sort) (level=? (sort-level a) (sort-level b)))" "((sort) #t)"))
     (levels-of-constants-ignored
      ("(and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))" "#t"))
+    (second-level-ignored
+     ("(and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))" "(level=? (car x) (car y))"))
     (constants-by-levels-only ("(and (eq? (const-name a) (const-name b))" "(and #t"))
     (variables-all-equal ("(if (eqv? (fvar-id a) (fvar-id b)) #t 'unknown)" "#t"))
     (functions-all-equal ("((fvar) (eqv? (fvar-id f) (fvar-id g)))" "((fvar) #t)"))
+    (proofs-of-anything-equal ("(if (def-eq? env type (infer env b #f)) 'yes 'no)" "'yes"))
     (binder-types-ignored ("(and (def-eq? env (binder-type a) (binder-type b))" "(and #t"))
     (arguments-ignored ("(else (and (def-eq? env (car x) (car y)) (loop (cdr x) (cdr y))))" "(else #t)"))
     (same-shape-is-the-same
@@ -118,6 +125,11 @@
     (theorem-of-anything ("(if (not (level=? l level-zero))" "(if #f"))
     (free-variable-in-value
      ("((fvar? t) (refuse \"free variable\" name (fvar-name t)))" "((fvar? t) t)"))
+    (proof-not-searched-for-variables
+     ("must be a proposition\" name type)))\n  (check-closed name params value)"
+      "must be a proposition\" name type)))"))
+    (steps-not-renewed
+     ("(lambda args (set! steps-left step-limit) (apply f args))" "(lambda args (apply f args))"))
     (levels-kept-as-given ("(mk-const name (list-copy levels))" "(mk-const name levels)"))
     (parameters-kept-as-given
      ("(add-definition! env name (list-copy params) type value)"
@@ -128,16 +140,30 @@
     (data-from-one-of-two ("(and (null? (cdr cs))" "(and #t"))
     (data-from-a-witness ("(or more? (not fits?) (mentions? s name))" "(or more? (mentions? s name))"))
     (data-from-itself ("(or more? (not fits?) (mentions? s name))" "(or more? (not fits?))"))
+    (data-in-spite-of-an-index ("(and (= nindices 0) (not more?))" "(not more?)"))
     (own-levels-not-compared
      ("(begins? level-same? (const-levels head) (const-levels self))" "#t"))
     (mention-in-a-parameter ("(not (mentions? (binder-type t) name))" "#t"))
+    (let-overlooked
+     ("((let) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))" "((let) #f)"))
+    (second-index-overlooked
+     ("(or (mentions? (car is) name) (any (cdr is)))" "(mentions? (car is) name)"))
     (constructor-named-twice ("(if (memq cname seen) (refuse \"already declared\" cname))" "#t"))
     (recursor-name-taken ("(if (environment-ref env (recursor-name name))" "(if #f"))
     (hypotheses-forgotten ("(pi-over (append fields hyps)" "(pi-over (append fields '())"))
     (hypotheses-first ("(apply-term minor (append fields hyps))" "(apply-term minor (append hyps fields))"))
     (rules-lent-out ("(copy-pairs (recursor-rules r))" "(recursor-rules r)"))
+    (constructors-lent-out ("(list-copy (inductive-constructors i))" "(inductive-constructors i)"))
+    (type-keeps-the-list-it-got
+     ("(add-inductive! env name (list-copy params) nparams type"
+      "(add-inductive! env name params nparams type"))
+    (type-not-checked
+     ("(define (add-inductive! env name params nparams type constructors)\n  (check-header env name params type)"
+      "(define (add-inductive! env name params nparams type constructors)"))
     (K-not-checked ("(and (def-eq? env (infer env c #f) type) c)" "c"))
     (K-for-data ("(k? (and (level=? level level-zero) (= 1 (length cs))" "(k? (and (= 1 (length cs))"))
+    (K-only-at-first-sight
+     ("(type (whnf env (infer env major #f)))" "(type (infer env major #f))"))
     (rule-keeps-its-levels
      ("(instantiate-level-params (cdr rule) (declaration-params d)"
       "((lambda (rule params levels) rule) (cdr rule) (declaration-params d)"))
@@ -149,7 +175,12 @@
      ("(and (const? c) (eq? (const-name c) 'Quot.mk) (= 3 (length (term-args q)))"
       "(and (= 3 (length (term-args q)))"))
     (lift-gives-the-relation ("(cons (list-ref (term-args q) 2)" "(cons (list-ref (term-args q) 1)"))
-    (arguments-after-lift-lost ("(list-tail args (+ position 1))" "'()"))))
+    (arguments-after-lift-lost ("(list-tail args (+ position 1))" "'()"))
+    (lift-only-at-first-sight
+     ("(q (whnf env (list-ref args position)))" "(q (list-ref args position))"))
+    (equality-of-data
+     ("(def-eq? env (declaration-type d)\n                         (pi-over (list A a b) (mk-sort level-zero)))"
+      "#t"))))
 
 (define (read-text file)
   (call-with-input-file file

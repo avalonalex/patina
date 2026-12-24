@@ -70,10 +70,12 @@
   (set! postponed (cadr m))
   (set! deferred (caddr m)))
 
-;; Run thunk; if it answers #f or signals an error, put everything back.
+;; Run thunk; if it answers #f or signals an error, put everything back.  That
+;; the kernel gave up is not a no, so that error is handed on.
+(define (gave-up? e) (string=? (error-object-message e) "(kernel) gave up; steps allowed:"))
 (define (attempt thunk)
   (let* ((m (mark))
-         (r (guard (e ((error-object? e) #f)) (thunk))))
+         (r (guard (e ((and (error-object? e) (not (gave-up? e))) #f)) (thunk))))
     (if (not r) (undo! m))
     r))
 
@@ -349,12 +351,21 @@
 ;;;; Elaboration
 
 ;; what: the name of a constant, which `name` then stands for, when read and
-;; when printed; or a procedure from the whole form to what it means.
+;; when printed, even where a variable has the constant's name; or a procedure
+;; from the whole form to what it means.
 (define notations '())
 (define (notation! name what) (set! notations (cons (cons name what) notations)))
 (define (expand-notation n x)
-  (if (procedure? (cdr n)) ((cdr n) x)
-      (if (pair? x) (cons (cdr n) (cdr x)) (cdr n))))
+  (let ((what (cdr n)))
+    (if (procedure? what) (what x)
+        (let ((c (or (constant-term what) (proof-error "unknown name" what))))
+          (if (pair? x) (cons c (cdr x)) c)))))
+;; A declaration must not take a name that already means something else: nobody
+;; could ever mention what was declared.
+(define words
+  '(Prop Type Sort @ _ : -> → forall ∀ fun λ exists ∃ let the have by match implicit))
+(define (free-name x)
+  (if (or (memq x words) (assq x notations)) (proof-error "this name means something else" x) x))
 (define (notation-for constant)
   (let loop ((ns (reverse notations)))
     (cond ((null? ns) #f) ((eq? (cdar ns) constant) (caar ns)) (else (loop (cdr ns))))))
@@ -529,7 +540,7 @@
           (if (symbol? b)
               (loop (cdr bs) (cons (list b) acc))
               (let* ((implicit? (eq? (car b) 'implicit)) (b (if implicit? (cdr b) b)))
-                (if (= 1 (length b))
+                (if (and (= 1 (length b)) (not implicit?))
                     (loop (cdr bs) (cons b acc))
                     (let-values (((names type) (split-colon b)))
                       (loop (cdr bs)
@@ -541,8 +552,9 @@
 (define (split-colon b)
   (let loop ((b b) (names '()))
     (cond ((null? b) (proof-error "binder without a type" (reverse names)))
-          ((eq? (car b) ':) (values (reverse names) (cadr (parts b 2))))
-          (else (loop (cdr b) (cons (car b) names))))))
+          ((not (eq? (car b) ':)) (loop (cdr b) (cons (car b) names)))
+          ((null? names) (proof-error "binder without a name" b))
+          (else (values (reverse names) (cadr (parts b 2)))))))
 (define (split-binders bs) (expand-binders bs))
 
 (define (elab-forall bs body context)
@@ -621,12 +633,22 @@
         (proof-error "not a member of an inductive type" (show-term t)
                      'of 'type (show-term type)))))
 
-;; A clause names a constructor in full, or by what follows the last dot.
+;; A clause names a constructor in full, or without its type's name and the dot.
 (define (names? x cname)
   (or (eq? x cname)
-      (let* ((full (symbol->string cname)) (s (string-append "." (symbol->string x)))
-             (n (string-length full)) (m (string-length s)))
-        (and (> n m) (string=? s (substring full (- n m) n))))))
+      (let ((type (constructor-inductive (declaration-data (environment-ref (current-env) cname)))))
+        (string=? (symbol->string cname)
+                  (string-append (symbol->string type) "." (symbol->string x))))))
+;; ((succ zero) ...) would fit every number but 0, with a variable called zero.
+;; Who writes that means the constructor.
+(define (not-a-constructor name type)
+  (let* ((head (term-head (whnf-r type)))
+         (d (and (const? head) (environment-ref (current-env) (const-name head)))))
+    (if (and d (inductive-info? (declaration-data d)))
+        (for-each (lambda (c)
+                    (if (names? name c) (proof-error "only a variable can stand here, not a constructor" name)))
+                  (inductive-constructors (declaration-data d))))
+    name))
 (define (clause-name clause) (if (pair? (car clause)) (caar clause) (car clause)))
 (define (clause-for cname clauses)
   (let loop ((cs clauses))
@@ -708,7 +730,8 @@
             (let open ((mt (binder-type rt)) (i 0) (fields '()) (hyps '()) (ns (names (car cs))))
               (let ((mt (if (or (pi? mt) (>= i n)) mt (whnf-r mt))))
                 (if (and (pi? mt) (or (< i n) (hypothesis? mt motive)))
-                    (let ((x (fresh-fvar (if (pair? ns) (car ns) (binder-name mt))
+                    (let ((x (fresh-fvar (if (pair? ns) (not-a-constructor (car ns) (binder-type mt))
+                                             (binder-name mt))
                                          (head-beta (binder-type mt)))))
                       (open (instantiate (binder-body mt) x) (+ i 1)
                             (if (< i n) (cons x fields) fields)

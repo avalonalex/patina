@@ -14,8 +14,8 @@
    elaborate elaborate-type elaborate-in run-deferred! set-deferred-runner! finish
    local? elab elab-head eliminate inductive-type-of generalize same-head-unify visible?
    filter-context settle-levels! beta-apply without-unfolding
-   close-lam constant-term expand-binders notation! notation-for clause-for check-clauses names?
-   split-binders
+   close-lam constant-term expand-binders notation! notation-for free-name
+   clause-for check-clauses names? split-binders
    proof-error attempt parts
    ;; printing
    show-term show-type)

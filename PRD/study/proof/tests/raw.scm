@@ -33,14 +33,25 @@
 (try "free, in an axiom" (lambda () (add-axiom! env 'a '() false)))
 (try "free, in a definition's value" (lambda () (add-definition! env 'a '() nat free)))
 (try "free, in a theorem and its proof" (lambda () (add-theorem! env 'a '() false proof)))
+;; A proof of False that is nothing but a variable of that type.  Lean let in terms of
+;; this kind for a while (issue 14484), and everything could be proved.
+(let ((False (core->term '(forall ((p Prop)) p))))
+  (try "free, in a theorem's proof" (lambda () (add-theorem! env 'a '() False (fresh-fvar 'h False)))))
 (try "free, in a constructor"
      (lambda () (add-inductive! env 'T '() 0 (core->term 'Type)
                                 (list (cons 'T.mk (arrow false (core->term 'T)))))))
 (try "an unknown level, in a constructor"
      (lambda () (add-inductive! env 'T '() 0 (core->term '(Type 7))
                                 (list (cons 'T.mk (core->term '(-> (Sort u) T)))))))
+(try "minus one parameters" (lambda () (add-inductive! env 'T '() -1 (core->term 'Type) '())))
+(try "half a parameter" (lambda () (add-inductive! env 'T '() 1/2 (core->term 'Type) '())))
 (display (length (environment-declarations env)))
 (display " declarations: Nat, its constructors and its recursor") (newline)
+;; The name of a binder is for people only, so the kernel must not stumble over one.
+(let ((U (mk-const 'U '())))
+  (add-inductive! env 'U '() 0 (core->term 'Type) (list (cons 'U.mk (mk-pi 5 U U 'explicit)))))
+(display "a binder called 5 is no reason to refuse: ")
+(display (map declaration-name (list-tail (environment-declarations env) 4))) (newline)
 ;; type-of-checked is for terms that are known to be good, so it answers here.  It must
 ;; not answer for a loose variable, which has no type at all.
 (try "type-of-checked, on a loose variable" (lambda () (type-of-checked env (mk-bvar 0))))

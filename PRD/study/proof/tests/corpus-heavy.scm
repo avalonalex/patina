@@ -14,7 +14,7 @@
         (ih (fun ((a Nat) (b Nat)) (k b (Nat.add a b))))) n)))
 (def fib () (-> Nat Nat) (fun ((n Nat)) (fib2 n (fun ((a Nat) (b Nat)) a))))
 (theorem fib-12 () ((@ Eq 1) Nat (fib 12) 144) ((@ Eq.refl 1) Nat 144))
-;; Church numerals: 2^9 as an iterated function, then turned into a nat.
+;; Church numerals: 2^9 as an iterated function, then turned into a number.
 (def church () (Type 1) (forall ((A Type)) (-> (-> A A) A A)))
 (def c2 () church (fun ((A Type) (f (-> A A)) (x A)) (f (f x))))
 (def cmul () (-> church church church)

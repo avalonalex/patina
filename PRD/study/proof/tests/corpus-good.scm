@@ -405,3 +405,39 @@
                     twice-itself (-> A A) (Same-is A))))
 (theorem spin-closed () (forall ((x Same)) ((@ Eq 0) Same (twice-itself omega) x))
   (fun ((x Same)) ((@ Eq.refl 0) Same x)))
+;;;; Each of these notices a mistake in the kernel that nothing above notices
+;; Two levels that are the same, though they do not look it.
+(def lv7 (u) (-> (Sort (max u (succ u))) (Sort (succ u))) (fun ((A (Sort (max u (succ u))))) A))
+(def lv8 (u v) (-> (Sort (max (max u (succ v)) (imax 2 v))) (Sort (max u (succ v))))
+  (fun ((A (Sort (max (max u (succ v)) (imax 2 v))))) A))
+;; A variable beside a constant that has a level.
+(def zero-at (u) Nat 0)
+(theorem zero-at-u (u) (forall ((P (-> Nat Prop))) (-> (P (@ zero-at u)) (P 0)))
+  (fun ((P (-> Nat Prop)) (h (P (@ zero-at u)))) h))
+;; punit is a proposition at level 0, but at level 1 it has a value to be computed.
+(def unit-1 () (@ punit 1) (@ punit.unit 1))
+(theorem unit-1-computes () ((@ Eq 1) Nat ((@ punit.rec 1 1) (fun ((x (@ punit 1))) Nat) 3 unit-1) 3)
+  ((@ Eq.refl 1) Nat 3))
+;; A lift that still waits for its last argument.
+(theorem lift-waits ()
+  ((@ Eq 1) (-> z2 bool)
+    ((@ Quot.lift 1 1) Nat same-parity bool parity (fun ((a Nat) (b Nat) (h (same-parity a b))) h))
+    (fun ((q z2)) (z2-parity q)))
+  ((@ Eq.refl 1) (-> z2 bool) z2-parity))
+;; A let to the left of an arrow in a field.
+(inductive let-domain () 0 Type (ld.leaf let-domain)
+  (ld.node (-> (-> (let ((X Type Nat)) X) let-domain) let-domain)))
+
+;;;; Places where the kernel has to compute before it can see what it has
+(def Small () (Type 1) Type)
+(axiom Thing () Small)                                  ; is Thing a type?
+(axiom a-thing () Thing)
+(def Step () Type (-> Nat Nat))
+(theorem eta-hidden () (forall ((f Step)) ((@ Eq 1) Step f (fun ((x Nat)) (f x))))
+  (fun ((f Step)) ((@ Eq.refl 1) Step f)))              ; is f a function?
+(def Equal () (-> Nat Nat Prop) ((@ Eq 1) Nat))
+(theorem K-hidden () (forall ((h (Equal 0 0)))          ; is h a proof of an equation?
+                       ((@ Eq 1) Nat ((@ Eq.rec 1 1) Nat 0 (fun ((b Nat) (e ((@ Eq 1) Nat 0 b))) Nat) 3 0 h) 3))
+  (fun ((h (Equal 0 0))) ((@ Eq.refl 1) Nat 3)))
+(def class-of-3 () z2 ((@ Quot.mk 1) Nat same-parity 3))
+(theorem lift-hidden () ((@ Eq 1) bool (z2-parity class-of-3) tt) ((@ Eq.refl 1) bool tt))

@@ -6,7 +6,7 @@
   (export
    ;; levels
    level-zero level-succ level-max level-imax level-param
-   level? level-kind level-a level-b level-substitute
+   level? level-kind level-a level-b (rename door:level-substitute level-substitute)
    (rename door:level=? level=?) (rename door:level<=? level<=?)
    ;; terms
    mk-bvar mk-sort mk-app mk-lam mk-pi mk-let (rename door:mk-const mk-const)
@@ -26,13 +26,11 @@
    declaration? declaration-kind declaration-name
    (rename door:declaration-params declaration-params)
    declaration-type declaration-value declaration-height declaration-data
-   recursor-info? recursor-inductive recursor-nparams recursor-nmotives
-   recursor-nminors recursor-nindices (rename door:recursor-rules recursor-rules)
-   recursor-k? recursor-proofs?
+   recursor-info? recursor-inductive recursor-nparams recursor-nminors recursor-nindices
+   (rename door:recursor-rules recursor-rules) recursor-k? recursor-proofs?
    inductive-info? inductive-nparams inductive-nindices
    (rename door:inductive-constructors inductive-constructors) inductive-recursor
-   constructor-info? constructor-inductive constructor-index
-   constructor-nparams constructor-nfields
+   constructor-info? constructor-inductive constructor-nparams constructor-nfields
    (rename door:add-axiom! add-axiom!) (rename door:add-definition! add-definition!)
    (rename door:add-theorem! add-theorem!) (rename door:add-inductive! add-inductive!)
    (rename door:add-quotient! add-quotient!)

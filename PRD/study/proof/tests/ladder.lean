@@ -170,17 +170,37 @@ def callClass {A : Sort u} {B : Sort v} (q : Quot (@Agree A B)) (x : A) : B :=
 theorem funext {A : Sort u} {B : Sort v} {f g : A → B} (h : ∀ x : A, f x = g x) : f = g :=
   congrArg (@callClass A B) (Quot.sound h)
 
+-- A value with a proof about it.  Lean's own is a structure, and its own
+-- `Classical.choose` is made from the axiom in the same way.
+inductive Subtype {A : Sort u} (p : A → Prop) : Sort (max 1 u)
+  | mk (val : A) (property : p val) : Subtype p
+def Subtype.val {A : Sort u} {p : A → Prop} (s : Subtype p) : A :=
+  match s with
+  | .mk val _ => val
+theorem Subtype.property {A : Sort u} {p : A → Prop} (s : Subtype p) : p (Subtype.val s) :=
+  match s with
+  | .mk _ property => property
+-- Something with the property p, given only that there is one.
+noncomputable def Classical.description {A : Sort u} {p : A → Prop} (h : ∃ x, p x) :
+    Subtype p :=
+  Classical.choice (match h with | .intro w hw => Nonempty.intro (Subtype.mk w hw))
+noncomputable def Classical.choose {A : Sort u} {p : A → Prop} (h : ∃ x, p x) : A :=
+  Subtype.val (Classical.description h)
+theorem Classical.choose_spec {A : Sort u} {p : A → Prop} (h : ∃ x, p x) :
+    p (Classical.choose h) :=
+  Subtype.property (Classical.description h)
+
 -- Excluded middle from choice (Diaconescu).
 def em.U (p x : Prop) : Prop := x = True ∨ p
 def em.V (p x : Prop) : Prop := x = False ∨ p
 theorem em.same (p : Prop) (hp : p) : em.U p = em.V p :=
   funext (fun _ => propext ⟨fun _ => Or.inr hp, fun _ => Or.inr hp⟩)
-theorem choose_congr {A : Sort u} {p q : A → Prop} (h : p = q) (hp : ∃ x, p x) (hq : ∃ x, q x) :
-    Classical.choose hp = Classical.choose hq := by
+theorem Classical.choose_congr {A : Sort u} {p q : A → Prop} (h : p = q)
+    (hp : ∃ x, p x) (hq : ∃ x, q x) : Classical.choose hp = Classical.choose hq := by
   subst h
   rfl
 theorem True_ne_False : ¬(True = False) := fun h => Eq.mp h True.intro
-theorem em (p : Prop) : p ∨ ¬p :=
+theorem Classical.em (p : Prop) : p ∨ ¬p :=
   have exU : ∃ x, em.U p x := ⟨True, Or.inl rfl⟩
   have exV : ∃ x, em.V p x := ⟨False, Or.inl rfl⟩
   match Classical.choose_spec exU, Classical.choose_spec exV with
@@ -188,20 +208,21 @@ theorem em (p : Prop) : p ∨ ¬p :=
   | _, .inr hp => Or.inl hp
   | .inl u, .inl v =>
     Or.inr (fun hp =>
-      True_ne_False (Eq.trans (Eq.symm u) (Eq.trans (choose_congr (em.same p hp) exU exV) v)))
+      True_ne_False
+        (Eq.trans (Eq.symm u) (Eq.trans (Classical.choose_congr (em.same p hp) exU exV) v)))
 theorem not_and (p q : Prop) : ¬(p ∧ q) → ¬p ∨ ¬q :=
-  fun h => match em p with
+  fun h => match Classical.em p with
   | .inl hp => Or.inr (fun hq => h ⟨hp, hq⟩)
   | .inr np => Or.inl np
 theorem not_not (p : Prop) : ¬¬p → p :=
-  fun h => match em p with
+  fun h => match Classical.em p with
   | .inl hp => hp
   | .inr np => False.elim (h np)
 -- In every pub with somebody in it there is a person such that, if they drink,
 -- everybody drinks.
 theorem drinker (Person : Type) (somebody : Person) (drinks : Person → Prop) :
     ∃ x : Person, drinks x → ∀ y : Person, drinks y := by
-  cases em (∃ y : Person, ¬ drinks y) with
+  cases Classical.em (∃ y : Person, ¬ drinks y) with
   | inl h =>
     cases h with
     | intro y sober => exact ⟨y, fun hy => False.elim (sober hy)⟩
@@ -216,6 +237,7 @@ theorem drinker (Person : Type) (somebody : Person) (drinks : Person → Prop) :
 #print axioms reverse_reverse
 #print axioms cantor
 #print axioms funext
-#print axioms em
+#print axioms Classical.choose_spec
+#print axioms Classical.em
 #print axioms drinker
 end Ladder

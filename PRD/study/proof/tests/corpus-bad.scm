@@ -59,7 +59,7 @@
   (theorem bad-motive () (forall ((n Nat)) ((@ Eq 1) Nat n Nat.zero))
     (fun ((n Nat)) ((@ Nat.rec 0) (fun ((n Nat)) ((@ Eq 1) Nat n Nat.zero)) ((@ Eq.refl 1) Nat Nat.zero)
        (fun ((k Nat) (ih ((@ Eq 1) Nat k Nat.zero))) ih) n))))
-("quot.lift needs a function that respects the relation"
+("Quot.lift needs a function that respects the relation"
   (def bad-lift () (-> ((@ Quot 1) Nat (fun ((a Nat) (b Nat)) True)) Nat)
     ((@ Quot.lift 1 1) Nat (fun ((a Nat) (b Nat)) True) Nat (fun ((n Nat)) n) (fun ((a Nat) (b Nat) (h True)) ((@ Eq.refl 1) Nat a)))))
 ("applied, but not a function"
@@ -120,9 +120,9 @@
 
 ("let: the value must have the type given"
   (theorem m1 () False (let ((h False True.intro)) h)))
-("let: the type must be well typed, though it computes to nat"
+("let: the type must be well typed, though it computes to Nat"
   (def m2 () Nat (let ((y ((fun ((x Nat)) Nat) True.intro) Nat.zero)) y)))
-("fun: the argument type must be well typed, though it computes to nat"
+("fun: the argument type must be well typed, though it computes to Nat"
   (def m3 () (-> Nat Nat) (fun ((y ((fun ((x Nat)) Nat) True.intro))) y)))
 ("fun: the same, where the type is inferred and not known beforehand"
   (def m3b () Nat ((fun ((y ((fun ((x Nat)) Nat) True.intro))) y) Nat.zero)))
@@ -185,7 +185,7 @@
   (def m21 () (-> (-> Nat Nat) Nat True) (fun ((f (-> Nat Nat))) f)))
 ("a function's argument type matters"
   (def m22 () (-> (-> Nat Nat) True Nat) (fun ((f (-> Nat Nat))) f)))
-("quot.lift computes on quot.mk and on nothing else"
+("Quot.lift computes on Quot.mk and on nothing else"
   (axiom qx () (-> Nat Nat Nat ((@ Quot 1) Nat (fun ((a Nat) (b Nat)) False))))
   (theorem m23 () ((@ Eq 1) Nat ((@ Quot.lift 1 1) Nat (fun ((a Nat) (b Nat)) False) Nat Nat.succ
                       (fun ((a Nat) (b Nat) (h False)) ((@ False.elim 0) ((@ Eq 1) Nat (Nat.succ a) (Nat.succ b)) h)) (qx 1 2 3)) 4)
@@ -273,3 +273,70 @@
 ("Lean accepts it: the type in the type of a parameter, at a variable that counts as the parameter"
  (inductive um8 () 1 (-> Type Type)
    (um8.mk (forall ((A ((fun ((X Type)) Type) ((fun ((Z Type)) (um8 Z)) Nat)))) (-> Nat (um8 A))))))
+
+;;;; Each of these notices a mistake in the kernel that nothing above notices.
+;;;; Somebody replaced every condition in it by "yes" and by "no", one at a time.
+
+;; Levels.  Each pair is the same for u = 0, and for most other numbers it is not.
+("max u 1 is not max u 2"
+  (def n1 (u) (-> (Sort (max u 1)) (Sort (max u 2))) (fun ((A (Sort (max u 1)))) A)))
+("imax 2 u is not u"
+  (def n2 (u) (-> (Sort (imax 2 u)) (Sort u)) (fun ((A (Sort (imax 2 u)))) A)))
+("a field of type Sort (imax 3 u) is too large for Sort (u+1)"
+  (inductive n3 (u) 1 (-> (Sort (imax 3 u)) (Sort (succ u)))
+    (n3.mk (forall ((A (Sort (imax 3 u)))) (-> A ((@ n3 u) A))))))
+("an undeclared universe parameter, on the left side of a max"
+  (axiom n4 (u) (Sort (max v 1))))
+("an undeclared universe parameter, in the proof and not in the theorem"
+  (theorem n5 () True ((fun ((A (Sort (succ v)))) True.intro) (Sort v))))
+("an undeclared universe parameter, in the type of an inductive type"
+  (inductive n6 () 0 (Sort (succ v))))
+("an undeclared universe parameter, as the second level of a constant"
+  (axiom two-levels (u v) Type)
+  (axiom n7 (u) (@ two-levels u v)))
+("the second level of a constant matters too"
+  (axiom at-1 (u) (@ two-levels u 1))
+  (def n8 (u) (@ two-levels u 2) (@ at-1 u)))
+;; Declarations.
+("an inductive type may not take the name of a definition"
+  (def taken-too () Nat Nat.zero)
+  (inductive taken-too () 0 Type))
+;; Where the type being defined may be mentioned.
+("the type to the left of an arrow: in the type of a let"
+  (inductive n9 () 0 Type (n9.mk (forall ((x n9)) (-> (-> (let ((y n9 x)) Nat) Nat) n9)))))
+("the type to the left of an arrow: in the value of a let"
+  (inductive n10 () 0 Type (n10.mk (-> (-> (let ((X Type n10)) Nat) Nat) n10))))
+("the type to the left of an arrow: in the body of a let"
+  (inductive n11 () 0 Type (n11.mk (-> (-> (let ((n Nat Nat.zero)) n11) Nat) n11))))
+("the type at its own first parameter, twice"
+  (inductive n12 () 2 (-> Type Type Type)
+    (n12.mk (forall ((A Type) (B Type)) (-> (n12 A A) (n12 A B))))))
+("the type at its own parameters, exchanged"
+  (inductive n13 () 2 (-> Type Type Type)
+    (n13.mk (forall ((A Type) (B Type)) (-> (n13 B A) (n13 A B))))))
+("the type at another parameter, inside a function that is applied"
+  (inductive n14 () 1 (-> Type Type)
+    (n14.mk (forall ((A Type)) (-> ((fun ((n Nat)) (Ignore (n14 Nat))) Nat.zero) (n14 A))))))
+("the type at another parameter, in the value of a let"
+  (inductive n19 () 1 (-> Type Type)
+    (n19.mk (forall ((A Type)) (-> (Ignore (let ((X Type (n19 Nat))) Nat)) (n19 A))))))
+("the type at another parameter, in the body of a let"
+  (inductive n20 () 1 (-> Type Type)
+    (n20.mk (forall ((A Type)) (-> (Ignore (let ((n Nat Nat.zero)) (n20 Nat))) (n20 A))))))
+("the type may not occur in its own second index"
+  (inductive n15 () 0 (-> Nat Prop Prop) (n15.mk (n15 Nat.zero (n15 Nat.zero True)))))
+;; Data out of proofs.
+("since Lean 4.38: data out of a type with an index, only if it is never a proposition"
+  (inductive at-zero (u) 0 (-> Nat (Sort u)) (at-zero.mk ((@ at-zero u) Nat.zero)))
+  (def n16 (u) (forall ((n Nat)) (-> ((@ at-zero u) n) Nat))
+    (fun ((n Nat) (h ((@ at-zero u) n)))
+      ((@ at-zero.rec 1 u) (fun ((n Nat) (h ((@ at-zero u) n))) Nat) Nat.zero n h))))
+("since Lean 4.38: a proposition with an index and a field gives no data"
+  (inductive if-true () 0 (-> Nat Prop) (if-true.mk (-> True (if-true Nat.zero))))
+  (def n17 () (forall ((n Nat)) (-> (if-true n) Nat))
+    (fun ((n Nat) (h (if-true n)))
+      ((@ if-true.rec 1) (fun ((n Nat) (h (if-true n))) Nat) (fun ((t True)) Nat.zero) n h))))
+;; Lean's kernel computes a proof if data are taken out of it.  Ours never does.
+("Lean accepts it: data out of a proof that has to be computed first"
+  (def pair-of-truths () (And True True) (And.intro True True True.intro True.intro))
+  (theorem n18 () ((@ Eq 1) Nat (one-of pair-of-truths) 1) ((@ Eq.refl 1) Nat 1)))

@@ -18,7 +18,7 @@
   (let* ((d (environment-ref env name)) (r (declaration-data d)))
     `(,name ,(declaration-params d) ,(term->core (declaration-type d))
       ,@(if (recursor-info? r)
-            (list (list (recursor-nparams r) (recursor-nmotives r) (recursor-nminors r)
+            (list (list (recursor-nparams r) 1 (recursor-nminors r)     ; one motive
                         (recursor-nindices r) (recursor-k? r) (recursor-proofs? r))
                   (map (lambda (rule) (list (car rule) (term->core (cdr rule)))) (recursor-rules r)))
             '()))))

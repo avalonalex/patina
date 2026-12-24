@@ -15,7 +15,8 @@ K=lib/patina/proof
 typeset -A how args only
 how=(vm "$P -I" tw "$P --tree-walker -I" chibi "chibi-scheme -I" gauche "gosh -r7 -I")
 args=(run-good "$T/corpus-good.scm" run-bad "$T/corpus-good.scm $T/corpus-bad.scm"
-      run-paradox "$T/corpus-paradox.scm" raw "" door "" environments "$T/corpus-good.scm"
+      run-paradox "$T/corpus-paradox.scm" raw "" places "" levels "" door ""
+      questions "$T/corpus-good.scm" environments "$T/corpus-good.scm"
       fake-eq "" tour "" ladder "" lying "" classical "" goals "" funext "" tauto ""
       reflection "" extract "" sort "" exercises "" written "" forge "forged-HOST")
 only=(forge "vm tw")                    # uses Patina's own %record-set!
@@ -66,16 +67,16 @@ for r in $rules; do
   start needs-$r vm $O/without/$r/lib $T/needs.scm ladder-declarations.scm
 done
 wait
-# The corpora again, on a kernel with one mistake in it, which a test must notice:
-# a good declaration refused, a bad one accepted, or another answer in raw, door or written.
+# The tests of the kernel again, on a kernel with one mistake in it, which one of them
+# must notice: a good declaration refused, a bad one accepted, or another answer.
 notice() {
   local m=$1 t
-  for t in run-bad raw door written; do
-    timeout -s KILL 100 $P -I $O/without/$m/lib $T/$t.scm ${=args[$t]} > mistake-$t-$m 2>&1 || break
-    if [[ $t == run-bad ]]; then grep -q ACCEPTED mistake-$t-$m && break
-    else [[ $(clean mistake-$t-$m) == "$(clean $t.vm)" ]] || break; fi
-    [[ $t == written ]] && echo $m >> missed
+  for t in run-bad raw places questions fake-eq levels door written; do
+    timeout -s KILL 100 $P -I $O/without/$m/lib $T/$t.scm ${=args[$t]} > mistake-$t-$m 2>&1 || return
+    if [[ $t == run-bad ]]; then grep -q ACCEPTED mistake-$t-$m && return
+    else [[ $(clean mistake-$t-$m) == "$(clean $t.vm)" ]] || return; fi
   done
+  echo $m >> missed
 }
 mistakes=($($P $T/weaken.scm mistakes)); : > missed
 for m in $mistakes; do

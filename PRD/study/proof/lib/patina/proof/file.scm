@@ -7,8 +7,14 @@
 
 ;; x, if it is a list of n parts (or more, if more? is given).  What is
 ;; written must be all there is: nothing is passed over in silence.  Operands
-;; have no order in Scheme, so this comes before what takes x apart.
+;; have no order in Scheme, so this comes before what takes x apart.  And each
+;; call counts, since a datum can hold one part many times over, and even
+;; itself: #0=(app #0# #0#).
+(define calls-allowed 200000)
+(define calls-left 0)
 (define (parts x n . more?)
+  (set! calls-left (- calls-left 1))
+  (if (< calls-left 0) (error "too large to read"))
   (if (and (list? x) ((if (pair? more?) >= =) (length x) n)) x (error "malformed" x)))
 
 (define (level->datum l)
@@ -78,6 +84,7 @@
             (environment-declarations env)))
 
 (define (add-datum! env x)
+  (set! calls-left calls-allowed)
   (case (car (parts x 1 'more))
     ((axiom) (parts x 4) (add-axiom! env (cadr x) (caddr x) (datum->term (cadddr x))))
     ((definition)

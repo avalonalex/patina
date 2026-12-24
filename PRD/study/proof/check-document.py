@@ -10,6 +10,8 @@ In the document:
                        one chapter (one `## ` heading) make one session.
   ```text              right after a scheme block: what that block prints.
   ```scheme FILE       code of the library: these lines must stand in FILE, as they are.
+                       What a stage has moved to Patina's lib/patina/proof/ is
+                       found there, the rest here in the prototype.
   ```lean              Lean 4, which this script cannot run.  --lean writes the
                        blocks to a file, one namespace for each chapter, to be
                        pasted into https://live.lean-lang.org/.
@@ -22,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 LIB = os.path.join(HERE, 'lib')
+MOVED = os.path.join(HERE, '..', '..', '..', 'lib', 'patina', 'proof')
 QUIET = {'def', 'theorem', 'inductive', 'axiom', 'example', 'check', 'reduce', 'print', 'show-proof',
          'define-tactic', 'define', 'define-record-type', 'define-syntax', 'define-values', 'notation!',
          'set!', 'display', 'newline', 'for-each'}
@@ -189,20 +192,23 @@ def main():
                 hosts.append((name, command))
             else:
                 print('no %s here: skipped' % name)
-    bad, updates = 0, []
+    bad, moved, updates = 0, 0, []
 
     for b in blocks:
         if b.lang == 'scheme' and b.arg:
-            path = os.path.join(LIB, 'patina', 'proof', b.arg)
-            if not os.path.exists(path):
-                path = os.path.join(HERE, 'tests', b.arg)
-            with open(path, encoding='utf-8') as f:
-                source = f.read()
             # "..." alone on a line stands for lines left out
-            for piece in re.split(r'^\s*\.\.\.\n?', '\n'.join(b.lines) + '\n', flags=re.M):
-                if piece.strip() and piece not in source:
-                    print('line %d: this is not what %s says' % (b.start + 1, b.arg))
-                    bad += 1
+            pieces = [p for p in re.split(r'^\s*\.\.\.\n?', '\n'.join(b.lines) + '\n', flags=re.M) if p.strip()]
+            for place in (MOVED, os.path.join(LIB, 'patina', 'proof'), os.path.join(HERE, 'tests')):
+                path = os.path.join(place, b.arg)
+                if os.path.exists(path):
+                    with open(path, encoding='utf-8') as f:
+                        source = f.read()
+                    if all(p in source for p in pieces):
+                        moved += place == MOVED
+                        break
+            else:
+                print('line %d: this is not what %s says' % (b.start + 1, b.arg))
+                bad += 1
 
     chapters = []
     for b in blocks:
@@ -233,8 +239,9 @@ def main():
         with open(document, 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines))
         print('%d text blocks updated' % len(updates))
-    print('%d scheme sessions on %d hosts, %d excerpts: %s'
+    print('%d scheme sessions on %d hosts, %d excerpts%s: %s'
           % (len(chapters), len(hosts), sum(b.lang == 'scheme' and bool(b.arg) for b in blocks),
+             ' (%d of them in lib/)' % moved if moved else '',
              'something is wrong' if bad else 'all as printed'))
     sys.exit(1 if bad else 0)
 

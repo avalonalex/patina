@@ -20,6 +20,10 @@
      (example (forall ((n : Nat Nat)) True) (fun (n) True.intro))
      (example (forall ((n :)) True) (fun (n) True.intro))
      (example (forall (()) True) True.intro)
+     (example (not (forall ((: False)) False)) (fun (h) h))
+     (example (forall ((implicit : Nat)) True) (fun (n) True.intro))
+     (example (forall ((implicit n)) True) (fun (n) True.intro))
+     (axiom (a (: False)) False)
      (example (exists ((n : Nat)) (= n 1) False) (Exists.intro 1 Eq.refl))
      (example (= 1 1 2) Eq.refl)
      (example True (let ((x 1)) True.intro False))
@@ -45,7 +49,34 @@
      (example (-> True True) (by (intro h) (have (x : True False) h) (exact x)))
      (example (forall ((n : Nat)) (= n n)) (by (intro n) (cases n (zero (rfl)) ((succ k) (rfl)) (nil (rfl)))))
      (example (forall ((n : Nat)) (= n n)) (by (intro n) (cases n (zero (rfl)) ((succ k l) (rfl)))))
-     (example (forall ((n : Nat)) (= n n)) (by (intro n) (induction n (zero (rfl)) ((succ k ih z) (rfl))))))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (induction n (zero (rfl)) ((succ k ih z) (rfl)))))
+     ;; a constructor where only a variable can stand
+     (example (match 5 (zero False) ((succ zero) True)) True.intro)
+     (def (f (xs : (List Nat))) Nat (match xs (nil 0) ((cons h nil) 1)))
+     (def (f (xs : (List Nat))) Nat (match xs (nil 0) ((cons h List.nil) (f List.nil))))
+     (example (forall ((n : Nat)) (= n n)) (by (intro n) (cases n (zero (rfl)) ((succ zero) (rfl))))))
+;; This `zero` is a proof, which has no constructor of that name.
+(example (forall ((p q : Prop)) (-> (and p q) p)) (by (intro p q h) (cases h ((intro zero b) (exact zero)))))
+
+;; Two constructors can end alike.
+(inductive Expr Type (Expr.zero Expr) (Expr.neg.zero Expr))
+(def (value (e : Expr)) Nat (match e (zero 10) (neg.zero 20)))
+(example (= (value Expr.neg.zero) 20) Eq.refl)
+(try (example (= (value Expr.neg.zero) 10) Eq.refl))
+
+;; `not` stands for the constant Not, also where a variable has that name; and
+;; nobody can declare something that could not be mentioned afterwards.
+(example (forall ((Not : (-> Prop Prop)) (h : (forall ((p : Prop)) (Not p)))) (Not True)) (fun (Not h) (h True)))
+(try (example (forall ((Not : (-> Prop Prop)) (h : (forall ((p : Prop)) (Not p)))) (not True)) (fun (Not h) (h True)))
+     (def (or (a b : Prop)) Prop (and a b))
+     (def match Nat 0)
+     (axiom Prop True)
+     (inductive T Type (let T)))
+
+;; Either all of a definition by recursion is declared, or nothing.
+(axiom q.eq_2 True)
+(try (def (q (n : Nat)) Nat (match n (zero 0) ((succ k) (q k))))
+     (check q))
 
 ;; Forms that lack a part, or have something else in its place.
 (define-syntax try-terms
@@ -128,6 +159,11 @@
    (() (var) (var -1) (var x) (var 0) (sort) (sort ()) (sort (max 0)) (sort (imax)) (sort (succ)) (sort 1)
     (const) (const 5) (const True ()) (app) (app (const True)) (fun) (fun p (sort 0)) (forall p) (forall p (sort 0))
     (let) (let p (sort 0) (const True)) (True) True 5 "True")))
+
+;; A datum can hold one part many times over: this is a term with 2^40 parts.
+(display (file (list 'axiom 'a '() (let loop ((i 0) (x '(const True)))
+                                     (if (= i 40) x (loop (+ i 1) (list 'app x x)))))))
+(newline)
 
 ;; "for every p, p implies the constant p", and the same with the variable.
 (axiom p Prop)
