@@ -573,6 +573,12 @@ Patina's portable directory operations are bundled as `(patina filesystem)`:
 See the [filesystem API and VFS reference](docs/VFS_DESIGN.md) for its seven
 procedures, error behavior, and support for in-memory filesystems.
 
+`(patina proof …)` is the beginning of a small proof checker in portable
+Scheme, built like the kernel of Lean 4. It is an experiment: until
+[it is finished](https://github.com/avalonalex/patina/issues/1229) its names may
+change without notice. [Its design](PRD/proof/PROOF_DESIGN.md) is also a course
+on how Lean 4 works.
+
 A limited Snow workflow is available for an explicitly selected set of source archives:
 
 ```sh
