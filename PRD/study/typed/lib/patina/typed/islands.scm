@@ -43,8 +43,8 @@
     ((_ values form ... (define-lemma . x)) (run-all values form ... (define-lemma . x)))
     ((_ values form ... last) (begin form ... (remember! values) last))))
 (define-syntax run-all (syntax-rules () ((_ values form ...) (begin form ... (remember! values)))))
-(define-syntax values-named             ; ((name . value) ...) for what is defined
-  (syntax-rules (begin define define-values define-record-type define-type define-lemma)
+(define-syntax values-named             ; ((name . value) ...) for what is defined or believed
+  (syntax-rules (begin define define-values define-record-type define-type define-lemma believe)
     ((_ found) (list . found))
     ((_ found (begin form ...) more ...) (values-named found form ... more ...))
     ((_ found (define (name . formals) . body) more ...)
@@ -56,8 +56,11 @@
      (values-named ((cons 'name name) . found) more ...))
     ((_ found (define-type name . type) more ...)
      (values-named ((cons 'name name) . found) more ...))
-    ((_ found (define-lemma name . type) more ...)
+        ((_ found (define-lemma name . type) more ...)
      (values-named ((cons 'name name) . found) more ...))
+    ((_ found (believe name type) more ...)
+     (values-named ((cons 'name (belief-about (lambda () name))) . found) more ...))
+
     ((_ found (define-record-type type (maker . x) test field ...) more ...)
      (values-named ((cons 'maker maker) . found) (define-record-type type #f test field ...)
                    more ...))
@@ -72,8 +75,12 @@
      (fields-named ((cons 'name name) ... . found) (more ...) form ...))
     ((_ found (field more ...) form ...) (fields-named found (more ...) form ...))))
 
-;;; What typed forms have defined.
-(define known '())                      ; ((value name entry scope) ...); entry as in a scope
+;;; What typed forms have defined, and what they believe about other things.
+(define known '())                     ; ((value name entry scope belief?) ...); entry as in a scope
+(define-record-type belief (make-belief value) belief? (value belief-value))
+(define (belief-about thunk)            ; about something that may be defined later
+  (make-belief (if (works? thunk) (thunk) (list 'nothing))))
+
 (define running '())                    ; the scopes of the forms that are being run, the last first
 (define strangers '())                  ; standard names that are something else in this form
 (define (accepted? forms names used)    ; if so, the form is run now, and `remember!` comes later
@@ -106,11 +113,10 @@
 (define (hint-in-a-form x)
   (let ((home (and (memq x strangers) (home-of x))))
     (cond ((any? (lambda (k) (eq? x (second k))) known)
-                      (list "- to use what another typed form defines, begin with" (list 'use x)))
+           (list "- to use what another typed form defines, begin with" (list 'use x)))
           ((any? (lambda (k) (let ((b (lookup x (fourth k)))) (and b (eq? (car b) 'syntax)))) known)
            '("- a macro is known only in the typed form that defines it"))
-
-                    ((equal? home '(scheme base))
+          ((equal? home '(scheme base))
            '("- something here hides the one of standard Scheme"))
           ((assoc home standard-names)
            (list "-" home "is not imported here, or something else hides it"))
@@ -119,9 +125,18 @@
   (define (simple? v)                   ; can other things have this value too?
     (or (null? v) (boolean? v) (number? v) (char? v) (symbol? v) (eof-object? v)
         (eq? v (if #f #f))))
+  (define (belief-in? k) (list-ref k 4))
+  (define (type-in k) (let ((t (second (third k)))) (if (tagged? t 'rule) (third t) t)))
   (let* ((x (car u)) (v (cdr u))
-         (k (find? (lambda (k) (and (eqv? v (first k)) (or (not (simple? v)) (eq? x (second k)))))
-                   known)))
-    (if k (both-scopes (cons (cons x (third k)) (scope-names sc)) sc (fourth k))
-        (wrong (list 'use x) (list "no typed form has defined" (vector x)
-                                   "- say with believe what type it has")))))
+         (ks (filter (lambda (k) (and (eqv? v (first k)) (or (not (simple? v)) (eq? x (second k)))))
+                     known))
+         ;; what has been checked is better than what somebody believes
+         (k (or (find? (lambda (k) (not (belief-in? k))) ks) (and (pair? ks) (car ks)))))
+    (cond ((not k)
+           (wrong (list 'use x) (list "no typed form has defined" (vector x)
+                                      "- say with believe what type it has")))
+          ((and (belief-in? k)
+                (any? (lambda (other) (not (equal? (type-in other) (type-in k)))) ks))
+           (wrong (list 'use x) '("one typed form believes this about it and another one that"
+                                  "- say with believe what type it has")))
+          (else (both-scopes (cons (cons x (third k)) (scope-names sc)) sc (fourth k))))))

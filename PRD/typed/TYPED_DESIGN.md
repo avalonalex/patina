@@ -61,7 +61,7 @@ cd PRD/study/typed && ../../../target/release/patina -I lib
 
 Then `(import (scheme write) (patina typed))`, and type what you read. (`-I lib` tells Patina where the prototype is,
 and some examples open files that are under `PRD/study/typed`.) The Scheme blocks of one chapter belong together, in
-order. Start again for the next chapter, or call `(forget-program!)`.
+order.
 
 What a program prints, and what its expressions give, stands below it. When a `(typed ...)` is refused, there is an
 error in addition, "this program is refused, and was not run", and the text leaves it out. Long lines may be broken.
@@ -158,10 +158,10 @@ not empty.* A type can say that. Or it can be tested, and then something has to 
   (: average (-> (l : (Listof Integer) where (pair? l)) Integer))
   (define (average l) (quotient (apply + l) (length l)))
   (average '(1 2 4)))
-(typed
+(typed (use average)
   (: average-or-0 (-> (Listof Integer) Integer))
   (define (average-or-0 l) (if (pair? l) (average l) 0)))
-(typed (average '()))
+(typed (use average) (average '()))
 ```
 ```text
 2
@@ -172,6 +172,9 @@ in (average '())
 The first `average` moves the question to its callers, and there it is asked again, each time somebody writes
 `(average ...)`. The second answers it. Which of the two is better is not a question for a checker. That one of them
 is needed is.
+
+(What does `(use average)` do? Each `(typed ...)` is an island. It knows Scheme and what stands in it, and what it
+takes from another `typed` it has to name. [Chapter 16](#16-typed-code-meets-other-code) says why.)
 
 ### What it costs
 
@@ -272,7 +275,7 @@ language, and an evaluator for them:
                     (evaluate (caddr e))
                     (evaluate (cadddr e)))))))
 (evaluate '(if0 (add 1 -1) (add 2 3) 9))
-(typed (evaluate '(add 1 (mul 2 3))))
+(typed (use evaluate) (evaluate '(add 1 (mul 2 3))))
 ```
 ```text
 5
@@ -680,7 +683,7 @@ needs a string and an integer, and promises a string.
   (: repeat (-> String Integer String))
   (define (repeat s n)
     (if (<= n 0) "" (string-append s (repeat s (- n 1))))))
-(typed (repeat 3 "ab"))
+(typed (use repeat) (repeat 3 "ab"))
 (typed
   (: repeat2 (-> String Integer String))
   (define (repeat2 s n)
@@ -732,7 +735,7 @@ read again at each call, as if it stood there.**
   (define (twice f x) (f (f x)))
   (list (twice (lambda (n) (* n n)) 3)
         (twice (lambda (s) (string-append s "!")) "hey")))
-(typed
+(typed (use twice)
   (twice (lambda (s) (string-length s)) "hey"))
 ```
 ```text
@@ -766,8 +769,8 @@ one can leave it to taste. The templates of C++ are read in the second way, whic
 (typed
   (: at-half (-> (-> Real Real) Real))
   (define (at-half f) (f 1/2)))
-(typed (at-half (lambda (n) (if (even? n) 0 1))))
-(typed (at-half (lambda (z) (if (string? z) 0 1))))
+(typed (use at-half) (at-half (lambda (n) (if (even? n) 0 1))))
+(typed (use at-half) (at-half (lambda (z) (if (string? z) 0 1))))
 ```
 ```text
 in (even? n)
@@ -851,8 +854,8 @@ for lists of numbers and for lists of strings, and it has only one body.
   (: first-or (All (A) (-> (Listof A) A A)))
   (define (first-or l other) (if (null? l) other (car l)))
   (+ 1 (first-or '(5 6) 0)))
-(typed (string-length (first-or '() "none")))
-(typed (+ 1 (first-or '(5 6) "none")))
+(typed (use first-or) (string-length (first-or '() "none")))
+(typed (use first-or) (+ 1 (first-or '(5 6) "none")))
 ```
 ```text
 6
@@ -911,7 +914,7 @@ bring what is missing:
           ((good? (car l)) (cons (car l) (keep good? (cdr l))))
           (else (keep good? (cdr l)))))
   (keep even? '(1 2 3 4)))
-(typed (keep even? '(1 2 "3" 4)))
+(typed (use keep) (keep even? '(1 2 "3" 4)))
 ```
 ```text
 (2 4)
@@ -961,7 +964,7 @@ do.
   (: both3 (-> (All (A) (-> A (Listof A))) Any))
   (define (both3 f) (list (f 1) (f "one")))
   (both3 list))
-(typed (both3 (lambda (n) (list (+ n 1)))))
+(typed (use both3) (both3 (lambda (n) (list (+ n 1)))))
 ```
 ```text
 both2: in (f 1)
@@ -997,7 +1000,7 @@ one of the second kind, and a vector of the first:
   (: halve! (-> (Vectorof Real) Void))
   (define (halve! v)
     (if (< 0 (vector-length v)) (vector-set! v 0 (/ (vector-ref v 0) 2)))))
-(typed (halve! small))
+(typed (use halve! small) (halve! small))
 ```
 ```text
 in (halve! small)
@@ -1062,16 +1065,16 @@ A procedure that only reads could take both kinds. How does one say so? Leave ou
 at each call, and for each call it is right:
 
 ```scheme
-(typed
+(typed (use small)
   (define (total v)
     (let loop ((i 0) (sum 0))
       (if (= i (vector-length v)) sum (loop (+ i 1) (+ sum (vector-ref v i))))))
   (total small))
-(typed
+(typed (use total)
   (: total2 (-> (Vectorof Real) Real))
   (define (total2 v) (total v))
   (total2 (vector 1 2 3)))
-(typed (total2 small))
+(typed (use total2 small) (total2 small))
 ```
 ```text
 11/2
@@ -1123,7 +1126,7 @@ others are values:
   (define a (make-account "me" 10))
   (deposit! a 5)
   (account-balance a))
-(typed (set-account-balance! a "much"))
+(typed (use a set-account-balance!) (set-account-balance! a "much"))
 ```
 ```text
 15
@@ -1299,7 +1302,7 @@ It needs an integer that is right *for this vector*. With `where` a type can say
                           A)))
   (define (element v i) (vector-ref v i))
   (element (vector 'a 'b 'c) 2))
-(typed (element (vector 'a 'b 'c) 3))
+(typed (use element) (element (vector 'a 'b 'c) 3))
 ```
 ```text
 c
@@ -1319,10 +1322,10 @@ a value is called a **dependent type**, and you have just used one.
 Here is somebody who calls `element`:
 
 ```scheme
-(typed
+(typed (use element)
   (: last (-> (Vectorof Integer) Integer))
   (define (last v) (element v (- (vector-length v) 1))))
-(typed
+(typed (use element)
   (: last (-> (Vectorof Integer) (U Integer #f)))
   (define (last v)
     (let ((n (vector-length v)))
@@ -1351,11 +1354,11 @@ forgotten. In the second program there is a test, and after a no the case is gon
           sum
           (loop (+ i 1) (+ sum (* (vector-ref v i) (vector-ref w i)))))))
   (dot-product (vector 1 2 3) (vector 4 5 6)))
-(typed (dot-product (vector 1 2 3) (vector 4 5)))
-(typed
+(typed (use dot-product) (dot-product (vector 1 2 3) (vector 4 5)))
+(typed (use dot-product)
   (: product (-> (Vectorof Real) (Vectorof Real) Real))
   (define (product a b) (dot-product a b)))
-(typed
+(typed (use dot-product)
   (: product (-> (Vectorof Real) (Vectorof Real) (U Real #f)))
   (define (product a b)
     (and (= (vector-length a) (vector-length b)) (dot-product a b))))
@@ -1761,8 +1764,8 @@ that needs a list for which it says yes:
   (: least (-> (l : (Listof Integer) where (sorted? l) (pair? l)) Integer))
   (define (least l) (car l))
   (least '(1 2 3)))
-(typed (least '(3 1 2)))
-(typed
+(typed (use least) (least '(3 1 2)))
+(typed (use least sorted?)
   (: least-of (-> (Listof Integer) (U Integer #f)))
   (define (least-of l) (if (and (pair? l) (sorted? l)) (least l) #f)))
 ```
@@ -1783,7 +1786,7 @@ But the checker can also read. For `(least '(1 2 3))` it had to find out whether
 looked at the text of `sorted?` to see what that means. Here it has to do so for lists that it does not know:
 
 ```scheme
-(typed
+(typed (use sorted?)
   (: insert (-> (x : Integer) (l : (Listof Integer) where (sorted? l))
                 (r : (Listof Integer) where (sorted? r))))
   (define (insert x l)
@@ -1804,7 +1807,7 @@ it is a sorted list. Its first element could be anything.
 You know that it is `x` or an element of `l`. So the type has said too little:
 
 ```scheme
-(typed
+(typed (use sorted?)
   (: insert (-> (x : Integer) (l : (Listof Integer) where (sorted? l))
                 (r : (Pairof Integer (Listof Integer))
                    where (sorted? r)
@@ -1831,8 +1834,8 @@ So `sort` gives a sorted list, whatever its argument. This was not tested, it wa
 ### It has the type, and it is wrong
 
 ```scheme
-(typed
-  (: sort2 (-> (Listof Integer) (r : (Listof Integer) where (sorted? r))))
+(typed (use sorted?)
+  (: sort2  (-> (Listof Integer) (r : (Listof Integer) where (sorted? r))))
   (define (sort2 l) '())
   (: sort3 (-> (l : (Listof Integer))
                (r : (Listof Integer) where (sorted? r) (= (length r) (length l)))))
@@ -1875,8 +1878,8 @@ But two things can go wrong. The first is a test that does not always give the s
 (typed
   (: full? (-> (Vectorof Boolean) Boolean))
   (define (full? v) (and (< 0 (vector-length v)) (vector-ref v 0)))
-  (: use (-> (v : (Vectorof Boolean) where (full? v)) Integer))
-  (define (use v) 1))
+    (: start (-> (v : (Vectorof Boolean) where (full? v)) Integer))
+  (define (start v) 1))
 ```
 ```text
 in (full? v)
@@ -1971,9 +1974,9 @@ arguments, and it answers with the type that `format` has *for this call*:
 (typed
   (believe format (-> String Any * String))
   (format "~a is ~d years old" "Tom" 9))
-(typed (format "~a is ~d years old" "Tom" "nine"))
-(typed (format "~a is ~d years old" "Tom"))
-(typed
+(typed (use format) (format "~a is ~d years old" "Tom" "nine"))
+(typed (use format) (format "~a is ~d years old" "Tom"))
+(typed (use format)
   (: line (-> String Integer String))
   (define (line text n) (format text n)))
 ```
@@ -2393,7 +2396,72 @@ sure about the outside, believe less and test what you get. The checker understa
 #f
 ```
 
+### From one `typed` to another
+
+Typed code meets typed code as well. A library was checked in one `(typed ...)`, and a program in another one calls
+it. How does the second one know what the first one has found out?
+
+The first version of this library did what seems obvious. It kept a table of names and types, one for everything. Then
+there were two libraries. One had a procedure `size` with the type `(-> String Integer)`. The other one had a `size`
+without a type line, which returned a string, and called it. The checker looked for `size` in its table, found the one
+from the other library, and accepted a program that failed. **A name is not a thing.** What it stands for depends on
+the place where it stands.
+
+So each `(typed ...)` is an island. It knows standard Scheme and what stands in it. What it takes from another one it
+has to name:
+
+```scheme
+(typed
+  (: size (-> String Integer))
+  (define (size s) (string-length s)))
+(define how-long size)
+(define (size s) "three")
+(typed (use how-long) (+ 1 (how-long "abc")))
+(typed (use size) (+ 1 (size "abc")))
+```
+```text
+4
+in (use size)
+   no typed form has defined size - say with believe what type it has
+```
+
+`(use size)` does not look for the name. It takes the *value* that the name has at this place, and looks for the typed
+form that has defined this very object. So `how-long` is known, although no type line mentions it, and the new `size`
+is not. The same holds between libraries: **`import` brings the value, and `use` brings its type.** What another typed
+form believes can be used in this way too. So the type lines for a library that has none can stand in one place.
+
+The names of standard Scheme are a question of their own. Is `string-upcase` in this program the one of the standard?
+The program may have defined another one, or it may have forgotten the import. A checker that sees nothing but the
+text cannot know. But a macro can find out. A word in the list behind `syntax-rules` fits only if it *means* the same
+at both places:
+
+```scheme
+(define-syntax standard-upcase?
+  (syntax-rules (string-upcase)
+    ((_ string-upcase) #t)
+    ((_ other) #f)))
+(standard-upcase? string-upcase)
+(let ((string-upcase string-length)) (standard-upcase? string-upcase))
+```
+```text
+#t
+#f
+```
+
+`typed` is such a macro, with a list of all names of standard Scheme (`standard.scm`). It sends the checker the text
+and, with it, what the names in the text mean:
+
+```scheme
+(define (exact-integer-sqrt n) "a root")
+(typed (exact-integer-sqrt 17))
+```
+```text
+in (exact-integer-sqrt 17)
+   I know no type for exact-integer-sqrt - something here hides the one of standard Scheme
+```
+
 ### What a guard costs, and what it cannot do
+
 
 A guard walks through the whole list, at each call. That is nothing for `average`, which walks through it anyway. It
 is much for a procedure that only looks at the first element, and if a loop outside calls it for the rest of a list
@@ -2533,10 +2601,11 @@ something out only where the type gets larger by that.
 So a proof on paper did not find it, and neither did sixteen years of use. That does not make either worthless. It
 shows what to expect from a checker that has had neither, such as this one.
 
-### Five that were in this one
+### Six that were in this one
 
-While the prototype was built, five mistakes of the second kind were found in it. Each time there was a program that
-it accepted and that failed.
+While the prototype was built, six mistakes of the second kind were found in it. Each time there was a program that it
+accepted and that failed.
+
 
 * `let-values` was treated as `let*-values`. In the second binding, `a` was already the new one. That was a slip,
   found by reading.
@@ -2549,6 +2618,9 @@ it accepted and that failed.
   *object*, and a large number can be there twice: if `n` is large, `(eq? (* n n) (* n n))` is `#f`.
 * In a type, `(< (* 2 x) 5)` was taken to mean that `(* 2 x)` is at most 4. That is right if `x` is a whole number,
   and `x` was a `Real`.
+* There was one table of names for the whole program. So a type could be found for a name that meant something else
+  ([chapter 16](#16-typed-code-meets-other-code)). It came to light when the prototype was compared with [another
+  one](../study/typed/README.md#other-designs) that had solved this.
 
 None of them has to do with deep theory. They are what one expects in a program of nearly five thousand lines.
 
@@ -2558,9 +2630,9 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-`gallery.txt` has nineteen of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
-its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These are
-some, and you know most of the reasons:
+`gallery.txt` has twenty-one of them. Each entry weakens the checker in one place, in a way that looks reasonable.
+Then its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These
+are some, and you know most of the reasons:
 
 | entry | the weakened checker believes that ... | then this is accepted, and fails |
 |---|---|---|
@@ -2586,9 +2658,9 @@ first must be in the second. Does a fact follow from two others? Then it must be
 test in a type mean? The same as when Scheme runs it, for all these values. And each standard procedure is really
 called with what its type allows, thousands of times, and has to give what its type promises.
 
-The last two mistakes in the list above came to light in this way, and also that `error-object-message` does not
-accept everything, as the table of types had said. Such a test cannot show that a rule is right, since the world is
-larger than 56 values. But most wrong rules are wrong in a small world already.
+The fourth and the fifth mistake of the list above came to light in this way, and also that `error-object-message`
+does not accept everything, as the table of types had said. Such a test cannot show that a rule is right, since the
+world is larger than 56 values. But most wrong rules are wrong in a small world already.
 
 ### Programs that nobody wrote
 
@@ -2637,7 +2709,8 @@ There are holes, and it is better to know them:
 | Untyped code changes something that typed code relies on | below |
 | `trust` and `believe` are believed | chapter 16; they are counted in the summary |
 | A program changes a constant, such as a list that stands in it with a quote | standard Scheme does not allow it, and not every system notices |
-| A macro of an imported library, when a program is checked with `(typed ...)` | only a checker that reads files can look at the library |
+| `use` looks once | if untyped code gives the name another value later, with `set!` or by defining it again, the type stays |
+
 | `eval` | nobody looks at what it runs |
 | `(if (display x) ...)` | standard Scheme does not say what `display` returns. The checker believes that it is not `#f`, which is so on the four systems of [chapter 20](#20-how-it-is-built) |
 
@@ -2688,15 +2761,21 @@ The trick is small. A macro can use its text twice, once quoted and once as it s
 ```
 
 The first copy is data, and the checker reads it. The second is the program. A type line is itself a macro, and it
-stands for nothing. So the evaluator, the expander and the compiler never hear of types, and this runs wherever
-`syntax-rules` runs.
+stands for nothing. (The real `typed` also tells the checker what the names in the text mean, [chapter
+16](#16-typed-code-meets-other-code).) So the evaluator, the expander and the compiler never hear of types, and this
+runs wherever `syntax-rules` runs.
 
 The older plans for Patina said that types would have to wait for `syntax-case`, a stronger kind of macro. They do
-not. What such macros would bring is the position of each form in the file, and a better view of imported names. The
-checker for files has both already, because it reads the files itself.
+not. What such macros would bring is the position of each form in the file, and a view into the macros of other
+libraries. The checker for files has both already, because it reads the files itself. `(typed ...)` has neither, and
+that is the price of this door ([chapter 19](#19-the-library-from-outside)).
 
-The price: a program that has been checked by `(typed ...)` was checked by something that has not seen the imports
-([chapter 19](#19-the-library-from-outside)).
+### A typed form says what it takes from others
+
+`(use name ...)` could be left out if the checker looked at every name by itself. Then the macro would have to ask for
+the value of each word in the text, and for a word that is a macro this is an error, before anything has been checked.
+It could also go by the names alone, and [chapter 16](#16-typed-code-meets-other-code) tells what comes of that. And
+there is something to be said for the line: it tells a reader on which types of others this code relies.
 
 ### Types for Scheme as it is written
 
@@ -2803,7 +2882,8 @@ to do when the checker complains.
 | a program writes | and it means |
 |---|---|
 | `(typed form ...)` | check these forms, and then run them as if `typed` were not there. If something is wrong, it is printed, and nothing runs |
-| `(typed (export name ...) form ...)` | the same, but only these names are defined, and what comes in through them is looked at ([chapter 16](#16-typed-code-meets-other-code)) |
+| `(typed (use name ...) form ...)` | the same. These names come from other typed forms, in this program or in a library, with the types that they have there ([chapter 16](#16-typed-code-meets-other-code)) |
+| `(typed (export name ...) form ...)` | the same, but only these names are defined, and what comes in through them is looked at. `use` can stand before or after it |
 | `(: name type)` | the type of `name`. It stands before or after the definition. At the start of a body it can also be about a parameter, or a variable of the loop or the `let` that the body belongs to |
 | `(define-type name type)` | a name for a type. With `(define-type (name A (n : Integer)) type)` it takes types and numbers |
 | `(ann e type)` | the value of `e`. *The checker* has to see that it is in this type, and from here on it has this type and no smaller one |
@@ -2818,10 +2898,10 @@ And these are procedures, for those who work on a program:
 |---|---|
 | `(check-file file type-file ...)` | checks a file, a program or libraries, without running it. The other files hold type lines for it. If the file is `area.sld` and there is an `area.types` next to it, that one is found by itself |
 | `(check-files file ...)` | several files, in the order in which they need each other |
-| `(check-forms '(form ...))` | checks a list of forms, and answers `#t` or `#f`. `typed` is made of this |
+| `(check-forms '(form ...))` | checks a list of forms, and answers `#t` or `#f`. Nothing is run. What it has accepted it knows the next time |
 | `(watch-loops! #t)` | prints what is guessed about the variables of each loop, round by round |
 | `(type-rule! 'name procedure)` | a type that is computed for each call ([chapter 13](#13-types-that-are-computed)) |
-| `(forget-program!)`, `(forget-files!)` | begin again: forget what was defined in earlier `(typed ...)`, or in files |
+| `(forget-program!)`, `(forget-files!)` | begin again: forget what `check-forms` has accepted, or `check-file` |
 
 A program that is refused does not run. If you want to run it all the same, to see what happens, write `begin` in the
 place of `typed`. And if a program is to run where there is no checker, let it import `(patina typed notation)`. It
@@ -2887,9 +2967,9 @@ a program, a test may need the ones before it: `(x : Any where (pair? x) (number
 ### Two ways in
 
 **A form in a program.** `(typed form ...)` checks when it is evaluated, at the prompt too, form by form. It sees only
-the forms that stand in it. So it cannot know what the program has imported: it takes every name of standard Scheme
-for what the standard says, and it knows no macros of other libraries. If you have given `car` another meaning,
-`typed` does not notice.
+the forms that stand in it, and knows the names of standard Scheme, if they mean what they should mean at this place.
+What other typed forms have defined it takes with `use`, and everything else needs `believe`. It knows no macros but
+its own and those of the standard.
 
 **A checker for files.** `(check-file "area.sld")` reads a file and does not run it. It sees the imports, follows them
 to files that have been checked before, finds macros there, and it can say the line and the column of a mistake. The
@@ -2924,7 +3004,7 @@ and for programs in one piece.
 | `I find no type for this loop` | guessing did not come to an end | a type line for the variable that grows, at the start of the body |
 | `this takes too long` | a limit was reached | type lines for the procedures that are used there |
 | `what comes after this is never reached` | the expression before it never returns | take the rest away |
-| `I know no type for f` | the name is not from standard Scheme, and not from here | `believe`, or check the library first |
+| `I know no type for f` | the name is not from standard Scheme, and not from here | the message says it: `(use f)`, `(believe f type)`, or a missing import |
 
 One mistake should give one complaint. If there are several about the same line, begin with the first one.
 
@@ -2950,8 +3030,10 @@ read:
 | `macros.scm` | 176 | `syntax-rules` | |
 | `notation.scm` | 320 | types as people write them, and back | 19 |
 | `basics.scm` | 412 | the types of the standard procedures | 9 |
-| `shapes.scm`, `lists.scm`, `words.scm` | 81 | how each form is written; small things | |
-| `front.scm` | 198 | `typed`, `check-forms`, and how complaints are printed | 19 |
+| `shapes.scm`, `lists.scm` | 81 | how each form is written; small things | |
+| `front.scm` | 198 | `check-forms`, and how complaints are printed | 19 |
+| `words.scm`, `standard.scm`, `islands.scm` | 0 | `:` and the other words, what the names of standard Scheme mean at a place, `typed` and `use` | 16 |
+
 | `reader.scm`, `file.scm` | 388 | files, places in files, imports | 19 |
 | `guards.scm` | 221 | the border | 16 |
 | `../proof.sld` | 70 | lemmas | 15 |
@@ -2968,8 +3050,8 @@ be much smaller. The core, without which nothing works, is the first six lines o
    comes out has to be in the type of the result.
 4. The other expressions are checked in the order in which they run. Where a procedure without a type line is called,
    its text is read there.
-5. What has been defined is remembered with its type. The next `(typed ...)` can use it. If there was a complaint,
-   nothing is remembered.
+5. What has been defined is remembered with its type, so that other typed forms can `use` it. If there was a
+   complaint, nothing is remembered, and nothing runs.
 
 ### The tests
 
@@ -3147,6 +3229,7 @@ The notation differs little from Typed Racket's:
 | **Fractions and floats in conditions** | a test on them is remembered, and nothing is calculated |
 | **Optional arguments that are taken out of a rest list by an index** | `case-lambda` is understood, and so is `(if (pair? rest) (car rest) ...)` |
 | **Several procedures of the same name for different types** | Scheme does not have them |
+| **Macros of other libraries in a `(typed ...)`** | only a checker that reads files finds them. Or put the macro into the form |
 | **Other implementations' extensions** | `believe` |
 
 ## D. Where to read on

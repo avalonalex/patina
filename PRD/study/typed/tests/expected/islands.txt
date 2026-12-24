@@ -23,6 +23,17 @@ a-number: 11
 assigned: in (use counter)
    no typed form has defined counter - say with believe what type it has
 typed: this program is refused, and was not run
+a-belief: 4
+a-belief-and-a-mistake: in (+ (half 6) 1)
+   (half 6) can be #f and has to be Number
+typed: this program is refused, and was not run
+a-belief-about-nothing: in (use later-defined)
+   no typed form has defined later-defined - say with believe what type it has
+typed: this program is refused, and was not run
+two-beliefs: in (use another-half)
+   one typed form believes this about it and another one that - say with believe what type it has
+typed: this program is refused, and was not run
+a-wrong-belief: 1
 one: 1
 one: typed: argument 1 of first-small has to be (l : (Listof Integer) where (pair? l) (small? l)), and it is (11 12)
 two: typed: argument 1 of first-small has to be (l : (Listof Integer) where (pair? l) (small? l)), and it is (1 2)

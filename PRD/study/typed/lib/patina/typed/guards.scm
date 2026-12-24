@@ -18,17 +18,18 @@
   (let ((sc (car running)))
     (set! running (cdr running))
     (for-each
-      (lambda (n)
-        (let* ((x (car n)) (v (cdr n)) (b (assq x (scope-names sc))) (kind (and b (second b))))
-          (define (number! o v)
-            (if (integer? o) (set! numbered-values (cons (cons o v) numbered-values))))
-          (case kind
-            ((procedure) (number! (cdddr b) v)) ((variable) (number! (cddr b) v))
-            ((result) (number! (result-object (cddr b)) v))
-            ((type) (if (tagged? (fourth b) 'rec) (number! (second (fourth b)) names+values))))
-          (if (memq kind '(procedure variable result type))
-              (set! known (cons (list v x (cdr b) sc) known)))))
-      names+values)))
+     (lambda (n)
+       (let* ((x (car n)) (belief (belief? (cdr n))) (v (if belief (belief-value (cdr n)) (cdr n)))
+              (b (assq x (scope-names sc))) (kind (and b (second b))))
+         (define (number! o v)
+           (if (integer? o) (set! numbered-values (cons (cons o v) numbered-values))))
+         (case kind
+           ((procedure) (number! (cdddr b) v)) ((variable) (number! (cddr b) v))
+           ((result) (number! (result-object (cddr b)) v))
+           ((type) (if (tagged? (fourth b) 'rec) (number! (second (fourth b)) names+values))))
+         (if (memq kind '(procedure variable result type))
+             (set! known (cons (list v x (cdr b) sc belief) known)))))
+     names+values)))
 
 (define (guard-exports names vs names+values)      ; the values to export
   (let ((sc (car running)))
@@ -46,7 +47,7 @@
           (else (error "typed: this cannot be exported" x)))))
     (remember! names+values)
     (let ((vs (map guarded names vs)))
-      (for-each (lambda (x v) (set! known (cons (list v x (lookup x sc) sc) known))) names vs)
+      (for-each (lambda (x v) (set! known (cons (list v x (lookup x sc) sc #f) known))) names vs)
       (apply values vs))))
 (define (pass g v env who) (if (cdr g) ((cdr g) v env who) v))
 (define (words . parts)                 ; a message, as a string

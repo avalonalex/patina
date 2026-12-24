@@ -46,6 +46,20 @@
  (a-number (use limit) (+ limit 1))
  (assigned (use counter) (+ counter 1)))
 
+;; A form can also use what another one believes.  A type that was checked comes before a belief.
+(define (half n) (if (even? n) (quotient n 2) #f))
+(define (another-half n) (/ n 2))
+(typed (believe half (-> Integer (U Integer #f))) (believe later-defined (-> Integer Integer)))
+(define (later-defined n) n)
+(typed (believe another-half (-> Integer Rational)))
+(typed (believe another-half (-> Integer Integer)) (believe total (-> Any String)))
+(tries
+ (a-belief (use half) (let ((h (half 6))) (if h (+ h 1) 0)))
+ (a-belief-and-a-mistake (use half) (+ (half 6) 1))
+ (a-belief-about-nothing (use later-defined) (later-defined 1))
+ (two-beliefs (use another-half) (another-half 3))
+ (a-wrong-belief (use total) (+ 1 (total '()))))
+
 ;; A guard asks the test of its own library.
 (define (guarded name f l)
   (try name (lambda () (f l))))

@@ -198,3 +198,23 @@ in check.scm
 (: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
 (define (halve! v) (vector-set! v 0 1/2) (vector-ref v 0))
 (let ((v (vector 1 2 3))) (halve! v) (even? (vector-ref v 0)))
+
+# found-by-its-name
+A typed form takes what another typed form has defined by its name, although something else has got
+this name since.
+in islands.scm
+- (and (eqv? v (first k)) (or (not (simple? v)) (eq? x (second k))))
++ (eq? x (second k))
+(import (scheme base) (patina typed))
+(typed (: size (-> String Integer)) (define (size s) (string-length s)))
+(define (size s) "three")
+(typed (use size) (+ 1 (size "abc")))
+
+# every-car-is-the-standard-one
+A name of standard Scheme means what the standard says, whatever the program has made of it.
+in islands.scm
+- (set! strangers (cons x strangers))
++ #t
+(import (scheme base) (patina typed))
+(define (vector-length v) "three")
+(typed (+ 1 (vector-length (vector 1 2 3))))

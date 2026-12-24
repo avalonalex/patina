@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """gallery.py [NAME ...]: what goes wrong when a rule of the checker is weakened.
 
-Each entry changes one place of a copy of the library.  Then the program below it has to be refused by the
-checker as it is, accepted by the weakened one, and has to raise an error when it runs.  So the entry shows
-what the rule is for, and that this program would notice if the rule were lost.
-PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time (default 4)."""
+Each entry of gallery.txt changes one place of a copy of the library.  Then the program below it
+has to be refused by the checker as it is, accepted by the weakened one, and has to raise an error
+when it runs.  So the entry shows what the rule is for, and that this program would notice if the
+rule were lost.
+PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time
+(default 4)."""
 import concurrent.futures, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 here = pathlib.Path(__file__).resolve().parent
@@ -13,35 +15,47 @@ patina = os.environ.get('PATINA', str(root / 'target/release/patina'))
 env = dict(os.environ, PATINA_LIBRARY_PATH=str(root / 'lib'))
 
 def entries():
-    """The file gallery.txt: "# name", what the weakened checker believes, then patches and the program:
-    "in FILE", lines that start with "- " (as it is) and "+ " (weakened), and the forms of the program."""
-    name = None
+    """The file gallery.txt: "# name", what the weakened checker believes, then patches ("in FILE",
+    lines that start with "- " (as it is) and "+ " (weakened)), and the program: its forms, or a
+    whole program that begins with an import."""
     for block in re.split(r'(?m)^# ', (here / 'gallery.txt').read_text())[1:]:
         lines = block.split('\n')
-        about, patches, program, file = [], [], [], None
+        about, patches, program = [], [], []
         for line in lines[1:]:
-            if line.startswith('in '): file = line[3:].strip(); patches.append([file, [], []])
+            if line.startswith('in '): patches.append([line[3:].strip(), [], []])
             elif patches and not program and line.startswith('- '): patches[-1][1].append(line[2:])
             elif patches and not program and line.startswith('+ '): patches[-1][2].append(line[2:])
             elif patches: program.append(line)
             else: about.append(line)
-        yield lines[0].strip(), ' '.join(' '.join(about).split()), patches, '\n'.join(program).strip()
+        about = ' '.join(' '.join(about).split())
+        yield lines[0].strip(), about, patches, '\n'.join(program).strip()
 
-def run(library, program):
-    with tempfile.NamedTemporaryFile('w', suffix='.scm', delete=False) as f:
-        f.write(f"""(import (scheme base) (scheme write) (scheme eval) (patina typed))
-(define forms '({program}))
-(define env (environment '(scheme base) '(scheme char) '(scheme cxr) '(scheme inexact) '(scheme lazy) '(scheme case-lambda) '(patina typed)))
+FORMS = """(import (scheme base) (scheme write) (scheme eval) (patina typed))
+(define forms '(%s))
+(define env (environment '(scheme base) '(scheme char) '(scheme cxr) '(scheme inexact)
+                         '(scheme lazy) '(scheme case-lambda) '(patina typed)))
 (define ok? (check-forms forms))
 (display (if ok? "ACCEPTED " "REFUSED "))
 (display (guard (e (#t "CRASHES")) (eval (cons 'let (cons '() forms)) env) "RUNS"))
-""")
+"""
+
+def scheme(library, text):
+    with tempfile.NamedTemporaryFile('w', suffix='.scm', delete=False) as f: f.write(text)
     try:
-        done = subprocess.run([patina, '-I', str(library), f.name], env=env, capture_output=True, text=True, timeout=30)
-        out = done.stdout + done.stderr
-    except subprocess.TimeoutExpired: out = 'TIMEOUT'
+        done = subprocess.run([patina, '-I', str(library), f.name], env=env, capture_output=True,
+                              text=True, timeout=30)
+        return done.stdout + done.stderr, done.returncode
+    except subprocess.TimeoutExpired: return 'TIMEOUT', 1
     finally: os.unlink(f.name)
-    return out
+
+def run(library, program):
+    """What the checker says to it, and what it does when it is run without a checker."""
+    if not program.startswith('(import'): return scheme(library, FORMS % program)[0]
+    said, status = scheme(library, program)
+    refused = 'typed: this program is refused' in said
+    _, alone = scheme(library, program.replace('(patina typed)', '(patina typed notation)'))
+    crashes = alone != 0 and (refused or status != 0)
+    return said + ('REFUSED ' if refused else 'ACCEPTED ') + ('CRASHES' if crashes else 'RUNS')
 
 def examine(entry):
     name, about, patches, program = entry
@@ -51,13 +65,15 @@ def examine(entry):
         for file, old, new in patches:
             p = library / 'patina/typed' / file
             text, old, new = p.read_text(), '\n'.join(old), '\n'.join(new)
-            places = list(re.finditer(r'\s+'.join(re.escape(w) for w in old.split()), text))      # line breaks do not count
-            if len(places) != 1: return name, about, [f'the text to change is there {len(places)} times: {old[:80]}'], ''
+            # line breaks do not count
+            places = list(re.finditer(r'\s+'.join(re.escape(w) for w in old.split()), text))
+            if len(places) != 1:
+                return name, about, [f'to change, {len(places)} times there: {old[:80]}'], ''
             p.write_text(text[:places[0].start()] + new + text[places[0].end():])
         true, weak = run(here / 'lib', program), run(library, program)
     wrong = []
-    if 'REFUSED CRASHES' not in true: wrong.append('the checker as it is says: ' + true.strip()[-400:])
-    if 'ACCEPTED CRASHES' not in weak: wrong.append('the weakened checker says: ' + weak.strip()[-400:])
+    if 'REFUSED CRASHES' not in true: wrong.append('the checker as it is: ' + true.strip()[-400:])
+    if 'ACCEPTED CRASHES' not in weak: wrong.append('the weakened checker: ' + weak.strip()[-400:])
     return name, about, wrong, true
 
 chosen = [e for e in entries() if not sys.argv[1:] or e[0] in sys.argv[1:]]

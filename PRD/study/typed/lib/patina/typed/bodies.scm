@@ -202,8 +202,8 @@
 
 ;;; A type that is computed.  (type-rule! 'f compute): at a call of f, compute gets the types of the
 ;;; arguments, written as in a program, and gives the type that f has for this call; or #f, if it
-;;; has nothing to add to what (believe f type) says.  A constant string or
-;;; whole number stands there for its type, and compute may do the same.
+;;; has nothing to add to what (believe f type) says.  A constant string or whole number stands
+;;; there for its type, and compute may do the same.
 (define computed? (make-parameter #f))
 (define type-rules '())
 (define (type-rule! name compute) (set! type-rules (cons (cons name compute) type-rules)))
