@@ -145,6 +145,11 @@
 (define ind '((@ Quot.ind 1) Nat same-parity (fun ((q Z2)) True) (fun ((a Nat)) True.intro)))
 (test-equal "Quot.ind computes" 'True.intro (normal (append ind '((class 3)))))
 (test-equal "Quot.ind waits for its last argument" #t (equal? (normal ind) (term->core (core->term ind))))
+;; `whnf` can be asked about terms without a type, and must not fall over them.
+(test-equal "a class without its member" #t
+  (let ((t '((@ Quot.ind 1) Nat same-parity (fun ((q Z2)) True) (fun ((a Nat)) True.intro)
+             ((@ Quot.mk 1) Nat same-parity))))
+    (equal? (normal t) (term->core (core->term t)))))
 (test-equal "Quot.lift needs a proof about the function" "(kernel) type mismatch:"
   (outcome (declare! env '(def forget () (-> Z2 Nat)
                             ((@ Quot.lift 1 1) Nat same-parity Nat (fun ((n Nat)) n)
