@@ -61,8 +61,8 @@ Then `(import (scheme write) (patina proof))`, and type what you read. A declara
 name. A refusal is a Scheme error, and the REPL prints a few words more around the message that stands here. The Scheme
 blocks of one chapter belong together, in order. Start a new REPL for the next chapter, because a name can be declared
 only once. What a program prints stands below it, with long lines broken like Scheme code. The Lean blocks can be pasted
-into [live.lean-lang.org](https://live.lean-lang.org/). The exercises have
-[answers](../study/proof/tests/exercises.scm).
+into [live.lean-lang.org](https://live.lean-lang.org/), which today opens with Lean 4.38.0-rc2; the menu at its top has
+4.37.1 as "Stable Release". The exercises have [answers](../study/proof/tests/exercises.scm).
 
 Some blocks are excerpts, and those are for reading, not for typing. Chapters 3 to 6 quote `kernel.scm`, chapter 7
 `prelude.scm`, chapter 11 `tactic.scm`, chapter 13 `reflection.scm` and chapter 14 `sort.scm`. Some need what stands
