@@ -7,7 +7,7 @@
 | When | Any time. Nothing here waits for the collector or the JIT, and nothing there waits for this |
 | Design | [`PRD/proof/PROOF_DESIGN.md`](proof/PROOF_DESIGN.md) explains how Lean 4 works and how the library does the same. This file says what is to be built, in which order, and what has to be decided |
 | Builds on | R7RS-small and SRFI 69. No Rust |
-| Work items | [TRACKING] and its sub-issues, one for each stage |
+| Work items | [#1219](https://github.com/avalonalex/patina/issues/1219) and its sub-issues, one for each stage |
 
 **Contents.** [1. Summary](#1-summary) · [2. Goals and limits](#2-goals-and-limits) · [3. Decisions for the
 owner](#decisions) · [4. Stages](#stages) · [5. Rules for every stage](#5-rules-for-every-stage) · [6. Beside the
@@ -155,24 +155,24 @@ around a library and put a false theorem into memory ([chapter 9](proof/PROOF_DE
 
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
-| [K0](#k0) | Universe levels, terms, and a place where four engines run the tests | 360 | [D2](#d2), [D3](#d3) | 3, 4 | |
-| [K1](#k1) | The checker: typing, computing, comparing | 240 | K0, [D1](#d1) | 5, 6 | |
-| [K2](#k2) | Inductive types | 260 | K1 | 7 | |
-| [K3](#k3) | Quotients, axioms, and the report on them | 90 | K2 | 8 | |
-| [G1](#g1) | Try to break it | tests | K3 | 9 | |
-| [C1](#c1) | The second check, in a fresh process | 100 | K3, [D4](#d4) | 2, 9 | |
-| [E1](#e1) | What you may leave out: the elaborator, `match`, recursion, the commands; the prelude | 1,070 | K3 | 1, 10, 12 | |
-| [T1](#t1) | Tactics | 370 | E1 | 11, 13 | |
-| [X1](#x1) | From a definition to Scheme code | 200 | E1, T1 | 14 | |
-| [L1](#l1) | The ladder; the course moves to `docs/` | tests | T1, X1, G1, C1 | 15, 16, 18 | |
+| [K0](#k0) | Universe levels, terms, and a place where four engines run the tests | 360 | [D2](#d2), [D3](#d3) | 3, 4 | [#1220](https://github.com/avalonalex/patina/issues/1220) |
+| [K1](#k1) | The checker: typing, computing, comparing | 240 | K0, [D1](#d1) | 5, 6 | [#1221](https://github.com/avalonalex/patina/issues/1221) |
+| [K2](#k2) | Inductive types | 260 | K1 | 7 | [#1222](https://github.com/avalonalex/patina/issues/1222) |
+| [K3](#k3) | Quotients, axioms, and the report on them | 90 | K2 | 8 | [#1223](https://github.com/avalonalex/patina/issues/1223) |
+| [G1](#g1) | Try to break it | tests | K3 | 9 | [#1224](https://github.com/avalonalex/patina/issues/1224) |
+| [C1](#c1) | The second check, in a fresh process | 100 | K3, [D4](#d4) | 2, 9 | [#1225](https://github.com/avalonalex/patina/issues/1225) |
+| [E1](#e1) | What you may leave out: the elaborator, `match`, recursion, the commands; the prelude | 1,070 | K3 | 1, 10, 12 | [#1226](https://github.com/avalonalex/patina/issues/1226) |
+| [T1](#t1) | Tactics | 370 | E1 | 11, 13 | [#1227](https://github.com/avalonalex/patina/issues/1227) |
+| [X1](#x1) | From a definition to Scheme code | 200 | E1, T1 | 14 | [#1228](https://github.com/avalonalex/patina/issues/1228) |
+| [L1](#l1) | The ladder; the course moves to `docs/` | tests | T1, X1, G1, C1 | 15, 16, 18 | [#1229](https://github.com/avalonalex/patina/issues/1229) |
 
 **Later, each a proposal of its own:**
 
 | Stage | What | After | Issue |
 |---|---|---|---|
-| [S1](#s1) | Speed, and the inputs that explode | G1 | |
-| [K4](#k4) | A second kernel, written differently | G1 | |
-| [I1](#i1) | Read real Lean proofs | L1, [D5](#d5) | |
+| [S1](#s1) | Speed, and the inputs that explode | G1 | [#1230](https://github.com/avalonalex/patina/issues/1230) |
+| [K4](#k4) | A second kernel, written differently | G1 | [#1231](https://github.com/avalonalex/patina/issues/1231) |
+| [I1](#i1) | Read real Lean proofs | L1, [D5](#d5) | [#1232](https://github.com/avalonalex/patina/issues/1232) |
 
 K0 to K3 are the trusted part and go one after the other. Then G1, C1 and E1 do not depend on each other. For the other
 gaps in appendix D, such as type classes or nested types, no stage is planned. Each would need a theorem that somebody
