@@ -254,9 +254,8 @@ SCHEME
 }
 LENT_EXPECTED="((4 3 2 1 0) (in out) (caught boom) 20 19999)"
 # The fewest collections the VM's lent load runs under zeal or stress 1: a
-# collection at each of thousands of polls or allocations (about 20,000 on a
-# debug build, 2026-12-01), against the two `(gc)`s of the default mode.
-# At stress 16 the floor is a sixteenth of it.
+# collection at each of thousands of polls (22,056, 2026-12-24), against the
+# two `(gc)`s of the default mode.
 LENT_FLOOR=1000
 
 # The suffix that reports the run's collections, after the file's own forms.

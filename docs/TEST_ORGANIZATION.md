@@ -3582,7 +3582,9 @@ and it records:
   `PRD/GC_PRD.md` §6.
 - **Survival**, between marking and sweeping: the share of what was
   allocated since the previous collection that this one marks. Under
-  `PATINA_GC_STRESS=N`, that is the survival of an N-allocation nursery.
+  `PATINA_GC_CENSUS_NURSERY=N`, which only a census build reads, that is the
+  survival of an N-allocation nursery. (`PATINA_GC_STRESS` gave it until it
+  left counting allocations for polls, 5e.4 on #1057.)
 - **Stores**, per site. Each store records whether its value is an
   immediate, and whether its holder and its value are young. "Young" is
   judged in the actual heap and in virtual nurseries of 16 K to 4 M

@@ -2044,7 +2044,7 @@ fn a_dead_file_port_is_written_out_after_its_collection() {
     }
 
     let root = TempDir::new().expect("temp dir");
-    // An allocation interval the bootstrap crosses a few times, and the
+    // An interval of polls the bootstrap crosses a few times, and the
     // loop after the drop at least twice.
     let stress = GcMode::Stress(4096);
     for mode in [GcMode::Off, stress] {

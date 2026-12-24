@@ -4762,7 +4762,7 @@ mod tests {
     }
 
     /// Each mode keeps its rule across the finish: the threshold installed
-    /// after it is the mode's own, with stress still counting allocations,
+    /// after it is the mode's own, with stress still counting polls,
     /// zeal's still crossed and `PATINA_GC=0`'s and `null`'s never; L is settled in all
     /// of them, for `(gc-stats)`.
     #[test]

@@ -599,7 +599,7 @@ else:
         binary.write_text('#!/usr/bin/env python3\n' + recording('census run') + '''
 import json, os, pathlib, resource, sys
 with pathlib.Path(os.environ['FAKE_ROOT'], 'census-calls.jsonl').open('a') as log:
-    log.write(json.dumps({'stress': os.environ.get('PATINA_GC_STRESS'), 'census': os.environ['PATINA_GC_CENSUS'],
+    log.write(json.dumps({'stress': os.environ.get('PATINA_GC_CENSUS_NURSERY'), 'census': os.environ['PATINA_GC_CENSUS'],
                           'argv': sys.argv[1:], 'out': os.environ['PATINA_GC_CENSUS_OUT'], 'cwd': os.getcwd(),
                           'nofile': resource.getrlimit(resource.RLIMIT_NOFILE)[0]}) + '\\n')
 z = [0] * 14
@@ -639,9 +639,9 @@ if mode == 'hang' and program.stem == 'deeprec':
     import time
     time.sleep(8)
     pathlib.Path(os.environ['FAKE_ROOT'], 'hang-finished').write_text('')
-print({'answer-by-stress': os.environ.get('PATINA_GC_STRESS', 'default'),
+print({'answer-by-stress': os.environ.get('PATINA_GC_CENSUS_NURSERY', 'default'),
        'answer-by-backend': str('--tree-walker' in sys.argv),
-       'larceny-elapsed': 'Elapsed time: ' + os.environ.get('PATINA_GC_STRESS', 'default')}.get(mode, program.stem))
+       'larceny-elapsed': 'Elapsed time: ' + os.environ.get('PATINA_GC_CENSUS_NURSERY', 'default')}.get(mode, program.stem))
 ''')
         binary.chmod(0o755)
 
