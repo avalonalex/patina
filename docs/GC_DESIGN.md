@@ -5208,8 +5208,9 @@ more than one carrier, which no lane runs before stage 9:
 
 **The `threaded` feature** (`patina-core`'s, which forwards to
 `patina-gc`'s) compiles the accessor bodies such a build needs. Nothing
-runs it before stage 9, enabling it needs decision 7, and
-`--all-features` clippy lints it.
+ships it before stage 9, enabling it needs decision 7, and
+`--all-features` clippy lints it. `patina-gc`'s unit tests run under it too,
+in the same CI job, since 5d.7 (#1056).
 - **The `Mutator`'s own words** are atomics, read and written relaxed, at the
   offsets §14 fixes (`patina-gc`'s `cells`). The words other threads
   write were atomics already. The barrier mode is one too, since 5a.3's
@@ -5218,6 +5219,15 @@ runs it before stage 9, enabling it needs decision 7, and
   atomic store there, so a reader never sees a torn word; `store_word`,
   which wrote the arenas' words so, went with the vector arena (5d.2). A
   record's field, in the object arena until 5d.5, is a plain store.
+- **`HeapSlot::compare_exchange`** (5d.7, #1056; addition C5 of §18.6)
+  writes a word where the slot holds the one expected, in one step, and
+  answers the word it held either way. It is there for the updates that
+  carriers of one heap will race to make; nothing calls it before stage 9.
+  It is stronger than the slot's load and store: a release where it writes
+  and an acquire where it reads, so that it publishes what the new word
+  names (§18.2, rule 4). It runs no barrier, as `HeapSlot::store` runs none:
+  the funnel owes one for what it wrote. In the default build it is a test
+  and a plain store.
 - **Every slot is reported where it lives**, as in the default build:
   root storage is `ValueSlot` since 5a.12a, whose `HeapSlot` is an atomic
   here. Until 5a.12a's PR 4 a `Cell<TaggedValue>` was reported by copy
