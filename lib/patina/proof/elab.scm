@@ -77,6 +77,10 @@
 (define (handed-on? e)
   (member (error-object-message e)
           '("(kernel) gave up; steps allowed:" "gave up comparing terms; attempts allowed:" "unknown tactic")))
+;; The same for something that nobody asked for: here giving up is a no as well.
+(define (attempt-freely thunk)
+  (let ((m (mark)) (left attempts-left))
+    (guard (e ((error-object? e) (undo! m) (set! attempts-left left) #f)) (attempt thunk))))
 (define (attempt thunk)
   (let* ((m (mark))
          (r (guard (e ((and (error-object? e) (not (handed-on? e))) #f)) (thunk))))
@@ -91,7 +95,9 @@
        (if v (resolve-level v) l)))
     ((succ) (level-succ (resolve-level (level-a l))))
     ((max) (level-max (resolve-level (level-a l)) (resolve-level (level-b l))))
-    (else (level-imax (resolve-level (level-a l)) (resolve-level (level-b l))))))
+    (else
+     (let ((a (resolve-level (level-a l))) (b (resolve-level (level-b l))))
+       (if (level<=? a (level-succ level-zero)) b (level-imax a b))))))   ; imax 1 u is u
 
 ;; The kernel's `instantiate` wants a value with no loose bound variables.
 ;; `resolve` works under binders, where a value may have some: they must be
@@ -351,12 +357,13 @@
         (let ((other (hole-of t)))
           (cond ((not other) (and (ok? t) #t))
                 ((eq? other h) #f)
-                ((hole-value other) (walk (resolve t)))
                 (else
-                 (let ((shared (filter-context (hole-locals other) ok?)))
-                   (if (< (length shared) (length (hole-locals other)))
-                       (hole-assign! t (new-hole (fvar-type t) shared)))
-                   #t)))))
+                 (let ((v (resolve t)) (shared (filter-context (hole-locals other) ok?)))
+                   (cond ((not (eq? v t)) (walk v))
+                         ((= (length shared) (length (hole-locals other))) #t)
+                         ;; it waits for a goal, and that may use what it sees
+                         ((hole-value other) #f)
+                         (else (hole-assign! t (new-hole (fvar-type t) shared)) #t)))))))
        ((app? t) (and (walk (app-fn t)) (walk (app-arg t))))
        ((or (lam? t) (pi? t)) (and (walk (binder-type t)) (walk (binder-body t))))
        ((let? t) (and (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
@@ -373,9 +380,17 @@
           ((and (level-hole? b) (not (level-occurs? b a))) (level-assign! b a) #t)
           ((and (eq? (level-kind a) 'succ) (eq? (level-kind b) 'succ))
            (unify-level (level-a a) (level-a b)))
+          ((eq? (level-kind b) 'zero) (level-zero! a))
+          ((eq? (level-kind a) 'zero) (level-zero! b))
           ((or (level-open? a) (level-open? b))
            (set! postponed (cons (cons a b) postponed)) #t)
           (else #f))))
+;; max u v is 0 if both are, and imax u v if v is.
+(define (level-zero! l)
+  (case (level-kind l)
+    ((max) (and (unify-level (level-a l) level-zero) (unify-level (level-b l) level-zero)))
+    ((imax) (unify-level (level-b l) level-zero))
+    (else #f)))
 (define (level-find l pred)
   (case (level-kind l)
     ((zero) #f) ((param) (and (pred l) l))
@@ -384,24 +399,61 @@
 (define (level-occurs? h l) (level-find l (lambda (x) (eq? (level-a x) (level-a h)))))
 (define (level-open? l) (level-find l level-hole?))
 
-;; Level equations that waited: once more, then by guessing, which is safe
-;; because the kernel checks the result.
+;; Level equations that waited: once more, as long as one of them says something new.  What
+;; still waits has more than one answer.  In two cases Lean takes one all the same, and so do
+;; we: max u 1 = max v 1 makes u = v, and u = max u 1 makes u the maximum of 1 and something.
 (define (settle-levels!)
-  (let ((ps postponed))
+  (let ((ps postponed) (before trail))
     (set! postponed '())
     (for-each (lambda (p) (unify-level (car p) (cdr p))) ps)
-    (if (pair? postponed)
-        (if (< (length postponed) (length ps))
-            (settle-levels!)
-            (let* ((p (car postponed)) (l (resolve-level (car p))) (r (resolve-level (cdr p)))
-                   (h (or (level-open? l) (level-open? r))))
-              (if h
-                  (let ((other (if (level-open? l) r l)))
-                    (level-assign! h (if (level-occurs? h other) level-zero other))
-                    (if (not (or (level-open? l) (level=? (resolve-level l) (resolve-level r))))
-                        (begin (hash-table-set! level-holes (level-a h) level-zero)))
-                    (settle-levels!))
-                  (settle-levels!)))))))
+    (if (or (not (eq? trail before)) (settle-max!)) (settle-levels!))))
+(define (settle-max!)
+  (let find ((ps postponed) (others '()))
+    (if (null? ps)
+        #f
+        (let* ((l (resolve-level (caar ps))) (r (resolve-level (cdar ps)))
+               (rest (or (other-parts l r) (above-itself l r) (above-itself r l))))
+          (if rest
+              (begin (set! postponed (append others (cdr ps)))
+                     (unify-level (car rest) (cdr rest))
+                     #t)
+              (find (cdr ps) (cons (car ps) others)))))))
+;; The one part of each maximum that is left without those they share.  A part that is itself
+;; still open does not count: to take the others for equal would be a guess.
+(define (other-parts l r)
+  (define (shared? x ys)
+    (and (pair? ys) (or (and (not (level-open? x)) (level=? x (car ys))) (shared? x (cdr ys)))))
+  (define (rest xs ys)
+    (cond ((null? xs) '()) ((shared? (car xs) ys) (rest (cdr xs) ys)) (else (cons (car xs) (rest (cdr xs) ys)))))
+  (let* ((ls (max-parts l)) (rs (max-parts r)) (l1 (rest ls rs)) (r1 (rest rs ls)))
+    (and (< (length l1) (length ls)) (= 1 (length l1) (length r1)) (cons (car l1) (car r1)))))
+(define (max-parts l)
+  (if (eq? (level-kind l) 'max) (append (max-parts (level-a l)) (max-parts (level-b l))) (list l)))
+(define (above-itself h l)
+  (and (level-hole? h) (eq? (level-kind l) 'max)
+       (let loop ((parts (max-parts l)) (there? #f) (others (new-level-hole)))
+         (cond ((null? parts) (and there? (cons h others)))
+               ((and (level-hole? (car parts)) (eq? (level-a (car parts)) (level-a h))) (loop (cdr parts) #t others))
+               ((level-occurs? h (car parts)) #f)
+               (else (loop (cdr parts) there? (level-max (car parts) others)))))))
+;; For a statement that must be enough: a guess could make it say less than was written.
+(define (settle-all-levels!)
+  (settle-levels!)
+  (if (pair? postponed)
+      (proof-error "stuck at solving universe constraint" (show-level (resolve-level (caar postponed)))
+                   '= (show-level (resolve-level (cdar postponed))))))
+;; For a proof or a value any answer will do that the kernel accepts.
+(define (guess-levels!)
+  (settle-levels!)
+  (if (pair? postponed)
+      (let* ((p (car postponed)) (l (resolve-level (car p))) (r (resolve-level (cdr p)))
+             (h (or (level-open? l) (level-open? r))))
+        (if h
+            (let ((other (if (level-open? l) r l)))
+              (level-assign! h (if (level-occurs? h other) level-zero other))
+              (if (not (or (level-open? l) (level=? (resolve-level l) (resolve-level r))))
+                  (hash-table-set! level-holes (level-a h) level-zero))))
+        (guess-levels!))))
 
 ;;;; Elaboration
 
@@ -409,7 +461,10 @@
 ;; when printed, even where a variable has the constant's name; or a procedure
 ;; from the whole form to what it means.
 (define notations '())
-(define (notation! name what) (set! notations (cons (cons name what) notations)))
+(define (notation! name what)
+  (if (not (assq name notations)) (free-name name))
+  (if (and (current-env) (constant-term name)) (proof-error "this name means something else" name))
+  (set! notations (cons (cons name what) notations)))
 (define (expand-notation n x)
   (let ((what (cdr n)))
     (if (procedure? what) (what x)
@@ -422,7 +477,11 @@
 (define (taken? x) (or (memq x words) (assq x notations)))
 (define (numeral-name? x) (and (symbol? x) (string->number (symbol->string x)) #t))     ; |1|
 (define (free-name x)
-  (if (or (taken? x) (numeral-name? x)) (proof-error "this name means something else" x) (a-name x)))
+  (if (or (taken? x) (numeral-name? x) (rooted x)) (proof-error "this name means something else" x) (a-name x)))
+;; As in Lean `_root_.x` is the constant x, also where a variable is called x.
+(define (rooted x)                                      ; x, if this is _root_.x
+  (let ((s (if (symbol? x) (symbol->string x) "")))
+    (and (> (string-length s) 7) (string=? (string-copy s 0 7) "_root_.") (string->symbol (string-copy s 7)))))
 (define (notation-for constant)
   (let loop ((ns (reverse notations)))
     (cond ((null? ns) #f)
@@ -432,7 +491,9 @@
 
 (define (constant-term name)
   (let ((d (environment-ref (current-env) name)))
-    (and d (mk-const name (map (lambda (p) (new-level-hole)) (declaration-params d))))))
+    (cond (d (mk-const name (map (lambda (p) (new-level-hole)) (declaration-params d))))
+          ((rooted name) => constant-term)
+          (else #f))))
 
 (define (sort-hole) (mk-sort (new-level-hole)))
 (define (type-hole context) (new-hole (sort-hole) context))
@@ -447,7 +508,7 @@
 (define (interned? x) (eq? x (string->symbol (symbol->string x))))
 ;; In a variable's place `_` says that it needs no name.  The other words are no names, as in Lean.
 (define (a-variable x)
-  (if (and (memq x words) (not (eq? x '_))) (proof-error "this name means something else" x) (a-name x)))
+  (if (or (and (memq x words) (not (eq? x '_))) (rooted x)) (proof-error "this name means something else" x) (a-name x)))
 ;; Forms of the language with a fixed number of parts, their name included.
 (define shapes
   '((Type 2) (Sort 2) (forall 3) (∀ 3) (fun 3) (λ 3) (exists 3) (∃ 3) (let 3) (the 3)
@@ -523,9 +584,11 @@
       ((the) (elaborate-in (caddr x) context (elab-type (cadr x) context)))
       ;; (have (h : p) proof body): like let, but body may not look at proof
       ((have)
-       (elab (list (list 'fun (list (cadr x)) (cadddr x))
-                   (list 'the (cadr (one-binder (cadr x))) (caddr x)))
-             context expected))
+       (let* ((b (one-binder (cadr x))) (type (elab-type (cadr b) context))
+              (proof (elaborate-in (caddr x) context type))
+              (v (new-local (car b) (resolve type))) (inner (cons (cons (car b) v) context))
+              (body (if expected (elaborate-in (cadddr x) inner expected) (elab (cadddr x) inner #f))))
+         (mk-app (close mk-lam v body 'explicit) proof)))
       ((by) (let ((h (new-goal (or expected (type-hole context)) context)))
               (set! deferred (cons (cons h (cdr x)) deferred))
               h))
@@ -576,12 +639,12 @@
                 (fill-all (reverse todo) context)
                 (loop (resolve type) args term '()))
                (else (proof-error "applied to too many arguments" f
-                                  'of 'type (show-term (resolve type)))))))))))
+                                  'of 'type (show-in context type))))))))))
 
 (define (fill p context)
   (let ((v (elaborate-in (car p) context (fvar-type (cdr p)))))
     (if (not (unify (cdr p) v))
-        (proof-error "argument mismatch" (car p) 'expected (show-term (resolve (cdr p)))))))
+        (proof-error "argument mismatch" (car p) 'expected (show-in context (cdr p))))))
 
 ;; In order; but an argument that cannot be read yet waits for the others,
 ;; and unification may not guess it meanwhile.  It is tried again when a hole
@@ -704,7 +767,7 @@
                     ;; a goal keeps its own hole and context, so wait for it
                     (hole-assign! h2 (lambda ()
                                        (let ((v (resolve h)))
-                                         (and (null? (holes-in v)) (lam-over seen v)))))
+                                         (and (null? (holes-in v)) (close-lam seen v)))))
                     (hole-assign! h (apply-term h2 seen)))
                 (loop (cdr hs) (cons (cons h (apply-term h2 seen)) replaced))))))))
 (define (replace-holes t map-)
@@ -876,9 +939,9 @@
     (set! deferred '())
     (let ((t (thunk))) (run-deferred!) (set! deferred older) t)))
 
-(define (finish t what)
+(define (finish t what . statement?)
   (run-deferred!)
-  (settle-levels!)
+  (if (pair? statement?) (settle-all-levels!) (guess-levels!))
   (let* ((t (resolve t)) (open (holes-in t)))
     (if (pair? open)
         (proof-error "cannot work out a part of" what
@@ -886,4 +949,4 @@
     t))
 (define (elaborate x context expected)
   (finish (if expected (elaborate-in x context expected) (elab x context #f)) x))
-(define (elaborate-type x context) (finish (elab-type x context) x))
+(define (elaborate-type x context) (finish (elab-type x context) x 'statement))

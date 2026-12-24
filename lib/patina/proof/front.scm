@@ -28,7 +28,10 @@
 (define (command p . args)
   (guard (e ((error-object? e) (make-failure (explain (car (reverse args)) args e))))
     (set-current-tactic! #f)
+    (for-each no-dots args)
     (apply p args)))
+(define (no-dots x)
+  (cond ((pair? x) (if (not (list? x)) (proof-error "malformed" x)) (for-each no-dots x))))
 
 (define (explain x args e)
   (define (put x)
@@ -200,7 +203,7 @@
              ((pattern) (clause-variables clause fields))
              ((movers want) (open-arrows moving want))
              ((call) (recursive-call name x place explicit moving context
-                                     (recursive-fields fields hyps d))))
+                                     (recursive-fields cname fields hyps d))))
           (for-each (lambda (n)
                       (if (and (memq n names) (not (eq? n x)))
                           (proof-error "a pattern variable with the name of an argument" n)))
@@ -331,7 +334,9 @@
       (if (mentions-name? t x)
           (list 'let (list (list x (if (pair? type-of-x) (list 'the (car type-of-x) whole) whole))) t)
           t))
-    (elaborate-type
+    ;; not `elaborate-type`: a level that the function's value may guess is no error here, and
+    ;; `holds?` compares the two
+    (elaborate
      (wrap 'forall
            (let next ((bs bs) (seen? #f))
              (cond ((null? bs) '())
@@ -344,14 +349,14 @@
                  (cons '@ (cons f (map (lambda (b) (if (eq? (car b) x) whole (car b))) bs)))
                  ;; a variable of the pattern may have the name x, and then that one is meant
                  (if (memq x (cdr pattern)) (cadr clause) (with-x (cadr clause)))))
-     (list (cons name f)))))
+     (list (cons name f)) (mk-sort (new-level-hole)))))
 ;; The proof of a statement that holds by computing, whatever its variables are.
 (define (by-computing statement)
   (let under ((t statement) (context '()))
     (if (pi? t)
         (let ((x (fresh-fvar (binder-name t) (binder-type t))))
           (close-lam (list x) (under (instantiate (binder-body t) x) (cons (cons (binder-name t) x) context))))
-        (elaborate 'Eq.refl context t))))
+        (elaborate (list (constant-term 'Eq.refl)) context t))))
 ;; Does what this clause says hold by computing if name is a function with this value?
 (define (holds? name bs x clause d type value)
   (let* ((f (fresh-fvar name type)) (statement (equation-of name f bs x clause d)))
@@ -362,10 +367,12 @@
 (define (equation-name name i)
   (string->symbol (string-append (symbol->string name) ".eq_" (number->string i))))
 (define (count-to n) (let loop ((n n) (l '())) (if (= n 0) l (loop (- n 1) (cons n l)))))
-;; (cons h t) or (List.cons h t) in a clause: the constructor's full name.
+;; (cons h t) or (List.cons h t) in a clause: (@ List.cons _ h t), with a hole for each parameter.
+;; A clause names all fields, the implicit ones as well.
 (define (constructor-pattern pattern d)
-  (let ((full (constructor-named (car pattern) d)))
-    (if (null? (cdr pattern)) full (cons full (cdr pattern)))))
+  (append (list '@ (constructor-named (car pattern) d))
+          (map (lambda (i) '_) (count-to (inductive-nparams (declaration-data d))))
+          (cdr pattern)))
 
 (define (open-binders bs type)
   (let loop ((bs bs) (type type) (context '()) (vars '()))
@@ -375,18 +382,22 @@
           (loop (cdr bs) (instantiate (binder-body type) v)
                 (cons (cons (caar bs) v) context) (cons v vars))))))
 ;; Each recursive field with its hypothesis: they come in the same order.  A field may also be
-;; a function to the type.
-(define (recursive-fields fields hyps d)
-  (define (recursive? field)
-    (let ((head (let target ((t (whnf-r (fvar-type field))))
-                  (if (pi? t)
-                      (target (whnf-r (instantiate (binder-body t) (fresh-fvar (binder-name t) (binder-type t)))))
-                      (term-head t)))))
-      (and (const? head) (eq? (const-name head) (declaration-name d)))))
-  (let loop ((fs fields) (hs hyps))
-    (cond ((or (null? fs) (null? hs)) '())
-          ((recursive? (car fs)) (cons (cons (car fs) (car hs)) (loop (cdr fs) (cdr hs))))
-          (else (loop (cdr fs) hs)))))
+;; a function to the type.  Asked is the constructor as it was declared: in a list of lists the
+;; first field is a list as well.
+(define (recursive-fields cname fields hyps d)
+  (define (open type) (instantiate (binder-body type) (fresh-fvar (binder-name type) (binder-type type))))
+  (define (recursive? type)
+    (let ((type (whnf env type)))
+      (if (pi? type)
+          (recursive? (open type))
+          (let ((head (term-head type))) (and (const? head) (eq? (const-name head) (declaration-name d)))))))
+  (let skip ((type (declaration-type (environment-ref env cname))) (n (inductive-nparams (declaration-data d))))
+    (if (> n 0)
+        (skip (open type) (- n 1))
+        (let loop ((type type) (fs fields) (hs hyps))
+          (cond ((or (null? fs) (null? hs)) '())
+                ((recursive? (binder-type type)) (cons (cons (car fs) (car hs)) (loop (open type) (cdr fs) (cdr hs))))
+                (else (loop (open type) (cdr fs) hs)))))))
 
 ;;; Looking
 
@@ -402,14 +413,21 @@
 (define (check-elaborated x)
   (let ((t (elaborate-and-ask x)))
     (show-datum (show-term t) #t) (display " : ") (say (show-type t))))
+;; The kernel's limit holds for one part, this one for how many there are: (* 1000 (* 1000 1000))
+;; is a number with a billion of them.
+(define parts-allowed 20000)
 (define (normalize t)
-  (let ((t (whnf env t)))
-    (cond ((app? t) (apply-term (term-head t) (map normalize (term-args t))))
-          ((lam? t) (let ((x (fresh-fvar (binder-name t) (binder-type t))))
-                      (mk-lam (binder-name t) (binder-type t)
-                              (abstract (normalize (instantiate (binder-body t) x)) x)
-                              (binder-info t))))
-          (else t))))
+  (define left parts-allowed)
+  (let normalize ((t t))
+    (set! left (- left 1))
+    (if (< left 0) (proof-error "gave up reducing; parts allowed:" parts-allowed))
+    (let ((t (whnf env t)))
+      (cond ((app? t) (apply-term (term-head t) (map normalize (term-args t))))
+            ((lam? t) (let ((x (fresh-fvar (binder-name t) (binder-type t))))
+                        (mk-lam (binder-name t) (binder-type t)
+                                (abstract (normalize (instantiate (binder-body t) x)) x)
+                                (binder-info t))))
+            (else t)))))
 ;; As Lean words it.
 (define (print-axioms name)
   (if (not (environment-ref env name)) (proof-error "unknown name" name))
