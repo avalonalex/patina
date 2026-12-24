@@ -9,15 +9,23 @@
 (define (strip x)                       ; as data: with the names that are written in the program
   (cond ((alias? x) (strip (alias-name x))) ((pair? x) (cons (strip (car x)) (strip (cdr x)))) ((vector? x) (list->vector (strip (vector->list x)))) (else x)))
 (define (make-macro spec sc)            ; (syntax-rules (literal ...) (pattern template) ...), maybe with another name for ...
+  (define (rule? r) (and (list? r) (= 2 (length r)) (pair? (car r)) (identifier? (caar r))))
+  (define (twice? l) (and (pair? l) (or (memq (car l) (cdr l)) (twice? (cdr l)))))
   (if (not (and (pair? spec) (eq? (strip (car spec)) 'syntax-rules))) (wrong spec "of macros I only know those made with syntax-rules"))
-  (let* ((own? (identifier? (second spec))) (rest (if own? (cddr spec) (cdr spec))))
-    (make-macro-record (car rest) (cdr rest) (if own? (second spec) '...) sc)))
+  (let* ((own? (and (list? spec) (pair? (cdr spec)) (identifier? (second spec)))) (rest (if own? (cddr spec) (cdr spec))))
+    (if (not (and (list? spec) (pair? rest) (list? (car rest)) (every? identifier? (car rest)) (every? rule? (cdr rest)))) (wrong spec "this form is not written as it has to be"))
+    (let ((m (make-macro-record (car rest) (cdr rest) (if own? (second spec) '...) sc)))
+      (for-each (lambda (r) (if (twice? (map car (variables-in (cdar r) m))) (wrong r "a name stands twice in this pattern"))) (cdr rest))
+      m)))
+(define expansion-limit 300)
+(define (steps x) (if (alias? x) (+ 1 (steps (alias-name x))) 0))      ; how many expansions, one in the other, brought in this name
 (define expansions '())                 ; ((form macro . expansion) ...): each use is expanded once
 (define (expand e m sc)
   (let ((old (find? (lambda (x) (and (eq? e (first x)) (eq? m (second x)))) expansions)))
     (if old (cddr old)
         (let ((new (expand-now e m sc))) (set! expansions (cons (cons e (cons m new)) expansions)) new))))
 (define (expand-now e m sc)
+  (if (> (steps (car e)) expansion-limit) (wrong e "this macro does not come to an end"))
   (let next ((rules (macro-rules m)))
     (if (null? rules) (wrong e "no rule of this macro fits"))
     (let ((found (match (cdr (first (car rules))) (cdr e) m sc)))
@@ -85,7 +93,7 @@
                           ((look (car l) sc) #t)
                           (else (next (cdr l) (with-macro-of (car l) sc))))))))))
 (define (with-macro-of f sc)            ; if the form f defines a macro, the forms after it know it
-  (or (and (pair? f) (identifier? (car f)) (eq? 'define-syntax (strip (car f)))
+  (or (and (list? f) (= 3 (length f)) (identifier? (car f)) (eq? 'define-syntax (strip (car f)))
            (attempt (lambda () (with-name (second f) (cons 'syntax (make-macro (third f) sc)) sc))))
       sc))
 (define (uses? x e sc) (let ((x (strip x))) (somewhere? (lambda (e) (and (identifier? e) (eq? x (strip e)))) e sc)))

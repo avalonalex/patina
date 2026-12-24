@@ -17,7 +17,6 @@
                 (lambda (items sc)
                   (note-assignments! forms sc)
                   (let ((names (append-map defined-names items)))
-                    (for-each (lambda (x) (if (memq x (cdr (memq x names))) (wrong x "this is defined twice"))) names)
                     (for-each (lambda (i) (if (and (eq? (car i) 'value) (assigned? (second i) forms sc) (not (type-line-of (second i) items)))
                                               (wrong (second i) "a variable of the whole program that is assigned needs a type line"))) items)
                     (set! believed (length (kind-of-items 'believed items)))
@@ -45,6 +44,7 @@
     ((value procedure) (list (second i))) ((believed) (list (second i))) ((values) (flatten (second i)))
     ((record) (append (maker-of (cdr i)) (if (fourth i) (list (fourth i)) '()) (append-map cdr (fields-of (cdr i)))))
     (else '())))
+(define (defined-types i) (case (car i) ((type) (list (if (pair? (second i)) (car (second i)) (second i)))) ((record) (list (second i))) (else '())))
 (define (keep-old-type x p sc replaceable)     ; what was checked before relies on what x was then
   (let ((old (assq x (scope-names sc))))
     (define (text? t) (or (tagged? t 'lam) (and (tagged? t 'both) (any? text? (cdr t)))))
@@ -84,11 +84,22 @@
   (if (not (parameterize ((current-output-port (current-error-port))) (check-forms forms)))
       (error "typed: this program is refused, and was not run")))
 
-;;; What a program writes.  All of it stands for ordinary Scheme, or for nothing.
-(define-syntax : (syntax-rules () ((_ name type) (begin))))
-(define-syntax define-type (syntax-rules () ((_ name type) (begin)) ((_ name) (begin))))
-(define-syntax believe (syntax-rules () ((_ name type) (begin))))
-(define-syntax ann (syntax-rules () ((_ e type) e)))
-(define-syntax trust (syntax-rules () ((_ e type) e)))
-(define (assert ok) (if (not ok) (error "assertion failed")))
-(define-syntax typed (syntax-rules () ((_ form ...) (begin (check-or-stop '(form ...)) form ...))))
+;;; (typed form ...) checks the forms, and then they are what they are.  (typed (export name ...) form ...)
+;;; defines these names and no others, and guards them.
+(define-syntax typed
+  (syntax-rules (export)
+    ((_ (export name ...) form ...)
+     (begin
+       (check-or-stop '(form ...))
+       (define-values (name ...)
+         (let () form ... (know-names! (lambda () (values-named () form ...))) (guard-exports '(name ...) (list name ...))))))
+    ((_ form ...) (begin (check-or-stop '(form ...)) (know-names! (lambda () (values-named () form ...))) form ...))))
+(define-syntax values-named                 ; the values that conditions at the border can mention
+  (syntax-rules (define define-record-type begin)
+    ((_ found) (list . found))
+    ((_ found (begin form ...) more ...) (values-named found form ... more ...))
+    ((_ found (define (name . formals) . body) more ...) (values-named ((cons 'name name) . found) more ...))
+    ((_ found (define name e) more ...) (values-named ((cons 'name name) . found) more ...))
+    ((_ found (define-record-type type (maker field ...) test (part . procedures) ...) more ...)
+     (values-named ((cons 'test test) (list 'maker) (list 'part . procedures) ... . found) more ...))
+    ((_ found form more ...) (values-named found more ...))))

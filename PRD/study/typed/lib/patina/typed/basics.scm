@@ -50,7 +50,7 @@
     ((log) (case-> (-> (x : Real where (< 0 x)) Real) (-> Float Number) (-> (z : Number where (not (= z 0))) Number))) ((expt) (case-> (-> (a : Natural) (b : Natural) (r : Natural where (or (= a 0) (< 0 r)))) (-> Integer Natural Integer) (-> Rational Natural Rational)
                      (-> (a : Rational where (not (= a 0))) Integer Rational) (-> Real Natural Real) (-> Float Integer Float) (-> (a : Number where (not (= a 0))) Number Number)))
     ((make-rectangular make-polar) (-> Real Real Number)) ((real-part imag-part angle) (-> Number Real))
-    ((number->string) (case-> (-> Number String) (-> Number (radix : Integer where (or (= radix 2) (= radix 8) (= radix 10) (= radix 16))) String))) ((string->number) (case-> (-> String (U #f Number)) (-> String (radix : Integer where (or (= radix 2) (= radix 8) (= radix 10) (= radix 16))) (U #f Number))))
+    ((number->string) (case-> (-> Number String) (-> Rational (radix : Integer where (or (= radix 2) (= radix 8) (= radix 10) (= radix 16))) String) (-> Number (radix : Integer where (= radix 10)) String))) ((string->number) (case-> (-> String (U #f Number)) (-> String (radix : Integer where (or (= radix 2) (= radix 8) (= radix 10) (= radix 16))) (U #f Number))))
     ;; characters and strings
     ((char=? char<? char>? char<=? char>=? char-ci=? char-ci<? char-ci>? char-ci<=? char-ci>=?) (-> Char Char Char * Boolean))
     ((char-alphabetic? char-numeric? char-whitespace? char-upper-case? char-lower-case?) (-> Char Boolean))
@@ -140,16 +140,18 @@
     ((bitwise-ior bitwise-xor) (case-> (-> Byte Byte Byte) (-> (a : Natural) (b : Natural) (r : Natural where (<= r (+ a b)))) (-> Integer * Integer))) ((bitwise-not) (-> Integer Integer))
     ((arithmetic-shift) (case-> (-> (a : Natural where (< a 2)) (n : Natural where (< n 8)) Byte) (-> Natural Integer Natural) (-> Integer Integer Integer)))))
 ;; Those that look at nothing that can change.
-(define paths
-  '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
-    caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))
-(define steady-basics
-  '(null? pair? list? string? symbol? char? boolean? vector? procedure? bytevector? eof-object? number? complex? real? rational? integer? exact-integer?
+(define-syntax with-values (syntax-rules () ((_ x ...) (list (cons 'x x) ...))))
+(define steady-values                   ; standard procedures that can stand in conditions
+  (with-values null? pair? list? string? symbol? char? boolean? vector? procedure? bytevector? eof-object? number? complex? real? rational? integer? exact-integer?
     exact? inexact? not finite? infinite? nan? even? odd? boolean=? symbol=? length append reverse list-copy list-tail list-ref memq memv assq assv
     remainder modulo quotient floor/ truncate/ floor-quotient floor-remainder truncate-quotient truncate-remainder gcd lcm abs square floor ceiling truncate round
     numerator denominator exact inexact char=? char<? char>? char<=? char>=? char-alphabetic? char-numeric? char-whitespace? char-upper-case? char-lower-case?
     char-upcase char-downcase digit-value char->integer integer->char string-length vector-length bytevector-length
     cons list + - * / < <= = > >= zero? positive? negative? eq? eqv? max min))
+(define path-values (with-values car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
+  caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))
+(define paths (map car path-values))
+(define steady-basics (map car steady-values))
 (define built-in-types
   (let ((type (lambda (name t) (list name 'type '() t))) (n (fresh 'n)) (b (fresh 'b)))
     (list (type 'Any 'any) (type 'Nothing none) (type 'Integer 'int) (type 'Fraction 'frac) (type 'Rational '(or int frac)) (type 'Float 'float)

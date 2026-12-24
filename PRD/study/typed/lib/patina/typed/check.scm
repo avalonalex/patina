@@ -83,7 +83,7 @@
          (let ((outer places) (b (and (identifier? (car e)) (lookup (car e) sc))))
            (set! places (cons e outer))
            (let ((r (case (and b (car b))
-                      ((special) ((cdr b) e sc want))
+                      ((special) (well-formed! e (cdr b)) ((cdr b) e sc want))
                       ((syntax) (type-it (expand e (cdr b) sc) sc want))
                       (else (accept e (call e sc want) sc want)))))
              (set! places outer)
@@ -180,7 +180,7 @@
     ((param) (if (pair? rs) (wrong e "a parameter takes no arguments")) (value (second t)))
     ((escape) (escape-with t rs e sc))
     ((or use) (let ((ms (members t))) (if (null? ms) never (value (join* (map (lambda (m) (result-type (apply-type m rs e sc want))) ms))))))
-    (else (wrong e (list "this is called, and it is" (show t))))))
+    (else (wrong e (list "this is called, and it is" (vector (show t)))))))
 (define (apply-one-of fs rs e sc want)  ; the first that fits; if none does, the first with the right number of parameters
   (let* ((fitting (filter (lambda (f) (or (not (tagged? f 'fn 'lam)) (takes? f (length rs)))) fs)))
     (if (null? fitting) (wrong e (list "this does not take" (length rs) "arguments")))
