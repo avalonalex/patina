@@ -270,15 +270,16 @@
 
 ;; Names of variables and of universe parameters may differ from the prelude's, and so may
 ;; proofs.  Statements may not, nor the order of constructors, nor may an axiom stand for either.
-(define (differs . ds)
-  (let* ((text (car (said (text-of (apply environment-of ds))))) (wrong "Not what the prelude has under these names:"))
-    (define (at? i) (and (<= (+ i (string-length wrong)) (string-length text))
-                         (string=? wrong (string-copy text i (+ i (string-length wrong))))))
-    (let find ((i 0))
-      (cond ((= i (string-length text)) "none")
-            ((at? i) (let end ((j i)) (if (char=? (string-ref text j) #\newline)
-                                          (string-copy text (+ i (string-length wrong) 1) j) (end (+ j 1)))))
-            (else (find (+ i 1)))))))
+(define (line-after mark text)                       ; the rest of the line where it is found first
+  (define end (string-length mark))
+  (let find ((i 0))
+    (cond ((> (+ i end) (string-length text)) "none")
+          ((string=? mark (string-copy text i (+ i end)))
+           (let line ((j (+ i end)))
+             (if (char=? (string-ref text j) #\newline) (string-copy text (+ i end) j) (line (+ j 1)))))
+          (else (find (+ i 1))))))
+(define not-the-preludes "Not what the prelude has under these names: ")
+(define (differs . ds) (line-after not-the-preludes (car (said (text-of (apply environment-of ds))))))
 (define equality
   '(inductive Eq (w) 2 (forall ((X (Sort w))) (-> X X Prop)) (Eq.refl (forall ((X (Sort w)) (x X)) ((@ Eq w) X x x)))))
 (test-equal "another name for a variable" "none"
@@ -310,8 +311,40 @@
       (parameterize ((current-output-port out)) (check-port (open-input-string (text-of env))))
       (let ((text (get-output-string out)) (before (string-length "Checked: 4 declarations, 1 of them theorems.\nTheorems: ")))
         (string-copy text before (- (string-length text) 1))))))
-(test-equal "names" '("a.b_1'" "|a b|" "|a) (b|" "|1|" "||" "|a\\|b\\\\|" "|N\\x430;t|" "|a\\xa;b|")
+(test-equal "names" '("a.b_1'" "|a b|" "|a) (b|" "|1|" "||" "|a\\|b\\\\|" "|N\\x430;t|" "|a\\xa;b|"
+                      "|+0|" "|-1|" "|-.5|" "|+i|" "|.|" "|...|" "+" "<=" "_x")
   (map (lambda (name) (theorem-called (string->symbol name)))
-       (list "a.b_1'" "a b" "a) (b" "1" "" "a|b\\" (string #\N (integer->char #x430) #\t) "a\nb")))
+       (list "a.b_1'" "a b" "a) (b" "1" "" "a|b\\" (string #\N (integer->char #x430) #\t) "a\nb"
+             "+0" "-1" "-.5" "+i" "." "..." "+" "<=" "_x")))
+;; This axiom is about every level and gives a proof of False.  With 0 for +0, which is how
+;; Scheme reads it, it would be harmless (#1255).
+(define (axiom-shown name params type)
+  (let ((env (environment-of '(inductive Eq (u) 2 (forall ((A (Sort u))) (-> A A Prop))
+                                (Eq.refl (forall ((A (Sort u)) (a A)) ((@ Eq u) A a a)))))))
+    (add-axiom! env name params type)
+    (add-theorem! env 't params type (mk-const name (map level-param params)))
+    (line-after (string-append "    " (symbol->string name) " ") (car (said (text-of env) 't)))))
+(test-equal "a level called +0" "(forall ((A (Sort |+0|)) (a A) (b A)) ((@ Eq |+0|) A a b))"
+  (let ((name (string->symbol "+0")))
+    (axiom-shown 'irrel (list name)
+      (core->term (list 'forall (list (list 'A (list 'Sort name)) '(a A) '(b A)) (list (list '@ 'Eq name) 'A 'a 'b))))))
+
+;; Many binders of one name: a fraction of a second on the VM, and 13 when each one looked for
+;; a free name from the start.
+(test-equal "two thousand binders of one name" "(-> x1999 x1999)"
+  (let* ((forall-x (lambda (body) (mk-pi 'x (mk-sort level-zero) (mk-pi '_ (mk-bvar 0) body 'explicit) 'explicit)))
+         (shown (axiom-shown 'many '()
+                  (let loop ((i 1) (t (forall-x (mk-bvar 1)))) (if (= i 2000) t (loop (+ i 1) (forall-x t))))))
+         (end (- (string-length shown) 3999)))
+    (string-copy shown (- end 16) end)))
+
+;; Too deep to be written into a file, but not to be read from one.
+(test-equal "a deep term under a name of the prelude" "Nat.add"
+  (let* ((n 5001) (many (lambda (s) (apply string-append (vector->list (make-vector n s))))))
+    (line-after not-the-preludes
+      (car (said (string-append
+                  "(patina-proof 1)\n(inductive Nat () 0 (sort (succ 0)) (Nat.zero (const Nat)) "
+                  "(Nat.succ (forall _ (const Nat) (const Nat))))\n(definition Nat.add () (const Nat) "
+                  (many "(app (const Nat.succ) ") "(const Nat.zero)" (many ")") ")"))))))
 
 (test-end)

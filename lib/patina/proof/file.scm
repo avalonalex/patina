@@ -173,6 +173,9 @@
 ;; the kernel makes for a type is right if the type is.
 (define (as-in-prelude? env d)
   (let ((p (prelude-ref (declaration-name d))) (kind (declaration-kind d)))
+    ;; what cannot be written into a file is not in the prelude either
+    (define (same? part)
+      (guard (e ((error-object? e) #f)) (equal? (part (nameless env d)) (part (nameless prelude p)))))
     (define (of-the-type inductive-of)
       (as-in-prelude? env (environment-ref env (inductive-of (declaration-data d)))))
     (and p (eq? kind (declaration-kind p))
@@ -180,8 +183,8 @@
            ((constructor) (of-the-type constructor-inductive))
            ((recursor) (of-the-type recursor-inductive))
            ((quotient) #t)
-           ((theorem) (equal? (cadr (nameless env d)) (cadr (nameless prelude p))))
-           (else (equal? (nameless env d) (nameless prelude p)))))))
+           ((theorem) (same? cadr))
+           (else (same? (lambda (x) x)))))))
 
 ;; What has to be read to know what these terms say, beside the prelude: the names of all
 ;; definitions, types and axioms that they mention, and that these mention.  Not theorems:
@@ -213,11 +216,12 @@
     (reverse found)))
 
 ;; Print a datum.  A name can be any symbol, so one with a space or a parenthesis in it could
-;; make a statement look like another, and so could a letter of another alphabet.  Such a name
-;; stands between bars, with a number for each character outside ASCII.
+;; make a statement look like another, and so could a letter of another alphabet, or one like
+;; +0 or .5 that reads as a number.  Such a name stands between bars, with a number for each
+;; character outside ASCII.
 (define (show x)
-  (define (plain? c)
-    (or (char<=? #\a c #\z) (char<=? #\A c #\Z) (char<=? #\0 c #\9) (memv c (string->list "._'+*/<=>!?@-"))))
+  (define (first? c) (or (char<=? #\a c #\z) (char<=? #\A c #\Z) (memv c (string->list "_*/<=>!?"))))
+  (define (plain? c) (or (first? c) (char<=? #\0 c #\9) (memv c (string->list ".'+@-"))))
   (define (show-char c)
     (cond ((memv c '(#\| #\\)) (display "\\") (display c))
           ((char<=? #\space c #\~) (display c))
@@ -226,8 +230,9 @@
     (if (null? xs) (display ")") (begin (display " ") (show (car xs)) (rest (cdr xs)))))
   (cond ((pair? x) (display "(") (show (car x)) (rest (cdr x)))
         ((and (symbol? x)
-              (let ((cs (string->list (symbol->string x))))
-                (and (pair? cs) (every plain? cs) (not (char<=? #\0 (car cs) #\9)))))
+              (or (memq x '(-> @ + -))
+                  (let ((cs (string->list (symbol->string x))))
+                    (and (pair? cs) (first? (car cs)) (every plain? cs)))))
          (display (symbol->string x)))              ; chibi's display puts bars around some symbols
         ((symbol? x) (display "|") (for-each show-char (string->list (symbol->string x))) (display "|"))
         (else (write x))))

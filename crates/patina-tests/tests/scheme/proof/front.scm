@@ -250,6 +250,56 @@
 (refused "unknown name nobody" (check nobody) (print nobody) (print axioms nobody) (reduce nobody))
 
 ;; ---------------------------------------------------------------------------
+;; Universe levels that nobody wrote (#1256)
+;; ---------------------------------------------------------------------------
+
+;; "Any two values of any type are equal" is wrong.  When the level of A was left open until
+;; the proof had been read, the proof made it 0, and what was declared was this theorem about
+;; proofs in its place.  Lean refuses all of these with the same words.
+(theorem (irrel (p : Prop) (a b : p)) (= a b) Eq.refl)
+(refused "type mismatch A has type (Sort u_1) but is expected to have type Prop"
+  (theorem (any-eq A (a b : A)) (= a b) (irrel A a b))
+  (def (any-eq A (a b : A)) (= a b) (irrel A a b))
+  (example (forall (A (a b : A)) (= a b)) (fun (A a b) (irrel A a b)))
+  (def (any-eq A (a b : A) (n : Nat)) (= a b) (match n (zero (irrel A a b)) ((succ k) (any-eq A a b k)))))
+(refused "at (exact (irrel A a b))\n  type mismatch A has type (Sort u_1) but is expected to have type Prop\n  the goal was: (= a b)"
+  (theorem (any-eq A (a b : A)) (= a b) (by (exact (irrel A a b)))))
+;; A definition of data may leave it open, for its value to decide.  What is open after that
+;; is a parameter, with a name that is not in use.
+(def (at-type A (x : A)) A ((the (forall ((B : Type)) (-> B B)) (fun (B y) y)) A x))
+(def (at-any A (x : A)) A x)
+(theorem (two-levels (C : (Sort u_1)) A B (x : A) (y : B) (z : C)) (and (= x x) (= y y)) (And.intro Eq.refl Eq.refl))
+(axiom (choose A) (-> A A))
+(def (count A (n : Nat) (x : A)) Nat (match n (zero 0) ((succ k) (count A k x))))
+(prints
+ ("definition at-type : (forall ((A : Type)) (-> A A))\n  := (fun ((A : Type) (x : A)) ((fun ((B : Type) (y : B)) y) A x))\n" (print at-type))
+ ("at-any : (forall ((A : (Sort u_1))) (-> A A))\n" (check at-any)))
+(define (levels-of name) (declaration-params (environment-ref (proof-environment) name)))
+(test-equal "parameters" '(() (u_1) (u_1 u_2 u_3) (u_1) (u_1) (u_1))
+  (map levels-of '(at-type at-any two-levels choose count count.eq_1)))
+(refused "not a universe level ?u1" (theorem (any-eq (A : (Sort ?u1)) (a b : A)) (= a b) Eq.refl))
+;; A variable without a type can be used like any other, as soon as something says what it is
+;; (#1257).  The kernel saw only that its type was not known when it was made.
+(theorem (ap A B (f : (-> A B)) (x y : A) (h : (= x y))) (= (f x) (f y)) (congrArg f h))
+(def (compose A B C (g : (-> B C)) (f : (-> A B)) (x : A)) C (g (f x)))
+(theorem (some-x A (P : (-> A Prop)) (a : A) (h : (forall (x) (P x)))) (exists (x) (P x)) (Exists.intro a (h a)))
+(theorem (append-nil A (xs : (List A))) (= (List.append xs List.nil) xs)
+  (by (induction xs (nil (rfl)) ((cons x xs ih) (rw List.append ih)))))
+(theorem (same-proof P (Q : (-> P Prop)) (a b : P) (h : (Q a)) (e : (the Prop P))) (Q b) h)
+(prints
+ ("ap : (forall ((A : (Sort u_1)) (B : (Sort u_2)) (f : (-> A B)) (x y : A)) (-> (= x y) (= (f x) (f y))))\n" (check ap))
+ ("compose : (forall ((A : (Sort u_1)) (B : (Sort u_2)) (C : (Sort u_3))) (-> (-> B C) (-> A B) A C))\n" (check compose))
+ ("some-x : (forall ((A : (Sort u_1)) (P : (-> A Prop))) (-> A (forall ((x : A)) (P x)) (exists ((x : A)) (P x))))\n" (check some-x))
+ ("append-nil : (forall ((A : (Type u_1)) (xs : (List A))) (= (List.append xs List.nil) xs))\n" (check append-nil))
+ ("same-proof : (forall ((P : Prop) (Q : (-> P Prop)) (a b : P)) (-> (Q a) P (Q b)))\n" (check same-proof)))
+
+;; The front end's own names cannot be written, nor can a name that is printed like a number.
+(for-each (lambda (name)
+            (test-equal name "not a universe level"
+              (string-copy (guard (e ((error-object? e) (error-object-message e))) (elaborate-type (list 'Sort (string->symbol name)) '()) (make-string 20 #\-)) 0 20)))
+          '("0" "+0" "" "?"))
+
+;; ---------------------------------------------------------------------------
 ;; Functions that call themselves
 ;; ---------------------------------------------------------------------------
 

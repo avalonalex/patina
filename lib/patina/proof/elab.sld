@@ -14,9 +14,9 @@
    current-env set-current-env!
    ;; holes
    new-hole new-goal hole-of hole-type hole-locals hole-value hole-assign! hole-solved?
-   new-level-hole reset-holes! mark undo! resolve resolve-level holes-in
+   new-level-hole level-hole? level-assign! reset-holes! mark undo! resolve resolve-level holes-in
    ;; unification
-   unify type-of whnf-r
+   unify type-of whnf-r statement?
    ;; elaboration
    elaborate elaborate-type elaborate-in with-own-blocks set-deferred-runner! finish
    local? elab elab-head eliminate inductive-type-of generalize same-head-unify visible?

@@ -22,7 +22,7 @@
 (define counter 0)
 
 (define (reset-holes!)
-  (set! holes (make-hash-table eqv?))
+  (set! holes (make-hash-table eqv?)) (set! late-types? #f)
   (set! level-holes (make-hash-table eq?))
   (set! trail '()) (set! postponed '()) (set! deferred '()) (set! counter 0))
 
@@ -151,8 +151,36 @@
             ((let? t) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))))
     (reverse found)))
 
-(define (type-of t) (type-of-checked (current-env) (resolve t)))
-(define (whnf-r t) (whnf (current-env) (resolve t)))
+;; Ask the kernel for a type or a normal form.  It knows nothing of holes, and a variable keeps
+;; the type that it was made with: a hole, if none was written, also when the hole has long been
+;; filled.  So the kernel gets a twin of each variable, with what is known about its type now,
+;; and in its answer the twins are taken back.
+(define late-types? #f)                                 ; has a variable been made with a hole in its type?
+(define (new-local name type)
+  (if (pair? (holes-in type)) (set! late-types? #t))
+  (fresh-fvar name type))
+(define (ask question t)                                ; t has been resolved
+  (let ((twins '()))
+    (define (twin v)
+      (cond ((assv (fvar-id v) twins) => cddr)
+            (else (let ((w (fresh-fvar (fvar-name v) (replace-variables (resolve (fvar-type v)) twin))))
+                    (set! twins (cons (cons (fvar-id v) (cons v w)) twins))
+                    w))))
+    (define (original w)
+      (let find ((ts twins))
+        (cond ((null? ts) w) ((eqv? (fvar-id (cddar ts)) (fvar-id w)) (cadar ts)) (else (find (cdr ts))))))
+    (if late-types?
+        (let* ((asked (replace-variables t twin)) (answer (question (current-env) asked)))
+          (if (eq? answer asked) t (replace-variables answer original)))    ; `unify*` stops at the same term
+        (question (current-env) t))))
+(define (replace-variables t new)
+  (cond ((not (term-open? t)) t)
+        ((fvar? t) (new t))
+        (else (rebuild t 0 (lambda (part depth) (replace-variables part new))))))
+(define (type-of t) (ask type-of-checked (resolve t)))
+(define (whnf-r t) (ask whnf (resolve t)))
+(define (statement? type)
+  (let ((s (whnf-r (type-of type)))) (and (sort? s) (level=? (sort-level s) level-zero))))
 
 ;;;; Unification: make two terms equal by filling holes.
 
@@ -189,7 +217,7 @@
 (define (unify-rigid a b)
   (or (attempt (lambda () (same-head-unify a b)))
       (and unfolding?
-      (let ((a1 (whnf-core (current-env) a)) (b1 (whnf-core (current-env) b)))
+      (let ((a1 (ask whnf-core a)) (b1 (ask whnf-core b)))
         (if (not (and (eq? a a1) (eq? b b1)))
             (unify* a1 b1)
             (or (attempt (lambda () (unify-proofs a b)))
@@ -209,7 +237,7 @@
 
 (define (unify-proofs a b)
   (let ((ta (type-of a)))
-    (and (prop? (current-env) ta) (unify ta (type-of b)))))
+    (and (statement? ta) (unify ta (type-of b)))))
 
 (define (unfold-head t)
   (let* ((f (term-head t))
@@ -245,8 +273,8 @@
    ((attempt (lambda () (solve a b))) #t)
    ((attempt (lambda () (solve b a))) #t)
    (else
-    (let ((a1 (if (flex a) a (whnf-core (current-env) a)))
-          (b1 (if (flex b) b (whnf-core (current-env) b))))
+    (let ((a1 (if (flex a) a (ask whnf-core a)))
+          (b1 (if (flex b) b (ask whnf-core b))))
       (cond ((not (and (eq? a a1) (eq? b b1))) (unify* a1 b1))
             ;; last resort: match the last arguments, then what is before them;
             ;; a guess, so not while the arguments are still unknown
@@ -393,7 +421,11 @@
 (define (read-level x)
   (cond ((and (exact-integer? x) (>= x 0))
          (if (= x 0) level-zero (level-succ (read-level (- x 1)))))
-        ((symbol? x) (level-param x))
+        ;; ?u1 is a level hole's name, and |0| would be printed like the level 0
+        ((and (symbol? x) (not (numeral-name? x))
+              (not (string=? (symbol->string x) "")) (not (char=? (string-ref (symbol->string x) 0) #\?)))
+         (level-param x))
+        ((symbol? x) (proof-error "not a universe level" x))
         (else
          (case (car (parts x 2 'more))
            ((succ) (level-succ (read-level (cadr (parts x 2)))))
@@ -589,7 +621,7 @@
       (elab-type body context)
       (let* ((b (car bs))
              (type (if (pair? (cdr b)) (elab-type (cadr b) context) (type-hole context)))
-             (x (fresh-fvar (car b) type))
+             (x (new-local (car b) type))
              (rest (elab-forall (cdr bs) body (cons (cons (car b) x) context))))
         (close mk-pi x rest (if (and (pair? (cdr b)) (pair? (cddr b))) 'implicit 'explicit)))))
 
@@ -601,7 +633,7 @@
              (want (and want (pi? want) want))
              (type (if (pair? (cdr b)) (elab-type (cadr b) context) (type-hole context))))
         (if want (unify type (binder-type want)))
-        (let* ((x (fresh-fvar (car b) (resolve type)))
+        (let* ((x (new-local (car b) (resolve type)))
                (rest (elab-fun (cdr bs) body (cons (cons (car b) x) context)
                                (and want (instantiate (binder-body want) x)))))
           (close mk-lam x rest 'explicit)))))

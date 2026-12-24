@@ -73,6 +73,17 @@
      ts)
     (reverse found)))
 
+;; A level that was left open becomes a parameter, u_1 and so on.  For a statement that happens
+;; before anybody looks at the proof, as in Lean: a proof must not choose what it proves.
+(define (close-levels! . ts)
+  (let ((all (apply parameters-of (map resolve ts))))
+    (let loop ((names all) (i 1))
+      (if (pair? names)
+          (let ((hole (level-param (car names))) (n (string->symbol (string-append "u_" (number->string i)))))
+            (cond ((not (level-hole? hole)) (loop (cdr names) i))
+                  ((memq n all) (loop names (+ i 1)))
+                  (else (level-assign! hole (level-param n)) (loop (cdr names) (+ i 1)))))))))
+
 ;; (name type body) or ((name binder ...) type body): the binders go into both.
 (define (header x)
   (if (pair? (car x))
@@ -89,14 +100,15 @@
   (case kind
     ((axiom)
      (let-values (((name bs rest) (header x)))
-       (let ((type (elaborate-type (wrap 'forall bs (car rest)) '())))
+       (let ((type (closed-type (wrap 'forall bs (car rest)))))
          (add-axiom! env name (parameters-of type) type) name)))
     ((inductive) (declare-inductive! x))
-    ((example) (elaborate-both x (lambda (type value)
+    ((example) (elaborate-both x #f (lambda (type value)
                                    (add-example! (parameters-of type value) type value) 'ok)))
     ((theorem)
      (let-values (((name bs rest) (header x)))
        (elaborate-both (list (wrap 'forall bs (car rest)) (explicit-fun bs (cadr rest)))
+                       'theorem
                        (lambda (type value)
                          (add-theorem! env name (parameters-of type value) type value) name))))
     ((def)
@@ -105,6 +117,7 @@
                 (mentions-name? (cddr (parts (cadr rest) 2 'more)) name))
            (define-by-recursion! name (split-binders bs) (car rest) (cadr rest))
            (elaborate-both (list (wrap 'forall bs (car rest)) (explicit-fun bs (cadr rest)))
+                           #f
                            (lambda (type value)
                              (add-definition! env name (parameters-of type value) type value) name)))))))
 
@@ -112,9 +125,14 @@
 (define (explicit-fun bs body)
   (wrap 'fun (map (lambda (b) (if (and (pair? b) (eq? (car b) 'implicit)) (cdr b) b)) bs) body))
 
-(define (elaborate-both x k)
-  (let* ((type (elaborate-type (car x) '())) (value (elaborate (cadr x) '() type)))
-    (k (resolve type) value)))
+(define (closed-type x)
+  (let ((type (elaborate-type x '()))) (close-levels! type) (resolve type)))
+(define (elaborate-both x theorem? k)
+  (let ((type (elaborate-type (car x) '())))
+    (if (or theorem? (statement? type)) (close-levels! type))
+    (let ((value (elaborate (cadr x) '() (resolve type))))
+      (close-levels! type value)
+      (k (resolve type) (resolve value)))))
 ;; Checked like a definition, under a name nobody can write.
 (define (add-example! params type value)
   (set! examples (+ examples 1))
@@ -130,7 +148,7 @@
 ;; (name type (constructor type) ...), or with parameters after the name.
 (define (declare-inductive! x)
   (let-values (((name bs rest) (header x)))
-    (let* ((type (elaborate-type (wrap 'forall bs (car rest)) '()))
+    (let* ((type (closed-type (wrap 'forall bs (car rest))))
            (params (parameters-of type))
            (n (length (split-binders bs)))
            (holder (fresh-fvar name type))
@@ -159,7 +177,9 @@
          (place (or (index-of x explicit)
                     (proof-error "recursion on something that is not an explicit argument" x)))
          (varying (changed-arguments name x explicit clauses))
-         (full-type (elaborate-type (wrap 'forall (map surface bs) type) '())))
+         (full-type (let ((t (elaborate-type (wrap 'forall (map surface bs) type) '())))
+                      (if (statement? t) (close-levels! t))
+                      (resolve t))))
     (let*-values
         (((context vars) (open-binders bs full-type))
          ((result) (elaborate-in type context (mk-sort (new-level-hole))))
@@ -200,7 +220,10 @@
                                (type-of goal)
                                (lambda (cname) (pattern-variables (clause-for cname clauses)))
                                branch))
-             (value (finish (close-lam vars (apply-term cases moving)) name))
+             (value (let ((v (finish (close-lam vars (apply-term cases moving)) name)))
+                      (close-levels! full-type v)
+                      (resolve v)))
+             (full-type (resolve full-type))
              (equations (map (lambda (i) (equation-name name i)) (count-to (length clauses)))))
         (for-each (lambda (e) (if (environment-ref env e) (proof-error "already declared" e)))
                   equations)
