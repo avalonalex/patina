@@ -300,10 +300,6 @@ fn heap_payloads_hold_no_new_shared_state() {
 /// `scripts/gc_census.py`). A field that comes to need `Drop` is added on
 /// purpose, with its owner: the test below fails until it is listed.
 const DROP_PAYLOADS: &[(&str, &str)] = &[
-    ("BigInt.0", "5d"),
-    // A ratnum is a fixed-size kind, but what needs `Drop` is its bignum
-    // limbs, which move with the bignums.
-    ("Rational.0", "5d"),
     ("Record.fields", "5d"),
     ("Values.0", "5d"),
     ("VmContinuation.words", "5d"),

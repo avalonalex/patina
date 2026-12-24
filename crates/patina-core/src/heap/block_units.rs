@@ -1,9 +1,11 @@
-//! What the two kinds of an array of units share, the string
+//! What the kinds of an array of units share, the string
 //! (`heap/block_strings.rs`) and the bytevector
 //! (`heap/block_bytevectors.rs`), in the collector's blocks since GC stage
 //! 5d.3 (#1056; `PRD/GC_PRD.md` §6): a header, which counts the units, then
 //! the units, four bytes each or one, in the heap's small-object space, or,
 //! over its 8 KiB, in a run of the large-object space's pages.
+//! A bignum (`heap/block_bignums.rs`, 5d.4) is allocated here too, its units
+//! its limbs, and read by views of its own.
 //!
 //! **Pointer-free.** The collector sizes such an object by its header and
 //! reads no unit, and a store into one owes no barrier and has no slot of
@@ -28,6 +30,7 @@
 //! straight from other objects' slots. It charges the account the object's
 //! bytes, a large one's pages' slack apart.
 
+use super::block_objects::Lane;
 use super::block_pairs::collector_out;
 use super::{GC_CHECK, Heap};
 use patina_gc::layout::KindLayout;
@@ -146,7 +149,12 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     #[inline(always)]
-    pub(super) fn take_units<U: Unit>(&mut self, layout: &KindLayout, len: usize) -> *mut U {
+    pub(super) fn take_units<U: Copy>(
+        &mut self,
+        layout: &KindLayout,
+        len: usize,
+        lane: Lane,
+    ) -> *mut U {
         let bytes = unit_array_bytes(layout, len);
         self.note_alloc(bytes);
         self.block_bytes_since_gc += bytes;
@@ -155,8 +163,13 @@ impl Heap {
         };
         // SAFETY: the heap's carrier, bound to this collector when the heap
         // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe { region.alloc_bound(&self.mutator, bytes) };
-        // SAFETY: initializing stores into the `bytes` bytes `alloc_bound`
+        let start = unsafe {
+            match lane {
+                Lane::Pairs => region.alloc_bound(&self.mutator, bytes),
+                Lane::Apart => region.alloc_apart_bound(&self.mutator, bytes),
+            }
+        };
+        // SAFETY: initializing stores into the `bytes` bytes the allocator
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
         // until the caller makes one (the raw access `HeapSlot::at`'s

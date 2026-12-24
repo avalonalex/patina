@@ -8,7 +8,6 @@ use super::gc::MarkBits;
 use super::{Heap, HeapObjectData};
 use crate::census::imp::{self, Arena, Scan, Variant, string_bytes, vector_bytes};
 use crate::tagged_value::TaggedValue;
-use num_bigint::BigInt;
 use std::time::Instant;
 
 /// Whether an object's payload has `Drop` glue (#931): `needs_drop` of each
@@ -24,8 +23,6 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
         std::mem::needs_drop::<T>()
     }
     match data {
-        H::BigInt(b) => nd(b),
-        H::Rational(r) => nd(r),
         H::Record {
             record_type,
             fields,
@@ -41,12 +38,10 @@ pub(crate) fn payload_needs_drop(data: &HeapObjectData) -> bool {
 /// its size in the headered layout of `PRD/GC_PRD.md` §6.
 pub(super) fn object_info(data: &HeapObjectData) -> (Variant, usize, u64) {
     use HeapObjectData as H;
-    fn digits(b: &BigInt) -> u64 {
-        b.bits().div_ceil(64).max(1)
-    }
     let (variant, len, bytes) = match data {
-        H::BigInt(b) => (0, 0, 8 + 8 * digits(b)),
-        H::Rational(r) => (1, 0, 8 + 8 * (digits(r.numer()) + digits(r.denom()))),
+        // 0 and 1 are a bignum's and a ratnum's, no arena object's since
+        // 5d.4 (#1056): `Heap::census_alloc_block` counts them, a ratnum's
+        // bignum parts as bignums.
         // 2 and 3 are a flonum's and a complex number's, no arena object's
         // since 5c.10 (#1055): `Heap::census_alloc_block` counts them.
         // 5 is a bytevector's, no arena object since 5d.3 (#1056):
@@ -314,7 +309,6 @@ mod tests {
     #[test]
     fn a_variants_drop_flag_is_its_payloads_types() {
         let rows: Vec<(&str, HeapObjectData, bool)> = vec![
-            ("BigInt", HeapObjectData::BigInt(1.into()), true),
             (
                 "Values",
                 HeapObjectData::Values(vec![TaggedValue::NULL]),
@@ -354,8 +348,6 @@ mod tests {
     fn the_object_arena_holds_5ds_kinds_alone() {
         let words = || Box::<[TaggedValue]>::from([]);
         let kinds = [
-            HeapObjectData::BigInt(1.into()),
-            HeapObjectData::Rational(num_rational::BigRational::from_integer(1.into())),
             HeapObjectData::Record {
                 record_type: TaggedValue::FALSE,
                 fields: words(),

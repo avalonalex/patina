@@ -10,7 +10,7 @@
 //! with them too, as a block object.
 
 use super::Heap;
-use super::block_objects::BYTEVECTOR;
+use super::block_objects::{BYTEVECTOR, Lane};
 use super::block_units::{
     Extent, copy_units, start_of, unit_array_bytes, unit_array_header, units_equal, write_run,
 };
@@ -42,7 +42,7 @@ impl Heap {
     /// Allocate a bytevector of `bytes`.
     pub fn alloc_bytevector(&mut self, bytes: impl AsRef<[u8]>) -> TaggedValue {
         let bytes = bytes.as_ref();
-        let units = self.take_units::<u8>(&Bytevector::LAYOUT, bytes.len());
+        let units = self.take_units::<u8>(&Bytevector::LAYOUT, bytes.len(), Lane::Pairs);
         // SAFETY: the `bytes.len()` bytes `take_units` took, which no
         // reference covers: a slice of the caller's is none of the heap's.
         unsafe { units.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
@@ -51,7 +51,7 @@ impl Heap {
 
     /// Allocate a bytevector of `len` bytes, each `fill`.
     pub fn alloc_bytevector_fill(&mut self, len: usize, fill: u8) -> TaggedValue {
-        let units = self.take_units::<u8>(&Bytevector::LAYOUT, len);
+        let units = self.take_units::<u8>(&Bytevector::LAYOUT, len, Lane::Pairs);
         // SAFETY: the `len` bytes `take_units` took.
         unsafe { units.write_bytes(fill, len) };
         self.bytevector_made(units)
@@ -71,7 +71,7 @@ impl Heap {
         range: Range<usize>,
     ) -> Option<TaggedValue> {
         let extent = self.bytevector_extent(source)?;
-        let units = self.take_units::<u8>(&Bytevector::LAYOUT, range.len());
+        let units = self.take_units::<u8>(&Bytevector::LAYOUT, range.len(), Lane::Pairs);
         // SAFETY: `take_units`', of as many bytes as the run has.
         unsafe { write_run(units, 0, self.units_in(WHAT, extent, range)) };
         Some(self.bytevector_made(units))
@@ -86,7 +86,7 @@ impl Heap {
         for &source in sources {
             len = len.saturating_add(self.bytevector_len(source)?);
         }
-        let units = self.take_units::<u8>(&Bytevector::LAYOUT, len);
+        let units = self.take_units::<u8>(&Bytevector::LAYOUT, len, Lane::Pairs);
         let mut at = 0;
         for &source in sources {
             let run = self.bytevector_units(source)?;

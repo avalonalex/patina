@@ -26,7 +26,7 @@
 //! counts its strings as it counts its vectors, kept by a major and made
 //! since.
 
-use super::block_objects::HEADER_CODE;
+use super::block_objects::{HEADER_CODE, Lane};
 use super::block_pairs::another_kind;
 use super::block_units::{
     Extent, check_header, copy_units, past_the_end, start_of, unit_array_bytes, unit_array_header,
@@ -290,7 +290,7 @@ impl Heap {
     /// Allocate a string of the characters of `s`.
     pub fn alloc_str(&mut self, s: &str) -> TaggedValue {
         let len = s.chars().count();
-        let units = self.take_units::<u32>(&Str::LAYOUT, len);
+        let units = self.take_units::<u32>(&Str::LAYOUT, len, Lane::Pairs);
         for (i, ch) in s.chars().enumerate() {
             // SAFETY: character `i` of the `len` that `take_units` took,
             // which are as many as `s` has.
@@ -318,7 +318,7 @@ impl Heap {
         len: usize,
         mut ch: impl FnMut(usize) -> char,
     ) -> TaggedValue {
-        let units = self.take_units::<u32>(&Str::LAYOUT, len);
+        let units = self.take_units::<u32>(&Str::LAYOUT, len, Lane::Pairs);
         for i in 0..len {
             // SAFETY: character `i` of the `len` that `take_units` took.
             unsafe { units.add(i).write(ch(i) as u32) };
@@ -337,7 +337,7 @@ impl Heap {
     #[track_caller]
     pub fn string_copy(&mut self, source: TaggedValue, range: Range<usize>) -> TaggedValue {
         let extent = self.string_extent(source);
-        let units = self.take_units::<u32>(&Str::LAYOUT, range.len());
+        let units = self.take_units::<u32>(&Str::LAYOUT, range.len(), Lane::Pairs);
         // SAFETY: `take_units`', of as many characters as the run has, all
         // written here, each another string's unit.
         unsafe {
@@ -354,7 +354,7 @@ impl Heap {
         // A sum past `usize` saturates, and `take_units` refuses it.
         let lengths = sources.iter().map(|&source| self.string_char_len(source));
         let len = lengths.fold(0, usize::saturating_add);
-        let units = self.take_units::<u32>(&Str::LAYOUT, len);
+        let units = self.take_units::<u32>(&Str::LAYOUT, len, Lane::Pairs);
         let mut at = 0;
         for &source in sources {
             let run = self.string_chars(source).units;
