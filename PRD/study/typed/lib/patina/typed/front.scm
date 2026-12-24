@@ -143,8 +143,11 @@
     (display where) (if x (begin (print x) (display ": "))) (display "in ") (print-short place)
     (newline)
     (for-each print-line (complaint-lines c))
-    (for-each (lambda (e) (display "   this is what it does for ") (print-short e) (newline))
-              (complaint-readings c))))
+    (let ((es (complaint-readings c)))  ; of many, the first ones and the last
+      (define (say e) (display "   this is what it does for ") (print-short e) (newline))
+      (define (say-first n es) (if (> n 0) (begin (say (car es)) (say-first (- n 1) (cdr es)))))
+      (if (<= (length es) 6) (for-each say es)
+          (begin (say-first 4 es) (display "   ...") (newline) (say (last es)))))))
 (define (check-forms forms)             ; says what is wrong; #t if nothing is
   (let* ((o (check-program forms)) (complaints (outcome-complaints o)) (unread (not-read o)))
     (for-each (lambda (c) (print-complaint c "")) complaints)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the examples of PRD/typed/TYPED_DESIGN.md, the course and design of typed Patina.
 
-    check-document.py [--hosts] [--update] [--chapter=WORDS] [--document=FILE]
+    check-document.py [--hosts] [--update] [--chapter=WORDS] [--document=FILE] [--part]
 
 In the document:
 
@@ -13,12 +13,15 @@ In the document:
   ```scheme FILE       code: this stands in FILE, but for line breaks.  FILE is in
                        lib/patina/typed/, in tests/ or in tests/files/.  "..." alone on a
                        line stands for lines left out.
+  ```scheme + FILE     both: a part of the session, and it stands in FILE
   ```scheme -          code that is only shown, with a reason in the text
 
 A refused (typed ...) ends with an error that says so; that line is left out here.
+Links are checked too: to a heading of the document, and to a file of the repository.
 PATINA is the binary (default: target/release/patina of this checkout).  --hosts also runs the
 sessions on Patina's tree-walker, and on chibi and Gauche if they are there.  --update writes what
-is printed into the text blocks.  The exit status is 1 if anything is not as the document says.
+is printed into the text blocks.  --part is for a piece of the document: its links are not looked at.
+The exit status is 1 if anything is not as the document says.
 """
 import concurrent.futures, os, pathlib, re, shutil, subprocess, sys, tempfile
 
@@ -30,7 +33,7 @@ MARK = '=-=-= block '
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files forget-program! forget-files! type-rule! set-prover! theorem def inductive axiom
            example check print reduce display newline for-each set! vector-set! begin'''.split()
-HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
+HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl) (scheme load))
 (define libraries '((scheme base) (scheme write) (scheme char) (scheme cxr) (scheme inexact) (scheme case-lambda) %s))
 (define env
   (cond-expand (gauche (apply environment libraries)) (else (interaction-environment))))
@@ -58,6 +61,8 @@ HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
 class Block:
     def __init__(self, lang, arg, start):
         self.lang, self.arg, self.start, self.lines, self.end, self.text = lang, arg, start, [], None, None
+        self.runs = lang == 'scheme' and (not arg or arg.startswith('+ '))
+        self.file = arg.removeprefix('+ ') if lang == 'scheme' and arg != '-' else ''
 
 def blocks_of(lines):
     """The fenced blocks, each with its chapter and the text block that belongs to it."""
@@ -72,7 +77,7 @@ def blocks_of(lines):
         else: block.lines.append(line)
     if block is not None: sys.exit('line %d: a block that never ends' % (block.start + 1))
     for a, b in zip(out, out[1:]):
-        if a.lang == 'scheme' and not a.arg and b.lang == 'text':
+        if a.runs and b.lang == 'text':
             if not [l for l in lines[a.end + 1:b.start] if l.strip()]: a.text = b
     return out
 
@@ -118,7 +123,8 @@ def program(blocks):
         body.append('(newline) (display "%s%d") (newline)' % (MARK, k))
         for f in forms('\n'.join(b.lines)):
             m = re.match(r"\(\s*([^\s()']+)", f); head = m.group(1) if m else ''
-            if head == 'import': libraries += [l for l in forms(f.strip()[7:-1]) if l not in libraries]
+            if head == 'load': body.append(f.rstrip()[:-1] + ' env)')
+            elif head == 'import': libraries += [l for l in forms(f.strip()[7:-1]) if l not in libraries]
             else: body.append("(run '%s\n %s)" % (f, '#t' if has_value(f, head) else '#f'))
     return HEADER % ' '.join(libraries) + '\n'.join(body) + '\n'
 
@@ -136,11 +142,28 @@ def run(command, source):
 
 def unbroken(text): return re.sub(r'\s+', ' ', text).strip()
 
+def headings(path):
+    text = re.sub(r'^```.*?^```', '', path.read_text(encoding='utf-8'), flags=re.S | re.M)
+    return {re.sub(r'[^a-z0-9 _-]', '', re.sub(r'\]\([^)]*\)', '', h).lower()).replace(' ', '-') for h in re.findall(r'^#+ (.*)$', text, flags=re.M)}
+
+def bad_links(document, lines):
+    text, out = '\n'.join(lines), []
+    for m in re.finditer(r'\]\(([^)\s]+)\)', text):
+        to = m.group(1)
+        if re.match(r'[a-z]+:', to): continue
+        name, _, heading = to.partition('#')
+        path = (document.parent / name).resolve() if name else document
+        if not path.exists(): out.append((m, 'there is no such file'))
+        elif heading and heading not in headings(path): out.append((m, 'there is no such heading'))
+    return [(text.count('\n', 0, m.start()) + 1, m.group(1), why) for m, why in out]
+
 def main():
     options = dict(a.partition('=')[::2] for a in sys.argv[1:])
     document = pathlib.Path(options.get('--document', ROOT / 'PRD/typed/TYPED_DESIGN.md'))
     lines = document.read_text(encoding='utf-8').split('\n')
     blocks, bad, updates = blocks_of(lines), 0, []
+    if '--part' not in options and '--chapter' not in options:
+        for line, to, why in bad_links(document, lines): print('line %d: %s: %s' % (line, to, why)); bad += 1
     if '--chapter' in options: blocks = [b for b in blocks if options['--chapter'].lower() in b.chapter.lower()]
     lib = HERE / 'lib'
     hosts = [('Patina', [PATINA, '-I', str(lib)])]
@@ -152,14 +175,14 @@ def main():
                 if shutil.which(command[0]): hosts.append((name, command + ['-I', str(lib), '-I', only]))
                 else: print('no %s here: skipped' % name)
         for b in blocks:
-            if b.lang == 'scheme' and b.arg and b.arg != '-':
+            if b.file:
                 pieces = [unbroken(p) for p in re.split(r'^\s*\.\.\.\n?', '\n'.join(b.lines) + '\n', flags=re.M) if p.strip()]
-                texts = [unbroken((place / b.arg).read_text()) for place in SOURCES if (place / b.arg).is_file()]
+                texts = [unbroken((place / b.file).read_text()) for place in SOURCES if (place / b.file).is_file()]
                 if not any(all(p in t for p in pieces) for t in texts):
-                    print('line %d: this is not what %s says' % (b.start + 1, b.arg)); bad += 1
+                    print('line %d: this is not what %s says' % (b.start + 1, b.file)); bad += 1
         chapters = []
         for b in blocks:
-            if b.lang == 'scheme' and not b.arg:
+            if b.runs:
                 if not chapters or chapters[-1][0].chapter != b.chapter: chapters.append([])
                 chapters[-1].append(b)
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as pool:
@@ -179,7 +202,7 @@ def main():
         document.write_text('\n'.join(lines), encoding='utf-8')
         print('%d text blocks updated' % len(updates))
     print('%d sessions on %d hosts, %d excerpts: %s' % (len(chapters), len(hosts),
-          sum(b.lang == 'scheme' and b.arg not in ('', '-') for b in blocks), 'something is wrong' if bad else 'all as printed'))
+          sum(bool(b.file) for b in blocks), 'something is wrong' if bad else 'all as printed'))
     sys.exit(1 if bad else 0)
 
 main()

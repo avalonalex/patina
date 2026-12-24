@@ -176,8 +176,8 @@ in types.scm
 # an-old-vector-counts-as-new
 A new vector can be made for what is wanted.  Here one that already has a name still counts as new.
 in forms.scm
-- (map (lambda (b) (called (car b) (named
-+ (map (lambda (b) (called (second b) (named
+- (called (car b) (named (type-it (second b) sc line)))
++ (called (second b) (named (type-it (second b) sc line)))
 in check.scm
 - (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
 + (make-result* (type-now r sc) (result-then r) (result-else r) (result-object r) yes (result-source r)))
