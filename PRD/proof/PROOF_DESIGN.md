@@ -922,3 +922,489 @@ Patina has none, or that a hostile program in the same process can be held off.
 > **Try it.** Take the test out of `kernel.scm` that refuses a second declaration of a name, and prove `False`. (Row
 > eleven of the gallery has the idea.)
 
+## 10. Filling in what you left out
+
+The kernel needs every detail, and nobody would want to write them. Here is a proof of one line, and below it what the
+kernel was given:
+
+```scheme
+(import (patina proof kernel) (patina proof core))
+(theorem (chain (a b c : Nat) (h : (= a b)) (k : (= b c))) (= a c)
+  (Eq.trans h k))
+(term->core (declaration-value (environment-ref (proof-environment) 'chain)))
+```
+```text
+(fun ((a Nat) (b Nat) (c Nat) (h (Eq Nat a b)) (k (Eq Nat b c))) (Eq.trans Nat a b c h k))
+```
+
+`Eq.trans` has six arguments: a type, three values and two proofs. You wrote the proofs. The rest was found by the
+*elaborator*, the part between what you write and what the kernel reads. Such arguments are marked in the type of the
+constant, in Lean by braces, `{a b c : α}`, and here by the word `implicit`.
+
+**Holes.** The elaborator puts a *hole* in every place that was left empty. Lean calls them metavariables and prints
+them like `?m.9`. Then it compares what is wanted with what is there, and fills a hole whenever that makes the two equal.
+This is *unification*. You know its little sister: when `syntax-rules` matches a pattern against a form, only the
+pattern has holes. In unification both sides may.
+
+```scheme
+(define (hole? x) (and (symbol? x) (char=? #\? (string-ref (symbol->string x) 0))))
+(define (look x known)
+  (let ((p (and (hole? x) (assq x known)))) (if p (look (cdr p) known) x)))
+(define (unify a b known)               ; known: ((hole . value) ...), or #f
+  (let ((a (look a known)) (b (look b known)))
+    (cond ((eqv? a b) known)
+          ((hole? a) (cons (cons a b) known))
+          ((hole? b) (cons (cons b a) known))
+          ((and (pair? a) (pair? b))
+           (let ((known (unify (car a) (car b) known)))
+             (and known (unify (cdr a) (cdr b) known))))
+          (else #f))))
+(unify '(= ?a ?b) '(= (f (f x)) y) '())
+(unify '((= ?a ?b) (= ?b ?c)) '((= x (g ?d)) (= (g y) z)) '())
+```
+```text
+((?b . y) (?a f (f x)))
+((?c . z) (?d . y) (?b g ?d) (?a . x))
+```
+
+In the first, `Eq.trans` wants a proof of `(= ?a ?b)`, was given one of `(= (f (f x)) y)`, and two holes are filled. In
+the second, `?b` got a value on the way, `(g ?d)`, and meeting `(g y)` then filled `?d`, a hole of the other side.
+
+**What makes the real thing harder.** Three things.
+
+1. *Terms compute.* `(+ n 0)` and n look different and are equal. When two shapes do not fit, the unifier has to compute
+   a step and look again, much as the kernel does. How eagerly it unfolds definitions is a setting in Lean, called
+   *transparency*: `rfl` tries hard, `simp` looks only through definitions that are marked for it.
+2. *A hole can stand for a function.* What is `?f`, if `(?f n)` should be `(= (+ 0 n) n)`? If n is a variable that `?f`
+   could not mention in any other way, there is one answer: `(fun (n) (= (+ 0 n) n))`. This easy case, a hole applied to
+   different variables, is known as a *pattern* and goes back to Dale Miller. Motives are found like this. For `(?f 0)`
+   there are many answers, and the general problem cannot be decided. Lean then guesses, or gives up.
+3. *A hole has a place.* If it was made inside `(fun (x) …)`, its value may mention x, and otherwise not. So each hole
+   keeps a list of what may occur in it, and filling it checks this.
+
+None of this has to be right. If a hole is filled badly, the term is wrong, and the kernel says so.
+
+**In which order?** From the outside in: the elaborator knows which type is wanted and passes it down. `Eq.refl` alone
+does not say what is equal to itself; where a proof of `(= (+ 2 2) 4)` is wanted, it does. What cannot be decided yet is
+put off until more is known. `by` blocks come last, when the statement they have to prove is as complete as it will get.
+
+One more thing happens at this point in Lean, and not here. `+` is not one function. It stands for whatever addition the
+type at hand has, and the elaborator looks that up in a table of *instances*, as Haskell does for type classes. In
+`2 + 2 = 4` four such searches are hidden. In this library `+` is short for `Nat.add`.
+
+**Two answers to the old problem of names.** Lean has macros, and so it needs hygiene. In a Lean quotation, every
+identifier that the *macro* writes gets a number attached to its name, a fresh one for each expansion. The `x` in
+`` `(fun x => $e) `` becomes something like `x._hyg.7` and can never capture a user's `x`. Schemers know this as explicit
+renaming; in Lean the renaming is written for you. Patina, like Racket, uses sets of scopes instead
+([MACRO_SYSTEM.md](../../docs/MACRO_SYSTEM.md)), which can also handle macros that are local to an expression. Lean has
+none of those, and its designers [say](https://arxiv.org/abs/2001.10490) that this is why they get away with less. Either
+way the matter is closed before the kernel: there, variables are numbers.
+
+In this library a statement is quoted. `(theorem …)` is a `syntax-rules` macro that hands over its text as a list, so
+the names in it are the proof language's own and have nothing to do with Scheme's bindings.
+
+**How holes are kept.** Lean stores them in immutable tables, so that going back to an earlier state means using the
+earlier table. Here a hole is a free variable with a slot, and a list of all slots that were filled, the *trail*, says
+what to empty again. Prolog systems do it like that.
+
+> **Try it.** `(unify '?a '(f ?a) '())` succeeds. Why is that a mistake, and which test is missing? Then ask for
+> `(check (Eq.symm Eq.refl))` and find out which hole nothing can fill.
+
+## 11. Tactics
+
+With `by`, a proof becomes a script for a small machine. Its state is a list of *goals*, and a goal is a hole that you
+fill: what is to be proved, and what may be used. A tactic fills the first hole with a term that may have new holes in
+it. `trace_state` shows the state:
+
+```scheme
+(theorem (zero_add (n : Nat)) (= (+ 0 n) n)
+  (by (induction n
+        (zero (rfl))
+        ((succ k ih)
+          (trace_state)
+          (rewrite Nat.add)
+          (trace_state)
+          (rewrite ih)
+          (trace_state)
+          (rfl)))))
+(print zero_add)
+```
+```text
+k : Nat
+ih : (= (+ 0 k) k)
+⊢ (= (+ 0 (Nat.succ k)) (Nat.succ k))
+k : Nat
+ih : (= (+ 0 k) k)
+⊢ (= (Nat.succ (+ 0 k)) (Nat.succ k))
+k : Nat
+ih : (= (+ 0 k) k)
+⊢ (= (Nat.succ k) (Nat.succ k))
+theorem zero_add : (forall ((n : Nat)) (= (+ 0 n) n))
+  := (fun ((n : Nat)) (Nat.rec (fun ((t : Nat)) (= (+ 0 t) t)) Eq.refl (fun ((k : Nat) (ih : (= (+ 0 k) k))) (Eq.mpr (congrArg (fun ((x : Nat)) (= x (Nat.succ k))) (Nat.add.eq_2 0 k)) (Eq.mpr (congrArg (fun ((x : Nat)) (= (Nat.succ x) (Nat.succ k))) ih) Eq.refl))) n))
+```
+
+Above `⊢` stands what is known, after it what is wanted. `induction` made one goal for each constructor. `rewrite` with
+the name of a definition uses one of its equations, here `(= (+ n (succ k)) (succ (+ n k)))`. After `(rewrite ih)` both
+sides are the same.
+
+The term at the end is all that the kernel sees. No trace of the script is left in it, but each step can be recognised:
+
+| Tactic | What it puts into the hole |
+|---|---|
+| `(intro h)` | `(fun (h) ?new)` |
+| `(exact e)` | e |
+| `(apply f)` | `(f ?1 ?2 …)`, with as many holes as it takes; those that unification cannot fill become goals |
+| `(constructor)`, `(left)`, `(right)`, `(exists w)` | a constructor, applied to new holes |
+| `(cases h)`, `(induction n)` | the recursor, with one hole for each constructor. The motive is the goal with h, or n, taken out |
+| `(rfl)` | `Eq.refl` |
+| `(rewrite h)` | `(Eq.mpr (congrArg (fun (x) …) h) ?new)` |
+
+`rewrite` deserves a second look. For `h : (= a b)` it searches the goal for a, puts a variable in its place, and has
+the function `(fun (x) …)`: the goal with a gap, the motive of [chapter 7](#7-inductive-types-and-recursors). `congrArg`
+turns h into a proof that the goal with a *equals* the goal with b, as statements, and `Eq.mpr` crosses that bridge from
+the new goal to the old. `rw` is the same, followed by an attempt at `rfl`. Lean builds the same term, for the same
+script. (It names the recursor `Nat.recAux`, a copy stated with `0` and `n + 1`.)
+
+**One hole, two goals.** f is a function that changes nothing. Then it changes nothing if applied twice:
+
+```scheme
+(theorem (twice (A : Type) (f : (-> A A)) (h : (forall ((a : A)) (= (f a) a))) (a : A))
+  (= (f (f a)) a)
+  (by (apply Eq.trans) (trace_state) (apply h) (trace_state) (apply h)))
+```
+```text
+A : Type
+f : (-> A A)
+h : (forall ((a : A)) (= (f a) a))
+a : A
+⊢ (= (f (f a)) ?m45)
+A : Type
+f : (-> A A)
+h : (forall ((a : A)) (= (f a) a))
+a : A
+⊢ (= ?m45 a)
+A : Type
+f : (-> A A)
+h : (forall ((a : A)) (= (f a) a))
+a : A
+⊢ (= (f a) a)
+```
+
+`(apply Eq.trans)` wants to go through some value in the middle, and does not know which. Both goals mention it, as the
+same hole. `(apply h)` solves the first goal with `(= (f (f a)) (f a))`, which fills the hole with `(f a)`, and the second
+goal now says `(= (f a) a)`. Nobody passed on a message.
+
+**Going back.** `(first t1 t2 …)` tries tactics until one works, and `try`, `repeat` and `all_goals` are built on the
+same idea: if a tactic fails, everything it did is undone.
+
+**Writing one.** In Lean a tactic is a Lean program, and this is one of its great strengths. Here a tactic is a Scheme
+procedure. This one proves statements of plain logic by trying everything that could help, down to a given depth:
+
+```scheme tauto.scm
+;; Try `tactic` on each hypothesis until it works.
+(define-tactic (some_hypothesis tactic)
+  (let ((hypotheses (map cdr (goal-context (car (current-goals))))))
+    (run-tactic (cons 'first (map (lambda (h) (list tactic h)) hypotheses)))))
+
+(define-tactic (tauto n)
+  (if (= n 0) (error "tauto: too deep"))
+  (let ((rest `(all_goals (tauto ,(- n 1)))))
+    (run-tactic
+     `(first (assumption)
+             (contradiction)
+             (begin (intro h) (repeat (intro h)) ,rest)
+             (begin (some_hypothesis cases) ,rest)
+             (begin (constructor) ,rest)
+             (begin (left) ,rest)
+             (begin (right) ,rest)
+             (begin (some_hypothesis apply) ,rest)))))
+```
+
+It finds the proof of `(not (not (or p (not p))))` that [chapter 1](#1-a-proof-is-a-program) explained with
+continuations. For `(-> (-> (-> p q) p) p)`, Peirce's law, it searches in vain, as it must: that one needs excluded
+middle.
+
+**The awkward one.** `(intro h)` has to fill its hole with `(fun (h) ?new)`, a term in which h is an index
+([chapter 3](#3-terms)). But the proof that will stand in the place of `?new` does not exist yet, and it will mention h
+as a free variable. Lean solves this with *delayed assignments*, the most difficult part of its machinery of holes: the
+new hole is noted down as "to be closed over h when it is complete". In Scheme there is a shorter way. The value of a
+hole may be a procedure, which is called at the end:
+
+```scheme tactic.scm
+      (close-goal! g (lambda ()
+                       (let ((v (resolve g2)))
+                         (and (null? (holes-in v)) (close-lam (list x) v)))))
+```
+
+**What a library cannot offer** is the experience of Lean's editor, which shows the goals wherever you put the cursor.
+Here you ask with `trace_state`, and a refusal names the step and the goal it failed on.
+
+> **Try it.** Prove `(-> (or p q) (or q p))` with `intro`, `cases`, `left`, `right` and `exact`. Then write a tactic
+> `(swap)` that exchanges the first two goals. `current-goals` and `add-goals!` are in `(patina proof tactic)`; what
+> happens to the goals that are there already?
+
+## 12. Recursion
+
+The kernel has no recursion. It has recursors, which take a value apart one constructor at a time and always come to an
+end. So a definition that calls itself has to be translated first, and one that cannot be translated is refused.
+
+```scheme
+(def (double (n : Nat)) Nat
+  (match n
+    (zero 0)
+    ((succ k) (Nat.succ (Nat.succ (double k))))))
+(print double)
+```
+```text
+definition double : (-> Nat Nat)
+  := (fun ((n : Nat)) (Nat.rec (fun ((t : Nat)) Nat) 0 (fun ((k ih : Nat)) (Nat.succ (Nat.succ ih))) n))
+```
+
+The call `(double k)` has become `ih`, what the recursor has already made for k. That works because k is a part of n. A
+call on anything else has no such value to use:
+
+```scheme
+(def (spin (n : Nat)) Nat
+  (match n (zero 0) ((succ k) (spin n))))
+```
+```text
+def spin is refused
+  recursive call on something that is not a part of n n
+```
+
+```lean
+def spin (n : Nat) : Nat := spin n
+```
+```text
+```
+
+This is where the second demand of [chapter 1](#1-a-proof-is-a-program), that programs always finish, is met. There is
+no termination checker in the kernel that could have a bug. There is only nothing to loop with.
+
+It takes you further than one might think. Ackermann's function grows faster than any function made of simple loops, but
+it is structural once its result is a *function*:
+
+```scheme
+(def (ack (m : Nat)) (-> Nat Nat)
+  (match m
+    (zero Nat.succ)
+    ((succ k) (fun (n) (Nat.rec (fun (_) Nat) (ack k 1) (fun (_ r) (ack k r)) n)))))
+(reduce (ack 2 3))
+```
+```text
+9
+```
+
+**The equations come back.** You wrote two equations for `double`, and want to reason with them, not with `Nat.rec`. So
+the front end states each as a theorem and proves it, by computing. `rw double` then tries them in order.
+
+```scheme
+(print double.eq_2)
+```
+```text
+theorem double.eq_2 : (forall ((k : Nat)) (= (double (Nat.succ k)) (Nat.succ (Nat.succ (double k)))))
+  := (fun ((k : Nat)) Eq.refl)
+```
+
+These theorems are also a test: if the translation had got something wrong, they would not hold. Lean makes the same ones
+under the same names.
+
+**What Lean does when the argument is not a part.** Consider halving, where `half (n+2)` calls `half n`, or Euclid's
+algorithm. Lean has three more ways:
+
+| Definition | Translation |
+|---|---|
+| recursion on some smaller part, not just the next one | still a recursor, but it makes a *table* of the results for all smaller values, and each call is a look-up (`brecOn`) |
+| something gets smaller, by a measure you name | *well-founded recursion*. If the measure is a number, the recursion runs on that number as fuel. Otherwise the function is obtained from the axiom of choice |
+| `partial def` | none. The logic learns that a function of this type exists, and nothing else. It checks that the type is not empty, or `partial def f : False := f` would be a proof |
+
+Fuel is an old trick: a loop that may take n steps becomes a structural recursion on n that also does the work.
+
+```scheme
+(define (gcd-with fuel a b)
+  (cond ((= fuel 0) 'out-of-fuel)
+        ((= b 0) a)
+        (else (gcd-with (- fuel 1) b (remainder a b)))))
+(gcd-with 60 48 36)
+```
+```text
+12
+```
+
+The proof obligation is that the fuel never runs out. For other measures Lean used to run on the *proof* that the measure
+decreases, by the recursor of a statement called `Acc`. Since version 4.37 it does not, because in 4.38 `Acc` can no longer
+make data. Older texts describe that way, and it is out of date.
+
+One consequence can surprise: a function that Lean defined through choice does not compute in the kernel, so
+`(f 8) = 0` may be true and `rfl` still fail. The equations still work, with `rw` or `simp`. This library takes the first
+step only: recursion on the next smaller part.
+
+**The program you wrote is still there.** Lean's compiler does not see the translation. It gets the definition with its
+recursion as written, and so `#eval` runs your loop and not a recursor. The logic and the machine each get the version
+that suits them.
+
+> **Try it.** Define `half` with the recursion the library accepts. (A helper that returns a pair, or takes a truth value
+> along, will do.) Then prove `(= (half (double n)) n)`.
+
+## 13. Letting the machine search
+
+If anything may propose a proof and the kernel decides, then the proposing can be done by a program as clever as you
+like. The powerful tactics of Lean all follow one plan: *search however you want, write down a certificate, and let the
+kernel check it.* They differ in the certificate.
+
+**A computation as certificate.** Is 100 even? A direct proof applies the rule "n+2 is even if n is" fifty times. The
+other way is to write a test, prove once that the test is right, and from then on let the kernel run it:
+
+```scheme reflection.scm
+(def (flip (b : Bool)) Bool (match b (false Bool.true) (true Bool.false)))
+(def (even? (n : Nat)) Bool (match n (zero Bool.true) ((succ k) (flip (even? k)))))
+
+;; (Claims b p) is p if b is true, and says nothing otherwise.
+(def (Claims (b : Bool) (p : Prop)) Prop (match b (false True) (true p)))
+...
+(theorem (even?_is_right (n : Nat))
+  (and (Claims (even? n) (Even n)) (Claims (flip (even? n)) (Even (Nat.succ n))))
+...
+(theorem even_100 (Even 100) (And.left (even?_is_right 100)))
+```
+
+The proof of `(Even 100)` has a handful of nodes, and so has the one of `(Even 1000)`. `(Claims (even? 100) (Even 100))`
+is `(Even 100)` *by computing*, so checking the type runs the test. This is called *proof by reflection*. Lean's `decide`
+is the same idea made general. A statement is `Decidable` if it comes with a test and a proof that the test is right, and
+`decide` runs the test. `native_decide` runs it as compiled code, which the kernel cannot see, so it adds an axiom that
+says what the answer was.
+
+**Rewriting as certificate.** `simp` holds a list of equations, rewrites with any that fits until none does, and joins
+the steps into one proof. In Lean the list has thousands of entries, collected from the whole library. Here you pass it:
+
+```scheme
+(theorem (zero_add (n : Nat)) (= (+ 0 n) n)
+  (by (induction n (zero (rfl)) ((succ k ih) (simp only Nat.add ih)))))
+(theorem (example_1 (a b : Nat)) (= (+ (+ 0 a) (+ 0 (+ 0 b))) (+ a b))
+  (by (simp only zero_add)))
+(print example_1)
+```
+```text
+theorem example_1 : (forall ((a b : Nat)) (= (+ (+ 0 a) (+ 0 (+ 0 b))) (+ a b)))
+  := (fun ((a b : Nat)) (Eq.mpr (congrArg (fun ((x : Nat)) (= (+ x (+ 0 (+ 0 b))) (+ a b))) (zero_add a)) (Eq.mpr (congrArg (fun ((x : Nat)) (= (+ a x) (+ a b))) (zero_add (+ 0 b))) (Eq.mpr (congrArg (fun ((x : Nat)) (= (+ a x) (+ a b))) (zero_add b)) Eq.refl))))
+```
+
+**A calculation as certificate.** `omega` proves facts about whole numbers with addition and order, such as
+`x < y → 2*x + 1 < 2*y`. It assumes the opposite, combines the inequalities until it reaches `0 < 0`, remembers which
+combination did it, and builds a proof from that. `grind` keeps classes of terms that are known to be equal, tries lemmas
+that match, splits cases and asks special solvers, in the style of an SMT solver; its proof is a term as well.
+`bv_decide` hands a statement about machine words to a SAT solver and gets a certificate back. That one is checked by a
+program which has been proved right and is run as compiled code, so it too leaves an axiom in the report.
+
+**And language models.** A model that writes a proof is one more untrusted front end, and the arrangement does not
+change. This is the reason why Lean is used to train and test them: nobody has to read the proof to know that it is one.
+What does have to be read is the *statement*, and, if the author may be trying to deceive, the axiom report and a check
+in another process.
+
+> **Try it.** Give `tauto` from [chapter 11](#11-tactics) one more alternative, `(simp only zero_add)`, and find a
+> statement that it now proves and did not before.
+
+## 14. A program that is proved right
+
+Definitions are programs, and theorems can be about them. The test corpus has insertion sort,
+[`sort.scm`](../study/proof/tests/sort.scm), which goes the whole way in 130 lines. The program:
+
+```scheme sort.scm
+(def (insert (x : Nat) (xs : (List Nat))) (List Nat)
+  (match xs
+    (nil (List.cons x List.nil))
+    ((cons h t)
+     (match (Nat.ble x h)
+       (true (List.cons x (List.cons h t)))
+       (false (List.cons h (insert x t)))))))
+(def (sort (xs : (List Nat))) (List Nat)
+  (match xs (nil List.nil) ((cons h t) (insert h (sort t)))))
+```
+
+What it should do. The result is in order:
+
+```scheme sort.scm
+(theorem (sorted_sort (xs : (List Nat))) (Sorted (sort xs))
+  (by (induction xs
+        (nil (exact True.intro))
+        ((cons h t ih) (rw sort) (exact (sorted_insert h (sort t) ih))))))
+```
+
+That is not enough. A procedure that always returns the empty list passes this test. The second theorem says that every
+number occurs in the result exactly as often as in the argument:
+
+```scheme sort.scm
+(theorem (count_sort (y : Nat) (xs : (List Nat))) (= (count y (sort xs)) (count y xs))
+```
+
+Forgetting the second half is the typical way in which a verified program is still wrong. The kernel guarantees that the
+theorems follow from the definitions. That `Sorted` and `count` say what you mean, you have to see for yourself.
+
+**Running it.** `(patina proof extract)` turns a checked definition into Scheme. Types and proofs are dropped, because
+their work is done; unary numbers become Scheme's integers; and a recursor becomes a loop:
+
+```text
+(define (sort xs)
+  (let loop ((xs xs))
+    (if (null? xs) '() (insert (car xs) (loop (cdr xs))))))
+```
+
+Lean's compiler does the same at its beginning. Proofs and types are erased, so a number with a proof that it is less
+than n is at run time just a number. After that it is a real compiler: it specialises, inlines, counts references instead
+of running a collector, updates an array in place if nobody else holds it, and writes C. It is written in Lean, and
+larger by far than the kernel. A mistake in it cannot make a false theorem. It can make a program do something other than
+what was proved about it. The same is true of our extraction, which nothing checks.
+
+> **Try it.** Replace `(insert h (sort t))` by `(sort t)` in the definition of `sort`. Which of the two theorems fails?
+
+## 15. One argument, three times
+
+Cantor proved that there are more sets of numbers than numbers. Suppose each a in A stands for a set `(f a)` of members
+of A, written as a predicate. Then some set is missing: the set of those x that are *not* in their own.
+
+```scheme ladder.scm
+(theorem (cantor (A : Type) (f : (-> A A Prop)))
+  (not (forall ((p : (-> A Prop))) (exists ((a : A)) (= (f a) p))))
+  (fun (onto)
+    (match (onto (fun (x) (not (f x x)))) ((intro a h)
+      (have (key : (= (f a a) (not (f a a)))) (congrFun h a)
+        (have (no : (not (f a a))) (fun (y) (Eq.mp key y y))
+          (no (Eq.mpr key no))))))))
+```
+
+If a stood for that set, "a is in the set of a" would equal its own negation. William Lawvere saw in 1969 that nothing
+here is special about "not". Put any function g in its place, and the same lines prove: if A has enough members to stand
+for all functions from A to B, then *every* `g : B → B` has a fixed point.
+
+```scheme ladder.scm
+(theorem (lawvere (A B : Type) (f : (-> A A B))
+                  (onto : (forall ((s : (-> A B))) (exists ((a : A)) (= (f a) s))))
+                  (g : (-> B B)))
+  (exists ((x : B)) (= (g x) x))
+  (match (onto (fun (x) (g (f x x))))
+    ((intro a h) (Exists.intro (f a a) (Eq.symm (congrFun h a))))))
+```
+
+"Not" has no fixed point, so there is no such A for statements: that is Cantor again. But in Scheme there is one. A
+procedure can take any procedure, itself included, so the values of Scheme stand for all functions on them. Take the
+proof, `(f a a)` with a for `(fun (x) (g (f x x)))`, and write `(x x)` for `(f x x)`:
+
+```scheme
+(define (fixed-point g)
+  (let ((row (lambda (x) (g (lambda (n) ((x x) n))))))
+    (row row)))
+((fixed-point (lambda (fact) (lambda (n) (if (= n 0) 1 (* n (fact (- n 1)))))))
+ 10)
+```
+```text
+3628800
+```
+
+This is the Y combinator. It finds a fixed point for everything, and so it gives Scheme recursion for free. Under
+[chapter 1](#1-a-proof-is-a-program)'s reading it would also give a statement that equals its own negation. The rule in
+[chapter 7](#7-inductive-types-and-recursors) that a type must not take itself as an argument is there to keep exactly
+this program out: `Bad`, in [chapter 9](#9-how-a-kernel-goes-wrong), is `(x x)` with types.
+
+So the two languages differ in one place, and each has what the other had to give up. Scheme can express every
+computation, and cannot be read as logic. Lean's kernel can be read as logic, and every program in it ends.
+

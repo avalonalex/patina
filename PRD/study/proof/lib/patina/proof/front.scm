@@ -185,11 +185,13 @@
                                        (field (elaborate-in at context (fvar-type t)))
                                        (hyp (assq (resolve field) recs)))
                                   (if (not hyp) (proof-error "recursive call on something that is not a part of" x at))
-                                  (let loop ((ms moving) (type (type-of (cdr hyp))) (f (cdr hyp)))
-                                    (if (null? ms) f
-                                        (let* ((type (whnf-r type))
-                                               (a (elaborate-in (argument-for (fvar-name (car ms)) explicit args) context (binder-type type))))
-                                          (loop (cdr ms) (instantiate (binder-body type) a) (mk-app f a))))))))
+                                  ;; the changed arguments, then those of a result that is a function
+                                  (let loop ((as (append (map (lambda (m) (argument-for (fvar-name m) explicit args)) moving)
+                                                         (list-tail args (length explicit))))
+                                             (type (type-of (cdr hyp))) (f (cdr hyp)))
+                                    (if (null? as) f
+                                        (let* ((type (whnf-r type)) (a (elaborate-in (car as) context (binder-type type))))
+                                          (loop (cdr as) (instantiate (binder-body type) a) (mk-app f a))))))))
                         (body (elaborate-in (cadr c) (cons (cons name call) inner)
                                             (let loop ((vs movers) (w want)) (if (null? vs) w (loop (cdr vs) (instantiate (binder-body w) (car vs))))))))
                    (close-lam movers body)))))
