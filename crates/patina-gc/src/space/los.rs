@@ -20,7 +20,7 @@
 //! pool; past the frontier, the free blocks just below it included. It
 //! never collects, and where none of them has the pages the process stops.
 //! It charges the object's own bytes, the figure L counts it by, and not its
-//! pages'.
+//! pages', which the heap above paces its next collection by.
 //!
 //! **A major** marks a large object by its start byte, as any other, and
 //! gives its last granule `END`. In the pause (`Spaces::sweep_large`) each
@@ -98,11 +98,28 @@ struct FreeRuns {
     by_page: BTreeMap<u32, u32>,
     /// The first pages of the free runs of each class ([`class_of`]).
     by_class: Vec<BTreeSet<u32>>,
-    /// The pages of all of them.
+    /// The pages of the runs in the two orders.
     pages: u32,
+    /// The free run last allocated from, less what was taken: in neither
+    /// order, so that the next request it answers files nothing. Refiled
+    /// each time, and each page filed on its own when freed, a page cost
+    /// `abort100` 1,200 instructions a capture (5d.6, #1056).
+    open: Option<Run>,
 }
 
 impl FreeRuns {
+    /// The pages of all the free runs.
+    fn pages(&self) -> u32 {
+        self.pages + self.open.map_or(0, |run| run.pages)
+    }
+
+    /// File the open run with the others.
+    fn close(&mut self) {
+        if let Some(run) = self.open.take() {
+            self.link(run);
+        }
+    }
+
     fn link(&mut self, run: Run) {
         let class = class_of(run.pages);
         if self.by_class.len() <= class {
@@ -126,6 +143,7 @@ impl FreeRuns {
     ///
     /// In every build, where a page of `run` is free already.
     fn insert(&mut self, mut run: Run) {
+        self.close();
         let before = self.by_page.range(..=run.page).next_back();
         let before = before.map(|(&page, &pages)| Run { page, pages });
         let after = self.by_page.range(run.page..).next();
@@ -149,9 +167,24 @@ impl FreeRuns {
         self.link(run);
     }
 
+    /// [`Self::insert`] `run` with `before`, the run freed just before it,
+    /// where it follows that one, or keep it as `before` and insert the
+    /// other: runs freed one after another in the order they lie in, as a
+    /// sweep frees them, are inserted once. The caller inserts the last.
+    fn insert_after(&mut self, before: &mut Option<Run>, run: Run) {
+        match before {
+            Some(before) if before.page + before.pages == run.page => before.pages += run.pages,
+            _ => {
+                if let Some(before) = before.replace(run) {
+                    self.insert(before);
+                }
+            }
+        }
+    }
+
     /// Take `pages` pages: the lowest run of the request's own size class
     /// that is long enough, or the lowest of the next class that has one,
-    /// where every run is; its rest stays free.
+    /// where every run is; its rest stays free, and open.
     fn take(&mut self, pages: u32) -> Option<Run> {
         let class = class_of(pages);
         let own = self.by_class.get(class).and_then(|starts| {
@@ -161,25 +194,41 @@ impl FreeRuns {
         let page = own.or_else(|| {
             let larger = self.by_class.get(class + 1..)?;
             larger.iter().find_map(|starts| starts.first().copied())
-        })?;
-        let run = Run {
+        });
+        let filed = page.map(|page| Run {
             page,
             pages: self.by_page[&page],
+        });
+        let order = |run: &Run| (class_of(run.pages), run.page);
+        let open = self.open.filter(|run| {
+            run.pages >= pages && filed.is_none_or(|filed| order(run) < order(&filed))
+        });
+        let run = match open {
+            Some(run) => {
+                self.open = None;
+                run
+            }
+            None => {
+                let run = filed?;
+                self.unlink(run);
+                run
+            }
         };
-        self.unlink(run);
         if run.pages > pages {
-            self.link(Run {
-                page: page + pages,
+            self.close();
+            self.open = Some(Run {
+                page: run.page + pages,
                 pages: run.pages - pages,
             });
         }
-        Some(Run { page, pages })
+        Some(Run { pages, ..run })
     }
 
     /// Take whole blocks off the highest runs until at most `keep` pages are
     /// left, or no run holds a whole block; each block to `give`, from the
     /// highest down.
     fn trim(&mut self, keep: u32, mut give: impl FnMut(BlockIndex)) {
+        self.close();
         let mut below = u32::MAX;
         while self.pages > keep {
             let Some((&page, &pages)) = self.by_page.range(..below).next_back() else {
@@ -405,6 +454,8 @@ impl Spaces {
         let mut swept = LargeSwept::default();
         let mut returned = Vec::new();
         self.large.with(|large| {
+            // The run freed last, not filed yet (`FreeRuns::insert_after`).
+            let mut freed = None;
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             {
                 let free = &mut large.free;
@@ -412,7 +463,7 @@ impl Spaces {
                     *age += 1;
                     let held = *age < HELD_FOR;
                     if !held {
-                        free.insert(*run);
+                        free.insert_after(&mut freed, *run);
                     }
                     held
                 });
@@ -444,9 +495,12 @@ impl Spaces {
                     held.push((object.run, 0));
                 }
                 #[cfg(not(any(debug_assertions, feature = "gc-check")))]
-                free.insert(object.run);
+                free.insert_after(&mut freed, object.run);
                 false
             });
+            if let Some(freed) = freed {
+                free.insert(freed);
+            }
             free.trim(CACHE_PAGES, |block| returned.push(block));
         });
         swept.returned_blocks = returned.len() as u32;
@@ -477,7 +531,7 @@ impl Spaces {
                 .map(|object| object.granules as u64 * GRANULE as u64)
                 .sum(),
             pages: large.young.iter().map(|object| object.run.pages).sum(),
-            cached_pages: large.free.pages,
+            cached_pages: large.free.pages(),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             held_pages: large.held.iter().map(|(run, _)| run.pages).sum(),
             #[cfg(not(any(debug_assertions, feature = "gc-check")))]
@@ -597,6 +651,7 @@ mod tests {
             (seed >> 33) % n
         };
         let steps = if cfg!(miri) { 120 } else { 20_000 };
+        let mut opened = 0;
         for _ in 0..steps {
             if below(2) == 0 && !live.is_empty() {
                 // Free part of a live run: its first pages.
@@ -622,9 +677,13 @@ mod tests {
                     live.push(run);
                 }
             }
-            let listed: Vec<_> = free.by_page.iter().map(|(&p, &n)| (p, n)).collect();
+            let filed: Vec<_> = free.by_page.iter().map(|(&p, &n)| (p, n)).collect();
+            let mut listed = filed.clone();
+            listed.extend(free.open.map(|run| (run.page, run.pages)));
+            listed.sort_unstable();
             assert_eq!(listed, runs(&bits));
-            assert_eq!(free.pages as usize, bits.iter().filter(|b| **b).count());
+            assert_eq!(free.pages() as usize, bits.iter().filter(|b| **b).count());
+            opened += usize::from(free.open.is_some() && !filed.is_empty());
             let mut classed: Vec<_> = free
                 .by_class
                 .iter()
@@ -632,9 +691,10 @@ mod tests {
                 .flat_map(|(class, starts)| starts.iter().map(move |&page| (page, class)))
                 .collect();
             classed.sort_unstable();
-            let want: Vec<_> = listed.iter().map(|&(p, n)| (p, class_of(n))).collect();
+            let want: Vec<_> = filed.iter().map(|&(p, n)| (p, class_of(n))).collect();
             assert_eq!(classed, want);
         }
+        assert!(opened > 0, "no step had an open run beside filed ones");
     }
 
     #[test]
@@ -643,6 +703,32 @@ mod tests {
         let mut free = FreeRuns::default();
         free.insert(Run { page: 4, pages: 4 });
         free.insert(Run { page: 7, pages: 2 });
+    }
+
+    /// Runs freed one after another are filed as one where each follows the
+    /// last, and as [`FreeRuns::insert`] files them in any other order.
+    #[test]
+    fn runs_freed_in_order_are_filed_once() {
+        let filed = |runs: &[(u32, u32)]| {
+            let (mut free, mut last) = (FreeRuns::default(), None);
+            for &(page, pages) in runs {
+                free.insert_after(&mut last, Run { page, pages });
+            }
+            let before_the_last: Vec<_> = free.by_page.iter().map(|(&p, &n)| (p, n)).collect();
+            free.insert(last.expect("a run was freed"));
+            let all: Vec<_> = free.by_page.iter().map(|(&p, &n)| (p, n)).collect();
+            (before_the_last, all)
+        };
+        assert_eq!(filed(&[(2, 1), (3, 2), (5, 1)]), (vec![], vec![(2, 4)]));
+        assert_eq!(
+            filed(&[(2, 1), (4, 1), (5, 2)]),
+            (vec![(2, 1)], vec![(2, 1), (4, 3)])
+        );
+        // Out of order, and one that ends where the last began.
+        assert_eq!(
+            filed(&[(6, 1), (4, 2), (1, 1)]),
+            (vec![(4, 3)], vec![(1, 1), (4, 3)])
+        );
     }
 
     /// The cache's trim gives whole blocks back from the top, no more than
@@ -672,6 +758,13 @@ mod tests {
             trimmed(&[(0, 4), (7, 2), (20, 3)], 3),
             (vec![10, 1, 0], vec![(7, 2), (22, 1)])
         );
+        // The run last allocated from is trimmed with the others.
+        let mut free = FreeRuns::default();
+        free.insert(Run { page: 0, pages: 8 });
+        assert_eq!(free.take(2), Some(Run { page: 0, pages: 2 }));
+        let mut given = Vec::new();
+        free.trim(4, |block| given.push(block.get()));
+        assert_eq!((given, free.pages()), (vec![3], 4));
     }
 
     /// Where an object lands: each at the start of a page, two of one page

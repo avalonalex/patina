@@ -270,8 +270,10 @@ ROWS = [
     # for stage 5c until 5c.6 made the symbol table weak (#1055), and flat
     # since, on both backends.
     Row('sym-churn', 'churn', 'sym-churn.scm', {'vm': 20000, 'tree-walker': 20000}, clauses=REPL),
+    # 212 B a name at stage 4's exit, against 180 pinned, and 158 since GC
+    # stage 5d (#1056), on both backends.
     Row('eval-fresh-names', 'churn', 'eval-fresh-names.scm', {'vm': 4000, 'tree-walker': 4000},
-        clauses=('SS4',), per_cycle={'vm': 180, 'tree-walker': 180}),
+        clauses=('SS4',), per_cycle={'vm': 158, 'tree-walker': 158}),
     Row('env-churn', 'churn', 'env-churn.scm', {'vm': 500, 'tree-walker': 500}),
     # Per PR since #836's linking at load: a unit's link table holds its
     # namespace, and a pacer that counts the namespaces a collection's code
