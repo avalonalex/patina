@@ -200,7 +200,7 @@ mod tests {
         let roots: Vec<_> = made.iter().map(|(e, _)| *e).collect();
         for _ in 0..2 {
             for (e, parts) in &made {
-                assert!(e.is_block_object() && heap.is_exception(*e));
+                assert!(e.is_object() && heap.is_exception(*e));
                 assert_eq!(heap.get_object_type(*e), HeapObjectType::Exception);
                 assert_eq!(heap.type_name(*e), "error-object");
                 assert_eq!(heap.exception_kind(*e).as_ref(), Some(&parts.0));

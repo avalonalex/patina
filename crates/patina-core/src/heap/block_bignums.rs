@@ -590,6 +590,12 @@ mod tests {
         assert_eq!(heap.get_bigint(TaggedValue::fixnum(1)), None);
     }
 
+    /// Whether a test of every two numbers leaves this pair out: four of
+    /// five, in each row and each column, under Miri.
+    fn skipped(i: usize, j: usize) -> bool {
+        cfg!(miri) && !(i + 2 * j).is_multiple_of(5)
+    }
+
     /// The order of two integers read in place is `num-bigint`'s, and so is
     /// their equality, a fixnum's with a bignum of the same number too.
     #[test]
@@ -607,8 +613,11 @@ mod tests {
             words.push((n, heap.alloc_bigint(n.clone())));
             words.push((n, heap.bigint_to_tagged(n.clone())));
         }
-        for &(n, a) in &words {
-            for &(m, b) in &words {
+        for (i, &(n, a)) in words.iter().enumerate() {
+            for (j, &(m, b)) in words.iter().enumerate() {
+                if skipped(i, j) {
+                    continue;
+                }
                 assert_eq!(heap.compare_integers(a, b), Some(n.cmp(m)), "{n} {m}");
                 assert_eq!(heap.values_eqv(a, b), n == m, "{n} {m}");
                 assert_eq!(heap.values_equal(a, b), n == m, "{n} {m}");
@@ -652,7 +661,7 @@ mod tests {
             .map(|n| heap.bigint_to_tagged(n.clone()))
             .collect();
         let limbs_of = |n: &BigInt| n.iter_u64_digits().len();
-        for (n, &a) in numbers.iter().zip(&words) {
+        for (i, (n, &a)) in numbers.iter().zip(&words).enumerate() {
             let negated = heap.numeric_neg(a).expect("an integer");
             let absolute = heap.numeric_abs(a).expect("an integer");
             assert_eq!(heap.exact_integer(negated), Some(-n));
@@ -660,7 +669,10 @@ mod tests {
                 heap.exact_integer(absolute),
                 Some(n.magnitude().clone().into())
             );
-            for (m, &b) in numbers.iter().zip(&words) {
+            for (j, (m, &b)) in numbers.iter().zip(&words).enumerate() {
+                if skipped(i, j) {
+                    continue;
+                }
                 let sum = heap.integer_sum(a, b, false).expect("two integers");
                 let difference = heap.integer_sum(a, b, true).expect("two integers");
                 let product = heap.integer_product_by_a_limb(a, b);

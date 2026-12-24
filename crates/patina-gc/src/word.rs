@@ -44,9 +44,8 @@ pub const GC_POISON: Word = Word::from_raw(0xF9);
 pub const DEAD_SLOT: Word = Word::from_raw(0xE9);
 
 /// Where a check build keeps a reference's generation stamp: bits 48–63
-/// (#621; ruling T2-1 (a) on #1052, 2026-12-06, for a block address as for an
-/// arena index). Core's `TaggedValue::GENERATION_SHIFT` is asserted equal to
-/// it, so that one mask serves both forms.
+/// (#621; ruling T2-1 (a) on #1052, 2026-12-06). Core's
+/// `TaggedValue::GENERATION_SHIFT` is asserted equal to it.
 pub const STAMP_SHIFT: u32 = 48;
 
 /// The bits of a word that are a block reference's address: bits 4–47. The

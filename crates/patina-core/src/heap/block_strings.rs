@@ -530,7 +530,7 @@ mod tests {
         let mut heap = Heap::new();
         for len in lengths() {
             let string = heap.alloc_string_with(len, nth);
-            assert!(string.is_string() && string.is_heap_pointer() && string.is_in_blocks());
+            assert!(string.is_string() && string.is_heap_pointer() && string.is_heap_pointer());
             assert_eq!(string.raw() & 0xF, STRING_TAG, "{len}");
             assert_eq!(heap.string_char_len(string), len);
             assert_eq!(is_large(&heap, string), string_bytes(len) > 8192, "{len}");
@@ -718,7 +718,6 @@ mod tests {
             pair,
             heap.alloc_vector_fill(2, one),
             heap.alloc_bytevector([1; 9]),
-            heap.alloc_arena_object(vec![]),
         ];
         type Access = fn(&mut Heap, TaggedValue, TaggedValue);
         let accesses: [Access; 11] = [

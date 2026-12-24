@@ -4,15 +4,13 @@
 //! (`patina_core::GcStats`, `patina_core::ArenaCounts` and
 //! `patina_core::heap::telemetry::PhaseTimes`).
 //!
-//! The counts are still the arenas': slots found live and slots reclaimed.
-//! The record is reshaped with the first collector that implements the
-//! contract, which reports blocks and bytes (§15's fold at 5a.12c); until
-//! then 5a.6's `MarkRegion` reports its marking beside it, in
-//! `MarkStats`.
+//! The counts are objects, by the four groups the arenas had, which went at
+//! 5e.1 (#1057); 5e.3 reshapes the record. `MarkRegion` reports its marking
+//! beside it, in bytes and blocks (`MarkStats`).
 
 use std::time::Duration;
 
-/// Per-arena slot counts.
+/// Counts of objects: the pairs, the vectors, the strings, and the rest.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ArenaCounts {
     pub pairs: usize,
@@ -32,9 +30,9 @@ impl ArenaCounts {
 pub struct GcStats {
     /// Number of collections performed.
     pub collections: u64,
-    /// Slots found live in the last collection.
+    /// Objects found live in the last collection.
     pub last_marked: ArenaCounts,
-    /// Slots reclaimed in the last collection.
+    /// Objects reclaimed in the last collection.
     pub last_swept: ArenaCounts,
     /// Duration of the last collection in microseconds: its marking and
     /// sweep, without the work after it.
@@ -47,8 +45,8 @@ pub struct GcStats {
     /// completeness obligation): it found every unreachable object, so it
     /// broke every ephemeron whose key was dead and queued every registered
     /// object that was unreachable. A minor is not (stage 7). `false`
-    /// before the first collection; every collection the arenas run is
-    /// complete, since each marks the whole heap.
+    /// before the first collection; every collection so far is complete,
+    /// since each marks the whole heap.
     pub complete: bool,
 }
 
@@ -57,7 +55,7 @@ pub struct GcStats {
 pub struct PhaseTimes {
     /// The root providers' `trace_roots`.
     pub roots: Duration,
-    /// Marking from the roots (`GcVisitor::drain`), the walks of the
+    /// Marking from the roots, the walks of the
     /// structures shared off the heap that the roots reported among it:
     /// since 5a.3 (#1053) an environment a root provider reports is queued
     /// in `trace_roots` and walked here.

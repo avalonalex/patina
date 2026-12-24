@@ -244,10 +244,7 @@ pub struct VmState {
     /// `Environment` has interior mutability, so no outer `RefCell` is needed.
     globals: Rc<Environment>,
     /// The heap, shared with `patina-runtime` primitives.
-    #[trace(
-        skip,
-        reason = "a handle to the arenas, which the collector is marking"
-    )]
+    #[trace(skip, reason = "a handle to the heap, which the collector is marking")]
     heap: SharedHeap,
     /// Registry of all primitive procedures.
     #[trace(skip, reason = "primitive functions and their names")]
@@ -3055,7 +3052,7 @@ fn dispatch_one_instruction(
 
         Instruction::LoadConst { dst, idx } => {
             // The cached buffer, bounds-checked against the cached length:
-            // no heap borrow, and no pointer into the arena (decision D3 on
+            // no heap borrow, and no pointer into the blocks (decision D3 on
             // #782).
             if (idx as u32) >= cur.nconst {
                 return Err(VmError::Runtime {
@@ -3064,8 +3061,8 @@ fn dispatch_one_instruction(
             }
             debug_assert!(!cur.consts.is_null());
             // SAFETY: `idx` is in bounds of the cached buffer, checked above;
-            // the buffer is the running descriptor's own, outside the object
-            // arena, so no allocation moves it, and `RunningCode` roots the
+            // the buffer is the running descriptor's own, outside the
+            // blocks, so no allocation moves it, and `RunningCode` roots the
             // descriptor.
             let val = unsafe { *cur.consts.add(idx as usize) };
             state.execution.set_top(base, dst, val);
@@ -3157,8 +3154,8 @@ fn dispatch_one_instruction(
             }
             debug_assert!(!cur.consts.is_null());
             // SAFETY: `k` is in bounds of the cached buffer, checked above;
-            // the buffer is the running descriptor's, outside the object
-            // arena, and `RunningCode` roots the descriptor (decision D3).
+            // the buffer is the running descriptor's, outside the
+            // blocks, and `RunningCode` roots the descriptor (decision D3).
             let child = unsafe { *cur.consts.add(k) };
             // The closure holds no environment: its code reads the
             // namespace its unit's link table was linked in, which is the

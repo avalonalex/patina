@@ -5,8 +5,7 @@
 //! the heap's table holds the port itself, an `Rc<Port>` per entry. So the
 //! object holds no `Rc`,
 //! and what changes about a port, its buffers, its position, its file, lives
-//! in Rust beside the heap, not in a payload stage 5 would have to take
-//! apart (`SHARED_PAYLOADS`, #711). The table is behind [`HeapTable`] (C3),
+//! in Rust beside the heap. The table is behind [`HeapTable`] (C3),
 //! and every read clones the `Rc` within one access, so a port operation
 //! does its I/O after the access has ended. The read, on every port
 //! operation, does not mark the table borrowed ([`HeapTable::with_unguarded`],
@@ -111,8 +110,8 @@ struct Entries {
     finalized: Vec<bool>,
     /// The word each entry's object was allocated as: the sweep's pass
     /// finds a dead plain port's entry by its object's mark bit (#818), and
-    /// a check build's read compares it with the word it was given, as the
-    /// arenas' generation stamps are compared (#621), so an id that does not
+    /// a check build's read compares it with the word it was given, as a
+    /// granule's stamp is compared (#621), so an id that does not
     /// name its own object's entry panics where it is read. `DEAD_SLOT` for
     /// a free entry. Compared by its bits, never traced: a trace through it
     /// would keep every port object alive. A collector that moves objects
@@ -528,7 +527,7 @@ mod tests {
         let table = PortTable::new();
         let first = Port::new_output_string();
         let id = table.insert(Rc::clone(&first), false);
-        let owner = TaggedValue::test_word(TaggedValue::object, 7);
+        let owner = TaggedValue::test_object(7);
         table.set_owner(id, owner);
         assert!(Rc::ptr_eq(&table.get(id, owner), &first));
         assert_eq!(table.len(), 1);
@@ -543,7 +542,7 @@ mod tests {
         let second = Port::new_output_string();
         let again = table.insert(Rc::clone(&second), false);
         assert_eq!(again, id, "a freed entry is reused before the list grows");
-        table.set_owner(again, TaggedValue::test_word(TaggedValue::object, 9));
+        table.set_owner(again, TaggedValue::test_object(9));
         assert!(Rc::ptr_eq(&table.port(again), &second));
     }
 
@@ -556,8 +555,8 @@ mod tests {
     fn a_check_build_refuses_an_id_read_through_another_object() {
         let table = PortTable::new();
         let id = table.insert(Port::new_output_string(), false);
-        table.set_owner(id, TaggedValue::test_word(TaggedValue::object, 1));
-        let _ = table.get(id, TaggedValue::test_word(TaggedValue::object, 2));
+        table.set_owner(id, TaggedValue::test_object(1));
+        let _ = table.get(id, TaggedValue::test_object(2));
     }
 
     /// The heap's read of a port goes through the check: a second object
@@ -587,7 +586,7 @@ mod tests {
         let other = table.insert(Port::new_output_string(), true);
         let plain = table.insert(Port::new_output_string(), false);
         for (id, object) in [(finalized, 1), (other, 2), (plain, 3)] {
-            table.set_owner(id, TaggedValue::test_word(TaggedValue::object, object));
+            table.set_owner(id, TaggedValue::test_object(object));
         }
 
         let ports = table.take_dead_plain(|_| false);
@@ -604,7 +603,7 @@ mod tests {
         assert_eq!(Rc::strong_count(&file), 1);
         // A freed entry reused for another port is not the registry's.
         let again = table.insert(Port::new_output_string(), false);
-        table.set_owner(again, TaggedValue::test_word(TaggedValue::object, 4));
+        table.set_owner(again, TaggedValue::test_object(4));
         assert_eq!(table.take_dead_plain(|_| false).len(), 1);
     }
 
@@ -618,21 +617,19 @@ mod tests {
             .into_iter()
             .map(|(object, finalized)| {
                 let id = table.insert(Port::new_output_string(), finalized);
-                table.set_owner(id, TaggedValue::test_word(TaggedValue::object, object));
+                table.set_owner(id, TaggedValue::test_object(object));
                 (id, object, finalized)
             })
             .collect();
         let mut asked = Vec::new();
         let dead = table.take_dead_plain(|object| {
             asked.push(object);
-            object == TaggedValue::test_word(TaggedValue::object, 6)
+            object == TaggedValue::test_object(6)
         });
         assert_eq!(dead.len(), 2, "the entries of objects 5 and 7");
         assert_eq!(
             asked,
-            [5, 6, 7]
-                .map(|object| TaggedValue::test_word(TaggedValue::object, object))
-                .to_vec(),
+            [5, 6, 7].map(TaggedValue::test_object).to_vec(),
             "the registry's entry is not asked about"
         );
         drop(dead);
@@ -640,7 +637,7 @@ mod tests {
         assert!(table.port(ids[1].0).is_output(), "object 6's entry stays");
         assert!(
             table
-                .take_dead_plain(|object| object == TaggedValue::test_word(TaggedValue::object, 6))
+                .take_dead_plain(|object| object == TaggedValue::test_object(6))
                 .is_empty()
         );
     }
@@ -656,7 +653,7 @@ mod tests {
     fn a_check_build_refuses_a_dead_port_the_pass_left() {
         let table = PortTable::new();
         let id = table.insert(Port::new_output_string(), false);
-        table.set_owner(id, TaggedValue::test_word(TaggedValue::object, 1));
+        table.set_owner(id, TaggedValue::test_object(1));
         let _ = table.check_swept(|_| false);
     }
 
@@ -700,6 +697,11 @@ mod tests {
         assert_eq!((heap.open_file_ports(), heap.external_bytes()), (0, 0));
     }
 
+    /// The heaps the two pruning tests make in turn: several times the
+    /// entries a list keeps before it prunes; under Miri, which interprets
+    /// each heap's making and teardown, past it once more than twice.
+    const CYCLES: usize = if cfg!(miri) { 40 } else { 300 };
+
     /// The registry follows the live heaps (#786): 300 heaps, each made,
     /// given an open file output port and dropped, with at most two alive at
     /// a time, never leave it more than `MIN_PRUNE_AT` entries, and exit
@@ -710,7 +712,7 @@ mod tests {
         std::thread::spawn(|| {
             let fs = crate::vfs::MemoryFs::new();
             let mut previous: Option<crate::Heap> = None;
-            for cycle in 0..300 {
+            for cycle in 0..CYCLES {
                 let mut heap = crate::Heap::new();
                 let port = Port::open_output_file(&format!("/out-{cycle}"), &fs).unwrap();
                 heap.alloc_port(Rc::clone(&port));
@@ -744,7 +746,7 @@ mod tests {
             let fs = crate::vfs::MemoryFs::new();
             let kept = Port::open_output_file("/kept", &fs).unwrap();
             let released = || PORT_TABLES.with(|tables| tables.borrow().released.items.len());
-            for cycle in 0..300 {
+            for cycle in 0..CYCLES {
                 let heap = crate::heap::new_shared_heap();
                 heap.borrow_mut().alloc_port(Rc::clone(&kept));
                 crate::heap::teardown(&heap);
@@ -779,7 +781,7 @@ mod tests {
     fn reading_a_freed_entry_panics() {
         let table = PortTable::new();
         let id = table.insert(Port::new_output_string(), false);
-        table.set_owner(id, TaggedValue::test_word(TaggedValue::object, 1));
+        table.set_owner(id, TaggedValue::test_object(1));
         drop(table.take_dead_plain(|_| false));
         let _ = table.port(id);
     }

@@ -224,7 +224,11 @@ mod tests {
     /// is large over 8 KiB alone; and neither kind reads as the other.
     #[test]
     fn continuations_of_every_length_hold_their_words() {
+        #[cfg(not(miri))]
         const LENGTHS: [usize; 8] = [2, 3, 8, 9, 1022, 1023, 1024, 5000];
+        // One of each way to allocate it, since Miri interprets every read.
+        #[cfg(miri)]
+        const LENGTHS: [usize; 3] = [2, 3, 1024];
         let mut heap = Heap::new();
         let mut made = Vec::new();
         for len in LENGTHS {
@@ -238,7 +242,7 @@ mod tests {
         }
         for _ in 0..2 {
             for &(len, delimited, object) in &made {
-                assert!(object.is_block_object() && heap.is_vm_continuation(object));
+                assert!(object.is_object() && heap.is_vm_continuation(object));
                 assert!(heap.is_procedure(object) && heap.is_continuation(object));
                 assert_eq!(object.raw() & 0xF, 0b1111);
                 assert_eq!(heap.type_name(object), "continuation");
@@ -339,7 +343,6 @@ mod tests {
             heap.alloc_vector_fill(3, TaggedValue::NULL),
             heap.alloc_values(vec![fixnum(1), fixnum(2)]),
             heap.alloc_record(record_type, &[fixnum(1)]),
-            heap.alloc_arena_object(vec![]),
         ];
         for other in others {
             assert!(!heap.is_vm_continuation(other), "{other:?}");

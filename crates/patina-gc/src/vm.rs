@@ -9,7 +9,6 @@
 
 use std::fmt::Debug;
 use std::io;
-use std::num::NonZeroUsize;
 use std::ptr::NonNull;
 
 /// The calls a reservation makes of the memory under it. An implementation
@@ -42,11 +41,9 @@ pub unsafe trait VirtualMemory: Send + Sync + Debug {
     fn page_size(&self) -> usize;
 
     /// One region of `size` bytes, a positive whole number of pages,
-    /// readable and writable from end to end and zero until written. `hint`
-    /// is an address the region is welcome at, never one it must be at: no
-    /// implementation replaces what is mapped there. An error is the
-    /// system's refusal of the size.
-    fn reserve(&self, size: usize, hint: Option<NonZeroUsize>) -> io::Result<NonNull<u8>>;
+    /// readable and writable from end to end and zero until written, where the
+    /// system finds room for it. An error is the system's refusal of the size.
+    fn reserve(&self, size: usize) -> io::Result<NonNull<u8>>;
 
     /// Give back the `len` bytes of whole pages at `first`, which read as
     /// zero afterwards. After an error each page is as it was or reads as
@@ -87,10 +84,6 @@ pub unsafe trait VirtualMemory: Send + Sync + Debug {
         let _ = (first, len, access);
         Err(io::ErrorKind::Unsupported.into())
     }
-
-    /// Whether `reserve` places a region at its hint where the range there
-    /// is free: a mapping's kernel does, an allocator does not.
-    fn honours_hints(&self) -> bool;
 
     /// Whether a region takes physical memory only as it is written: a
     /// mapping does, and an allocation is taken not to, since it may commit
@@ -190,7 +183,7 @@ const MAPPING: libc::c_int = libc::MAP_PRIVATE | libc::MAP_ANON;
 
 // SAFETY: a private anonymous mapping is page-aligned, readable and writable
 // as `PROTECTION` asks, zero until written, and the process's own until it
-// is unmapped; a hint without `MAP_FIXED` never replaces another mapping.
+// is unmapped: without `MAP_FIXED` it never replaces another mapping.
 // `decommit` replaces or drops whole pages of the range alone, which read as
 // zero afterwards, `protect` changes their protection alone, and `release`
 // unmaps the region alone. `page_size` is
@@ -201,14 +194,10 @@ unsafe impl VirtualMemory for Mmap {
         page_size()
     }
 
-    fn reserve(&self, size: usize, hint: Option<NonZeroUsize>) -> io::Result<NonNull<u8>> {
-        let at = hint.map_or(std::ptr::null_mut(), |hint| {
-            std::ptr::without_provenance_mut::<libc::c_void>(hint.get())
-        });
+    fn reserve(&self, size: usize) -> io::Result<NonNull<u8>> {
         // SAFETY: an anonymous mapping without `MAP_FIXED` goes where the
-        // kernel finds room, at `at` only where nothing is mapped there, so
-        // it touches no memory the process has.
-        let memory = unsafe { libc::mmap(at, size, PROTECTION, MAPPING, -1, 0) };
+        // kernel finds room, so it touches no memory the process has.
+        let memory = unsafe { libc::mmap(std::ptr::null_mut(), size, PROTECTION, MAPPING, -1, 0) };
         if memory == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
@@ -289,18 +278,14 @@ unsafe impl VirtualMemory for Mmap {
         }
     }
 
-    fn honours_hints(&self) -> bool {
-        true
-    }
-
     fn lazy(&self) -> bool {
         true
     }
 }
 
 /// One zeroed allocation a region, page-aligned: the backing of a build with
-/// no mapping to use. A decommit zeroes the pages and gives nothing back,
-/// and a hint is ignored. The tests run it on unix too.
+/// no mapping to use. A decommit zeroes the pages and gives nothing back.
+/// The tests run it on unix too.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VecBacked;
 
@@ -320,7 +305,7 @@ unsafe impl VirtualMemory for VecBacked {
         page_size()
     }
 
-    fn reserve(&self, size: usize, _hint: Option<NonZeroUsize>) -> io::Result<NonNull<u8>> {
+    fn reserve(&self, size: usize) -> io::Result<NonNull<u8>> {
         assert!(size > 0, "a region of no bytes");
         let layout = Self::layout(size)?;
         // SAFETY: the layout's size is positive.
@@ -342,10 +327,6 @@ unsafe impl VirtualMemory for VecBacked {
         // for `size` bytes, so with this layout and this allocator, and is
         // freed once.
         unsafe { std::alloc::dealloc(base.as_ptr(), layout) }
-    }
-
-    fn honours_hints(&self) -> bool {
-        false
     }
 
     fn lazy(&self) -> bool {
@@ -377,54 +358,7 @@ mod tests {
         };
         assert_eq!(format!("{vm:?}"), expected);
         assert_eq!(vm.lazy(), cfg!(all(unix, not(miri))));
-        assert_eq!(vm.honours_hints(), cfg!(all(unix, not(miri))));
         assert!(vm.page_size().is_power_of_two());
-    }
-
-    /// A hint is advice: where the range is free the region is made there,
-    /// and where it is mapped already the region goes elsewhere, and the
-    /// mapping there is left as it was.
-    #[test]
-    #[cfg(unix)]
-    #[cfg_attr(miri, ignore = "Miri does not place a mapping at a hint")]
-    fn a_hint_places_a_mapping_and_replaces_none() {
-        let page = page_size();
-        let size = 16 * page;
-        // A range known to be free: the middle of a mapping four times the
-        // size, just made and given back. An unasked mapping fills a hole
-        // from one end, its start on macOS, its top on Linux, so it is not
-        // put in the middle by chance (a mutation that drops the hint fails
-        // here). Another test's mapping may take the range between the two
-        // calls, so the pair is tried a few times, and once must place it.
-        let placed = (0..8).any(|_| {
-            let free = Mmap.reserve(4 * size, None).unwrap();
-            // SAFETY: the region just made, of `4 * size` bytes, used by
-            // nothing.
-            unsafe { Mmap.release(free, 4 * size) };
-            let hint = NonZeroUsize::new(free.addr().get() + 2 * size);
-            let base = Mmap.reserve(size, hint).unwrap();
-            // SAFETY: a region `reserve` just made, `size` bytes, zero.
-            let zero = unsafe { base.read() } == 0;
-            // SAFETY: as above, used by nothing else.
-            unsafe { Mmap.release(base, size) };
-            zero && Some(base.addr()) == hint
-        });
-        assert!(placed, "no hint was honoured in eight tries");
-
-        // A hint at a live mapping does not replace it.
-        let held = Mmap.reserve(size, None).unwrap();
-        // SAFETY: the region just made, this test's alone.
-        unsafe { held.write(0x5A) };
-        let other = Mmap
-            .reserve(size, NonZeroUsize::new(held.addr().get()))
-            .unwrap();
-        assert_ne!(other, held);
-        // SAFETY: both regions are this test's, live, and released once.
-        unsafe {
-            assert_eq!(held.read(), 0x5A);
-            Mmap.release(other, size);
-            Mmap.release(held, size);
-        }
     }
 
     /// The probe sees a live mapping's first and last pages, and no page
@@ -438,7 +372,7 @@ mod tests {
         assert!(!page_is_mapped(0).unwrap());
         assert!(page_is_mapped(page + 1).is_err(), "unaligned");
         let gone = (0..8).any(|_| {
-            let base = Mmap.reserve(4 * page, None).unwrap();
+            let base = Mmap.reserve(4 * page).unwrap();
             let first = base.addr().get();
             assert!(page_is_mapped(first).unwrap());
             assert!(page_is_mapped(first + 3 * page).unwrap());
@@ -454,7 +388,7 @@ mod tests {
         let page = page_size();
         let vm = VecBacked;
         let size = 4 * page;
-        let base = vm.reserve(size, NonZeroUsize::new(1 << 40)).unwrap();
+        let base = vm.reserve(size).unwrap();
         assert!(base.addr().get().is_multiple_of(page));
         // SAFETY: the region is `size` bytes, live, and only this test's.
         unsafe {

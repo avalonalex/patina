@@ -28,7 +28,7 @@
 //! heap's carrier, bound to its collector when the heap was made
 //! (`Carrier::new_bound`), then writes the car and the cdr as initializing
 //! stores: the object is young and no one has seen it (§10), so the stores
-//! owe no barrier. It charges the account 16 B, as the arena's slot did:
+//! owe no barrier. It charges the account 16 B:
 //! core counts every pair in Rust, so the trigger needs no slow path of
 //! the region's (5b.5).
 
@@ -170,7 +170,7 @@ impl Heap {
     /// which report with their own message where the accessors would panic
     /// with the stale-reference check's.
     pub(crate) fn block_word_is_live(&self, word: TaggedValue) -> bool {
-        debug_assert!(word.is_in_blocks());
+        debug_assert!(word.is_heap_pointer());
         self.regions().stale_stamp(word.to_word()).is_none()
     }
 
@@ -327,7 +327,6 @@ mod tests {
             heap.alloc_vector_fill(2, fixnum(1)),
             heap.alloc_str("ab"),
             heap.alloc_bytevector([1]),
-            heap.alloc_arena_object(vec![]),
         ];
         type Access = fn(&mut Heap, TaggedValue);
         let accesses: [Access; 4] = [
@@ -416,33 +415,13 @@ mod tests {
         heap.tagged_value_hash_identity(restamped(pair));
     }
 
-    /// A pair prints what it names, its address over 8, where an arena
-    /// object prints its index: `{:?}` and `{}` read no index, which a pair
-    /// has none of, and a check build's `heap_index` would refuse (5b.5,
-    /// #1054).
+    /// A pair prints what it names, its address over 8 (5b.5, #1054).
     #[test]
-    fn a_pair_prints_its_address_and_reads_no_index() {
+    fn a_pair_prints_its_address() {
         let mut heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let bits = Address::of_word(pair.to_word()).get() as u64 >> 3;
         assert!(format!("{pair:?}").starts_with(&format!("TaggedValue::pair({bits}")));
         assert_eq!(format!("{pair}"), format!("#<pair:{bits}>"));
-    }
-
-    /// `heap_index` refuses a pair's word in a check build: its bits
-    /// between an index and a stamp are set (#1053), the reservation being
-    /// placed between 2³⁶ and 2⁴⁸. Under Miri it is an allocation with no
-    /// placement, whose address may have them clear.
-    #[test]
-    #[cfg_attr(
-        not(any(debug_assertions, feature = "gc-check")),
-        ignore = "the check is a check build's"
-    )]
-    #[cfg_attr(miri, ignore = "Miri's reservation is an allocation with no placement")]
-    #[should_panic(expected = "is not an arena index")]
-    fn an_index_read_refuses_a_pair() {
-        let mut heap = Heap::new();
-        let pair = heap.alloc_pair(fixnum(1), fixnum(2));
-        pair.heap_index();
     }
 }

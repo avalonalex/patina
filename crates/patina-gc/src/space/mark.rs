@@ -35,7 +35,7 @@ pub(crate) const HEADER_LOW: u64 = 0x81;
 pub(crate) enum Refusal {
     /// Its address is in an immortal block: live, never marked or traced.
     Immortal,
-    /// Any other word validation refuses: the foreign space's to answer.
+    /// Any other word validation refuses, which names no object.
     Other,
 }
 
@@ -176,11 +176,8 @@ impl Regions {
     /// where the word's address is in an immortal block (5c.1, #1055), an
     /// object no major marks, traces or frees, so live whatever reaches it
     /// and never stale, nothing there being freed; [`Refusal::Other`] for
-    /// any other word, the foreign space's to answer for. The block's
-    /// space is read once, by the check `object_at` makes: a second lookup
-    /// of each refused word cost ctakdeep 2.9% of its instructions while
-    /// core's arena words of tag 7 were refused tens of thousands of times a
-    /// collection, until 5d.6 moved the last of their objects (#1056).
+    /// any other word. The block's space is read once, by the check
+    /// `object_at` makes.
     #[inline(always)]
     pub(crate) fn locate(&self, table: &LayoutTable, word: Word) -> Result<ObjSpan, Refusal> {
         let headerless = match table.dispatch_word(word) {

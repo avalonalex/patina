@@ -127,7 +127,7 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     fn record_slot(&self, word: TaggedValue, code: u64, kind: &'static str) -> &HeapSlot {
-        debug_assert!(word.is_block_object());
+        debug_assert!(word.is_object());
         let regions = self.regions();
         regions.check_stamp(word.to_word());
         let (header, first) = regions.granule_slots_of(word.to_word());
@@ -191,7 +191,7 @@ impl Heap {
         // SAFETY: a record's parent, a record of this heap or fixnum 0,
         // which only `alloc_binding_record` and `adopt_record` write.
         let parent = unsafe { TaggedValue::from_word(parent.load()) };
-        parent.is_block_object().then_some(parent)
+        parent.is_object().then_some(parent)
     }
 
     /// The flags of the record `record`: a fixnum.
@@ -272,7 +272,7 @@ mod tests {
         let charged = heap.bytes_allocated() - before.1;
         assert_eq!(charged, 3 * RECORD_BYTES as u64);
         for word in [cell, parent, record] {
-            assert!(word.is_block_object() && !word.is_arena_object());
+            assert!(word.is_object() && !word.is_record_word());
             assert!(!heap.is_procedure(word) && !heap.is_symbol(word));
         }
         assert_eq!(heap.get_object_type(cell), HeapObjectType::GlobalCell);

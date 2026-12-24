@@ -14,9 +14,8 @@
 //! - [`HostId`] and its [`Generation`], which core's host payload table
 //!   keys its entries by;
 //! - [`Reservation`], a range of address space that never moves, which the
-//!   VM's register stack lives in, and each heap holds one of, placed
-//!   ([`Reservation::placed`]), over a [`VirtualMemory`]: the system's
-//!   mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]);
+//!   VM's register stack lives in, and each heap holds one of,
+//!   over a [`VirtualMemory`]: the system's mappings ([`vm::Mmap`]), or one allocation ([`vm::VecBacked`]);
 //! - [`LayoutTable`], the layouts of a heap's kinds of object, checked as it
 //!   is made, which an [`ObjectModel`] names, and [`declare_layouts!`],
 //!   which declares both from Rust structures (5a.4);
@@ -95,14 +94,11 @@ pub mod config;
 #[cfg(test)]
 mod conformance;
 pub mod finalize;
-#[doc(hidden)]
-pub mod foreign;
 mod host;
 pub mod layout;
 pub mod mark_region;
 pub mod meta;
 pub mod mutator;
-pub mod pending;
 pub mod pin;
 pub mod reservation;
 pub mod roots;
@@ -129,7 +125,6 @@ pub use layout::{LayoutPromise, LayoutTable, ObjectModel, Tag};
 pub use mark_region::{EmbedderSteps, EpilogueStep, MarkRegion, MarkStats};
 pub use meta::MetaByte;
 pub use mutator::{Mutator, event};
-pub use pending::{PendingCounts, PendingKeys};
 pub use pin::{PinTable, PinToken};
 pub use reservation::Reservation;
 pub use roots::{RootSet, RootToken, Roots};

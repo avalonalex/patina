@@ -19,7 +19,7 @@
 //! does not have yet.
 //!
 //! **Keys** (Q-W2 (a), the owner's ruling of 2026-12-15 on #1053): an entry's object
-//! is a [`Word`], which core's registry holds as an arena word until 5b, and
+//! is a [`Word`], and
 //! [`FinalRegistry::queue`] takes the kind with the id, since core's ids
 //! are unique only per kind. The collector never traces the word: an entry
 //! keeps nothing alive.

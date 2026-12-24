@@ -128,12 +128,16 @@ mod tests {
     /// alone.
     #[test]
     fn values_of_every_number_are_held() {
+        #[cfg(not(miri))]
         const LENGTHS: [usize; 8] = [0, 1, 2, 3, 1022, 1023, 1024, 5000];
+        // One of each way to allocate it, since Miri interprets every read.
+        #[cfg(miri)]
+        const LENGTHS: [usize; 4] = [0, 2, 3, 1024];
         let mut heap = Heap::new();
         let made = LENGTHS.map(|len| heap.alloc_values((0..len).map(fixnum).collect()));
         for _ in 0..2 {
             for (len, object) in LENGTHS.into_iter().zip(made) {
-                assert!(object.is_block_object() && heap.is_values(object));
+                assert!(object.is_object() && heap.is_values(object));
                 assert!(!heap.is_record(object));
                 assert_eq!(object.raw() & 0xF, 0b1111);
                 assert_eq!(heap.get_object_type(object), HeapObjectType::Values);
@@ -171,7 +175,6 @@ mod tests {
             fixnum(1),
             heap.alloc_vector_fill(2, pair),
             heap.alloc_bytevector([1; 9]),
-            heap.alloc_arena_object(vec![pair]),
         ];
         for other in others {
             assert!(!heap.is_values(other) && heap.get_values(other).is_none());

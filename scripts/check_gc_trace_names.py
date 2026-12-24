@@ -10,9 +10,9 @@ written `field: _` or `Variant(_)`, and its reason belongs beside it.
 A structure that derives `Trace` (`patina_core::Trace`, #686) is not listed:
 the derive takes it apart the same way, and a field it leaves out carries its
 reason in `#[trace(skip, reason = "…")]`. What is listed is still written by
-hand: the heap kinds' traces until `declare_layouts!` (stage 5a), the
-marker's walks (a VM continuation's words among them since 4e.5, #945,
-whose weak tables had a trace here until then), the host payload edge
+hand: core's own trace of the heap's objects, which the verifier runs and
+the tests hold a major to (a major traces an object by its layout, which
+`declare_layouts!` derives), the host payload edge
 (`trace_host`), core's walks of the structures shared off the heap
 (`heap/walks.rs`, D1 (b) on #1053), the running code, `RunningCode`, a slot since #942, the VM's walk
 of its frames, which reports the
@@ -55,32 +55,28 @@ from pathlib import Path
 
 # File (relative to the repository root) -> the trace functions in it.
 TRACE_FUNCTIONS = {
-    # The heap kinds' traces, until `declare_layouts!` (stage 5a), and the
-    # marker's walks.
+    # Core's own trace of an object, which the verifier runs, and of what it
+    # reports.
     "crates/patina-core/src/heap/gc.rs": [
-        "drain",
         "trace_children",
-        "trace_object_children",
         # Every host payload kind, by name (`host(id)`'s edge).
         "trace_host",
-        "visit_link_table",
-        "run_mark_phase",
-        # The heap's own roots, which both markings trace.
+        "trace_payload",
+        # The heap's own roots, which every marking traces.
         "trace_heap_roots",
     ],
-    # Core's arenas as `MarkRegion`'s foreign space (5a.12c's groundwork):
-    # the provider of the heap's own roots, the space's mark and trace, and
-    # the edges of one object.
-    "crates/patina-core/src/heap/arena_space.rs": [
-        "trace_roots",
-        "mark",
-        "trace",
+    # What a major of the collector is lent: the provider of the heap's own
+    # roots, and the payload table's trace of an entry.
+    "crates/patina-core/src/heap/major.rs": ["trace_roots", "trace"],
+    # The tests' marking, which a major is held to.
+    "crates/patina-core/src/heap/reference_marker.rs": [
+        "mark_by_rounds",
+        "drain",
         "link_table",
-        "mark_with_region",
     ],
     # A code descriptor's trace for the reference marker and the verifier
     # (5c.3, #1055); a major traces it by the layout table and the code
-    # store entry (`CorePayloads::trace`, in arena_space.rs).
+    # store entry (`CorePayloads::trace`, in major.rs).
     "crates/patina-core/src/heap/block_code.rs": ["trace_vm_code"],
     # A VM closure's trace for the same walks (5c.4, #1055); a major traces
     # it by the layout table, its length read from its descriptor.

@@ -46,7 +46,7 @@
 ;; constant or a free variable inside, and none that means something by itself.
 ;; What is printed must not read as something else.
 (define (new-name name scope body)
-  (let ((name (cond ((eq? name '_) 'x) ((numeral-name? name) (symbol-append 'x name)) (else name))))
+  (let ((name (cond ((or (eq? name '_) (rooted name)) 'x) ((numeral-name? name) (symbol-append 'x name)) (else name))))
     (let loop ((n name) (i 1))
       (if (or (assq n scope) (taken? n) (mentions-name? body n))
           (loop (string->symbol (string-append (symbol->string name) (number->string i))) (+ i 1))
@@ -74,7 +74,15 @@
           (else (loop (cdr bs)
                       (cons (cons (list (caar bs)) (cons (cadar bs) (caddr (car bs)))) acc))))))
 
-(define (show-term t)
+;; hidden: names that mean a variable where this will be read.  Lean, too, writes _root_.x for the
+;; constant x there.
+(define (show-term t . hidden)
+  (define (hidden? n) (and (pair? hidden) (memq n (car hidden))))
+  (define (constant name)
+    (let ((n (notation-for name)))
+      (cond ((and n (not (hidden? n))) n)
+            ((or (hidden? name) (taken? name)) (symbol-append '_root_. name))
+            (else name))))
   (let show ((t (resolve t)) (scope '()))
     (define (binders pred t)
       (let loop ((t t) (scope scope) (bs '()))
@@ -89,7 +97,7 @@
      ((bvar? t) (if (< (bvar-index t) (length scope)) (car (list-ref scope (bvar-index t)))
                     (list 'bvar (bvar-index t))))
      ((fvar? t) (fvar-name t))
-     ((const? t) (or (notation-for (const-name t)) (const-name t)))
+     ((const? t) (constant (const-name t)))
      ((sort? t)
       (let ((l (show-level (sort-level t))))
         (cond ((eqv? l 0) 'Prop) ((eqv? l 1) 'Type) ((integer? l) (list 'Type (- l 1)))
@@ -132,4 +140,5 @@
                         (let ((e (assq (fvar-name v) context)))
                           (if (or (not e) (eq? (cdr e) v) (hole-of v) (eq? (fvar-name v) '_))
                               v
-                              (fresh-fvar (symbol-append (fvar-name v) '✝) (fvar-type v))))))))
+                              (fresh-fvar (symbol-append (fvar-name v) '✝) (fvar-type v))))))
+   (map car context)))

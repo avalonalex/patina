@@ -24,7 +24,7 @@
 //!   [`Violation::NotAnObject`], its header being poison;
 //! - an immortal object reached is walked, and what it holds, or its
 //!   payload holds, is an immediate or immortal: no reference to a small,
-//!   old or foreign object (M1; [`Violation::ImmortalToMortal`], 5c.1,
+//!   large or old object (M1; [`Violation::ImmortalToMortal`], 5c.1,
 //!   #1055), since no major scans it;
 //! - in check builds, a reference to an object carries its granule's stamp
 //!   ([`Violation::Stale`], 5b.1 PR 3): one that does not names an object
@@ -154,7 +154,7 @@ pub enum Violation {
         object: Address,
     },
     /// A reference held by an immortal object to something mortal: an
-    /// object of a swept space or of the foreign space (M1; 5c.1, #1055).
+    /// object of a swept space (M1; 5c.1, #1055).
     /// A major never scans an immortal object, so what it holds would be
     /// freed under it.
     ImmortalToMortal {

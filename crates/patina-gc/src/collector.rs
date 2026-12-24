@@ -11,6 +11,7 @@
 //! an inherent major beside this contract, which only tests instantiate.
 
 use std::fmt;
+use std::io;
 use std::ops::Range;
 use std::ptr::NonNull;
 
@@ -20,7 +21,6 @@ use crate::finalize::FinalRegistry;
 use crate::layout::{KindId, ObjectModel};
 use crate::mutator::Mutator;
 use crate::pin::PinToken;
-use crate::reservation::ReserveError;
 use crate::roots::Roots;
 use crate::stats::GcStats;
 use crate::table::HeapTable;
@@ -157,14 +157,13 @@ pub enum CollectionKind {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Gc;
 /// impl Collector<Model> for Gc {
 ///     fn new(_: &HeapConfig, _: Box<dyn VirtualMemory>) -> Result<Self, HeapError> { Ok(Gc) }
-///     fn attrs(&self) -> GcAttrs { GcAttrs::ARENA }
+///     fn attrs(&self) -> GcAttrs { GcAttrs::non_moving(&TABLE) }
 ///     fn bind_mutator(&self, _: &mut Mutator) {}
 ///     fn unbind_mutator(&self, _: &mut Mutator) {}
 ///     fn alloc_slow(&self, _: &Mutator, _: usize, _: AllocKind) -> NonNull<u8> { unimplemented!() }
@@ -192,16 +191,15 @@ pub enum CollectionKind {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Gc;
 /// // SAFETY: only for the test. It allocates nothing, traces nothing, and
 /// // collects nothing, so it frees nothing.
 /// unsafe impl Collector<Model> for Gc {
 ///     fn new(_: &HeapConfig, _: Box<dyn VirtualMemory>) -> Result<Self, HeapError> { Ok(Gc) }
-///     fn attrs(&self) -> GcAttrs { GcAttrs::ARENA }
+///     fn attrs(&self) -> GcAttrs { GcAttrs::non_moving(&TABLE) }
 ///     fn bind_mutator(&self, _: &mut Mutator) {}
 ///     fn unbind_mutator(&self, _: &mut Mutator) {}
 ///     fn alloc_slow(&self, _: &Mutator, _: usize, _: AllocKind) -> NonNull<u8> { unimplemented!() }
@@ -227,9 +225,8 @@ pub enum CollectionKind {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub fn collect<C: Collector<Model>>(c: &C, m: &mut MutatorSet, r: &Roots<'_, Model>,
 ///                                     w: &mut (), weak: &mut WeakRegistry<Model>) {
@@ -245,9 +242,8 @@ pub enum CollectionKind {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub fn collect<C: Collector<Model>>(c: &mut C, m: &mut MutatorSet, r: &Roots<'_, Model>,
 ///                                     w: &mut (), weak: &mut WeakRegistry<Model>) {
@@ -563,8 +559,9 @@ pub struct Oom {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum HeapError {
-    /// The heap's reservation of address space failed.
-    Reserve(ReserveError),
+    /// The system refused the heap's reservation of address space at every
+    /// size down to the floor: its last refusal.
+    Reserve(io::Error),
     /// The reservation holds no block once its metadata and block table
     /// are carved from it (5a.6).
     CarveTooSmall,
@@ -590,8 +587,8 @@ impl std::error::Error for HeapError {
     }
 }
 
-impl From<ReserveError> for HeapError {
-    fn from(error: ReserveError) -> Self {
+impl From<io::Error> for HeapError {
+    fn from(error: io::Error) -> Self {
         Self::Reserve(error)
     }
 }
@@ -677,6 +674,7 @@ impl<M: ObjectModel> std::fmt::Debug for WeakRegistry<'_, M> {
 mod tests {
     use super::*;
     use crate::host::HostId;
+    use crate::layout::LayoutTable;
     use crate::mutator::event;
     use crate::roots::RootSet;
     use crate::slot::HeapSlot;
@@ -698,9 +696,8 @@ mod tests {
         table WALKED;
         walks: Counted;
     }
-    // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-    // is written after its initialization unless it has a barrier, and no
-    // tag names a foreign object but those `foreign_tags:` names.
+    // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+    // is written after its initialization unless it has a barrier.
     unsafe impl crate::LayoutPromise for Walked {}
 
     impl WalkState<Walked> for Counted {
@@ -758,7 +755,7 @@ mod tests {
             Ok(Self::default())
         }
         fn attrs(&self) -> GcAttrs {
-            GcAttrs::ARENA
+            GcAttrs::non_moving(&LayoutTable::EMPTY)
         }
         fn bind_mutator(&self, _: &mut Mutator) {}
         fn unbind_mutator(&self, _: &mut Mutator) {}
@@ -959,16 +956,16 @@ mod tests {
     /// The placeholders make and report what they say.
     #[test]
     fn the_placeholders_construct_and_report() {
-        let error = HeapError::from(ReserveError::Misplaced { size: 1, base: 2 });
+        let error = HeapError::from(io::Error::from(io::ErrorKind::OutOfMemory));
         assert_eq!(
             error.to_string(),
             "the heap's reservation of address space failed"
         );
         let source = std::error::Error::source(&error).expect("a reservation's error");
-        assert!(matches!(
-            source.downcast_ref::<ReserveError>(),
-            Some(ReserveError::Misplaced { size: 1, base: 2 })
-        ));
+        assert_eq!(
+            source.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::OutOfMemory)
+        );
         assert_eq!(Oom { requested: 8 }.requested, 8);
         assert_eq!(AllocKind(KindId::new(3)).0.index(), 3);
         assert_eq!(

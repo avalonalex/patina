@@ -811,14 +811,12 @@ fn flagged_record_in_a_slot(name: &str) -> ! {
 /// identities. Not counted: what an entry owns beyond its place in its
 /// buffer — a scope set's spilled part, a scoped binding's name, and a name
 /// another table shares, as each identity's renamed global is its slot's
-/// name — and the values, which live in the arenas and are
+/// name — and the values, which live in the heap and are
 /// charged there, as are the binding records and cells (#834): each an
 /// object charged in the live bytes and never here. An
 /// estimate, then, of the tables a namespace fills by
 /// the hundred, and close for those: allocator overhead is not modelled.
-/// Outside any namespace, and so not counted here: the VM's code units and
-/// the objects arena's sweep vector, which a stream of expansions grows too,
-/// to a high-water.
+/// Outside any namespace, and so not counted here: the VM's code units.
 ///
 /// **When it is charged**: once when the namespace is made, and again
 /// whenever one of the counted tables reallocates, which is the only time
@@ -1715,7 +1713,7 @@ impl Environment {
     /// exemption, not an account defect.
     ///
     /// Marking holds `&Heap`; the stamp is a `Cell` on an environment outside
-    /// the arenas, and `frame_bytes` borrows the frame's tables immutably
+    /// the heap's spaces, and `frame_bytes` borrows the frame's tables immutably
     /// once its trace has let them go. Only a frame with a stamp is sized.
     #[inline]
     pub(crate) fn count_at_mark(&self, epoch: u32, next: u32) -> usize {
@@ -2198,7 +2196,7 @@ impl Environment {
                 introduced_global_names,
                 scoped_index,
                 frame_imports,
-                // A heap value, in the arenas: a namespace's, or a raw
+                // A heap value, charged there: a namespace's, or a raw
                 // frame's that a host asked for (`mutable_specifier`).
                 specifier: _,
                 // A namespace's; empty in a frame.
@@ -2223,7 +2221,7 @@ impl Environment {
         bytes
     }
 
-    /// What this namespace's tables hold outside the heap's arenas, as
+    /// What this namespace's tables hold outside the heap's spaces, as
     /// [`NamespaceCharge`] counts it.
     ///
     /// Every field of this struct and of [`RareTables`] is named, so a new
@@ -2271,7 +2269,7 @@ impl Environment {
                 introduced_global_names,
                 scoped_index,
                 frame_imports,
-                // A heap value, in the arenas.
+                // A heap value, charged there.
                 specifier: _,
                 // This account.
                 namespace: _,

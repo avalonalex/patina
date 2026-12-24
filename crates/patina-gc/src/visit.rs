@@ -59,7 +59,7 @@ impl<M: ObjectModel> WalkState<M> for () {}
 
 /// What a root provider and a trace report their values to (`PRD/GC_PRD.md`
 /// §14, #682): each value where it lives, as a slot, or by copy, pinned. The
-/// collector's marker is one (core's `GcVisitor`); a test is another, which
+/// collector's marker is one (`space::marker`); a test is another, which
 /// rewrites every slot a provider reports and restores it, to show that each
 /// is where the value lives rather than a copy of it.
 ///
@@ -116,9 +116,8 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Visitor(());
 /// impl SlotVisitor<Model> for Visitor {
@@ -140,9 +139,8 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Visitor(());
 /// // SAFETY: only for the test. It stores into no slot, answers its own
@@ -169,9 +167,8 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///     pub table TABLE;
 ///     heap: Arena;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// thread_local! {
 ///     static KEPT: Cell<Option<&'static Arena>> = const { Cell::new(None) };
@@ -190,9 +187,8 @@ impl<M: ObjectModel> WalkState<M> for () {}
 ///     pub table TABLE;
 ///     heap: Arena;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub fn lend<'a>(visitor: &'a dyn patina_gc::SlotVisitor<Model>) -> Option<&'a Arena> {
 ///     visitor.heap()
@@ -231,8 +227,8 @@ pub unsafe trait SlotVisitor<M: ObjectModel> {
     /// address (`PRD/GC_PRD.md` §14): a collector traces the datum only once
     /// the key is live, and may break both (clause 1's exception). Required
     /// (D5): a forgotten one would be a leak.
-    /// Nothing in core reports one yet: the arena's ephemerons keep the
-    /// marker's own queue until they move into blocks.
+    /// Core's are read by the layout table, whose marker keeps those that
+    /// wait on their keys' hints; only a hand-written trace reports one here.
     fn ephemeron(&mut self, ephemeron: Address, key: &HeapSlot, datum: &HeapSlot);
 
     /// Reserved for guardians (`PRD/GC_PRD.md` §2, decision 11, D16): one
@@ -302,9 +298,9 @@ pub enum RootPass {
 ///    slots it owns, which outlive the call. As with the first clause, this
 ///    rests on the traces it reports through: safe code can still make a
 ///    word of its own bits (`Word::from_raw`) and report it through a safe
-///    trace, and the embedder's marker accepts any word without undefined
-///    behaviour (core's bounds-checks every index it reads), so a forged
-///    word is a logic error until stage 5b makes words addresses.
+///    trace, and the marker accepts any word without undefined behaviour
+///    (it checks that an address is an object's start before it reads one),
+///    so a forged word is a logic error.
 /// 3. **The lend.** It lends the visitor only for the call, to its own
 ///    traces and helpers, and keeps nothing of it, the walk state included.
 /// 4. **Readiness.** [`Self::ready`] answers false whenever a report could
@@ -323,9 +319,8 @@ pub enum RootPass {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Provider;
 /// impl RootProvider<Model> for Provider {
@@ -341,9 +336,8 @@ pub enum RootPass {
 ///     pub model Model;
 ///     pub table TABLE;
 /// }
-/// // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-/// // is written after its initialization unless it has a barrier, and no
-/// // tag names a foreign object but those `foreign_tags:` names.
+/// // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+/// // is written after its initialization unless it has a barrier.
 /// unsafe impl patina_gc::LayoutPromise for Model {}
 /// pub struct Provider;
 /// // SAFETY: only for the test. It holds no value, so reports none, and
@@ -462,9 +456,8 @@ mod tests {
         walks: Diamond;
         heap: ToyHeap;
     }
-    // SAFETY: no field declared fixnum, host or link holds a reference, no kind
-    // is written after its initialization unless it has a barrier, and no
-    // tag names a foreign object but those `foreign_tags:` names.
+    // SAFETY: no field declared fixnum, host or link holds a reference, and no kind
+    // is written after its initialization unless it has a barrier.
     unsafe impl crate::LayoutPromise for DrainModel {}
 
     /// The model's walk: a node recorded and queued once.

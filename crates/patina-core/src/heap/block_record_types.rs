@@ -160,7 +160,7 @@ mod tests {
         assert_ne!(types[0], types[1], "generative");
         for _ in 0..2 {
             for (i, &t) in types.iter().enumerate() {
-                assert!(t.is_block_object() && heap.is_record_type(t));
+                assert!(t.is_object() && heap.is_record_type(t));
                 assert_eq!(heap.get_object_type(t), HeapObjectType::RecordType);
                 assert_eq!(heap.type_name(t), "record-type");
                 let (name, fields) = heap.record_type_parts(t).unwrap();

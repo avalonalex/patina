@@ -118,10 +118,6 @@ impl Heap {
             }
         }
         let address = start.addr().get() as u64;
-        // As `Heap::object_word`'s: an arena `111` word is told from this
-        // one by a bit no address of Miri's reservation sets.
-        #[cfg(miri)]
-        assert!(address < TaggedValue::MIRI_ARENA);
         let word = self.regions().stamped(Word::from_raw(address | RECORD_TAG));
         // SAFETY: the word names the record just made in this heap's spaces,
         // stamped as its granule is.
@@ -238,8 +234,11 @@ mod tests {
     use crate::heap::trace_sentinels::collect_from;
 
     /// Either side of a granule, of the small-object space's largest object
-    /// and of a page.
+    /// and of a page. Under Miri, one length of each way to allocate one.
+    #[cfg(not(miri))]
     const LENGTHS: [usize; 9] = [0, 1, 2, 3, 31, 1022, 1023, 1024, 5000];
+    #[cfg(miri)]
+    const LENGTHS: [usize; 5] = [0, 1, 2, 31, 1024];
 
     fn fixnum(n: usize) -> TaggedValue {
         TaggedValue::fixnum(n as i64)
@@ -266,7 +265,7 @@ mod tests {
         let made = LENGTHS.map(|len| record_of(&mut heap, len));
         for _ in 0..2 {
             for (len, (record, record_type)) in LENGTHS.into_iter().zip(made) {
-                assert!(record.is_block_object() && heap.is_record(record));
+                assert!(record.is_object() && heap.is_record(record));
                 assert_eq!(
                     (record.raw() & 0xF, record_type.raw() & 0xF),
                     (0b0111, 0b1111)
@@ -317,9 +316,8 @@ mod tests {
         }
     }
 
-    /// Every accessor answers "no record" for a word of another kind, in the
-    /// blocks, the arena (at an even index and an odd one, whose words'
-    /// fourth bits differ) or neither.
+    /// Every accessor answers "no record" for a word of another kind, an
+    /// object's or an immediate.
     #[test]
     fn an_accessor_answers_a_word_of_another_kind() {
         let mut heap = Heap::new();
@@ -332,8 +330,6 @@ mod tests {
             heap.alloc_vector_fill(2, record),
             heap.alloc_values(vec![record, record]),
             heap.alloc_real(1.5),
-            heap.alloc_arena_object(vec![record]),
-            heap.alloc_arena_object(vec![record]),
         ];
         for other in others {
             assert!(!heap.is_record(other) && heap.record_type_of(other).is_none());
