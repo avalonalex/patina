@@ -2242,7 +2242,6 @@ mod tests {
     use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, LambdaShape};
     use crate::environment::Environment;
     use crate::heap::HANDLE_BYTES;
-    use crate::heap::reference_marker::ReferenceMarker;
     use crate::heap::vector_bytes;
     use crate::heap::walks;
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
@@ -3548,6 +3547,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "a marking began between these mark bits and their sweep")]
     fn a_check_build_refuses_a_sweep_after_another_marking() {
+        use crate::heap::reference_marker::ReferenceMarker;
+
         let mut heap = Heap::new();
         let mut marks = ReferenceMarker::new(&heap).finish();
         drop(ReferenceMarker::new(&heap).finish());
