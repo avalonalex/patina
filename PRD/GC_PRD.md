@@ -1092,7 +1092,8 @@ safe `Word → Value` API is added, and each crossing goes when its caller conve
 
 **Across a collection**, only these hold values: resumable-primitive state (in the VM `resume_stub` frame or the
 tree-walker's `ResumePrimitive` continuation, both traced); a **`RootScope<'h>`**, which wraps the `&'h mut Heap`
-capability so `mem::swap` cannot break LIFO, and whose `Rooted` values carry `{heap_id, generation}`, checked on `get`;
+capability so `mem::swap` cannot break LIFO, and whose `Rooted` values carry `{heap_id, generation}`, checked on `get`
+(not built at 5e.2, [#1057]: the capability is the driver's alone, and the few values Rust code keeps are in handles);
 an **`Owned` handle** (`{heap_id, index, generation}` plus a `Weak<HandleTable>`, so a `Drop` after teardown is a
 no-op); `RootToken` and `PinToken`, which hold a `Weak` to their table.
 
