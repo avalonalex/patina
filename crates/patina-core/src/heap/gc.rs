@@ -2745,6 +2745,25 @@ mod tests {
         assert_eq!(Some(heap.committed_bytes()), first);
     }
 
+    /// A large object's run is in `committed_bytes`, by the size the test
+    /// gives it and not by the formula read back: the blocks its pages came
+    /// from, which stay the heap's when it dies (5e.1, #1057).
+    #[test]
+    fn committed_bytes_hold_a_large_objects_run() {
+        const BLOCK: usize = patina_gc::space::blocks::BLOCK;
+        let mut heap = Heap::new();
+        let before = heap.committed_bytes();
+        // Three blocks and a word: a fourth block, most of it cached pages.
+        let large = heap.alloc_vector_fill(3 * BLOCK / 8, TaggedValue::NULL);
+        assert_eq!(heap.committed_bytes(), before + 4 * BLOCK);
+        let mut roots = TestRoots::default();
+        roots.values.push(large);
+        MajorGc::new().collect(&mut heap, &[&roots]);
+        assert_eq!(heap.committed_bytes(), before + 4 * BLOCK);
+        MajorGc::new().collect(&mut heap, &[&TestRoots::default()]);
+        assert_eq!(heap.committed_bytes(), before + 4 * BLOCK);
+    }
+
     /// The counter and the threshold, driven by empty vectors: each is
     /// charged its bytes at its allocation, where a block pair is charged
     /// with its hole at the refill (5b.4, #1054).
