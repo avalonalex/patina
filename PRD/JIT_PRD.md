@@ -8,7 +8,7 @@
 | Takes over from | [`VM_OPTIMIZATION_ROADMAP.md`](VM_OPTIMIZATION_ROADMAP.md): its §10 (JIT) and §2 (flat encoding), and the parts of §4 and §5 that [V2](#v2) names |
 | Builds on | [`GC_PRD.md`](GC_PRD.md) §11.2, §13, §14 and stage 6, the collector's contract with compiled code. [§7](#7-fit-with-the-gc-plan) says what this plan uses, what it leaves out and what it asks to change |
 | Research record | [`PRD/study/jit/`](study/jit/README.md): measurements, prototypes, nine records on prior art and on Patina, four checks of their claims, and three competing designs with two reviews |
-| Work items | GitHub issues: the tracking issue [TRACKING], and one issue for each stage when it starts |
+| Work items | GitHub issues: the tracking issue [#1207], and one issue for each stage when it starts |
 
 **Contents.** [1. Summary](#1-summary) · [2. Owner decisions](#2-owner-decisions) · [3. What there is to
 win](#3-what-there-is-to-win) · [4. Prior art and the choice of Cranelift](#4-prior-art-and-the-choice-of-cranelift) ·
@@ -772,12 +772,13 @@ contract stays right for a later tier.
    once the heap is at its limit ([#1205], [§5.4](#54-calls-returns-and-tail-calls)). §12 leaves returns out, and
    `docs/GC_DESIGN.md` §7 says why: a collection that waits until the stack is shallow is shorter. Today the closure
    call of a `let` mostly bounds the wait, and [V2](#v2) removes it.
-6. **Three changes in GC 5e,** listed in a comment on [#1057]: the heap reports how to allocate by bumping a pointer,
-   where it now reports `ARENA`; counting by kind leaves the allocation path; and stress counts polls, compiled ones
-   too, without holding the limit at zero. [J2](#j2) needs all three. The second allocation buffer can wait, because
-   closures use helpers at first ([§5.8](#58-allocation-and-stores)). [J2](#j2) adds the descriptor's two words
-   ([§5.3](#53-frames-and-values)). `entry` is written again when a body is compiled or given up, an exception to §6
-   that §11.2 already makes, and the planned `resume` word is not needed.
+6. **Three changes in GC 5e,** listed in [a comment on
+   #1057](https://github.com/avalonalex/patina/issues/1057#issuecomment-8015993063): the heap reports how to allocate by
+   bumping a pointer, where it now reports `ARENA`; counting by kind leaves the allocation path; and stress counts
+   polls, compiled ones too, without holding the limit at zero. [J2](#j2) needs all three. The second allocation buffer
+   can wait, because closures use helpers at first ([§5.8](#58-allocation-and-stores)). [J2](#j2) adds the descriptor's
+   two words ([§5.3](#53-frames-and-values)). `entry` is written again when a body is compiled or given up, an exception
+   to §6 that §11.2 already makes, and the planned `resume` word is not needed.
 7. **Code memory becomes smaller** ([§5.11](#511-code-memory)); GC decision 20. The trial's report puts it to the owner.
    The cap is `PATINA_JIT_CODE_MAX`. Two gates in §19 fall away, in its rows for the JIT, stage 7 and SRFI 18: equal
    Tick counts, because the deterministic scheduler runs interpreted, and `jit-invalidate`, because nothing is ever
@@ -983,10 +984,10 @@ source is listed in the study's records.
 [#714]: https://github.com/avalonalex/patina/issues/714
 [#782]: https://github.com/avalonalex/patina/issues/782
 [#1052]: https://github.com/avalonalex/patina/issues/1052
-[#1057]: https://github.com/avalonalex/patina/issues/1057
 [#1058]: https://github.com/avalonalex/patina/issues/1058
 [#1200]: https://github.com/avalonalex/patina/issues/1200
 [#1201]: https://github.com/avalonalex/patina/issues/1201
 [#1203]: https://github.com/avalonalex/patina/issues/1203
 [#1204]: https://github.com/avalonalex/patina/issues/1204
 [#1205]: https://github.com/avalonalex/patina/issues/1205
+[#1207]: https://github.com/avalonalex/patina/issues/1207
