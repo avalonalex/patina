@@ -106,12 +106,15 @@
   (same round-same set-round-same!))
 (define (make-round ids types facts out out-id out-facts changed?)
   (make-round* ids types facts out out-id out-facts changed? 0 'unknown))
+(define (standard-call? e sc)           ; the text is an argument of call/cc, say, and stands there
+  (let ((b (and (pair? e) (identifier? (car e)) (lookup (car e) sc))))
+    (and b (eq? (car b) 'procedure) (symbol? (cddr b)))))
 (define (apply-text t rs e sc want . taken)   ; taken: there is already one of rs for each parameter
   (let* ((key (second t)) (text (text-of t))
          (rs (if (pair? taken) rs (gather rs (text-formals text) e sc))) (busy (assv key active))
          (outer (state)))
     (define (read f)     ; f looks at the text; then everything is as before, but for the complaints
-      (if (not (text-loop? text)) (set! readings (cons e readings)))
+      (if (not (or (text-loop? text) (standard-call? e sc))) (set! readings (cons e readings)))
       (let* ((r (f)) (new collected)) (set-state! outer) (set! collected new) r))
     (set-text-read?! text #t)
     (cond ((and busy (procedure? (cdr busy))) ((cdr busy) #f))
@@ -137,10 +140,13 @@
                    (cdr o) (cdr m)))))
     (if (and (tagged? o 'values) (how-many t)) (join* (map each (parts t))) t)))
 (define (gather rs formals e sc)        ; the arguments of a rest parameter become one list
-  (cond ((and (null? rs) (null? formals)) '())
-        ((and (pair? rs) (pair? formals)) (cons (car rs) (gather (cdr rs) (cdr formals) e sc)))
-        ((or (pair? formals) (null? formals)) (wrong e "the number of arguments is not right"))
-        (else (list (list-of-results rs sc)))))
+  (let next ((left rs) (fs formals))
+    (cond ((and (null? left) (null? fs)) '())
+          ((and (pair? left) (pair? fs)) (cons (car left) (next (cdr left) (cdr fs))))
+          ((or (pair? fs) (null? fs))
+           (wrong e (wrong-count (- (length (flatten formals)) (if (list? formals) 0 1))
+                                 (list? formals) (length rs))))
+          (else (list (list-of-results left sc))))))
 
 (define (in-rounds key text rs e sc want)
   (let* ((limit counter) (forms (text-forms text)) (formals (flatten (text-formals text)))

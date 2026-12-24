@@ -28,7 +28,7 @@ in (never-ends 1)
 refused
 
 in (car '())
-   '() is Null and has to be (Pairof Any Any)
+   '() has to be (Pairof Any Any)
 refused
 
 in (ann 5 String)

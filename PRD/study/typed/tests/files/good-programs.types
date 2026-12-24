@@ -1,0 +1,7 @@
+;; What the checker has to be told about these programs: what fields hold, and what an expression is.
+(: make-circle (-> Integer circle))
+(: make-box (-> Integer Integer box))
+(define-type (Tree A) (U '() (node A)))
+(: make-node (All (A) (-> (Tree A) A (Tree A) (node A))))
+(define-type Exp (U Integer (List 'add Exp Exp) (List 'if0 Exp Exp Exp)))
+(: evaluate (-> Exp Integer))

@@ -4,8 +4,7 @@
   (lambda (e sc want)
     (let ((n (length (cdr e))))
       (if (or (< n least) (and most (> n most)))
-          (wrong e (list "this takes" least (if (= least 1) "argument" "arguments")
-                         (if (eqv? least most) "and gets" "or more, and gets") n)))
+          (wrong e (wrong-count least (eqv? least most) n)))
       (let* ((rs (type-all (cdr e) sc)) (inside (learn* rs sc)))
         (if inside (also (f e rs inside want) (afters rs)) never)))))
 (define (all-are? t rs sc) (every? (lambda (r) (fits? (type-now r sc) t)) rs))
@@ -142,8 +141,9 @@
 (define (extreme-rule bound)
   (rule-of 1 #f
     (lambda (e rs sc want)
-      (need real e rs sc)
-      (if (not (all-are? 'int rs sc)) (value (kind-of-number rs sc))
+            (define good (need real e rs sc))
+      (if (or (< (length good) (length rs)) (not (all-are? 'int rs sc)))
+          (value (kind-of-number good sc))
           (let ((x (fresh #f)))
             (value 'int x (conj* (list (list 'is x 'int)
                                    (conj* (map (lambda (r) (bound x (result-object r))) rs))
@@ -255,8 +255,7 @@
 (define (with-count n rule)             ; for a rule that does not use rule-of
   (lambda (e sc want)
     (if (not (= n (length (cdr e))))
-        (wrong e (list "this takes" n (if (= n 1) "argument and gets" "arguments and gets")
-                       (length (cdr e))))
+        (wrong e (wrong-count n #t (length (cdr e))))
         (rule e sc want))))
 (define (escape-rule e sc want)    ; call/cc: the continuation takes what the whole expression gives
   (let* ((f (type-it (second e) sc #f)) (c (new-cell (or want none) (and want #t)))

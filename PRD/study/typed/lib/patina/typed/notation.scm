@@ -193,7 +193,7 @@
 ;;; Back again, for messages.
 (define atoms
   '((any Any) (int Integer) (frac Fraction) (float Float) (complex Complex) (true #t) (false #f)
-    (null Null)
+    (null '())
     (char Char) (string String) (symbol Symbol) (bytes Bytevector) (eof Eof) (void Void)
     (procedure Procedure) (vector Vector)
     (record Record) (port Port) (other Other)))

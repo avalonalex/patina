@@ -138,12 +138,18 @@
   (let* ((t (type-now r sc)) (o (result-object r)))
     (if (and (tagged? want 'such) (sub t (such-type want) sc '() o))
         (unproved e (such-fact-of want o) sc)
-        (let* ((some (join* (filter (lambda (m) (not (sub m want sc '() o))) (parts t))))
+                (let* ((some (unfit-part t (lambda (m) (sub m want sc '() o))))
                (unfit (if (none? some) t some)) (part? (not (equal? unfit t))))
           (complain e (if (equal? e (show unfit)) (list (vector e) "has to be" (vector (show want)))
                           (list (vector e) (if part? "can be" "is") (vector (show unfit))
                                 "and has to be" (vector (show want))))
                     (why-unknown e t sc))))))
+(define (unfit-part t fits?)
+  (cond ((fits? t) none)
+        ((tagged? t 'or) (join* (map (lambda (m) (unfit-part m fits?)) (cdr t))))
+        ((and (tagged? t 'use) (any? fits? (members t)))
+         (join* (filter (lambda (m) (not (fits? m))) (members t))))
+        (else t)))
 (define (why-unknown e t sc)            ; a hint, for what a test cannot tell
   (let ((b (and (identifier? e) (lookup e sc))))
     (cond ((and b (eq? (car b) 'assigned))
@@ -171,11 +177,13 @@
                                       os (terms-of s)))
                               '() sums)))
           (complain e (list "I cannot see that" (show-fact gap))
-            (if example (cons "it is not so if"
+                        (if example
+                (if (null? objects) "it is never so"
+                    (cons "it is not so if"
                           (separated "and" (map (lambda (o)
                                                   (list '= (show-object o)
                                                     (let ((b (assoc o example))) (if b (cdr b) 0))))
-                                                (reverse objects))))
+                                                (reverse objects)))))
                 (let ((known (needed-only (filter (lambda (s) (member s (scope-sums sc))) near))))
                   (and (pair? known) (cons "I do see that"
                                            (separated "and" (map show-fact (paired known))))))))))))
@@ -231,6 +239,9 @@
     (make-result t (if d yes no) (if d no yes) o (if (vector? d) (list 'is o t) yes))))
 
 ;;; Calls.  Here want is a hint: a type that the value will have to have.
+(define (wrong-count takes exactly? gets)
+  (list "this takes" takes (if (= takes 1) "argument" "arguments")
+        (if exactly? "and gets" "or more, and gets") gets))
 (define (call e sc want)
   (let ((f (type-it (car e) sc #f)))
     (if (tagged? (result-type f) 'rule)
@@ -280,9 +291,7 @@
 (define (argument e i) (if (and (pair? e) (list? e) (> (length e) (+ i 1))) (list-ref e (+ i 1)) e))
 (define (apply-procedure t rs e sc want)
   (if (not (takes? t (length rs)))
-      (wrong e (list "this takes" (length (fn-params t))
-                     (if (= 1 (length (fn-params t))) "argument" "arguments")
-                     (if (fn-rest t) "or more, and gets" "and gets") (length rs))))
+      (wrong e (wrong-count (length (fn-params t)) (not (fn-rest t)) (length rs))))
   (let* ((opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars t)))
          (t (instance t (map (lambda (o) (list 'var (car o))) opened)))
          (names (let loop ((ps (fn-params t)) (rs rs))
