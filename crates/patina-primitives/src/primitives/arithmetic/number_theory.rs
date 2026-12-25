@@ -12,7 +12,7 @@
 use super::helpers::{numeric_err, rational_to_value};
 use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::{One, Signed, ToPrimitive, Zero};
 use patina_core::{Cx, TaggedValue, Value};
 use patina_runtime::EvalError;
 
@@ -168,7 +168,6 @@ pub(super) fn exact_integer_sqrt<'gc>(
 }
 
 /// (rationalize x tolerance) - Find simplest rational within tolerance of x
-/// Returns the rational with smallest denominator within x±tolerance
 ///
 /// R7RS: the result is inexact if either argument is inexact, exact otherwise.
 pub(super) fn rationalize<'gc>(
@@ -245,60 +244,87 @@ pub(super) fn rationalize<'gc>(
         return Ok(cx.alloc_real(0.0));
     }
 
-    // Range: [x - tolerance, x + tolerance]
-    let lower = x_f64 - tol_f64;
-    let upper = x_f64 + tol_f64;
-
-    // Use continued fractions to find simplest rational in range
-    // This is a simplified implementation
-    fn simplest_rational_in_range(lower: f64, upper: f64) -> BigRational {
-        use num_traits::FromPrimitive;
-
-        // Handle edge cases
-        if lower.is_nan() || upper.is_nan() || lower.is_infinite() || upper.is_infinite() {
-            return BigRational::from_f64(lower)
-                .unwrap_or_else(|| BigRational::from(BigInt::from(0)));
-        }
-
-        // If range contains 0, return 0
-        if lower <= 0.0 && upper >= 0.0 {
-            return BigRational::from(BigInt::from(0));
-        }
-
-        // If range contains an integer, return the closest one
-        let lower_ceil = lower.ceil();
-        if lower_ceil <= upper {
-            return BigRational::from(BigInt::from(lower_ceil as i64));
-        }
-
-        // Use continued fraction algorithm
-        // For simplicity, we'll use a basic approximation
-        // Convert bounds to rationals and find the mediant
-        let lower_rat = BigRational::from_f64(lower).unwrap();
-        let _upper_rat = BigRational::from_f64(upper).unwrap();
-
-        // Try simple fractions first
-        for denom in 1..=100 {
-            let d = BigInt::from(denom);
-            let lower_num = (lower * denom as f64).ceil() as i64;
-            let upper_num = (upper * denom as f64).floor() as i64;
-
-            if lower_num <= upper_num {
-                return BigRational::new(BigInt::from(lower_num), d);
-            }
-        }
-
-        // Fall back to one of the bounds
-        lower_rat
-    }
-
-    let result_rational = simplest_rational_in_range(lower, upper);
-
-    // R7RS: If x is inexact, return inexact result; otherwise exact
-    if x_is_inexact {
-        let f = result_rational.to_f64().unwrap_or(f64::NAN);
-        Ok(cx.alloc_real(f))
+    // The range, from x - tolerance to x + tolerance.
+    let (lower, upper) = if x_is_inexact && x_f64.is_finite() {
+        // The ends are rounded, as the program's own `(- x y)` would be. So
+        // 1.1 and 0.1 answer 1.0, as in chibi and Chez; Gauche does not round
+        // them and answers 1.2. An end beyond the flonums is moved to the last
+        // one.
+        let end = |x: f64| {
+            BigRational::from_float(x.clamp(f64::MIN, f64::MAX)).expect("neither end is a NaN")
+        };
+        (end(x_f64 - tol_f64), end(x_f64 + tol_f64))
     } else {
-        Ok(rational_to_value(cx, result_rational))
+        // Both are exact, or x is and lies beyond the flonums.
+        let (x, tol) = (exact_value(cx, args[0]), exact_value(cx, args[1]).abs());
+        (&x - &tol, x + tol)
+    };
+    let result = simplest_rational(&lower, &upper);
+    if x_is_inexact {
+        Ok(cx.alloc_real(result.to_f64().unwrap_or(f64::NAN)))
+    } else {
+        Ok(rational_to_value(cx, result))
+    }
+}
+
+/// The exact value of a finite real number, as a fraction.
+fn exact_value<'gc>(cx: &Cx<'gc>, tv: Value<'gc>) -> BigRational {
+    if tv.is_fixnum() {
+        BigRational::from(BigInt::from(tv.as_fixnum_unchecked()))
+    } else if let Some(n) = cx.get_bigint(tv) {
+        BigRational::from(n)
+    } else if let Some(x) = cx.get_real(tv) {
+        BigRational::from_float(x).expect("a finite flonum")
+    } else {
+        cx.get_rational(tv).expect("a real number")
+    }
+}
+
+/// The simplest rational number from `lower` to `upper`: the one whose
+/// numerator and denominator are both the closest to zero.
+fn simplest_rational(lower: &BigRational, upper: &BigRational) -> BigRational {
+    if lower.is_positive() {
+        simplest_above_zero(lower, upper)
+    } else if upper.is_negative() {
+        -simplest_above_zero(&-upper, &-lower)
+    } else {
+        BigRational::zero()
+    }
+}
+
+/// [`simplest_rational`] of a range above zero.
+///
+/// It is found term by term as a continued fraction. While no integer lies in
+/// the range, both ends have the same integer part. That is the next term, and
+/// the search goes on in the range of the reciprocals of what is above it. The
+/// last term is the lowest integer in the range.
+///
+/// Each step makes the numbers smaller, as in Euclid's algorithm, and it is a
+/// loop because long fractions have thousands of terms.
+fn simplest_above_zero(lower: &BigRational, upper: &BigRational) -> BigRational {
+    let (mut lower_n, mut lower_d) = (lower.numer().clone(), lower.denom().clone());
+    let (mut upper_n, mut upper_d) = (upper.numer().clone(), upper.denom().clone());
+    // The value of the terms so far is n/d, and without the last one it was
+    // before_n/before_d.
+    let (mut before_n, mut before_d) = (BigInt::zero(), BigInt::one());
+    let (mut n, mut d) = (BigInt::one(), BigInt::zero());
+    loop {
+        let floor = &lower_n / &lower_d;
+        let lower_rest = lower_n - &floor * &lower_d;
+        let upper_rest = upper_n - &floor * &upper_d;
+        let (term, last) = if lower_rest.is_zero() {
+            (floor, true)
+        } else if upper_rest >= upper_d {
+            (floor + 1, true)
+        } else {
+            (floor, false)
+        };
+        (n, before_n) = (&term * &n + before_n, n);
+        (d, before_d) = (term * &d + before_d, d);
+        if last {
+            return BigRational::new(n, d);
+        }
+        // The reciprocals: the ends change places.
+        (lower_n, lower_d, upper_n, upper_d) = (upper_d, upper_rest, lower_d, lower_rest);
     }
 }

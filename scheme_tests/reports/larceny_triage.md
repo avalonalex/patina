@@ -324,7 +324,7 @@ file's header explains the hard way.
 ### 9. `rationalize` at the infinities — both backends — ✅ fixed 2026-08-24
 - Ours: `crates/patina-tests/tests/scheme/data/numeric-operations.scm`, row "rationalize at the infinities" — where chibi's answer is registered as an oracle defect.
 - Upstream: [tests/scheme/inexact.sld#L311](tests/scheme/inexact.sld#L311)–[#L313](tests/scheme/inexact.sld#L313)
-- Left for later (pre-existing, adjacent): `simplest_rational_in_range` truncates its bounds with `as i64`, so any result with |x| ≥ 2^63 is wrong (`(rationalize 1e19 1)` ⇒ `9223372036854775808.0`).
+- Left for later then, and fixed 2026-12-25 with [#1333](https://github.com/avalonalex/patina/issues/1333): results beyond 2^63 (`(rationalize 1e19 1)` ⇒ `9223372036854775808.0`), together with wrong answers for negative integers and for exact fractions.
 - The two neighbours first filed here: `(log -0.0)` is **not ours** — it is `-inf.0` in chibi, Gauche *and* Chez, exactly as in Patina, and [tests/scheme/complex.body.scm#L89](tests/scheme/complex.body.scm#L89) expects `-inf.0+πi`, which no reference produces (re-measured 2026-09-14). `(sqrt -inf.0)` was filed as not ours with it, on the reading that [#L361](tests/scheme/inexact.sld#L361) is an approximate comparison. It is a plain `equal?` test, which chibi, Gauche and Chez all pass: family 46.
 
 ### 10. `environment` accepts library names instead of import sets — both backends — ✅ fixed 2026-09-12
