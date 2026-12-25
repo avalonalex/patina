@@ -7,6 +7,11 @@
 //! continuation captured inside it behaves as one captured in a form.
 //! `Interpreter::with` makes the values a host passes.
 
+#![expect(
+    clippy::disallowed_macros,
+    reason = "`WAITS`, how a host primitive reaches the interpreter that calls it, for one test"
+)]
+
 mod common;
 use common::{tree_walker_interpreter, vm_interpreter};
 use patina_core::Value;
@@ -46,7 +51,7 @@ fn a_call_collects_with_its_arguments_held_by_their_handles() {
     assert_eq!(a_call_that_collects(tree_walker_interpreter()), "16");
 }
 
-std::thread_local! {
+thread_local! {
     /// What `(host-waits)` calls: a primitive is a plain function, with no
     /// interpreter of its own to ask.
     static WAITS: std::cell::RefCell<Box<dyn Fn() -> bool>> =
