@@ -4920,17 +4920,22 @@ mod tests {
     fn a_heap_s_slices_are_in_its_utilisation() {
         let mut heap = Heap::new();
         let mut gc = GcController::new(GcMode::Off);
-        let intervals = |heap: &Heap| heap.telemetry.with(|telemetry| telemetry.mmu.intervals());
         gc.collect(&mut heap, &[&TestRoots::default()], true);
         heap.finish_record(std::time::Duration::ZERO);
-        assert_eq!(intervals(&heap), 1);
         let mut slices = 0;
         while heap.mutator().sweep_posted() {
+            // The last interval is the slice's own, within the time it took.
+            // The ring is not counted: it lets go of what is 100 ms old.
+            let before = crate::heap::telemetry::epoch().elapsed();
             heap.sweep_slice();
+            let after = crate::heap::telemetry::epoch().elapsed();
+            let (start, end) = (heap.telemetry)
+                .with(|telemetry| telemetry.mmu.last())
+                .expect("the slice's interval");
+            assert!(before <= start && start <= end && end <= after);
             slices += 1;
         }
         assert_ne!(slices, 0);
-        assert_eq!(intervals(&heap), 1 + slices);
     }
 
     /// A dropped peak's blocks go back to the system in the slices after the

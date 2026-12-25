@@ -218,6 +218,12 @@ impl Mmu {
         }
     }
 
+    /// The interval recorded last.
+    #[cfg(test)]
+    pub fn last(&self) -> Option<(Duration, Duration)> {
+        self.intervals.back().map(|last| (last.start, last.end))
+    }
+
     /// How many intervals the ring holds.
     #[cfg(test)]
     pub fn intervals(&self) -> usize {
