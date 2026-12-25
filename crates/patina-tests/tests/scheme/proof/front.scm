@@ -49,7 +49,10 @@
 (test-equal "a field" "accepted"
   (outcome (theorem (first-and-second (A B : Type) (p : (Prod A B))) (= (Prod.mk (proj Prod 0 p) (proj Prod 1 p)) p) (by rfl))))
 (prints ("(fun ((p : (Prod Nat Nat))) (proj Prod 1 p)) : (-> (Prod Nat Nat) Nat)\n" (check (fun ((p : (Prod Nat Nat))) (proj Prod 1 p))))
-        ("3\n" (reduce (proj Prod 1 (Prod.mk 2 3)))))
+        ("3\n" (reduce (proj Prod 1 (Prod.mk 2 3))))
+        ("(fun ((f : (-> Nat (Prod Nat Nat)))) (proj Prod 0 (f 3)))\n" (reduce (fun ((f : (-> Nat (Prod Nat Nat)))) (proj Prod 0 (f (+ 1 2))))))
+        ("(fun ((f : (-> Nat (Prod (-> Nat Nat) Nat)))) ((proj Prod 0 (f 3)) 2))\n"
+         (reduce (fun ((f : (-> Nat (Prod (-> Nat Nat) Nat)))) ((proj Prod 0 (f (+ 1 2))) (+ 1 1))))))
 (refused "malformed (proj Prod 0)" (check (proj Prod 0)))
 (refused "malformed (proj Prod 0 1 2)" (check (proj Prod 0 1 2)))
 

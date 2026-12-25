@@ -312,6 +312,7 @@
                 (fields x 'name 'levelParams 'type 'induct 'cidx 'numParams 'numFields 'isUnsafe)))
        (safe! unsafe?)
        (if (not (eqv? nested 0)) (decline "a type nested in another type" this))
+       (if (> (length (items all)) 1) (decline "types that are defined together" this))
        (if (eq? this anonymous) (decline "a type without a name"))
        (agree! 'all (list this) (names-in all))
        (let ((made (let loop ((xs constructors) (i 0))

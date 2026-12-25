@@ -5,8 +5,8 @@ Write theorems of Lean, with all that they need, in the format of `lean4export`,
 This wants Lean 4.38 or later: only from then on the kernel notes five facts about an inductive
 type, and the format has them.  Paste all of it into https://live.lean-lang.org, write the names of
 your theorems into the last line, and copy what it prints into a file.  `lean4export` itself does
-the same for whole libraries.  Here notes that Lean's front end left in a term are not written, and
-types that are defined together, or nested, are not looked after.
+the same for whole libraries.  Here notes that Lean's front end left in a term are not written.  Types
+that are defined together, or nested, come one by one, and our checker declines them.
 -/
 import Lean
 open Lean
