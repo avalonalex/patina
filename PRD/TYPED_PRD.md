@@ -7,7 +7,7 @@
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
-| Work items | TRACKING and its sub-issues, one for each stage |
+| Work items | [#1304](https://github.com/avalonalex/patina/issues/1304) and its sub-issues, one for each stage |
 
 **Contents.** [1. Summary](#1-summary) · [2. Goals and limits](#2-goals-and-limits) · [3. Decisions for the
 owner](#decisions) · [4. Stages](#stages) · [5. Rules for every stage](#5-rules-for-every-stage) · [6. Beside the
@@ -250,17 +250,17 @@ The prototype works as a whole. A stage takes a part of it into `lib/`, with its
 
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
-| [T0](#t0) | Types as sets of values, and how one writes them | 740 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | |
-| [T1](#t1) | The checker for everyday types, in two parts | 2,370 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | |
-| [T2](#t2) | A type for everything in standard Scheme; macros | 610 | T1 | 19 | |
-| [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | |
-| [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | |
-| [T5](#t5) | Files and libraries. Then the look back: [D2](#d2) | 400 | T4 | 19 | |
-| [T6](#t6) | Numbers: conditions in types | 1,310 | T5, [D2](#d2) | 1, 9, 10, 11 | |
-| [T7](#t7) | Guards at the border | 290 | T6, [D4](#d4) | 16 | |
-| [T8](#t8) | Your own tests in types, computed types, lemmas | 250 | T6 | 12, 13, 15 | |
-| [B1](#b1) | Try to break it | tests | T7, T8 | 17 | |
-| [L1](#l1) | Types for some of the libraries that Patina ships; the course moves to `docs/` | tests | B1 | 14, 20, 21 | |
+| [T0](#t0) | Types as sets of values, and how one writes them | 740 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
+| [T1](#t1) | The checker for everyday types, in two parts | 2,370 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
+| [T2](#t2) | A type for everything in standard Scheme; macros | 610 | T1 | 19 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
+| [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
+| [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
+| [T5](#t5) | Files and libraries. Then the look back: [D2](#d2) | 400 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310) |
+| [T6](#t6) | Numbers: conditions in types | 1,310 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311) |
+| [T7](#t7) | Guards at the border | 290 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312) |
+| [T8](#t8) | Your own tests in types, computed types, lemmas | 250 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313) |
+| [B1](#b1) | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314) |
+| [L1](#l1) | Types for some of the libraries that Patina ships; the course moves to `docs/` | tests | B1 | 14, 20, 21 | [#1315](https://github.com/avalonalex/patina/issues/1315) |
 
 A chapter comes with the stage that its last example needs. (Chapters 2, 4 and 8 have an example each with a condition
 in it, and that one waits for T6.)
