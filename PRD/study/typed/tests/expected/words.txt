@@ -8,12 +8,12 @@ in (double "x")
 refused
 
 in double
-   this was checked before with another type, and other code relies on that
+   this was checked before with another type, and other code may rely on that
 not read, because nothing here calls it and it has no type line: double
 refused
 
 in double
-   this was checked before with another type, and other code relies on that
+   this was checked before with another type, and other code may rely on that
 refused
 
 accepted
@@ -27,13 +27,13 @@ refused
 accepted
 
 in double
-   this was checked before, and other code relies on what it was; only a procedure with a type line can be defined again
+   this was checked before, and other code may rely on what it was; only a procedure with a type line can be defined again
 refused
 
 accepted
 
 in car
-   this was checked before with another type, and other code relies on that
+   this was checked before with another type, and other code may rely on that
 refused
 
 accepted

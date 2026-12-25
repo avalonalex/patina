@@ -13,6 +13,12 @@
   (: f (-> (Vectorof Integer) Natural Integer)) (define (f v i) (vector-ref v i)))
 (says "it is not so if (= (vector-length v) 0)"
   (: f (-> (Vectorof Integer) Integer)) (define (f v) (vector-ref v 0)))
+;; The value has no name.  The parameter of the test is none for it, above all if the program has a
+;; variable that is called so.
+(says "I cannot see that (up? (reverse l))"
+  (: up? (-> (Listof Integer) Boolean))
+  (define (up? l) (or (null? l) (null? (cdr l)) (and (<= (car l) (cadr l)) (up? (cdr l)))))
+  (: f (-> (Listof Integer) (r : (Listof Integer) where (up? r)))) (define (f l) (reverse l)))
 (says "this is called, and it is #f" (: f (U #f (-> Integer))) (define f #f) (f))
 (says "this takes 2 arguments and gets 1" (define (add a b) (+ a b)) (add 1))
 (says "this takes 1 argument or more, and gets 0" (max))

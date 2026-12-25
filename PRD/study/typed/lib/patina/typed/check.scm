@@ -125,7 +125,7 @@
 ;; type variables, what is wanted is a hint.
 (define (made-as? r t sc)
   (let ((e (source-of r)))
-    (and (or (vector? e) (and (pair? e) (or (holds-vectors? t) (eq? (strip (car e)) 'quote)
+    (and (or (vector? e) (and (pair? e) (or (holds-vectors? t) (eq? (word-of (car e)) 'quote)
                                             (takes-hints? (car e) (cdr (result-source r))))))
          (let ((there (cdr (result-source r))))
            (attempt (lambda () (type-it e (both-scopes (scope-names there) sc there) t)))))))
@@ -219,7 +219,8 @@
   (map (lambda (e) (called e (named (one-of-it e (type-it e sc #f))) sc)) es))
 (define (called e r sc . from)          ; from: the expression, where e is only the name for it
   (if (procedure? e) r
-      (begin (call-it! (result-object r) e)
+      (begin (small-enough! (result-type r) (* 10 size-limit) e)
+        (call-it! (result-object r) e)
         (make-result* (result-type r) (result-then r) (result-else r) (result-object r)
                       (result-after r) (cons (if (pair? from) (car from) e) sc)))))
 (define (accept e r sc want)            ; r, if it is good enough; from here on it is what is wanted
@@ -660,7 +661,7 @@
                (result-object r) (result-after r)))
 
 (define (at-least v t rounds s sc e)    ; the bounds s, and v is at least t
-  (small-enough! t e)
+  (small-enough! t size-limit e)
   (if (none? t) s
       (or (and (> rounds 1)
                (bound (list 'var v) (general-list (if (> rounds 2) (widened t) t)) #t sc s))
@@ -669,8 +670,8 @@
 (define grows
   '("the type of this grows and grows; give it a name with define-type, and say it in a type line"))
 (define size-limit 1000)
-(define (small-enough! t e)             ; one that grows and grows would double each time
-  (if (<= (left-after t size-limit) 0) (wrong e grows)))
+(define (small-enough! t most e)        ; one that grows and grows would double each time
+  (if (<= (left-after t most) 0) (wrong e grows)))
 (define (left-after x n)                ; n without the number of pairs in x; or 0, or less
   (if (pair? x) (let ((n (left-after (car x) (- n 1)))) (if (> n 0) (left-after (cdr x) n) n)) n))
 
@@ -802,7 +803,7 @@
                   (wrong e (list "the type of this mentions something that is not known outside;"
                                  "say its type with ann"))))
          (t (join old new)))
-    (small-enough! t e)
+    (small-enough! t size-limit e)
     (if (and (pair? old) (> (depth t) (max 10 (depth old)))) (wrong e grows))
     (if (equal? t old) old (in-each general-list t))))
 (define (depth t)                       ; how many pairs are inside each other

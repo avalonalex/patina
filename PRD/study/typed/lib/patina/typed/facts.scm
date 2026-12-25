@@ -11,7 +11,7 @@
 (define (with-names names sc)
   (make-scope names (scope-types sc) (scope-sums sc) (scope-choices sc) (scope-said sc)))
 (define (with-name name entry sc)
-  (if (memq (strip name) always-the-same)
+  (if (memq (word-of name) always-the-same)
       (wrong name "this word always means the same here: give this another name"))
   (with-names (cons (cons name entry) (scope-names sc)) sc))
 (define always-the-same
@@ -76,10 +76,15 @@
         ((vector? d)
          (list 'vec (join* (map (lambda (d) (general (type-of-datum d))) (vector->list d)))))
         ((and (list? d) (> (length d) 8))
-         (let ((t (join* (map type-of-part d)))) (list 'pair t (list-of t))))
+         (let ((t (type-of-many (map type-of-part d)))) (list 'pair t (list-of t))))
         ((pair? d) (list 'pair (type-of-part (car d)) (type-of-part (cdr d))))
         (else 'other)))
 (define (type-of-part d) (if (and (whole? d) (>= d 0)) natural (type-of-datum d)))
+(define (type-of-many ts)               ; of all elements of a long list; which symbols and strings
+  (define (go t)                        ; there are is only kept as long as they are not too many
+    (cond ((tagged? t 'sym) 'symbol) ((tagged? t 'text) 'string)
+          ((tagged? t 'pair) (list 'pair (go (second t)) (go (third t)))) (else t)))
+  (let ((t (join* ts))) (if (> (left-after t 1000) 0) t (join* (map go ts)))))
 (define (general t)                     ; for a place that can be written to later: #f may become #t
   (cond ((tagged? t 'true 'false) boolean) ((tagged? t 'sym) 'symbol) ((tagged? t 'text) 'string)
         ((tagged? (bare t) 'such) (general (plain t)))

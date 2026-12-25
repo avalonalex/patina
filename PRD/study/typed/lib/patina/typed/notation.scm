@@ -52,8 +52,11 @@
         ((and (identifier? (car t)) (eq? 'type (car (or (lookup (car t) sc) '(#f)))))
          (parse-name (car t) (cdr t) t sc))
         (else
-         (case (strip (car t))
-           ((quote) (takes 1) (if (symbol? (second t)) (list 'sym (second t)) (go (second t))))
+         (case (word-of (car t))
+           ((quote)
+            (takes 1)
+            (cond ((symbol? (second t)) (list 'sym (second t)))
+                  ((pair? (second t)) (wrong t "this is not a type")) (else (go (second t)))))
            ((U) (let ((numbers (filter whole? (cdr t))))
                   (join* (append (if (pair? numbers) (list (whole-numbers-type numbers)) '())
                                  (map go (filter (lambda (t) (not (whole? t))) (cdr t)))))))
@@ -151,7 +154,8 @@
     (cond ((null? items) (wrong '-> "a procedure type ends with the type of the result"))
           ((or (null? (cdr items)) (word? (second items) ':))
            (let* ((params (reverse params)) (about (and (pair? params) (first (car params)))))
-             (define (test? t) (and (pair? t) (memq (strip (car t)) '(: and or not if < <= = > >=))))
+             (define (test? t)
+               (and (pair? t) (memq (word-of (car t)) '(: and or not if < <= = > >=))))
              (define (known t)          ; a test, or a type that the first argument has
                (if (test? t) (parse-fact t sc)
                    (list 'is

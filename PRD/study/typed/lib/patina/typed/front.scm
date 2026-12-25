@@ -177,9 +177,10 @@
          (wrong place '("this was checked before, and other code relies on what it answers;"
                         "give the new one another name")))
         ((not (and type (sub type (second old) empty-scope '() #f)))
-         (wrong place "this was checked before with another type, and other code relies on that"))))
+         (wrong place '("this was checked before with another type,"
+                        "and other code may rely on that")))))
 (define was-something-else
-  '("this was checked before, and other code relies on what it was;"
+  '("this was checked before, and other code may rely on what it was;"
     "only a procedure with a type line can be defined again"))
 (define (keep-old-value x sc replaceable)      ; the same for x that is a type now, or a macro
   (let ((old (assq x (scope-names sc))))
@@ -201,16 +202,18 @@
                  (set! left (- left (string-length (get-output-string p))))))
       (write x))
     (define (full?) (and left (<= left 0)))
-    (let print ((x x))                  ; the names are stripped here: written out it may be endless
+    (let print ((x x) (deep 0))         ; the names are stripped here: written out it may be endless
+      (define (inner x) (print x (+ deep 1)))
       (define (rest x)
         (cond ((null? x))
               ((full?) (display " ..."))
-              ((pair? x) (out display " ") (print (car x)) (rest (cdr x)))
-              (else (display " . ") (print x))))
-      (cond ((and (pair? x) (same-name? 'quote (car x)) (pair? (cdr x)) (null? (cddr x)))
-             (out display "'") (print (second x)))
-            ((pair? x) (if (full?) (display "(...)")
-                           (begin (display "(") (print (car x)) (rest (cdr x)) (display ")"))))
+              ((pair? x) (out display " ") (inner (car x)) (rest (cdr x)))
+              (else (display " . ") (inner x))))
+      (cond ((and (pair? x) (identifier? (car x)) (same-name? 'quote (car x))
+                  (pair? (cdr x)) (null? (cddr x)))
+             (out display "'") (inner (second x)))
+            ((pair? x) (if (or (full?) (and left (> deep 60))) (display "(...)")
+                           (begin (display "(") (inner (car x)) (rest (cdr x)) (display ")"))))
             (else (out write (strip x)))))))
 (define (print-short x) (print x 60))
 (define (print-complaint x+c where)     ; where: file, line and column, as a string

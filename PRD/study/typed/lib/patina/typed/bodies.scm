@@ -150,8 +150,8 @@
         forms)))
 (define (shown-names forms)             ; #f if there is no (export ...)
   (cond ((not (and (pair? forms) (pair? (car forms)))) #f)
-        ((eq? (strip (caar forms)) 'export) (cdar forms))
-        ((eq? (strip (caar forms)) 'use) (shown-names (cdr forms))) (else #f)))
+        ((eq? (word-of (caar forms)) 'export) (cdar forms))
+        ((eq? (word-of (caar forms)) 'use) (shown-names (cdr forms))) (else #f)))
 (define (names-written forms sc)        ; of values and macros that these forms define
   (append-map
    (lambda (f)
@@ -170,7 +170,7 @@
            (else '())))
    forms))
 (define (without-exports forms)          ; and without (use ...), because in a file that is known
-  (if (and (pair? forms) (pair? (car forms)) (memq (strip (caar forms)) '(export use)))
+  (if (and (pair? forms) (pair? (car forms)) (memq (word-of (caar forms)) '(export use)))
       (without-exports (cdr forms))
       forms))
 (define (value-item x e sc)

@@ -13,6 +13,7 @@
   (scope macro-scope set-macro-scope!))
 (define (alias-scope a) (macro-scope (alias-macro a)))
 (define (identifier? x) (or (symbol? x) (alias? x)))
+(define (word-of x) (and (identifier? x) (strip x)))
 (define (strip x)                       ; as data: with the names that are written in the program
   (cond ((alias? x) (strip (alias-name x)))
         ((pair? x) (cons (strip (car x)) (strip (cdr x))))
@@ -21,7 +22,7 @@
 ;; (syntax-rules (literal ...) (pattern template) ...), maybe with another name for ...
 (define (make-macro spec sc)
   (define (rule? r) (and (list? r) (= 2 (length r)) (pair? (car r)) (identifier? (caar r))))
-  (if (not (and (pair? spec) (eq? (strip (car spec)) 'syntax-rules)))
+  (if (not (and (pair? spec) (eq? (word-of (car spec)) 'syntax-rules)))
       (wrong spec "of macros I only know those made with syntax-rules"))
   (let* ((own? (and (list? spec) (pair? (cdr spec)) (identifier? (second spec))))
          (rest (if own? (cddr spec) (cdr spec))))

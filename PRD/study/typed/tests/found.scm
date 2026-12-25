@@ -677,10 +677,10 @@
   (define (small? x) (and (exact-integer? x) (< x 10)))
   (: f (-> (U Integer String) Integer)) (define (f x) (if (small? x) (+ x 1) (string-length x)))
   (f 50))
-;;; Nothing is known about the list: this ran until the memory was full.
-;;; There always is an answer.  Each of these ran until the memory was full, or for minutes: in a
-;;; type that is itself by way of another one, in procedures that are read inside each other, in
-;;; questions that did not count as work, and in writing out an expression that doubled each time.
+;;; There always is an answer.  Each of these ran until the memory was full, or for minutes: with a
+;;; list of which nothing is known, in a type that is itself by way of another one, in procedures
+;;; that are read inside each other, in questions that did not count as work, in writing out an
+;;; expression that doubled each time, with types that did, and with numbers that got long.
 (refused a-list-of-which-nothing-is-known (: f (-> Any Any)) (define (f l) (apply + l)))
 (refused a-type-that-is-itself-by-way-of-another
   (define-type (Or-null A) (U A Null)) (define-type T (U Integer (Or-null T)))
@@ -705,6 +705,15 @@
   (: longer (All (A) (-> (n : Natural) (Vec A n) (Vec A (+ n 1))))) (define (longer n v) v))
 (refused an-argument-that-doubles
   (define-syntax twice (syntax-rules () ((_ e) (1 ((twice (+ e e)) twice))))) (twice 1))
+(refused a-form-that-doubles
+  (define-syntax twice (syntax-rules () ((_ x) (twice (x x))))) (twice car))
+(refused a-type-that-doubles (define (two x) (cons x x))
+  (two (two (two (two (two (two (two (two (two (two (two (two (two (two (two 1))))))))))))))))
+(refused a-number-that-is-squared-again-and-again
+  (define (sq x) (* x x)) (define (a x) (sq (sq (sq (sq (sq x))))))
+  (: f (-> Integer)) (define (f) (a (a (a (a (a (a (a 10)))))))) (f))
+(good a-number-with-400-digits
+  (: f (-> Integer)) (define (f) (* (expt 10 200) (expt 10 200))) (= (f) (* 100 (expt 10 398))) #t)
 ;;; And here the checker stumbled: after these definitions it had nothing that it knew.
 (refused a-constant-that-cannot-be (: x Nothing) (define x (car 5)) (+ x 1))
 (refused two-values-of-which-one-cannot-be

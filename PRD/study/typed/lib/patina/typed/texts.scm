@@ -28,7 +28,7 @@
         ((pair? formals) (cons (car formals) (flatten (cdr formals))))
         (else (list formals))))
 (define (type-line x forms)             ; (: x T) at the start of a body
-  (and (pair? forms) (pair? (car forms)) (memq (strip (caar forms)) '(: define-type))
+  (and (pair? forms) (pair? (car forms)) (memq (word-of (caar forms)) '(: define-type))
        (if (and (word? (caar forms) ':) (list? (car forms)) (= 3 (length (car forms)))
                 (eq? x (second (car forms))))
            (begin (note-line! (car forms)) (third (car forms)))
@@ -287,8 +287,9 @@
                   (map (lambda (x line r)
                          (and (not line) (not (assigned? x forms here)) (handed-on? x text) r))
                        formals lines rs)
-                  (filter (still-true at-start sc)
-                          (append (guesses ids types rs sizes) compared))
+                  (first-ones (filter (still-true at-start sc)
+                                      (append compared (guesses ids types rs sizes)))
+                              150)
                   out-id)))
     (define (look)                      ; one round
       (set-round-changed! round #f)

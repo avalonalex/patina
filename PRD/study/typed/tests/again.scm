@@ -107,6 +107,9 @@
    (typed (export p) (: size (-> String Integer)) (define (size s) (string-length s))
           (: p (U (Pairof Integer (-> Integer Integer)) (Pairof Integer (-> String Integer))))
           (define p (cons 1 size)))
+   ;; Or a type of which each part is a larger one: that needs a guard without end.
+   (typed (export depth) (define-type (Nest A) (U '() (Pairof A (Nest (Pairof A A)))))
+          (: depth (-> (Nest Integer) Integer)) (define (depth n) (if (null? n) 0 1)))
    ;; A macro defines it, or it becomes a macro: I see only that it has the same name.
    (typed (: add-one (-> Integer Integer)) (define (add-one n) (+ n 1))
           (: add-two (-> Integer Integer)) (define (add-two n) (add-one (add-one n))))

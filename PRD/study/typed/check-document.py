@@ -12,7 +12,8 @@ In the document:
   ```text Patina       the same, but the message is Patina's own: other systems are not asked.
   ```scheme FILE       code: this stands in FILE, but for line breaks.  FILE is in
                        lib/patina/typed/, in tests/ or in tests/files/.  "..." alone on a
-                       line stands for lines left out.
+                       line stands for lines left out.  Lines that are the same are indented
+                       in the same way.
   ```scheme + FILE     both: a part of the session, and it stands in FILE
   ```scheme -          code that is only shown, with a reason in the text
 
@@ -33,8 +34,8 @@ MARK = '=-=-= block '
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files forget-program! forget-files! type-rule! set-prover! theorem def inductive axiom
            example check print reduce display newline for-each set! vector-set! begin'''.split()
-PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (patina typed)'     # what the reader is told to import
-HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl) (scheme load))
+PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load) (patina typed)' # what the reader is told to import
+HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
 (define libraries '((scheme base) %s))
 (define env
   (cond-expand (gauche (apply environment libraries)) (else (interaction-environment))))
@@ -111,11 +112,11 @@ def forms(source):
     return out
 
 def has_value(form, head):
-    """Is there a value to show?  Of a (typed ...) it is the value of the last form."""
-    if head == 'typed':
-        last = forms(form.strip()[6:-1])[-1]
+    """Is there a value to show?  Of a (typed ...) or a (begin ...) it is the value of the last form."""
+    if head in ('typed', 'begin'):
+        last = forms(form.strip()[len(head) + 1:-1])[-1]
         m = re.match(r"\(\s*([^\s()']+)", last)
-        return not m or m.group(1) not in QUIET
+        return not m or has_value(last, m.group(1))
     return head not in QUIET
 
 def program(blocks):
@@ -124,7 +125,7 @@ def program(blocks):
         body.append('(newline) (display "%s%d") (newline)' % (MARK, k))
         for f in forms('\n'.join(b.lines)):
             m = re.match(r"\(\s*([^\s()']+)", f); head = m.group(1) if m else ''
-            if head == 'load': body.append(f.rstrip()[:-1] + ' env)')
+            if head == 'load': body.append("((eval 'load env) %s env)" % f.strip()[5:-1])
             elif head == 'import': libraries += [l for l in forms(f.strip()[7:-1]) if l not in libraries]
             else: body.append("(run '%s\n %s)" % (f, '#t' if has_value(f, head) else '#f'))
     return HEADER % ' '.join(libraries) + '\n'.join(body) + '\n'
@@ -142,6 +143,13 @@ def run(command, source):
     return out
 
 def unbroken(text): return re.sub(r'\s+', ' ', text).strip()
+
+def same_layout(piece, text):
+    """Are the lines of the piece indented as in the text, all of them moved by the same number?"""
+    there = {}
+    for l in text.split('\n'): there.setdefault(l.strip(), set()).add(len(l) - len(l.lstrip()))
+    moved = [{len(l) - len(l.lstrip()) - i for i in there[l.strip()]} for l in piece.split('\n') if l.strip() in there and l.strip()]
+    return not moved or bool(set.intersection(*moved))
 
 def headings(path):
     text = re.sub(r'^```.*?^```', '', path.read_text(encoding='utf-8'), flags=re.S | re.M)
@@ -178,10 +186,12 @@ def main():
                 else: print('no %s here: skipped' % name)
         for b in blocks:
             if b.file:
-                pieces = [unbroken(p) for p in re.split(r'^\s*\.\.\.\n?', '\n'.join(b.lines) + '\n', flags=re.M) if p.strip()]
-                texts = [unbroken((place / b.file).read_text()) for place in SOURCES if (place / b.file).is_file()]
-                if not any(all(p in t for p in pieces) for t in texts):
-                    print('line %d: this is not what %s says' % (b.start + 1, b.file)); bad += 1
+                pieces = [p for p in re.split(r'^\s*\.\.\.\n?', '\n'.join(b.lines) + '\n', flags=re.M) if p.strip()]
+                texts = [(place / b.file).read_text() for place in SOURCES if (place / b.file).is_file()]
+                texts = [t for t in texts if all(unbroken(p) in unbroken(t) for p in pieces)]
+                if not texts: print('line %d: this is not what %s says' % (b.start + 1, b.file)); bad += 1
+                elif not any(all(same_layout(p, t) for p in pieces) for t in texts):
+                    print('line %d: %s indents this in another way' % (b.start + 1, b.file)); bad += 1
         chapters = []
         for b in blocks:
             if b.runs:

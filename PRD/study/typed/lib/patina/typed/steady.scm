@@ -155,7 +155,9 @@
                 (m (and type (cdr (ask-about id)) (not (fn-rest type))
                         (every? (lambda (l) (same-length? l os))
                                 (list (fn-params type) (text-formals (second p))))
-                        (begin (set! not-yet '()) (read-meaning (second p) type os)))))
+                        (begin (set! not-yet '())
+                               ;; the parameters of the test are no names for what it is asked about
+                               (without-naming os (lambda () (read-meaning (second p) type os)))))))
            (set! not-yet waiting)
            (set! meanings (cons (cons (cons id os) m) meanings))
            (if m (used! id))

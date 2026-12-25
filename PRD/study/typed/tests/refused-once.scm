@@ -233,6 +233,41 @@
   (define indent (make-parameter 0))
   (: line (-> String String))
   (define (line text) (string-append (make-string (indent) #\space) text)))
+;;; What is long.  A list was a pair of a pair of a pair, 60 of them at most; and with a hundred
+;;; clauses of a cond the checker took three seconds, with 200 it took 20.
+(good a-long-list
+  (define-syntax many
+    (syntax-rules () ((_ x ...) (list x ... x ... x ... x ... x ... x ... x ...))))
+  (: sum (-> (Listof Integer) Integer)) (define (sum l) (apply + l))
+  (define l (many 1 2 3 4 5 6 7 8 9 10))
+  (list (sum l) (list-ref l 69) (sum (append l l))) (385 10 770))
+(bad a-long-list-with-something-else
+  (define-syntax many
+    (syntax-rules () ((_ x ...) (list x ... x ... x ... x ... x ... x ... x ...))))
+  (: sum (-> (Listof Integer) Integer)) (define (sum l) (apply + l))
+  (sum (many 1 2 3 4 5 6 7 8 9 "10")))
+(bad a-long-list-is-not-longer
+  (define-syntax many
+    (syntax-rules () ((_ x ...) (list x ... x ... x ... x ... x ... x ... x ...))))
+  (list-ref (many 1 2 3 4 5 6 7 8 9 10) 70))
+(good a-long-table
+  (define-syntax many
+    (syntax-rules () ((_ x ...) `(x ... x ... x ... x ... x ... x ... x ...))))
+  (define table (many (a . ,+) (b . ,-) (c . ,*) (d . ,max) (e . ,min) (f . ,+) (g . ,-) (h . ,*)))
+  (: call (-> Symbol Integer Integer Integer))
+  (define (call name a b) (let ((e (assq name table))) (if e ((cdr e) a b) 0)))
+  (list (call 'c 6 7) (call 'x 6 7)) (42 0))
+(bad a-long-table-with-something-else
+  (define-syntax many
+    (syntax-rules () ((_ x ...) `(x ... x ... x ... x ... x ... x ... x ...))))
+  (define table (many (a . ,+) (b . ,-) (c . ,*) (d . ,max) (e . ,min) (f . ,+) (g . ,-) (h . "*")))
+  (: call (-> Symbol Integer Integer Integer))
+  (define (call name a b) (let ((e (assq name table))) (if e ((cdr e) a b) 0)))
+  (call 'h 6 7))
+(good a-test-with-eqv (: f (-> (x : Any where (eqv? x 5)) Integer)) (define (f x) (+ x 1)) (f 5) 6)
+(bad a-test-with-eqv-and-another-number
+  (: f (-> (x : Any where (eqv? x 5)) Symbol))
+  (define (f x) (case x ((5) 'five) (else (car x)))) (f 5.0))
 (says "limit can be assigned elsewhere, so a test does not tell what it is later"
   (believe limit Integer)
   (: n Natural)

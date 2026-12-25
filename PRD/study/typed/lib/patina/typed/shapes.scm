@@ -166,7 +166,7 @@
 (define (note-assignments! forms sc)
   (define (look e sc)
     (if (assignment? e sc)
-        (set! assigned-somewhere (cons (strip (second e)) assigned-somewhere)))
+        (set! assigned-somewhere (cons (word-of (second e)) assigned-somewhere)))
     #f)
   (for-each (lambda (f) (start-work!) (somewhere? look (list f) sc)) forms)
   (start-work!))

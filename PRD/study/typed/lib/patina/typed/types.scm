@@ -41,9 +41,13 @@
   (set! spellings (cons (strip name) spellings))
   counter)
 (define (spelling id) (if (integer? id) (or (list-ref spellings (- counter id)) 'value) id))
+(define (nameless? o) (and (integer? o) (not (list-ref spellings (- counter o)))))
 (define (call-it! o e)                  ; for messages: an object that has no name yet is called e
-  (if (and (integer? o) (not (list-ref spellings (- counter o))))
-      (set-car! (list-tail spellings (- counter o)) (strip e))))
+  (if (nameless? o) (set-car! (list-tail spellings (- counter o)) (strip e))))
+(define (without-naming os look)        ; what look gives; names that these get there are forgotten
+  (let* ((os (filter nameless? os)) (r (look)))
+    (for-each (lambda (o) (set-car! (list-tail spellings (- counter o)) #f)) os)
+    r))
 
 (define (make-fn vars params rest result test) (list 'fn vars params rest result test))
 (define (fn-vars f) (second f))

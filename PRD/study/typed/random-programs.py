@@ -396,9 +396,16 @@ def put_in(form, new):
     if not WORDS.isdisjoint(new): raise Unknown(show(form))     # a variable with such a name
     if isinstance(form, str): return new.get(form, form)
     if not form or form[0] == 'quote': return form
-    if has_name(form): new = {name: x for name, x in new.items() if name != form[0]}
+    if has_name(form): new = without(form[0], new)
+    if form[0] == '->':                 # after a parameter with a name, the name means it
+        parts = []
+        for part in form[1:]:
+            parts.append(put_in(part, new))
+            if has_name(part): new = without(part[0], new)
+        return ['->'] + parts
     head = form[0] if isinstance(form[0], str) else put_in(form[0], new)
     return [head] + [put_in(part, new) for part in form[1:]]
+def without(name, new): return {other: x for other, x in new.items() if other != name}
 
 def parts_of_arrow(t):
     """(-> A B * C : D / E) as [A], B, C, (D, E): the parameters, what more there may be, the
@@ -594,10 +601,13 @@ class Types:
         if name in ('and', 'or'): return [name] + [self.condition(p, doubt, depth) for p in parts]
         return c
 
-    def fact(self, says, x, doubt):
-        """What an arrow says after its colon: a condition, or a type of the first argument."""
-        is_condition = says[0] in (':', 'and', 'or', 'not', '<', '<=', '=', '>', '>=')
-        return self.condition(says, doubt) if is_condition else self.test(says, x, doubt)
+    def fact(self, says, x, doubt, beside=None):
+        """What an arrow says after its colon: a condition, or a type of the first argument.
+        #t or #f beside a condition is one too: in  : (: x Integer) / #f  a no says nothing."""
+        def is_condition(form):
+            return form[0] in (':', 'and', 'or', 'not', '<', '<=', '=', '>', '>=')
+        if beside and is_condition(beside) and says in ('#t', '#f'): return says
+        return self.condition(says, doubt) if is_condition(says) else self.test(says, x, doubt)
 
     def has_to_be(self, t, x):
         """[a form that fails if x is not of the type t], or [] if there is nothing to test."""
@@ -639,7 +649,7 @@ class Types:
         looks = self.look_at(r, result, depth)
         if says and types:
             x, (yes, no) = list(types)[0], (put_in(fact, names) for fact in says)
-            right = ['if', r, self.fact(yes, x, '#t'), ['not', self.fact(no, x, '#f')]]
+            right = ['if', r, self.fact(yes, x, '#t'), ['not', self.fact(no, x, '#f', yes)]]
             looks.append(['if', ['not', right],
                           ['promise-broken', '"not the answer that its type promises: for"', x]])
         return bindings, conditions, ['let', [[r, call]]] + looks + afterwards + [CALLED]

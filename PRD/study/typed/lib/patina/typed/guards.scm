@@ -187,7 +187,8 @@
                   (and (cdr g) (lambda (v env who) ((cdr g) v (more env) who))))))))
   (define (once t wrap make)            ; the guard of a type that can mention itself
     (let ((old (assoc t open)))
-      (if (> (length open) 60) (refuse "it has too many different parts"))
+      (if (or (> (length open) 60) (<= (left-after t size-limit) 0))
+          (refuse "it has too many different parts"))
       (if old (cdr old)
           (let* ((whole #f) (g (cons (lambda (v env) ((car whole) v env))
                                      (and wrap (wrap (lambda () whole))))))

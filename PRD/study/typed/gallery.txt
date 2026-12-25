@@ -120,8 +120,8 @@ in basics.scm
 # two-objects-for-one-number
 If eq? says no, two whole numbers are different.
 in rules.scm
-- (if (eq? name 'eq?) (says-too f) (list f (opposite f)))
-+ (list f (opposite f))
+- (let ((f (same a b))) (if (eq? name 'eq?) (says-too f) (list f (opposite f))))
++ (let ((f (same a b))) (list f (opposite f)))
 (: f (-> Integer Integer Integer))
 (define (f a b) (if (= a b) (if (eq? a b) 1 (car '())) 0))
 (: big (-> Integer Integer))
@@ -426,8 +426,8 @@ in inside.scm
 # back-into-an-expression
 A continuation can be given anything, also when its expression has given its value.
 in check.scm
-- ((cell-closed? c) (wrong e why))
-+ ((cell-closed? c) #t)
+- ((eq? 'closed (cell-state c)) (wrong e why))
++ ((eq? 'closed (cell-state c)) #t)
 (let ((k (call/cc (lambda (c) c)))) (k 5))
 
 # a-later-form
@@ -581,7 +581,7 @@ in inside.scm
 # a-guess-is-enough
 What the type variables of a procedure stand for is found once, and nobody looks again.
 in inside.scm
-- (and s2 (with (map cdr (solution (map (lambda (o) (assv (car o) s2)) opened) sc)) s))
+- (with (map cdr (solution (map (lambda (o) (assv (car o) s2)) opened) sc)) s)
 + s2
 (: pick (All (B) (-> (-> Any Any : B) B Integer)))
 (define (pick b? y) (if (b? y) 1 (car '())))

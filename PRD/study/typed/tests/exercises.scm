@@ -336,8 +336,14 @@ round 3: l is (Listof Any); last is (U String #f)
 ;; 2. In s the factor of x is above 0, and s is taken as often as the factor of x in t says, without
 ;; its minus.  In t it is below 0, and t is taken as often as the factor of x in s says.  So both
 ;; are multiplied by something above 0, and nothing turns round.
+;; 3. For 2x = 1 the lines that are given have to be rounded.  For x = 2y and x = 2z + 1 those that
+;; are made on the way: without x, 2z - 2y + 1 >= 0 is left, and that is z - y >= 0.
 (is "10.3" (impossible? '((-1 (x . 2)) (1 (x . -2)))) #t)
 (is "10.3 two is possible" (impossible? '((-2 (x . 2)) (2 (x . -2)))) #f)
+(is "10.3 even and odd"
+    (impossible? '((0 (x . 1) (y . -2)) (0 (y . 2) (x . -1))
+                   (-1 (x . 1) (z . -2)) (1 (z . 2) (x . -1))))
+    #t)
 ;; 4. At h x + y.  Now one more column is room for h more elements: h >= 0, times w - x - 1 >= 0.
 (good "10.4"
   (: at (All (A) (-> (cells : (Vectorof A)) (w : Natural)
@@ -444,7 +450,8 @@ round 3: l is (Listof Any); last is (U String #f)
 (says "\"tea\" has to be Symbol"
   (believe format (-> Nothing Any * String) by format-type)
   (format "~d cups of ~s" 3 "tea"))
-;; 2. If n is not a constant, any of them can be the answer.
+;; 2. If n is not a constant, any of them can be the answer.  Where nobody asks the rule, as in
+;; (map pick '(5) '(a)), the line has to say something that is true: it takes nothing.
 (type-rule! 'pick-type
   (lambda (arguments)
     (let* ((n (car arguments)) (xs (cdr arguments)) (any (map (lambda (x) 'Any) xs)))
@@ -453,14 +460,17 @@ round 3: l is (Listof Any); last is (U String #f)
           `(-> (n : Integer where (<= 0 n) (< n ,(length xs))) ,@any (U ,@xs))))))
 (define (pick n . xs) (list-ref xs n))
 (typed
-  (believe pick (-> Integer Any * Any) by pick-type)
+  (believe pick (-> Nothing Any * Any) by pick-type)
   (define size-of-the-text (string-length (pick 1 'a "text" 3))))
 (is "13.2" size-of-the-text 4)
 (says "I cannot see that (<= 0 n)"
-  (believe pick (-> Integer Any * Any) by pick-type)
+  (believe pick (-> Nothing Any * Any) by pick-type)
   (: one-of-them (-> Integer (U Symbol String)))
   (define (one-of-them n) (pick n 'a "text")))
 
+(says "pick is (-> Nothing Any * Any) and has to be (-> Natural 'a B)"
+  (believe pick (-> Nothing Any * Any) by pick-type)
+  (map pick '(5) '(a)))
 ;; 3. Yes: nothing says that there are as many arguments as the text needs.
 (says "and has to be (Pairof Any Any)"
   (: format (-> String Any * String))

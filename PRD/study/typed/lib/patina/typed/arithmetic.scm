@@ -34,6 +34,9 @@
          (if (equal? (car a) (car b)) (before? (cdr a) (cdr b)) (before? (car a) (car b))))
         (else (string<? (as-text a) (as-text b)))))
 (define (as-text x) (let ((p (open-output-string))) (write x p) (get-output-string p)))
+(define huge (expt 10 300))             ; numbers that are squared again and again get long
+(define (huge? o)
+  (and (sum? o) (any? (lambda (k) (> (abs k) huge)) (cons (constant-of o) (map cdr (terms-of o))))))
 (define (plus a b) (combine 1 a 1 b))
 (define (difference a b) (combine 1 a -1 b))
 (define (negative s) (combine -1 s 0 s))

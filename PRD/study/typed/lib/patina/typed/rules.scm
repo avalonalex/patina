@@ -20,7 +20,13 @@
   (make-result (list 'pair (type-in-data a sc) (type-in-data b sc)) yes no
                (list 'cons (result-object a) (result-object b)) yes))
 (define (list-of-results rs sc)
-  (fold (lambda (r d) (made-pair r d (learn d sc))) (constant-result '()) (reverse rs)))
+  (if (> (length rs) 30) (long-list rs sc)
+      (fold (lambda (r d) (made-pair r d (learn d sc))) (constant-result '()) (reverse rs))))
+(define (long-list rs sc)               ; all that is known of it: what is in it, and how many
+  (let* ((x (fresh #f)) (t (type-of-many (map (lambda (r) (type-in-data r sc)) rs)))
+         (t (list 'pair t (list-of t))))
+    (make-result t yes no x
+      (conj (list 'is x t) (same (part-of 'length x) (constant (length rs)))))))
 ;; rs and then end, a new list, for what is wanted.  Its type is another one than r says only if
 ;; there are vectors in it, which have just been made.
 (define (made-for want rs end r sc)
@@ -67,7 +73,7 @@
            (let ((f (same a b))) (if (eq? name 'eq?) (says-too f) (list f (opposite f)))))
           ((or (known-number b) (known-number a))
            (let ((f (conj (list 'is (if (known-number b) a b) 'int) (same a b))))
-             (if (eq? name 'eq?) (says-too f) (list (conj f (first says)) (opposite f)))))
+             (if (eq? name 'eq?) (says-too f) (list f (opposite f)))))
           ((and (memq name '(eq? eqv?)) (equal? (first says) yes))
            (list (conj (list 'is a tb) (list 'is b ta)) (second says)))
           (else says))))
@@ -151,11 +157,11 @@
                     (product (fold (lambda (s o) (times (->sum o) s)) (constant 1) sums)))
                (define (not-negative s)
                  (let ((f (list 'ge s))) (if (and (pair? (terms-of s)) (prove f sc)) f yes)))
-               (value 'int product
+               (if (huge? product) (value 'int) (value 'int product
                       (cond ((< (length (filter (lambda (s) (pair? (terms-of s))) sums)) 2) yes)
                             ((and (= 2 (length sums)) (equal? (first sums) (second sums)))
                              (conj (list 'ge (->sum product)) (not-negative (first sums))))
-                            (else (conj* (map not-negative sums)))))))
+                            (else (conj* (map not-negative sums))))))))
             ((find? (lambda (t) (all-are? t rs sc)) (list 'float '(or int frac) real)) => value)
             (else (value number))))))                                           ; (* 0 1.5) may be 0
 
@@ -198,7 +204,9 @@
 (define (power-rule e sc want)          ; of two numbers that stand there it is one, too
   (let* ((rs (type-all (cdr e) sc)) (r (call-with (value (type-named 'expt)) rs e sc want))
          (ns (map (lambda (r) (known-number (result-object r))) rs)))
-    (if (or (never? r) (not (every? (lambda (n) n) ns)) (not (<= 0 (last ns) 100))) r
+    (if (or (never? r) (not (every? (lambda (n) (and n (not (huge? (constant n))))) ns))
+            (not (<= 0 (last ns) 100)))
+        r
         (also (constant-result (apply expt ns)) (result-after r)))))
 (define (extreme-rule bound)
   (rule-of 1 #f
