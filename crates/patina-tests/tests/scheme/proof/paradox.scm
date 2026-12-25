@@ -3,8 +3,8 @@
 ;; Each entry is (guard "what goes wrong without it" (name reason) declaration ...)
 ;; and starts from an empty environment.  The kernel refuses the declaration of
 ;; that name for that reason.  With that one guard taken out it accepts all of them,
-;; and the last is a theorem of type `False` that rests on no axiom, but for the last
-;; entry, which says so.  (Two guards are held up by a second one, the check of the
+;; and the last is a theorem of type `False` that rests on no axiom, but for entry 14,
+;; which says so.  (Two guards are held up by a second one, the check of the
 ;; recursor that the kernel has made, and there that one has to go as well.)
 ;; scripts/proof/check_kernel.py tries all of them.
 
@@ -292,6 +292,49 @@
             (e ((@ same 1) ((@ Quot 1) Prop anything) ((@ Quot.mk 1) Prop anything True) q))) (value q))
       True.intro ((@ Quot.mk 1) Prop anything False)
       ((@ Quot.sound 1) Prop anything True False True.intro))))
+
+;; 15. A number written in one piece is a `Nat`, so `Nat` must be what everybody means by it.
+(standard-numbers "a number is an element of whatever is called Nat"
+  (paradox "(kernel) numbers need the standard natural numbers")
+  (inductive False () 0 Prop)
+  (def Nat () Prop False)
+  (theorem paradox () False (lit 0)))
+
+;; 16. Taking a field out of a proof, if the field is no proof: entry 7 without a recursor.
+(projection "a proof that some proposition exists tells which"
+  (which "(kernel) no such field")
+  (inductive False () 0 Prop)
+  (inductive True () 0 Prop (True.intro True))
+  (inductive some () 0 Prop (some.mk (-> Prop some)))
+  (def which () (-> some Prop) (fun ((s some)) (proj some 0 s)))
+  (theorem because-the-proofs-are-equal () (which (some.mk False))
+    ((fun ((x (which (some.mk True)))) x) True.intro))
+  (theorem paradox () False because-the-proofs-are-equal))
+
+;; 17. Any two values of a type are equal if there is nothing in them that could differ.
+;; In a box with a proposition there is.
+(one-element "two boxes with something in them are equal, whatever it is"
+  (all-alike "(kernel) type mismatch:")
+  (inductive False () 0 Prop)
+  (inductive True () 0 Prop (True.intro True))
+  (inductive Eq (u) 2 (forall ((A (Sort u))) (-> A A Prop))
+    (Eq.refl (forall ((A (Sort u)) (a A)) ((@ Eq u) A a a))))
+  (inductive box () 0 (Type 1) (box.mk (-> Prop box)))
+  (theorem all-alike () (forall ((a box) (b box)) ((@ Eq 2) box a b))
+    (fun ((a box) (b box)) ((@ Eq.refl 2) box a)))
+  (theorem paradox () False
+    ((@ Eq.rec 0 2) box (box.mk True) (fun ((b box) (e ((@ Eq 2) box (box.mk True) b))) (proj box 0 b))
+      True.intro (box.mk False) (all-alike (box.mk True) (box.mk False)))))
+
+;; 18. Whoever writes a type into a file may say what it can do.  This is entry 6, claimed.
+(claimed-features "a type that says of itself that data can be made from its proofs"
+  (coin "(kernel) the type may not have this feature")
+  (inductive False () 0 Prop)
+  (inductive True () 0 Prop (True.intro True))
+  (claims (large-elimination) (inductive coin () 0 Prop (heads coin) (tails coin)))
+  (def side () (-> coin Prop) ((@ coin.rec 1) (fun ((c coin)) Prop) True False))
+  (theorem because-the-sides-are-equal () (side tails) ((fun ((x (side heads))) x) True.intro))
+  (theorem paradox () False because-the-sides-are-equal))
 ))
 
 ;; What comes after the reason: declarations, or the guard whose entry has them.
@@ -299,13 +342,16 @@
   (let ((ds (cdddr entry)))
     (if (symbol? ds) (declarations (assq ds paradoxes)) ds)))
 
+(define (name-of d)
+  (cond ((null? (cdr d)) (car d)) ((eq? (car d) 'claims) (name-of (caddr d))) (else (cadr d))))
+
 ;; The name and the reason of what is refused, or `proved`.
 (define (outcome entry)
   (let ((env (make-environment)))
     (let loop ((ds (declarations entry)))
       (if (null? ds)
           'proved
-          (or (guard (e ((error-object? e) (list (if (null? (cdar ds)) (caar ds) (cadar ds)) (error-object-message e))))
+          (or (guard (e ((error-object? e) (list (name-of (car ds)) (error-object-message e))))
                 (run-core env (car ds))
                 #f)
               (loop (cdr ds)))))))

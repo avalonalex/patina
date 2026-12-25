@@ -89,39 +89,57 @@
 ;; One question, asked before and after something changed
 ;; ---------------------------------------------------------------------------
 
-;; Twenty times the double of 3, and of n.  If n is 3, the arguments show that both are the same,
-;; as soon as somebody looks at them.  Computed they are numbers of more than three million, and
-;; to compare those the kernel gives up.  Whoever remembers from another time that the arguments
-;; differed gives up too.
-(define (with-doubles . more)
+;; `slow` counts down from a million before it gives back what it got.  If n is x, the arguments
+;; show that (slow n) and (slow x) are the same, as soon as somebody looks at them.  To compute the
+;; two takes too long, and the kernel gives up.  Whoever remembers from another time that the
+;; arguments differed gives up too.
+(define (with-slow . more)
   (let ((env (start)))
     (for-each (lambda (d) (run-core env d))
-              `((def double () (-> Nat Nat)
-                  (fun ((n Nat)) ((@ Nat.rec 1) (fun ((n Nat)) Nat) 0 (fun ((n Nat) (ih Nat)) (Nat.succ (Nat.succ ih))) n)))
+              `((def slow () (-> Nat Nat)
+                  (fun ((z Nat)) ((@ Nat.rec 1) (fun ((i Nat)) Nat) z (fun ((i Nat) (ih Nat)) ih) (lit 1000000))))
+                (axiom x () Nat) (axiom y () Nat)
                 ,@more))
     env))
-(define (doubles x) (let loop ((i 0)) (if (= i 20) x (list 'double (loop (+ i 1))))))
-(define by-name (core->term (doubles 'n)))
-(define written-out (core->term (doubles 3)))
+(define by-name (core->term '(slow n)))
+(define written-out (core->term '(slow x)))
 (define gave-up "(kernel) gave up; steps allowed:")
-(define (same-in? env)
-  (guard (e ((error-object? e) (error-object-message e))) (def-eq? env by-name written-out)))
+(define (same? env a b) (guard (e ((error-object? e) (error-object-message e))) (def-eq? env a b)))
+(define (same-in? env) (same? env by-name written-out))
 (set-step-limit! 30000)
-(test-equal "n is 2 here and 3 there" (list gave-up #t gave-up #t)
-  (let ((two (with-doubles '(def n () Nat 2))) (three (with-doubles '(def n () Nat 3))))
-    (map same-in? (list two three two three))))
+(test-equal "n is y here and x there" (list gave-up #t gave-up #t)
+  (let ((why (with-slow '(def n () Nat y))) (ex (with-slow '(def n () Nat x))))
+    (map same-in? (list why ex why ex))))
 (test-equal "n is declared after the first time" '(accepted #t)
-  (let* ((env (with-doubles))
+  (let* ((env (with-slow))
          (before (same-in? env))
-         (declared (declare! env '(def n () Nat 3))))
+         (declared (declare! env '(def n () Nat x))))
     (list declared (same-in? env))))
 (test-equal "a declaration compares the two and gives up, and another n is declared" (list gave-up 'accepted #t)
-  (let* ((env (with-doubles '(def n () Nat 2)))
+  (let* ((env (with-slow '(def n () Nat y)))
          (first (outcome (add-theorem! env 'a '() (core->term `((@ Eq 1) Nat ,(term->core by-name) ,(term->core written-out)))
                                        (core->term `((@ Eq.refl 1) Nat ,(term->core by-name))))))
-         (env (with-doubles))
-         (second (declare! env '(def n () Nat 3))))
+         (env (with-slow))
+         (second (declare! env '(def n () Nat x))))
     (list first second (same-in? env))))
+;; In one question: (F a) and (F b) differ, which does not matter, and the kernel remembers that.
+;; (F n) and (F d) are the same, but only somebody who looks at the arguments sees it in time.
+;; That these two are others must not be overlooked.  There are 61 places for what is remembered.
+;; With 200 names for d, some of the pairs come to the same place.
+(define ds (let loop ((i 0)) (if (= i 200) '() (cons (string->symbol (string-append "d" (number->string i))) (loop (+ i 1))))))
+(define many
+  (apply with-slow '(def n () Nat x) '(axiom Q () (-> Nat Nat Nat)) '(axiom both () (-> Nat Nat Nat)) '(def zero () (-> Nat Nat) (fun ((i Nat)) 0))
+         '(def F () (-> Nat Nat)
+            (fun ((z Nat)) (Q z ((@ Nat.rec 1) (fun ((i Nat)) Nat) z (fun ((i Nat) (ih Nat)) ih) (lit 1000000)))))
+         (map (lambda (d) `(def ,d () Nat x)) ds)))
+(define (all-equal? a b)                ; b of a name d
+  (let loop ((ds ds))
+    (or (null? ds)
+        (let ((one (same? many (core->term `(both (zero (F ,a)) (F n)))
+                          (core->term `(both (zero (F ,(b (car ds)))) (F ,(car ds)))))))
+          (if (eq? one #t) (loop (cdr ds)) (list (car ds) one))))))
+(test-equal "two calls that differ, and then two others" '(#t #t #t)
+  (list (all-equal? 'n (lambda (d) 'y)) (all-equal? 'y (lambda (d) d)) (all-equal? 'y (lambda (d) 0))))
 ;; The value of a `let` is checked once, and its type is known for the rest of the question.
 (test-equal "the value of a let, before and after it is declared, and where it is something else"
   (list unknown 'Nat mismatch 'Nat)
@@ -132,7 +150,7 @@
       (run-core env '(axiom m () Nat))
       (let* ((there (ask env)) (here (ask other))) (list before there here (ask env))))))
 (test-equal "the kernel gives up, and is asked again" '("(kernel) gave up; steps allowed:" #t)
-  (let ((env (with-doubles '(def n () Nat 3))))
+  (let ((env (with-slow '(def n () Nat x))))
     (set-step-limit! 20)
     (let ((first (same-in? env)))
       (set-step-limit! 5000000)

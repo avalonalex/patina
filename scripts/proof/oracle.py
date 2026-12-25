@@ -137,9 +137,12 @@ def declaration(x):
     "The declaration x with its terms read."
     try:
         kind, *parts = x if type(x) is list else ()
+        claims = None
+        if kind == 'claims': claims, (kind, *parts) = parts
+        if type(claims) not in (list, type(None)) or claims is not None and kind != 'inductive': raise ValueError
         if kind == 'inductive':
             name, params, nparams, ty, *constructors = parts
-            return [kind, name, params, nparams, term(ty), [(c, term(t)) for c, t in constructors]]
+            return [kind, name, params, nparams, term(ty), [(c, term(t)) for c, t in constructors], claims]
         if len(parts) != {'quotient': 0, 'axiom': 3, 'def': 4, 'theorem': 4, 'opaque': 4}[kind]: raise ValueError
         return x[:3] + list(map(term, x[3:]))
     except (ValueError, KeyError, TypeError): refuse('malformed')
@@ -147,6 +150,7 @@ def declaration(x):
 def from_file(x, names=()):
     "Core notation for x, a term or a declaration as file.scm writes it, with numbers for variables."
     kind, *parts = x
+    if kind == 'claims': return x[:2] + [from_file(x[2])]
     if kind == 'inductive': return x[:4] + [from_file(x[4])] + [[c, from_file(t)] for c, t in x[5:]]
     if kind in ('axiom', 'definition', 'theorem', 'opaque', 'quotient'):
         return ['def' if kind == 'definition' else kind] + x[1:3] + list(map(from_file, x[3:]))
@@ -495,7 +499,7 @@ class Checker:
             ty = self.force(ty.cod(xs[-1]))
         return xs, ty
 
-    def inductive(self, name, params, nparams, ty, constructors):
+    def inductive(self, name, params, nparams, ty, constructors, claims):
         self.header(name, params, ty)
         if type(nparams) is not int or nparams < 0: refuse('not a number of parameters')
         if name + '.rec' in self.declared: refuse('already declared')
@@ -529,11 +533,18 @@ class Checker:
         for c, cty in constructors: self.declare(c, params, cty, made=T)
         only = T.constructors[0] if len(constructors) == 1 else None
         T.k = bool(only) and proposition and only[1] == 0
-        T.projections = bool(only) and not js and not large
-        T.eta = T.projections and not seems_recursive                                       # is_rec
-        T.large = never or not constructors or T.k or T.eta
-        T.features = [name for name, right in (('large-elimination', T.large), ('eta', T.eta), ('projections', T.projections),
-                                               ('K', T.k), ('impredicative', bool(large))) if right]
+        T.features, has = [], lambda feature: feature in T.features
+        def may(feature, right, wanted=True):
+            if feature in claims if claims is not None else right and wanted:
+                T.features.append(feature) if right else refuse('claims too much')
+        if large and claims is not None and 'impredicative' not in claims: refuse('field too large')
+        may('impredicative', proposition, bool(large))
+        may('K', T.k)
+        may('projections', bool(only) and not js and not has('impredicative'))
+        may('eta', has('projections') and not seems_recursive)                              # is_rec
+        may('large-elimination', not has('impredicative') and (never or not constructors or has('K') or has('eta')))
+        if not set(claims or ()) <= set(T.features): refuse('no such feature')
+        T.k, T.projections, T.eta, T.large = map(has, ('K', 'projections', 'eta', 'large-elimination'))
         self.recursor(T)
 
     def is_own(self, v, T, ps):
@@ -700,6 +711,7 @@ def compare_levels(seed, count):
 # This part works on core notation, where a variable has a name.
 
 BINDERS = 'fun', 'forall', 'let'
+FEATURES = 'impredicative', 'K', 'projections', 'eta', 'large-elimination'
 
 def put_names(x, new):
     "x with other terms or levels for some of the names in it."
@@ -720,10 +732,12 @@ def places(x, scope={}, path=()):
 def replace(x, path, new):
     return x[:path[0]] + [replace(x[path[0]], path[1:], new)] + x[path[0] + 1:] if path else new
 
+def unclaimed(d): return d[2] if type(d) is list and len(d) == 3 and d[0] == 'claims' and type(d[2]) is list and d[2] else d
+
 def known(ds):
     "What these declarations declare: name -> (parameters, type, value or None)."
     table = {}
-    for d in ds:
+    for d in map(unclaimed, ds):
         try: readable = declaration(d) != ['quotient'] and type(d[1]) is str and type(d[2]) is list
         except Refused: readable = False
         if readable and d[0] != 'inductive': table[d[1]] = d[2], d[3], d[4] if d[0] == 'def' else None
@@ -735,7 +749,7 @@ def records(ds):
     def arguments(t):
         if type(t) is not list or t[:1] not in (['->'], ['forall']): return 0
         return len(t) - 2 if t[0] == '->' else len(t[1]) + arguments(t[2])
-    return {d[1]: (d[5][0], d[3], arguments(d[5][1]) - d[3]) for d in ds if known([d]) and d[0] == 'inductive' and len(d) == 6}
+    return {d[1]: (d[5][0], d[3], arguments(d[5][1]) - d[3]) for d in map(unclaimed, ds) if known([d]) and d[0] == 'inductive' and len(d) == 6}
 
 class Changes:
     def __init__(self, seed, good, bad, paradox, ladder):
@@ -762,6 +776,11 @@ class Changes:
 
     def change(self, d):
         "The declaration d with one thing changed."
+        if d[0] == 'claims':
+            if self.random.random() < .7: return d[:2] + [self.change(d[2])]
+            return [d[0], [f for f in FEATURES if (f in d[1]) != (self.random.random() < .2)], d[2]]
+        if d[0] == 'inductive' and self.random.random() < .15:
+            return ['claims', self.random.sample(FEATURES, self.random.randrange(6)), d]
         self.params, inductive = [p for p in d[2] if type(p) is str], d[0] == 'inductive'
         at = self.pick([(4,)] + [(i, 1) for i in range(5, len(d))] if inductive else [(i,) for i in range(3, len(d))])
         self.parts = list(places(d[at[0]][1] if inductive and at[1:] else d[at[0]]))

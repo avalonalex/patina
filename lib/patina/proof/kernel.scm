@@ -895,7 +895,7 @@
                        (cons (check-constructor env1 name self-ps ps level exceed? nindices
                                                 cname params (cdar cs))
                              (loop (cdr cs) (cons cname seen)))))))
-           (features (features name level nindices cs claims))
+           (features (features-of name level nindices cs claims))
            (decl (declare (make-inductive-info nparams nindices (map car constructors)
                                                (recursor-name name) features (pair? claimed)
                                                (and (memv #t (map itself? cs)) #t))))
@@ -929,8 +929,7 @@
       ((app) (or (walk (app-fn t)) (walk (app-arg t))))
       ((lam pi) (or (walk (binder-type t)) (walk (binder-body t))))
       ((let) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
-      ((lit) (eq? 'Nat name))
-      ((proj) (or (eq? (proj-of t) name) (walk (proj-struct t))))
+      ((proj) (walk (proj-struct t)))   ; not of this type: it has no fields yet
       (else #f))))
 
 ;; The type being defined may only be mentioned at its own levels and parameters.
@@ -1035,13 +1034,11 @@
 ;; and then the type has less, but nothing that is wrong.
 (define (exceeds? c) (list-ref c 4))    ; of an answer of `check-constructor`
 (define (itself? c) (list-ref c 5))
-(define (features name level nindices cs claims)
+(define (features-of name level nindices cs claims)
   (define only (and (pair? cs) (null? (cdr cs)) (car cs)))
   (define prop? (level=? level level-zero))
   (define (add feature right? wanted? others)
-    (cond ((not (if claims (memq feature claims) wanted?)) others)
-          (right? (cons feature others))
-          (else (refuse "the type may not have this feature" name feature))))
+    (if (and right? (if claims (memq feature claims) wanted?)) (cons feature others) others))
   (let* ((fs (add 'impredicative prop? (memv #t (map exceeds? cs)) '()))
          (small? (not (memq 'impredicative fs)))
          (k? (and only prop? (null? (cadr only))))
@@ -1050,8 +1047,12 @@
          (fs (add 'projections projections? projections? fs))
          (eta? (and (memq 'projections fs) (not (itself? only))))
          (fs (add 'eta eta? eta? fs))
-         (large? (and small? (or (level-never-zero? level) (null? cs) (memq 'K fs) (memq 'eta fs)))))
-    (add 'large-elimination large? large? fs)))
+         (large? (and small? (or (level-never-zero? level) (null? cs) (memq 'K fs) (memq 'eta fs))))
+         (fs (add 'large-elimination large? large? fs)))
+    (for-each (lambda (f)
+                (if (not (memq f fs)) (refuse "the type may not have this feature" name f)))
+              (or claims '()))
+    fs))
 
 (define (fresh-parameter params)
   (let loop ((u 'u) (i 1))

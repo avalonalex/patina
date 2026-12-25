@@ -28,7 +28,7 @@ LIB = os.path.join(REPOSITORY, 'lib')
 SUITE = os.path.join(REPOSITORY, 'crates', 'patina-tests', 'tests', 'scheme', 'proof')
 KERNEL = 'patina/proof/kernel.scm'
 # The tests of the kernel; those that notice most come first.
-TESTS = ['check', 'inductive', 'quotient', 'axioms', 'questions', 'raw', 'door', 'paradox', 'terms', 'levels',
+TESTS = ['check', 'records', 'inductive', 'quotient', 'axioms', 'questions', 'raw', 'door', 'paradox', 'terms', 'levels',
          'environments']
 SECONDS, BYTES = 20, 1 << 30
 
