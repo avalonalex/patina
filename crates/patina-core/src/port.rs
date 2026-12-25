@@ -33,40 +33,43 @@ pub struct Port {
     pub(crate) data: RefCell<PortData>,
     /// What reading the port has left behind ([`InputState`]).
     input: InputCells,
-    /// What the text or bytes of a port in memory are charged.
-    memory: MemoryCharge,
 }
 
-/// The buffer of a port in memory, a string's or a bytevector's, as external
-/// bytes of the heap its object is in (5e.7, #1057): what the buffer has room
-/// for, which a write may double. Nothing before the port gets its object
-/// (`Heap::alloc_port`), nor for any other port; given back when it closes,
-/// or with the port.
+// With its `Rc`'s two counts a port is allocated in 256 bytes or fewer, the
+// most macOS's fast small allocator takes: past them `open-output-string`
+// cost 195 instructions more (5e.7, #1057).
+const _: () = assert!(size_of::<Port>() + 2 * size_of::<usize>() <= 256);
+
+/// What a port in memory, a string's or a bytevector's, holds against the
+/// collector (5e.7, #1057): the bytes its buffer has room for, which a write
+/// may double, as external bytes. Nothing before the port gets its heap
+/// object ([`Port::hold_memory_charge`]). The port's data holds it beside the
+/// buffer, so both go together: when the port closes, or with the port.
 #[derive(Debug, Default)]
 struct MemoryCharge {
-    account: std::cell::OnceCell<ExternalBytes>,
-    held: Cell<usize>,
+    account: Option<ExternalBytes>,
+    held: usize,
 }
 
 impl MemoryCharge {
     /// The buffer has room for `capacity` bytes now.
     #[inline]
-    fn hold(&self, capacity: usize) {
-        if capacity != self.held.get() {
+    fn hold(&mut self, capacity: usize) {
+        if capacity != self.held {
             self.change(capacity);
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn change(&self, capacity: usize) {
-        if let Some(account) = self.account.get() {
-            let held = self.held.replace(capacity);
-            if capacity < held {
-                account.release(held - capacity);
+    fn change(&mut self, capacity: usize) {
+        if let Some(account) = &self.account {
+            if capacity < self.held {
+                account.release(self.held - capacity);
             } else {
-                account.charge(capacity - held);
+                account.charge(capacity - self.held);
             }
+            self.held = capacity;
         }
     }
 }
@@ -363,6 +366,7 @@ pub struct StringPortData {
     pub content: String,
     /// Current read position (for input ports)
     pub position: usize,
+    charge: MemoryCharge,
 }
 
 /// Data for a bytevector-based port (binary I/O)
@@ -372,6 +376,7 @@ pub struct BytevectorPortData {
     pub content: Vec<u8>,
     /// Current read position (for input ports)
     pub position: usize,
+    charge: MemoryCharge,
 }
 
 /// Decode the UTF-8 character at `position` in `bytes`, returning it with
@@ -767,7 +772,6 @@ impl Port {
             direction,
             data: RefCell::new(data),
             input,
-            memory: MemoryCharge::default(),
         })
     }
 
@@ -779,6 +783,7 @@ impl Port {
             PortData::String(StringPortData {
                 content,
                 position: 0,
+                charge: MemoryCharge::default(),
             }),
         )
     }
@@ -791,6 +796,7 @@ impl Port {
             PortData::String(StringPortData {
                 content: String::new(),
                 position: 0,
+                charge: MemoryCharge::default(),
             }),
         )
     }
@@ -803,6 +809,7 @@ impl Port {
             PortData::Bytevector(BytevectorPortData {
                 content,
                 position: 0,
+                charge: MemoryCharge::default(),
             }),
         )
     }
@@ -815,6 +822,7 @@ impl Port {
             PortData::Bytevector(BytevectorPortData {
                 content: Vec::new(),
                 position: 0,
+                charge: MemoryCharge::default(),
             }),
         )
     }
@@ -828,7 +836,6 @@ impl Port {
             direction: PortDirection::Input,
             data: RefCell::new(PortData::Stdio(StdioKind::Stdin)),
             input: InputCells::Stdin(STDIN_INPUT.with(Rc::clone)),
-            memory: MemoryCharge::default(),
         })
     }
 
@@ -1071,13 +1078,14 @@ impl Port {
     /// `account` answers: `Heap::alloc_port`'s. Any other port is charged
     /// nothing, and neither is one whose object has been made already.
     pub(crate) fn hold_memory_charge(&self, account: impl FnOnce() -> ExternalBytes) {
-        let capacity = match &*self.data.borrow() {
-            PortData::String(s) => s.content.capacity(),
-            PortData::Bytevector(b) => b.content.capacity(),
+        let mut data = self.data.borrow_mut();
+        let (charge, capacity) = match &mut *data {
+            PortData::String(s) => (&mut s.charge, s.content.capacity()),
+            PortData::Bytevector(b) => (&mut b.charge, b.content.capacity()),
             _ => return,
         };
-        self.memory.account.get_or_init(account);
-        self.memory.hold(capacity);
+        charge.account.get_or_insert_with(account);
+        charge.hold(capacity);
     }
 
     /// Give an open file port the charge `charge` makes, unless it holds one
@@ -1149,7 +1157,6 @@ impl Port {
             let _ = writer.finalize();
         }
         *data = PortData::Closed;
-        self.memory.hold(0);
     }
 
     /// Read a single character from an input port
@@ -1420,7 +1427,7 @@ impl Port {
         match &mut *data {
             PortData::Bytevector(b) => {
                 b.content.push(byte);
-                self.memory.hold(b.content.capacity());
+                b.charge.hold(b.content.capacity());
                 Ok(())
             }
             PortData::Stdio(StdioKind::Stdout) => {
@@ -1574,7 +1581,7 @@ impl Port {
         match &mut *data {
             PortData::String(port_data) => {
                 port_data.content.push_str(s);
-                self.memory.hold(port_data.content.capacity());
+                port_data.charge.hold(port_data.content.capacity());
                 Ok(())
             }
             PortData::Stdio(StdioKind::Stdout) => {
@@ -1610,7 +1617,7 @@ impl Port {
             // bytes whatever kind the port was opened as.
             PortData::Bytevector(port_data) => {
                 port_data.content.extend_from_slice(s.as_bytes());
-                self.memory.hold(port_data.content.capacity());
+                port_data.charge.hold(port_data.content.capacity());
                 Ok(())
             }
             PortData::Closed => Err(io::Error::new(
@@ -1849,7 +1856,7 @@ impl Port {
         match &mut *data {
             PortData::Bytevector(b) => {
                 b.content.extend_from_slice(bytes);
-                self.memory.hold(b.content.capacity());
+                b.charge.hold(b.content.capacity());
                 Ok(())
             }
             PortData::Stdio(StdioKind::Stdout) => {
