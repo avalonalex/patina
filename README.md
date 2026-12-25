@@ -249,6 +249,18 @@ memory again. And the last MiB is all the room a handler has: one that
 itself recurses through it loses the top-level form it was running in, and
 the next form starts afresh. The tree-walker (`--tree-walker`) keeps no cap.
 
+The heap has a limit too: 4 GiB, or three quarters of the machine's memory
+(or its container's limit) where that is less. It counts the memory of the
+program's objects and what is held outside the heap for them, a string
+port's text among it, on either backend. Near the limit garbage is collected
+more often. A program that still needs more is stopped with a message that
+names the limit; it is not yet an error a program can catch.
+`--heap-max 12G` sets another limit, in the sizes `--stack-max` takes, as
+does the variable `PATINA_HEAP_MAX`; one above the machine's memory is held
+to that, and one under 16 MiB is raised to it. `(gc-stats)`'s `heap-limit`
+reads the limit that holds. The VM's stack is not part of it, nor are the
+calls a tree-walker program has pending, which nothing limits.
+
 ```scheme
 patina> (define factorial
           (lambda (n)
@@ -502,15 +514,18 @@ access remains on `TreeWalkInterpreter`; portable code uses `backend()`.
 `new_vm_with_fs` and `new_tree_walker_with_fs` accept a host filesystem.
 
 `new_vm_with_config` takes a `HeapConfig`, which sets what the interpreter's
-memory may take. Today that is the VM's stack cap:
+memory may take: the VM's stack cap and the heap's limit.
 `Interpreter::new_vm_with_config(HeapConfig::new().max_stack(64 << 20))`
-builds an interpreter whose stack may take 64 MiB, whatever
-`PATINA_STACK_MAX` says (a cap above the machine's memory is held to it).
-`new_vm()` reads that variable instead
-(`HeapConfig::from_env()`), and with neither the cap is fitted to the
+builds an interpreter whose stack may take 64 MiB, and `max_heap(256 << 20)`
+one whose heap may take 256 MiB, whatever `PATINA_STACK_MAX` and
+`PATINA_HEAP_MAX` say (either is held to the machine's memory).
+`new_vm()` reads those variables instead
+(`HeapConfig::from_env()`), and what neither sets is fitted to the
 machine. A configuration is read when the interpreter is built and not kept.
-The tree-walker takes one too (`new_tree_walker_with_config`) and keeps no
-cap.
+The tree-walker takes one too (`new_tree_walker_with_config`): its heap has
+the limit, and it keeps no stack cap. A heap that cannot stay within its
+limit stops the whole process, so a host that runs programs it does not
+trust should run them in a process of their own.
 
 The `Pipeline` trait, `PipelineError` and the `patina_pipeline::{error,pipeline}`
 paths remain, for a host that implements the trait itself; an

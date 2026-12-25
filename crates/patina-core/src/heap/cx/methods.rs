@@ -393,6 +393,19 @@ impl<'gc> Cx<'gc> {
         self.heap().code_units()
     }
 
+    /// [`Heap::heap_limit`](crate::Heap::heap_limit) on this context's heap.
+    #[inline]
+    pub fn heap_limit(&self) -> usize {
+        self.heap().heap_limit()
+    }
+
+    /// [`Heap::memory_budget`](crate::Heap::memory_budget) on this context's
+    /// heap.
+    #[inline]
+    pub fn memory_budget(&self) -> Option<usize> {
+        self.heap().memory_budget()
+    }
+
     /// The stack's cap in bytes on this context's heap's machine
     /// ([`Carrier::stack_cap`](crate::Carrier::stack_cap), #907): 0 on the
     /// tree-walker, which keeps none. `(gc-stats)`'s `stack-limit`.

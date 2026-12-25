@@ -154,6 +154,23 @@ fn scheme_handle_methods<B: Backend>(interpreter: &mut Interpreter<B>) {
     assert_eq!(interpreter.display_tagged(&six), "6");
 }
 
+/// The stack's cap and the heap's limit, as `interpreter`'s programs read
+/// them.
+#[cfg(any(
+    feature = "vm",
+    feature = "tree-walker",
+    feature = "legacy-pipeline",
+    feature = "defaults"
+))]
+fn limits<B: Backend>(interpreter: &Interpreter<B>) -> String
+where
+    B::Error: patina_interpreter::HasSourceLocation,
+{
+    let read = "(import (scheme base) (patina debug))
+        (map (lambda (key) (cdr (assq key (gc-stats)))) '(stack-limit heap-limit))";
+    interpreter.display_tagged(&interpreter.eval_program(read).unwrap())
+}
+
 #[cfg(any(
     feature = "vm",
     feature = "tree-walker",
@@ -279,20 +296,18 @@ fn main() {
     replacements(&handles);
     #[cfg(any(feature = "vm", feature = "defaults"))]
     check(patina_interpreter::VmInterpreter::new_vm());
-    // A configuration built and passed as a host does it (#907): the VM's
-    // stack cap, set by a method, read when the interpreter is built.
+    // A configuration built and passed as a host does it (#907, #1057): the
+    // VM's stack cap and the heap's limit, set by methods, read when the
+    // interpreter is built.
     #[cfg(any(feature = "vm", feature = "defaults"))]
     {
         use patina_interpreter::{HeapConfig, VmInterpreter};
         let mut config = HeapConfig::new();
-        config.max_stack(64 << 20);
-        let capped = VmInterpreter::new_vm_with_config(&config);
-        let limit = capped
-            .eval_program(
-                "(import (scheme base) (patina debug)) (cdr (assq 'stack-limit (gc-stats)))",
-            )
-            .unwrap();
-        assert_eq!(capped.display_tagged(&limit), (64 << 20).to_string());
+        config.max_stack(64 << 20).max_heap(256 << 20);
+        assert_eq!(
+            limits(&VmInterpreter::new_vm_with_config(&config)),
+            "(67108864 268435456)"
+        );
         check(VmInterpreter::new_vm_with_config(
             HeapConfig::new().max_stack(8 << 20),
         ));
@@ -303,17 +318,21 @@ fn main() {
         feature = "defaults"
     ))]
     check(patina_interpreter::TreeWalkInterpreter::new_tree_walker());
-    // The tree-walker takes a configuration too, and keeps no cap (#907).
+    // The tree-walker takes a configuration too, and keeps no cap (#907);
+    // its heap's limit is the configuration's.
     #[cfg(any(
         feature = "tree-walker",
         feature = "legacy-pipeline",
         feature = "defaults"
     ))]
-    check(
-        patina_interpreter::TreeWalkInterpreter::new_tree_walker_with_config(
-            patina_interpreter::HeapConfig::new().max_stack(8 << 20),
-        ),
-    );
+    {
+        use patina_interpreter::{HeapConfig, TreeWalkInterpreter};
+        let mut config = HeapConfig::new();
+        config.max_stack(8 << 20).max_heap(256 << 20);
+        let limited = TreeWalkInterpreter::new_tree_walker_with_config(&config);
+        assert_eq!(limits(&limited), "(0 268435456)");
+        check(limited);
+    }
     // The historical names (#1057): both crates and the old module paths
     // expose identical types, and a host's own pipeline converts an
     // interpreter's error.

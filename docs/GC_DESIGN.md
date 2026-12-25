@@ -2792,8 +2792,10 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   `include` and `include-library-declarations` declarations it reads
   itself, not the forms a body expands.
 
-  The rest of what sits behind those `Rc`s is still charged only as
-  slots: a string port's buffer. A frame a tree-walker closure or capture,
+  A string or bytevector port's buffer, the last of what sits behind those
+  `Rc`s, is charged since 5e.7 (#1057): what it has room for, from the
+  port's object (`Heap::alloc_port`) until the port closes or dies, with
+  each growth as a write makes it. A frame a tree-walker closure or capture,
   a specifier or a macro has captured is the frame account's, charged once an epoch at
   what it holds, with its uncharged ancestors (#991, above); one no payload
   captured charges nothing. The
@@ -2911,14 +2913,16 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   `external-bytes`, is the metadata and block table of the blocks the
   spaces have claimed, 2,064 B a block, or 16 for one whose metadata went
   back with its run's (§6.4; GC_PRD §17.1): outside the
-  footprint, and counted against `max_heap` at stage 5e: the blocks the
-  pairs claimed since 5b.5 (#1054). The key set is
+  footprint, and counted against the heap's limit (§6.5). `heap-limit`
+  reads that limit and `memory-budget` the memory the process may use, or
+  `#f` (5e.7, #1057). The key set is
   diagnostic: a key may be added, renamed or removed between releases
   (owner ruling of 2026-12-03 on #782). Two keys report descriptor
   pressure (#607): `descriptors-since-gc`, the file ports opened since the
   last collection and not closed since, and `descriptor-collections`, the
   collections it has posted. Each limit sits beside its use (#663):
-  `bytes-trigger` (max(8 MiB, 2 × L), ×1.5 while the boost is on, less what the large objects made since leave of their last pages)
+  `bytes-trigger` (max(8 MiB, 2 × L), ×1.5 while the boost is on, less what the large objects made since leave of their last pages,
+  and no more than the heap's limit leaves, §6.5)
   after `bytes-since-gc`, `descriptors-trigger` (min(128,
   `RLIMIT_NOFILE` / 4)) after `descriptors-since-gc`, and `descriptor-limit`
   (the soft `RLIMIT_NOFILE`) after `open-file-ports`, the file ports open
@@ -3200,8 +3204,8 @@ is the 8 GiB.
 **What reads it.** The VM's stack cap (`HeapConfig::stack_cap`, #907's
 second half, with `&stack-exhausted` and the knobs that override the
 default), and the size of each heap's reservation since 5a.2
-(`MemoryLimits::heap_reservation_bytes`, §6.4); the heap's ceiling is
-fitted at stage 5e. The fitting logic and the cgroup lookup are unit-tested
+(`MemoryLimits::heap_reservation_for`, §6.4) and its limit since 5e.7
+(§6.5). The fitting logic and the cgroup lookup are unit-tested
 on both CI legs, the lookup against a procfs and a hierarchy of the test's
 own; on the Linux leg a child process run under `ulimit -v` reads the limit
 set (macOS refuses to set `RLIMIT_AS`).
@@ -3262,14 +3266,20 @@ below, or `VecBacked`, the third, as `default_vm` picks for the build.
 (`heap::reservation::heap_reservation`) and unmapped at its teardown, the
 field last in `Heap`. Every heap object is allocated from it.
 
-- **Size.** `MemoryLimits::heap_reservation_bytes` (`patina_gc::budget`):
-  min(16 GiB, 75%·B) (T2-5), and at most a quarter of a soft `RLIMIT_AS`, as
+- **Size.** `HeapConfig::heap_reservation_in` the machine's limits: for the
+  default limit, and any set that it holds, `heap_reservation_bytes`, min(16 GiB, 75%·B) (T2-5), and at most a quarter of a soft `RLIMIT_AS`, as
   the main stack's default is (T2-20, 2026-12-07), rounded down to 2 MiB so
   that the size asked is the size made on any page, never below a floor of
   64 MiB (4 MiB under Miri). A refused size halves to the floor, as above. A
   memory that commits what it reserves, `VecBacked`, is asked for the floor
   alone, so that a Miri run neither zeroes 16 GiB nor reads a budget it
-  cannot. It is the heap's limit until 5e.7 (#1057) fits `max_heap` to it.
+  cannot. It is address space and not the heap's limit, which is §6.5's
+  since 5e.7 (#1057): the default is four times that limit on a machine of
+  22 GiB or more, so that a large object finds a run of blocks in a heap
+  whose free ones are scattered. A limit set above it asks for as many whole
+  2 MiB as hold that limit's blocks and what the carve keeps beside them,
+  past a quarter of `RLIMIT_AS` too, as for a stack cap that was asked for:
+  what the system refuses is halved, and the limit held to what it granted.
 - **Where it lies** is the system's choice since 5e.1 (#1057). From 5a.2
   until then a placement rule (DESIGN Appendix E.5) asked for it at hints
   from 2⁴⁰ up and took it between 2³⁶ and 2⁴⁸ alone, so that a block address
@@ -3285,11 +3295,10 @@ field last in `Heap`. Every heap object is allocated from it.
   since a `catch_unwind` above the claim would go on with the claim half
   made. The line's write error is dropped, where `eprintln!` would panic on
   a broken pipe. Like any abort it skips the exit flush of the ports a
-  program left open (#786). The pairs claim from the heap's reservation
-  since 5b.5 (#1054), so the abort binds there;
-  until stage 5e (#1057) fits `max_heap` to the reservation it is the
-  heap's limit. The line gives the bytes needed and reserved; how the size
-  was chosen is the "Size" bullet's.
+  program left open (#786). A heap meets its limit first (§6.5), unless a
+  large object finds no run of free blocks in all of the reservation. The
+  line gives the bytes needed and reserved; how the size was chosen is the
+  "Size" bullet's.
 - **The carve** (5a.5, #1053; `patina_gc::space::blocks`). The spaces lay
   a reservation out as metadata at offset 0 (one byte a granule), then the
   16 B block table, then data aligned to 32 KiB by the carve itself, with
@@ -3691,6 +3700,59 @@ which no deterministic reading saw.
 
 After 10 M frames and two `(gc)`s the key reads 1,048,576 and the process
 holds 8 MiB resident, where a program that never recursed holds 7 MiB.
+
+### 6.5 The heap's limit (5e.7, #1057)
+
+A heap has a limit from its creation (`crates/patina-core/src/heap/limit.rs`):
+`HeapConfig::max_heap`, `--heap-max` or `PATINA_HEAP_MAX`, held to B (§6.3)
+and never under 16 MiB, and otherwise min(4 GiB, 75%·B) (the owner's rulings
+of 2026-12-25 on #1057: Q2 the 4 GiB, Q6 what is counted). It is also held to
+what the reservation can hold, which a small `RLIMIT_AS` cuts.
+
+**What it counts:** `committed-bytes`, `metadata-bytes` and `external-bytes`.
+Not the VM's register stack, which has a cap of its own, nor the calls the
+tree-walker has pending, which nothing counts (ruling 6 on #782).
+
+**How a heap keeps to it.** Allocation goes on between a collection's post
+and the safe point that runs it, so a collection is posted a reserve short of
+the limit: 64 MiB, or a 16th of a limit under 1 GiB. A primitive's call has no
+safe point in it, so what one call allocates in small objects, a
+`vector->list`'s pairs, has to fit there too: four million pairs from a limit
+of 1 GiB up. Three things post it.
+
+- *The byte trigger*, held after every collection to what the limit leaves
+  above L with L's metadata taken off (`Heap::within_limit`). A steady
+  program whose 3 × L and metadata fit under the limit is paced as if there
+  were none; one with more live is collected more often.
+- *A new block.* Objects may be scattered over more blocks than their bytes
+  fill, so a refill that finds the pool has committed a block since the last
+  one reads what the heap holds, and posts past the reserve
+  (`Heap::note_growth`). A refill that took no block compares two words.
+- *What is held outside*, external bytes and frames, where it brings the heap
+  there while the heap keeps free blocks: each charge is taken off what was
+  left beside the blocks (`SharedCounts::take_external_room`), and the
+  collection posted gives the free blocks' memory back.
+
+Such a collection's reason in the log is `limit`, unless the byte trigger had
+been reached too. A check build keeps what a collection freed out of reuse
+for two more, so there the trigger is a third of what the limit leaves.
+
+**Where it cannot,** the process stops, by an abort after one line on stderr
+that names the limit and the two settings: when what is held is past the
+limit after every free block's memory was given back, at a refill or a
+collection's end, and when a collection leaves under a 64th of the limit to
+allocate in, which would otherwise collect again and again for next to
+nothing. No object's memory is written before the refill's check, so a vector
+too large for the limit takes no memory. With no collector (`PATINA_GC=0`,
+`null`) only the first of these binds: nothing is posted and the heap grows
+to its limit.
+
+What is still to come: a large request that garbage alone keeps from fitting
+is refused without a collection until 5e.8, which also writes out the open
+file ports before an abort; `&heap-exhausted`, which a program can catch, is
+5e.9's; the soft limit, the progress guard over several collections and a
+host's callback that raises the limit are 5g's. `HeapConfig::heap_ceiling`,
+which would reserve more than the limit for such a callback, waits for it.
 
 ## 7. Safe Points and Re-entrancy
 

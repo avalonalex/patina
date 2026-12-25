@@ -394,6 +394,10 @@ impl ByteAccount {
                 code_units: Cell::new(0),
                 introduced: Cell::new(false),
                 idle: Cell::new(super::idle::Backoff::START),
+                limit: Cell::new(super::limit::Limit::NONE),
+                blocks_seen: Cell::new(0),
+                external_room: Cell::new(isize::MAX),
+                external_over: Cell::new(false),
                 frame_epoch: Cell::new(1),
                 frames_grown: Cell::new(0),
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -493,6 +497,19 @@ pub(super) struct SharedCounts {
     /// When a wait may next bring an idle collection (5e.6, #1057;
     /// `heap/idle.rs`). Here for the reason `code_units` is.
     pub(super) idle: Cell<super::idle::Backoff>,
+    /// The heap's limit (5e.7, #1057; `heap/limit.rs`). Here for the reason
+    /// `code_units` is, as the next is.
+    pub(super) limit: Cell<super::limit::Limit>,
+    /// The blocks that held memory when a refill last looked whether the
+    /// heap had grown (`Heap::note_growth`).
+    pub(super) blocks_seen: Cell<u32>,
+    /// What may be charged outside the heap, no block more or less, before
+    /// a collection is posted for its limit's sake: what
+    /// `Heap::keep_to_limit` left, and under 0 once it was more.
+    pub(super) external_room: Cell<isize>,
+    /// Whether it was since then, so that the collection it posted gives the
+    /// free blocks' memory back.
+    pub(super) external_over: Cell<bool>,
     /// The frame epoch now (#991), mirrored from `ByteAccount::frame_epoch`
     /// for the growth charge, which has no heap (`Environment::charge_growth`):
     /// written where that is, at the sweep and by `set_frame_epoch_for_test`.
@@ -558,12 +575,34 @@ impl SharedCounts {
     }
 
     /// Hold `bytes` more outside the heap and count them like an
-    /// allocation, raising the pending flag if they cross the byte threshold.
+    /// allocation, raising the pending flag if they cross the byte threshold,
+    /// or bring the heap near its limit.
     fn charge_external(&self, bytes: usize) {
         self.external.set(self.external.get().saturating_add(bytes));
-        if self.count(bytes) >= self.threshold.get() {
+        self.charge_outside(bytes);
+    }
+
+    /// Count `bytes` held outside the heap, external bytes or a frame's, as
+    /// [`Self::charge_external`] says.
+    #[inline]
+    fn charge_outside(&self, bytes: usize) {
+        let paced = self.count(bytes) >= self.threshold.get();
+        if self.take_external_room(bytes) || paced {
             self.raise_pending();
         }
+    }
+
+    /// `bytes` more are held outside the heap: whether they bring it near
+    /// its limit (`Heap::keep_to_limit`).
+    #[inline]
+    pub(super) fn take_external_room(&self, bytes: usize) -> bool {
+        let bytes = isize::try_from(bytes).unwrap_or(isize::MAX);
+        let room = self.external_room.get().saturating_sub(bytes);
+        self.external_room.set(room);
+        if room < 0 {
+            self.external_over.set(true);
+        }
+        room < 0
     }
 
     /// Hold `bytes` fewer outside the heap ([`ExternalBytes::release`]).
@@ -574,6 +613,8 @@ impl SharedCounts {
             "released {bytes} external bytes, but only {held} are charged"
         );
         self.external.set(held.saturating_sub(bytes));
+        let bytes = isize::try_from(bytes).unwrap_or(isize::MAX);
+        (self.external_room).set(self.external_room.get().saturating_add(bytes));
     }
 
     /// The sweep's part of descriptor pressure: the ports opened before this
@@ -886,14 +927,13 @@ impl ExternalBytes {
 
     /// A frame charged this epoch grew by `bytes` (#991, 4f.6b): counted
     /// toward `bytes-allocated` and the trigger as an allocation's, raising
-    /// the pending flag if they cross the threshold, and into the frame
-    /// account the collection settles. Not external bytes.
+    /// the pending flag if they cross the threshold, or bring the heap near
+    /// its limit, and into the frame account the collection settles. Not
+    /// external bytes.
     pub(crate) fn charge_frame_growth(&self, bytes: usize) {
         let s = &self.0;
         s.frames_grown.set(s.frames_grown.get() + bytes);
-        if s.count(bytes) >= s.threshold.get() {
-            s.raise_pending();
-        }
+        s.charge_outside(bytes);
     }
 
     /// The recount's record of a capture's charge (#991, [`FrameLedger`]):

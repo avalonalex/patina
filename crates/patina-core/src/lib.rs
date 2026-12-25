@@ -156,7 +156,7 @@ pub use heap::{
     handles::{Owned, OwnedEnvironment},
     interrupt::InterruptHandle,
     mutator::{Carrier, Mutator, event},
-    new_shared_heap,
+    new_shared_heap, new_shared_heap_with,
     table::HeapTable,
     trace::{Trace, TraceThroughRc},
 };
