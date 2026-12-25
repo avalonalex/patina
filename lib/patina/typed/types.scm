@@ -89,8 +89,10 @@
   (define (add t out)                   ; out: none of them is inside another one
     (if (any? (lambda (u) (plainly-inside? t u)) out) out
         (cons t (filter (lambda (u) (not (plainly-inside? u t))) out))))
-  (let ((ts (fold add '() (append-map parts ts))))
-    (if (and (pair? ts) (null? (cdr ts))) (car ts) (cons 'or (reverse ts)))))
+  (let ((ts (reverse (fold add '() (append-map parts ts)))))
+    (cond ((and (pair? ts) (null? (cdr ts))) (car ts))
+          ((every? (lambda (kind) (any? (lambda (t) (plainly-inside? kind t)) ts)) everything) 'any)
+          (else (cons 'or ts)))))
 (define (plainly-inside? t u)
   (or (equal? t u)
       (case (tag u)

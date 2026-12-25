@@ -35,6 +35,7 @@
         ((and (list-type? a) (list-type? b)) (sub (third a) (third b) s))
         ((tagged? a 'use) (once a b s (lambda () (sub (unfold a) b s))))
         ((tagged? b 'use) (once a b s (lambda () (sub a (unfold b) s))))
+        ((and (eq? a 'any) (tagged? b 'or)) (sub (cons 'or everything) b s))
         ((tagged? b 'or) (sub-of-union a (cdr b) s))
         (else (sub-of-one a b s))))
 (define (once a b s ask)                ; (ask) looks at what the types are made of

@@ -24,6 +24,8 @@
      (define-type (Even A) (U '() (Pairof A (Odd A)))) (define-type (Odd A) (Pairof A (Even A)))
      (define-type (Nest A) (U A (Listof (Nest A)))) (define-type (Nest2 A) (U A (Listof (Nest2 A))))
      (define-type Stream (Pairof Integer (Promiseof Stream)))
+     (define-type Atom (U Number Boolean Char String Symbol Vector Bytevector Procedure Record Eof
+                          Void Port Error Other))
      (define-type (Stack A))            ; nothing but the name is known
      ;; these grow each time when one looks into them
      (define-type (Grow A) (U '() (Pairof A (Grow (Listof A)))))
@@ -61,6 +63,7 @@
    ((Pairof (U 'a 'b) (U '() Integer)) (U (Pairof 'a Any) (Pairof 'b '()) (Pairof 'b Integer)))
    ((List (U 'a 'b) (U 'a 'b)) (U (List 'a Any) (List Any 'a) (List 'b 'b)))
    ((Odd (U 'a 'b)) (U (Pairof 'a (Even Symbol)) (Pairof 'b (Even Symbol))))
+   (Any (U Atom '() (Pairof Any Any)))
    ;; records: what cannot be changed can only be read
    ((source Integer) (source Any)) ((sink Any) (sink Integer))
    ((node Integer) (node Real)) ((node (node Integer)) (node (node Any)))
@@ -87,7 +90,7 @@
 (ask! #f
  '(((Chain Integer) (Listof String)) ((Listof Integer) (Even Integer))
    ((Even Integer) (Odd Integer)) ((Nest (U Integer Symbol)) (Nest2 Integer))
-   ((List 'add 1 (List 'mul 2 3)) Exp) ((List 'add 1) Exp)
+   ((List 'add 1 (List 'mul 2 3)) Exp) ((List 'add 1) Exp) (Any (U Atom '()))
    ((List 'add (U 1 3) Exp) (U (List 'add 1 Exp) (List 'add 2 Exp)))
    ((List (U 'a 'b) (U 'a 'b)) (U (List 'a Any) (List Any 'a)))
    ((source Any) (source Integer)) ((sink Integer) (sink Any))  ; it may get a string

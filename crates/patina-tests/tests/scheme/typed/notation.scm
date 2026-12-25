@@ -46,6 +46,9 @@
    ((U) Nothing) ((U Integer) Integer) ((U Integer Any) Any) ((U (U 'a 'b) (U 'b 'c)) (U 'a 'b 'c))
    ((U 1 Integer 'a Symbol) (U Integer Symbol)) ((U Natural Byte 7 -7) (U Natural -7))
    ((U #t #f) Boolean) ((U #f Integer #t) (U Boolean Integer))
+   ((U '() (Pairof Any Any) Number Boolean Char String Symbol Vector Bytevector Procedure Record Eof
+       Void Port Error Other)
+    Any)                                ; that is all there is
    ((U Integer Fraction) Rational) ((U Float Rational) Real) ((U Complex Real) Number)
    ((U Procedure (-> Integer)) Procedure) ((U (Vectorof Integer) Vector) Vector)
    ((U '() (Listof Integer)) (Listof Integer)) ((U (List Integer) (Listof Real)) (Listof Real))
