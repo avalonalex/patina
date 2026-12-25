@@ -2886,14 +2886,14 @@ Some come from mistakes that real kernels made. On 24 December 2026 this kernel 
 |---|---|---|---|---|---|---|
 | The tutorial, 138 | 91 | 0 | 0 | 0 | 45 | 2 |
 | What is new in 4.38, 168 | 79 | 0 | 19 | 0 | 54 | 16 |
-| Mistakes of real kernels, 60 | 1 | 0 | 3 | 0 | 42 | 14 |
+| Mistakes of real kernels, 60 | 1 | 0 | 3 | 0 | 41 | 15 |
 | A counterfeit `Nat`, and the like, 27 | none | | | 0 | 22 | 5 |
 | Others, 46 | 7 | 0 | 13 | 0 | 11 | 15 |
 | `Init.Prelude`, the beginning of Lean's library | 0 | 0 | 1 | none | | |
 | Whatever takes long, 52 | 17 | 0 | 27 | 0 | 3 | 5 |
 
-Nothing wrong was accepted, and nothing right was rejected. Of the 120 that were declined, 57 took more steps than this
-kernel allows, many of them because they compute with large numbers. 58 need something else from the list below. The
+Nothing wrong was accepted, and nothing right was rejected. Of the 121 that were declined, 57 took more steps than this
+kernel allows, many of them because they compute with large numbers. 59 need something else from the list below. The
 other five are files that Lean 4.38 would not write, in an older format or with a declaration that has no name.
 
 Without the five new rules, by the way, the kernel accepts 85 of the 91 right files of the tutorial. It comes further
