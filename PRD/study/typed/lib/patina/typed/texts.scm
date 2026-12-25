@@ -13,6 +13,12 @@
     (set! texts
           (cons (cons key (make-text-record name (and name #t) formals forms sc run #f)) texts))
     (list 'lam key)))
+;; A standard procedure for which a type says too little, where a b is wanted: (map cdr l) means
+;; (map (lambda (x) (cdr x)) l).
+(define (written-out rule b)
+  (let ((e (cons 'it (map (lambda (p i) (if (= i 0) 'x (list-ref '(x y z u v w) (modulo i 6))))
+                          (fn-params b) (count-from 0 (fn-params b))))))
+    (make-text #f (cdr e) (list e) empty-scope (lambda (sc want) ((second rule) e sc want)))))
 ;; the names of the place where the text stands, and all that is known here or there
 (define (inside text sc)
   (both-scopes (scope-names (text-scope text)) sc (text-scope text)))

@@ -103,6 +103,30 @@
  (tree-sum (make-node '() 1 (make-node '() 2 '())))
  (make-node 5 1 '()) (span-size (make-span 1 4)) (span-size (make-span 1 1)) (make-span 2 1))
 
+;;; Types that take a number: one guard for all numbers.
+(typed (export turned total twice-each)
+  (define-type (Vec A (n : Integer)) (l : (Listof A) where (= (length l) n)))
+  (define-type (Few A (n : Integer)) (U Null (l : (Pairof A (Few A (- n 1))) where (< 0 n))))
+  (define-type (Matrix (w : Natural) (h : Natural)) (Vec (Vec Integer w) h))
+  (: turned (-> (w : Natural) (h : Natural) (Matrix w h) (Matrix h w)))
+  (define (turned w h m)
+    (if (= w 0) '()
+        (cons (map car m) (turned (- w 1) h (map cdr m)))))
+  (: total (-> (n : Natural) (Few Integer n) Integer))
+  (define (total n l) (if (null? l) 0 (+ (car l) (total (- n 1) (cdr l)))))
+  (: twice-each (-> (n : Natural) (Few (-> Integer Integer) n) (Few (-> Integer Integer) n)))
+  (define (twice-each n fs)
+    (if (null? fs) '()
+        (let ((f (car fs)))
+          (cons (lambda (x) (f (f x))) (twice-each (- n 1) (cdr fs)))))))
+(tries
+ (turned 2 3 '((1 2) (3 4) (5 6))) (turned 2 3 '((1 2) (3 4) (5))) (turned 2 2 '((1 2) (3 4) (5 6)))
+ (turned 0 2 '(() ()))
+ (total 3 '(1 2)) (total 1 '(1 2)) (total 2 '(1 "2")) (total 0 '())
+ ((car (twice-each 2 (list (lambda (x) (+ x 1)) -))) 5)
+ ((cadr (twice-each 2 (list (lambda (x) (+ x 1)) (lambda (x) "no")))) 5)
+ (twice-each 2 '()))
+
 ;;; What a guard does not see: what lies inside of something that goes out as Any, Vector or
 ;;; Procedure, and what is raised.  With these, code from outside can call typed code in a wrong
 ;;; way, and the error comes up in there.

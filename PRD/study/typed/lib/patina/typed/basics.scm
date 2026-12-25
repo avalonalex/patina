@@ -335,7 +335,7 @@
 (define (type-of-row name) (second (find? (lambda (b) (memq name (first b))) basics)))
 (define (type-named name) (parse (type-of-row name) types-only))
 
-(define-name! 'Listof '(0) '(or null (pair (var 0) (use Listof (var 0)))))
+(define-name! 'Listof '(0) '(or null (pair (var 0) (use Listof (var 0)))) '(#f))
 (define (basic-names)                   ; a fresh list, because an entry is replaced when it is used
   (define (procedure name type) (list name 'basic (lambda () (cons 'procedure (cons (type) name)))))
   (define (rule name f . type)

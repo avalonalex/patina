@@ -8,11 +8,15 @@
 (define tests-used '())                ; if one of these is defined again, what was checked is wrong
 (define (steady? x sc)                  ; x: a name in the scope sc
   (let ((b (lookup x sc))) (and b (eq? (car b) 'procedure) (car (rely-on (cddr b))))))
+(define in-question '())                ; a type inside a test can ask about the test itself
 (define (rely-on id)                    ; (steady? . ends?)
-  (set! passed '())
-  (let ((answer (look-at id '())))
-    (if (car answer) (set! tests-used (with-these passed tests-used)))
-    answer))
+  (if (memv id in-question) '(#f . #f)
+      (let ((outer passed) (others in-question))
+        (set! passed '()) (set! in-question (cons id others))
+        (let ((answer (look-at id '())))
+          (if (car answer) (set! tests-used (with-these passed tests-used)))
+          (set! passed outer) (set! in-question others)
+          answer))))
 (define (with-these new l) (fold (lambda (x l) (if (memv x l) l (cons x l))) l new))
 (define (look-at id path)         ; (steady? . ends?); path: the procedures that are being looked at
   (cond ((symbol? id) (if (or (memq id steady-basics) (memq id paths)) '(#t . #t) '(#f . #f)))

@@ -138,4 +138,33 @@
   (define v `#(1 ,(string #\a)))
   (if (< 1 (vector-length v)) (vector-ref v 1) 0)
   "a")
+;;;; A literal is one variable, and not every one with the same value; and one macro, not every one
+;;;; with the same text.
+(bad "two parameters with one value"
+  (define (f to from)
+    (define-syntax m (syntax-rules (to) ((_ to) 1) ((_ x) (car '()))))
+    (m from))
+  (f 1 1))
+(bad "two names that are defined together"
+  (define-syntax m (syntax-rules (to) ((_ to) 1) ((_ x) (car '()))))
+  (define (f) (m from))
+  (define r (f))
+  (define-values (to from) (values 1 2))
+  r)
+(bad "two macros with one text"
+  (define-syntax to (syntax-rules () ((_) 1)))
+  (define-syntax from (syntax-rules () ((_) 1)))
+  (define-syntax m (syntax-rules (to) ((_ to) 1) ((_ x) (car '()))))
+  (m from))
+(bad "an inner variable of the same name"
+  (define (f to)
+    (define-syntax m (syntax-rules (to) ((_ to) 1) ((_ x) (car '()))))
+    (let ((to to)) (m to)))
+  (f 5))
+(good "the variable itself"
+  (define (f to)
+    (define-syntax m (syntax-rules (to) ((_ to) 1) ((_ x) 2)))
+    (let loop ((i 0)) (if (< i 3) (loop (+ i (m to))) (m i))))
+  (f 5)
+  2)
 (finish)

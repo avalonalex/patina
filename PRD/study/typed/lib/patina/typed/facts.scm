@@ -65,6 +65,7 @@
            (else none)))
    t))
 (define (part-of-each f t)              ; of a type that is not known here nobody knows the parts
+  (work!)
   (join* (map (lambda (m) (if (or (eq? m 'void) (tagged? m 'own 'var)) 'any (f m))) (structure t))))
 (define (type-of-datum d)
   (cond ((null? d) 'null) ((eq? d #t) 'true) ((eq? d #f) 'false)
@@ -266,14 +267,11 @@
 ;; Many long questions in a row have the same answer for the same reason: so the last numbers for
 ;; which everything was true are tried first.
 (define last-examples '())
-(define (first-ones l n)
-  (if (or (= n 0) (null? l)) '() (cons (car l) (first-ones (cdr l) (- n 1)))))
 ;; Nothing is believed because `solve` says so: its proof is checked.  More than half of the
 ;; questions have just been asked, because texts are read again and again.  So the last answers are
 ;; kept.
 (define last-answers '())                    ; ((sums . answer) ...)
 (define (checked-solve sums)
-
   (let ((old (assoc sums last-answers)))
     (if old (cdr old)
         (let ((answer (solve sums)))
@@ -407,7 +405,7 @@
                 (append objects seen))))))
 ;; What is always true of a length: it is not negative; that of () is 0, and that of a pair is one
 ;; more than that of its cdr.  Of a product: it is not negative if no factor is.  Of a part of a
-;; pair or record: what its type says.
+;; pair or record, and of its length: what the type of the part says.
 (define (about-size o sc)
   (define (both-ways s) (list s (negative s)))
   (define (one-more p)
@@ -419,18 +417,20 @@
     (case (car f)
       ((ge) (list (second f))) ((zero) (both-ways (second f))) ((and) (append-map sums-in (cdr f)))
       (else '())))
+  (define (said-by-type o)
+    (let ((t (and (tagged? o 'car 'cdr 'field) (bare (type-of o sc)))))
+      (if (tagged? t 'such) (sums-in (such-fact-of t o)) '())))
   (cond
     ((integer? o) '())
     ((eq? (car o) 'times)
      (if (every? (lambda (o) (or (size? o) (member (->sum o) (scope-sums sc)))) (cdr o))
          (list (->sum o)) '()))
-    ((memq (car o) '(car cdr field))
-     (let ((t (bare (type-of o sc)))) (if (tagged? t 'such) (sums-in (such-fact-of t o)) '())))
-    ((not (size? o)) '())
+    ((not (size? o)) (said-by-type o))
     (else
       (let* ((l (second o)) (ms (if (eq? (car o) 'length) (structure (type-of l sc)) '(vector)))
              (size (->sum o)))
         (append (cond ((every? (lambda (m) (eq? m 'null)) ms) (both-ways size))
                       ((every? (lambda (m) (tagged? m 'pair)) ms) (one-more l))
                       (else (list size)))
+                (said-by-type l)
                 (if (and (eq? (car o) 'length) (tagged? l 'cdr)) (one-more (second l)) '()))))))

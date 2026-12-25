@@ -185,7 +185,7 @@
                                     (lambda (sc) (next (cdr bs) sc)) (map car (cdr bs)))))))))))
 (define (type-letrec* e sc want) (type-bindings (values-of (second e) sc) e sc want))
 (define (values-of bs sc)               ; as items; all of these names are known in each value
-  (let ((sc (fold (lambda (b sc) (with-name (car b) '(later . #f) sc)) sc bs)))
+  (let ((sc (fold (lambda (b sc) (with-name (car b) (cons 'later #f) sc)) sc bs)))
     (map (lambda (b) (value-item (car b) (second b) sc)) bs)))
 (define (type-bindings items e sc want)
   (type-items (append (type-line-items (cddr e)) items

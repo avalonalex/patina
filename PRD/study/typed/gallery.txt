@@ -524,3 +524,26 @@ in guards.scm
   (: use-both (-> (case-> (-> Integer String) (-> Real Integer)) Real Integer))
   (define (use-both f x) (+ 1 (f x))))
 (use-both (lambda (x) "a") 1)
+
+# one-value-is-not-one-name
+Two variables that have the same value are the same, also for the literal of a macro.
+in macros.scm
+- (if (not (and (variable-entry? a) (variable-entry? b))) (same-meaning? a b)
++ (if #t (same-meaning? a b)
+(define (f to from)
+  (define-syntax m (syntax-rules (to) ((_ to) 1) ((_ x) (car '()))))
+  (m from))
+(f 1 1)
+
+# so-for-another-number
+A question about a type that takes a number is the same question for the next number.
+in inside.scm
+- (any? (lambda (q) (and (third q) (same-pattern? q))) asked)
++ (any? same-pattern? asked)
+(define-type (Few (n : Integer)) (U Null (l : (Pairof Integer (Few (- n 1))) where (< 0 n))))
+(define-type (Fewer (n : Integer)) (U Null (l : (Pairof Integer (Fewer (- n 1))) where (< 1 n))))
+(: f (-> (Few 3) (Fewer 3)))
+(define (f l) l)
+(: g (-> (Fewer 3) Integer))
+(define (g l) (if (and (pair? l) (pair? (cdr l)) (pair? (cddr l))) (car 1) 0))
+(g (f '(1 2 3)))

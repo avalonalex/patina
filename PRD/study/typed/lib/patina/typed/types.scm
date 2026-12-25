@@ -87,10 +87,16 @@
 ;;; If it can be made in several ways, ways has the types of the fields for each.
 (define definitions '())
 (define (define-name! name . definition)
-  (set! definitions (cons (cons name definition) definitions)))
+  (set! unfolded '()) (set! definitions (cons (cons name definition) definitions)))
 (define (definition name) (cdr (assv name definitions)))
+(define unfolded '())                   ; the last answers of `unfold`, because it is often asked
 (define (unfold t)                      ; a (use name A ...), one step
-  (let ((d (definition (second t)))) (substitute (map cons (first d) (cddr t)) (second d))))
+  (cond ((assoc t unfolded) => cdr)
+        (else
+         (let* ((d (definition (second t)))
+                (new (substitute (map cons (first d) (cddr t)) (second d))))
+           (set! unfolded (cons (cons t new) (first-ones unfolded 12)))
+           new))))
 (define (bare t)                        ; if t is the name of a condition, that condition
   (let loop ((u t))
     (cond ((tagged? u 'such) u) ((and (tagged? u 'use) (not (list-type? u))) (loop (unfold u)))
@@ -159,8 +165,11 @@
 
 ;;; Unions.  Only what is plainly inside another member is left out.
 (define (join a b)
-  (if (and (several? a) (several? b)) (join* (fold add-values (parts a) (parts b)) join-types)
-      (join-types a b)))
+  (cond ((and (none? a) (not (tagged? b 'or))) b) ; the parts of `Any` are often joined
+        ((and (none? b) (not (tagged? a 'or))) a)
+        ((and (several? a) (several? b))
+         (union-of (fold add-values (parts a) (parts b))))
+        (else (join-types a b))))
 ;; Several values at once: (many A B) and (many C D) become (many (join A C) (join B D)), but for
 ;; one case.  Where a value of the one is #f and in the other cannot be, a test tells the two apart,
 ;; and both stay.
@@ -181,14 +190,19 @@
   (let ((u (find? (lambda (u) (and (= (length u) (length m)) (not (told-apart? m u)))) ms)))
     (if u (map (lambda (x) (if (eq? x u) (cons 'many (map join (cdr u) (cdr m))) x)) ms)
         (append ms (list m)))))
-(define (join-types a b)
-  (define (inside? t l) (any? (lambda (u) (plainly-inside? t u)) l))
-  (let loop ((ts (append (parts a) (parts b))) (out '()))
-    (cond ((null? ts) (if (and (pair? out) (null? (cdr out))) (car out) (cons 'or (reverse out))))
-          ((or (inside? (car ts) out) (inside? (car ts) (cdr ts))) (loop (cdr ts) out))
-          (else (loop (cdr ts) (cons (car ts) out))))))
-(define (join* ts . how)
-  (let ((join (if (pair? how) (car how) join))) (fold (lambda (t u) (join u t)) none ts)))
+(define (join-types a b) (union-of (append (parts a) (parts b))))
+(define (union-of ts)
+  (define (add t out)                   ; out: none of them is inside another one
+    (let ((out (if (any? (lambda (u) (plainly-inside? u t)) out)
+                   (filter (lambda (u) (not (plainly-inside? u t))) out)
+                   out)))
+      (if (any? (lambda (u) (plainly-inside? t u)) out) out (cons t out))))
+  (let ((ts (fold add '() ts)))
+    (if (and (pair? ts) (null? (cdr ts))) (car ts) (cons 'or (reverse ts)))))
+(define (join* ts)
+  (let ((ms (append-map parts ts)))
+    (if (any? (lambda (m) (tagged? m 'many)) ms) (fold (lambda (t u) (join u t)) none ts)
+        (union-of ms))))
 (define (parts t) (if (tagged? t 'or) (cdr t) (list t)))
 (define (plainly-inside? t u)
   (or (eq? u 'any) (equal? t u)
@@ -208,12 +222,17 @@
         (else #f))))
 (define (list-type? t) (and (tagged? t 'use) (eq? (second t) 'Listof)))
 (define (elements-of t)                 ; what the elements of a list of this type can be
-  (let elements ((t t) (path '()))      ; path: the names that we have looked into
+  (define limit counter)
+  (define (elements t path)             ; path: the names that we have looked into, for any numbers
+    (define key (numbers-in (list t)))
     (define (next m)
       (if (tagged? m 'pair)
-          (join (second m) (elements (third m) (if (tagged? t 'use) (cons t path) path))) none))
-    (cond ((list-type? t) (third t)) ((member t path) none) ((> (length path) 20) 'any)
-          (else (join* (map next (structure t)))))))
+          (join (second m)
+                (elements (third m) (if (tagged? t 'use) (cons (car key) path) path)))
+          none))
+    (cond ((list-type? t) (third t)) ((member (car key) path) none) ((> (length path) 20) 'any)
+          (else (join* (map next (structure (if (null? (cdr key)) t (caar (any-numbers t)))))))))
+  (or (close (elements t '()) limit) 'any))
 ;; Does found? say yes to a part of the type t?  Into each definition we go once: a type that
 ;; mentions itself with other arguments is another type at each step.
 (define (part? found? t)
@@ -250,8 +269,9 @@
                           (and (fn-test t)
                                (map (lambda (f) (substitute-in-fact s f)) (fn-test t)))))))
           ((such)
-           (list 'such (such-name t) (go (such-type t))
-                 (substitute-in-fact (without (list (such-name t)) s) (such-fact t))))
+           (let ((f (substitute-in-fact (without (list (such-name t)) s) (such-fact t))))
+             (cond ((equal? f no) none) ((equal? f yes) (go (such-type t)))
+                   (else (list 'such (such-name t) (go (such-type t)) f)))))
           ((or) (join* (map go (cdr t))))
           ((use rec own)
            (if (list-type? t) (list-of (go (third t)))
@@ -381,7 +401,10 @@
 (define (substitute-in-fact s f)
   (case (car f)
     ((is isnt) (list (car f) (substitute-in-object s (second f)) (substitute s (third f))))
-    ((ge zero) (list (car f) (->sum (substitute-in-object s (second f)))))
+    ((ge zero)
+     (let ((s (->sum (substitute-in-object s (second f)))))    ; with a number for each variable
+       (cond ((pair? (terms-of s)) (list (car f) s))           ; it is decided
+             (((if (eq? (car f) 'ge) >= =) (constant-of s) 0) yes) (else no))))
     ((holds fails)
      (cons (car f) (cons (second f) (map (lambda (o) (substitute-in-object s o)) (cddr f)))))
     (else (fold (lambda (g out) ((if (eq? (car f) 'and) conj disj) out (substitute-in-fact s g)))

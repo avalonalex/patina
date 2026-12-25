@@ -207,4 +207,20 @@
   (define (g x) (if (eqv? x 5) 1 0))
   (+ (f '(1 2 3)) (g 5))
   7)
+;;;; To know what a test means, one has to know a procedure whose type asks this test.  (The
+;;;; checker once went round in that ring for ever.)
+(strict "a ring of a test and a type"
+  (: even-half? (-> Natural Boolean))
+  (define (even-half? n) (= (half n) 0))
+  (: half (-> (n : Natural where (even-half? n)) Natural))
+  (define (half n) (if (= n 0) 0 (half (- n 2))))
+  1)
+(strict "a longer one"
+  (: ev? (-> Natural Boolean))
+  (define (ev? n) (if (= n 0) #t (od? (- n 1))))
+  (: od? (-> Natural Boolean))
+  (define (od? n) (if (= (half n) 0) #f (ev? (- n 1))))
+  (: half (-> (n : Natural where (ev? n)) Natural))
+  (define (half n) (if (= n 0) 0 (half (- n 2))))
+  1)
 (finish)

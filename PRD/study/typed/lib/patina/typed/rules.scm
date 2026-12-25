@@ -43,10 +43,9 @@
 (define (as-pair r e sc)
   (let ((t (type-now r sc)) (o (result-object r)))
     (cond ((fits? t '(pair any any)) (still r sc))
-          ((and (not (sum? o)) (fits? t any-list)
-                (prove (less (constant 0) (part-of 'length o)) sc))
-           (also (still r sc) (list 'isnt o 'null)))                           ; its length is not 0
-          (else (mismatch e r '(pair any any) sc)
+          (else (if (not (or (and (not (sum? o)) (fits? t any-list) (not-empty? o sc))
+                             (good? r '(pair any any) sc)))
+                    (mismatch e r '(pair any any) sc))
                 (also (still r sc) (list 'is o '(pair any any)))))))
 (define (never-changes e sc want)
   (wrong e (list "here a pair never changes, because what a test said about it must stay true:"

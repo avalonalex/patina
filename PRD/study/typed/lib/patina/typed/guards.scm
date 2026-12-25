@@ -72,6 +72,7 @@
 ;;; in? tells whether the value comes in or goes out.
 (define (guard-for t in?)
   (define open '())                     ; the guards of types that mention themselves
+  (define for-all-numbers '())          ; ((type . (type ids)) ...), see `numbered`
   (define (always v env) #t)
   (define (test p) (cons (lambda (v env) (p v)) #f))
   (define (refuse why) (error (words "typed: " (show t) " cannot pass the border, because " why)))
@@ -117,9 +118,7 @@
            (let ((a (go (third t))))
              (cons (lambda (v env) (and (list? v) (every? (lambda (v) ((car a) v env)) v)))
                    (and (cdr a) (lambda (v env who) (map (lambda (v) (pass a v env who)) v)))))
-           (once t (and (carries? t)
-                        (lambda (whole) (lambda (v env who) (pass (whole) v env who))))
-                 (lambda () (go (unfold t))))))
+           (numbered t)))
       ((rec)                   ; that its fields fit its type was seen to when it was made; but with
        (let ((is? (record-value (second t) (strip (record-test (second t))))))
          (if (or (null? (cddr t)) (member unknown (cddr t))) (test is?)
@@ -166,6 +165,21 @@
               (refuse (words "nobody can see that arguments go together: what "
                              (spelling a) " is")))))
      (fn-vars f)))
+  ;; A type that takes numbers can mention itself with other ones.  So there is one guard for all
+  ;; numbers, and it finds them in env.
+  (define (numbered t)
+    (let* ((p (numbers-in (list t))) (sums (map car (cdr p))) (old (assoc (car p) for-all-numbers))
+           (new (if old (cdr old) (any-numbers t)))
+           (ids (map cdr (cdr new))) (t (caar new)))
+      (if (not old) (set! for-all-numbers (cons (cons (car p) new) for-all-numbers)))
+      (let ((g (once t (and (carries? t)
+                            (lambda (whole) (lambda (v env who) (pass (whole) v env who))))
+                 (lambda () (go (unfold t)))))
+            (more (lambda (env)
+                    (append (map (lambda (id s) (cons id (value-at s env))) ids sums) env))))
+        (if (null? ids) g
+            (cons (lambda (v env) ((car g) v (more env)))
+                  (and (cdr g) (lambda (v env who) ((cdr g) v (more env) who))))))))
   (define (once t wrap make)            ; the guard of a type that can mention itself
     (let ((old (assoc t open)))
       (if (> (length open) 60) (refuse "it has too many different parts"))

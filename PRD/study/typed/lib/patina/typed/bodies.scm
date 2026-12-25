@@ -61,7 +61,7 @@
     (let ((xs (append-map names-of items)))
       (for-each (lambda (x) (once x '())) xs)
       (no-words xs (lambda (x) (list 'define x)))
-      (let ((later (fold (lambda (x sc) (with-name x '(later . #f) sc)) sc xs)))
+      (let ((later (fold (lambda (x sc) (with-name x (cons 'later #f) sc)) sc xs)))
         (map (lambda (i) (if (eq? (car i) 'value) (value-item (second i) (third i) later) i))
              items))))
   (let next ((forms forms) (sc sc) (out '()))

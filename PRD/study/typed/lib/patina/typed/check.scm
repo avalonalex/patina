@@ -110,12 +110,20 @@
   (or (never? r) (not sc) (sub (type-now r sc) t sc '() (result-object r)) (good-by-cases? r t sc)
       (and (made-as? r (plain t) sc) (sub (plain t) t sc '() (result-object r)))))
 ;; Nobody else knows the vector that an argument has just made.  So it can be made for what is
-;; wanted, also if it is an element of a new list.  And the vectors in a constant never change.
+;; wanted, also if it is an element of a new list.  And the vectors in a constant never change.  For
+;; type variables, what is wanted is a hint.
 (define (made-as? r t sc)
   (let ((e (source-of r)))
-    (and (or (vector? e) (and (pair? e) (or (holds-vectors? t) (eq? (strip (car e)) 'quote))))
+    (and (or (vector? e) (and (pair? e) (or (holds-vectors? t) (eq? (strip (car e)) 'quote)
+                                            (takes-hints? (car e) (cdr (result-source r))))))
          (let ((there (cdr (result-source r))))
            (attempt (lambda () (type-it e (both-scopes (scope-names there) sc there) t)))))))
+(define (takes-hints? f sc)
+  (let* ((b (and (identifier? f) (lookup f sc)))
+         (t (and b (eq? (car b) 'procedure)
+                 (if (tagged? (second b) 'rule) (third (second b)) (second b)))))
+    (any? (lambda (t) (and (tagged? t 'fn) (pair? (fn-vars t))))
+          (if (tagged? t 'both) (cdr t) (list t)))))
 (define (source-of r) (and (result-source r) (car (result-source r))))
 (define (holds-vectors? t) (part? (lambda (t) (tagged? t 'vec)) t))
 (define (good-by-cases? r t sc)

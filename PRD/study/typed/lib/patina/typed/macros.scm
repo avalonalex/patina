@@ -76,7 +76,14 @@
           new))))
 (define (literal? p x m sc)      ; does the name x mean here what the literal p means for the macro?
   (let ((a (lookup p (macro-scope m))) (b (lookup x sc)))
-    (cond ((and a b) (same-meaning? a b)) ((not (same-name? p x)) #f)
+    (cond ((and a b)
+           ;; that two variables have the same value does not make them one
+           (if (not (and (variable-entry? a) (variable-entry? b))) (same-meaning? a b)
+               (or (eq? a b)
+                   (and (same-name? p x)
+                        (wrong x
+                               "I cannot see whether this is the variable the macro looks for")))))
+          ((not (same-name? p x)) #f)
           ((or a (and b (memq (strip x) names-of-program)))
            (wrong x '("a macro looks for this name, which is defined only here or only there:"
                       "the systems do not agree whether it is the same then")))

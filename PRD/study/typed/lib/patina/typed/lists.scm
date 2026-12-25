@@ -20,3 +20,5 @@
 (define (find? p l) (and (pair? l) (if (p (car l)) (car l) (find? p (cdr l)))))
 (define (find-tail p l) (cond ((null? l) '()) ((p (car l)) l) (else (find-tail p (cdr l)))))
 (define (append-map f . ls) (apply append (apply map f ls)))
+(define (first-ones l n)
+  (if (or (= n 0) (null? l)) '() (cons (car l) (first-ones (cdr l) (- n 1)))))
