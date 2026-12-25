@@ -3033,8 +3033,8 @@ collection, so it collects.
 line per collection, for every heap in the process, under a header naming
 the columns: `heap` (the heap's number in the process), `number` (its
 collection count), `start_us` (since the process's first heap), `reason`
-(`bytes`, `stress`, `zeal`, `descriptors`, `posted`, `call`; `docs/GC_DESIGN.md`
-§6.2), `pause_us` and its phases `roots_us`, `mark_us`, `weak_us`,
+(`bytes`, `stress`, `zeal`, `descriptors`, `posted`, `call`, `idle`;
+`docs/GC_DESIGN.md` §6.2), `pause_us` and its phases `roots_us`, `mark_us`, `weak_us`,
 `sweep_us` (classification of the finalizable objects
 included) and `after_us` (the drain of the finalizers and the backend's
 work after it, #785; each rounded down, so their sum is
@@ -3054,6 +3054,16 @@ sites, and the process's `resident-bytes` and `cpu-us`.
 `crates/patina-repl/tests/gc_log.rs` pins the log and the keys on both
 backends, and `heap::gc::tests::deferral_windows_and_waits_report_their_guard`
 the sites.
+
+**The collection at a wait** (5e.6, #1057; `docs/GC_DESIGN.md` §6) comes only
+where standard input is a pipe or a terminal with nothing to read, or at a
+session's prompt, so `crates/patina-repl/tests/idle_collection.rs` and
+`terminal_session.rs` run the binary and write a read's input once the log
+shows an `idle` line. `PATINA_DETERMINISTIC=1` turns the reads' off, for a
+run whose collections must not depend on when its input arrives. The lanes
+need none: they give a program a file or nothing for its input, neither of
+which waits. The scripts that sort collections by reason count `idle` as
+`call`, not as paced.
 
 **The steady-state lane (#652).** `scripts/run_steady_state.py` runs the rows
 of `crates/patina-tests/bench_programs/gc/steady/`, each a program that repeats

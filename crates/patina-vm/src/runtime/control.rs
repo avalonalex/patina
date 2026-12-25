@@ -140,7 +140,7 @@ use patina_core::continuation::{WindStep, next_wind_step_by_id};
 use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{AssertNoGc, CollectKind, GC_CHECK, LinkIdx, LinkTable, ValueSlot};
+use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, ValueSlot};
 use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
 use std::rc::Rc;
@@ -2021,10 +2021,12 @@ pub(super) mod resume_step {
     /// The variant that collects ([`super::collect_stub`]), after the call
     /// variants.
     pub(in crate::runtime) const COLLECT: usize = INLINE_ARGS + 2;
+    /// The same, for a read's idle collection (5e.6, #1057).
+    pub(in crate::runtime) const IDLE: usize = COLLECT + 1;
     /// The variant that loads a library ([`super::load_stub`], #947).
-    pub(in crate::runtime) const LOAD: usize = COLLECT + 1;
-    /// One stub per argument count up to [`INLINE_ARGS`], one for more, one
-    /// that collects, and one that loads.
+    pub(in crate::runtime) const LOAD: usize = IDLE + 1;
+    /// One stub per argument count up to [`INLINE_ARGS`], one for more, two
+    /// that collect, and one that loads.
     pub(crate) const VARIANTS: usize = LOAD + 1;
     /// Window size of the stub frame, the same for every variant, so that a
     /// frame can change variant between calls.
@@ -2082,23 +2084,27 @@ fn resume_stub(state: &mut VmState, argc: usize) -> Result<CodeRef, VmError> {
 /// return pc and holds the primitive's state while the collection runs, so a
 /// primitive that collects and then tries again (#607) keeps its arguments
 /// rooted here; the value goes to the caller when the primitive is resumed
-/// and done.
+/// and done. A read that is about to wait has a variant of its own for its
+/// idle collection, and is called again from the arguments its frame holds
+/// (`patina_primitives::idle_step`; 5e.6, #1057).
 ///
 /// # State contract
 ///
 /// Returns loaded/cached stub code via runtime_stub. Changes only the code
 /// store/cache; no frame is pushed and no Scheme code runs.
-fn collect_stub(state: &mut VmState, kind: CollectKind) -> Result<CodeRef, VmError> {
-    // One kind, so one variant; a second kind gets a variant of its own.
-    let CollectKind::Major = kind;
+fn collect_stub(state: &mut VmState, at: AtCall) -> Result<CodeRef, VmError> {
+    let variant = match at {
+        AtCall::Asked(CollectKind::Major) => resume_step::COLLECT,
+        AtCall::Idle => resume_step::IDLE,
+    };
     runtime_stub(
         state,
-        |s| s.resume_codes[resume_step::COLLECT],
-        |s, id| s.resume_codes[resume_step::COLLECT] = Some(id),
+        move |s| s.resume_codes[variant],
+        move |s, id| s.resume_codes[variant] = Some(id),
         "collect-at-call",
         move || {
             vec![
-                Instruction::CollectAtCall { kind },
+                Instruction::CollectAtCall { at },
                 Instruction::ResumePrimitive,
                 Instruction::Return {
                     val: resume_step::RESULT,
@@ -2161,7 +2167,7 @@ pub(super) const LOAD_STUB_LOAD_PC: usize = LOAD_STUB_RETURN_PC - 1;
 fn stub_for(state: &mut VmState, work: &StubWork) -> Result<CodeRef, VmError> {
     match work {
         StubWork::Call { args, .. } => resume_stub(state, args.len()),
-        StubWork::Collect(kind) => collect_stub(state, *kind),
+        StubWork::Collect(at) => collect_stub(state, *at),
         StubWork::Load { .. } => load_stub(state),
     }
 }
@@ -2259,9 +2265,9 @@ pub(super) fn deliver_before_collecting(state: &mut VmState, exit_depth: Depth) 
         .clear_destination(ReturnFrame::Caller, return_reg, TaggedValue::UNSPECIFIED);
 }
 
-/// The registry index of `prim`, if it is a resumable primitive
-/// (`PrimitiveHandler::Resumable`).
-fn resumable_index(state: &VmState, prim: &Procedure) -> Option<usize> {
+/// The registry index of `prim`, if this machine may have to suspend its
+/// call (`PrimitiveRegistry::may_suspend`): a resumable primitive, or a read.
+fn suspendable_index(state: &VmState, prim: &Procedure) -> Option<usize> {
     let Procedure::Primitive {
         qualified_name,
         registry_index,
@@ -2269,7 +2275,7 @@ fn resumable_index(state: &VmState, prim: &Procedure) -> Option<usize> {
     } = prim;
     let registry = state.primitive_registry();
     let index = registry.resolve_index_cached(qualified_name, registry_index)?;
-    registry.is_resumable(index).then_some(index)
+    registry.may_suspend(index).then_some(index)
 }
 
 /// `%parameter-set!`'s registry index when `(func_val arg)` is setting a
@@ -2336,7 +2342,7 @@ enum StubWork {
         eval: Option<AssertNoGc>,
     },
     /// Collect at the call ([`collect_stub`], #639).
-    Collect(CollectKind),
+    Collect(AtCall),
     /// Load the library named `name`, a list of strings
     /// ([`patina_primitives::library_name_value`]), at the call
     /// ([`load_stub`], #947).
@@ -2372,8 +2378,8 @@ fn vm_step(
             },
             kept,
         }),
-        TaggedBuiltinStep::Collect { kind, state: kept } => VmStep::Suspend(Suspension {
-            work: StubWork::Collect(kind),
+        TaggedBuiltinStep::Collect { at, state: kept } => VmStep::Suspend(Suspension {
+            work: StubWork::Collect(at),
             kept,
         }),
         TaggedBuiltinStep::Eval {
@@ -4615,7 +4621,7 @@ pub(super) fn call_value_with_probe(
             return handle_control_primitive(state, ctrl, arg_vals, dst);
         }
         if let Some(prim) = primitive_procedure(state, func_val) {
-            if let Some(index) = resumable_index(state, &prim) {
+            if let Some(index) = suspendable_index(state, &prim) {
                 return start_resumable(state, index, arg_vals, dst);
             }
             let result = call_primitive_proc(state, &prim, arg_vals);
@@ -4785,7 +4791,7 @@ pub(super) fn tail_call_value_with_probe(
         // continuation, so this saves the two heap borrows
         // `try_invoke_continuation` spends before it can decline.
         if let Some(prim) = primitive_procedure(state, func_val) {
-            if let Some(index) = resumable_index(state, &prim) {
+            if let Some(index) = suspendable_index(state, &prim) {
                 return tail_start_resumable(state, index, arg_vals, exit_depth);
             }
             let result = call_primitive_proc(state, &prim, arg_vals)?;
@@ -5034,16 +5040,20 @@ pub(super) fn exec_call_primitive_direct(
 ) -> Result<Option<TaggedValue>, VmError> {
     let index = func_id.0 as usize;
     // A primitive that takes the context is called here, with no
-    // `ApplyContext` and no `Step` between: it can neither call back nor
-    // suspend (#706).
+    // `ApplyContext` and no `Step` between: it cannot call back (#706), and
+    // only a read about to wait asks for anything (`cx_call_failed`).
     if let Some(handler) = state.primitive_registry().cx_handler(index) {
         state
             .primitive_registry()
             .check_arity(index, arg_vals.len())
             .map_err(eval_to_vm_error)?;
-        let value = state.call_cx(handler, arg_vals).map_err(eval_to_vm_error)?;
-        state.execution.set_top(base, dst, value);
-        return Ok(None);
+        return match state.call_cx(handler, arg_vals) {
+            Ok(value) => {
+                state.execution.set_top(base, dst, value);
+                Ok(None)
+            }
+            Err(error) => cx_call_failed(state, base, dst, error),
+        };
     }
     let registry = Rc::clone(state.primitive_registry());
     let ctx = VmApplyContext {
@@ -5070,6 +5080,60 @@ pub(super) fn exec_call_primitive_direct(
         // frame, which returns the primitive's value to `dst` (#477, #478,
         // #639).
         VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, dst)?,
+    }
+    Ok(None)
+}
+
+/// The rest of [`exec_call_primitive_direct`] for a primitive that takes the
+/// context and answered `error`. A read's may say that an idle collection
+/// should come before its wait (5e.6, #1057): its call is suspended, and
+/// `collect_stub`'s frame runs one, then calls the read again. Any other is
+/// the call's error.
+///
+/// The two are told apart here, and the primitive and its arguments taken
+/// from the instruction again, so that a call that succeeds pays for neither:
+/// telling them apart where the call is made cost `fibfp` 0.8% of its
+/// instructions.
+///
+/// # State contract
+///
+/// Requires the calling frame on top, at the pc past the call, its registers
+/// as the call read them, and its dst valid. Allocates the argument list and
+/// pushes one frame returning to dst; calls no Scheme.
+#[cold]
+#[inline(never)]
+fn cx_call_failed(
+    state: &mut VmState,
+    base: usize,
+    dst: u16,
+    error: patina_primitives::EvalError,
+) -> Result<Option<TaggedValue>, VmError> {
+    let patina_primitives::EvalError::ContinuationEscape = error else {
+        return Err(eval_to_vm_error(error));
+    };
+    let (index, args) = {
+        let frame = state.execution.top_frame().expect("no active frame");
+        // The top frame's code, which its frame roots.
+        let code = state.code_ref(frame.desc)?;
+        match (frame.pc.checked_sub(1)).and_then(|pc| code.instructions.get(pc)) {
+            Some(
+                Instruction::CallPrimitive { func_id, args, .. }
+                | Instruction::CallPrimitiveDirect { func_id, args, .. },
+            ) => {
+                let args: Vec<_> = args.iter().map(|&r| state.reg_at(base, r)).collect();
+                (func_id.0 as usize, args)
+            }
+            other => unreachable!("a read is called by {other:?}"),
+        }
+    };
+    let ctx = VmApplyContext {
+        state: state as *mut VmState,
+    };
+    // The calling frame awaits the read's value, as below (#904).
+    state.execution.mark_awaiting();
+    match vm_step(state, patina_primitives::idle_step(&ctx, &args))? {
+        VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, dst)?,
+        VmStep::Done(_) => unreachable!("an idle step suspends"),
     }
     Ok(None)
 }
@@ -5117,7 +5181,8 @@ mod stub_map_tests {
             wind_jump_stub(&mut state),
             value_wind_stub(&mut state),
             value_cwv_stub(&mut state),
-            collect_stub(&mut state, CollectKind::Major),
+            collect_stub(&mut state, AtCall::Asked(CollectKind::Major)),
+            collect_stub(&mut state, AtCall::Idle),
             force_stub(&mut state),
             raise_step_stub(&mut state),
             invoke_step_stub(&mut state),

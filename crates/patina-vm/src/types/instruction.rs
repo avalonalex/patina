@@ -8,7 +8,7 @@
 
 use super::{CodeObjectId, ConstIdx, Reg};
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{CollectKind, LinkIdx};
+use patina_core::{AtCall, LinkIdx};
 
 /// What [`Instruction::MakeClosure`] names its lambda's code by (#942): the
 /// label the compiler gave that code, as pass 5 emits it, and from the load
@@ -628,7 +628,12 @@ pub enum Instruction {
     /// instruction whether or not a safe point comes between: since #700
     /// one rarely does, the VM polling at frame entries and transfer returns
     /// rather than before every instruction.
-    CollectAtCall { kind: CollectKind },
+    ///
+    /// Or the idle collection of a read of standard input that is about to
+    /// wait (`AtCall::Idle`; 5e.6, #1057), in a variant of `collect_stub`
+    /// for it. Where it cannot run it is not posted, and `ResumePrimitive`
+    /// then calls the read again, which waits.
+    CollectAtCall { at: AtCall },
 
     /// Load a library at a resumable primitive's call
     /// (`patina_primitives::BuiltinStep::LoadLibrary`, #947): the

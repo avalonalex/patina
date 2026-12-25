@@ -450,6 +450,20 @@ impl<'gc> Cx<'gc> {
         r.map(|o| o.map(|(a, b)| (self.brand(a), self.brand(b))))
     }
 
+    /// Whether the machine should run an idle collection before the wait the
+    /// calling primitive is about to begin (5e.6, #1057; `heap/idle.rs`), if
+    /// `waits` says that it is: asked last, and only where a collection could
+    /// run, so never beneath a `NoGcScope`.
+    ///
+    /// Told yes, the primitive answers `EvalError::ContinuationEscape`, having
+    /// changed nothing. The machine suspends its call, collects, and calls it
+    /// again on the same arguments; asked again there, this says no, whatever
+    /// the mode and whether or not the collection could run.
+    #[doc(hidden)]
+    pub fn idle_first(&self, waits: impl FnOnce() -> bool) -> bool {
+        self.heap().idle_first(waits)
+    }
+
     /// [`Heap::gc_threshold`](crate::Heap::gc_threshold) on this context's heap.
     #[inline]
     pub fn gc_threshold(&self) -> GcThreshold {

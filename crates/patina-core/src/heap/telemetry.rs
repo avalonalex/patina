@@ -42,6 +42,8 @@ pub enum CollectReason {
     /// descriptors (`Step::Collect`, #639), or a library read that did
     /// (`collect_for_loader`, #783).
     Call,
+    /// A program about to wait (5e.6, #1057; `heap/idle.rs`).
+    Idle,
 }
 
 impl CollectReason {
@@ -54,6 +56,7 @@ impl CollectReason {
             Self::Descriptors => "descriptors",
             Self::Posted => "posted",
             Self::Call => "call",
+            Self::Idle => "idle",
         }
     }
 }

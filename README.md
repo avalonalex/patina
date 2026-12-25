@@ -151,7 +151,11 @@ The architecture is designed to support future exploration:
   allocated where collection was deferred, and the process's resident size
   and CPU time (§6.2). The key set is diagnostic: a key may be added,
   renamed or removed between releases. `PATINA_GC_LOG=<path>` writes a CSV line per
-  collection, with its reason and phase times. Pauses are not yet bounded;
+  collection, with its reason and phase times. A heap over 64 MiB is
+  collected once before a program waits, at the session's prompt or in a read
+  of standard input that has nothing to read yet, so that a peak it dropped
+  goes back to the system; `PATINA_DETERMINISTIC=1` leaves the reads without
+  one. Pauses are not yet bounded;
   `PRD/GC_PRD.md` plans a mark-region collector with budgeted
   stop-the-world pauses.
 - Performance is that of a young interpreter: far beyond a naive

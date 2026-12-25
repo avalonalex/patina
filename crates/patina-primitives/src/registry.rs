@@ -1,7 +1,7 @@
 //! Primitive procedure registry for backend-agnostic primitives
 
 use crate::apply_context::ApplyContext;
-use patina_core::{CollectKind, Cx, Heap, Value};
+use patina_core::{AtCall, CollectKind, Cx, Heap, Value};
 use patina_runtime::environment::Environment;
 use patina_runtime::{Arity, EvalError, Library, TaggedValue};
 use std::cell::Cell;
@@ -344,7 +344,7 @@ impl BuiltinStep<'_> {
                 state: state.tagged(),
             },
             BuiltinStep::Collect { kind, state } => TaggedBuiltinStep::Collect {
-                kind,
+                at: AtCall::Asked(kind),
                 state: state.tagged(),
             },
             BuiltinStep::LoadLibrary { name, state } => TaggedBuiltinStep::LoadLibrary {
@@ -372,8 +372,12 @@ pub enum TaggedBuiltinStep {
         env: Rc<Environment>,
         state: TaggedValue,
     },
+    /// A [`Step::Collect`], or the idle collection a read of standard input
+    /// asks for before it waits (5e.6, #1057;
+    /// [`Cx::idle_first`](patina_core::Cx::idle_first)), which the registry
+    /// makes of the read's answer ([`idle_step`]) and no primitive writes.
     Collect {
-        kind: CollectKind,
+        at: AtCall,
         state: TaggedValue,
     },
     LoadLibrary {
@@ -396,7 +400,10 @@ impl From<TaggedStep> for TaggedBuiltinStep {
                 state,
             },
             TaggedStep::Eval { expr, env, state } => TaggedBuiltinStep::Eval { expr, env, state },
-            TaggedStep::Collect { kind, state } => TaggedBuiltinStep::Collect { kind, state },
+            TaggedStep::Collect { kind, state } => TaggedBuiltinStep::Collect {
+                at: AtCall::Asked(kind),
+                state,
+            },
         }
     }
 }
@@ -608,7 +615,7 @@ fn run_synchronously(
                 let result = ctx.eval_expr(expr, &env)?;
                 step = resume.with_result(ctx, state, result)?;
             }
-            TaggedBuiltinStep::Collect { kind: _, state } => {
+            TaggedBuiltinStep::Collect { at: _, state } => {
                 // No machine, so no roots to collect with: posted for the
                 // next safe point that may collect, as where a machine's
                 // collection is deferred (`Cx::defer_collection`), from the
@@ -695,6 +702,72 @@ fn start_builtin_in(
     builtin_step_cx(ctx, args, &mut |cx, args| {
         (builtin.start)(cx, ctx, args).map(BuiltinStep::tagged)
     })
+}
+
+/// Call a primitive that takes the context on `args`, for a caller with no
+/// machine to suspend its call: a read told that an idle collection should
+/// come first ([`Cx::idle_first`]) goes ahead without one.
+fn call_here(
+    ctx: &dyn ApplyContext,
+    handler: CxHandler,
+    args: &[TaggedValue],
+) -> Result<TaggedValue, EvalError> {
+    /// Apart, so that a call that succeeds does not pay for telling the
+    /// errors apart.
+    #[cold]
+    fn failed(
+        ctx: &dyn ApplyContext,
+        handler: CxHandler,
+        args: &[TaggedValue],
+        error: EvalError,
+    ) -> Result<TaggedValue, EvalError> {
+        match error {
+            EvalError::ContinuationEscape => ctx.call_cx(handler, args),
+            error => Err(error),
+        }
+    }
+    match ctx.call_cx(handler, args) {
+        Ok(value) => Ok(value),
+        Err(error) => failed(ctx, handler, args, error),
+    }
+}
+
+/// The step of a primitive that takes the context and answered
+/// `EvalError::ContinuationEscape`, as a read does that waits for an idle
+/// collection to run first ([`Cx::idle_first`]): that collection, and then
+/// the call again ([`PrimitiveRegistry::resume`]), whose arguments are the
+/// step's state, as a list.
+#[doc(hidden)]
+pub fn idle_step(
+    ctx: &dyn ApplyContext,
+    args: &[TaggedValue],
+) -> Result<TaggedBuiltinStep, EvalError> {
+    let state = ctx.step_cx(args, &mut |cx, args| {
+        let list = cx.list_from_iter(args.iter().copied());
+        Ok(TaggedStep::Done(list.tagged()))
+    })?;
+    match state {
+        TaggedStep::Done(state) => Ok(TaggedBuiltinStep::Collect {
+            at: AtCall::Idle,
+            state,
+        }),
+        _ => unreachable!("the closure answers its list"),
+    }
+}
+
+/// Call a primitive again on the arguments [`idle_step`] listed.
+fn call_again(
+    ctx: &dyn ApplyContext,
+    handler: CxHandler,
+    state: TaggedValue,
+) -> Result<TaggedBuiltinStep, EvalError> {
+    ctx.step_cx(&[state], &mut |cx, words| {
+        let args = cx
+            .list_to_vec(words[0])
+            .ok_or_else(|| EvalError::InternalError("a call lost its arguments".into()))?;
+        handler(cx, &args).map(|value| TaggedStep::Done(value.tagged()))
+    })
+    .map(Into::into)
 }
 
 /// Call a higher-order primitive on `args`, in a context the machine makes
@@ -785,7 +858,9 @@ pub trait HostPrimitives {
 }
 
 /// The helper class a primitive declares for the JIT (`PRD/GC_PRD.md`
-/// §11.5, decision 13): whether it may block. No machine reads it yet.
+/// §11.5, decision 13): whether it may block. The machines read it of a
+/// primitive that takes the context, whose call they may then have to
+/// suspend ([`PrimitiveRegistry::may_suspend`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrimClass {
     /// Never blocks. Its context can neither collect nor call Scheme, so a
@@ -1111,7 +1186,7 @@ impl PrimitiveRegistry {
         let primitive = self.entry(index)?;
         primitive.check_arity(args.len())?;
         match &primitive.handler {
-            PrimitiveHandler::Cx(h) => ctx.call_cx(*h, args),
+            PrimitiveHandler::Cx(h) => call_here(ctx, *h, args),
             PrimitiveHandler::HigherOrder(h) => call_higher_order(ctx, *h, args.to_vec()),
             #[expect(
                 clippy::disallowed_methods,
@@ -1146,7 +1221,7 @@ impl PrimitiveRegistry {
         let primitive = self.entry(index)?;
         primitive.check_arity(args.len())?;
         match &primitive.handler {
-            PrimitiveHandler::Cx(h) => ctx.call_cx(*h, &args),
+            PrimitiveHandler::Cx(h) => call_here(ctx, *h, &args),
             PrimitiveHandler::HigherOrder(h) => call_higher_order(ctx, *h, args),
             #[expect(
                 clippy::disallowed_methods,
@@ -1170,9 +1245,11 @@ impl PrimitiveRegistry {
 
     /// The handler of the primitive at `index`, if it takes the context —
     /// for a machine that calls it itself, with no [`ApplyContext`] and no
-    /// [`Step`] between, since it can neither call back nor suspend (#706).
-    /// `None` for any other kind, which [`Self::start`] dispatches. The
-    /// caller checks the arity first ([`Self::check_arity`]).
+    /// [`Step`] between, since it cannot call back (#706). `None` for any
+    /// other kind, which [`Self::start`] dispatches. The caller checks the
+    /// arity first ([`Self::check_arity`]), and makes [`idle_step`] of an
+    /// `EvalError::ContinuationEscape`, a read's that asks for an idle
+    /// collection (5e.6, #1057).
     #[inline]
     pub fn cx_handler(&self, index: usize) -> Option<CxHandler> {
         match self.entries.get(index)?.handler {
@@ -1192,7 +1269,7 @@ impl PrimitiveRegistry {
     /// [`Self::apply_by_index`]. A built-in that answers a [`BuiltinStep`]
     /// has none to hand out, since its halves run only through the registry
     /// ([`Self::start`], [`Self::resume_loaded`]): it answers `None`, and
-    /// [`Self::is_resumable`] says it is resumable.
+    /// [`Self::may_suspend`] says it is resumable.
     pub fn resumable(&self, index: usize) -> Option<(ResumableStart, ResumableResume)> {
         if self.builtin(index).is_some() {
             return None;
@@ -1203,14 +1280,20 @@ impl PrimitiveRegistry {
         }
     }
 
-    /// Whether the primitive at `index` is resumable, a host's or a
-    /// built-in's: what a machine's dispatch asks before it takes the
-    /// primitive's steps through [`Self::start`] (#947).
+    /// Whether the machine may have to suspend a call of the primitive at
+    /// `index`: a resumable one, a host's or a built-in's, or one that takes
+    /// the context and may block, a read, which can ask for an idle
+    /// collection first (5e.6, #1057). What a machine's dispatch asks before
+    /// it takes the primitive's steps through [`Self::start`] (#947).
     #[doc(hidden)]
-    pub fn is_resumable(&self, index: usize) -> bool {
+    pub fn may_suspend(&self, index: usize) -> bool {
         self.entries
             .get(index)
-            .is_some_and(|entry| matches!(entry.handler, PrimitiveHandler::Resumable { .. }))
+            .is_some_and(|entry| match entry.handler {
+                PrimitiveHandler::Resumable { .. } => true,
+                PrimitiveHandler::Cx(_) => entry.class() == PrimClass::Transfer,
+                PrimitiveHandler::HigherOrder(_) => false,
+            })
     }
 
     /// Apply the primitive at `index` as a machine that makes a resumable
@@ -1228,7 +1311,10 @@ impl PrimitiveRegistry {
         let primitive = self.entry(index)?;
         primitive.check_arity(args.len())?;
         match &primitive.handler {
-            PrimitiveHandler::Cx(h) => ctx.call_cx(*h, args).map(TaggedBuiltinStep::Done),
+            PrimitiveHandler::Cx(h) => match ctx.call_cx(*h, args) {
+                Err(EvalError::ContinuationEscape) => idle_step(ctx, args),
+                answer => answer.map(TaggedBuiltinStep::Done),
+            },
             PrimitiveHandler::HigherOrder(h) => {
                 call_higher_order(ctx, *h, args.to_vec()).map(TaggedBuiltinStep::Done)
             }
@@ -1240,7 +1326,8 @@ impl PrimitiveRegistry {
     }
 
     /// Resume the resumable primitive at `index` with the state its last
-    /// call kept and what that call returned.
+    /// call kept and what that call returned; or call one that takes the
+    /// context again, after the idle collection it asked for ([`idle_step`]).
     pub fn resume(
         &self,
         index: usize,
@@ -1253,6 +1340,7 @@ impl PrimitiveRegistry {
         }
         match &self.entry(index)?.handler {
             PrimitiveHandler::Resumable { resume, .. } => resume_in(ctx, *resume, state, result),
+            PrimitiveHandler::Cx(handler) => call_again(ctx, *handler, state),
             _ => Err(EvalError::InternalError(format!(
                 "primitive {index} is not resumable"
             ))),

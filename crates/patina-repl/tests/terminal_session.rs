@@ -82,8 +82,18 @@ fn start_session(
     backend: &[&str],
     controlling: bool,
 ) -> (Session, File, mpsc::Receiver<Vec<u8>>, Arc<Mutex<()>>) {
+    start_with(dir, backend, &[], controlling)
+}
+
+/// [`start_session`] with `env` set, or with a program among `args`.
+fn start_with(
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    controlling: bool,
+) -> (Session, File, mpsc::Receiver<Vec<u8>>, Arc<Mutex<()>>) {
     let (controller, terminal) = open_pty();
-    let mut command = common::patina_command(dir, backend, &[]);
+    let mut command = common::patina_command(dir, args, env);
     command
         .env("TERM", "xterm")
         .stdin(Stdio::from(terminal.try_clone().unwrap()))
@@ -324,5 +334,44 @@ fn ctrl_c_before_the_prompt_is_back_leaves_the_session_running() {
         keyboard.write_all(b"\x04").unwrap();
         let status = exit_status(&mut child).expect("the session ended its input");
         assert!(status.success(), "{backend:?}: {status}");
+    }
+}
+
+/// A program's read of a terminal waits for a line to be typed, as a session
+/// does at its prompt, and each has its idle collection first (5e.6, #1057):
+/// under a stress interval no run reaches, which collects at every wait and
+/// nowhere else.
+#[test]
+fn a_wait_at_a_terminal_collects_first() {
+    let program = "(import (scheme base) (scheme write)) (write (read-line)) (newline)";
+    for backend in BOTH_BACKENDS {
+        for (script, typed, answer) in [
+            (Some("read.scm"), "typed\n", "\"typed\""),
+            (None, "(* 6 7)\r", "42"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("read.scm"), program).unwrap();
+            let args: Vec<&str> = backend.iter().copied().chain(script).collect();
+            let env = [
+                ("PATINA_GC_STRESS", "1000000000"),
+                ("PATINA_GC_LOG", "gc.csv"),
+            ];
+            let (_child, mut keyboard, screen, _) = start_with(dir.path(), &args, &env, false);
+            let started = Instant::now();
+            loop {
+                let log = std::fs::read_to_string(dir.path().join("gc.csv")).unwrap_or_default();
+                if log.contains(",idle,") {
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "{args:?}: {log}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            keyboard.write_all(typed.as_bytes()).unwrap();
+            let text = screen_until(&screen, &mut Vec::new(), answer);
+            assert!(text.contains(answer), "{args:?}: {text}");
+        }
     }
 }

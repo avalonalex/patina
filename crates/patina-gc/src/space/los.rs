@@ -532,11 +532,15 @@ impl Spaces {
     /// Give the pool at most `most` blocks of the recycle cache, and no more
     /// than the last cycle left there unused, for the decommit to take: any
     /// free page serves as well as another, so it is the count that two
-    /// majors found free, and the highest runs that go.
-    pub(super) fn return_idle_blocks(&self, most: u32) {
+    /// majors found free, and the highest runs that go. With `after` 1, an
+    /// idle collection's, all that the cache holds (5e.6, #1057).
+    pub(super) fn return_idle_blocks(&self, most: u32, after: u8) {
         let mut returned = Vec::new();
         self.large.with(|large| {
-            let idle = std::mem::take(&mut large.idle) / PAGES_PER_BLOCK;
+            let mut idle = std::mem::take(&mut large.idle) / PAGES_PER_BLOCK;
+            if after < DECOMMIT_AFTER {
+                idle = large.free.pages() / PAGES_PER_BLOCK;
+            }
             let keep = (large.free.pages()).saturating_sub(idle.min(most) * PAGES_PER_BLOCK);
             large.free.trim(keep, |block| returned.push(block));
         });

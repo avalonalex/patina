@@ -271,6 +271,8 @@ fn was_interrupted(err: &ReadlineError) -> bool {
 /// Run a generic REPL loop using a shared rustyline editor.
 ///
 /// `prompt` — the prompt string (e.g. `"patina> "` or `"patina/vm> "`).
+/// `idle`   — called before each prompt, where the session starts to wait:
+///            the backend's `collect_idle`.
 /// `eval`   — called with each non-empty, non-comment line and the session's
 ///            folding mode, which evaluation updates; returns:
 ///            - `None` to print nothing (e.g. for `#<unspecified>`)
@@ -279,7 +281,12 @@ fn was_interrupted(err: &ReadlineError) -> bool {
 /// Returns whether the session ended cleanly: `true` after `(exit)`, `,exit`,
 /// `,quit` or the end of input, and `false` when input ended part-way through
 /// a form or the editor failed.
-pub fn run_repl_loop<F>(lines: &mut Lines, prompt: &str, mut eval: F) -> bool
+pub fn run_repl_loop<F>(
+    lines: &mut Lines,
+    prompt: &str,
+    idle: impl Fn() -> bool,
+    mut eval: F,
+) -> bool
 where
     F: FnMut(&str, &mut bool) -> Option<String>,
 {
@@ -289,6 +296,7 @@ where
     let clean = loop {
         let _ = std::io::stdout().flush();
         lines.begin_input(fold_case);
+        idle();
 
         match lines.readline(prompt) {
             Ok(line) => {
@@ -393,7 +401,8 @@ impl Repl {
         let interp = &self.interpreter;
         let counter = &mut self.expr_counter;
 
-        run_repl_loop(&mut self.lines, "patina> ", |line, fold_case| {
+        let idle = || interp.backend().collect_idle();
+        run_repl_loop(&mut self.lines, "patina> ", idle, |line, fold_case| {
             *counter += 1;
             let source_name = format!("<repl-{}>", counter);
             // Every form on the line, as the VM REPL does: reading only the

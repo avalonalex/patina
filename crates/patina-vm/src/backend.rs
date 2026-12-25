@@ -13,7 +13,7 @@
 use crate::compiler::compile_with_qq_resolving;
 use crate::error::VmError;
 use crate::runtime::vm_state::{
-    collect_for_loader, collect_if_pending, define_global, import_export,
+    collect_for_loader, collect_idle, collect_if_pending, define_global, import_export,
 };
 use crate::runtime::{VmState, execute};
 use patina_core::environment::Environment;
@@ -184,6 +184,17 @@ impl VmBackend {
     #[doc(hidden)]
     pub fn register_map_census(&self) -> crate::types::code_object::RegisterMapCensus {
         self.state.borrow().register_map_census()
+    }
+
+    /// Collect before a wait that begins outside any run, as a session's at
+    /// its prompt does, if an idle collection is due (5e.6, #1057;
+    /// `docs/GC_DESIGN.md` §6). Beneath a run it does nothing. Returns
+    /// whether a collection ran.
+    #[doc(hidden)]
+    pub fn collect_idle(&self) -> bool {
+        self.state
+            .try_borrow_mut()
+            .is_ok_and(|mut state| collect_idle(&mut state))
     }
 
     /// Create a new VM backend with a fresh environment and primitive registry.
@@ -1061,7 +1072,7 @@ impl VmBackend {
             Err(_) => {
                 patina_core::GcController::post_at_call(
                     &self.heap,
-                    patina_core::CollectKind::Major,
+                    patina_core::AtCall::Asked(patina_core::CollectKind::Major),
                 );
                 false
             }

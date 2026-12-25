@@ -691,7 +691,8 @@ fn run_repl_vm(opts: &CliOptions) {
         }
     };
 
-    let clean = run_repl_loop(&mut lines, "patina> ", |line, fold_case| {
+    let idle = || interp.backend().collect_idle();
+    let clean = run_repl_loop(&mut lines, "patina> ", idle, |line, fold_case| {
         // Special form: (vm-compile <expr>) -- compile and disassemble without executing.
         // Only finished input takes it: a session cut off part-way through one
         // is reported as the unfinished form it is.

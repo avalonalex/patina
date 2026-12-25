@@ -8,7 +8,7 @@
 //!
 //! Each takes the context (#706).
 
-use super::ports::{get_input_port, get_output_port};
+use super::ports::{before_reading, get_input_port, get_output_port};
 use patina_core::{Cx, Value};
 use patina_runtime::EvalError;
 use patina_runtime::Port;
@@ -50,6 +50,7 @@ pub(super) fn read_u8<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Valu
     }
 
     let port = get_binary_input_port(cx, args, 0)?;
+    before_reading(cx, &port)?;
     match port.read_u8() {
         Ok(Some(byte)) => Ok(Value::fixnum(byte as i64)),
         Ok(None) => Ok(Value::EOF),
@@ -67,6 +68,7 @@ pub(super) fn peek_u8<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Valu
     }
 
     let port = get_binary_input_port(cx, args, 0)?;
+    before_reading(cx, &port)?;
     match port.peek_u8() {
         Ok(Some(byte)) => Ok(Value::fixnum(byte as i64)),
         Ok(None) => Ok(Value::EOF),
@@ -156,6 +158,9 @@ pub(super) fn read_bytevector<'gc>(
     };
 
     let port = get_binary_input_port(cx, args, 1)?;
+    if k != 0 {
+        before_reading(cx, &port)?;
+    }
     match port.read_bytevector(k) {
         Ok(Some(bytes)) => Ok(cx.alloc_bytevector(bytes)),
         Ok(None) => Ok(Value::EOF),
@@ -207,6 +212,9 @@ pub(super) fn read_bytevector_bang<'gc>(
 
     // Read into a temporary buffer, then copy into the bytevector
     let capacity = end - start;
+    if capacity != 0 {
+        before_reading(cx, &port)?;
+    }
     let mut temp_buf = vec![0u8; capacity];
     match port.read_bytevector_into(&mut temp_buf, 0, capacity) {
         Ok(Some(n)) => {

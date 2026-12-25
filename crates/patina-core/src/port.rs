@@ -170,13 +170,16 @@ struct InputState {
 
 /// A port's [`InputState`]: in the port, or shared where something else reads
 /// the same input, as every standard input port does ([`Port::stdin`]) and a
-/// file input port's [`WholeCharReader`]. A program can make string ports by
+/// file input port's [`WholeCharReader`]. Standard input's is a case of its
+/// own, so that a read asks one word whether it may wait
+/// ([`Port::may_wait`]). A program can make string ports by
 /// the hundred thousand between two collections, and a collection drops the
 /// dead ones inside its pause, so theirs is no allocation of its own (#1250).
 #[derive(Debug)]
 enum InputCells {
     Own(InputState),
     Shared(Rc<InputState>),
+    Stdin(Rc<InputState>),
 }
 
 impl std::ops::Deref for InputCells {
@@ -186,7 +189,7 @@ impl std::ops::Deref for InputCells {
     fn deref(&self) -> &InputState {
         match self {
             InputCells::Own(state) => state,
-            InputCells::Shared(state) => state,
+            InputCells::Shared(state) | InputCells::Stdin(state) => state,
         }
     }
 }
@@ -201,7 +204,19 @@ thread_local! {
 
     /// Raw lookahead shared by all stdin ports. Keep the consumed offset too,
     /// so reading a long buffered line byte by byte does not copy its tail.
-    static STDIN_CARRY: RefCell<(Vec<u8>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+    static STDIN_CARRY: RefCell<StdinCarry> = const {
+        RefCell::new(StdinCarry { bytes: Vec::new(), position: 0, buffered: 0 })
+    };
+}
+
+/// `STDIN_CARRY`'s contents.
+#[derive(Default)]
+struct StdinCarry {
+    bytes: Vec<u8>,
+    /// Bytes of `bytes` already consumed.
+    position: usize,
+    /// What Rust's own buffer of standard input holds ([`StdinSource`]).
+    buffered: usize,
 }
 
 /// The number the next file port takes as it opens ([`FilePortData::opened`]).
@@ -532,21 +547,82 @@ impl<R: BufRead> BufRead for WholeCharReader<R> {
     }
 }
 
+/// Rust's standard input, with a count of the bytes its buffer holds, which
+/// Rust does not tell: a read that finds some there waits for nothing
+/// ([`Port::would_wait`]).
+pub struct StdinSource<'a> {
+    lock: io::StdinLock<'a>,
+    buffered: usize,
+}
+
+impl Read for StdinSource<'_> {
+    /// Always through the buffer, so that the count holds: a request larger
+    /// than the buffer would go around it.
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let bytes = self.fill_buf()?;
+        let n = bytes.len().min(out.len());
+        out[..n].copy_from_slice(&bytes[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for StdinSource<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        let bytes = self.lock.fill_buf()?;
+        self.buffered = bytes.len();
+        Ok(bytes)
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.lock.consume(amt);
+        self.buffered = self.buffered.saturating_sub(amt);
+    }
+}
+
 /// Borrow Rust's existing stdin buffer rather than adding a second buffer
 /// that could hide future REPL input. Only our lookahead survives the lock.
-fn with_stdin_reader<T>(f: impl FnOnce(&mut WholeCharReader<io::StdinLock<'_>>) -> T) -> T {
+fn with_stdin_reader<T>(f: impl FnOnce(&mut WholeCharReader<StdinSource<'_>>) -> T) -> T {
     STDIN_CARRY.with(|carry| {
-        let (bytes, position) = std::mem::take(&mut *carry.borrow_mut());
+        let StdinCarry {
+            bytes,
+            position,
+            buffered,
+        } = std::mem::take(&mut *carry.borrow_mut());
         let mut reader = WholeCharReader {
-            inner: io::stdin().lock(),
+            inner: StdinSource {
+                lock: io::stdin().lock(),
+                buffered,
+            },
             carry: bytes,
             carry_pos: position,
             input: STDIN_INPUT.with(Rc::clone),
         };
         let result = f(&mut reader);
-        *carry.borrow_mut() = (reader.carry, reader.carry_pos);
+        *carry.borrow_mut() = StdinCarry {
+            bytes: reader.carry,
+            position: reader.carry_pos,
+            buffered: reader.inner.buffered,
+        };
         result
     })
+}
+
+/// Whether standard input has nothing to read now, neither bytes nor its
+/// end. A regular file always has one or the other, and what cannot be asked
+/// counts as ready.
+fn stdin_is_empty() -> bool {
+    let mut stdin = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one `pollfd`, this frame's, which the call writes `revents`
+    // of; with a timeout of 0 it returns at once, and it reads no byte.
+    unsafe { libc::poll(&raw mut stdin, 1, 0) == 0 }
 }
 
 /// Fill `target` from `reader`, stopping short only where the source ends.
@@ -708,8 +784,49 @@ impl Port {
             supports_binary: true,
             direction: PortDirection::Input,
             data: RefCell::new(PortData::Stdio(StdioKind::Stdin)),
-            input: InputCells::Shared(STDIN_INPUT.with(Rc::clone)),
+            input: InputCells::Stdin(STDIN_INPUT.with(Rc::clone)),
         })
+    }
+
+    /// Whether a read may wait for input to arrive, as one of standard input
+    /// may. A pipe or a terminal opened by name counts as a file, which
+    /// never does: the file system answers a reader, and no descriptor to
+    /// ask.
+    #[inline]
+    pub fn may_wait(&self) -> bool {
+        matches!(self.input, InputCells::Stdin(_))
+    }
+
+    /// Whether a read would wait now: standard input that is open, with
+    /// nothing read ahead of the program and nothing arrived, its end
+    /// included.
+    pub fn would_wait(&self) -> bool {
+        self.may_wait()
+            && matches!(*self.data.borrow(), PortData::Stdio(StdioKind::Stdin))
+            && self.input.unread.borrow().is_empty()
+            && STDIN_CARRY.with(|carry| {
+                let carry = carry.borrow();
+                carry.position == carry.bytes.len() && carry.buffered == 0
+            })
+            && stdin_is_empty()
+    }
+
+    /// [`Port::would_wait`] of a read of a datum, which passes over the
+    /// whitespace before it, as the end of the last datum's line: what has
+    /// been read ahead of that goes first. It takes nothing from the system,
+    /// which might be the end of a terminal's input, told only once.
+    pub fn would_wait_for_datum(&self) -> bool {
+        if self.may_wait() && matches!(*self.data.borrow(), PortData::Stdio(StdioKind::Stdin)) {
+            self.with_stdin_reader(|reader| {
+                while !reader.carried().is_empty() || reader.inner.buffered != 0 {
+                    match reader.fill_buf() {
+                        Ok([b' ' | b'\t' | b'\n' | b'\r', ..]) => reader.consume(1),
+                        _ => break,
+                    }
+                }
+            });
+        }
+        self.would_wait()
     }
 
     /// The consumed position, unaffected by lookahead or peeking.
@@ -762,7 +879,7 @@ impl Port {
     /// safe and keeps datum, character and byte reads at one position (#412).
     pub fn with_stdin_reader<T>(
         &self,
-        f: impl FnOnce(&mut WholeCharReader<io::StdinLock<'_>>) -> T,
+        f: impl FnOnce(&mut WholeCharReader<StdinSource<'_>>) -> T,
     ) -> T {
         with_stdin_reader(|reader| {
             // Taking even an empty buffer changes its version: a datum read
@@ -781,12 +898,12 @@ impl Port {
         if matches!(*self.data.borrow(), PortData::Stdio(StdioKind::Stdin)) {
             STDIN_CARRY.with(|carry| -> io::Result<()> {
                 let mut carry = carry.borrow_mut();
-                let text = std::str::from_utf8(&carry.0[carry.1..])
+                let text = std::str::from_utf8(&carry.bytes[carry.position..])
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 if !text.is_empty() {
                     self.input.unread.borrow_mut().push_str(text);
-                    carry.0.clear();
-                    carry.1 = 0;
+                    carry.bytes.clear();
+                    carry.position = 0;
                 }
                 Ok(())
             })?;
@@ -2007,7 +2124,7 @@ mod tests {
             assert!(matches!(port.input, InputCells::Own(_)), "{port}");
         }
         let shared = |port: &Port| match &port.input {
-            InputCells::Shared(state) => Rc::as_ptr(state),
+            InputCells::Shared(state) | InputCells::Stdin(state) => Rc::as_ptr(state),
             InputCells::Own(_) => panic!("{port} keeps the state of an input something else reads"),
         };
         for file in [

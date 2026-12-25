@@ -163,7 +163,7 @@ fn every_step_result_field_is_traced() {
             exception_handlers: apply_stacks.exception_handlers,
         },
         StepResult::CollectAtCall {
-            kind: patina_core::CollectKind::Major,
+            at: patina_core::AtCall::Asked(patina_core::CollectKind::Major),
             cont: ContValue::ResumePrimitive {
                 index: 0,
                 state: collect_cont,

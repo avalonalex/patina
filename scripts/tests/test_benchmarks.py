@@ -177,7 +177,7 @@ print({'empty': '', 'nan': 'BENCH_OK nan', 'zero': 'BENCH_OK 0', 'negative': 'BE
     def fake_checkout(self, root, answer='42', feature='yes'):
         """A checkout at root: a workspace manifest, a lib/, and a release
         binary at target/release/patina that writes a GC log (two paced
-        collections, then the epilogue's two forced ones) and the epilogue's
+        collections and an idle one, then the epilogue's two forced ones) and the epilogue's
         final readings. The binary logs the checkout it was made in, where it
         ran from, whether a lib/ sat at that root, and its program's first
         line. A feature check it answers with `feature` ('fail': it exits 3),
@@ -199,7 +199,7 @@ with pathlib.Path(os.environ['FAKE_ROOT'], 'gc-calls.jsonl').open('a') as log:
 assert '(gc-stats)' in pathlib.Path(sys.argv[-1]).read_text()
 pathlib.Path(os.environ['PATINA_GC_LOG']).write_text(
     'heap,number,start_us,reason,pause_us,mark_us\\n1,1,1000,bytes,300,200\\n1,2,50000,bytes,700,600\\n'
-    '1,3,90000,call,5000,4000\\n1,4,96000,call,4500,4000\\n')
+    '1,3,60000,idle,200,100\\n1,4,90000,call,5000,4000\\n1,5,96000,call,4500,4000\\n')
 print({answer!r})
 print('GC_FINAL live-bytes=1000 committed-bytes=4096 external-bytes=0 resident-bytes=#f '
       'wait-max-bytes=0 wait-site=#f deferral-max-bytes=854658 deferral-site=crates/x.rs:212:25')
@@ -283,9 +283,11 @@ sys.exit(status)
         report = json.loads(self.reports()[0].read_text())
         self.assertEqual(list(report['skipped']), ['deriv'])
         [row] = report['measurements']
-        # The epilogue's forced pair is not counted.
+        # The epilogue's forced pair is not counted, and the collection
+        # before a wait is, though not as a paced one.
         self.assertEqual((row['branch_collections'], row['branch_pause_max_us'], row['branch_mark_mean_us'],
-                          row['branch_forced_pause_us']), (2, 700, 400, 5000))
+                          row['branch_forced_pause_us']), (3, 700, 300, 5000))
+        self.assertEqual(row['branch_paced'], 2)
         # time -l counts instructions on macOS; on Linux the fake perf
         # cannot count, so the mode records none.
         self.assertEqual(row['branch_instructions'], 11805187762 if sys.platform == 'darwin' else None)

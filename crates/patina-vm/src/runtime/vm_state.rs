@@ -38,8 +38,8 @@ use patina_core::heap::SharedHeap;
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{
-    AssertNoGc, AssertNoGcCount, Carrier, CollectKind, GC_CHECK, GcController, GcDeferGuard,
-    GcDriver, GcMode, LinkIdx, LinkTable, LiteralPool, NamespaceView, Trace,
+    AssertNoGc, AssertNoGcCount, AtCall, Carrier, CollectKind, GC_CHECK, GcController,
+    GcDeferGuard, GcDriver, GcMode, LinkIdx, LinkTable, LiteralPool, NamespaceView, Trace,
 };
 use patina_primitives::PrimitiveRegistry;
 use patina_runtime::HasDiagnostic;
@@ -1761,7 +1761,7 @@ pub(super) fn vm_load_library(
             None => {
                 let parsed = parse();
                 if let Err(LibraryError::OutOfDescriptors(_)) = &parsed {
-                    GcController::post_at_call(&heap, CollectKind::Major);
+                    GcController::post_at_call(&heap, AtCall::Asked(CollectKind::Major));
                 }
                 parsed
             }
@@ -1794,7 +1794,7 @@ fn collect_for_lent_loader(state: &mut VmState, lent: &mut LentDriver) -> bool {
     let collected = GcController::collect_at_call(
         &state.gc,
         lent.driver_mut(),
-        CollectKind::Major,
+        AtCall::Asked(CollectKind::Major),
         |collect| collect(&[&*state]),
     );
     if collected {
@@ -2884,11 +2884,28 @@ pub(crate) fn collect_if_pending(state: &mut VmState) {
 /// (`deferred-collections`). Returns whether a collection ran.
 pub(crate) fn collect_for_loader(state: &mut VmState) -> bool {
     let Some(mut driver) = GcDriver::acquire(&state.heap) else {
-        GcController::post_at_call(&state.heap, CollectKind::Major);
+        GcController::post_at_call(&state.heap, AtCall::Asked(CollectKind::Major));
+        return false;
+    };
+    let at = AtCall::Asked(CollectKind::Major);
+    let collected =
+        GcController::collect_at_call(&state.gc, &mut driver, at, |collect| collect(&[&*state]));
+    if collected {
+        state.after_collection();
+    }
+    collected
+}
+
+/// The idle collection of a wait that begins outside any run, the REPL's at
+/// its prompt (5e.6, #1057): run if one is due (`heap/idle.rs`), with the
+/// carrier's driver. A run in progress holds the driver, and nothing
+/// collects or is posted then. Returns whether a collection ran.
+pub(crate) fn collect_idle(state: &mut VmState) -> bool {
+    let Some(mut driver) = GcDriver::acquire(&state.heap) else {
         return false;
     };
     let collected =
-        GcController::collect_at_call(&state.gc, &mut driver, CollectKind::Major, |collect| {
+        GcController::collect_at_call(&state.gc, &mut driver, AtCall::Idle, |collect| {
             collect(&[&*state])
         });
     if collected {
@@ -2917,15 +2934,18 @@ pub(crate) fn collect_for_loader(state: &mut VmState) -> bool {
 /// `LoadLibraryAtCall` at a pc whose map keeps every register, and every
 /// frame beneath that at a call's return pc, so the walk clears only what
 /// no frame reads again.
-fn collect_at_call(state: &mut VmState, kind: CollectKind) -> bool {
+///
+/// Or the idle collection of a read that is about to wait (5e.6, #1057),
+/// which is not posted where it cannot run.
+fn collect_at_call(state: &mut VmState, at: AtCall) -> bool {
     let Some(mut driver) = state.driver.take() else {
-        GcController::post_at_call(&state.heap, kind);
+        GcController::post_at_call(&state.heap, at);
         return false;
     };
     // As at a safe point: the registered registry makes the collection wait
     // while a load holds it, which posts it (#682).
     let collected =
-        GcController::collect_at_call(&state.gc, &mut driver, kind, |collect| collect(&[&*state]));
+        GcController::collect_at_call(&state.gc, &mut driver, at, |collect| collect(&[&*state]));
     state.driver = Some(driver);
     if collected {
         state.after_collection();
@@ -3483,11 +3503,11 @@ fn dispatch_one_instruction(
             super::control::resume_primitive(state, base)?;
         }
 
-        Instruction::CollectAtCall { kind } => {
+        Instruction::CollectAtCall { at } => {
             // A resumable primitive asked for a collection at its call; see
             // [`Instruction::CollectAtCall`]. Deliver first, then collect.
             deliver_before_collecting(state, exit_depth);
-            let collected = collect_at_call(state, kind);
+            let collected = collect_at_call(state, at);
             state
                 .execution
                 .set_top(base, resume_step::RESULT, TaggedValue::boolean(collected));

@@ -286,7 +286,7 @@ def parse_log(path):
     marks = [r[3] for r in rows]
     return {
         'collections': len(rows),
-        'paced': sum(1 for r in rows if r[2] not in ('call', 'posted')),
+        'paced': sum(1 for r in rows if r[2] not in ('call', 'posted', 'idle')),
         'pause_max_us': max(pauses, default=0),
         'pause_total_us': sum(pauses),
         'mark_max_us': max(marks, default=0),
