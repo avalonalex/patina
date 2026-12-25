@@ -46,10 +46,12 @@
 //! the empty set alone charges nothing, so a heap whose identifiers carry
 //! no scopes, or whose last collection freed every set, has no charge.
 //!
-//! A plain field of `Heap`, read and written under the heap's borrow beside
-//! `intern_table` (decision 18 on #782). No code outside `patina-core` names
-//! an id, so every access already holds that borrow, and
-//! `Heap::get_identifier_data` lends a set out of the table.
+//! Behind a [`HeapTable`](super::table::HeapTable) since 5e.2 (#1057), as
+//! every table an allocation reaches is; a plain field under the heap's
+//! borrow until then (decision 18 on #782), which lent a set out. Nothing
+//! leaves an access now but a clone: the walks that only look at a set do so
+//! inside one (`Heap::with_identifier_data`). No code outside `patina-core`
+//! names an id.
 //!
 //! [`MarkBits`]: super::gc::MarkBits
 
@@ -367,20 +369,20 @@ mod tests {
 
     #[test]
     fn an_identifier_reads_back_the_set_it_was_given() {
-        let mut heap = crate::heap::Heap::new();
+        let heap = crate::heap::Heap::new();
         let spilled = set(&[9, 8, 7, 6]);
         let first = heap.alloc_identifier("a".into(), spilled.clone());
         let second = heap.alloc_identifier("b".into(), spilled.clone());
         let written = heap.alloc_source_identifier("c".into());
         let (name, scopes) = heap.get_identifier_data(first).unwrap();
-        assert_eq!((name, scopes), ("a", &spilled));
+        assert_eq!((name, &scopes), ("a", &spilled));
         assert_eq!(
             heap.get_identifier_data_any(second),
             Some(("b".into(), spilled))
         );
         assert!(heap.get_identifier_data(written).unwrap().1.is_empty());
         // The two identifiers share one entry; the written one takes id 0.
-        assert_eq!(heap.scope_sets.len(), 1);
+        assert_eq!(heap.scope_sets.with(|table| table.len()), 1);
     }
 
     /// `carries` answers whether any held set contains the scope: one of two
@@ -392,7 +394,7 @@ mod tests {
     fn carries_reads_every_held_set_and_no_freed_one() {
         let mut heap = crate::heap::Heap::new();
         assert!(
-            !heap.scope_sets.carries(ScopeId(951)),
+            !heap.scope_sets.with(|table| table.carries(ScopeId(951))),
             "the empty set alone"
         );
         let low = heap.alloc_identifier("low".into(), set(&[951]));
@@ -400,18 +402,24 @@ mod tests {
         let high = heap.alloc_identifier("high".into(), set(&[956, 957]));
         let last = heap.alloc_identifier("last".into(), set(&[958]));
         for scope in [951, 952, 955, 956, 958] {
-            assert!(heap.scope_sets.carries(ScopeId(scope)), "S{scope}");
+            assert!(
+                heap.scope_sets.with(|table| table.carries(ScopeId(scope))),
+                "S{scope}"
+            );
         }
-        assert!(!heap.scope_sets.carries(ScopeId(959)));
+        assert!(!heap.scope_sets.with(|table| table.carries(ScopeId(959))));
         crate::heap::trace_sentinels::collect_from(&mut heap, &[low, high]);
         crate::heap::sentinels::assert_freed(&heap, dead, "the middle identifier");
         crate::heap::sentinels::assert_freed(&heap, last, "the last identifier");
         for scope in [951, 956, 957] {
-            assert!(heap.scope_sets.carries(ScopeId(scope)), "S{scope}");
+            assert!(
+                heap.scope_sets.with(|table| table.carries(ScopeId(scope))),
+                "S{scope}"
+            );
         }
         for scope in [952, 953, 954, 955, 958] {
             assert!(
-                !heap.scope_sets.carries(ScopeId(scope)),
+                !heap.scope_sets.with(|table| table.carries(ScopeId(scope))),
                 "S{scope} was freed"
             );
         }
@@ -429,16 +437,16 @@ mod tests {
         assert_eq!(heap.external_bytes(), 0, "the empty set is charged nothing");
         let spilled = set(&[1, 2, 3, 4]);
         let identifier = heap.alloc_identifier("x".into(), spilled.clone());
-        let charged = heap.scope_sets.charged();
+        let charged = heap.scope_sets.with(|table| table.charged());
         assert!(charged >= 2 * spilled.heap_bytes(), "{charged}");
         assert_eq!(heap.external_bytes(), charged);
         crate::heap::trace_sentinels::collect_from(&mut heap, &[identifier, bare]);
-        assert_eq!(heap.scope_sets.charged(), charged);
+        assert_eq!(heap.scope_sets.with(|table| table.charged()), charged);
         assert_eq!(heap.external_bytes(), charged);
         assert!(heap.live_bytes() > charged);
         crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
-        assert_eq!(heap.scope_sets.len(), 0);
-        assert_eq!(heap.scope_sets.charged(), 0);
+        assert_eq!(heap.scope_sets.with(|table| table.len()), 0);
+        assert_eq!(heap.scope_sets.with(|table| table.charged()), 0);
         assert_eq!(heap.external_bytes(), 0);
     }
 }

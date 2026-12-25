@@ -258,7 +258,7 @@ impl VmBackend {
         // covers every shape that reaches a `cond-expand` — a program, `eval`,
         // a library body, a `.sld` declaration, a quasiquote — because a
         // missed one does not error, it silently takes the `else` branch.
-        heap.borrow_mut().add_feature("patina-vm");
+        heap.borrow().add_feature("patina-vm");
         // The interpreter's file system, on its instance too (#704), for the
         // code that reaches it through a `Cx`.
         heap.borrow().instance().set_fs(fs.clone());
@@ -1106,9 +1106,14 @@ fn import_error(error: LibraryError) -> VmBackendError {
 /// (`patina_core::heap::teardown`, #604). The file ports are written out
 /// once the heap's borrow is released (#785). A heap someone still holds a
 /// borrow of is left as it is, leaking rather than freeing what the borrow
-/// may read.
+/// may read, and so is one a [`NoGcScope`](patina_core::NoGcScope) is open
+/// over.
+///
+/// The driver goes back first: the machine still has it where a panic
+/// unwound a run and the host caught it.
 impl Drop for VmBackend {
     fn drop(&mut self) {
+        self.state.get_mut().give_back_driver();
         patina_core::heap::teardown(&self.heap);
     }
 }
@@ -1132,7 +1137,7 @@ impl patina_primitives::HostPrimitives for VmBackend {
         let procedure = patina_core::Procedure::primitive(name, arity, qualified, Some(index));
         // The library's namespace roots it from the export on, and nothing
         // collects before.
-        let value = self.heap.borrow_mut().alloc_procedure(procedure);
+        let value = self.heap.borrow().alloc_procedure(procedure);
         self.library_registry
             .borrow_mut()
             .export_from_host_library(library, name, value, &self.heap);

@@ -62,7 +62,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_ephemeron(&mut self, key: TaggedValue, datum: TaggedValue) -> TaggedValue {
+    pub fn alloc_ephemeron(&self, key: TaggedValue, datum: TaggedValue) -> TaggedValue {
         super::check_storable(key, "ephemeron");
         super::check_storable(datum, "ephemeron");
         let words = [EPHEMERON, key.raw(), datum.raw(), AT_REST];

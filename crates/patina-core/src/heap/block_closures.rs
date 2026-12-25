@@ -37,7 +37,7 @@
 //! pairs, kept by a major (the marker's count by kind) and made since.
 
 use super::block_code::{ClosureCounts, META};
-use super::block_pairs::collector_out;
+use super::block_objects::Lane;
 use super::layouts::Closure;
 use super::{GC_CHECK, Heap, check_storable};
 use crate::census::Site;
@@ -106,11 +106,7 @@ impl Heap {
     ///
     /// Where `code` is not a live descriptor of this heap, or its count is
     /// not `free_vars.len()`; while a collection has the collector out.
-    pub fn alloc_vm_closure(
-        &mut self,
-        code: TaggedValue,
-        free_vars: &[TaggedValue],
-    ) -> TaggedValue {
+    pub fn alloc_vm_closure(&self, code: TaggedValue, free_vars: &[TaggedValue]) -> TaggedValue {
         let counts = self
             .closure_counts(code)
             .unwrap_or_else(|| panic!("a closure of {code:?}, which is no live descriptor"));
@@ -134,7 +130,7 @@ impl Heap {
     /// the collector out.
     #[inline]
     pub unsafe fn alloc_vm_closure_unchecked(
-        &mut self,
+        &self,
         code: TaggedValue,
         nfree: usize,
         free_var: impl FnMut(usize) -> TaggedValue,
@@ -148,7 +144,7 @@ impl Heap {
     /// `counts`, and the `nfree` free variables `free_var` answers.
     #[inline(always)]
     fn alloc_closure_with(
-        &mut self,
+        &self,
         code: TaggedValue,
         counts: ClosureCounts,
         nfree: usize,
@@ -175,16 +171,9 @@ impl Heap {
             None
         };
         let bytes = closure_bytes(counts.words);
-        self.note_alloc(bytes);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += bytes;
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe { region.alloc_apart_bound(&self.mutator, bytes) }.cast::<u64>();
-        // SAFETY: initializing stores into the `bytes` bytes `alloc_bound`
+        let regions = self.regions();
+        let start = self.alloc_bytes(bytes, Lane::Apart).cast::<u64>();
+        // SAFETY: initializing stores into the `bytes` bytes `alloc_bytes`
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
         // until this one is made (the raw access `HeapSlot::at`'s contract
@@ -211,7 +200,6 @@ impl Heap {
                 start.add(1 + counts.words).write(0);
             }
         }
-        let regions = region.spaces().regions();
         let word = regions.stamped(Word::from_raw(start.addr().get() as u64 | CLOSURE_TAG));
         // SAFETY: the word names the closure just made in this heap's
         // spaces, stamped as its granule is.
@@ -382,7 +370,7 @@ impl Heap {
     /// or `slot` is past its last.
     #[inline]
     pub(crate) fn set_vm_closure_free_var(
-        &mut self,
+        &self,
         closure: TaggedValue,
         slot: usize,
         val: TaggedValue,
@@ -534,7 +522,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "which is no live descriptor")]
     fn a_closure_of_no_descriptor_is_refused() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         heap.alloc_vm_closure(TaggedValue::FALSE, &[]);
     }
 }

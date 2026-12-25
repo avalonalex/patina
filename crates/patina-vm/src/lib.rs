@@ -24,9 +24,9 @@
     expect(
         clippy::disallowed_macros,
         reason = "the crate's `thread_local!` statics, none a heap value: \
-                  `test_support::DROP_HIGHEST_LIVE`, `test_support::POLL_IN_WINDOW` and \
-                  `test_support::UNROOTED_LOAD_COPY`, switches per test thread compiled only with \
-                  `test-support`, and so the only build this expects the lint in (a shared \
+                  `test_support::DROP_HIGHEST_LIVE`, `test_support::POLL_IN_WINDOW`, \
+                  `test_support::UNROOTED_LOAD_COPY` and `test_support::COLLECT_AT_RETURNS`, \
+                  switches per test thread compiled only with `test-support`, and so the only build this expects the lint in (a shared \
                   empty boundary stack of the captures went with the weak continuation \
                   tables in 4e.5, #945). Clippy takes this lint only at a \
                   crate root, so a new `thread_local!` in the crate goes on this list, which a \

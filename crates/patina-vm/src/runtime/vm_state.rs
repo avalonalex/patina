@@ -474,6 +474,14 @@ impl LoadedUnit {
 }
 
 impl VmState {
+    /// Give the driver back to the carrier, for the backend's teardown: a
+    /// panic a host caught unwound the run past the point that puts it back
+    /// (`run_loop_until_outcome`), and a teardown declines while the driver
+    /// is out (#1057). The machine runs nothing afterwards.
+    pub(crate) fn give_back_driver(&mut self) {
+        self.driver = None;
+    }
+
     /// [`Self::reentry_kept`] for a continuation captured inside a boundary
     /// that has returned: past the count of any boundary still there.
     pub(super) const RETURNED_BOUNDARY: usize = usize::MAX;
@@ -577,7 +585,7 @@ impl VmState {
         // flag the safe point reads.
         let gc = GcController::new(mode);
         GcController::note_backend("vm");
-        heap.borrow_mut().set_gc_threshold(gc.current_threshold());
+        heap.borrow().set_gc_threshold(gc.current_threshold());
         let mutator = Pin::clone(heap.borrow().mutator());
         let instance = Rc::clone(heap.borrow().instance());
         let assert_no_gc = AssertNoGcCount::of(&heap);
@@ -958,7 +966,7 @@ impl VmState {
         for (index, name, qualified_name, arity) in prims {
             let proc =
                 Procedure::primitive(name, arity, Rc::from(qualified_name.as_str()), Some(index));
-            let tv = self.heap.borrow_mut().alloc_procedure(proc);
+            let tv = self.heap.borrow().alloc_procedure(proc);
             NamespaceView::of(&self.globals).define(&self.heap, name, tv);
         }
     }
@@ -1009,7 +1017,7 @@ impl VmState {
         // collector and the heap's closure accessors (5c.4, #1055).
         let num_free = code.num_free;
         let (desc, body) = {
-            let mut heap = self.heap.borrow_mut();
+            let heap = self.heap.borrow();
             let desc = heap.alloc_vm_code(
                 Box::new(code),
                 constants.into_boxed_slice(),
@@ -1348,7 +1356,7 @@ impl VmState {
             if slot.id != id {
                 continue;
             }
-            let taken = (self.heap.borrow_mut()).release_vm_code(slot.desc, slot.body as *const ());
+            let taken = (self.heap.borrow()).release_vm_code(slot.desc, slot.body as *const ());
             debug_assert!(
                 taken.is_some(),
                 "{id:?}'s descriptor gave up its body before the release, unabsorbed"
@@ -1488,9 +1496,10 @@ impl VmState {
             .frames()
             .nth(frame_from_top)
             .expect("the reading frame is on the stack");
-        // The heap may be borrowed mutably here: a rest list's allocation
-        // reads its arguments (`call_closure_from_regs`).
-        let id = (self.heap.try_borrow().ok())
+        // Asked for, not taken: a panic of its own would hide this one.
+        let id = self
+            .heap
+            .try_borrow()
             .and_then(|heap| CodeRef::of(&heap, frame.desc).map(|code| code.id));
         panic!(
             "read of a retired register {how}: r{reg} at pc {} of #{} \
@@ -1510,11 +1519,9 @@ impl VmState {
     /// object until it is stored.
     pub(super) fn capture_full(&mut self, deliver_reg: Reg) -> TaggedValue {
         let stack_reserve_open = self.stack_reserve_open();
-        let head = self.execution.capture_full(
-            &mut self.heap.borrow_mut(),
-            deliver_reg,
-            stack_reserve_open,
-        );
+        let head =
+            self.execution
+                .capture_full(&self.heap.borrow(), deliver_reg, stack_reserve_open);
         self.alloc_vm_continuation(head, CaptureFrames::Live(Depth::BASE))
     }
 
@@ -1557,7 +1564,7 @@ impl VmState {
         let (stack, base) = frames.words(&self.execution);
         let ids = self.reentry.iter().map(|&id| count_word(id as usize));
         let at = HEAD_WORDS + ids.len();
-        self.heap.borrow_mut().alloc_vm_continuation(
+        self.heap.borrow().alloc_vm_continuation(
             head.words(ids.len(), base),
             ids,
             stack,
@@ -1578,7 +1585,7 @@ impl VmState {
         frames: CaptureFrames<'_>,
     ) -> TaggedValue {
         let (stack, base) = frames.words(&self.execution);
-        self.heap.borrow_mut().alloc_vm_delimited_continuation(
+        self.heap.borrow().alloc_vm_delimited_continuation(
             head.words(base),
             stack,
             |heap, payload| {
@@ -2597,6 +2604,8 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
         // - on a generic call's return (`dispatch_one_instruction`);
         // - where an escape lands (below);
         // - at the loop's start (above).
+        // A return is none, but runs a collection that has waited past the
+        // bound (`collect_if_overdue`, #1205).
         // Every loop the compiler emits passes one, since its jumps only go
         // forward.
         //
@@ -2690,7 +2699,7 @@ fn route_error(state: &mut VmState, e: VmError, exit_depth: Depth) -> Result<(),
         let irritants = super::control::exception_irritants(&e);
         let exception = state
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_exception(kind, message, irritants);
         // The raise pushes `raise_step_stub` and the loop drives
         // it. Register 0 as the destination is a placeholder: this
@@ -2758,6 +2767,11 @@ fn maybe_collect(state: &mut VmState, driver: &mut GcDriver) -> bool {
 #[inline]
 pub(super) fn poll(state: &mut VmState) -> Result<(), VmError> {
     state.assert_no_gc.assert_none_open();
+    // Stress's count, in a check build (5e.4, #1057): `poll_slow` keeps it
+    // in a plain one.
+    if state.mutator.count_poll() {
+        GcController::post_counted(&state.heap);
+    }
     // The frame-entry check and the poll, in one compare (§12, #907): the
     // poll word is zero while something is posted, and the address of the
     // stack's limit otherwise, so the stack's top is at or past it in
@@ -2777,16 +2791,13 @@ pub(super) fn poll(state: &mut VmState) -> Result<(), VmError> {
 #[cold]
 #[inline(never)]
 fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
+    if state.mutator.count_held_poll() {
+        GcController::post_counted(&state.heap);
+    }
     if state.mutator.take_signal() {
         return Err(VmError::Interrupt);
     }
-    if let Some(mut driver) = state.driver.take() {
-        let collected = maybe_collect(state, &mut driver);
-        state.driver = Some(driver);
-        if collected {
-            state.after_collection();
-        }
-    }
+    collect_posted(state);
     // The stack (#907). Asked of the carrier's limit, not of the poll word,
     // which still reads zero where a post could not be serviced here (a
     // collection posted beneath a nested loop with no driver).
@@ -2796,13 +2807,47 @@ fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
     Ok(())
 }
 
+/// Run the posted collection, where the running loop holds the driver.
+fn collect_posted(state: &mut VmState) {
+    if let Some(mut driver) = state.driver.take() {
+        let collected = maybe_collect(state, &mut driver);
+        state.driver = Some(driver);
+        if collected {
+            state.after_collection();
+        }
+    }
+}
+
+/// What a return does while something is posted (#1205): it runs a
+/// collection that has waited past the bound (`Heap::collection_overdue`),
+/// and leaves everything else for the next poll. A return is otherwise no
+/// poll site (`docs/GC_DESIGN.md` §7), so that a deep recursion's ascent is
+/// not collected at each threshold with the stack still deep; without the
+/// bound the ascent's allocation, however much, waited for its end.
+#[cold]
+#[inline(never)]
+fn collect_if_overdue(state: &mut VmState) {
+    if state.driver.is_none() || state.mutator.no_gc_depth() != 0 {
+        return;
+    }
+    if switches::collect_at_returns() {
+        state.heap.borrow().request_gc();
+    } else if !state.heap.borrow().collection_overdue() {
+        return;
+    }
+    collect_posted(state);
+}
+
 /// Point B (#677): where a library's load ends at the top level, a pending
 /// collection runs here rather than waiting for the next form that runs
 /// code, which a run of `define-library` forms never reaches (#614). The
 /// same safe point a dispatch loop polls, outside any loop: it takes the
 /// carrier's driver, so it collects only where no driver entry is running
 /// and no `NoGcScope` is open (#702), and does nothing anywhere else.
+///
+/// It is a poll, and stress counts it as one.
 pub(crate) fn collect_if_pending(state: &mut VmState) {
+    GcController::count_poll_outside(&state.heap);
     if !state.mutator.gc_posted() || state.mutator.no_gc_depth() != 0 {
         return;
     }
@@ -3118,7 +3163,7 @@ fn dispatch_one_instruction(
             match target {
                 Some((cell, old)) => {
                     mark_if_shadowing_primitive_value(state, old, val);
-                    LinkTable::assign(&mut state.heap.borrow_mut(), cell, val);
+                    LinkTable::assign(&state.heap.borrow(), cell, val);
                 }
                 None => store_global_cold(state, cur.links(), link, val)?,
             }
@@ -3175,7 +3220,7 @@ fn dispatch_one_instruction(
             let closure_val = unsafe {
                 state
                     .heap
-                    .borrow_mut()
+                    .borrow()
                     .alloc_vm_closure_unchecked(child, free_vars.len(), |i| {
                         state.reg_at(base, free_vars[i])
                     })
@@ -3352,6 +3397,12 @@ fn dispatch_one_instruction(
                 .execution
                 .return_into(ReturnFrame::Top, return_reg, result)?;
             pop_resolved_extents(state, exit_depth);
+            // No poll site, but the bound of a posted collection's wait
+            // (#1205): the frame is at the pc it resumes from, its result
+            // written, as after a generic call that answered at once.
+            if state.mutator.poll_due() || switches::collect_at_returns() {
+                collect_if_overdue(state);
+            }
         }
 
         // ── call-with-values (instruction-level) ─────────────────────────
@@ -3481,7 +3532,7 @@ fn dispatch_one_instruction(
                 // is raised in the same dynamic environment as the handler."
                 // That environment is the one standing right here — the entry
                 // this raise popped has deliberately not been put back.
-                let secondary = state.heap.borrow_mut().alloc_exception(
+                let secondary = state.heap.borrow().alloc_exception(
                     patina_core::ExceptionKind::Error,
                     "exception handler returned from non-continuable exception".to_string(),
                     vec![exception],
@@ -3763,7 +3814,7 @@ fn dispatch_one_instruction(
         } => {
             let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
             inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
-                Some(state.heap.borrow_mut().alloc_pair(x, y))
+                Some(state.heap.borrow().alloc_pair(x, y))
             });
         }
 
@@ -4046,7 +4097,7 @@ fn dispatch_one_instruction(
                             // end stores nothing and falls back.
                             let stored = state
                                 .heap
-                                .borrow_mut()
+                                .borrow()
                                 .try_store(patina_core::MachineVectorElem(vec, i), x);
                             stored.then_some(TaggedValue::UNSPECIFIED)
                         })
@@ -4057,7 +4108,7 @@ fn dispatch_one_instruction(
 
         Instruction::AllocCell { dst, src } => {
             let val = state.reg_at(base, src);
-            let cell = state.heap.borrow_mut().alloc_mutable_cell(val);
+            let cell = state.heap.borrow().alloc_mutable_cell(val);
             state.execution.set_top(base, dst, cell);
         }
 
@@ -4088,7 +4139,7 @@ fn dispatch_one_instruction(
             // Through the funnel (#708), which checks the holder.
             let stored = state
                 .heap
-                .borrow_mut()
+                .borrow()
                 .try_store(patina_core::CellValue(cell), val);
             if !stored {
                 return Err(VmError::Runtime {
@@ -4420,7 +4471,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 vec![Instruction::Return { val: 2 }],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(b, &[]);
+            let closure = state.heap.borrow().alloc_vm_closure(b, &[]);
             let a = state.load(code(
                 "unwritten-control-a",
                 3,
@@ -4464,7 +4515,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
                 ],
                 Vec::new(),
             ));
-            let closure = state.heap.borrow_mut().alloc_vm_closure(c, &[]);
+            let closure = state.heap.borrow().alloc_vm_closure(c, &[]);
             let c = state.code_ref(c).expect("the control's code is loaded");
             let base = state.execution.push_frame(c, closure, 0).unwrap();
             state.execution.init_arg(base, 0, closure);
@@ -4698,7 +4749,7 @@ mod tests {
         let mut state = VmState::on_a_fresh_heap();
         let literals = patina_core::LiteralPool::new(&state.heap.borrow());
         // Fresh, so that nothing but the pool and then the code reaches it.
-        let pair = (state.heap.borrow_mut()).alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL);
+        let pair = (state.heap.borrow()).alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL);
         // SAFETY: allocated just now, and nothing has collected since.
         let quoted = unsafe { literals.add_word(pair) };
         let expr = CoreExpr::new(CoreExprKind::Quote(quoted));
@@ -4713,7 +4764,7 @@ mod tests {
         drop(expr);
 
         // The window: compiled, not yet loaded.
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
 
         let globals = Rc::clone(state.global_env());
         let unit = state.load_unit(top, nested, &globals, literals);
@@ -4797,7 +4848,7 @@ mod tests {
         )
         .expect("compiles");
         drop(expr);
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
 
         let unit = state.load_unit(top, nested, &globals, literals);
         #[expect(
@@ -4947,7 +4998,7 @@ mod tests {
         // Nothing holds the second unit's code, as after a form whose
         // closure a collection has freed: the hook lets it go after the
         // collection that finds its descriptor dead.
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
         state.absorb_dead_code();
         assert_eq!(
             counts(&state),
@@ -5016,7 +5067,7 @@ mod tests {
         assert!(state.heap.borrow().is_released_vm_code(desc));
 
         // The collection that frees the descriptor.
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
         assert_eq!(
             state.heap.borrow().vm_code_store_counts(),
             (0, 0),
@@ -5044,7 +5095,7 @@ mod tests {
         state.execution.set_running(desc);
         state.release_unit_if_unescaped(id);
         let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+            collect_for_tests(&state.heap, &[&state]);
         }));
         let message = collected.err().map(|panic| {
             (panic.downcast_ref::<String>().cloned())
@@ -5093,7 +5144,7 @@ mod tests {
         let nested = state.code_units[&top].members[1];
         let nested_desc = state.code_desc(nested).unwrap();
         let table = Rc::downgrade(&state.code_links(top));
-        let closure = (state.heap.borrow_mut()).alloc_vm_closure(nested_desc, &[]);
+        let closure = (state.heap.borrow()).alloc_vm_closure(nested_desc, &[]);
         // What `MakeClosure` does beside the allocation.
         state.code_object(nested).unwrap().escaped.set();
         state.scratch_args.push(closure);
@@ -5101,7 +5152,7 @@ mod tests {
         assert!(state.code_object(top).is_ok(), "an escaped unit is kept");
 
         // Nothing roots the top code's descriptor.
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
         assert_eq!(
             state.heap.borrow().vm_code_store_counts(),
             (1, 1),
@@ -5116,7 +5167,7 @@ mod tests {
 
         // The closure dies, and with it the nested code's descriptor.
         state.scratch_args.clear();
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
         state.absorb_dead_code();
         assert!(state.code_object(nested).is_err());
         assert!(!state.code_units.contains_key(&top), "the unit let go");

@@ -1,6 +1,5 @@
-//! The one wrapper every table a heap keeps in Rust takes where it is
-//! reached outside the heap's borrow (#687, addition C3; `PRD/GC_PRD.md`
-//! §18.2, rule 9, and §18.6): [`HeapTable`].
+//! The one wrapper every table a heap keeps in Rust takes (#687, addition
+//! C3; `PRD/GC_PRD.md` §18.2, rule 9, and §18.6): [`HeapTable`].
 //!
 //! Each heap has tables that Rust owns and more than one owner reaches: this
 //! crate's root set ([`RootSet`](crate::RootSet)), and the embedder's own
@@ -41,6 +40,14 @@ pub struct HeapTable<T> {
     state: RefCell<T>,
     #[cfg(feature = "threaded")]
     state: Mutex<T>,
+}
+
+/// Opaque: a table's contents are read through an access, which a `Debug` of
+/// the heap that holds it must not begin.
+impl<T> std::fmt::Debug for HeapTable<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeapTable")
+    }
 }
 
 impl<T> HeapTable<T> {

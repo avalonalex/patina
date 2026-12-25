@@ -3,7 +3,8 @@
 //!
 //! The trigger used to count objects, so a 100,000-element vector cost it
 //! what a pair costs, and a VM continuation's snapshot of a thousand frames
-//! cost it one slot. Now every `alloc_*` charges **bytes**: an object's own,
+//! cost it one slot. Now it counts **bytes**, an object's as its allocation
+//! buffer is refilled (5e.4, #1057; `docs/GC_DESIGN.md` §6): an object's own,
 //! a vector's elements, a string's characters, a record's fields, a VM
 //! continuation's words (#945), a bytevector's bytes and a bignum's limbs
 //! among them, and its *payload*, the memory it owns outright outside the
@@ -52,7 +53,7 @@
 //! one without: the handle needs no heap borrow, because such a holder
 //! usually dies when the last `Rc` naming it drops, and that can be in the
 //! drain, where a macro's body drops (#1026), or at classification, which
-//! holds the heap's `RefCell` mutably, where a namespace only dead host
+//! has the heap whole, where a namespace only dead host
 //! payload entries hold gives its charge up (ruling 6 (iv) on #782, #992),
 //! and a namespace's tables grow wherever a definition lands. The sweep
 //! settles L after classification, so what that gave back is out of the L it
@@ -135,7 +136,8 @@
 //! The policy that reads the account lives in the collector
 //! (`MajorGc::auto_threshold` in `gc.rs`): the next collection
 //! after `max(8 MiB, 2·L)` bytes, L being the bytes the last collection
-//! found live. An object over 8 KiB counts toward it by the 16 KiB pages it
+//! found live, half as many again while the boost is on (`Boost` there,
+//! 5e.4, #1057). An object over 8 KiB counts toward it by the 16 KiB pages it
 //! takes, though its charge is its own bytes: what it leaves of its last
 //! page comes off the threshold (`Heap::pace_by_pages`, 5d.6). L is the
 //! sweep's until the backend finishes the collection
@@ -144,7 +146,8 @@
 //! threshold again from the settled L: an L that counted a dead namespace
 //! put each collection further off than the one before, by about 1.76 times
 //! in a loop that made nothing else, so its garbage grew without bound.
-//! `PATINA_GC_STRESS` still counts allocations, not bytes ([`GcThreshold`]).
+//! `PATINA_GC_STRESS` counts polls, not bytes ([`GcThreshold`]; allocations
+//! until 5e.4, #1057).
 //! Descriptor pressure applies in every mode that collects on its own, and
 //! not under `PATINA_GC=0`.
 
@@ -154,8 +157,8 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use super::Heap;
 use super::mutator::{Carrier, event};
+use super::{Heap, add};
 use crate::cont_value::{ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, DynamicWindRecord};
 use crate::environment::RC_COUNTS;
@@ -228,15 +231,21 @@ pub(crate) fn cps_continuation_payload(k: &CpsContinuation) -> usize {
         + k.exception_handlers.capacity() * size_of::<ExceptionHandler>()
 }
 
-/// What raises the collection-pending flag: allocations since the last
-/// collection reaching `allocations`, bytes reaching `bytes`, or file ports
-/// opened and not closed reaching `descriptors`, whichever comes first. The
-/// mode made concrete (`GcController::current_threshold`): the adaptive
-/// default counts bytes, `PATINA_GC_STRESS` allocations, and zeal's
-/// threshold of no allocations is already crossed; each of them counts
-/// descriptors too, and `PATINA_GC=0` counts nothing.
+/// What raises the collection-pending flag: polls since the last collection
+/// reaching `polls`, bytes allocated reaching `bytes`, or file ports opened
+/// and not closed reaching `descriptors`, whichever comes first. The mode
+/// made concrete (`GcController::current_threshold`): the adaptive default
+/// counts bytes, `PATINA_GC_STRESS` polls, and zeal's threshold of no polls
+/// is already crossed; each of them counts descriptors too, and
+/// `PATINA_GC=0` counts nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GcThreshold {
+    /// Counted down in the carrier's `ticks` (`patina_gc::Mutator::tick`),
+    /// which stops at `i32::MAX` of them. Until 5e.4 (#1057) stress counted
+    /// allocations.
+    pub polls: usize,
+    /// Allocations, which only the census build compares: its nurseries
+    /// (`GcMode::Nursery`).
     pub allocations: usize,
     pub bytes: usize,
     /// Descriptor pressure's threshold (#607): file ports opened since the
@@ -248,12 +257,22 @@ pub struct GcThreshold {
 impl GcThreshold {
     /// Never crossed: only `(gc)` raises the flag.
     pub const NEVER: Self = Self {
+        polls: usize::MAX,
         allocations: usize::MAX,
         bytes: usize::MAX,
         descriptors: usize::MAX,
     };
 
-    /// Crossed after `n` allocations, whatever their size.
+    /// Crossed at the `n`th poll, or already, with an `n` of 0.
+    pub const fn polls(n: usize) -> Self {
+        Self {
+            polls: n,
+            ..Self::NEVER
+        }
+    }
+
+    /// Crossed after `n` allocations, whatever their size, in a census
+    /// build; in any other nothing counts toward it.
     pub const fn allocations(n: usize) -> Self {
         Self {
             allocations: n,
@@ -329,7 +348,7 @@ pub(super) struct ByteAccount {
     /// when it was finished included, or when it swept if no backend has
     /// finished it ([`Heap::settle_live_bytes`]). Zero before the first
     /// collection.
-    pub(super) live: usize,
+    pub(super) live: Cell<usize>,
     /// The frame epoch (#991): what a frame's stamp names when it is in the
     /// frame account. Starts at 1 — 0 is never an epoch — and advances at
     /// every sweep, teardown's included, wrapping after `EPOCH_MAX` to 1
@@ -345,7 +364,7 @@ pub(super) struct ByteAccount {
     /// Frame bytes charged at capture since the last sweep
     /// (`Heap::note_frames`): captures only. A frame's growth after its
     /// charge is `SharedCounts::frames_grown`, charged where no heap is.
-    pub(super) frames_charged: usize,
+    pub(super) frames_charged: Cell<usize>,
     /// Frame bytes the last marking counted, and L holds.
     pub(super) frames_held: usize,
     /// Frame bytes the settlements have let go, for the tests' balance.
@@ -381,11 +400,11 @@ impl ByteAccount {
             }),
             through_last_gc: 0,
             reclaimed: 0,
-            live: 0,
+            live: Cell::new(0),
             frame_epoch: 1,
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             markings: Cell::new(0),
-            frames_charged: 0,
+            frames_charged: Cell::new(0),
             frames_held: 0,
             #[cfg(test)]
             frames_released: 0,
@@ -449,7 +468,7 @@ pub(super) struct SharedCounts {
     /// The live namespaces (`Environment`'s `NamespaceCharge`), counted
     /// when one is made and when its charge is given up, at classification
     /// or at its drop (#992): here for the reason the external bytes are,
-    /// since either can be under the heap's mutable borrow.
+    /// since either can be inside a collection, which has the heap whole.
     pub(super) namespaces: Cell<usize>,
     /// The binding records the live namespaces hold (#834): a running sum,
     /// raised as a namespace makes one and lowered by its records when it
@@ -489,19 +508,27 @@ impl SharedCounts {
     /// Post a collection to the carrier. When none was posted, note when and
     /// where it was (#648): once per collection cycle, so allocation does no
     /// new work while the post stands.
-    #[inline]
+    ///
+    /// A holder's, which has no heap to take the room of its buffers off the
+    /// count: the wait it starts can read short by that room (5e.4, #1057).
     pub(super) fn raise_pending(&self) {
+        self.raise_pending_at(self.since_gc.get());
+    }
+
+    /// [`Self::raise_pending`] at `since_gc`, the bytes allocated since the
+    /// last collection.
+    #[inline]
+    pub(super) fn raise_pending_at(&self, since_gc: usize) {
         if !self.mutator.gc_posted() {
-            self.note_posted();
+            self.note_posted(since_gc);
             self.mutator.post(event::GC_MAJOR);
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn note_posted(&self) {
-        self.posted
-            .set(Some((self.since_gc.get(), std::time::Instant::now())));
+    fn note_posted(&self, since_gc: usize) {
+        self.posted.set(Some((since_gc, std::time::Instant::now())));
         if self.wait_site.get().is_none() {
             self.wait_site.set(self.open_window.get());
         }
@@ -515,6 +542,15 @@ impl SharedCounts {
         let since_gc = self.since_gc.get().saturating_add(bytes);
         self.since_gc.set(since_gc);
         since_gc
+    }
+
+    /// Take `bytes` handed out and never used back off the count
+    /// ([`Heap::settle_refills`]). A count that saturated stays so.
+    pub(super) fn uncount(&self, bytes: usize) {
+        let since_gc = self.since_gc.get();
+        if since_gc != usize::MAX {
+            self.since_gc.set(since_gc - bytes);
+        }
     }
 
     /// Hold `bytes` more outside the heap and count them like an
@@ -711,7 +747,7 @@ struct LedgerEntry {
 /// beside the file, so both go together: when the port is closed, or when
 /// its last `Rc` drops. A collection that finds the port's objects dead,
 /// with its every `Rc` held by their queued entries, takes the charge out at
-/// classification, before it settles L, while the heap is borrowed mutably,
+/// classification, before it settles L, while the collection has the heap whole,
 /// so giving it back needs no heap borrow; the drain after the collection
 /// closes the file (#785).
 #[derive(Debug)]
@@ -795,8 +831,8 @@ impl ExternalBytes {
     /// A namespace dropped, holding `records` binding records and `cells`
     /// cells of its own: it leaves [`Heap::namespaces`], and they leave
     /// [`Heap::binding_records`] and [`Heap::cells`]. Borrow-free, since a
-    /// namespace gives its charge up at classification, under the heap's
-    /// mutable borrow, or at its drop, wherever that is (#992).
+    /// namespace gives its charge up at classification, inside a
+    /// collection, or at its drop, wherever that is (#992).
     pub(crate) fn namespace_dropped(&self, records: usize, cells: usize) {
         let counts = &self.0;
         debug_assert!(
@@ -999,10 +1035,17 @@ impl Drop for ExternalAccounter {
 }
 
 impl Heap {
-    /// Bytes charged since the last collection: what the adaptive trigger
-    /// compares against `max(8 MiB, 2·L)`.
+    /// Bytes allocated since the last collection, and the external bytes
+    /// charged. The adaptive trigger compares a count that runs ahead of it
+    /// against `max(8 MiB, 2·L)`, by the room the heap's buffers have
+    /// (`Heap::charge_refills`; 5e.4, #1057), which this takes off.
     pub fn bytes_since_gc(&self) -> usize {
-        self.account.shared.since_gc.get()
+        let charged = self.account.shared.since_gc.get();
+        // Saturated by a size an embedder got wrong.
+        if charged == usize::MAX {
+            return charged;
+        }
+        charged - (self.region.as_ref()).map_or(0, |region| region.room(self.mutator()))
     }
 
     /// L: the bytes the last collection found live — the slots of the
@@ -1011,7 +1054,7 @@ impl Heap {
     /// (`Heap::settle_live_bytes`), or when it swept, for a collection no
     /// backend finished. Zero before the first collection.
     pub fn live_bytes(&self) -> usize {
-        self.account.live
+        self.account.live.get()
     }
 
     /// Settle L for the collection whose record is unfinished, once the
@@ -1047,23 +1090,25 @@ impl Heap {
     /// a teardown, which does not and closes the record instead
     /// (`Heap::teardown`). Settled from that record, L would take an earlier
     /// collection's marked bytes for this sweep's.
-    pub(crate) fn settle_live_bytes(&mut self) -> bool {
-        let Some(record) = self.telemetry.unfinished.as_mut() else {
-            return false;
-        };
-        if record.number != self.gc_collections {
-            return false;
-        }
-        let external = self.account.shared.external.get();
-        if external == record.external {
-            return false;
-        }
-        let marked = record.live.saturating_sub(record.external);
-        let live = marked.saturating_add(external);
-        record.live = live;
-        record.external = external;
-        self.account.live = live;
-        true
+    pub(crate) fn settle_live_bytes(&self) -> bool {
+        self.telemetry.with_mut(|telemetry| {
+            let Some(record) = telemetry.unfinished.as_mut() else {
+                return false;
+            };
+            if record.number != self.gc_collections {
+                return false;
+            }
+            let external = self.account.shared.external.get();
+            if external == record.external {
+                return false;
+            }
+            let marked = record.live.saturating_sub(record.external);
+            let live = marked.saturating_add(external);
+            record.live = live;
+            record.external = external;
+            self.account.live.set(live);
+            true
+        })
     }
 
     /// Every byte charged since the heap was made: each allocation's slot and
@@ -1177,7 +1222,7 @@ impl Heap {
     /// identifiers carry; between collections, those and the ones interned
     /// since. `(gc-stats)`'s `scope-sets`.
     pub fn scope_sets(&self) -> usize {
-        self.scope_sets.len()
+        self.scope_sets.with(|table| table.len())
     }
 
     /// The memory the heap's objects have, live or not: each block the
@@ -1211,7 +1256,9 @@ impl Heap {
     /// definition frame or a foreign expansion's that is not a namespace
     /// (#1026), since the VM captures no frame.
     pub fn host_frame_bytes(&self) -> usize {
-        self.account.frames_held + self.account.frames_charged + self.account.shared.frames_grown()
+        self.account.frames_held
+            + self.account.frames_charged.get()
+            + self.account.shared.frames_grown()
     }
 
     /// Charge `bytes` held outside the heap on an object's behalf: they
@@ -1224,14 +1271,14 @@ impl Heap {
     ///
     /// Saturating, so a size an embedder got wrong cannot wrap the count the
     /// trigger compares and put off the next collection.
-    pub fn charge_external_bytes(&mut self, bytes: usize) {
+    pub fn charge_external_bytes(&self, bytes: usize) {
         self.account.shared.charge_external(bytes);
     }
 
     /// Give back external bytes charged with
     /// [`Heap::charge_external_bytes`]: [`ExternalBytes::release`], for a
     /// caller that holds the heap.
-    pub fn release_external_bytes(&mut self, bytes: usize) {
+    pub fn release_external_bytes(&self, bytes: usize) {
         self.external_bytes_handle().release(bytes);
     }
 
@@ -1241,7 +1288,7 @@ impl Heap {
     /// no collection is pending already, post one for the next safe point
     /// and count it in [`Heap::descriptor_collections`]. The port holds what
     /// this returns until it closes. `alloc_port` calls it, once per port.
-    pub(crate) fn charge_file_port(&mut self) -> FilePortCharge {
+    pub(crate) fn charge_file_port(&self) -> FilePortCharge {
         let counts = &self.account.shared;
         counts.charge_external(FILE_PORT_BYTES);
         let open = counts.descriptors.get().saturating_add(1);
@@ -1249,9 +1296,9 @@ impl Heap {
         counts
             .open_file_ports
             .set(counts.open_file_ports.get().saturating_add(1));
-        if open >= self.gc_threshold.descriptors && !self.mutator.gc_posted() {
+        if open >= self.gc_threshold.get().descriptors && !self.mutator.gc_posted() {
             counts.raise_pending();
-            self.descriptor_collections += 1;
+            add(&self.descriptor_collections, 1);
         }
         FilePortCharge {
             counts: Rc::clone(counts),
@@ -1275,7 +1322,7 @@ impl Heap {
     /// opened since the last collection, and not closed, reached the
     /// threshold with no collection pending already.
     pub fn descriptor_collections(&self) -> u64 {
-        self.descriptor_collections
+        self.descriptor_collections.get()
     }
 }
 

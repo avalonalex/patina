@@ -128,7 +128,7 @@ impl Instance {
     /// collection finds the object dead and its entry lets go, in the sweep
     /// for a port whose drop does no I/O and in the drain after the
     /// collection for a file port, with no heap borrow (#785). The funnel
-    /// calls this under its `&mut Heap`.
+    /// calls this under its borrow of the heap.
     pub(crate) fn set_current_port(&self, which: CurrentPort, port: Rc<Port>) {
         let replaced =
             std::mem::replace(&mut self.current_ports.borrow_mut()[which as usize], port);

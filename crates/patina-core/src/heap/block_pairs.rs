@@ -32,6 +32,7 @@
 //! core counts every pair in Rust, so the trigger needs no slow path of
 //! the region's (5b.5).
 
+use super::block_objects::Lane;
 use super::{GC_CHECK, Heap, PAIR_SLOT_BYTES, check_storable};
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::Regions;
@@ -120,17 +121,13 @@ impl Heap {
     ///
     /// While a collection has the collector out, which allocates nothing.
     #[inline]
-    pub fn alloc_pair(&mut self, car: TaggedValue, cdr: TaggedValue) -> TaggedValue {
+    pub fn alloc_pair(&self, car: TaggedValue, cdr: TaggedValue) -> TaggedValue {
         check_storable(car, "pair");
         check_storable(cdr, "pair");
-        self.note_alloc(PAIR_SLOT_BYTES);
-        self.pairs_since_gc += 1;
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let granule = unsafe { region.alloc_bound(&self.mutator, 16) }.cast::<Word>();
+        let regions = self.regions();
+        let granule = self
+            .alloc_bytes(PAIR_SLOT_BYTES, Lane::Pairs)
+            .cast::<Word>();
         // SAFETY: initializing stores into the granule `alloc` just took
         // for this heap's carrier: 16 bytes of the data, aligned to 16,
         // reached through the reservation's provenance, and named by no
@@ -141,7 +138,6 @@ impl Heap {
             granule.write(car.to_word());
             granule.add(1).write(cdr.to_word());
         }
-        let regions = region.spaces().regions();
         let word = regions.stamped(Word::from_raw(granule.addr().get() as u64 | PAIR_TAG));
         // SAFETY: the word names the pair just made in this heap's spaces,
         // stamped as its granule is.
@@ -193,7 +189,7 @@ impl Heap {
     /// Set car of a pair (for set-car!)
     #[inline(always)]
     #[track_caller]
-    pub(crate) fn set_car(&mut self, ptr: TaggedValue, value: TaggedValue) {
+    pub(crate) fn set_car(&self, ptr: TaggedValue, value: TaggedValue) {
         check_storable(value, "pair");
         crate::census::store(crate::census::Site::SetCar, Some(ptr), value);
         self.pair_slots(ptr).0.store(value.to_word());
@@ -202,7 +198,7 @@ impl Heap {
     /// Set cdr of a pair (for set-cdr!)
     #[inline(always)]
     #[track_caller]
-    pub(crate) fn set_cdr(&mut self, ptr: TaggedValue, value: TaggedValue) {
+    pub(crate) fn set_cdr(&self, ptr: TaggedValue, value: TaggedValue) {
         check_storable(value, "pair");
         crate::census::store(crate::census::Site::SetCdr, Some(ptr), value);
         self.pair_slots(ptr).1.store(value.to_word());
@@ -242,7 +238,7 @@ mod tests {
 
     #[test]
     fn a_pair_is_a_granule_of_the_reservation_s_data() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), TaggedValue::NULL);
         assert!(pair.is_pair() && pair.is_heap_pointer());
         let address = Address::of_word(pair.to_word()).get();
@@ -259,7 +255,7 @@ mod tests {
 
     #[test]
     fn every_accessor_reads_and_writes_a_pair() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let other = heap.alloc_pair(fixnum(3), TaggedValue::NULL);
         assert_eq!(heap.get_pair(pair), (fixnum(1), fixnum(2)));
@@ -366,7 +362,7 @@ mod tests {
     )]
     #[should_panic(expected = "a stale reference")]
     fn a_stale_pair_is_refused_by_its_accessors() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let stale = restamped(pair);
         assert!(heap.block_word_is_live(pair) && !heap.block_word_is_live(stale));
@@ -382,7 +378,7 @@ mod tests {
     )]
     #[should_panic(expected = "holds GC_POISON")]
     fn an_accessor_refuses_to_read_gc_poison() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let at = Address::new(Address::of_word(pair.to_word()).get() + 8);
         heap.regions().slot(at).store(GC_POISON);
@@ -394,7 +390,7 @@ mod tests {
     /// pairs.
     #[test]
     fn a_pair_hashes_by_its_place_in_the_data() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let other = heap.alloc_pair(fixnum(1), fixnum(2));
         let hash = |w: TaggedValue| heap.tagged_value_hash_identity(w);
@@ -410,7 +406,7 @@ mod tests {
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     #[should_panic(expected = "a stale reference")]
     fn hashing_a_stale_pair_is_refused() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         heap.tagged_value_hash_identity(restamped(pair));
     }
@@ -418,7 +414,7 @@ mod tests {
     /// A pair prints what it names, its address over 8 (5b.5, #1054).
     #[test]
     fn a_pair_prints_its_address() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         let bits = Address::of_word(pair.to_word()).get() as u64 >> 3;
         assert!(format!("{pair:?}").starts_with(&format!("TaggedValue::pair({bits}")));

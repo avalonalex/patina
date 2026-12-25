@@ -130,7 +130,7 @@ def main(arguments):
     seed = options.get('seed', '1')
     with ThreadPoolExecutor(3) as pool:
         changes, equations, levels = [options.get(name, '1000') for name in ('changes', 'equations', 'levels')]
-        first, other = ['oracle.py'], ['oracle.py', '--lib=' + second, '--casts=yes']
+        first, other = ['oracle.py'], ['oracle.py', '--lib=' + second]
         both = ['compare_kernels.py', '--seed=' + seed, '--jobs=1', '--changes=' + changes, '--equations=' + equations]
         for command, status, text in pool.map(compare, [
                 [*first, 'corpus'], [*first, 'changes', seed, changes], [*first, 'levels', seed, levels],

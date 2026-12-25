@@ -25,7 +25,7 @@
 # use-after-free into a confusing type error at an unrelated call site, or
 # into nothing at all once the slot is reused, while a check build panics at
 # the first use of the stale value, or at the next collection that reaches
-# it. CI's release lane runs the check build at stress 1.
+# it. CI's release lane runs the check build at stress 1, every poll.
 set -euo pipefail
 
 # Apply before bootstrap, including the generated reclamation probes below.
@@ -51,21 +51,17 @@ fi
 cd "$(dirname "$0")/.."
 BIN="${1:-target/release/patina}"
 
-# How often the stress lane collects, in allocations. `1` collects at nearly
-# every safe point and is the most thorough setting, but the suite now runs
-# under upstream (chibi test), which allocates far more per test than the
-# hand-written subset it replaced -- at `1` the suite goes from 0.15s to 103s,
-# and the debug lane from minutes to over half an hour.
+# How often the stress lane collects, in polls (5e.4, #1057; allocations
+# until then): the VM's interval. The VM polls at a closure's entry and where
+# a call returns through the machine, the tree-walker at every step of its
+# trampoline, several to each of those, so its interval is seven times the
+# VM's; with the VM's own it takes the lane several times as long.
 #
-# 16 keeps collection tens of thousands of times more frequent than the
-# adaptive default on small objects (which collects after max(8 MiB, 2 x
-# live) bytes, half a million pairs at the floor) for 13x less runtime.
-# Override to 1 when hunting a specific lost root; CI's release lane does, on
-# the gc-check build, where it costs a few minutes.
-#
-# Note the reclamation proof below asserts >1000 collections over 20k
-# allocations, so it holds only while this stays <= 16.
-STRESS="${PATINA_GC_STRESS_INTERVAL:-16}"
+# `1` collects at every poll and is the most thorough setting. CI's release
+# lane runs it, on the gc-check build, where it costs a few minutes; the
+# default is for a debug build. An odd interval, so that a loop whose turns
+# poll an even number of times is collected at more places than one.
+STRESS_VM="${PATINA_GC_STRESS_INTERVAL:-5}"
 SUITE=scheme_tests/chibi/r7rs-tests.scm
 # The suite reports through (chibi test), which Patina supplies from test-lib/
 # rather than bundling (see test-lib/README.md).
@@ -186,15 +182,16 @@ SCHEME
 }
 LENT_EXPECTED="((4 3 2 1 0) (in out) (caught boom) 20 19999)"
 # The fewest collections the VM's lent load runs under zeal or stress 1: a
-# collection at each of thousands of polls or allocations (about 20,000 on a
-# debug build, 2026-12-01), against the two `(gc)`s of the default mode.
-# At stress 16 the floor is a sixteenth of it.
+# collection at each of thousands of polls (22,056, 2026-12-24), against
+# the two `(gc)`s of the default mode. At stress 5 the floor is a fifth of it.
 LENT_FLOOR=1000
 
 fail=0
 for backend_flag in "" "--tree-walker"; do
     name=${backend_flag:-"vm"}
     name=${name#--}
+    STRESS=$STRESS_VM
+    if [ "$name" = tree-walker ]; then STRESS=$((STRESS_VM * 7)); fi
 
     # Each lane's status is captured rather than left to `set -e`: the tally
     # check below says why a run failed, which an abort at this line would not,
@@ -233,28 +230,31 @@ for backend_flag in "" "--tree-walker"; do
     #
     # The stress proof: 20000 conses, each garbage at once, under stress.
     # What they allocated must have been reclaimed, to within the last
-    # interval's worth, by more than a thousand collections. Measured as
-    # deltas across the churn, so the bootstrap's own allocation, which grows
-    # whenever lib/scheme grows, is not what is being bounded.
+    # interval's worth, by more than a thousand collections: at a debug
+    # lane's 5 and 35 it made 4,001 and 6,286 (2026-12-24). Measured as
+    # deltas across the churn, both read by one form, so neither the
+    # bootstrap's own allocation, which grows whenever lib/scheme grows, nor
+    # a form's compiling, which allocates about 100 KB and reaches no poll,
+    # is what is being bounded.
     cat > "$OUT/churn-stress.scm" <<'EOF'
 (import (scheme base) (scheme write) (scheme process-context) (patina debug))
-(define before (gc-stats))
 (define (churn n) (if (> n 0) (begin (cons n n) (churn (- n 1)))))
-(churn 20000)
-(let* ((stats (gc-stats))
-       (delta (lambda (key) (- (cdr (assq key stats)) (cdr (assq key before)))))
-       (collections (cdr (assq 'collections stats)))
-       (allocated (delta 'bytes-allocated))
-       (reclaimed (delta 'bytes-reclaimed)))
-  (if (and (> collections 1000) (> reclaimed 0) (>= (* 10 reclaimed) (* 9 allocated)))
-      (begin (display "stress reclamation ok: ") (write collections)
-             (display " collections reclaimed ") (write reclaimed)
-             (display " of the ") (write allocated)
-             (display " bytes 20000 churned conses allocated") (newline))
-      (begin (display "STRESS RECLAMATION BROKEN (reclaimed ") (write reclaimed)
-             (display " of ") (write allocated) (display " bytes): ")
-             (write stats) (newline)
-             (exit 1))))
+(define (judge before stats)
+  (let* ((delta (lambda (key) (- (cdr (assq key stats)) (cdr (assq key before)))))
+         (collections (delta 'collections))
+         (allocated (delta 'bytes-allocated))
+         (reclaimed (delta 'bytes-reclaimed)))
+    (if (and (> collections 1000) (> reclaimed 0) (>= (* 10 reclaimed) (* 9 allocated)))
+        (begin (display "stress reclamation ok: ") (write collections)
+               (display " collections reclaimed ") (write reclaimed)
+               (display " of the ") (write allocated)
+               (display " bytes 20000 churned conses allocated") (newline))
+        (begin (display "STRESS RECLAMATION BROKEN (reclaimed ") (write reclaimed)
+               (display " of ") (write allocated) (display " bytes): ")
+               (write stats) (newline)
+               (exit 1)))))
+(define (prove before) (churn 20000) (judge before (gc-stats)))
+(prove (gc-stats))
 EOF
     if PATINA_GC_STRESS="$STRESS" "$BIN" $backend_flag "$OUT/churn-stress.scm"; then
         echo "OK   $name stress reclamation proof"

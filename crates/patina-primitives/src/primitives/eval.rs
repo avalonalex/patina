@@ -183,7 +183,7 @@ fn is_definition<'gc>(cx: &Cx<'gc>, form: Value<'gc>, env: &Environment) -> bool
     }
     let binding = cx
         .get_symbol_or_identifier_name(cx.car(form))
-        .and_then(|name| cx.lookup(env, &name));
+        .and_then(|name| cx.lookup(env, name));
     let core = binding.and_then(|value| cx.get_core_syntax(value));
     matches!(core, Some(CoreForm::Define | CoreForm::DefineSyntax))
 }

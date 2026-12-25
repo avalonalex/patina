@@ -20,11 +20,8 @@
 //! `heap/block_units.rs` says what is a bytevector's too: what an accessor
 //! checks, how a string is made and charged, and that none lends a slice. So
 //! a reader takes one character, an owned copy, or a [`StringChars`], on a
-//! context a [`Chars`]. The one exception is the deprecated
-//! [`Cx::get_string_chars`](crate::Cx::get_string_chars), a promised method,
-//! which keeps the heap borrowed as its slice is held, and goes at 5e. Core
-//! counts its strings as it counts its vectors, kept by a major and made
-//! since.
+//! context a [`Chars`]. Core counts its strings as it counts its vectors,
+//! kept by a major and made since.
 
 use super::block_objects::{HEADER_CODE, Lane};
 use super::block_pairs::another_kind;
@@ -36,7 +33,6 @@ use super::layouts::Str;
 use super::{GC_CHECK, Heap};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, UnitSlot, Word};
-use std::cell::Ref;
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -196,46 +192,28 @@ impl std::fmt::Debug for StringChars<'_> {
 
 /// A string's characters on a context: what
 /// [`Cx::string_chars`](crate::Cx::string_chars) answers. It borrows the
-/// context, so nothing allocates or stores while it is held.
+/// context, and reads each character as it is asked for, as [`StringChars`]
+/// does.
 pub struct Chars<'c> {
-    units: Ref<'c, [UnitSlot<u32>]>,
+    units: &'c [UnitSlot<u32>],
 }
 
 impl<'c> Chars<'c> {
-    /// The characters of `string`, a word of the heap `heap` borrows. Panics
+    /// The characters of `string`, a word of `heap`. Panics
     /// if it is no string.
     #[inline]
     #[track_caller]
-    pub(super) fn new(heap: Ref<'c, Heap>, string: TaggedValue) -> Self {
+    pub(super) fn new(heap: &'c Heap, string: TaggedValue) -> Self {
         assert!(string.is_string(), "the characters of a non-string");
         Self {
-            units: Ref::map(heap, |heap| heap.string_chars(string).units),
+            units: heap.string_chars(string).units,
         }
     }
 
     /// The characters, as the heap's own view of them, which compares.
     #[inline]
     pub fn view(&self) -> StringChars<'_> {
-        StringChars { units: &self.units }
-    }
-
-    /// The characters as a slice, under the same borrow of the heap: the
-    /// deprecated [`Cx::get_string_chars`](crate::Cx::get_string_chars)'s,
-    /// until stage 5e.
-    pub(super) fn into_slice(self) -> Ref<'c, [char]> {
-        if GC_CHECK {
-            // Each read, for the refusal of what is no character.
-            self.view().iter().for_each(drop);
-        }
-        Ref::map(self.units, |units| {
-            // SAFETY: a `UnitSlot<u32>` is `repr(transparent)` over a cell of
-            // a `u32`'s size and alignment, which are `char`'s, and each unit
-            // is a `char`'s bits (the module's comment). No unit is written
-            // while the slice is held: the `Ref` it is answered in holds the
-            // heap's `RefCell` borrowed, and a store takes `&mut Heap` (until
-            // stage 5e, which removes this).
-            unsafe { &*(std::ptr::from_ref(units) as *const [char]) }
-        })
+        StringChars { units: self.units }
     }
 
     /// How many characters there are.
@@ -283,12 +261,12 @@ impl<'c> Chars<'c> {
 
 impl Heap {
     /// [`Self::alloc_str`] of text built for it.
-    pub fn alloc_string(&mut self, s: String) -> TaggedValue {
+    pub fn alloc_string(&self, s: String) -> TaggedValue {
         self.alloc_str(&s)
     }
 
     /// Allocate a string of the characters of `s`.
-    pub fn alloc_str(&mut self, s: &str) -> TaggedValue {
+    pub fn alloc_str(&self, s: &str) -> TaggedValue {
         let len = s.chars().count();
         let units = self.take_units::<u32>(&Str::LAYOUT, len, Lane::Pairs);
         for (i, ch) in s.chars().enumerate() {
@@ -301,23 +279,19 @@ impl Heap {
     }
 
     /// Allocate a string of `chars`.
-    pub fn alloc_string_chars(&mut self, chars: impl AsRef<[char]>) -> TaggedValue {
+    pub fn alloc_string_chars(&self, chars: impl AsRef<[char]>) -> TaggedValue {
         let chars = chars.as_ref();
         self.alloc_string_with(chars.len(), |i| chars[i])
     }
 
     /// Allocate a string of `len` characters, each `fill`.
-    pub fn alloc_string_fill(&mut self, len: usize, fill: char) -> TaggedValue {
+    pub fn alloc_string_fill(&self, len: usize, fill: char) -> TaggedValue {
         self.alloc_string_with(len, |_| fill)
     }
 
     /// Allocate a string of the `len` characters `ch` answers for each
     /// index, in order.
-    pub fn alloc_string_with(
-        &mut self,
-        len: usize,
-        mut ch: impl FnMut(usize) -> char,
-    ) -> TaggedValue {
+    pub fn alloc_string_with(&self, len: usize, mut ch: impl FnMut(usize) -> char) -> TaggedValue {
         let units = self.take_units::<u32>(&Str::LAYOUT, len, Lane::Pairs);
         for i in 0..len {
             // SAFETY: character `i` of the `len` that `take_units` took.
@@ -335,7 +309,7 @@ impl Heap {
     ///
     /// Where the range passes the end of `source`.
     #[track_caller]
-    pub fn string_copy(&mut self, source: TaggedValue, range: Range<usize>) -> TaggedValue {
+    pub fn string_copy(&self, source: TaggedValue, range: Range<usize>) -> TaggedValue {
         let extent = self.string_extent(source);
         let units = self.take_units::<u32>(&Str::LAYOUT, range.len(), Lane::Pairs);
         // SAFETY: `take_units`', of as many characters as the run has, all
@@ -350,7 +324,7 @@ impl Heap {
     /// another's: `string-append`, each read from its place and written
     /// once.
     #[track_caller]
-    pub fn string_append(&mut self, sources: &[TaggedValue]) -> TaggedValue {
+    pub fn string_append(&self, sources: &[TaggedValue]) -> TaggedValue {
         // A sum past `usize` saturates, and `take_units` refuses it.
         let lengths = sources.iter().map(|&source| self.string_char_len(source));
         let len = lengths.fold(0, usize::saturating_add);
@@ -360,7 +334,7 @@ impl Heap {
             let run = self.string_chars(source).units;
             // SAFETY: `take_units`', of as many characters as the sources
             // have together, whose lengths nothing changes under this
-            // `&mut self`; `at` counts the sources' before this one.
+            // `&self`; `at` counts the sources' before this one.
             unsafe { write_run(units, at, run) };
             at += run.len();
         }
@@ -376,8 +350,7 @@ impl Heap {
     /// layout, with no collection since, and each of its characters has been
     /// written with a `char`'s bits.
     #[inline(always)]
-    unsafe fn string_made(&mut self, units: *mut u32) -> TaggedValue {
-        self.strings_since_gc += 1;
+    unsafe fn string_made(&self, units: *mut u32) -> TaggedValue {
         let word = Word::from_raw(start_of(units).addr().get() as u64 | STRING_TAG);
         // SAFETY: the word names the string just made in this heap's spaces
         // (this function's contract), stamped as its granule is.
@@ -442,7 +415,7 @@ impl Heap {
     /// Set character `index` of the string `ptr`. Panics past the end.
     #[inline]
     #[track_caller]
-    pub fn string_set_char(&mut self, ptr: TaggedValue, index: usize, ch: char) {
+    pub fn string_set_char(&self, ptr: TaggedValue, index: usize, ch: char) {
         let extent = self.string_extent(ptr);
         match self.unit_in(extent, index) {
             Some(unit) => unit.set(ch as u32),
@@ -454,7 +427,7 @@ impl Heap {
     /// Panics past the end, with nothing written.
     #[inline]
     #[track_caller]
-    pub(crate) fn string_fill_chars(&mut self, ptr: TaggedValue, range: Range<usize>, ch: char) {
+    pub(crate) fn string_fill_chars(&self, ptr: TaggedValue, range: Range<usize>, ch: char) {
         for unit in self.units_in(WHAT, self.string_extent(ptr), range) {
             unit.set(ch as u32);
         }
@@ -464,7 +437,7 @@ impl Heap {
     /// with nothing written.
     #[inline]
     #[track_caller]
-    pub(crate) fn string_copy_chars(&mut self, ptr: TaggedValue, at: usize, chars: &[char]) {
+    pub(crate) fn string_copy_chars(&self, ptr: TaggedValue, at: usize, chars: &[char]) {
         let range = at..at.saturating_add(chars.len());
         let units = self.units_in(WHAT, self.string_extent(ptr), range);
         for (unit, &ch) in units.iter().zip(chars) {
@@ -478,7 +451,7 @@ impl Heap {
     /// written.
     #[track_caller]
     pub(crate) fn string_copy_from(
-        &mut self,
+        &self,
         to: TaggedValue,
         at: usize,
         from: TaggedValue,
@@ -527,7 +500,7 @@ mod tests {
     /// granule; its padding is 0; and it is large over 8 KiB alone.
     #[test]
     fn a_string_of_every_length_holds_its_characters_after_its_header() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in lengths() {
             let string = heap.alloc_string_with(len, nth);
             assert!(string.is_string() && string.is_heap_pointer() && string.is_heap_pointer());
@@ -550,13 +523,13 @@ mod tests {
             }
             assert!(heap.block_word_is_live(string));
         }
-        assert_eq!(heap.stats().strings, lengths().count());
+        assert_eq!(heap.allocs_since_gc(), lengths().count());
     }
 
     /// Each constructor makes the same string, charged its bytes.
     #[test]
     fn the_constructors_agree_and_charge_the_string_s_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in lengths() {
             let chars = vec!['λ'; len];
             let text: String = chars.iter().collect();
@@ -584,7 +557,7 @@ mod tests {
     /// keep theirs.
     #[test]
     fn a_copy_and_a_concatenation_hold_their_sources_characters() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in lengths() {
             let whole = heap.alloc_string_with(len, nth);
             for range in [0..len, len / 3..len, 0..len / 2, len..len] {
@@ -605,7 +578,7 @@ mod tests {
     #[test]
     fn a_store_changes_its_characters_alone() {
         for len in [8, 40, if cfg!(miri) { 41 } else { 3_000 }] {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             let string = heap.alloc_string_fill(len, 'a');
             let next = heap.alloc_string_with(len, nth);
             heap.string_set_char(string, len - 1, '𝔘');
@@ -624,7 +597,7 @@ mod tests {
     /// had been read first (R7RS 6.7, `string-copy!`).
     #[test]
     fn a_copy_within_a_string_reads_before_it_writes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let len = 100;
         for (at, from) in [(0, 0..60), (5, 0..60), (0, 5..60), (40, 0..60), (3, 3..9)] {
             let string = heap.alloc_string_with(len, nth);
@@ -641,7 +614,7 @@ mod tests {
     /// comparison steps over and of what is left after it.
     #[test]
     fn strings_compare_by_their_characters() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in [0, 1, 15, 16, 17, 40] {
             let one = heap.alloc_string_fill(len, 'b');
             let longer = heap.alloc_string_fill(len + 1, 'b');
@@ -799,13 +772,13 @@ mod tests {
             heap.alloc_string_fill(len, 'x');
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &kept);
-        assert_eq!(heap.stats().strings, kept.len());
-        assert_eq!(heap.stats().gc_last_swept, kept.len());
+        assert_eq!(heap.gc_live_objects(), kept.len());
+        assert_eq!(heap.gc_last_swept(), kept.len());
         assert_eq!(heap.live_bytes(), lengths().map(string_bytes).sum());
         for (&string, len) in kept.iter().zip(lengths()) {
             assert_eq!(heap.get_string_as_utf8(string), text(0..len));
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
-        assert_eq!((heap.stats().strings, heap.live_bytes()), (0, 0));
+        assert_eq!((heap.gc_live_objects(), heap.live_bytes()), (0, 0));
     }
 }

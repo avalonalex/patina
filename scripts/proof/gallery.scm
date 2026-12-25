@@ -18,6 +18,9 @@
   (let ((ds (cdddr entry)))
     (if (symbol? ds) (declarations (assq ds paradoxes)) ds)))
 
+(define (name-of d)
+  (cond ((null? (cdr d)) (car d)) ((eq? (car d) 'claims) (name-of (caddr d))) (else (cadr d))))
+
 ;; Is `paradox` a theorem, and what it states the type without constructors?
 (define (proof-of-false? env)
   (let ((d (environment-ref env 'paradox)))
@@ -32,7 +35,7 @@
       (if (null? ds)
           (if (proof-of-false? env) (list 'False (axioms-used env 'paradox)) '(refused paradox "it is not a proof of False"))
           (or (guard (e ((error-object? e)
-                         (list 'refused (if (null? (cdar ds)) (caar ds) (cadar ds)) (error-object-message e))))
+                         (list 'refused (name-of (car ds)) (error-object-message e))))
                 (run-core env (car ds))
                 #f)
               (loop (cdr ds)))))))

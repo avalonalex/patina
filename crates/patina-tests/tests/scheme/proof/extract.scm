@@ -101,6 +101,15 @@
   (Quot.lift (fun ((x : Nat)) (Nat.succ x)) (fun (a b h) (congrArg Nat.succ h)) (Quot.mk (fun ((a b : Nat)) (= a b)) n)))
 (test-equal "quotients" 6 (run 'of-class 5))
 
+;; Numbers in one piece, fields, and a constant that never unfolds for the kernel.
+(inductive (Prod (A B : Type)) Type (Prod.mk (-> A B (Prod A B))))
+(def (second-of (implicit A B : Type) (p : (Prod A B))) B (proj Prod 1 p))
+(def (swapped (p : (Prod Nat (List Nat)))) (Prod (List Nat) Nat) (Prod.mk (second-of p) (proj Prod 0 p)))
+(test-equal "a field" '((7 8) 5) (cdr (run 'swapped '(Prod.mk 5 (7 8)))))
+(for-each (lambda (d) (run-core env d))
+          '((opaque many () (-> Nat Nat) (fun ((n Nat)) (Nat.add (lit 1000000) n))) (def more () Nat (many (lit 5)))))
+(test-equal "a number and an opaque constant" 1000005 (run 'more))
+
 ;; Names that mean something in the code.
 (def (first-of (car : (-> Nat Nat)) (list : (List Nat))) Nat
   (match list (nil 0) ((cons if cdr) (Nat.rec (fun (loop) Nat) (car if) (fun (- ih) (+ (car if) ih)) (List.rec (fun (t) Nat) 0 (fun (h t ih) (Nat.succ ih)) cdr)))))

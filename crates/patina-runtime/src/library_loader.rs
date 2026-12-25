@@ -191,8 +191,9 @@ pub enum ImportSet {
 /// loads running code asks for too, whose load a load stub's
 /// `LoadLibraryAtCall` starts with the driver it lends may collect (#948).
 /// [`ParsedLibrary::into_declarations`], which keeps the guard until the
-/// body has run, has had no caller in the workspace since then; it stays
-/// for a host's loader whose load collects nowhere.
+/// body has run, has had no caller in the workspace since then. It is
+/// deprecated since 5e.2 (Q9 (a) on #1057) and goes with the other
+/// deprecated forms at 5e.10.
 pub struct ParsedLibrary {
     /// Library name
     pub name: Vec<String>,
@@ -278,6 +279,10 @@ impl ParsedLibrary {
 
     /// What is left once the body has run under this value's guard, for a
     /// loader that keeps the guard rather than hand the body over.
+    #[deprecated(
+        note = "use `ParsedLibrary::hand_to`, which roots the body in the load's registry entry \
+                and lets the load collect; this goes at stage 5e (#1057)"
+    )]
     pub fn into_declarations(self) -> LibraryDeclarations {
         let ParsedLibrary {
             name,
@@ -469,7 +474,7 @@ impl LibraryLoaderRegistry {
         libraries: &Rc<RefCell<crate::LibraryRegistry>>,
         loaders: &Rc<RefCell<Self>>,
     ) {
-        heap.borrow_mut()
+        heap.borrow()
             .set_library_availability(Rc::new(RegistryLibraryAvailability {
                 libraries: Rc::downgrade(libraries),
                 loaders: Rc::downgrade(loaders),

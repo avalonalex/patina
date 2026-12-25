@@ -161,7 +161,7 @@ impl<'a> CpsEvaluator<'a> {
         link: BindingLink,
         value: TaggedValue,
     ) -> Result<(), EvalError> {
-        if link.assign(&mut self.evaluator.heap.borrow_mut(), value) {
+        if link.assign(&self.evaluator.heap.borrow(), value) {
             Ok(())
         } else {
             Err(EvalError::UndefinedVariable(name.to_string()))
@@ -209,7 +209,7 @@ impl<'a> CpsEvaluator<'a> {
         shape: &Rc<LambdaShape>,
         env: &Rc<Environment>,
     ) -> TaggedValue {
-        self.evaluator.heap.borrow_mut().alloc_closure(
+        self.evaluator.heap.borrow().alloc_closure(
             Rc::clone(shape),
             // Where the body's definitions bind, not `env` itself when that
             // is a frame of temporaries. A closure reads only the program's

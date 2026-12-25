@@ -72,7 +72,12 @@ fn run(backend: &[&str], program: &str, env: &[(&str, &str)]) -> (TempDir, Strin
     let mut args = backend.to_vec();
     args.push("program.scm");
     let mut command = patina_command(dir.path(), &args, env);
-    for var in ["PATINA_GC", "PATINA_GC_STRESS", "PATINA_GC_ZEAL"] {
+    for var in [
+        "PATINA_GC",
+        "PATINA_GC_STRESS",
+        "PATINA_GC_ZEAL",
+        "PATINA_GC_CENSUS_NURSERY",
+    ] {
         command.env_remove(var);
     }
     for (name, value) in env {
@@ -238,7 +243,7 @@ fn survival_is_measured_per_collection_interval() {
 (display (if (= (length kept) 200000) \"done\" \"wrong\"))
 ";
     for backend in BOTH_BACKENDS {
-        let stress = [("PATINA_GC_STRESS", "16384")];
+        let stress = [("PATINA_GC_CENSUS_NURSERY", "16384")];
         let churn = census(backend, CHURN, &stress);
         assert!(churn.numbers["collections"] >= 10, "{backend:?}");
         let (allocated, survived) = (
@@ -291,7 +296,7 @@ fn kept_arrays_are_counted_at_their_bytes_and_found_live() {
 "
         )
     };
-    let stress = [("PATINA_GC_STRESS", "16384")];
+    let stress = [("PATINA_GC_CENSUS_NURSERY", "16384")];
     // A column of the log's last collection.
     let last = |census: &Census, name: &str| -> i64 {
         let column = census.log[0].split(',').position(|column| column == name);

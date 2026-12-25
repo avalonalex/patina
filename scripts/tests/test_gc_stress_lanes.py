@@ -145,14 +145,14 @@ class Lanes(unittest.TestCase):
     def test_per_pr_lane_passes_when_every_target_collected(self):
         result = self.run_script('run_gc_stress_tests.sh')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('OK   gc_vm at 16: ok. 99 passed', result.stdout)
+        self.assertIn('OK   gc_vm at 13: ok. 99 passed', result.stdout)
         self.assertNotIn('FAIL', result.stdout)
 
     def test_per_pr_lane_fails_a_run_that_did_not_collect(self):
         self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='zero'),
-                               'FAIL gc_vm at 16: ok. 99 passed')
+                               'FAIL gc_vm at 13: ok. 99 passed')
         self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='zero'),
-                               '0 collections, pinned minimum 76725')
+                               '0 collections, pinned minimum 77778')
 
     def test_per_pr_lane_fails_a_run_the_variables_did_not_reach(self):
         self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='no-record'),
@@ -163,7 +163,7 @@ class Lanes(unittest.TestCase):
     def test_per_pr_lane_fails_a_run_that_did_not_run_every_test(self):
         result = self.run_script('run_gc_stress_tests.sh', mode='filtered')
         self.assert_lane_fails(result, '2 test(s) filtered out')
-        self.assertIn('1 test(s) passed, pinned 61', result.stdout)
+        self.assertIn('1 test(s) passed, pinned 63', result.stdout)
 
     def test_per_pr_lane_fails_a_failing_target(self):
         result = self.run_script('run_gc_stress_tests.sh', mode='fail')
@@ -175,9 +175,9 @@ class Lanes(unittest.TestCase):
     def test_nightly_lane_passes_on_the_pinned_tallies(self):
         result = self.run_script('run_larceny_gc_stress.sh')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('OK   alpha at 16: pass 10/10, 1000 collections', result.stdout)
-        self.assertIn('OK   stream at 4096: pass 10/10', result.stdout)
-        self.assertIn('OK   ephemeron at 262144: pass 10/10', result.stdout)
+        self.assertIn('OK   alpha at 5: pass 10/10, 1000 collections', result.stdout)
+        self.assertIn('OK   stream at 10007: pass 10/10', result.stdout)
+        self.assertIn('OK   ephemeron at 250007: pass 10/10', result.stdout)
 
     def test_nightly_lane_fails_a_changed_tally(self):
         result = self.run_script('run_larceny_gc_stress.sh', mode='tally')

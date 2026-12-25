@@ -11,7 +11,6 @@
 //!
 //! [K16]: https://github.com/avalonalex/patina/blob/main/PRD/GC_PRD.md#k16
 
-use super::gc::ArenaCounts;
 use std::collections::VecDeque;
 use std::panic::Location;
 use std::sync::OnceLock;
@@ -29,7 +28,8 @@ pub(crate) fn epoch() -> Instant {
 pub enum CollectReason {
     /// The adaptive byte trigger (#606).
     Bytes,
-    /// The allocation count of `PATINA_GC_STRESS`.
+    /// The poll count of `PATINA_GC_STRESS` (allocations until 5e.4, #1057),
+    /// or a census build's nursery.
     Stress,
     /// `PATINA_GC_ZEAL=entry`: a collection at every safe point.
     Zeal,
@@ -62,6 +62,12 @@ impl CollectReason {
 // #1053); its path here is kept.
 pub use patina_gc::stats::PhaseTimes;
 
+/// The most a posted collection may wait, in bytes allocated since the post,
+/// before a return on the VM runs it, which is otherwise no poll site
+/// (#1205, `docs/GC_DESIGN.md` §7): K16's line for a small heap. Collecting
+/// on every return would trace a deep stack again at each threshold.
+pub const WAIT_BOUND: usize = 64 << 20;
+
 /// One collection, as the log writes it.
 #[derive(Debug, Clone)]
 pub(crate) struct CollectionRecord {
@@ -81,8 +87,8 @@ pub(crate) struct CollectionRecord {
     /// from. Without the frame account's, which L holds from the marking's
     /// count and `Heap::external_bytes` adds (5c.11, #1055).
     pub external: usize,
-    pub marked: ArenaCounts,
-    pub swept: ArenaCounts,
+    /// The objects it found live, of every kind.
+    pub live_objects: usize,
     /// From the collection being posted to its start, in bytes and in time;
     /// zero for one that ran at its call.
     pub wait_bytes: u64,
@@ -294,8 +300,7 @@ mod gc_log {
 
     pub(super) const HEADER: &str = "heap,number,start_us,reason,pause_us,roots_us,mark_us,\
         weak_us,sweep_us,after_us,wait_us,wait_bytes,allocated_bytes,live_bytes,\
-        freed_bytes,external_bytes,marked_pairs,marked_vectors,marked_strings,marked_objects,\
-        swept_pairs,swept_vectors,swept_strings,swept_objects";
+        freed_bytes,external_bytes,live_objects";
 
     fn log() -> Option<&'static Mutex<std::fs::File>> {
         static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
@@ -323,7 +328,7 @@ mod gc_log {
         let us = |d: std::time::Duration| d.as_micros();
         let p = &r.phases;
         format!(
-            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.number,
             us(r.start),
             r.reason.as_str(),
@@ -339,14 +344,7 @@ mod gc_log {
             r.live,
             r.freed,
             r.external,
-            r.marked.pairs,
-            r.marked.vectors,
-            r.marked.strings,
-            r.marked.objects,
-            r.swept.pairs,
-            r.swept.vectors,
-            r.swept.strings,
-            r.swept.objects,
+            r.live_objects,
         )
     }
 
@@ -420,9 +418,9 @@ pub fn cpu_micros() -> Option<u64> {
 impl super::Heap {
     /// The first [`NoGcScope`](crate::NoGcScope) opened, at `site`: a
     /// nested entry's or a holder's.
-    pub(super) fn open_deferral_window(&mut self, site: &'static Location<'static>) {
+    pub(super) fn open_deferral_window(&self, site: &'static Location<'static>) {
         let allocated = self.bytes_allocated();
-        self.telemetry.open_window(allocated, site);
+        (self.telemetry).with_mut(|telemetry| telemetry.open_window(allocated, site));
         let counts = &self.account.shared;
         counts.open_window.set(Some(site));
         // A collection already pending waits on this window now.
@@ -432,17 +430,27 @@ impl super::Heap {
     }
 
     /// The last `NoGcScope` closed.
-    pub(super) fn close_deferral_window(&mut self) {
+    pub(super) fn close_deferral_window(&self) {
         let allocated = self.bytes_allocated();
-        self.telemetry.close_window(allocated);
+        (self.telemetry).with_mut(|telemetry| telemetry.close_window(allocated));
         self.account.shared.open_window.set(None);
+    }
+
+    /// Whether the collection posted has waited past [`WAIT_BOUND`], so that
+    /// a VM return runs it (#1205). Read from what the refills have charged,
+    /// which runs ahead of the bytes allocated by the room the buffers have:
+    /// true that much early, never late.
+    pub fn collection_overdue(&self) -> bool {
+        let counts = &self.account.shared;
+        (counts.posted.get())
+            .is_some_and(|(at, _)| counts.since_gc.get().saturating_sub(at) >= WAIT_BOUND)
     }
 
     /// A collection starts at `now`: how long it waited since it was
     /// posted, in bytes and in time, noted in K16's first high-water mark
     /// and the time to safepoint. Zero for one nothing posted, which runs
     /// at the call that asked for it.
-    pub(crate) fn take_collection_wait(&mut self, now: Instant) -> (u64, Duration) {
+    pub(crate) fn take_collection_wait(&self, now: Instant) -> (u64, Duration) {
         let counts = &self.account.shared;
         let site = counts.wait_site.take();
         let Some((since_gc, posted_at)) = counts.posted.take() else {
@@ -450,7 +458,7 @@ impl super::Heap {
         };
         let bytes = self.bytes_since_gc().saturating_sub(since_gc) as u64;
         let time = now.saturating_duration_since(posted_at);
-        self.telemetry.note_wait(bytes, time, site);
+        (self.telemetry).with_mut(|telemetry| telemetry.note_wait(bytes, time, site));
         (bytes, time)
     }
 
@@ -458,27 +466,31 @@ impl super::Heap {
     /// [`GcController::finish_collection`](crate::GcController::finish_collection).
     /// One it never completed is counted now, without its backend's part,
     /// its L as the sweep set it.
-    pub(crate) fn record_collection(&mut self, record: CollectionRecord) {
+    pub(crate) fn record_collection(&self, record: CollectionRecord) {
         self.close_unfinished_record();
-        self.telemetry.unfinished = Some(record);
+        (self.telemetry).with_mut(|telemetry| telemetry.unfinished = Some(record));
     }
 
     /// Count a collection whose backend never completed its record, without
     /// the backend's part and with its L as the sweep set it: when the next
     /// collection's record takes its place, and at a teardown, whose sweep
     /// records nothing.
-    pub(crate) fn close_unfinished_record(&mut self) {
-        if let Some(unfinished) = self.telemetry.unfinished.take() {
-            self.telemetry.finish(unfinished);
-        }
+    pub(crate) fn close_unfinished_record(&self) {
+        self.telemetry.with_mut(|telemetry| {
+            if let Some(unfinished) = telemetry.unfinished.take() {
+                telemetry.finish(unfinished);
+            }
+        });
     }
 
     /// The drain after the collection just run took `time` (#785): part of
     /// its `after`, to which [`Heap::finish_record`] adds the backend's.
-    pub(crate) fn note_finalized(&mut self, time: Duration) {
-        if let Some(record) = self.telemetry.unfinished.as_mut() {
-            record.phases.after += time;
-        }
+    pub(crate) fn note_finalized(&self, time: Duration) {
+        self.telemetry.with_mut(|telemetry| {
+            if let Some(record) = telemetry.unfinished.as_mut() {
+                record.phases.after += time;
+            }
+        });
     }
 
     /// The backend has done its work after the collection just run, which
@@ -488,51 +500,53 @@ impl super::Heap {
     /// [`GcController::finish_collection`](crate::GcController::finish_collection),
     /// which settles the account first ([`Heap::settle_live_bytes`]), so
     /// that none completes a record whose L its own work has made stale.
-    pub(crate) fn finish_record(&mut self, after: Duration) {
-        if let Some(mut record) = self.telemetry.unfinished.take() {
-            record.phases.after += after;
-            self.telemetry.finish(record);
-        }
+    pub(crate) fn finish_record(&self, after: Duration) {
+        self.telemetry.with_mut(|telemetry| {
+            if let Some(mut record) = telemetry.unfinished.take() {
+                record.phases.after += after;
+                telemetry.finish(record);
+            }
+        });
     }
 
     /// The last collection's pause, the work after it included: the drain's
     /// and the backend's (#785).
     pub fn last_pause(&self) -> Duration {
-        self.telemetry.last_pause
+        self.telemetry.with(|telemetry| telemetry.last_pause)
     }
 
     /// The longest pause so far.
     pub fn pause_max(&self) -> Duration {
-        self.telemetry.pause_max
+        self.telemetry.with(|telemetry| telemetry.pause_max)
     }
 
     /// Every pause so far.
     pub fn pause_total(&self) -> Duration {
-        self.telemetry.pause_total
+        self.telemetry.with(|telemetry| telemetry.pause_total)
     }
 
     /// The minimum mutator utilisation at a window of `ms` milliseconds,
     /// one of [`MMU_WINDOWS_MS`].
     pub fn mmu(&self, ms: u64) -> Option<f64> {
-        self.telemetry.mmu.at(ms)
+        self.telemetry.with(|telemetry| telemetry.mmu.at(ms))
     }
 
     /// K16's first high-water mark: the most bytes allocated between a
     /// collection being posted and the safe point that ran it, and the
     /// deferral window that held it, if one did.
     pub fn wait_high_water(&self) -> HighWater {
-        self.telemetry.wait
+        self.telemetry.with(|telemetry| telemetry.wait)
     }
 
     /// The longest time from a collection being posted to its start.
     pub fn wait_time_max(&self) -> Duration {
-        self.telemetry.wait_time_max
+        self.telemetry.with(|telemetry| telemetry.wait_time_max)
     }
 
     /// K16's second high-water mark: the most bytes allocated inside one
     /// deferral window, and the guard that opened it.
     pub fn deferral_high_water(&self) -> HighWater {
-        self.telemetry.deferral
+        self.telemetry.with(|telemetry| telemetry.deferral)
     }
 }
 
@@ -604,8 +618,7 @@ mod tests {
             live: 50,
             freed: 40,
             external: 10,
-            marked: ArenaCounts::default(),
-            swept: ArenaCounts::default(),
+            live_objects: 0,
             wait_bytes: 7,
             wait: ms(1),
         };

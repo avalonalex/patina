@@ -22,7 +22,10 @@
 //!   is spoken for;
 //! - `pending`, the events the owner posts;
 //! - `event`, the events posted from anywhere else: signal handlers, timers,
-//!   profilers, and later other carriers.
+//!   profilers, and later other carriers;
+//! - `ticks`, the polls left until one is due that is counted, not posted
+//!   (5e.4, #1057): stress's interval (`PATINA_GC_STRESS`), 0 in every other
+//!   mode. SRFI 18's deterministic scheduler counts its quantum in it too.
 //!
 //! **The embedder's words** (D8 (b) on #1053). Three words in the line's
 //! spare bytes are read by Rust alone, never by generated code. This crate
@@ -48,7 +51,6 @@
 //! - the register stack's `reg_top`, still reserved after 4d.6 and after
 //!   4d.7 (decision A4 on #782): the interpreter keeps the stack's top
 //!   beside its words;
-//! - `ticks` with SRFI 18's deterministic scheduler;
 //! - the words C1 and C10 reserve, so that adding them later breaks no ABI:
 //!   `fenced_ap`, `quiesce_epoch` and `handshake`.
 //!
@@ -57,6 +59,13 @@
 //!   decommit): `pending |= bit`, then `reg_limit = 0`.
 //! - **Remote posts:** `event.fetch_or(bit)`, then `reg_limit = 0`, both
 //!   `SeqCst`.
+//! - **Counting.** While `ticks` is not zero, each poll takes one from it
+//!   ([`Mutator::tick`]), and the poll that takes the last is due. A check
+//!   build's polls count before they read the poll word, which goes on
+//!   holding the stack's limit, so that a poll in compiled code can count
+//!   as well and return to no slow path for it. A plain build's polls have
+//!   no code to count with: there the poll word is held at zero while
+//!   `ticks` is not, and the slow path counts.
 //! - **Servicing.** A poll whose `reg_limit` reads 0 services what is
 //!   posted, then restores the limit through [`Mutator::set_limit`]. Its
 //!   fence makes a Dekker pair with a remote post, so no request is ever lost.
@@ -138,7 +147,8 @@ pub struct Mutator {
     event: AtomicU32,
     /// 0x3C. Events the owner posted.
     pending: U32,
-    /// 0x40. Tick mode's poll count (SRFI 18's deterministic scheduler).
+    /// 0x40. The polls left until a counted one is due, 0 where none is
+    /// counted: [`Mutator::tick`].
     ticks: I32,
     /// 0x44. The barrier's mode, read by slow paths only (7): a cell since
     /// 5a.3's PR 5 (D7 (a) on #1053), so a collector sets it through the
@@ -389,13 +399,48 @@ impl Mutator {
     /// could, unless something is still posted. The fence orders the store
     /// before the re-read, against a remote post's two stores, so a post
     /// that lands in between is never lost (§12).
+    ///
+    /// Held at zero in a plain build too while polls are counted
+    /// ([`Mutator::set_ticks`]).
     #[inline]
     pub fn set_limit(&self, limit: usize) {
         self.reg_limit.store(limit, Ordering::Relaxed);
         fence(Ordering::SeqCst);
-        if self.pending.get() != 0 || self.event.load(Ordering::Relaxed) != 0 {
+        if self.pending.get() != 0
+            || self.event.load(Ordering::Relaxed) != 0
+            || (!crate::GC_CHECK && self.ticks.get() != 0)
+        {
             self.reg_limit.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// Count polls from here on: the `polls`th is due ([`Mutator::tick`]).
+    /// 0 counts none. The embedder's to call, where it installs what brings
+    /// a collection.
+    pub fn set_ticks(&self, polls: i32) {
+        debug_assert!(polls >= 0, "a count of polls");
+        self.ticks.set(polls);
+        if !crate::GC_CHECK && polls != 0 {
+            self.reg_limit.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// The polls left until a counted one is due, or 0 where none is.
+    #[inline]
+    pub fn ticks(&self) -> i32 {
+        self.ticks.get()
+    }
+
+    /// Count one poll, where polls are counted: whether it is the one that
+    /// is due, for the caller to post what the count was for.
+    #[inline]
+    pub fn tick(&self) -> bool {
+        let left = self.ticks.get();
+        if left == 0 {
+            return false;
+        }
+        self.ticks.set(left - 1);
+        left == 1
     }
 
     /// The poll word as a frame entry reads it: zero while something is
@@ -632,6 +677,24 @@ mod tests {
             m.poll_due(),
             "set_limit re-reads the events after storing the limit"
         );
+    }
+
+    /// The poll that takes the last tick is due, once, and none is counted
+    /// after it until the count is set again (5e.4, #1057). A check build
+    /// leaves the poll word alone meanwhile; a plain one holds it at zero,
+    /// whatever restores the limit, so that every poll reaches its slow path.
+    #[test]
+    fn the_nth_poll_counted_is_due_once() {
+        let m = Mutator::new();
+        assert!(!m.tick(), "none counted");
+        m.set_ticks(3);
+        assert_eq!(m.poll_due(), !crate::GC_CHECK);
+        m.set_limit(4096);
+        assert_eq!(m.limit(), if crate::GC_CHECK { 4096 } else { 0 });
+        assert_eq!([m.tick(), m.tick(), m.tick()], [false, false, true]);
+        assert_eq!((m.tick(), m.ticks()), (false, 0), "due once");
+        m.set_limit(4096);
+        assert_eq!(m.limit(), 4096, "nothing is counted");
     }
 
     /// The remote post through a pointer, the moved `unsafe fn`'s own test

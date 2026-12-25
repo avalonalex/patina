@@ -38,7 +38,7 @@
 //!
 //! A store drops wherever its namespace's last `Rc` goes: in the drain for a host payload's (a specifier's, a closure's,
 //! a capture's, #992), at the VM's code release, and still inside a sweep
-//! for a dead macro's definition environment, which holds the heap mutably,
+//! for a dead macro's definition environment, with the heap taken whole,
 //! so nothing here borrows the heap to count.
 //!
 //! **`HeapTable`'s rule.** Both tables are behind `HeapTable`, and nothing
@@ -616,8 +616,8 @@ mod tests {
             &unseen,
             PlaceholderStore::new(7, heap.external_bytes_handle(), StoreKind::Placeholders),
         );
-        let cell = BindingCell::new_own(&mut heap, TaggedValue::UNBOUND, 7);
-        let record = Record::placeholder(&mut heap, cell);
+        let cell = BindingCell::new_own(&heap, TaggedValue::UNBOUND, 7);
+        let record = Record::placeholder(&heap, cell);
         handle.store().insert(Rc::from("later"), record);
         collect_from(&mut heap, &[]);
         unseen.check_swept(&heap);

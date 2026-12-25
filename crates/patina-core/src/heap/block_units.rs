@@ -21,7 +21,7 @@
 //! **No accessor lends a slice of units.** A reader takes one unit, an owned
 //! copy, or a view that reads each unit as it is asked for: a `&[char]` or a
 //! `&[u8]` into an object's words would be undefined behaviour beside a
-//! store through the object's slots, which stage 5e's `&Cx` allows (#1057).
+//! store through the object's slots, which a shared heap allows (5e.2, #1057).
 //!
 //! **Allocation.** Every constructor takes its bytes from the spaces for the
 //! heap's carrier ([`Heap::take_units`]) and writes every byte once, as an
@@ -31,7 +31,6 @@
 //! bytes, a large one's pages' slack apart.
 
 use super::block_objects::Lane;
-use super::block_pairs::collector_out;
 use super::{GC_CHECK, Heap};
 use patina_gc::layout::KindLayout;
 use patina_gc::{Address, GC_POISON, Unit, UnitSlot};
@@ -150,25 +149,13 @@ impl Heap {
     /// While a collection has the collector out.
     #[inline(always)]
     pub(super) fn take_units<U: Copy>(
-        &mut self,
+        &self,
         layout: &KindLayout,
         len: usize,
         lane: Lane,
     ) -> *mut U {
         let bytes = unit_array_bytes(layout, len);
-        self.note_sized_alloc(bytes);
-        self.block_bytes_since_gc += bytes;
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe {
-            match lane {
-                Lane::Pairs => region.alloc_bound(&self.mutator, bytes),
-                Lane::Apart => region.alloc_apart_bound(&self.mutator, bytes),
-            }
-        };
+        let start = self.alloc_bytes(bytes, lane);
         // SAFETY: initializing stores into the `bytes` bytes the allocator
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word

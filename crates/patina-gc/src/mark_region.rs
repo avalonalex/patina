@@ -305,33 +305,43 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.unbind(mutator);
     }
 
-    /// [`Self::alloc`] for a carrier its caller knows is bound to this
-    /// collector, without the check that it is: core's `cons`, whose heap
-    /// binds its own carrier when it is made and never unbinds it (5b.5,
-    /// #1054).
+    /// The first byte of `bytes` new bytes for `mutator`, off its buffer:
+    /// `None` where that has no room, or for an object over 256 B, and the
+    /// caller goes to [`Self::refill_bound`], whose bytes it charges (5e.4,
+    /// #1057). For a carrier its caller knows is bound to this collector,
+    /// without the check that it is: core's `cons`, whose heap binds its own
+    /// carrier when it is made and never unbinds it (5b.5, #1054).
     ///
     /// # Safety
     ///
     /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::alloc`], for `bytes`.
     #[inline(always)]
-    pub unsafe fn alloc_bound(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
-        // SAFETY: the caller's.
-        let (buf, l) = unsafe { self.spaces.local_bound(mutator) };
-        if bytes <= MEDIUM_MAX {
-            self.spaces.alloc_small(buf, l, bytes)
-        } else {
-            self.spaces.alloc_slow(buf, l, bytes)
+    pub unsafe fn bump_bound(&self, mutator: &Mutator, bytes: usize) -> Option<NonNull<u8>> {
+        if bytes > MEDIUM_MAX {
+            return None;
         }
+        // SAFETY: the caller's.
+        let (buf, _) = unsafe { self.spaces.local_bound(mutator) };
+        self.spaces.bump_small(buf, bytes)
     }
 
-    /// The first byte of `bytes` new bytes for `mutator`, bound to this
-    /// collector, for an object that mostly dies before the next major,
-    /// in blocks apart from the others' ([`Spaces::alloc_apart`]): core's VM
-    /// closures (5c.4, #1055), without the check that the carrier is bound.
+    /// [`Self::bump_bound`] for an object that mostly dies before the next
+    /// major, in blocks apart from the others' ([`Spaces::alloc_apart`]):
+    /// core's VM closures (5c.4, #1055). Past it, [`Self::refill_apart_bound`].
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
+    #[inline(always)]
+    pub unsafe fn bump_apart_bound(&self, mutator: &Mutator, bytes: usize) -> Option<NonNull<u8>> {
+        // SAFETY: the caller's.
+        let (_, l) = unsafe { self.spaces.local_bound(mutator) };
+        self.spaces.bump_apart(l, bytes)
+    }
+
+    /// `bytes` new bytes where [`Self::bump_bound`] had no room for them, of
+    /// any size, with the bytes handed out so far, this refill's among them
+    /// ([`Self::refilled`]).
     ///
     /// # Safety
     ///
@@ -339,12 +349,61 @@ impl<M: ObjectModel> MarkRegion<M> {
     ///
     /// # Panics
     ///
-    /// As [`Self::alloc`], for `bytes`.
-    #[inline(always)]
-    pub unsafe fn alloc_apart_bound(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
+    /// As [`Spaces::alloc_slow`] does.
+    #[inline]
+    pub unsafe fn refill_bound(&self, mutator: &Mutator, bytes: usize) -> (NonNull<u8>, usize) {
+        // SAFETY: the caller's.
+        let (buf, l) = unsafe { self.spaces.local_bound(mutator) };
+        (self.spaces.alloc_slow(buf, l, bytes), l.refilled())
+    }
+
+    /// [`Self::refill_bound`] where [`Self::bump_apart_bound`] had none.
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
+    #[inline]
+    pub unsafe fn refill_apart_bound(
+        &self,
+        mutator: &Mutator,
+        bytes: usize,
+    ) -> (NonNull<u8>, usize) {
         // SAFETY: the caller's.
         let (_, l) = unsafe { self.spaces.local_bound(mutator) };
-        self.spaces.alloc_apart(l, bytes)
+        (self.spaces.apart_slow(l, bytes), l.refilled())
+    }
+
+    /// The bytes handed out to `mutator`'s buffers so far
+    /// ([`LocalAllocator::refilled`]).
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound here.
+    #[inline]
+    pub fn refilled(&self, mutator: &Mutator) -> usize {
+        self.spaces.local(mutator).1.refilled()
+    }
+
+    /// The bytes of those that nothing is allocated in yet
+    /// ([`Spaces::room`]).
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound here.
+    pub fn room(&self, mutator: &Mutator) -> usize {
+        let (buf, l) = self.spaces.local(mutator);
+        self.spaces.room(buf, l)
+    }
+
+    /// Retire `mutator`'s buffers with no major to follow
+    /// ([`Spaces::retire`]), so that every byte handed out is one allocated.
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound here.
+    pub fn retire(&self, mutator: &Mutator) {
+        let (buf, l) = self.spaces.local(mutator);
+        self.spaces.retire(buf, l);
     }
 
     /// The first byte of `bytes` new bytes for `mutator`, bound to this

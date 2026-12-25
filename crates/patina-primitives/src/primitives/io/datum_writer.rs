@@ -341,14 +341,14 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
     match cx.object_type(tv) {
         HeapObjectType::Symbol => {
             let name = cx.get_symbol_name(tv).expect("a symbol");
-            write_symbol_name(&name, display_mode, out)
+            write_symbol_name(name, display_mode, out)
         }
         // Its name's spelling, read through its symbol (#790).
         HeapObjectType::Identifier => {
             let name = cx
                 .get_symbol_or_identifier_name(tv)
                 .expect("an identifier's name is a symbol");
-            write_symbol_name(&name, display_mode, out)
+            write_symbol_name(name, display_mode, out)
         }
         HeapObjectType::BigInt => out.push_str(&cx.get_bigint(tv).expect("a bignum").to_string()),
         HeapObjectType::Rational => {
@@ -409,7 +409,7 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         HeapObjectType::VmCode => out.push_str("#<code>"),
         HeapObjectType::RecordType => {
             let name = cx.record_type_spelling(tv);
-            write!(out, "#<record-type {}>", name.as_deref().unwrap_or("")).unwrap()
+            write!(out, "#<record-type {}>", name.unwrap_or("")).unwrap()
         }
         // Its type's name, read through the type's object (4g.4, #1022).
         HeapObjectType::Record => {
@@ -921,11 +921,7 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
         out: &mut String,
         emitted: &mut HashSet<usize>,
     ) -> bool {
-        let prefix = match self
-            .cx
-            .get_symbol_or_identifier_name(self.cx.car(tv))
-            .as_deref()
-        {
+        let prefix = match self.cx.get_symbol_or_identifier_name(self.cx.car(tv)) {
             Some("quote") => Some("'"),
             Some("quasiquote") => Some("`"),
             Some("unquote") => Some(","),
@@ -1169,7 +1165,7 @@ mod tests {
 
     fn assert_symbol_round_trip(name: &str) {
         let heap = patina_core::new_shared_heap();
-        let symbol = heap.borrow_mut().intern_symbol(name);
+        let symbol = heap.borrow().intern_symbol(name);
         for writer in [
             format_write_tagged,
             format_write_simple_tagged,

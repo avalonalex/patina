@@ -114,9 +114,8 @@ impl<'a> CpsEvaluator<'a> {
         let body = args[0];
         let handler = args.get(2).copied().unwrap_or(TaggedValue::FALSE);
 
-        // Decide inside the borrow, route outside it:
-        // `maybe_route_error_through_cps` allocates the exception object, so
-        // it takes `borrow_mut()` and would panic against a live `borrow()`.
+        // Decide inside the borrow, route outside it: the handler a routed
+        // error reaches runs the program's code, which may collect.
         let heap = &self.evaluator.heap;
         let checked: Result<Option<TaggedValue>, &'static str> = {
             let heap_ref = heap.borrow();
@@ -137,7 +136,7 @@ impl<'a> CpsEvaluator<'a> {
             // No tag: the heap's default tag, which
             // `(default-continuation-prompt-tag)` answers too (#957). Made
             // once the borrow above has ended.
-            Ok(None) => heap.borrow_mut().default_prompt_tag(),
+            Ok(None) => heap.borrow().default_prompt_tag(),
             Err(message) => {
                 return self.maybe_route_error_through_cps(
                     EvalError::TypeError(message.to_string()),
@@ -223,7 +222,7 @@ impl<'a> CpsEvaluator<'a> {
         let (value, one) = match &args[1..] {
             [one] => (*one, true),
             values => {
-                let list = heap.borrow_mut().list_from_iter(values.iter().copied());
+                let list = heap.borrow().list_from_iter(values.iter().copied());
                 (list, false)
             }
         };
@@ -312,7 +311,7 @@ impl<'a> CpsEvaluator<'a> {
         let heap = &self.evaluator.heap;
         let tag = match args.get(1) {
             Some(&tag) => tag,
-            None => heap.borrow_mut().default_prompt_tag(),
+            None => heap.borrow().default_prompt_tag(),
         };
         let is_tag = heap.borrow().is_prompt_tag(tag);
         if !is_tag {
@@ -408,10 +407,7 @@ impl<'a> CpsEvaluator<'a> {
             &exception_handlers[handler_depth..],
             &inner_prompts,
         );
-        self.evaluator
-            .heap
-            .borrow_mut()
-            .alloc_continuation(delimited)
+        self.evaluator.heap.borrow().alloc_continuation(delimited)
     }
 
     /// `(k value)` for a composable continuation `k`.

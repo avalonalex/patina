@@ -13,7 +13,7 @@
 //! one `Rc` (4g.8, #1026). All four kinds' objects are in the collector's
 //! blocks (#1055), the first three since 5c.5 (`heap/block_objects.rs`), a
 //! macro since 5c.10 (`heap/block_macros.rs`). Before the table the object held the `Rc` itself, and the sweep
-//! that freed the object dropped it under the heap's mutable borrow, with
+//! that freed the object dropped it inside the collection, with
 //! whatever the last `Rc` held: a `ContEnv` chain as deep as a recursion,
 //! namespaces, placeholder stores. Now no payload of any kind drops in the
 //! sweep: each drops in the drain.
@@ -688,8 +688,8 @@ impl HostPayloadTable {
 
     /// Classification: queue every entry not yet queued whose owner `live`
     /// says is dead, asked the owner's word and the entry's id, and
-    /// answer the indices queued, for the `FinalRegistry`'s queue. Under the
-    /// heap's mutable borrow: it moves no payload and drops nothing. A
+    /// answer the indices queued, for the `FinalRegistry`'s queue. Inside the
+    /// collection: it moves no payload and drops nothing. A
     /// queued specifier's environment forgets it as its cached mutable
     /// specifier (`Environment::forget_specifier`), before the sweep frees
     /// its slot.
@@ -1100,7 +1100,7 @@ pub(crate) mod tests {
     fn classification_asks_about_the_owners_word() {
         let shared = new_shared_heap();
         let env = global(&shared);
-        let mut heap = shared.borrow_mut();
+        let heap = shared.borrow_mut();
         // In the blocks since 5c.5 (#1055), so a check build's word is stamped.
         let owner = heap.alloc_environment_specifier(Rc::clone(&env), false);
         let mut asked = Vec::new();
@@ -1456,15 +1456,15 @@ pub(crate) mod tests {
 
         let shared = new_shared_heap();
         let (key, outer_key) = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             let key = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
             let outer_key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
             (key, outer_key)
         };
         let k = capture(env_holding(&shared, key), ContEnv::new());
         let mut heap = shared.borrow_mut();
-        let mut s = Sentinels::new(&mut heap);
-        let datum = s.vector(&mut heap, "the inner ephemeron's datum");
+        let mut s = Sentinels::new(&heap);
+        let datum = s.vector(&heap, "the inner ephemeron's datum");
         let inner = heap.alloc_ephemeron(key, datum);
         let continuation = heap.alloc_continuation(k);
         let outer = heap.alloc_ephemeron(outer_key, continuation);
@@ -1488,9 +1488,9 @@ pub(crate) mod tests {
 
         let shared = new_shared_heap();
         let (s, held) = {
-            let mut heap = shared.borrow_mut();
-            let mut s = Sentinels::new(&mut heap);
-            let held = s.pair(&mut heap, "the payload's environment's binding");
+            let heap = shared.borrow_mut();
+            let mut s = Sentinels::new(&heap);
+            let held = s.pair(&heap, "the payload's environment's binding");
             (s, held)
         };
         let k = capture(env_holding(&shared, held), ContEnv::new());
@@ -1515,15 +1515,15 @@ pub(crate) mod tests {
 
         let shared = new_shared_heap();
         let (key, outer_key) = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             let key = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
             let outer_key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
             (key, outer_key)
         };
         let env = env_holding(&shared, key);
         let mut heap = shared.borrow_mut();
-        let mut s = Sentinels::new(&mut heap);
-        let datum = s.vector(&mut heap, "the inner ephemeron's datum");
+        let mut s = Sentinels::new(&heap);
+        let datum = s.vector(&heap, "the inner ephemeron's datum");
         let inner = heap.alloc_ephemeron(key, datum);
         let closure = heap.alloc_closure(shape(TaggedValue::NULL), env);
         let outer = heap.alloc_ephemeron(outer_key, closure);
@@ -1547,10 +1547,10 @@ pub(crate) mod tests {
 
         let shared = new_shared_heap();
         let (s, held, body) = {
-            let mut heap = shared.borrow_mut();
-            let mut s = Sentinels::new(&mut heap);
-            let held = s.pair(&mut heap, "the closure's frame's binding");
-            let body = s.vector(&mut heap, "the closure's shape's body");
+            let heap = shared.borrow_mut();
+            let mut s = Sentinels::new(&heap);
+            let held = s.pair(&heap, "the closure's frame's binding");
+            let body = s.vector(&heap, "the closure's shape's body");
             (s, held, body)
         };
         let env = env_holding(&shared, held);

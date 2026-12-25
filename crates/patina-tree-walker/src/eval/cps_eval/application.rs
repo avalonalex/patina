@@ -165,7 +165,7 @@ impl<'a> CpsEvaluator<'a> {
                 // Build rest list directly as TaggedValue (no conversion needed)
                 let heap = &self.evaluator.heap;
                 let rest_list = heap
-                    .borrow_mut()
+                    .borrow()
                     .list_from_iter(args[params.len()..].iter().copied());
                 bind(variadic_param, rest_list);
             }
@@ -371,7 +371,7 @@ impl<'a> CpsEvaluator<'a> {
             // as the context it was captured in. SRFI 1 relies on it, and the
             // whole n-ary half of `(scheme list)` was unusable here because
             // `%cars+cdrs` bails out with `(abort '() '())`.
-            let val_tagged = heap.borrow_mut().values_from(args);
+            let val_tagged = heap.borrow().values_from(args);
 
             // A composable continuation *returns* to its invoker — it extends
             // the machine rather than replacing it — so it is entered as a
@@ -668,8 +668,8 @@ impl<'a> CpsEvaluator<'a> {
         let thunk = args[1]; // Keep as TaggedValue
 
         // Verify both are procedures. Decide inside the borrow, route outside
-        // it: `maybe_route_error_through_cps` allocates the exception object,
-        // so it takes `borrow_mut()` and would panic against a live `borrow()`.
+        // it: the handler a routed error reaches runs the program's code,
+        // which may collect.
         let bad_argument = {
             let heap_ref = heap.borrow();
             if !heap_ref.is_callable(handler) {
@@ -841,8 +841,7 @@ impl<'a> CpsEvaluator<'a> {
 
         // R7RS 6.11 says the message *should* be a string — advice, not a
         // requirement. A non-string is displayed instead of refused; see the
-        // `error` primitive in patina-primitives for why. Extracted before
-        // anything else takes `borrow_mut()` to allocate the exception.
+        // `error` primitive in patina-primitives for why.
         let heap = &self.evaluator.heap;
         let message_opt = heap.borrow().get_string_contents(args[0]);
         let message = match message_opt {
@@ -854,7 +853,7 @@ impl<'a> CpsEvaluator<'a> {
         let irritants_tagged: Vec<TaggedValue> = args[1..].to_vec();
 
         // Create exception object directly as TaggedValue
-        let exception_tagged = heap.borrow_mut().alloc_exception(
+        let exception_tagged = heap.borrow().alloc_exception(
             patina_core::ExceptionKind::Error,
             message,
             irritants_tagged,

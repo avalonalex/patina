@@ -85,7 +85,7 @@ fn stand_in(code: &Rc<CodeObject>) -> TaggedValue {
 /// and a copy of its body, under its id as its unit (#942, #943, #946):
 /// the walk of the frames reads a frame's maps from the body. Rooted by
 /// nothing: the test puts it where it tests.
-fn describe(heap: &mut Heap, code: &Rc<CodeObject>) -> TaggedValue {
+fn describe(heap: &Heap, code: &Rc<CodeObject>) -> TaggedValue {
     let constants = code.constants.clone().into_boxed_slice();
     let body: Box<dyn std::any::Any> = Box::new(code.body.clone());
     heap.alloc_vm_code(
@@ -189,7 +189,7 @@ fn value_slots<B: Buffer>(stack: &FrameStack<B>) -> Vec<&ValueSlot> {
 /// A wind record whose thunks and handler are these values: the handler in
 /// an extent made in `heap`, a vector the record alone holds (#944).
 fn wind(
-    heap: &mut Heap,
+    heap: &Heap,
     before: TaggedValue,
     after: TaggedValue,
     handler: TaggedValue,
@@ -228,8 +228,7 @@ fn handler(handler: TaggedValue) -> ExceptionHandler {
 }
 
 fn collect(state: &VmState) {
-    let mut heap = state.heap.borrow_mut();
-    collect_for_tests(&mut heap, &[state]);
+    collect_for_tests(&state.heap, &[state]);
 }
 
 /// `VmState`, every field, and through it `ExecutionState` (registers,
@@ -243,9 +242,9 @@ fn collect(state: &VmState) {
 fn every_vm_state_root_is_traced() {
     let shared: SharedHeap = patina_core::heap::new_shared_heap();
     let globals = Rc::new(Environment::with_heap(&shared));
-    let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let h: &mut Heap = &mut heap;
+    let heap = shared.borrow();
+    let mut s = Sentinels::new(&heap);
+    let h: &Heap = &heap;
     let register = s.pair(h, "ExecutionState.registers");
     let closure = s.object(h, "ExecutionState.frames: CallFrame.closure");
     let tag = s.vector(h, "ExecutionState.prompt_stack: PromptFrame.tag");
@@ -383,9 +382,9 @@ fn every_vm_state_root_is_traced() {
 fn every_continuation_word_is_traced() {
     let mut state = VmState::on_a_fresh_heap();
     let shared = state.heap.clone();
-    let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let h: &mut Heap = &mut heap;
+    let heap = shared.borrow();
+    let mut s = Sentinels::new(&heap);
+    let h: &Heap = &heap;
     let full = [
         s.pair(h, "VmContinuation.registers"),
         s.object(h, "VmContinuation.frames: CallFrame.closure"),
@@ -417,7 +416,7 @@ fn every_continuation_word_is_traced() {
     ];
     // Each extent a vector of its own that only its snapshot holds (#944),
     // and the wind's handlers a vector that only its record's words hold.
-    let extents = |h: &mut Heap,
+    let extents = |h: &Heap,
                    [before, after, wind_handler, tag, prompt_handler, installed]: [TaggedValue;
                        6]| {
         let wind = wind(h, before, after, wind_handler);
@@ -670,7 +669,7 @@ fn suspended(code: &Rc<CodeObject>, desc: TaggedValue, pc: usize, num_regs: u16)
 
 /// A pair nothing but the place a test puts it reaches, and no sentinel:
 /// the test shows it freed.
-fn garbage(heap: &mut Heap) -> TaggedValue {
+fn garbage(heap: &Heap) -> TaggedValue {
     heap.alloc_pair(TaggedValue::fixnum(-2), TaggedValue::NULL)
 }
 
@@ -690,9 +689,9 @@ fn register_values(state: &VmState) -> Vec<TaggedValue> {
 fn a_frame_s_live_registers_are_kept_and_its_dead_ones_cleared() {
     let mut state = VmState::on_a_fresh_heap();
     let shared = state.heap.clone();
-    let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let h: &mut Heap = &mut heap;
+    let heap = shared.borrow();
+    let mut s = Sentinels::new(&heap);
+    let h: &Heap = &heap;
     // At pc 1 a frame keeps r0 and r2; at pc 2, r1 alone.
     let code = mapped_code(3, &[&[0b111], &[0b101], &[0b010]]);
     let desc = describe(h, &code);
@@ -746,9 +745,9 @@ fn a_frame_s_live_registers_are_kept_and_its_dead_ones_cleared() {
 fn a_window_wider_than_its_map_is_cleared_past_the_map() {
     let mut state = VmState::on_a_fresh_heap();
     let shared = state.heap.clone();
-    let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let h: &mut Heap = &mut heap;
+    let heap = shared.borrow();
+    let mut s = Sentinels::new(&heap);
+    let h: &Heap = &heap;
     // Two words: r0, r63, r64 and r65 kept, of a window of 130 registers.
     let code = mapped_code(66, &[&[1 | 1 << 63, 0b11]]);
     let desc = describe(h, &code);
@@ -798,9 +797,9 @@ fn a_window_wider_than_its_map_is_cleared_past_the_map() {
 fn a_full_capture_clears_its_copy_s_dead_registers_and_its_hole() {
     let mut state = VmState::on_a_fresh_heap();
     let shared = state.heap.clone();
-    let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let h: &mut Heap = &mut heap;
+    let heap = shared.borrow();
+    let mut s = Sentinels::new(&heap);
+    let h: &Heap = &heap;
     // At pc 1 a frame keeps r0 and r2, and at pc 2 all three.
     let code = mapped_code(3, &[&[0b111], &[0b101], &[0b111]]);
     let desc = describe(h, &code);
@@ -850,9 +849,9 @@ fn a_full_capture_clears_its_copy_s_dead_registers_and_its_hole() {
 fn a_delimited_capture_clears_its_copy_from_its_base() {
     let mut state = VmState::on_a_fresh_heap();
     let shared = state.heap.clone();
-    let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let h: &mut Heap = &mut heap;
+    let heap = shared.borrow();
+    let mut s = Sentinels::new(&heap);
+    let h: &Heap = &heap;
     let code = mapped_code(3, &[&[0b111], &[0b110]]);
     let desc = describe(h, &code);
     let unmapped = code_holding(Vec::new());
@@ -904,7 +903,7 @@ fn a_delimited_capture_clears_its_copy_from_its_base() {
 /// The two values a unit's linked table keeps: `x`, which the table links,
 /// through its entry, the record and its cell; and `y`, which only the
 /// namespace binds, through the namespace the table was linked in.
-fn linked_values(heap: &mut Heap, s: &mut Sentinels) -> (TaggedValue, TaggedValue) {
+fn linked_values(heap: &Heap, s: &mut Sentinels) -> (TaggedValue, TaggedValue) {
     (
         s.pair(heap, "LinkTable.entries: x, through its record and cell"),
         s.vector(heap, "LinkTable.namespace: y, bound only there"),
@@ -1032,10 +1031,10 @@ fn holder_code() -> Rc<CodeObject> {
 #[test]
 fn a_closure_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let (_, desc) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
-    let closure = (state.heap.borrow_mut()).alloc_vm_closure(desc, &[]);
+    let closure = (state.heap.borrow()).alloc_vm_closure(desc, &[]);
     state.execution = running(vec![closure], Vec::new());
 
     collect(&state);
@@ -1047,8 +1046,8 @@ fn a_closure_keeps_its_units_link_table() {
 #[test]
 fn a_frame_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let unit = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     let frame = frame_of(&state, unit);
     state.execution = running(vec![TaggedValue::NULL], vec![frame]);
@@ -1066,8 +1065,8 @@ fn a_frame_keeps_its_units_link_table() {
 #[test]
 fn a_full_continuations_frame_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let unit = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     let frame = frame_of(&state, unit);
     let continuation = full_capture_of(&mut state, frame);
@@ -1081,8 +1080,8 @@ fn a_full_continuations_frame_keeps_its_units_link_table() {
 #[test]
 fn a_delimited_continuations_frame_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let unit = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     let frame = frame_of(&state, unit);
     let continuation = delimited_capture_of(&mut state, frame);
@@ -1100,7 +1099,7 @@ fn a_delimited_continuations_frame_keeps_its_units_link_table() {
 fn the_code_store_keeps_no_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
     let (x, y) = {
-        let mut heap = state.heap.borrow_mut();
+        let heap = state.heap.borrow();
         let x = heap.alloc_pair(TaggedValue::fixnum(0), TaggedValue::NULL);
         let y = heap.alloc_vector(vec![TaggedValue::fixnum(1)]);
         (x, y)
@@ -1125,8 +1124,8 @@ fn the_code_store_keeps_no_units_link_table() {
 #[test]
 fn a_frame_keeps_a_placeholder_its_units_table_links() {
     let mut state = VmState::on_a_fresh_heap();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let unit = load_linked(&mut state, super::tests::code(), &["x", "later"], x, y);
     let frame = frame_of(&state, unit);
     state.execution = running(vec![TaggedValue::NULL], vec![frame]);
@@ -1151,8 +1150,8 @@ fn a_frame_keeps_a_placeholder_its_units_table_links() {
 #[test]
 fn the_running_code_keeps_its_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let (_, desc) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     state.execution.set_running(desc);
 
@@ -1210,7 +1209,7 @@ fn zeal_with_callee() -> (VmState, TaggedValue) {
             literals,
         )
         .into_parts();
-    let closure = (state.heap.borrow_mut()).alloc_vm_closure(a, &[]);
+    let closure = (state.heap.borrow()).alloc_vm_closure(a, &[]);
     state.code_ref(a).expect("loaded").escaped.set();
     // Unlike `eval_closure`, which keeps the unit's window open to the
     // `CALLEE` write, this closes it here, over a closure nothing roots yet:
@@ -1230,7 +1229,7 @@ fn zeal_with_callee() -> (VmState, TaggedValue) {
 /// (`absorb_dead_code` drops it and changes nothing), so the frame's own
 /// code word is all that keeps the frame's unit.
 fn doomed_frame_closure(state: &VmState) -> (TaggedValue, TaggedValue) {
-    let mut heap = state.heap.borrow_mut();
+    let heap = state.heap.borrow();
     let doomed = heap.alloc_vector(vec![TaggedValue::fixnum(7)]);
     let empty = code_holding(Vec::new());
     let code = Rc::new(CodeObject {
@@ -1240,7 +1239,7 @@ fn doomed_frame_closure(state: &VmState) -> (TaggedValue, TaggedValue) {
         },
         ..(*empty).clone()
     });
-    let desc = describe(&mut heap, &code);
+    let desc = describe(&heap, &code);
     let closure = heap.alloc_vm_closure(desc, &[doomed]);
     (closure, doomed)
 }
@@ -1273,8 +1272,8 @@ fn tail_calling(closure: TaggedValue) -> CodeObject {
 #[test]
 fn a_tail_call_from_a_top_level_form_keeps_the_forms_link_table() {
     let (mut state, closure) = zeal_with_callee();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let (_, b) = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
     let (retired, doomed) = doomed_frame_closure(&state);
     let b = state.code_ref(b).expect("loaded");
@@ -1310,8 +1309,8 @@ fn a_tail_call_from_a_top_level_form_keeps_the_forms_link_table() {
 #[test]
 fn a_tail_call_after_a_return_keeps_the_callers_link_table() {
     let (mut state, closure) = zeal_with_callee();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let (_, m) = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
     let (retired, doomed) = doomed_frame_closure(&state);
     let m = state.code_ref(m).expect("loaded");
@@ -1361,8 +1360,8 @@ fn a_tail_call_after_a_return_keeps_the_callers_link_table() {
 #[test]
 fn a_nested_loop_puts_back_the_running_code_when_it_returns() {
     let mut state = VmState::on_a_fresh_heap();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let (_, b) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     state.execution.set_running(b);
     // `.id()` here, not at the use: a `LoadedUnit` shadowed below would
@@ -1394,8 +1393,8 @@ fn a_nested_loop_puts_back_the_running_code_when_it_returns() {
 #[test]
 fn a_nested_loop_puts_back_the_running_code_when_it_fails() {
     let mut state = VmState::on_a_fresh_heap();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let (_, b) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     state.execution.set_running(b);
     // `.id()` at the binding, as in the test above.
@@ -1457,8 +1456,8 @@ fn an_outermost_loop_puts_back_no_running_code() {
 #[test]
 fn a_tail_call_where_an_escape_lands_keeps_the_landing_units_link_table() {
     let (mut state, closure) = zeal_with_callee();
-    let mut s = Sentinels::new(&mut state.heap.borrow_mut());
-    let (x, y) = linked_values(&mut state.heap.borrow_mut(), &mut s);
+    let mut s = Sentinels::new(&state.heap.borrow());
+    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
     let unit = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
     let k = {
         let frame = frame_of(&state, unit);

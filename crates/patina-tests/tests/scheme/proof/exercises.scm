@@ -4,7 +4,7 @@
 ;; than one right answer.
 
 (import (scheme base) (scheme lazy) (scheme write)
-        (patina proof) (patina proof kernel) (patina proof tactic) (srfi 64))
+        (patina proof) (patina proof kernel) (patina proof core) (patina proof tactic) (srfi 64))
 
 (test-begin "proof exercises")
 
@@ -351,5 +351,17 @@
   (normal '(((fun (fun 1)) a) ((fun (0 0)) (fun (0 0))))))
 (test-equal "2 + 2 is still 4" '(fun (fun (1 (1 (1 (1 0))))))
   (normal '(((fun (fun (fun (fun ((3 1) ((2 1) 0)))))) (fun (fun (1 (1 0))))) (fun (fun (1 (1 0)))))))
+
+;;;; Chapter 23: where any two values are equal, and nobody has to prove it.
+;; For the last one it is true as well: such a function is never called, so with funext (chapter 8)
+;; any two are equal.  But the kernel does not see it, for `Nat` is no type with one element.
+(define env (proof-environment))
+(run-core env '(inductive One () 0 Type (One.mk One)))
+(run-core env '(inductive Two-ones () 0 Type (Two-ones.mk (-> One One Two-ones))))
+(define (alike? type)
+  (let ((x (fresh-fvar 'x (core->term type))) (y (fresh-fvar 'y (core->term type))))
+    (def-eq? env x y)))
+(test-equal "types with one element, a statement, and one that only we see through" '(#t #t #t #t #f)
+  (map alike? '(One (-> Nat One) Two-ones False (-> False Nat))))
 
 (test-end "proof exercises")

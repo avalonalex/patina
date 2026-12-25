@@ -147,12 +147,12 @@ pub use debug_format::{
 // calls it, and core calls its own only from `GcController::collect`
 // (D18 on #1053).
 pub use heap::gc::{
-    ArenaCounts, AssertNoGc, AssertNoGcCount, CollectKind, DynSlotVisitor, GcController,
-    GcDeferGuard, GcDriver, GcMode, GcSlotVisitor, GcStats, NoGcScope, RootPass, RootProvider,
-    RootSet, RootToken, SlotVisitor,
+    AssertNoGc, AssertNoGcCount, CollectKind, DynSlotVisitor, GcController, GcDeferGuard, GcDriver,
+    GcMode, GcSlotVisitor, GcStats, NoGcScope, RootPass, RootProvider, RootSet, RootToken,
+    SlotVisitor,
 };
 pub use heap::{
-    CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, SharedHeap, SpineEnd, TreeWalks,
+    CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, HeapRef, SharedHeap, SpineEnd, TreeWalks,
     VmCodeParts, WeakHeap, WeakRoots,
     attrs::{AllocAttrs, BarrierCall, BarrierKind, GcAttrs, PollKind, Publication, WatermarkKind},
     config::HeapConfig,

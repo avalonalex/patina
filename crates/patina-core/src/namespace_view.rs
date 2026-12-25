@@ -26,8 +26,8 @@
 //!
 //! Every read or write of a binding takes the heap its values live on,
 //! `heap: &HeapCell`, which the environment borrows at the namespace
-//! step (#834): shared for a lookup's hit, mutable for an insert, a
-//! re-point or a store. A frame's own binding takes no borrow; a frame's
+//! step (#834): for a lookup's hit, an insert, a re-point or a
+//! store. A frame's own binding takes no borrow; a frame's
 //! import borrows it to read or write its cell, and installing one takes
 //! none.
 //!
@@ -222,7 +222,7 @@ impl<'e> NamespaceView<'e> {
     ///   library's binding is left alone, as chibi and Gauche leave it. The
     ///   name keeps its slot, and its location changes.
     ///
-    /// A namespace borrows `heap` mutably for each.
+    /// A namespace borrows `heap` for each.
     #[inline]
     pub fn define(self, heap: &HeapCell, name: impl Into<Rc<str>>, value: TaggedValue) {
         self.env.define(heap, name, value);
@@ -235,7 +235,7 @@ impl<'e> NamespaceView<'e> {
     /// - when `scopes` is empty, [`define`](Self::define) by name, so an
     ///   insert, a store or a **re-point** of an import by `define`'s rules.
     ///
-    /// A namespace borrows `heap` mutably for each.
+    /// A namespace borrows `heap` for each.
     #[inline]
     pub fn define_with_scopes(
         self,
@@ -255,7 +255,7 @@ impl<'e> NamespaceView<'e> {
     ///   the slot keeps its record, which names the cell from now on.
     ///
     /// An own cell under another name is copied, by `define`'s rules. A
-    /// namespace borrows `heap` mutably; a frame's import takes no borrow
+    /// namespace borrows `heap`; a frame's import takes no borrow
     /// and allocates nothing.
     #[inline]
     pub fn import_cell(self, heap: &HeapCell, name: impl Into<Rc<str>>, cell: BindingCell) {
@@ -304,7 +304,7 @@ impl<'e> NamespaceView<'e> {
         let proc = Procedure::primitive(name, arity, qualified_name, None);
         // The allocation's borrow ends with its statement, before `define`
         // takes the namespace step.
-        let tv = heap.borrow_mut().alloc_procedure(proc);
+        let tv = heap.borrow().alloc_procedure(proc);
         self.define(heap, name, tv);
     }
 
@@ -326,7 +326,7 @@ impl<'e> NamespaceView<'e> {
     /// binding, or the library's for an import, a scoped definition, or the
     /// parent's. `Err` with the name when it is bound nowhere on the chain,
     /// having written nothing. The namespace whose binding it writes borrows
-    /// `heap` mutably.
+    /// `heap`.
     #[inline]
     pub fn set(self, heap: &HeapCell, name: &str, value: TaggedValue) -> Result<(), String> {
         self.env.set(heap, name, value)
@@ -334,8 +334,7 @@ impl<'e> NamespaceView<'e> {
 
     /// A store into a slot [`local_slot`](Self::local_slot) answered: this
     /// environment's own binding, or the library's for an import
-    /// ([`Environment::set_slot_value`]). A namespace borrows `heap`
-    /// mutably.
+    /// ([`Environment::set_slot_value`]). A namespace borrows `heap`.
     #[inline(always)]
     pub fn set_slot_value(self, heap: &HeapCell, slot: u32, value: TaggedValue) {
         self.env.set_slot_value(heap, slot, value);

@@ -126,9 +126,9 @@ jobs:
     - name: Build the tests
       run: cargo test --all --lib --tests --no-run
     # The per-PR GC stress lane (#626; docs/TEST_ORGANIZATION.md, "GC
-    # lanes"): sixteen targets that drive the collector, control flow and
+    # lanes"): seventeen targets that drive the collector, control flow and
     # library loading through the embedding API, which the chibi lanes never
-    # reach, under PATINA_GC_STRESS=16, and scheme_suite.rs at 4096, in this
+    # reach, under PATINA_GC_STRESS=3 to 101, and scheme_suite.rs at 32749, in this
     # debug build, whose stale-reference checks turn a lost root into a
     # panic. Each target must pass and report at least its pinned number of
     # collections. The limit stops a target that a collector regression makes
@@ -209,7 +209,8 @@ jobs:
   # a lost root into a deterministic panic at the first use of the stale
   # value, or at the next collection that reaches it: every debug build has
   # them, and the release lane compiles them in with patina-core's gc-check
-  # feature, which makes stress 1 affordable there. The same builds fill a
+  # feature, which makes stress at every poll affordable there on the VM (every
+  # seventh on the tree-walker). The same builds fill a
   # register a liveness map calls dead with DEAD_SLOT and panic where one is
   # read (#625). The third GC lane, zeal, is gc-zeal.yml: it collects at
   # every safe point, so it runs on a subset, and only for the changes that

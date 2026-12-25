@@ -2044,7 +2044,7 @@ fn a_dead_file_port_is_written_out_after_its_collection() {
     }
 
     let root = TempDir::new().expect("temp dir");
-    // An allocation interval the bootstrap crosses a few times, and the
+    // An interval of polls the bootstrap crosses a few times, and the
     // loop after the drop at least twice.
     let stress = GcMode::Stress(4096);
     for mode in [GcMode::Off, stress] {
@@ -2179,7 +2179,7 @@ impl Drop for Watched {
         let heap = WATCHED
             .with(|watched| watched.borrow().upgrade())
             .expect("the watched heap is alive while its ports drop");
-        let heap_free = heap.try_borrow_mut().is_ok();
+        let heap_free = !heap.is_borrowed();
         let collections = heap.try_borrow().map_or(0, |heap| heap.gc_collections());
         self.seen.lock().unwrap().push(WatchedDrop {
             name: std::mem::take(&mut self.name),

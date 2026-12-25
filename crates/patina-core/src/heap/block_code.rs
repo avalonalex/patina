@@ -370,7 +370,7 @@ impl Heap {
     /// While a collection has the collector out, or for 2²⁰ constants or
     /// more, which no code's operands index.
     pub fn alloc_vm_code(
-        &mut self,
+        &self,
         body: Box<dyn std::any::Any>,
         constants: Box<[TaggedValue]>,
         unit: u64,
@@ -396,7 +396,8 @@ impl Heap {
         } else {
             n * size_of::<TaggedValue>()
         };
-        self.note_alloc(bytes + spilled_bytes);
+        self.count_object();
+        self.charge_uncounted(spilled_bytes);
         let store = Rc::clone(self.handles.code());
         let (tail, spilled) = if inline {
             (constants, None)
@@ -410,6 +411,10 @@ impl Heap {
             super::block_pairs::collector_out()
         };
         let start = region.alloc_code(&self.mutator, bytes);
+        // The descriptor's own bytes are its store's to count.
+        let blocks = self.block_bytes_since_gc.get().wrapping_sub(bytes);
+        self.block_bytes_since_gc.set(blocks);
+        self.charge_refills(region);
         let header = LAYOUT
             .header_word(tail.len() as u64)
             .expect("a descriptor's header");
@@ -573,7 +578,7 @@ impl Heap {
     /// names no entry any more, so whichever of the two comes first takes
     /// the body, and the other finds nothing to take. The body at `body` is
     /// alive while its entry holds it, so no other body is at that address.
-    pub fn release_vm_code(&mut self, desc: TaggedValue, body: *const ()) -> Option<ReleasedCode> {
+    pub fn release_vm_code(&self, desc: TaggedValue, body: *const ()) -> Option<ReleasedCode> {
         let (start, id) = self.code_entry(desc)?;
         // SAFETY: `code_entry` found a descriptor at it.
         if !std::ptr::addr_eq(unsafe { Self::code_pointer(start, BODY) }, body) {

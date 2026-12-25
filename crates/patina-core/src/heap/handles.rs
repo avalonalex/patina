@@ -568,7 +568,7 @@ mod tests {
     fn handle_table_fields() {
         let shared = new_shared_heap();
         let mut heap = shared.borrow_mut();
-        let mut s = Sentinels::new(&mut heap);
+        let mut s = Sentinels::new(&heap);
         let h = &mut *heap;
         let value = s.pair(h, "HandleTable.entries.list[0]: Entry::Value");
         let bound = s.vector(h, "HandleTable.entries.list[2]: Entry::Environment");
@@ -614,7 +614,7 @@ mod tests {
         drop(tracked);
     }
 
-    /// An environment on `heap`, held borrowed mutably, whose one binding
+    /// An environment on `heap`, which the test has whole, whose one binding
     /// holds `value`: defined through the namespace step's core, since the
     /// heap is borrowed already.
     fn env_holding_on(heap: &mut super::super::Heap, value: TaggedValue) -> Rc<Environment> {

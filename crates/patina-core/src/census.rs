@@ -29,7 +29,7 @@
 //! in the headered layout of §6 (a header word plus the fields, a pair two
 //! words with no header). **Survival** is the share of the objects allocated
 //! since the previous collection that this one marks: run under
-//! `PATINA_GC_STRESS=N` it is the survival of an N-allocation nursery.
+//! `PATINA_GC_CENSUS_NURSERY=N` it is the survival of an N-allocation nursery.
 //! **Stores** are counted per site; each records whether the value is an
 //! immediate, and whether the holder and the value are young in the actual
 //! heap (allocated since the last collection) and in five virtual nurseries

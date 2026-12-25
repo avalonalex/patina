@@ -8,8 +8,7 @@
 //! It is allocated apart (`Lane::Apart`): its consumer takes it to pieces at
 //! once, so it is nearly always dead by the next major. Nothing writes one
 //! after it is made. No reader is lent a slice of its values, as none is of
-//! a vector's elements (5d.2), but the deprecated
-//! [`Cx::get_values`](crate::Cx::get_values)'s, until 5e.
+//! a vector's elements (5d.2).
 
 use super::block_objects::{Lane, VALUES};
 use super::layouts::Values;
@@ -38,12 +37,12 @@ const _: () = assert!(values_bytes(0) == 16 && values_bytes(1) == 16 && values_b
 
 impl Heap {
     /// Allocate a native Values object (multiple return values)
-    pub fn alloc_values(&mut self, values: Vec<TaggedValue>) -> TaggedValue {
+    pub fn alloc_values(&self, values: Vec<TaggedValue>) -> TaggedValue {
         self.alloc_values_of(&values)
     }
 
     /// [`Self::alloc_values`], of values the caller keeps.
-    fn alloc_values_of(&mut self, values: &[TaggedValue]) -> TaggedValue {
+    fn alloc_values_of(&self, values: &[TaggedValue]) -> TaggedValue {
         let start = self.take_words(values_bytes(values.len()), Lane::Apart);
         // SAFETY: initializing stores into the bytes `take_words` just took,
         // the layout's size for as many values as there are, so the header
@@ -77,13 +76,13 @@ impl Heap {
     /// `#<unspecified>`, so `(call-with-values (lambda () (values)) list)`
     /// answered `(#<unspecified>)` on the tree-walker where every other path
     /// and both references answer `()`.
-    pub fn values_from(&mut self, values: Vec<TaggedValue>) -> TaggedValue {
+    pub fn values_from(&self, values: Vec<TaggedValue>) -> TaggedValue {
         self.values_of(&values)
     }
 
     /// [`Self::values_from`], of values the caller keeps: a machine's
     /// arguments, copied once.
-    pub fn values_of(&mut self, values: &[TaggedValue]) -> TaggedValue {
+    pub fn values_of(&self, values: &[TaggedValue]) -> TaggedValue {
         match values {
             &[value] => value,
             values => self.alloc_values_of(values),
@@ -162,7 +161,7 @@ mod tests {
     /// several values.
     #[test]
     fn one_value_is_itself() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
         assert_eq!(heap.values_from(vec![pair]), pair);
         assert_eq!(heap.values_of(&[pair]), pair);
@@ -186,7 +185,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "not a word of the data")]
     fn a_values_word_outside_the_reservation_is_refused_in_every_build() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let tag = heap.alloc_values(vec![]).to_word().raw() & 0b1111;
         let below = heap.regions().data_base().get() as u64 - 64;
         // SAFETY: a forged word, read only by an accessor that must refuse
@@ -202,7 +201,7 @@ mod tests {
         ignore = "the poison is a check build's"
     )]
     fn a_values_read_refuses_gc_poison() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for word in [0, 2] {
             let object = heap.alloc_values(vec![fixnum(1); 3]);
             let start = Address::of_word(object.to_word()).get();

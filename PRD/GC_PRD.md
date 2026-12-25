@@ -48,7 +48,7 @@ mechanism walkthroughs, derivations, inventories and work-item detail this file 
 differences. Stage numbers are this plan's; the archived stage-5 PRD and the GC history in `PRD/MILESTONES.md`,
 `PRD/TRACK_P_PERFORMANCE_PRD.md` and `PRD/VM_OPTIMIZATION_ROADMAP.md` use the earlier GC staging (stages 1–4c, then
 "5+"). K*n* is a kill criterion of [§20](#20-risks-mitigations-and-kill-criteria). "The matrix" is
-`crates/patina-tests/tests/control_flow_matrix.rs` (68 rows [S]); "the hygiene matrix" is
+`crates/patina-tests/tests/control_flow_matrix.rs` (84 rows [S]); "the hygiene matrix" is
 `crates/patina-tests/tests/hygiene_matrix.rs` (139 shapes).
 
 **Terms.**
@@ -545,15 +545,15 @@ at returns to the top level.
 
 ## 8. Allocation
 
-**The contract stays: allocation never collects.** Today `note_alloc` only raises a flag
+**The contract stays: allocation never collects.** A refill only posts a collection
 (`crates/patina-core/src/heap/mod.rs` [S]), and 230–890 Rust functions hold unrooted values across allocation
 and are correct only because of this. Allocation sites are never safepoints: JIT code publishes and reloads nothing
 around them, and initializing stores need no barrier (JEP 475's condition). The slow path refills, overdrafts, posts
 events and fails only at hard limits; it never collects and never runs Scheme.
 
 **Fast paths.** In Rust, `alloc_small(bytes)` (a multiple of 16, at most 256) bumps `Mutator.ap` against `alloc_limit`
-and otherwise calls the cold `alloc_slow`; the receiver is `&mut Cx` while the heap is behind a `RefCell`, `&Cx` once
-it is not (5e.2). Constructors write **every word**, padding as fixnum 0; hole data is never zeroed, only a hole's
+and otherwise calls the cold `alloc_slow`; the receiver is `&Cx`, and was `&mut Cx` until 5e.2
+([#1057]). Constructors write **every word**, padding as fixnum 0; hole data is never zeroed, only a hole's
 metadata bytes (debug builds fill holes with `GC_POISON`). In JIT code `ap` and `limit` (`Mutator` offsets 0 and 8,
 MMTk's `BumpPointer` offsets) stay in SSA; one `add; cmp; b.hi` covers a basic block's summed allocation (OCaml's
 Comballoc); tags are applied with `add`, never `orr`; the refill is a `Leaf` helper. Only `NoAlloc` helpers keep
@@ -569,7 +569,7 @@ checks that the emitter writes every word of every inline-allocated kind (listin
 | 2. Over 256 B | the overflow allocator, empty blocks only |
 | 3. Otherwise, lazy-sweep the current block | from its cursor: a granule whose `STATE` is the current epoch starts a live object (skip to its `END`); any other run is a hole, whose metadata is zeroed and which becomes `(ap, limit)` |
 | 4. Then | the next recyclable block, a free block, or newly committed blocks; a block whose `counted_epoch` is stale holds nothing live, and its metadata is cleared as it is taken, not in the pause |
-| 5. Accounting at refill | `bytes_since_gc += hole_bytes`; crossing the nursery budget or the major target makes an owner post of `GC_MINOR` or `GC_MAJOR` (§12) and allocation continues; [K16](#k16) bounds the windows in which a posted collection cannot run |
+| 5. Accounting at refill (built at 5e.4) | `bytes_since_gc += hole_bytes`, less what was left of the hole before; crossing the nursery budget or the major target makes an owner post of `GC_MINOR` or `GC_MAJOR` (§12) and allocation continues; [K16](#k16) bounds the windows in which a posted collection cannot run |
 | 6. **User-sized requests are fallible, and retried after a collection** | `make-vector`, `make-string`, `make-bytevector`, string-port growth and `read-string` call `try_alloc(bytes) -> Result<_, Oom>` before any visible change. On `Oom` the machine treats the failure as `Step::Collect` (the mechanism `EMFILE` uses, §9.6): a full major at the call's return pc, where the arguments are still in the suspended frame, then one more call; only a second `Oom` raises `&heap-exhausted`. A request larger than `max_heap` − reserve − the uncollectable floor raises at once (§17.3). These primitives stay `Leaf` in JIT code, whose `Transfer` path for the status does the same; where collection is deferred (`NoGcScope`, a nested tree-walker trampoline) the first `Oom` raises. **Capture** (§13) does the same through `try_alloc` and never draws on the emergency reserve |
 | 7. Hard ceiling `max_heap` | a small infallible allocation dips into a 4 MiB emergency reserve and posts `HEAP_EXHAUSTED`; the next poll follows §17.3's steps (a maximal major, then a catchable `&heap-exhausted` if still over; uncaught, a non-zero exit). If the reserve runs out before a poll, the process flushes ports (F1) and aborts with a diagnostic and a non-zero exit |
 
@@ -1048,8 +1048,9 @@ the machine beneath a `Cx`, so its evaluation runs under `NoGcScope` and its all
   and zeal. JIT entry passes the heap's shared part as a raw pointer (through the record at the `Mutator`'s word 0x50, §14), through
   which each helper takes a shared reference (Stacked Borrows, checked by Miri on the Rust twins). The one exclusive
   reference is the driver's to the collector, for `collect` alone, under its token: one driver per carrier,
-  `no_gc_depth == 0`, and no live `Cx` (counted in check builds). Until 5e the heap is behind a checked `RefCell`
-  (`HeapCell`) and the driver stands beside it (T2-13a (a), 2026-12-06).
+  `no_gc_depth == 0`, and no live `Cx` (counted in check builds). The heap was behind a checked `RefCell` until
+  5e.2 ([#1057]); its cell (`HeapCell`) counts the borrows of whoever is no context, in every build, and only the driver
+  and a teardown take it whole (T2-13a (a), 2026-12-06).
 - **`NoGcScope` is a type with a counter behind it.** The type is the rule: nothing beneath a `Cx` can name the
   carrier's `GcDriver`, so safe Rust there can neither collect nor forget a scope. The counter is the rule's run-time
   form for the trusted island, which reaches the heap through a raw pointer: each nested entry opens a `NoGcScope` guard
@@ -1077,8 +1078,8 @@ which a pattern or template names by index and a context reads through the macro
 access today [S]), and `deny` with an audited allow for `patina-repl`'s two `std::env::set_var` calls; unsafe heap
 access is confined to `patina-core`, `patina-gc`, `patina-vm`, `patina-tree-walker` and the JIT crate. `Word → Value`
 and raw slot access are `pub unsafe fn`; release-mode reservation range checks guard the trust boundaries;
-`PENDING_ESCAPE` leaves `thread_local!`. **Borrowing:** reads take `&Cx`; mutation and allocation take `&mut Cx` until
-5e, `&Cx` after; bulk reads return `&[HeapSlot<'gc>]` tied to a `&Cx` borrow; no public API returns `&BigInt`,
+`PENDING_ESCAPE` leaves `thread_local!`. **Borrowing:** reads, mutation and allocation take `&Cx` since 5e.2 ([#1057]);
+bulk reads answer a view tied to a `&Cx` borrow, which reads each slot as it is asked for; no public API returns `&BigInt`,
 `&mut Vec<char>` or `&mut [Word]` into the heap.
 
 **Crossing while the codemod converts.** Stage 3 converts the safe crates bottom-up (DESIGN E.5), so for a while a
@@ -1091,7 +1092,8 @@ safe `Word → Value` API is added, and each crossing goes when its caller conve
 
 **Across a collection**, only these hold values: resumable-primitive state (in the VM `resume_stub` frame or the
 tree-walker's `ResumePrimitive` continuation, both traced); a **`RootScope<'h>`**, which wraps the `&'h mut Heap`
-capability so `mem::swap` cannot break LIFO, and whose `Rooted` values carry `{heap_id, generation}`, checked on `get`;
+capability so `mem::swap` cannot break LIFO, and whose `Rooted` values carry `{heap_id, generation}`, checked on `get`
+(not built at 5e.2, [#1057]: the capability is the driver's alone, and the few values Rust code keeps are in handles);
 an **`Owned` handle** (`{heap_id, index, generation}` plus a `Weak<HandleTable>`, so a `Drop` after teardown is a
 no-op); `RootToken` and `PinToken`, which hold a `Weak` to their table.
 
@@ -1193,7 +1195,7 @@ fast path only while `cell.value == expected`, keeping the tail-shape deoptimiza
 
 **Mutator words** (offsets in §14): `reg_limit` (`AtomicUsize`; non-zero values written only by the owner through
 `set_limit`, zero by any poster), `event` (`AtomicU32`; remote posters `fetch_or`, the owner swaps), `pending`
-(`Cell<u32>`, owner posts only) and `ticks` (`Cell<i32>`, Tick mode only). Relaxed atomic loads and stores are plain
+(`Cell<u32>`, owner posts only) and `ticks` (`Cell<i32>`, stress's countdown of polls since 5e.4, and Tick mode's). Relaxed atomic loads and stores are plain
 `ldr`/`str`, so the atomics cost nothing and a signal handler writing them is sound. **Event bits:** `GC_MINOR`,
 `GC_MAJOR`, `PREEMPT`, `SIGNAL`, `DEBUGGER`, `TERMINATE`, `HANDSHAKE` (reserved), `FINALIZERS_PENDING`,
 `DECOMMIT_PENDING`, `HEAP_EXHAUSTED`, `STACK_GROW`.
@@ -1218,7 +1220,8 @@ Scheme: under M:1 the one carrier; when carriers share a mutator token (§18.7),
 
 **Where polls are.** Codegen emits forward jumps only, so every loop passes through a closure call or tail call (which
 enters its callee through the check) or a `Transfer` operation (which polls on return). `Leaf` primitive sites cannot
-loop and need no poll.
+loop and need no poll. A `Return` is no poll site, but it runs a collection that has waited for 64 MiB of allocation, so
+that a deep recursion's ascent cannot hold one off for good ([#1205]).
 
 | Site | Interpreter | JIT | Extra cost |
 |---|---|---|---|
@@ -1278,7 +1281,7 @@ invocation stays the VM's control intercept. What a continuation is between 4e a
 on 2026-11-28: design A's interim shape (§2, row 18).
 
 **The extents, as built at 4e.4 ([#944]).** A snapshot's winds, prompts and handlers are each one immutable heap vector
-of its records' words (a handler two words, a wind record four, a prompt six; counts and depths as fixnums), or `()`
+of its records' words (a handler two words, a wind record four, a prompt six, seven since #1215; counts and depths as fixnums), or `()`
 when empty, which allocates nothing and replaced the `EMPTY_HANDLERS` thread-local. The VM has its own wind record,
 whose handler stack is such a vector, shared by reference with every snapshot that copies the record; core's
 `WindRecord<H>` stays the tree-walker's until 4f (D5 on [#782]). The live stacks stay Rust `Vec`s: a capture writes
@@ -1708,7 +1711,7 @@ after the spike.
 | 0x30 | `reg_limit` | `AtomicUsize` | call check, back-edge poll; non-zero values written only through `set_limit` |
 | 0x38 | `event` | `AtomicU32` | poll slow path |
 | 0x3C | `pending` | `Cell<u32>` | barrier slow path (owner posts) |
-| 0x40 | `ticks` | `Cell<i32>` | Tick mode only |
+| 0x40 | `ticks` | `Cell<i32>` | stress (5e.4) and Tick mode |
 | 0x44 | `barrier_mode` | `Cell<u8>` | slow paths only (0 generational; reserved: incremental update, SATB); a cell since 5a.3 (D7 (a) on [#1053]), so a collector sets it through the `&Mutator` that `MutatorSet` yields |
 | 0x45 | `safepoint_state` | `AtomicU8` | protocol (`Running`/`AtSafepoint`/`InSafeRegion`) |
 | 0x48 | `thread` | `Cell<*mut GreenThread>` | helpers |
@@ -1768,7 +1771,7 @@ lanes, or removed by a stated stage; the choice is made at that gate. Off and nu
 | whole-heap / sticky generational / with evacuation | per-heap policy, set from `HeapConfig` at creation (§9): generational once the generational experiment says so ([K1](#k1)); evacuation from stage 8 | production |
 | off | `PATINA_GC=0`: no automatic trigger, but `(gc)` still runs a full major, as `GcMode::Off` does today | the differential reference run |
 | null | `PATINA_GC=null`: no automatic trigger, `(gc)` a no-op, `BarrierKind::None`; a run that reaches `max_heap` fails | measurement only, not offered to embedders: the lower bound (JEP 318) |
-| stress | `PATINA_GC_STRESS=n`: a collection every n allocations until 5e, every n polls after | differential lane |
+| stress | `PATINA_GC_STRESS=n`: a collection at every nth poll (since 5e.4; every n allocations before) | differential lane |
 | zeal | `PATINA_GC_ZEAL=major\|minor\|alternate\|move-all\|entry` (`jit-invalidate` once a JIT exists), `PATINA_GC_VERIFY=1`, `PATINA_GC_VERIFY_ROOTS=1` | torture lanes |
 | debug-poison | debug builds: eager poisoning sweep, hole quarantine, `DEAD_SLOT` fill | use-after-free detection |
 | two-mutator | `PATINA_GC_MUTATORS=2`: two `Mutator`s alternate deterministically on one OS thread | N-readiness lane, generalized at stage 9 into a seeded multi-carrier simulation |
@@ -1958,7 +1961,7 @@ fails as vacuous, as `bytes-reclaimed` > 0 guards the reclamation proofs.
 | **Idle trim** (SD7) | a drop is invisible until something marks, and a program that idles after a peak allocates nothing that would pace a major, so entering a wait runs one **idle major** when footprint exceeds 64 MiB and the back-off allows. It completes its post-pause work (catch-up sweep, classification, decommit) before the wait, without the per-poll rate limit and with the 2-major hysteresis waived; recomputes the target from L′, as any major does; and neither counts toward nor resets the livelock boost or the progress guard |
 | Back-off | at most one idle major per paced cycle. One that returns less than max(64 MiB, 25% of footprint) doubles the number of paced majors before the next (1, 2, 4, …); the count resets to 1 when an idle major returns that much, or when a paced major's L exceeds 1.5× the L at which the count last doubled. A program whose L never drops pays at most log₂ P + 1 useless idle majors over P paced ones |
 | Waits | from 5e: the REPL prompt; `notify_idle()`, and `(notify-idle)` in `(patina debug)`; entry to a read primitive whose buffer is empty, on a port that is not a regular file, through `Step::Collect` before anything is consumed. From stage 9: a thread wait with nothing runnable, and a read that blocks mid-datum once the reader lexes before it builds. Where collection is deferred, no trim runs. Under `PATINA_DETERMINISTIC=1` only the prompt and `notify_idle` qualify, because whether a pipe's buffer is empty depends on how the writer's bytes arrive. G1 used a timer for this case (JEP 346); Patina counts waits |
-| Boost decay | the livelock boost (×1.5 after two majors that each free under 1%) decays: at the first major that frees more than 10%, the target is recomputed from 2·L |
+| Boost decay | the livelock boost (×1.5 after two majors that each free under 1%) decays: at the first major that frees more than 10%, the target is recomputed from 2·L. Built at 5e.4 ([#1057]): only a major the byte trigger brought counts toward the two, and the target is raised once, not again at each pair |
 
 **Outside the contract:** growing name or live sets (class D: a fresh top-level name cost 365 B at `28a94f8` [P], and
 180 B at `eval-fresh-names`' pin when the steady-state lane began on 2026-10-07, 158 B since 5d ([#1056]); the oracles 400–484; the lane fails a

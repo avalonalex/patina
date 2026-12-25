@@ -4,8 +4,13 @@
 //! (patina-gc's `MarkRegion<CoreModel>`), laid out as `layouts.rs` declares:
 //! pairs, vectors, strings and VM closures under tags of their own, and every
 //! other kind under `111`, told by its header. Core allocates one, reads it
-//! through typed accessors, and writes it through `&mut Heap`; the collector
-//! traces it from its layout and frees it.
+//! through typed accessors, and writes it through the store funnel, all three
+//! through a shared heap since 5e.2 (#1057): a counter an allocation moves is
+//! a `Cell`, and a table it reads or extends is behind a [`HeapTable`]. The
+//! collector traces an object from its layout and frees it, and that takes
+//! the heap whole (`&mut Heap`), so nothing a shared borrow reaches can be
+//! freed under it. No accessor lends an object's words as a plain slice,
+//! which a store through the shared heap would write under its reader.
 //!
 //! What an object cannot hold is beside the objects: the Rust values it owns
 //! (`host_payloads.rs`, `port_table.rs`, `code_store.rs`) and the tables its
@@ -39,12 +44,14 @@ mod block_strings;
 mod block_units;
 mod block_values;
 mod block_vectors;
+mod cell;
 pub use block_bytevectors::bytevector_bytes;
 pub use block_continuations::vm_continuation_bytes;
 use block_numbers::HeapNumber;
-use block_objects::BlockObject;
 #[cfg(test)]
 pub(crate) use block_objects::HANDLE_BYTES;
+use block_objects::{BlockObject, Lane};
+use block_pairs::collector_out;
 pub use block_strings::{StringChars, string_bytes};
 pub use block_vectors::{VectorElements, vector_bytes};
 pub mod budget;
@@ -108,6 +115,7 @@ pub use account::{
     ExternalAccounter, ExternalBytes, FILE_PORT_BYTES, GcThreshold, PAIR_SLOT_BYTES,
     descriptor_limit, descriptor_pressure_threshold,
 };
+pub use cell::{HeapCell, HeapRef};
 pub use check::CheckCell;
 pub(crate) use code_store::CodeStore;
 pub use code_store::DeadCode;
@@ -123,9 +131,10 @@ pub use port_table::PortId;
 pub use port_table::registered_port_tables;
 pub(crate) use port_table::{PortTable, open_output_files};
 use scope_sets::{ScopeSetId, ScopeSetTable};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::pin::Pin;
 use std::rc::Rc;
+use table::HeapTable;
 
 // ============================================================================
 // Shared Heap Type
@@ -137,11 +146,10 @@ use std::rc::Rc;
 /// **In the embedding API's promise as a name** (#831, `docs/README.md`,
 /// "Changing the embedding API"): `SharedHeap` and [`new_shared_heap`] are
 /// inside, so a signature that names them changes only by #601's convention.
-/// What the handle holds is not promised: it is a type of its own since
-/// 5a.0.6 (#1053), so that stage 5e can change its inside, and what its
-/// `borrow()` reaches, [`Heap`]'s methods, are the raw layer, as
-/// [`HeapCell`] and [`WeakHeap`] are. Stage 5e deletes the `RefCell`
-/// (`PRD/GC_PRD.md` §19).
+/// What the handle holds is not promised: its `borrow()`, and what that
+/// reaches, [`Heap`]'s methods, are the raw layer, as [`HeapCell`] and
+/// [`WeakHeap`] are. The handle owns the heap (T2-13a (a) on #1053), which
+/// was behind a `RefCell` until 5e.2 (#1057; `heap/cell.rs`).
 #[derive(Clone)]
 pub struct SharedHeap(Rc<HeapCell>);
 
@@ -162,12 +170,6 @@ impl std::fmt::Debug for SharedHeap {
     }
 }
 
-impl std::fmt::Debug for HeapCell {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("HeapCell")
-    }
-}
-
 impl SharedHeap {
     /// A handle that does not keep the heap alive: for an observer of the
     /// heap's teardown. Raw, as [`WeakHeap`] is.
@@ -177,52 +179,18 @@ impl SharedHeap {
     }
 }
 
-/// The cell a [`SharedHeap`] points to: the heap behind today's dynamic
-/// borrow check, with a `RefCell`'s `borrow` and `borrow_mut` and no other
-/// way in (5a.0.6, #1053). A function that borrows the heap for a call
-/// takes `&HeapCell`, to which a `&SharedHeap` coerces. Raw: outside the
-/// embedding API's promise.
-#[repr(transparent)]
-pub struct HeapCell(RefCell<Heap>);
+/// Whether this build counts the objects it allocates, each as it is made: a
+/// check build, the census's, and this crate's own tests in any build, which
+/// hold a sweep to the count. In any other an allocation counts nothing
+/// (5e.4, #1057), and [`Heap::allocs_since_gc`] and [`Heap::gc_last_swept`]
+/// read 0.
+pub(crate) const COUNTS_OBJECTS: bool = GC_CHECK || crate::census::GC_CENSUS || cfg!(test);
 
-impl HeapCell {
-    /// [`RefCell::borrow`].
-    #[inline(always)]
-    #[track_caller]
-    pub fn borrow(&self) -> std::cell::Ref<'_, Heap> {
-        self.0.borrow()
-    }
-
-    /// [`RefCell::borrow_mut`].
-    #[inline(always)]
-    #[track_caller]
-    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, Heap> {
-        self.0.borrow_mut()
-    }
-
-    /// [`RefCell::try_borrow`].
-    #[inline(always)]
-    pub fn try_borrow(&self) -> Result<std::cell::Ref<'_, Heap>, std::cell::BorrowError> {
-        self.0.try_borrow()
-    }
-
-    /// [`RefCell::try_borrow_mut`].
-    #[inline(always)]
-    pub fn try_borrow_mut(&self) -> Result<std::cell::RefMut<'_, Heap>, std::cell::BorrowMutError> {
-        self.0.try_borrow_mut()
-    }
-
-    /// [`RefCell::try_borrow_unguarded`].
-    ///
-    /// # Safety
-    ///
-    /// As `RefCell::try_borrow_unguarded`: the heap must not be borrowed
-    /// mutably while the reference this answers is alive.
-    #[inline(always)]
-    pub unsafe fn try_borrow_unguarded(&self) -> Result<&Heap, std::cell::BorrowError> {
-        // SAFETY: the caller's contract is `RefCell::try_borrow_unguarded`'s.
-        unsafe { self.0.try_borrow_unguarded() }
-    }
+/// `n` more in one of the heap's counters, which are `Cell`s so that an
+/// allocation counts itself through a shared heap (5e.2, #1057).
+#[inline(always)]
+fn add<T: Copy + std::ops::Add<Output = T>>(counter: &Cell<T>, n: T) {
+    counter.set(counter.get() + n);
 }
 
 /// A [`SharedHeap`] that does not keep the heap alive
@@ -326,7 +294,7 @@ fn stored_a_retired_register(into: &str) -> ! {
 /// Create a new shared heap, inside the embedding API's promise as
 /// [`SharedHeap`] is (#831).
 pub fn new_shared_heap() -> SharedHeap {
-    SharedHeap(Rc::new(HeapCell(RefCell::new(Heap::new()))))
+    SharedHeap(Rc::new(HeapCell::new(Heap::new())))
 }
 
 // ============================================================================
@@ -505,19 +473,15 @@ pub enum SpineEnd<V = TaggedValue> {
 #[derive(Debug)]
 pub struct Heap {
     /// The one symbol of each name interned (`heap/symbols.rs`).
-    intern_table: symbols::InternTable,
+    intern_table: HeapTable<symbols::InternTable>,
 
     /// Every scope set an identifier carries, once, by the id the identifier
-    /// holds (`heap/scope_sets.rs`, #788). A plain field under the heap's
-    /// borrow, as the intern table is: no id leaves core (decision 18 on #782,
-    /// pending the owner's ruling).
-    scope_sets: ScopeSetTable,
+    /// holds (`heap/scope_sets.rs`, #788). No id leaves core.
+    scope_sets: HeapTable<ScopeSetTable>,
 
     /// Where each identifier was read or expanded, once, by the id the
-    /// identifier holds (`heap/documents.rs`, #791). A plain field under
-    /// the heap's borrow, as the scope-set table is (decision 18 on #782,
-    /// ruled 2026-11-26).
-    documents: DocumentTable,
+    /// identifier holds (`heap/documents.rs`, #791). No id leaves core.
+    documents: HeapTable<DocumentTable>,
 
     /// Syntactic-keyword intern table, keyed by the thing being interned.
     /// Allocated lazily on first use and then permanent, because a marker *is* the identity of a form — two
@@ -528,7 +492,8 @@ pub struct Heap {
     /// collection marks one or frees one.
     ///
     /// [`CoreForm`]: crate::core_syntax::CoreForm
-    core_syntax_table: std::collections::HashMap<crate::core_syntax::CoreForm, TaggedValue>,
+    core_syntax_table:
+        HeapTable<std::collections::HashMap<crate::core_syntax::CoreForm, TaggedValue>>,
 
     /// The heap's default continuation prompt tag, made on first use: what
     /// `(default-continuation-prompt-tag)` answers on every call, and the
@@ -536,7 +501,7 @@ pub struct Heap {
     /// Racket keeps one constant default tag. Rooted in `gc::trace_heap_roots`:
     /// collecting it would let the next use make a different tag, which an
     /// abort to the first could not find.
-    default_prompt_tag: Option<TaggedValue>,
+    default_prompt_tag: Cell<Option<TaggedValue>>,
 
     /// The interpreter's metadata: its feature set, command line, file
     /// system and library query (#703). Not heap storage. It needs to reach
@@ -551,67 +516,60 @@ pub struct Heap {
     /// (#618), which teardown ([`teardown`]) puts back to the standard ones.
     instance: Rc<crate::instance::Instance>,
 
-    /// Allocations since the last GC: what `PATINA_GC_STRESS` counts.
-    allocs_since_gc: usize,
+    /// Objects allocated since the last collection, in a build that counts
+    /// them ([`COUNTS_OBJECTS`]), and 0 in any other: what a census build's
+    /// nurseries count, and `PATINA_GC_STRESS` did until 5e.4 (#1057).
+    allocs_since_gc: Cell<usize>,
 
-    /// Pairs allocated since the last collection, and the pairs the last
-    /// collection kept: what a sweep's count of the pairs it freed is
-    /// figured from (5b.5, #1054), the collector's blocks keeping no count
-    /// per collection of what they freed. Core counts every pair, so the
-    /// figure is exact.
-    pairs_since_gc: usize,
-    pairs_kept: usize,
+    /// The objects the last collection found live, of every kind: with
+    /// [`Self::allocs_since_gc`], what a sweep's count of what it freed is
+    /// figured from, the collector's blocks keeping no count per collection
+    /// of that (5b.5, #1054). By kind until 5e.3 (#1057).
+    objects_kept: usize,
 
-    /// The same for vectors (5d.2, #1056), whose bytes are counted with the
-    /// other block objects', below.
-    vectors_since_gc: usize,
-    vectors_kept: usize,
-
-    /// The same for strings (5d.3, #1056).
-    strings_since_gc: usize,
-    strings_kept: usize,
-
-    /// The same for the blocks' other objects but the code descriptors,
-    /// whose store counts them, and their bytes: the VM closures since 5c.4
-    /// (#1055), the primitives and the parameters since 5c.5. Allocated
-    /// since the last collection, and kept by it.
-    block_objects_since_gc: usize,
-    block_bytes_since_gc: usize,
-    block_objects_kept: usize,
-    block_bytes_kept: usize,
+    /// The same of their bytes, but the code descriptors', which their store
+    /// counts: charged since the last collection, the room the buffers have
+    /// among them until the sweep takes it off
+    /// ([`Heap::settle_refills`]), and kept by it. The refills' part wraps:
+    /// a descriptor's bytes come off before its refill is charged.
+    block_bytes_since_gc: Cell<usize>,
+    /// What of the collector's count of the bytes it handed out
+    /// (`MarkRegion::refilled`) is charged ([`Heap::charge_refills`]).
+    refills_charged: Cell<usize>,
+    bytes_kept: usize,
 
     /// The immortal objects among those, and their bytes: the primitives
     /// (5c.5) and the syntactic keywords' markers (5c.10). No major marks
     /// one, so a marking counts them from its start
     /// ([`MarkBits::begin_marking`](gc::MarkBits)).
-    immortals: (usize, usize),
+    immortals: Cell<(usize, usize)>,
 
     /// The primitives, by the index their objects hold (5c.5, #1055), each
     /// for the heap's life, as its object is. They hold no heap value and
     /// no `Rc` of the heap, so a teardown leaves them to the heap's drop.
-    primitives: Vec<Rc<crate::procedure::Procedure>>,
+    primitives: HeapTable<Vec<Rc<crate::procedure::Procedure>>>,
 
     /// The primitives a running program can ask for again, by qualified
     /// name ([`Heap::shared_primitive`]).
-    shared_primitives: rustc_hash::FxHashMap<Rc<str>, TaggedValue>,
+    shared_primitives: HeapTable<rustc_hash::FxHashMap<Rc<str>, TaggedValue>>,
 
     /// Bytes allocated, reclaimed and found live (`heap/account.rs`, #606):
     /// what the adaptive trigger counts and `(gc-stats)` reports.
     account: ByteAccount,
 
-    /// The counts at which `note_alloc` raises the collection-pending flag.
+    /// The counts at which a charge raises the collection-pending flag.
     /// [`GcThreshold::NEVER`] (the default) is inert: only `request_gc`
     /// raises the flag. A backend installs its policy's threshold via
     /// `GcController::current_threshold` when heap and controller are paired,
     /// and `GcController::collect` re-installs it after each collection, as
     /// does `GcController::finish_collection` when the collection's finish
     /// moved L (the adaptive `2·L` term changes only at those two).
-    gc_threshold: GcThreshold,
+    gc_threshold: Cell<GcThreshold>,
 
     /// The carrier (`heap/mutator.rs`), over its `Mutator`'s words
-    /// (`patina_gc::mutator`, #699): `note_alloc` and `request_gc` post a
+    /// (`patina_gc::mutator`, #699): a charge and `request_gc` post a
     /// collection there, zeroing its poll word, and `sweep` takes the post.
-    /// It lives outside the heap's `RefCell`, shared by a pinned `Rc` with
+    /// It lives outside the heap's cell, shared by a pinned `Rc` with
     /// the machines ([`Heap::mutator`]), so a backend safe point is a
     /// single load with no borrow: the point of the design §6.1 trigger
     /// redesign, since the safe point used to ask a question whose answer
@@ -620,7 +578,7 @@ pub struct Heap {
 
     /// What each collection cost and why it ran, the pause and MMU
     /// figures, and K16's high-water marks (`heap/telemetry.rs`, #648).
-    telemetry: telemetry::Telemetry,
+    telemetry: HeapTable<telemetry::Telemetry>,
 
     /// The values and environments hosts keep across evaluations, each
     /// rooted until its handle is dropped, and the environments hosts hold by
@@ -643,21 +601,17 @@ pub struct Heap {
     gc_last_swept: usize,
     /// [`Heap::gc_last_ephemeron_checks`].
     pub(crate) gc_last_ephemeron_checks: u64,
-    /// The objects the last collection found live, of every kind, by count
-    /// (5a.0.8b, #1053): `live-bytes`' count, which like it moves only at a
-    /// collection.
-    gc_live_objects: usize,
 
     /// Collections a primitive asked for at its call (`(gc)`, through
     /// `patina_primitives::Step::Collect`) where collection is deferred, and
     /// that were posted for a later safe point instead
     /// ([`Heap::defer_collection`], #639): `(gc-stats)`'s
     /// `deferred-collections`, which keeps the deferred windows visible.
-    gc_deferred_collections: u64,
+    gc_deferred_collections: Cell<u64>,
 
     /// Collections that descriptor pressure posted (`Heap::charge_file_port`,
     /// #607): `(gc-stats)`'s `descriptor-collections`.
-    descriptor_collections: u64,
+    descriptor_collections: Cell<u64>,
 
     /// A test's switch (#639): while set, [`GcController::safe_point`]
     /// collects nothing on this heap, so the only collections are the ones
@@ -670,7 +624,7 @@ pub struct Heap {
     ///
     /// [`GcController::safe_point`]: crate::GcController::safe_point
     #[cfg(feature = "test-support")]
-    skip_safe_points: bool,
+    skip_safe_points: Cell<bool>,
     /// This heap's part of the GC census (#651): counted among the
     /// process's heaps, and measured when it is the first.
     #[cfg(feature = "gc-census")]
@@ -762,13 +716,13 @@ impl Heap {
 
     /// Configure `(command-line)`, keeping its required program-name element
     /// separate so even a program with no arguments has a nonempty list.
-    pub fn set_command_line(&mut self, program_name: String, arguments: Vec<String>) {
+    pub fn set_command_line(&self, program_name: String, arguments: Vec<String>) {
         self.instance.set_command_line(program_name, arguments);
     }
 
     /// Install the runtime's non-loading library query before bootstrap.
     pub fn set_library_availability(
-        &mut self,
+        &self,
         availability: Rc<dyn crate::features::LibraryAvailability>,
     ) {
         self.instance.set_library_availability(availability);
@@ -791,7 +745,7 @@ impl Heap {
     /// the library parser, and the `features` primitive) read it through this
     /// rather than [`Heap::features`], which is what makes
     /// [`Heap::add_feature`]'s construction-only rule enforceable.
-    pub fn features_and_close(&mut self) -> std::cell::Ref<'_, crate::features::FeatureRegistry> {
+    pub fn features_and_close(&self) -> std::cell::Ref<'_, crate::features::FeatureRegistry> {
         self.instance.features_and_close()
     }
 
@@ -810,7 +764,7 @@ impl Heap {
     /// describe different implementations ([`Instance::add_feature`]).
     ///
     /// [`Instance::add_feature`]: crate::instance::Instance::add_feature
-    pub fn add_feature(&mut self, name: &str) {
+    pub fn add_feature(&self, name: &str) {
         self.instance.add_feature(name);
     }
 
@@ -847,47 +801,40 @@ impl Heap {
         let account = ByteAccount::new(Pin::clone(&mutator));
         let handles = HandleTable::new(telemetry.heap_id, account.external_bytes_handle());
         port_table::register(handles.ports());
-        let scope_sets = ScopeSetTable::new(account.external_bytes_handle());
-        let documents = DocumentTable::new(account.external_bytes_handle());
+        let scope_sets = HeapTable::new(ScopeSetTable::new(account.external_bytes_handle()));
+        let documents = HeapTable::new(DocumentTable::new(account.external_bytes_handle()));
         if verify::protect_free_runs_from_env() {
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             region.spaces().set_protect_free_runs(true);
         }
         Self {
             instance: Rc::new(crate::instance::Instance::default()),
-            intern_table: symbols::InternTable::new(),
+            intern_table: HeapTable::new(symbols::InternTable::new()),
             scope_sets,
             documents,
-            core_syntax_table: std::collections::HashMap::new(),
-            default_prompt_tag: None,
-            allocs_since_gc: 0,
-            pairs_since_gc: 0,
-            pairs_kept: 0,
-            vectors_since_gc: 0,
-            vectors_kept: 0,
-            strings_since_gc: 0,
-            strings_kept: 0,
-            block_objects_since_gc: 0,
-            block_bytes_since_gc: 0,
-            block_objects_kept: 0,
-            block_bytes_kept: 0,
-            immortals: (0, 0),
-            primitives: Vec::new(),
+            core_syntax_table: HeapTable::new(std::collections::HashMap::new()),
+            default_prompt_tag: Cell::new(None),
+            allocs_since_gc: Cell::new(0),
+            objects_kept: 0,
+            block_bytes_since_gc: Cell::new(0),
+            refills_charged: Cell::new(0),
+            bytes_kept: 0,
+            immortals: Cell::new((0, 0)),
+            primitives: HeapTable::new(Vec::new()),
             shared_primitives: Default::default(),
             account,
-            gc_threshold: GcThreshold::NEVER,
+            gc_threshold: Cell::new(GcThreshold::NEVER),
             mutator,
-            telemetry,
+            telemetry: HeapTable::new(telemetry),
             handles,
             open_assert_no_gc: Rc::new(Cell::new(0)),
             gc_collections: 0,
             gc_last_swept: 0,
             gc_last_ephemeron_checks: 0,
-            gc_live_objects: 0,
-            gc_deferred_collections: 0,
-            descriptor_collections: 0,
+            gc_deferred_collections: Cell::new(0),
+            descriptor_collections: Cell::new(0),
             #[cfg(feature = "test-support")]
-            skip_safe_points: false,
+            skip_safe_points: Cell::new(false),
             #[cfg(feature = "gc-census")]
             census: crate::census::imp::HeapCensus::new(),
             reservation_range,
@@ -920,7 +867,7 @@ impl Heap {
         let region = loan.region.take().expect("a loan holds its collector");
         self.region_lent.set(false);
         // The one this heap's carrier is bound to, which `alloc_pair`'s
-        // unchecked allocation relies on (`MarkRegion::alloc_bound`):
+        // unchecked allocation relies on (`MarkRegion::bump_bound`):
         // `local` panics for any other.
         let _ = region.spaces().local(&self.mutator);
         self.region = Some(region);
@@ -1117,29 +1064,41 @@ impl Heap {
     /// ([`Environment::heap_id`](crate::environment::Environment::heap_id)).
     #[inline]
     pub fn id(&self) -> u64 {
-        self.telemetry.heap_id
+        self.telemetry.with(|telemetry| telemetry.heap_id)
     }
 
     // =========================================================================
     // GC bookkeeping (see heap/gc.rs and docs/GC_DESIGN.md)
     // =========================================================================
 
-    /// Allocations since the last collection.
+    /// Allocations since the last collection, in a build that counts them;
+    /// 0 in any other (5e.4, #1057).
     pub fn allocs_since_gc(&self) -> usize {
-        self.allocs_since_gc
+        self.allocs_since_gc.get()
     }
 
     /// The single invariant of the trigger design: the pending flag is up
-    /// whenever either count has reached its threshold (or `(gc)` raised it
+    /// whenever a count has reached its threshold (or `(gc)` raised it
     /// directly). Descriptor pressure is compared where a file port opens
-    /// (`Heap::charge_file_port`), the only place its count grows.
+    /// (`Heap::charge_file_port`), the only place its count grows, and polls
+    /// where each is made (`Carrier::count_poll`); a threshold of no polls,
+    /// zeal's, is reached already.
     #[inline]
     fn refresh_gc_pending(&self) {
-        if self.allocs_since_gc >= self.gc_threshold.allocations
-            || self.bytes_since_gc() >= self.gc_threshold.bytes
+        let threshold = self.gc_threshold.get();
+        if threshold.polls == 0
+            || self.nursery_full(threshold)
+            || self.account.shared.since_gc.get() >= threshold.bytes
         {
-            self.account.shared.raise_pending();
+            self.raise_pending();
         }
+    }
+
+    /// Whether the census's nursery has had its allocations
+    /// (`GcMode::Nursery`). Never, and nothing compared, in any other build.
+    #[inline(always)]
+    fn nursery_full(&self, threshold: GcThreshold) -> bool {
+        crate::census::GC_CENSUS && self.allocs_since_gc.get() >= threshold.allocations
     }
 
     /// Sets the frame epoch, for the test that forces its wrap (#991).
@@ -1163,7 +1122,7 @@ impl Heap {
     pub(crate) fn frame_account(&self) -> (usize, usize) {
         (
             self.account.frames_held,
-            self.account.frames_charged + self.account.shared.frames_grown(),
+            self.account.frames_charged.get() + self.account.shared.frames_grown(),
         )
     }
 
@@ -1176,44 +1135,140 @@ impl Heap {
     /// after it goes through `ExternalBytes::charge_frame_growth` (4f.6b),
     /// since the define that grows a frame has no heap.
     #[inline]
-    fn note_frames(&mut self, bytes: usize) {
+    fn note_frames(&self, bytes: usize) {
         if bytes == 0 {
             return;
         }
-        self.account.frames_charged += bytes;
-        if self.account.shared.count(bytes) >= self.gc_threshold.bytes {
-            self.account.shared.raise_pending();
-        }
+        add(&self.account.frames_charged, bytes);
+        self.charge_uncounted(bytes);
     }
 
-    /// Count one allocation of `bytes` — its slot and its payload
-    /// (`heap/account.rs`) — raising the collection-pending flag when the
-    /// policy's threshold is crossed. Called by every `alloc_*`; this is
-    /// where the collection decision is *made*, so safe points only have to
-    /// read the flag (design §6.1).
+    /// `bytes` new bytes of the small-object space in `lane`, or of the
+    /// large-object space over 8 KiB: the address of an object's first
+    /// word. Its caller writes every word before it makes one that names it.
     ///
-    /// The byte count is shared with the external-bytes handles
-    /// (`heap/account.rs`), which add to it without the heap.
-    #[inline]
-    fn note_alloc(&mut self, bytes: usize) {
-        self.allocs_since_gc += 1;
-        let since_gc = self.account.shared.count(bytes);
-        if self.allocs_since_gc >= self.gc_threshold.allocations
-            || since_gc >= self.gc_threshold.bytes
-        {
-            self.account.shared.raise_pending();
+    /// The bump counts nothing in a plain build (5e.4, #1057): the bytes
+    /// are charged where its buffer is refilled ([`Self::alloc_refilled`]).
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    #[inline(always)]
+    fn alloc_bytes(&self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u8> {
+        self.count_object();
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        // SAFETY: the heap's carrier, bound to this collector when the heap
+        // was made (`Carrier::new_bound`), and never unbound.
+        let bumped = unsafe {
+            match lane {
+                Lane::Pairs => region.bump_bound(&self.mutator, bytes),
+                Lane::Apart => region.bump_apart_bound(&self.mutator, bytes),
+            }
+        };
+        match bumped {
+            Some(start) => start,
+            None => self.alloc_refilled(bytes, lane),
         }
     }
 
-    /// [`Self::note_alloc`] for an object of the blocks whose size its
-    /// caller learns as it runs, which over 8 KiB is the large-object
-    /// space's.
-    #[inline(always)]
-    fn note_sized_alloc(&mut self, bytes: usize) {
+    /// [`Self::alloc_bytes`] where the bump had no room, or the object is
+    /// over 256 B: from the collector's slow path, whose refill is charged.
+    #[cold]
+    #[inline(never)]
+    fn alloc_refilled(&self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u8> {
         if bytes > patina_gc::space::blocks::SMALL_MAX {
             self.pace_by_pages(bytes);
         }
-        self.note_alloc(bytes);
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        // SAFETY: as in `alloc_bytes`.
+        let (start, refilled) = unsafe {
+            match lane {
+                Lane::Pairs => region.refill_bound(&self.mutator, bytes),
+                Lane::Apart => region.refill_apart_bound(&self.mutator, bytes),
+            }
+        };
+        self.charge_refilled(refilled);
+        start
+    }
+
+    /// Charge what the collector has handed out to the heap's buffers since
+    /// this last looked (`PRD/GC_PRD.md` §8 step 5): each hole whole, as it
+    /// goes to a buffer, less what was never used of the one before. So the
+    /// count the trigger compares runs ahead of the bytes allocated by the
+    /// room the buffers have ([`Self::bytes_since_gc`] takes it off), and a
+    /// collection is posted that much early, never late. Called after each
+    /// allocation that can refill; this is where the collection decision is
+    /// *made*, so safe points only have to read the flag (design §6.1).
+    ///
+    /// The count is shared with the external-bytes handles
+    /// (`heap/account.rs`), which add to it without the heap.
+    #[inline]
+    fn charge_refills(&self, region: &patina_gc::MarkRegion<layouts::CoreModel>) {
+        self.charge_refilled(region.refilled(&self.mutator));
+    }
+
+    /// [`Self::charge_refills`], the collector's count in hand.
+    #[inline]
+    fn charge_refilled(&self, refilled: usize) {
+        let bytes = refilled - self.refills_charged.replace(refilled);
+        if bytes != 0 {
+            self.charge_beside(bytes);
+        }
+    }
+
+    /// Charge `bytes` of the heap's own that no refill handed out: what an
+    /// object holds outside the blocks, or an immortal object's.
+    fn charge_beside(&self, bytes: usize) {
+        let blocks = self.block_bytes_since_gc.get().wrapping_add(bytes);
+        self.block_bytes_since_gc.set(blocks);
+        self.charge_uncounted(bytes);
+    }
+
+    /// [`Self::charge_beside`] for bytes the sweep reads from elsewhere: a
+    /// code descriptor's, which its store counts.
+    fn charge_uncounted(&self, bytes: usize) {
+        if self.account.shared.count(bytes) >= self.gc_threshold.get().bytes {
+            self.raise_pending();
+        }
+    }
+
+    /// Post a collection, at the bytes allocated now.
+    fn raise_pending(&self) {
+        self.account.shared.raise_pending_at(self.bytes_since_gc());
+    }
+
+    /// Retire the heap's buffers and take what was left of them off the
+    /// account, which then counts the bytes allocated, exactly: the sweep's
+    /// first step. A major has retired them already, and this only settles.
+    ///
+    /// Nothing where a collection that panicked dropped the collector, and
+    /// the buffers with it: the heap's teardown sweeps then too.
+    fn settle_refills(&mut self) {
+        let Some(region) = self.region.as_ref() else {
+            return;
+        };
+        region.retire(&self.mutator);
+        let refilled = region.refilled(&self.mutator);
+        let unused = self.refills_charged.replace(refilled) - refilled;
+        let blocks = self.block_bytes_since_gc.get().wrapping_sub(unused);
+        self.block_bytes_since_gc.set(blocks);
+        self.account.shared.uncount(unused);
+    }
+
+    /// Count an object made, where the build counts them
+    /// ([`COUNTS_OBJECTS`]).
+    #[inline(always)]
+    fn count_object(&self) {
+        if COUNTS_OBJECTS {
+            add(&self.allocs_since_gc, 1);
+            if self.nursery_full(self.gc_threshold.get()) {
+                self.raise_pending();
+            }
+        }
     }
 
     /// Take what a large object of `bytes` leaves of its last page off the
@@ -1224,21 +1279,21 @@ impl Heap {
     /// (`PRD/GC_PRD.md` §17.1), and the threshold it installs starts again.
     /// A mode that counts no bytes has no threshold to lower.
     #[cold]
-    fn pace_by_pages(&mut self, bytes: usize) {
-        let installed = self.gc_threshold.bytes;
+    fn pace_by_pages(&self, bytes: usize) {
+        let installed = self.gc_threshold.get().bytes;
         if installed != usize::MAX {
             let unused = bytes.wrapping_neg() % patina_gc::space::los::LARGE_PAGE;
             let bytes = installed.saturating_sub(unused);
             self.set_gc_threshold(GcThreshold {
                 bytes,
-                ..self.gc_threshold
+                ..self.gc_threshold.get()
             });
         }
     }
 
     /// The heap's carrier (`heap/mutator.rs`, #699). A machine clones the
     /// handle once, at its construction, so that its safe point is a single
-    /// load of the poll word with no `RefCell` borrow.
+    /// load of the poll word with no borrow of the heap.
     pub fn mutator(&self) -> &Pin<Rc<mutator::Carrier>> {
         &self.mutator
     }
@@ -1261,19 +1316,25 @@ impl Heap {
     /// bytes' falls by the unused end of each large object's last page
     /// (`Heap::pace_by_pages`) until a collection installs the next.
     pub fn gc_threshold(&self) -> GcThreshold {
-        self.gc_threshold
+        self.gc_threshold.get()
     }
 
-    /// Install the threshold at which `note_alloc` raises the pending flag.
+    /// Install the threshold at which a charge raises the pending flag.
     /// Called with `GcController::current_threshold` when heap and
     /// controller are paired, again after each collection, and once more
     /// when the collection's finish moved L (the adaptive term changes only
     /// at those two). Raises the flag immediately if a count already exceeds
     /// the new threshold, and never lowers it.
-    pub fn set_gc_threshold(&mut self, threshold: GcThreshold) {
-        self.gc_threshold = threshold;
+    pub fn set_gc_threshold(&self, threshold: GcThreshold) {
+        self.gc_threshold.set(threshold);
         // Mirrored where an external charge, which has no heap, compares.
         self.account.shared.threshold.set(threshold.bytes);
+        // Counted down where each poll is made. An interval that `ticks`
+        // cannot hold is cut to what it can.
+        self.mutator.set_ticks(match threshold.polls {
+            usize::MAX => 0,
+            polls => i32::try_from(polls).unwrap_or(i32::MAX),
+        });
         self.refresh_gc_pending();
     }
 
@@ -1283,17 +1344,17 @@ impl Heap {
     /// threshold — and `sweep` lowers it. `(gc)` no longer comes here: it
     /// collects at its call (`GcController::collect_at_call`, #639), and
     /// posts through [`Heap::defer_collection`] only where it cannot.
-    pub fn request_gc(&mut self) {
-        self.account.shared.raise_pending();
+    pub fn request_gc(&self) {
+        self.raise_pending();
     }
 
     /// Post a collection that was asked for at a call where collection is
     /// deferred — a nested loop, a library body loaded under a holder's guard
     /// — for the next safe point that may collect, and count it (#639). What
     /// `GcController::collect_at_call` does when it cannot collect.
-    pub fn defer_collection(&mut self) {
+    pub fn defer_collection(&self) {
         self.request_gc();
-        self.gc_deferred_collections += 1;
+        add(&self.gc_deferred_collections, 1);
     }
 
     /// Collections performed against this heap.
@@ -1301,7 +1362,8 @@ impl Heap {
         self.gc_collections
     }
 
-    /// Slots reclaimed by the most recent collection.
+    /// The objects the last collection freed, in a build that counts what
+    /// it allocates ([`COUNTS_OBJECTS`]); 0 in any other.
     pub fn gc_last_swept(&self) -> usize {
         self.gc_last_swept
     }
@@ -1319,13 +1381,13 @@ impl Heap {
     /// The objects the most recent collection found live, of every kind:
     /// 0 before the first.
     pub fn gc_live_objects(&self) -> usize {
-        self.gc_live_objects
+        self.objects_kept
     }
 
     /// Collections asked for at a call that were posted instead, because
     /// collection was deferred there ([`Heap::defer_collection`]).
     pub fn gc_deferred_collections(&self) -> u64 {
-        self.gc_deferred_collections
+        self.gc_deferred_collections.get()
     }
 
     /// Turn every safe point's collection on this heap off, or back on: the
@@ -1333,14 +1395,14 @@ impl Heap {
     /// `test-support`.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
-    pub fn set_skip_safe_points(&mut self, skip: bool) {
-        self.skip_safe_points = skip;
+    pub fn set_skip_safe_points(&self, skip: bool) {
+        self.skip_safe_points.set(skip);
     }
 
     /// Whether the test switch is on.
     #[cfg(feature = "test-support")]
     pub(crate) fn skips_safe_points(&self) -> bool {
-        self.skip_safe_points
+        self.skip_safe_points.get()
     }
 
     // =========================================================================
@@ -1369,11 +1431,7 @@ impl Heap {
     /// Allocate a native identifier with scope set: its spelling interned
     /// as a symbol, whose word the identifier holds (#790), and its set in
     /// the heap's scope-set table (#788), whose entry's id it holds.
-    pub fn alloc_identifier(
-        &mut self,
-        name: Rc<str>,
-        scopes: crate::scope::ScopeSet,
-    ) -> TaggedValue {
+    pub fn alloc_identifier(&self, name: Rc<str>, scopes: crate::scope::ScopeSet) -> TaggedValue {
         let symbol = self.intern_symbol(&name);
         self.alloc_identifier_for(symbol, scopes)
     }
@@ -1382,18 +1440,18 @@ impl Heap {
     /// identifier holds `symbol`, an interned symbol of this heap, with no
     /// lookup of its spelling (#790).
     pub fn alloc_identifier_for(
-        &mut self,
+        &self,
         symbol: TaggedValue,
         scopes: crate::scope::ScopeSet,
     ) -> TaggedValue {
-        let scopes = self.scope_sets.intern(scopes);
+        let scopes = self.scope_sets.with_mut(|table| table.intern(scopes));
         self.alloc_identifier_with_set(symbol, scopes)
     }
 
     /// A distinct program occurrence with ordinary source-symbol semantics:
     /// the empty set, id 0, with no lookup, and its spelling interned
     /// (#790).
-    pub fn alloc_source_identifier(&mut self, name: Rc<str>) -> TaggedValue {
+    pub fn alloc_source_identifier(&self, name: Rc<str>) -> TaggedValue {
         let symbol = self.intern_symbol(&name);
         self.alloc_source_identifier_for(symbol)
     }
@@ -1401,7 +1459,7 @@ impl Heap {
     /// [`Heap::alloc_source_identifier`] for a spelling already interned:
     /// the reader's, which interns each spelling it reads once and makes an
     /// identifier for each occurrence (#790).
-    pub fn alloc_source_identifier_for(&mut self, symbol: TaggedValue) -> TaggedValue {
+    pub fn alloc_source_identifier_for(&self, symbol: TaggedValue) -> TaggedValue {
         debug_assert!(
             self.is_interned_symbol(symbol),
             "an identifier's name is an interned symbol of its heap"
@@ -1419,7 +1477,7 @@ impl Heap {
     /// table does not hold, for [`Heap::alloc_relinked_identifier`]. Nothing
     /// but the identifiers that carry it holds it, so the sweep frees it
     /// with them and `symbols` never counts it.
-    pub(crate) fn alloc_relinked_name(&mut self, spelling: &str) -> TaggedValue {
+    pub(crate) fn alloc_relinked_name(&self, spelling: &str) -> TaggedValue {
         self.alloc_symbol(spelling)
     }
 
@@ -1427,7 +1485,7 @@ impl Heap {
     /// [`Heap::alloc_relinked_name`]'s: the one identifier whose name no
     /// table interns (#790).
     pub(crate) fn alloc_relinked_identifier(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: crate::scope::ScopeSet,
     ) -> TaggedValue {
@@ -1439,7 +1497,7 @@ impl Heap {
     /// takes its original's source id, form span and all, with no write to
     /// the document tables (#791, #793).
     pub(crate) fn alloc_relinked_copy(
-        &mut self,
+        &self,
         original: TaggedValue,
         name: TaggedValue,
         scopes: crate::scope::ScopeSet,
@@ -1451,7 +1509,7 @@ impl Heap {
     }
 
     fn alloc_relinked_located(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: crate::scope::ScopeSet,
         source: SourceId,
@@ -1460,7 +1518,7 @@ impl Heap {
             self.get_symbol_name(name).is_some() && !self.is_interned_symbol(name),
             "a relinked identifier's name is a symbol the intern table does not hold"
         );
-        let scopes = self.scope_sets.intern(scopes);
+        let scopes = self.scope_sets.with_mut(|table| table.intern(scopes));
         self.alloc_identifier_data(IdentifierData {
             name,
             scopes,
@@ -1472,8 +1530,8 @@ impl Heap {
 
     /// The scope set at `id` in the heap's table (#788), for the tests.
     #[cfg(test)]
-    pub(crate) fn scope_set(&self, id: ScopeSetId) -> &crate::scope::ScopeSet {
-        self.scope_sets.get(id)
+    pub(crate) fn scope_set(&self, id: ScopeSetId) -> crate::scope::ScopeSet {
+        self.scope_sets.with(|table| table.get(id).clone())
     }
 
     /// Whether a scope set the heap still holds contains `scope` (#789,
@@ -1526,13 +1584,13 @@ impl Heap {
     /// anyway (decision 19), so the report stays conservative whatever the
     /// compiler puts in them.
     pub fn scope_is_carried(&self, scope: crate::scope::ScopeId) -> bool {
-        self.scope_sets.carries(scope)
+        self.scope_sets.with(|table| table.carries(scope))
     }
 
     /// An identifier for the interned symbol `name` whose set is the
     /// table's entry `scopes`, interned already (#788).
     pub(crate) fn alloc_identifier_with_set(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: ScopeSetId,
     ) -> TaggedValue {
@@ -1544,7 +1602,7 @@ impl Heap {
     /// and its original's location, `source`, with no write to the document
     /// tables (#791). The copy is no written name.
     pub(crate) fn alloc_identifier_copy(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: ScopeSetId,
         relinked: bool,
@@ -1556,7 +1614,7 @@ impl Heap {
     /// [`Heap::alloc_identifier_copy`] with `written` as the original's: the
     /// stamped output flip's copy, which copies a written name too (#794).
     pub(crate) fn alloc_identifier_copy_written(
-        &mut self,
+        &self,
         name: TaggedValue,
         scopes: ScopeSetId,
         relinked: bool,
@@ -1588,12 +1646,14 @@ impl Heap {
     /// vector or a nested macro definition, and a template's literal.
     /// `None` if `original` is no identifier.
     pub fn alloc_identifier_relocated(
-        &mut self,
+        &self,
         original: TaggedValue,
         location: &crate::SourceLocation,
     ) -> Option<TaggedValue> {
         let data = self.identifier(original)?;
-        let source = self.documents.relocated(data.source, location);
+        let source = self
+            .documents
+            .with_mut(|table| table.relocated(data.source, location));
         Some(self.alloc_identifier_data(IdentifierData { source, ..data }))
     }
 
@@ -1604,12 +1664,14 @@ impl Heap {
     /// (`heap/documents.rs`). The same name, scopes, flags, own span and
     /// chain. `None` if `original` is no identifier.
     pub fn alloc_identifier_formed(
-        &mut self,
+        &self,
         original: TaggedValue,
         form: Option<&crate::SourceLocation>,
     ) -> Option<TaggedValue> {
         let data = self.identifier(original)?;
-        let source = self.documents.formed(data.source, form);
+        let source = self
+            .documents
+            .with_mut(|table| table.formed(data.source, form));
         Some(self.alloc_identifier_data(IdentifierData { source, ..data }))
     }
 
@@ -1617,11 +1679,13 @@ impl Heap {
     /// (#792): for the head of a list a template builds, when the head is
     /// the identifier the template's symbol was just instantiated as, in
     /// the calling context. A no-op for a value that is no identifier.
-    pub fn record_form(&mut self, value: TaggedValue, form: Option<&crate::SourceLocation>) {
+    pub fn record_form(&self, value: TaggedValue, form: Option<&crate::SourceLocation>) {
         let Some(data) = self.identifier(value) else {
             return;
         };
-        let source = self.documents.formed(data.source, form);
+        let source = self
+            .documents
+            .with_mut(|table| table.formed(data.source, form));
         if source != data.source {
             self.set_identifier_source(value, source);
         }
@@ -1635,17 +1699,20 @@ impl Heap {
     /// one, through a datum label. A list's location
     /// ([`Heap::source`]).
     pub fn form_span(&self, value: TaggedValue) -> Option<crate::SourceLocation> {
-        self.documents.form_location(self.identifier(value)?.source)
+        self.documents
+            .with(|table| table.form_location(self.identifier(value)?.source))
     }
 
     /// Record that the identifier `value`, which the reader has just made
     /// and located, heads the list at `form` (#791). A no-op for a value
     /// that is no identifier, or has no location of its own.
-    pub fn record_form_span(&mut self, value: TaggedValue, form: &crate::SourceLocation) {
+    pub fn record_form_span(&self, value: TaggedValue, form: &crate::SourceLocation) {
         let Some(data) = self.identifier(value) else {
             return;
         };
-        let source = self.documents.heading(data.source, form);
+        let source = self
+            .documents
+            .with_mut(|table| table.heading(data.source, form));
         if source != data.source {
             self.set_identifier_source(value, source);
         }
@@ -1656,7 +1723,7 @@ impl Heap {
     /// document tables with both spans. A no-op for a value that is no
     /// identifier.
     pub fn record_head_source(
-        &mut self,
+        &self,
         value: TaggedValue,
         own: &crate::SourceLocation,
         form: &crate::SourceLocation,
@@ -1664,7 +1731,9 @@ impl Heap {
         if self.identifier(value).is_none() {
             return;
         }
-        let source = self.documents.intern_head(own, form);
+        let source = self
+            .documents
+            .with_mut(|table| table.intern_head(own, form));
         self.set_identifier_source(value, source);
     }
 
@@ -1672,13 +1741,13 @@ impl Heap {
     /// that a copy of an identifier writes none.
     #[doc(hidden)]
     pub fn source_entries(&self) -> usize {
-        self.documents.len()
+        self.documents.with(|table| table.len())
     }
 
     /// The slots the heap's document tables hold: `(gc-stats)`'s
     /// `documents` (#791).
     pub fn documents(&self) -> usize {
-        self.documents.documents()
+        self.documents.with(|table| table.documents())
     }
 
     /// The external bytes the heap's document tables charge: `(gc-stats)`'s
@@ -1687,7 +1756,7 @@ impl Heap {
     /// reads between two readings change, so a reading that holds the
     /// namespaces' charge to the byte takes this out of it.
     pub fn document_bytes(&self) -> usize {
-        self.documents.charged()
+        self.documents.with(|table| table.charged())
     }
 
     /// The parameter objects `current-input-port`, `current-output-port` and
@@ -1703,13 +1772,13 @@ impl Heap {
     /// are the three parameters' converters, in [`CurrentPort`]'s order:
     /// registry primitives, which core does not know, so the caller,
     /// `(patina internal io)`'s builder, makes them, and a later call's go
-    /// unused. All of it in one `&mut Heap` call, with the words
+    /// unused. All of it in one borrow of the heap, with the words
     /// rooted before it returns, so no collection meets them unrooted.
     ///
     /// [`CurrentPort`]: crate::CurrentPort
     /// [`Instance::current_port`]: crate::Instance::current_port
     pub fn standard_port_parameters(
-        &mut self,
+        &self,
         converters: [Rc<crate::procedure::Procedure>; 3],
     ) -> [TaggedValue; 3] {
         if let Some(parameters) = self.handles.standard_ports() {
@@ -1760,7 +1829,7 @@ impl Heap {
     /// that stack: refusing the shape in a VM namespace, or linking its
     /// scoped entry's record, is a decision about the raw shape, which
     /// #892 owns, not a consequence of deleting the alias.
-    pub(crate) fn by_name_record(&mut self) -> TaggedValue {
+    pub(crate) fn by_name_record(&self) -> TaggedValue {
         if let Some(record) = self.handles.by_name() {
             return record;
         }
@@ -1787,7 +1856,7 @@ impl Heap {
     /// Public for the machines' `force`, beside `Heap::store` (#708). Both
     /// its writes go through the funnel's promise writers in
     /// `heap/cx/funnel.rs`, counted at `Site::PromiseUpdate` (4g.3, #1021).
-    pub fn promise_update(&mut self, outer: TaggedValue, inner: TaggedValue) {
+    pub fn promise_update(&self, outer: TaggedValue, inner: TaggedValue) {
         let (Some(outer_box), Some(inner_box)) = (self.promise_box(outer), self.promise_box(inner))
         else {
             return;
@@ -1804,7 +1873,7 @@ impl Heap {
     /// table does not hold, which only the tag's trace keeps: interned, every
     /// distinct name a program gave a tag would stay a root until 5c, after
     /// its tag was swept (the review of 4g's stack S).
-    pub fn alloc_prompt_tag(&mut self, name: &str) -> TaggedValue {
+    pub fn alloc_prompt_tag(&self, name: &str) -> TaggedValue {
         // Numbers a tag in its written form only: identity is the word. One
         // counter for the process, as the written form needs no more.
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1815,12 +1884,12 @@ impl Heap {
 
     /// The heap's default prompt tag, made on first use and the same tag on
     /// every call after (#957).
-    pub fn default_prompt_tag(&mut self) -> TaggedValue {
-        if let Some(tag) = self.default_prompt_tag {
+    pub fn default_prompt_tag(&self) -> TaggedValue {
+        if let Some(tag) = self.default_prompt_tag.get() {
             return tag;
         }
         let tag = self.alloc_prompt_tag("default");
-        self.default_prompt_tag = Some(tag);
+        self.default_prompt_tag.set(Some(tag));
         tag
     }
 
@@ -1907,12 +1976,29 @@ impl Heap {
         self.block_object_type(ptr)
     }
 
-    /// Get identifier data (name and scopes) from a native Identifier object:
-    /// its set lent from the heap's scope-set table (#788).
+    /// What `read` makes of the name and the scope set of the identifier
+    /// `tv`, the set read where the heap's table holds it (#788); `None`
+    /// where `tv` is no identifier. `read` may read the heap, and must not
+    /// reach the scope-set table: it runs inside an access to it.
     #[inline]
-    pub fn get_identifier_data(&self, tv: TaggedValue) -> Option<(&str, &crate::scope::ScopeSet)> {
+    pub(crate) fn with_identifier_data<R>(
+        &self,
+        tv: TaggedValue,
+        read: impl FnOnce(&str, &crate::scope::ScopeSet) -> R,
+    ) -> Option<R> {
         let (name, scopes) = self.identifier_name(tv)?;
-        Some((self.symbol_spelling(name), self.scope_sets.get(scopes)))
+        let name = self.symbol_spelling(name);
+        Some(self.scope_sets.with(|table| read(name, table.get(scopes))))
+    }
+
+    /// Get identifier data (name and scopes) from a native Identifier object:
+    /// its set copied out of the heap's scope-set table (#788), which lends
+    /// nothing past an access ([`Self::with_identifier_data`]).
+    #[inline]
+    pub fn get_identifier_data(&self, tv: TaggedValue) -> Option<(&str, crate::scope::ScopeSet)> {
+        let (name, scopes) = self.identifier_name(tv)?;
+        let scopes = self.scope_sets.with(|table| table.get(scopes).clone());
+        Some((self.symbol_spelling(name), scopes))
     }
 
     /// The spelling of `symbol`, an identifier's name (#790). It lends the
@@ -1928,7 +2014,7 @@ impl Heap {
     /// identifier's spelling is interned here, as quote stripping always
     /// interned every spelling, so that the datum is the symbol any reader
     /// of that spelling gets.
-    pub fn identifier_datum(&mut self, tv: TaggedValue) -> Option<TaggedValue> {
+    pub fn identifier_datum(&self, tv: TaggedValue) -> Option<TaggedValue> {
         let IdentifierData { name, relinked, .. } = self.identifier(tv)?;
         if !relinked {
             return Some(name);
@@ -1947,7 +2033,7 @@ impl Heap {
         tv: TaggedValue,
     ) -> Option<(Rc<str>, crate::scope::ScopeSet)> {
         let (name, scopes) = self.get_identifier_data(tv)?;
-        Some((Rc::from(name), scopes.clone()))
+        Some((Rc::from(name), scopes))
     }
 
     // =========================================================================
@@ -2758,7 +2844,7 @@ impl Heap {
     // =========================================================================
 
     /// Build a proper list from an iterator of values
-    pub fn list_from_iter<I>(&mut self, iter: I) -> TaggedValue
+    pub fn list_from_iter<I>(&self, iter: I) -> TaggedValue
     where
         I: IntoIterator<Item = TaggedValue>,
         I::IntoIter: DoubleEndedIterator,
@@ -2774,7 +2860,7 @@ impl Heap {
     /// caller with a forward-only iterator should restructure toward a
     /// reversible source rather than collect into a `Vec` here; the staging
     /// is exactly what this method avoids.
-    pub fn list_from_iter_with_tail<I>(&mut self, iter: I, tail: TaggedValue) -> TaggedValue
+    pub fn list_from_iter_with_tail<I>(&self, iter: I, tail: TaggedValue) -> TaggedValue
     where
         I: IntoIterator<Item = TaggedValue>,
         I::IntoIter: DoubleEndedIterator,
@@ -2944,13 +3030,13 @@ impl Heap {
     }
 
     /// Reverse a proper list. Validate before allocating any output pairs.
-    pub fn list_reverse(&mut self, tv: TaggedValue) -> Option<TaggedValue> {
+    pub fn list_reverse(&self, tv: TaggedValue) -> Option<TaggedValue> {
         let elements = self.list_to_vec(tv)?;
         Some(self.list_from_iter(elements.into_iter().rev()))
     }
 
     /// Copy the first list's spine onto second, which may be any value.
-    pub fn list_append(&mut self, first: TaggedValue, second: TaggedValue) -> Option<TaggedValue> {
+    pub fn list_append(&self, first: TaggedValue, second: TaggedValue) -> Option<TaggedValue> {
         let elements = self.list_to_vec(first)?;
         Some(self.list_from_iter_with_tail(elements, second))
     }
@@ -2962,22 +3048,12 @@ impl Heap {
     /// The heap's statistics: for diagnostics, not a hot path.
     pub fn stats(&self) -> HeapStats {
         HeapStats {
-            pairs: self.pairs_kept + self.pairs_since_gc,
-            vectors: self.vectors_kept + self.vectors_since_gc,
-            strings: self.strings_kept + self.strings_since_gc,
-            objects: 0,
-            symbols: self.intern_table.len(),
-            free_pairs: 0,
-            free_vectors: 0,
-            free_strings: 0,
-            free_objects: 0,
-            allocs_since_gc: self.allocs_since_gc,
+            symbols: self.intern_table.with(|table| table.len()),
             gc_collections: self.gc_collections,
-            gc_last_swept: self.gc_last_swept,
-            gc_live_objects: self.gc_live_objects,
-            gc_deferred_collections: self.gc_deferred_collections,
+            gc_live_objects: self.gc_live_objects(),
+            gc_deferred_collections: self.gc_deferred_collections.get(),
             descriptors_since_gc: self.descriptors_since_gc(),
-            descriptor_collections: self.descriptor_collections,
+            descriptor_collections: self.descriptor_collections.get(),
             live_bytes: self.live_bytes(),
             bytes_allocated: self.bytes_allocated(),
             bytes_reclaimed: self.bytes_reclaimed(),
@@ -2996,30 +3072,9 @@ impl Default for Heap {
 /// Heap statistics
 #[derive(Debug, Clone)]
 pub struct HeapStats {
-    /// The pairs the last collection kept and those allocated since: what
-    /// the collector's blocks hold, live or not yet found dead (5b.5,
-    /// #1054).
-    pub pairs: usize,
-    /// The same of vectors, since 5d.2 (#1056).
-    pub vectors: usize,
-    /// And of strings, since 5d.3.
-    pub strings: usize,
-    /// 0 since 5d.6 (#1056): the object arena's slots, which 5e.1 (#1057)
-    /// deleted. The key goes at 5e.3.
-    pub objects: usize,
+    /// The interned symbols.
     pub symbols: usize,
-    /// 0 since 5b.5 (#1054): the blocks keep no free list of pairs, and
-    /// their free granules are in `committed_bytes`.
-    pub free_pairs: usize,
-    /// 0 since 5d.2 (#1056), as `free_pairs`.
-    pub free_vectors: usize,
-    /// 0 since 5d.3 (#1056), as `free_pairs`.
-    pub free_strings: usize,
-    /// 0, as `objects`.
-    pub free_objects: usize,
-    pub allocs_since_gc: usize,
     pub gc_collections: u64,
-    pub gc_last_swept: usize,
     /// [`Heap::gc_live_objects`]: the objects the last collection found
     /// live, of every kind.
     pub gc_live_objects: usize,
@@ -3060,7 +3115,7 @@ mod tests {
     /// that holds one: a table keyed by either would be one bucket.
     #[test]
     fn equals_hash_tells_objects_without_contents_apart() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let links = crate::link_table::LinkTable::empty();
         let code = heap.alloc_vm_code(Box::new(()), Box::new([]), 1, links, 1);
         let mut objects = Vec::new();
@@ -3095,7 +3150,7 @@ mod tests {
     /// (5c.6, #1055). The figure is pinned: it is every run's.
     #[test]
     fn a_symbol_hashes_by_its_name() {
-        let (mut one, mut two) = (Heap::new(), Heap::new());
+        let (one, two) = (Heap::new(), Heap::new());
         two.alloc_vector(Vec::new());
         two.intern_symbol("another");
         let (a, b) = (one.intern_symbol("list"), two.intern_symbol("list"));
@@ -3173,10 +3228,8 @@ mod tests {
     #[test]
     fn test_heap_new() {
         let heap = Heap::new();
-        let stats = heap.stats();
-        assert_eq!(stats.pairs, 0);
-        assert_eq!(stats.vectors, 0);
-        assert_eq!(stats.strings, 0);
+        assert_eq!(heap.allocs_since_gc(), 0);
+        assert_eq!(heap.stats().symbols, 0);
     }
 
     // -------------------------------------------------------------------------
@@ -3185,7 +3238,7 @@ mod tests {
 
     #[test]
     fn test_pair_alloc() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let car = TaggedValue::fixnum(1);
         let cdr = TaggedValue::fixnum(2);
         let pair = heap.alloc_pair(car, cdr);
@@ -3197,7 +3250,7 @@ mod tests {
 
     #[test]
     fn test_pair_set() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::fixnum(2));
 
         heap.set_car(pair, TaggedValue::fixnum(10));
@@ -3209,7 +3262,7 @@ mod tests {
 
     #[test]
     fn test_list_construction() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
 
         // Build (1 2 3)
         let three = heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
@@ -3227,7 +3280,7 @@ mod tests {
 
     #[test]
     fn test_list_from_iter() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let list = heap.list_from_iter([
             TaggedValue::fixnum(1),
             TaggedValue::fixnum(2),
@@ -3241,7 +3294,7 @@ mod tests {
 
     #[test]
     fn test_improper_list() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         // Build (1 . 2) - improper pair
         let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::fixnum(2));
 
@@ -3254,7 +3307,7 @@ mod tests {
         // Exercise both parities, self-cycles, and entry after a finite prefix.
         for prefix in 0..8 {
             for cycle in 1..8 {
-                let mut heap = Heap::new();
+                let heap = Heap::new();
                 let nodes: Vec<_> = (0..prefix + cycle)
                     .map(|i| heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL))
                     .collect();
@@ -3262,11 +3315,11 @@ mod tests {
                     heap.set_cdr(pair[0], pair[1]);
                 }
                 heap.set_cdr(*nodes.last().unwrap(), nodes[prefix as usize]);
-                let before = heap.stats().allocs_since_gc;
+                let before = heap.allocs_since_gc();
                 assert_eq!(heap.list_to_vec(nodes[0]), None);
                 assert_eq!(heap.list_reverse(nodes[0]), None);
                 assert_eq!(heap.list_append(nodes[0], TaggedValue::NULL), None);
-                assert_eq!(heap.stats().allocs_since_gc, before);
+                assert_eq!(heap.allocs_since_gc(), before);
                 assert_eq!(heap.spine(nodes[0]).1, SpineEnd::Circular);
                 assert!(heap.spine_is_circular(nodes[0]));
             }
@@ -3278,7 +3331,7 @@ mod tests {
     /// is a datum label (#459).
     #[test]
     fn a_spine_ends_in_null_an_atom_or_a_cycle() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let proper = heap.list_from_iter([TaggedValue::fixnum(1), TaggedValue::fixnum(2)]);
         assert_eq!(
             heap.spine(proper),
@@ -3308,7 +3361,7 @@ mod tests {
 
     #[test]
     fn list_collection_preserves_order_and_tail_sharing() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in 0..32 {
             let values: Vec<_> = (0..len).map(TaggedValue::fixnum).collect();
             let list = heap.list_from_iter(values.iter().copied());
@@ -3331,7 +3384,7 @@ mod tests {
 
     #[test]
     fn list_collection_only_follows_cdrs() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let list = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         heap.set_car(list, list);
         assert_eq!(heap.list_to_vec(list), Some(vec![list]));
@@ -3351,7 +3404,7 @@ mod tests {
 
     #[test]
     fn test_vector_alloc() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let vec = heap.alloc_vector(vec![
             TaggedValue::fixnum(1),
             TaggedValue::fixnum(2),
@@ -3367,7 +3420,7 @@ mod tests {
 
     #[test]
     fn test_vector_set() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let vec = heap.alloc_vector(vec![TaggedValue::fixnum(1), TaggedValue::fixnum(2)]);
 
         heap.vector_set(vec, 0, TaggedValue::fixnum(10));
@@ -3380,7 +3433,7 @@ mod tests {
 
     #[test]
     fn test_string_alloc() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let s = heap.alloc_string("hello".to_string());
 
         assert!(s.is_string());
@@ -3394,7 +3447,7 @@ mod tests {
 
     #[test]
     fn test_symbol_interning() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
 
         let s1 = heap.intern_symbol("foo");
         let s2 = heap.intern_symbol("foo");
@@ -3417,7 +3470,7 @@ mod tests {
     #[test]
     fn core_syntax_is_interned_per_heap() {
         use crate::core_syntax::{ALL_CORE_FORMS, CoreForm};
-        let mut heap = Heap::new();
+        let heap = Heap::new();
 
         // Idempotence, which the loop below cannot show — it asks for each form
         // exactly once.
@@ -3445,7 +3498,7 @@ mod tests {
 
     #[test]
     fn test_bigint_alloc() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let n = heap.alloc_bigint(12345.into());
 
         assert!(n.is_object());
@@ -3456,7 +3509,7 @@ mod tests {
     #[test]
     fn test_rational_alloc() {
         use num_rational::Ratio;
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let r = heap.alloc_rational(Ratio::new(1.into(), 2.into()));
 
         assert!(r.is_object());
@@ -3470,7 +3523,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_add() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(10);
         let b = TaggedValue::fixnum(20);
 
@@ -3481,7 +3534,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_add_overflow() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         // Use FIXNUM_MAX to ensure we're in range and will overflow when added
         let a = TaggedValue::fixnum(TaggedValue::FIXNUM_MAX);
         let b = TaggedValue::fixnum(100);
@@ -3494,7 +3547,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_sub() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(30);
         let b = TaggedValue::fixnum(20);
 
@@ -3505,7 +3558,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_mul() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(6);
         let b = TaggedValue::fixnum(7);
 
@@ -3516,7 +3569,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_quotient() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(13);
         let b = TaggedValue::fixnum(4);
 
@@ -3527,7 +3580,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_remainder() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(13);
         let b = TaggedValue::fixnum(4);
 
@@ -3538,7 +3591,7 @@ mod tests {
 
     #[test]
     fn test_fixnum_modulo() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = TaggedValue::fixnum(-13);
         let b = TaggedValue::fixnum(4);
 

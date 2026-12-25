@@ -56,13 +56,13 @@ struct Shape {
 }
 
 /// What one marking found: each made value's mark, each marked ephemeron's
-/// brokenness, the counts by kind, and the bytes it found live, payloads,
+/// brokenness, the objects it counted, and the bytes it found live, payloads,
 /// frames, scope sets and document entries among them.
 #[derive(Debug, PartialEq, Eq)]
 struct Outcome {
     marked: Vec<bool>,
     broken: Vec<Option<bool>>,
-    counts: [usize; 4],
+    objects: usize,
     live: usize,
     tables: [usize; 2],
     /// After the collection: the port table's entries, the code store's
@@ -96,8 +96,7 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) 
             state.map(|pair| pair.is_none())
         })
         .collect();
-    let m = marks.marked();
-    let counts = [m.pairs, m.vectors, m.strings, m.objects];
+    let objects = marks.objects;
     let live = marks.live_bytes();
     let tables = [marks.scope_sets.count_ones(), marks.sources.count_ones()];
     // Finish the collection, so that the heap is left as one leaves it.
@@ -115,7 +114,7 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) 
         Outcome {
             marked,
             broken,
-            counts,
+            objects,
             live,
             tables,
             ports: heap.handles.ports().len(),
@@ -909,8 +908,12 @@ fn identifiers_mark_the_same() {
         let (mut made, mut roots) = (Vec::new(), Vec::new());
         for (keep, scope, column) in [(true, 931, 1), (false, 932, 6)] {
             let name = pair(heap, 1);
-            let scopes = heap.scope_sets.intern(scopes(&[scope]));
-            let source = (heap.documents).intern(&SourceLocation::new("i.scm", 1, column));
+            let scopes = heap
+                .scope_sets
+                .with_mut(|table| table.intern(scopes(&[scope])));
+            let source = heap
+                .documents
+                .with_mut(|table| table.intern(&SourceLocation::new("i.scm", 1, column)));
             let identifier = heap.alloc_identifier_data(crate::heap::IdentifierData {
                 name,
                 scopes,

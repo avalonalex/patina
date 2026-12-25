@@ -120,7 +120,7 @@ fn registry_constructors<'a>(
         let qualified_name = format!("scheme.base/{name}");
         let index = registry.resolve_index(&qualified_name)?;
         let prim = registry.get_by_index(index)?;
-        let word = heap.borrow_mut().shared_primitive(
+        let word = heap.borrow().shared_primitive(
             prim.name,
             prim.arity.clone(),
             &qualified_name,
@@ -344,7 +344,7 @@ mod quasiquote_lowering_tests {
 
     /// The symbol `name`, as a literal of `literals`.
     fn symbol(heap: &SharedHeap, literals: &LiteralPool, name: &str) -> Lit {
-        let symbol = heap.borrow_mut().intern_symbol(name);
+        let symbol = heap.borrow().intern_symbol(name);
         // SAFETY: interned just now, and nothing has collected.
         unsafe { literals.add_word(symbol) }
     }

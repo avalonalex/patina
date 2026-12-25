@@ -53,7 +53,7 @@ impl IdentifierKey {
             return Some(Self::new(name, scopes));
         }
         cx.get_symbol_name(form)
-            .map(|name| Self::new(Rc::from(&*name), ScopeSet::new()))
+            .map(|name| Self::new(Rc::from(name), ScopeSet::new()))
     }
 }
 

@@ -46,7 +46,7 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     pub fn alloc_exception(
-        &mut self,
+        &self,
         kind: ExceptionKind,
         message: String,
         irritants: Vec<TaggedValue>,
@@ -68,7 +68,7 @@ impl Heap {
 
     /// The object of [`Self::alloc_exception`], over words it made.
     pub(super) fn alloc_condition(
-        &mut self,
+        &self,
         code: u64,
         message: TaggedValue,
         irritants: TaggedValue,

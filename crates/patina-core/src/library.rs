@@ -80,12 +80,12 @@ impl Library {
     /// which every importer shares and which no namespace counts among its
     /// cells. For a library assembled by hand, as the registry's tests do.
     pub fn export_value(&mut self, heap: &HeapCell, name: String, value: TaggedValue) {
-        self.export_free(&mut heap.borrow_mut(), name, value);
+        self.export_free(&heap.borrow(), name, value);
     }
 
     /// [`export_value`](Self::export_value) with the heap in hand, for this
     /// crate's tests.
-    pub(crate) fn export_free(&mut self, heap: &mut Heap, name: String, value: TaggedValue) {
+    pub(crate) fn export_free(&mut self, heap: &Heap, name: String, value: TaggedValue) {
         let cell = BindingCell::free(heap, value);
         self.exports.insert(name, cell);
     }
@@ -106,7 +106,7 @@ impl Library {
     /// an insert or a re-point).
     ///
     /// `heap` is the one the library's and `env`'s values live on, which a
-    /// namespace's step borrows mutably to write `env`'s record (#834).
+    /// namespace's step borrows to write `env`'s record (#834).
     pub fn import_into(
         &self,
         heap: &HeapCell,
@@ -278,15 +278,15 @@ mod gc_edge_tests {
     #[test]
     fn library_exports_and_environment() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
-        let exported = s.pair(&mut h, "Library.exports");
-        let private = s.vector(&mut h, "Library.env");
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
+        let exported = s.pair(&h, "Library.exports");
+        let private = s.vector(&h, "Library.env");
         drop(h);
 
         // A free cell the environment does not reach, so the export alone
         // keeps its value.
-        let exported = BindingCell::free(&mut heap.borrow_mut(), exported);
+        let exported = BindingCell::free(&heap.borrow_mut(), exported);
         let library = Library {
             name: vec!["sentinel".to_string()],
             exports: HashMap::from([("exported".to_string(), exported)]),

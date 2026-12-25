@@ -59,10 +59,9 @@ jobs:
   # release check build, each suite's tally held to
   # scheme_tests/reports/larceny_gc_stress.tsv (scripts/run_larceny_gc_stress.sh
   # has the intervals and what fails it). One job per backend, so they run
-  # side by side. On the runner (2026-10-03, #633's first run) the VM's two
-  # lanes took 434 s and 24 s, a job of 9 minutes, and the tree-walker's
-  # 1774 s and 51 s, a job of 31 minutes: about 2.2 times the time on an
-  # M-series Mac, where they took 307 s, 20-22 s, 757-1008 s and 29-36 s.
+  # side by side. On the runner (2026-12-24, its intervals in polls since
+  # 5e.4, #1057) the VM's two lanes took 384 s and 91 s and the tree-walker's
+  # 1438 s and 144 s.
   # The limit leaves room for one suite to run to its budget and for the
   # re-run without stress of a suite whose tally moved. Each step prints
   # every suite's time, and results.tsv, uploaded below, has them too.
@@ -87,12 +86,12 @@ jobs:
           - backend: vm
             flag: ''
             # Seconds a suite may take before it counts as a timeout. The
-            # slowest VM suite, text, took 180 s on the runner.
+            # slowest VM suite, text, took 115 s on the runner.
             suite_timeout: 600
           - backend: tree-walker
             flag: --tree-walker
-            # stream took 783 s on the runner (321-486 s on a Mac), text
-            # 414 s and char 394 s; 900 s left stream 13% headroom.
+            # stream took 363 s on the runner, ephemeron 305 s, text 287 s
+            # and char 260 s (2026-12-24).
             suite_timeout: 1500
     steps:
     - uses: actions/checkout@v4

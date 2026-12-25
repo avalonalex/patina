@@ -112,18 +112,18 @@ mod tests {
         let _token = heap.root_set().register(Box::new(WeakRoots::new(&of)));
 
         let stats = MajorGc::new().collect(&mut heap, &[]);
-        assert_eq!(stats.last_marked.pairs, 2);
+        assert_eq!(stats.last_marked, 2);
         assert!(!heap.was_swept(first) && !heap.was_swept(second));
         assert_eq!(heap.car(second), TaggedValue::fixnum(2));
 
         of.borrow_mut().pop();
         let stats = MajorGc::new().collect(&mut heap, &[]);
-        assert_eq!(stats.last_swept.pairs, 1, "what `T` no longer holds goes");
+        assert_eq!(stats.last_swept, 1, "what `T` no longer holds goes");
         assert!(heap.was_swept(second) && !heap.was_swept(first));
 
         drop(of);
         let stats = MajorGc::new().collect(&mut heap, &[]);
-        assert_eq!(stats.last_swept.pairs, 1, "a dropped `T` reports nothing");
+        assert_eq!(stats.last_swept, 1, "a dropped `T` reports nothing");
         assert!(heap.was_swept(first) && heap.was_swept(second));
     }
 }

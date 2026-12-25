@@ -771,7 +771,7 @@ contract stays right for a later tier.
    because a compiled call places the next frame right after its own registers. The poll tests "at or above the limit",
    as the VM does; a compiled call makes it before it writes the new frame, where §12 has the callee make it afterwards.
    And while a recursion returns, a posted collection waits for little more than 64 MiB of allocation, and not at all
-   once the heap is at its limit ([#1205], [§5.4](#54-calls-returns-and-tail-calls)). §12 leaves returns out, and
+   once the heap is at its limit ([#1205], [§5.4](#54-calls-returns-and-tail-calls)). §12 makes no return a poll, and
    `docs/GC_DESIGN.md` §7 says why: a collection that waits until the stack is shallow is shorter.
 
    GC 5e brings this third rule to the interpreter. Under the limit that 5e puts on the heap, a recursion that allocates

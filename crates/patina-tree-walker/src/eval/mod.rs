@@ -157,7 +157,7 @@ impl Evaluator {
         let heap = patina_core::new_shared_heap();
         let global_env = Rc::new(Environment::with_heap(&heap));
         // Counterpart of the VM's, on the same seam — see that comment.
-        heap.borrow_mut().add_feature("patina-tree-walker");
+        heap.borrow().add_feature("patina-tree-walker");
         // The interpreter's file system, on its instance too (#704).
         heap.borrow().instance().set_fs(fs.clone());
 
@@ -177,7 +177,7 @@ impl Evaluator {
         // flag the safe point reads.
         let gc = patina_core::GcController::new(mode);
         patina_core::GcController::note_backend("tree-walker");
-        heap.borrow_mut().set_gc_threshold(gc.current_threshold());
+        heap.borrow().set_gc_threshold(gc.current_threshold());
         let mutator = Pin::clone(heap.borrow().mutator());
         let instance = Rc::clone(heap.borrow().instance());
 

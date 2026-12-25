@@ -92,7 +92,8 @@ blocks are swept lazily, by the allocator (§4.5).
 
 - Beside the spaces the heap keeps:
   - the intern table (`intern_table`, §9.2), the scope-set table (`scope_sets`, §9.9), the document tables
-    (`documents`) and the core-syntax markers (`core_syntax_table`);
+    (`documents`), the core-syntax markers (`core_syntax_table`) and the
+    primitives, each behind a `HeapTable` since 5e.2 (#1057, §4.1);
   - the byte account and the trigger (`account`, `gc_threshold`, §6) and
     the telemetry (§6.2);
   - the carrier (`mutator`, a pinned `Rc` the machines share, §7);
@@ -146,12 +147,13 @@ The free lists are **drained** by `alloc_pair` (:307), `alloc_vector` (:357),
 sweep phase slots directly into this: reclaimed indices go onto the free lists
 and the allocation path needs zero changes.
 
-`SharedHeap`, a handle of its own type over `Rc<HeapCell>`, the cell a
-`RefCell<Heap>` until stage 5e (`heap/mod.rs`; an alias of
-`Rc<RefCell<Heap>>` until 5a.0.6, #1053). One heap instance is shared by
+`SharedHeap`, a handle of its own type over `Rc<HeapCell>`
+(`heap/mod.rs`; an alias of `Rc<RefCell<Heap>>` until 5a.0.6, #1053), whose
+cell was a `RefCell<Heap>` until 5e.2 (#1057; `heap/cell.rs`, §4.1). One heap instance is shared by
 the parser, macro expander, environments, and both backends. Primitives take
-short-lived `borrow()`/`borrow_mut()` guards constantly — any GC entry point
-must hold no outstanding borrow.
+short-lived `borrow()` guards constantly, for a read, a store and an
+allocation alike since 5e.2 (#1057) — any GC entry point must hold no
+outstanding borrow, since a collection takes the heap whole and panics on one.
 
 ### 3.2 Value encoding
 
@@ -401,26 +403,26 @@ both went with the arena. A binding record is told from the frame-only import
 marker by `Record::is_record`, the one test of its representation
 (`binding_record.rs`).
 
-**What core counts of the pairs.** The blocks keep no free list of pairs
-and no count of what a major freed, so core counts them itself: every
-`alloc_pair`, and the pairs each major kept, which the marker counts by
-kind (`MarkRegion::last_marked_of`, 5c.4: objects and granules by kind,
-counted in place of its two totals with as many writes, and summed into
-`MarkStats`'s), from which a sweep's freed count is figured (`pairs_kept`,
-`pairs_since_gc`). So `last-marked` and
-`last-swept` still count pairs, L is still 16 B a live pair, and each `cons`
-still charges 16 B: core counts every pair in Rust,
-so the trigger needs no slow-path switch on the carrier; that comes with
-inline allocation, when `LocalAllocator::refilled` will charge the holes.
-`(gc-stats)`'s `pairs` is the pairs kept and made since, `free-pairs` 0,
+**What core counts.** The blocks keep no count of what a major freed, so
+core figures it from a total: what a sweep freed is the bytes the last one
+kept (`bytes_kept`) and those allocated since (`block_bytes_since_gc`), less
+what this one marked, but for the code descriptors', which their store
+counts. The bytes allocated are charged where a buffer is refilled, since
+5e.4 (#1057, §6), and an allocation counts nothing. The objects freed go the
+same way (`objects_kept`, `allocs_since_gc`) in a build that counts each
+object as it is made, a check build or the census's (`COUNTS_OBJECTS`); in
+any other `GcStats::last_swept` is 0. No allocation counts its kind: the counts by kind went
+at 5e.3 (#1057), and the marker keeps its own
+(`MarkRegion::last_marked_of`, 5c.4), from which core reads the
+descriptors'. L is still 16 B a live pair. `(gc-stats)`'s
 `committed-bytes` counts each committed block whole, and `metadata-bytes`
 the blocks' metadata.
 
 **A pair's liveness after a major** is the collector's: the mark bits keep
-no pairs (`PairMarks`), and `Heap::survives` asks
+no pairs (`Judge`), and `Heap::survives` asks
 `MarkRegion::is_marked`, which reads the granule's mark against the epoch,
 right after the major and before anything allocates. Teardown's bits judge
-every pair dead (`PairMarks::Dead`), so its placeholder pass empties every
+every pair dead (`Judge::Dead`), so its placeholder pass empties every
 store; it frees no pair, which holds no `Rc` and goes with the reservation
 when the heap drops. The reference marker of the tests
 (`heap/reference_marker.rs`) keeps its own set of the objects' addresses.
@@ -516,8 +518,8 @@ this and 13.3 with it, where vectors of their shape take 10.3, and in the
 object arena, before 5d.5, they took 8.2, and 0.4 to sweep (2026-12-23).
 
 **Tests say "swept", not "on a free list"** (5b.4, #1054). A pair never
-reaches a free list, and will be charged with the whole hole its refill
-takes once allocation is inline. So a test shows that a collection reclaimed
+reaches a free list, and is charged with the whole hole its refill takes
+(5e.4, #1057). So a test shows that a collection reclaimed
 something with `Heap::was_swept` (test-support), which a pair answers from
 its granule (5b.5): in a check build its stamp is stale, the granule having
 moved a generation when the pair died; in a release build the granule is
@@ -874,7 +876,7 @@ pub struct PinToken { /* Weak<PinTable>, obj; `inert` for a collector that never
 
 /// Swappable algorithm. Non-moving is a contract: implementations may not
 /// relocate live slots. Automatic policy is expressed as a threshold (bytes
-/// for the adaptive default, allocations for stress; `GcThreshold`) the
+/// for the adaptive default, polls for stress; `GcThreshold`) the
 /// controller installs into the heap (§6), not a per-query method — the
 /// safe point never asks the collector anything. Crate-private
 /// since #624. It keeps its name beside patina-gc's `Collector<M>` until
@@ -893,8 +895,8 @@ pub(crate) trait Collector {
 /// In `patina-gc` since 5a.3 (#1053), re-exported by core at its old path.
 pub struct GcStats {
     pub collections: u64,
-    pub last_marked: ArenaCounts,      // live objects: pairs, vectors, strings, the rest
-    pub last_swept: ArenaCounts,       // freed ones
+    pub last_marked: usize,            // live objects, of every kind
+    pub last_swept: usize,             // freed ones, in a build that counts them (5e.4)
     pub last_pause_micros: u128,
     pub last_phases: PhaseTimes,       // §6.2
     pub complete: bool,                // §14's completeness obligation
@@ -946,8 +948,7 @@ Notes:
   code, so it holds no provider impl of its own), and is not ready while a
   load holds it, so a collection then waits, as each backend's safe point
   waited for it before #682.
-- Every table the heap keeps in Rust that is reached outside the heap's
-  borrow takes one wrapper, `HeapTable` (#687, addition C3; patina-gc's
+- Every table the heap keeps in Rust takes one wrapper, `HeapTable` (#687, addition C3; patina-gc's
   since 5a.3, which moved it there with the root set, and re-exported at
   core's `heap::table`, where its list of core's tables stays): the handle
   table's entries, its standard port parameters, the root set, the literal
@@ -961,21 +962,52 @@ Notes:
   what an entry held — runs after the access ends. An access inside another
   panics, a read inside a read too, which a lock would deadlock on. Where
   carriers will register entries (`FinalRegistry`, `HostPayloadTable`), they
-  add per-mutator young registration lists: C3's later half. A table
-  reached only under the heap's borrow is a plain field of `Heap`, which
-  that borrow already guards, and which a threaded build synchronizes with
-  the heap itself: `intern_table`, `core_syntax_table`, the scope-set table
-  (§9.9, #788), whose readers borrow a set out of it in the scope-edit
-  walks, and the document tables (§9.1, #791).
-- Borrow discipline: `collect` needs `&mut Heap`, so the caller must hold the
-  single `borrow_mut()` for the whole collection — which is exactly why safe
+  add per-mutator young registration lists: C3's later half. The tables
+  only the heap itself reaches joined at 5e.2 (#1057): `intern_table`,
+  `core_syntax_table`, the scope-set table (§9.9, #788), the document tables
+  (§9.1, #791) and the primitives. They were plain fields under the heap's
+  borrow, which stopped guarding them once an allocation took the heap
+  shared. The collector, which has the heap whole, reaches them with
+  `HeapTable::get_mut`.
+- **Allocation and the store funnel take a shared heap** (5e.2, #1057):
+  `Heap`'s allocators and mutators are `&self`, the counters an allocation
+  moves are `Cell`s, and `&mut Heap` means "may collect, sweep or tear
+  down". So a reference into the heap (a symbol's name) that a shared borrow
+  lends stays good across an allocation, which moves and frees nothing. No
+  accessor lends an object's words as a plain slice, which a store through
+  the shared heap would write under its reader: the deprecated
+  `Cx::vector_slice`, `Cx::get_string_chars` and `Cx::get_values`, which
+  did, went with the last of the exclusive stores. A context's methods, a
+  namespace's step and the machines take it shared too, and so do the
+  drain, a finished form's code (`release_vm_code`) and the calls that set
+  the heap up.
+- **The heap's cell** (`heap/cell.rs`; 5e.2, #1057) is no `RefCell`. It
+  answers three kinds of access:
+  - a **borrow** (`HeapCell::borrow`), counted in every build. A collection
+    that meets one panics, and so does a borrow inside a collection. There is
+    no `borrow_mut()`: nothing outside core could use one;
+  - a **reach** (`HeapCell::reach`), a plain `&Heap` nothing counts. It is
+    `unsafe`: its holder vouches that nothing collects, or tears the heap
+    down, while it lives. A context reaches the heap for its whole extent
+    (§7), and the VM reads a code descriptor's parts through one between two
+    safe points;
+  - **the heap whole** (`HeapCell::exclusive`, core's own), `&mut Heap`, at
+    three places: the driver's collection at a safe point and its collection
+    at a call, through `GcDriver::heap_whole`, and a heap's teardown. The
+    teardown declines, and leaves the heap to its last handle, where a scope
+    is open or the driver is out, as it does where a borrow is held. A run a
+    host's `catch_unwind` cut short leaves the VM's state with the driver, so
+    the VM's `Drop` gives it back first. A check build asserts at each that
+    no context is alive.
+- Borrow discipline: `collect` needs `&mut Heap`, so the driver holds the
+  heap whole for the whole collection — which is exactly why safe
   points must be borrow-free (§7). But the environment walk
   (`walks::visit_env_chain`, through the environments' traces) and
   object-variant tracing read interiors: environments' binding maps, which are `RefCell`s. Those
   are *separate* cells from the heap's, so tracing them under the heap
   borrow is fine. A cell's value, a parameter's and a promise's state are
   words of the blocks (5c.5, 5c.10): the mark phase reads them as it reads
-  any field, and the funnel writes them through `&mut Heap`. An ephemeron's
+  any field, and the funnel writes them. An ephemeron's
   key and datum are words of the blocks too (5c.10), which only the marker
   writes, breaking it once the fixpoint is over and before the sweep. A
   record's fields, a plain field from 4g.6 (#1024) and words of the blocks
@@ -1588,8 +1620,8 @@ also refuses a stale stamp and another kind's header
   code (the same test), and a miss makes nothing more. A
   namespace's read takes the heap's shared borrow at its step and follows
   record → cell → value; a frame's own read is one compare with the marker.
-  A record or cell is made under one `&mut Heap`, which a collection needs,
-  and allocation never collects (§6), so the cell held in a local between
+  A record and its cell are made under one borrow of the heap, which a
+  collection needs whole, and allocation never collects (§6), so the cell held in a local between
   the two allocations needs no root.
 - **Trace.** The collector marks record → cell → value, and a read-through
   record's parent, by the two kinds' layouts, with no trace code of its own
@@ -2074,7 +2106,7 @@ stays deferred for good by what reaches it, its body rooted all the same.
 (Handing over on the lent path only would have kept two loops in the
 function; a rooted body is stronger than a deferred one.) A
 `ParsedLibrary` that is never handed over keeps its guard
-(`into_declarations`), which no loader uses now. The two VM loaders, the
+(`into_declarations`, deprecated), which no loader uses now. The two VM loaders, the
 backend's and the machine's, stay near-copies, the machine's taking the
 lent driver where the backend's takes the carrier's. A program's bare
 `import` is processed by the backend itself, from its top level, outside the
@@ -2222,14 +2254,25 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
 
 ## 6. Trigger Policy
 
-- Each `alloc_*` calls `note_alloc(bytes)`, which counts one allocation
-  (`allocs_since_gc`) and **charges its bytes** (`bytes_since_gc`), and
-  **posts a collection** to the heap's carrier, the `Mutator` (below), when
-  either count reaches `Heap.gc_threshold`, a
-  `GcThreshold { allocations, bytes, descriptors }`. The threshold is the
+- **Bytes are charged at the refill** (5e.4, #1057; `PRD/GC_PRD.md` §8 step
+  5). An allocation bumps a buffer (`Heap::alloc_bytes`) and counts nothing.
+  Where the buffer has no room, the collector hands it another hole or block,
+  and `Heap::charge_refills` charges that whole, less what was left of the one
+  before (`LocalAllocator::refilled`), as it charges a large object's own
+  bytes; what an object holds outside the blocks is charged beside it
+  (`Heap::charge_beside`). The charge **posts a collection** to the heap's
+  carrier, the `Mutator` (below), when the bytes charged reach
+  `Heap.gc_threshold`, a `GcThreshold { polls, bytes, descriptors }`. They run
+  ahead of the bytes allocated by the room the buffers have left, so a
+  collection is posted that much early, never late. A reader sees the bytes
+  allocated, exactly: `bytes_since_gc` takes the room off
+  (`MarkRegion::room`), and the sweep, before which a major retires the
+  buffers, settles the account the same way (`Heap::settle_refills`). An
+  allocation is counted only in a check build and the census's, whose nursery
+  mode is triggered by the count. The threshold is the
   mode made concrete — `GcController::current_threshold`, the single owner
   of that mapping: never for Off, the collector's adaptive `max(8 MiB, 2·L)`
-  bytes for On, `n` allocations for Stress, 0 allocations for Zeal, and for
+  bytes for On, `n` polls for Stress, 0 polls for Zeal, and for
   each of the last three descriptor pressure's `min(128, RLIMIT_NOFILE / 4)`
   open file ports (below), compared where a file port opens. The backend
   installs it when heap and controller are paired (a bare heap defaults to
@@ -2238,7 +2281,18 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   collection, as `GcController::finish_collection` does once more when the
   backend's work after the collection moved L (§6.2) — the only points the
   adaptive term changes. `request_gc` posts
-  one from elsewhere, honored in every mode; sweep takes the post. `(gc)`
+  one from elsewhere, honored in every mode; sweep takes the post. The
+  adaptive term is raised by half while its **boost** is on (`Boost` in
+  `heap/gc.rs`; 5e.4, #1057, `PRD/GC_PRD.md` §15): two majors in a row that
+  the byte trigger brought and that each freed under 1% of what the heap
+  held (L as it stood and the bytes charged since) turn it on, since the
+  program is growing and the next major would find as little, and the first
+  major that frees over 10% turns it off. It is raised once, whatever
+  follows, so the target stays under 3·L, or 12 MiB; a major something else
+  brought, a `(gc)` say, neither makes the pair nor breaks it, and the finish
+  judges again by the L it settles. The free reserve that §15 names with the
+  boost has nothing to hold yet, since the heap grows as it needs to: it
+  comes with the blocks 5e.5 gives back. `(gc)`
   does not wait for it: it collects at its call (below, and §7).
 - **The carrier, the `Mutator` (#699; `PRD/GC_PRD.md` §12 and §14).** A post
   goes to the heap's `Mutator`: a `#[repr(C)]`, 128-byte-aligned block of
@@ -2313,8 +2367,22 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     process by SIGINT's default action, as before forwarding.
   - **Reserved words.** They stay zero until a later stage uses them: the
     allocation buffer (5a), the barrier (7), the register stack's top
-    (reserved past 4d, decision A4 on #782), Tick mode's count, and the
-    words C1 and C10 reserve.
+    (reserved past 4d, decision A4 on #782), and the words C1 and C10
+    reserve.
+  - **`ticks`, stress's countdown** (5e.4, #1057). `PATINA_GC_STRESS=n`
+    collects at every `n`th poll: arming the threshold sets the word to `n`,
+    each poll takes one from it, and the poll that takes the last posts a
+    collection, which its own safe point then runs. Every loop's polls count,
+    a nested one's too, and so does the end of a library's load at the top
+    level. A check build counts at the poll itself
+    (`Carrier::count_poll`), before it reads the poll word, which stays the
+    machine's own, so its fast path stays the one production runs. A plain
+    build's fast path counts nothing: while the countdown is armed the poll
+    word is held at 0, so every poll takes the slow path, which counts
+    (`Carrier::count_held_poll`). Compiled code that polls would do as the
+    check build does, a decrement at each poll it compiles, or take the held
+    word. Both count the same polls, so a program collects at the same places
+    in either build.
   - **`GcAttrs::non_moving`** (`patina_gc::attrs` since 5a.3, re-exported by
     core at `heap::attrs`) describes today's collector to a future JIT: no
     barrier, no inline allocation, nothing moves, polls fold into
@@ -2660,10 +2728,10 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   zeal or stress (#1053):
   | Mode | Selected by | Behavior |
   |------|-------------|----------|
-  | On (default) | — | adaptive threshold above: `max(8 MiB, 2·L)` bytes |
+  | On (default) | — | adaptive threshold above: `max(8 MiB, 2·L)` bytes, ×1.5 while the boost is on |
   | Off | `PATINA_GC=0` *(testing lanes only — the no-collection reference run the differential suite diffs against, §11)* | collect only when `(gc)` has been called, or an open or a library read has run out of descriptors (#607, #783); no descriptor pressure |
   | Null | `PATINA_GC=null` *(measurement only — the GC benchmark set's lower bound, GC_PRD §16; 5a.9)* | never collect: no threshold is armed, `(gc)` and a descriptor retry do nothing, and a collection posted anyway (descriptor pressure, a nested loop's `(gc)`) is dropped at the next safe point. Memory grows without bound |
-  | Stress | `PATINA_GC_STRESS[=n]` | collect once `n` allocations (default 1) have happened, whatever their size, **bypassing the adaptive `2·L` floor**; it still counts allocations, so the stress lanes' pinned counts do not depend on the byte account |
+  | Stress | `PATINA_GC_STRESS[=n]` | collect at every `n`th poll (default 1), **bypassing the adaptive `2·L` floor**. It counted allocations until 5e.4 (#1057), when a refill of the allocation buffer became the only place an allocation could be counted; polls depend on neither the byte account nor what a stretch allocates, so at 1 it collects where zeal does. The tree-walker polls at each step of its trampoline, several to each poll of the VM, so its lanes take a longer interval |
   | Zeal | `PATINA_GC_ZEAL=entry` *(the zeal lane, §11 item 7)* | collect at **every** outermost safe point, allocation or not: the threshold is 0, so the collection that lowers the pending flag re-installs it and raises the flag again. Any other value but `major` panics; `entry` is GC_PRD §14's name, and the PRD's other zeal modes come with the redesign |
   | Zeal-major | `PATINA_GC_ZEAL=major` *(5a.9; a check build's mode)* | zeal's trigger, with the verifier on before and after every collection (§11 item 7; Q-Z1 (b) on #1053): every collection is a major until stage 7's minors, so the name says what is collected, not when. It panics in a build without the stale-reference checks, which its verifier reads |
 
@@ -2700,9 +2768,10 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   collection for the next safe point that may collect, as every `(gc)` did
   before #639, and counts it in `(gc-stats)`'s `deferred-collections`. This
   is what makes collection testable without process-global environment
-  variables. `(gc-stats)` reports counts of
-  objects, those of the arenas until 5e.3 retires what no longer means
-  anything (#1057), and seven byte keys: `live-bytes` (L, 0 before the first
+  variables. `(gc-stats)` reports `live-objects`, the objects of every kind
+  the last collection found live (the arenas' counts by kind, their
+  `free-` twins, `allocs-since-gc`, `allocs-trigger` and `last-swept` went
+  at 5e.3, #1057), and seven byte keys: `live-bytes` (L, 0 before the first
   collection, and settled when the collection is finished, §6.2),
   `bytes-allocated` (every byte charged, external bytes
   included), `bytes-reclaimed` (every byte of a dead object a collection
@@ -2737,8 +2806,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   pressure (#607): `descriptors-since-gc`, the file ports opened since the
   last collection and not closed since, and `descriptor-collections`, the
   collections it has posted. Each limit sits beside its use (#663):
-  `allocs-trigger` after `allocs-since-gc`, `bytes-trigger` (max(8 MiB,
-  2 × L), less what the large objects made since leave of their last pages)
+  `bytes-trigger` (max(8 MiB, 2 × L), ×1.5 while the boost is on, less what the large objects made since leave of their last pages)
   after `bytes-since-gc`, `descriptors-trigger` (min(128,
   `RLIMIT_NOFILE` / 4)) after `descriptors-since-gc`, and `descriptor-limit`
   (the soft `RLIMIT_NOFILE`) after `open-file-ports`, the file ports open
@@ -2831,10 +2899,11 @@ measurable.
 
 The flaw was architectural, not micro: **the safe point asked a question whose
 answer only changes when something allocates.** #8 therefore moved the
-decision to where allocation happens — `Heap::note_alloc` raises a pending
-flag when its count crosses the mode-derived threshold (§6), and every
-mode's safe point collapsed to a single flag test. The flag lives outside the
-heap's `RefCell` (an `Rc<Cell<bool>>`; dispatch loops hoist a handle at
+decision to where allocation happens — `Heap::note_alloc` raised a pending
+flag when its count crossed the mode-derived threshold (§6), and every
+mode's safe point collapsed to a single flag test. (Since 5e.4, #1057, the
+refill of an allocation buffer raises it, §6.) The flag lives outside the
+heap's cell (an `Rc<Cell<bool>>`; dispatch loops hoist a handle at
 entry), so the fast path has no borrow either.
 
 Re-measured after the redesign (same rig and methodology; `fib 33` for
@@ -3541,9 +3610,11 @@ placement + deferral:
      temporaries are dead, and `value_buffer`/`scratch_args` are restored.
      Retirement reads each frame's map at the pc it resumes from.
 
-     **Returns are not poll sites**, as in Chez. A collection posted during
-     a long run of returns waits for the next poll: a deep recursion's
-     ascent, which in `deeprec` and `deep-unwind` conses at every level.
+     **Returns are not poll sites**, as in Chez, but one runs a collection
+     that has waited past a bound (#1205). A collection posted during
+     a long run of returns waits for the next poll, or for the bound: a deep
+     recursion's ascent, which in `deeprec` and `deep-unwind` conses at every
+     level.
      - **The wait.** That is about 15 MiB of allocation at depth 10⁶ (K16's
        first high-water mark, up from almost none), below K16's line, the
        larger of 64 MiB and a quarter of the pacing target. The time to
@@ -3554,8 +3625,20 @@ placement + deferral:
        `deeprec`'s largest pause fell from 17.6 to 5.5 ms, and
        `deep-unwind`'s from 13.9 to 7.1 ms, with its peak RSS 329 → 309 MiB
        (#700).
-     - **The limit.** The wait grows with depth times the allocation per
-       level, so K16 watches it.
+     - **The bound.** The wait grows with depth times the allocation per
+       level, so K16 watches it, and without a bound a recursion 300,000
+       deep that made a vector of 100 at each return waited 225 MiB. So a
+       return reads the poll word, and where something is posted asks
+       whether the collection has waited `telemetry::WAIT_BOUND`, 64 MiB of
+       allocation since the post (`Heap::collection_overdue`), and if so
+       runs it, as a poll would (`collect_if_overdue`, #1205). Its frame is
+       then at the pc it resumes from with the result written, as after a
+       generic call that answered at once. It services nothing else: an
+       interrupt waits for a poll. A return that polled outright would
+       trace the deep stack at every threshold, which is what #700 took
+       away. `test_support::CollectAtReturns` collects at every return, for
+       the detector in `gc_vm.rs`. The tree-walker's trampoline polls at
+       each step, returns included.
    - Tree-walker (#5): top of the trampoline loop in `run_trampoline`
      (`cps_eval/mod.rs`, the one loop every run shares since 2026-09-10). The
      entire machine state is `current_step`, which the safe point passes as a
@@ -3628,11 +3711,16 @@ beside today's `SharedHeap` surface until they do.
     the argument words it hands over are live. A primitive that takes the
     context cannot call back, so it reaches no safe point, and a check
     build's assertion that no context lives at a collection backs the claim.
+    An embedder's call through the tree-walker's detached `ApplyContext` is
+    inside no step, so it opens a `NoGcScope` first.
 
-  It borrows the heap's `RefCell` for each call. Reads take `&Cx`; allocation
-  and stores take `&mut Cx`. A bulk read is a `Ref` tied to the `&Cx` borrow,
-  so holding one across an allocation is a borrow-checker error rather than a
-  `BorrowMutError`. It carries the interpreter's `Instance`: the command line,
+  It reaches the heap by a plain reference, which nothing counts (§4.1), and
+  its methods take `&Cx`, a read, a
+  store and an allocation alike (5e.2, #1057), so what a read borrows, a
+  symbol's name or a vector's view, can be held across an allocation. A
+  primitive is still handed `&mut Cx`, and calls back into the program with
+  it, so nothing it borrowed is held across the program's code. A context
+  carries the interpreter's `Instance`: the command line,
   the features, the file system, the library query, and the current input,
   output and error ports (#618), which a port-less `display` reads with no
   borrow of the heap. Until #707 moves it to
@@ -3693,22 +3781,20 @@ beside today's `SharedHeap` surface until they do.
   - a vector's elements are read one at a time, copied, or through a view
     (`Cx::vector_elements`, `Heap::vector_elements`) that reads each as it
     is asked for. Nothing answers a `&[Value]` or `&[TaggedValue]` of
-    them (5d.2, #1056) but the deprecated `Cx::vector_slice`, a promised
-    method, whose `Ref` keeps stores out until 5e removes it: they are an object's words, which a store writes
-    through a `HeapSlot`, and stage 5e's `&Cx` allows one while a reader
+    them (5d.2, #1056): they are an object's words, which a store writes
+    through a `HeapSlot`, and a shared context allows one while a reader
     holds its view, so such a slice would be undefined behaviour. A
     compile-fail doctest holds it;
   - so are a string's characters, one at a time (`string_char`), copied, or
     through a view (`Cx::string_chars`, `Heap::string_chars`), and nothing
-    answers a `&[char]` or a `&str` of them (5d.3, #1056) but the deprecated
-    `Cx::get_string_chars`, as `vector_slice`, until 5e; and so are the
-    several values of a `values` object (`Cx::values_elements`; 5d.5), the
-    deprecated `Cx::get_values` apart, until 5e; and a bytevector's
+    answers a `&[char]` or a `&str` of them (5d.3, #1056); and so are the
+    several values of a `values` object (`Cx::values_elements`; 5d.5); and a
+    bytevector's
     bytes, one at a time or copied, whole or a range (`bytevector_range`),
     with nothing that answers a `&[u8]`. Each rule has its compile-fail
     doctest;
   - records, parameters and promises are read and written as values: only
-    core writes one, through `&mut Heap` (#708; an `Interior` held records'
+    core writes one (#708; an `Interior` held records'
     fields until 4g.6, #1024);
   - `string_fill`, `string_copy_chars` and `string_copy_from` write a string
     in place, and `bytevector_copy_from` a bytevector: the heap hands out no
@@ -3716,8 +3802,8 @@ beside today's `SharedHeap` surface until they do.
     `vector_slice_mut`, `get_string_chars_mut` and `get_bytevector_mut`
     are gone (#708).
 - **Checked.** Debug and `gc-check` builds count the live contexts on the
-  carrier (`Mutator::live_cx`), and `GcController::collect` asserts that none
-  is live.
+  carrier (`Mutator::live_cx`), and taking the heap whole
+  (`HeapCell::exclusive`) asserts that none is live.
 
 **Collections at a call (#639).** A collection at a call is the second way
 in. A primitive that needs a collection at its own call — `(gc)`, and an
@@ -4583,8 +4669,8 @@ environment payload is queued, and every port object's entry but a file port's
 leaves the `PortTable`; then, with the borrow released, the drain finalizes
 every `FinalRegistry` entry, live or queued, so each file port whose last
 `Rc` its entry held flushes and closes with no heap borrow open (§4.6, #785,
-F5). A heap someone still holds a borrow of is left as it is. Under the
-borrow, teardown first puts the interpreter's standard ports back as its
+F5). A heap someone still holds a borrow of, or a `NoGcScope` over, is left
+as it is. Under the borrow, teardown first puts the interpreter's standard ports back as its
 current ports (`Instance::reset_current_ports`, #618), so a file port left
 current drops and is written out with the rest. The
 interned symbols and core forms go with their slots. Values do not outlive
@@ -4626,9 +4712,8 @@ scope edits, template compilation and ellipsis recognition; an expansion's
 identifiers remain distinct from these annotated source names. Ordinary datum
 parsers and Scheme `read` still intern symbols and allocate no source metadata.
 An identifier holds its location (#791, GC stage 4c.5): the id of an
-entry in the heap's document tables (`heap/documents.rs`), a plain `Heap`
-field read under the heap's borrow beside the scope-set table (decision 18
-on #782). An entry holds the identifier's own span, its expansion chain, and
+entry in the heap's document tables (`heap/documents.rs`), behind a
+`HeapTable` as the scope-set table is (5e.2, #1057). An entry holds the identifier's own span, its expansion chain, and
 for an identifier at the head of a list the list's span, its form span
 (decision 16: both spans are kept), each span in a slot that holds its
 document and source name. Entries are interned by their spans and their
@@ -5103,9 +5188,8 @@ more than one carrier, which no lane runs before stage 9:
 - **State implemented in Rust synchronizes itself:** ports, tables,
   registries, promise forcing, the source map. In the default build it is
   plain, behind one wrapper (`HeapTable`, #687), which the threaded build
-  puts its lock in. A table reached only under the heap's borrow, as
-  the intern table and the scope-set table are (§9.9), is a plain field of
-  `Heap` instead, synchronized with the heap itself (§4.1).
+  puts its lock in: the intern table and the scope-set table too since
+  5e.2 (#1057, §4.1).
 - **Structures built in Scheme do not synchronize:** hashtables, records,
   vectors. Their users lock them, as in Chez.
 
@@ -5221,10 +5305,10 @@ id 0 with no lookup.
   nothing collects (#702, #707), so no id it holds is freed while it lives.
   `rename_identifier_tagged` and the desugarer's `rewrite_refs` intern per
   allocation.
-- **A plain field of `Heap`**, beside the intern table, under the heap's
-  borrow (decision 18 on #782; §4.1). Every access holds that borrow already,
-  and `get_identifier_data` lends a set out of the table, which `HeapTable`'s
-  closure could not.
+- **Behind a `HeapTable`** since 5e.2 (#1057, §4.1); a plain field under the
+  heap's borrow until then (decision 18 on #782). `get_identifier_data`
+  answers a clone of the set, and a walk that only looks at one does so
+  inside the access (`Heap::with_identifier_data`), with no clone.
 - **Check builds.** A free entry holds the empty set, which no live entry but
   id 0 holds, so in debug and `gc-check` builds a read of one panics: an
   identifier the sweep freed, or an id kept past a collection, as #621's
@@ -5427,12 +5511,13 @@ visitor exists, and the stress lane is the real safety net.
 ## 11. Testing Strategy
 
 1. **Differential lanes:** the default (non-collecting) build must be
-   bit-identical to today; `PATINA_GC_STRESS=1` must produce identical output
-   on the full chibi suite for **both** backends. Tree-walker:
+   bit-identical to today; `PATINA_GC_STRESS` must produce identical output
+   on the full chibi suite for **both** backends, at 1 on the VM and at 7 on
+   the tree-walker, which polls several times as often. Tree-walker:
    ```bash
    S=(-A test-lib scheme_tests/chibi/r7rs-tests.scm)   # (chibi test) is supplied, not bundled
    ./target/release/patina --tree-walker "${S[@]}" > base.txt 2>&1
-   PATINA_GC_STRESS=1 ./target/release/patina --tree-walker "${S[@]}" > stress.txt 2>&1
+   PATINA_GC_STRESS=7 ./target/release/patina --tree-walker "${S[@]}" > stress.txt 2>&1
    grep -qE '^1226 out of 1226 .*tests passed' base.txt \
      || echo "suite did not run in full — the diff below proves nothing"
    diff base.txt stress.txt   # must be empty
@@ -5522,10 +5607,11 @@ visitor exists, and the stress lane is the real safety net.
    `crates/patina-tests/tests/scheme/control/` except `tail-recursion.scm`
    under `PATINA_GC_ZEAL=entry` (§6), on both backends, in a check build,
    and requires each to be byte-identical to GC-off, to exit 0 and to have
-   collected. Stress collects only after allocations, so it never checks the
-   maps at a pc no allocation precedes; zeal collects at every outermost safe
-   point. It costs about 7× stress 1 (the full chibi suite under zeal: 882–920
-   s on the VM, measured 2026-10-01), so it runs on that subset, in CI's
+   collected. Zeal collects at every outermost safe point, so it checks the
+   maps at each pc a collection can run at. Stress at 1 collects there too
+   since 5e.4 (#1057), when it left counting allocations for counting polls;
+   what this lane has beside it is the verifier around every collection
+   (`major`, below), whose cost keeps it on that subset, in CI's
    `gc-zeal.yml`, path-filtered and weekly (docs/TEST_ORGANIZATION.md, "GC
    lanes"). The
    VM learns that a collection ran from `maybe_collect`'s answer, not from the
@@ -5534,7 +5620,7 @@ visitor exists, and the stress lane is the real safety net.
    finished form's code would be let go (#338). The positive control for the
    mode itself is `crates/patina-repl/tests/gc_zeal.rs`: a loop that
    allocates nothing collects at least once an iteration under zeal and
-   hardly at all at stress 1, on both backends. That test runs in `ci.yml`,
+   never by the default trigger, on both backends. That test runs in `ci.yml`,
    not against the lane's binary, and the lane's check that each file
    collected cannot see a binary that ignores the variable, since a control
    file can collect under the default GC too (`cps-features.scm` does once;
@@ -5589,11 +5675,12 @@ visitor exists, and the stress lane is the real safety net.
    ephemeron holding a continuation, which that suite never builds, and
    #605 and #620 are reachable only through the embedding API. So two more
    lanes run under stress in a check build. Per pull request,
-   `scripts/run_gc_stress_tests.sh` runs sixteen `cargo test` targets that
+   `scripts/run_gc_stress_tests.sh` runs seventeen `cargo test` targets that
    drive the collector, control flow and library loading from Rust at
-   `PATINA_GC_STRESS=16`, and `scheme_suite.rs` at 4096 (one of its files,
-   `srfi/regex-graphemes.scm`, kept it from finishing at 16), in the Test
-   Suite job's debug build. Nightly,
+   `PATINA_GC_STRESS=3`, but the five that poll most at 13 or 101, and
+   `scheme_suite.rs` at 32749 (one of its files,
+   `srfi/regex-graphemes.scm`, polls hundreds of millions of times), in a
+   debug build. Nightly,
    `scripts/run_larceny_gc_stress.sh` runs Larceny's suites (R7RS and
    `(r6rs ...)`, on both backends) in the release `gc-check` build, each
    suite at its own interval, and holds each tally to

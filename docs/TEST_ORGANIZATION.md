@@ -400,9 +400,9 @@ and of a large one whose last is past the marker's first range entry.
   alone and through the view.
 
 A compile-fail doctest on `VectorElements` holds the rule that the view lends
-no slice of a vector's elements. The deprecated `Cx::vector_slice`, which does
-until 5e, has one of its own under `deny(deprecated)`, and
-`heap::cx::tests::the_deprecated_slice_reads_as_the_view_does`. One on
+no slice of a vector's elements, and one on `Cx::vector_elements` the
+context's. `heap::cx::tests::a_borrow_of_the_context_stands_beside_a_store_and_an_allocation`
+pins what a view and a lent name answer across both (5e.2, #1057). One on
 `Heap::vm_continuation_words` holds the same of a continuation's words (5d.6),
 which it answers through the view.
 
@@ -433,9 +433,8 @@ controls are restated for a granule's stamp (`heap::check`,
   pair's words as characters. In the plain release build too.
 
 Compile-fail doctests on `StringChars` and `Heap::get_bytevector_bytes` hold the rule
-that nothing lends a slice of either. The deprecated `Cx::get_string_chars`,
-which does until 5e, has its own, and
-`heap::cx::tests::the_deprecated_slice_of_characters_reads_as_the_view_does`.
+that nothing lends a slice of either, and one on `Cx::string_chars` the
+context's.
 
 ### Bignums and ratnums in the blocks (5d.4, #1056)
 
@@ -1326,7 +1325,8 @@ implementor of `Backend` sees of the latter.
 | core | `value` module | a value in a `static` (its twin is a `const`) | E0277 |
 | core | `heap::cx` module | a value leaving the call that made it | a lifetime error, no code |
 | core | `heap::cx` module | a value used after a call that may collect: a safe point while a context lives | E0499 |
-| core | `heap::cx` module | a slice held across an allocation | E0502 |
+| core | `Cx::vector_elements` | a slice of a vector's elements, which a store through the same `&Cx` would write under its reader (5e.2, #1057); the twin reads the view, one element after a store into it | E0308 |
+| core | `Cx::string_chars` | a slice of a string's characters, for the same reason (5e.2) | E0308 |
 | core | `heap::HeapObjectData` | an object read outside the heap module: `Heap::get_object` is the module's own since 5a.0.5 (#1053), so a match on a lent object, to read a parameter's value, does not compile; the twin asks the kind and reads through the accessor. Until then the read was allowed and the assignment refused (E0594; #708, #930, 4g.3, 4g.6) | E0624 |
 | core | `Carrier` | moving the carrier out of its pinned `Rc` (`Pin::into_inner`), which compiles only if it is `Unpin` (#1096); the twin takes a handle, drops the carrier and posts | E0277 |
 | core | `Carrier` | giving the driver back (`return_driver`) or closing a scope (`exit_no_gc`) from outside core, the two calls that lower a word of the carrier's `pub(crate)` protocol (D8 (b), 5a.3, #1053); one twin, which reads `no_gc_depth` through the same carrier | E0624 |
@@ -1873,14 +1873,18 @@ later as a wrong answer or not at all (#621, #624, #625).
 
 | Lane | Script | What it runs | Interval | Budget | In CI |
 |---|---|---|---|---|---|
-| Differential | `scripts/run_gc_differential.sh [binary]` | the chibi suite under GC off, the adaptive default and stress, on both backends, with the tally pinned; plus two reclamation proofs per backend, in bytes (below); and the zeal lane's lent load (#948) in the three modes, the same values in each, and on the VM collections during the load under stress | `PATINA_GC_STRESS_INTERVAL`, default 16; 1 in the release lane | the release lane's step took 5.9 min on the runner and the debug lane's 1.1 min (2026-10-03) | `ci.yml`, every change: release `gc-check` at 1, and debug at 16 |
+| Differential | `scripts/run_gc_differential.sh [binary]` | the chibi suite under GC off, the adaptive default and stress, on both backends, with the tally pinned; plus two reclamation proofs per backend, in bytes (below); and the zeal lane's lent load (#948) in the three modes, the same values in each, and on the VM collections during the load under stress | `PATINA_GC_STRESS_INTERVAL`, in polls, default 5; 1 in the release lane; the tree-walker, which polls at each step of its trampoline, at seven times it | the release lane's step took 4.6 min on the runner and the debug lane's 39 s before stress counted polls (2026-12-24); the debug lane took 60 s here after | `ci.yml`, every change: release `gc-check` at 1, and debug at 5 |
 | Zeal | `scripts/run_gc_zeal.sh [binary] [entry\|major]` | `tests/scheme/control/*.scm` except `tail-recursion.scm` under GC off and zeal, on both backends; each file must match, exit 0, print its SRFI 64 summary and have collected, and the binary must first pass a probe that it honours zeal (below); then the lent load (#948), a library loaded through `environment` whose body captures and re-enters, escapes a `dynamic-wind`, raises into a `guard`, calls `(gc)`, loads another library and churns, the same values under both, and on the VM at least 1,000 collections during the load under zeal | `PATINA_GC_ZEAL=entry`: every outermost safe point, which on the VM is a frame's entry or a generic call's return (#700); CI runs `major` since 5a.9 (#1053), the same trigger with the heap verifier walking before and after every collection (`heap/verify.rs`, `docs/GC_DESIGN.md` §11 item 7), whose panic on a freed or reused slot fails the run | 10 min on the runner under `entry` (2026-10-03); under `major` 716 s locally against `entry`'s 309 s on the same build (2026-12-16), about 2.3×, so about 23 min projected on the runner, within the job's 60 | `gc-zeal.yml`, release `gc-check`, when a change touches the VM's runtime, compiler or types, `patina-gc`, `patina-core`'s heap, `tagged_value.rs`, `environment.rs`, `library.rs`, `link_table.rs`, `placeholder_store.rs`, `literal_pool.rs` or `cps_expr.rs` (whose linked nodes hold binding records, #837), the library loader or registry, the runtime's `import_set.rs`, either backend's `backend.rs`, the tree-walker's evaluator, the toolchain, or the lane's own files, and weekly on `main`; it also runs `finished_forms_release_code` under zeal-major |
-| Stress, per PR | `scripts/run_gc_stress_tests.sh` | 17 `cargo test` targets that drive the collector, control flow and library loading through the embedding API (`callability`, `control_flow_matrix`, `cps_features`, `ephemerons`, `escape_from_primitive`, `finished_forms_release_code`, `gc_tree_walker`, `gc_vm`, `host_environments`, `hygiene_matrix`, `interpreter_api`, `library_loading`, `macro_definition_env`, `owned_handles`, `raise_site_matrix`, `rooted_loading`, `vm_callprimitive`), and `scheme_suite.rs`; each must run its pinned number of tests, none filtered out, pass, and report at least its pinned number of collections | `PATINA_GC_STRESS=16`; 4096 for `scheme_suite.rs` | about a minute: 66 s here (2026-11-07, and again 2026-11-09 with #836's placeholder tests) after `cargo test --all --lib --tests`, whose build it reuses, as CI runs it, 49 s of it the 16 targets, 27 s of those `gc_tree_walker`, nearly all one deep-recursion test, and 17 s `scheme_suite.rs`; 105–117 s that day in runs that had cargo build around each target first, their tests taking the same 67–68 s; the step's limit is 15 min | `ci.yml`'s GC stress job (a step of the Test Suite until 2026-12-22), every change, on ubuntu and macOS, in a debug build |
-| Stress, nightly | `scripts/run_larceny_gc_stress.sh [--tree-walker] [--r6rs]` | Larceny's R7RS and `(r6rs ...)` suites at the pinned commit, on both backends; each suite's tally must be its row in `scheme_tests/reports/larceny_gc_stress.tsv`, its exit status the one its tally implies, with no panic, no timeout, at least the row's pinned number of collections, and only the job's backend in its process | 16; 4096 for `char`, `flonum`, `lazy`, `sort` and `stream`; 262144 for `ephemeron`, which joined with the switch that closed #609 (5a.12c, #1053) and allocates about 100 million pairs, so at 4096 it timed out (10,521 collections in 600 s) | a job per backend, each limited to 75 min; on the runner (2026-10-03) the VM's R7RS lane took 434 s and its `(r6rs ...)` lane 24 s, a 9-minute job, and the tree-walker's 1774 s and 51 s, a 31-minute job, about 2.2 times the time on an M-series Mac (307 s, 20–22 s, 757–1008 s, 29–36 s); a suite may take 600 s on the VM and 1500 s on the tree-walker, whose slowest, `stream`, took 783 s | `nightly.yml`, release `gc-check`, daily on `main`, and on a pull request that changes the lane |
+| Stress, per PR | `scripts/run_gc_stress_tests.sh` | 17 `cargo test` targets that drive the collector, control flow and library loading through the embedding API (`callability`, `control_flow_matrix`, `cps_features`, `ephemerons`, `escape_from_primitive`, `finished_forms_release_code`, `gc_tree_walker`, `gc_vm`, `host_environments`, `hygiene_matrix`, `interpreter_api`, `library_loading`, `macro_definition_env`, `owned_handles`, `raise_site_matrix`, `rooted_loading`, `vm_callprimitive`), and `scheme_suite.rs`; each must run its pinned number of tests, none filtered out, pass, and report at least its pinned number of collections | `PATINA_GC_STRESS=3`, in polls (5e.4, #1057); 13 for `gc_vm` and `vm_callprimitive`, 101 for `gc_tree_walker`, `host_environments` and `owned_handles`, 32749 for `scheme_suite.rs` | 10.5 min here on a busy M-series Mac (2026-12-24), 380 s of it `scheme_suite.rs` and 136 s `gc_tree_walker`; the step's limit is 25 min | `ci.yml`'s GC stress job (a step of the Test Suite until 2026-12-22), every change, on ubuntu and macOS, in a debug build |
+| Stress, nightly | `scripts/run_larceny_gc_stress.sh [--tree-walker] [--r6rs]` | Larceny's R7RS and `(r6rs ...)` suites at the pinned commit, on both backends; each suite's tally must be its row in `scheme_tests/reports/larceny_gc_stress.tsv`, its exit status the one its tally implies, with no panic, no timeout, at least the row's pinned number of collections, and only the job's backend in its process | in polls (5e.4, #1057): 5 on the VM and 37 on the tree-walker; the eight suites that poll millions of times (`char`, `ephemeron`, `flonum`, `lazy`, `sort`, `stream`, `text`, `time`) each at an interval of its own, in the script's `interval_for` | a job per backend, each limited to 75 min; on the runner (2026-12-24) the VM's R7RS lane took 384 s and its `(r6rs ...)` lane 91 s, and the tree-walker's 1438 s and 144 s; a suite may take 600 s on the VM and 1500 s on the tree-walker, whose slowest, `stream`, took 363 s | `nightly.yml`, release `gc-check`, daily on `main`, and on a pull request that changes the lane |
 
-Zeal costs about 7× stress 1, so it never runs the whole suite: the chibi suite
-under zeal took 882–920 s on the VM alone (2026-10-01), and
-`tail-recursion.scm` alone 277 s on the VM and 627 s on the tree-walker.
+Zeal walks the heap with the verifier around every collection, so it never
+runs the whole suite: even without the verifier the chibi suite under zeal
+took 882–920 s on the VM alone (2026-10-01), and `tail-recursion.scm` alone
+277 s on the VM and 627 s on the tree-walker. Stress at 1 collects at the same
+polls since 5e.4 (#1057), so the differential's release lane now does that
+for the whole chibi suite on the VM; 70 s on an
+M-series Mac (2026-12-24).
 
 Each check has a positive control, a test that must panic with the check's
 message, and the release GC lane runs them in its `gc-check` build:
@@ -1993,7 +1997,7 @@ marking pair's, compiled the same way
 #991: a sweep of mark bits after another marking began, which re-stamped
 frames for its own epoch), so a plain release build does not list them. `crates/patina-repl/tests/gc_zeal.rs` is the control for zeal
 itself, in every build: a loop that allocates nothing collects at every
-iteration under zeal and hardly at all at stress 1. It runs in `ci.yml`'s Test
+iteration under zeal and never by the default trigger. It runs in `ci.yml`'s Test
 Suite, not against the zeal lane's binary, so the lane runs the same loop on
 that binary before it starts, on both backends: at least 1000 collections
 under zeal and fewer than 100 with no GC variable set, or it fails there. Its
@@ -3084,8 +3088,10 @@ continuation tables' prune, went with the tables in 4e.5, #945), `wait_us` and `
 collection being posted to its start; zero at a call), `allocated_bytes`
 (since the collection before), `live_bytes`, `freed_bytes`,
 `external_bytes` (without the tree-walker's captured frames, which
-`(gc-stats)`'s `external-bytes` holds since 5c.11, #1055), and the objects
-marked and swept, by the groups the arenas had. `(gc-stats)`
+`(gc-stats)`'s `external-bytes` holds since 5c.11, #1055), and
+`live_objects`, of every kind (eight columns by the arenas' groups until
+5e.3, #1057, and a `freed_objects` until 5e.4, when allocations stopped being
+counted). `(gc-stats)`
 reports the pause and MMU figures, K16's two high-water marks with their
 sites, and the process's `resident-bytes` and `cpu-us`.
 `crates/patina-repl/tests/gc_log.rs` pins the log and the keys on both
@@ -3586,7 +3592,9 @@ and it records:
   `PRD/GC_PRD.md` §6.
 - **Survival**, between marking and sweeping: the share of what was
   allocated since the previous collection that this one marks. Under
-  `PATINA_GC_STRESS=N`, that is the survival of an N-allocation nursery.
+  `PATINA_GC_CENSUS_NURSERY=N`, which only a census build reads, that is the
+  survival of an N-allocation nursery. (`PATINA_GC_STRESS` gave it until it
+  left counting allocations for polls, 5e.4 on #1057.)
 - **Stores**, per site. Each store records whether its value is an
   immediate, and whether its holder and its value are young. "Young" is
   judged in the actual heap and in virtual nurseries of 16 K to 4 M
@@ -3771,15 +3779,11 @@ trace through core's `WeakRoots` since 5a.3) skipping the loading stack, every p
 target failed, `scheme_suite.rs` included, most of them at bootstrap, where
 `(scheme base)`'s own load now collects under stress (measured 2026-10-10).
 
-`scheme_suite.rs` runs at 4096 because of one file. At 16 the whole target
-had not finished after 25 minutes; run through the debug CLI, one file at a
-time, `srfi/regex-graphemes.scm` had not finished after 300 s on either
-backend, while every other file together took about 90 s on the VM and 130 s
-on the tree-walker. It compiles SRFI 115's grapheme regex, a large live heap
-of character sets, and matches it against 400 syllables: 9 s on the VM and
-22 s on the tree-walker without stress, 12 s and 28 s at 4096, 58 s and 81 s
-at 256. The whole target took 20 s without stress, 27 s at 4096, 47 s at
-1024 and 125 s at 256 (2026-10-02).
+`scheme_suite.rs` runs at 32749 because of one file.
+`srfi/regex-graphemes.scm` compiles SRFI 115's grapheme regex, a large live
+heap of character sets, and matches it against 400 syllables, which is most
+of the target's 1.15 billion polls. It collected 17,537 times in 284 s at
+65521 and 35,121 times in 380 s at 32749, on a busy M-series Mac (2026-12-24).
 
 Four tests compare collecting with not collecting, and under a stress lane's
 variable a backend made from the environment collects on the side that must

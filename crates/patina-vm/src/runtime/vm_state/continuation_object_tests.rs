@@ -107,8 +107,7 @@ fn delimited_continuation_pinning(state: &mut VmState, payload: TaggedValue) -> 
 }
 
 fn collect(state: &VmState) {
-    let mut heap = state.heap.borrow_mut();
-    collect_for_tests(&mut heap, &[state]);
+    collect_for_tests(&state.heap, &[state]);
 }
 
 /// Collect, and answer the objects the collection found live, of every
@@ -148,14 +147,14 @@ fn a_carried_prompt_and_handler_are_traced() {
     let mut state = bare_state();
     let before = baseline(&mut state);
     let (tag, prompt_handler, exception_handler, prompt_stack, exception_handlers) = {
-        let mut heap = state.heap.borrow_mut();
+        let heap = state.heap.borrow();
         let tag = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
         let prompt_handler = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
         let exception_handler = heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
         // The extents are heap vectors (#944), reached only through the
         // continuation's words as the values in them are.
         let prompt_stack = Extent::capture(
-            &mut heap,
+            &heap,
             &[PromptFrame {
                 tag,
                 stack_depth: Depth::BASE,
@@ -167,7 +166,7 @@ fn a_carried_prompt_and_handler_are_traced() {
             }],
         );
         let exception_handlers = Extent::capture(
-            &mut heap,
+            &heap,
             &[ExceptionHandler {
                 handler: exception_handler,
                 stack_depth: Depth::BASE,
@@ -211,11 +210,11 @@ fn a_dead_continuation_is_freed_and_a_live_one_kept() {
 
     let live_pin = state
         .heap
-        .borrow_mut()
+        .borrow()
         .alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
     let dead_pin = state
         .heap
-        .borrow_mut()
+        .borrow()
         .alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
 
     let live_ref = continuation_pinning(&mut state, live_pin);
@@ -241,7 +240,7 @@ fn a_continuation_reachable_only_through_another_lives() {
 
     let inner_pin = state
         .heap
-        .borrow_mut()
+        .borrow()
         .alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL);
     let inner_ref = continuation_pinning(&mut state, inner_pin);
     let outer_ref = continuation_pinning(&mut state, inner_ref);
@@ -282,11 +281,11 @@ fn a_dead_delimited_continuation_is_freed_too() {
 
     let live_pin = state
         .heap
-        .borrow_mut()
+        .borrow()
         .alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
     let dead_pin = state
         .heap
-        .borrow_mut()
+        .borrow()
         .alloc_pair(TaggedValue::fixnum(4), TaggedValue::NULL);
 
     let live_ref = delimited_continuation_pinning(&mut state, live_pin);
@@ -308,7 +307,7 @@ fn full_and_delimited_continuations_reach_each_other() {
 
     let pin = state
         .heap
-        .borrow_mut()
+        .borrow()
         .alloc_pair(TaggedValue::fixnum(9), TaggedValue::NULL);
     let delim_ref = delimited_continuation_pinning(&mut state, pin);
     let full_ref = continuation_pinning(&mut state, delim_ref);
@@ -338,7 +337,7 @@ fn capture_churn_stays_bounded() {
         for i in 0..100 {
             let pin = state
                 .heap
-                .borrow_mut()
+                .borrow()
                 .alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);
             let _ = continuation_pinning(&mut state, pin);
         }

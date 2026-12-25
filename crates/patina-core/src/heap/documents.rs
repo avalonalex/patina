@@ -63,9 +63,9 @@
 //! link is shared with every location that extends it, and a document with
 //! the locations that hold it.
 //!
-//! A plain field of `Heap`, read and written under the heap's borrow beside
-//! the scope-set table (decision 18 on #782, ruled 2026-11-26). No code
-//! outside `patina-core` names an id.
+//! Behind a [`HeapTable`](super::table::HeapTable) since 5e.2 (#1057), as the
+//! scope-set table is; a plain field under the heap's borrow until then
+//! (decision 18 on #782). No code outside `patina-core` names an id.
 //!
 //! [`MarkBits`]: super::gc::MarkBits
 

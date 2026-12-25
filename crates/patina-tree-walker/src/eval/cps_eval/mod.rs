@@ -223,6 +223,8 @@ impl<'a> CpsEvaluator<'a> {
     pub(crate) fn collect_if_pending(&self) {
         let evaluator = self.evaluator;
         let heap = &evaluator.heap;
+        // A poll, which stress counts as one (5e.4, #1057).
+        GcController::count_poll_outside(heap);
         if !evaluator.mutator.gc_posted() || evaluator.mutator.no_gc_depth() != 0 {
             return;
         }
@@ -468,7 +470,16 @@ impl<'a> CpsEvaluator<'a> {
             // run holds the driver, so a check inside it would almost never
             // run.
             assert_no_gc.assert_none_open();
+            // Stress counts every poll, a nested trampoline's too (5e.4,
+            // #1057): before the poll word is read in a check build, and
+            // where it reads due in a plain one.
+            if self.evaluator.mutator.count_poll() {
+                GcController::post_counted(heap);
+            }
             if self.evaluator.mutator.poll_due() {
+                if self.evaluator.mutator.count_held_poll() {
+                    GcController::post_counted(heap);
+                }
                 // An interrupt is raised at any step, beneath a `NoGcScope`
                 // too (#701). At `Done` only where the outermost run
                 // returns: an interrupt posted during a form's last returns
@@ -721,7 +732,7 @@ pub(super) fn lower_quasiquotes_for(
         let prim = registry.get_by_index(index)?;
         // The heap's one of the name (5c.5, #1055): a program can lower
         // forms with a quasiquote without end, and a primitive is immortal.
-        let word = heap.borrow_mut().shared_primitive(
+        let word = heap.borrow().shared_primitive(
             prim.name,
             prim.arity.clone(),
             &qualified_name,
@@ -1096,7 +1107,7 @@ mod tests {
     /// somewhere, and a reader that checks it is still that pair: in a debug
     /// or `gc-check` build, a swept pair panics on the read (#621).
     fn fresh_pair(evaluator: &super::super::Evaluator) -> TaggedValue {
-        (evaluator.heap.borrow_mut()).alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL)
+        (evaluator.heap.borrow()).alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL)
     }
 
     fn assert_still_the_pair(evaluator: &super::super::Evaluator, answer: TaggedValue) {
@@ -1130,7 +1141,7 @@ mod tests {
         let cps = patina_ir::CpsTransformer::new(&literals).transform_toplevel(&expr);
 
         // The window: transformed, not yet run.
-        collect_for_tests(&mut evaluator.heap.borrow_mut(), &[&evaluator]);
+        collect_for_tests(&evaluator.heap, &[&evaluator]);
 
         let answer = CpsEvaluator::new(&evaluator)
             .eval_in_env_with(
@@ -1169,7 +1180,7 @@ mod tests {
         // `(quote (7))`: its outer pairs are swept once the expansion has
         // read them, which is as it should be.
         let datum = {
-            let mut heap = evaluator.heap.borrow_mut();
+            let heap = evaluator.heap.borrow();
             let quote = heap.intern_symbol("quote");
             let rest = heap.alloc_pair(pair, TaggedValue::NULL);
             heap.alloc_pair(quote, rest)
@@ -1191,7 +1202,7 @@ mod tests {
             .expect("expands");
 
         // The window: the step made, not yet the trampoline's.
-        collect_for_tests(&mut evaluator.heap.borrow_mut(), &[&evaluator]);
+        collect_for_tests(&evaluator.heap, &[&evaluator]);
 
         let answer = cps
             .run_trampoline(step, None, types::TrampolineKind::Form)
@@ -1218,7 +1229,7 @@ mod tests {
         for _ in 0..100 {
             let datum = {
                 let pair = fresh_pair(&evaluator);
-                let mut heap = evaluator.heap.borrow_mut();
+                let heap = evaluator.heap.borrow();
                 let quote = heap.intern_symbol("quote");
                 let rest = heap.alloc_pair(pair, TaggedValue::NULL);
                 heap.alloc_pair(quote, rest)

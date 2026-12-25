@@ -130,7 +130,7 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         handler: patina_primitives::CxHandler,
         args: &[TaggedValue],
     ) -> Result<TaggedValue, EvalError> {
-        self.cps.evaluator.call_cx(handler, args)
+        self.cps.evaluator.call_cx_in_step(handler, args)
     }
 
     /// A higher-order primitive's call back (#706): this context's
@@ -165,7 +165,7 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         args: &[TaggedValue],
         step: patina_primitives::StepFn<'_>,
     ) -> Result<patina_primitives::TaggedStep, EvalError> {
-        self.cps.evaluator.step_cx(args, step)
+        self.cps.evaluator.step_cx_in_step(args, step)
     }
 
     #[expect(

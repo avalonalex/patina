@@ -929,7 +929,7 @@ mod tests {
         assert_eq!(importer.get(&heap, "v"), one);
         // Roots the importer alone, through its `Rc`'s trace, the edge.
         let rooted = Rc::new(RefCell::new(Rc::clone(&importer)));
-        collect_for_tests(&mut heap.borrow_mut(), &[&WeakRoots::new(&rooted)]);
+        collect_for_tests(&heap, &[&WeakRoots::new(&rooted)]);
         drop(rooted);
         assert_eq!(importer.get(&heap, "v"), one);
 
@@ -1134,10 +1134,10 @@ mod gc_root_tests {
     fn a_registered_library_is_a_root() {
         let shared = patina_core::heap::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
-        let mut heap = shared.borrow_mut();
-        let mut s = Sentinels::new(&mut heap);
-        let exported = s.pair(&mut heap, "LibraryRegistry.libraries: Library.exports");
-        let private = s.vector(&mut heap, "LibraryRegistry.libraries: Library.env");
+        let heap = shared.borrow();
+        let mut s = Sentinels::new(&heap);
+        let exported = s.pair(&heap, "LibraryRegistry.libraries: Library.exports");
+        let private = s.vector(&heap, "LibraryRegistry.libraries: Library.env");
         drop(heap);
         env.define(&shared, "private", private);
 
@@ -1153,9 +1153,8 @@ mod gc_root_tests {
         };
 
         let registry = Rc::new(RefCell::new(registry));
-        let mut heap = shared.borrow_mut();
-        collect_for_tests(&mut heap, &[&WeakRoots::new(&registry)]);
-        s.assert_survived(&heap);
+        collect_for_tests(&shared, &[&WeakRoots::new(&registry)]);
+        s.assert_survived(&shared.borrow());
     }
 
     /// A library being loaded, every field of its entry: the environment it
@@ -1164,13 +1163,10 @@ mod gc_root_tests {
     fn a_library_being_loaded_is_a_root() {
         let shared = patina_core::heap::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
-        let mut heap = shared.borrow_mut();
-        let mut s = Sentinels::new(&mut heap);
-        let defined = s.pair(&mut heap, "LibraryRegistry.loading_stack: LoadingEntry.env");
-        let form = s.vector(
-            &mut heap,
-            "LibraryRegistry.loading_stack: LoadingEntry.body",
-        );
+        let heap = shared.borrow();
+        let mut s = Sentinels::new(&heap);
+        let defined = s.pair(&heap, "LibraryRegistry.loading_stack: LoadingEntry.env");
+        let form = s.vector(&heap, "LibraryRegistry.loading_stack: LoadingEntry.body");
         drop(heap);
         env.define(&shared, "defined", defined);
 
@@ -1188,8 +1184,7 @@ mod gc_root_tests {
         };
 
         let registry = Rc::new(RefCell::new(registry));
-        let mut heap = shared.borrow_mut();
-        collect_for_tests(&mut heap, &[&WeakRoots::new(&registry)]);
-        s.assert_survived(&heap);
+        collect_for_tests(&shared, &[&WeakRoots::new(&registry)]);
+        s.assert_survived(&shared.borrow());
     }
 }

@@ -460,6 +460,44 @@
   (fun ((h (Equal 0 0))) ((@ Eq.refl 1) Nat 3)))
 (def class-of-3 () z2 ((@ Quot.mk 1) Nat same-parity 3))
 (theorem lift-hidden () ((@ Eq 1) bool (z2-parity class-of-3) tt) ((@ Eq.refl 1) bool tt))
+;;;; What only the type of two terms can tell
+;; Neither Lean's kernel nor ours computes a proof.  But a pair is the pair of its halves, so
+;; it can be taken apart all the same.
+(def pair-of-truths () (And True True) (And.intro True True True.intro True.intro))
+(theorem halves () ((@ Eq 1) Nat (one-of pair-of-truths) 1) ((@ Eq.refl 1) Nat 1))
+;; Nothing tells two values of such a type apart: always if there is no field, and since 4.38
+;; also if each field is a proof or again such a value, or if it is a function that makes one.
+(inductive unit () 0 Type (unit.mk unit))
+(theorem units () (forall ((a unit) (b unit)) ((@ Eq 1) unit a b))
+  (fun ((a unit) (b unit)) ((@ Eq.refl 1) unit a)))
+(inductive proved () 0 Type (proved.mk (-> True unit (-> Nat unit) proved)))
+(theorem proveds () (forall ((a proved) (b proved)) ((@ Eq 1) proved a b))
+  (fun ((a proved) (b proved)) ((@ Eq.refl 1) proved a)))
+(theorem unit-functions () (forall ((f (-> Nat proved)) (g (-> Nat proved))) ((@ Eq 1) (-> Nat proved) f g))
+  (fun ((f (-> Nat proved)) (g (-> Nat proved))) ((@ Eq.refl 1) (-> Nat proved) f)))
+;; (Eq.rec m) with the proof still missing is the function that gives m whatever
+;; proof it gets.  Lean knows this since 4.38 (lean4#12520).
+(theorem cast-waits ()
+  (forall ((f (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)))
+    ((@ Eq 1) (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)
+      ((@ Eq.rec 1 1) Nat Nat.zero (fun ((v Nat) (e ((@ Eq 1) Nat Nat.zero v))) Nat)
+        (f ((@ Eq.refl 1) Nat Nat.zero)) Nat.zero)
+      f))
+  (fun ((f (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)))
+    ((@ Eq.refl 1) (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat) f)))
+;; A record is the record of its fields, also if they are taken out by a recursor, if the
+;; constructor waits for its last field, and if the type is written with a definition.
+(inductive point () 0 Type (point.at (-> Nat Nat point)))
+(def across () (-> point Nat) (fun ((p point)) ((@ point.rec 1) (fun ((p point)) Nat) (fun ((x Nat) (y Nat)) x) p)))
+(def up () (-> point Nat) (fun ((p point)) (proj point 1 p)))
+(def Place () Type point)
+(theorem point-eta () (forall ((p Place)) ((@ Eq 1) Place p (point.at (across p) (up p))))
+  (fun ((p Place)) ((@ Eq.refl 1) Place p)))
+(theorem point-waits ()
+  (forall ((f (-> Nat point)) (h ((@ Eq 1) (-> Nat Nat) (fun ((y Nat)) (up (f y))) (fun ((y Nat)) y))))
+    ((@ Eq 1) (-> Nat Nat) (fun ((y Nat)) (across (point.at 3 y))) (fun ((y Nat)) 3)))
+  (fun ((f (-> Nat point)) (h ((@ Eq 1) (-> Nat Nat) (fun ((y Nat)) (up (f y))) (fun ((y Nat)) y))))
+    ((@ Eq.refl 1) (-> Nat Nat) (fun ((y Nat)) 3))))
 ))
 
 (define env (make-environment))
@@ -554,17 +592,6 @@
   (inductive taken () 0 Type))
 ("Lean accepts it: a type nested in another type" "(kernel) the type occurs in a place it may not"
   (inductive tree () 0 Type (tree.node (-> ((@ List 0) tree) tree))))
-;; (Eq.rec m) with the proof still missing is the function that gives m whatever
-;; proof it gets.  Lean knows this since 4.38 (lean4#12520).
-("Lean accepts it: a cast that still waits for its proof" "(kernel) type mismatch:"
-  (theorem cast-waits ()
-    (forall ((f (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)))
-      ((@ Eq 1) (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)
-        ((@ Eq.rec 1 1) Nat Nat.zero (fun ((v Nat) (e ((@ Eq 1) Nat Nat.zero v))) Nat)
-          (f ((@ Eq.refl 1) Nat Nat.zero)) Nat.zero)
-        f))
-    (fun ((f (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat)))
-      ((@ Eq.refl 1) (-> ((@ Eq 1) Nat Nat.zero Nat.zero) Nat) f))))
 ("a proposition with an index has no recursor into data, unless it is like equality" "(kernel) wrong number of universe levels"
   (inductive even () 0 (-> Nat Prop) (even.zero (even Nat.zero))
     (even.step (forall ((n Nat)) (-> (even n) (even (Nat.succ (Nat.succ n)))))))
@@ -803,22 +830,6 @@
   (def n17 () (forall ((n Nat)) (-> (if-true n) Nat))
     (fun ((n Nat) (h (if-true n)))
       ((@ if-true.rec 1) (fun ((n Nat) (h (if-true n))) Nat) (fun ((t True)) Nat.zero) n h))))
-;; Neither kernel computes this proof.  But Lean's knows that a pair is the pair of
-;; its halves, and takes it apart all the same.  Ours waits until a pair stands there.
-("Lean accepts it: data out of a pair of proofs that is not written as a pair" "(kernel) type mismatch:"
-  (def pair-of-truths () (And True True) (And.intro True True True.intro True.intro))
-  (theorem n18 () ((@ Eq 1) Nat (one-of pair-of-truths) 1) ((@ Eq.refl 1) Nat 1)))
-;; Nothing tells two values of such a type apart, and Lean's kernel takes any two of
-;; them for equal without a proof: always if there is no field, and since 4.38 also if
-;; each field is a proof or again such a value.  Here one proves it by cases.
-("Lean accepts it: any two values of a type with one constructor and no fields" "(kernel) type mismatch:"
-  (inductive unit () 0 Type (unit.mk unit))
-  (theorem units () (forall ((a unit) (b unit)) ((@ Eq 1) unit a b))
-    (fun ((a unit) (b unit)) ((@ Eq.refl 1) unit a))))
-("Lean accepts it: any two values of a type whose only field is a proof" "(kernel) type mismatch:"
-  (inductive proved () 0 Type (proved.mk (-> True proved)))
-  (theorem proveds () (forall ((a proved) (b proved)) ((@ Eq 1) proved a b))
-    (fun ((a proved) (b proved)) ((@ Eq.refl 1) proved a))))
 ))
 
 (for-each
@@ -846,6 +857,8 @@
       (both? let? let-type let-value let-body)
       (and (bvar? a) (bvar? b) (= (bvar-index a) (bvar-index b)))
       (and (sort? a) (sort? b) (level=? (sort-level a) (sort-level b)))
+      (and (lit? a) (lit? b) (= (lit-value a) (lit-value b)))
+      (and (both? proj? proj-struct) (eq? (proj-of a) (proj-of b)) (= (proj-index a) (proj-index b)))
       (and (const? a) (const? b) (eq? (const-name a) (const-name b))
            (equal? (map level->core (const-levels a)) (map level->core (const-levels b))))))
 (define (reads-back? t) (same? t (core->term (term->core t))))

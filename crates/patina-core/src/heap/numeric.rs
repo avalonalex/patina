@@ -333,7 +333,7 @@ impl Heap {
     /// fixnums answers need not be: the smallest one's negation is not
     /// (#1197).
     #[inline]
-    fn i64_to_tagged(&mut self, n: i64) -> TaggedValue {
+    fn i64_to_tagged(&self, n: i64) -> TaggedValue {
         if TaggedValue::fits_fixnum(n) {
             return TaggedValue::fixnum(n);
         }
@@ -342,7 +342,7 @@ impl Heap {
 
     /// Convert BigInt to tagged, using fixnum if it fits
     #[inline]
-    pub(super) fn bigint_to_tagged(&mut self, n: BigInt) -> TaggedValue {
+    pub(super) fn bigint_to_tagged(&self, n: BigInt) -> TaggedValue {
         if let Some(i) = n.to_i64()
             && TaggedValue::fits_fixnum(i)
         {
@@ -353,7 +353,7 @@ impl Heap {
 
     /// Convert BigRational to tagged, simplifying to integer if possible
     #[inline]
-    fn rational_to_tagged(&mut self, r: BigRational) -> TaggedValue {
+    fn rational_to_tagged(&self, r: BigRational) -> TaggedValue {
         if r.is_integer() {
             return self.bigint_to_tagged(r.numer().clone());
         }
@@ -362,7 +362,7 @@ impl Heap {
 
     /// Convert Complex64 to tagged, simplifying if imaginary is near zero
     #[inline]
-    fn complex64_to_tagged(&mut self, c: Complex64) -> TaggedValue {
+    fn complex64_to_tagged(&self, c: Complex64) -> TaggedValue {
         if c.im.abs() < 1e-15 {
             self.alloc_real(c.re)
         } else {
@@ -374,7 +374,7 @@ impl Heap {
 
     /// Simplify complex: if imag is exact zero return real; if imag is inexact
     /// zero return real as inexact; otherwise alloc complex.
-    fn simplify_complex_tagged(&mut self, real: TaggedValue, imag: TaggedValue) -> TaggedValue {
+    fn simplify_complex_tagged(&self, real: TaggedValue, imag: TaggedValue) -> TaggedValue {
         if self.is_exact_zero(imag) {
             return real;
         }
@@ -391,7 +391,7 @@ impl Heap {
 
     /// Convert exact to inexact (Real)
     #[allow(clippy::wrong_self_convention)]
-    fn to_inexact_tagged(&mut self, tv: TaggedValue) -> TaggedValue {
+    fn to_inexact_tagged(&self, tv: TaggedValue) -> TaggedValue {
         if tv.is_fixnum() {
             return self.alloc_real(tv.as_fixnum_unchecked() as f64);
         }
@@ -417,7 +417,7 @@ impl Heap {
     }
 
     /// Apply inexact contagion: if `inexact` is true and result is exact, convert
-    fn apply_contagion_tagged(&mut self, result: TaggedValue, inexact: bool) -> TaggedValue {
+    fn apply_contagion_tagged(&self, result: TaggedValue, inexact: bool) -> TaggedValue {
         if !inexact {
             return result;
         }
@@ -441,7 +441,7 @@ impl Heap {
     /// NaN [`f64::NAN`] where either operand is a NaN, as on the general
     /// path.
     #[inline(always)]
-    fn alloc_flonum_result(&mut self, x: f64, y: f64, result: f64) -> TaggedValue {
+    fn alloc_flonum_result(&self, x: f64, y: f64, result: f64) -> TaggedValue {
         if x.is_nan() || y.is_nan() {
             return self.alloc_real(f64::NAN);
         }
@@ -711,11 +711,7 @@ impl Heap {
     // =========================================================================
 
     /// Add two tagged values
-    pub fn numeric_add(
-        &mut self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_add(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         // Fast path: both fixnums
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
@@ -747,7 +743,7 @@ impl Heap {
     }
 
     /// Add implementation without contagion (for complex recursion)
-    fn add_impl(&mut self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
+    fn add_impl(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         // Handle complex cases
         let a_complex = self.get_complex(a);
         let b_complex = self.get_complex(b);
@@ -775,7 +771,7 @@ impl Heap {
     }
 
     /// Add two non-complex numeric values
-    fn add_real(&mut self, a: NumData, b: NumData) -> Result<TaggedValue, NumericError> {
+    fn add_real(&self, a: NumData, b: NumData) -> Result<TaggedValue, NumericError> {
         match (a, b) {
             (NumData::Fixnum(x), NumData::Fixnum(y)) => match x.checked_add(y) {
                 Some(sum) if TaggedValue::fits_fixnum(sum) => Ok(TaggedValue::fixnum(sum)),
@@ -811,11 +807,7 @@ impl Heap {
     }
 
     /// Subtract: a - b
-    pub fn numeric_sub(
-        &mut self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_sub(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
             let y = b.as_fixnum_unchecked();
@@ -845,7 +837,7 @@ impl Heap {
     }
 
     /// Subtract implementation without contagion
-    fn sub_impl(&mut self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
+    fn sub_impl(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         let a_complex = self.get_complex(a);
         let b_complex = self.get_complex(b);
         match (a_complex, b_complex) {
@@ -872,7 +864,7 @@ impl Heap {
     }
 
     /// Subtract two non-complex numeric values
-    fn sub_real(&mut self, a: NumData, b: NumData) -> Result<TaggedValue, NumericError> {
+    fn sub_real(&self, a: NumData, b: NumData) -> Result<TaggedValue, NumericError> {
         match (a, b) {
             (NumData::Fixnum(x), NumData::Fixnum(y)) => match x.checked_sub(y) {
                 Some(diff) if TaggedValue::fits_fixnum(diff) => Ok(TaggedValue::fixnum(diff)),
@@ -920,11 +912,7 @@ impl Heap {
     }
 
     /// Multiply: a * b
-    pub fn numeric_mul(
-        &mut self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_mul(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
             let y = b.as_fixnum_unchecked();
@@ -954,7 +942,7 @@ impl Heap {
     }
 
     /// Multiply implementation without contagion
-    fn mul_impl(&mut self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
+    fn mul_impl(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         let a_complex = self.get_complex(a);
         let b_complex = self.get_complex(b);
         match (a_complex, b_complex) {
@@ -987,7 +975,7 @@ impl Heap {
     }
 
     /// Multiply two non-complex numeric values
-    fn mul_real(&mut self, a: NumData, b: NumData) -> Result<TaggedValue, NumericError> {
+    fn mul_real(&self, a: NumData, b: NumData) -> Result<TaggedValue, NumericError> {
         match (a, b) {
             (NumData::Fixnum(x), NumData::Fixnum(y)) => match x.checked_mul(y) {
                 Some(prod) if TaggedValue::fits_fixnum(prod) => Ok(TaggedValue::fixnum(prod)),
@@ -1023,11 +1011,7 @@ impl Heap {
     }
 
     /// Divide: a / b
-    pub fn numeric_div(
-        &mut self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_div(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((x, y)) = self.two_flonums(a, b) {
             return Ok(self.alloc_flonum_result(x, y, x / y));
         }
@@ -1068,7 +1052,7 @@ impl Heap {
     }
 
     /// Divide implementation without contagion
-    fn div_impl(&mut self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
+    fn div_impl(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         let a_complex = self.get_complex(a);
         let b_complex = self.get_complex(b);
         match (a_complex, b_complex) {
@@ -1120,7 +1104,7 @@ impl Heap {
     }
 
     /// Divide two non-complex numeric values
-    fn div_real(&mut self, a: NumData, b: NumData) -> Result<TaggedValue, NumericError> {
+    fn div_real(&self, a: NumData, b: NumData) -> Result<TaggedValue, NumericError> {
         match (a, b) {
             // Integer / Integer -> Rational
             (NumData::Fixnum(x), NumData::Fixnum(y)) => {
@@ -1169,7 +1153,7 @@ impl Heap {
     }
 
     /// Negate: -a
-    pub fn numeric_neg(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_neg(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         // Fast path: fixnum
         if a.is_fixnum() {
             let n = a.as_fixnum_unchecked();
@@ -1185,7 +1169,7 @@ impl Heap {
     }
 
     /// Negate implementation (no fixnum check)
-    fn neg_impl(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    fn neg_impl(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() {
             let n = a.as_fixnum_unchecked();
             if let Some(neg) = n.checked_neg()
@@ -1230,7 +1214,7 @@ impl Heap {
 
     /// Quotient: integer division truncated toward zero
     pub fn numeric_quotient(
-        &mut self,
+        &self,
         a: TaggedValue,
         b: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -1256,7 +1240,7 @@ impl Heap {
 
     /// Remainder: sign of result matches sign of dividend
     pub fn numeric_remainder(
-        &mut self,
+        &self,
         a: TaggedValue,
         b: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -1282,7 +1266,7 @@ impl Heap {
 
     /// Modulo: sign of result matches sign of divisor
     pub fn numeric_modulo(
-        &mut self,
+        &self,
         a: TaggedValue,
         b: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -1319,7 +1303,7 @@ impl Heap {
 
     /// Floor quotient: floor(a/b)
     pub fn numeric_floor_quotient(
-        &mut self,
+        &self,
         a: TaggedValue,
         b: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -1352,7 +1336,7 @@ impl Heap {
 
     /// Floor remainder: a - b * floor(a/b)
     pub fn numeric_floor_remainder(
-        &mut self,
+        &self,
         a: TaggedValue,
         b: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -1389,7 +1373,7 @@ impl Heap {
     // =========================================================================
 
     /// Extract real part of a number
-    pub fn real_part(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn real_part(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() {
             return Ok(a);
         }
@@ -1405,7 +1389,7 @@ impl Heap {
     }
 
     /// Extract imaginary part of a number
-    pub fn imag_part(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn imag_part(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() {
             return Ok(TaggedValue::fixnum(0));
         }
@@ -1423,7 +1407,7 @@ impl Heap {
     }
 
     /// Compute magnitude (|z|), preserving an exactly representable result.
-    pub fn magnitude(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn magnitude(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         let complex = self.get_complex(a);
         if let Some((real, imag)) = complex {
             if self.is_exact_number(real) && self.is_exact_number(imag) {
@@ -1452,7 +1436,7 @@ impl Heap {
     /// because the predicate it asked was documented total; going through
     /// `numeric_to_f64` makes it partial, which is what R7RS wants and what
     /// chibi does.
-    pub fn angle(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn angle(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         // A real is the complex number with a `+0.0` imaginary part, so both
         // cases are one `atan2` over the components. That is also what makes
         // `-0.0` come out at pi: `atan2` reads the sign bit, where the
@@ -1463,7 +1447,7 @@ impl Heap {
 
     /// Construct complex from rectangular coordinates
     pub fn make_rectangular(
-        &mut self,
+        &self,
         real: TaggedValue,
         imag: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -1513,7 +1497,7 @@ impl Heap {
 
     /// Construct complex from polar coordinates
     pub fn make_polar(
-        &mut self,
+        &self,
         magnitude: TaggedValue,
         angle: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -1548,7 +1532,7 @@ impl Heap {
     // =========================================================================
 
     /// Get numerator of a rational number
-    pub fn numerator(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numerator(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((num, _)) = self.exact_parts(a) {
             return Ok(num);
         }
@@ -1557,7 +1541,7 @@ impl Heap {
     }
 
     /// Get denominator of a rational number
-    pub fn denominator(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn denominator(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((_, den)) = self.exact_parts(a) {
             return Ok(den);
         }
@@ -1566,7 +1550,7 @@ impl Heap {
     }
 
     /// Convert to exact representation
-    pub fn to_exact(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn to_exact(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if self.is_exact_number(a) {
             return Ok(a);
         }
@@ -1616,7 +1600,7 @@ impl Heap {
     }
 
     /// Convert to inexact representation
-    pub fn to_inexact(&mut self, a: TaggedValue) -> TaggedValue {
+    pub fn to_inexact(&self, a: TaggedValue) -> TaggedValue {
         if a.is_fixnum() {
             return self.alloc_real(a.as_fixnum_unchecked() as f64);
         }
@@ -1624,7 +1608,7 @@ impl Heap {
     }
 
     /// Compute GCD of multiple tagged values
-    pub fn gcd_many(&mut self, args: &[TaggedValue]) -> Result<TaggedValue, NumericError> {
+    pub fn gcd_many(&self, args: &[TaggedValue]) -> Result<TaggedValue, NumericError> {
         if args.is_empty() {
             return Ok(TaggedValue::fixnum(0));
         }
@@ -1650,7 +1634,7 @@ impl Heap {
     }
 
     /// Compute LCM of multiple tagged values
-    pub fn lcm_many(&mut self, args: &[TaggedValue]) -> Result<TaggedValue, NumericError> {
+    pub fn lcm_many(&self, args: &[TaggedValue]) -> Result<TaggedValue, NumericError> {
         if args.is_empty() {
             return Ok(TaggedValue::fixnum(1));
         }
@@ -1685,7 +1669,7 @@ impl Heap {
     /// it is a ratnum, and by `inexact` where it is a flonum, which an
     /// infinity and a NaN are not.
     fn rounded(
-        &mut self,
+        &self,
         a: TaggedValue,
         exact: fn(&BigRational) -> BigInt,
         inexact: fn(f64) -> f64,
@@ -1704,27 +1688,27 @@ impl Heap {
     }
 
     /// Floor: rounds toward negative infinity
-    pub fn numeric_floor(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_floor(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         self.rounded(a, floor_rational, f64::floor)
     }
 
     /// Ceiling: rounds toward positive infinity
-    pub fn numeric_ceiling(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_ceiling(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         self.rounded(a, ceiling_rational, f64::ceil)
     }
 
     /// Truncate: rounds toward zero
-    pub fn numeric_truncate(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_truncate(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         self.rounded(a, |r| r.numer() / r.denom(), f64::trunc)
     }
 
     /// Round: rounds to nearest integer (banker's rounding for ties)
-    pub fn numeric_round(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_round(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         self.rounded(a, round_rational, bankers_round)
     }
 
     /// Absolute value
-    pub fn numeric_abs(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_abs(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() {
             let n = a.as_fixnum_unchecked();
             return Ok(self.i64_to_tagged(n.abs()));
@@ -1752,11 +1736,7 @@ impl Heap {
     }
 
     /// Maximum of two values
-    pub fn numeric_max(
-        &mut self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_max(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
             let y = b.as_fixnum_unchecked();
@@ -1781,11 +1761,7 @@ impl Heap {
     }
 
     /// Minimum of two values
-    pub fn numeric_min(
-        &mut self,
-        a: TaggedValue,
-        b: TaggedValue,
-    ) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_min(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() && b.is_fixnum() {
             let x = a.as_fixnum_unchecked();
             let y = b.as_fixnum_unchecked();
@@ -1812,7 +1788,7 @@ impl Heap {
     // =========================================================================
 
     /// Square root
-    pub fn numeric_sqrt(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_sqrt(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         let complex = self.get_complex(a);
         let (real, imag) = complex.unwrap_or((a, TaggedValue::fixnum(0)));
         if self.is_exact_number(real)
@@ -1857,7 +1833,7 @@ impl Heap {
     }
 
     /// Square (x * x)
-    pub fn numeric_square(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_square(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if a.is_fixnum() {
             let n = a.as_fixnum_unchecked();
             if let Some(sq) = n.checked_mul(n)
@@ -1873,7 +1849,7 @@ impl Heap {
 
     /// Exponentiation (base^power)
     pub fn numeric_expt(
-        &mut self,
+        &self,
         base: TaggedValue,
         power: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -1957,7 +1933,7 @@ impl Heap {
 
     /// Compute exact integer power: base^exp where exp is non-negative
     fn exact_integer_power(
-        &mut self,
+        &self,
         base: TaggedValue,
         exp: u32,
     ) -> Result<TaggedValue, NumericError> {
@@ -1999,7 +1975,7 @@ impl Heap {
     }
 
     /// Sine
-    pub fn numeric_sin(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_sin(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((real, imag)) = self.get_complex(a) {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
             return Ok(self.complex64_to_tagged(c.sin()));
@@ -2009,7 +1985,7 @@ impl Heap {
     }
 
     /// Cosine
-    pub fn numeric_cos(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_cos(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((real, imag)) = self.get_complex(a) {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
             return Ok(self.complex64_to_tagged(c.cos()));
@@ -2019,7 +1995,7 @@ impl Heap {
     }
 
     /// Tangent
-    pub fn numeric_tan(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_tan(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((real, imag)) = self.get_complex(a) {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
             return Ok(self.complex64_to_tagged(c.tan()));
@@ -2029,7 +2005,7 @@ impl Heap {
     }
 
     /// Arc sine (returns complex for |x| > 1)
-    pub fn numeric_asin(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_asin(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((real, imag)) = self.get_complex(a) {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
             return Ok(self.complex64_to_tagged(c.asin()));
@@ -2044,7 +2020,7 @@ impl Heap {
     }
 
     /// Arc cosine (returns complex for |x| > 1)
-    pub fn numeric_acos(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_acos(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((real, imag)) = self.get_complex(a) {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
             return Ok(self.complex64_to_tagged(c.acos()));
@@ -2059,7 +2035,7 @@ impl Heap {
     }
 
     /// Arc tangent (single argument)
-    pub fn numeric_atan(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_atan(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((real, imag)) = self.get_complex(a) {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
             return Ok(self.complex64_to_tagged(c.atan()));
@@ -2070,7 +2046,7 @@ impl Heap {
 
     /// Arc tangent (two arguments - atan2)
     pub fn numeric_atan2(
-        &mut self,
+        &self,
         y: TaggedValue,
         x: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -2080,7 +2056,7 @@ impl Heap {
     }
 
     /// Exponential (e^x)
-    pub fn numeric_exp(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_exp(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((real, imag)) = self.get_complex(a) {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
             return Ok(self.complex64_to_tagged(c.exp()));
@@ -2090,7 +2066,7 @@ impl Heap {
     }
 
     /// Natural logarithm (returns complex for negative reals)
-    pub fn numeric_log(&mut self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
+    pub fn numeric_log(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((real, imag)) = self.get_complex(a) {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
             return Ok(self.complex64_to_tagged(c.ln()));
@@ -2109,7 +2085,7 @@ impl Heap {
 
     /// Logarithm with base: log_base(x) = log(x) / log(base)
     pub fn numeric_log_base(
-        &mut self,
+        &self,
         x: TaggedValue,
         base: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
@@ -2128,7 +2104,7 @@ mod tests {
     /// implementation it goes round, and a NaN operand's one NaN.
     #[test]
     fn two_flonums_answer_as_the_general_path_does() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let values = [
             0.0,
             -0.0,
@@ -2218,7 +2194,7 @@ mod tests {
     /// both are flonums, that answer's flonum (#1197).
     #[test]
     fn integer_operations_answer_right_at_every_edge() {
-        type Op = fn(&mut Heap, TaggedValue, TaggedValue) -> Result<TaggedValue, NumericError>;
+        type Op = fn(&Heap, TaggedValue, TaggedValue) -> Result<TaggedValue, NumericError>;
         /// An operation's name, the operation, and what it answers.
         type Row = (&'static str, Op, fn(&BigInt, &BigInt) -> BigInt);
         fn floor(a: &BigInt, b: &BigInt) -> BigInt {
@@ -2299,7 +2275,7 @@ mod tests {
     /// last among them (#1197).
     #[test]
     fn lcm_reads_every_argument() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for (args, lcm, gcd) in [
             (&[3, 4, 5, 4][..], 60, 1),
             (&[2, 3, 5, 7, 3], 210, 1),
@@ -2319,7 +2295,7 @@ mod tests {
     /// (#1197).
     #[test]
     fn a_power_reads_its_whole_exponent() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for exponent in edges() {
             let power = heap.bigint_to_tagged(exponent.clone());
             for base in [0, 1, -1] {
@@ -2354,7 +2330,7 @@ mod tests {
     #[test]
     fn a_flonum_compares_exactly_with_an_exact_number() {
         use std::cmp::Ordering;
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut exact: Vec<BigRational> = edges().into_iter().map(BigRational::from).collect();
         let huge = BigInt::from(10).pow(400u32);
         exact.extend([

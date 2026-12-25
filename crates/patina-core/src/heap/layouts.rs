@@ -1003,7 +1003,7 @@ mod tests {
     /// tag map, the other tags through bit 2, and no immediate.
     #[test]
     fn every_heap_reference_is_one_of_the_model() {
-        let mut heap = crate::heap::Heap::new();
+        let heap = crate::heap::Heap::new();
         let pair = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
         let values = [
             TaggedValue::fixnum(-7),

@@ -213,7 +213,7 @@ pub(super) fn call_closure_from_regs(
         // Cons the rest list straight from the caller's registers — no
         // staging Vec. Variadic calls are hot in practice: `map` and every
         // rest-arg stdlib procedure land here per call.
-        let rest = state.heap().borrow_mut().list_from_iter(
+        let rest = state.heap().borrow().list_from_iter(
             arg_regs[fixed..]
                 .iter()
                 .map(|&r| argument_reg(state, caller_base, r)),
@@ -507,7 +507,7 @@ fn store_args_in_window(state: &mut VmState, base: usize, arity: Arity, arg_vals
         state.execution.init_args(base, fixed, arg_vals);
         let rest = state
             .heap()
-            .borrow_mut()
+            .borrow()
             .list_from_iter(arg_vals[fixed..].iter().copied());
         state.execution.init_arg(base, fixed, rest);
     } else {
@@ -616,7 +616,7 @@ fn handle_control_primitive(
             } else {
                 // No tag: the heap's default tag, which
                 // `(default-continuation-prompt-tag)` answers too (#957).
-                state.heap().borrow_mut().default_prompt_tag()
+                state.heap().borrow().default_prompt_tag()
             };
             // No handler, or `#f`: the default handler, which takes one
             // thunk and calls it under a prompt of the same tag (#1029).
@@ -733,7 +733,7 @@ fn handle_control_primitive(
             let tag = if args.len() > 1 {
                 args[1]
             } else {
-                state.heap().borrow_mut().default_prompt_tag()
+                state.heap().borrow().default_prompt_tag()
             };
             // A tag is checked as a tag, as the tree-walker checks it and as
             // Racket's contract does: a non-tag would otherwise read as a
@@ -814,7 +814,7 @@ fn handle_control_primitive(
             // shows it, the tree-walker does the same). There is no side
             // channel: a register-only protocol cannot go stale when a
             // `values` call is discarded.
-            let packed = state.heap().borrow_mut().values_of(args);
+            let packed = state.heap().borrow().values_of(args);
             state.execution.return_into(ReturnFrame::Top, dst, packed)?;
         }
 
@@ -963,7 +963,7 @@ fn handle_control_primitive(
             let irritants = args[1..].to_vec();
 
             // Create exception object on heap
-            let exception_tv = state.heap().borrow_mut().alloc_exception(
+            let exception_tv = state.heap().borrow().alloc_exception(
                 patina_core::ExceptionKind::Error,
                 message,
                 irritants,
@@ -2196,7 +2196,7 @@ fn set_suspension(state: &mut VmState, base: usize, suspension: Suspension) {
                         .set_top(base, resume_step::ARGS + i as u16, arg);
                 }
             } else {
-                let list = state.heap().borrow_mut().list_from_iter(args);
+                let list = state.heap().borrow().list_from_iter(args);
                 state.execution.set_top(base, resume_step::ARGS, list);
             }
         }
@@ -3010,7 +3010,7 @@ pub(super) fn resume_force(state: &mut VmState, base: usize) -> Result<(), VmErr
                 // `delay-force`: this promise takes the other's state, and the
                 // other shares this one's, so either forced later sees one
                 // value (`Heap::promise_update`).
-                state.heap().borrow_mut().promise_update(promise, result);
+                state.heap().borrow().promise_update(promise, result);
                 let next = state
                     .heap()
                     .borrow()
@@ -3035,7 +3035,7 @@ pub(super) fn resume_force(state: &mut VmState, base: usize) -> Result<(), VmErr
                 // Through the funnel, counted at `promise_force_vm` (#708).
                 state
                     .heap()
-                    .borrow_mut()
+                    .borrow()
                     .store(patina_core::MachinePromiseBox(promise), value);
                 Some(result)
             }
@@ -3064,7 +3064,7 @@ pub(super) fn resume_force(state: &mut VmState, base: usize) -> Result<(), VmErr
 /// record in the same instruction.
 pub(super) fn captured_handlers(state: &mut VmState) -> Extent<ExceptionHandler> {
     let (heap, execution) = state.heap_and_execution();
-    execution.capture_handlers(&mut heap.borrow_mut())
+    execution.capture_handlers(&heap.borrow())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3794,7 +3794,7 @@ pub(super) fn abort_to_prompt(
     let _ = push_abort_stub(&mut stack, stub, prompt.dst, handler, val, val2);
     let (dynamic_winds, prompt_stack, exception_handlers) = {
         let (heap, execution) = state.heap_and_execution();
-        let heap = &mut heap.borrow_mut();
+        let heap = &heap.borrow();
         (
             Extent::capture(heap, &execution.winds()[..wind_depth]),
             Extent::capture(heap, &execution.prompts()[..prompt_idx]),
@@ -4101,7 +4101,7 @@ fn abort_handler_call(
     values: &[TaggedValue],
 ) -> (TaggedValue, TaggedValue, TaggedValue, usize) {
     if prompt.handler == TaggedValue::FALSE {
-        let mut heap = state.heap().borrow_mut();
+        let heap = state.heap().borrow();
         // One a heap, since a program can abort without end (5c.5, #1055).
         let handler = heap.shared_primitive(
             "%default-prompt-handler",
@@ -4121,10 +4121,7 @@ fn abort_handler_call(
         ),
         [first, second] => (prompt.handler, *first, *second, abort_step::TWO),
         _ => {
-            let args = state
-                .heap()
-                .borrow_mut()
-                .list_from_iter(values.iter().copied());
+            let args = state.heap().borrow().list_from_iter(values.iter().copied());
             (
                 prompt.handler,
                 args,
@@ -4236,8 +4233,8 @@ pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u1
     // but a release build that met a counter-example would silently re-enter
     // nothing and push records nothing pops.
     let (shared, execution) = state.heap_and_execution();
-    let mut guard = shared.borrow_mut();
-    let heap = &mut guard;
+    let guard = shared.borrow();
+    let heap = &guard;
     let dynamic_winds = if empty {
         Extent::EMPTY
     } else {
@@ -4501,7 +4498,7 @@ pub(super) fn tail_invoke_delimited(
 /// May allocate a multiple-values heap object; leaves all dynamic stacks
 /// and registers unchanged. Protect the result until it is stored or parked.
 fn deliver_value(state: &mut VmState, args: &[TaggedValue]) -> TaggedValue {
-    state.heap().borrow_mut().values_of(args)
+    state.heap().borrow().values_of(args)
 }
 
 /// Try to call `func_val` as a primitive. Returns `Some(result)` if it was a

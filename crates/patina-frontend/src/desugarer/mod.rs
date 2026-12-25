@@ -2327,17 +2327,12 @@ impl<'a> Desugarer<'a> {
         let (car, cdr, rest_depth, head_spelled_quote) = {
             let (car, cdr) = cx.get_pair(tv);
             let name = cx.get_symbol_or_identifier_name(car);
-            let depth = match name.as_deref() {
+            let depth = match name {
                 Some("quasiquote") => quote_depth + 1,
                 Some("unquote") | Some("unquote-splicing") => quote_depth.saturating_sub(1),
                 _ => quote_depth,
             };
-            (
-                car,
-                cdr,
-                depth,
-                name.as_deref().is_some_and(is_quote_spelling),
-            )
+            (car, cdr, depth, name.is_some_and(is_quote_spelling))
         };
 
         // A quoted datum denotes itself, so nothing *inside* it is a reference
@@ -2386,7 +2381,7 @@ impl<'a> Desugarer<'a> {
             .then(|| {
                 let i = elems.len() - 2;
                 matches!(
-                    cx.get_symbol_or_identifier_name(elems[i]).as_deref(),
+                    cx.get_symbol_or_identifier_name(elems[i]),
                     Some("unquote") | Some("unquote-splicing")
                 )
                 .then_some(i + 1)
@@ -2697,10 +2692,7 @@ impl<'a> Desugarer<'a> {
         }
 
         // Symbol - variable reference without scopes
-        if let Some(name) = cx
-            .get_symbol_name(tagged)
-            .map(|name| Rc::<str>::from(&*name))
-        {
+        if let Some(name) = cx.get_symbol_name(tagged).map(Rc::<str>::from) {
             let scopes = ScopeSet::new();
             self.reject_syntax_as_value(&name, &scopes, cx)?;
             return Ok(CoreExpr::new(CoreExprKind::var(name, scopes)));
@@ -4603,7 +4595,7 @@ mod tests {
     fn a_scans_table_reads_the_forms_and_keeps_its_own() {
         with_desugarer(|d, cx| {
             let env = Rc::clone(d.desugarer.env());
-            let mut link_of = |name: &str, value: i64| {
+            let link_of = |name: &str, value: i64| {
                 cx.define(
                     NamespaceView::of(&env),
                     Rc::from(name),

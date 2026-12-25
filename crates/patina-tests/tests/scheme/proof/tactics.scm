@@ -173,6 +173,12 @@
 (leaves (= (f 0) 1) ((rewrite add_comm)) "nothing to rewrite: no (+ ?m8 ?m9) in (= (f 0) 1)")
 (leaves (= (twice 1) (f 2)) ((rw twice)) "⊢ (= (+ 1 1) (f 2))")
 (leaves (= (twice 1) (f 2)) ((unfold twice)) "⊢ (= (+ 1 1) (f 2))")
+;; Inside of a field as well.
+(inductive Pair Type (Pair.mk (-> Nat Nat Pair)))
+(def (both-of (n : Nat)) Pair (Pair.mk n n))
+(leaves (forall ((g : (-> Nat Pair)) (a b : Nat)) (-> (= a b) (= (proj Pair 0 (g a)) 1))) ((intro g a b h) (rw h))
+  "g : (-> Nat Pair)" "a : Nat" "b : Nat" "h : (= a b)" "⊢ (= (proj Pair 0 (g b)) 1)")
+(leaves (= (proj Pair 0 (both-of 1)) 2) ((unfold both-of)) "⊢ (= (proj Pair 0 (Pair.mk 1 1)) 2)")
 (leaves (= (f (double 2)) 5) ((simp only double)) "⊢ (= (f 4) 5)")
 (refused (= (f 1) 5) ((simp only double)) "simp only made no progress on (= (f 1) 5)")
 (refused (= (+ (f 1) 2) 5) ((simp only add_comm)) "simp only comes to no end; steps so far: 200")

@@ -29,7 +29,7 @@ use super::account;
 use super::code_store::{CODE_ID, CodeStore};
 use super::gc::{Judge, MarkBits, trace_heap_roots, trace_payload};
 use super::host_payloads::{HostPayload, HostPayloadTable};
-use super::layouts::{Code, CoreModel, Pair, Str, Vector};
+use super::layouts::{Code, CoreModel};
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use super::layouts::{LongSymbol, Macro, Specifier, TwClosure, TwContinuation};
 use super::trace::Trace;
@@ -356,35 +356,24 @@ pub(crate) fn run_major(
         let watch = walks.take_watch();
         (marks, frame_bytes, watch, finals, steps.dead_symbols)
     };
-    heap.intern_table.remove(&dead_symbols);
+    heap.intern_table.get_mut().remove(&dead_symbols);
     marks.frame_bytes += frame_bytes;
     marks.watch = watch;
-    // The code descriptors, each of which the major traced its entry for,
-    // once (5c.3, #1055), with the bytes they are charged; and the pairs, as
-    // the marker counted them by kind (5c.4).
+    // Every object the major marked, beside the immortal ones the marking
+    // counted from its start (5c.5): their bytes the granules they take, and
+    // what a trace reported beside them. A code descriptor's are what its
+    // store charged for it, which its trace read (5c.3, #1055).
     let (code, code_bytes) = payloads.marked_code.get();
-    marks.code = (code, code_bytes);
-    let pairs = collector.last_marked_of(Pair::KIND).objects as usize;
+    let descriptors = collector.last_marked_of(Code::KIND);
     debug_assert_eq!(
-        collector.last_marked_of(Code::KIND).objects as usize,
-        code,
+        descriptors.objects as usize, code,
         "every descriptor the major marked traced its entry, once"
     );
-    // And the blocks' other objects, with their bytes (5c.4), beside the
-    // immortal ones the marking counted from its start (5c.5).
-    // Vectors and strings are counted apart, and their bytes with the
-    // others' (5d.2 and 5d.3, #1056).
-    let mut others = collector.last_mark().counts;
-    marks.vectors = collector.last_marked_of(Vector::KIND).objects as usize;
-    marks.strings = collector.last_marked_of(Str::KIND).objects as usize;
-    others.marked_objects -= (marks.vectors + marks.strings) as u64;
-    for counted in [Pair::KIND, Code::KIND].map(|kind| collector.last_marked_of(kind)) {
-        others.marked_objects -= counted.objects;
-        others.marked_granules -= counted.granules;
-    }
-    marks.blocks.0 += others.marked_objects as usize;
-    marks.blocks.1 += others.marked_granules as usize * patina_gc::layout::GRANULE;
-    marks.blocks.1 += payloads.marked_payload.get();
+    let counts = collector.last_mark().counts;
+    let granules = (counts.marked_granules - descriptors.granules) as usize;
+    marks.objects += counts.marked_objects as usize;
+    marks.bytes += granules * patina_gc::layout::GRANULE + payloads.marked_payload.get();
+    marks.code_bytes = code_bytes;
     // Each handle the major marked traced an entry of its own: two objects
     // naming one entry would trace it once.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -405,7 +394,7 @@ pub(crate) fn run_major(
             "handles marked against payloads traced: an object naming another's entry"
         );
     }
-    marks.judge = Judge::Region { pairs };
+    marks.judge = Judge::Region;
     let queued = finals.queued()[before..].to_vec();
     heap.handles.finals().restore(finals);
     heap.finish_lent_classification(&queued);

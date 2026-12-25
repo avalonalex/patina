@@ -215,7 +215,7 @@ impl LinkTable {
     /// once linked every entry is a record. A placeholder or a weak
     /// read-through record it links lives while this table is traced, and
     /// so does `namespace`, which the table holds from now on. Linking twice
-    /// links the same records. Under `heap`'s write step for each name, and
+    /// links the same records. Under a borrow of `heap` for each name, and
     /// one more for the by-name record the first time a table needs it.
     ///
     /// A table is linked in one namespace: the first link sets it, and a
@@ -255,11 +255,9 @@ impl LinkTable {
             if self.is_pinned(k as LinkIdx) {
                 continue;
             }
-            // `link_record` takes its own write step, so the by-name record
-            // is asked for only once it has returned.
             let word = match linked.link_record(heap, name) {
                 Some(record) => record.word(),
-                None => *by_name.get_or_insert_with(|| heap.borrow_mut().by_name_record()),
+                None => *by_name.get_or_insert_with(|| heap.borrow().by_name_record()),
             };
             entry.set(word);
         }
@@ -403,7 +401,7 @@ impl LinkTable {
     /// as a store through a namespace's slot (`Site::EnvSetSlot`), as
     /// `Environment::set` logs the same assignment by name.
     #[inline(always)]
-    pub fn assign(heap: &mut Heap, to: Assignee, value: TaggedValue) {
+    pub fn assign(heap: &Heap, to: Assignee, value: TaggedValue) {
         to.0.store(heap, value, Site::EnvSetSlot);
     }
 
@@ -634,7 +632,7 @@ mod tests {
             (word, word, word),
             "one record for every name, table and link"
         );
-        assert_eq!(heap.borrow_mut().by_name_record(), word, "the heap's");
+        assert_eq!(heap.borrow().by_name_record(), word, "the heap's");
         assert!(ns.weak_entries().is_none(), "no store");
         assert!(!heap.borrow().placeholder_list().holds(ns.env_id()));
         assert_eq!(counts(&heap.borrow()), before, "counted nowhere");
@@ -733,7 +731,7 @@ mod tests {
         linked.link_in(&heap, &ns);
         let store = |table: &LinkTable, k, value| {
             let (to, old) = table.assignee(&heap.borrow(), k).expect("a cell");
-            LinkTable::assign(&mut heap.borrow_mut(), to, value);
+            LinkTable::assign(&heap.borrow_mut(), to, value);
             old
         };
 
@@ -906,13 +904,13 @@ mod tests {
     #[test]
     fn link_table_fields() {
         let heap = new_shared_heap();
-        let mut s = Sentinels::new(&mut heap.borrow_mut());
+        let mut s = Sentinels::new(&heap.borrow_mut());
         let value = s.pair(
-            &mut heap.borrow_mut(),
+            &heap.borrow_mut(),
             "LinkTable.entries[0]: through x's record and its cell",
         );
         let bound = s.vector(
-            &mut heap.borrow_mut(),
+            &heap.borrow_mut(),
             "LinkTable.namespace: y, bound only there",
         );
         let record = {
@@ -982,7 +980,7 @@ mod tests {
         // A store through the pin writes the library's cell.
         let (to, old) = linked.assignee(&heap.borrow(), 1).expect("its cell");
         assert_eq!(old, n(2));
-        LinkTable::assign(&mut heap.borrow_mut(), to, n(3));
+        LinkTable::assign(&heap.borrow_mut(), to, n(3));
         assert_eq!(library.get(&heap, "f"), Some(n(3)));
         assert_eq!(site.get(&heap, "f"), Some(n(100)), "not the use site's");
     }
@@ -1025,9 +1023,9 @@ mod tests {
         let site = Rc::new(Environment::with_heap(&heap));
         site.define(&heap, "f", n(100));
         let record = {
-            let mut h = heap.borrow_mut();
-            let cell = BindingCell::free(&mut h, TaggedValue::UNBOUND);
-            Record::new(&mut h, cell)
+            let h = heap.borrow_mut();
+            let cell = BindingCell::free(&h, TaggedValue::UNBOUND);
+            Record::new(&h, cell)
         };
         let linked =
             LinkTable::with_links(Box::new([Rc::from("f")]), &[Some(BindingLink::new(record))]);
@@ -1084,9 +1082,9 @@ mod tests {
     #[test]
     fn a_pinned_entry_keeps_its_record_before_the_table_is_linked() {
         let heap = new_shared_heap();
-        let mut s = Sentinels::new(&mut heap.borrow_mut());
+        let mut s = Sentinels::new(&heap.borrow_mut());
         let value = s.pair(
-            &mut heap.borrow_mut(),
+            &heap.borrow_mut(),
             "LinkTable.entries[0], pinned: through f's record and its cell",
         );
         let record = {
@@ -1117,7 +1115,7 @@ mod tests {
         let host = Rc::new(Environment::host_namespace(Rc::clone(&global)));
         let placeholder = ns.link_record(&heap, "later").unwrap();
         let read_through = host.link_record(&heap, "x").unwrap();
-        let by_name = Record::from_word(heap.borrow_mut().by_name_record());
+        let by_name = Record::from_word(heap.borrow().by_name_record());
         for (kind, record) in [
             ("a placeholder", placeholder),
             ("a read-through record", read_through),
@@ -1254,7 +1252,7 @@ mod tests {
     )]
     fn a_check_build_refuses_the_carried_by_name_record() {
         let heap = new_shared_heap();
-        let by_name = Record::from_word(heap.borrow_mut().by_name_record());
+        let by_name = Record::from_word(heap.borrow().by_name_record());
         assert_a_carried_relink_is_refused(&heap, by_name, "the by-name record");
     }
 
@@ -1336,10 +1334,10 @@ mod tests {
     #[test]
     fn a_linked_table_holds_its_namespace() {
         let heap = new_shared_heap();
-        let mut s = Sentinels::new(&mut heap.borrow_mut());
-        let x = s.pair(&mut heap.borrow_mut(), "x: linked by the table");
+        let mut s = Sentinels::new(&heap.borrow_mut());
+        let x = s.pair(&heap.borrow_mut(), "x: linked by the table");
         let y = s.vector(
-            &mut heap.borrow_mut(),
+            &heap.borrow_mut(),
             "y: bound in the namespace the table was linked in, and not linked",
         );
         let linked = table(&["x"]);

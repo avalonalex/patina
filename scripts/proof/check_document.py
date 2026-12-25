@@ -16,6 +16,9 @@ PATINA is target/release/patina if not given.  In the document:
                        lib/patina/proof/, in second/ or in the tests of the suite.  "..." alone
                        on a line stands for lines left out.  Where a test has
                        `proved`, a theorem that is a row as well, it is `theorem`.
+  ```json FILE         the same for a file that Lean wrote, one of the REPL's tests.
+  ```bash              a command.  With a ```text block right after it, this is run
+                       from the root of the repository, and prints that.
   ```lean              Lean 4, which this script cannot run.  --lean writes the
                        blocks to a file, one namespace for each chapter, to be
                        pasted into https://live.lean-lang.org/.
@@ -24,14 +27,15 @@ PATINA is target/release/patina if not given.  In the document:
 chibi and Gauche if they are there; with --all-hosts a missing one is an error.  --update writes what is printed into the
 text blocks.  The exit status is 1 if anything is not as the document says.
 """
-import os, re, shutil, subprocess, sys, tempfile
+import os, re, shlex, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPOSITORY = os.path.dirname(os.path.dirname(HERE))
 LIB = os.path.join(REPOSITORY, 'lib')
 SOURCES = [os.path.join(LIB, 'patina', 'proof'), os.path.join(HERE, 'second'),
-           os.path.join(REPOSITORY, 'crates', 'patina-tests', 'tests', 'scheme', 'proof')]
+           os.path.join(REPOSITORY, 'crates', 'patina-tests', 'tests', 'scheme', 'proof'),
+           os.path.join(REPOSITORY, 'crates', 'patina-repl', 'tests', 'fixtures', 'lean')]
 QUIET = {'def', 'theorem', 'inductive', 'axiom', 'example', 'check', 'reduce', 'print', 'show-proof',
          'define-tactic', 'define', 'define-record-type', 'define-syntax', 'define-values', 'notation!',
          'set!', 'display', 'newline', 'for-each'}
@@ -78,7 +82,7 @@ def blocks_of(lines):
     if block is not None:
         sys.exit('line %d: a block that never ends' % (block.start + 1))
     for a, b in zip(out, out[1:]):
-        if a.lang in ('scheme', 'lean') and not a.arg and b.lang == 'text':
+        if a.lang in ('scheme', 'lean', 'bash') and not a.arg and b.lang == 'text':
             between = [l for l in lines[a.end + 1:b.start] if l.strip()]
             if not between:
                 a.text = b
@@ -216,7 +220,7 @@ def main():
     bad, updates = 0, []
 
     for b in blocks:
-        if b.lang == 'scheme' and b.arg:
+        if b.lang in ('scheme', 'json') and b.arg:
             # "..." alone on a line stands for lines left out
             pieces = [p for p in re.split(r'^\s*\.\.\.\n?', '\n'.join(b.lines) + '\n', flags=re.M) if p.strip()]
             for place in SOURCES:
@@ -253,6 +257,17 @@ def main():
                     else:
                         print('%s, line %d prints:\n%s\n' % (name, b.start + 1, out.get(k, '')))
                         bad += 1
+    for b in blocks:
+        if b.lang == 'bash' and b.text:
+            command = '\n'.join(b.lines).replace('./target/release/patina', shlex.quote(patina))
+            out = subprocess.run(command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=REPOSITORY,
+                                 timeout=200, encoding='utf-8').stdout.rstrip('\n')
+            if unbroken(out) != unbroken('\n'.join(b.text.lines)):
+                if '--update' in options:
+                    updates.append((b.text, out))
+                else:
+                    print('line %d prints:\n%s\n' % (b.start + 1, out))
+                    bad += 1
     if updates:
         for block, text in sorted(updates, key=lambda u: -u[0].start):
             lines[block.start + 1:block.end] = text.split('\n')
@@ -260,7 +275,7 @@ def main():
             f.write('\n'.join(lines))
         print('%d text blocks updated' % len(updates))
     print('%d scheme sessions on %d hosts, %d excerpts: %s'
-          % (len(chapters), len(hosts), sum(b.lang == 'scheme' and bool(b.arg) for b in blocks),
+          % (len(chapters), len(hosts), sum(b.lang in ('scheme', 'json') and bool(b.arg) for b in blocks),
              'something is wrong' if bad else 'all as printed'))
     sys.exit(1 if bad else 0)
 

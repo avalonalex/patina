@@ -61,7 +61,7 @@ pub(crate) fn env_holding(heap: &SharedHeap, value: TaggedValue) -> Rc<Environme
     env
 }
 
-/// [`env_holding`] for a test that holds the heap, `held`, borrowed mutably:
+/// [`env_holding`] for a test that has the heap whole, `held`:
 /// the namespace takes its account from it rather than borrowing it again,
 /// and its binding is defined through the namespace step's core.
 fn env_holding_on(held: &mut Heap, value: TaggedValue) -> Rc<Environment> {
@@ -80,7 +80,7 @@ fn env_holding_on(held: &mut Heap, value: TaggedValue) -> Rc<Environment> {
 fn compiled_macro_fields() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
+    let mut s = Sentinels::new(&heap);
     let h = &mut *heap;
     let literals = vec![
         s.pair(h, "Macro.literals[0]: a pattern's"),
@@ -189,11 +189,7 @@ fn a_macros_relinks_die_with_the_macro() {
             .last_swept
     };
     let swept = collect(h, &[root]);
-    assert_eq!(
-        (swept.pairs, swept.objects),
-        (0, 1),
-        "the macro is rooted: only the plain one is swept"
-    );
+    assert_eq!(swept, 1, "the macro is rooted: only the plain one is swept");
     let carried = h.macro_relinks(root);
     assert_eq!(carried.len(), 1);
     assert_eq!(carried[0].link(), link);
@@ -202,8 +198,7 @@ fn a_macros_relinks_die_with_the_macro() {
 
     let swept = collect(h, &[]);
     assert_eq!(
-        (swept.pairs, swept.objects),
-        (1, 3),
+        swept, 4,
         "the macro was swept, and its relink's record, cell and value with it"
     );
 }
@@ -385,7 +380,7 @@ fn a_foreign_expansion_environment_dies_with_its_macro() {
 #[test]
 fn expression_literals_under_every_node() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
+    let mut s = Sentinels::new(&heap);
     let h = &mut heap;
     let lambda_body = s.pair(h, "LambdaShape.body (through its node)");
     let let_value = s.vector(h, "CpsExprKind::LetVal.value");
@@ -515,11 +510,11 @@ fn expression_links_under_var_and_set() {
     use crate::binding_record::{BindingCell, BindingLink, Record};
 
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
+    let mut s = Sentinels::new(&heap);
     let h = &mut heap;
     let var_value = s.pair(h, "CpsExprKind::LinkedVar.link: its record's cell's value");
     let set_value = s.vector(h, "CpsExprKind::LinkedSet.link: its record's cell's value");
-    let mut link_to = |value| {
+    let link_to = |value| {
         let cell = BindingCell::free(h, value);
         Some(BindingLink::new(Record::new(h, cell)))
     };
@@ -638,8 +633,8 @@ fn a_root_environment_reported_thrice_is_walked_once() {
     let shared = new_shared_heap();
     let global = Rc::new(Environment::with_heap(&shared));
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let held = s.pair(&mut heap, "a root frame's binding");
+    let mut s = Sentinels::new(&heap);
+    let held = s.pair(&heap, "a root frame's binding");
     let frame = Environment::child_frame(Rc::clone(&global));
     frame.bind_scoped_definition("x", ScopeSet::singleton(ScopeId(3)), held);
     let frame = Rc::new(frame);
@@ -705,28 +700,20 @@ fn continuation_holding(heap: &SharedHeap, value: TaggedValue) -> Rc<CpsContinua
 #[test]
 fn cps_continuation_fields() {
     let shared = new_shared_heap();
-    let mut heap = shared.borrow_mut();
-    let mut sentinels = Sentinels::new(&mut heap);
-    let body = sentinels.pair(&mut heap, "CpsContinuation.body");
-    let env = sentinels.vector(&mut heap, "CpsContinuation.env");
-    let before = sentinels.pair(
-        &mut heap,
-        "CpsContinuation.dynamic_winds: WindRecord.before",
-    );
-    let after = sentinels.string(&mut heap, "CpsContinuation.dynamic_winds: WindRecord.after");
-    let wind_handler = sentinels.object(
-        &mut heap,
-        "CpsContinuation.dynamic_winds: WindRecord.handlers",
-    );
-    let prompt_handler = sentinels.pair(
-        &mut heap,
-        "CpsContinuation.prompt_stack: PromptFrame.handler",
-    );
-    let prompt_cont = sentinels.vector(&mut heap, "CpsContinuation.prompt_stack: PromptFrame.cont");
-    let prompt_tag = sentinels.object(&mut heap, "CpsContinuation.prompt_stack: PromptFrame.tag");
-    let handler = sentinels.string(&mut heap, "CpsContinuation.exception_handlers");
-    let cont_env = sentinels.object(&mut heap, "CpsContinuation.captured_cont_env");
-    let resume = sentinels.pair(&mut heap, "CpsContinuation.resume");
+    let heap = shared.borrow_mut();
+    let mut sentinels = Sentinels::new(&heap);
+    let body = sentinels.pair(&heap, "CpsContinuation.body");
+    let env = sentinels.vector(&heap, "CpsContinuation.env");
+    let before = sentinels.pair(&heap, "CpsContinuation.dynamic_winds: WindRecord.before");
+    let after = sentinels.string(&heap, "CpsContinuation.dynamic_winds: WindRecord.after");
+    let wind_handler =
+        sentinels.object(&heap, "CpsContinuation.dynamic_winds: WindRecord.handlers");
+    let prompt_handler = sentinels.pair(&heap, "CpsContinuation.prompt_stack: PromptFrame.handler");
+    let prompt_cont = sentinels.vector(&heap, "CpsContinuation.prompt_stack: PromptFrame.cont");
+    let prompt_tag = sentinels.object(&heap, "CpsContinuation.prompt_stack: PromptFrame.tag");
+    let handler = sentinels.string(&heap, "CpsContinuation.exception_handlers");
+    let cont_env = sentinels.object(&heap, "CpsContinuation.captured_cont_env");
+    let resume = sentinels.pair(&heap, "CpsContinuation.resume");
     drop(heap);
 
     let k = CpsContinuation {
@@ -785,7 +772,7 @@ fn cps_continuation_fields() {
 fn cont_value_variants() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
+    let mut s = Sentinels::new(&heap);
     let h = &mut *heap;
     let consumer = s.pair(h, "ContValue::CallWithValuesConsumer.consumer");
     let promise = s.vector(h, "ContValue::ForceCache.promise");
@@ -927,9 +914,9 @@ fn cont_value_variants() {
 #[test]
 fn complex_parts() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let real = s.pair(&mut heap, "Complex.real");
-    let imag = s.vector(&mut heap, "Complex.imag");
+    let mut s = Sentinels::new(&heap);
+    let real = s.pair(&heap, "Complex.real");
+    let imag = s.vector(&heap, "Complex.imag");
     let complex = heap.alloc_complex(real, imag);
     collect_from(&mut heap, &[complex]);
     s.assert_survived(&heap);
@@ -941,9 +928,9 @@ fn complex_parts() {
 #[test]
 fn ratnum_parts() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let num = s.pair(&mut heap, "Ratnum.num");
-    let den = s.vector(&mut heap, "Ratnum.den");
+    let mut s = Sentinels::new(&heap);
+    let num = s.pair(&heap, "Ratnum.num");
+    let den = s.vector(&heap, "Ratnum.den");
     let ratnum = heap.ratnum_of_words(num, den);
     let number = num_rational::BigRational::new(
         num_bigint::BigInt::from(3).pow(200),
@@ -964,11 +951,11 @@ fn ratnum_parts() {
 #[test]
 fn condition_words() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let message = s.string(&mut heap, "Condition.message");
-    let irritant = s.vector(&mut heap, "Condition.irritants' first");
+    let mut s = Sentinels::new(&heap);
+    let message = s.string(&heap, "Condition.message");
+    let irritant = s.vector(&heap, "Condition.irritants' first");
     let irritants = heap.alloc_pair(irritant, TaggedValue::NULL);
-    let extra = s.string(&mut heap, "Condition.extra");
+    let extra = s.string(&heap, "Condition.extra");
     let condition = heap.alloc_condition(5, message, irritants, extra);
     collect_from(&mut heap, &[condition]);
     s.assert_survived(&heap);
@@ -985,9 +972,9 @@ fn condition_words() {
 fn closure_shape_and_environment() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let body = s.pair(&mut heap, "HostPayload::Closure.shape.body");
-    let env = s.vector(&mut heap, "HostPayload::Closure.env");
+    let mut s = Sentinels::new(&heap);
+    let body = s.pair(&heap, "HostPayload::Closure.shape.body");
+    let env = s.vector(&heap, "HostPayload::Closure.env");
     let shape = Rc::new(LambdaShape {
         params: vec![],
         variadic: None,
@@ -1012,8 +999,8 @@ fn closure_shape_and_environment() {
 fn a_shared_shape_keeps_its_body_for_each_closure() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let held = s.pair(&mut heap, "LambdaShape.body (the second closure's)");
+    let mut s = Sentinels::new(&heap);
+    let held = s.pair(&heap, "LambdaShape.body (the second closure's)");
     let env = Rc::new(Environment::namespace(&heap));
     let shape = Rc::new(LambdaShape {
         params: vec![CpsParam::simple("x")],
@@ -1039,11 +1026,11 @@ fn a_shared_shape_keeps_its_body_for_each_closure() {
 #[test]
 fn record_type_name_and_fields() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let name = s.pair(&mut heap, "RecordType.name");
+    let mut s = Sentinels::new(&heap);
+    let name = s.pair(&heap, "RecordType.name");
     let fields = vec![
-        s.pair(&mut heap, "RecordType.field_names' first"),
-        s.vector(&mut heap, "RecordType.field_names' second"),
+        s.pair(&heap, "RecordType.field_names' first"),
+        s.vector(&heap, "RecordType.field_names' second"),
     ];
     let names = heap.alloc_vector(fields.clone());
     let record_type = heap.alloc_record_type_over(name, names);
@@ -1063,16 +1050,16 @@ fn record_type_name_and_fields() {
 #[test]
 fn record_type_and_fields() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
+    let mut s = Sentinels::new(&heap);
     let mut roots = Vec::new();
     // The longest is large (over 8 KiB) under Miri too.
     for len in [3, 200, if cfg!(miri) { 1_100 } else { 20_000 }] {
         let names = vec!["f"; len];
-        let record_type = s.record_type(&mut heap, format!("Record.record_type of {len}"), &names);
+        let record_type = s.record_type(&heap, format!("Record.record_type of {len}"), &names);
         let mut fields = vec![TaggedValue::NULL; len];
-        fields[0] = s.pair(&mut heap, format!("Record.fields[0] of {len}"));
-        fields[len / 2] = s.object(&mut heap, format!("Record.fields[mid] of {len}"));
-        fields[len - 1] = s.vector(&mut heap, format!("Record.fields[last] of {len}"));
+        fields[0] = s.pair(&heap, format!("Record.fields[0] of {len}"));
+        fields[len / 2] = s.object(&heap, format!("Record.fields[mid] of {len}"));
+        fields[len - 1] = s.vector(&heap, format!("Record.fields[last] of {len}"));
         roots.push(heap.alloc_record(record_type, &fields));
     }
     collect_from(&mut heap, &roots);
@@ -1085,10 +1072,10 @@ fn record_type_and_fields() {
 #[test]
 fn parameter_value_and_converter() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let value = s.pair(&mut heap, "Parameter.value");
-    let converter = s.vector(&mut heap, "Parameter.converter");
-    let stored = s.pair(&mut heap, "Parameter.value, written");
+    let mut s = Sentinels::new(&heap);
+    let value = s.pair(&heap, "Parameter.value");
+    let converter = s.vector(&heap, "Parameter.converter");
+    let stored = s.pair(&heap, "Parameter.value, written");
     let made = heap.alloc_parameter(value, Some(converter));
     let written = heap.alloc_parameter(TaggedValue::NULL, None);
     assert!(heap.write_parameter(written, stored));
@@ -1106,10 +1093,10 @@ fn parameter_value_and_converter() {
 #[test]
 fn promise_states() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let delayed = s.pair(&mut heap, "PromiseBox.value: PromiseState::Delayed");
-    let forced = s.string(&mut heap, "PromiseBox.value: PromiseState::Forced");
-    let taken = s.vector(&mut heap, "PromiseBox.value, taken by promise-update!");
+    let mut s = Sentinels::new(&heap);
+    let delayed = s.pair(&heap, "PromiseBox.value: PromiseState::Delayed");
+    let forced = s.string(&heap, "PromiseBox.value: PromiseState::Forced");
+    let taken = s.vector(&heap, "PromiseBox.value, taken by promise-update!");
     let by_delayed = heap.alloc_promise(PromiseState::Delayed(delayed));
     let by_forced = heap.alloc_promise(PromiseState::Forced(forced));
     let outer = heap.alloc_promise(PromiseState::Delayed(TaggedValue::NULL));
@@ -1136,13 +1123,13 @@ fn promise_states() {
 #[test]
 fn vector_elements() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
+    let mut s = Sentinels::new(&heap);
     let mut roots = Vec::new();
     for len in [3, 200, 20_000] {
         let mut elements = vec![TaggedValue::NULL; len];
-        elements[0] = s.pair(&mut heap, format!("Vector.values[0] of {len}"));
-        elements[len / 2] = s.string(&mut heap, format!("Vector.values[mid] of {len}"));
-        elements[len - 1] = s.vector(&mut heap, format!("Vector.values[last] of {len}"));
+        elements[0] = s.pair(&heap, format!("Vector.values[0] of {len}"));
+        elements[len / 2] = s.string(&heap, format!("Vector.values[mid] of {len}"));
+        elements[len - 1] = s.vector(&heap, format!("Vector.values[last] of {len}"));
         roots.push(heap.alloc_vector(elements));
     }
     collect_from(&mut heap, &roots);
@@ -1153,13 +1140,13 @@ fn vector_elements() {
 #[test]
 fn values_elements() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
+    let mut s = Sentinels::new(&heap);
     let mut roots = Vec::new();
     for len in [3, 200, 20_000] {
         let mut values = vec![TaggedValue::NULL; len];
-        values[0] = s.pair(&mut heap, format!("Values.values[0] of {len}"));
-        values[len / 2] = s.object(&mut heap, format!("Values.values[mid] of {len}"));
-        values[len - 1] = s.vector(&mut heap, format!("Values.values[last] of {len}"));
+        values[0] = s.pair(&heap, format!("Values.values[0] of {len}"));
+        values[len / 2] = s.object(&heap, format!("Values.values[mid] of {len}"));
+        values[len - 1] = s.vector(&heap, format!("Values.values[last] of {len}"));
         roots.push(heap.alloc_values(values));
     }
     collect_from(&mut heap, &roots);
@@ -1177,7 +1164,7 @@ fn values_elements() {
 fn vm_continuation_words() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
+    let mut s = Sentinels::new(&heap);
     let mut roots = Vec::new();
     for gap in [0, 1_500] {
         for field in ["VmContinuation.words", "VmDelimitedContinuation.words"] {
@@ -1211,8 +1198,8 @@ fn vm_continuation_words() {
 fn environment_specifier_environment() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let held = s.pair(&mut heap, "HostPayload::Environment");
+    let mut s = Sentinels::new(&heap);
+    let held = s.pair(&heap, "HostPayload::Environment");
     let env = env_holding_on(&mut heap, held);
     let spec = heap.alloc_environment_specifier(env, false);
     collect_from(&mut heap, &[spec]);
@@ -1223,9 +1210,9 @@ fn environment_specifier_environment() {
 #[test]
 fn mutable_cell_contents() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let made = s.object(&mut heap, "MutableCell.value");
-    let stored = s.pair(&mut heap, "MutableCell.value, written");
+    let mut s = Sentinels::new(&heap);
+    let made = s.object(&heap, "MutableCell.value");
+    let stored = s.pair(&heap, "MutableCell.value, written");
     let first = heap.alloc_mutable_cell(made);
     let second = heap.alloc_mutable_cell(TaggedValue::NULL);
     assert!(heap.write_mutable_cell(second, stored));
@@ -1260,12 +1247,12 @@ fn table_linking(shared: &SharedHeap, value: TaggedValue) -> Rc<LinkTable> {
 fn vm_closure_free_variables() {
     let shared = new_shared_heap();
     let (s, first, last, spilled, linked) = {
-        let mut heap = shared.borrow_mut();
-        let mut s = Sentinels::new(&mut heap);
-        let first = s.pair(&mut heap, "Closure's first free variable");
-        let last = s.vector(&mut heap, "Closure's last free variable");
-        let spilled = s.pair(&mut heap, "a spilled Closure's free variable");
-        let linked = s.vector(&mut heap, "Closure.code: its unit's table");
+        let heap = shared.borrow_mut();
+        let mut s = Sentinels::new(&heap);
+        let first = s.pair(&heap, "Closure's first free variable");
+        let last = s.vector(&heap, "Closure's last free variable");
+        let spilled = s.pair(&heap, "a spilled Closure's free variable");
+        let linked = s.vector(&heap, "Closure.code: its unit's table");
         (s, first, last, spilled, linked)
     };
     let links = table_linking(&shared, linked);
@@ -1301,10 +1288,10 @@ fn vm_closure_free_variables() {
 fn vm_code_constants_and_link_table() {
     let shared = new_shared_heap();
     let (s, constant, linked) = {
-        let mut heap = shared.borrow_mut();
-        let mut s = Sentinels::new(&mut heap);
-        let constant = s.vector(&mut heap, "a code descriptor's constants");
-        let linked = s.pair(&mut heap, "a code descriptor's link table");
+        let heap = shared.borrow_mut();
+        let mut s = Sentinels::new(&heap);
+        let constant = s.vector(&heap, "a code descriptor's constants");
+        let linked = s.pair(&heap, "a code descriptor's link table");
         (s, constant, linked)
     };
     let links = table_linking(&shared, linked);
@@ -1333,10 +1320,10 @@ fn vm_code_constants_and_link_table() {
 fn a_units_members_share_their_link_table() {
     let shared = new_shared_heap();
     let (s, first, second) = {
-        let mut heap = shared.borrow_mut();
-        let mut s = Sentinels::new(&mut heap);
-        let first = s.pair(&mut heap, "the table two descriptors share");
-        let second = s.pair(&mut heap, "another unit's table");
+        let heap = shared.borrow_mut();
+        let mut s = Sentinels::new(&heap);
+        let first = s.pair(&heap, "the table two descriptors share");
+        let second = s.pair(&heap, "another unit's table");
         (s, first, second)
     };
     let (shared_table, other) = (
@@ -1593,9 +1580,9 @@ unsafe impl RootProvider<CoreModel> for Rooting {
 #[test]
 fn ephemeron_datum_under_a_live_key() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let key = s.pair(&mut heap, "Ephemeron.key, rooted elsewhere");
-    let datum = s.vector(&mut heap, "Ephemeron.datum");
+    let mut s = Sentinels::new(&heap);
+    let key = s.pair(&heap, "Ephemeron.key, rooted elsewhere");
+    let datum = s.vector(&heap, "Ephemeron.datum");
     let ephemeron = heap.alloc_ephemeron(key, datum);
     collect_from(&mut heap, &[ephemeron, key]);
     s.assert_survived(&heap);
@@ -1606,8 +1593,8 @@ fn ephemeron_datum_under_a_live_key() {
 #[test]
 fn prompt_tag_name() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let name = s.pair(&mut heap, "PromptTag.name");
+    let mut s = Sentinels::new(&heap);
+    let name = s.pair(&heap, "PromptTag.name");
     let tag = heap.alloc_prompt_tag_named(3, name);
     collect_from(&mut heap, &[tag]);
     s.assert_survived(&heap);
@@ -1720,11 +1707,13 @@ fn an_identifiers_scope_set_lives_with_it() {
     collect_from(&mut heap, &[root]);
     super::sentinels::assert_freed(&heap, decoy, "the decoy");
     assert_eq!(scope_set_id(&heap, identifier), id);
-    let newcomer = heap.scope_sets.intern(scope_set_of(&[905]));
+    let newcomer = heap
+        .scope_sets
+        .with_mut(|table| table.intern(scope_set_of(&[905])));
     assert_ne!(newcomer, id, "the live identifier's entry was reused");
-    assert_eq!(heap.scope_set(id), &set);
-    assert_eq!(heap.get_identifier_data(identifier).unwrap().1, &set);
-    assert_eq!(heap.scope_sets.intern(set), id);
+    assert_eq!(heap.scope_set(id), set);
+    assert_eq!(heap.get_identifier_data(identifier).unwrap().1, set);
+    assert_eq!(heap.scope_sets.with_mut(|table| table.intern(set)), id);
 }
 
 /// A located identifier (#791), reachable only through a pair, keeps its
@@ -1747,7 +1736,7 @@ fn an_identifiers_location_lives_with_it() {
     assert_eq!(heap.source(identifier), Some(at.clone()));
     let newcomer = heap
         .documents
-        .intern(&map.location("live.scm", 1, 8, 1, 12));
+        .with_mut(|table| table.intern(&map.location("live.scm", 1, 8, 1, 12)));
     assert_ne!(newcomer, id, "the live identifier's entry was reused");
     assert_eq!(heap.source(identifier), Some(at));
     assert_eq!(heap.documents(), 1);
@@ -1807,7 +1796,13 @@ fn a_compacting_collection_renumbers_the_live_identifiers() {
     assert_eq!(ids(&heap), [4, 7, 8]);
     collect_from(&mut heap, &kept);
     assert_eq!(ids(&heap), [1, 2, 3]);
-    assert_eq!((heap.source_entries(), heap.documents.entries()), (3, 4));
+    assert_eq!(
+        (
+            heap.source_entries(),
+            heap.documents.with(|table| table.entries())
+        ),
+        (3, 4)
+    );
     for (identifier, column) in kept.into_iter().zip([7, 13, 15]) {
         assert_eq!(heap.source(identifier), Some(at(column)));
     }
@@ -1824,8 +1819,8 @@ fn a_compacting_collection_renumbers_the_live_identifiers() {
 #[test]
 fn identifier_fields() {
     let mut heap = Heap::new();
-    let mut s = Sentinels::new(&mut heap);
-    let name = s.object(&mut heap, "Identifier.name");
+    let mut s = Sentinels::new(&heap);
+    let name = s.object(&heap, "Identifier.name");
     let identifier = heap.alloc_identifier_data(super::IdentifierData {
         name,
         scopes: super::scope_sets::ScopeSetId::EMPTY,
@@ -1870,21 +1865,21 @@ fn a_scope_set_no_identifier_carries_is_recycled() {
     let dead = heap.alloc_identifier(Rc::from("dead"), scope_set_of(&[912, 913, 914, 915]));
     let high = heap.alloc_identifier(Rc::from("high"), scope_set_of(&[916, 917]));
     let freed = scope_set_id(&heap, dead);
-    assert_eq!(heap.scope_sets.len(), 3);
+    assert_eq!(heap.scope_sets.with(|table| table.len()), 3);
     collect_from(&mut heap, &[low, high]);
     super::sentinels::assert_freed(&heap, dead, "the identifier no root reaches");
-    assert_eq!(heap.scope_sets.len(), 2);
+    assert_eq!(heap.scope_sets.with(|table| table.len()), 2);
     let set = scope_set_of(&[918, 919, 920]);
     let newcomer = heap.alloc_identifier(Rc::from("new"), set.clone());
     assert_eq!(scope_set_id(&heap, newcomer), freed);
-    assert_eq!(heap.get_identifier_data(newcomer).unwrap().1, &set);
+    assert_eq!(heap.get_identifier_data(newcomer).unwrap().1, set);
     assert_eq!(
         heap.get_identifier_data(low).unwrap().1,
-        &scope_set_of(&[911])
+        scope_set_of(&[911])
     );
     assert_eq!(
         heap.get_identifier_data(high).unwrap().1,
-        &scope_set_of(&[916, 917])
+        scope_set_of(&[916, 917])
     );
 }
 
@@ -1908,7 +1903,7 @@ fn the_empty_scope_set_is_never_recycled() {
         scope_set_id(&heap, newcomer),
         super::scope_sets::ScopeSetId::EMPTY
     );
-    assert_eq!(heap.get_identifier_data(newcomer).unwrap().1, &set);
+    assert_eq!(heap.get_identifier_data(newcomer).unwrap().1, set);
     assert_eq!(
         scope_set_id(&heap, fresh),
         super::scope_sets::ScopeSetId::EMPTY
@@ -1985,7 +1980,7 @@ fn a_macros_template_scopes_live_with_it() {
     let mac = heap.alloc_macro(Rc::new(compiled), vec![]);
     let id = macro_scope_set_id(&heap, mac);
     assert_ne!(id, super::scope_sets::ScopeSetId::EMPTY);
-    assert_eq!(heap.scope_set(id), &all.into_iter().collect::<ScopeSet>());
+    assert_eq!(heap.scope_set(id), all.into_iter().collect::<ScopeSet>());
     let root = heap.alloc_pair(mac, TaggedValue::NULL);
     collect_from(&mut heap, &[root]);
     for scope in all {
@@ -1995,9 +1990,11 @@ fn a_macros_template_scopes_live_with_it() {
         );
     }
     assert_eq!(macro_scope_set_id(&heap, mac), id);
-    let newcomer = heap.scope_sets.intern(scope_set_of(&[945]));
+    let newcomer = heap
+        .scope_sets
+        .with_mut(|table| table.intern(scope_set_of(&[945])));
     assert_ne!(newcomer, id, "the live macro's entry was reused");
-    assert_eq!(heap.scope_set(id), &all.into_iter().collect::<ScopeSet>());
+    assert_eq!(heap.scope_set(id), all.into_iter().collect::<ScopeSet>());
 
     collect_from(&mut heap, &[]);
     super::sentinels::assert_freed(&heap, mac, "the macro no root reaches");

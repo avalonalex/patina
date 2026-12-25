@@ -121,7 +121,7 @@ mod tests {
 
     // Test builder function
     fn build_test_lib(_name: Vec<String>, env: Rc<Environment>, heap: &SharedHeap) -> Vec<String> {
-        let tv_internal = heap.borrow_mut().alloc_string("private".to_string());
+        let tv_internal = heap.borrow().alloc_string("private".to_string());
 
         env.define(heap, "foo".to_string(), TaggedValue::fixnum(42));
         env.define(heap, "bar".to_string(), TaggedValue::TRUE);

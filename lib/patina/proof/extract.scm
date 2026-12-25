@@ -81,6 +81,7 @@
           ((app? t) (or (walk (app-fn t)) (walk (app-arg t))))
           ((or (lam? t) (pi? t)) (or (walk (binder-type t)) (walk (binder-body t))))
           ((let? t) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
+          ((proj? t) (walk (proj-struct t)))
           (else #f))))
 (define (mentions? t v) (find-var (lambda (x) (eqv? (fvar-id x) (fvar-id v))) t))
 (define (mentions-twice? t v)
@@ -101,7 +102,7 @@
     ;; make sense where they were given, as with a proof of False.
     (define (definition name)
       (let ((d (environment-ref env name)))
-        (if (not (and d (eq? (declaration-kind d) 'definition)))
+        (if (not (and d (memq (declaration-kind d) '(definition opaque))))
             (error "not a definition, so there is nothing to run" name))
         (if (no-value-type? env (declaration-type d))
             (error "a type or a proof, so there is nothing to run" name))
@@ -141,7 +142,26 @@
           (list 'lambda (list n)
                 (compile (instantiate (binder-body t) v) (cons (cons (fvar-id v) n) names)))))
        ((let? t) (bind (let-name t) (let-type t) (let-value t) (let-body t) '() names))
+       ((lit? t) (lit-value t))        ; the kernel has them for the standard Nat only
+       ((proj? t) (compile (by-recursor t) names))
        (else (application (term-head t) (term-args t) names))))
+
+    ;; A field of s is what the recursor makes of s with (fun (fields ...) field).
+    (define (by-recursor t)
+      (let* ((s (proj-struct t)) (type (whnf env (type-of-checked env s))) (x (fresh-fvar 'x type))
+             (c (car (inductive-constructors (declaration-data (environment-ref env (proj-of t))))))
+             (level (sort-level (whnf env (type-of-checked env (type-of-checked env t)))))
+             (levels (const-levels (term-head type)))
+             (minor (let open ((c-type (type-of-checked env (apply-term (mk-const c levels) (term-args type)))) (vs '()))
+                      (if (pi? c-type)
+                          (let ((v (fresh-fvar (binder-name c-type) (binder-type c-type))))
+                            (open (instantiate (binder-body c-type) v) (cons v vs)))
+                          (lam-over (reverse vs) (list-ref (reverse vs) (proj-index t)))))))
+        (apply-term (mk-const (inductive-recursor (declaration-data (environment-ref env (proj-of t))))
+                              (cons level levels))
+                    (append (term-args type)
+                            (list (lam-over (list x) (type-of-checked env (mk-proj (proj-of t) (proj-index t) x)))
+                                  minor s)))))
 
     ;; body, which may use the value, and what it is applied to.  The value is computed once.
     ;; If body only has a type because of what the value is, it goes into its place.
@@ -174,7 +194,7 @@
               (apply (cadddr (representation env (constructor-inductive data) name))
                      (compile-all (keep (list-tail args np) (list-tail flags np)) names))))
            ((recursor-info? data) (recursion head data args names))
-           ((eq? (declaration-kind d) 'definition)
+           ((memq (declaration-kind d) '(definition opaque))
             (need! name)
             (apply-values (if (null? flags) name (cons name (compile-all (keep (take args n) flags) names)))
                           (list-tail args n) names))

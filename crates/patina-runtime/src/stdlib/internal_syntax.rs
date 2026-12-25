@@ -69,6 +69,6 @@ pub fn seed_top_level_syntax(env: &Rc<Environment>, heap: &patina_core::SharedHe
 /// The marker must leave the heap borrow before `define`, which reaches into
 /// the environment's own `RefCell`s.
 fn define_core_syntax(env: &Rc<Environment>, heap: &patina_core::SharedHeap, form: CoreForm) {
-    let marker = heap.borrow_mut().core_syntax(form);
+    let marker = heap.borrow().core_syntax(form);
     NamespaceView::of(env).define(heap, form.name(), marker);
 }

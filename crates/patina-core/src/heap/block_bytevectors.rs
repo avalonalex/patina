@@ -40,7 +40,7 @@ const _: () = {
 
 impl Heap {
     /// Allocate a bytevector of `bytes`.
-    pub fn alloc_bytevector(&mut self, bytes: impl AsRef<[u8]>) -> TaggedValue {
+    pub fn alloc_bytevector(&self, bytes: impl AsRef<[u8]>) -> TaggedValue {
         let bytes = bytes.as_ref();
         let units = self.take_units::<u8>(&Bytevector::LAYOUT, bytes.len(), Lane::Pairs);
         // SAFETY: the `bytes.len()` bytes `take_units` took, which no
@@ -50,7 +50,7 @@ impl Heap {
     }
 
     /// Allocate a bytevector of `len` bytes, each `fill`.
-    pub fn alloc_bytevector_fill(&mut self, len: usize, fill: u8) -> TaggedValue {
+    pub fn alloc_bytevector_fill(&self, len: usize, fill: u8) -> TaggedValue {
         let units = self.take_units::<u8>(&Bytevector::LAYOUT, len, Lane::Pairs);
         // SAFETY: the `len` bytes `take_units` took.
         unsafe { units.write_bytes(fill, len) };
@@ -65,11 +65,7 @@ impl Heap {
     ///
     /// Where the range passes the end of `source`.
     #[track_caller]
-    pub fn bytevector_copy(
-        &mut self,
-        source: TaggedValue,
-        range: Range<usize>,
-    ) -> Option<TaggedValue> {
+    pub fn bytevector_copy(&self, source: TaggedValue, range: Range<usize>) -> Option<TaggedValue> {
         let extent = self.bytevector_extent(source)?;
         let units = self.take_units::<u8>(&Bytevector::LAYOUT, range.len(), Lane::Pairs);
         // SAFETY: `take_units`', of as many bytes as the run has.
@@ -80,7 +76,7 @@ impl Heap {
     /// Allocate a bytevector of the bytes of `sources`, one's after
     /// another's: `bytevector-append`, each read from its place and written
     /// once. `None` where one of them is no bytevector.
-    pub fn bytevector_append(&mut self, sources: &[TaggedValue]) -> Option<TaggedValue> {
+    pub fn bytevector_append(&self, sources: &[TaggedValue]) -> Option<TaggedValue> {
         // A sum past `usize` saturates, and `take_units` refuses it.
         let mut len = 0usize;
         for &source in sources {
@@ -92,7 +88,7 @@ impl Heap {
             let run = self.bytevector_units(source)?;
             // SAFETY: `take_units`', of as many bytes as the sources have
             // together, whose lengths nothing changes under this
-            // `&mut self`; `at` counts the sources' before this one.
+            // `&self`; `at` counts the sources' before this one.
             unsafe { write_run(units, at, run) };
             at += run.len();
         }
@@ -102,8 +98,7 @@ impl Heap {
     /// The word of the bytevector whose bytes are at `units`, `take_units`'
     /// answer.
     #[inline(always)]
-    fn bytevector_made(&mut self, units: *mut u8) -> TaggedValue {
-        self.block_objects_since_gc += 1;
+    fn bytevector_made(&self, units: *mut u8) -> TaggedValue {
         let object = self.object_word(start_of(units));
         #[cfg(feature = "gc-census")]
         {
@@ -211,7 +206,7 @@ impl Heap {
     /// Returns true if successful, false if not a bytevector.
     /// Panics if index is out of bounds (caller should validate).
     #[track_caller]
-    pub fn bytevector_u8_set(&mut self, tv: TaggedValue, index: usize, byte: u8) -> bool {
+    pub fn bytevector_u8_set(&self, tv: TaggedValue, index: usize, byte: u8) -> bool {
         let Some(extent) = self.bytevector_extent(tv) else {
             return false;
         };
@@ -226,7 +221,7 @@ impl Heap {
     /// Returns true if successful, false if not a bytevector. Panics past
     /// the end, with nothing written.
     #[track_caller]
-    pub fn bytevector_copy_into(&mut self, tv: TaggedValue, at: usize, src: &[u8]) -> bool {
+    pub fn bytevector_copy_into(&self, tv: TaggedValue, at: usize, src: &[u8]) -> bool {
         let Some(extent) = self.bytevector_extent(tv) else {
             return false;
         };
@@ -244,7 +239,7 @@ impl Heap {
     /// written.
     #[track_caller]
     pub fn bytevector_copy_from(
-        &mut self,
+        &self,
         to: TaggedValue,
         at: usize,
         from: TaggedValue,
@@ -289,7 +284,7 @@ mod tests {
     /// granule; its padding is 0; and it is large over 8 KiB alone.
     #[test]
     fn a_bytevector_of_every_length_holds_its_bytes_after_its_header() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in LENGTHS {
             let object = heap.alloc_bytevector(bytes(0..len));
             assert!(object.is_object() && heap.is_bytevector(object));
@@ -314,7 +309,7 @@ mod tests {
     /// Each constructor makes the same bytevector, charged its bytes.
     #[test]
     fn the_constructors_agree_and_charge_the_bytevector_s_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in LENGTHS {
             let before = heap.bytes_allocated();
             let filled = heap.alloc_bytevector_fill(len, 7);
@@ -335,7 +330,7 @@ mod tests {
     /// keep theirs. Neither is made of another kind's object.
     #[test]
     fn a_copy_and_a_concatenation_hold_their_sources_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in LENGTHS {
             let whole = heap.alloc_bytevector(bytes(0..len));
             for range in [0..len, len / 3..len, 0..len / 2, len..len] {
@@ -360,7 +355,7 @@ mod tests {
     #[test]
     fn a_store_changes_its_bytes_alone() {
         for len in [100, if cfg!(miri) { 101 } else { 9_000 }] {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             let object = heap.alloc_bytevector_fill(len, 0xFF);
             let next = heap.alloc_bytevector(bytes(0..len));
             assert!(heap.bytevector_u8_set(object, len - 1, 1));
@@ -386,7 +381,7 @@ mod tests {
     /// and of what is left after it.
     #[test]
     fn bytevectors_compare_by_their_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in [0, 1, 15, 16, 17, 40] {
             let one = heap.alloc_bytevector_fill(len, 5);
             let longer = heap.alloc_bytevector_fill(len + 1, 5);
@@ -443,7 +438,7 @@ mod tests {
     /// the blocks or not.
     #[test]
     fn an_accessor_answers_a_word_of_another_kind() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let others = [
             TaggedValue::fixnum(1),
             heap.alloc_str("ab"),
@@ -467,7 +462,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "not a word of the data")]
     fn a_bytevector_word_outside_the_reservation_is_refused_in_every_build() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let object = heap.alloc_bytevector([1]);
         let tag = object.to_word().raw() & 0b1111;
         let below = heap.regions().data_base().get() as u64 - 64;
@@ -485,7 +480,7 @@ mod tests {
         ignore = "the poison is a check build's"
     )]
     fn a_read_refuses_gc_poison() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let object = heap.alloc_bytevector([1, 2, 3]);
         heap.regions().slot(address(object)).store(GC_POISON);
         let message = refusal(|| assert_eq!(heap.bytevector_len(object), None));
@@ -508,7 +503,7 @@ mod tests {
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &kept);
         assert_eq!(heap.stats().gc_live_objects, before.0 + LENGTHS.len());
-        assert_eq!(heap.stats().gc_last_swept, LENGTHS.len());
+        assert_eq!(heap.gc_last_swept(), LENGTHS.len());
         let live: usize = LENGTHS.iter().map(|&len| bytevector_bytes(len)).sum();
         assert_eq!(heap.live_bytes(), before.1 + live);
         for (&object, len) in kept.iter().zip(LENGTHS) {

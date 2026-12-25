@@ -38,7 +38,7 @@ fn every_slot_kind_stores_through_the_funnel() {
     let instance = Instance::default();
     let cell = heap.borrow_mut().alloc_mutable_cell(TaggedValue::FALSE);
     let closure = {
-        let mut heap = heap.borrow_mut();
+        let heap = heap.borrow_mut();
         let code = heap.alloc_vm_code(
             Box::new(()),
             Box::new([]),
@@ -69,10 +69,7 @@ fn every_slot_kind_stores_through_the_funnel() {
         let record_type = cx.alloc_record_type("point", &["x", "y"]);
         let y = cx.intern_symbol("y");
         assert_eq!(cx.record_type_field_index(record_type, y), Some(1));
-        assert_eq!(
-            cx.record_type_spelling(record_type).as_deref(),
-            Some("point")
-        );
+        assert_eq!(cx.record_type_spelling(record_type), Some("point"));
         let record = cx.alloc_record(record_type, &[Value::fixnum(0), Value::fixnum(0)]);
         assert_eq!(cx.record_type_of(record), Some(record_type));
         cx.store(RecordField(record, 1), Value::fixnum(4));
@@ -109,7 +106,7 @@ fn every_slot_kind_stores_through_the_funnel() {
 #[test]
 fn the_heap_stores_through_the_funnel() {
     let heap = new_shared_heap();
-    let mut h = heap.borrow_mut();
+    let h = heap.borrow_mut();
     let vector = h.alloc_vector(vec![TaggedValue::FALSE; 2]);
     let promise = h.alloc_promise(PromiseState::Delayed(TaggedValue::FALSE));
     let param = h.alloc_parameter(TaggedValue::fixnum(0), None);
@@ -146,7 +143,7 @@ fn the_heap_stores_through_the_funnel() {
 #[test]
 fn the_heap_tries_a_store_into_a_slot_that_may_not_exist() {
     let heap = new_shared_heap();
-    let mut h = heap.borrow_mut();
+    let h = heap.borrow_mut();
     let vector = h.alloc_vector(vec![TaggedValue::FALSE; 2]);
     let cell = h.alloc_mutable_cell(TaggedValue::FALSE);
     // SAFETY: each word was allocated above, on this heap, which nothing
@@ -182,12 +179,10 @@ fn a_store_past_a_vectors_end_panics() {
     });
 }
 
-/// The deprecated slice (5d.2, #1056) holds the elements the view reads, of
-/// an empty vector, a short one and a large one, and the heap is free again
-/// once it is dropped.
+/// The view reads the elements a vector was made with (5d.2, #1056), of an
+/// empty vector, a short one and a large one.
 #[test]
-#[expect(deprecated, reason = "the deprecated method is what this tests")]
-fn the_deprecated_slice_reads_as_the_view_does() {
+fn a_vectors_view_reads_what_it_was_made_with() {
     let heap = new_shared_heap();
     let instance = Instance::default();
     let mut driver = GcDriver::acquire(&heap).unwrap();
@@ -195,7 +190,6 @@ fn the_deprecated_slice_reads_as_the_view_does() {
         for len in [0, 3, 2_000] {
             let made: Vec<_> = (0..len).map(Value::fixnum).collect();
             let vector = cx.alloc_vector_from(&made);
-            assert_eq!(&*cx.vector_slice(vector), &made[..]);
             assert_eq!(cx.vector_elements(vector).to_vec(), made);
             let again = cx.alloc_vector(made);
             assert_eq!(cx.vector_len(again), len as usize);
@@ -203,11 +197,10 @@ fn the_deprecated_slice_reads_as_the_view_does() {
     });
 }
 
-/// As a vector's, a string's characters (5d.3, #1056): the deprecated slice,
-/// and the constructors that take an owned buffer and those that do not.
+/// As a vector's, a string's characters (5d.3, #1056), through the
+/// constructors that take an owned buffer and those that do not.
 #[test]
-#[expect(deprecated, reason = "the deprecated method is what this tests")]
-fn the_deprecated_slice_of_characters_reads_as_the_view_does() {
+fn a_strings_view_reads_what_it_was_made_with() {
     let heap = new_shared_heap();
     let instance = Instance::default();
     let mut driver = GcDriver::acquire(&heap).unwrap();
@@ -215,14 +208,12 @@ fn the_deprecated_slice_of_characters_reads_as_the_view_does() {
         for len in [0, 3, 3_000] {
             let made: Vec<char> = ['a', 'λ', '𝔘'].into_iter().cycle().take(len).collect();
             let string = cx.alloc_string_chars_from(&made);
-            assert_eq!(&*cx.get_string_chars(string), &made[..]);
             let chars = cx.string_chars(string);
             assert_eq!((chars.len(), chars.is_empty()), (len, len == 0));
             assert_eq!(chars.to_vec(), made);
             assert!(chars.iter().eq(made.iter().copied()));
             assert_eq!(chars.get(1), made.get(1).copied());
             let text = chars.to_utf8();
-            drop(chars);
             let again = [cx.alloc_str(&text), cx.alloc_string(text)];
             for other in again.into_iter().chain([cx.alloc_string_chars(made)]) {
                 assert!(cx.string_chars(other).view() == cx.string_chars(string).view());
@@ -296,7 +287,7 @@ fn reads_that_handed_out_heap_references_answer_owned_or_borrowed() {
             Some(num_bigint::BigInt::from(1u64 << 62) * 4)
         );
         let sym = cx.intern_symbol("hello");
-        assert_eq!(cx.get_symbol_name(sym).as_deref(), Some("hello"));
+        assert_eq!(cx.get_symbol_name(sym), Some("hello"));
         let values = cx.alloc_values(vec![Value::fixnum(1), Value::TRUE]);
         assert_eq!(
             cx.values_elements(values).map(|vs| vs.to_vec()),
@@ -343,14 +334,14 @@ fn syntax_identifiers_map_through_the_context() {
             cx.map_syntax_identifiers(list, |cx, _id, name, _scopes| Some(cx.intern_symbol(&name)));
         assert_ne!(mapped, list, "a list holding an identifier is copied");
         let first = cx.car(mapped);
-        assert_eq!(cx.get_symbol_name(first).as_deref(), Some("x"));
+        assert_eq!(cx.get_symbol_name(first), Some("x"));
         assert_eq!(cx.car(list), x, "the original is unchanged");
     });
 }
 
 /// A frame write through a shared context takes no borrow and allocates
-/// nothing (#834), which is why it needs no `&mut`; a namespace's write
-/// borrows the heap mutably, and is refused there rather than taken.
+/// nothing (#834); a namespace's write borrows the heap and may allocate,
+/// and is refused there rather than taken.
 #[test]
 #[should_panic(expected = "a frame's own binding")]
 fn a_frame_write_through_a_shared_context_refuses_a_namespace() {
@@ -383,7 +374,7 @@ fn a_rescoping_walk_edits_each_distinct_set_once() {
         let other = cx.alloc_identifier("c".into(), ScopeSet::singleton(ScopeId(44)));
         let written = cx.alloc_source_identifier("w".into());
         let list = cx.list_from_iter([first, second, other, written]);
-        let held = cx.heap.borrow().scope_sets.len();
+        let held = cx.heap.borrow().scope_sets.with(|table| table.len());
         let edits = std::cell::Cell::new(0);
         let flipped = cx.rescope_identifiers(
             list,
@@ -403,7 +394,10 @@ fn a_rescoping_walk_edits_each_distinct_set_once() {
             set.flip_scope(ScopeId(43))
         );
         assert_eq!(cx.get_identifier_data(first).unwrap().1, set);
-        assert_eq!(cx.heap.borrow().scope_sets.len(), held + 2);
+        assert_eq!(
+            cx.heap.borrow().scope_sets.with(|table| table.len()),
+            held + 2
+        );
     });
 }
 
@@ -420,7 +414,7 @@ fn a_scope_addition_interns_each_set_once_across_calls() {
         let second = cx.alloc_identifier("b".into(), set.clone());
         let bare = cx.alloc_identifier("c".into(), ScopeSet::new());
         let written = cx.alloc_source_identifier("w".into());
-        let held = cx.heap.borrow().scope_sets.len();
+        let held = cx.heap.borrow().scope_sets.with(|table| table.len());
         let mut addition = cx.scope_addition(scope);
         let copies: Vec<_> = [first, second, bare, written]
             .into_iter()
@@ -448,7 +442,10 @@ fn a_scope_addition_interns_each_set_once_across_calls() {
             "a copy is no written name"
         );
         assert_eq!(cx.get_identifier_data(first).unwrap().1, set);
-        assert_eq!(cx.heap.borrow().scope_sets.len(), held + 2);
+        assert_eq!(
+            cx.heap.borrow().scope_sets.with(|table| table.len()),
+            held + 2
+        );
     });
 }
 
@@ -572,7 +569,7 @@ fn a_relinked_identifiers_spelling_stays_uninterned() {
             "secret.7-3"
         );
         assert_eq!(
-            &*cx.get_symbol_or_identifier_name(copy).unwrap(),
+            cx.get_symbol_or_identifier_name(copy).unwrap(),
             "secret.7-3"
         );
         assert_eq!(cx.format_brief(first), "secret.7-3");
@@ -587,5 +584,39 @@ fn a_relinked_identifiers_spelling_stays_uninterned() {
         assert_eq!(cx.identifier_datum(copy), Some(datum));
         assert!(cx.values_eqv(datum, first) && cx.values_eqv(second, datum));
         assert_eq!(cx.heap.borrow().stats().symbols, symbols + 2);
+    });
+}
+
+/// What a read borrows from a context stands beside a store and an
+/// allocation (5e.2, #1057): a view reads what was stored since, a name lent
+/// before a run of allocations is the name still, and a namespace's write
+/// takes the same shared borrow.
+#[test]
+fn a_borrow_of_the_context_stands_beside_a_store_and_an_allocation() {
+    with_cx(|cx| {
+        let cx: &Cx<'_> = cx;
+        let symbol = cx.intern_symbol("lent");
+        let name = cx.get_symbol_name(symbol).expect("a symbol");
+        let vector = cx.alloc_vector_fill(3, Value::FALSE);
+        let elements = cx.vector_elements(vector);
+        let string = cx.alloc_str("abc");
+        let chars = cx.string_chars(string);
+        let several = cx.alloc_values(vec![vector, string]);
+        let values = cx.values_elements(several).expect("several values");
+
+        let made = cx.list_from_iter((0..1_000).map(Value::fixnum));
+        cx.vector_set(vector, 0, made);
+        cx.fill_range(vector, 1, 2, Value::TRUE);
+        cx.string_fill(string, 'λ', 1..3);
+        cx.string_copy_from(string, 0, string, 1..2);
+        let namespace = cx.new_namespace();
+        cx.define(crate::NamespaceView::of(&namespace), "lent", made);
+
+        assert_eq!(elements.to_vec(), [made, Value::TRUE, Value::TRUE]);
+        assert_eq!(chars.to_utf8(), "λλλ");
+        assert_eq!(values.to_vec(), [vector, string]);
+        assert_eq!(name, "lent");
+        let defined = cx.lookup(&namespace, "lent");
+        assert_eq!(defined, Some(made));
     });
 }

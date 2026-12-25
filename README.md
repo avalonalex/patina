@@ -121,7 +121,7 @@ The architecture is designed to support future exploration:
   [#1054](https://github.com/avalonalex/patina/issues/1054)).
 - **Garbage collection is stop-the-world.** A non-moving mark-and-sweep
   collector runs on both backends, after `max(8 MiB, 2 × live)` bytes of
-  allocation, or once `min(128, ulimit -n / 4)` file ports opened since the
+  allocation, half as many again while the program only grows, or once `min(128, ulimit -n / 4)` file ports opened since the
   last collection are still open; an open, `load` and the library
   loader, where a library loads outside a form, collect and try again when
   they run out of descriptors (an `include` form, read as it expands, does
@@ -149,8 +149,8 @@ The architecture is designed to support future exploration:
   `stack-limit`, the VM's stack cap in bytes (0 on the tree-walker, #907),
   and `committed-stack-bytes`, the bytes of its stack the VM holds
   committed, which `committed-bytes` does not count (0 on the tree-walker,
-  #909), beside its arena counts
-  (`docs/GC_DESIGN.md` §6), and the pauses, the MMU at 10 ms, how much was
+  #909), beside the counts of collections and of the objects the last one
+  found live (`docs/GC_DESIGN.md` §6), and the pauses, the MMU at 10 ms, how much was
   allocated where collection was deferred, and the process's resident size
   and CPU time (§6.2). The key set is diagnostic: a key may be added,
   renamed or removed between releases. `PATINA_GC_LOG=<path>` writes a CSV line per
@@ -586,7 +586,8 @@ a kernel checks every theorem, and nothing else has to be right.
 ```
 
 [Its manual](docs/PROOF_LIBRARY.md) is also a course on how Lean 4 works, with
-exercises. No knowledge of Lean or of type theory is needed for it.
+exercises. No knowledge of Lean or of type theory is needed for it. The kernel can
+also check theorems that Lean itself has proved and written to a file.
 
 A limited Snow workflow is available for an explicitly selected set of source archives:
 

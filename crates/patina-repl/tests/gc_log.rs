@@ -98,6 +98,7 @@ fn the_log_has_a_line_per_collection_whose_phases_make_its_pause() {
                 .sum();
             let pause = number("pause_us");
             assert!(phases <= pause && pause <= phases + 5, "{line}");
+            assert!(number("live_objects") > 0, "{line}");
             reasons.push(fields[column("reason")].to_owned());
         }
         // The trigger brought the churn's collections, and `(gc)` the last.

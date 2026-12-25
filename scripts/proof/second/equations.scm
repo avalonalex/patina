@@ -16,10 +16,8 @@
 ;;; types; and what do they compute to.
 ;;;
 ;;; It prints ((how many, how many of them equal, how many answers were left out because a kernel
-;;; gave up) (declaration ...) theorem ...).  The theorems are equations that the second kernel
-;;; believes and the first does not.  That is right if all they need is that a cast which waits
-;;; for its proof is the function that ignores it, and compare_kernels.py finds out.  They hold
-;;; after GOOD and the declarations.
+;;; gave up) (declaration ...) (answer theorem) ...).  The theorems say of every tenth equation that
+;;; it holds, after GOOD and the declarations, and compare_kernels.py asks a third checker.
 
 (import (scheme base) (scheme cxr) (scheme read) (scheme file) (scheme write)
         (scheme process-context)
@@ -55,6 +53,11 @@
     (def snd () (-> Nat Nat Nat) (fun ((x Nat) (y Nat)) y))
     (theorem both.swap () (forall ((p Prop) (q Prop)) (-> p q (And q p)))
       (fun ((p Prop) (q Prop) (a p) (b q)) (And.intro q p b a)))
+    ;; records: with a parameter, with a proof in it, with a field whose type speaks of another,
+    ;; and one that has proofs, and things of which there is only one, in it
+    (inductive duo () 2 (-> Type Type Type) (duo.mk (forall ((A Type) (B Type)) (-> A B (duo A B)))))
+    (inductive sub () 1 (-> (-> Nat Prop) Type) (sub.mk (forall ((P (-> Nat Prop)) (i Nat)) (-> (P i) (sub P)))))
+    (inductive dep () 1 (-> (-> Nat Type) Type) (dep.mk (forall ((Q (-> Nat Type)) (i Nat)) (-> (Q i) (dep Q)))))
     (axiom at-level (u) Nat) (axiom type-at-level (u) Type) (axiom prop-at-level (u v) Prop)
     (inductive tag (u) 0 Type (tag.mk (-> Nat (@ tag u))))
     ;; numbers up to a relation that never holds
@@ -76,6 +79,10 @@
     (w (-> p Nat)) (W (-> (And p q) Nat))
     (P (-> Nat Prop)) (pn (P n)) (z (forall ((i Nat)) (-> (P i) Nat)))
     (Q (-> Nat Type)) (qn (Q n)) (R (forall ((i Nat)) (-> (Q i) A)))
+    ;; records, and functions of them
+    (uu unit) (uf (-> Nat unit)) (vv proved) (pt point) (pf (-> Nat point)) (dd (duo Nat unit)) (sb (sub P)) (dp (dep Q))
+    (U0 (-> unit Nat)) (U1 (-> (-> Nat unit) Nat)) (U2 (-> proved Nat)) (U3 (-> point Nat)) (U4 (-> (duo Nat unit) Nat))
+    (U5 (-> (sub P) Nat)) (U6 (-> (dep Q) Nat)) (U7 (-> (duo unit proved) Nat))
     ;; equations, for casts, and functions that take one
     (e ((@ Eq 1) Nat n m)) (e2 ,n=n) (he ((@ HEq 1) Nat n Nat n))
     (G (-> (-> ,n=n Nat) Nat)) (G0 (-> (-> ,z=z Nat) Nat))))
@@ -144,9 +151,21 @@
      `((@ Nat.rec ,level) ,(always 'Nat type) ,t (fun ((,v Nat) (,u ,type)) ,u) ,(pick '(0 1 2)))
      `((@ bool.rec ,level) ,(always 'bool type) ,t ,t ,(pick '(ff tt)))
      (cond ((eq? type 'Nat)
-            (one-of `(fst ,t ,(car (equation 'Nat 0 scope))) `(Nat.add ,t 0)
+            (one-of `(proj point 0 (point.at ,t n)) `(proj point 1 (point.at m ,t)) `(proj duo 1 (duo.mk unit Nat uu ,t))
+                    `(proj sub 0 (sub.mk (fun ((,v Nat)) True) ,t True.intro)) `(proj dep 0 (dep.mk (fun ((,v Nat)) Nat) ,t m))
+                    `(proj dep 1 (dep.mk (fun ((,v Nat)) Nat) m ,t))
+                    `((@ point.rec 1) ,(always 'point 'Nat) (fun ((,v Nat) (,u Nat)) ,t) pt)
+                    `(fst ,t ,(car (equation 'Nat 0 scope))) `(Nat.add ,t 0)
                     `(Z.lift (fun ((,v Nat)) ,v) (Z.mk ,t))))
            ((equal? type '(-> Nat Nat)) `(fun ((,v Nat)) (,t ,v)))
+           ;; a record is the record of its fields
+           ((eq? type 'point)
+            (one-of `(point.at (proj point 0 ,t) (proj point 1 ,t)) `(let ((,v point ,t)) (point.at (proj point 0 ,v) (up ,v)))
+                    `(point.at (across ,t) (up ,t))
+                    `((@ point.rec 1) ,(always 'point 'point) point.at ,t)))
+           ((equal? type '(duo Nat unit)) `(duo.mk Nat unit (proj duo 0 ,t) ,(pick `(uu unit.mk (proj duo 1 ,t)))))
+           ((equal? type '(sub P)) `(sub.mk P (proj sub 0 ,t) (proj sub 1 ,t)))
+           ((equal? type '(dep Q)) `(dep.mk Q (proj dep 0 ,t) (proj dep 1 ,t)))
            (else t)))))
 
 (define (fresh-equation type depth scope)
@@ -186,11 +205,25 @@
               `((@ Nat.rec 1) ,(always 'Nat 'Nat) ,a ,b ,k))
        (build ((a (sub 'Nat)) (b (sub 'Nat)) (k (sub 'bool)))
               `((@ bool.rec 1) ,(always 'bool 'Nat) ,a ,b ,k))
-       ;; It computes on a pair that is written as one, and not on other proofs of the same.
-       ;; So two proofs are not in every place as good as each other.
-       (build ((a (sub 'Nat)) (h (if (eq? kind 'same) (twice (car (sub '(And p q)))) (sub '(And p q)))))
+       (build ((a (sub 'Nat)) (h (sub '(And p q))))
               `((@ And.rec 1) p q ,(always '(And p q) 'Nat) (fun ((,v p) (,u q)) ,a) ,h))
        (build ((a (sub 'Nat))) (cast 1 'Nat a 'm 'e))
+       ;; records, and what has only one value
+       (build ((a (sub 'point))) `(proj point 0 ,a))
+       (build ((a (sub 'point))) `(proj point 1 ,a))
+       (build ((a (sub 'point)) (b (under `((,v Nat) (,u Nat)) 'Nat)))
+              `((@ point.rec 1) ,(always 'point 'Nat) (fun ((,v Nat) (,u Nat)) ,b) ,a))
+       (build ((a (sub '(duo Nat unit)))) `(proj duo 0 ,a))
+       (build ((a (sub '(sub P)))) `(proj sub 0 ,a))
+       (build ((a (sub '(dep Q)))) `(proj dep 0 ,a))
+       (build ((a (sub 'unit))) `(U0 ,a))
+       (build ((a (sub '(-> Nat unit)))) `(U1 ,a))
+       (build ((a (sub 'proved))) `(U2 ,a))
+       (build ((a (sub 'point))) `(U3 ,a))
+       (build ((a (sub '(duo Nat unit)))) `(U4 ,a))
+       (build ((a (sub '(sub P)))) `(U5 ,a))
+       (build ((a (sub '(dep Q)))) `(U6 ,a))
+       (build ((a (sub '(duo unit proved)))) `(U7 ,a))
        ;; quotients
        (build ((a (sub '(-> Nat Nat))) (b (sub 'Z))) `(Z.lift ,a ,b))
        (build ((a (sub 'Z))) `(H ,a))
@@ -264,7 +297,28 @@
   (cond
    ((and (pair? variables) (not (proof-of? type)) (or leaf? (percent? 30))) (apply any-of variables))
    ((eq? type 'Nat)
-    (if leaf? (any-of 'Nat.zero 'n 'm 1 '(@ at-level 0) '(@ at-level 1)) (number)))
+    (cond ((not leaf?) (number))        ; a number can be written in one piece and in others
+          ((percent? 70) (any-of 'Nat.zero 'n 'm 1 '(lit 2) '(@ at-level 0) '(@ at-level 1)))
+          ((percent? 50) (proofs 2 '(lit 2) '(Nat.succ (lit 1)) '(Nat.succ 1)))
+          (else (proofs 'Nat.zero '(lit 0)))))
+   ((eq? type 'point)
+    (if leaf?
+        (twice 'pt)
+        (one-of (build ((a (sub 'Nat)) (b (sub 'Nat))) `(point.at ,a ,b))
+                (build ((a (sub 'Nat))) `(pf ,a)))))
+   ((equal? type '(duo Nat unit))
+    (if leaf? (twice 'dd) (build ((a (sub 'Nat)) (b (sub 'unit))) `(duo.mk Nat unit ,a ,b))))
+   ((equal? type '(sub P))
+    (if leaf?
+        (twice 'sb)
+        (build ((a (one-of (proofs '(sub.mk P n pn) '(sub.mk P n ((fun ((u (P n))) u) pn))) (sub '(sub P))))) a)))
+   ((equal? type '(dep Q)) (twice (pick '(dp (dep.mk Q n qn)))))
+   ((eq? type 'unit) (proofs 'uu 'unit.mk '(uf n) '(uf m) '(proj duo 1 dd) '(proj duo 0 (duo.mk unit Nat uu n))))
+   ((equal? type '(-> Nat unit)) (proofs 'uf '(fun ((i Nat)) unit.mk) '(fun ((i Nat)) uu) '(fun ((i Nat)) (uf (Nat.succ i)))))
+   ((eq? type 'proved) (proofs 'vv '(proved.mk True.intro uu uf) '(proved.mk (proj proved 0 vv) unit.mk uf)))
+   ((equal? type '(duo unit proved))
+    (proofs '(duo.mk unit proved uu vv) '(duo.mk unit proved (uf n) (proved.mk True.intro uu uf))
+            '((fun ((x (duo unit proved))) (duo.mk unit proved (proj duo 0 x) vv)) (duo.mk unit proved unit.mk vv))))
    ((eq? type 'bool)
     (if leaf?
         (any-of 'tt 'ff 'c)
@@ -299,13 +353,13 @@
         (any-of 'Nat 'bool 'A 'ord '(@ type-at-level 0) '(@ type-at-level 1) '(@ tag 0) '(@ tag 1))
         (type-of-data)))
    ((eq? type 'p)
-    (proofs 'h1 'h2 '(And.left p q hpq) '(And.left p q (both.swap q p k1 h1))
+    (proofs 'h1 'h2 '(proj And 0 hpq) '(proj And 1 (both.swap p q h2 k2)) '(And.left p q hpq) '(And.left p q (both.swap q p k1 h1))
             '(And.right q p (both.swap p q h2 k2))))
    ((eq? type 'q) (proofs 'k1 'k2 '(And.right p q (both.swap q p k2 h1))))
    ((equal? type '(And p q))
-    (proofs 'hpq '(both.swap q p k1 h1) '(And.intro p q h2 k2) '(And.intro p q h1 k2)
+    (proofs 'hpq '(And.intro p q (proj And 0 hpq) k1) '(both.swap q p k1 h1) '(And.intro p q h2 k2) '(And.intro p q h1 k2)
             '(And.intro p q (And.left p q hpq) k1) '(and-swap q p (both.swap p q h1 k1))))
-   ((equal? type '(P n)) (proofs 'pn '((fun ((u (P n))) u) pn)))
+   ((equal? type '(P n)) (proofs 'pn '(proj sub 1 (sub.mk P n pn)) '((fun ((u (P n))) u) pn)))
    ((equal? type n=n) (proofs 'e2 '((@ Eq.refl 1) Nat n) '((@ Eq.symm 1) Nat n n e2)))
    ((equal? type `(-> ,n=n Nat)) (waiting-at-n))
    ((equal? type `(-> ,z=z Nat)) (waiting-at-0))
@@ -314,7 +368,8 @@
 
 (define types
   `(Nat Nat Nat Nat bool (-> Nat Nat) (-> Nat Nat Nat) A Z ord (-> Nat ord) Prop Prop Type Type
-    (-> p Nat) (And p q) (-> ,n=n Nat) (-> ,z=z Nat)))
+    (-> p Nat) (And p q) (-> ,n=n Nat) (-> ,z=z Nat)
+    point point (duo Nat unit) (sub P) (dep Q) unit (-> Nat unit) proved (duo unit proved)))
 
 ;;;; What a kernel says to an equation
 
@@ -379,10 +434,10 @@
                (and (same-answer? (car x) (car y)) (loop (cdr x) (cdr y))))))))
 
 (define equal-ones 0)
-(define only-second '())
+(define samples '())
 (define (theorem type a b)
-  (let ((level (if (eq? type 'Type) 2 1)))
-    `(theorem ,(new-name 'only-second) () (forall ,context ((@ Eq ,level) ,type ,a ,b))
+  (let ((level (cond ((memq type '(Type Prop)) (if (eq? type 'Type) 2 1)) ((proof-of? type) 0) (else 1))))
+    `(theorem ,(new-name 'sample) () (forall ,context ((@ Eq ,level) ,type ,a ,b))
        (fun ,context ((@ Eq.refl ,level) ,type ,a)))))
 (define silent 0)                       ; a kernel gave up, so there is nothing to compare
 (define (complain what a b first second)
@@ -390,17 +445,16 @@
             (list what kind a b (cons 'first first) (cons 'second second)))
   (exit 1))
 (define (compare type a b)
-  (let* ((first (ask-first a b)) (second (ask-second a b))
-         (only-second? (equal? (map cadr (list (car first) (cadr first) (car second) (cadr second)))
-                               '(#f #f #t #t))))
+  (let ((first (ask-first a b)) (second (ask-second a b)))
     (for-each
      (lambda (x y)
        (cond ((or (eq? (cadr x) 'gave-up) (eq? (cadr y) 'gave-up)) (set! silent (+ silent 1)))
              ((not (same-answer? x y)) (complain 'DIFFERENT a b x y))
              ((and (pair? (cadr x)) (eq? (caadr x) 'error)) (complain 'NOT-A-TERM a b x y))
              ((and (eq? kind 'same) (eq? (cadr x) #f)) (complain 'NOT-EQUAL a b x y))))
-     (if only-second? (cddr first) first) (if only-second? (cddr second) second))
-    (if only-second? (set! only-second (cons (theorem type a b) only-second)))
+     first second)
+    (if (and (= 0 (random 10)) (boolean? (cadar first)))
+        (set! samples (cons (list (cadar first) (theorem type a b)) samples)))
     (if (eq? (cadar first) #t) (set! equal-ones (+ equal-ones 1)))
     (if (not (or (memq 'gave-up (car first)) (memq 'gave-up (cadr first))
                  (eq? (cadar first) (cadadr first))))
@@ -412,5 +466,5 @@
     (if (eq? kind 'free)
         (compare type (car one) (car (equation type depth context)))
         (compare type (car one) (cdr one)))))
-(write `((,count ,equal-ones ,silent) ,more ,@only-second))
+(write `((,count ,equal-ones ,silent) ,more ,@samples))
 (newline)

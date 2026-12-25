@@ -211,14 +211,14 @@ impl<'gc> Expander<'gc> {
     /// Check if a value is a macro definition form's head
     fn is_macro_definition_tagged(&self, cx: &Cx<'gc>, tv: Value<'gc>) -> bool {
         matches!(
-            cx.get_symbol_or_identifier_name(tv).as_deref(),
+            cx.get_symbol_or_identifier_name(tv),
             Some("syntax-rules" | "define-syntax" | "let-syntax" | "letrec-syntax")
         )
     }
 
     /// Check if a value is a quote form's head
     fn is_quote_form_tagged(&self, cx: &Cx<'gc>, tv: Value<'gc>) -> bool {
-        cx.get_symbol_or_identifier_name(tv).as_deref() == Some("quote")
+        cx.get_symbol_or_identifier_name(tv) == Some("quote")
     }
 }
 

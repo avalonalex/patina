@@ -538,15 +538,19 @@ const PRIVATE_HELPER: &str = "(define-library (t m)
 ";
 
 /// The interned symbols after `forms` (top-level forms, `n` times), on each
-/// backend.
+/// backend, with nothing collected. The intern table is weak (5c.6, #1055),
+/// so once collections run, the count has the dead names in it that the last
+/// one came too early to drop: 76 or 79 by where it fell, at the intervals
+/// stress counts in polls (5e.4, #1057). Without one the count is of every
+/// name made.
 fn symbols_after(prelude: &str, form: &str, n: usize) -> [String; 2] {
     let program = format!(
         "{prelude}{}(cdr (assq 'symbols (gc-stats)))",
         format!("{form}\n").repeat(n)
     );
     [
-        common::eval_program_vm(&program),
-        common::eval_program_tree_walker(&program),
+        common::eval_program_vm_gc_off(&program),
+        common::eval_program_tree_walker_gc_off(&program),
     ]
 }
 

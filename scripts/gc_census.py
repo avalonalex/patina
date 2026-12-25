@@ -5,7 +5,7 @@ It builds the release binary with `patina-core`'s `gc-census` feature into
 its own target directory (target/gc-census, so the main build is left
 alone) and runs each workload of crates/patina-tests/bench_programs/gc/
 gbs.json, on each backend it lists (#777), once under the default trigger
-and once under each nursery size of PATINA_GC_STRESS (16 K to 4 M
+and once under each nursery size of PATINA_GC_CENSUS_NURSERY (16 K to 4 M
 allocations), with the census on (crates/patina-core/src/census.rs) and
 #648's PATINA_GC_LOG beside it. From the summaries and logs it computes,
 for each backend apart:
@@ -438,7 +438,7 @@ def run_one(binary, workload, backend, config, prepared, out, timeout, budget):
     env.update(PATINA_ISOLATED_LIBRARIES='1', PATINA_GC_CENSUS='1', PATINA_GC_CENSUS_OUT=f'{stem}.txt',
                PATINA_GC_CENSUS_LOG=f'{stem}.csv', PATINA_GC_LOG=f'{stem}.gc.csv')
     if CONFIGS[config]:
-        env['PATINA_GC_STRESS'] = str(CONFIGS[config])
+        env['PATINA_GC_CENSUS_NURSERY'] = str(CONFIGS[config])
     with open(stdin or os.devnull) as input_file:
         process = subprocess.Popen(gc_bench.interpreter_command(binary, backend, program, args,
                                                                 gc_bench.library_flags(workload)),

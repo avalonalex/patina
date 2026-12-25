@@ -219,6 +219,23 @@ impl Carrier {
         self.stack_committed.get()
     }
 
+    /// Count a poll, before it reads the poll word: whether it is the one
+    /// `PATINA_GC_STRESS`'s interval makes due (5e.4, #1057), for the poll
+    /// to post a collection. A check build's polls; nothing in a plain one,
+    /// whose poll word is held at zero while polls are counted, so that they
+    /// reach [`Carrier::count_held_poll`].
+    #[inline]
+    pub fn count_poll(&self) -> bool {
+        patina_gc::GC_CHECK && self.mutator.tick()
+    }
+
+    /// Count a poll on its slow path, in a plain build: what
+    /// [`Carrier::count_poll`] does before it in a check build.
+    #[inline]
+    pub fn count_held_poll(&self) -> bool {
+        !patina_gc::GC_CHECK && self.mutator.tick()
+    }
+
     /// Take what was posted from elsewhere, at a poll whose word read 0:
     /// whether a [`SIGNAL`](event::SIGNAL) was among it, for the machine to
     /// raise `&interrupt` (#701). A collection posted from elsewhere joins
@@ -292,6 +309,18 @@ impl Carrier {
     #[inline]
     pub(crate) fn return_driver(&self) {
         self.embedder().set_driver_out(false);
+    }
+
+    /// Whether the carrier's driver is out.
+    #[inline]
+    pub(crate) fn driver_out(&self) -> bool {
+        self.embedder().driver_out()
+    }
+
+    /// The contexts alive over the heap, which only a check build counts.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) fn live_cx(&self) -> u32 {
+        self.embedder().live_cx()
     }
 
     /// A `Cx` was made, in a check build ([`GC_CHECK`](crate::GC_CHECK),

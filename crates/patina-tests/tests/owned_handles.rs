@@ -196,11 +196,7 @@ const DEFERS_OPENS_AND_COLLECTS: &str = "(import (only (patina internal lists) m
 /// collection stays posted until the top-level `(gc)` runs one at its
 /// call.
 fn read_as_gc_stats_does<B: Backend>(interp: Interpreter<B>) {
-    interp
-        .backend()
-        .heap()
-        .borrow_mut()
-        .set_skip_safe_points(true);
+    interp.backend().heap().borrow().set_skip_safe_points(true);
     interp.eval_program_owned(PRELUDE).unwrap();
     let before = interp.gc_stats();
     interp

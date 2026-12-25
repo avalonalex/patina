@@ -89,6 +89,11 @@
     (add-axiom! env 'a params (core->term '(Sort (max u v))))
     (set-car! params 'w)
     (declaration-params (environment-ref env 'a))))
+(test-equal "the parameters given to add-opaque!" '(u v)
+  (let ((env (start)) (params (list 'u 'v)))
+    (add-opaque! env 'a params (core->term 'True) (core->term 'True.intro))
+    (set-car! params 'w)
+    (declaration-params (environment-ref env 'a))))
 (test-equal "the parameters given to add-theorem!" '(u v)
   (let ((env (start)) (params (list 'u 'v)))
     (add-theorem! env 'a params (core->term 'True) (core->term 'True.intro))
@@ -130,6 +135,10 @@
 (refused "half a variable" #t (env)
          (add-definition! env 'a '() (core->term '(-> Nat Nat Nat))
                           (mk-lam 'x nat (mk-lam 'y nat (mk-bvar 1/2) 'explicit) 'explicit)))
+;; Whoever adds 1 to an index that is no exact number gets one that is not above it.
+(define (an-index i) (lambda () (add-axiom! (start) 'a '() (mk-pi 'x nat (mk-bvar i) 'explicit))))
+(test-equal "what is no index" (make-list 6 "(kernel) not an index")
+  (map (lambda (i) (outcome ((an-index i)))) (list -1 1/2 1. 1e30 (expt 10 100) 'x)))
 (refused "a string for a name" "(kernel) a name must be a symbol" (env)
          (add-axiom! env "a" '() nat))
 (refused "a number for a level parameter"
@@ -165,6 +174,7 @@
         (list 'add-axiom! (lambda (l) (add-axiom! (start) 'a l nat)) 'u)
         (list 'add-definition! (lambda (l) (add-definition! (start) 'a l nat nat)) 'u)
         (list 'add-theorem! (lambda (l) (add-theorem! (start) 'a l nat nat)) 'u)
+        (list 'add-opaque! (lambda (l) (add-opaque! (start) 'a l nat nat)) 'u)
         (list 'add-inductive! (lambda (l) (add-inductive! (start) 'a l 0 (mk-sort level-zero) '())) 'u)
         (list 'constructors (lambda (l) (add-inductive! (start) 'a '() 0 (mk-sort level-zero) l)) (cons 'c nat))))
 (test-equal "lists that go round in a circle"
@@ -230,17 +240,21 @@
 (test-equal "a name given twice, but not at first" "(kernel) universe parameter given twice"
   (outcome (add-axiom! (start) 'a '(w u u) nat)))
 
-;; Each line uses the one before it twice, so this is a tree with 2^60 leaves.
-(define big
-  `(def big () (-> Nat Nat)
-     (fun ((x Nat))
-       ,(let loop ((i 0) (x 'x))
-          (if (= i 60)
-              x
-              (let ((y (string->symbol (string-append "x" (number->string i)))))
-                `(let ((,y Nat (Pair ,x ,x))) ,(loop (+ i 1) y))))))))
+;; Each line uses the one before it twice, so with all of them filled in this is a tree with
+;; 2^60 leaves.  Nobody fills them in to see that the last one is a number.  But a type that
+;; speaks about the last one is answered without the lines, and there they are filled in.
+(define (doubling end)
+  `(fun ((x Nat))
+     ,(let loop ((i 0) (x 'x))
+        (if (= i 60)
+            (end x)
+            (let ((y (numbered "x" i)))
+              `(let ((,y Nat (Pair ,x ,x))) ,(loop (+ i 1) y)))))))
+(define big `(def big () (forall ((x Nat)) ((@ Eq 1) Nat x x)) ,(doubling (lambda (x) `((@ Eq.refl 1) Nat ,x)))))
 (set-step-limit! 20000)
-(test-equal "a term that doubles 60 times" (list gave-up #f)
+(test-equal "a term that doubles 60 times" 'accepted
+  (outcome (declare! (start) `(def small () (-> Nat Nat) ,(doubling (lambda (x) x))))))
+(test-equal "a type that doubles 60 times" (list gave-up #f)
   (let ((env (start)))
     (list (outcome (declare! env big)) (environment-ref env 'big))))
 
@@ -302,6 +316,7 @@
         (list 'prop? (lambda () (prop? env nat)))
         (list 'add-axiom! (lambda () (add-axiom! env 'a1 '() nat)))
         (list 'add-definition! (lambda () (add-definition! env 'a2 '() nat sum)))
+        (list 'add-opaque! (lambda () (add-opaque! env 'a5 '() nat sum)))
         (list 'add-inductive! (lambda () (add-inductive! env 'a4 '() 0 (core->term 'Type) '())))
         (list 'add-theorem!
               (lambda () (add-theorem! env 'a3 '() (core->term 'True) (core->term 'True.intro))))))

@@ -142,7 +142,7 @@ impl LibraryDefinition {
         }
 
         // First element is `define-library` (R7RS) or `library` (R6RS §7.1).
-        let r6rs = cx.get_symbol_or_identifier_name(list[0]).as_deref() == Some("library");
+        let r6rs = cx.get_symbol_or_identifier_name(list[0]) == Some("library");
         if r6rs && !crate::dialect::allow_r6rs() {
             return Err(ParseError::InvalidSyntax(
                 "R6RS (library ...) form is not R7RS; use define-library \
@@ -376,7 +376,7 @@ impl LibraryDefinition {
         let head = cx.try_pair(tv).map(|(car, _)| car);
         let keyword = head.and_then(|car| cx.get_symbol_or_identifier_name(car));
         match keyword {
-            Some(keyword) if KNOWN_DECLARATIONS.contains(&&*keyword) => format!(
+            Some(keyword) if KNOWN_DECLARATIONS.contains(&keyword) => format!(
                 "malformed `{keyword}` declaration; everything it would have \
                  contributed goes with it"
             ),
@@ -496,8 +496,7 @@ impl LibraryDefinition {
             }
 
             // Check for else clause
-            let is_else =
-                { cx.get_symbol_or_identifier_name(clause_list[0]).as_deref() == Some("else") };
+            let is_else = { cx.get_symbol_or_identifier_name(clause_list[0]) == Some("else") };
 
             let matches = if is_else {
                 true
@@ -789,7 +788,7 @@ impl LibraryDefinition {
             return false;
         }
         matches!(
-            cx.get_symbol_or_identifier_name(cx.car(tv)).as_deref(),
+            cx.get_symbol_or_identifier_name(cx.car(tv)),
             Some("export") | Some("import")
         )
     }
@@ -801,7 +800,7 @@ impl LibraryDefinition {
         expected: &str,
     ) -> Result<(), ParseError> {
         if let Some(name) = cx.get_symbol_or_identifier_name(tv) {
-            if &*name == expected {
+            if name == expected {
                 Ok(())
             } else {
                 Err(ParseError::InvalidSyntax(format!(

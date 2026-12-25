@@ -161,7 +161,7 @@ impl<'gc> Compiler<'gc> {
             None => false, // Ellipsis disabled
             Some(ellipsis_sym) => {
                 let is_ellipsis_match = if let Some(s) = cx.get_symbol_name(form) {
-                    &*s == ellipsis_sym.as_ref()
+                    s == ellipsis_sym.as_ref()
                 } else if let Some((name, _)) = cx.get_identifier_data_any(form) {
                     &name == ellipsis_sym
                 } else {
@@ -191,7 +191,7 @@ impl<'gc> Compiler<'gc> {
     /// Returns None for other value types.
     pub(super) fn extract_symbol_name(&self, cx: &Cx<'gc>, form: Value<'gc>) -> Option<Rc<str>> {
         if let Some(s) = cx.get_symbol_name(form) {
-            Some(Rc::from(&*s))
+            Some(Rc::from(s))
         } else {
             cx.get_identifier_data_any(form).map(|(name, _)| name)
         }
