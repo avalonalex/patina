@@ -1286,7 +1286,7 @@ place of `typed` nobody asks:
 ```scheme
 (begin (halve! small) (even? (vector-ref small 0)))
 ```
-```text
+```text Patina
 error: even?: expected integer, got non-integer
 ```
 
@@ -1479,8 +1479,8 @@ read from it, and what comes out is `Any`. One cannot write into it: whoever mad
 
 1. Which of these are inside `(Listof (Vectorof Real))`: `(Listof (Vectorof Integer))`, `(List (Vectorof Real))`,
    `'()`?
-2. `(-> (Vectorof Integer) Integer)` and `(-> (Vectorof Real) Integer)`: is one of them inside the other? Use chapter
-   5.
+2. `(-> (Vectorof Integer) Integer)` and `(-> (Vectorof Real) Integer)`: is one of them inside the other? Use
+   chapter 5.
 3. A procedure `clear!` that writes 0 into every place of a vector works for `(Vectorof Integer)` and for
    `(Vectorof Real)`. Why does no type line of the form `(All (A) (-> (Vectorof A) Void))` fit?
 
@@ -1572,7 +1572,7 @@ the loop, and `(: loop (-> ...))` with the loop's own name is about the argument
 ```scheme
 (typed
   (define-type Wrapped (U String (List Wrapped)))
-    (: wrap (-> Natural Any))
+  (: wrap (-> Natural Any))
   (define (wrap n)
     (let loop ((i 0) (x "core"))
       (: x Wrapped)
@@ -2745,8 +2745,7 @@ error: example is refused
 
 The checker says that the list with the 7 in it has the type `(Vec Nat (+ 0 1))`. We say that it has the type
 `(Vec Nat 1)`, and it agrees. Nobody has added up inequalities: `(+ 0 1)` is a program, the checker ran it, and it
-gave
-1. For `(Vec Nat 2)` the 0 would have to be a 1, says the refusal.
+gave 1. For `(Vec Nat 2)` the 0 would have to be a 1, says the refusal.
 
 What if there is something unknown in it?
 
@@ -2761,8 +2760,8 @@ error: example is refused
   type mismatch v has type (Vec A (+ 0 n)) but is expected to have type (Vec A n)
 ```
 
-The first is accepted, and the second is not! Addition is defined by going down the second number: *n + 0 is n, and n
-+ (k + 1) is (n + k) + 1*. So the machine can compute `(+ n 0)` without knowing `n`. For `(+ 0 n)` it would have to
+The first is accepted, and the second is not! Addition is defined by going down the second number: *n + 0 is n, and
+n + (k + 1) is (n + k) + 1*. So the machine can compute `(+ n 0)` without knowing `n`. For `(+ 0 n)` it would have to
 know whether `n` is zero. That 0 + n is n for every `n` is true all the same, but it is a theorem, and somebody has to
 prove it. With the proof one can go on. You need not read the proof here. What counts is the first line, which says
 what was proved, and the last one, which uses it to write `(+ 0 n)` for `n`. Then the type is that of `v`:
@@ -2981,7 +2980,7 @@ such as a + b = b + a, come from a file. `sum` is our slow program once more.)
 
 ```scheme
 (import (patina proof) (patina typed proof))
-(load "tests/files/laws.scm")
+(load "./tests/files/laws.scm")
 (def (sum (n : Nat)) Nat
   (match n (zero 0) ((succ k) (+ (sum k) (+ k 1)))))
 (theorem (gauss (n : Nat)) (= (* 2 (sum n)) (* n (+ n 1)))
@@ -3156,7 +3155,7 @@ find that out by looking at it, and one cannot try all numbers. But one can wait
 (typed (export tabulate)
   (: tabulate (-> (-> Integer Integer) Natural (Listof Integer)))
   (define (tabulate f n)
-    (if (= n 0) '() (cons (f n) (tabulate f (- n 1))))))
+        (if (= n 0) '() (let ((x (f n))) (cons x (tabulate f (- n 1)))))))
 (tabulate (lambda (n) (* n n)) 3)
 (tabulate (lambda (n) (/ n 2)) 3)
 ```
@@ -4172,9 +4171,9 @@ of the same kind. The kinds have numbers, and the empty list has the number 0:
     ...
 ```
 
-`0 is Integer and has to be Boolean`, says the checker. The 0 must have come from a time when the answer was −1, 0 or
-1. Now it is yes or no, and in Scheme everything but `#f` means yes, 0 too. So the empty list is [smaller than
-   itself](https://github.com/avalonalex/patina/issues/1290), and whoever sorts with such an answer can get anything.
+`0 is Integer and has to be Boolean`, says the checker. The 0 must have come from a time when the answer was −1, 0
+or 1. Now it is yes or no, and in Scheme everything but `#f` means yes, 0 too. So the empty list is [smaller than
+itself](https://github.com/avalonalex/patina/issues/1290), and whoever sorts with such an answer can get anything.
 
 The other one is in the trees behind `(srfi 146)`. To join two trees, one goes down in the higher one until what is
 left is as high as the other, and joins them there. At this place the checker says:
@@ -4294,8 +4293,8 @@ few lines. A checker for a language with fewer forms would be much smaller. The 
 | programs that must be refused, and fail when they run | 356 | `(bad name form ...)` |
 | the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 143 | `(refused name form ...)` |
 | programs that are refused although they run | 91 | `(strict name form ...)`: what one would like to have, and what is wrong without failing |
-| complaints, and which words have to be in them | 153 | `(says "words" form ...)` |
-| programs with one mistake, about which there must be one complaint | 10 | `(only "words" form ...)` |
+| complaints, and which words have to be in them | 154 | `(says "words" form ...)` |
+| programs with one mistake, about which there must be one complaint | 8 | `(only "words" form ...)` |
 | the accepted programs again, with a mistake put before one expression after the other | 39,000, and 132 of them each time the tests run | [chapter 17](#and-then-the-machine-once-more) |
 | known holes | 10 | [chapter 17](#the-promise-exactly) |
 | ordinary programs that somebody else wrote for another checker | 68 | 63 are accepted with nothing changed but the notation of their types, four more with a line of help |

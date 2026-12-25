@@ -32,8 +32,8 @@ PATINA = os.environ.get('PATINA', str(ROOT / 'target/release/patina'))
 SOURCES = [HERE / 'lib/patina/typed', HERE / 'tests', HERE / 'tests/files', HERE]
 MARK = '=-=-= block '
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
-           check-file check-files forget-program! forget-files! type-rule! set-prover! theorem def inductive axiom
-           example check print reduce display newline for-each set! vector-set! begin'''.split()
+           check-file check-files forget-program! forget-files! watch-loops! type-rule! set-prover! theorem def
+           inductive axiom example check print reduce display newline for-each set! vector-set! begin'''.split()
 PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load) (patina typed)' # what the reader is told to import
 HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
 (define libraries '((scheme base) %s))

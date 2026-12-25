@@ -33,15 +33,15 @@ All of this was done with the library as it lies here.
 
 | what was done | how much | what came out |
 |---|---|---|
-| the programs in `tests/`, on Patina's two backends, chibi and Gauche | @FILES@ files, @PROGRAMS@ programs | all four print what is expected |
+| the programs in `tests/`, on Patina's two backends, chibi and Gauche | 43 files, 1,390 programs | all four print what is expected |
 | checkers with one rule weakened ([`gallery.txt`](gallery.txt)) | 61 | each accepts a program that fails, and the library as it is refuses it |
-| five mistakes, such as `(car 5)`, each put before every expression of 457 accepted test programs ([`planted.scm`](tests/planted.scm), which takes a few of them at each run) | @PLANTED@ programs | each is refused, or nobody gets to the mistake |
+| five mistakes, such as `(car 5)`, each put before every expression of 457 accepted test programs ([`planted.scm`](tests/planted.scm), which takes a few of them at each run) | 39,455 programs | each is refused, or nobody gets to the mistake |
 | wrong versions of real code ([`mutants.txt`](mutants.txt)) | 50 | 44 are refused. The other six do something else than they should, and nothing that their types forbid |
-| every rule, asked about every value of a small world ([`brute-force.scm`](tests/brute-force.scm)) | 57 values, 95 types, 75 facts, 300 systems of sums, 255 procedures | no wrong answer in 22,800 calls, and none with ten times as many questions |
-| test programs, changed at random ([`random-programs.py`](random-programs.py)) | @RND@ | @RNA@ are accepted, and none of these fails |
+| every rule, asked about every value of a small world ([`brute-force.scm`](tests/brute-force.scm)) | 57 values, 95 types, 75 facts, 300 systems of sums, 255 procedures | no wrong answer in 22,800 calls. With ten times as many random questions (`EFFORT=10`: 3,000 systems, 54,700 calls, on the virtual machine) there was none either |
+| test programs, changed at random ([`random-programs.py`](random-programs.py)) | 545,930 | 48,742 are accepted, and none of these fails |
 | the examples of the report on Scheme ([`report.scm`](tests/report.scm)) | 288 | 271 are accepted. For the others the file prints the reason |
-| wrong programs that were accepted once ([`found.scm`](tests/found.scm)) | @FOUNDBAD@, and @FOUNDGOOD@ right ones that look like them | the wrong ones are refused now, and the right ones are accepted |
-| right programs that were refused once, or got a poor message ([`refused-once.scm`](tests/refused-once.scm)) | @ONCEGOOD@, and @ONCEBAD@ wrong ones that look like them | the right ones are accepted now, and the wrong ones are refused |
+| wrong programs that were accepted once ([`found.scm`](tests/found.scm)) | 110, and 46 right ones that look like them | the wrong ones are refused now, and the right ones are accepted |
+| right programs that were refused once, or got a poor message ([`refused-once.scm`](tests/refused-once.scm)) | 21, and 18 wrong ones that look like them | the right ones are accepted now, and the wrong ones are refused |
 
 **Attacks.** Twice others tried to get a wrong program through. They were language models, and they got the library and
 the course. The first three had half a day each. They tried half a million programs, nearly all of them made by
@@ -88,13 +88,13 @@ changing the code:
 
 | | lines of code | definitions | with a type line | refused |
 |---|---|---|---|---|
-| the kernel of `(patina proof)`, as it was with 847 lines (today it has 1,050) | 847 | 178 | 148 | @TK@ |
-| its translator (`core`), and its printer, of the same day | 287 | 23 | 23 | @TC@ |
-| SRFI 1 (lists), without the procedures that change them | 765 | 110 | 78 | @TSRFI@ |
-| SRFI 128 (comparators) | 409 | 76 | 76 | @T128@ |
-| SRFI 101 (lists with fast access) | 326 | 73 | 69 | @T101@ |
-| a red-black tree | 346 | 39 | 39 | @TRB@ |
-| a hash trie, and three helpers of it | 977 | 84 | 82 | @TH@, all in the trie |
+| the kernel of `(patina proof)`, as it was with 847 lines (today it has 1,050) | 847 | 178 | 148 | 16 |
+| its translator (`core`), and its printer, of the same day | 287 | 23 | 23 | 6 |
+| SRFI 1 (lists), without the procedures that change them | 765 | 110 | 78 | 4 |
+| SRFI 128 (comparators) | 409 | 76 | 76 | 7 |
+| SRFI 101 (lists with fast access) | 326 | 73 | 69 | 16 |
+| a red-black tree | 346 | 39 | 39 | 11 |
+| a hash trie, and three helpers of it | 977 | 84 | 82 | 21, all in the trie |
 
 (What has no type line is read where it is called. In SRFI 1 these are 32 definitions. 6 of them are read, and 26 are
 not, since nothing there calls them.)
