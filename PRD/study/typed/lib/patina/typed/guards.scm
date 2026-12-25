@@ -266,6 +266,7 @@
             (let ((c (find? (lambda (c) (fits? c xs env)) clauses)))
               (cond ((not c) (error (words "typed: " who " does not accept") xs))
                     (in? (apply (all-of clauses) xs)) (else (call c f xs))))))))
+  (start-work!)
   (go t))
 (define atom-tests
   (let ((exact? (lambda (v) (and (rational? v) (exact? v)))))

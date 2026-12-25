@@ -41,6 +41,14 @@
     (typed (use later) (display (later 1)))
     ;; and one of another type
     (typed (: next (-> Integer String)) (define (next n) (number->string n)))
+    ;; and one that was tried: nothing relies on what it has answered
+    (typed (: an-even (-> (Listof Integer) (U Integer #f)))
+           (define (an-even l) (if (and (pair? l) (even? (car l))) (car l) #f))
+           (display (an-even '(1 2 3))))
+    (typed (: an-even (-> (Listof Integer) (U Integer #f)))
+           (define (an-even l)
+             (cond ((null? l) #f) ((even? (car l)) (car l)) (else (an-even (cdr l)))))
+           (display (an-even '(1 2 3))))
     ;; a standard name that checked code has used, and one that it has not
     (typed (: car (-> Integer Integer)) (define (car n) n))
     (typed
@@ -63,6 +71,12 @@
            (define (f n) n))
     (typed (: long? (-> (Listof Integer) Boolean)) (define (long? l) (< 5 (length l))))
     (typed (: small? (-> Integer Boolean)) (define (small? n) (< n 20)))
+    ;; one whose answer said that a place is never reached
+    (typed (: tiny? (-> Integer Boolean)) (define (tiny? n) (< n 2)))
+    (typed (use tiny?) (: first-tiny (-> Integer Integer))
+           (define (first-tiny n) (if (tiny? n) (if (tiny? n) 1 (car n)) 0))
+           (display (first-tiny 1)))
+    (typed (: tiny? (-> Integer Boolean)) (define (tiny? n) (< n 3)))
     ;; a procedure that becomes a type
     (typed (: half (-> Integer Integer)) (define (half n) (quotient n 2)))
     (typed (use half) (: more (-> Integer Integer)) (define (more n) (+ 1 (half n))))

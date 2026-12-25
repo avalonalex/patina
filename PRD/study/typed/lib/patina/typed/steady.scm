@@ -6,17 +6,17 @@
 (define looked-at '())                  ; ((id (steady? . ends?) procedure ...) ...), see `passed`
 (define passed '())                     ; the procedures that were looked at on the way
 (define tests-used '())                ; if one of these is defined again, what was checked is wrong
+(define (used! id)                      ; what it answers makes a difference
+  (ask-about id)
+  (let ((l (assv id looked-at))) (if l (set! tests-used (with-these (cddr l) tests-used)))))
 (define (steady? x sc)                  ; x: a name in the scope sc
-  (let ((b (lookup x sc))) (and b (eq? (car b) 'procedure) (car (rely-on (cddr b))))))
+  (let ((b (lookup x sc))) (and b (eq? (car b) 'procedure) (car (ask-about (cddr b))))))
 (define in-question '())                ; a type inside a test can ask about the test itself
-(define (rely-on id)                    ; (steady? . ends?)
+(define (ask-about id)                  ; (steady? . ends?)
   (if (memv id in-question) '(#f . #f)
       (let ((outer passed) (others in-question))
         (set! passed '()) (set! in-question (cons id others))
-        (let ((answer (look-at id '())))
-          (if (car answer) (set! tests-used (with-these passed tests-used)))
-          (set! passed outer) (set! in-question others)
-          answer))))
+        (let ((answer (look-at id '()))) (set! passed outer) (set! in-question others) answer))))
 (define (with-these new l) (fold (lambda (x l) (if (memv x l) l (cons x l))) l new))
 (define (look-at id path)         ; (steady? . ends?); path: the procedures that are being looked at
   (cond ((symbol? id) (if (or (memq id steady-basics) (memq id paths)) '(#t . #t) '(#f . #f)))
@@ -149,13 +149,14 @@
 (define meanings '())                   ; (((id o ...) yes . no) ...)
 (define (meaning id os)                 ; (yes . no), or #f
   (cond ((symbol? id) #f)
-        ((assoc (cons id os) meanings) => cdr)
+        ((assoc (cons id os) meanings) => (lambda (m) (if (cdr m) (used! id)) (cdr m)))
         (else
          (let* ((p (assv id predicates)) (type (and p (predicate-type p))) (waiting not-yet)
-                (m (and type (cdr (rely-on id)) (not (fn-rest type))
+                (m (and type (cdr (ask-about id)) (not (fn-rest type))
                         (begin (set! not-yet '()) (read-meaning (second p) type os)))))
            (set! not-yet waiting)
            (set! meanings (cons (cons (cons id os) m) meanings))
+           (if m (used! id))
            m))))
 (define (read-meaning text type os)     ; type: that of its type line
   (looking 0

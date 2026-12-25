@@ -38,10 +38,11 @@
 (define (difference a b) (combine 1 a -1 b))
 (define (negative s) (combine -1 s 0 s))
 (define (times a b)                     ; of two sums, multiplied out
-
+  (define (size s) (fold (lambda (t n) (+ n (length (factors-of (car t))))) 0 (terms-of s)))
   (define (one-product t u)             ; of two terms (o . k)
     (list 'sum 0 (cons (cons 'times (fold in-order (factors-of (car t)) (factors-of (car u))))
                        (* (cdr t) (cdr u)))))
+  (more-work! (quotient (* (size a) (size b)) 4))       ; what is squared again and again gets long
   (let ((products (append-map (lambda (t) (map (lambda (u) (one-product t u)) (terms-of b)))
                               (terms-of a))))
     (sum->object (fold plus (combine (constant-of a) b (constant-of b) (combine 1 a 0 a))

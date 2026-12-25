@@ -188,7 +188,9 @@
             (any? (lambda (o) (fits? (type-of-object o sc) number)) (cddr f)))))
 (define (assume-answer f sc)            ; and what it means, as far as that is looked up
   (let ((sc (fold (lambda (f sc)
-                    (and sc (not (member (opposite f) (scope-said sc))) (with-said f sc)))
+                    (cond ((not sc) #f)
+                          ((member (opposite f) (scope-said sc)) (used! (second f)) #f)
+                          (else (with-said f sc))))
                   sc (cons f (consequences f))))
         (m (and (> look-ahead 0) (meaning (second f) (cddr f)))))
     (if m (looking (- look-ahead (if (every? known-datum? (cddr f)) 0 1))

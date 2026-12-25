@@ -20,7 +20,7 @@
         (set! tests (with-these (filter (lambda (id) (not (itself? id))) tests-used) tests))
         (set! tests-used outer)
         r))
-    (set-state! (list '() '() '() #f '() 1 '() '() '() '() #f '())) (set! trusted '())
+    (set-state! (list '() '() '() #f '() 1 '() '() '() '() #f '() 0)) (set! trusted '())
     (set! originals '()) (set! tests-used '()) (set! names-of-program (map car (scope-names start)))
     (try #f
       (lambda ()

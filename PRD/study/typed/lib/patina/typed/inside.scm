@@ -13,12 +13,17 @@
 (define give-up #f)                     ; says no to the question that was asked first
 ;; a type like (define-type (T A) (U Null (Pairof A (T (Listof A))))) is another type at each step
 (define nesting-limit 60)
+;; and one that takes a number can lead from question to question, each about another number
+(define waiting 0)                      ; how many wait for the answer to another one; mostly 0 or 1
+(define waiting-limit 3)
 (define (ask a b sc o) (separately (lambda () (sub a b sc '() o))))
 (define (separately thunk)
   (if (null? asked) (thunk)
       (let ((outer asked) (up give-up))
-        (set! asked '())
-        (let ((x (thunk))) (set! asked outer) (set! give-up up) x))))
+        (set! asked '()) (set! waiting (+ waiting 1))
+        (let ((x (and (< waiting waiting-limit) (thunk))))
+          (set! asked outer) (set! give-up up) (set! waiting (- waiting 1))
+          x))))
 (define (sub a b sc s o)
   (work!)
   (cond ((or (none? a) (equal? a b)) s)

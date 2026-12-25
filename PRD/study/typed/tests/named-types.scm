@@ -350,6 +350,26 @@
   (define (f n l) (if (= n 0) 0 (car l)))
   (f 1 '(1))
   1)
+;; Here each question about one number leads to one about another, and that is no reason to go on
+;; for ever: the size of a list is seen, and that the types are not the same is seen as well.
+(good "a nest"
+  (define-type (Nest (n : Integer))
+    (U (t : (List (Nest (+ n 1))) where (<= n 5)) (List (Listof Integer))))
+  (: size (-> (n : Integer) (Nest n) Integer))
+  (define (size n l) (length l))
+  (size 1 '((1 2)))
+  1)
+(strict "a nest that is no number"
+  (define-type (Nest (n : Integer))
+    (U (t : (List (Nest (- n 1))) where (< 0 n)) (List (Listof Integer))))
+  (: f (-> (n : Integer) (Nest n) Integer))
+  (define (f n l) l)
+  5)
+(strict "a number that is squared at each step"
+  (define-type (T (n : Integer)) (U Null (Pairof (x : Integer where (<= x n)) (T (* n n)))))
+  (: f (-> (p : Integer) (T p) (T (+ p 1))))
+  (define (f p l) l)
+  5)
 ;;;; A type that nobody can look into can take numbers, too.
 (good "the same numbers"
   (define-type (Id (n : Integer)))

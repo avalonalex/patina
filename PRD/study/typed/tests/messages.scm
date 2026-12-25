@@ -196,6 +196,33 @@
   (: f (-> (a : Integer) (b : Integer) Natural)) (define (f a b) (* a b)))
 
 ;;;; One mistake is one complaint.
+;; An example has to agree with everything that tests have said.
+(says "it is not so if (= i 5) and (= (vector-length v) 3)"
+      (: f (-> (v : (Vectorof Integer) where (= (vector-length v) 3)) Integer Integer))
+      (define (f v i) (if (or (= i 1) (= i 5)) (vector-ref v i) 0)))
+(says "it is not so if (= i 4) and (= (vector-length v) 3)"
+      (: f (-> (v : Vector where (= (vector-length v) 3)) (i : Natural where (not (= i 3))) Any))
+      (define (f v i) (vector-ref v i)))
+(says "it is not so if (= i 4) and (= (vector-length v) 3)"
+      (: f (-> (v : Vector where (= (vector-length v) 3)) (i : Natural where (even? i)) Any))
+      (define (f v i) (vector-ref v i)))
+(says "it is not so if (= i 1) and (= (vector-length v) 0)"
+      (: f (-> Vector Natural Any))
+      (define (f v i) (if (= i (vector-length v)) 0 (vector-ref v i))))
+;; If this index was right, the loop would never end.  That is no reason to complain about the rest.
+(only "it is not so if (= i "
+      (define (sum v)
+        (let loop ((i 0) (total 0))
+          (if (> i (vector-length v)) total (loop (+ i 1) (+ total (vector-ref v i))))))
+      (display (sum (vector 1 2 3)))
+      (display "the end"))
+(says "(+ 1 \"x\")"
+      (define (sum v)
+        (let loop ((i 0) (total 0))
+          (if (> i (vector-length v)) total (loop (+ i 1) (+ total (vector-ref v i))))))
+      (define x (sum (vector 1 2 3)))
+      (display x)
+      (display (+ 1 "x")))
 (only "\"a\" has to be Number" (+ 1 (* 2 (+ "a" 1))))
 (only "(* 2 (acos -1)) can be Complex and has to be Real" (exact (round (* 2 (acos -1)))))
 (only "x can be '() and has to be (Pairof Any Any)"

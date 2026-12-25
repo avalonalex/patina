@@ -78,7 +78,7 @@ in inside.scm
 # a-test-that-never-ends
 The meaning of a test is used, although the test may never end: this one says yes exactly when it says no.
 in steady.scm
-- (m (and type (cdr (rely-on id)) (not (fn-rest type))
+- (m (and type (cdr (ask-about id)) (not (fn-rest type))
 + (m (and type (not (fn-rest type))
 (: liar? (-> Integer Boolean))
 (define (liar? x) (not (liar? x)))

@@ -294,6 +294,7 @@
                        (if (types-known?)       ; it has to take these values
                            (parameterize ((nothing-runs? #t))
                              (at-once p (lambda () (apply-type type rs p sc #f)))))
+                       (used! (cddr b))
                        (if (not (and (tagged? type 'fn) (fn-test type))) says
                            (conj (substitute-in-fact (map (lambda (p o) (cons (first p) o))
                                                           (fn-params type) os)

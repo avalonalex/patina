@@ -30,13 +30,13 @@
 (define not-yet '())       ; the numbers of procedures that nobody can call yet: see `run-items`
 (define (state)
   (list active places readings collected asked look-ahead not-yet since claims open-cells give-up
-        as-if))
+        as-if waiting))
 (define (set-state! s)
   (set! active (first s)) (set! places (second s)) (set! readings (third s))
   (set! collected (fourth s)) (set! asked (list-ref s 4))
   (set! look-ahead (list-ref s 5)) (set! not-yet (list-ref s 6)) (set! since (list-ref s 7))
   (set! claims (list-ref s 8)) (set! open-cells (list-ref s 9)) (set! give-up (list-ref s 10))
-  (set! as-if (list-ref s 11)))
+  (set! as-if (list-ref s 11)) (set! waiting (list-ref s 12)))
 (define (catch thunk k)                 ; k gets the complaint that ended the thunk, if one did
   (let* ((outer (state))
          (c (call-with-current-continuation
@@ -271,14 +271,7 @@
     (if (not (memq (car gap) '(ge zero or)))
         (complain e (list "I cannot see that" (show-fact gap))
                   (or (about-other-numbers gap) (why-not-read gap)))
-        (let* ((sums (sums-of gap))
-               (near (filter (lambda (s) (not (member s sums))) (related sums sc)))
-               (example (any? (lambda (case)
-                                (let* ((rows (append case near)) (a (solve rows)))
-                                  (and (eq? (car a) 'yes)
-                                       (or (small-example rows)
-                                           (any? (lambda (e) (with-products e rows)) ((cdr a)))))))
-                              (cases-of (opposite gap))))
+        (let* ((sums (sums-of gap)) (example (example-of sums (assume (opposite gap) sc) sc 5))
                (objects (fold (lambda (o os) (if (member o os) os (cons o os))) '()
                               (append-map
                                (lambda (o)
@@ -293,7 +286,8 @@
                                               (list '= (show-object o)
                                                     (let ((b (assoc o example))) (if b (cdr b) 0))))
                                             (reverse objects))))
-                (let ((known (needed-only (filter (lambda (s) (member s (scope-sums sc))) near)
+                (let ((known (needed-only (filter (lambda (s) (member s (scope-sums sc)))
+                                                  (about sums sc))
                                           '())))
                   (if (null? known) (about-other-numbers gap)
                       (cons "I do see that"
@@ -325,6 +319,28 @@
     ((ge zero) (null? (terms-of (second f)))) ((or) (every? plainly-false? (cdr f))) (else #f)))
 (define (separated word l)
   (if (or (null? l) (null? (cdr l))) l (cons (car l) (cons word (separated word (cdr l))))))
+;; Numbers for which all is true that is known in new.  Of each choice that has to do with them one
+;; case is taken.  And 3 is no example for an n of which even? has said yes.
+(define (example-of sums new old cases)
+  (define (agrees? e)
+    (define numbers (map (lambda (b) (cons (car b) (constant (cdr b))))
+                         (filter (lambda (b) (integer? (car b))) e)))
+    (every? (lambda (f) (not (equal? no (settled (substitute-in-fact numbers f) new))))
+            (scope-said new)))
+  (define (good e) (and e (agrees? e) e))
+  (and new
+       (let* ((rows (about sums new)) (c (and (> cases 0) (open-choice rows new old))))
+         (if c
+             (let ((rest (with-choices (filter (lambda (d) (not (eq? c d))) (scope-choices new))
+                                       new)))
+               (any? (lambda (g) (example-of sums (assume g rest) old (- cases 1))) (cdr c)))
+             (let ((a (solve rows)))
+               (and (eq? (car a) 'yes)
+                    (or (good (small-example rows))
+                        (any? (lambda (e) (good (with-products e rows))) ((cdr a))))))))))
+;; what is known that has to do with these sums, which need not be known themselves
+(define (about sums sc)
+  (filter (lambda (s) (or (member s (scope-sums sc)) (not (member s sums)))) (related sums sc)))
 (define (sums-of f)
   (case (car f) ((ge zero) (list (second f))) ((and or) (append-map sums-of (cdr f))) (else '())))
 (define (cases-of f)     ; a list of lists of sums: f is true if all sums of one list are at least 0

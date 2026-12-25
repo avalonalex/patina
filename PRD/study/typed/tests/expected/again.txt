@@ -9,6 +9,8 @@ typed: this program is refused, and was not run
 in (define next)
    this was checked before with another type, and other code relies on that
 typed: this program is refused, and was not run
+#f
+2
 in (define car)
    this was checked before, and other code relies on what it was; only a procedure with a type line can be defined again
 typed: this program is refused, and was not run
@@ -23,6 +25,11 @@ typed: this program is refused, and was not run
 
 
 in (define small?)
+   this was checked before, and other code relies on what it answers; give the new one another name
+typed: this program is refused, and was not run
+
+1
+in (define tiny?)
    this was checked before, and other code relies on what it answers; give the new one another name
 typed: this program is refused, and was not run
 
