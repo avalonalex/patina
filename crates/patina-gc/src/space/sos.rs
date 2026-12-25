@@ -362,8 +362,8 @@ pub struct LocalAllocator {
     code_buf: BumpBuffer,
     /// The lane of the descriptors' class of the non-moving space.
     code: Lane,
-    /// The bytes of the holes and overflow blocks handed out, in either
-    /// space, for the heap's `bytes_since_gc` (§8 step 5, #1054).
+    /// The bytes handed out to every buffer, less the tails given back
+    /// unused ([`Self::refilled`]).
     refilled: Usize,
 }
 
@@ -410,17 +410,26 @@ impl LocalAllocator {
         index(self.code.over_block.get())
     }
 
-    /// The bytes of the holes and overflow blocks handed out so far, and of
-    /// the large objects; it moves only at a refill and a large allocation.
+    /// The bytes handed out so far: each hole and block a refill gave a
+    /// buffer, less what of the one before it was never used, and each large
+    /// object's own (§8 step 5). It moves only at a refill, a large
+    /// allocation and a retire, so an allocation counts nothing (5e.4,
+    /// #1057); less the room the buffers have left ([`Spaces::room`]), it is
+    /// the bytes allocated, exactly.
     #[inline]
     pub fn refilled(&self) -> usize {
         self.refilled.get()
     }
 
-    /// Add `bytes` to [`Self::refilled`]: a large object's own, charged at
-    /// its allocation (§8 step 5; 5d.1, #1056).
+    /// Add `bytes` to [`Self::refilled`]: a hole's or a block's, as it goes
+    /// to a buffer, or a large object's own (§8 step 5; 5d.1, #1056).
     pub(crate) fn charge(&self, bytes: usize) {
         self.refilled.set(self.refilled.get() + bytes);
+    }
+
+    /// Take a tail that nothing was allocated in off [`Self::refilled`].
+    fn give_back(&self, bytes: usize) {
+        self.refilled.set(self.refilled.get() - bytes);
     }
 }
 
@@ -730,7 +739,10 @@ impl Spaces {
     /// and the blocks they
     /// held `FULL`, the rest of each left for the next cycle. A block left
     /// partly swept stays unstamped.
+    ///
+    /// The room they had left goes back off [`LocalAllocator::refilled`].
     pub fn retire(&self, buf: &BumpBuffer, l: &LocalAllocator) {
+        l.give_back(self.room(buf, l));
         buf.set(0, 0);
         self.retire_lane(&l.small);
         l.apart_buf.set(0, 0);
@@ -739,6 +751,40 @@ impl Spaces {
         self.retire_lane(&l.old);
         l.code_buf.set(0, 0);
         self.retire_lane(&l.code);
+    }
+
+    /// The bytes handed out to `l`'s buffers, `buf` among them, that nothing
+    /// is allocated in yet.
+    pub fn room(&self, buf: &BumpBuffer, l: &LocalAllocator) -> usize {
+        [
+            (buf, &l.small),
+            (&l.apart_buf, &l.apart),
+            (&l.old_buf, &l.old),
+            (&l.code_buf, &l.code),
+        ]
+        .into_iter()
+        .map(|(buf, lane)| self.hole_room(buf, lane) + (lane.over.limit() - lane.over.ap()))
+        .sum()
+    }
+
+    /// The bytes left of the hole `buf` bumps into, in `lane`'s block: to
+    /// the hole's end, which a lowered limit is short of.
+    #[inline]
+    fn hole_room(&self, buf: &BumpBuffer, lane: &Lane) -> usize {
+        match (buf.ap(), index(lane.block.get())) {
+            (0, _) | (_, None) => 0,
+            (ap, Some(block)) => {
+                let base = self.regions().block_addr(block).get();
+                base + lane.cursor.get() as usize * GRANULE - ap
+            }
+        }
+    }
+
+    /// Give up what is left of the hole `buf` bumps into, which the request
+    /// at hand did not fit: the next refill looks past it.
+    fn give_up(&self, buf: &BumpBuffer, lane: &Lane, l: &LocalAllocator) {
+        l.give_back(self.hole_room(buf, lane));
+        buf.set(0, 0);
     }
 
     /// [`Self::retire`] for one space's lane.
@@ -1064,6 +1110,17 @@ impl Spaces {
     /// #1052).
     #[inline(always)]
     pub fn alloc_small(&self, buf: &BumpBuffer, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+        match self.bump_small(buf, bytes) {
+            Some(start) => start,
+            None => self.alloc_slow(buf, l, bytes),
+        }
+    }
+
+    /// [`Self::alloc_small`]'s fast path alone: `None` where `buf` has no
+    /// room, for a caller with something of its own to do at a refill, as
+    /// core charges the bytes one hands out (5e.4, #1057).
+    #[inline(always)]
+    pub fn bump_small(&self, buf: &BumpBuffer, bytes: usize) -> Option<NonNull<u8>> {
         debug_assert!(
             bytes != 0 && bytes.is_multiple_of(GRANULE) && bytes <= MEDIUM_MAX,
             "a small allocation of {bytes} B"
@@ -1083,9 +1140,9 @@ impl Spaces {
             // of the data (`refill`, `alloc_slow`), and a retired one never
             // gets here: so `ap` is in the data, inside the reservation.
             // Its range check was a tenth of `cons` (5b.5, #1054).
-            return unsafe { regions.ptr_in_data(Address::new(ap)) };
+            return Some(unsafe { regions.ptr_in_data(Address::new(ap)) });
         }
-        self.alloc_slow(buf, l, bytes)
+        None
     }
 
     /// The first byte of `bytes` new bytes, where the fast path had no room
@@ -1126,15 +1183,24 @@ impl Spaces {
     /// As [`Self::alloc_slow`], for `bytes`.
     #[inline(always)]
     pub fn alloc_apart(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+        match self.bump_apart(l, bytes) {
+            Some(start) => start,
+            None => self.apart_slow(l, bytes),
+        }
+    }
+
+    /// [`Self::alloc_apart`]'s fast path alone, as [`Self::bump_small`].
+    #[inline(always)]
+    pub fn bump_apart(&self, l: &LocalAllocator, bytes: usize) -> Option<NonNull<u8>> {
         let buf = &l.apart_buf;
         let ap = buf.ap();
         // A retired buffer, `(0, 0)`, misses any request.
         let end = ap + bytes;
         if end <= buf.limit() && bytes <= MEDIUM_MAX {
             buf.ap.set(end);
-            return self.regions().ptr(Address::new(ap));
+            return Some(self.regions().ptr(Address::new(ap)));
         }
-        self.apart_slow(l, bytes)
+        None
     }
 
     /// [`Self::alloc_apart`] past its buffer: the next hole of its block,
@@ -1156,6 +1222,7 @@ impl Spaces {
             return self.overflow(SOS, &l.small, l, bytes);
         }
         let (buf, lane) = (&l.apart_buf, &l.apart);
+        self.give_up(buf, lane, l);
         if let Some(block) = index(lane.block.get()) {
             if let Some(start) = self.refill(block, buf, lane, l, bytes) {
                 return start;
@@ -1313,6 +1380,7 @@ impl Spaces {
                 buf.set(ap + bytes, ap + bytes);
                 return regions.ptr(Address::new(ap));
             }
+            self.give_up(buf, lane, l);
             // §8 step 3: the next hole of the current block.
             if let Some(start) = self.refill(block, buf, lane, l, bytes) {
                 return start;
@@ -1351,7 +1419,7 @@ impl Spaces {
         let start = regions.block_addr(block).get();
         lane.block.set(block.get() + 1);
         lane.cursor.set(GRANULES_PER_BLOCK as u16);
-        l.refilled.set(l.refilled.get() + BLOCK);
+        l.charge(BLOCK);
         buf.set(start + bytes, start + BLOCK);
         regions.ptr(Address::new(start))
     }
@@ -1386,7 +1454,7 @@ impl Spaces {
             base + hole.start as usize * GRANULE,
             base + hole.end as usize * GRANULE,
         );
-        l.refilled.set(l.refilled.get() + (end - start));
+        l.charge(end - start);
         buf.set(start + bytes, end);
         Some(regions.ptr(Address::new(start)))
     }
@@ -1513,7 +1581,8 @@ impl Spaces {
         let block = self.take_empty(space.space, space.active);
         let start = self.regions().block_addr(block).get();
         lane.over_block.set(block.get() + 1);
-        l.refilled.set(l.refilled.get() + BLOCK);
+        l.give_back(over.limit() - ap);
+        l.charge(BLOCK);
         over.set(start + bytes, start + BLOCK);
         self.regions().ptr(Address::new(start))
     }
@@ -2021,6 +2090,49 @@ mod tests {
             (l.refilled(), spaces.metadata_bytes()),
             (2 * BLOCK, 2 * 2064)
         );
+    }
+
+    /// What is handed out, less the room left, is what was allocated, to
+    /// the byte, wherever a refill, an overflow block, a lowered limit or a
+    /// retire falls (5e.4, #1057): over runs of holes too short for the
+    /// next request, in each lane.
+    #[test]
+    fn the_bytes_handed_out_less_the_room_are_the_bytes_allocated() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        let mut allocated = 0;
+        let rounds = 400;
+        for major in 0..3 {
+            let mut kept = Vec::new();
+            for k in 0..rounds {
+                let bytes = 16 * ((7 * k + major) % 16 + 1);
+                let big = 272 + 16 * (k % 400);
+                let (start, bytes) = match k % 9 {
+                    0 => (spaces.alloc_apart(&l, bytes), bytes),
+                    1 => (spaces.alloc_old(&l, bytes), bytes),
+                    2 => (spaces.alloc_code(&l, bytes), bytes),
+                    3 => (spaces.alloc_slow(&buf, &l, big), big),
+                    4 => (spaces.alloc_apart(&l, big), big),
+                    5 => (spaces.alloc_old(&l, big), big),
+                    6 if k % 5 == 0 => (spaces.alloc_large(&l, SMALL_MAX + 16), SMALL_MAX + 16),
+                    _ => (spaces.alloc_small(&buf, &l, bytes), bytes),
+                };
+                allocated += bytes;
+                assert_eq!(l.refilled() - spaces.room(&buf, &l), allocated, "{k}");
+                if k % 3 == 0 && bytes <= SMALL_MAX {
+                    kept.push((start, bytes));
+                }
+                if k % 50 == 0 {
+                    buf.lower_limit(buf.ap());
+                }
+            }
+            spaces.begin_major(&[(&buf, &l)]);
+            assert_eq!((l.refilled(), spaces.room(&buf, &l)), (allocated, 0));
+            for (start, bytes) in kept {
+                let granules = (bytes / GRANULE) as u32;
+                assert!(spaces.mark_object(at(start), granules).is_some());
+            }
+        }
     }
 
     #[test]

@@ -31,8 +31,7 @@
 //! bytes, a large one's pages' slack apart.
 
 use super::block_objects::Lane;
-use super::block_pairs::collector_out;
-use super::{GC_CHECK, Heap, add};
+use super::{GC_CHECK, Heap};
 use patina_gc::layout::KindLayout;
 use patina_gc::{Address, GC_POISON, Unit, UnitSlot};
 use std::ops::Range;
@@ -156,19 +155,7 @@ impl Heap {
         lane: Lane,
     ) -> *mut U {
         let bytes = unit_array_bytes(layout, len);
-        self.note_sized_alloc(bytes);
-        add(&self.block_bytes_since_gc, bytes);
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe {
-            match lane {
-                Lane::Pairs => region.alloc_bound(&self.mutator, bytes),
-                Lane::Apart => region.alloc_apart_bound(&self.mutator, bytes),
-            }
-        };
+        let start = self.alloc_bytes(bytes, lane);
         // SAFETY: initializing stores into the `bytes` bytes the allocator
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word

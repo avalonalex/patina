@@ -773,7 +773,7 @@ mod tests {
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &kept);
         assert_eq!(heap.gc_live_objects(), kept.len());
-        assert_eq!(heap.stats().gc_last_swept, kept.len());
+        assert_eq!(heap.gc_last_swept(), kept.len());
         assert_eq!(heap.live_bytes(), lengths().map(string_bytes).sum());
         for (&string, len) in kept.iter().zip(lengths()) {
             assert_eq!(heap.get_string_as_utf8(string), text(0..len));

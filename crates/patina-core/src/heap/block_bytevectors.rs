@@ -503,7 +503,7 @@ mod tests {
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &kept);
         assert_eq!(heap.stats().gc_live_objects, before.0 + LENGTHS.len());
-        assert_eq!(heap.stats().gc_last_swept, LENGTHS.len());
+        assert_eq!(heap.gc_last_swept(), LENGTHS.len());
         let live: usize = LENGTHS.iter().map(|&len| bytevector_bytes(len)).sum();
         assert_eq!(heap.live_bytes(), before.1 + live);
         for (&object, len) in kept.iter().zip(LENGTHS) {

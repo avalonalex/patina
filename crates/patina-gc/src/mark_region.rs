@@ -347,6 +347,69 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.alloc_apart(l, bytes)
     }
 
+    /// [`Self::alloc_bound`]'s fast path alone, and none for an object over
+    /// 256 B: `None` where the caller goes to [`Self::alloc`], and charges
+    /// what that handed out ([`Self::refilled`]; 5e.4, #1057).
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
+    #[inline(always)]
+    pub unsafe fn bump_bound(&self, mutator: &Mutator, bytes: usize) -> Option<NonNull<u8>> {
+        if bytes > MEDIUM_MAX {
+            return None;
+        }
+        // SAFETY: the caller's.
+        let (buf, _) = unsafe { self.spaces.local_bound(mutator) };
+        self.spaces.bump_small(buf, bytes)
+    }
+
+    /// [`Self::alloc_apart_bound`]'s fast path alone, as
+    /// [`Self::bump_bound`].
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
+    #[inline(always)]
+    pub unsafe fn bump_apart_bound(&self, mutator: &Mutator, bytes: usize) -> Option<NonNull<u8>> {
+        // SAFETY: the caller's.
+        let (_, l) = unsafe { self.spaces.local_bound(mutator) };
+        self.spaces.bump_apart(l, bytes)
+    }
+
+    /// The bytes handed out to `mutator`'s buffers so far
+    /// ([`LocalAllocator::refilled`]).
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound here.
+    #[inline]
+    pub fn refilled(&self, mutator: &Mutator) -> usize {
+        self.spaces.local(mutator).1.refilled()
+    }
+
+    /// The bytes of those that nothing is allocated in yet
+    /// ([`Spaces::room`]).
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound here.
+    pub fn room(&self, mutator: &Mutator) -> usize {
+        let (buf, l) = self.spaces.local(mutator);
+        self.spaces.room(buf, l)
+    }
+
+    /// Retire `mutator`'s buffers with no major to follow
+    /// ([`Spaces::retire`]), so that every byte handed out is one allocated.
+    ///
+    /// # Panics
+    ///
+    /// If `mutator` is not bound here.
+    pub fn retire(&self, mutator: &Mutator) {
+        let (buf, l) = self.spaces.local(mutator);
+        self.spaces.retire(buf, l);
+    }
+
     /// The first byte of `bytes` new bytes for `mutator`, bound to this
     /// collector: the fast path's bump of its buffer, else
     /// [`Spaces::alloc_slow`]. Never collects. The contract's `alloc_slow`
@@ -377,6 +440,19 @@ impl<M: ObjectModel> MarkRegion<M> {
     pub fn alloc_old(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
         let (_, l) = self.spaces.local(mutator);
         self.spaces.alloc_old(l, bytes)
+    }
+
+    /// The first byte of `bytes` new bytes for `mutator`, bound to this
+    /// collector, in blocks apart from the others' ([`Spaces::alloc_apart`]),
+    /// as [`Self::alloc_apart_bound`] answers, checked.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::alloc`].
+    #[inline]
+    pub fn alloc_apart(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
+        let (_, l) = self.spaces.local(mutator);
+        self.spaces.alloc_apart(l, bytes)
     }
 
     /// [`Self::alloc_old`] for a code descriptor, in the descriptors' own

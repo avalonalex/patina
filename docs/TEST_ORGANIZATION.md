@@ -3089,8 +3089,9 @@ collection being posted to its start; zero at a call), `allocated_bytes`
 (since the collection before), `live_bytes`, `freed_bytes`,
 `external_bytes` (without the tree-walker's captured frames, which
 `(gc-stats)`'s `external-bytes` holds since 5c.11, #1055), and
-`live_objects` and `freed_objects`, of every kind (eight columns by the
-arenas' groups until 5e.3, #1057). `(gc-stats)`
+`live_objects`, of every kind (eight columns by the arenas' groups until
+5e.3, #1057, and a `freed_objects` until 5e.4, when allocations stopped being
+counted). `(gc-stats)`
 reports the pause and MMU figures, K16's two high-water marks with their
 sites, and the process's `resident-bytes` and `cpu-us`.
 `crates/patina-repl/tests/gc_log.rs` pins the log and the keys on both

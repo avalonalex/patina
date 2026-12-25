@@ -32,7 +32,8 @@
 //! core counts every pair in Rust, so the trigger needs no slow path of
 //! the region's (5b.5).
 
-use super::{GC_CHECK, Heap, PAIR_SLOT_BYTES, add, check_storable};
+use super::block_objects::Lane;
+use super::{GC_CHECK, Heap, PAIR_SLOT_BYTES, check_storable};
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::Regions;
 use patina_gc::{GC_POISON, HeapSlot, Word};
@@ -123,14 +124,10 @@ impl Heap {
     pub fn alloc_pair(&self, car: TaggedValue, cdr: TaggedValue) -> TaggedValue {
         check_storable(car, "pair");
         check_storable(cdr, "pair");
-        self.note_alloc(PAIR_SLOT_BYTES);
-        add(&self.block_bytes_since_gc, PAIR_SLOT_BYTES);
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let granule = unsafe { region.alloc_bound(&self.mutator, 16) }.cast::<Word>();
+        let regions = self.regions();
+        let granule = self
+            .alloc_bytes(PAIR_SLOT_BYTES, Lane::Pairs)
+            .cast::<Word>();
         // SAFETY: initializing stores into the granule `alloc` just took
         // for this heap's carrier: 16 bytes of the data, aligned to 16,
         // reached through the reservation's provenance, and named by no
@@ -141,7 +138,6 @@ impl Heap {
             granule.write(car.to_word());
             granule.add(1).write(cdr.to_word());
         }
-        let regions = region.spaces().regions();
         let word = regions.stamped(Word::from_raw(granule.addr().get() as u64 | PAIR_TAG));
         // SAFETY: the word names the pair just made in this heap's spaces,
         // stamped as its granule is.

@@ -3,7 +3,8 @@
 //!
 //! The trigger used to count objects, so a 100,000-element vector cost it
 //! what a pair costs, and a VM continuation's snapshot of a thousand frames
-//! cost it one slot. Now every `alloc_*` charges **bytes**: an object's own,
+//! cost it one slot. Now it counts **bytes**, an object's as its allocation
+//! buffer is refilled (5e.4, #1057; `docs/GC_DESIGN.md` §6): an object's own,
 //! a vector's elements, a string's characters, a record's fields, a VM
 //! continuation's words (#945), a bytevector's bytes and a bignum's limbs
 //! among them, and its *payload*, the memory it owns outright outside the
@@ -507,19 +508,27 @@ impl SharedCounts {
     /// Post a collection to the carrier. When none was posted, note when and
     /// where it was (#648): once per collection cycle, so allocation does no
     /// new work while the post stands.
-    #[inline]
+    ///
+    /// A holder's, which has no heap to take the room of its buffers off the
+    /// count: the wait it starts can read short by that room (5e.4, #1057).
     pub(super) fn raise_pending(&self) {
+        self.raise_pending_at(self.since_gc.get());
+    }
+
+    /// [`Self::raise_pending`] at `since_gc`, the bytes allocated since the
+    /// last collection.
+    #[inline]
+    pub(super) fn raise_pending_at(&self, since_gc: usize) {
         if !self.mutator.gc_posted() {
-            self.note_posted();
+            self.note_posted(since_gc);
             self.mutator.post(event::GC_MAJOR);
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn note_posted(&self) {
-        self.posted
-            .set(Some((self.since_gc.get(), std::time::Instant::now())));
+    fn note_posted(&self, since_gc: usize) {
+        self.posted.set(Some((since_gc, std::time::Instant::now())));
         if self.wait_site.get().is_none() {
             self.wait_site.set(self.open_window.get());
         }
@@ -533,6 +542,15 @@ impl SharedCounts {
         let since_gc = self.since_gc.get().saturating_add(bytes);
         self.since_gc.set(since_gc);
         since_gc
+    }
+
+    /// Take `bytes` handed out and never used back off the count
+    /// ([`Heap::settle_refills`]). A count that saturated stays so.
+    pub(super) fn uncount(&self, bytes: usize) {
+        let since_gc = self.since_gc.get();
+        if since_gc != usize::MAX {
+            self.since_gc.set(since_gc - bytes);
+        }
     }
 
     /// Hold `bytes` more outside the heap and count them like an
@@ -1017,10 +1035,17 @@ impl Drop for ExternalAccounter {
 }
 
 impl Heap {
-    /// Bytes charged since the last collection: what the adaptive trigger
-    /// compares against `max(8 MiB, 2·L)`.
+    /// Bytes allocated since the last collection, and the external bytes
+    /// charged. The adaptive trigger compares a count that runs ahead of it
+    /// against `max(8 MiB, 2·L)`, by the room the heap's buffers have
+    /// (`Heap::charge_refills`; 5e.4, #1057), which this takes off.
     pub fn bytes_since_gc(&self) -> usize {
-        self.account.shared.since_gc.get()
+        let charged = self.account.shared.since_gc.get();
+        // Saturated by a size an embedder got wrong.
+        if charged == usize::MAX {
+            return charged;
+        }
+        charged - (self.region.as_ref()).map_or(0, |region| region.room(self.mutator()))
     }
 
     /// L: the bytes the last collection found live — the slots of the

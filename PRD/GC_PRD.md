@@ -545,7 +545,7 @@ at returns to the top level.
 
 ## 8. Allocation
 
-**The contract stays: allocation never collects.** Today `note_alloc` only raises a flag
+**The contract stays: allocation never collects.** A refill only posts a collection
 (`crates/patina-core/src/heap/mod.rs` [S]), and 230–890 Rust functions hold unrooted values across allocation
 and are correct only because of this. Allocation sites are never safepoints: JIT code publishes and reloads nothing
 around them, and initializing stores need no barrier (JEP 475's condition). The slow path refills, overdrafts, posts
@@ -569,7 +569,7 @@ checks that the emitter writes every word of every inline-allocated kind (listin
 | 2. Over 256 B | the overflow allocator, empty blocks only |
 | 3. Otherwise, lazy-sweep the current block | from its cursor: a granule whose `STATE` is the current epoch starts a live object (skip to its `END`); any other run is a hole, whose metadata is zeroed and which becomes `(ap, limit)` |
 | 4. Then | the next recyclable block, a free block, or newly committed blocks; a block whose `counted_epoch` is stale holds nothing live, and its metadata is cleared as it is taken, not in the pause |
-| 5. Accounting at refill | `bytes_since_gc += hole_bytes`; crossing the nursery budget or the major target makes an owner post of `GC_MINOR` or `GC_MAJOR` (§12) and allocation continues; [K16](#k16) bounds the windows in which a posted collection cannot run |
+| 5. Accounting at refill (built at 5e.4) | `bytes_since_gc += hole_bytes`, less what was left of the hole before; crossing the nursery budget or the major target makes an owner post of `GC_MINOR` or `GC_MAJOR` (§12) and allocation continues; [K16](#k16) bounds the windows in which a posted collection cannot run |
 | 6. **User-sized requests are fallible, and retried after a collection** | `make-vector`, `make-string`, `make-bytevector`, string-port growth and `read-string` call `try_alloc(bytes) -> Result<_, Oom>` before any visible change. On `Oom` the machine treats the failure as `Step::Collect` (the mechanism `EMFILE` uses, §9.6): a full major at the call's return pc, where the arguments are still in the suspended frame, then one more call; only a second `Oom` raises `&heap-exhausted`. A request larger than `max_heap` − reserve − the uncollectable floor raises at once (§17.3). These primitives stay `Leaf` in JIT code, whose `Transfer` path for the status does the same; where collection is deferred (`NoGcScope`, a nested tree-walker trampoline) the first `Oom` raises. **Capture** (§13) does the same through `try_alloc` and never draws on the emergency reserve |
 | 7. Hard ceiling `max_heap` | a small infallible allocation dips into a 4 MiB emergency reserve and posts `HEAP_EXHAUSTED`; the next poll follows §17.3's steps (a maximal major, then a catchable `&heap-exhausted` if still over; uncaught, a non-zero exit). If the reserve runs out before a poll, the process flushes ports (F1) and aborts with a diagnostic and a non-zero exit |
 
