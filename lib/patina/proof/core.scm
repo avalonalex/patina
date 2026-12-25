@@ -2,6 +2,7 @@
 ;;;   Prop   (Type l)   (Sort l)   name   (@ name level ...)   3 (a unary nat)
 ;;;   (forall ((x A) ...) B)   (-> A ... B)   (fun ((x A) ...) b)
 ;;;   (let ((x A v)) b)   (f a ...)
+;;;   (lit 3), the number in one piece   (proj name i r), field i of a record r
 ;;; Levels: 0 1 2 ... u (succ l) (max l l) (imax l l)
 
 ;; x, if it is a list of n parts (or more, if more? is given), so that nothing
@@ -186,6 +187,7 @@
 ;;   (axiom name (u ...) type)          (def name (u ...) type value)
 ;;   (theorem name (u ...) type value)  (opaque name (u ...) type value)  (quotient)
 ;;   (inductive name (u ...) nparams type (constructor type) ...)
+;;   (claims (feature ...) (inductive ...)), a type that has these features and no others
 (define (run-inductive env d . claims)
   (parts d 5 'more)
   (apply add-inductive! env (cadr d) (caddr d) (cadddr d) (core->term (car (cddddr d)))
@@ -201,7 +203,7 @@
     ((theorem) (parts d 5) (add-theorem! env (cadr d) (caddr d) (core->term (cadddr d))
                              (core->term (car (cddddr d)))))
     ((inductive) (run-inductive env d))
-    ((claims)                           ; a type that has these features and no others
+    ((claims)
      (parts d 3)
      (if (not (eq? (car (parts (caddr d) 5 'more)) 'inductive)) (error "malformed" d))
      (run-inductive env (caddr d) (parts (cadr d) 0 'more)))

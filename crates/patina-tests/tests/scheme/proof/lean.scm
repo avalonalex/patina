@@ -208,6 +208,15 @@
   (map (lambda (n) (with-line (string-append "{\"ie\":0,\"bvar\":" n "}"))) '("-1" "1.0" "1e2" "\"1\"" "true")))
 (test-equal "but in a note they may stand" 'accept
   (verdict (list header "{\"ie\":0,\"sort\":0}" "{\"ie\":1,\"mdata\":{\"expr\":0,\"data\":{\"a\":[-1.5E+3,null,true,{\"b\":[]}]}}}")))
+(define (note keys)                     ; with so many
+  (apply string-append "{\"ie\":1,\"mdata\":{\"expr\":0,\"data\":{\"0\":0"
+         (let loop ((i (- keys 1)) (out '("}}}"))) (if (= i 0) out (loop (- i 1) (cons (string-append ",\"" (number->string i) "\":0") out))))))
+(test-equal "a thousand keys, and one more" '(accept decline)
+  (map (lambda (n) (verdict (list header "{\"ie\":0,\"sort\":0}" (note n)))) '(1000 1001)))
+(test-equal "a number of many digits" #t
+  (let* ((n (+ 7 (expt 10 5000)))
+         (env (environment-of '(inductive Nat () 0 Type (Nat.zero Nat) (Nat.succ (-> Nat Nat))) `(def n () Nat (lit ,n)))))
+    (= n (lit-value (declaration-value (environment-ref (read-again env) 'n))))))
 (test-equal "nested too deeply for us" 'decline
   (with-line (string-append (make-string 1000 #\[) (make-string 1000 #\]))))
 
@@ -322,8 +331,8 @@
 (define (before-the-end . ls) (append file ls))
 (define next (+ 1 (terms-until 'quot 3)))
 (define (plus . ls) (car (said (apply before-the-end ls))))
-(test-equal "what we do not know" (make-list 9 'decline)
-  (list (plus `((ie . ,next) (strVal . "a"))) (plus `((ie . ,next) (byteVal . "a"))) (plus '((new . 1))) (plus '((in . 1000) (new . 1)))
+(test-equal "what we do not know" (make-list 10 'decline)
+  (list (plus `((ie . ,next) (bvar . 1000001))) (plus `((ie . ,next) (strVal . "a"))) (plus `((ie . ,next) (byteVal . "a"))) (plus '((new . 1))) (plus '((in . 1000) (new . 1)))
         (verdict (list (change header '(meta format version) (lambda (v) '("3.3.0"))) '((ie . 0) (sort . 0))))
         (verdict (let ((l (line-of 'inductive 1))) (replace file l (change l '(inductive types 0) (lambda (v) (list v v))))))
         (verdict (let ((l (line-of 'inductive 1))) (replace file l (change l '(inductive types 0 numNested) (lambda (v) '(1))))))

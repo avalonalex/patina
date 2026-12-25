@@ -14,9 +14,7 @@
 ;;; may have such numbers, and nobody here looks at that.
 
 (define (digit? b) (and (exact-integer? b) (<= 48 b 57)))
-(define (value-of-digits cs)            ; characters
-  (let loop ((cs cs) (n 0))
-    (if (null? cs) n (loop (cdr cs) (+ (* 10 n) (- (char->integer (car cs)) 48))))))
+(define (value-of-digits cs) (string->number (list->string cs)))        ; characters, all of them digits
 ;; `string->number` would take 1e3, #x10 and 1/2 as well.
 (define (natural-text s)
   (let ((cs (string->list s)))
@@ -48,15 +46,16 @@
     (skip)
     (if (eqv? (ahead) 125)
         (begin (next) '())
-        (let loop ((found '()))
+        (let loop ((found '()) (n 1))
           (skip) (expect! 34)
           (let ((key (string->symbol (text))))
             (if (assq key found) (reject "a key stands there twice" key))
+            (if (> n 1000) (decline "an object with more than a thousand keys"))
             (skip) (expect! 58)
             (let ((found (cons (cons key (value (+ depth 1))) found)))
               (skip)
               (case (next)
-                ((44) (loop found)) ((125) (reverse found)) (else (wrong))))))))
+                ((44) (loop found (+ n 1))) ((125) (reverse found)) (else (wrong))))))))
   (define (array depth)
     (skip)
     (if (eqv? (ahead) 93)
@@ -222,7 +221,7 @@
                          'implicit)))
              (fields x 'name 'type 'body 'binderInfo)))
     (case kind
-      ((bvar) (mk-bvar (natural x)))
+      ((bvar) (if (> (natural x) 1000000) (decline "a variable that is bound too far outside" x) (mk-bvar x)))
       ((sort) (mk-sort (level x)))
       ((const) (apply (lambda (n us) (mk-const (name n) (map level (items us)))) (fields x 'name 'us)))
       ((app) (apply (lambda (f a) (mk-app (term f) (term a))) (fields x 'fn 'arg)))

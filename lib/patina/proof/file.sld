@@ -4,7 +4,7 @@
 ;; docs/PROOF_LIBRARY.md explains it in chapter 9, and the format in chapter 18.
 (define-library (patina proof file)
   (import (scheme base) (scheme cxr) (scheme read) (scheme write) (scheme file)
-          (scheme process-context) (patina proof kernel) (patina proof core))
+          (scheme process-context) (srfi 69) (patina proof kernel) (patina proof core))
   (export write-declarations check-declarations check-port check-file add-datum! term->datum
           set-parts-limit! report)
   (include "standard.scm" "file.scm"))

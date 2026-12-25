@@ -25,7 +25,8 @@ SECOND = os.path.join(mutate.HERE, 'second')
 KNOWN = {
     ('questions', 'too few levels, or too many'),                           # it looks every constant up when it computes,
     ('questions', 'a name that is not declared stays as it is'),            # and refuses what the first leaves alone
-    ('questions', 'a value in a type that doubles 60 times')}               # it writes the type out, and gives up
+    ('questions', 'a value in a type that doubles 60 times'),               # it writes the type out, and gives up,
+    ('axioms', 'a proof that has the same part 2^60 times')}                # as it does here with a proof
 STEPS = 200000
 PIECE = 1000                            # questions in one process
 SECONDS = 120                           # and how long it may take

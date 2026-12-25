@@ -285,9 +285,6 @@
  "mistakes": [
   ["standard-equality?", "c", "#t"],
   ["axioms-used", "d", "#t"]]},
-{"why": "The order of the answer means nothing.",
- "mistakes": [
-  ["axioms-used", "(reverse found)", "found"]]},
 {"why": "A list that is only searched, so its order means nothing.",
  "mistakes": [
   ["add-inductive!", "(list name (recursor-name name))", "(list (recursor-name name) name)"]]},

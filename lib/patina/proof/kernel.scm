@@ -548,7 +548,7 @@
   (if (constructor-info? (head-data env t))
       t
       (let* ((type (whnf env (infer env t #f))) (info (head-data env type)))
-        (constructed env type t (field-count env info)))))
+        (if (can? 'eta info) (constructed env type t (field-count env info)) t))))
 (define (field-count env info)
   (constructor-nfields (declaration-data (environment-ref env (car (inductive-constructors info))))))
 
@@ -1207,26 +1207,26 @@
 ;;;; What a declaration rests on
 
 (define (axioms-used env name)
-  (let ((seen (make-hash-table eq?)) (found '()))
+  (let ((seen (make-hash-table eq?)) (found '()))       ; names, and terms: one can stand in many places
+    (define (new? x) (and (not (hash-table-exists? seen x)) (begin (hash-table-set! seen x #t) #t)))
     (define (visit name)
-      (if (not (hash-table-ref/default seen name #f))
-          (let ((d (environment-ref env name)))
-            (hash-table-set! seen name #t)
-            (if d
-                (begin
-                  (if (eq? (declaration-kind d) 'axiom) (set! found (cons name found)))
-                  (walk (declaration-type d))
-                  (if (declaration-value d) (walk (declaration-value d)))
-                  (if (inductive-info? (declaration-data d))
-                      (for-each visit (inductive-constructors (declaration-data d)))))))))
+      (let ((d (and (new? name) (environment-ref env name))))
+        (if d
+            (begin
+              (if (eq? (declaration-kind d) 'axiom) (set! found (cons name found)))
+              (walk (declaration-type d))
+              (if (declaration-value d) (walk (declaration-value d)))
+              (if (inductive-info? (declaration-data d))
+                  (for-each visit (inductive-constructors (declaration-data d))))))))
     (define (walk t)
-      (case (term-kind t)
-        ((const) (visit (const-name t)))
-        ((app) (walk (app-fn t)) (walk (app-arg t)))
-        ((lam pi) (walk (binder-type t)) (walk (binder-body t)))
-        ((let) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))
-        ((lit) (visit 'Nat))
-        ((proj) (visit (proj-of t)) (walk (proj-struct t)))))
+      (if (new? t)
+          (case (term-kind t)
+            ((const) (visit (const-name t)))
+            ((app) (walk (app-fn t)) (walk (app-arg t)))
+            ((lam pi) (walk (binder-type t)) (walk (binder-body t)))
+            ((let) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))
+            ((lit) (visit 'Nat))
+            ((proj) (visit (proj-of t)) (walk (proj-struct t))))))
     (if (not (environment-ref env name)) (refuse "not declared" name))
     (visit name)
     (reverse found)))

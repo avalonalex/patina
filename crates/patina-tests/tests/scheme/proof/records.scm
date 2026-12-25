@@ -39,7 +39,7 @@
       (inductive nest () 0 Type (nest.mk (-> nest nest))) (axiom bean-galey () nest)
       (axiom P () Prop) (axiom h () P) (axiom k () P)
       (axiom p () point) (axiom q () point) (axiom f () (-> Nat point)) (axiom n () Nat)
-      (axiom u () unit) (axiom v () unit) (axiom u2 () unit2) (axiom fu () (-> Nat unit)) (axiom gu () (-> Nat unit))
+      (axiom u () unit) (axiom v () unit) (axiom u2 () unit2) (axiom fu () (-> Nat unit)) (axiom pu () (-> Prop unit)) (axiom pv () (-> False unit)) (axiom gu () (-> Nat unit))
       (axiom F () (-> Nat Type)) (axiom d () (dep F)) (axiom s () self) (axiom a () (at 0)) (axiom c () chain)
       (axiom g () fun1) (axiom hh () (both P P)) (axiom t0 () (tagged 0)) (axiom t1 () (tagged 1))
       (axiom dd () (duo Nat unit)) (axiom ee () (duo Nat unit)) (axiom uu () (duo unit (tagged 3))) (axiom ww () (duo unit (tagged 3)))
@@ -155,9 +155,10 @@
 (test-equal "a recursor that waits for its last argument" '(#t #f #f)
   (map equal-both-ways? (map waiting '((w (point.at a b)) (w (point.at b a)) a)) `(w w ,(waiting 'b))))
 ;; Nobody should ask this, but who does gets no yes: the types differ, and only they.
-(test-equal "things of two types are not equal" '(#f #f #f #f #f #f #f #f)
-  (map equal-both-ways? '((point.at 1 2) (point.at 1 2) (point.at 1 2) u unit.mk t0 fu ((@ Eq.rec 1 1) Nat 0 (fun ((x Nat) (e ((@ Eq 1) Nat 0 x))) Nat) 5 0))
-       '(Nat.succ Type (unit.mk) u2 u2 t1 (fun ((x Nat)) u2) ((@ Eq.rec 1 1) Nat 1 (fun ((x Nat) (e ((@ Eq 1) Nat 1 x))) Nat) 5 1))))
+(test-equal "things of two types are not equal" '(#f #f #f #f #f #f #f #f #f #f)
+  (map equal-both-ways? '((point.at 1 2) (point.at 1 2) (point.at 1 2) u unit.mk t0 fu ((@ Eq.rec 1 1) Nat 0 (fun ((x Nat) (e ((@ Eq 1) Nat 0 x))) Nat) 5 0) pu pv)
+       '(Nat.succ Type (unit.mk) u2 u2 t1 (fun ((x Nat)) u2) ((@ Eq.rec 1 1) Nat 1 (fun ((x Nat) (e ((@ Eq 1) Nat 1 x))) Nat) 5 1)
+         ((@ unit.rec 1) (fun ((x unit)) unit) unit.mk) ((@ unit.rec 1) (fun ((x unit)) unit) unit.mk))))
 
 ;;;; Types with one element
 

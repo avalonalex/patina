@@ -381,4 +381,27 @@
                   "(Nat.succ (forall _ (const Nat) (const Nat))))\n(definition Nat.add () (const Nat) "
                   (many "(app (const Nat.succ) ") "(const Nat.zero)" (many ")") ")"))))))
 
+;; In memory one part can stand in many places, and this one stands 2^60 times in a statement.  A
+;; statement that nobody can read proves nothing to anybody.
+(test-equal "a statement that is too large to be printed"
+  '(#f "Checked: 3 declarations, 2 of them theorems.\nTheorem large\n  (too large to be printed)\n  It depends on axioms:\n    P (too large to be printed)\n"
+    #f "Checked: 3 declarations, 2 of them theorems.\nTheorem small\n  (forall ((q Prop)) (-> q q))\n  It does not depend on any axioms.\nTheorem high\n  (too large to be printed)\n  It does not depend on any axioms.\n")
+  (let* ((env (make-environment)) (prop (mk-sort level-zero))
+         (itself (core->term '(forall ((q Prop)) (-> q q)))) (proof (core->term '(fun ((q Prop) (x q)) x)))
+         (large (let loop ((i 0) (v itself) (outside (lambda (t) t)))
+                  (define (with-this t) (outside (mk-let 'x prop v t)))
+                  (if (= i 60) (with-this itself) (loop (+ i 1) (mk-pi 'x v v 'explicit) with-this))))
+         (high (let loop ((i 0) (l level-zero)) (if (= i 60) (mk-sort l) (loop (+ i 1) (level-max (level-succ l) l)))))
+         (said (lambda (env . names)
+                 (let* ((out (open-output-string)) (answer (parameterize ((current-output-port out)) (report env names))))
+                   (list answer (get-output-string out))))))
+    (define other (make-environment))
+    (add-axiom! env 'P '() large)
+    (add-theorem! env 'large '() large (mk-const 'P '()))
+    (add-theorem! env 'small '() itself proof)
+    (add-axiom! other 'P '() prop)
+    (add-theorem! other 'small '() itself proof)
+    (add-theorem! other 'high '() (mk-pi 'x high itself 'explicit) (mk-lam 'x high proof 'explicit))
+    (append (said env 'large) (said other 'small 'high))))
+
 (test-end)

@@ -220,9 +220,11 @@
 ;; definitions, types and axioms that they mention, and that these mention.  Not theorems:
 ;; what a term says does not depend on how something was proved.
 (define (to-be-read env terms)
-  (let ((seen '()) (found '()))
+  (let ((seen (make-hash-table eq?)) (found '()))       ; names, and terms: one can stand in many places
+    (define (new? x) (and (not (hash-table-exists? seen x)) (begin (hash-table-set! seen x #t) #t)))
     (define (walk t)
-      (cond ((const? t) (visit (const-name t)))
+      (cond ((not (new? t)) #f)
+            ((const? t) (visit (const-name t)))
             ((app? t) (walk (app-fn t)) (walk (app-arg t)))
             ((let? t) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))
             ((or (lam? t) (pi? t)) (walk (binder-type t)) (walk (binder-body t)))
@@ -230,9 +232,8 @@
             ((proj? t) (visit (proj-of t)) (walk (proj-struct t)))
             (else #f)))
     (define (visit name)
-      (if (not (or (memq name seen) (eq? (declaration-kind (environment-ref env name)) 'theorem)))
+      (if (and (new? name) (not (eq? (declaration-kind (environment-ref env name)) 'theorem)))
           (let* ((d (environment-ref env name)) (kind (declaration-kind d)) (data (declaration-data d)))
-            (set! seen (cons name seen))
             (if (not (or (as-in-prelude? env d) (memq kind '(constructor recursor))))
                 (set! found (cons name found)))
             (case kind
@@ -256,8 +257,13 @@
 (define (select ok? xs)
   (cond ((null? xs) '()) ((ok? (car xs)) (cons (car xs) (select ok? (cdr xs)))) (else (select ok? (cdr xs)))))
 
+;; A term in core notation, or #f if that is too large.  In memory one part can stand in many places,
+;; and a small file that Lean wrote can say what nobody could print.
+(define (in-print t)
+  (guard (e ((error-object? e) #f)) (term->datum t) (term->core t)))
+
 ;; Say what is in an environment that was made from a file, and more about the theorems of
-;; these names.  The answer is #f if one of them is not there.
+;; these names.  The answer is #f if one of them is not there, or cannot be printed.
 (define (report env names)
   (let* ((ds (environment-declarations env))
          (theorems (select (lambda (d) (eq? (declaration-kind d) 'theorem)) ds))
@@ -267,15 +273,17 @@
         (if (not (memq d theorems))
             (begin (line "There is no theorem of this name:" (list name)) #f)
             (let* ((statement (lambda (name) (declaration-type (environment-ref env name))))
-                   (axioms (axioms-used env name))
+                   (axioms (axioms-used env name)) (whole? #t)
                    (mentioned (to-be-read env (map statement (cons name axioms)))))
+              (define (what-it-says name)
+                (or (in-print (statement name)) (begin (set! whole? #f) "(too large to be printed)")))
               (line "Theorem" (list name))
-              (line " " (list (term->core (statement name))))
+              (line " " (list (what-it-says name)))
               (line (if (null? axioms) "  It does not depend on any axioms." "  It depends on axioms:") '())
-              (for-each (lambda (a) (line "   " (list a (term->core (statement a))))) axioms)
+              (for-each (lambda (a) (line "   " (list a (what-it-says a)))) axioms)
               (let ((others (select (lambda (n) (not (memq n axioms))) mentioned)))
                 (if (pair? others) (line "  To know what this says, read also:" others)))
-              #t))))
+              whole?))))
     (line (string-append "Checked: " (number->string (length ds)) " declarations, "
                          (number->string (length theorems)) " of them theorems.") '())
     (if (pair? others) (line "Not what the prelude has under these names:" (map declaration-name others)))

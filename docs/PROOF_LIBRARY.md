@@ -2355,10 +2355,11 @@ which it does not find, and three that need what is new in 4.38 about types with
 
 **Two more judges.** The second kernel shares with the first how levels are compared, how recursors are made and what is
 checked at the door, so a mistake there would be in both. Typing, computing and comparing are its own. In all our tests
-three rows come out differently. In two it is stricter: asked to compute with a constant that is not declared, or that
-has too few levels, it refuses, where the first leaves the constant alone. And in one it gives up, because it writes out
-a type in which a number stands 2⁶⁰ times. @@DECLS@@ declarations, changed at random or built on a changed one, and
-@@EQS@@ equations between open terms brought no other difference ([chapter 22](#22-a-second-kernel)).
+four rows come out differently. In two it is stricter: asked to compute with a constant that is not declared, or that
+has too few levels, it refuses, where the first leaves the constant alone. And in two it gives up, because it writes out
+a type in which a number stands 2⁶⁰ times, or looks at each of 2⁶⁰ equal parts of a proof. @@DECLS@@ declarations,
+changed at random or built on a changed one, and @@EQS@@ equations between open terms brought no other difference
+([chapter 22](#22-a-second-kernel)).
 
 The checker in Python shares no code with either, and one method with both: of two definitions the higher one is
 unfolded first, and two calls of one definition are compared by their arguments before that. For the rest it goes its
@@ -2380,6 +2381,12 @@ proof on which the front end ran for ever ([#1266](https://github.com/avalonalex
 mended, and has its tests. When the kernel had been made faster, it was attacked again, by programs that ran on the old
 one and on the new one. Those attacks proved nothing false either, but they found a right definition that was refused
 and statements that took much longer than before. Both are repaired, and [chapter 17](#remembering) tells of them.
+
+The rules of [chapter 23](#23-reading-leans-own-proofs) were attacked in the same way, with well-typed terms made at
+random, with 21,000 inductive types, and by hand. Again nothing false was proved. But a file of 200 lines kept the
+checker busy for ever, after it had accepted it. In such a file every part of a term has one line, however often it
+stands there, and here one part stood 2⁶⁰ times. The kernel did not mind. The walk that looks for axioms did, and so did
+the printer. Now the walk remembers where it has been, and a statement that is too large to be printed is declined.
 
 ## 21. How fast it is
 
@@ -2473,9 +2480,9 @@ made costs a little more.
 from 217 ms down to 77. But their 60 lines are trusted, and so is the host's `*`. Some things that sound as if they
 should help did not: hash-consing made everything 1.7 times slower, and tables keyed by `eq?` 1.1 to 1.2 times.
 
-**What it will not do.** Once the kernel can read Lean's files, we expect it to need between seconds and a minute for
-`Init.Prelude`; a checker in plain Python needs five seconds. Mathlib took Lean's own kernel eleven minutes in December
-2026. That is not what this library is for.
+**What it will not do.** The kernel can read Lean's files ([chapter 23](#23-reading-leans-own-proofs)), and a theorem
+with everything it rests on takes it a second or so. A whole library is something else. Mathlib took Lean's own kernel
+eleven minutes in December 2026. That is not what this library is for.
 
 ## 22. A second kernel
 
@@ -2630,11 +2637,12 @@ constructor and then be declared in another form. So the table is emptied before
 [`environments.scm`](../crates/patina-tests/tests/scheme/proof/environments.scm) ask about just these cases, and they
 fail if the table is kept.
 
-**Where the two differ.** In three rows of the tests of the kernel:
+**Where the two differ.** In four rows of the tests of the kernel:
 
 | Question | The first | The second |
 |---|---|---|
 | What is the type of `(c 0)`, if it is a statement in which 0 stands 2⁶⁰ times? | puts the 0 in place, and need not look at it | writes the type out, and gives up |
+| Is this a proof, if one part of it stands there 2⁶⁰ times? | remembers what it has found out about that part | looks at each of them, and gives up |
 | What does a constant compute to that is not declared, or has too few levels? (two rows) | to itself | refuses |
 
 **What it is good for.** Speed is not the reason to have it, though it is faster on long computations ([chapter
@@ -2853,7 +2861,7 @@ this kernel does not have. If a file uses one of them, "reject" would be a lie, 
 |---|---|---|
 | accept | 0 | every declaration is right |
 | reject | 1 | one of them is wrong, or the file is not what the format allows |
-| decline | 2 | something is unknown here, or took more than five million steps |
+| decline | 2 | something is unknown here, took more than five million steps, or is a statement too large to be printed |
 | none | 3 | there is no such file, or the program itself failed |
 
 **What is believed, and what is not.** The file has more in it than one needs. For each inductive type Lean writes down
@@ -2871,9 +2879,19 @@ replaced by another that computes to the same.
 everybody who writes a kernel. Some are small and lead through the rules one by one. Some are about what is new in 4.38.
 Some come from mistakes that real kernels made. On 24 December 2026 this kernel did this with them:
 
-@@ARENA@@
+| Cases | Right ones: accepted | rejected | declined | Wrong ones: accepted | rejected | declined |
+|---|---|---|---|---|---|---|
+| The tutorial, 138 | 91 | 0 | 0 | 0 | 45 | 2 |
+| What is new in 4.38, 168 | 79 | 0 | 19 | 0 | 54 | 16 |
+| Mistakes of real kernels, 60 | 1 | 0 | 3 | 0 | 42 | 14 |
+| A counterfeit `Nat`, and the like, 27 | none | | | 0 | 22 | 5 |
+| Others, 46 | 7 | 0 | 13 | 0 | 11 | 15 |
+| `Init.Prelude`, the beginning of Lean's library | 0 | 0 | 1 | none | | |
+| Whatever takes long, 52 | 17 | 0 | 27 | 0 | 3 | 5 |
 
-Nothing wrong was accepted, and nothing right was rejected. What is declined needs something from the list below.
+Nothing wrong was accepted, and nothing right was rejected. Of the 120 that were declined, 57 took more steps than this
+kernel allows, many of them because they compute with large numbers. 58 need something else from the list below. The
+other five are files that Lean 4.38 would not write, in an older format or with a declaration that has no name.
 
 Without the five new rules, by the way, the kernel accepts 85 of the 91 right files of the tutorial. It comes further
 than one would think with functions, inductive types and proof irrelevance alone.
@@ -2929,6 +2947,10 @@ with strings and nested types in it.
 | Types that are defined together, or nested | [chapter 7](#7-inductive-types-and-recursors) says why |
 | `unsafe` definitions | they are programs, not mathematics, and no theorem may use them |
 | Proofs that compute with large numbers | `2^64 = 18446744073709551616` is a glance for Lean's kernel, which has built-in arithmetic. Ours would have to count. That is the one rule of Lean's that we left out on purpose: it is a second definition of `Nat.add`, `Nat.mul` and a dozen others, in the host's arithmetic, and one would have to trust it |
+
+With small numbers it can count. We asked Lean for a theorem like `Nat.gcd 12 8 = 4` about each of the 15 functions that
+its kernel computes itself. Twelve are accepted here, because the definitions compute too, only slower. For the three
+that work bit by bit, "and", "or" and "exclusive or", five million steps are not enough, and the answer is "declined".
 
 **What you know afterwards.** That the theorem follows from the definitions *in the file*. The checker prints the
 statement, and it says which names in it you have to know. For `Nat.add_comm` these are 16, from `HAdd.hAdd` on, because
