@@ -880,7 +880,7 @@ impl Heap {
     /// One slice of the last collection's sweep of the blocks, and its post
     /// taken once there is no more ([`GcController::sweep_slice`]).
     pub(crate) fn sweep_slice(&self) {
-        self.sweep_timed(|region| region.sweep_slice(self.empty_bytes_kept()));
+        self.sweep_timed(|region| region.sweep_slice(self.empty_bytes_kept(usize::MAX)));
     }
 
     /// Run `sweep`, a part of the last collection's sweep, which answers
@@ -906,11 +906,14 @@ impl Heap {
     /// Under `PATINA_GC_STRESS` and zeal, which count polls, the reserve
     /// alone, so that the stress lanes decommit. With the collector off the
     /// next collection never comes, and everything is kept.
-    fn empty_bytes_kept(&self) -> usize {
+    ///
+    /// `most` bounds the allocation it keeps blocks for: a wait's is the
+    /// target without its boost ([`Heap::finish_idle`]).
+    fn empty_bytes_kept(&self, most: usize) -> usize {
         let threshold = self.gc_threshold.get();
         let headroom = match threshold.bytes {
             usize::MAX if threshold.polls != usize::MAX => 0,
-            bytes => bytes,
+            bytes => bytes.min(most),
         };
         let target = self.live_bytes().saturating_add(headroom);
         headroom.saturating_add((target / 20).max(FREE_RESERVE_MIN))

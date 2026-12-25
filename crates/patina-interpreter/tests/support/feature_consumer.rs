@@ -64,8 +64,8 @@ where
 
 // A host-supplied backend needs neither of Patina's concrete backends: a
 // global environment, and the heap its values live on. It implements only
-// the methods the trait requires and takes both defaults, `define_in`'s and
-// `call_owned`'s (#839, #1057).
+// the methods the trait requires and takes every default: `define_in`'s,
+// `call_owned`'s and `notify_idle`'s (#839, #1057).
 struct LiteralBackend(Rc<Environment>, SharedHeap);
 impl LiteralBackend {
     fn new() -> Self {
@@ -116,6 +116,7 @@ fn handle_methods<B: Backend>(interpreter: &Interpreter<B>) {
     assert_eq!(interpreter.display_tagged(&form), "('5 '1)");
     drop((global, value, defined, form));
     assert_eq!(interpreter.gc_stats().handles, before);
+    assert!(!interpreter.notify_idle(), "the default has nothing to do");
 }
 
 /// The handle methods on a Patina backend: a datum read in the

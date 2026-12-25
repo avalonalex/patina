@@ -1,6 +1,7 @@
 //! The idle collection (5e.6, #1057; `docs/GC_DESIGN.md` §6): one at a wait,
 //! which gives a dropped peak's memory back, at a read of standard input that
-//! has nothing to read and at a session's prompt. A wait is real only on real
+//! has nothing to read, at a session's prompt and where the program says that
+//! it waits (`(notify-idle)`). A read's wait is real only on real
 //! standard input, so these run the binary, and write a read's input only
 //! once `PATINA_GC_LOG` shows its collection.
 
@@ -267,6 +268,40 @@ fn each_datum_of_a_line_of_its_own_is_waited_for() {
     }
 }
 
+/// `(notify-idle)` has one at each call, however it is called, and answers
+/// once: also under `PATINA_DETERMINISTIC=1`, since it depends on nothing
+/// outside the program. Beneath a primitive's callback it has none, as a
+/// read has none.
+#[test]
+fn a_program_that_says_it_waits_collects_first() {
+    let program = "(import (scheme base) (scheme write) (patina debug)
+                (only (patina internal lists) member))
+        (define nothing (if #f #f))
+        (define before '())
+        (define (tail) (notify-idle))
+        (define (collected)
+          (let ((n (cdr (assq 'collections (gc-stats)))))
+            (set! before (cons n before))))
+        (collected)
+        (write (list (eq? nothing (notify-idle)) (eq? nothing (tail))
+                     (eq? nothing (apply notify-idle '()))
+                     (map (lambda (f) (eq? nothing (f))) (list notify-idle))))
+        (collected)
+        (member 1 '(1) (lambda (a b) (notify-idle) #t))
+        (collected)
+        (write (reverse before))";
+    for backend in BOTH_BACKENDS {
+        for value in ["", "1"] {
+            let env = [EVERY_WAIT, ("PATINA_DETERMINISTIC", value)];
+            let (dir, child) = run(backend, program, &env);
+            let expected = "(#t #t #t (#t))(0 4 4)";
+            assert_eq!(finish(child), expected, "{backend:?} {value:?}");
+            let log = dir.path().join("gc.csv");
+            assert_eq!(collections(&log), (4, 0), "{backend:?} {value:?}");
+        }
+    }
+}
+
 /// A program that comes on standard input itself is read a line at a time,
 /// and a read of the rest of its line does not wait. The program's reader is
 /// no wait either, though the next line is long in coming.
@@ -345,6 +380,13 @@ fn a_dropped_peak_goes_back_at_a_wait() {
         (define before (begin (peak) (held)))\n";
     const LIBRARIES: &str = "(import (scheme base) (scheme write) (patina debug))\n";
     const REPORT: &str = "(write (list 'held (> before 90000000) (< (held) 30000000)))";
+    // How many collections the two calls have: the second comes too soon.
+    const SAID: &str = "(define (ran) (cdr (assq 'collections (gc-stats))))
+        (define at (ran))
+        (notify-idle)
+        (define first (ran))
+        (notify-idle)
+        (write (list (- first at) (- (ran) first)))\n";
     let expected = |out: &str, backend: &[&str]| {
         let gone = if cfg!(debug_assertions) { "#f" } else { "#t" };
         let expected = format!("(held #t {gone})");
@@ -358,6 +400,13 @@ fn a_dropped_peak_goes_back_at_a_wait() {
         child.stdin.as_mut().unwrap().write_all(b"q").unwrap();
         expected(&finish(child), backend);
         assert_eq!(collections(&log).0, 1, "{backend:?}");
+
+        let program = format!("{LIBRARIES}(notify-idle)\n{DROP}{SAID}{REPORT}");
+        let (dir, child) = run(backend, &program, &[]);
+        let out = finish(child);
+        assert!(out.contains("(1 0)"), "{backend:?}: {out}");
+        expected(&out, backend);
+        assert_eq!(collections(&dir.path().join("gc.csv")).0, 1, "{backend:?}");
 
         // The session's first prompts find a small heap. The peak's own
         // brings one, and as little comes back as had been dropped by then:

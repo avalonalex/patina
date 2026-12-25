@@ -1218,7 +1218,9 @@ impl GcController {
         heap.finish_record(after);
         match self.owed.take() {
             Some(Owed::Paced) => heap.note_paced(),
-            Some(Owed::Idle { footprint }) => heap.finish_idle(footprint),
+            Some(Owed::Idle { footprint }) => {
+                heap.finish_idle(footprint, self.collector.target());
+            }
             None => {}
         }
     }
@@ -2247,14 +2249,18 @@ impl MajorGc {
     /// `GcController::current_threshold` so a refill can raise the
     /// pending flag without consulting policy.
     pub fn auto_threshold(&self) -> usize {
-        let target = self
-            .min_bytes
-            .max(self.live_bytes_after_last.saturating_mul(2));
+        let target = self.target();
         if self.boost.now.on {
             target.saturating_add(target / 2)
         } else {
             target
         }
+    }
+
+    /// [`Self::auto_threshold`] without the boost.
+    fn target(&self) -> usize {
+        self.min_bytes
+            .max(self.live_bytes_after_last.saturating_mul(2))
     }
 
     /// Judge what the collection just run freed of the `held` bytes there
@@ -5035,6 +5041,8 @@ mod tests {
         });
         let before = {
             let heap = shared.borrow();
+            // A trigger the growth raised, which the wait keeps no blocks for.
+            gc.borrow_mut().collector.boost.now.on = true;
             heap.set_gc_threshold(gc.borrow().current_threshold());
             let before = heap.committed_bytes();
             for _ in 0..12 * MIB / BLOCK * 4 {
@@ -5051,8 +5059,9 @@ mod tests {
             assert!(!shared.borrow().mutator().sweep_posted());
         }
         let heap = shared.borrow();
-        let keep = heap.empty_bytes_kept().next_multiple_of(BLOCK);
-        assert!(keep < 2 * MIB, "{keep}");
+        assert_eq!(heap.gc_threshold().bytes, 3 * MIB / 2, "still raised");
+        let keep = heap.empty_bytes_kept(MIB).next_multiple_of(BLOCK);
+        assert!(keep < 4 * MIB / 3, "{keep}");
         let now = heap.committed_bytes();
         assert!(
             (keep..=keep + before + BLOCK).contains(&now),
