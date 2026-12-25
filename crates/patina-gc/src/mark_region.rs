@@ -86,9 +86,9 @@ pub enum EpilogueStep {
     Finalization = 7,
     /// 8. Code release: the embedder's ([`EmbedderSteps::release_code`]).
     CodeRelease = 8,
-    /// 9. Queue the post-pause work: the block classification and the
-    ///    catch-up sweep, which the flip queued, and the embedder runs in
-    ///    slices once the world is released ([`MarkRegion::sweep_slice`];
+    /// 9. Queue the post-pause work: the block classification, the
+    ///    catch-up sweep and the decommit, which the flip queued, and the
+    ///    embedder runs in slices once the world is released ([`MarkRegion::sweep_slice`];
     ///    5e.5, #1057). What stays in the pause is the large objects' sweep,
     ///    whose cost is the runs', and in check builds the quarantine of
     ///    what the major freed ([`Spaces::quarantine`]) and the poisoning of
@@ -519,7 +519,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         let of_kind = |start: Address| {
             regions.slot(start).load().raw() & 0xFFFF == u64::from(code) << 8 | HEADER_LOW
         };
-        for k in 0..self.spaces.pool().committed_blocks() {
+        for k in 0..self.spaces.pool().claimed_blocks() {
             let block = BlockIndex::new(k);
             let entry = regions.entry(block);
             // A block the major counted nothing in holds nothing it marked.
@@ -561,11 +561,13 @@ impl<M: ObjectModel> MarkRegion<M> {
     }
 
     /// One slice of the last major's sweep, after its pause (5e.5, #1057):
-    /// blocks classified, then caught up ([`Spaces::sweep_slice`]). Answers
-    /// whether there is more. The embedder runs one at each poll until it
-    /// answers false; what it leaves, the next major does in its pause.
-    pub fn sweep_slice(&self) -> bool {
-        self.spaces.sweep_slice()
+    /// blocks classified, then caught up, then free ones decommitted while
+    /// more than `keep` bytes of them hold memory ([`Spaces::sweep_slice`]).
+    /// Answers whether there is more. The embedder runs one at each poll
+    /// until it answers false; what it leaves of the first two, the next
+    /// major does in its pause.
+    pub fn sweep_slice(&self, keep: usize) -> bool {
+        self.spaces.sweep_slice(keep)
     }
 
     /// The committed blocks by class, the last major's sweep finished first:
@@ -575,7 +577,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.finish_sweep();
         let regions = self.spaces.regions();
         let mut counts = BlockCounts::default();
-        for b in 0..self.spaces.pool().committed_blocks() {
+        for b in 0..self.spaces.pool().claimed_blocks() {
             let entry = regions.entry(BlockIndex::new(b));
             match (entry.space(), entry.state()) {
                 (space_id::NONE, _) => counts.free += 1,
@@ -764,7 +766,7 @@ impl<M: ObjectModel> MarkRegion<M> {
                     stats.marked_bytes = stats.counts.marked_granules * GRANULE as u64;
                     stats.large = spaces.large();
                 }
-                EpilogueStep::Release => {}
+                EpilogueStep::Release => spaces.end_major(),
             }
             took[k] = begun.elapsed();
             // Recorded once the step's work is done.
@@ -1151,7 +1153,7 @@ mod tests {
         }
 
         fn committed(&self) -> u32 {
-            self.gc.spaces().pool().committed_blocks()
+            self.gc.spaces().pool().claimed_blocks()
         }
 
         /// A major from `roots`, lent by one provider.
@@ -1971,7 +1973,7 @@ mod tests {
         let kept = heap.pair(fixnum(1), fixnum(2));
         heap.major(&[kept]);
         assert_eq!(heap.gc.last_mark().blocks_left, 0, "the first has none");
-        while heap.gc.sweep_slice() {}
+        while heap.gc.sweep_slice(usize::MAX) {}
         heap.major(&[kept]);
         assert_eq!(heap.gc.last_mark().blocks_left, 0, "swept since the last");
         let work = |blocks| PauseWork {
@@ -2678,7 +2680,14 @@ mod tests {
         assert_eq!(mark.large.objects, 0);
         let returned = committed - 1024;
         assert_eq!(mark.large_swept.returned_blocks, returned);
-        assert_eq!(heap.gc.blocks().free, returned);
+        // Found empty once, so none of them gives its memory back; but the
+        // half blocks past each object's end, which the cache has had since
+        // the objects were made, do after a check build's three majors.
+        while heap.gc.sweep_slice(0) {}
+        let tails = if QUARANTINE { 24 } else { 0 };
+        let went = heap.gc.spaces().bytes_decommitted();
+        assert_eq!(went, u64::from(tails) * BLOCK as u64);
+        assert_eq!(heap.gc.blocks().free, returned + tails);
         // The small-object space takes them, and then the large-object
         // space the rest, as contiguous blocks.
         for k in 0..2 * GRANULES_PER_BLOCK as u64 {

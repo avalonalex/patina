@@ -74,6 +74,18 @@
 //! to use again. Until its block is caught up, a dead object keeps a `STATE`
 //! no reader takes for live: they all compare with the current epoch.
 //!
+//! **The decommit** (5e.5, #1057; `PRD/GC_PRD.md` §7) is what the slices do
+//! last. A free block that two majors running found empty
+//! ([`DECOMMIT_AFTER`](super::blocks::DECOMMIT_AFTER)) gives its memory back
+//! to the system, but for as many empty blocks as the embedder asks to keep:
+//! what the program will want before the next major, and a reserve. A slice
+//! gives back one run of [`RUN_BLOCKS`] blocks at most, or 16 stretches of
+//! blocks inside one, from the top of the heap down. A program that soon
+//! wants back what went is left alone for longer each time ([`Returns`]).
+//! None of it runs in a pause: a major that comes first drops what is left, whose blocks the next
+//! classification finds a major more empty. A check build poisons a
+//! decommitted block as it is taken, as it does a fresh one.
+//!
 //! **The non-moving and immortal spaces** (5c.1, #1055; §7). An object
 //! allocated old ([`Spaces::alloc_old`]) goes to the non-moving space,
 //! through the old allocator's buffer and a lane of its own in the
@@ -109,12 +121,12 @@ use crate::meta::{
 };
 use crate::mutator::Mutator;
 use crate::reservation::Reservation;
-use crate::space::blocks::{
-    BLOCK, BlockIndex, BlockPool, GRANULES_PER_BLOCK, MEDIUM_MAX, RECYCLABLE_MIN_FREE, Regions,
-    SMALL_MAX, block_state, space_id,
-};
 #[cfg(any(debug_assertions, feature = "gc-check"))]
-use crate::space::blocks::{RUN_BLOCKS, block_flags};
+use crate::space::blocks::block_flags;
+use crate::space::blocks::{
+    BLOCK, BlockIndex, BlockPool, GRANULES_PER_BLOCK, MEDIUM_MAX, RECYCLABLE_MIN_FREE, RUN_BLOCKS,
+    Regions, SMALL_MAX, block_state, space_id,
+};
 use crate::space::los::LargeSpace;
 use crate::word::Address;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -213,6 +225,62 @@ const SLICE: u32 = 1024;
 /// What clearing one block's 2 KiB of metadata counts for in a slice, beside
 /// the 1 of reading its entry: a slice clears at most 61 blocks.
 const CLEAR: u32 = 16;
+
+/// The calls of the system one slice may make for the blocks it gives back
+/// inside a run that keeps others: about what one call for a whole run costs,
+/// 15 µs (`scripts/gc_probes/decommit.c`: 0.8-1 µs for a lone block).
+const DECOMMITS: u32 = 16;
+
+/// The majors within which a block given back and taken again went too soon.
+/// A MiB that goes and comes costs 32-61 µs (`scripts/gc_probes/cycle.c`),
+/// so a program that swings more slowly than this pays under 8 µs a MiB for
+/// each major.
+const TOO_SOON: u32 = 8;
+/// The most majors the decommit waits after it went too soon.
+const LONGEST_WAIT: u32 = 64;
+
+/// Whether the decommit runs after a major (5e.5, #1057). Two majors that
+/// find a block empty show that one cycle had no use for it, and a program
+/// whose cycles differ may want it in the next: `io-string`, whose strings
+/// grow to 4 MiB and are dropped, gave back and took again 1 MiB at each of
+/// 2,500 collections, for a fifth more instructions. So where some of what
+/// went is taken again within [`TOO_SOON`] majors, the next return waits for
+/// 2 majors more, then for 4, to [`LONGEST_WAIT`]; one that stands starts
+/// the count again.
+#[derive(Clone, Copy, Debug, Default)]
+struct Returns {
+    /// The majors since blocks last went, while they may still prove to have
+    /// gone too soon.
+    since: Option<u32>,
+    /// The last wait, 0 for none since a return that stood.
+    last_wait: u32,
+    /// The majors still to wait.
+    wait: u32,
+}
+
+impl Returns {
+    /// Blocks went.
+    fn went(&mut self) {
+        self.since = Some(0);
+    }
+
+    /// A major came; `retaken` where the cycle before it took a decommitted
+    /// block. Answers whether the slices after it may decommit.
+    fn major(&mut self, retaken: bool) -> bool {
+        self.wait = self.wait.saturating_sub(1);
+        match self.since {
+            Some(_) if retaken => {
+                self.last_wait = (2 * self.last_wait).clamp(2, LONGEST_WAIT);
+                self.wait = self.last_wait;
+                self.since = None;
+            }
+            Some(majors) if majors + 1 < TOO_SOON => self.since = Some(majors + 1),
+            Some(_) => (self.since, self.last_wait) = (None, 0),
+            None => {}
+        }
+        self.wait == 0
+    }
+}
 
 /// The catch-up sweep's clear of one block's metadata: every byte whose
 /// `STATE` is an epoch other than `live` (1 to 3) gets `STATE_FREE`, its
@@ -562,6 +630,14 @@ pub struct Spaces {
     id: u64,
     /// The next block the catch-up sweep reads this cycle.
     caught_up: U32,
+    /// The runs, from the first, that the decommit has yet to look at this
+    /// cycle: it goes from the last down.
+    undecommitted: U32,
+    /// The blocks decommitted since the heap was made
+    /// ([`Spaces::bytes_decommitted`]).
+    decommitted: Usize,
+    /// Whether what went stood.
+    returns: Guarded<Returns>,
     /// The carriers bound and not yet unbound.
     bound: Usize,
     /// Whether each major ends by protecting the runs whose blocks are all
@@ -569,6 +645,9 @@ pub struct Spaces {
     /// only.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
     protect_free: Bool,
+    /// Whether a major's pause is on, in which nothing is decommitted.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    paused: Bool,
 }
 
 /// What [`Spaces::quarantine`] did at one major, in granules.
@@ -597,9 +676,14 @@ impl Spaces {
             major: 0,
             id: NEXT_SPACES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             caught_up: U32::default(),
+            undecommitted: U32::default(),
+            decommitted: Usize::default(),
+            returns: Guarded::new(Returns::default()),
             bound: Usize::default(),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             protect_free: Bool::default(),
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            paused: Bool::default(),
         })
     }
 
@@ -744,7 +828,7 @@ impl Spaces {
     /// the large-object space, whose free pages are the recycle cache's.
     pub fn sparse_bytes(&self) -> usize {
         let regions = self.regions();
-        (0..self.pool.committed_blocks())
+        (0..self.pool.claimed_blocks())
             .map(|k| regions.entry(BlockIndex::new(k)))
             .filter(|e| {
                 space_id::is_swept(e.space())
@@ -768,6 +852,8 @@ impl Spaces {
     /// Answers the block entries that sweep still had to read: 0 where the
     /// slices were through, and then nothing here grows with the heap.
     pub fn begin_major(&mut self, buffers: &[(&BumpBuffer, &LocalAllocator)]) -> u32 {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        self.paused.set(true);
         for &(buf, l) in buffers {
             self.retire(buf, l);
         }
@@ -777,16 +863,18 @@ impl Spaces {
     }
 
     /// One slice of the last major's sweep, after its pause (5e.5, #1057):
-    /// blocks classified, then blocks caught up, [`SLICE`]'s worth of either.
-    /// Answers whether there is more. Called between two allocations, any
-    /// number of times: it moves nothing and frees nothing a program can
-    /// reach, so any poll may run it, beneath a `NoGcScope` too.
-    pub fn sweep_slice(&self) -> bool {
-        self.sweep_some(SLICE)
+    /// blocks classified, then blocks caught up, [`SLICE`]'s worth of either;
+    /// then free blocks decommitted, while more than `keep` bytes of empty
+    /// blocks hold memory. Answers whether there is more. Called between two
+    /// allocations, any number of times: it moves nothing and frees nothing
+    /// a program can reach, so any poll may run it, beneath a `NoGcScope`
+    /// too. Never in a pause.
+    pub fn sweep_slice(&self, keep: usize) -> bool {
+        self.sweep_some(SLICE, keep)
     }
 
     /// [`Self::sweep_slice`], of `left` block entries' worth.
-    fn sweep_some(&self, mut left: u32) -> bool {
+    fn sweep_some(&self, mut left: u32, keep: usize) -> bool {
         while left != 0 {
             let Some(block) = self.pool.next_unclassified() else {
                 break;
@@ -796,6 +884,8 @@ impl Spaces {
         }
         // With work left, the classification is through.
         self.catch_up(&mut left);
+        // And with some left still, every block is caught up.
+        self.decommit(&mut left, keep);
         let more = left == 0;
         // Last, so that every block is on its list.
         #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -806,12 +896,65 @@ impl Spaces {
     }
 
     /// Every slice left of the last major's sweep, for a major that starts
-    /// and for the tests. Answers the block entries it read, one in each
-    /// walk.
+    /// and for the tests, but the decommit, which is dropped. Answers the
+    /// block entries it read, one in each walk.
     pub fn finish_sweep(&self) -> u32 {
         let left = self.pool.unclassified() + self.pool.cycle_blocks() - self.caught_up.get();
-        while self.sweep_slice() {}
+        while self.sweep_slice(usize::MAX) {}
         left
+    }
+
+    /// Give back the memory of free blocks, from the highest run down, while
+    /// `left` lasts and more than `keep` bytes of empty blocks hold some, the
+    /// large-object space's cached pages among them: from one run at most
+    /// ([`BlockPool::decommit_run`]), after which nothing is left.
+    ///
+    /// # Panics
+    ///
+    /// In check builds, in a major's pause.
+    fn decommit(&self, left: &mut u32, keep: usize) {
+        while *left != 0 && self.undecommitted.get() != 0 {
+            let keep = u32::try_from(keep.div_ceil(BLOCK)).unwrap_or(u32::MAX);
+            let empty = self.pool.free_blocks() + self.large_cached_blocks();
+            let spare = empty.saturating_sub(keep);
+            if spare == 0 {
+                self.undecommitted.set(0);
+                return;
+            }
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            assert!(!self.paused.get(), "a decommit in a major's pause");
+            self.return_idle_blocks(spare);
+            let run = self.undecommitted.get() - 1;
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            self.unprotect_run_of(BlockIndex::new(run * RUN_BLOCKS));
+            let (went, through) = self.pool.decommit_run(run, spare, DECOMMITS);
+            if through {
+                self.undecommitted.set(run);
+            }
+            if went != 0 {
+                self.decommitted.set(self.decommitted.get() + went as usize);
+                self.returns.with(Returns::went);
+            }
+            *left = if went == 0 {
+                left.saturating_sub(RUN_BLOCKS)
+            } else {
+                0
+            };
+        }
+    }
+
+    /// The bytes of the blocks that the slices have given back to the system
+    /// since the heap was made, a block counted each time it went: the
+    /// `bytes-decommitted` key (5e.5, #1057).
+    pub fn bytes_decommitted(&self) -> u64 {
+        self.decommitted.get() as u64 * BLOCK as u64
+    }
+
+    /// The world runs again: the major that [`Self::begin_major`] started is
+    /// over, and its slices may decommit.
+    pub(crate) fn end_major(&self) {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        self.paused.set(false);
     }
 
     /// The next mark epoch, the major count up one, and the pool's cycle
@@ -823,6 +966,10 @@ impl Spaces {
         self.major = self.major.wrapping_add(1);
         self.pool.begin_cycle();
         self.caught_up.set(0);
+        let retaken = self.pool.retaken() != 0;
+        let decommits = self.returns.with(|returns| returns.major(retaken));
+        let runs = self.pool.cycle_blocks().div_ceil(RUN_BLOCKS);
+        (self.undecommitted).set(if decommits { runs } else { 0 });
     }
 
     /// Retire a mutator's buffers (§9.1): `buf`, the apart lane's, the old
@@ -991,7 +1138,7 @@ impl Spaces {
             }
             poisoned += run as u64;
         };
-        for k in 0..self.pool.committed_blocks() {
+        for k in 0..self.pool.claimed_blocks() {
             let block = BlockIndex::new(k);
             let base = regions.block_addr(block).get();
             match regions.entry(block).space() {
@@ -1015,8 +1162,11 @@ impl Spaces {
                     }
                 }
                 // A protected run's blocks were poisoned before it was
-                // protected, and a write would fault.
-                space_id::NONE if regions.entry(block).flags() & block_flags::PROTECTED != 0 => {}
+                // protected, and a write would fault; one to a decommitted
+                // block would take its memory again.
+                space_id::NONE
+                    if regions.entry(block).flags() & block_flags::PROTECTED != 0
+                        || block_state::is_gone(regions.entry(block).state()) => {}
                 space_id::NONE => poison(base, 0, GRANULES_PER_BLOCK),
                 _ => {}
             }
@@ -1062,7 +1212,7 @@ impl Spaces {
         let regions = self.regions();
         let epoch = self.epoch.get();
         let mut done = Quarantined::default();
-        for k in 0..self.pool.committed_blocks() {
+        for k in 0..self.pool.claimed_blocks() {
             let block = BlockIndex::new(k);
             if !space_id::is_swept(regions.entry(block).space()) {
                 continue;
@@ -1146,7 +1296,7 @@ impl Spaces {
         }
         let regions = self.regions();
         let mut protected = 0;
-        for run in 0..self.pool.committed_blocks() / RUN_BLOCKS {
+        for run in 0..self.pool.claimed_blocks() / RUN_BLOCKS {
             let blocks = (run * RUN_BLOCKS..(run + 1) * RUN_BLOCKS).map(BlockIndex::new);
             let entries = || blocks.clone().map(|block| regions.entry(block));
             if !entries().all(|e| e.space() == space_id::NONE)
@@ -1702,24 +1852,31 @@ impl Spaces {
 
     /// An empty block taken for `space`, in `state`: off the free list, or
     /// the first empty block the cycle's scan finds, the recyclable ones it
-    /// passes going on their space's recyclable list, with its 2048
-    /// metadata bytes cleared; `None` where there is neither. Stamped as
-    /// [`Self::stamp_taken`] says.
+    /// passes going on their space's recyclable list, or a decommitted one,
+    /// with its 2048 metadata bytes cleared; `None` where there is none of
+    /// them. Stamped as [`Self::stamp_taken`] says.
     fn take_free(&self, space: u8, state: u8) -> Option<BlockIndex> {
         let block = self
             .pool
             .pop_free()
-            .or_else(|| self.scan_for(Class::Empty, space))?;
+            .or_else(|| self.scan_for(Class::Empty, space))
+            .or_else(|| self.pool.pop_gone())?;
         self.clear_taken(block);
         self.stamp_taken(block, space, state);
         Some(block)
     }
 
     /// Ready a block taken off the free list: its run's protection lifted,
-    /// where a check build set it, and its metadata bytes cleared.
+    /// where a check build set it, a decommitted one's data poisoned there,
+    /// as a fresh one's is, and its metadata bytes cleared.
     fn clear_taken(&self, block: BlockIndex) {
         #[cfg(any(debug_assertions, feature = "gc-check"))]
-        self.unprotect_run_of(block);
+        {
+            self.unprotect_run_of(block);
+            if block_state::is_gone(self.regions().entry(block).state()) {
+                self.poison_words(self.regions().block_addr(block), BLOCK / 8);
+            }
+        }
         // Per byte, through the cells (decision D10 on #1053).
         for meta in self.regions().block_meta(block) {
             meta.store(0);
@@ -1754,12 +1911,13 @@ impl Spaces {
     }
 
     /// Give `block`, of the large-object space, back to the pool, all of it
-    /// free: as classification files an empty block, one major empty.
-    pub(super) fn return_block(&self, block: BlockIndex) {
+    /// free, and found so by `majors` majors: in a pause not counting this
+    /// one, whose scan is still to come.
+    pub(super) fn return_block(&self, block: BlockIndex, majors: u8) {
         let entry = self.regions().entry(block);
         debug_assert_eq!(entry.space(), space_id::LOS);
         entry.set_flags(0);
-        entry.set_empty_majors(1);
+        entry.set_empty_majors(majors);
         self.pool.push_free(block);
     }
 
@@ -1937,8 +2095,9 @@ mod tests {
     use super::*;
     use crate::layout::KindId;
     use crate::meta::{END, HASHED, LOG, STATE_FORWARDED};
+    use crate::space::blocks::CARVE_PER_BLOCK;
     use crate::test_model::{Str, TABLE, Vector, init_headered, init_pair};
-    use crate::vm::VecBacked;
+    use crate::vm::{VecBacked, VirtualMemory};
     use crate::word::Word;
     use std::collections::HashSet;
 
@@ -2638,7 +2797,7 @@ mod tests {
                 // Two walks of at least one block; stopped after one entry
                 // where the slices are to be left unfinished.
                 loop {
-                    let more = spaces.sweep_some(1);
+                    let more = spaces.sweep_some(1, usize::MAX);
                     let p = spaces.alloc_small(&buf, &l, 16);
                     assert!(taken.insert(p), "major {major}: {p:?} allocated over");
                     assert_eq!(spaces.regions().meta(at(p)).load(), 0);
@@ -3001,6 +3160,406 @@ mod tests {
             spaces.classify_rest();
             assert_eq!(spaces.regions().entry(block).empty_majors(), 255);
         }
+    }
+
+    /// Spaces of `blocks` blocks over `vm`, and as many of them filled with
+    /// objects that nothing will mark, their first words written, retired.
+    fn filled(vm: Box<dyn VirtualMemory>, blocks: u32) -> (Spaces, LocalAllocator) {
+        let size = (blocks as usize + 1) * (BLOCK + CARVE_PER_BLOCK);
+        let spaces = Spaces::new(Reservation::new_in(vm, size, size).unwrap()).unwrap();
+        let l = LocalAllocator::default();
+        for p in fill_blocks(&spaces, &l, blocks as usize) {
+            (spaces.regions().slot(at(p))).store(Word::from_raw(8));
+        }
+        assert_eq!(spaces.pool().committed_blocks(), blocks);
+        spaces.retire(&BumpBuffer::default(), &l);
+        (spaces, l)
+    }
+
+    /// A major that marks what `mark` marks, and its slices, `keep` blocks of
+    /// empty ones kept. Answers the slices that gave a block back.
+    fn major_keeping(spaces: &mut Spaces, keep: usize, mark: impl Fn(&Spaces)) -> u32 {
+        spaces.begin_major(&[]);
+        mark(spaces);
+        spaces.end_major();
+        let mut gave = 0;
+        loop {
+            let before = spaces.bytes_decommitted();
+            let more = spaces.sweep_slice(keep * BLOCK);
+            gave += u32::from(spaces.bytes_decommitted() != before);
+            if !more {
+                return gave;
+            }
+        }
+    }
+
+    /// The states of blocks `blocks`, and the first word of each.
+    fn states(spaces: &Spaces, blocks: std::ops::Range<u32>) -> Vec<(u8, u64)> {
+        let regions = spaces.regions();
+        (blocks.map(BlockIndex::new))
+            .map(|b| {
+                let word = regions.slot(regions.block_addr(b)).load().raw();
+                (regions.entry(b).state(), word)
+            })
+            .collect()
+    }
+
+    /// The decommit (5e.5, #1057): a block goes at the second major running
+    /// that finds it empty, not at the first; as many as are to be kept
+    /// stay, the lowest; a run's metadata goes with the last of its blocks;
+    /// and what went is taken after every block that holds memory, and
+    /// before a fresh one.
+    #[test]
+    fn a_block_two_majors_found_empty_is_decommitted() {
+        const ALL: u32 = RUN_BLOCKS + 9;
+        let (mut spaces, l) = filled(Box::new(VecBacked), ALL);
+        assert_eq!(major_keeping(&mut spaces, 0, |_| ()), 0, "found once");
+        assert_eq!(spaces.pool().committed_blocks(), ALL);
+        assert_eq!(
+            states(&spaces, 0..ALL),
+            vec![(block_state::FREE, 8); ALL as usize]
+        );
+
+        // The top run's blocks in one slice, the first run's in another.
+        assert_eq!(major_keeping(&mut spaces, 5, |_| ()), 2);
+        assert_eq!(spaces.pool().committed_blocks(), 5);
+        assert_eq!(spaces.bytes_decommitted(), (ALL as u64 - 5) * BLOCK as u64);
+        assert_eq!(states(&spaces, 0..5), [(block_state::FREE, 8); 5]);
+        let gone = vec![(block_state::DECOMMITTED, 0); ALL as usize - 5];
+        assert_eq!(states(&spaces, 5..ALL), gone);
+        assert_eq!(spaces.metadata_bytes(), ALL as usize * 2064);
+
+        assert_eq!(major_keeping(&mut spaces, 0, |_| ()), 1);
+        assert_eq!(spaces.pool().committed_blocks(), 0);
+        let bare = vec![(block_state::BARE, 0); RUN_BLOCKS as usize];
+        assert_eq!(states(&spaces, 0..RUN_BLOCKS), bare);
+        assert_eq!(states(&spaces, RUN_BLOCKS..ALL), gone[..9]);
+        let metadata = RUN_BLOCKS as usize * 16 + 9 * 2064;
+        assert_eq!(spaces.metadata_bytes(), metadata);
+        assert_eq!(major_keeping(&mut spaces, 0, |_| ()), 0, "nothing is left");
+        assert_eq!(spaces.metadata_bytes(), metadata);
+
+        // Every one is taken again before the frontier moves, its memory
+        // counted, and in a check build poisoned where the object is not.
+        for k in 1..=ALL {
+            let p = spaces.alloc_slow(&BumpBuffer::default(), &l, SMALL_MAX);
+            #[cfg(any(debug_assertions, feature = "gc-check"))]
+            assert_eq!(spaces.regions().slot(at(p)).load(), GC_POISON);
+            for _ in 1..4 {
+                spaces.alloc_slow(&BumpBuffer::default(), &l, SMALL_MAX);
+            }
+            let block = block_of(&spaces, p);
+            assert!(!block_state::is_gone(spaces.regions().entry(block).state()));
+            assert_eq!(spaces.pool().claimed_blocks(), ALL);
+            assert_eq!(spaces.pool().committed_blocks(), k);
+        }
+        assert_eq!(spaces.metadata_bytes(), ALL as usize * 2064);
+    }
+
+    /// Blocks that hold memory are taken before those that gave it back,
+    /// wherever the two lie on the free list, by an allocation and by a
+    /// large object's search; and a run of blocks can take both kinds.
+    #[test]
+    fn a_decommitted_block_is_taken_last() {
+        let (mut spaces, l) = filled(Box::new(VecBacked), 12);
+        major_keeping(&mut spaces, 0, |_| ());
+        major_keeping(&mut spaces, 4, |_| ());
+        // Six used and freed again are at the free list's end, behind the
+        // eight that gave their memory back; two of them had.
+        fill_blocks(&spaces, &l, 6);
+        assert_eq!(spaces.pool().committed_blocks(), 6);
+        spaces.retire(&BumpBuffer::default(), &l);
+        major_keeping(&mut spaces, 0, |_| ());
+        assert_eq!(spaces.pool().committed_blocks(), 6, "found empty once");
+        for _ in 0..6 {
+            let block = spaces.take_empty(space_id::SOS, block_state::FULL);
+            assert!(block.get() < 4 || spaces.pool().committed_blocks() == 6);
+        }
+        assert_eq!(spaces.pool().committed_blocks(), 6, "none that had gone");
+        // A run of three, all gone; then one block, gone too.
+        let first = spaces.take_blocks(3, space_id::SOS, block_state::FULL);
+        assert_eq!(spaces.pool().committed_blocks(), 9);
+        let entry = |b: u32| spaces.regions().entry(BlockIndex::new(b));
+        for b in first.get()..first.get() + 3 {
+            assert_eq!(entry(b).space(), space_id::SOS);
+        }
+        spaces.take_blocks(1, space_id::SOS, block_state::FULL);
+        assert_eq!(spaces.pool().committed_blocks(), 10);
+        spaces.take_blocks(2, space_id::SOS, block_state::FULL);
+        let pool = spaces.pool();
+        assert_eq!((pool.committed_blocks(), pool.claimed_blocks()), (12, 12));
+        assert_eq!((pool.pop_free(), pool.pop_gone()), (None, None));
+    }
+
+    /// An allocation before the slices have run takes a block the last major
+    /// emptied, which its scan finds, before one that gave its memory back.
+    #[test]
+    fn a_block_the_scan_finds_empty_is_taken_before_a_decommitted_one() {
+        let (mut spaces, l) = filled(Box::new(VecBacked), 6);
+        major_keeping(&mut spaces, 0, |_| ());
+        major_keeping(&mut spaces, 2, |_| ());
+        fill_blocks(&spaces, &l, 2);
+        spaces.retire(&BumpBuffer::default(), &l);
+        spaces.begin_major(&[]);
+        spaces.end_major();
+        for committed in [2, 2, 3] {
+            spaces.take_empty(space_id::SOS, block_state::FULL);
+            assert_eq!(spaces.pool().committed_blocks(), committed);
+        }
+    }
+
+    /// Inside a run that keeps an object, blocks go in stretches of
+    /// neighbours, 16 a slice, data alone; and an object's block stays.
+    #[test]
+    fn a_run_with_survivors_gives_back_the_blocks_between() {
+        let (mut spaces, _) = filled(Box::new(VecBacked), RUN_BLOCKS);
+        let base = spaces.regions().data_base().get();
+        let mark = |spaces: &Spaces| {
+            for b in (0..RUN_BLOCKS as usize).step_by(2) {
+                spaces.mark_object(Address::new(base + b * BLOCK), (SMALL_MAX / GRANULE) as u32);
+            }
+        };
+        assert_eq!(major_keeping(&mut spaces, 0, mark), 0);
+        let slices = (RUN_BLOCKS / 2).div_ceil(DECOMMITS);
+        assert_eq!(major_keeping(&mut spaces, 0, mark), slices);
+        assert_eq!(spaces.pool().committed_blocks(), RUN_BLOCKS / 2);
+        for (b, (state, word)) in states(&spaces, 0..RUN_BLOCKS).into_iter().enumerate() {
+            let gone = state == block_state::DECOMMITTED;
+            assert_eq!(
+                (gone, word),
+                if b % 2 == 0 { (false, 8) } else { (true, 0) }
+            );
+        }
+        assert_eq!(spaces.metadata_bytes(), RUN_BLOCKS as usize * 2064);
+    }
+
+    /// A program that wants its peak again before the second major gives
+    /// nothing back.
+    #[test]
+    fn a_heap_that_refills_each_cycle_decommits_nothing() {
+        let (mut spaces, l) = filled(Box::new(VecBacked), 12);
+        for _ in 0..4 {
+            assert_eq!(major_keeping(&mut spaces, 0, |_| ()), 0);
+            fill_blocks(&spaces, &l, 12);
+            spaces.retire(&BumpBuffer::default(), &l);
+        }
+        assert_eq!(
+            (spaces.bytes_decommitted(), spaces.pool().claimed_blocks()),
+            (0, 12)
+        );
+    }
+
+    /// What went and was wanted again within 8 majors went too soon: the next
+    /// return waits 2 majors more, then 4, to 64, and the count starts again
+    /// once one has stood.
+    #[test]
+    fn returns_wait_longer_each_time_they_went_too_soon() {
+        let mut returns = Returns::default();
+        // The majors until blocks may go again, after some went and the
+        // `after`th major since found them taken again.
+        let waits = |returns: &mut Returns, after: u32| {
+            returns.went();
+            for major in 1..after {
+                assert!(returns.major(false), "major {major} of {after}");
+            }
+            (0..).find(|&major| returns.major(major == 0)).unwrap()
+        };
+        assert!(returns.major(false) && returns.major(true), "none went");
+        let taken: Vec<u32> = (0..8).map(|_| waits(&mut returns, 1)).collect();
+        assert_eq!(taken, [2, 4, 8, 16, 32, 64, 64, 64]);
+        assert_eq!(waits(&mut returns, TOO_SOON), 64, "too soon still");
+        assert_eq!(waits(&mut returns, TOO_SOON + 1), 0, "it had stood");
+        assert_eq!(waits(&mut returns, 3), 2);
+    }
+
+    /// A heap that wants its blocks in every other cycle gives them back at
+    /// the first, at the major after two more, and so on: not at each.
+    #[test]
+    fn a_heap_that_swings_gives_back_less_and_less_often() {
+        let (mut spaces, l) = filled(Box::new(VecBacked), 12);
+        let mut went = Vec::new();
+        for major in 0..20 {
+            if major_keeping(&mut spaces, 2, |_| ()) != 0 {
+                went.push(major);
+            }
+            // Twelve blocks in one cycle, two in the next.
+            fill_blocks(&spaces, &l, if major % 2 == 1 { 12 } else { 2 });
+            spaces.retire(&BumpBuffer::default(), &l);
+        }
+        assert_eq!(went, [1, 5, 11]);
+        assert_eq!(spaces.pool().claimed_blocks(), 12);
+    }
+
+    /// Only a decommitted block taken makes a return one that went too soon,
+    /// and only the next: not a free block that holds memory, taken as each
+    /// cycle takes some, nor a retake that a wait has answered for.
+    #[test]
+    fn a_return_that_stands_makes_the_next_wait_for_nothing() {
+        let (mut spaces, l) = filled(Box::new(VecBacked), 12);
+        // The blocks each cycle fills, those its major keeps, and those it
+        // gives back: ten at once, wanted again by the next cycle; six after
+        // the wait; and four at the next major, where the cycle took two of
+        // the six that were left.
+        for (fills, keep, gives) in [
+            (0, 2, 0),
+            (0, 2, 10),
+            (12, 2, 0),
+            (0, 2, 0),
+            (0, 6, 6),
+            (2, 2, 4),
+        ] {
+            fill_blocks(&spaces, &l, fills);
+            spaces.retire(&BumpBuffer::default(), &l);
+            let before = spaces.bytes_decommitted();
+            major_keeping(&mut spaces, keep, |_| ());
+            let gave = (spaces.bytes_decommitted() - before) / BLOCK as u64;
+            assert_eq!(gave, gives, "{fills} filled, {keep} kept");
+        }
+    }
+
+    /// A major that comes before the slices are through finishes the sweep in
+    /// its pause, and leaves the decommit.
+    #[test]
+    fn an_early_major_decommits_nothing_in_its_pause() {
+        let (mut spaces, _) = filled(Box::new(VecBacked), 12);
+        for _ in 0..4 {
+            spaces.begin_major(&[]);
+            spaces.end_major();
+        }
+        assert_eq!(spaces.bytes_decommitted(), 0);
+        assert_eq!(major_keeping(&mut spaces, 0, |_| ()), 1);
+        assert_eq!(spaces.pool().committed_blocks(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "a decommit in a major's pause")]
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    fn a_check_build_refuses_a_decommit_in_the_pause() {
+        let (mut spaces, _) = filled(Box::new(VecBacked), 2);
+        for _ in 0..2 {
+            spaces.begin_major(&[]);
+        }
+        while spaces.sweep_slice(0) {}
+    }
+
+    /// Over a mapping, the pages leave the process, data and metadata.
+    #[test]
+    #[cfg(all(unix, not(miri)))]
+    fn a_decommitted_run_s_pages_are_out_of_memory() {
+        let (mut spaces, _) = filled(Box::new(crate::vm::Mmap), RUN_BLOCKS);
+        let in_memory = |spaces: &Spaces| {
+            let metadata = 0..RUN_BLOCKS as usize * GRANULES_PER_BLOCK;
+            [spaces.regions().run_range(0), metadata]
+                .map(|range| crate::reservation::resident(spaces.regions().reservation(), range))
+        };
+        // A sweep that clears the metadata writes it.
+        for b in 0..RUN_BLOCKS {
+            spaces.regions().block_meta(BlockIndex::new(b))[0].store(0);
+        }
+        major_keeping(&mut spaces, 0, |_| ());
+        let [data, metadata] = in_memory(&spaces);
+        assert!(
+            data >= RUN_BLOCKS as usize && metadata != 0,
+            "{data} {metadata}"
+        );
+        major_keeping(&mut spaces, 0, |_| ());
+        assert_eq!(in_memory(&spaces), [0, 0]);
+        // Nor does a check build's sweep bring them back.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        assert_eq!((spaces.poison_free(), in_memory(&spaces)), (0, [0, 0]));
+    }
+
+    /// The system's refusal leaves the block as it was, and the heap going.
+    #[test]
+    fn a_refused_decommit_leaves_the_block_committed() {
+        #[derive(Debug)]
+        struct Refuses;
+        // SAFETY: `VecBacked`'s, but that a decommit changes nothing and
+        // says so.
+        unsafe impl VirtualMemory for Refuses {
+            fn page_size(&self) -> usize {
+                VecBacked.page_size()
+            }
+            fn reserve(&self, size: usize) -> std::io::Result<NonNull<u8>> {
+                VecBacked.reserve(size)
+            }
+            unsafe fn decommit(&self, _: NonNull<u8>, _: usize) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::OutOfMemory.into())
+            }
+            unsafe fn release(&self, base: NonNull<u8>, size: usize) {
+                // SAFETY: the caller's contract, for `VecBacked`'s region.
+                unsafe { VecBacked.release(base, size) }
+            }
+            fn lazy(&self) -> bool {
+                false
+            }
+        }
+        let (mut spaces, _) = filled(Box::new(Refuses), 12);
+        for _ in 0..3 {
+            assert_eq!(major_keeping(&mut spaces, 0, |_| ()), 0);
+        }
+        assert_eq!(
+            (spaces.bytes_decommitted(), spaces.pool().committed_blocks()),
+            (0, 12)
+        );
+        assert_eq!(states(&spaces, 0..12), [(block_state::FREE, 8); 12]);
+    }
+
+    /// A protected run is decommitted all the same, and protected again: the
+    /// mapping macOS puts in its place allows every access.
+    #[test]
+    #[cfg(all(unix, not(miri), any(debug_assertions, feature = "gc-check")))]
+    fn a_protected_run_is_decommitted_and_protected_again() {
+        #[derive(Debug, Default)]
+        struct Logs(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
+        impl Logs {
+            fn log(&self, call: &'static str) {
+                self.0.lock().unwrap().push(call);
+            }
+        }
+        // SAFETY: `Mmap`'s, each call logged.
+        unsafe impl VirtualMemory for Logs {
+            fn page_size(&self) -> usize {
+                crate::vm::Mmap.page_size()
+            }
+            fn reserve(&self, size: usize) -> std::io::Result<NonNull<u8>> {
+                crate::vm::Mmap.reserve(size)
+            }
+            unsafe fn decommit(&self, first: NonNull<u8>, len: usize) -> std::io::Result<()> {
+                self.log("decommit");
+                // SAFETY: the caller's contract.
+                unsafe { crate::vm::Mmap.decommit(first, len) }
+            }
+            unsafe fn release(&self, base: NonNull<u8>, size: usize) {
+                // SAFETY: the caller's contract.
+                unsafe { crate::vm::Mmap.release(base, size) }
+            }
+            unsafe fn protect(
+                &self,
+                first: NonNull<u8>,
+                len: usize,
+                access: bool,
+            ) -> std::io::Result<()> {
+                self.log(if access { "open" } else { "close" });
+                // SAFETY: the caller's contract.
+                unsafe { crate::vm::Mmap.protect(first, len, access) }
+            }
+            fn lazy(&self) -> bool {
+                true
+            }
+        }
+        let logs = Logs::default();
+        let calls = std::sync::Arc::clone(&logs.0);
+        let (mut spaces, l) = filled(Box::new(logs), RUN_BLOCKS);
+        spaces.set_protect_free_runs(true);
+        major_keeping(&mut spaces, 0, |_| ());
+        assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), ["close"]);
+        major_keeping(&mut spaces, 0, |_| ());
+        // The data, and the metadata.
+        let went = ["open", "decommit", "decommit", "close"];
+        assert_eq!(std::mem::take(&mut *calls.lock().unwrap()), went);
+        fill_blocks(&spaces, &l, 1);
+        assert_eq!(*calls.lock().unwrap(), ["open"]);
     }
 
     #[test]

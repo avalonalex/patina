@@ -30,7 +30,10 @@
 //! pass, and its pages are touched only as blocks are.
 //!
 //! **The pool** hands blocks out: the free list first, then fresh blocks
-//! from the frontier, the committed prefix of the data. It keeps the
+//! from the frontier, which the claimed prefix of the data ends at. A free
+//! block that two majors running found empty may give its memory back to the
+//! system (5e.5, #1057; [`super::sos`] has when), and is taken after every
+//! free block that still holds some. The pool keeps the
 //! small-object space's recyclable list beside the free list, and the
 //! cycle's scan: a cursor over the blocks claimed before the last flip,
 //! which each block passes once a cycle to be classified. The lists are
@@ -75,10 +78,15 @@ pub const GENERATIONS_PER_BLOCK: usize = if cfg!(any(debug_assertions, feature =
 /// What a block costs the carve outside its data: its metadata, its entry
 /// and, in a check build, its generations.
 pub const CARVE_PER_BLOCK: usize = METADATA_PER_BLOCK + GENERATIONS_PER_BLOCK;
-/// The blocks of a run, 4 MiB of data counted from `data_base`: what 5e
-/// decommits whole, and what the check builds protect whole once every
-/// block of it is free (5b.1, #1054).
+/// The blocks of a run, 4 MiB of data counted from `data_base`: what is
+/// decommitted whole, its metadata with it (5e.5, #1057), and what the check
+/// builds protect whole (5b.1, #1054), once every block of it is free.
 pub const RUN_BLOCKS: u32 = 128;
+/// The consecutive majors that find a block empty before its memory goes back
+/// to the system: the owner's ruling of 2026-12-25 (Q5 (a) on #1057), so that
+/// a heap whose size swings from one major to the next gives nothing back
+/// that it is about to ask for again.
+pub const DECOMMIT_AFTER: u8 = 2;
 
 const _: () = {
     assert!(GRANULES_PER_BLOCK == 2048);
@@ -200,6 +208,18 @@ pub mod block_state {
     /// A block of the immortal space (5c.1, #1055): allocated into, never
     /// swept, never classified, never freed.
     pub const IMMORTAL: u8 = 7;
+    /// A [`FREE`] block whose data pages the system has back (5e.5, #1057):
+    /// they read as zero, and are the process's again once written.
+    pub const DECOMMITTED: u8 = 8;
+    /// [`DECOMMITTED`], its metadata's pages gone too: every block of its
+    /// run was free. Its table entry stays, and a check build's generations.
+    pub const BARE: u8 = 9;
+
+    /// Whether a block in `state` holds no memory of its own.
+    #[inline(always)]
+    pub const fn is_gone(state: u8) -> bool {
+        matches!(state, DECOMMITTED | BARE)
+    }
 }
 
 /// The space a block belongs to ([`BlockEntry::space`]); 0 is none.
@@ -334,7 +354,7 @@ impl BlockEntry {
         empty_majors,
         set_empty_majors,
         u8,
-        "Consecutive majors that found the block empty, saturating: 5e's decommit waits for 2."
+        "Consecutive majors that found the block empty, saturating: a decommit waits for [`DECOMMIT_AFTER`] (5e.5, #1057)."
     );
 
     /// The next block on the list this one is on.
@@ -370,9 +390,11 @@ impl BlockEntry {
 /// `base.with_addr(..)` from the reservation, never cast from an integer
 /// (`PRD/GC_PRD.md` §2 decision 4), and each reference is to a type with
 /// interior mutability ([`MetaByte`], [`BlockEntry`], [`HeapSlot`]), tied to
-/// `&self`. `Regions` owns the reservation and never decommits it
-/// (`Reservation::decommit` takes `&mut`, which nothing here reaches), so
-/// no reference outlives the bytes it reads. `!Sync`, as the reservation is.
+/// `&self`. `Regions` owns the reservation, whose range stays mapped while it
+/// lives, so no reference outlives the bytes it reads. What a decommit
+/// ([`Self::decommit_blocks`]) takes is the pages of free blocks, which read
+/// as zero after it, a value every one of those types has. `!Sync`, as the
+/// reservation is.
 #[derive(Debug)]
 pub struct Regions {
     reservation: Reservation,
@@ -948,6 +970,46 @@ impl Regions {
         start..start + RUN_BLOCKS as usize * BLOCK
     }
 
+    /// Give the system back the data pages of `blocks`, and with `metadata`,
+    /// where they are a whole run, their metadata bytes' too: both read as
+    /// zero until they are written again (5e.5, #1057). Only whole pages go,
+    /// so nothing does of a lone block where a page is larger than it. An
+    /// error is the system's.
+    ///
+    /// # Safety
+    ///
+    /// Every block of `blocks` is free: no object and no buffer is in it.
+    ///
+    /// # Panics
+    ///
+    /// If a block is past the carve, or `metadata` is asked of less than a
+    /// whole run.
+    pub(crate) unsafe fn decommit_blocks(
+        &self,
+        blocks: std::ops::Range<u32>,
+        metadata: bool,
+    ) -> std::io::Result<()> {
+        self.check_block(BlockIndex(blocks.end - 1));
+        let (start, end) = (blocks.start as usize, blocks.end as usize);
+        let data = self.carve.data_off + start * BLOCK..self.carve.data_off + end * BLOCK;
+        // SAFETY: no object is in the blocks, so no word names one of their
+        // bytes and nothing reads them during the call; what a caller of
+        // `slot`, `units` or `block_meta` may still hold is a reference to
+        // cells, valid for any bits.
+        unsafe { self.reservation.decommit_shared(data)? };
+        if metadata {
+            assert!(
+                blocks.start.is_multiple_of(RUN_BLOCKS) && blocks.end - blocks.start == RUN_BLOCKS,
+                "the metadata of {blocks:?}, not a run"
+            );
+            let bytes = start * GRANULES_PER_BLOCK..end * GRANULES_PER_BLOCK;
+            // SAFETY: as above; the metadata bytes are cells, and a free
+            // block's are cleared as it is taken, whatever they hold.
+            unsafe { self.reservation.decommit_shared(bytes)? };
+        }
+        Ok(())
+    }
+
     /// The end, in bytes from the base, of block `block`'s data: what a
     /// claim of it checks against the reservation.
     pub(crate) fn claim_end(&self, block: BlockIndex) -> usize {
@@ -1030,9 +1092,20 @@ struct BlockList {
 struct PoolState {
     /// The blocks claimed so far, the prefix of the data a space has used.
     frontier: u32,
+    /// The free blocks. One decommitted since it was filed stays here until
+    /// a take meets it, which moves it to `gone`: the list is singly linked,
+    /// and a decommit takes blocks out of its middle.
     free: BlockList,
-    /// The blocks on `free`.
+    /// The free blocks that hold memory.
     free_blocks: u32,
+    /// The decommitted blocks (5e.5, #1057), taken once no other is free.
+    gone: BlockList,
+    /// The decommitted blocks, on whichever of the two lists.
+    gone_blocks: u32,
+    /// Those of them whose metadata is gone too.
+    bare_blocks: u32,
+    /// The decommitted blocks taken since [`BlockPool::retaken`] last asked.
+    retaken: u32,
     /// The fewest contiguous blocks a search of the free ones has failed to
     /// find since one was last freed, 0 for none: a request of as many or
     /// more is not searched for again.
@@ -1075,16 +1148,32 @@ impl BlockPool {
         &self.regions
     }
 
-    /// The blocks claimed so far.
-    pub fn committed_blocks(&self) -> u32 {
+    /// The blocks claimed so far, those decommitted since among them: what a
+    /// walk of the heap's blocks goes over.
+    pub fn claimed_blocks(&self) -> u32 {
         self.state.with(|state| state.frontier)
+    }
+
+    /// The claimed blocks that hold memory: all but the decommitted ones.
+    pub fn committed_blocks(&self) -> u32 {
+        self.state.with(|state| state.frontier - state.gone_blocks)
+    }
+
+    /// The free blocks that hold memory.
+    pub(crate) fn free_blocks(&self) -> u32 {
+        self.state.with(|state| state.free_blocks)
     }
 
     /// The `metadata-bytes` key: the metadata bytes and block table entries
     /// of the claimed blocks, 2064 bytes a block (§17), whether or not
-    /// their pages are touched, so the figure is the same on every page.
+    /// their pages are touched, so the figure is the same on every page;
+    /// 16 for a block whose metadata went back with its run's
+    /// ([`block_state::BARE`]).
     pub fn metadata_bytes(&self) -> usize {
-        self.committed_blocks() as usize * METADATA_PER_BLOCK
+        self.state.with(|state| {
+            state.frontier as usize * METADATA_PER_BLOCK
+                - state.bare_blocks as usize * GRANULES_PER_BLOCK
+        })
     }
 
     /// Claim the next block past the frontier, or `None` where every block
@@ -1123,28 +1212,154 @@ impl BlockPool {
         });
     }
 
-    /// Take the block at the head of the free list, if any.
+    /// Take the free block longest on its list of those that hold memory, if
+    /// any.
     pub fn pop_free(&self) -> Option<BlockIndex> {
         self.state.with(|state| self.take_free(state))
     }
 
+    /// Take a decommitted block, if any, once [`Self::pop_free`] has none:
+    /// before a fresh one, so that the heap's claim does not grow.
+    pub(crate) fn pop_gone(&self) -> Option<BlockIndex> {
+        self.state.with(|state| self.take_gone(state))
+    }
+
     /// [`Self::pop_free`], under the lock.
     fn take_free(&self, state: &mut PoolState) -> Option<BlockIndex> {
-        let block = self.pop(&mut state.free)?;
+        // With none left that holds memory, the list need not be walked.
+        while state.free_blocks != 0 {
+            let block = self.pop(&mut state.free)?;
+            if block_state::is_gone(self.regions.entry(block).state()) {
+                self.push(state.frontier, &mut state.gone, block);
+                continue;
+            }
+            self.unlisted(state, block);
+            return Some(block);
+        }
+        None
+    }
+
+    /// [`Self::pop_gone`], under the lock.
+    fn take_gone(&self, state: &mut PoolState) -> Option<BlockIndex> {
+        debug_assert_eq!(state.free_blocks, 0, "a free block still holds memory");
+        // What is left on the free list then was decommitted there, and met
+        // by no take since.
+        let block = (self.pop(&mut state.gone)).or_else(|| self.pop(&mut state.free))?;
         self.unlisted(state, block);
         Some(block)
     }
 
-    /// Account for `block`, just taken off the free list, under the lock.
+    /// Account for `block`, just taken off the free blocks, under the lock.
+    /// Its state is left, which says what the taker must make good
+    /// ([`block_state::is_gone`]).
     fn unlisted(&self, state: &mut PoolState, block: BlockIndex) {
-        state.free_blocks -= 1;
         let entry = self.regions.entry(block);
+        if block_state::is_gone(entry.state()) {
+            state.gone_blocks -= 1;
+            state.bare_blocks -= u32::from(entry.state() == block_state::BARE);
+            state.retaken += 1;
+        } else {
+            state.free_blocks -= 1;
+        }
         entry.set_flags(entry.flags() & !block_flags::LISTED_FREE);
     }
 
+    /// The decommitted blocks taken since this last asked.
+    pub(crate) fn retaken(&self) -> u32 {
+        self.state.with(|state| std::mem::take(&mut state.retaken))
+    }
+
+    /// Whether `block` is free, holds memory, and has been found empty by
+    /// [`DECOMMIT_AFTER`] majors running.
+    fn may_go(&self, block: u32) -> bool {
+        let entry = self.regions.entry(BlockIndex(block));
+        self.listed_free(block)
+            && entry.state() == block_state::FREE
+            && entry.empty_majors() >= DECOMMIT_AFTER
+    }
+
+    /// Give the system back at most `most` blocks of run `run` that
+    /// [`DECOMMIT_AFTER`] majors running have found empty, from its top, in
+    /// at most `calls` stretches of neighbours (5e.5, #1057); the whole run
+    /// at once, with its metadata, where that empties it. Answers the blocks
+    /// that went, and whether a call was left: whether the run has been seen
+    /// through. A refusal of the system's ends it as a run seen through
+    /// does, the block it refused staying as it was.
+    pub(crate) fn decommit_run(&self, run: u32, most: u32, calls: u32) -> (u32, bool) {
+        self.state.with(|state| {
+            let first = run * RUN_BLOCKS;
+            let end = (first + RUN_BLOCKS).min(state.frontier);
+            let state_of = |block: u32| self.regions.entry(BlockIndex(block)).state();
+            let going = (first..end).filter(|&b| self.may_go(b)).count() as u32;
+            if going == 0 || most == 0 {
+                return (0, true);
+            }
+            let gone = (first..end)
+                .filter(|&b| self.listed_free(b) && block_state::is_gone(state_of(b)))
+                .count() as u32;
+            if going + gone == RUN_BLOCKS && going <= most {
+                return (self.let_go(state, first..end, true), true);
+            }
+            let (mut went, mut made) = (0, 0);
+            let mut above = end;
+            while above > first && went < most {
+                if !self.may_go(above - 1) {
+                    above -= 1;
+                    continue;
+                }
+                if made == calls {
+                    return (went, false);
+                }
+                let below = (first..above)
+                    .rev()
+                    .take_while(|&b| self.may_go(b))
+                    .take((most - went) as usize)
+                    .count() as u32;
+                let gave = self.let_go(state, above - below..above, false);
+                if gave == 0 {
+                    break;
+                }
+                went += gave;
+                made += 1;
+                above -= below;
+            }
+            (went, true)
+        })
+    }
+
+    /// Decommit `blocks`, all free, and account for them, under the lock.
+    /// Answers how many of them held memory, 0 where the system refused.
+    fn let_go(&self, state: &mut PoolState, blocks: std::ops::Range<u32>, whole: bool) -> u32 {
+        // SAFETY: each block is on the free list, under whose lock this runs,
+        // so no space has it: no object is in it, nor any buffer, and a take
+        // waits for the lock.
+        if unsafe { self.regions.decommit_blocks(blocks.clone(), whole) }.is_err() {
+            return 0;
+        }
+        let mut went = 0;
+        for block in blocks {
+            let entry = self.regions.entry(BlockIndex(block));
+            if entry.state() == block_state::FREE {
+                went += 1;
+            }
+            if whole && entry.state() != block_state::BARE {
+                state.bare_blocks += 1;
+            }
+            entry.set_state(if whole {
+                block_state::BARE
+            } else {
+                block_state::DECOMMITTED
+            });
+        }
+        state.free_blocks -= went;
+        state.gone_blocks += went;
+        went
+    }
+
     /// Take `blocks` contiguous blocks for a run of the large-object space
-    /// (5d.1, #1056): the lowest that are all free, or the free ones just
-    /// below the frontier with as many past it as are wanting; one block is
+    /// (5d.1, #1056): the lowest that are all free, decommitted ones among
+    /// them, or the free ones just below the frontier with as many past it
+    /// as are wanting; one block is
     /// the free list's head, as any space takes it. Answers the first, and
     /// the frontier from before, from which the blocks are fresh; `None`
     /// where neither has them.
@@ -1161,7 +1376,7 @@ impl BlockPool {
         self.state.with(|state| {
             let frontier = state.frontier;
             if blocks == 1
-                && let Some(block) = self.take_free(state)
+                && let Some(block) = self.take_free(state).or_else(|| self.take_gone(state))
             {
                 return Some((block, frontier));
             }
@@ -1202,7 +1417,7 @@ impl BlockPool {
     /// lock.
     fn find_free_run(&self, state: &mut PoolState, blocks: u32) -> Option<u32> {
         let failed = state.no_run_of != 0 && blocks >= state.no_run_of;
-        if state.free_blocks < blocks || failed {
+        if state.free_blocks + state.gone_blocks < blocks || failed {
             return None;
         }
         let mut run = 0;
@@ -1216,18 +1431,20 @@ impl BlockPool {
         None
     }
 
-    /// Take the blocks of `taken` off the free list, the others kept in
-    /// their order, under the lock.
+    /// Take the blocks of `taken` off the free blocks' two lists, the others
+    /// kept in their order, each on the list of its state, under the lock.
     fn unlink_free(&self, state: &mut PoolState, taken: std::ops::Range<u32>) {
-        let mut kept = BlockList::default();
-        while let Some(block) = self.pop(&mut state.free) {
+        let (mut free, mut gone) = (BlockList::default(), BlockList::default());
+        while let Some(block) = (self.pop(&mut state.gone)).or_else(|| self.pop(&mut state.free)) {
             if taken.contains(&block.0) {
                 self.unlisted(state, block);
-            } else {
-                self.push(state.frontier, &mut kept, block);
+                continue;
             }
+            let holds = !block_state::is_gone(self.regions.entry(block).state());
+            let list = if holds { &mut free } else { &mut gone };
+            self.push(state.frontier, list, block);
         }
-        state.free = kept;
+        (state.free, state.gone) = (free, gone);
     }
 
     /// Put `block` at the end of its space's recyclable list, its state

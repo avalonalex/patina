@@ -169,17 +169,12 @@ STREAM_FORMS = {
                ' (import (tmp steady)) (f 1)',
 }
 
-# The arenas keep their high-water, the deferred library loads' among them,
-# so a row whose footprint passes F(L) at both readings, without growing,
-# is red for #616 (PRD/GC_PRD.md stage 5e).
-HIGH_WATER = '#616'
-
 # What each row repeats is in its program's header comment.
 # REPL rows hold SS1, SS4 and SS5: what they leak shows in L and in the
 # per-owner counts. SS2 is held where a row allocates enough per segment for
 # two paced collections, so the footprint is read at its plateau; the REPL
-# rows' footprints are the high-water of the deferred library loads (#616),
-# which steady-alloc and the peak rows already hold the line on.
+# rows' is the libraries' loading, which steady-alloc and the peak rows
+# already hold the line on.
 REPL = ('SS1', 'SS4', 'SS5')
 
 ROWS = [
@@ -255,21 +250,20 @@ ROWS = [
     # steady-alloc, deep-then-steady and stack-returned, red for #616 until
     # then, reads 0.90, 0.98 and 0.98 (1.07, 1.10 and 1.10 before): the
     # object arena's high-water no longer holds the closures, which made
-    # the difference. The peak rows' SS2 stays #616's: their peak is
-    # vectors.
+    # the difference. The peak rows', whose peak is vectors, was #616's on
+    # both backends until empty blocks went back to the system (5e.5, #1057):
+    # 3.8 to 13.3 before, 0.95 to 0.97 since.
     Row('steady-alloc', 'server', 'steady-alloc.scm', {'vm': 150000, 'tree-walker': 50000}, pr=True),
     Row('peak-then-drop', 'server', 'peak-then-drop.scm', {'vm': 800000, 'tree-walker': 100000},
-        ('2000000',), live_max=4 * MIB,
-        red={'SS2': '#616'}),
+        ('2000000',), live_max=4 * MIB),
     Row('peak-then-sparse', 'server', 'peak-then-sparse.scm', {'vm': 800000, 'tree-walker': 100000},
-        ('2000000',), live_max=4 * MIB, sparse=True,
-        red={'SS2': '#616'}),
+        ('2000000',), live_max=4 * MIB, sparse=True),
     # A peak dropped between the timed segments (5e.5, #1057): SS3 holds the
     # collections from the drop on to those before the peak. With the sweep
-    # in the pause, as until 5e.5, they read the peak's blocks (#616).
+    # in the pause, as until 5e.5, they read the peak's blocks (#616). SS2's
+    # second reading holds that they went back.
     Row('pause-after-peak', 'server', 'pause-after-peak.scm', {'vm': 800000, 'tree-walker': 100000},
-        ('2000000',), live_max=4 * MIB,
-        red={'SS2': '#616'}),
+        ('2000000',), live_max=4 * MIB),
     Row('deep-then-steady', 'server', 'deep-then-steady.scm', {'vm': 800000, 'tree-walker': 100000},
         ('200000',)),
     # The 10 M-deep recursion of row 4d's gate (§19) and of §17.4's limits

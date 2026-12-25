@@ -9,7 +9,9 @@
 ;;
 ;; The first, `steady-before-keys`, at each of the four. At N and 4N it is
 ;; read before the driver calls (gc) twice, and the second,
-;; `steady-after-keys`, after: what the collection found, live-bytes, the
+;; `steady-after-keys`, after, once the driver has taken `steady-settle`'s
+;; steps, in which the memory the second (gc) found empty again goes back to
+;; the system (5e.5, #1057): what the collection found, live-bytes, the
 ;; footprint's two parts, sparse-bytes and the per-owner counts, then the times. (gc)
 ;; collects at its call, so these readings are deterministic. The segments
 ;; [N, 2N) and [3N, 4N) are timed by cpu-us less pause-total-us, and the
@@ -61,12 +63,21 @@
             keys)
   (newline))
 
+;; Run what the last collection left for after its pause: a slice at each
+;; step, 4 MiB decommitted by one at most (docs/GC_DESIGN.md §4.5). A fixed
+;; count, far past what any row's peak needs, so that a decommit that stopped
+;; short shows.
+(define (steady-settle)
+  (let loop ((k 0))
+    (if (< k 5000) (loop (+ k 1)))))
+
 (define (steady-reading at forced)
   (let ((before (gc-stats)))
     (if forced
         (begin
           (gc)
           (gc)
+          (steady-settle)
           (let ((after (gc-stats)))
             (steady-print "STEADY" at steady-before-keys before)
             (steady-print "STEADY-AFTER" at steady-after-keys after)))

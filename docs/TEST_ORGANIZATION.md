@@ -3058,8 +3058,9 @@ the sites.
 **The steady-state lane (#652).** `scripts/run_steady_state.py` runs the rows
 of `crates/patina-tests/bench_programs/gc/steady/`, each a program that repeats
 one cycle 4N times through `driver.scm`, which reads the heap at N, 2N, 3N
-and 4N: at N and 4N after two `(gc)` calls, which collect at their call, so
-the readings are deterministic. Every row runs three times on each backend
+and 4N: at N and 4N after two `(gc)` calls, which collect at their call, and
+5,000 steps in which the heap gives back what the second found empty again
+(`steady-settle`; 5e.5, #1057), so the readings are deterministic. Every row runs three times on each backend
 and is held to the clauses it declares (`PRD/GC_PRD.md` §17.1): **SS1**,
 L(4N) − L(N) ≤ 3N·8 B + 64 KiB, which also sets the smallest leak per cycle
 the row can see; **SS2**, footprint (`committed-bytes` plus `external-bytes`)
@@ -3137,18 +3138,18 @@ stays deferred for good by the owner's ruling (#977's Q3), which is no
 defect a red mark could name a fixer for, and the GBS probe `nested-churn`
 holds it instead. Its N, pins, bounds and marks name only its backends.
 The REPL rows declare SS1, SS4 and SS5,
-since their growth shows in L and the counts and their footprints are the
-deferred library loads' high-water (#616); the server and churn rows declare
+since their growth shows in L and the counts; the server and churn rows declare
 SS2 and SS3 as well. A clause a row fails today is marked red in the runner's table
-with the issue or stage that fixes it — #616, stage 5c —
-and is reported, not failed; a red clause that passes is called out for
+with the issue or stage that fixes it, of which none is left since 5e.5
+(#1057), and is reported, not failed; a red clause that passes is called out for
 promotion. A mark names one clause, or one clause on one backend
 (`SS1/vm`), and SS5's by its key (`SS5:symbols`), so that it silences no
 other key: the runner refuses a bare `SS5`, or a mark naming no clause the
 row declares. (#611's four rows, `macro-eval-guard` and the three
 `guard-stream` rows, were promoted when it was fixed; the tree-walker's
 `peak` clauses in `peak-then-drop` and `peak-then-sparse` when #681 fixed
-#655, and their SS2 clauses, red on both backends, are #616's; and
+#655, and their SS2 clauses, with `pause-after-peak`'s, once a dropped peak's
+blocks went back to the system (#616; 5e.5, #1057); and
 `hidden-define`'s SS4 on both backends when #613's index made its time per
 expansion flat. Its SS1 is stage 5c's on both backends: red on the VM since
 the lane began, and on the tree-walker since #833 counted the retention it

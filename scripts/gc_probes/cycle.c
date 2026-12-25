@@ -21,6 +21,9 @@
  * it in the calls); 0.63-0.68 ms in one coalesced call (0.04-0.05 ms in
  * it). So a re-committed MiB costs about 40-75 us. The study's run measured
  * 0.23-0.32, 0.71 and 0.51 ms: the same order, about 1.3x slower here.
+ * Run again for 5e.5 (#1057) with nothing else running, 2026-12-25, three
+ * runs: 0.26-0.31, 0.73 (0.19 in the calls) and 0.56 ms (0.03): 32-61 us a
+ * re-committed MiB.
  *
  * Result, Linux 6.8 arm64 in a colima VM on the same machine (4 KiB pages,
  * overcommit 0), 2026-10-07, two runs: 0.30 ms without

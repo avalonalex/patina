@@ -153,7 +153,7 @@ impl Heap {
         // granules; its mark is the collector's, as the sweep reads it.
         let data = self.regions().data_base().get() as u64;
         let granules = self.region.as_ref().map_or(0, |region| {
-            region.spaces().pool().committed_blocks() as usize
+            region.spaces().pool().claimed_blocks() as usize
                 * patina_gc::space::blocks::GRANULES_PER_BLOCK
         });
         imp::scan(&mut scan, granules, |i| {

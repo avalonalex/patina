@@ -110,14 +110,27 @@ pub const MMU_WINDOWS_MS: [u64; 7] = [1, 2, 5, 10, 20, 50, 100];
 /// ending at an interval's end when that interval is recorded, and a window
 /// starting at an interval's start once time has passed its far end, at a
 /// later interval. The intervals a pending window still needs are kept in a
-/// ring, which a window's length bounds.
+/// ring, which a window's length bounds, each with the time of all before
+/// it: a window is two searches of the ring and no walk, which at 2,500
+/// collections in 0.7 s, two intervals each, was a fifth of the program's
+/// instructions (`io-string`; 5e.5, #1057).
 #[derive(Debug, Clone)]
 pub struct Mmu {
-    intervals: VecDeque<(Duration, Duration)>,
+    /// In order, no two overlapping.
+    intervals: VecDeque<Interval>,
     /// Per window: the starts not yet evaluated, oldest first.
     pending_starts: [VecDeque<Duration>; MMU_WINDOWS_MS.len()],
     /// Per window: the smallest utilisation seen, 1.0 before any interval.
     minimum: [f64; MMU_WINDOWS_MS.len()],
+}
+
+/// An interval of a [`Mmu`]'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Interval {
+    start: Duration,
+    end: Duration,
+    /// The time of every interval before this one.
+    before: Duration,
 }
 
 impl Default for Mmu {
@@ -131,10 +144,15 @@ impl Default for Mmu {
 }
 
 impl Mmu {
-    /// Record a non-mutator interval, `[start, end]`.
+    /// Record a non-mutator interval, `[start, end]`, later than every one
+    /// recorded: what of it an earlier one covers is not counted again.
     pub fn record(&mut self, start: Duration, end: Duration) {
+        let (past, before) = (self.intervals.back()).map_or_else(Default::default, |last| {
+            (last.end, last.before + (last.end - last.start))
+        });
+        let start = start.max(past);
         let end = end.max(start);
-        self.intervals.push_back((start, end));
+        self.intervals.push_back(Interval { start, end, before });
         for (slot, &ms) in MMU_WINDOWS_MS.iter().enumerate() {
             let window = Duration::from_millis(ms);
             // The window ending here, once there has been a whole window
@@ -168,7 +186,7 @@ impl Mmu {
         while self
             .intervals
             .front()
-            .is_some_and(|&(_, finish)| finish < horizon)
+            .is_some_and(|interval| interval.end < horizon)
         {
             self.intervals.pop_front();
         }
@@ -182,13 +200,34 @@ impl Mmu {
 
     /// The fraction of `[from, from + window]` outside every interval.
     fn utilisation(&self, from: Duration, window: Duration) -> f64 {
-        let to = from + window;
-        let busy: Duration = self
-            .intervals
-            .iter()
-            .map(|&(start, end)| end.min(to).saturating_sub(start.max(from)))
-            .sum();
+        let busy = self.busy_before(from + window) - self.busy_before(from);
         1.0 - busy.as_secs_f64() / window.as_secs_f64()
+    }
+
+    /// The time of every interval before `time`, of one that holds it what
+    /// comes before. The intervals no longer in the ring ended before any
+    /// `time` asked for.
+    fn busy_before(&self, time: Duration) -> Duration {
+        let begun = (self.intervals).partition_point(|interval| interval.start < time);
+        match begun.checked_sub(1) {
+            Some(last) => {
+                let last = self.intervals[last];
+                last.before + (last.end.min(time) - last.start)
+            }
+            None => (self.intervals.front()).map_or(Duration::ZERO, |first| first.before),
+        }
+    }
+
+    /// The interval recorded last.
+    #[cfg(test)]
+    pub fn last(&self) -> Option<(Duration, Duration)> {
+        self.intervals.back().map(|last| (last.start, last.end))
+    }
+
+    /// How many intervals the ring holds.
+    #[cfg(test)]
+    pub fn intervals(&self) -> usize {
+        self.intervals.len()
     }
 
     /// The MMU at a window of `ms` milliseconds, one of
@@ -600,6 +639,60 @@ mod tests {
             mmu.at(100)
         );
         assert_eq!(mmu.at(3), None);
+    }
+
+    /// Against the definition, interval by interval, on a timeline with
+    /// intervals of no length, ones that touch and ones that overlap.
+    #[test]
+    fn the_mmu_is_the_least_of_every_window_s() {
+        let mut mmu = Mmu::default();
+        let mut all: Vec<(Duration, Duration)> = Vec::new();
+        let (mut at, mut seed) = (0u64, 1u64);
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) % below
+        };
+        // Times in quarters of a millisecond, on which every window's ends
+        // fall too.
+        let quarters = |n: u64| Duration::from_micros(250 * n);
+        let defined = |all: &[(Duration, Duration)], from: Duration, window: Duration| {
+            let busy = |&(start, end): &(Duration, Duration)| {
+                end.min(from + window).saturating_sub(start.max(from))
+            };
+            let busy: Duration = all.iter().map(busy).sum();
+            1.0 - busy.as_secs_f64() / window.as_secs_f64()
+        };
+        for _ in 0..400 {
+            let start = at + next(4) * next(20);
+            let end = start + next(3) * next(12);
+            // One in four begins before the last ended.
+            let early = start.saturating_sub(if next(4) == 0 { 2 } else { 0 });
+            mmu.record(quarters(early), quarters(end));
+            all.push((quarters(early.max(at)), quarters(end)));
+            at = end.max(early.max(at));
+            // The ring still answers for the windows that end now.
+            for window in MMU_WINDOWS_MS.map(ms) {
+                if let Some(from) = quarters(at).checked_sub(window) {
+                    let read = mmu.utilisation(from, window);
+                    assert!((read - defined(&all, from, window)).abs() < 1e-9);
+                }
+            }
+        }
+        for window_ms in MMU_WINDOWS_MS {
+            let window = ms(window_ms);
+            let least = (0..at)
+                .map(quarters)
+                .take_while(|&from| from + window <= quarters(at))
+                .map(|from| defined(&all, from, window))
+                .fold(1.0, f64::min);
+            let read = mmu.at(window_ms).unwrap();
+            assert!(
+                (read - least).abs() < 1e-9,
+                "{window_ms} ms: {read}, {least}"
+            );
+            assert!(least < 1.0 && (window_ms < 20 || least > 0.0));
+        }
+        assert!(mmu.intervals() < 400, "the ring let some go");
     }
 
     /// The ring keeps no more than its windows can reach.

@@ -41,7 +41,14 @@
 //!   account at a collection (#991), were in it until 5c.11 (#1055).
 //! - `committed-bytes`: the blocks the collector has committed for its
 //!   spaces, 32 KiB each, live or not: the small-object, non-moving and
-//!   immortal spaces' and the large-object space's runs (5e.1, #1057).
+//!   immortal spaces' and the large-object space's runs (5e.1, #1057). It
+//!   falls as blocks go back to the system (`bytes-decommitted`).
+//! - `bytes-decommitted`: the blocks given back to the system so far (5e.5,
+//!   #1057), a block counted each time it goes. One goes once two
+//!   collections running have found it empty, in the program's first steps
+//!   after the second, but for what the program will want before the next
+//!   collection and a reserve. A program that keeps raising it asks again for
+//!   what it gave back.
 //! - `host-frame-bytes`: the part of `external-bytes` that is the
 //!   tree-walker's frames (#991): every frame a closure or capture holds,
 //!   and on either backend a raw frame a host's environment specifier holds
@@ -68,7 +75,7 @@
 //!   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
 //! - `metadata-bytes`: the metadata bytes and block table entries of the
 //!   blocks the spaces have claimed, 2,064 B a block (GC_PRD §17.1; 5a.5,
-//!   #1053). The footprint leaves them out; `max_heap` will count them
+//!   #1053), or 16 for one of 128 neighbours decommitted together. The footprint leaves them out; `max_heap` will count them
 //!   (stage 5e). The pairs' blocks since 5b.5 (#1054).
 //! - `sparse-bytes`: the part of `committed-bytes` in blocks the last
 //!   collection found under a quarter live, and not empty (GC_PRD §17.1;
@@ -331,6 +338,7 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
         ("bytes-allocated", n(stats.bytes_allocated as usize)),
         ("bytes-reclaimed", n(stats.bytes_reclaimed as usize)),
         ("committed-bytes", n(stats.committed_bytes)),
+        ("bytes-decommitted", n(cx.bytes_decommitted() as usize)),
         ("host-frame-bytes", n(cx.host_frame_bytes())),
         ("external-bytes", n(stats.external_bytes)),
         ("metadata-bytes", n(cx.metadata_bytes())),

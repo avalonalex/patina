@@ -4914,6 +4914,80 @@ mod tests {
         assert_eq!(heap.gc_threshold().bytes, 2 * heap.live_bytes());
     }
 
+    /// Each slice is time the program did not have, as each pause is (5e.5,
+    /// #1057).
+    #[test]
+    fn a_heap_s_slices_are_in_its_utilisation() {
+        let mut heap = Heap::new();
+        let mut gc = GcController::new(GcMode::Off);
+        gc.collect(&mut heap, &[&TestRoots::default()], true);
+        heap.finish_record(std::time::Duration::ZERO);
+        let mut slices = 0;
+        while heap.mutator().sweep_posted() {
+            // The last interval is the slice's own, within the time it took.
+            // The ring is not counted: it lets go of what is 100 ms old.
+            let before = crate::heap::telemetry::epoch().elapsed();
+            heap.sweep_slice();
+            let after = crate::heap::telemetry::epoch().elapsed();
+            let (start, end) = (heap.telemetry)
+                .with(|telemetry| telemetry.mmu.last())
+                .expect("the slice's interval");
+            assert!(before <= start && start <= end && end <= after);
+            slices += 1;
+        }
+        assert_ne!(slices, 0);
+    }
+
+    /// A dropped peak's blocks go back to the system in the slices after the
+    /// second collection that finds them empty (5e.5, #1057), but for what the
+    /// program may allocate before the next one and the free reserve: 5% of
+    /// the heap it will then be, or 8 blocks. Where the threshold counts
+    /// polls the reserve alone stays, and with the collector off everything.
+    #[test]
+    fn a_dropped_peak_leaves_the_next_interval_and_a_reserve() {
+        const BLOCK: usize = patina_gc::space::blocks::BLOCK;
+        const MIB: usize = 1 << 20;
+        // The interval's floor, and what stays of 12 MiB.
+        for (mode, floor, stays) in [
+            (GcMode::On, MIB, MIB + 8 * BLOCK),
+            (GcMode::On, 8 * MIB, 8 * MIB + 8 * MIB / 20),
+            (GcMode::Stress(1000), MIB, 8 * BLOCK),
+            (GcMode::Off, MIB, 12 * MIB),
+        ] {
+            let mut heap = Heap::new();
+            let mut gc = GcController {
+                collector: MajorGc::with_min_bytes(floor),
+                ..GcController::new(mode)
+            };
+            heap.set_gc_threshold(gc.current_threshold());
+            let before = heap.committed_bytes();
+            for _ in 0..12 * MIB / BLOCK * 4 {
+                heap.alloc_vector_fill(1000, TaggedValue::fixnum(0));
+            }
+            let mut collect = |heap: &mut Heap| {
+                gc.collect(heap, &[&TestRoots::default()], true);
+                while heap.mutator().sweep_posted() {
+                    heap.sweep_slice();
+                }
+            };
+            collect(&mut heap);
+            assert!(heap.committed_bytes() >= 12 * MIB, "{mode}: found once");
+            assert_eq!(heap.bytes_decommitted(), 0, "{mode}");
+            // A check build frees what it freed two collections later.
+            for _ in 0..if GC_CHECK { 3 } else { 1 } {
+                collect(&mut heap);
+            }
+            let stays = stays.next_multiple_of(BLOCK);
+            let now = heap.committed_bytes();
+            assert!(
+                (stays..=stays + before + BLOCK).contains(&now),
+                "{mode}: {now} bytes, and {stays} were to stay"
+            );
+            let gone = heap.bytes_decommitted();
+            assert_eq!(gone == 0, matches!(mode, GcMode::Off), "{mode}: {gone}");
+        }
+    }
+
     /// With the external bytes as the sweep read them, the finish writes
     /// nothing: the tree-walker's case when its drain gave nothing back
     /// (since #987 the drain drops dead captures' payloads after the sweep,

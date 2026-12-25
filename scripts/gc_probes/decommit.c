@@ -25,6 +25,15 @@
  * Touching it all again: 19-32 ms. Coalescing into 4 MiB runs cuts the
  * calls' time 4-6x. The study's run measured 14.6 ms against 1.8 ms (8x).
  *
+ * Run again for 5e.5, which built the decommit (#1057), on the same machine
+ * with nothing else running, 2026-12-25, three runs:
+ *                         32 KiB pieces   4 MiB pieces
+ *   0 mmap(MAP_FIXED)        12-15           1.7
+ *   1 MADV_FREE_REUSABLE     6.7-7.0         1.5-1.7     resident unchanged
+ *   2 MADV_FREE + PROT_NONE  15              2.1
+ * So 15 us a 4 MiB run and 0.8-1.0 us a block, as the study found: October's
+ * were taken on a busy machine. Touching it all again: 15-23 ms.
+ *
  * Result, Linux 6.8 arm64 in a colima VM on the same machine (4 KiB pages,
  * overcommit 0), 2026-10-07, three runs, where mode 1 is
  * MADV_DONTNEED:

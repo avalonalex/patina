@@ -151,7 +151,8 @@ impl Reservation {
     /// the base: what they held is gone, and they read as zero. A page the
     /// range covers only in part keeps its bytes, so a range with no whole
     /// page in it does nothing. It takes the reservation exclusively:
-    /// nothing may be reading a page while it goes.
+    /// nothing may be reading a page while it goes. Who holds it shared
+    /// has [`Self::decommit_shared`].
     ///
     /// An error is the system's. After one, each page of the range is as
     /// it was or reads as zero: the call may have given some back first.
@@ -160,6 +161,28 @@ impl Reservation {
     ///
     /// If the range ends past the reservation or before it starts.
     pub fn decommit(&mut self, range: Range<usize>) -> io::Result<()> {
+        // SAFETY: no reference into the range is live: the reservation hands
+        // out none, a user who made one from `base` ended it first (`base`'s
+        // contract), and `&mut self` keeps this call from overlapping a read
+        // or write through `&self`.
+        unsafe { self.decommit_shared(range) }
+    }
+
+    /// [`Self::decommit`] through a shared borrow: the heap's blocks are read
+    /// through one for as long as the heap lives, and give their pages back
+    /// between two polls (5e.5, #1057).
+    ///
+    /// # Safety
+    ///
+    /// No reference into the range is live but to a cell that is valid for
+    /// any bits, zero among them ([`HeapSlot`](crate::HeapSlot),
+    /// [`MetaByte`](crate::MetaByte)), and nothing reads or writes the range
+    /// during the call.
+    ///
+    /// # Panics
+    ///
+    /// If the range ends past the reservation or before it starts.
+    pub unsafe fn decommit_shared(&self, range: Range<usize>) -> io::Result<()> {
         assert!(
             range.start <= range.end && range.end <= self.size,
             "decommit of {range:?} in a reservation of {} bytes",
@@ -177,11 +200,8 @@ impl Reservation {
         let first = unsafe { self.base.add(start) };
         // SAFETY: `start` and `end` are multiples of the page, the same on
         // every call by `VirtualMemory`'s contract, inside the region
-        // `self.vm` reserved, which is live while `self` is. No reference
-        // into the range is live: the reservation hands out none, a user
-        // who made one from `base` ended it first (`base`'s contract), and
-        // `&mut self` keeps this call from overlapping a read or write
-        // through `&self`.
+        // `self.vm` reserved, which is live while `self` is; the caller's
+        // contract keeps every reference and access out of them.
         unsafe { self.vm.decommit(first, end - start) }
     }
 
@@ -199,8 +219,8 @@ impl Reservation {
     ///
     /// While a page of the range is inaccessible, nothing reads or writes
     /// it and no reference into it is live: unlike [`Self::decommit`],
-    /// which takes the reservation exclusively, this takes it shared, so
-    /// the caller keeps the rule.
+    /// which takes the reservation exclusively, this takes it shared, as
+    /// [`Self::decommit_shared`] does, so the caller keeps the rule.
     ///
     /// # Panics
     ///
@@ -340,6 +360,26 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 #[doc(hidden)]
 pub fn live_reservations() -> usize {
     LIVE.load(Ordering::Relaxed)
+}
+
+/// How many of the pages of `range`, whole pages from the base, are in
+/// memory.
+#[cfg(all(test, unix))]
+pub(crate) fn resident(reservation: &Reservation, range: Range<usize>) -> usize {
+    let page = crate::vm::page_size();
+    assert!(range.start.is_multiple_of(page) && range.end.is_multiple_of(page));
+    let mut pages = vec![0u8; range.len() / page];
+    // SAFETY: the range is whole pages of the reservation, and the
+    // vector has a byte for each.
+    let status = unsafe {
+        libc::mincore(
+            reservation.base().add(range.start).as_ptr().cast(),
+            range.len(),
+            pages.as_mut_ptr().cast(),
+        )
+    };
+    assert_eq!(status, 0, "mincore: {}", io::Error::last_os_error());
+    pages.iter().filter(|page| *page & 1 != 0).count()
 }
 
 // The sizes these tests ask for and reckon with, the main stack's 8 GiB
@@ -563,26 +603,6 @@ mod tests {
         // SAFETY: inside the reservation, which is writable throughout and
         // held exclusively.
         unsafe { reservation.base().add(at).write(byte) }
-    }
-
-    /// How many of the pages of `range`, whole pages from the base, are in
-    /// memory.
-    #[cfg(unix)]
-    fn resident(reservation: &Reservation, range: Range<usize>) -> usize {
-        let page = page_size();
-        assert!(range.start.is_multiple_of(page) && range.end.is_multiple_of(page));
-        let mut pages = vec![0u8; range.len() / page];
-        // SAFETY: the range is whole pages of the reservation, and the
-        // vector has a byte for each.
-        let status = unsafe {
-            libc::mincore(
-                reservation.base().add(range.start).as_ptr().cast(),
-                range.len(),
-                pages.as_mut_ptr().cast(),
-            )
-        };
-        assert_eq!(status, 0, "mincore: {}", io::Error::last_os_error());
-        pages.iter().filter(|page| *page & 1 != 0).count()
     }
 
     /// The offsets below `len` a test writes and reads back: every one, or
