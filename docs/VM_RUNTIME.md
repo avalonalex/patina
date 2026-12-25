@@ -308,7 +308,7 @@ prompts, wind records or handlers, outermost first, as the words of one
 heap vector: decision 18's "winds, handlers and prompts as separate
 immutable heap objects". A handler is two words (the procedure, its depth
 as a fixnum), a wind record four (its id, both thunks, its handler
-vector), a prompt six (its tag and handler, and its four counts as
+vector), a prompt seven (its tag and handler, and its five counts as
 fixnums). The live stacks stay Rust `Vec`s; a capture writes each one it
 keeps into a vector (`Extent::capture`), charged as heap bytes there, and
 an arrival reads it back into the live stack's buffer (`read_into`), where

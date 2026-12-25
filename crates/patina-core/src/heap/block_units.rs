@@ -21,7 +21,7 @@
 //! **No accessor lends a slice of units.** A reader takes one unit, an owned
 //! copy, or a view that reads each unit as it is asked for: a `&[char]` or a
 //! `&[u8]` into an object's words would be undefined behaviour beside a
-//! store through the object's slots, which stage 5e's `&Cx` allows (#1057).
+//! store through the object's slots, which a shared heap allows (5e.2, #1057).
 //!
 //! **Allocation.** Every constructor takes its bytes from the spaces for the
 //! heap's carrier ([`Heap::take_units`]) and writes every byte once, as an

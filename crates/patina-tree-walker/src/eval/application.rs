@@ -124,7 +124,7 @@ impl Evaluator {
                                         patina_core::Value::from_tagged(new_val),
                                     )
                                 };
-                                let mut heap = heap.borrow_mut();
+                                let heap = heap.borrow();
                                 match converter {
                                     Some(_) => {
                                         heap.store(patina_core::ConvertedParamValue(param), value)

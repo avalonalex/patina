@@ -325,7 +325,7 @@ impl patina_primitives::HostPrimitives for TreeWalker {
         let procedure = patina_core::Procedure::primitive(name, arity, qualified, Some(index));
         // The library's namespace roots it from the export on, and nothing
         // collects before.
-        let value = evaluator.heap.borrow_mut().alloc_procedure(procedure);
+        let value = evaluator.heap.borrow().alloc_procedure(procedure);
         evaluator
             .library_registry
             .borrow_mut()

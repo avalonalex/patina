@@ -721,7 +721,7 @@ pub(super) fn lower_quasiquotes_for(
         let prim = registry.get_by_index(index)?;
         // The heap's one of the name (5c.5, #1055): a program can lower
         // forms with a quasiquote without end, and a primitive is immortal.
-        let word = heap.borrow_mut().shared_primitive(
+        let word = heap.borrow().shared_primitive(
             prim.name,
             prim.arity.clone(),
             &qualified_name,
@@ -1096,7 +1096,7 @@ mod tests {
     /// somewhere, and a reader that checks it is still that pair: in a debug
     /// or `gc-check` build, a swept pair panics on the read (#621).
     fn fresh_pair(evaluator: &super::super::Evaluator) -> TaggedValue {
-        (evaluator.heap.borrow_mut()).alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL)
+        (evaluator.heap.borrow()).alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL)
     }
 
     fn assert_still_the_pair(evaluator: &super::super::Evaluator, answer: TaggedValue) {
@@ -1169,7 +1169,7 @@ mod tests {
         // `(quote (7))`: its outer pairs are swept once the expansion has
         // read them, which is as it should be.
         let datum = {
-            let heap = evaluator.heap.borrow_mut();
+            let heap = evaluator.heap.borrow();
             let quote = heap.intern_symbol("quote");
             let rest = heap.alloc_pair(pair, TaggedValue::NULL);
             heap.alloc_pair(quote, rest)
@@ -1218,7 +1218,7 @@ mod tests {
         for _ in 0..100 {
             let datum = {
                 let pair = fresh_pair(&evaluator);
-                let heap = evaluator.heap.borrow_mut();
+                let heap = evaluator.heap.borrow();
                 let quote = heap.intern_symbol("quote");
                 let rest = heap.alloc_pair(pair, TaggedValue::NULL);
                 heap.alloc_pair(quote, rest)

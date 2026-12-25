@@ -289,7 +289,7 @@ impl<T: ExtentEntry> Extent<T> {
     /// The vector is held only by what the caller stores it in, so it is
     /// stored before the next safe point: by the same instruction, as every
     /// caller does.
-    pub fn capture(heap: &mut Heap, records: &[T]) -> Self {
+    pub fn capture(heap: &Heap, records: &[T]) -> Self {
         if records.is_empty() {
             return Self::EMPTY;
         }

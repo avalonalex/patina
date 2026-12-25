@@ -177,7 +177,7 @@ impl Heap {
     /// is iterative and copies a changed graph once, including cycles and
     /// shared tails. `None` means this identifier stays as it is.
     pub fn map_syntax_identifiers(
-        &mut self,
+        &self,
         root: TaggedValue,
         transform: impl FnMut(
             &Heap,
@@ -193,7 +193,7 @@ impl Heap {
     /// structure within a form. The caller must use the same transformation
     /// and prevent collection for the lifetime of this temporary memo.
     pub fn map_syntax_identifiers_memo(
-        &mut self,
+        &self,
         root: TaggedValue,
         replacements: &mut std::collections::HashMap<u64, TaggedValue>,
         mut transform: impl FnMut(
@@ -223,7 +223,7 @@ impl Heap {
     /// copy is allocated with the source id the stamp gives it
     /// ([`Heap::stamp_source`]), so that nothing writes its id afterwards.
     pub(crate) fn rescope_identifiers(
-        &mut self,
+        &self,
         root: TaggedValue,
         picks: impl Fn(&str, &ScopeSet) -> bool,
         rescope: impl Fn(&ScopeSet) -> ScopeSet,
@@ -343,7 +343,7 @@ impl Heap {
     /// [`Heap::rescope_identifiers`]: `copy_of` is asked of each identifier
     /// it meets, and answers its copy or `None` to leave it as it is.
     fn walk_syntax_identifiers(
-        &mut self,
+        &self,
         root: TaggedValue,
         replacements: &mut std::collections::HashMap<u64, TaggedValue>,
         mut copy_of: impl FnMut(&Heap, TaggedValue) -> Option<TaggedValue>,
@@ -450,7 +450,7 @@ mod tests {
     /// is copied with its flag kept.
     #[test]
     fn a_stamped_flip_shares_one_link_for_each_prefix() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut map = SourceMap::new();
         map.set_source_text("(m a b)".into());
         let call_site = map.location("test.scm", 1, 1, 1, 8);

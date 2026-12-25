@@ -378,7 +378,7 @@ impl Heap {
     /// or `slot` is past its last.
     #[inline]
     pub(crate) fn set_vm_closure_free_var(
-        &mut self,
+        &self,
         closure: TaggedValue,
         slot: usize,
         val: TaggedValue,

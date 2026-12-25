@@ -1132,7 +1132,7 @@ impl patina_primitives::HostPrimitives for VmBackend {
         let procedure = patina_core::Procedure::primitive(name, arity, qualified, Some(index));
         // The library's namespace roots it from the export on, and nothing
         // collects before.
-        let value = self.heap.borrow_mut().alloc_procedure(procedure);
+        let value = self.heap.borrow().alloc_procedure(procedure);
         self.library_registry
             .borrow_mut()
             .export_from_host_library(library, name, value, &self.heap);

@@ -4603,7 +4603,7 @@ mod tests {
     fn a_scans_table_reads_the_forms_and_keeps_its_own() {
         with_desugarer(|d, cx| {
             let env = Rc::clone(d.desugarer.env());
-            let mut link_of = |name: &str, value: i64| {
+            let link_of = |name: &str, value: i64| {
                 cx.define(
                     NamespaceView::of(&env),
                     Rc::from(name),

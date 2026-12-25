@@ -21,12 +21,9 @@
 //! **No accessor lends a slice of elements.** A reader takes one element,
 //! an owned copy, or a [`VectorElements`], which reads each element as it is
 //! asked for: a `&[TaggedValue]` into an object's words would be undefined
-//! behaviour beside a store through the object's slots, which stage 5e's
-//! `&Cx` allows (#1057). On a context the view is [`Elements`], whose
-//! borrow of the context keeps an allocation and a store out while it is
-//! held. The one exception is the deprecated
-//! [`Cx::vector_slice`](crate::Cx::vector_slice), a promised method, which
-//! keeps the heap borrowed as its slice is held, and goes at 5e.
+//! behaviour beside a store through the object's slots, which a shared heap
+//! and a shared context allow (5e.2, #1057). On a context the view is
+//! [`Elements`].
 //!
 //! **Allocation.** Every constructor takes its bytes from the spaces for the
 //! heap's carrier (`take_vector`) and writes every word once, as an
@@ -258,7 +255,8 @@ impl<'h> VectorElements<'h> {
 
 /// A vector's elements, as values of a context: what
 /// [`Cx::vector_elements`](crate::Cx::vector_elements) answers. It borrows
-/// the context, so nothing allocates or stores while it is held.
+/// the context, and reads each element by value as it is asked for, as
+/// [`VectorElements`] does.
 pub struct Elements<'c, 'gc> {
     slots: Ref<'c, [HeapSlot]>,
     /// Invariant in `'gc`, as [`Cx`](crate::Cx)'s brand is.
@@ -292,26 +290,6 @@ impl<'c, 'gc> Elements<'c, 'gc> {
     #[inline]
     fn elements(&self) -> VectorElements<'_> {
         VectorElements { slots: &self.slots }
-    }
-
-    /// The elements as a slice of values, under the same borrow of the
-    /// heap: the deprecated [`Cx::vector_slice`](crate::Cx::vector_slice)'s,
-    /// until stage 5e.
-    pub(super) fn into_slice(self) -> Ref<'c, [Value<'gc>]> {
-        if GC_CHECK {
-            // Each read, for the refusal of `GC_POISON`.
-            self.elements().iter().for_each(drop);
-        }
-        Ref::map(self.slots, |slots| {
-            // SAFETY: a `HeapSlot` and a `Value` are each `repr(transparent)`
-            // over a word of 8 bytes, the first of every alignment the
-            // second asks, and each word is a value of the context's heap
-            // (`Self::brand`). No slot is written while the slice is held:
-            // the `Ref` it is answered in holds the heap's `RefCell`
-            // borrowed, and a store takes `&mut Heap` (until stage 5e, which
-            // removes this).
-            unsafe { &*(std::ptr::from_ref(slots) as *const [Value<'gc>]) }
-        })
     }
 
     /// `word`, one of the elements, as a value.
@@ -560,19 +538,16 @@ impl Heap {
     /// Set vector element (for vector-set!)
     #[inline(always)]
     #[track_caller]
-    pub(crate) fn vector_set(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
+    pub(crate) fn vector_set(&self, ptr: TaggedValue, index: usize, value: TaggedValue) {
         self.vector_store(Site::VectorSet, ptr, index, value);
     }
 
     /// [`Self::vector_set`], counted in the census at `site`: the funnel's
-    /// vector stores, the VM's inline `vector-set!` apart (#708). Every store
-    /// into a vector takes the heap whole, where another object's takes it
-    /// shared (5e.2, #1057), while [`VectorElements::into_slice`] lends the
-    /// elements as a plain slice.
+    /// vector stores, the VM's inline `vector-set!` apart (#708).
     #[inline(always)]
     #[track_caller]
     pub(crate) fn vector_store(
-        &mut self,
+        &self,
         site: Site,
         ptr: TaggedValue,
         index: usize,
@@ -588,7 +563,7 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     pub(crate) fn try_vector_store(
-        &mut self,
+        &self,
         site: Site,
         ptr: TaggedValue,
         index: usize,
@@ -622,7 +597,7 @@ impl Heap {
     /// Panics where the run passes the end, with nothing written.
     #[track_caller]
     pub(crate) fn vector_store_range(
-        &mut self,
+        &self,
         ptr: TaggedValue,
         start: usize,
         values: impl ExactSizeIterator<Item = TaggedValue>,
@@ -651,7 +626,7 @@ impl Heap {
     /// into objects already made. Panics past the end.
     #[inline]
     #[track_caller]
-    pub(crate) fn vector_init(&mut self, ptr: TaggedValue, index: usize, value: TaggedValue) {
+    pub(crate) fn vector_init(&self, ptr: TaggedValue, index: usize, value: TaggedValue) {
         check_storable(value, "vector");
         match self.vector_slot(ptr, index) {
             Ok(slot) => slot.store(value.to_word()),
@@ -821,7 +796,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "the vector's length is 2 but the index is 3")]
     fn a_range_store_past_the_end_is_refused_before_it_writes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let vector = heap.alloc_vector_fill(2, fixnum(1));
         heap.vector_store_range(vector, 1, [fixnum(5), fixnum(6)].into_iter());
     }

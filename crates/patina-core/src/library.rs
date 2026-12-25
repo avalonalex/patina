@@ -80,7 +80,7 @@ impl Library {
     /// which every importer shares and which no namespace counts among its
     /// cells. For a library assembled by hand, as the registry's tests do.
     pub fn export_value(&mut self, heap: &HeapCell, name: String, value: TaggedValue) {
-        self.export_free(&heap.borrow_mut(), name, value);
+        self.export_free(&heap.borrow(), name, value);
     }
 
     /// [`export_value`](Self::export_value) with the heap in hand, for this
@@ -106,7 +106,7 @@ impl Library {
     /// an insert or a re-point).
     ///
     /// `heap` is the one the library's and `env`'s values live on, which a
-    /// namespace's step borrows mutably to write `env`'s record (#834).
+    /// namespace's step borrows to write `env`'s record (#834).
     pub fn import_into(
         &self,
         heap: &HeapCell,

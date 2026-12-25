@@ -120,7 +120,7 @@ fn registry_constructors<'a>(
         let qualified_name = format!("scheme.base/{name}");
         let index = registry.resolve_index(&qualified_name)?;
         let prim = registry.get_by_index(index)?;
-        let word = heap.borrow_mut().shared_primitive(
+        let word = heap.borrow().shared_primitive(
             prim.name,
             prim.arity.clone(),
             &qualified_name,

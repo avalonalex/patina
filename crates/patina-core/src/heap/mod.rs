@@ -9,10 +9,8 @@
 //! a `Cell`, and a table it reads or extends is behind a [`HeapTable`]. The
 //! collector traces an object from its layout and frees it, and that takes
 //! the heap whole (`&mut Heap`), so nothing a shared borrow reaches can be
-//! freed under it. Still exclusive, until stage 5e's next steps: a store
-//! into a vector, a string or a bytevector, since a deprecated reader lends
-//! a vector's or a string's units as a plain slice (`Cx::vector_slice`,
-//! `Cx::get_string_chars`).
+//! freed under it. No accessor lends an object's words as a plain slice,
+//! which a store through the shared heap would write under its reader.
 //!
 //! What an object cannot hold is beside the objects: the Rust values it owns
 //! (`host_payloads.rs`, `port_table.rs`, `code_store.rs`) and the tables its
@@ -3403,7 +3401,7 @@ mod tests {
 
     #[test]
     fn test_vector_set() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let vec = heap.alloc_vector(vec![TaggedValue::fixnum(1), TaggedValue::fixnum(2)]);
 
         heap.vector_set(vec, 0, TaggedValue::fixnum(10));

@@ -75,7 +75,7 @@ fn wind(state: &VmState) -> DynamicWindRecord {
         id: 0,
         before: TaggedValue::FALSE,
         after: TaggedValue::FALSE,
-        handlers: Extent::capture(&mut state.heap.borrow_mut(), &[handler; 3]),
+        handlers: Extent::capture(&state.heap.borrow(), &[handler; 3]),
     }
 }
 

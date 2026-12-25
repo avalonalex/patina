@@ -857,7 +857,7 @@ mod cycle_tests {
 
     #[test]
     fn cycles_through_a_car_and_through_a_vector() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let q = heap.intern_symbol("q");
         let z = heap.alloc_pair(q, TaggedValue::NULL);
         heap.set_car(z, z);

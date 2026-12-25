@@ -19,15 +19,20 @@
 //! [`Value`]s a context hands out carry it, so they cannot leave the call
 //! (the closure's result cannot name `'gc`) nor reach another context.
 //!
-//! **Borrowing.** Reads take `&Cx`, mutation and allocation `&mut Cx` (until
-//! stage 5e). Until 5e the heap is still behind its `RefCell`, which a context
-//! borrows for each operation, as today's code does (DESIGN E.5). So a bulk
-//! read, a [`Ref`] tied to the `&Cx` borrow, cannot be held across an
-//! allocation, which needs `&mut`: the borrow checker refuses what was a
-//! `BorrowMutError` at run time. No method returns `&BigInt`, `&mut [char]`
-//! or `&mut [TaggedValue]` into the heap, and none lends an object: the
-//! datum writer asks an object's kind ([`Cx::object_type`]) and reads each
-//! kind through its accessor (#708, #1053).
+//! **Borrowing.** Every method takes `&Cx`, a read, a store and an
+//! allocation alike (5e.2, #1057), but the walks whose closure is handed the
+//! context ([`Cx::map_syntax_identifiers`]). Nothing beneath a context moves
+//! or frees an object, so what a read borrows stays good across an
+//! allocation and a store: a symbol's name, a [`Ref`] tied to the `&Cx`
+//! borrow, which nothing writes, and a vector's or a string's view, which
+//! reads each unit as it is asked for. What may not be held across a store
+//! is a slice of an object's words, and no method answers one: none returns
+//! `&BigInt`, `&mut [char]` or `&mut [TaggedValue]` into the heap, and none
+//! lends an object: the datum writer asks an object's kind
+//! ([`Cx::object_type`]) and reads each kind through its accessor (#708,
+//! #1053). A primitive is still handed `&mut Cx`, and calls back into the
+//! program with it, so nothing borrowed from the context is held across the
+//! program's code.
 //!
 //! **Coverage.** The methods are what `patina-frontend`, `patina-macros`,
 //! `patina-primitives`, `patina-runtime` and the hosts call on `Heap` today,
@@ -116,8 +121,8 @@
 //! });
 //! ```
 //!
-//! A slice is a borrow of the context, so it cannot be held across an
-//! allocation. Read out of it first:
+//! A read's borrow can be held across an allocation, and a view reads what
+//! was stored since:
 //!
 //! ```
 //! use patina_core::{GcDriver, Instance, Value, new_shared_heap};
@@ -127,27 +132,12 @@
 //! let mut driver = GcDriver::acquire(&heap).unwrap();
 //! let car = driver.mutate(&instance, |cx| {
 //!     let vector = cx.alloc_vector_fill(2, Value::fixnum(7));
-//!     let first = cx.vector_ref(vector, 0);
-//!     let pair = cx.alloc_pair(first, Value::NULL);
-//!     cx.car(pair).as_fixnum()
-//! });
-//! assert_eq!(car, Some(7));
-//! ```
-//!
-//! The vector's elements, borrowed, held across the allocation:
-//!
-//! ```compile_fail,E0502
-//! use patina_core::{GcDriver, Instance, Value, new_shared_heap};
-//!
-//! let heap = new_shared_heap();
-//! let instance = Instance::default();
-//! let mut driver = GcDriver::acquire(&heap).unwrap();
-//! driver.mutate(&instance, |cx| {
-//!     let vector = cx.alloc_vector_fill(2, Value::fixnum(7));
 //!     let elements = cx.vector_elements(vector);
 //!     let pair = cx.alloc_pair(elements.at(0), Value::NULL);
-//!     elements.len()
+//!     cx.vector_set(vector, 1, pair);
+//!     cx.car(elements.at(1)).as_fixnum()
 //! });
+//! assert_eq!(car, Some(7));
 //! ```
 
 use std::cell::Ref;
@@ -339,61 +329,37 @@ impl<'gc> Cx<'gc> {
     }
 
     /// The string `s`'s characters, read in place: a view that borrows this
-    /// context, so nothing allocates or stores while it is held
-    /// ([`Heap::string_chars`]; 5d.3, #1056). Panics if `s` is no string.
+    /// context and reads each as it is asked for, so one read after a store
+    /// answers what was stored ([`Heap::string_chars`]; 5d.3, #1056).
+    /// Nothing answers them as a slice, as [`Self::vector_elements`] says.
+    /// Panics if `s` is no string.
+    ///
+    /// ```compile_fail,E0308
+    /// use patina_core::{Cx, Value};
+    ///
+    /// fn all<'c, 'gc>(cx: &'c Cx<'gc>, s: Value<'gc>) -> &'c [char] {
+    ///     &cx.string_chars(s)
+    /// }
+    /// ```
     #[inline]
     pub fn string_chars(&self, s: Value<'gc>) -> Chars<'_> {
         Chars::new(self.heap.borrow(), s.tagged())
     }
 
-    /// The string `s`'s characters as a slice, borrowed: what
-    /// [`Self::string_chars`] replaces (5d.3, #1056). It stays until stage
-    /// 5e (#1057), whose stores through `&Cx` a slice of an object's words
-    /// could not stand beside. Panics if `s` is no string.
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use patina_core::{Cx, Value};
-    ///
-    /// fn first<'gc>(cx: &Cx<'gc>, s: Value<'gc>) -> char {
-    ///     cx.get_string_chars(s)[0]
-    /// }
-    /// ```
-    ///
-    /// ```
-    /// #![deny(deprecated)]
-    /// use patina_core::{Cx, Value};
-    ///
-    /// fn first<'gc>(cx: &Cx<'gc>, s: Value<'gc>) -> char {
-    ///     cx.string_chars(s).at(0)
-    /// }
-    /// ```
-    #[deprecated(
-        note = "use `Cx::string_chars`, which reads each character as it is asked for; a \
-                slice of a string's characters goes at stage 5e (#1057)"
-    )]
-    pub fn get_string_chars(&self, s: Value<'gc>) -> Ref<'_, [char]> {
-        self.string_chars(s).into_slice()
-    }
-
     /// `string-fill!`'s write: `ch` into `range` of the string `s`, in place,
     /// where nothing hands out a `&mut` into the heap (#708). Panics if `s`
     /// is no string or the range exceeds it; the caller checks both first.
-    pub fn string_fill(&mut self, s: Value<'gc>, ch: char, range: std::ops::Range<usize>) {
+    pub fn string_fill(&self, s: Value<'gc>, ch: char, range: std::ops::Range<usize>) {
         assert!(s.is_string(), "Cx::string_fill: not a string");
-        self.heap
-            .borrow_mut()
-            .string_fill_chars(s.tagged(), range, ch);
+        self.heap.borrow().string_fill_chars(s.tagged(), range, ch);
     }
 
     /// `string-copy!`'s write: `chars` into the string `s` from `at`. Panics
     /// if `s` is no string or the chars run past its end; the caller checks
     /// both first.
-    pub fn string_copy_chars(&mut self, s: Value<'gc>, at: usize, chars: &[char]) {
+    pub fn string_copy_chars(&self, s: Value<'gc>, at: usize, chars: &[char]) {
         assert!(s.is_string(), "Cx::string_copy_chars: not a string");
-        self.heap
-            .borrow_mut()
-            .string_copy_chars(s.tagged(), at, chars);
+        self.heap.borrow().string_copy_chars(s.tagged(), at, chars);
     }
 
     /// `string-copy!`'s write from a string: the characters `range` of
@@ -401,7 +367,7 @@ impl<'gc> Cx<'gc> {
     /// string and the ranges overlap (5d.3, #1056). Panics if either is no
     /// string, or a range passes its end; the caller checks both first.
     pub fn string_copy_from(
-        &mut self,
+        &self,
         to: Value<'gc>,
         at: usize,
         from: Value<'gc>,
@@ -411,7 +377,7 @@ impl<'gc> Cx<'gc> {
             to.is_string() && from.is_string(),
             "Cx::string_copy_from: not a string"
         );
-        (self.heap.borrow_mut()).string_copy_from(to.tagged(), at, from.tagged(), range);
+        (self.heap.borrow()).string_copy_from(to.tagged(), at, from.tagged(), range);
     }
 
     /// [`Heap::get_symbol_name`], as a borrow tied to `&self`.
@@ -438,50 +404,37 @@ impl<'gc> Cx<'gc> {
         Elements::of_values(self.heap.borrow(), v)
     }
 
-    /// The several values the `values` object `v` carries as a slice,
-    /// borrowed: what [`Self::values_elements`] replaces (5d.5, #1056). It
-    /// stays until stage 5e (#1057), as [`Self::vector_slice`] does.
-    #[deprecated(note = "read them with `Cx::values_elements`")]
-    pub fn get_values(&self, v: Value<'gc>) -> Option<Ref<'_, [Value<'gc>]>> {
-        Some(self.values_elements(v)?.into_slice())
-    }
-
     /// The vector `v`'s elements, read in place, as values: a view that
-    /// borrows this context, so nothing allocates or stores while it is held
-    /// ([`Heap::vector_elements`]; 5d.2, #1056).
+    /// borrows this context and reads each element as it is asked for, so
+    /// one read after a store answers what was stored
+    /// ([`Heap::vector_elements`]; 5d.2, #1056). Nothing answers the
+    /// elements as a slice: an object's words, which a store writes through
+    /// this same shared context, cannot be lent as one (5e.2, #1057).
+    ///
+    /// ```
+    /// use patina_core::{GcDriver, Instance, Value, new_shared_heap};
+    ///
+    /// let heap = new_shared_heap();
+    /// let instance = Instance::default();
+    /// let mut driver = GcDriver::acquire(&heap).unwrap();
+    /// driver.mutate(&instance, |cx| {
+    ///     let vector = cx.alloc_vector_fill(2, Value::fixnum(7));
+    ///     let elements = cx.vector_elements(vector);
+    ///     cx.vector_set(vector, 1, Value::TRUE);
+    ///     assert_eq!(elements.at(1), Value::TRUE);
+    /// });
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use patina_core::{Cx, Value};
+    ///
+    /// fn all<'c, 'gc>(cx: &'c Cx<'gc>, v: Value<'gc>) -> &'c [Value<'gc>] {
+    ///     &cx.vector_elements(v)
+    /// }
+    /// ```
     #[inline]
     pub fn vector_elements(&self, v: Value<'gc>) -> Elements<'_, 'gc> {
         Elements::new(self.heap.borrow(), v)
-    }
-
-    /// The vector `v`'s elements as a slice, borrowed: what
-    /// [`Self::vector_elements`] replaces (5d.2, #1056). It stays until
-    /// stage 5e (#1057), whose stores through `&Cx` a slice of an object's
-    /// words could not stand beside. Panics if `v` is no vector.
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use patina_core::{Cx, Value};
-    ///
-    /// fn first<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> Value<'gc> {
-    ///     cx.vector_slice(v)[0]
-    /// }
-    /// ```
-    ///
-    /// ```
-    /// #![deny(deprecated)]
-    /// use patina_core::{Cx, Value};
-    ///
-    /// fn first<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> Value<'gc> {
-    ///     cx.vector_elements(v).at(0)
-    /// }
-    /// ```
-    #[deprecated(
-        note = "use `Cx::vector_elements`, which reads each element as it is asked for; a \
-                slice of a vector's elements goes at stage 5e (#1057)"
-    )]
-    pub fn vector_slice(&self, v: Value<'gc>) -> Ref<'_, [Value<'gc>]> {
-        self.vector_elements(v).into_slice()
     }
 
     /// [`Heap::get_exception`], owned: its kind, message and irritants.
@@ -608,7 +561,7 @@ impl<'gc> Cx<'gc> {
     /// bindings, allocated the first time. `load` evaluates in the
     /// interaction environment's.
     #[inline]
-    pub fn mutable_specifier(&mut self, env: &Rc<Environment>) -> Value<'gc> {
+    pub fn mutable_specifier(&self, env: &Rc<Environment>) -> Value<'gc> {
         let word = env.mutable_specifier(self.heap);
         self.brand(word)
     }
@@ -628,7 +581,7 @@ impl<'gc> Cx<'gc> {
     /// one again and again, and a primitive is immortal.
     #[inline]
     pub fn define_primitive(
-        &mut self,
+        &self,
         env: &Environment,
         name: &'static str,
         arity: crate::procedure::Arity,
@@ -637,7 +590,7 @@ impl<'gc> Cx<'gc> {
         let qualified = format!("{}/{}", library.join("."), name);
         // The borrow ends with its statement, before `define` takes the
         // namespace step.
-        let shared = (self.heap.borrow_mut()).shared_primitive(name, arity, &qualified, None);
+        let shared = (self.heap.borrow()).shared_primitive(name, arity, &qualified, None);
         crate::NamespaceView::of(env).define(self.heap, name, shared);
     }
 
@@ -704,9 +657,9 @@ impl<'gc> Cx<'gc> {
     // Each takes a `NamespaceView`, a raw type, so each is raw under
     // `docs/README.md`'s method rule. Each hands the view this context's
     // heap, which the environment borrows at the namespace step and
-    // releases: no method returns the heap or a guard. Reads take `&self`;
-    // writes take `&mut self`, since a namespace's write can allocate a
-    // binding record and a cell (#834).
+    // releases: no method returns the heap or a guard. Reads and writes take
+    // `&self`, though a namespace's write can allocate a binding record and
+    // a cell (#834): an allocation takes it too (5e.2, #1057).
     // ------------------------------------------------------------------------
 
     /// The location `name` reaches in `ns` ([`NamespaceView::binding_location`]).
@@ -764,7 +717,7 @@ impl<'gc> Cx<'gc> {
     /// Define `name` as `value` in `ns` ([`NamespaceView::define`]): an
     /// insert, a store or a re-point. Raw: names `NamespaceView`.
     #[inline]
-    pub fn define(&mut self, ns: NamespaceView<'_>, name: impl Into<Rc<str>>, value: Value<'gc>) {
+    pub fn define(&self, ns: NamespaceView<'_>, name: impl Into<Rc<str>>, value: Value<'gc>) {
         ns.define(self.heap, name, value.tagged());
     }
 
@@ -772,7 +725,7 @@ impl<'gc> Cx<'gc> {
     /// Raw: names `NamespaceView`.
     #[inline]
     pub fn define_with_scopes(
-        &mut self,
+        &self,
         ns: NamespaceView<'_>,
         name: impl Into<Rc<str>>,
         scopes: ScopeSet,
@@ -785,7 +738,7 @@ impl<'gc> Cx<'gc> {
     /// ([`NamespaceView::copy_binding`]). Raw: names `NamespaceView`.
     #[inline]
     pub fn copy_binding(
-        &mut self,
+        &self,
         ns: NamespaceView<'_>,
         name: impl Into<Rc<str>>,
         staging: &Rc<Environment>,
@@ -805,7 +758,7 @@ impl<'gc> Cx<'gc> {
     /// which nothing collects. Raw: names `NamespaceView`.
     #[inline]
     pub fn early_link(
-        &mut self,
+        &self,
         ns: NamespaceView<'_>,
         name: &str,
     ) -> Option<(BindingLocation, crate::Linkable<'gc>)> {
@@ -828,7 +781,7 @@ impl<'gc> Cx<'gc> {
     /// Raw: names `NamespaceView`, `RelinkTarget` and `Linkable`.
     #[inline]
     pub fn relink_link(
-        &mut self,
+        &self,
         ns: NamespaceView<'_>,
         name: &str,
         target: RelinkTarget<'_>,
@@ -881,8 +834,8 @@ impl<'gc> Cx<'gc> {
     /// [`early_link`](Self::early_link)'s. Only with `test-support`.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
-    pub fn unbound_link_for_tests(&mut self) -> crate::Linkable<'gc> {
-        let heap = self.heap.borrow_mut();
+    pub fn unbound_link_for_tests(&self) -> crate::Linkable<'gc> {
+        let heap = self.heap.borrow();
         let cell = crate::BindingCell::free(&heap, TaggedValue::UNBOUND);
         let record = crate::binding_record::Record::new(&heap, cell);
         crate::Linkable::new(crate::BindingLink::new(record), LinkKind::Early)
@@ -907,7 +860,7 @@ impl<'gc> Cx<'gc> {
     /// names `NamespaceView`.
     #[inline]
     pub fn import_into(
-        &mut self,
+        &self,
         library: &Library,
         ns: NamespaceView<'_>,
         name: impl Into<Rc<str>>,
@@ -924,7 +877,8 @@ impl<'gc> Cx<'gc> {
     ///
     /// # Panics
     ///
-    /// When `frame` views a namespace, whose write takes the heap mutably.
+    /// When `frame` views a namespace, whose write goes through
+    /// [`Self::define_with_scopes`].
     #[inline]
     pub fn define_with_scopes_in_frame(
         &self,
@@ -973,8 +927,8 @@ impl<'gc> Cx<'gc> {
     /// reuse its slot. The desugarer drops it with the form.
     #[doc(hidden)]
     #[inline]
-    pub fn new_declaration_cell(&mut self) -> crate::BindingCell {
-        crate::BindingCell::free(&self.heap.borrow_mut(), TaggedValue::UNSPECIFIED)
+    pub fn new_declaration_cell(&self) -> crate::BindingCell {
+        crate::BindingCell::free(&self.heap.borrow(), TaggedValue::UNSPECIFIED)
     }
 
     /// [`Heap::source`].
@@ -988,13 +942,13 @@ impl<'gc> Cx<'gc> {
     /// Raw: the expansion stamp's and the template compiler's plumbing
     /// (#791).
     pub fn alloc_identifier_relocated(
-        &mut self,
+        &self,
         v: Value<'gc>,
         location: &SourceLocation,
     ) -> Option<Value<'gc>> {
         let copy = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_identifier_relocated(v.tagged(), location)?;
         Some(self.brand(copy))
     }
@@ -1003,13 +957,13 @@ impl<'gc> Cx<'gc> {
     /// whose form span is `form`, for the head of a list a template builds
     /// that another context made. Raw: the template expander's (#792).
     pub fn alloc_identifier_formed(
-        &mut self,
+        &self,
         v: Value<'gc>,
         form: Option<&SourceLocation>,
     ) -> Option<Value<'gc>> {
         let copy = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_identifier_formed(v.tagged(), form)?;
         Some(self.brand(copy))
     }
@@ -1017,8 +971,8 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::record_form`]: the form span of the identifier `v`, made in
     /// this context, written in place. Raw: the template expander's (#792).
     #[inline]
-    pub fn record_form(&mut self, v: Value<'gc>, form: Option<&SourceLocation>) {
-        self.heap.borrow_mut().record_form(v.tagged(), form)
+    pub fn record_form(&self, v: Value<'gc>, form: Option<&SourceLocation>) {
+        self.heap.borrow().record_form(v.tagged(), form)
     }
 
     /// [`Heap::form_span`]: the span of the list the identifier `v` heads,
@@ -1030,22 +984,15 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::record_form_span`]: the reader's, when a list closes.
     #[inline]
-    pub fn record_form_span(&mut self, v: Value<'gc>, form: &SourceLocation) {
-        self.heap.borrow_mut().record_form_span(v.tagged(), form)
+    pub fn record_form_span(&self, v: Value<'gc>, form: &SourceLocation) {
+        self.heap.borrow().record_form_span(v.tagged(), form)
     }
 
     /// [`Heap::record_head_source`]: the reader's, for a list's head it has
     /// just made, when the list closes.
     #[inline]
-    pub fn record_head_source(
-        &mut self,
-        v: Value<'gc>,
-        own: &SourceLocation,
-        form: &SourceLocation,
-    ) {
-        self.heap
-            .borrow_mut()
-            .record_head_source(v.tagged(), own, form)
+    pub fn record_head_source(&self, v: Value<'gc>, own: &SourceLocation, form: &SourceLocation) {
+        self.heap.borrow().record_head_source(v.tagged(), own, form)
     }
 
     /// [`Heap::documents`]: `(gc-stats)`'s `documents` (#791).
@@ -1100,12 +1047,9 @@ impl<'gc> Cx<'gc> {
     /// # Panics
     ///
     /// If `record_type` is no record type, or has another number of fields.
-    pub fn alloc_record(&mut self, record_type: Value<'gc>, fields: &[Value<'gc>]) -> Value<'gc> {
+    pub fn alloc_record(&self, record_type: Value<'gc>, fields: &[Value<'gc>]) -> Value<'gc> {
         let words = Value::tagged_slice(fields);
-        let r = self
-            .heap
-            .borrow_mut()
-            .alloc_record(record_type.tagged(), words);
+        let r = self.heap.borrow().alloc_record(record_type.tagged(), words);
         self.brand(r)
     }
 
@@ -1145,14 +1089,10 @@ impl<'gc> Cx<'gc> {
 
     /// A parameter object whose value is `init`, with `converter` if it has
     /// one.
-    pub fn alloc_parameter(
-        &mut self,
-        init: Value<'gc>,
-        converter: Option<Value<'gc>>,
-    ) -> Value<'gc> {
+    pub fn alloc_parameter(&self, init: Value<'gc>, converter: Option<Value<'gc>>) -> Value<'gc> {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_parameter(init.tagged(), converter.map(Value::tagged));
         self.brand(r)
     }
@@ -1196,17 +1136,17 @@ impl<'gc> Cx<'gc> {
 
     /// Record `parameterize`'s loop, rooted for the heap's life. A root,
     /// not a heap object's field, so no store funnel.
-    pub fn set_parameterize_each(&mut self, procedure: Value<'gc>) {
+    pub fn set_parameterize_each(&self, procedure: Value<'gc>) {
         self.heap.borrow().set_parameterize_each(procedure.tagged());
     }
 
     /// A promise in `state`.
-    pub fn alloc_promise(&mut self, state: PromiseView<'gc>) -> Value<'gc> {
+    pub fn alloc_promise(&self, state: PromiseView<'gc>) -> Value<'gc> {
         let state = match state {
             PromiseView::Delayed(thunk) => PromiseState::Delayed(thunk.tagged()),
             PromiseView::Forced(value) => PromiseState::Forced(value.tagged()),
         };
-        let r = self.heap.borrow_mut().alloc_promise(state);
+        let r = self.heap.borrow().alloc_promise(state);
         self.brand(r)
     }
 
@@ -1227,28 +1167,28 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::list_from_iter`], from values.
     #[inline]
-    pub fn list_from_iter<I>(&mut self, iter: I) -> Value<'gc>
+    pub fn list_from_iter<I>(&self, iter: I) -> Value<'gc>
     where
         I: IntoIterator<Item = Value<'gc>>,
         I::IntoIter: DoubleEndedIterator,
     {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .list_from_iter(iter.into_iter().map(Value::tagged));
         self.brand(r)
     }
 
     /// [`Heap::list_from_iter_with_tail`], from values.
     #[inline]
-    pub fn list_from_iter_with_tail<I>(&mut self, iter: I, tail: Value<'gc>) -> Value<'gc>
+    pub fn list_from_iter_with_tail<I>(&self, iter: I, tail: Value<'gc>) -> Value<'gc>
     where
         I: IntoIterator<Item = Value<'gc>>,
         I::IntoIter: DoubleEndedIterator,
     {
         let r = self
             .heap
-            .borrow_mut()
+            .borrow()
             .list_from_iter_with_tail(iter.into_iter().map(Value::tagged), tail.tagged());
         self.brand(r)
     }
@@ -1309,7 +1249,7 @@ impl<'gc> Cx<'gc> {
     /// heap's scope-set table, once for each distinct set the walk changes
     /// (#788).
     pub fn rescope_identifiers(
-        &mut self,
+        &self,
         root: Value<'gc>,
         picks: impl Fn(&str, &ScopeSet) -> bool,
         rescope: impl Fn(&ScopeSet) -> ScopeSet,
@@ -1319,7 +1259,7 @@ impl<'gc> Cx<'gc> {
         }
         let word = self
             .heap
-            .borrow_mut()
+            .borrow()
             .rescope_identifiers(root.tagged(), picks, rescope, None);
         self.brand(word)
     }
@@ -1332,7 +1272,7 @@ impl<'gc> Cx<'gc> {
     /// extended under #612's rule. So the walk is the expansion's only one,
     /// and a source id is final when its identifier is made.
     pub fn rescope_identifiers_stamped(
-        &mut self,
+        &self,
         root: Value<'gc>,
         picks: impl Fn(&str, &ScopeSet) -> bool,
         rescope: impl Fn(&ScopeSet) -> ScopeSet,
@@ -1340,7 +1280,7 @@ impl<'gc> Cx<'gc> {
         macro_name: &str,
     ) -> Value<'gc> {
         let mut stamping = crate::heap::Stamping::new(stamp, macro_name);
-        let word = self.heap.borrow_mut().rescope_identifiers(
+        let word = self.heap.borrow().rescope_identifiers(
             root.tagged(),
             picks,
             rescope,
@@ -1366,11 +1306,11 @@ impl<'gc> Cx<'gc> {
     /// was. Each distinct set is added to, and the result interned, once in
     /// the memo's life (#788). Raw: it names the raw [`ScopeAddition`].
     pub fn add_scope_copying(
-        &mut self,
+        &self,
         addition: &mut ScopeAddition<'gc>,
         v: Value<'gc>,
     ) -> Option<Value<'gc>> {
-        let heap = self.heap.borrow_mut();
+        let heap = self.heap.borrow();
         let copy = heap.identifier_adding_scope(&mut addition.made, addition.scope, v.tagged())?;
         drop(heap);
         Some(self.brand(copy))
@@ -1381,11 +1321,11 @@ impl<'gc> Cx<'gc> {
     /// carries the symbol itself (#790), its set interned once in the memo's
     /// life (#788). Raw: it names the raw [`ScopeAddition`].
     pub fn alloc_identifier_adding_scope(
-        &mut self,
+        &self,
         addition: &mut ScopeAddition<'gc>,
         symbol: Value<'gc>,
     ) -> Value<'gc> {
-        let word = self.heap.borrow_mut().identifier_in_scope(
+        let word = self.heap.borrow().identifier_in_scope(
             &mut addition.made,
             addition.scope,
             symbol.tagged(),
@@ -1397,8 +1337,8 @@ impl<'gc> Cx<'gc> {
     /// for each spelling a relinking gives, for every occurrence it renames
     /// ([`Cx::alloc_relinked_identifier`]). No table holds it. Raw: it
     /// answers the raw [`RelinkedName`].
-    pub fn relinked_name(&mut self, spelling: Rc<str>) -> RelinkedName<'gc> {
-        let word = self.heap.borrow_mut().alloc_relinked_name(&spelling);
+    pub fn relinked_name(&self, spelling: Rc<str>) -> RelinkedName<'gc> {
+        let word = self.heap.borrow().alloc_relinked_name(&spelling);
         RelinkedName {
             name: self.brand(word),
         }
@@ -1408,16 +1348,15 @@ impl<'gc> Cx<'gc> {
     /// `original` is, the reference relinking renamed: its source id, with
     /// no write (#791, #793). Raw: it names the raw [`RelinkedName`].
     pub fn alloc_relinked_copy(
-        &mut self,
+        &self,
         original: Value<'gc>,
         name: &RelinkedName<'gc>,
         scopes: ScopeSet,
     ) -> Value<'gc> {
-        let word = self.heap.borrow_mut().alloc_relinked_copy(
-            original.tagged(),
-            name.name.tagged(),
-            scopes,
-        );
+        let word =
+            self.heap
+                .borrow()
+                .alloc_relinked_copy(original.tagged(), name.name.tagged(), scopes);
         self.brand(word)
     }
 
@@ -1425,13 +1364,13 @@ impl<'gc> Cx<'gc> {
     /// bound nowhere and interned nowhere (#790), with the set `scopes`. Raw:
     /// it names the raw [`RelinkedName`].
     pub fn alloc_relinked_identifier(
-        &mut self,
+        &self,
         name: &RelinkedName<'gc>,
         scopes: ScopeSet,
     ) -> Value<'gc> {
         let word = self
             .heap
-            .borrow_mut()
+            .borrow()
             .alloc_relinked_identifier(name.name.tagged(), scopes);
         self.brand(word)
     }
@@ -1506,7 +1445,7 @@ impl<'gc> Cx<'gc> {
             if self.is_identifier(value) {
                 if let Some(copy) = copy_of(self, value) {
                     self.heap
-                        .borrow_mut()
+                        .borrow()
                         .locate_copy(value.tagged(), copy.tagged());
                     replacements.insert(value, copy);
                     changed.push(value);

@@ -400,9 +400,9 @@ and of a large one whose last is past the marker's first range entry.
   alone and through the view.
 
 A compile-fail doctest on `VectorElements` holds the rule that the view lends
-no slice of a vector's elements. The deprecated `Cx::vector_slice`, which does
-until 5e, has one of its own under `deny(deprecated)`, and
-`heap::cx::tests::the_deprecated_slice_reads_as_the_view_does`. One on
+no slice of a vector's elements, and one on `Cx::vector_elements` the
+context's. `heap::cx::tests::a_borrow_of_the_context_stands_beside_a_store_and_an_allocation`
+pins what a view and a lent name answer across both (5e.2, #1057). One on
 `Heap::vm_continuation_words` holds the same of a continuation's words (5d.6),
 which it answers through the view.
 
@@ -433,9 +433,8 @@ controls are restated for a granule's stamp (`heap::check`,
   pair's words as characters. In the plain release build too.
 
 Compile-fail doctests on `StringChars` and `Heap::get_bytevector_bytes` hold the rule
-that nothing lends a slice of either. The deprecated `Cx::get_string_chars`,
-which does until 5e, has its own, and
-`heap::cx::tests::the_deprecated_slice_of_characters_reads_as_the_view_does`.
+that nothing lends a slice of either, and one on `Cx::string_chars` the
+context's.
 
 ### Bignums and ratnums in the blocks (5d.4, #1056)
 
@@ -1326,7 +1325,8 @@ implementor of `Backend` sees of the latter.
 | core | `value` module | a value in a `static` (its twin is a `const`) | E0277 |
 | core | `heap::cx` module | a value leaving the call that made it | a lifetime error, no code |
 | core | `heap::cx` module | a value used after a call that may collect: a safe point while a context lives | E0499 |
-| core | `heap::cx` module | a slice held across an allocation | E0502 |
+| core | `Cx::vector_elements` | a slice of a vector's elements, which a store through the same `&Cx` would write under its reader (5e.2, #1057); the twin reads the view, one element after a store into it | E0308 |
+| core | `Cx::string_chars` | a slice of a string's characters, for the same reason (5e.2) | E0308 |
 | core | `heap::HeapObjectData` | an object read outside the heap module: `Heap::get_object` is the module's own since 5a.0.5 (#1053), so a match on a lent object, to read a parameter's value, does not compile; the twin asks the kind and reads through the accessor. Until then the read was allowed and the assignment refused (E0594; #708, #930, 4g.3, 4g.6) | E0624 |
 | core | `Carrier` | moving the carrier out of its pinned `Rc` (`Pin::into_inner`), which compiles only if it is `Unpin` (#1096); the twin takes a handle, drops the carrier and posts | E0277 |
 | core | `Carrier` | giving the driver back (`return_driver`) or closing a scope (`exit_no_gc`) from outside core, the two calls that lower a word of the carrier's `pub(crate)` protocol (D8 (b), 5a.3, #1053); one twin, which reads `no_gc_depth` through the same carrier | E0624 |

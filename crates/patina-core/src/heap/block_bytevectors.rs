@@ -207,7 +207,7 @@ impl Heap {
     /// Returns true if successful, false if not a bytevector.
     /// Panics if index is out of bounds (caller should validate).
     #[track_caller]
-    pub fn bytevector_u8_set(&mut self, tv: TaggedValue, index: usize, byte: u8) -> bool {
+    pub fn bytevector_u8_set(&self, tv: TaggedValue, index: usize, byte: u8) -> bool {
         let Some(extent) = self.bytevector_extent(tv) else {
             return false;
         };
@@ -222,7 +222,7 @@ impl Heap {
     /// Returns true if successful, false if not a bytevector. Panics past
     /// the end, with nothing written.
     #[track_caller]
-    pub fn bytevector_copy_into(&mut self, tv: TaggedValue, at: usize, src: &[u8]) -> bool {
+    pub fn bytevector_copy_into(&self, tv: TaggedValue, at: usize, src: &[u8]) -> bool {
         let Some(extent) = self.bytevector_extent(tv) else {
             return false;
         };
@@ -240,7 +240,7 @@ impl Heap {
     /// written.
     #[track_caller]
     pub fn bytevector_copy_from(
-        &mut self,
+        &self,
         to: TaggedValue,
         at: usize,
         from: TaggedValue,
@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn a_store_changes_its_bytes_alone() {
         for len in [100, if cfg!(miri) { 101 } else { 9_000 }] {
-            let mut heap = Heap::new();
+            let heap = Heap::new();
             let object = heap.alloc_bytevector_fill(len, 0xFF);
             let next = heap.alloc_bytevector(bytes(0..len));
             assert!(heap.bytevector_u8_set(object, len - 1, 1));
@@ -382,7 +382,7 @@ mod tests {
     /// and of what is left after it.
     #[test]
     fn bytevectors_compare_by_their_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         for len in [0, 1, 15, 16, 17, 40] {
             let one = heap.alloc_bytevector_fill(len, 5);
             let longer = heap.alloc_bytevector_fill(len + 1, 5);
@@ -439,7 +439,7 @@ mod tests {
     /// the blocks or not.
     #[test]
     fn an_accessor_answers_a_word_of_another_kind() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let others = [
             TaggedValue::fixnum(1),
             heap.alloc_str("ab"),

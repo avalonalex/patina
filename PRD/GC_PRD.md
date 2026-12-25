@@ -48,7 +48,7 @@ mechanism walkthroughs, derivations, inventories and work-item detail this file 
 differences. Stage numbers are this plan's; the archived stage-5 PRD and the GC history in `PRD/MILESTONES.md`,
 `PRD/TRACK_P_PERFORMANCE_PRD.md` and `PRD/VM_OPTIMIZATION_ROADMAP.md` use the earlier GC staging (stages 1–4c, then
 "5+"). K*n* is a kill criterion of [§20](#20-risks-mitigations-and-kill-criteria). "The matrix" is
-`crates/patina-tests/tests/control_flow_matrix.rs` (68 rows [S]); "the hygiene matrix" is
+`crates/patina-tests/tests/control_flow_matrix.rs` (84 rows [S]); "the hygiene matrix" is
 `crates/patina-tests/tests/hygiene_matrix.rs` (139 shapes).
 
 **Terms.**
@@ -552,8 +552,8 @@ around them, and initializing stores need no barrier (JEP 475's condition). The 
 events and fails only at hard limits; it never collects and never runs Scheme.
 
 **Fast paths.** In Rust, `alloc_small(bytes)` (a multiple of 16, at most 256) bumps `Mutator.ap` against `alloc_limit`
-and otherwise calls the cold `alloc_slow`; the receiver is `&mut Cx` while the heap is behind a `RefCell`, `&Cx` once
-it is not (5e.2). Constructors write **every word**, padding as fixnum 0; hole data is never zeroed, only a hole's
+and otherwise calls the cold `alloc_slow`; the receiver is `&Cx`, and was `&mut Cx` until 5e.2
+([#1057]). Constructors write **every word**, padding as fixnum 0; hole data is never zeroed, only a hole's
 metadata bytes (debug builds fill holes with `GC_POISON`). In JIT code `ap` and `limit` (`Mutator` offsets 0 and 8,
 MMTk's `BumpPointer` offsets) stay in SSA; one `add; cmp; b.hi` covers a basic block's summed allocation (OCaml's
 Comballoc); tags are applied with `add`, never `orr`; the refill is a `Leaf` helper. Only `NoAlloc` helpers keep
@@ -1077,8 +1077,8 @@ which a pattern or template names by index and a context reads through the macro
 access today [S]), and `deny` with an audited allow for `patina-repl`'s two `std::env::set_var` calls; unsafe heap
 access is confined to `patina-core`, `patina-gc`, `patina-vm`, `patina-tree-walker` and the JIT crate. `Word → Value`
 and raw slot access are `pub unsafe fn`; release-mode reservation range checks guard the trust boundaries;
-`PENDING_ESCAPE` leaves `thread_local!`. **Borrowing:** reads take `&Cx`; mutation and allocation take `&mut Cx` until
-5e, `&Cx` after; bulk reads return `&[HeapSlot<'gc>]` tied to a `&Cx` borrow; no public API returns `&BigInt`,
+`PENDING_ESCAPE` leaves `thread_local!`. **Borrowing:** reads, mutation and allocation take `&Cx` since 5e.2 ([#1057]);
+bulk reads answer a view tied to a `&Cx` borrow, which reads each slot as it is asked for; no public API returns `&BigInt`,
 `&mut Vec<char>` or `&mut [Word]` into the heap.
 
 **Crossing while the codemod converts.** Stage 3 converts the safe crates bottom-up (DESIGN E.5), so for a while a
@@ -1278,7 +1278,7 @@ invocation stays the VM's control intercept. What a continuation is between 4e a
 on 2026-11-28: design A's interim shape (§2, row 18).
 
 **The extents, as built at 4e.4 ([#944]).** A snapshot's winds, prompts and handlers are each one immutable heap vector
-of its records' words (a handler two words, a wind record four, a prompt six; counts and depths as fixnums), or `()`
+of its records' words (a handler two words, a wind record four, a prompt six, seven since #1215; counts and depths as fixnums), or `()`
 when empty, which allocates nothing and replaced the `EMPTY_HANDLERS` thread-local. The VM has its own wind record,
 whose handler stack is such a vector, shared by reference with every snapshot that copies the record; core's
 `WindRecord<H>` stays the tree-walker's until 4f (D5 on [#782]). The live stacks stay Rust `Vec`s: a capture writes

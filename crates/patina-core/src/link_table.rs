@@ -215,7 +215,7 @@ impl LinkTable {
     /// once linked every entry is a record. A placeholder or a weak
     /// read-through record it links lives while this table is traced, and
     /// so does `namespace`, which the table holds from now on. Linking twice
-    /// links the same records. Under `heap`'s write step for each name, and
+    /// links the same records. Under a borrow of `heap` for each name, and
     /// one more for the by-name record the first time a table needs it.
     ///
     /// A table is linked in one namespace: the first link sets it, and a
@@ -255,11 +255,9 @@ impl LinkTable {
             if self.is_pinned(k as LinkIdx) {
                 continue;
             }
-            // `link_record` takes its own write step, so the by-name record
-            // is asked for only once it has returned.
             let word = match linked.link_record(heap, name) {
                 Some(record) => record.word(),
-                None => *by_name.get_or_insert_with(|| heap.borrow_mut().by_name_record()),
+                None => *by_name.get_or_insert_with(|| heap.borrow().by_name_record()),
             };
             entry.set(word);
         }
@@ -634,7 +632,7 @@ mod tests {
             (word, word, word),
             "one record for every name, table and link"
         );
-        assert_eq!(heap.borrow_mut().by_name_record(), word, "the heap's");
+        assert_eq!(heap.borrow().by_name_record(), word, "the heap's");
         assert!(ns.weak_entries().is_none(), "no store");
         assert!(!heap.borrow().placeholder_list().holds(ns.env_id()));
         assert_eq!(counts(&heap.borrow()), before, "counted nowhere");
@@ -1117,7 +1115,7 @@ mod tests {
         let host = Rc::new(Environment::host_namespace(Rc::clone(&global)));
         let placeholder = ns.link_record(&heap, "later").unwrap();
         let read_through = host.link_record(&heap, "x").unwrap();
-        let by_name = Record::from_word(heap.borrow_mut().by_name_record());
+        let by_name = Record::from_word(heap.borrow().by_name_record());
         for (kind, record) in [
             ("a placeholder", placeholder),
             ("a read-through record", read_through),
@@ -1254,7 +1252,7 @@ mod tests {
     )]
     fn a_check_build_refuses_the_carried_by_name_record() {
         let heap = new_shared_heap();
-        let by_name = Record::from_word(heap.borrow_mut().by_name_record());
+        let by_name = Record::from_word(heap.borrow().by_name_record());
         assert_a_carried_relink_is_refused(&heap, by_name, "the by-name record");
     }
 
