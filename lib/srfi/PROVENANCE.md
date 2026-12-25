@@ -22,7 +22,7 @@ its own record. One home per tree.
 | `(srfi 165)` | — | `165.sld`, `165.scm` | the SRFI's own distribution, `https://srfi.schemers.org/srfi-165/srfi-165.tgz` (Marc Nieper-Wißkirchen, MIT, full text inline in both files) | tarball sha256 `e3bd69078fa4946e623b4e1ff554195d5dd200ab20a234663a436f735488c5fa` |
 | `(srfi 115)` | — | `115.sld`, `115.scm`, `115/boundary.sld`, `115/boundary.scm` | the SRFI's own distribution, `https://srfi.schemers.org/srfi-115/srfi-115.tgz`, `contrib/duy-nguyen/` (Alex Shinn; BSD-3-Clause, the boundary data CC0-1.0) | tarball sha256 `e8e7294adfb695518ef5ac6d59989048e2143dafbb3d87588458ab76bfe715c2` |
 | `(srfi 160)` | — | `160/base.sld`, `160/base/*.scm`, and `160/<type>.sld` + `160/<type>-impl.scm` for twelve types | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-160/srfi-160.tgz` (John Cowan, MIT); `atexpander.sh` output with two template repairs in `160/fixes.patch` (#384), see below | tarball sha256 `5e86da759a2b2060d38480813af5f9d5333c3c7df4b5cdefdc96762103f63796` |
-| `(srfi 146)` | — | `146.sld`, `146.scm`, `146/hash.sld`, `146/hash.scm`, and its own supporting libraries at `lib/nieper/rbtree.{sld,scm}` and `lib/gleckler/{hamt,hamt-map,hamt-misc,vector-edit}.{sld,scm}` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-146/srfi-146.tgz` (Marc Nieper-Wißkirchen, with Arthur A. Gleckler's HAMT, MIT) | tarball sha256 `52b10ba6f113407b095c582f98dd55947a7e984f7e629bae64467fb474ae28ad` |
+| `(srfi 146)` | — | `146.sld`, `146.scm`, `146/hash.sld`, `146/hash.scm`, and its own supporting libraries at `lib/nieper/rbtree.{sld,scm}` and `lib/gleckler/{hamt,hamt-map,hamt-misc,vector-edit}.{sld,scm}` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-146/srfi-146.tgz` (Marc Nieper-Wißkirchen, with Arthur A. Gleckler's HAMT, MIT); `lib/nieper/rbtree.scm` is pinned post-edit — three `PATINA LOCAL EDIT`s, so that what `mapping-catenate` joins is a red-black tree and not as deep as a list (#1291), below | tarball sha256 `52b10ba6f113407b095c582f98dd55947a7e984f7e629bae64467fb474ae28ad` |
 | `(srfi 135)` | — | `135.sld`, `135.body.scm`, `135/kernel8.sld`, `135/kernel8.body.scm` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-135/srfi-135.tgz` (William D Clinger, MIT) | tarball sha256 `f8e9cbcdfcd757ed5dc5835e152bedd621e0933dfed16c5cb815253900fb2735` |
 | `(srfi 101)` | — | `101.sld`, `101.scm` | chibi-scheme's R7RS adaptation (Alex Shinn, 2018) of the SRFI's own reference implementation (David Van Horn, MIT), byte-identical | source `~/Project/reference/chibi-scheme/lib/srfi/101.{sld,scm}` |
 | `(srfi 41)`'s `stream-match` | chibi 0.12-134-gf2660362 | `41-match.scm` | chibi-scheme's **own** `lib/srfi/41.scm` — not the file of that name here (Alex Shinn, BSD 3-Clause) | file sha256 `01d33bc8f17a6b9bea94e73f6534bcaa474a6f21eff42687f726cc9f7c5d6c12` |
@@ -66,7 +66,7 @@ the same commit — a dead-code typo, not the fault, exactly as the corrected
 attribution above says). The refreshed suite is in
 `scheme_tests/upstream/srfi/41/test.sld`.
 
-**`(srfi 116)` carries three `PATINA LOCAL EDIT`s and eight recorded
+**`(srfi 116)` carries four `PATINA LOCAL EDIT`s and eight recorded
 failures, and the two are different things.**
 
 *Fixed, marked in place.* `ievery` built its argument list with `ipair` and
@@ -80,6 +80,16 @@ Neither suite catches it: the only n-ary `ievery` assertion in each expects
 "other" bucket and the type-ordering branch was dead; and the ordering
 predicate returned `0` — true in Scheme — for two empty ilists, making
 `x < x` hold.
+
+*Registered with the default comparator* (#1206). `ipair-comparator` leaves the
+rest of an ilist to SRFI 128's default comparator, as SRFI 116 says, and that
+rest is an ipair again. Patina's ipairs are records. The default comparator took
+all records for equal, so `(ilist 1 2)` and `(ilist 1 3)` were equal; since #1206
+it tells them apart, but has no order for them. With `ipair-comparator`
+registered it has one, that of lists, and Gauche 0.9.15 answers the same. SRFI
+128 recommends that libraries leave this to the program, but does not require
+it, and the reference implementations of `(srfi 113)` and `(srfi 146)` register
+theirs too.
 
 *Still failing, and left alone.* Larceny's suite reports 8 assertions in the
 comparator section, unchanged by those edits: five `comparator-test-type`
@@ -186,8 +196,9 @@ The file is upstream's, not chibi's, and the difference is one line: chibi
 comments out `default-comparator` because its own `comparators.scm` defines it,
 while the SRFI 128 reference implementation Patina uses does not. Taking the
 SRFI's copy means the import is byte-identical to the specification's own
-sample implementation, and `bundled_provenance.rs` pins it — unlike the rest of
-`128/`, which is the adapted port.
+sample implementation, and `bundled_provenance.rs` pins it. It pins the other
+two files of `128/` as well, which are the SRFI 128 repository's with the local
+edits that `128.sld` lists.
 
 `(srfi 125)` is the one entry not from a snow-fort tarball: snow-fort has no
 SRFI 125 package, so `125/hash.scm` is taken from the pinned chibi checkout and
@@ -246,9 +257,8 @@ diffing against upstream will be standing.
 3. `hash-by-identity` is a real identity hash rather than an alias for the
    structural `hash`. Upstream can define it as an alias because chibi's SRFI
    69 is C-backed and never runs this file; here it meant `(make-hash-table
-   eq?)` — and, since SRFI 125's `make-eq-comparator` routes through it, every
-   eq-comparator table — lost a key that was mutated after insertion, errored
-   on a procedure key, and did not terminate on a circular one.
+   eq?)` lost a key that was mutated after insertion, errored on a procedure
+   key, and did not terminate on a circular one.
 
 **SRFI 134 is split, not edited.** Upstream ships the implementation inline in
 its `srfi/134.sld` rather than as a separate include, so
@@ -601,13 +611,15 @@ cannot pass whatever is bundled here, and the corpus number does not move.
 These two ship on eligibility and edition completeness, which the bundling
 policy makes sufficient.
 
-**SRFI 146 is byte-identical and brings two namespaces with it.**
+**SRFI 146 is byte-identical but for one repaired file, and brings two
+namespaces with it.**
 
-Every file is upstream's, unedited: `146.{sld,scm}` and `146/hash.{sld,scm}`
-from the tarball above, plus the supporting libraries it ships —
-`(nieper rbtree)`, the red-black tree `(srfi 146)` is built on, and Arthur A.
-Gleckler's `(gleckler hamt)`, `(gleckler hamt-map)`, `(gleckler hamt-misc)`
-and `(gleckler vector-edit)`, the HAMT under `(srfi 146 hash)`.
+Every file is upstream's, and all but `lib/nieper/rbtree.scm` (below) are
+unedited: `146.{sld,scm}` and `146/hash.{sld,scm}` from the tarball above, plus
+the supporting libraries it ships — `(nieper rbtree)`, the red-black tree
+`(srfi 146)` is built on, and Arthur A. Gleckler's `(gleckler hamt)`,
+`(gleckler hamt-map)`, `(gleckler hamt-misc)` and `(gleckler vector-edit)`, the
+HAMT under `(srfi 146 hash)`.
 
 **Those two namespaces are bundled under their own names rather than renamed**,
 which is a deliberate choice and the only one here worth arguing about. Moving
@@ -616,12 +628,37 @@ and put them outside the byte-identical rule that `bundled_provenance.rs`
 enforces, to hide two directories nobody imports: nothing outside `(srfi 146)`
 and `(srfi 146 hash)` refers to them, and `upstream_srfi_suites.rs`'s
 `NO_SUITE_TREES` records that they are covered by those two libraries' own
-suites. Keeping them verbatim is what lets the pin mean something.
+suites. Keeping their names is what lets the pin mean something.
 
-**It needed no adaptation at all**, which is rare enough in this file to note:
-both the SRFI's own suites pass on the first run, 97 of 97 for `(srfi 146)` and
-77 of 77 for `(srfi 146 hash)`, on both backends. Compare `(srfi 125)` and
-`(srfi 130)`, whose suites needed their import lists adapted.
+**`lib/nieper/rbtree.scm` carries three `PATINA LOCAL EDIT`s, for one fault**
+(#1291): the trees that `tree-catenate` put together were no red-black trees.
+
+- `black-height` matched with `(node red a x b)` and `(node black a x b)`. In
+  this file's matcher that `red` is a variable and fits every colour, so the
+  first clause took every node, and every height was 0. The patterns for a
+  colour are `(red a x b)` and `(black a x b)`, as in the rest of the file.
+- `tree-catenate` therefore took any two trees for equally high, and put them
+  under a new root. Its two walks down the higher tree never ran, and had a
+  mistake of their own: they took one off the difference in height at every
+  node, where only the black ones count. That is one edit in each walk.
+
+So a mapping that `mapping-catenate` put together key by key was as deep as a
+list. Deletion trusts the rules of red-black trees and could go wrong as well:
+in a mapping of two keys that was joined, or cut out by `mapping-split` or a
+`mapping-range` procedure, `mapping-delete` raised an error or answered a
+mapping that could not be read. The SRFI's own suite passes with the fault as
+without it, since it deletes nothing from what it has joined or cut.
+`crates/patina-tests/tests/scheme/srfi/mappings.scm` covers the repair: it
+counts the questions that a lookup asks the comparator, deletes from what was
+joined and cut, and checks the rules of the tree itself for joins of all sizes
+from 0 to 14 keys. chibi ships the same implementation with the same fault
+(`DIVERGENCES.tsv`), and the SRFI's repository still had it on 2026-12-25; it
+has not been filed upstream.
+
+**To run, it needed no adaptation at all**, which is rare enough in this file
+to note: both the SRFI's own suites pass on the first run, 97 of 97 for
+`(srfi 146)` and 77 of 77 for `(srfi 146 hash)`, on both backends. Compare
+`(srfi 125)` and `(srfi 130)`, whose suites needed their import lists adapted.
 
 **Three shims were bundled for it**, each because SRFI 146's dependency closure
 reaches a library R7RS or Patina had made redundant:
@@ -762,9 +799,10 @@ text inline — the four `(srfi 146)` files and `(nieper rbtree)` under
 Marc Nieper-Wißkirchen's copyright (2016, 2018), and the four Gleckler
 libraries under Arthur A. Gleckler's (2004, 2015, 2021). MIT's condition is
 that the notice travel with the software, and since each file carries its own,
-bundling them verbatim satisfies it without anything being reproduced here.
-This is also the second reason not to rename those two namespaces: an edited
-file is one whose notice someone has to re-establish.
+bundling them satisfies it without anything being reproduced here. The edits to
+`rbtree.scm` leave its notice as it was, which someone had to check. That is
+also the second reason not to rename those two namespaces: it would make every
+file an edited one.
 
 `(srfi 159)` is covered by the same BSD-3-Clause text reproduced below for
 `(srfi 125)`, and the § above records how that was established: the URL its
@@ -932,7 +970,7 @@ The rule and its enforcement: § The rule below, and
 the authoritative scope.
 
 **The boundary:** the adapted ports elsewhere in this tree (SRFI 1, 69, 113,
-128, 133, 158, …) are *not* byte-identical to any upstream and are
+133, 158, …) are *not* byte-identical to any upstream and are
 deliberately unpinned; their sources and known deviations are Track L
 territory (`PRD/ARCHIVE/TRACK_L_SNOW_LIBRARIES_PRD.md`) until each is reconciled to
 this standard or recorded here.

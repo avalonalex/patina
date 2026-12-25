@@ -2298,8 +2298,8 @@ source runs 70 to 130 times as fast. So it would make a good benchmark for a [JI
   allocations. There, a file that loads the whole library takes 0.50 seconds on the VM and 1.5 on the tree-walker, and
   the ladder 2.1 and 9.8. A plain `cargo build` optimizes nothing and is about ten times slower again.
 - Compare terms with the kernel's own procedures or with `eq?`. A hash table with `equal?` puts all records into one
-  bucket, and the default comparator of `(srfi 128)` takes any two records for equal
-  ([#1206](https://github.com/avalonalex/patina/issues/1206)).
+  bucket. The default comparator of `(srfi 128)` compares records field by field, and has no order for two records of
+  one type.
 - `quote` drops the positions of what it quotes. A message can therefore name the theorem and the tactic and show the
   goal, but it cannot point into the statement. A form that keeps positions belongs to the plan for
   [`syntax-case`](../PRD/macro/SYNTAX_CASE_DESIGN.md).

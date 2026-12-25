@@ -94,8 +94,8 @@
 ;; PATINA DEVIATION: a real identity hash.
 ;;
 ;; Upstream is `(define hash-by-identity hash)`, which hashes *structure* —
-;; wrong for the one table that chooses it, `(make-hash-table eq?)`, and
-;; newly load-bearing since SRFI 125's `make-eq-comparator` routes here.
+;; wrong for the one table that chooses it, `(make-hash-table eq?)`. (A table
+;; made with SRFI 128's `make-eq-comparator` has that comparator's own hash.)
 ;; Three consequences, all of which chibi (whose SRFI 69 is C-backed and
 ;; hashes by identity) gets right:
 ;;

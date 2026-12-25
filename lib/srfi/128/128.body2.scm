@@ -28,13 +28,56 @@
 ;;; Standard comparators and their functions
 
 ;; The unknown-object comparator, used as a fallback to everything else
-;; Everything compares exactly the same and hashes to 0
+;; PATINA LOCAL EDIT: #1206. Upstream takes all of these objects for equal and
+;; hashes them to 0, so a table keeps one record out of many and answers for the
+;; others with its value. Here they compare with `equal?` and hash with
+;; `equal-hash`, which agrees with it. So a table does not find a record again
+;; that was changed after it went in, as it does not find a list again.
+;;
+;; SRFI 128 wants all objects of one type before all objects of another, so the
+;; types have an order. Two objects of one type have none: `<?` raises an error
+;; if they are not equal, since `#f` both ways would say that they are, and an
+;; ordered table would lose one of them without a word.
 (define unknown-object-comparator
   (make-comparator
     (lambda (obj) #t)
-    (lambda (a b) #t)
-    (lambda (a b) #f)
-    (lambda (obj) 0)))
+    equal?
+    (lambda (a b)
+      (let ((a-type (unknown-object-type a))
+            (b-type (unknown-object-type b)))
+        (cond
+          ((unknown-object-type<? a-type b-type) #t)
+          ((unknown-object-type<? b-type a-type) #f)
+          ((equal? a b) #f)
+          (else
+           (error "the default comparator has no order for these objects" a b)))))
+    (lambda (obj) ((make-hasher) (equal-hash obj)))))
+
+;; The type of an unknown object: a number, or the type itself for a record. The
+;; last number is for an environment, which no predicate tells from the rest.
+(define (unknown-object-type obj)
+  (cond
+    ((procedure? obj) 0)
+    ((port? obj) 1)
+    ((eof-object? obj) 2)
+    ((promise? obj) 3)
+    ((error-object? obj) 4)
+    ((ephemeron? obj) 5)
+    ((continuation-prompt-tag? obj) 6)
+    ((%record-type? obj) 7)
+    ((eq? obj (if #f #f)) 8)
+    ((%record? obj) (%record-type-of obj))
+    (else 9)))
+
+;; Record types come last, in the order of their names. The identity hash only
+;; tells two types of one name apart, since it can differ from run to run.
+(define (unknown-object-type<? a b)
+  (cond
+    ((number? a) (or (not (number? b)) (< a b)))
+    ((number? b) #f)
+    ((symbol=? (%record-type-name a) (%record-type-name b))
+     (< (identity-hash a) (identity-hash b)))
+    (else (symbol<? (%record-type-name a) (%record-type-name b)))))
 
 ;; Next index for added comparator
 
@@ -95,7 +138,9 @@
 
 (define (dispatch-ordering type a b)
   (case type
-    ((0) 0) ; All empty lists are equal
+    ;; PATINA LOCAL EDIT: #1290. Upstream answers 0, which is true in Scheme, so
+    ;; the empty list was smaller than itself.
+    ((0) #f) ; All empty lists are equal
     ((1) ((make-pair<? (make-default-comparator) (make-default-comparator)) a b))
     ((2) (boolean<? a b))
     ((3) (char<? a b))

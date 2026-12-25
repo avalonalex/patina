@@ -7,7 +7,7 @@
 //! "files Patina ships": `test-lib/` holds libraries supplied to the test
 //! lanes with `-A` rather than bundled, and they are watched the same way.
 //!
-//! The adapted ports one directory over (SRFI 1, 69, 113, 128, 133, 158, …)
+//! The adapted ports one directory over (SRFI 1, 69, 113, 133, 158, …)
 //! are deliberately not pinned — they are not byte-identical to anything;
 //! see `lib/srfi/PROVENANCE.md` for that boundary.
 //!
@@ -51,17 +51,19 @@ const PINNED: &[(&str, u64)] = &[
         "scheme_tests/upstream/srfi/141/division-tests.scm",
         0x398c8ebd5c348d0b,
     ),
-    // SRFI 162's own sample implementation, byte-identical. The rest of
-    // lib/srfi/128/ is the adapted SRFI 128 port and is deliberately unpinned
-    // (see the module docs); this file is not adapted, so it is watched.
+    // SRFI 162's own sample implementation, byte-identical.
     ("lib/srfi/128/162-impl.scm", 0xf93547f60a36817a),
+    // SRFI 128's own reference implementation, pinned *post-edit*: six PATINA
+    // LOCAL EDITs (#1290, #1206, #1321), marked in place and listed in 128.sld.
+    ("lib/srfi/128/128.body1.scm", 0x17c82df11a160e28),
+    ("lib/srfi/128/128.body2.scm", 0x2b5c3124eb4c72b7),
     // SRFI 116's own reference implementation (John Cowan, MIT). The impl
-    // file is pinned *post-edit* — three PATINA LOCAL EDITs, marked in place
+    // file is pinned *post-edit* — four PATINA LOCAL EDITs, marked in place
     // and recorded in PROVENANCE.md — and the `.sld` is ours, as for 117 and
     // 127 below.
     ("lib/srfi/116.sld", 0xf2edca63f4ae1e92),
     ("lib/srfi/116/ilists-base.scm", 0xde2e997658b2dc5b),
-    ("lib/srfi/116/ilists-impl.scm", 0x745933629d7b4e17),
+    ("lib/srfi/116/ilists-impl.scm", 0x4e6d02f51619b445),
     // SRFI 117's and 127's own reference implementations (John Cowan, MIT).
     // 117's is pinned post-edit — PATINA LOCAL EDITs to list-queue-join! and
     // the list-copy shim, marked in place and recorded in PROVENANCE.md.
@@ -228,17 +230,19 @@ const PINNED: &[(&str, u64)] = &[
     ("lib/srfi/160/u64.sld", 0xb457b197757e74cf),
     ("lib/srfi/160/u8-impl.scm", 0x0de750213ecd7560),
     ("lib/srfi/160/u8.sld", 0x0f3a12ffa6b8d63d),
-    // SRFI 146, byte-identical to the tarball recorded in
+    // SRFI 146, byte-identical but for one file to the tarball recorded in
     // lib/srfi/PROVENANCE.md, together with the supporting libraries it ships
-    // under their authors' namespaces. Those two trees are bundled verbatim
-    // rather than renamed, which is what makes pinning them meaningful — see
-    // that file's "SRFI 146 is byte-identical" section for why.
+    // under their authors' namespaces. Those two trees keep their names, which
+    // is what makes pinning them meaningful — see that file's "SRFI 146 is
+    // byte-identical" section for why. The one file is rbtree.scm, pinned
+    // *post-edit*: three PATINA LOCAL EDITs (#1291), marked in place and
+    // recorded in the same section.
     ("lib/srfi/146.sld", 0x8dca2df9ac8a48ed),
     ("lib/srfi/146.scm", 0xcc5511f53cb6a593),
     ("lib/srfi/146/hash.sld", 0x180632406d7db918),
     ("lib/srfi/146/hash.scm", 0x7001bc958ed65227),
     ("lib/nieper/rbtree.sld", 0x4592f90b650c5f68),
-    ("lib/nieper/rbtree.scm", 0x52e234d5e8937cd9),
+    ("lib/nieper/rbtree.scm", 0xe0f68042ec76b0bb),
     ("lib/gleckler/hamt.sld", 0xbe7042d760c5ba50),
     ("lib/gleckler/hamt.scm", 0x3411ac21a79786e9),
     ("lib/gleckler/hamt-map.sld", 0x01e5f57c38a482f2),
@@ -317,18 +321,14 @@ const PINNED: &[(&str, u64)] = &[
 /// one is caught rather than silently unguarded.
 ///
 /// Listed rather than derived from the directory component of each `PINNED`
-/// path, because two of those directories are mixed and would fail: `lib/srfi`
-/// holds Patina-authored `.sld` wrappers beside the vendored subdirectories,
-/// and `lib/srfi/128` holds `128.body1.scm` and `128.body2.scm`, which are
-/// upstream (John Cowan, MIT) but have never been pinned. That second one is a
-/// real gap in this guard and is left as one deliberately: pinning those files
-/// means first establishing what they are byte-identical to, which is not this
-/// list's job to assume.
+/// path, because one of those directories is mixed and would fail: `lib/srfi`
+/// holds Patina-authored `.sld` wrappers beside the vendored subdirectories.
 const PINNED_TREES: &[&str] = &[
     "lib/srfi/116",
     "lib/srfi/117",
     "lib/srfi/125",
     "lib/srfi/127",
+    "lib/srfi/128",
     "lib/srfi/132",
     "lib/srfi/134",
     "lib/srfi/135",

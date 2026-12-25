@@ -1,5 +1,5 @@
-;; SRFI 162 — the comparator constants and min/max procedures, which live in
-;; `(srfi 128)`.
+;; SRFI 128's comparators, and SRFI 162's comparator constants and min/max
+;; procedures, which live in `(srfi 128)`.
 ;;
 ;; Migrated from `crates/patina-tests/tests/srfi_162_comparators.rs` (#193
 ;; Phase 2), which is deleted. The upstream SRFI 128 suite
@@ -7,11 +7,28 @@
 ;; reaches these names because Patina exports them from `(srfi 128)`. What it
 ;; does not check is where they come from, which is the whole design
 ;; decision: SRFI 162 says its bindings belong in the SRFI 128 library rather
-;; than one of their own. So these rows pin that reachability, and
+;; than one of their own. So the first rows pin that reachability, and
 ;; `pair-comparator`, which the specification lists and chibi's export list
 ;; omits.
+;;
+;; Nor does it ask about what SRFI 128's reference implementation gets wrong.
+;; The rows under "SRFI 128 itself" hold Patina's local edits of it, which
+;; `lib/srfi/128.sld` lists: equal lists that were smaller than each other, the
+;; hash of a complex number with an infinite part, the error of a comparator
+;; without a hash function (#1290), every record being the same key (#1206), and
+;; `eq?` tables that lost a key when it was changed (#1321). What chibi or
+;; Gauche answers otherwise has a row of its own, so that all three still check
+;; the rest.
 
-(import (scheme base) (srfi 128) (prefix (scheme comparator) sc:) (srfi 64))
+(import (scheme base) (scheme complex) (scheme eval) (scheme lazy)
+        (srfi 128) (prefix (scheme comparator) sc:)
+        (only (srfi 113) set set-contains? set-size)
+        (only (srfi 116) ilist ilist-comparator ipair-comparator)
+        (only (srfi 124) make-ephemeron)
+        (only (srfi 125) make-hash-table hash-table-ref/default hash-table-set!
+              hash-table-size)
+        (only (srfi 132) list-stable-sort)
+        (srfi 64))
 
 (test-begin "comparators")
 
@@ -70,5 +87,271 @@
     (define-record-type point (make-point x y) point? (x point-x) (y point-y))
     (= (default-hash (list (make-point 1 2)))
        (default-hash (list (make-point 1 2))))))
+
+;; ── SRFI 128 itself ────────────────────────────────────────────────────────
+
+;; Where `a` stands to `b` when the five comparison procedures agree on it, and
+;; their answers when they do not.
+(define (place comparator a b)
+  (let ((answers (list (<? comparator a b) (<=? comparator a b)
+                       (=? comparator a b)
+                       (>=? comparator a b) (>? comparator a b))))
+    (cond ((equal? answers '(#t #t #f #f #f)) 'before)
+          ((equal? answers '(#f #t #t #t #f)) 'same)
+          ((equal? answers '(#f #f #f #t #t)) 'after)
+          (else answers))))
+
+;; #1290. The reference implementation orders two empty lists by answering 0,
+;; which is true in Scheme, and a list comparator had a parenthesis in the wrong
+;; place. So each of two equal lists was smaller than the other.
+(test-equal "equal lists are in the same place under the default comparator"
+  '(same same)
+  (list (place default-comparator '() '())
+        (place default-comparator (list 1 2) (list 1 2))))
+(test-equal "equal lists are in the same place under a list comparator"
+  '(same same)
+  (list (place list-comparator '() '())
+        (place list-comparator (list 1 2) (list 1 2))))
+(test-equal "a list comes before a longer one that starts with it"
+  '(before after before after)
+  (list (place default-comparator '(1) '(1 2))
+        (place default-comparator '(1 2) '(1))
+        (place list-comparator '(1) '(1 2))
+        (place list-comparator '(1 2) '(1))))
+
+;; What that did to a program: a stable sort asks whether the later of two items
+;; is smaller, and a search tree went on past the key it was looking for.
+(test-equal "a stable sort by a list key keeps the order of equal keys"
+  '(2 4 6 1 3 5)
+  (map cadr
+       (list-stable-sort (lambda (x y) (<? list-comparator (car x) (car y)))
+                         '(((b) 1) ((a) 2) ((b) 3) ((a) 4) ((b) 5) ((a) 6)))))
+
+(define-record-type node
+  (make-node key value left right) node?
+  (key node-key) (value node-value) (left node-left) (right node-right))
+(define (tree-add tree key value)
+  (cond ((not tree) (make-node key value #f #f))
+        ((<? default-comparator key (node-key tree))
+         (make-node (node-key tree) (node-value tree)
+                    (tree-add (node-left tree) key value) (node-right tree)))
+        ((<? default-comparator (node-key tree) key)
+         (make-node (node-key tree) (node-value tree)
+                    (node-left tree) (tree-add (node-right tree) key value)))
+        (else (make-node key value (node-left tree) (node-right tree)))))
+(define (tree-ref tree key)
+  (cond ((not tree) 'lost)
+        ((<? default-comparator key (node-key tree))
+         (tree-ref (node-left tree) key))
+        ((<? default-comparator (node-key tree) key)
+         (tree-ref (node-right tree) key))
+        (else (node-value tree))))
+
+;; Each key starts with the one before it: chibi 0.12's default comparator takes
+;; two lists that differ only in their last element for neither smaller nor
+;; greater, which is not what this row is about.
+(test-equal "a search tree that asks only <? finds its list keys"
+  '(none one two three)
+  (let* ((tree (tree-add #f (list 1 1) 'two))
+         (tree (tree-add tree (list) 'none))
+         (tree (tree-add tree (list 1 1 1) 'three))
+         (tree (tree-add tree (list 1) 'one)))
+    (map (lambda (key) (tree-ref tree key))
+         (list (list) (list 1) (list 1 1) (list 1 1 1)))))
+
+;; #1290. `number-hash` asked `positive?` of a complex number, an error.
+(test-equal "a complex number with an infinite part has a hash" '(#t #t #t)
+  (map (lambda (z)
+         (let ((hash (default-hash z)))
+           (and (exact-integer? hash) (>= hash 0))))
+       (list (make-rectangular +inf.0 1.0) (make-rectangular 1.0 -inf.0)
+             (make-rectangular -inf.0 +inf.0))))
+
+;; The default comparator compares numbers with `=`, and SRFI 128 wants the same
+;; hash for two objects that a comparator takes for the same.
+(test-equal "numbers that are = have the same hash" '(#t #t #t #t)
+  (map (lambda (a b) (= (default-hash a) (default-hash b)))
+       (list 1 1 1/2 (make-rectangular 1 2))
+       (list 1.0 (make-rectangular 1 0.0) 0.5 (make-rectangular 1.0 2.0))))
+
+;; #1290. The procedure that stands in for the missing one took two arguments,
+;; so the error was about their number. SRFI 69 calls a hash function with two,
+;; of which the second is a bound.
+(test-equal "a comparator without a hash function says so"
+  '("hashing not supported" "hashing not supported")
+  (map (lambda (arguments)
+         (guard (e ((error-object? e) (error-object-message e)))
+           (apply (comparator-hash-function (make-comparator number? = < #f))
+                  arguments)))
+       '((1) (1 100))))
+
+;; #1206. SRFI 128 names no type for a record or a procedure, and its reference
+;; implementation takes all such objects for equal: a table kept one record out
+;; of many and answered for the others with its value.
+(define-record-type point (make-point x) point? (x point-x set-point-x!))
+(define one (make-point 1))
+(define two (make-point 2))
+(define make-other-point                ; of another type that has the same name
+  (let ()
+    (define-record-type point (make-point x) point? (x point-x))
+    make-point))
+
+(test-equal "the default comparator tells records and procedures apart"
+  '(#f #f #f #t #t)
+  (list (=? default-comparator one two)
+        (=? default-comparator car cdr)
+        (=? default-comparator one car)
+        (=? default-comparator one one)
+        (=? default-comparator car car)))
+
+;; Whether two records with the same contents are `equal?` is open in R7RS.
+;; Patina and chibi say yes, Gauche says no.
+(test-assert "records with the same contents are equal if equal? says so"
+  (eq? (=? default-comparator (make-point 1) (make-point 1))
+       (equal? (make-point 1) (make-point 1))))
+(test-assert "records that are equal have the same hash"
+  (let ((a (make-point 1)) (b (make-point 1)))
+    (or (not (=? default-comparator a b))
+        (= (default-hash a) (default-hash b)))))
+
+(test-equal "a hash table keeps two different records apart" '(2 one two)
+  (let ((table (make-hash-table default-comparator)))
+    (hash-table-set! table one 'one)
+    (hash-table-set! table two 'two)
+    (list (hash-table-size table)
+          (hash-table-ref/default table one #f)
+          (hash-table-ref/default table two #f))))
+
+(test-equal "a set keeps two different records apart" '(2 #t #f)
+  (let ((ones (set default-comparator one)))
+    (list (set-size (set default-comparator one two))
+          (set-contains? ones one)
+          (set-contains? ones two))))
+
+(test-assert "different records do not all have one hash"
+  (not (apply = (map (lambda (x) (default-hash (make-point x)))
+                     '(1 2 3 4 5 6 7 8)))))
+
+;; There is no order between two different objects of one of these types. To
+;; answer `#f` both ways would say that they are equal, and an ordered table
+;; would lose one of them without a word.
+(test-equal "two different objects of a type without an order have none"
+  '((error error) (error error))
+  (map (lambda (a b)
+         (list (guard (e (#t 'error)) (<? default-comparator a b))
+               (guard (e (#t 'error)) (<? default-comparator b a))))
+       (list one car) (list two cdr)))
+(test-equal "a record is in the same place as itself" 'same
+  (place default-comparator one one))
+(test-equal "a record comes after a number" '(after before)
+  (list (place default-comparator one 1) (place default-comparator 1 one)))
+
+;; But SRFI 128 wants all objects of one type before all objects of another,
+;; whatever the types are. The answer is the pairs of types that are not so.
+(define (caught thunk) (guard (e (#t e)) (thunk)))
+(test-equal "objects of two types are in the order of the types" '()
+  (let ((types `((point ,one ,two)
+                 (node ,(make-node 1 1 #f #f) ,(make-node 2 2 #f #f))
+                 (other-point ,(make-other-point 1) ,(make-other-point 2))
+                 (procedure ,car ,cdr)
+                 (port ,(current-input-port) ,(current-output-port))
+                 (eof-object ,(eof-object))
+                 (promise ,(delay 1) ,(make-promise 2))
+                 (error-object ,(caught (lambda () (error "one")))
+                               ,(caught (lambda () (error "two"))))
+                 (environment ,(environment '(scheme base))
+                              ,(environment '(scheme lazy)))
+                 (ephemeron ,(make-ephemeron one 1) ,(make-ephemeron two 2))
+                 (record-type ,point ,node)
+                 (unspecified ,(if #f #f))
+                 ,@(cond-expand
+                     (patina `((prompt-tag ,(make-continuation-prompt-tag 'a)
+                                           ,(make-continuation-prompt-tag 'b))))
+                     (else '())))))
+    (define (places as bs)
+      (apply append
+             (map (lambda (a)
+                    (map (lambda (b) (place default-comparator a b)) bs))
+                  as)))
+    (define (in-order? as bs)
+      (let ((found (places as bs)))
+        (or (equal? found (map (lambda (x) 'before) found))
+            (equal? found (map (lambda (x) 'after) found)))))
+    (let loop ((types types) (wrong '()))
+      (if (null? types)
+          wrong
+          (let inner ((others (cdr types)) (wrong wrong))
+            (cond ((null? others) (loop (cdr types) wrong))
+                  ((in-order? (cdar types) (cdar others))
+                   (inner (cdr others) wrong))
+                  (else (inner (cdr others)
+                               (cons (list (caar types) (caar others))
+                                     wrong)))))))))
+;; Record types are in the order of their names, so that a program sorts alike
+;; on both of Patina's backends. The two were defined the other way round.
+(test-equal "a node comes before a point" '(before after)
+  (let ((a-node (make-node 1 1 #f #f)))
+    (list (place default-comparator a-node one)
+          (place default-comparator one a-node))))
+
+;; An immutable list is made of records in Patina, and SRFI 116's comparators
+;; leave the rest of one to the default comparator.
+(test-equal "immutable lists are in the order of lists"
+  '(before after same before before before)
+  (list (place ipair-comparator (ilist 1 2) (ilist 1 3))
+        (place ipair-comparator (ilist 1 3) (ilist 1 2))
+        (place ipair-comparator (ilist 1 2) (ilist 1 2))
+        (place ilist-comparator (ilist (ilist 1)) (ilist (ilist 2)))
+        (place default-comparator (ilist 1) (ilist 1 2))
+        (place default-comparator (list (ilist 1 2)) (list (ilist 1 3)))))
+
+;; A comparator that a program registers takes over for its own type, also in
+;; `default-comparator`, which was made before.
+(define-record-type version
+  (make-version number note) version?
+  (number version-number) (note version-note))
+(comparator-register-default!
+ (make-comparator version?
+                  (lambda (a b) (= (version-number a) (version-number b)))
+                  (lambda (a b) (< (version-number a) (version-number b)))
+                  version-number))
+(test-equal "a registered comparator takes over for its type"
+  '(before same found)
+  (list (place default-comparator (make-version 1 "old") (make-version 2 "new"))
+        (place default-comparator (make-version 2 "old") (make-version 2 "new"))
+        (let ((table (make-hash-table default-comparator)))
+          (hash-table-set! table (make-version 2 "old") 'found)
+          (hash-table-ref/default table (make-version 2 "new") 'lost))))
+
+;; #1321. A table that compares by identity has to hash by it too: a key is the
+;; same object after its contents were changed. The reference implementation has
+;; `default-hash` in both comparators, which looks at the contents.
+(define (found-after-change comparator)
+  (define (found? key change!)
+    (let ((table (make-hash-table comparator)))
+      (hash-table-set! table key #t)
+      (change! key)
+      (hash-table-ref/default table key #f)))
+  (list (found? (list 1 2) (lambda (key) (set-car! key 3)))
+        (found? (vector 1 2) (lambda (key) (vector-set! key 0 3)))
+        (found? (string #\a #\b) (lambda (key) (string-set! key 0 #\c)))
+        (found? (bytevector 1 2) (lambda (key) (bytevector-u8-set! key 0 3)))
+        (found? (make-point 1) (lambda (key) (set-point-x! key 3)))))
+(test-equal "a table that compares with eq? finds a key that was changed"
+  '(#t #t #t #t #t)
+  (found-after-change eq-comparator))
+(test-equal "a table that compares with eqv? finds a key that was changed"
+  '(#t #t #t #t #t)
+  (found-after-change eqv-comparator))
+(test-equal "a table that compares with eqv? finds numbers by their value"
+  '(flonum bignum ratio complex)
+  (let ((table (make-hash-table eqv-comparator)))
+    (hash-table-set! table 1.5 'flonum)
+    (hash-table-set! table (expt 10 30) 'bignum)
+    (hash-table-set! table 1/3 'ratio)
+    (hash-table-set! table (make-rectangular 1 2) 'complex)
+    (map (lambda (key) (hash-table-ref/default table key 'lost))
+         (list (/ 3.0 2.0) (* 10 (expt 10 29)) (/ 2 6)
+               (make-rectangular 1 2)))))
 
 (test-end)

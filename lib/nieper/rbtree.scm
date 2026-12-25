@@ -313,18 +313,31 @@
       (black tree1 pivot tree2))
      ((< height1 height2)
       (blacken
+       ;; PATINA LOCAL EDIT: #1291. `depth` is how many more black nodes there
+       ;; are on a path down from `tree` than on one down from tree1, so only a
+       ;; black node takes one off; upstream took one off at every node. The
+       ;; walk may end at a red node, and so put it under the new red one. The
+       ;; node above took the last one off, so it is black, and `balance` puts
+       ;; that right there.
        (let loop ((tree tree2) (depth (- height2 height1)))
 	 (if (zero? depth)
 	     (balance (red tree1 pivot tree))
 	     (balance
-	      (node (color tree) (loop (left tree) (- depth 1)) (item tree) (right tree)))))))
+	      (node (color tree)
+		    (loop (left tree) (if (black? tree) (- depth 1) depth))
+		    (item tree)
+		    (right tree)))))))
      (else
       (blacken
+       ;; PATINA LOCAL EDIT: #1291. The same, down the right side of tree1.
        (let loop ((tree tree1) (depth (- height1 height2)))
 	 (if (zero? depth)
 	     (balance (red tree pivot tree2))
 	     (balance
-	      (node (color tree) (left tree) (item tree) (loop (right tree) (- depth 1)))))))))))
+	      (node (color tree)
+		    (left tree)
+		    (item tree)
+		    (loop (right tree) (if (black? tree) (- depth 1) depth)))))))))))
 
 (define (tree-split comparator tree obj)
   (let loop ((tree1 (black))
@@ -374,9 +387,15 @@
     (tree-match tree
       ((black)
        0)
-      ((node red a x b)
+      ;; PATINA LOCAL EDIT: #1291. Upstream has `(node red a x b)` here, where
+      ;; `red` is a variable and fits every colour, and `(node black a x b)`
+      ;; below. The first clause took every node, so every height was 0, and
+      ;; tree-catenate put any two trees under a new root as if they were
+      ;; equally high. What it joined became as deep as a list, and deleting a
+      ;; key from it could raise an error.
+      ((red a x b)
        (loop b))
-      ((node black a x b)
+      ((black a x b)
        (+ 1 (loop b))))))
 
 (define (left-tree tree depth)
