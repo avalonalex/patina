@@ -577,14 +577,14 @@
 ;;; A repair had opened this hole.  See also planted.scm.
 (bad a-mistake-in-an-inner-value (define (f) (define w (car 5)) w) (f))
 (bad a-mistake-with-a-type-line
-  (: f (-> Any)) (define (f) (define v (vector 1)) (define w (5)) (vector-ref w 0)) (f))
+  (: f (-> Any)) (define (f) (define v (vector 1)) (define w ((car '(5)))) (vector-ref w 0)) (f))
 (bad a-mistake-in-a-procedure-inside
   (define (f) (define (g) (car 5)) (define w (g)) (list w w)) (f))
 (bad a-mistake-among-several-values
   (define (f) (define-values (a b) (values 1 (car 5))) (+ a b)) (f))
 (bad a-mistake-in-let (let ((w (car 5))) (list w)))
 (bad a-mistake-in-let* (let* ((w (car 5)) (v (list w))) v))
-(bad a-mistake-in-letrec (letrec ((y 5) (l (list (5)))) (+ 1 ((car l)))))
+(bad a-mistake-in-letrec (letrec ((y 5) (l (list ((car '(5)))))) (+ 1 ((car l)))))
 (bad a-mistake-beside-it-in-letrec (letrec ((y 5) (l (car 5))) y))
 (bad a-mistake-in-letrec* (letrec* ((y 5) (l (car y))) (list y l)))
 (bad a-mistake-in-a-loop (let loop ((i 0)) (define w (car i)) (if (< i w) (loop (+ i 1)) w)))
@@ -678,5 +678,35 @@
   (: f (-> (U Integer String) Integer)) (define (f x) (if (small? x) (+ x 1) (string-length x)))
   (f 50))
 ;;; Nothing is known about the list: this ran until the memory was full.
+;;; There always is an answer.  Each of these ran until the memory was full, or for minutes: in a
+;;; type that is itself by way of another one, in procedures that are read inside each other, in
+;;; questions that did not count as work, and in writing out an expression that doubled each time.
 (refused a-list-of-which-nothing-is-known (: f (-> Any Any)) (define (f l) (apply + l)))
+(refused a-type-that-is-itself-by-way-of-another
+  (define-type (Or-null A) (U A Null)) (define-type T (U Integer (Or-null T)))
+  (: f (-> T Integer)) (define (f x) (if (exact-integer? x) x 0)))
+(refused the-same-and-the-other-one-comes-later
+  (define-type T (U Integer (Or-null T))) (define-type (Or-null A) (U A Null))
+  (: f (-> T Integer)) (define (f x) (if (exact-integer? x) x 0)))
+(good a-type-that-is-in-itself-by-way-of-another
+  (define-type (Or-null A) (U A Null)) (define-type T (U Integer (Pairof Integer (Or-null T))))
+  (: f (-> T Integer))
+  (define (f x) (cond ((exact-integer? x) x) ((null? (cdr x)) (car x)) (else (f (cdr x)))))
+  (list (f 5) (f '(1)) (f '(1 2 . 3))) (5 1 3))
+(refused procedures-without-end
+  (define-syntax m (syntax-rules () ((_) ((lambda () (m)))))) (m))
+(refused an-assigned-procedure-gives-itself-to-map
+  (define (f t) (define (walk t) (set! walk walk) (if (list? t) (map walk t) 1)) (walk t))
+  (f '(1 (2 (3)))))
+(refused a-type-that-becomes-longer-and-shorter
+  (define-type (Vec A (n : Integer))
+    (U (l : (Pairof A (Vec A (- n 1))) where (< 0 n))
+       (l : (Pairof A (Vec A (+ n 1))) where (< 0 n))))
+  (: longer (All (A) (-> (n : Natural) (Vec A n) (Vec A (+ n 1))))) (define (longer n v) v))
+(refused an-argument-that-doubles
+  (define-syntax twice (syntax-rules () ((_ e) (1 ((twice (+ e e)) twice))))) (twice 1))
+;;; And here the checker stumbled: after these definitions it had nothing that it knew.
+(refused a-constant-that-cannot-be (: x Nothing) (define x (car 5)) (+ x 1))
+(refused two-values-of-which-one-cannot-be
+  (: f (-> (Values Nothing Integer))) (define (f) (f)) (define-values (a b) (f)) (+ a b))
 (finish)

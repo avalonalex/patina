@@ -21,7 +21,7 @@
   (if (null? asked) (thunk)
       (let ((outer asked) (up give-up))
         (set! asked '()) (set! waiting (+ waiting 1))
-        (let ((x (and (< waiting waiting-limit) (thunk))))
+        (let ((x (if (< waiting waiting-limit) (thunk) (begin (work!) #f))))
           (set! asked outer) (set! give-up up) (set! waiting (- waiting 1))
           x))))
 (define (sub a b sc s o)

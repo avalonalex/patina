@@ -466,9 +466,11 @@
                   (cond ((not r) (broken xs))
                         ((never? r) (stops (third i) sc xs))
                         (else
-                         (let* ((r (named r)) (sc (learn r sc))
-                                (rs (values-for (second i) r sc (third i))))
-                           (names xs rs (learn* rs sc) (conj (result-after r) (afters rs))))))))
+                         (let* ((r (named r)) (after (learn r sc))
+                                (rs (if after (values-for (second i) r after (third i)) '()))
+                                (inside (and after (learn* rs after))))
+                           (if inside (names xs rs inside (conj (result-after r) (afters rs)))
+                               (stops (third i) sc xs)))))))
                (else                    ; (value x e), or a procedure that is assigned somewhere
                 (let* ((x (second i)) (t (line-of x sc))
                        (e (if (eq? (car i) 'value) (third i)
@@ -484,8 +486,9 @@
                                        (note-new-vector! known e sc))
                                    (names (list x) (list known) after
                                           (conj (result-after r) (result-after known)))))))
-                        (t (let ((r (named (value t))))
-                             (names (list x) (list r) (learn r sc) (result-after r))))
+                        ((and t (learn (named (value t)) sc))
+                         (let ((r (named (value t))))
+                           (names (list x) (list r) (learn r sc) (result-after r))))
                         (else (broken (list x))))))))))))
 (define (now! n)                        ; one of the reasons to wait is gone
   (set! not-yet
@@ -543,15 +546,20 @@
                              (sc (fold (lambda (id t sc) (if t (assume (list 'is id t) sc) sc)) sc
                                        ids takes)))
                         (define-name! name ids (parse (second t) sc) takes)
-                      (if (bottomless? (list 'use name) '())
-                          (wrong (first t) "this type is defined by nothing but itself")))))
+                      (not-bottomless! t name))))
                 ts heads names ids))
+    (define (not-bottomless! t name)
+      (if (bottomless? (list 'use name) '())
+          (wrong (first t) "this type is defined by nothing but itself")))
     (define (look-at-all)
       (find-conditioned! (filter (lambda (name) (assv name definitions)) names))
       (for-each (lambda (t name)
                   (define this (list 'use name))
-                  (if (and (pair? (cdr t)) (in-a-condition? this this))
-                      (wrong (first t) "this type stands in a condition of its own")))
+                  (if (pair? (cdr t))
+                      (begin
+                        (not-bottomless! t name)
+                        (if (in-a-condition? this this)
+                            (wrong (first t) "this type stands in a condition of its own")))))
                 ts names))
     (define-all (lambda (t sc) 'any) sc)
     (k sc (lambda (sc conditions?)      ; the scope in which the definitions are read
@@ -594,8 +602,8 @@
   (case (tag t)
     ((or) (any? (lambda (t) (bottomless? t path)) (cdr t)))
     ((such) (bottomless? (such-type t) path))
-    ((use) (or (and (memv (second t) path) #t)
-               (bottomless? (second (definition (second t))) (cons (second t) path))))
+    ((use) (or (and (member t path) #t) (> (length path) 20)
+               (bottomless? (unfold t) (cons t path))))
     (else #f)))
 
 ;;; Records: (record name (maker field ...) test ((field reader modifier) ...)).  The type line of

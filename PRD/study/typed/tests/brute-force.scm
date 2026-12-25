@@ -388,7 +388,7 @@
 
 ;;; 4. The standard procedures.  Each is called in the checker with variables of all kinds of
 ;;; types.  Where that is accepted it is called with values of these types: it has to give what the
-;;; checker says.
+;;; checker says.  The same is done with (apply name ...) and with ((ann name type) ...).
 (define not-called                      ; they stop, wait, touch files, or take procedures
   '(error raise raise-continuable exit emergency-exit with-exception-handler dynamic-wind
     call-with-current-continuation call/cc
@@ -405,7 +405,10 @@
     exact-rational? inexact->exact exact->inexact))
 (define (peculiar? call)
   (define arguments (if (eq? (car call) 'apply) (list-ref call 2) (cdr call)))
-  (define (one-of? names) (memq (if (eq? (car call) 'apply) (cadr call) (car call)) names))
+  (define name                          ; of name, of (apply name ...), or of ((ann name type) ...)
+    (cond ((pair? (car call)) (cadar call)) ((eq? (car call) 'apply) (cadr call))
+          (else (car call))))
+  (define (one-of? names) (memq name names))
   (define (gets? test) (any? test arguments))
   (or (and (one-of? '(gcd lcm)) (= 1 (length arguments)))         ; chibi: (gcd -1) is -1
       ;; Gauche: (log +nan.0) is an error.  Patina: (sqrt +nan.0) is not real, its issue 1289.
@@ -493,11 +496,25 @@
   (check-text (list 'apply name) (lambda (l) (apply f l))
               (append-map (lambda (ts) (lists (map unnamed ts))) asked)))
 (define (unnamed t) (if (and (pair? t) (list? t) (> (length t) 2) (eq? ': (cadr t))) (caddr t) t))
+;; ((ann name (-> T ... R)) x1 ...).  R is what the checker says for (name x1 ...), or some type.
+;; Whatever it is, if this is accepted, then the answer has to be an R.
+(define (check-as-value name f asked)
+  (define (shown-result names sc)
+    (attempt (lambda () (show (plain (result-type (type-it (cons name names) sc #f)))))))
+  (check-text
+   (lambda (names texts sc)
+     (define result
+       (or (and (= 0 (random 2)) (shown-result names sc)) (pick argument-types)))
+     (list (list 'ann name
+                 (append '(->) (map (lambda (x t) (list x ': t)) names texts) (list result)))))
+   f asked))
+;; start is what stands before the arguments, or a procedure that makes it
 (define (check-text start f asked)
   (define a (some-arguments (pick asked)))
   (define-values (ids ts texts sc) (apply values a))
   (define names (map (lambda (x i) x) names-of-arguments ids))
-  (define call (append start names))
+  (define before-them (if (procedure? start) (start names texts sc) start))
+  (define call (append before-them names))
   (start-work!)
   (let ((r (attempt (lambda () (type-it call sc #f)))))
     (if r
@@ -506,7 +523,7 @@
           (for-each
            (lambda (i)
              (let ((env (some-values ids ts)))
-               (if (and env (not (peculiar? (append start (map cdr env)))))
+               (if (and env (not (peculiar? (append before-them (map cdr env)))))
                    (let* ((vs (map (lambda (id) (cdr (assv id env))) ids)) (before (map copy vs))
                           (out (guard (e (#t failed))
                                  (parameterize ((current-output-port (open-output-string))
@@ -514,7 +531,8 @@
                                                                      "a (b) c\nd")))
                                    (call-with-values (lambda () (apply f vs)) list)))))
                      (set! calls (+ calls 1))
-                     (check-answer r out env (append start before) (append start texts))))))
+                     (check-answer r out env (append before-them before)
+                                   (append before-them texts))))))
            (make-list 4 0))))))
 (define (check-answer r out env call texts)
   (define t (result-type r))
@@ -526,7 +544,7 @@
         (cons (cons o (car out)) env) env))
   (define (about-known? f) (every? (lambda (v) (assv v env*)) (variables-of-fact f)))
   (define (holds? f)
-    (let ((f (if (eq? (car call) 'apply)          ; there the procedure is a value too
+    (let ((f (if (or (pair? (car call)) (eq? (car call) 'apply)) ; the procedure is a value too
                  (conj* (filter about-known? (parts-of 'and f))) f)))
       (guard (e (#t (surprise "a fact without an answer:" (show-fact f) "for" call "with" texts)
                     #t))
@@ -559,7 +577,9 @@
                (begin (set! count-of-names (+ count-of-names 1))
                  (let ((asked (asked-for (second (lookup name program)))))
                    (for-each (lambda (i) (check-call name f asked) (check-apply name f asked))
-                             (make-list (* 8 effort) 0)))))))))
+                             (make-list (* 8 effort) 0))
+                   (for-each (lambda (i) (check-as-value name f asked))
+                             (make-list (* 2 effort) 0)))))))))
  (basic-names))
 (report count-of-names " procedures, " calls " calls")
 ;;; 5. The table of the standard procedures once more, and now without the checker.  Each line is

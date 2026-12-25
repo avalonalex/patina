@@ -22,11 +22,11 @@
 (define (start-work!)
   (set! work 0) (set! expanded 0) (set! new-vectors '()) (set! lines-read '()))
 (define (work!) (more-work! 1))
-(define (more-work! n)
-  (set! work (+ work n))
-  (if (> work work-limit)
-    (wrong (if (pair? places) (car places) 'program)
-      "this takes too long; type lines for the procedures and loops that are used here will help")))
+(define (more-work! n) (set! work (+ work n)) (if (> work work-limit) (too-long)))
+(define (too-long)
+  (wrong (if (pair? places) (car places) 'program)
+    "this takes too long; type lines for the procedures and loops that are used here will help"))
+(define (deeper! texts) (if (> (length texts) 100) (too-long)))  ; read because of each other
 (define not-yet '())       ; the numbers of procedures that nobody can call yet: see `run-items`
 (define (state)
   (list active places readings collected asked look-ahead not-yet since claims open-cells give-up
