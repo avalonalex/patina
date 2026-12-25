@@ -215,6 +215,17 @@ impl Heap {
         (super::GC_CHECK || bytes > TRUSTED) && self.ask_room(bytes)
     }
 
+    /// Whether [`Self::room_first`] could say yes to `bytes`, or to fewer.
+    #[inline]
+    pub(super) fn may_lack_room(&self, bytes: usize) -> bool {
+        (super::GC_CHECK || bytes > TRUSTED) && {
+            let threshold = self.gc_threshold();
+            let limit = self.account.shared.limit.get().bytes;
+            let over = || self.held_bytes().saturating_add(bytes) > limit;
+            threshold.polls == 0 || threshold != GcThreshold::NEVER && over()
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn ask_room(&self, bytes: usize) -> bool {
@@ -256,6 +267,13 @@ impl Heap {
             0 => AtCall::Idle,
             _ => AtCall::Room,
         }
+    }
+
+    /// The call in hand is given up, by an interrupt that came before it was
+    /// made again: the next one is to have the collection it asks for.
+    #[cold]
+    pub fn call_given_up(&self) {
+        self.account.shared.room_asked.set(0);
     }
 
     /// Stops the process where one object of `bytes` bytes is more than the
@@ -450,6 +468,8 @@ mod tests {
         assert_eq!(shared.borrow().asked_at_call(), AtCall::Idle);
         assert!(asked(20 * MIB));
         assert_eq!(shared.borrow().asked_at_call(), AtCall::Room);
+        shared.borrow().call_given_up();
+        assert_eq!(times(20 * MIB), HELD_OVER, "after an interrupt");
         let nested = NoGcScope::enter(&shared);
         assert!(!asked(20 * MIB), "nothing collects beneath a context");
         drop(nested);

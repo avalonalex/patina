@@ -163,7 +163,7 @@ pub(super) fn read_bytevector<'gc>(
     let port = get_binary_input_port(cx, args, 1)?;
     if k != 0 {
         before_reading(cx, &port)?;
-        make_room_to_read(cx, &port, k, 1)?;
+        make_room_to_read(cx, &port, k, false)?;
     }
     match port.read_bytevector(k) {
         Ok(Some(bytes)) => Ok(cx.alloc_bytevector(bytes)),

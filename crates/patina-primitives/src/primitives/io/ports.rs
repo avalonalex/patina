@@ -9,7 +9,7 @@
 //!
 //! Each takes the context (#706), and finds a port argument through it
 //! (`Cx::get_port`, an `Rc` of the port, holding no borrow of the heap).
-use crate::primitives::make_room;
+use crate::primitives::{make_room, make_room_for_text};
 use patina_core::{CurrentPort, Cx, Value};
 use patina_runtime::EvalError;
 use patina_runtime::{Port, PortDirection};
@@ -95,17 +95,23 @@ pub(super) fn before_writing(cx: &Cx<'_>, port: &Port, bytes: usize) -> Result<(
     }
 }
 
-/// What a read of up to `count` units, of `unit` bytes each in the heap,
-/// does before it reads anything of `port`: [`make_room`] for what it may
-/// answer, no more than a port in memory has left.
+/// What a read of up to `count` characters, if `text`, or bytes does before it takes anything from `port`: [`make_room`] for what it will
+/// answer. A program that reads a whole file asks for far more than there
+/// is, so where `count` may not fit, what is there is looked at first
+/// ([`Port::ahead`]).
 pub(super) fn make_room_to_read(
     cx: &Cx<'_>,
     port: &Port,
     count: usize,
-    unit: usize,
+    text: bool,
 ) -> Result<(), EvalError> {
-    let left = port.bytes_in_memory().unwrap_or(usize::MAX);
-    make_room(cx, count.min(left), unit)
+    let unit = if text { size_of::<char>() } else { 1 };
+    if !cx.may_lack_room(count.saturating_mul(unit)) {
+        return Ok(());
+    }
+    let ahead = port.ahead(count, text);
+    let ahead = ahead.map_err(|e| EvalError::IOError(e.to_string()))?;
+    make_room(cx, count.min(ahead), unit)
 }
 
 // =============================================================================
@@ -299,7 +305,7 @@ pub(super) fn get_output_string<'gc>(
     match cx.get_port(args[0]) {
         Some(p) => match p.get_output_string() {
             Ok(s) => {
-                make_room(cx, s.len(), size_of::<char>())?;
+                make_room_for_text(cx, s.as_bytes())?;
                 Ok(cx.alloc_string(s))
             }
             Err(e) => Err(EvalError::IOError(e.to_string())),

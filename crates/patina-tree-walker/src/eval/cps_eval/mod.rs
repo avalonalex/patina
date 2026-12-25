@@ -161,6 +161,7 @@ impl<'a> CpsEvaluator<'a> {
     /// handlers have gone, the interrupt leaves the run.
     #[cold]
     fn raise_interrupt(&self, step: StepResult) -> Result<StepResult, EvalError> {
+        self.evaluator.heap.borrow().call_given_up();
         match step {
             StepResult::Done(_) => Err(EvalError::Interrupt),
             StepResult::Continue {

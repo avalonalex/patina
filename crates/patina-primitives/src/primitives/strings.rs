@@ -15,7 +15,7 @@
 //! an append is written straight from its sources (`Cx::string_copy`,
 //! `Cx::string_append`), with no buffer between.
 
-use super::{PAIR_BYTES, make_room};
+use super::{PAIR_BYTES, make_room, make_room_for_text};
 use patina_core::{Chars, Cx, Value};
 use patina_runtime::EvalError;
 use std::cmp::Ordering;
@@ -540,7 +540,9 @@ pub(super) fn string_upcase<'gc>(
     // The whole string's text, since a letter's case can depend on those
     // around it (a final sigma's).
     let text = get_string_as_chars(cx, args[0], "string-upcase")?.to_utf8();
-    Ok(cx.alloc_string(text.to_uppercase()))
+    let upcased = text.to_uppercase();
+    make_room_for_text(cx, upcased.as_bytes())?;
+    Ok(cx.alloc_string(upcased))
 }
 
 /// (string-downcase string) - Convert string to lowercase
@@ -558,7 +560,9 @@ pub(super) fn string_downcase<'gc>(
     // The whole string's text, since a letter's case can depend on those
     // around it (a final sigma's).
     let text = get_string_as_chars(cx, args[0], "string-downcase")?.to_utf8();
-    Ok(cx.alloc_string(text.to_lowercase()))
+    let downcased = text.to_lowercase();
+    make_room_for_text(cx, downcased.as_bytes())?;
+    Ok(cx.alloc_string(downcased))
 }
 
 /// (string-foldcase string) - Case-fold string for case-insensitive comparison
@@ -584,6 +588,7 @@ pub(super) fn string_foldcase<'gc>(
         .iter()
         .case_fold()
         .collect();
+    make_room(cx, folded.len(), size_of::<char>())?;
     Ok(cx.alloc_string_chars_from(&folded))
 }
 
@@ -922,29 +927,38 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
     );
 
     // String case conversion (scheme.char library)
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.char",
-        "string-upcase",
-        Arity::Exact(1),
-        "Returns a newly allocated string with all characters converted to uppercase.",
-        string_upcase,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.char",
+            "string-upcase",
+            Arity::Exact(1),
+            "Returns a newly allocated string with all characters converted to uppercase.",
+            string_upcase,
+        )
+        .sized(),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.char",
-        "string-downcase",
-        Arity::Exact(1),
-        "Returns a newly allocated string with all characters converted to lowercase.",
-        string_downcase,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.char",
+            "string-downcase",
+            Arity::Exact(1),
+            "Returns a newly allocated string with all characters converted to lowercase.",
+            string_downcase,
+        )
+        .sized(),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.char",
-        "string-foldcase",
-        Arity::Exact(1),
-        "Returns a newly allocated string with all characters case-folded.",
-        string_foldcase,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.char",
+            "string-foldcase",
+            Arity::Exact(1),
+            "Returns a newly allocated string with all characters case-folded.",
+            string_foldcase,
+        )
+        .sized(),
+    );
 
     // String mutation (scheme.base)
     registry.register(PrimitiveFn::new_cx(

@@ -177,8 +177,9 @@ fn a_long_list_made_in_one_call_does_not_reach_the_limit() {
 const AFTER_GARBAGE: &str = "
 (define mib 1048576)
 (define table #f)
+(define table-length (* 5 mib))
 (define (after-garbage make)
-  (set! table (make-vector (* 5 mib) 0))
+  (set! table (make-vector table-length 0))
   (gc)
   (set! table #f)
   (let* ((before (stat 'collections)) (made (make)))
@@ -218,6 +219,66 @@ fn a_large_request_has_the_room_that_garbage_held() {
     for backend in BACKENDS {
         let args = [backend, &["--heap-max", "64M"]].concat();
         assert_eq!(printed(&args, &[], &program), expected);
+    }
+}
+
+/// So do the primitives that make a list of a length they are told or can
+/// count, and the ones that map a string's case. A text's characters are
+/// counted, not its bytes, which would be more than the limit here.
+#[test]
+fn a_long_list_and_a_long_string_have_the_room_that_garbage_held() {
+    let requests = "
+(import (scheme char))
+(define long (make-list (* 3 (quotient mib 4)) 0))
+(after-garbage (lambda () (length (list-copy long))))
+(set! long #f)
+(define text (make-string (quotient (* 11 mib) 4) #\\a))
+(after-garbage (lambda () (length (make-list (* 2 mib) 0))))
+(after-garbage (lambda () (string-length (string-upcase text))))
+(after-garbage (lambda () (string-length (string-downcase text))))
+(after-garbage (lambda () (string-length (string-foldcase text))))
+(set! table-length (* 4 mib))
+(set! text (string->utf8 (make-string (quotient (* 17 mib) 4) #\\x1f600)))
+(after-garbage (lambda () (string-length (utf8->string text))))";
+    let expected = "786432 2097152 2883584 2883584 2883584 4456448 ";
+    let program = format!("{AFTER_GARBAGE}{requests}");
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        assert_eq!(printed(&args, &[], &program), expected);
+    }
+}
+
+/// A read of a whole file asks for more than there is, often for more than
+/// the limit: it has the collection that what there is needs, whose
+/// characters are fewer than its bytes. What it
+/// looked ahead at is read, once, and by any later read of the port.
+#[test]
+fn a_read_of_a_whole_file_has_the_room_that_garbage_held() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("long.txt");
+    std::fs::write(&path, "x\u{1f600}".repeat(5 << 20)).unwrap();
+    let program = format!(
+        "(import (scheme file)){AFTER_GARBAGE}
+(define (whole open read size)
+  (after-garbage (lambda ()
+    (let* ((port (open {path:?})) (made (read port)) (rest (read port)))
+      (close-port port)
+      (list (size made) (eof-object? rest))))))
+(whole open-input-file (lambda (port) (read-string 1000000000 port)) string-length)
+(whole open-binary-input-file
+  (lambda (port) (read-bytevector 1000000000 port)) (lambda (made)
+    (list (bytevector-length made) (bytevector-u8-ref made 26214399))))
+(define port (open-input-file {path:?}))
+(define first (read-string (* 3 mib) port))
+(display (list (string-length first) (string-ref first 1) (read-char port)))"
+    );
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        let text = printed(&args, &[], &program);
+        assert_eq!(
+            text,
+            "(10485760 #t) ((26214400 128) #t) (3145728 \u{1f600} x)"
+        );
     }
 }
 

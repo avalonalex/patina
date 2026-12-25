@@ -493,13 +493,21 @@ impl<'gc> Cx<'gc> {
     /// `bytes` bytes, in the heap or outside it, since the heap's limit has
     /// no room for them (5e.8, #1057; `heap/limit.rs`). Told yes, the
     /// primitive answers `EvalError::ContinuationEscape`, having changed
-    /// nothing, as for [`Cx::idle_first`]; it is registered as one that may
-    /// block. Told no, it goes ahead: there is room, or no collection can
+    /// nothing, as for [`Cx::idle_first`]; it is registered as one that asks
+    /// (`PrimitiveFn::sized`). Told no, it goes ahead: there is room, or no collection can
     /// make any.
     #[doc(hidden)]
     #[inline]
     pub fn room_first(&self, bytes: usize) -> bool {
         self.heap().room_first(bytes)
+    }
+
+    /// Whether [`Self::room_first`] could say yes to `bytes`, for a primitive
+    /// that has to look before it knows how many it needs.
+    #[doc(hidden)]
+    #[inline]
+    pub fn may_lack_room(&self, bytes: usize) -> bool {
+        self.heap().may_lack_room(bytes)
     }
 
     /// What the primitive that just answered `EvalError::ContinuationEscape`

@@ -7,6 +7,7 @@
 //! The mutators store through the context's funnel (`Cx::set_car`,
 //! `Cx::set_cdr`).
 
+use super::{PAIR_BYTES, make_room};
 use crate::apply_context::ApplyContext;
 use patina_core::{Cx, SpineEnd, Value};
 use patina_runtime::EvalError;
@@ -611,6 +612,7 @@ pub(super) fn make_list<'gc>(
         Value::UNSPECIFIED
     };
 
+    make_room(cx, k, PAIR_BYTES)?;
     // Build the list a pair at a time
     let mut result = Value::NULL;
     for _ in 0..k {
@@ -643,6 +645,7 @@ pub(super) fn list_copy<'gc>(
             return Err(EvalError::TypeError("list-copy: circular list".into()));
         }
     };
+    make_room(cx, cars.len(), PAIR_BYTES)?;
     Ok(cx.list_from_iter_with_tail(cars, tail))
 }
 
@@ -947,16 +950,19 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
         Arity::Range(1, 2),
         "Returns a newly allocated list of k elements. If fill is given, each element is initialized to fill; otherwise unspecified.",
         make_list,
-    ));
+    ).sized());
 
     // list-copy - Create shallow copy of list
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "list-copy",
-        Arity::Exact(1),
-        "Returns a newly allocated copy of list. Only the top level of structure is copied.",
-        list_copy,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "list-copy",
+            Arity::Exact(1),
+            "Returns a newly allocated copy of list. Only the top level of structure is copied.",
+            list_copy,
+        )
+        .sized(),
+    );
 
     // set-car! - Mutate car of pair
     registry.register(PrimitiveFn::new_cx(

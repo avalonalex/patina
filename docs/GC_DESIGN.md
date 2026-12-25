@@ -3746,7 +3746,7 @@ itself; and when a collection leaves under a 64th of the limit to
 allocate in, which would otherwise collect again and again for next to
 nothing. No object's memory is written before the refill's check, so a vector
 too large for the limit takes no memory. With no collector (`PATINA_GC=0`,
-`null`) only the first of these binds: nothing is posted and the heap grows
+`null`) only the first two of these bind: nothing is posted and the heap grows
 to its limit.
 
 **A large request has a collection first (5e.8, #1057).** One call may ask
@@ -3763,16 +3763,18 @@ collect at the call, beneath a `NoGcScope` or with no collector. Three kinds
 of call ask:
 
 - *The primitives that make something of a size they are told or can read*:
-  `make-vector`, `make-string` and `make-bytevector`; the copies, the appends
-  and the conversions among lists, vectors, strings and bytevectors, a list
-  counted by its pairs; and `get-output-string` and `get-output-bytevector`.
+  `make-vector`, `make-string`, `make-bytevector` and `make-list`; the
+  copies, the appends (but a list's), the conversions among lists, vectors,
+  strings and bytevectors, a list counted by its pairs; the case mappings of a
+  string; and `get-output-string` and `get-output-bytevector`.
   Each is registered as `PrimitiveFn::sized`.
 - *A write to a port in memory and a read of a given length.* A write asks
   for what the port's buffer grows by, which is charged outside the heap, so
   that the buffer never takes the process past the limit. `read-string` and
-  `read-bytevector` ask before they take anything from the port, for no more
-  than a port in memory has left; of a file, whose length they do not know,
-  they ask for all they were told to read.
+  `read-bytevector` ask before they take anything from the port. A program
+  that reads a whole file asks for far more than there is, so where the count
+  may not fit they first look at what is there, no further than the read would
+  wait for (`Port::ahead`), and ask for that.
 - *The VM's captures*, `call/cc` and `call-with-composable-continuation`,
   which copy the stack. The tree-walker's copy none: what a capture there
   charges is frames that exist already.
@@ -4083,7 +4085,9 @@ is about to make more than the heap's limit has room for (§6.5): the
 primitive asks `Cx::room_first`, having changed nothing, and the step's kind
 is `AtCall::Room`, never posted. A call may be put off for one reason and then
 the other, a read that would wait and then has no room: each question says no
-once it has had its collection. These primitives keep `PrimClass::Leaf`, since
+once it has had its collection. Where an interrupt gives the call up between
+the two, as it can on the tree-walker, the count is cleared
+(`Heap::call_given_up`), so that the next request has its own. These primitives keep `PrimClass::Leaf`, since
 JIT code can leave such a call for the machine to make again
 (`PRD/GC_PRD.md` §8, step 6); `may_suspend` reads the mark `sized` leaves.
 The VM's captures are no registry primitives, and have a stub of their own

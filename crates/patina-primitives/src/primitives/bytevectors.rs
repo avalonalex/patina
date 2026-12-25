@@ -5,7 +5,7 @@
 //!
 //! Each takes the context (#706). The argument helpers that read no heap,
 //! the index and byte extractors, take a value alone.
-use super::make_room;
+use super::{make_room, make_room_for_text};
 use patina_core::{Cx, Value};
 use patina_runtime::EvalError;
 
@@ -396,10 +396,10 @@ pub(super) fn utf8_to_string<'gc>(
         len
     };
 
-    // Where every byte is a character of its own.
-    make_room(cx, end - start, size_of::<char>())?;
     let bytes = cx.bytevector_range(args[0], start..end);
-    match std::str::from_utf8(&bytes.expect("a bytevector, by its length")) {
+    let bytes = bytes.expect("a bytevector, by its length");
+    make_room_for_text(cx, &bytes)?;
+    match std::str::from_utf8(&bytes) {
         Ok(s) => Ok(cx.alloc_str(s)),
         Err(e) => Err(EvalError::TypeError(format!(
             "utf8->string: invalid UTF-8 sequence at byte {}",

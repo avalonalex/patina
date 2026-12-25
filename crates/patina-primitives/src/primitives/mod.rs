@@ -48,6 +48,17 @@ fn make_room(cx: &Cx<'_>, count: usize, unit: usize) -> Result<(), EvalError> {
     Ok(())
 }
 
+/// [`make_room`] for a string of `text`, which is UTF-8. A character is one
+/// to four bytes of it and four of the heap's, so they are counted where
+/// there may be no room.
+#[inline]
+fn make_room_for_text(cx: &Cx<'_>, text: &[u8]) -> Result<(), EvalError> {
+    if cx.may_lack_room(text.len().saturating_mul(size_of::<char>())) {
+        return make_room(cx, patina_core::port::utf8_chars(text), size_of::<char>());
+    }
+    Ok(())
+}
+
 pub fn register_all(registry: &mut PrimitiveRegistry) {
     bitwise::register(registry);
     arithmetic::register(registry);

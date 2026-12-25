@@ -180,7 +180,7 @@ pub(super) fn read_string<'gc>(
     }
 
     before_reading(cx, &port)?;
-    make_room_to_read(cx, &port, k, size_of::<char>())?;
+    make_room_to_read(cx, &port, k, true)?;
     let mut result = String::new();
     for _ in 0..k {
         match port.read_char() {
