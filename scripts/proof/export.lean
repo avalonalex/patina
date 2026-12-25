@@ -169,12 +169,12 @@ partial def inductiveType (v : InductiveVal) : M Unit := do
 end
 
 def theorems (names : List Name) : CoreM String := do
-  let meta := Json.mkObj [("meta", Json.mkObj
+  let header := Json.mkObj [("meta", Json.mkObj
     [("exporter", Json.mkObj [("name", "scripts/proof/export.lean"), ("version", "1")]),
      ("lean", Json.mkObj [("version", Lean.versionString), ("githash", Lean.githash)]),
      ("format", Json.mkObj [("version", "3.2.0")])])]
   let ((), written) := ((names.forM declaration).run (← getEnv)).run {}
-  return "\n".intercalate (meta.compress :: written.lines.toList)
+  return "\n".intercalate (header.compress :: written.lines.toList)
 
 end Export
 
