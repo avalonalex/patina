@@ -736,9 +736,4 @@
   (: both (All (A) (-> (-> A Any) (-> A Any) (-> A Any))))
   (define (both f g) (lambda (x) (f x) (g x)))
   ((both string-length vector-length) (vector 1 2)))
-(bad "nobody can believe set-car!"
-  (believe set-car! (-> (Pairof Any Any) Any Void))
-  (: f (-> (Listof (Listof Integer)) Integer))
-  (define (f l) (if (and (pair? l) (pair? (car l))) (begin (set-car! l '()) (car (car l))) 0))
-  (f (list (list 1))))
 (finish)

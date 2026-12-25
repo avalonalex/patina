@@ -62,9 +62,9 @@
 
 ;;; Can all facts be true at once?  The answer is (no . proof), with a proof of something absurd;
 ;;; (yes . examples), where examples is a procedure that looks for some, each ((object . integer)
-;;; ...); or (unknown).  The method is from 1826: choose an unknown, add every fact that bounds it
-;;; from below to every fact that bounds it from above, and go on without it.  A row is a pair (sum
-;;; . proof).
+;;; ...); or (unknown).  The method is Fourier's, printed in 1827: choose an unknown, add every fact
+;;; that bounds it from below to every fact that bounds it from above, and go on without it.  A row
+;;; is a pair (sum . proof).
 (define row-limit 600)
 (define (solve facts) (solve-rows (map (lambda (s) (cons s (list 'known s))) facts)))
 (define (solve-rows rows)

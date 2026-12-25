@@ -282,6 +282,11 @@
         (define (taken n r)             ; the first n, and a list of the others
           (if (= n 0) (list r) (cons (part 'car r) (taken (- n 1) (part 'cdr r)))))
         (define (rest-of formals) (if (pair? formals) (rest-of (cdr formals)) formals))
+        (define (call-of known)         ; for messages: (f x ... (car l) (list-ref l 1) ...)
+          (let ((l (last e)))
+            (cons (second e)
+                  (append (all-but-last (cddr e)) (list (list 'car l))
+                          (map (lambda (i) (list 'list-ref l (+ i 1))) (count-from 0 known))))))
         (define (arrows t)
           (case (tag t)
             ((rule) (arrows (third t)))
@@ -298,7 +303,7 @@
         (let* ((all (fold (lambda (r d) (made-pair r d (learn d sc))) (still l sc)
                           (reverse (all-but-last (cdr rs)))))
                (known (known-elements all (last e) sc)))
-          (cond (known (apply-type f known e sc want))
+          (cond (known (apply-type f known (if (tagged? f 'lam) e (call-of known)) sc want))
                 ((and (tagged? f 'lam) (identifier? (rest-of (text-formals (text-of f)))))
                  (apply-text f (taken (- (length (flatten (text-formals (text-of f)))) 1) all) e sc
                              want 'taken))

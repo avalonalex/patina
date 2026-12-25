@@ -191,6 +191,7 @@
 (define (does-not-fit e r want sc)
   (let* ((t (type-now r sc)) (o (result-object r)) (named want) (want (bare want))
          (n (and (not (number? e)) (known-number o))))
+    (if (> (left-after e 12) 0) (call-it! o e)) ; a value without a name
     (if (and (tagged? want 'such)
              (or (sub t (such-type want) sc '() o) (made-as? r (plain want) sc)))
         (let ((f (such-fact-of want o)))
@@ -234,7 +235,8 @@
 ;; say more than what is known; without them, what is known about the same things may help.
 (define (unproved e f sc)
   (let ((gap (first-gap f sc)))
-    (if (not (memq (car gap) '(ge zero or))) (complain e (list "I cannot see that" (show-fact gap)))
+    (if (not (memq (car gap) '(ge zero or)))
+        (complain e (list "I cannot see that" (show-fact gap)) (why-not-read gap))
         (let* ((sums (sums-of gap))
                (near (filter (lambda (s) (not (member s sums))) (related sums sc)))
                (example (any? (lambda (case)
@@ -257,6 +259,15 @@
                                           '())))
                   (and (pair? known) (cons "I do see that"
                                            (separated "and" (map show-fact (paired known))))))))))))
+(define (why-not-read f)                ; a hint: the text of a test that the program defines
+  (let ((p (and (memq (car f) '(holds fails)) (assv (second f) predicates))))
+    (cond ((not p) #f)
+          ((not (predicate-type p))
+           (list (spelling (car p)) "has no type line, so I do not read what its answer means"))
+          ((not (cdr (look-at (car p) '())))
+           (list "I do not see that" (spelling (car p))
+                 "always ends, so I do not read what its answer means"))
+          (else #f))))
 (define (plainly-false? f)
   (case (car f)
     ((ge zero) (null? (terms-of (second f)))) ((or) (every? plainly-false? (cdr f))) (else #f)))
@@ -529,10 +540,9 @@
   '("the type of this grows and grows; give it a name with define-type, and say it in a type line"))
 (define size-limit 1000)
 (define (small-enough! t e)             ; one that grows and grows would double each time
-  (define (left n t)
-    (if (pair? t) (let ((n (left (- n 1) (car t)))) (if (> n 0) (left n (cdr t)) n)) n))
-  (if (<= (left size-limit t) 0)
-      (wrong e grows)))
+  (if (<= (left-after t size-limit) 0) (wrong e grows)))
+(define (left-after x n)                ; n without the number of pairs in x; or 0, or less
+  (if (pair? x) (let ((n (left-after (car x) (- n 1)))) (if (> n 0) (left-after (cdr x) n) n)) n))
 
 (define (result-of-type t)             ; if its condition says which value it is, that is the object
   (if (not (tagged? (bare t) 'such)) (value t)

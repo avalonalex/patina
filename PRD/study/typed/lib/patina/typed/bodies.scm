@@ -44,10 +44,6 @@
                 ((or (eq? form type-belief) (eq? form type-lemma))
                  (if (and (pair? (cdddr f)) (not (word? (fourth f) 'by)))
                      (wrong f "this form is not written as it has to be"))
-                 (let ((old (lookup (second f) sc)))       ; nobody can say that this is all right
-                   (if (and old (tagged? (second old) 'rule)
-                            (eq? (cadr (second old)) never-changes))
-                       (never-changes f sc #f)))
                  (item (cons (if (eq? form type-lemma) 'proved 'believed) (cdr f))))
                 ((eq? form type-record)
                  (item (cons 'record (list (second f) (third f) (fourth f) (cddr (cddr f))))))

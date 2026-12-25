@@ -67,7 +67,8 @@
                 (if (tagged? f 'fn) (cons 'fn (cons (append ids (fn-vars f)) (cddr f)))
                     (wrong t "All is for the type of a procedure")))
               (if (tagged? body 'both) (cons 'both (map all (cdr body))) (all body))))
-           (else (wrong t (list "there is no type" (car t))))))))
+           (else (if (identifier? (car t)) (parse-name (car t) (cdr t) t sc)
+                     (wrong t "this is not a type")))))))
 ;; One of these whole numbers.  What they lie between is said too: sums need that.
 (define (whole-numbers-type numbers)
   (let* ((ks (fold (lambda (k ks) (if (memv k ks) ks (cons k ks))) '() numbers))

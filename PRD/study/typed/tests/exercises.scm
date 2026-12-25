@@ -410,9 +410,9 @@ round 3: l is (Listof Any); last is (U String #f)
   (lambda (arguments)
     (if (and (pair? arguments) (string? (car arguments)))
         `(-> String ,@(types-in (string->list (car arguments))) String)
-        '(-> String String))))
+        '(-> Nothing Any * String))))
 (says "\"tea\" has to be Symbol"
-  (believe format (-> String Any * String) by format-type)
+  (believe format (-> Nothing Any * String) by format-type)
   (format "~d cups of ~s" 3 "tea"))
 ;; 2. If n is not a constant, any of them can be the answer.
 (type-rule! 'pick-type
@@ -430,6 +430,18 @@ round 3: l is (Listof Any); last is (U String #f)
   (believe pick (-> Integer Any * Any) by pick-type)
   (: one-of-them (-> Integer (U Symbol String)))
   (define (one-of-them n) (pick n 'a "text")))
+
+;; 3. Yes: nothing says that there are as many arguments as the text needs.
+(says "and has to be (Pairof Any Any)"
+  (: format (-> String Any * String))
+  (define (format text . arguments)
+    (define out (open-output-string))
+    (let next ((cs (string->list text)) (as arguments))
+      (cond ((null? cs) (get-output-string out))
+            ((and (char=? (car cs) #\~) (pair? (cdr cs)))
+             (display (car as) out)
+             (next (cddr cs) (cdr as)))
+            (else (write-char (car cs) out) (next (cdr cs) as))))))
 
 ;;;; 14. When types are programs
 (define-syntax said
@@ -483,7 +495,7 @@ round 3: l is (Listof Any); last is (U String #f)
   (by (induction k
         (zero (rfl))
         ((succ k ih) (rw Nat.mul (<- add_assoc) ih)))))
-(theorem (row_fits (w r h : Nat))
+(theorem (row_fits_proof (w r h : Nat))
   (-> (exists ((k : Nat)) (= (+ r (Nat.succ k)) h))
       (exists ((k : Nat)) (= (+ (+ (* w r) w) k) (* w h))))
   (by (intro below)
@@ -495,7 +507,7 @@ round 3: l is (Listof Any); last is (U String #f)
        (define-lemma row-fits
          (-> (w : Natural) (r : Natural) (h : Natural where (< r h))
              (p : Void where (<= (+ (* w r) w) (* w h))))
-         by row_fits)
+         by row_fits_proof)
        form ...))))
 ;; 1. No, it is the same index.
 (with-row-fits "15.1"

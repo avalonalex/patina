@@ -24,6 +24,13 @@
   (believe answer (-> Integer))
   (+ 1 (answer)))
 (hole eval () (eval '(car 5) (environment '(scheme base))))
+;; `set-car!` has no type here, because a pair never changes.  One can believe it all the same.
+(hole a-belief-that-lists-can-change
+  ()
+  (believe set-car! (-> (Pairof Any Any) Any Void))
+  (: f (-> (Listof (Listof Integer)) Integer))
+  (define (f l) (if (and (pair? l) (pair? (car l))) (begin (set-car! l '()) (car (car l))) 0))
+  (f (list (list 1))))
 ;; Another program can do this with a name that a typed form takes with `use`.
 (hole a-name-gets-another-value
   ((define (size x) (string-length x)) (define (change!) (set! size (lambda (x) "three"))))

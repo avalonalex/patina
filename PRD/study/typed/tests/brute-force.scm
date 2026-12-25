@@ -352,12 +352,16 @@
     bitwise-not arithmetic-shift
     exact-rational? inexact->exact exact->inexact))
 (define (peculiar? call)
-  (define (one-of? names) (memq (car call) names))
-  (or (and (one-of? '(gcd lcm)) (= 2 (length call)))              ; chibi: (gcd -1) is -1
-      (and (one-of? '(log)) (nan? (last call)))                   ; Gauche: (log +nan.0) is an error
-      (and (one-of? '(utf8->string)) (equal? (last call) (bytevector 255)))        ; no type says it
+  (define arguments (if (eq? (car call) 'apply) (list-ref call 2) (cdr call)))
+  (define (one-of? names) (memq (if (eq? (car call) 'apply) (cadr call) (car call)) names))
+  (define (gets? test) (any? test arguments))
+  (or (and (one-of? '(gcd lcm)) (= 1 (length arguments)))         ; chibi: (gcd -1) is -1
+      ;; Gauche: (log +nan.0) is an error.  Patina: (sqrt +nan.0) is not real, its issue 1289.
+      (and (one-of? '(log sqrt)) (gets? (lambda (x) (and (real? x) (nan? x)))))
+      ;; no type says it
+      (and (one-of? '(utf8->string)) (gets? (lambda (x) (equal? x (bytevector 255)))))
       (and (one-of? '(make-list make-vector make-string make-bytevector read-string expt))
-           (member large call))))                                                 ; there is no room
+           (member large arguments))))                                            ; there is no room
 (define argument-types
   '(Any Integer Natural Byte Rational Float Real Number Boolean Char String Symbol Bytevector Null
     (Listof Any) (Listof Integer) (Listof Char)
