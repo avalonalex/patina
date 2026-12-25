@@ -2106,25 +2106,26 @@ mod tests {
         let mut spaces = spaces();
         let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
         let mut allocated = 0;
-        let rounds = 400;
+        // Enough that each lane goes past a block, inside the 2 MiB.
+        let rounds = if cfg!(miri) { 300 } else { 3000 };
         for major in 0..3 {
             let mut kept = Vec::new();
             for k in 0..rounds {
                 let bytes = 16 * ((7 * k + major) % 16 + 1);
-                let big = 272 + 16 * (k % 400);
-                let (start, bytes) = match k % 9 {
-                    0 => (spaces.alloc_apart(&l, bytes), bytes),
-                    1 => (spaces.alloc_old(&l, bytes), bytes),
-                    2 => (spaces.alloc_code(&l, bytes), bytes),
-                    3 => (spaces.alloc_slow(&buf, &l, big), big),
-                    4 => (spaces.alloc_apart(&l, big), big),
-                    5 => (spaces.alloc_old(&l, big), big),
-                    6 if k % 5 == 0 => (spaces.alloc_large(&l, SMALL_MAX + 16), SMALL_MAX + 16),
+                let big = 272 + 16 * (k % 40);
+                let (start, bytes) = match (k % 27, k % 9) {
+                    (3, _) => (spaces.alloc_slow(&buf, &l, big), big),
+                    (4, _) => (spaces.alloc_apart(&l, big), big),
+                    (5, _) => (spaces.alloc_old(&l, big), big),
+                    (_, 0 | 5) => (spaces.alloc_apart(&l, bytes), bytes),
+                    (_, 1) => (spaces.alloc_old(&l, bytes), bytes),
+                    (_, 2) => (spaces.alloc_code(&l, bytes), bytes),
+                    _ if k % 500 == 6 => (spaces.alloc_large(&l, SMALL_MAX + 16), SMALL_MAX + 16),
                     _ => (spaces.alloc_small(&buf, &l, bytes), bytes),
                 };
                 allocated += bytes;
                 assert_eq!(l.refilled() - spaces.room(&buf, &l), allocated, "{k}");
-                if k % 3 == 0 && bytes <= SMALL_MAX {
+                if k % 4 == 0 && bytes <= SMALL_MAX {
                     kept.push((start, bytes));
                 }
                 if k % 50 == 0 {

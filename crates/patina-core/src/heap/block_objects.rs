@@ -222,7 +222,7 @@ pub(super) enum Lane {
     /// Beside the pairs: for what a program keeps as it keeps its pairs.
     Pairs,
     /// Apart, for what mostly dies before the next major
-    /// (`MarkRegion::alloc_apart_bound`, 5c.4).
+    /// (`MarkRegion::bump_apart_bound`, 5c.4).
     Apart,
 }
 
@@ -578,7 +578,7 @@ impl Heap {
         } else {
             0
         };
-        // SAFETY: initializing stores into the 32 bytes `alloc_bound` just
+        // SAFETY: initializing stores into the 32 bytes `alloc_bytes` just
         // took, as `alloc_immortal_words`'s; the last word is padding, and holds
         // fixnum 0, as an absent converter's does (Invariant W).
         unsafe {

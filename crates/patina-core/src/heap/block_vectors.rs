@@ -422,7 +422,7 @@ impl Heap {
     fn take_vector(&self, len: usize) -> *mut u64 {
         let bytes = vector_bytes(len);
         let start = self.alloc_bytes(bytes, Lane::Pairs).cast::<u64>();
-        // SAFETY: initializing stores into the `bytes` bytes `alloc_bound`
+        // SAFETY: initializing stores into the `bytes` bytes `alloc_bytes`
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
         // until `vector_made` (the raw access `HeapSlot::at`'s contract

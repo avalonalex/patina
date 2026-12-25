@@ -173,7 +173,7 @@ impl Heap {
         let bytes = closure_bytes(counts.words);
         let regions = self.regions();
         let start = self.alloc_bytes(bytes, Lane::Apart).cast::<u64>();
-        // SAFETY: initializing stores into the `bytes` bytes `alloc_bound`
+        // SAFETY: initializing stores into the `bytes` bytes `alloc_bytes`
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
         // until this one is made (the raw access `HeapSlot::at`'s contract

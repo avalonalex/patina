@@ -305,51 +305,12 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.unbind(mutator);
     }
 
-    /// [`Self::alloc`] for a carrier its caller knows is bound to this
-    /// collector, without the check that it is: core's `cons`, whose heap
-    /// binds its own carrier when it is made and never unbinds it (5b.5,
-    /// #1054).
-    ///
-    /// # Safety
-    ///
-    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::alloc`], for `bytes`.
-    #[inline(always)]
-    pub unsafe fn alloc_bound(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
-        // SAFETY: the caller's.
-        let (buf, l) = unsafe { self.spaces.local_bound(mutator) };
-        if bytes <= MEDIUM_MAX {
-            self.spaces.alloc_small(buf, l, bytes)
-        } else {
-            self.spaces.alloc_slow(buf, l, bytes)
-        }
-    }
-
-    /// The first byte of `bytes` new bytes for `mutator`, bound to this
-    /// collector, for an object that mostly dies before the next major,
-    /// in blocks apart from the others' ([`Spaces::alloc_apart`]): core's VM
-    /// closures (5c.4, #1055), without the check that the carrier is bound.
-    ///
-    /// # Safety
-    ///
-    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::alloc`], for `bytes`.
-    #[inline(always)]
-    pub unsafe fn alloc_apart_bound(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
-        // SAFETY: the caller's.
-        let (_, l) = unsafe { self.spaces.local_bound(mutator) };
-        self.spaces.alloc_apart(l, bytes)
-    }
-
-    /// [`Self::alloc_bound`]'s fast path alone, and none for an object over
-    /// 256 B: `None` where the caller goes to [`Self::alloc`], and charges
-    /// what that handed out ([`Self::refilled`]; 5e.4, #1057).
+    /// The first byte of `bytes` new bytes for `mutator`, off its buffer:
+    /// `None` where that has no room, or for an object over 256 B, and the
+    /// caller goes to [`Self::refill_bound`], whose bytes it charges (5e.4,
+    /// #1057). For a carrier its caller knows is bound to this collector,
+    /// without the check that it is: core's `cons`, whose heap binds its own
+    /// carrier when it is made and never unbinds it (5b.5, #1054).
     ///
     /// # Safety
     ///
@@ -364,8 +325,9 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.bump_small(buf, bytes)
     }
 
-    /// [`Self::alloc_apart_bound`]'s fast path alone, as
-    /// [`Self::bump_bound`].
+    /// [`Self::bump_bound`] for an object that mostly dies before the next
+    /// major, in blocks apart from the others' ([`Spaces::alloc_apart`]):
+    /// core's VM closures (5c.4, #1055). Past it, [`Self::refill_apart_bound`].
     ///
     /// # Safety
     ///
@@ -384,6 +346,10 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// # Safety
     ///
     /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Spaces::alloc_slow`] does.
     #[inline]
     pub unsafe fn refill_bound(&self, mutator: &Mutator, bytes: usize) -> (NonNull<u8>, usize) {
         // SAFETY: the caller's.

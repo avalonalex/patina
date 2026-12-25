@@ -866,7 +866,7 @@ impl Heap {
         let region = loan.region.take().expect("a loan holds its collector");
         self.region_lent.set(false);
         // The one this heap's carrier is bound to, which `alloc_pair`'s
-        // unchecked allocation relies on (`MarkRegion::alloc_bound`):
+        // unchecked allocation relies on (`MarkRegion::bump_bound`):
         // `local` panics for any other.
         let _ = region.spaces().local(&self.mutator);
         self.region = Some(region);
