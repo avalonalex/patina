@@ -597,7 +597,10 @@ set; in generational mode `LOG` armed on every granule of a pointerful object; l
 root region, so pause work does not grow with cell history, and a generational major re-derives every `LOG` bit by
 marking. The **catch-up sweep** of blocks whose `swept_epoch` lags (so a stale epoch cannot alias), the NMS sweep and
 **block classification** (empty, recyclable, full; decommit candidates; dead LOS runs) run after the world is
-released, in slices from the poll slow path.
+released, in slices from the poll slow path. Built at 5e.5 ([#1057]; `docs/GC_DESIGN.md` §4.5): a slice reads at most
+1,024 block entries and clears at most 61 blocks' metadata, and a major that starts before the slices are through
+finishes them in its own pause, since the catch-up sweep must come before its flip. Dead LOS runs stay in the pause, whose
+term is the runs of the heap, live and dead.
 
 ### 9.2 Minor collection (sticky marks; generational heaps only)
 
@@ -795,8 +798,8 @@ Both kinds of pause have a budget of one form: a constant plus terms in work the
 dead objects, committed heap size or the arena high-water mark** (decision 6). Stage 5a's mark microbenchmark
 (records, closures, vectors, deep stacks) measures a, b and c; stage 7b extends it with store-buffer entries to measure
 c_min and d. Its first readings (5a.11, `crates/patina-gc/benches/mark.rs`, 2026-12-11) put b at 0.37–0.73 ms per live
-MiB on dense chains and a at 21 ms per million frames, both over budget, and c under 1 µs. The catch-up sweep, in the
-pause until #1057, adds about 0.01 ms per dead MiB and 0.004 ms per committed MiB; and the same live list spread one
+MiB on dense chains and a at 21 ms per million frames, both over budget, and c under 1 µs. The catch-up sweep, which ran in the
+pause until 5e.5 ([#1057]), added about 0.01 ms per dead MiB and 0.004 ms per committed MiB; and the same live list spread one
 pair per 272 B costs 7.4× per object, a locality term the budget's form does not name. [#1113] has them and the
 decision they need. The budgets are checked on the GBS, `deep-descent`, `deep-unwind` and `large-live` (0.5 and 1 GiB live)
 by per-workload max pause and MMU(10 ms).
@@ -1122,6 +1125,12 @@ in the interpreter tier only.
 
 ### 11.4 The tree-walker: it stays correct and may lag
 
+Its job is to be easy to understand and to reason about, not to be fast: speed work goes to the VM, and later the JIT
+(the owner's ruling of 2026-12-24 on [#1057], which ends the hold of a pull request for a small tree-walker cost). A
+pull request states what it costs the tree-walker; one above +0.5% in instructions on the geomean, or past the stage's
+budget, goes to the owner. Where a faster tree-walker and a plainer one differ, the plainer one wins, and soundness comes
+before either.
+
 Its heaps are `HeapPolicy { generational: false, evacuation: false }` **for good**: whole-heap and non-moving, sharing
 the object model, primitives, allocator and funnel, collecting only at its outermost trampoline safepoint (nested
 trampolines keep `NoGcScope`). Its `Rc<Environment>` frames, `ContValue` chains, `StepResult` fields, `CpsExpr` literals
@@ -1198,7 +1207,7 @@ fast path only while `cell.value == expected`, keeping the tail-shape deoptimiza
 (`Cell<u32>`, owner posts only) and `ticks` (`Cell<i32>`, stress's countdown of polls since 5e.4, and Tick mode's). Relaxed atomic loads and stores are plain
 `ldr`/`str`, so the atomics cost nothing and a signal handler writing them is sound. **Event bits:** `GC_MINOR`,
 `GC_MAJOR`, `PREEMPT`, `SIGNAL`, `DEBUGGER`, `TERMINATE`, `HANDSHAKE` (reserved), `FINALIZERS_PENDING`,
-`DECOMMIT_PENDING`, `HEAP_EXHAUSTED`, `STACK_GROW`.
+`DECOMMIT_PENDING`, `HEAP_EXHAUSTED`, `STACK_GROW`, `SWEEP_PENDING` (slices left of §9.1's sweep after the pause, 5e.5).
 
 **Protocol.** Owner posts (allocation slow path, barrier soft limit, finalizers, decommit, stack growth):
 `pending |= bit; reg_limit.store(0, Relaxed)`. Remote posts (signal handlers, timers, profilers; later, other

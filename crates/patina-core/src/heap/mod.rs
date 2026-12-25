@@ -873,6 +873,15 @@ impl Heap {
         self.region = Some(region);
     }
 
+    /// One slice of the last collection's sweep of the blocks, and its post
+    /// taken once there is no more ([`GcController::sweep_slice`]).
+    pub(crate) fn sweep_slice(&self) {
+        let region = self.region.as_ref();
+        if !region.is_some_and(|region| region.sweep_slice()) {
+            self.mutator.swept();
+        }
+    }
+
     /// The heap's reservation of address space, in bytes of the address
     /// space (5a.2, #1053), from which the pairs are allocated since 5b.5
     /// (#1054). For the teardown test, the
@@ -1376,6 +1385,14 @@ impl Heap {
     /// test reads; no measure of time.
     pub fn gc_last_ephemeron_checks(&self) -> u64 {
         self.gc_last_ephemeron_checks
+    }
+
+    /// How many block entries the last collection had still to read of the
+    /// sweep of the collection before it, in its pause: 0 where the polls
+    /// between the two had finished it (5e.5, #1057), and otherwise up to
+    /// two for each block the heap has claimed (#616).
+    pub fn gc_last_blocks_left(&self) -> u32 {
+        (self.region.as_ref()).map_or(0, |region| region.last_mark().blocks_left)
     }
 
     /// The objects the most recent collection found live, of every kind:

@@ -864,6 +864,38 @@ fn metadata_bytes_counts_the_blocks_the_pairs_claimed() {
 }
 
 #[test]
+fn the_polls_finish_a_collection_s_sweep_before_the_next() {
+    // A collection leaves the sweep of its blocks to the polls after it
+    // (5e.5, #1057): the 400,000 dropped pairs fill 196 blocks, whose
+    // metadata takes four slices, and the loop between the collections
+    // polls a thousand times. So the second one reads no block entry of the
+    // first's sweep in its pause, which grew with a dropped peak (#616), and
+    // the poll word is back at the stack limit, or the loop's every call
+    // would take the slow path.
+    use patina_interpreter::Backend;
+    let interp = vm_interpreter_gc_off();
+    let answer = interp
+        .eval_program_owned(
+            "(import (scheme base) (patina debug))
+             (define (spin n) (if (= n 0) 'done (spin (- n 1))))
+             (define peak (make-list 400000 0))
+             (set! peak #f)
+             (gc)
+             (spin 1000)
+             (gc)
+             (spin 1000)",
+        )
+        .map(|v| interp.display_tagged(&v));
+    assert_eq!(answer.expect("the program"), "done");
+    let heap = interp.backend().heap().borrow();
+    assert_eq!(heap.gc_last_blocks_left(), 0);
+    assert!(
+        !heap.mutator().sweep_posted(),
+        "a slice left after 1,000 polls"
+    );
+}
+
+#[test]
 fn a_collection_a_recursion_s_ascent_posts_waits_no_longer_than_the_bound() {
     // A return is no poll site, so while a deep recursion returns nothing
     // polls, and what it allocates on the way, here a vector of 8 KB at each

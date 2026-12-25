@@ -104,6 +104,9 @@ pub mod event {
     pub const HEAP_EXHAUSTED: u32 = 1 << 9;
     /// A register stack to grow (§11.1).
     pub const STACK_GROW: u32 = 1 << 10;
+    /// Slices left of the last major's sweep, after its pause (§9.1; 5e.5,
+    /// #1057).
+    pub const SWEEP_PENDING: u32 = 1 << 11;
 
     /// Either collection.
     pub const GC: u32 = GC_MINOR | GC_MAJOR;
@@ -514,6 +517,21 @@ impl Mutator {
     #[inline]
     pub fn collected_restoring(&self, limit: usize) {
         self.pending.set(self.pending.get() & !event::GC);
+        self.set_limit(limit);
+    }
+
+    /// Whether the last major's sweep has slices left.
+    #[inline]
+    pub fn sweep_posted(&self) -> bool {
+        self.pending.get() & event::SWEEP_PENDING != 0
+    }
+
+    /// The last slice of a major's sweep ran: take its post, and restore the
+    /// poll word as [`Mutator::collected_restoring`] does.
+    #[doc(hidden)]
+    #[inline]
+    pub fn swept_restoring(&self, limit: usize) {
+        self.pending.set(self.pending.get() & !event::SWEEP_PENDING);
         self.set_limit(limit);
     }
 

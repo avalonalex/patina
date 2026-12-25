@@ -20,7 +20,8 @@
 //!
 //! **A major's order** is §9.9's, steps 1 to 11 with step 4 removed
 //! ([`STEPS`]), after the steps before marking (§9.1): retire every buffer,
-//! run the catch-up sweep and flip ([`Spaces::begin_major`]), drop the
+//! finish what is left of the last major's sweep and flip
+//! ([`Spaces::begin_major`]), drop the
 //! logs (none before stage 7), then trace the roots, each provider once,
 //! lent ones first ([`Roots::for_each`]). Check and test builds record the
 //! steps as they run, so a test holds the order to §9.9's, the hook 5a.8's
@@ -85,13 +86,14 @@ pub enum EpilogueStep {
     Finalization = 7,
     /// 8. Code release: the embedder's ([`EmbedderSteps::release_code`]).
     CodeRelease = 8,
-    /// 9. The post-pause work, run in the pause until #1057: block
-    ///    classification ([`Spaces::classify_rest`]); the catch-up sweep ran
-    ///    before the flip. Check builds put what the major freed in
-    ///    quarantine before the classification ([`Spaces::quarantine`]),
-    ///    and after it poison every free granule ([`Spaces::poison_free`])
-    ///    and, where the heap asked, protect the runs whose blocks are all
-    ///    free ([`Spaces::protect_free_runs`]) (5b.1, #1054).
+    /// 9. Queue the post-pause work: the block classification and the
+    ///    catch-up sweep, which the flip queued, and the embedder runs in
+    ///    slices once the world is released ([`MarkRegion::sweep_slice`];
+    ///    5e.5, #1057). What stays in the pause is the large objects' sweep,
+    ///    whose cost is the runs', and in check builds the quarantine of
+    ///    what the major freed ([`Spaces::quarantine`]) and the poisoning of
+    ///    every free granule ([`Spaces::poison_free`]) (5b.1, #1054), which
+    ///    must see the heap before the program allocates.
     PostPause = 9,
     /// 10. Statistics: [`MarkStats`], L being the marked bytes.
     Statistics = 10,
@@ -160,8 +162,7 @@ pub trait EmbedderSteps<M: ObjectModel> {
 
 impl<M: ObjectModel> EmbedderSteps<M> for () {}
 
-/// What the marker counted in the last major, with the blocks as the
-/// pause's classification left them. Beside [`GcStats`], which counts the
+/// What the marker counted in the last major. Beside [`GcStats`], which counts the
 /// objects by the groups the arenas had until 5e.3 (#1057).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MarkStats {
@@ -169,13 +170,9 @@ pub struct MarkStats {
     pub counts: MarkCounts,
     /// L (§9.9 step 10): the marked bytes, the marked granules × 16.
     pub marked_bytes: u64,
-    /// The committed blocks no space holds, classified empty or never
-    /// claimed.
-    pub free_blocks: u32,
-    /// The blocks classified recyclable.
-    pub recyclable_blocks: u32,
-    /// The blocks classified full, or retired full.
-    pub full_blocks: u32,
+    /// The block entries the major read as it started, to finish the last
+    /// one's sweep: 0 where the slices since had ([`MarkRegion::sweep_slice`]).
+    pub blocks_left: u32,
     /// The large-object space after its sweep (5d.1, #1056).
     pub large: LargeCounts,
     /// What that sweep freed.
@@ -214,6 +211,17 @@ impl MarkStats {
             && self.hosts_refused == 0
             && self.embedder_refused == 0
     }
+}
+
+/// The committed blocks by class ([`MarkRegion::blocks`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockCounts {
+    /// Those no space holds: classified empty, or given back.
+    pub free: u32,
+    /// Those classified recyclable.
+    pub recyclable: u32,
+    /// Those classified full, or retired full.
+    pub full: u32,
 }
 
 /// The production collector's type over model `M` (the module comment says
@@ -525,9 +533,9 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// The cumulative statistics: [`GcStats::collections`] and
     /// [`GcStats::complete`], and the phases of the last major: `roots` the
     /// providers' tracing, `mark` the drain and step 2's fixpoint, `weak`
-    /// step 3, `sweep` the catch-up sweep before the flip and step 9's classification;
-    /// `after` is zero, the post-pause work running in the pause until
-    /// #1057. The pause's total also counts the retires, the flip and the
+    /// step 3, `sweep` what was left of the last major's sweep, before the
+    /// flip, and step 9; `after` is zero, since the slices after the pause
+    /// ([`Self::sweep_slice`]) are the embedder's to time. The pause's total also counts the retires, the flip and the
     /// other steps.
     pub fn stats(&self) -> GcStats {
         self.stats
@@ -536,6 +544,33 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// What the last major marked.
     pub fn last_mark(&self) -> MarkStats {
         self.last_mark
+    }
+
+    /// One slice of the last major's sweep, after its pause (5e.5, #1057):
+    /// blocks classified, then caught up ([`Spaces::sweep_slice`]). Answers
+    /// whether there is more. The embedder runs one at each poll until it
+    /// answers false; what it leaves, the next major does in its pause.
+    pub fn sweep_slice(&self) -> bool {
+        self.spaces.sweep_slice()
+    }
+
+    /// The committed blocks by class, the last major's sweep finished first:
+    /// for the tests, and for a reading a host asks for. It reads every
+    /// block's entry.
+    pub fn blocks(&self) -> BlockCounts {
+        self.spaces.finish_sweep();
+        let regions = self.spaces.regions();
+        let mut counts = BlockCounts::default();
+        for b in 0..self.spaces.pool().committed_blocks() {
+            let entry = regions.entry(BlockIndex::new(b));
+            match (entry.space(), entry.state()) {
+                (space_id::NONE, _) => counts.free += 1,
+                (_, block_state::RECYCLABLE) => counts.recyclable += 1,
+                (_, block_state::FULL) => counts.full += 1,
+                _ => {}
+            }
+        }
+        counts
     }
 
     /// What the last major marked of `kind` (5c.4, #1055), objects and
@@ -639,14 +674,18 @@ impl<M: ObjectModel> MarkRegion<M> {
         #[cfg(any(test, debug_assertions, feature = "gc-check"))]
         self.steps_run.clear();
         let start = Instant::now();
-        // §9.1: retire, catch up, flip; no logs to drop before stage 7.
-        self.spaces.begin_major(buffers);
+        // §9.1: retire, finish the last sweep, flip; no logs to drop before
+        // stage 7.
+        let blocks_left = self.spaces.begin_major(buffers);
         let flipped = Instant::now();
         let spaces = &self.spaces;
         let mut marker = Marker::<M>::lent(spaces, walks, None, heap);
         roots.for_each(|provider| provider.trace_roots(RootPass::Major, &mut marker));
         let traced = Instant::now();
-        let mut stats = MarkStats::default();
+        let mut stats = MarkStats {
+            blocks_left,
+            ..MarkStats::default()
+        };
         // Each step's time, booked to its phase after the loop.
         let mut took = [Duration::ZERO; STEPS.len()];
         for (k, step) in STEPS.into_iter().enumerate() {
@@ -693,37 +732,22 @@ impl<M: ObjectModel> MarkRegion<M> {
                     .release_code(&mut |word| judged(&marker, word, &mut stats.embedder_refused)),
                 EpilogueStep::PostPause => {
                     // Check builds hold what this major freed out of reuse
-                    // for two collections, before classification counts
-                    // free granules (5b.1, #1054; §16).
+                    // for two collections, before the classification after
+                    // the pause counts free granules (5b.1, #1054; §16).
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
                     spaces.quarantine();
-                    spaces.classify_rest();
                     stats.large_swept = spaces.sweep_large();
                     // Check builds poison every free granule, now that the
                     // marking has stamped what lives and no buffer is
                     // bound (5b.1, #1054; §16).
                     #[cfg(any(debug_assertions, feature = "gc-check"))]
-                    {
-                        spaces.poison_free();
-                        // Last, so the sweep has poisoned what it protects.
-                        spaces.protect_free_runs();
-                    }
+                    spaces.poison_free();
                 }
                 EpilogueStep::Statistics => {
                     stats.counts = marker.counts();
                     self.last_kinds.copy_from_slice(marker.kind_counts());
                     stats.marked_bytes = stats.counts.marked_granules * GRANULE as u64;
                     stats.large = spaces.large();
-                    let regions = spaces.regions();
-                    for b in 0..spaces.pool().committed_blocks() {
-                        let entry = regions.entry(BlockIndex::new(b));
-                        match (entry.space(), entry.state()) {
-                            (space_id::NONE, _) => stats.free_blocks += 1,
-                            (_, block_state::RECYCLABLE) => stats.recyclable_blocks += 1,
-                            (_, block_state::FULL) => stats.full_blocks += 1,
-                            _ => {}
-                        }
-                    }
                 }
                 EpilogueStep::Release => {}
             }
@@ -746,9 +770,9 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.stats.last_pause_micros = (end - start).as_micros();
         // The fixpoint is marking: it drains what the trace left, and traces
         // the host payloads, a tree-walker program's closures among them
-        // (5c.5, #1055), so its time is `mark`'s. The catch-up sweep before
-        // the flip and the classification in the pause are sweep work; the
-        // rest of the epilogue only the total's.
+        // (5c.5, #1055), so its time is `mark`'s. What the last major's
+        // slices left, before the flip, and step 9 are sweep work; the rest
+        // of the epilogue only the total's.
         self.stats.last_phases = PhaseTimes {
             roots: traced - flipped,
             mark: time_of(EpilogueStep::Trace) + time_of(EpilogueStep::Fixpoint),
@@ -1412,16 +1436,16 @@ mod tests {
         let committed = heap.committed();
         for major in 1..=3 {
             heap.major(&[]);
-            let mark = heap.gc.last_mark();
+            let blocks = heap.gc.blocks();
             let expected = if major < 3 {
                 (committed, 0, 0)
             } else {
                 (0, 0, committed)
             };
             assert_eq!(
-                (mark.full_blocks, mark.recyclable_blocks, mark.free_blocks),
+                (blocks.full, blocks.recyclable, blocks.free),
                 expected,
-                "major {major}: {mark:?}"
+                "major {major}"
             );
         }
     }
@@ -1554,11 +1578,12 @@ mod tests {
         }
         heap.major(&[]);
         heap.past_quarantine(&[]);
+        heap.gc.spaces().finish_sweep();
         (heap, first)
     }
 
     /// 5b.1's `PROT_NONE` (#1054): a run whose blocks are all free is
-    /// protected at the end of the pause, each block flagged, and the take
+    /// protected at the end of a major's sweep, each block flagged, and the take
     /// of one of its blocks lifts the protection of the run, and only of
     /// that run, before the block is written.
     #[test]
@@ -1576,7 +1601,7 @@ mod tests {
             let protected =
                 |b: u32| regions.entry(BlockIndex::new(b)).flags() & block_flags::PROTECTED != 0;
             assert!((0..2 * RUN_BLOCKS).all(protected), "both runs protected");
-            assert_eq!(heap.gc.last_mark().free_blocks, heap.committed());
+            assert_eq!(heap.gc.blocks().free, heap.committed());
             // The free list is FIFO, so the next block is the first run's.
             let fresh = heap.pair(fixnum(7), fixnum(8));
             assert_eq!(addr(fresh), addr(first), "the first run's first granule");
@@ -1770,11 +1795,11 @@ mod tests {
         heap.major(&survivors);
         heap.past_quarantine(&survivors);
         // A third of each block lives: every block is recyclable.
-        let mark = heap.gc.last_mark();
+        let blocks = heap.gc.blocks();
         assert_eq!(
-            (mark.full_blocks, mark.recyclable_blocks, mark.free_blocks),
+            (blocks.full, blocks.recyclable, blocks.free),
             (0, committed, 0),
-            "{mark:?}"
+            "{blocks:?}"
         );
         let dead: std::collections::HashSet<usize> = objects
             .iter()
@@ -1884,12 +1909,11 @@ mod tests {
         assert_eq!(heap.get(root, 0), fixnum(0));
     }
 
-    /// The pause classifies every block (step 9, until #1057): a block of
-    /// garbage is free once the major returns (in a check build, once the
-    /// quarantine has passed), and the statistics count the blocks by
-    /// class.
+    /// The sweep after the pause classifies every block: a block of garbage
+    /// is free once it is through (in a check build, once the quarantine has
+    /// passed), and the blocks are counted by class.
     #[test]
-    fn a_major_classifies_every_block_in_its_pause() {
+    fn the_sweep_after_a_major_classifies_every_block() {
         let mut heap = Heap::new();
         let per_block = GRANULES_PER_BLOCK;
         let blocks = if cfg!(miri) { 2 } else { 8 };
@@ -1900,12 +1924,12 @@ mod tests {
         let kept = &objects[..per_block];
         heap.major(kept);
         heap.past_quarantine(kept);
-        let mark = heap.gc.last_mark();
+        let counts = heap.gc.blocks();
         let committed = heap.committed();
         assert_eq!(
-            (mark.full_blocks, mark.recyclable_blocks, mark.free_blocks),
+            (counts.full, counts.recyclable, counts.free),
             (1, 0, committed - 1),
-            "{mark:?}"
+            "{counts:?}"
         );
         // Allocating as much again takes the freed blocks, not new ones.
         for k in 0..per_block * blocks {
@@ -1916,6 +1940,31 @@ mod tests {
             "{} from {committed}",
             heap.committed()
         );
+    }
+
+    /// A major whose predecessor's sweep the slices finished reads no block
+    /// entry before it marks, however many blocks a peak left (#616); one
+    /// that comes before them reads each in both walks, and says so.
+    #[test]
+    fn a_major_after_the_slices_reads_no_block_as_it_starts() {
+        let mut heap = Heap::new();
+        let blocks = if cfg!(miri) { 2 } else { 8 };
+        for k in 0..GRANULES_PER_BLOCK * blocks {
+            heap.pair(fixnum(k as u64), fixnum(0));
+        }
+        let kept = heap.pair(fixnum(1), fixnum(2));
+        heap.major(&[kept]);
+        assert_eq!(heap.gc.last_mark().blocks_left, 0, "the first has none");
+        while heap.gc.sweep_slice() {}
+        heap.major(&[kept]);
+        assert_eq!(heap.gc.last_mark().blocks_left, 0, "swept since the last");
+        heap.major(&[kept]);
+        assert_eq!(
+            heap.gc.last_mark().blocks_left,
+            2 * heap.committed(),
+            "at once after another"
+        );
+        assert_eq!(heap.get(kept, 1), fixnum(2));
     }
 
     #[test]
@@ -2603,7 +2652,7 @@ mod tests {
         assert_eq!(mark.large.objects, 0);
         let returned = committed - 1024;
         assert_eq!(mark.large_swept.returned_blocks, returned);
-        assert_eq!(mark.free_blocks, returned);
+        assert_eq!(heap.gc.blocks().free, returned);
         // The small-object space takes them, and then the large-object
         // space the rest, as contiguous blocks.
         for k in 0..2 * GRANULES_PER_BLOCK as u64 {

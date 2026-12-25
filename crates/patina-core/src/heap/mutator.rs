@@ -256,6 +256,18 @@ impl Carrier {
         self.mutator.collected_restoring(self.stack_limit.get());
     }
 
+    /// A major is over, and its sweep the polls' from here (5e.5, #1057;
+    /// `GcController::sweep_slice`).
+    pub fn post_sweep(&self) {
+        self.mutator.post(event::SWEEP_PENDING);
+    }
+
+    /// The last major's sweep is through: take its post, and put the poll
+    /// word back to the stack limit unless something else is still posted.
+    pub(crate) fn swept(&self) {
+        self.mutator.swept_restoring(self.stack_limit.get());
+    }
+
     /// Core's handle on the words its `Mutator` keeps for the protocol
     /// below. Private, so the six methods that follow are the only code
     /// that reaches the words.

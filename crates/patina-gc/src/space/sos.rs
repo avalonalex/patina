@@ -38,8 +38,8 @@
 //! count this major (a stale `counted_epoch`) is empty and goes on the free
 //! list, its metadata cleared when it is taken; one with at least 512 of
 //! 2048 granules free is recyclable; the rest are full. Step 4 classifies
-//! lazily, until it finds what it wants; [`Spaces::classify_rest`] drains
-//! the scan for the collector's pause (5a.6, #1052 decision 10). A block
+//! lazily, until it finds what it wants; [`Spaces::sweep_slice`] takes the
+//! scan on a slice at a time, after the pause (5e.5, #1057). A block
 //! taken this cycle, which the overflow allocator can take off the free
 //! list before the scan reaches it, is skipped, so a block in use is never
 //! classified (H.2's "the slices skip blocks stamped this cycle").
@@ -57,10 +57,22 @@
 //! three flips later, unless a sweep has cleared it since. Only a sweep to a
 //! block's end stamps it, and classification sweeps nothing: a block left
 //! full, recyclable and never taken, or retired partly swept keeps the start
-//! bytes of objects that have died since. So before each flip,
-//! [`Spaces::begin_major`] clears the earlier epochs' start bytes of every
-//! small-object block not swept to its end in this major or the one before
-//! (decision 9 of 5a.6's plan on #1053), and stamps it with this major.
+//! bytes of objects that have died since. So before each flip the earlier
+//! epochs' start bytes of every small-object block not swept to its end in
+//! this major or the one before are cleared (decision 9 of 5a.6's plan on
+//! #1053), and the block stamped with this major.
+//!
+//! **After the pause** (5e.5, #1057; `PRD/GC_PRD.md` §9.1). Both walks go
+//! over every block the heap has claimed, live or not, so in the pause they
+//! kept a dropped peak's cost in every later one (#616). They run in slices
+//! once the program has resumed ([`Spaces::sweep_slice`]), the
+//! classification first, then the catch-up sweep, whose stamp the
+//! classification would take for an allocation's. An allocation goes on with
+//! the classification itself where it wants a block, and a major that comes
+//! before the slices are through finishes both as it starts
+//! ([`Spaces::begin_major`]), since the flip must find no epoch it is about
+//! to use again. Until its block is caught up, a dead object keeps a `STATE`
+//! no reader takes for live: they all compare with the current epoch.
 //!
 //! **The non-moving and immortal spaces** (5c.1, #1055; §7). An object
 //! allocated old ([`Spaces::alloc_old`]) goes to the non-moving space,
@@ -189,6 +201,14 @@ pub(crate) fn next_hole(
     }
     (None, n as u16)
 }
+
+/// What one slice of the work after the pause may do ([`Spaces::sweep_slice`]),
+/// in blocks read: 32 MiB of heap, whose entries are 16 KiB.
+const SLICE: u32 = 1024;
+
+/// What clearing one block's 2 KiB of metadata counts for in a slice, beside
+/// the 1 of reading its entry: a slice clears at most 61 blocks.
+const CLEAR: u32 = 16;
 
 /// The catch-up sweep's clear of one block's metadata: every byte whose
 /// `STATE` is an epoch other than `live` (1 to 3) gets `STATE_FREE`, its
@@ -536,6 +556,8 @@ pub struct Spaces {
     /// carrier's record names, so a carrier bound to another heap is
     /// refused.
     id: u64,
+    /// The next block the catch-up sweep reads this cycle.
+    caught_up: U32,
     /// The carriers bound and not yet unbound.
     bound: Usize,
     /// Whether each major ends by protecting the runs whose blocks are all
@@ -570,6 +592,7 @@ impl Spaces {
             epoch: Epoch::FIRST,
             major: 0,
             id: NEXT_SPACES_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            caught_up: U32::default(),
             bound: Usize::default(),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             protect_free: Bool::default(),
@@ -712,26 +735,72 @@ impl Spaces {
 
     /// Start a major (§9.1), in the order its steps need: every mutator's
     /// buffers retired ([`Self::retire`]), since a buffer still live would
-    /// allocate into a block the scan may classify; then the catch-up sweep
-    /// ([`Self::catch_up_sweep`]), which reads the epoch before the flip;
-    /// then the flip ([`Self::flip`]).
-    pub fn begin_major(&mut self, buffers: &[(&BumpBuffer, &LocalAllocator)]) {
+    /// allocate into a block the scan may classify; then what the slices
+    /// since the last major left of its sweep ([`Self::sweep_slice`]), which
+    /// reads the epoch before the flip; then the flip ([`Self::flip`]).
+    ///
+    /// The last major marked everything live: that sweep frees what it did
+    /// not mark. A marking given up half way, as a panic gives one up,
+    /// leaves a heap that no other major may run on (core drops it).
+    ///
+    /// Answers the block entries that sweep still had to read: 0 where the
+    /// slices were through, and then nothing here grows with the heap.
+    pub fn begin_major(&mut self, buffers: &[(&BumpBuffer, &LocalAllocator)]) -> u32 {
         for &(buf, l) in buffers {
             self.retire(buf, l);
         }
-        self.catch_up_sweep();
+        let left = self.finish_sweep();
         self.flip();
+        left
+    }
+
+    /// One slice of the last major's sweep, after its pause (5e.5, #1057):
+    /// blocks classified, then blocks caught up, [`SLICE`]'s worth of either.
+    /// Answers whether there is more. Called between two allocations, any
+    /// number of times: it moves nothing and frees nothing a program can
+    /// reach, so any poll may run it, beneath a `NoGcScope` too.
+    pub fn sweep_slice(&self) -> bool {
+        self.sweep_some(SLICE)
+    }
+
+    /// [`Self::sweep_slice`], of `left` block entries' worth.
+    fn sweep_some(&self, mut left: u32) -> bool {
+        while left != 0 {
+            let Some(block) = self.pool.next_unclassified() else {
+                break;
+            };
+            self.file(block, self.classify(block));
+            left -= 1;
+        }
+        // With work left, the classification is through.
+        self.catch_up(&mut left);
+        let more = left == 0;
+        // Last, so that every block is on its list.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        if !more {
+            self.protect_free_runs();
+        }
+        more
+    }
+
+    /// Every slice left of the last major's sweep, for a major that starts
+    /// and for the tests. Answers the block entries it read, one in each
+    /// walk.
+    pub fn finish_sweep(&self) -> u32 {
+        let left = self.pool.unclassified() + self.pool.cycle_blocks() - self.caught_up.get();
+        while self.sweep_slice() {}
+        left
     }
 
     /// The next mark epoch, the major count up one, and the pool's cycle
     /// restarted, so every block claimed so far is classified again. A
     /// collector calls [`Self::begin_major`], which runs it after the
-    /// retires and the catch-up sweep that must come first; the tests call
-    /// it alone.
+    /// retires and the sweep that must come first; the tests call it alone.
     pub(crate) fn flip(&mut self) {
         self.epoch = self.epoch.next();
         self.major = self.major.wrapping_add(1);
         self.pool.begin_cycle();
+        self.caught_up.set(0);
     }
 
     /// Retire a mutator's buffers (§9.1): `buf`, the apart lane's, the old
@@ -804,9 +873,14 @@ impl Spaces {
     /// Clear the start bytes of earlier epochs in every small-object block
     /// that no sweep has taken to its end in this major or the one before,
     /// and stamp it swept in this major (decision 9 of 5a.6's plan on
-    /// #1053). Run before the flip, at the epoch the last major marked: a
-    /// start byte of either other epoch is an object that has died since,
-    /// and one of them is the epoch the flip brings.
+    /// #1053), while `left` lasts, from where the last call stopped. Run
+    /// between two flips, at the epoch the last major marked: a start byte
+    /// of either other epoch is an object that has died since, and one of
+    /// them is the epoch the next flip brings.
+    ///
+    /// A block allocation is sweeping is cleared as any other: a hole before
+    /// its cursor holds no epoch, and one after it stays a hole, whose bytes
+    /// the lazy sweep has yet to zero.
     ///
     /// It clears only `STATE`, and only where it holds an epoch, so an
     /// object allocated since the last major, whose start byte's `STATE` is
@@ -814,28 +888,34 @@ impl Spaces {
     /// object's bytes, its `END` among them, wait for the lazy sweep, which
     /// zeroes a hole before anything is allocated in it. The stamp is the
     /// one a sweep to the end would have left, so classification after the
-    /// flip files the block: its `swept_epoch` is not the new major's.
-    pub(crate) fn catch_up_sweep(&self) {
+    /// flip files the block: its `swept_epoch` is not the new major's. It is
+    /// this major's, which this cycle's classification takes for a block
+    /// allocated into, so it must have passed the block already.
+    fn catch_up(&self, left: &mut u32) {
         let regions = self.regions();
         let live = self.epoch.get();
-        for k in 0..self.pool.committed_blocks() {
-            let block = BlockIndex::new(k);
+        // One claimed since the flip was stamped as it was taken.
+        let end = self.pool.cycle_blocks();
+        while *left != 0 && self.caught_up.get() < end {
+            let block = BlockIndex::new(self.caught_up.get());
+            self.caught_up.set(block.get() + 1);
+            *left -= 1;
             let entry = regions.entry(block);
             if !space_id::is_swept(entry.space())
                 || self.major.wrapping_sub(entry.swept_epoch()) < 2
             {
                 continue;
             }
-            debug_assert!(
-                !matches!(
-                    entry.state(),
-                    block_state::SOS_ACTIVE | block_state::NMS_ACTIVE
-                ),
-                "block {k} in use at the catch-up sweep: a buffer not retired"
-            );
             clear_stale_states(regions.block_meta(block), live);
             entry.set_swept_epoch(self.major);
+            *left = left.saturating_sub(CLEAR);
         }
+    }
+
+    /// The whole catch-up sweep, without the classification before it.
+    #[cfg(test)]
+    fn catch_up_sweep(&self) {
+        self.catch_up(&mut u32::MAX.clone());
     }
 
     /// The poisoning sweep (`PRD/GC_PRD.md` §16, "Poison under lazy
@@ -844,7 +924,7 @@ impl Spaces {
     /// reference reads poison, which the marker and the verifier refuse,
     /// where the lazy sweep would have left a dead object's words readable
     /// until its hole is reused. Run at the end of a major's pause, in check
-    /// builds, after classification.
+    /// builds, before anything is allocated.
     ///
     /// It reads liveness by the lazy sweep's rule ([`next_hole`]): a
     /// granule whose `STATE` is the epoch starts a live object, which runs
@@ -1013,8 +1093,8 @@ impl Spaces {
         done
     }
 
-    /// Whether each major ends by protecting every run whose blocks are
-    /// all free ([`Self::protect_free_runs`]). A heap whose memory cannot
+    /// Whether each major's sweep ends by protecting every run whose blocks
+    /// are all free ([`Self::protect_free_runs`]). A heap whose memory cannot
     /// protect ([`crate::vm::VecBacked`]) must leave it off: the first run
     /// to protect would panic. Off unless set.
     #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -1026,8 +1106,9 @@ impl Spaces {
     /// counted from the first, whose blocks are all free and that is not
     /// protected already, and flag its blocks [`block_flags::PROTECTED`]
     /// (`PRD/GC_PRD.md` §16; 5b.1, #1054): a stale reference into one then
-    /// faults where it is read, at once. Run last in the pause, after the
-    /// poisoning sweep, which skips a protected run, where
+    /// faults where it is read, at once. Run at the end of a major's sweep
+    /// ([`Self::sweep_slice`]), once every block is on its list, and so
+    /// after the pause's poisoning sweep, which skips a protected run, where
     /// [`Self::set_protect_free_runs`] asked for it; the take of any block
     /// of a run lifts the protection of all ([`Self::take_empty`]). Only
     /// data is protected: the metadata and the entries stay readable.
@@ -1052,9 +1133,9 @@ impl Spaces {
                 continue;
             }
             // SAFETY: every block of the run is free, so no object is in
-            // its data and no reference into it is live: the pause holds
-            // none, the buffers were retired, and an allocation takes a
-            // block only through `take_empty`, which lifts the protection
+            // its data, no buffer bumps into it, whose block has its space,
+            // and no reference into it is live; an allocation takes a
+            // block only through `clear_taken`, which lifts the protection
             // first. Nothing else reads a free block's data but the
             // poisoning sweep, which skips the flag set below.
             let status = unsafe { regions.reservation().protect(regions.run_range(run), false) };
@@ -1087,9 +1168,7 @@ impl Spaces {
         }
     }
 
-    /// Classify every block the cycle's scan has not reached (decision D6):
-    /// the collector's classification in its pause, through stage 5d
-    /// (#1052 decision 10).
+    /// Classify every block the cycle's scan has not reached (decision D6).
     pub fn classify_rest(&self) {
         while let Some(block) = self.pool.next_unclassified() {
             self.file(block, self.classify(block));
@@ -1629,7 +1708,14 @@ impl Spaces {
     /// metadata cleared: free ones, or fresh ones past the frontier
     /// ([`BlockPool::take_run`]; 5d.1, #1056). Where the pool has neither,
     /// the process stops, as [`Self::take_fresh`] does.
+    ///
+    /// The last major's classification is finished first where the free
+    /// blocks found so far hold no such run: the heap does not grow while it
+    /// may have the room (5e.5, #1057).
     pub(super) fn take_blocks(&self, blocks: u32, space: u8, state: u8) -> BlockIndex {
+        if self.pool.unclassified() != 0 && !self.pool.has_free_run(blocks) {
+            self.classify_rest();
+        }
         let Some((first, fresh)) = self.pool.take_run(blocks) else {
             self.regions().exhausted_by(blocks as usize)
         };
@@ -1832,6 +1918,7 @@ mod tests {
     use crate::test_model::{Str, TABLE, Vector, init_headered, init_pair};
     use crate::vm::VecBacked;
     use crate::word::Word;
+    use std::collections::HashSet;
 
     /// Spaces over a 2 MiB allocation, the size the tests keep to, since an
     /// allocation is not lazy and Miri walks it.
@@ -2500,6 +2587,75 @@ mod tests {
         assert_eq!(offset(&spaces, p), 0);
     }
 
+    /// The sweep in slices, with allocation between them (5e.5, #1057): one
+    /// block entry a slice, and after each a pair allocated, whose identity
+    /// hash is taken. The pairs that died at major 2 never read as live
+    /// again, whichever of the slices, the allocations and the next major
+    /// swept their block; every pair allocated keeps its bits and its place
+    /// to itself; and the major after finds nothing left where the slices
+    /// were through.
+    #[test]
+    fn slices_and_allocations_between_them_sweep_each_block_once() {
+        for through in [false, true] {
+            let (mut spaces, pairs, buf, l) = a_block_dead_since_major_1();
+            let mut kept: Vec<NonNull<u8>> = pairs[600..].to_vec();
+            let mut taken: HashSet<NonNull<u8>> = kept.iter().copied().collect();
+            for major in 2..=8u8 {
+                let left = spaces.begin_major(&[(&buf, &l)]);
+                assert_eq!(spaces.major(), major);
+                assert_eq!(left == 0, through && major > 2, "major {major}: {left}");
+                for &p in &kept {
+                    assert!(spaces.mark_object(at(p), 1).is_some(), "major {major}");
+                }
+                let entry = |k| spaces.regions().entry(BlockIndex::new(k));
+                let live: usize = (0..spaces.pool().committed_blocks())
+                    .filter(|&k| entry(k).counted_epoch() == major)
+                    .map(|k| entry(k).live_granules() as usize)
+                    .sum();
+                assert_eq!(live, kept.len(), "major {major}");
+                // Two walks of at least one block; stopped after one entry
+                // where the slices are to be left unfinished.
+                loop {
+                    let more = spaces.sweep_some(1);
+                    let p = spaces.alloc_small(&buf, &l, 16);
+                    assert!(taken.insert(p), "major {major}: {p:?} allocated over");
+                    assert_eq!(spaces.regions().meta(at(p)).load(), 0);
+                    spaces.regions().meta(at(p)).fetch_or(HASHED);
+                    kept.push(p);
+                    if !more || !through {
+                        break;
+                    }
+                }
+                for &p in &kept[pairs.len() - 600..] {
+                    let bits = spaces.regions().meta(at(p)).load();
+                    assert_ne!(bits & HASHED, 0, "major {major}: {p:?} lost its bits");
+                }
+                let epoch = spaces.epoch().get();
+                for &p in pairs[..600].iter().filter(|p| !taken.contains(p)) {
+                    let state = spaces.regions().meta(at(p)).load() & STATE;
+                    assert_ne!(state, epoch, "a dead pair reads live at {major}");
+                }
+            }
+        }
+    }
+
+    /// A large request between two slices takes a run of blocks the last
+    /// major emptied, which no slice has found yet, before the heap grows
+    /// (5e.5, #1057).
+    #[test]
+    fn a_large_request_classifies_before_the_heap_grows() {
+        let mut spaces = spaces();
+        let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+        for _ in 0..8 * GRANULES_PER_BLOCK {
+            spaces.alloc_small(&buf, &l, 16);
+        }
+        spaces.begin_major(&[(&buf, &l)]);
+        let claimed = spaces.pool().committed_blocks();
+        assert_eq!(spaces.pool().unclassified(), claimed);
+        spaces.alloc_large(&l, 5 * BLOCK);
+        assert_eq!(spaces.pool().committed_blocks(), claimed);
+    }
+
     #[test]
     fn a_block_the_catch_up_sweep_stamps_is_classified_after_the_flip() {
         let (mut spaces, pairs, buf, l) = a_block_dead_since_major_1();
@@ -2524,9 +2680,15 @@ mod tests {
         let mut spaces = spaces();
         let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
         let (buf2, l2) = (BumpBuffer::default(), LocalAllocator::default());
+        let live = spaces.alloc_small(&buf, &l, 16);
+        spaces.begin_major(&[(&buf, &l)]);
+        spaces.mark_object(at(live), 1);
+        // Into the block the major left a pair in, whose sweep is not
+        // through, and into a new one.
         let a = spaces.alloc_small(&buf, &l, 16);
         let b = spaces.alloc_slow(&buf2, &l2, 512);
         let (block_a, block_b) = (block_of(&spaces, a), block_of(&spaces, b));
+        assert_eq!(block_a, block_of(&spaces, live));
         // Block a lags two majors and holds a start byte of the epoch the
         // flip brings.
         spaces

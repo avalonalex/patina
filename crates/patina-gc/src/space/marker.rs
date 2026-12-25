@@ -2272,7 +2272,14 @@ mod tests {
         }
         assert!(!marker.rescan.is_empty());
         drop(marker);
-        let counts = heap.mark(&[holder], Some(1));
+        // The next marking, by hand: a major would first sweep by the marks
+        // of the one abandoned.
+        heap.spaces.flip();
+        let mut marker = Marker::<TestModel>::with_cap(&heap.spaces, &mut walks, 1);
+        marker.pinned(holder);
+        marker.drain();
+        let counts = marker.counts();
+        drop(marker);
         assert!(leaves.iter().all(|&o| heap.marked(o)));
         assert_eq!(counts.marked_objects, 65);
     }

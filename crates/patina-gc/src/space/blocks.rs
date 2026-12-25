@@ -1193,6 +1193,11 @@ impl BlockPool {
         self.regions.entry(BlockIndex(block)).flags() & block_flags::LISTED_FREE != 0
     }
 
+    /// Whether the free blocks hold `blocks` contiguous ones.
+    pub(crate) fn has_free_run(&self, blocks: u32) -> bool {
+        (self.state).with(|state| self.find_free_run(state, blocks).is_some())
+    }
+
     /// The first of the lowest `blocks` contiguous free blocks, under the
     /// lock.
     fn find_free_run(&self, state: &mut PoolState, blocks: u32) -> Option<u32> {
@@ -1270,6 +1275,17 @@ impl BlockPool {
                 BlockIndex(state.scan - 1)
             })
         })
+    }
+
+    /// The blocks claimed before the last flip, which the cycle's scan
+    /// passes.
+    pub fn cycle_blocks(&self) -> u32 {
+        self.state.with(|state| state.scan_end)
+    }
+
+    /// The blocks the cycle's scan has yet to pass.
+    pub fn unclassified(&self) -> u32 {
+        self.state.with(|state| state.scan_end - state.scan)
     }
 
     /// Start a cycle, at a flip: the scan restarts over every block claimed
