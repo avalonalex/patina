@@ -1051,14 +1051,6 @@ impl Heap {
         self.handles.get_environment(handle)
     }
 
-    /// Trace `env`, an environment of this heap that a host holds by its own
-    /// `Rc`, at every collection for as long as anything holds it (#620).
-    /// Tracking one twice tracks it once.
-    pub fn track_environment(&self, env: &Rc<crate::environment::Environment>) {
-        self.assert_own(env);
-        self.handles.track(env);
-    }
-
     /// Panic unless `env` allocates in this heap: tracing another heap's
     /// environment would mark its slots in this one's bits.
     fn assert_own(&self, env: &crate::environment::Environment) {

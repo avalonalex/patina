@@ -1,15 +1,13 @@
 //! A host environment is rooted by its handle, on both backends (#620).
 //!
-//! An environment a host built with `Environment::with_parent`, a frame of
-//! the global environment, was reachable from no root: what was bound in it
+//! An environment a host built as a frame of the global environment
+//! (`Environment::with_parent`, until stage 5e) was reachable from no root: what was bound in it
 //! was freed by the next collection that ran outside it, a use after free in
 //! a debug build and another object in a release one.
 //! `Interpreter::new_environment` answers an `OwnedEnvironment` holding a
 //! host namespace, whose parent is the global namespace (#835), which the
 //! heap's handle table roots, with everything bound in it, until the handle
-//! is dropped. The legacy pipeline has the heap trace the environments its
-//! callers give it, frames built with `with_parent`, for as long as they
-//! hold them.
+//! is dropped.
 //!
 //! The VM evaluated in the global environment whatever environment
 //! `Backend::eval` was given; it now evaluates where the tree-walker does,
@@ -363,8 +361,8 @@ fn a_primitive_redefined_in_a_host_environment_stays_in_it() {
     );
 }
 
-/// What a host namespace means, which is what `Environment::with_parent`'s
-/// frame meant: definitions stay in the host namespace, and every other name
+/// What a host namespace means, which is what a frame of the global
+/// environment meant before it: definitions stay in the host namespace, and every other name
 /// resolves in the global namespace, a global defined after the host
 /// namespace included.
 fn a_child_of_the_global_environment<B: Backend>(interp: Interpreter<B>) {
@@ -505,32 +503,6 @@ fn kept_past_its_interpreter<B: Backend>(interp: Interpreter<B>) {
 fn an_environment_handle_kept_past_its_interpreter_holds_nothing() {
     kept_past_its_interpreter(vm_interpreter());
     kept_past_its_interpreter(tree_walker_interpreter());
-}
-
-/// The legacy pipeline evaluates in an environment its caller holds by its
-/// own `Rc`; the heap traces it for as long as the caller holds it.
-#[test]
-#[allow(deprecated)]
-fn the_legacy_pipeline_keeps_the_environments_it_is_given() {
-    use patina_interpreter::{Pipeline, StandardPipeline};
-    let pipeline = StandardPipeline::new();
-    let global = pipeline.evaluator().global_env.clone();
-    let child = Rc::new(Environment::with_parent(global.clone()));
-    pipeline
-        .eval_program("(define host-local (list 'host (vector 7 8)))", &child)
-        .unwrap();
-    let heap = pipeline.evaluator().heap.clone();
-    let before = heap.borrow().gc_collections();
-    pipeline
-        .eval_program(&format!("{PRELUDE} {CHURN}"), &global)
-        .unwrap();
-    assert!(
-        heap.borrow().gc_collections() > before,
-        "the program did not collect"
-    );
-    let value = pipeline.eval("host-local", &child).unwrap();
-    let display = patina_core::format_tagged(value, &heap.borrow());
-    assert_eq!(display, "(host #(7 8))");
 }
 
 /// A macro the global environment defined, whose expansions reference a
@@ -1523,15 +1495,15 @@ const REFUSED_LIBRARY: &str = "(define-library (host4b refused)
 /// temporaries over the global namespace.
 #[allow(
     deprecated,
-    reason = "builds the raw frames the refusal is for: `with_parent` goes at stage 5e (#831)"
+    reason = "reads the environments the raw frames are built over (#839)"
 )]
 fn three_raw_frames<B: Backend>(
     interp: &Interpreter<B>,
     host: &OwnedEnvironment,
 ) -> [Rc<Environment>; 3] {
     [
-        Rc::new(Environment::with_parent(interp.global_env())),
-        Rc::new(Environment::with_parent(interp.raw_environment(host))),
+        Rc::new(Environment::child_frame(interp.global_env())),
+        Rc::new(Environment::child_frame(interp.raw_environment(host))),
         Rc::new(Environment::for_temporaries(interp.global_env())),
     ]
 }

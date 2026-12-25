@@ -1311,11 +1311,7 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   macro's `definition_env` or `foreign_expansions` also holds, reached
   through its queued payload's `CompiledMacro` and dropped in the drain
   (#1026; the sweep dropped it after the count before). Each still leaves exactly once, at its drop, before the finish
-  settles L. One goes the other way: a namespace a host tracks
-  (`Heap::track_environment`, deprecated, #831) that only a dead
-  specifier holds gives up its charge one collection early, since the
-  tracked list holds a `Weak`, which the count does not see (#992's PR,
-  #1004, R3); the result is still correct.
+  settles L.
   The whole `NamespaceCharge` goes: its bytes, and the namespace with its
   records and cells from the heap's sums. The store of a namespace that
   holds placeholders keeps its own charge until it drops in the drain.
@@ -2102,7 +2098,7 @@ The guard therefore lives on **`ParsedLibrary` itself**: it holds unevaluated
 as long as it exists. The loaders are lent the heap for the call (#707), but
 the guard keeps it: its `NoGcScope` holds a clone of the heap, and of its
 carrier, until `hand_to` gives the body to the load's registry entry, or until
-the value drops, as it does at the end of `into_declarations`. A fourth
+the value drops. A fourth
 loading path is now safe by construction, and the placement is also correct
 for a `ParsedLibrary` held beyond a single loading call, which a call-site
 guard would get wrong. See §11 on why the debug build is the lane that
@@ -2126,8 +2122,8 @@ driver to lend, runs its body forms on nested loops with no driver, and
 stays deferred for good by what reaches it, its body rooted all the same.
 (Handing over on the lent path only would have kept two loops in the
 function; a rooted body is stronger than a deferred one.) A
-`ParsedLibrary` that is never handed over keeps its guard
-(`into_declarations`, deprecated), which no loader uses now. The two VM loaders, the
+`ParsedLibrary` that is never handed over keeps its guard until it drops; no
+loader leaves one so. The two VM loaders, the
 backend's and the machine's, stay near-copies, the machine's taking the
 lent driver where the backend's takes the carrier's. A program's bare
 `import` is processed by the backend itself, from its top level, outside the
@@ -2146,7 +2142,7 @@ expansion runs in (§7; point C of `PRD/GC_PRD.md` §11.3).
 | `LibraryRegistry.loading_stack[*]` | `crates/patina-runtime/src/library_registry.rs` | A library being loaded: the environment it is built in and the body forms it has not yet run, handed over by `ParsedLibrary::hand_to` and traced, pinned, by the same registered `WeakRoots` (#677). Each entry names the thread that started the load (#688), so a cycle is found per thread, and another thread's import of the same library will wait for the load once stage 9 has threads |
 | `ParsedLibrary.body` | `crates/patina-runtime/src/library_loader.rs` | Unevaluated forms between parsing and the hand-over to the load's entry, or for the whole load where nothing hands them over; covered by deferral |
 | `Heap.intern_table` | `heap/symbols.rs` | Not a root since 5c.6: weak, its entries dropped with the symbols a major found dead (§9.2) |
-| `Heap.handles` | `heap/handles.rs` | What hosts keep across evaluations, each rooted until its handle is dropped: an `Owned` handle's value (#605) — what the `eval_*_owned` methods and `Interpreter::lookup` answer, and the last value of a program the interpreter is running — and an `OwnedEnvironment`'s namespace (#620) — a host namespace from `Interpreter::new_environment` (#835), or one `Heap::hold_namespace` held — queued by `walks::env` and walked in the drain with everything bound in it. Also the environments hosts hold by their own `Rc` and lend to the legacy pipeline, kept weakly and traced while anything holds them. Visited in `GcVisitor::new`, so every collection on either backend traces them; visited, not only marked, since a handle's value can be anything. A handle holds its table weakly and keeps nothing alive |
+| `Heap.handles` | `heap/handles.rs` | What hosts keep across evaluations, each rooted until its handle is dropped: an `Owned` handle's value (#605) — what the `eval_*_owned` methods and `Interpreter::lookup` answer, and the last value of a program the interpreter is running — and an `OwnedEnvironment`'s namespace (#620) — a host namespace from `Interpreter::new_environment` (#835), or one `Heap::hold_namespace` held — queued by `walks::env` and walked in the drain with everything bound in it. Visited in `GcVisitor::new`, so every collection on either backend traces them; visited, not only marked, since a handle's value can be anything. A handle holds its table weakly and keeps nothing alive |
 | `HandleTable.parameterize_each` | `heap/handles.rs` | The procedure `%parameterize-swap!` has the machine call for a `parameterize` whose bindings are not all parameter objects (#817): the loop, `%parameterize-each`, which the swap has the machine evaluate on its first use on the heap (`Step::Eval`) and keeps for the heap's life. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, traced by its derive; pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
 | `HandleTable.standard_ports` | `heap/handles.rs` | The parameter objects `current-input-port`, `current-output-port` and `current-error-port` are bound to (#608): made once per heap on `(patina internal io)`'s first build (`Heap::standard_port_parameters`), each holding one port object and its converter, and kept for the heap's life, so a second build binds the same three. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, so its derived trace reaches it when `GcVisitor::new` visits the table; visited, not only marked, since a parameter holds its port and its converter. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown. The port each one holds is also cached, by `Rc`, in the interpreter's `Instance` slots, which the store funnel refreshes at every assignment of one (`write_parameter`) |
 | `HandleTable.ports` | `heap/port_table.rs` | Not a root: the heap's `PortTable` (#785), the `Rc<Port>` each port object names by number, which hold Rust state and no value, so the derived trace skips the field. The table also records each entry's owner word, by which the sweep's pass finds a dead entry by its object's mark bit (#818) and which a check build's read compares by its bits; it must stay untraced, or every port object would live for ever. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason and so that exit's registry of tables can hold it weakly (§4.6, #786); the table teardown starts takes it over, so a heap keeps one for its life. The sweep's pass takes a dead plain port's entry out as the sweep starts, and the drain after the collection a file port's (§4.5, §4.6). A read, on every port operation, does not mark the table borrowed (`HeapTable::with_unguarded`, #818): it clones an `Rc` and reaches nothing. An entry need not hold its port's last `Rc`: the `Instance` holds the standard ports and caches the current ones, and a host may keep one |
@@ -4260,14 +4256,12 @@ and `eval`'s expansion (`expand_for_eval`, `eval_step`), which loads the
 libraries a datum imports while `resumable_step` holds a primitive's state and
 the step's stacks; `Backend::eval_in` and `call_owned` (#839), and the
 deprecated `Backend::eval`, `eval_global`, `eval_with_source_map` and `call`,
-until 5e; `Interpreter::eval_*` and `call` (#710), and the deprecated `Pipeline`
-and `SimpleInterpreter` adapters; and the frame constructors,
-`Environment::with_parent` (deprecated, #831), `child_frame` (its twin for
-the workspace's callers) and `for_temporaries` (#681), since an environment
+until 5e; `Interpreter::eval_*` and `call` (#710), and the historical
+`Pipeline` trait's two; and the frame constructors,
+`Environment::child_frame` and `for_temporaries` (#681), since an environment
 built with one is reachable from no root unless its caller makes it so
 (#620). A host's is a host namespace held by an `OwnedEnvironment`
-(`Interpreter::new_environment`, the replacement `with_parent`'s deprecation
-names), and a host namespace is made only held (`Heap::new_host_namespace`,
+(`Interpreter::new_environment`), and a host namespace is made only held (`Heap::new_host_namespace`,
 the owner's ruling (a) of 2026-11-07 on #835's question 4), so no
 constructor of one is public. Only the frame constructors are
 listed, as #622 scoped it: a namespace from `with_heap`, the one public
@@ -4873,15 +4867,13 @@ Scheme values. IR, bytecode and errors retain a document
 independently of the parsed syntax's lifetime. `SourceLocation` remains `Send + Sync`.
 
 `SourceMap` holds the primary document used by streaming input and parse error
-formatting, and the expansion records of locations that have no document of
-their own. It used to keep a snapshot of parsed node locations as well, keyed by
+formatting. It used to keep a snapshot of parsed node locations as well, keyed by
 raw bits and pruned between top-level forms from a capped buffer of the slots
 sweep freed; the reader also recorded the span of every element of a list or
 vector, immediates included. Nothing outside tests read either, and both went
 with the freed-slot buffer, as did the throwaway `SourceMap` a library body's
-desugarer made for each expansion (#643). `SourceMap::get`, `record`, `len`,
-`iter_locations` and `prune_freed_locations` remain as deprecated no-ops until
-stage 5e of `PRD/GC_PRD.md`. Streaming documents forget old lines under the
+desugarer made for each expansion (#643); what was left of the table's API, as
+no-ops, went at 5e (#1057). Streaming documents forget old lines under the
 existing text budget, preserving the unfinished datum; old compiled locations
 still report their file/line/column but cannot quote text that was deliberately
 discarded.

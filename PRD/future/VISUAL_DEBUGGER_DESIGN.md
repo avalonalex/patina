@@ -336,7 +336,8 @@ What exists today:
   (`patina-frontend/src/desugarer/mod.rs:1140–1186`): `expand_macro_with_scope` produces
   the expanded `TaggedValue`, which is stamped with the **call-site** location
   (`stamp_expansion_source`, `mod.rs:110`), recorded by *name only*
-  (`SourceMap::record_expansion` → `expansion_records`, keyed `(line, col)`), and then
+  (`SourceMap::record_expansion` → `expansion_records`, keyed `(line, col)`, until #794
+  put the chain on the identifiers' locations), and then
   consumed by the recursive `desugar_tagged` call and **dropped**. No expanded tree
   survives to runtime.
 - `MacroTracer` fires on every expansion — but its payload is

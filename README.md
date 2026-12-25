@@ -342,12 +342,13 @@ in it with `eval_str_in(&env, …)` and `eval_program_in(&env, …)`, on either
 backend: what the code defines or imports stays in it.
 [#831](https://github.com/avalonalex/patina/issues/831) deprecated, for
 `new_environment()`, the routes by which a host could build an environment
-nothing roots between calls, or hold any environment of the heap, and they go
-at stage 5e: `Environment::with_parent`, `Heap::hold_environment`, and `Cx`'s
-`hold_environment` and `track_environment`. `Heap::hold_namespace`, the raw
+nothing roots between calls, or hold any environment of the heap.
+`Environment::with_parent` and the two `track_environment`s went at stage 5e
+([#1057](https://github.com/avalonalex/patina/issues/1057)); `Heap`'s and
+`Cx`'s `hold_environment` go there too. `Heap::hold_namespace`, the raw
 holder, takes only a namespace, and `Heap::new_host_namespace` makes the host
-namespace `new_environment()` answers, held. `Environment`'s other
-constructors and `Heap::track_environment` are raw, outside the promise
+namespace `new_environment()` answers, held. `Environment`'s
+constructors are raw, outside the promise
 ([Changing the embedding API](docs/README.md#changing-the-embedding-api)).
 
 **Migration for a host that evaluates in a frame:** the VM now refuses one
@@ -470,7 +471,7 @@ patina-interpreter = { path = "../patina/crates/patina-interpreter", default-fea
 |---|---|
 | `vm` | `VmInterpreter`, `VmBackend`, `VmBackendError` |
 | `tree-walker` | `TreeWalkInterpreter`, `TreeWalker`, `Evaluator` |
-| `legacy-pipeline` | Deprecated `SimpleInterpreter` and `StandardPipeline`, plus the legacy traits/errors; enables `tree-walker` |
+| `legacy-pipeline` | The historical `Pipeline` trait and `PipelineError`, which nothing here implements; enables `tree-walker` |
 | No features | Generic `Interpreter<B>` with a host-supplied backend |
 
 Defaults enable all three for source compatibility. Disabling defaults and
@@ -482,8 +483,13 @@ directory, use the installed executable-relative layout, or set
 `PATINA_LIBRARY_PATH` to Patina's `lib/` before starting the host. The existing
 library lookup and `backend().bootstrap_error()` reporting still apply.
 
-**Migration from the old convenience API:** replace `SimpleInterpreter::new()`
-with an explicit constructor above. Both interpreters provide `lookup()`,
+**Migration from the old convenience API:** `SimpleInterpreter` and
+`StandardPipeline`, deprecated since
+[#601](https://github.com/avalonalex/patina/pull/601), went at stage 5e of the
+collector's redesign ([#1057](https://github.com/avalonalex/patina/issues/1057)):
+replace `SimpleInterpreter::new()` and `StandardPipeline::new()` with
+`TreeWalkInterpreter::new_tree_walker()`, which they wrapped, or with
+`VmInterpreter::new_vm()`. Both interpreters provide `lookup()`,
 `define()`, `backend().global_namespace()`, `display_tagged()`, and
 `set_command_line()`. Tree-walker-specific `evaluator()`
 access remains on `TreeWalkInterpreter`; portable code uses `backend()`.
@@ -500,10 +506,10 @@ machine. A configuration is read when the interpreter is built and not kept.
 The tree-walker takes one too (`new_tree_walker_with_config`) and keeps no
 cap.
 
-The old types and `patina_pipeline::{error,pipeline,standard}` paths remain
-available as deprecated tree-walker adapters; they do not silently switch
-backends. Their `PipelineError` variants are retained, including their lossy
-string payloads. New APIs return typed `InterpreterError<B::Error>`; use
+The `Pipeline` trait, `PipelineError` and the `patina_pipeline::{error,pipeline}`
+paths remain, for a host that implements the trait itself; an
+`InterpreterError<EvalError>` converts to a `PipelineError`, whose string
+payloads lose detail. The interpreters return typed `InterpreterError<B::Error>`; use
 `eval_program_with_source_name_owned` and `format_interpreter_error` for caret context
 and macro expansion details. Format returned values with `display_tagged`,
 since `TaggedValue::to_string()` cannot render heap objects fully.
@@ -514,8 +520,7 @@ These correct three legacy differences recorded in
 [#595](https://github.com/avalonalex/patina/issues/595). `eval_program` runs
 complete forms before reporting a later parse error; `eval_str` validates the
 whole input before running its first expression. Unnamed APIs record positions
-under `<eval>`; the `*_tracked` names remain as deprecated aliases. The legacy
-pipeline's supplied environment must share its evaluator's heap.
+under `<eval>`; the `*_tracked` names remain as deprecated aliases.
 
 ## Architecture Highlights
 

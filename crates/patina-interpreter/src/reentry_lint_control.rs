@@ -175,7 +175,7 @@ fn every_nameable_entry_is_matched() {
     #[expect(clippy::disallowed_methods, reason = "positive control")]
     let _ = |i: &Vm| i.eval_program_resilient_with_source_name("", "");
 
-    // patina-interpreter's deprecated adapters
+    // patina-interpreter's historical pipeline trait
     #[cfg(feature = "legacy-pipeline")]
     {
         use crate::legacy::Pipeline;
@@ -183,18 +183,9 @@ fn every_nameable_entry_is_matched() {
         let _ = |p: &dyn Pipeline, env: &Rc<Environment>| p.eval("", env);
         #[expect(clippy::disallowed_methods, reason = "positive control")]
         let _ = |p: &dyn Pipeline, env: &Rc<Environment>| p.eval_program("", env);
-        #[allow(deprecated)]
-        #[expect(clippy::disallowed_methods, reason = "positive control")]
-        let _ = |i: &crate::SimpleInterpreter| i.eval_str("");
-        #[allow(deprecated)]
-        #[expect(clippy::disallowed_methods, reason = "positive control")]
-        let _ = |i: &crate::SimpleInterpreter| i.eval_program("");
     }
 
     // patina-core
-    #[allow(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |parent: Rc<Environment>| Environment::with_parent(parent);
     #[expect(clippy::disallowed_methods, reason = "positive control")]
     let _ = |parent: Rc<Environment>| Environment::child_frame(parent);
     #[expect(clippy::disallowed_methods, reason = "positive control")]
@@ -361,16 +352,16 @@ pub struct After { objects: Vec<u8> }
 ///   and never beside a deferral (`guarded`, `cx`, `no-driver`).
 /// - `test`: a test's call, on state the test owns.
 const REENTRY_TAGS: &[(&str, usize)] = &[
-    ("may-collect", 54),
-    ("wrapper", 14),
+    ("may-collect", 52),
+    ("wrapper", 12),
     ("holds-nothing", 35),
-    ("rooted", 30),
+    ("rooted", 28),
     ("machine", 8),
     ("guarded", 11),
     ("cx", 21),
     ("no-driver", 10),
     ("stub-lent", 5),
-    ("test", 18),
+    ("test", 16),
 ];
 
 /// The crate-level exemptions for unit tests, each naming the lint once in a

@@ -1541,9 +1541,8 @@ mod count_log {
 /// The roots the heap holds itself, which every marking of it traces
 /// whichever backend collects: a host's handles (`heap/handles.rs`, #605),
 /// since a handle whose value was freed would read its granules' next tenant,
-/// visited, not only marked, since a handle's value can be anything, with a
-/// tracked environment nothing holds any more forgotten first; their
-/// environments, strong and weak, go to the walk state. And the default
+/// visited, not only marked, since a handle's value can be anything; their
+/// environments go to the walk state. And the default
 /// prompt tag, a root while the heap lives (#957), visited, not only
 /// marked: its name is a symbol no table holds, which only the tag's trace
 /// keeps (4g.2). The syntax markers are no roots, being immortal (5c.10,
@@ -1552,7 +1551,6 @@ pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
     heap: &Heap,
     visitor: &mut V,
 ) {
-    heap.handles.forget_dropped_environments();
     heap.handles.as_ref().trace(visitor);
     if let Some(tag) = heap.default_prompt_tag.get() {
         visitor.pinned(tag.to_word());

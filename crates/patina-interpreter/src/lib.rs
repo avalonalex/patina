@@ -67,23 +67,17 @@
 //! `tree-walker`). All are enabled by default to retain existing imports. Use
 //! `default-features = false, features = ["vm"]` for a VM-only dependency graph.
 //! With no features, `Interpreter<B>` supports a backend supplied by the host.
-//! Legacy `SimpleInterpreter` and pipeline types remain tree-walker adapters;
-//! migrate to an explicit interpreter type for structured errors.
+//! `legacy-pipeline` adds the historical `Pipeline` trait and its error type,
+//! which nothing here implements since stage 5e (#1057).
 
 #[cfg(feature = "legacy-pipeline")]
 pub mod legacy;
-#[cfg(feature = "legacy-pipeline")]
-pub mod simple;
-#[cfg(feature = "legacy-pipeline")]
-#[allow(deprecated)]
-pub use simple::SimpleInterpreter;
 #[cfg(all(test, feature = "vm", feature = "tree-walker"))]
 mod reentry_lint_control;
 
 // Re-export types from workspace crates for convenience
 #[cfg(feature = "legacy-pipeline")]
-#[allow(deprecated)]
-pub use legacy::{Pipeline, PipelineError, StandardPipeline};
+pub use legacy::{Pipeline, PipelineError};
 pub use patina_core::error::SourceLocation;
 pub use patina_core::heap::ExternalAccounter;
 pub use patina_core::{
@@ -93,9 +87,6 @@ pub use patina_core::{
 pub use patina_frontend::{
     DesugarError, Desugarer, LexError, Lexer, ParseError, Parser, SourceMap,
 };
-// Deprecated no-op, kept until stage 5e (#643).
-#[allow(deprecated)]
-pub use patina_frontend::prune_freed_locations;
 pub use patina_ir::CoreExpr;
 use patina_runtime::HasDiagnostic;
 pub use patina_runtime::{Arity, Backend, Environment, EvalError, Procedure, RegisterError};
@@ -1239,10 +1230,9 @@ impl<B: Backend> Interpreter<B> {
     /// # }
     /// ```
     ///
-    /// It replaces the routes #831 deprecated, by which a host could build
-    /// an environment nothing roots, or hold any environment of the heap, a
-    /// frame included: `Environment::with_parent`, `Heap::hold_environment`,
-    /// and `Cx`'s `hold_environment` and `track_environment`. Each is pinned
+    /// It replaces the routes #831 deprecated, by which a host could hold
+    /// any environment of the heap, a frame included: `Heap`'s and `Cx`'s
+    /// `hold_environment`. Each is pinned
     /// below under `#![deny(deprecated)]`, beside a twin that compiles with
     /// this method. A pin and its twin share their scaffolding, which calls
     /// nothing deprecated, so each pin fails for its own call alone.
@@ -1255,18 +1245,6 @@ impl<B: Backend> Interpreter<B> {
     ///     let parent = Rc::new(Environment::with_heap(interp.backend().heap()));
     ///     drop(parent);
     ///     interp.new_environment()
-    /// }
-    /// ```
-    ///
-    /// `Environment::with_parent`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::rc::Rc;
-    /// use patina_interpreter::{Backend, Environment, Interpreter};
-    /// fn host_environment<B: Backend>(interp: &mut Interpreter<B>) -> Environment {
-    ///     let parent = Rc::new(Environment::with_heap(interp.backend().heap()));
-    ///     Environment::with_parent(parent)
     /// }
     /// ```
     ///
@@ -1291,19 +1269,6 @@ impl<B: Backend> Interpreter<B> {
     /// fn host_environment<B: Backend>(interp: &mut Interpreter<B>) -> OwnedEnvironment {
     ///     let parent = Rc::new(Environment::with_heap(interp.backend().heap()));
     ///     interp.with(|cx| cx.hold_environment(parent))
-    /// }
-    /// ```
-    ///
-    /// `Cx::track_environment`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::rc::Rc;
-    /// use patina_interpreter::{Backend, Environment, Interpreter, OwnedEnvironment};
-    /// fn host_environment<B: Backend>(interp: &mut Interpreter<B>) -> OwnedEnvironment {
-    ///     let parent = Rc::new(Environment::with_heap(interp.backend().heap()));
-    ///     interp.with(|cx| cx.track_environment(&parent));
-    ///     interp.new_environment()
     /// }
     /// ```
     ///

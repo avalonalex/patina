@@ -16,10 +16,7 @@
 //! `hold_environment` holds any environment of the heap (#831). The table
 //! holds the environment, and a collection queues it with `walks::env` and
 //! walks it in the marker's drain (`walks::drain`, through
-//! `walks::visit_env_chain`), its bindings and its parent chain. A host that
-//! holds an environment by its own `Rc` instead, as the legacy pipeline's
-//! callers do, can have the table trace it for as long as anything holds it
-//! ([`HandleTable::track`]); the table keeps it weakly.
+//! `walks::visit_env_chain`), its bindings and its parent chain.
 //!
 //! Each entry belongs to exactly one handle. [`Clone`] makes a new entry,
 //! and a drop frees the handle's own, so no two handles share an index and a
@@ -54,14 +51,13 @@ use crate::placeholder_store::PlaceholderList;
 use crate::tagged_value::TaggedValue;
 
 /// One heap's handles: the values and environments its hosts keep, each
-/// rooted until its handle is dropped, and the environments it traces for
-/// as long as their hosts hold them. With them, the heap's three standard
+/// rooted until its handle is dropped. With them, the heap's three standard
 /// port parameters (#608), which the heap keeps for the interpreter.
 ///
 /// Its trace (derived, #686) is the table's part of the root set, which
 /// `trace_heap_roots` visits on either backend: every value a handle holds,
-/// visited rather than only marked so that marking traces what each reaches, and every tracked environment something still
-/// holds. Pinned by the sentinel test `handle_table_fields`.
+/// visited rather than only marked so that marking traces what each reaches.
+/// Pinned by the sentinel test `handle_table_fields`.
 #[derive(Trace)]
 pub struct HandleTable {
     /// The heap's number in the collector's log (`Telemetry::heap_id`), for
@@ -158,9 +154,6 @@ struct Entries {
     /// The free entries, reused before the list grows.
     #[trace(skip, reason = "indices of the free entries, which hold nothing")]
     free: Vec<u32>,
-    /// Environments hosts hold by their own `Rc`, traced while anything
-    /// holds them ([`HandleTable::track`]), at most once each.
-    tracked: Vec<Weak<Environment>>,
 }
 
 /// What an entry of the table holds.
@@ -216,7 +209,6 @@ impl HandleTable {
             entries: HeapTable::new(Entries {
                 list: Vec::new(),
                 free: Vec::new(),
-                tracked: Vec::new(),
             }),
             root_set: Rc::default(),
             standard_ports: HeapTable::new(None),
@@ -375,21 +367,6 @@ impl HandleTable {
         drop(freed);
     }
 
-    /// Trace `env`, an environment of this table's heap, at every
-    /// collection for as long as anything else holds it.
-    pub(crate) fn track(&self, env: &Rc<Environment>) {
-        let address = Rc::as_ptr(env);
-        self.entries.with_mut(|entries| {
-            let tracked = &mut entries.tracked;
-            if !tracked
-                .iter()
-                .any(|held| std::ptr::eq(held.as_ptr(), address))
-            {
-                tracked.push(Rc::downgrade(env));
-            }
-        });
-    }
-
     /// How many handles are alive.
     pub fn len(&self) -> usize {
         self.entries
@@ -399,20 +376,6 @@ impl HandleTable {
     /// Whether no handle is alive.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
-    }
-
-    /// How many environments the table tracks, as of the last collection,
-    /// which forgets the ones nothing holds any more.
-    pub fn tracked(&self) -> usize {
-        self.entries.with(|entries| entries.tracked.len())
-    }
-
-    /// Forget each tracked environment nothing holds any more, as a
-    /// collection begins: what the table tracks for a host is traced for as
-    /// long as the host holds it, and no longer.
-    pub(crate) fn forget_dropped_environments(&self) {
-        self.entries
-            .with_mut(|entries| entries.tracked.retain(|held| held.strong_count() > 0));
     }
 
     /// Check that `claim` is one of this table's, and answer its entry.
@@ -477,7 +440,6 @@ impl fmt::Debug for HandleTable {
         f.debug_struct("HandleTable")
             .field("heap", &self.heap_id)
             .field("handles", &self.len())
-            .field("tracked", &self.tracked())
             .finish()
     }
 }
@@ -562,8 +524,8 @@ mod tests {
     use crate::heap::new_shared_heap;
 
     /// The table's sentinel test (#623): built by a literal, with a fresh
-    /// value in each kind of entry, a free entry between them, a tracked
-    /// environment, and no other root.
+    /// value in each kind of entry, a free entry between them, and no other
+    /// root.
     #[test]
     fn handle_table_fields() {
         let shared = new_shared_heap();
@@ -572,9 +534,7 @@ mod tests {
         let h = &mut *heap;
         let value = s.pair(h, "HandleTable.entries.list[0]: Entry::Value");
         let bound = s.vector(h, "HandleTable.entries.list[2]: Entry::Environment");
-        let tracked_value = s.object(h, "HandleTable.entries.tracked[0]");
         let held = env_holding_on(h, bound);
-        let tracked = env_holding_on(h, tracked_value);
         // Parameter objects, so that their values survive only if the field
         // is visited, not merely marked.
         let standard = [
@@ -593,7 +553,6 @@ mod tests {
             entries: HeapTable::new(Entries {
                 list: vec![Entry::Value(value), Entry::Free, Entry::Environment(held)],
                 free: vec![1],
-                tracked: vec![Rc::downgrade(&tracked)],
             }),
             root_set: Rc::default(),
             standard_ports: HeapTable::new(Some(standard)),
@@ -611,7 +570,6 @@ mod tests {
         });
         collect_only(&mut heap, |_| {});
         s.assert_survived(&heap);
-        drop(tracked);
     }
 
     /// An environment on `heap`, which the test has whole, whose one binding
@@ -712,26 +670,6 @@ mod tests {
         drop(handle);
         assert!(heap.handles.is_empty());
         collect_only(&mut heap, |_| {});
-        assert!(heap.was_swept(value));
-    }
-
-    #[test]
-    fn a_tracked_environment_is_traced_while_anything_holds_it() {
-        let shared = new_shared_heap();
-        let value = shared
-            .borrow_mut()
-            .alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
-        let env = env_holding(&shared, value);
-        shared.borrow().track_environment(&env);
-        shared.borrow().track_environment(&env);
-        assert_eq!(shared.borrow().handles.tracked(), 1, "tracked once");
-        let mut heap = shared.borrow_mut();
-        collect_only(&mut heap, |_| {});
-        let held = env.local_value_in(&heap, "held").unwrap();
-        assert_eq!(heap.car(held), TaggedValue::fixnum(3));
-        drop(env);
-        collect_only(&mut heap, |_| {});
-        assert_eq!(heap.handles.tracked(), 0, "forgotten once nothing holds it");
         assert!(heap.was_swept(value));
     }
 

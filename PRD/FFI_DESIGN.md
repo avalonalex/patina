@@ -342,7 +342,6 @@ Depends on GC stage 5a's host-payload trait: 4f's `HostPayloadTable` holds a clo
 | Documentation: how to write a plugin | docs/ | S |
 
 **Deliverable**: External Rust crates can define new Scheme libraries with native primitives. Both backends work.
-The legacy `StandardPipeline` takes no registrations; a host moves to `Interpreter`.
 
 ### Phase C: Dynamic C FFI — Core
 

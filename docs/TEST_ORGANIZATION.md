@@ -1343,10 +1343,8 @@ implementor of `Backend` sees of the latter.
 | interpreter | `Interpreter::with` | a value leaving `with` (#710) | a lifetime error, no code |
 | interpreter | `Interpreter::call` | a call made inside `with`, so a value from `with` passed to `call` there (#710) | E0499 |
 | interpreter | `PrimSpec` | a host primitive keeping its argument in a `static` (#710) | E0277 |
-| interpreter | `Interpreter::new_environment` | a call of `Environment::with_parent` under `#![deny(deprecated)]` (#831) | a lint error, no code |
 | interpreter | `Interpreter::new_environment` | a call of `Heap::hold_environment` under `#![deny(deprecated)]` (#831) | a lint error, no code |
 | interpreter | `Interpreter::new_environment` | a call of `Cx::hold_environment` under `#![deny(deprecated)]` (#831) | a lint error, no code |
-| interpreter | `Interpreter::new_environment` | a call of `Cx::track_environment` under `#![deny(deprecated)]` (#831) | a lint error, no code |
 | interpreter | `Interpreter::new_environment` | a call of `Heap::hold_global`, `Backend::global_namespace`'s route, under `#![deny(deprecated)]` (#839) | a lint error, no code |
 | interpreter | `Interpreter::heap` | a call of `Interpreter::heap` under `#![deny(deprecated)]` (#831) | a lint error, no code |
 | interpreter | `Interpreter::backend` | a call of `Backend::eval`, `eval_global`, `eval_with_source_map`, `define`, `call` or `global_env` under `#![deny(deprecated)]`, one pin each (#839) | a lint error, no code |
@@ -1429,7 +1427,7 @@ cargo test --package patina-tests --test hygiene_matrix
 ### Embedding API and feature coverage (#595)
 
 `Interpreter<B>` supplies the one program loop and source tracking used by the
-VM/tree-walker aliases and the legacy adapters. The runnable examples and the
+VM/tree-walker aliases. The runnable examples and the
 [migration guide](../README.md#embedding-from-rust) make backend selection
 explicit. `patina-pipeline` only re-exports compatibility types from the
 interpreter; the interpreter never depends on that facade.
@@ -1477,10 +1475,10 @@ backends since S1 (#839).
 holds the source map an entry passes to `Backend::eval_in`: it alone names
 the program's file, so a relative `include` that resolves beside the program
 fails on either backend if `eval_in` drops it (#839).
-`legacy_embedding.rs` pins the three corrected convenience-API discrepancies,
-legacy error categories and effects before a read error, and
-`StandardPipeline`'s refusal of an environment of another heap, which it
-read as its own before S1 (#839). These are fixed
+`legacy_embedding.rs` pins the three corrected convenience-API discrepancies
+and effects before a read error, on both interpreters since the adapters went
+(5e, #1057), and the conversion of an interpreter's error to `PipelineError`'s
+categories. These are fixed
 embedding cases for [#589](https://github.com/avalonalex/patina/issues/589),
 not a separate equivalence generator. Both backend examples and the rustdoc
 examples should also run when this API changes.
@@ -1638,7 +1636,7 @@ namespace since #835, to rooting what is bound in it, on both backends
 - a definition a global macro's expansion introduced, which code in the
   environment reaches through that macro, and which a host binding of the
   same spelling does not capture;
-- a host namespace's meaning, which is what `with_parent`'s frame meant: a
+- a host namespace's meaning, which is what a frame of the global one meant: a
   global defined later is seen, and a definition stays in the host
   namespace;
 - a value bound only in a dropped environment, which the next collection
@@ -1646,8 +1644,6 @@ namespace since #835, to rooting what is bound in it, on both backends
 - a handle refused by another interpreter;
 - a handle kept past its interpreter, which keeps neither the heap nor its
   interpreter alive (#704);
-- the legacy pipeline, whose caller's environment the heap traces while the
-  caller holds it;
 - a host namespace charged as a namespace (the owner's ruling (a) of
   2026-11-07 on #835's question 2): counted among the heap's namespaces
   while it lives, its charge growing with its tables, and both given back

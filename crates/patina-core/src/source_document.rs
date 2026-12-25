@@ -2,7 +2,6 @@
 //! report its source after the parser and its source map have gone away.
 
 use crate::source_map::source_lines;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -18,7 +17,6 @@ struct DocumentText {
     text: String,
     lines: Vec<usize>,
     first_line: u32,
-    expansions: HashMap<(u32, u32), Vec<String>>,
 }
 
 impl std::fmt::Debug for SourceDocument {
@@ -102,28 +100,7 @@ impl SourceDocument {
         }
         text.text.drain(..cut);
         text.first_line += count;
-        let first = text.first_line;
-        text.expansions.retain(|&(line, _), _| line >= first);
         text.reindex();
-    }
-
-    pub(crate) fn record_expansion(&self, line: u32, column: u32, name: String) {
-        self.text
-            .write()
-            .unwrap()
-            .expansions
-            .entry((line, column))
-            .or_default()
-            .push(name);
-    }
-
-    pub(crate) fn expansions(&self, line: u32, column: u32) -> Option<Vec<String>> {
-        self.text
-            .read()
-            .unwrap()
-            .expansions
-            .get(&(line, column))
-            .cloned()
     }
 }
 
@@ -289,27 +266,28 @@ impl Drop for ChainLink {
 
 #[cfg(test)]
 mod tests {
-    use crate::SourceMap;
+    use crate::{SourceLocation, SourceMap};
+
+    /// `location`, as an expansion of the macro `name` stamps it.
+    fn expanded(mut location: SourceLocation, name: &str) -> SourceLocation {
+        let span = location.span.as_mut().expect("a span");
+        span.expansion_chain = Some(super::ExpansionChain::extend(None, name.into(), 1));
+        location
+    }
 
     #[test]
-    #[expect(
-        deprecated,
-        reason = "records an expansion by position, which a host may still do (#794)"
-    )]
     fn locations_retain_documents_and_expansion_chains_across_same_named_inputs() {
         fn send_sync<T: Send + Sync>() {}
         send_sync::<crate::SourceLocation>();
         let mut first = SourceMap::new();
         first.set_primary_source("<repl>");
         first.set_source_text("α\r\n  missing\rfinal".into());
-        let location = first.location("<repl>", 2, 3, 2, 10);
-        first.record_expansion(&location, "outer".into());
+        let location = expanded(first.location("<repl>", 2, 3, 2, 10), "outer");
         drop(first);
         let mut next = SourceMap::new();
         next.set_primary_source("<repl>");
         next.set_source_text("other\n  different".into());
-        let other = next.location("<repl>", 2, 3, 2, 12);
-        next.record_expansion(&other, "inner".into());
+        let other = expanded(next.location("<repl>", 2, 3, 2, 12), "inner");
         assert_ne!(location.span, other.span);
         assert_eq!(
             next.format_context(&location).as_deref(),
@@ -368,22 +346,16 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        deprecated,
-        reason = "records an expansion by position, which a host may still do (#794)"
-    )]
     fn retained_stream_positions_survive_compaction_without_quoting_wrong_text() {
         let mut map = SourceMap::new();
         map.set_primary_source("<stdin>");
         map.push_source_line(40, "old\r\n");
         let old = map.location("<stdin>", 40, 1, 40, 4);
-        map.record_expansion(&old, "old-macro".into());
         map.push_source_line(41, "  λ-name\r");
         let kept = map.location("<stdin>", 41, 3, 41, 9);
         map.forget_old_source_lines(1, 41);
         map.push_source_line(42, "next\n");
         assert!(map.format_context(&old).is_none());
-        assert!(map.get_expansions(&old).is_none());
         assert_eq!(
             map.format_context(&kept).as_deref(),
             Some("  41 |   λ-name\n         ^^^^^^")

@@ -576,16 +576,6 @@ impl<'gc> Cx<'gc> {
         r.map(|w| self.brand(w))
     }
 
-    /// Formerly [`Heap::inherit_source`](crate::Heap::inherit_source) on
-    /// this context's heap. Does nothing (#793).
-    #[deprecated(
-        note = "a no-op since #793: every copy the heap makes of an identifier takes its \
-                location (Cx::alloc_identifier_relocated and Cx::alloc_relinked_copy make \
-                located copies), and a list is located by its head identifier"
-    )]
-    #[inline]
-    pub fn inherit_source(&self, _original: Value<'gc>, _copy: Value<'gc>) {}
-
     /// [`Heap::intern_symbol`](crate::Heap::intern_symbol) on this context's heap.
     #[inline]
     pub fn intern_symbol(&self, name: &str) -> Value<'gc> {
@@ -1324,21 +1314,6 @@ impl<'gc> Cx<'gc> {
     pub fn to_inexact(&self, a: Value<'gc>) -> Value<'gc> {
         let r = self.heap().to_inexact(a.tagged());
         self.brand(r)
-    }
-
-    /// [`Heap::track_environment`](crate::Heap::track_environment) on this context's heap.
-    ///
-    /// Deprecated (#831): it roots any environment of the heap, a frame
-    /// included, on a type inside the embedding API's promise, and nothing
-    /// calls it. `Heap::track_environment`, raw, stays for the deprecated
-    /// `StandardPipeline`, and goes with it.
-    #[deprecated(
-        note = "use `Interpreter::new_environment`, which answers an environment held; this \
-                roots any environment of the heap, a frame included, and goes at stage 5e (#831)"
-    )]
-    #[inline]
-    pub fn track_environment(&self, env: &Rc<crate::environment::Environment>) {
-        self.heap().track_environment(env)
     }
 
     /// [`Heap::try_pair`](crate::Heap::try_pair) on this context's heap.

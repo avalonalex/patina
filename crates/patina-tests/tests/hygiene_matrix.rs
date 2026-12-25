@@ -2195,14 +2195,14 @@ const RELINK_RECORD_PROGRAMS: &[(&str, &str, &str, &str, &str)] = &[
 /// the template's, where referential transparency wants the macro's frame,
 /// `outer`. While relinking installed an alias the mention read `outer`
 /// through it; this is the one answer that needed the alias. It is
-/// accepted because only the deprecated raw frame API reaches it
-/// (`Environment::with_parent`, which goes at stage 5e, #831): no program
+/// accepted because only a raw frame a host builds reaches it
+/// (`Environment::child_frame`, outside the API's promise): no program
 /// makes a relink target with no record, and every lane traced for one
 /// reads none (#837's D61).
 #[allow(
     deprecated,
-    reason = "a raw frame is what makes a relink target with no record: `with_parent` goes at \
-              stage 5e (#831)"
+    reason = "holds the raw frames that make a relink target with no record through \
+              `hold_environment`, which goes at stage 5e (#831)"
 )]
 fn a_relink_target_with_no_record() -> String {
     use patina_interpreter::{Backend, Environment};
@@ -2210,8 +2210,8 @@ fn a_relink_target_with_no_record() -> String {
     let interp = common::tree_walker_interpreter();
     interp.eval_program("(import (scheme base))").unwrap();
     let heap = interp.backend().heap().clone();
-    let outer = Rc::new(Environment::with_parent(interp.global_env()));
-    let inner = Rc::new(Environment::with_parent(Rc::clone(&outer)));
+    let outer = Rc::new(Environment::child_frame(interp.global_env()));
+    let inner = Rc::new(Environment::child_frame(Rc::clone(&outer)));
     let symbol = |name: &str| heap.borrow().intern_symbol(name);
     outer.define(&heap, "x", symbol("outer"));
     inner.define(&heap, "x", symbol("inner"));
