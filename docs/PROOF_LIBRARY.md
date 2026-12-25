@@ -2284,11 +2284,11 @@ source runs 70 to 130 times as fast. So it would make a good benchmark for a [JI
 | | What it does | Time |
 |---|---|---|
 | `scripts/proof/check_document.py --hosts` | every example of this document, on four engines and on the second kernel | 15 s |
-| `scripts/proof/check_kernel.py` | the gallery, 157 damaged kernels, the second kernel, and the checker in Python | 90 s |
+| `scripts/proof/check_kernel.py` | the gallery, 157 damaged kernels, the second kernel, and the checker in Python | 2 min |
 | `scripts/proof/which_rules.py` | the table in [chapter 16](#16-the-ladder) | 3 s |
-| `scripts/proof/mutate.py --all` | every simple mistake in the kernel | 15 min |
+| `scripts/proof/mutate.py --all` | every simple mistake in the kernel | 25 min |
 | `scripts/proof/compare_kernels.py` | 50,000 changed declarations and 50,000 random equations, put to both kernels | 2 min |
-| `scripts/proof/mutate.py --all --second` | every simple mistake in the second kernel | 10 min |
+| `scripts/proof/mutate.py --all --second` | every simple mistake in the second kernel | 20 min |
 
 **What somebody who changes it should know.**
 
@@ -2361,9 +2361,9 @@ which it does not find, and three that need what is new in 4.38 about types with
 checked at the door, so a mistake there would be in both. Typing, computing and comparing are its own. In all our tests
 four rows come out differently. In two it is stricter: asked to compute with a constant that is not declared, or that
 has too few levels, it refuses, where the first leaves the constant alone. And in two it gives up, because it writes out
-a type in which a number stands 2⁶⁰ times, or looks at each of 2⁶⁰ equal parts of a proof. @@DECLS@@ declarations,
-changed at random or built on a changed one, and 50,000 equations between open terms brought no other difference
-([chapter 22](#22-a-second-kernel)).
+a type in which a number stands 2⁶⁰ times, or looks at each of 2⁶⁰ equal parts of a proof. 108,963 declarations, changed
+at random or built on a changed one, and 50,000 equations between open terms brought no other difference ([chapter
+22](#22-a-second-kernel)).
 
 The checker in Python shares no code with either, and one method with both: of two definitions the higher one is
 unfolded first, and two calls of one definition are compared by their arguments before that. For the rest it goes its
@@ -2399,12 +2399,12 @@ The best of many runs on one machine (Apple M4 Pro), 2026-12-24:
 
 | | VM | tree-walker | chibi | Gauche |
 |---|---|---|---|---|
-| start, and load the kernel | 0.07 s | 0.07 s | 0.14 s | 0.06 s |
-| start, load everything and check the prelude | 0.37 s | 1.7 s | 0.53 s | 0.15 s |
-| the whole ladder with its tests, from the start | 1.2 s | 12 s | 2.1 s | 0.62 s |
-| the ladder's 123 declarations, checked again from a file | 0.25 s | 2.0 s | 1.4 s | 0.15 s |
-| the 164 good declarations, without loading | 0.08 s | 1.0 s | 0.10 s | 0.05 s |
-| six long computations | 0.18 s | 2.3 s | 0.15 s | 0.10 s |
+| start, and load the kernel | 0.08 s | 0.08 s | 0.12 s | 0.06 s |
+| start, load everything and check the prelude | 0.36 s | 1.6 s | 0.53 s | 0.15 s |
+| the whole ladder with its tests, from the start | 1.3 s | 13 s | 2.1 s | 0.63 s |
+| the ladder's 123 declarations, checked again from a file | 0.26 s | 1.9 s | 1.5 s | 0.16 s |
+| the 178 good declarations, without loading | 0.08 s | 1.0 s | 0.11 s | 0.05 s |
+| six long computations | 0.18 s | 2.3 s | 0.16 s | 0.09 s |
 
 A theorem of the ladder takes ten milliseconds on average, and half of the theorems take less than five. The kernel has
 little part in that. For a person at a keyboard it is nothing, so speed was no reason to complicate the first version.
@@ -2656,8 +2656,8 @@ fail if the table is kept.
 place. So [`compare_kernels.py`](../scripts/proof/compare_kernels.py) asks both the same questions, made at random, and
 stops at the first that they answer differently. Half of them are declarations with something changed. The others are
 pairs of terms with free variables: is `(F (fun (v) (fst (f v) n)))` equal to `(F f)`? A third of the pairs are equal by
-the way they were made, so that a no is wrong even if both say it. On 24 December 2026 it asked about @@DECLS@@
-declarations and 50,000 equations. Both kernels accepted @@OK@@ of the declarations and refused @@NO@@. Both believed
+the way they were made, so that a no is wrong even if both say it. On 24 December 2026 it asked about 108,963
+declarations and 50,000 equations. Both kernels accepted 57,327 of the declarations and refused 51,636. Both believed
 36,804 of the equations, and neither believed 13,196. Every tenth equation goes to the checker in Python as well, and it
 agreed with them.
 
@@ -2673,7 +2673,7 @@ kernel, and there the same slip, the type in the place of the variable, makes mo
 kernel can go wrong in ways of its own. Random questions did not help with this one, for they are well-typed terms, and
 the mistake lets in what is not. So the tests got more rows. Now 151 of 2,043 are left, and
 [`harmless.json`](../scripts/proof/second/harmless.json) says why each does no harm. The random questions have their use
-as well: five mistakes were noticed by nothing else.
+as well: ten mistakes were noticed by nothing else.
 
 What the two share is not tested by this: how levels are compared, how recursors are made, and what is checked at the
 door. The checker in Python shares nothing with either, and there is Lean's own kernel ([chapter
