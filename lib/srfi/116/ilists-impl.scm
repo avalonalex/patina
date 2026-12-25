@@ -1086,6 +1086,12 @@
 
 (define ilist-comparator (make-ilist-comparator (make-default-comparator)))
 
+;; PATINA LOCAL EDIT: #1206. The two comparators above leave the elements to the
+;; default comparator, and `ipair-comparator` the rest of the list too, which is
+;; an ipair again. An ipair is a record here, and the default comparator has no
+;; order for two records of one type unless their comparator is registered.
+(comparator-register-default! ipair-comparator)
+
 
 (define (make-improper-ilist-comparator comparator)
 

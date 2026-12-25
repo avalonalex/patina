@@ -481,7 +481,7 @@ const NO_SUITE_TREES: &[(&str, &str)] = &[
         "one-line shims over lib/r6rs, checked by r6rs_rnrs_shims.rs",
     ),
     // SRFI 146 ships its own supporting libraries under their authors' names,
-    // and they are bundled verbatim beside it rather than renamed. Neither is
+    // and they are bundled beside it rather than renamed. Neither is
     // a public API — nothing outside `(srfi 146)` and `(srfi 146 hash)`
     // imports them, and the two suites registered above exercise them through
     // those, since they *are* the implementations. Upstream ships suites for
@@ -490,7 +490,7 @@ const NO_SUITE_TREES: &[(&str, &str)] = &[
     // not already learn from the 77 rows that matter.
     (
         "nieper",
-        "the red-black tree under (srfi 146); exercised by that library's own suite",
+        "the red-black tree under (srfi 146); exercised by that library's own suite, and in its joins and cuts by tests/scheme/srfi/mappings.scm",
     ),
     (
         "gleckler",

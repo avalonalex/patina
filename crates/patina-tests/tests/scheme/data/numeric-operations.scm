@@ -152,6 +152,16 @@
   (map nan? (list (min +nan.0 5) (min 1 +nan.0 3) (min 5 +nan.0)
                   (min 1 2 3 +nan.0) (min +nan.0))))
 
+;; A NaN is a real number (§6.2.4), and so is what these four make of one,
+;; though they answer a complex number for some other reals (#1289). Gauche's
+;; `log` raises instead (registered as spec-silent), so it has its own row.
+(define (nan-and-real x) (list (nan? x) (real? x)))
+(test-equal "sqrt, asin and acos of a NaN are real NaNs"
+  '((#t #t) (#t #t) (#t #t))
+  (map nan-and-real (list (sqrt +nan.0) (asin +nan.0) (acos +nan.0))))
+(test-equal "log of a NaN is a real NaN" '((#t #t) (#t #t) (#t #t))
+  (map nan-and-real (list (log +nan.0) (log +nan.0 2) (log 8 +nan.0))))
+
 ;; ── Predicates ─────────────────────────────────────────────────────────────
 
 (test-equal "number? and integer?" '(#t #f #t #f)
@@ -280,6 +290,31 @@
 ;; Banker's rounding: 3.5 and 4.5 both go to 4.0, not 4.0 and 5.0.
 (test-equal "round goes to even" '("4.0" "4.0" "4.0" "-4.0" "3.0" "5")
   (map written (list (round 3.5) (round 4.5) (round 3.7) (round -3.7) (round 3.2) (round 5))))
+
+(test-equal "round goes to even from every half"
+  '(0 2 2 0 -2 -2 4503599627370494 4503599627370496)
+  (map (lambda (x) (exact (round x)))
+       '(0.5 1.5 2.5 -0.5 -1.5 -2.5 4503599627370494.5 4503599627370495.5)))
+
+;; But only from the half itself. A number near it has a nearest integer, and
+;; within 1e-10 of a half `round` went to the even one (#1318). The second line
+;; has the flonums next to a half.
+(test-equal "round goes to the nearest integer however close to a half"
+  '(1.0 1.0 3.0 -3.0
+    1.0 1.0 2.0 3.0 -1.0 -3.0)
+  (map round '(0.50000000001 1.49999999999 2.50000000001 -2.50000000001
+               0.5000000000000001 1.4999999999999998 2.4999999999999996
+               2.5000000000000004 -0.5000000000000001 -2.5000000000000004)))
+
+;; To add a half and take the floor would answer the next even number: the sum
+;; is no flonum any more.
+(test-equal "round leaves a large odd integer as it is"
+  '(4503599627370497 -4503599627370497)
+  (map (lambda (x) (exact (round x)))
+       '(4503599627370497.0 -4503599627370497.0)))
+
+(test-equal "round keeps the sign of a zero" '("-0.0" "0.0")
+  (map written (list (round -0.3) (round 0.3))))
 
 ;; ── Rational accessors ─────────────────────────────────────────────────────
 
@@ -410,6 +445,12 @@
 (test-equal "lcm of repeated arguments" '(60 210 12 60.0)
   (list (lcm 3 4 5 4) (lcm 2 3 5 7 3) (lcm 4 6 4) (lcm 3. 4 5 4)))
 
+;; §6.2.6: the result is never negative, and that holds of one argument too,
+;; a bignum or a flonum as well as a fixnum (#1297). chibi answers one
+;; argument as it is (registered as oracle-defect).
+(test-equal "gcd of one argument is not negative" '(4 4611686018427387904 5.0)
+  (list (gcd -4) (gcd (- (expt 2 62))) (gcd -5.0)))
+
 ;; What an operation on small integers answers need not be one: on Patina
 ;; `(- (expt 2 60))` is the smallest fixnum and its negation is none (#1197).
 (test-equal "an answer past the fixnums" '(#t #t #t #t #t #t #t)
@@ -447,6 +488,25 @@
 (test-equal "exact-integer-sqrt returns s and r with k = s*s + r"
   '((2 0) (2 1) (3 0) (3 1) (0 0))
   (list (isqrt 4) (isqrt 5) (isqrt 9) (isqrt 10) (isqrt 0)))
+
+;; Just below the square of a number from 2^26 + 1 on, the root was one too
+;; large and the remainder negative, up to the largest fixnum (#1317).
+(test-equal "exact-integer-sqrt just below a square"
+  '((67108864 134217728) (1073741823 2147483646) (1073741824 0))
+  (map isqrt (list 4503599761588224 (- (expt 2 60) 1) (expt 2 60))))
+;; The answer is the numbers with a wrong root. The squares go past the fixnums
+;; of all three implementations.
+(test-equal "exact-integer-sqrt around the squares of large numbers" '()
+  (let next-root ((root 67108861) (wrong '()))
+    (if (> root (expt 2 33))
+        wrong
+        (let next ((k (- (* root root) 3)) (wrong wrong))
+          (cond ((> k (+ (* root root) 1))
+                 (next-root (+ root (quotient root 7)) wrong))
+                ((let ((s (car (isqrt k))) (r (cadr (isqrt k))))
+                   (and (= k (+ (* s s) r)) (<= 0 r (* 2 s))))
+                 (next (+ k 1) wrong))
+                (else (next (+ k 1) (cons k wrong))))))))
 
 ;; R7RS: an inexact argument gives an inexact result, an exact one an exact
 ;; result — so the same approximation appears twice in different clothes.

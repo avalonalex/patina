@@ -54,7 +54,7 @@ to the Patina project.
 - Minor path adjustments for Patina's library loading conventions
 - SRFI 1: Added R7RS shim for `check-arg`, `let-optionals`, `:optional`; imports `(srfi 8)` for `receive`; `patina-patches.scm` replaces the reference's `%cdrs`/`%cars+cdrs`/`%cars+cdrs+` (their `call/cc` abort optimization interacts poorly with VM library loading)
 - SRFI 113: Imports R5RS aliases from `(scheme r5rs)` instead of manual shim
-- SRFI 128: Uses Patina's native `equal-hash` Rust primitive via `(patina internal predicates)`
+- SRFI 128: Uses Patina's native `equal-hash` and `identity-hash` Rust primitives via `(patina internal predicates)`; six local edits, which `128.sld` lists
 - SRFI 133: Removed form-feed characters (now supported by lexer, but kept removed for cleanliness)
 - SRFI 158: carries an inline simplified `any` at the top of `srfi-158-impl.scm`
 - SRFI 33/60/132/143/151: carry the bug fixes from the 2026-08-10 post-merge

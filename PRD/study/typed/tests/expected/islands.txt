@@ -1,0 +1,65 @@
+a-type-and-a-procedure: ("rose")
+another-name: 3
+the-wrong-argument: in (total '(1 2))
+   '(1 2) is (List Natural Natural) and has to be Basket
+typed: this program is refused, and was not run
+a-condition: 1
+a-condition-that-nobody-tested: 1
+the-other-test: 0
+its-own-test: 11
+not-used: in (total '())
+   I know no type for total - to use what another typed form defines, begin with (use total)
+typed: this program is refused, and was not run
+not-used-type: in item
+   there is no type item - to use what another typed form defines, begin with (use item)
+typed: this program is refused, and was not run
+not-typed: in (use untyped)
+   I see no typed form that has defined untyped - say with believe what type it has
+typed: this program is refused, and was not run
+not-typed-there: in (use two:total)
+   I see no typed form that has defined two:total - say with believe what type it has
+typed: this program is refused, and was not run
+a-number: 11
+assigned: in (use counter)
+   this variable gets other values, which can be seen only where it is defined - define a procedure there that gives its value
+typed: this program is refused, and was not run
+a-belief: 4
+a-belief-and-a-mistake: in (+ (half 6) 1)
+   (half 6) can be #f and has to be Number
+typed: this program is refused, and was not run
+a-belief-about-nothing: in (use later-defined)
+   I see no typed form that has defined later-defined - say with believe what type it has
+typed: this program is refused, and was not run
+two-beliefs: in (use another-half)
+   one typed form believes this about it and another one that - say with believe what type it has
+typed: this program is refused, and was not run
+a-wrong-belief: 1
+one: 1
+one: typed: argument 1 of first-small has to be (l : (Listof Integer) where (pair? l) (small? l)), and it is (11 12)
+two: typed: argument 1 of first-small has to be (l : (Listof Integer) where (pair? l) (small? l)), and it is (1 2)
+two: 11
+another-cdr: rest: in (cdr p)
+   I know no type for cdr - something here hides the one of standard Scheme
+typed: this program is refused, and was not run
+another-cdr-in-a-vector: v: in (cdr '(1 . "a"))
+   I know no type for cdr - something here hides the one of standard Scheme
+typed: this program is refused, and was not run
+another-cdr-in-a-type: in cdr
+   here this is not the one of standard Scheme, so a type cannot use it
+typed: this program is refused, and was not run
+another-unless: f: in (unless n 0)
+   I know no type for unless - something here hides the one of standard Scheme
+typed: this program is refused, and was not run
+not-imported: up: in (char-upcase c)
+   I know no type for char-upcase - (scheme char) is not imported here, or something else hides it
+typed: this program is refused, and was not run
+a-parameter-of-that-name: 2
+a-variable-of-that-name: 3
+a-prefix: 3
+a-prefix-and-a-mistake: in (s:string-length 5)
+   5 is Integer and has to be String
+typed: this program is refused, and was not run
+another-if: (3 0)
+a-macro-of-another-form: in (twice two)
+   I know no type for twice - a macro is known only in the typed form that defines it
+typed: this program is refused, and was not run

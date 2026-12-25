@@ -119,11 +119,11 @@
           (s69:hash-table-ref/default ht +inf.0 'missing))))
 
 ;; `(make-hash-table eq?)` keys by identity, so it must *hash* by identity
-;; too. Upstream's `hash-by-identity` is the structural `hash`, and SRFI 125's
-;; `make-eq-comparator` routes here, so the mismatch was load-bearing. Three
-;; failures, one per way structure and identity part company: a key mutated
-;; after insertion moves out of its bucket, a procedure has no structure to
-;; hash, and a circular one has no end.
+;; too. Upstream's `hash-by-identity` is the structural `hash`. Three failures,
+;; one per way structure and identity part company: a key mutated after
+;; insertion moves out of its bucket, a procedure has no structure to hash, and
+;; a circular one has no end. (`comparators.scm` has the first of the three for
+;; a table made with SRFI 128's `make-eq-comparator`, which has its own hash.)
 (test-equal "an eq? table hashes by identity" '(v v v)
   (list (let ((ht (s69:make-hash-table eq?))
               (k (vector 1 2 3)))

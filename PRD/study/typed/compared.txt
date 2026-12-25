@@ -1,0 +1,150 @@
+The programs of appendix A of the course, for Typed Racket and TypeScript, with what was said to them on
+24 December 2026. tests/compared.scm has them for this library.
+
+Typed Racket: the nightly version, asked through Compiler Explorer (godbolt.org), which checks a program and
+does not run it.
+
+# forgot-a-case: refused
+#lang typed/racket
+(: size (-> Any Integer))
+(define (size x) (if (string? x) (string-length x) (string-length (symbol->string x))))
+
+# index: accepted
+#lang typed/racket
+(: pick (-> (Vectorof Integer) Integer Integer))
+(define (pick v i) (vector-ref v i))
+(pick (vector 1 2 3) 3)
+
+# first: accepted
+#lang typed/racket
+(: first-or-0 (-> (Listof Integer) Integer))
+(define (first-or-0 l) (car l))
+
+# loop-index: accepted
+#lang typed/racket
+(: sum (-> (Vectorof Integer) Integer))
+(define (sum v)
+  (let loop ([i 0] [s 0])
+    (if (<= i (vector-length v)) (loop (+ i 1) (+ s (vector-ref v i))) s)))
+(sum (vector 1 2 3))
+
+# zero: accepted
+#lang typed/racket
+(: share (-> Integer Integer Integer))
+(define (share a b) (quotient a b))
+
+# shared-vector: refused
+#lang typed/racket
+(: spoil! (-> (Vectorof (U Integer String)) Void))
+(define (spoil! v) (vector-set! v 0 "gone"))
+(: v (Vectorof Integer))
+(define v (vector 1 2))
+(spoil! v)
+
+# assigned: refused
+#lang typed/racket
+(: f (-> Integer))
+(define (f)
+  (: x (U String Integer))
+  (define x "abc")
+  (define (change!) (set! x 5))
+  (if (string? x) (begin (change!) (string-length x)) 0))
+
+# no-type-line: refused
+#lang typed/racket
+(define (inc x) (+ x 1))
+(inc 5)
+
+# own-test: accepted
+#lang typed/racket
+(define (text? x) (string? x))
+(: size (-> Any Integer))
+(define (size x) (if (text? x) (string-length x) 0))
+
+# loop-with-a-list: refused
+#lang typed/racket
+(: count-down (-> Natural (Listof Integer)))
+(define (count-down n)
+  (let loop ([i 0] [acc '()])
+    (if (= i n) acc (loop (+ i 1) (cons i acc)))))
+
+# two-lists: refused
+#lang typed/racket
+(map cons '(a b c d) '(1 2 3 4))
+
+# local-helper: refused
+#lang typed/racket
+(: total (-> (Listof Integer) Integer))
+(define (total l)
+  (define (add a b) (+ a b))
+  (foldl add 0 l))
+
+# loop-with-a-list, and the type of the loop variable: accepted
+#lang typed/racket
+(: count-down (-> Natural (Listof Integer)))
+(define (count-down n)
+  (let loop ([i 0] [acc : (Listof Integer) '()])
+    (if (= i n) acc (loop (+ i 1) (cons i acc)))))
+
+# a condition that comes from another procedure: accepted, and it adds 1 to a string. Version 8.6 says the
+# same. The mistake is the one that arXiv 2609.16299 describes.
+#lang typed/racket
+(((lambda ([x : Any])
+    (lambda ([sure? : (Any -> Boolean : #:+ (Number @ x))])
+      (if (sure? x) (add1 x) 0)))
+  (ann "text" Any))
+ (lambda ([y : Any]) #t))
+
+
+TypeScript 6.0.3 with `strict`, in its playground (typescriptlang.org/play), where the accepted ones were run as
+well. With `noUncheckedIndexedAccess` index, first and loop-index are refused.
+
+# forgot-a-case: refused
+function size(x: unknown): number { return typeof x === "string" ? x.length : x.description.length }
+
+# index: accepted; TypeError when it runs
+function pick(v: number[], i: number): number { return v[i] }
+pick([1, 2, 3], 3).toFixed()
+
+# first: accepted; TypeError when it runs
+function firstOr0(l: number[]): number { return l[0] }
+firstOr0([]).toFixed()
+
+# loop-index: accepted; gives NaN
+function sum(v: number[]): number { let s = 0; for (let i = 0; i <= v.length; i++) s += v[i]; return s }
+sum([1, 2, 3])
+
+# zero: accepted; RangeError when it runs
+function share(a: bigint, b: bigint): bigint { return a / b }
+share(BigInt(1), BigInt(0))
+
+# shared-vector: accepted; TypeError when it runs
+function spoil(v: (number | string)[]): void { v[0] = "gone" }
+const v: number[] = [1, 2]; spoil(v); v[0].toFixed()
+
+# assigned: accepted; TypeError when it runs
+function f(x: string | number): number {
+  const change = () => { x = 5 };
+  if (typeof x === "string") { change(); return x.toUpperCase().length }
+  return 0 }
+f("abc")
+
+# no-type-line: refused
+function inc(x) { return x + 1 }
+inc(5)
+
+# own-test: accepted
+function isText(x: unknown) { return typeof x === "string" }
+function size(x: unknown): number { return isText(x) ? x.length : 0 }
+
+# loop-with-a-list: accepted
+function countDown(n: number): number[] {
+  let acc = []; for (let i = 0; i < n; i++) acc.unshift(i); return acc }
+
+# local-helper: refused
+function total(l: number[]): number { const add = (a, b) => a + b; return l.reduce(add, 0) }
+
+# a tested index: accepted; with noUncheckedIndexedAccess refused
+function pick(v: number[], i: number): number {
+  if (Number.isInteger(i) && 0 <= i && i < v.length) return v[i];
+  return 0 }

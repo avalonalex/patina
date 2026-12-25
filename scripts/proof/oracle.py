@@ -21,7 +21,7 @@ anything differed.  Options:
 The corpora are the lists `good` and `bad` in check.scm and `paradoxes` in paradox.scm, which are
 tests of the suite, and the ladder is ladder.scm there.
 """
-import itertools, os, random, re, subprocess, sys, tempfile, threading
+import itertools, os, random, re, shutil, subprocess, sys, tempfile, threading
 from collections import Counter, namedtuple
 from functools import lru_cache
 from types import SimpleNamespace as Record
@@ -911,12 +911,18 @@ def write_ladder(file):
     "Run the ladder of the suite, and write every declaration that it leaves behind to this file."
     with open(os.path.join(SUITE, 'ladder.scm'), encoding='utf-8') as f: text = f.read()
     text, found = re.subn(r'\(srfi 64\)\)', '(srfi 64) (scheme file) (patina proof file))', text, count=1)
-    if not found: sys.exit('ladder.scm does not import (srfi 64) last')
+    if not found: raise ValueError('ladder.scm does not import (srfi 64) last')
+    scheme, *options = OPTIONS['--scheme'].split()
+    scheme = os.path.abspath(shutil.which(scheme) or scheme)
     with tempfile.TemporaryDirectory() as tmp:
         program = os.path.join(tmp, 'ladder.scm')
         with open(program, 'w', encoding='utf-8') as f:
-            f.write(text + '(call-with-output-file "%s" (lambda (p) (write-declarations (proof-environment) p)))\n' % file)
-        run_scheme(os.path.join(REPOSITORY, 'lib'), program)
+            f.write(text + '(call-with-output-file "%s" (lambda (p) (write-declarations (proof-environment) p)))\n'
+                    % os.path.abspath(file))
+        # It runs in this folder, since SRFI 64 deletes the log of the run before and writes a new one:
+        # two runs at once in one folder can stop each other (#1328).
+        subprocess.run([scheme, *options, '-I', os.path.join(REPOSITORY, 'lib'), program],
+                       cwd=tmp, stdout=subprocess.DEVNULL, check=True)
 
 def ladder():
     "The declarations of the ladder of theorems."

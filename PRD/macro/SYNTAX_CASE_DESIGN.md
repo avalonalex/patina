@@ -994,6 +994,10 @@ fn expand_quasisyntax(template: &Value, env: &Rc<Environment>) -> Result<Value> 
 
 The existing `syntax-rules` implementation will continue to work. After Phase 5, it can optionally be replaced by the syntax-case based implementation.
 
+The [plan for types](../TYPED_PRD.md) does not wait for this design: its checker is a library that expands
+`syntax-rules` macros itself. It cannot run a procedural transformer, though. Once such macros exist, a checked program
+that uses one has to be refused, unless Patina offers a procedure that returns the expansion of a form.
+
 ### Desugarer Integration
 
 The desugarer already handles macros. For syntax-case:
