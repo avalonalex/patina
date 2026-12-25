@@ -150,6 +150,18 @@
    (test-equal (text (car a)) '() (apply append (map (lambda (b) (mistakes a b)) types))))
  types)
 
+(test-equal "each value that can be written in a program is in its own type" '()
+  (let next ((vs world))
+    (define (written? v)
+      (cond ((pair? v) (and (written? (car v)) (written? (cdr v))))
+            ((vector? v) (written? (vector->list v)))
+            (else (not (or (point? v) (slot? v) (procedure? v) (eof-object? v)
+                           (error-object? v))))))
+    (cond ((null? vs) '())
+          ((or (not (written? (car vs))) (in? (car vs) (show (type-of-datum (car vs)))))
+           (next (cdr vs)))
+          (else (cons (car vs) (next (cdr vs)))))))
+
 ;; ---- Where the library is careful
 
 ;; Every (vector 1 2) is a vector of reals.  But who has it as a vector of reals may write 1/2

@@ -174,7 +174,7 @@
            ((pair) (let next ((d t) (ts '()))
                      (cond ((tagged? d 'pair) (next (third d) (cons (show (second d)) ts)))
                            ((eq? d 'null) (cons 'List (reverse ts)))
-                           (else (list 'Pairof (show (second t)) (show (third t)))))))
+                           (else (fold (lambda (a d) (list 'Pairof a d)) (show d) ts)))))
            ((vec) (list 'Vectorof (show (second t))))
            ((param) (list 'Parameterof (show (second t))))
            ((or) (let ((ts (map show (grouped (cdr t)))))

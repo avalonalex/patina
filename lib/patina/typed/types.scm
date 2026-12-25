@@ -87,8 +87,8 @@
 (define (join a b) (join* (list a b)))
 (define (join* ts)
   (define (add t out)                   ; out: none of them is inside another one
-    (let ((out (filter (lambda (u) (not (plainly-inside? u t))) out)))
-      (if (any? (lambda (u) (plainly-inside? t u)) out) out (cons t out))))
+    (if (any? (lambda (u) (plainly-inside? t u)) out) out
+        (cons t (filter (lambda (u) (not (plainly-inside? u t))) out))))
   (let ((ts (fold add '() (append-map parts ts))))
     (if (and (pair? ts) (null? (cdr ts))) (car ts) (cons 'or (reverse ts)))))
 (define (plainly-inside? t u)
@@ -211,23 +211,34 @@
           (else (cons (car t) (map go (cdr t)))))))
   (if (null? s) t (go t)))
 
-;;; The type of a value that is written in a program.  It is the smallest one, but where the value
-;;; is very large, or a circle.
+;;; The type of a value that is written in a program.  It says exactly what it is, but for lists of
+;;; more than 8 elements only what they have in common: on level 1 a number is just a number, and on
+;;; level 2 a symbol is just a symbol.  What is very large, or a circle, is `any` further inside.
 (define (whole? d) (and (number? d) (exact? d) (integer? d)))
 (define (type-of-datum d)
-  (define left 1000)
-  (define (go d)
+  (define left 100000)
+  (define (go d level depth)
+    (define (part d) (go d level (+ depth 1)))
     (set! left (- left 1))
-    (cond ((< left 0) 'any)
-          ((null? d) 'null) ((eq? d #t) 'true) ((eq? d #f) 'false)
-          ((symbol? d) (list 'sym d)) ((string? d) (list 'text d)) ((char? d) 'char)
-          ((bytevector? d) 'bytes)
-          ((number? d) (cond ((whole? d) (list 'num d)) ((not (real? d)) 'complex)
-                             ((inexact? d) 'float) (else 'frac)))
-          ((vector? d) (list 'vec (join* (map (lambda (d) (general (go d))) (vector->list d)))))
-          ((pair? d) (let* ((a (go (car d))) (d (go (cdr d)))) (list 'pair a d)))
+    (cond ((or (< left 0) (> depth 1000)) 'any)
+          ((null? d) 'null) ((eq? d #t) 'true) ((eq? d #f) 'false) ((char? d) 'char)
+          ((symbol? d) (if (< level 2) (list 'sym d) 'symbol))
+          ((string? d) (if (< level 2) (list 'text d) 'string)) ((bytevector? d) 'bytes)
+          ((whole? d) (cond ((= level 0) (list 'num d)) ((< d 0) 'int) (else 'nat)))
+          ((number? d) (cond ((not (real? d)) 'complex) ((inexact? d) 'float) (else 'frac)))
+          ((vector? d) (list 'vec (in-common general (vector->list d) level depth)))
+          ((and (list? d) (> (length d) 8))
+           (let ((t (in-common (lambda (t) t) d (max level 1) depth))) (list 'pair t (list-of t))))
+          ((pair? d) (let* ((a (part (car d))) (d (part (cdr d)))) (list 'pair a d)))
           (else 'any)))
-  (go d))
+  (define (in-common change ds level depth)
+    (let next ((l ds) (t none))
+      (cond ((null? l) t)
+            ((<= (length (parts t)) 30)
+             (next (cdr l) (join t (change (go (car l) level (+ depth 100))))))
+            ((< level 2) (in-common change ds (+ level 1) depth))
+            (else 'any))))
+  (go d 0 0))
 (define (general t)                     ; for a place that can be written to: #f may become #t
   (case (tag t) ((true false) '(or true false)) ((num) 'int) ((sym) 'symbol) ((text) 'string)
     (else t)))
