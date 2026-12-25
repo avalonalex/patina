@@ -788,6 +788,12 @@ impl Evaluator {
         cps_eval::CpsEvaluator::new(self).collect_for_loader()
     }
 
+    /// The idle collection of a wait that begins outside any run
+    /// (`CpsEvaluator::collect_idle`; 5e.6, #1057). Returns whether it ran.
+    pub(crate) fn collect_idle(&self) -> bool {
+        cps_eval::CpsEvaluator::new(self).collect_idle()
+    }
+
     /// Evaluate a parsed library
     ///
     /// This method is called after a library is parsed from a .sld file.

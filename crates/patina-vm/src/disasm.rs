@@ -330,7 +330,7 @@ pub fn format_instruction(
         Instruction::ResumeRaise => "ResumeRaise".to_string(),
         Instruction::ResumeForce => "ResumeForce".to_string(),
         Instruction::ResumePrimitive => "ResumePrimitive".to_string(),
-        Instruction::CollectAtCall { kind } => format!("CollectAtCall {kind:?}"),
+        Instruction::CollectAtCall { at } => format!("CollectAtCall {at:?}"),
         Instruction::LoadLibraryAtCall => "LoadLibraryAtCall".to_string(),
         Instruction::Nop => "Nop".to_string(),
     }

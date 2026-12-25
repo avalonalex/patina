@@ -1270,27 +1270,28 @@ impl BlockPool {
     }
 
     /// Whether `block` is free, holds memory, and has been found empty by
-    /// [`DECOMMIT_AFTER`] majors running.
-    fn may_go(&self, block: u32) -> bool {
+    /// `after` majors running.
+    fn may_go(&self, block: u32, after: u8) -> bool {
         let entry = self.regions.entry(BlockIndex(block));
         self.listed_free(block)
             && entry.state() == block_state::FREE
-            && entry.empty_majors() >= DECOMMIT_AFTER
+            && entry.empty_majors() >= after
     }
 
-    /// Give the system back at most `most` blocks of run `run` that
-    /// [`DECOMMIT_AFTER`] majors running have found empty, from its top, in
-    /// at most `calls` stretches of neighbours (5e.5, #1057); the whole run
+    /// Give the system back at most `most` blocks of run `run` that `after`
+    /// majors running have found empty, [`DECOMMIT_AFTER`] but for an idle
+    /// collection's (5e.6), from its top, in at most
+    /// `calls` stretches of neighbours (5e.5, #1057); the whole run
     /// at once, with its metadata, where that empties it. Answers the blocks
     /// that went, and whether a call was left: whether the run has been seen
     /// through. A refusal of the system's ends it as a run seen through
     /// does, the block it refused staying as it was.
-    pub(crate) fn decommit_run(&self, run: u32, most: u32, calls: u32) -> (u32, bool) {
+    pub(crate) fn decommit_run(&self, run: u32, most: u32, calls: u32, after: u8) -> (u32, bool) {
         self.state.with(|state| {
             let first = run * RUN_BLOCKS;
             let end = (first + RUN_BLOCKS).min(state.frontier);
             let state_of = |block: u32| self.regions.entry(BlockIndex(block)).state();
-            let going = (first..end).filter(|&b| self.may_go(b)).count() as u32;
+            let going = (first..end).filter(|&b| self.may_go(b, after)).count() as u32;
             if going == 0 || most == 0 {
                 return (0, true);
             }
@@ -1303,7 +1304,7 @@ impl BlockPool {
             let (mut went, mut made) = (0, 0);
             let mut above = end;
             while above > first && went < most {
-                if !self.may_go(above - 1) {
+                if !self.may_go(above - 1, after) {
                     above -= 1;
                     continue;
                 }
@@ -1312,7 +1313,7 @@ impl BlockPool {
                 }
                 let below = (first..above)
                     .rev()
-                    .take_while(|&b| self.may_go(b))
+                    .take_while(|&b| self.may_go(b, after))
                     .take((most - went) as usize)
                     .count() as u32;
                 let gave = self.let_go(state, above - below..above, false);

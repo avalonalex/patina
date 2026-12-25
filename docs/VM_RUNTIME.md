@@ -868,7 +868,10 @@ There are **two** probe sets, one per call shape, and they differ in order:
   another loop. The stub frame keeps the primitive's state and nothing of
   the call: its callee, argument and result registers are filled by the
   push or the restart (§3.4), so they keep nothing alive through the
-  collection
+  collection. A read of standard input that would wait has its idle
+  collection the same way (5e.6, #1057; `docs/GC_DESIGN.md` §7): it answers
+  `EvalError::ContinuationEscape`, of which the call paths, `CallPrimitive`'s
+  failing one among them (`wait_idle`), make the step
 - A built-in primitive that asks for a library to be loaded at its call
   (`patina_primitives::BuiltinStep::LoadLibrary`, #947: `environment`,
   `null-environment` and `scheme-report-environment`) runs the load in

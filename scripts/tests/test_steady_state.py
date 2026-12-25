@@ -143,6 +143,11 @@ class Clauses(unittest.TestCase):
         for k, reason in ((17, 'call'), (18, 'bytes'), (19, 'call')):
             r['log'][k]['reason'] = reason
         self.assertEqual(self.ss3(r), ('vacuous (1 paced)', 1.0, False))
+        # Nor is the one before a wait.
+        r = run(1000)
+        for k in (20, 22):
+            r['log'][k]['reason'] = 'idle'
+        self.assertEqual(self.ss3(r), ('vacuous (1 paced)', 1.0, False))
 
     def test_ss4_takes_each_segment_s_minimum_over_the_runs(self):
         # Early segment: 1000 us in one run, 4000 in another: the minimum is

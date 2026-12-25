@@ -976,7 +976,7 @@ impl<'a> CpsEvaluator<'a> {
             .evaluator
             .primitive_registry
             .resolve_index_cached(qualified_name, registry_index)
-            .filter(|&index| self.evaluator.primitive_registry.is_resumable(index));
+            .filter(|&index| self.evaluator.primitive_registry.may_suspend(index));
         if let Some(index) = resumable {
             return self.start_resumable(
                 index,
@@ -1236,9 +1236,9 @@ impl<'a> CpsEvaluator<'a> {
                     exception_handlers,
                 })
             }
-            Ok(patina_primitives::TaggedBuiltinStep::Collect { kind, state }) => {
+            Ok(patina_primitives::TaggedBuiltinStep::Collect { at, state }) => {
                 Ok(StepResult::CollectAtCall {
-                    kind,
+                    at,
                     cont: ContValue::ResumePrimitive {
                         index,
                         state,

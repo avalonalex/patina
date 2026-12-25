@@ -570,6 +570,13 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.sweep_slice(keep)
     }
 
+    /// All that is left of the last major's sweep, at once, and every empty
+    /// block's memory given back but `keep` bytes' of them: an idle
+    /// collection's (5e.6, #1057; [`Spaces::sweep_now`]).
+    pub fn sweep_now(&self, keep: usize) {
+        self.spaces.sweep_now(keep);
+    }
+
     /// The committed blocks by class, the last major's sweep finished first:
     /// for the tests, and for a reading a host asks for. It reads every
     /// block's entry.

@@ -61,6 +61,19 @@ pub(super) fn get_input_port<'gc>(
     }
 }
 
+/// What a read does before it reads anything of `port`. If `port` has
+/// nothing for it yet and an idle collection is due (5e.6, #1057), the
+/// error asks the machine to collect and then call the read again
+/// ([`Cx::idle_first`]); so a primitive that comes here is registered as
+/// one that may block (`PrimClass::Transfer`).
+#[inline]
+pub(super) fn before_reading(cx: &Cx<'_>, port: &Port) -> Result<(), EvalError> {
+    if port.may_wait() && cx.idle_first(|| port.would_wait()) {
+        return Err(EvalError::ContinuationEscape);
+    }
+    Ok(())
+}
+
 // =============================================================================
 // Port Predicates
 // =============================================================================

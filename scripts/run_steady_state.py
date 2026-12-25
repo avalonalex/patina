@@ -383,12 +383,17 @@ def parse_log(text):
     return records
 
 
+# The reasons of the collections that no allocation brought: `(gc)`'s, and
+# the one before a wait (5e.6, #1057).
+UNPACED = ('call', 'idle')
+
+
 def pause_halves(run, n):
     """SS3's two halves of a run: the paced collections of [N, 2N), and
     those of [3N, 4N), with everything from the one the program forced in
     [2N, 3N), where it forced one."""
     at = {point: run['pre'][point]['collections'] for point in (2 * n, 3 * n, 4 * n)}
-    paced = lambda low, high: [r for r in run['log'] if low < r['number'] <= high and r['reason'] != 'call']
+    paced = lambda low, high: [r for r in run['log'] if low < r['number'] <= high and r['reason'] not in UNPACED]
     forced = [r for r in run['log'] if at[2 * n] < r['number'] <= at[3 * n] and r['reason'] == 'call']
     start = forced[0]['number'] if forced else at[3 * n]
     return paced(run['after'][n]['collections'], at[2 * n]), forced[:1] + paced(start, at[4 * n])
@@ -397,7 +402,7 @@ def pause_halves(run, n):
 def pause_work(runs, n):
     """SS3's result: the count that grew most against what it may."""
     halves = [pause_halves(run, n) for run in runs]
-    paced = min(len([r for r in half if r['reason'] != 'call']) for pair in halves for half in pair)
+    paced = min(len([r for r in half if r['reason'] not in UNPACED]) for pair in halves for half in pair)
     if paced < 2:
         return f'vacuous ({paced} paced)', 1.0, False
     most = lambda k, key: max(r[key] for pair in halves for r in pair[k])

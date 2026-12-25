@@ -582,7 +582,7 @@ mod tests {
             shared.borrow_mut().alloc_port(port);
         }
         assert_eq!(shared.borrow().external_bytes(), 5 * FILE_PORT_BYTES);
-        controller.collect(&mut shared.borrow_mut(), &[&Roots(vec![kept])], false);
+        controller.collect(&mut shared.borrow_mut(), &[&Roots(vec![kept])], None);
         {
             let heap = shared.borrow();
             assert_eq!(heap.external_bytes(), FILE_PORT_BYTES);

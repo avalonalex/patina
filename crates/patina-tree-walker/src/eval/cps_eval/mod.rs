@@ -78,7 +78,7 @@ use crate::eval::error::EvalError;
 use patina_core::Environment;
 use patina_core::TaggedValue;
 use patina_core::cps_expr::CpsExpr;
-use patina_core::{AssertNoGcCount, GcController, GcDriver, NoGcScope};
+use patina_core::{AssertNoGcCount, AtCall, GcController, GcDriver, NoGcScope};
 use patina_runtime::HasDiagnostic;
 use std::rc::Rc;
 use tracing::debug;
@@ -257,17 +257,37 @@ impl<'a> CpsEvaluator<'a> {
     pub(crate) fn collect_for_loader(&self) -> bool {
         let evaluator = self.evaluator;
         let heap = &evaluator.heap;
-        let kind = patina_core::CollectKind::Major;
+        let at = AtCall::Asked(patina_core::CollectKind::Major);
         let Some(mut driver) = GcDriver::acquire(heap) else {
-            GcController::post_at_call(heap, kind);
+            GcController::post_at_call(heap, at);
             return false;
         };
-        let collected =
-            GcController::collect_at_call(&evaluator.gc, &mut driver, kind, |collect| {
-                collect(&[evaluator])
-            });
+        self.collect_outside(&mut driver, at)
+    }
+
+    /// The idle collection of a wait that begins outside any trampoline, the
+    /// REPL's at its prompt (5e.6, #1057): run if one is due
+    /// (`heap/idle.rs`), with the carrier's driver. A trampoline in progress
+    /// holds the driver, and nothing collects or is posted then. Returns
+    /// whether a collection ran.
+    pub(crate) fn collect_idle(&self) -> bool {
+        GcDriver::acquire(&self.evaluator.heap)
+            .is_some_and(|mut driver| self.collect_outside(&mut driver, AtCall::Idle))
+    }
+
+    /// A collection with no trampoline running: the evaluator is the root
+    /// set. Returns whether it ran.
+    fn collect_outside(&self, driver: &mut GcDriver, at: AtCall) -> bool {
+        let evaluator = self.evaluator;
+        let collected = GcController::collect_at_call(&evaluator.gc, driver, at, |collect| {
+            collect(&[evaluator])
+        });
         if collected {
-            GcController::finish_collection(&evaluator.gc, heap, std::time::Duration::ZERO);
+            GcController::finish_collection(
+                &evaluator.gc,
+                &evaluator.heap,
+                std::time::Duration::ZERO,
+            );
         }
         collected
     }
@@ -280,21 +300,22 @@ impl<'a> CpsEvaluator<'a> {
     /// `GcController::collect_at_call`. It collects only on the trampoline
     /// that holds the carrier's driver, at depth 0, and otherwise posts the
     /// collection for that trampoline's next safe point and counts it: a
-    /// nested trampoline has no driver (#702). Returns whether a collection
-    /// ran.
+    /// nested trampoline has no driver (#702). The idle collection of a read
+    /// that is about to wait runs here too, and is not posted. Returns
+    /// whether a collection ran.
     fn collect_at_call(
         &self,
         driver: Option<&mut GcDriver>,
-        kind: patina_core::CollectKind,
+        at: AtCall,
         step: &StepResult,
         expr: Option<&CpsExpr>,
     ) -> bool {
         let evaluator = self.evaluator;
         let Some(driver) = driver else {
-            GcController::post_at_call(&evaluator.heap, kind);
+            GcController::post_at_call(&evaluator.heap, at);
             return false;
         };
-        let collected = GcController::collect_at_call(&evaluator.gc, driver, kind, |collect| {
+        let collected = GcController::collect_at_call(&evaluator.gc, driver, at, |collect| {
             // As at a safe point: the retired pool goes before the
             // collection marks (#869), and the registered registry posts the
             // collection while a load holds it (#682).
@@ -585,11 +606,10 @@ impl<'a> CpsEvaluator<'a> {
                 // the machine: it is checked for an open `AssertNoGc` window
                 // like the safe point above, and collects only where that
                 // one may (#639).
-                StepResult::CollectAtCall { kind, .. } => {
-                    let collected =
-                        self.collect_at_call(driver.as_mut(), kind, &current_step, expr);
+                StepResult::CollectAtCall { at, .. } => {
+                    let collected = self.collect_at_call(driver.as_mut(), at, &current_step, expr);
                     let StepResult::CollectAtCall {
-                        kind: _,
+                        at: _,
                         cont,
                         env,
                         cont_env,

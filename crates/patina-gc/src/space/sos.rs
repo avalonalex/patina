@@ -124,8 +124,8 @@ use crate::reservation::Reservation;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
 use crate::space::blocks::block_flags;
 use crate::space::blocks::{
-    BLOCK, BlockIndex, BlockPool, GRANULES_PER_BLOCK, MEDIUM_MAX, RECYCLABLE_MIN_FREE, RUN_BLOCKS,
-    Regions, SMALL_MAX, block_state, space_id,
+    BLOCK, BlockIndex, BlockPool, DECOMMIT_AFTER, GRANULES_PER_BLOCK, MEDIUM_MAX,
+    RECYCLABLE_MIN_FREE, RUN_BLOCKS, Regions, SMALL_MAX, block_state, space_id,
 };
 use crate::space::los::LargeSpace;
 use crate::word::Address;
@@ -870,11 +870,24 @@ impl Spaces {
     /// a program can reach, so any poll may run it, beneath a `NoGcScope`
     /// too. Never in a pause.
     pub fn sweep_slice(&self, keep: usize) -> bool {
-        self.sweep_some(SLICE, keep)
+        self.sweep_some(SLICE, keep, DECOMMIT_AFTER)
     }
 
-    /// [`Self::sweep_slice`], of `left` block entries' worth.
-    fn sweep_some(&self, mut left: u32, keep: usize) -> bool {
+    /// All that is left of the last major's sweep, at once: an idle
+    /// collection's, before the wait that brought it (5e.6, #1057). Every
+    /// empty block but `keep` bytes of them gives its memory back, though
+    /// that major alone found it empty: no cycle follows that might want it
+    /// soon. Nothing it gives back tells [`Returns`] how the paced decommits
+    /// do.
+    pub fn sweep_now(&self, keep: usize) {
+        let runs = self.pool.cycle_blocks().div_ceil(RUN_BLOCKS);
+        self.undecommitted.set(runs);
+        while self.sweep_some(SLICE, keep, 1) {}
+    }
+
+    /// [`Self::sweep_slice`], of `left` block entries' worth, whose decommit
+    /// takes the blocks that `after` majors running have found empty.
+    fn sweep_some(&self, mut left: u32, keep: usize, after: u8) -> bool {
         while left != 0 {
             let Some(block) = self.pool.next_unclassified() else {
                 break;
@@ -885,7 +898,7 @@ impl Spaces {
         // With work left, the classification is through.
         self.catch_up(&mut left);
         // And with some left still, every block is caught up.
-        self.decommit(&mut left, keep);
+        self.decommit(&mut left, keep, after);
         let more = left == 0;
         // Last, so that every block is on its list.
         #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -907,12 +920,13 @@ impl Spaces {
     /// Give back the memory of free blocks, from the highest run down, while
     /// `left` lasts and more than `keep` bytes of empty blocks hold some, the
     /// large-object space's cached pages among them: from one run at most
-    /// ([`BlockPool::decommit_run`]), after which nothing is left.
+    /// ([`BlockPool::decommit_run`]), after which nothing is left. A block
+    /// goes once `after` majors running have found it empty.
     ///
     /// # Panics
     ///
     /// In check builds, in a major's pause.
-    fn decommit(&self, left: &mut u32, keep: usize) {
+    fn decommit(&self, left: &mut u32, keep: usize, after: u8) {
         while *left != 0 && self.undecommitted.get() != 0 {
             let keep = u32::try_from(keep.div_ceil(BLOCK)).unwrap_or(u32::MAX);
             let empty = self.pool.free_blocks() + self.large_cached_blocks();
@@ -923,17 +937,19 @@ impl Spaces {
             }
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             assert!(!self.paused.get(), "a decommit in a major's pause");
-            self.return_idle_blocks(spare);
+            self.return_idle_blocks(spare, after);
             let run = self.undecommitted.get() - 1;
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             self.unprotect_run_of(BlockIndex::new(run * RUN_BLOCKS));
-            let (went, through) = self.pool.decommit_run(run, spare, DECOMMITS);
+            let (went, through) = self.pool.decommit_run(run, spare, DECOMMITS, after);
             if through {
                 self.undecommitted.set(run);
             }
             if went != 0 {
                 self.decommitted.set(self.decommitted.get() + went as usize);
-                self.returns.with(Returns::went);
+                if after == DECOMMIT_AFTER {
+                    self.returns.with(Returns::went);
+                }
             }
             *left = if went == 0 {
                 left.saturating_sub(RUN_BLOCKS)
@@ -2797,7 +2813,7 @@ mod tests {
                 // Two walks of at least one block; stopped after one entry
                 // where the slices are to be left unfinished.
                 loop {
-                    let more = spaces.sweep_some(1, usize::MAX);
+                    let more = spaces.sweep_some(1, usize::MAX, DECOMMIT_AFTER);
                     let p = spaces.alloc_small(&buf, &l, 16);
                     assert!(taken.insert(p), "major {major}: {p:?} allocated over");
                     assert_eq!(spaces.regions().meta(at(p)).load(), 0);
@@ -3331,6 +3347,40 @@ mod tests {
             );
         }
         assert_eq!(spaces.metadata_bytes(), RUN_BLOCKS as usize * 2064);
+    }
+
+    /// The sweep an idle collection runs to its end gives back every block
+    /// it found empty, once, but those to be kept (5e.6, #1057), whatever
+    /// the wait since a return that went too soon; and it counts for no such
+    /// return itself.
+    #[test]
+    fn a_sweep_run_to_its_end_gives_back_what_one_major_found_empty() {
+        const ALL: u32 = RUN_BLOCKS + 9;
+        let (mut spaces, l) = filled(Box::new(VecBacked), ALL);
+        let mut idle = |keep: usize| {
+            spaces.retire(&BumpBuffer::default(), &l);
+            spaces.begin_major(&[]);
+            spaces.end_major();
+            spaces.sweep_now(keep * BLOCK);
+            assert!(!spaces.sweep_slice(0), "nothing is left for a poll");
+            let left = spaces.pool().committed_blocks();
+            fill_blocks(&spaces, &l, ALL as usize);
+            left
+        };
+        assert_eq!([idle(5), idle(0), idle(ALL as usize)], [5, 0, ALL]);
+
+        // The blocks a paced return gave back, wanted again at once, twice:
+        // the next would wait four majors.
+        for _ in 0..2 {
+            spaces.retire(&BumpBuffer::default(), &l);
+            while major_keeping(&mut spaces, 0, |_| ()) == 0 {}
+            fill_blocks(&spaces, &l, ALL as usize);
+        }
+        spaces.retire(&BumpBuffer::default(), &l);
+        spaces.begin_major(&[]);
+        spaces.end_major();
+        spaces.sweep_now(0);
+        assert_eq!(spaces.pool().committed_blocks(), 0);
     }
 
     /// A program that wants its peak again before the second major gives

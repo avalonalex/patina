@@ -21,8 +21,8 @@ mod text_output;
 
 pub(crate) use ports::check_current_port;
 
-use crate::registry::PrimitiveFn;
 use crate::registry::PrimitiveRegistry;
+use crate::registry::{PrimClass, PrimitiveFn};
 use patina_runtime::Arity;
 
 // =============================================================================
@@ -291,22 +291,29 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         text_output::write_string,
     ));
 
-    // Text input
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "read-char",
-        Arity::Range(0, 1),
-        "Reads a single character from the input port.",
-        text_input::read_char,
-    ));
+    // Text input. A read may wait for its input, which `Transfer` says
+    // (`ports::before_reading`); `char-ready?` and `u8-ready?` do not.
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "read-char",
+            Arity::Range(0, 1),
+            "Reads a single character from the input port.",
+            text_input::read_char,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "peek-char",
-        Arity::Range(0, 1),
-        "Peeks at the next character without consuming it.",
-        text_input::peek_char,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "peek-char",
+            Arity::Range(0, 1),
+            "Peeks at the next character without consuming it.",
+            text_input::peek_char,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
     registry.register(PrimitiveFn::new_cx(
         "scheme.base",
@@ -316,40 +323,52 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         text_input::char_ready_p,
     ));
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "read-line",
-        // 0..=2: the optional second argument is chibi's max-chars
-        // extension — see the note on `text_input::read_line`.
-        Arity::Range(0, 2),
-        "Reads a line from the input port.",
-        text_input::read_line,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "read-line",
+            // 0..=2: the optional second argument is chibi's max-chars
+            // extension — see the note on `text_input::read_line`.
+            Arity::Range(0, 2),
+            "Reads a line from the input port.",
+            text_input::read_line,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "read-string",
-        Arity::Range(1, 2),
-        "Reads k characters from the input port.",
-        text_input::read_string,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "read-string",
+            Arity::Range(1, 2),
+            "Reads k characters from the input port.",
+            text_input::read_string,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
     // Binary I/O
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "read-u8",
-        Arity::Range(0, 1),
-        "Reads a single byte from a binary input port.",
-        binary::read_u8,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "read-u8",
+            Arity::Range(0, 1),
+            "Reads a single byte from a binary input port.",
+            binary::read_u8,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "peek-u8",
-        Arity::Range(0, 1),
-        "Peeks at the next byte without consuming it.",
-        binary::peek_u8,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "peek-u8",
+            Arity::Range(0, 1),
+            "Peeks at the next byte without consuming it.",
+            binary::peek_u8,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
     registry.register(PrimitiveFn::new_cx(
         "scheme.base",
@@ -367,21 +386,27 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         binary::write_u8,
     ));
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "read-bytevector",
-        Arity::Range(1, 2),
-        "Reads up to k bytes from a binary input port.",
-        binary::read_bytevector,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "read-bytevector",
+            Arity::Range(1, 2),
+            "Reads up to k bytes from a binary input port.",
+            binary::read_bytevector,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "read-bytevector!",
-        Arity::Range(1, 4),
-        "Reads into an existing bytevector from a binary input port.",
-        binary::read_bytevector_bang,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "read-bytevector!",
+            Arity::Range(1, 4),
+            "Reads into an existing bytevector from a binary input port.",
+            binary::read_bytevector_bang,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
     registry.register(PrimitiveFn::new_cx(
         "scheme.base",
@@ -392,22 +417,28 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
     ));
 
     // Read (S-expression parsing) - in (scheme base)
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "read",
-        Arity::Range(0, 1),
-        "Reads a Scheme expression from the input port.",
-        read::read,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "read",
+            Arity::Range(0, 1),
+            "Reads a Scheme expression from the input port.",
+            read::read,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
     // (scheme read) library - re-exports read
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.read",
-        "read",
-        Arity::Range(0, 1),
-        "Reads a Scheme expression from the input port.",
-        read::read,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.read",
+            "read",
+            Arity::Range(0, 1),
+            "Reads a Scheme expression from the input port.",
+            read::read,
+        )
+        .with_class(PrimClass::Transfer),
+    );
 
     // File I/O operations (scheme file library). Resumable, so that an open
     // that ran out of descriptors collects at its call and tries again

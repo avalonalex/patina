@@ -802,6 +802,18 @@ fn polled_inside_an_assert_no_gc(open: u32) -> ! {
 /// kept at this name and path (`docs/README.md`).
 pub use patina_gc::CollectionKind as CollectKind;
 
+/// What a machine collects for at a call, between a primitive's start and
+/// its resumption ([`GcController::collect_at_call`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtCall {
+    /// The primitive asked for a collection of this kind.
+    Asked(CollectKind),
+    /// The primitive is a read that is about to wait, and an idle collection
+    /// is due (5e.6, #1057; [`Cx::idle_due`](crate::Cx::idle_due)). Where it
+    /// cannot run, nothing is posted: a later point is no wait.
+    Idle,
+}
+
 /// When automatic collection fires. Shared by both backends: `PATINA_GC` and
 /// `PATINA_GC_STRESS` are process-global, so the mode table lives here rather
 /// than being re-derived per backend (design §6).
@@ -984,6 +996,17 @@ pub struct GcController {
     /// what `PATINA_GC_VERIFY` and `PATINA_GC_VERIFY_ROOTS` ask for, and
     /// both under [`GcMode::ZealMajor`].
     verify: GcVerify,
+    /// What the last collection's finish has still to tell the idle
+    /// collections' back-off (`heap/idle.rs`).
+    owed: Option<Owed>,
+}
+
+/// [`GcController::owed`].
+enum Owed {
+    /// The byte trigger brought it: one of those the back-off counts.
+    Paced,
+    /// It was an idle one, which found this footprint: the rest of its work.
+    Idle { footprint: usize },
 }
 
 impl GcController {
@@ -1004,6 +1027,9 @@ impl GcController {
     #[doc(hidden)]
     pub fn new(mode: GcMode) -> Self {
         count_log::open_if_asked();
+        // A misspelt `PATINA_DETERMINISTIC` ends the process here, as the
+        // other variables' do, and not at some wait.
+        super::idle::deterministic();
         let by_mode = match mode {
             GcMode::ZealMajor => GcVerify::ALL,
             _ => GcVerify::OFF,
@@ -1012,6 +1038,7 @@ impl GcController {
             mode,
             collector: MajorGc::new(),
             verify: by_mode.union(GcVerify::from_env()),
+            owed: None,
         }
     }
 
@@ -1061,9 +1088,9 @@ impl GcController {
     /// that reached here beneath a [`NoGcScope`] panics rather than freeing
     /// what the scope's holder holds (#702).
     ///
-    /// `at_call`: a primitive asked for this collection at its call
-    /// (`collect_at_call`); otherwise the pending flag brought it, and the
-    /// counts say why. The collection is recorded for the telemetry (#648),
+    /// `reason`: why, for a collection at a call (`collect_at_call`);
+    /// otherwise the pending flag brought it, and the counts say why. The
+    /// collection is recorded for the telemetry (#648),
     /// and the backend completes it with
     /// [`GcController::finish_collection`] once its own work after the
     /// collection is done. The L and the threshold set here are the
@@ -1072,7 +1099,7 @@ impl GcController {
         &mut self,
         heap: &mut Heap,
         roots: &[&dyn RootProvider<CoreModel>],
-        at_call: bool,
+        reason: Option<CollectReason>,
     ) -> GcStats {
         if GC_CHECK {
             let depth = heap.mutator().no_gc_depth();
@@ -1081,10 +1108,13 @@ impl GcController {
             }
         }
         let started = Instant::now();
-        let reason = if at_call {
-            CollectReason::Call
-        } else {
-            self.reason(heap)
+        let reason = reason.unwrap_or_else(|| self.reason(heap));
+        self.owed = match reason {
+            CollectReason::Bytes => Some(Owed::Paced),
+            CollectReason::Idle => Some(Owed::Idle {
+                footprint: heap.footprint(),
+            }),
+            _ => None,
         };
         let allocated = heap.bytes_since_gc() as u64;
         let held = heap.live_bytes().saturating_add(allocated as usize);
@@ -1092,6 +1122,13 @@ impl GcController {
         let (wait_bytes, wait) = heap.take_collection_wait(started);
         let (stats, external) = drive_collection(&mut self.collector, heap, roots, self.verify);
         count_log::note_collection();
+        // An idle one freed nothing, as the pacing goes: it neither makes a
+        // poor pair nor ends the boost.
+        let held = if reason == CollectReason::Idle {
+            0
+        } else {
+            held
+        };
         self.collector
             .judge_yield(held, reason == CollectReason::Bytes);
         // Sweep lowered the pending flag; re-arm the threshold that raises it.
@@ -1155,6 +1192,10 @@ impl GcController {
     /// `live` and `external` say the settled figures, so `PATINA_GC_LOG` and
     /// `(gc-stats)` agree.
     ///
+    /// **An idle collection's sweep is run to its end** (5e.6, #1057), after
+    /// its record, and its empty blocks given back ([`Heap::finish_idle`]):
+    /// a program that waits reaches no poll to do it at.
+    ///
     /// It borrows the heap itself, for the settle and the record alone, so a
     /// backend calls it with no borrow held and after its drops: a holder's
     /// `Drop` gives back through the shared account with no heap borrow, and
@@ -1175,6 +1216,11 @@ impl GcController {
             heap.set_gc_threshold(self.current_threshold());
         }
         heap.finish_record(after);
+        match self.owed.take() {
+            Some(Owed::Paced) => heap.note_paced(),
+            Some(Owed::Idle { footprint }) => heap.finish_idle(footprint),
+            None => {}
+        }
     }
 
     /// Why the pending flag brought a collection: the count that crossed
@@ -1275,7 +1321,7 @@ impl GcController {
             if !h.root_set().ready() {
                 return;
             }
-            gc.borrow_mut().collect(&mut h, roots, false);
+            gc.borrow_mut().collect(&mut h, roots, None);
             collected = true;
         });
         // With the heap's borrow released, before the machine resumes: the
@@ -1327,6 +1373,9 @@ impl GcController {
     /// at the top of its trampoline (`StepResult::CollectAtCall`). The
     /// loaders call it too, outside any run, with a driver they take, when a
     /// library read ran out of descriptors (`collect_for_loader`, #783).
+    /// And an idle collection (5e.6, #1057), at the call of a read that is
+    /// about to wait, or outside any run before the REPL's prompt: it runs
+    /// only if it is due, and is never posted ([`AtCall::Idle`]).
     /// Returns whether a collection ran.
     ///
     /// It collects where a safe point may: with the driver, which only the
@@ -1347,12 +1396,16 @@ impl GcController {
     pub fn collect_at_call(
         gc: &RefCell<Self>,
         driver: &mut GcDriver,
-        kind: CollectKind,
+        at: AtCall,
         with_roots: impl FnOnce(&mut dyn FnMut(&[&dyn RootProvider<CoreModel>])),
     ) -> bool {
         AssertNoGcCount::of(&driver.heap).assert_none_open();
-        // The one kind there is: a full collection.
-        let CollectKind::Major = kind;
+        let reason = match at {
+            // The one kind there is: a full collection.
+            AtCall::Asked(CollectKind::Major) => CollectReason::Call,
+            AtCall::Idle if driver.heap.borrow().idle_due() => CollectReason::Idle,
+            AtCall::Idle => return false,
+        };
         // `PATINA_GC=null`: declined, and posted for nothing.
         if matches!(gc.borrow().mode, GcMode::Null) {
             return false;
@@ -1364,7 +1417,7 @@ impl GcController {
                 if !h.root_set().ready() {
                     return;
                 }
-                gc.borrow_mut().collect(&mut h, roots, true);
+                gc.borrow_mut().collect(&mut h, roots, Some(reason));
                 collected = true;
             });
         }
@@ -1372,7 +1425,7 @@ impl GcController {
             // Before the call that asked for the collection runs again: an
             // open retried finds the dead ports' descriptors closed (#785).
             super::finalize::finalize_after_collection(&driver.heap);
-        } else {
+        } else if at != AtCall::Idle {
             driver.heap.borrow().defer_collection();
         }
         collected
@@ -1382,11 +1435,13 @@ impl GcController {
     /// entry's, which cannot collect. Posted for the outermost loop's next
     /// safe point, and counted, as [`GcController::collect_at_call`] posts
     /// one beneath a [`NoGcScope`]; checked for an open [`AssertNoGc`]
-    /// scope, as every poll site is.
-    pub fn post_at_call(heap: &SharedHeap, kind: CollectKind) {
+    /// scope, as every poll site is. An idle collection is not posted.
+    pub fn post_at_call(heap: &SharedHeap, at: AtCall) {
         AssertNoGcCount::of(heap).assert_none_open();
-        let CollectKind::Major = kind;
-        heap.borrow().defer_collection();
+        match at {
+            AtCall::Asked(CollectKind::Major) => heap.borrow().defer_collection(),
+            AtCall::Idle => {}
+        }
     }
 }
 
@@ -2344,6 +2399,7 @@ mod tests {
     use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, LambdaShape};
     use crate::environment::Environment;
     use crate::heap::HANDLE_BYTES;
+    use crate::heap::idle::Backoff;
     use crate::heap::vector_bytes;
     use crate::heap::walks;
     use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
@@ -4518,14 +4574,18 @@ mod tests {
 
         // The collection posted inside the window waited for all of it.
         let roots = TestRoots::default();
-        controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        controller.collect(&mut shared.borrow_mut(), &[&roots], None);
         let wait = shared.borrow().wait_high_water();
         assert!(wait.bytes >= inside, "{wait:?}");
         assert_eq!(wait.site.map(|s| s.line()), Some(line));
         controller.finish(&shared.borrow_mut(), std::time::Duration::ZERO);
         assert!(shared.borrow().pause_total() >= shared.borrow().last_pause());
         // A collection at a call waited for nothing.
-        controller.collect(&mut shared.borrow_mut(), &[&roots], true);
+        controller.collect(
+            &mut shared.borrow_mut(),
+            &[&roots],
+            Some(CollectReason::Call),
+        );
         assert_eq!(shared.borrow().wait_high_water(), wait);
         drop(driver);
     }
@@ -4550,7 +4610,7 @@ mod tests {
         }
         let _dead = heap.alloc_vm_delimited_continuation([], stack, |_, _| {});
 
-        controller.collect(&mut heap, &[&roots], false);
+        controller.collect(&mut heap, &[&roots], None);
         assert!(heap.live_bytes() >= 3 * snapshot);
         assert!(heap.live_bytes() < 3 * snapshot + 4096);
         assert!(heap.bytes_reclaimed() >= snapshot as u64);
@@ -4669,7 +4729,7 @@ mod tests {
         // verifier's walks (`PATINA_GC_VERIFY`) trace each provider twice
         // more, and would give back what is not charged.
         controller.verify = GcVerify::OFF;
-        controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        controller.collect(&mut shared.borrow_mut(), &[&roots], None);
         assert_eq!(handle.held(), 1 << 20);
         assert_eq!(shared.borrow().live_bytes(), 1 << 20);
     }
@@ -4706,7 +4766,7 @@ mod tests {
         let handle = shared.borrow().external_bytes_handle();
         handle.charge(DEAD + KEPT);
         gc.borrow_mut()
-            .collect(&mut shared.borrow_mut(), &[&roots], false);
+            .collect(&mut shared.borrow_mut(), &[&roots], None);
         let marked = shared.borrow().live_bytes() - (DEAD + KEPT);
         assert!(marked >= 1000 * size_of::<TaggedValue>(), "{marked}");
         (shared, gc, roots, handle, marked)
@@ -4903,15 +4963,211 @@ mod tests {
                 let kept = heap.alloc_vector_fill(16, TaggedValue::NULL);
                 roots.values.push(kept);
             }
-            gc.collect(&mut heap, &[&roots], false);
+            gc.collect(&mut heap, &[&roots], None);
             let factor = if round < 2 { 2 } else { 3 };
             assert_eq!(heap.gc_threshold().bytes, factor * heap.live_bytes());
-            gc.collect(&mut heap, &[&roots], true);
+            gc.collect(&mut heap, &[&roots], Some(CollectReason::Call));
             assert_eq!(heap.gc_threshold().bytes, factor * heap.live_bytes());
         }
         roots.values.truncate(1000);
-        gc.collect(&mut heap, &[&roots], true);
+        gc.collect(&mut heap, &[&roots], Some(CollectReason::Call));
         assert_eq!(heap.gc_threshold().bytes, 2 * heap.live_bytes());
+    }
+
+    /// An idle collection leaves the pacing's boost as it found it, one that
+    /// frees most of the heap too (5e.6, #1057).
+    #[test]
+    fn an_idle_collection_neither_makes_nor_ends_the_boost() {
+        const MIB: usize = 1 << 20;
+        let mut heap = Heap::new();
+        let mut gc = GcController {
+            collector: MajorGc::with_min_bytes(64 * 1024),
+            ..GcController::new(GcMode::On)
+        };
+        let mut roots = TestRoots {
+            values: (0..100)
+                .map(|_| heap.alloc_vector_fill(100, TaggedValue::NULL))
+                .collect(),
+            ..TestRoots::default()
+        };
+        let idle = |heap: &mut Heap, gc: &mut GcController, roots: &TestRoots| {
+            gc.collect(heap, &[roots], Some(CollectReason::Idle));
+            heap.gc_threshold().bytes / heap.live_bytes()
+        };
+        for _ in 0..3 {
+            assert_eq!(idle(&mut heap, &mut gc, &roots), 2, "freed nothing");
+        }
+        gc.collector.boost.now.on = true;
+        assert_eq!(idle(&mut heap, &mut gc, &roots), 3);
+        roots.values.truncate(50);
+        assert_eq!(idle(&mut heap, &mut gc, &roots), 3, "freed half");
+        // What the finish settles is judged no other way.
+        gc.collector.settle(MIB);
+        assert_eq!(gc.collector.auto_threshold(), 3 * MIB);
+        gc.collect(&mut heap, &[&roots], Some(CollectReason::Call));
+        gc.collector.settle(0);
+        assert!(!gc.collector.boost.now.on, "a `(gc)` that frees it ends it");
+    }
+
+    /// Run an idle collection as a machine does, if one is due.
+    fn collect_idle(gc: &RefCell<GcController>, shared: &SharedHeap) -> bool {
+        let mut driver = GcDriver::acquire(shared).expect("the carrier's driver is free");
+        let ran = GcController::collect_at_call(gc, &mut driver, AtCall::Idle, |collect| {
+            collect(&[&TestRoots::default()]);
+        });
+        if ran {
+            GcController::finish_collection(gc, shared, std::time::Duration::ZERO);
+        }
+        ran
+    }
+
+    /// An idle collection gives back the blocks it alone found empty, at
+    /// once, but for what the program may allocate before the next one, and
+    /// leaves nothing for a poll to do (5e.6, #1057).
+    #[test]
+    fn an_idle_collection_gives_back_what_it_alone_found_empty() {
+        const BLOCK: usize = patina_gc::space::blocks::BLOCK;
+        const MIB: usize = 1 << 20;
+        let shared = crate::heap::new_shared_heap();
+        let gc = RefCell::new(GcController {
+            collector: MajorGc::with_min_bytes(MIB),
+            ..GcController::new(GcMode::On)
+        });
+        let before = {
+            let heap = shared.borrow();
+            heap.set_gc_threshold(gc.borrow().current_threshold());
+            let before = heap.committed_bytes();
+            for _ in 0..12 * MIB / BLOCK * 4 {
+                heap.alloc_vector_fill(1000, TaggedValue::fixnum(0));
+            }
+            // What makes the heap one worth collecting.
+            heap.alloc_bytevector_fill(70 * MIB, 0);
+            before
+        };
+        // A check build frees what it freed two collections later.
+        for _ in 0..if GC_CHECK { 3 } else { 1 } {
+            shared.borrow().account.shared.idle.set(Backoff::START);
+            assert!(collect_idle(&gc, &shared));
+            assert!(!shared.borrow().mutator().sweep_posted());
+        }
+        let heap = shared.borrow();
+        let keep = heap.empty_bytes_kept().next_multiple_of(BLOCK);
+        assert!(keep < 2 * MIB, "{keep}");
+        let now = heap.committed_bytes();
+        assert!(
+            (keep..=keep + before + BLOCK).contains(&now),
+            "{now} bytes, and {keep} were to stay"
+        );
+        // It was worth it: one paced major, and the next may run.
+        let external = heap.external_bytes_handle();
+        external.charge(65 * MIB);
+        assert!(!heap.idle_due());
+        heap.note_paced();
+        assert!(heap.idle_due());
+        external.release(65 * MIB);
+    }
+
+    /// Where a collection is deferred, an idle one neither runs nor is
+    /// posted, and a primitive is not told to ask for one; nor where the
+    /// heap is small or never collects unasked (5e.6, #1057).
+    #[test]
+    fn an_idle_collection_is_never_deferred() {
+        const MIB: usize = 1 << 20;
+        let shared = crate::heap::new_shared_heap();
+        let mutator = Pin::clone(shared.borrow().mutator());
+        let gc = RefCell::new(GcController::new(GcMode::On));
+        // Far enough off that the bytes charged below post nothing.
+        shared
+            .borrow()
+            .set_gc_threshold(GcThreshold::bytes(1 << 30));
+        let asked = || shared.borrow().idle_first(|| true);
+        let counts = || {
+            let h = shared.borrow();
+            (h.gc_collections(), h.gc_deferred_collections())
+        };
+        let mut driver = GcDriver::acquire(&shared).expect("the carrier's driver is free");
+        assert!(!asked(), "a heap of a few blocks");
+        let external = shared.borrow().external_bytes_handle();
+        external.charge(65 * MIB);
+        assert!(!shared.borrow().idle_first(|| false), "the read has input");
+        assert!(asked());
+        assert!(!asked(), "the call made again");
+        assert!(asked(), "the next one");
+        assert!(!asked());
+
+        let mut at_call = |roots: bool| {
+            GcController::collect_at_call(&gc, &mut driver, AtCall::Idle, |collect| {
+                if roots {
+                    collect(&[&TestRoots::default()]);
+                }
+            })
+        };
+        assert!(!at_call(false), "a load holds the registry");
+        let nested = NoGcScope::enter(&shared);
+        assert!(!at_call(true) && !asked());
+        drop(nested);
+        assert_eq!(counts(), (0, 0));
+        assert!(!mutator.gc_posted());
+        assert!(at_call(true));
+        assert_eq!(counts(), (1, 0));
+        drop(driver);
+        assert!(!asked(), "no machine holds the driver");
+        GcController::post_at_call(&shared, AtCall::Idle);
+        assert_eq!(counts(), (1, 0));
+        assert!(!mutator.gc_posted());
+
+        for (mode, due) in [
+            (GcMode::Off, false),
+            (GcMode::Null, false),
+            (GcMode::Stress(1000), true),
+            (GcMode::ZealMajor, true),
+        ] {
+            let heap = Heap::new();
+            heap.set_gc_threshold(GcController::new(mode).current_threshold());
+            assert_eq!(heap.idle_due(), due, "{mode}, a small heap");
+        }
+        external.release(65 * MIB);
+    }
+
+    /// The back-off as the collections drive it: an idle one that returns
+    /// little puts the next two paced majors off, which count at their
+    /// finish, and a `(gc)` counts for nothing (5e.6, #1057).
+    #[test]
+    fn paced_majors_bring_the_next_idle_collection_nearer() {
+        const MIB: usize = 1 << 20;
+        let shared = crate::heap::new_shared_heap();
+        let gc = RefCell::new(GcController::new(GcMode::On));
+        shared
+            .borrow()
+            .set_gc_threshold(gc.borrow().current_threshold());
+        let external = shared.borrow().external_bytes_handle();
+        external.charge(65 * MIB);
+        let major = |reason: CollectReason| {
+            gc.borrow_mut().collect(
+                &mut shared.borrow_mut(),
+                &[&TestRoots::default()],
+                Some(reason),
+            );
+            GcController::finish_collection(&gc, &shared, std::time::Duration::ZERO);
+        };
+        assert!(collect_idle(&gc, &shared));
+        for reason in [CollectReason::Call, CollectReason::Bytes] {
+            major(reason);
+            assert!(!collect_idle(&gc, &shared), "{reason:?}");
+        }
+        major(CollectReason::Bytes);
+        external.release(65 * MIB);
+        assert!(!collect_idle(&gc, &shared), "a small heap");
+        external.charge(65 * MIB);
+        assert!(collect_idle(&gc, &shared));
+        // As little again: four.
+        for _ in 0..3 {
+            major(CollectReason::Bytes);
+            assert!(!collect_idle(&gc, &shared));
+        }
+        major(CollectReason::Bytes);
+        assert!(collect_idle(&gc, &shared));
+        external.release(65 * MIB);
     }
 
     /// Each slice is time the program did not have, as each pause is (5e.5,
@@ -4920,7 +5176,11 @@ mod tests {
     fn a_heap_s_slices_are_in_its_utilisation() {
         let mut heap = Heap::new();
         let mut gc = GcController::new(GcMode::Off);
-        gc.collect(&mut heap, &[&TestRoots::default()], true);
+        gc.collect(
+            &mut heap,
+            &[&TestRoots::default()],
+            Some(CollectReason::Call),
+        );
         heap.finish_record(std::time::Duration::ZERO);
         let mut slices = 0;
         while heap.mutator().sweep_posted() {
@@ -4965,7 +5225,7 @@ mod tests {
                 heap.alloc_vector_fill(1000, TaggedValue::fixnum(0));
             }
             let mut collect = |heap: &mut Heap| {
-                gc.collect(heap, &[&TestRoots::default()], true);
+                gc.collect(heap, &[&TestRoots::default()], Some(CollectReason::Call));
                 while heap.mutator().sweep_posted() {
                     heap.sweep_slice();
                 }
@@ -5025,7 +5285,7 @@ mod tests {
         assert_eq!(shared.borrow().pause_total(), std::time::Duration::ZERO);
 
         gc.borrow_mut()
-            .collect(&mut shared.borrow_mut(), &[&roots], false);
+            .collect(&mut shared.borrow_mut(), &[&roots], None);
         assert_eq!(shared.borrow().live_bytes(), marked + KEPT);
         assert_eq!(shared.borrow().gc_threshold().bytes, DEFAULT_MIN_BYTES);
         // The first collection's pause was counted when the second's record
@@ -5155,7 +5415,7 @@ mod tests {
         *token.borrow_mut() = Some(registered);
 
         gc.borrow_mut()
-            .collect(&mut shared.borrow_mut(), &[&roots], false);
+            .collect(&mut shared.borrow_mut(), &[&roots], None);
         assert_eq!(shared.borrow().root_set().registered(), 0);
         assert_eq!(handle.held(), KEPT, "given back as the collection returned");
         let swept = shared.borrow().live_bytes();
@@ -5288,7 +5548,7 @@ mod tests {
         let external = |heap: &Heap| heap.external_bytes() - heap.host_payload_bytes();
 
         let mut controller = GcController::new(GcMode::On);
-        controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        controller.collect(&mut shared.borrow_mut(), &[&roots], None);
         {
             let heap = shared.borrow();
             assert_eq!(external(&heap), kept_charge);
@@ -5349,7 +5609,7 @@ mod tests {
         let external = |heap: &Heap| heap.external_bytes() - heap.host_payload_bytes();
 
         let mut controller = GcController::new(GcMode::On);
-        controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        controller.collect(&mut shared.borrow_mut(), &[&roots], None);
         {
             let heap = shared.borrow();
             assert!(heap.handles.placeholders().holds(dead_id), "still listed");
@@ -5408,7 +5668,7 @@ mod tests {
         let external = |heap: &Heap| heap.external_bytes() - heap.host_payload_bytes();
 
         let mut controller = GcController::new(GcMode::On);
-        controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        controller.collect(&mut shared.borrow_mut(), &[&roots], None);
         {
             let heap = shared.borrow();
             assert!(heap.handles.placeholders().holds(dead_id), "still listed");
@@ -5437,7 +5697,7 @@ mod tests {
                 "the rooted record lives"
             );
         }
-        controller.collect(&mut shared.borrow_mut(), &[&roots], false);
+        controller.collect(&mut shared.borrow_mut(), &[&roots], None);
         assert_eq!(counts(&shared.borrow()), (1, 0, 0));
     }
 
@@ -5789,6 +6049,7 @@ mod tests {
             mode: GcMode::On,
             collector: MajorGc::with_min_bytes(1),
             verify: GcVerify::OFF,
+            owed: None,
         };
 
         // A live vector of over two blocks held by a root, one garbage.
@@ -5799,7 +6060,7 @@ mod tests {
             values: vec![kept],
             ..Default::default()
         };
-        controller.collect(&mut heap, &[&roots], false);
+        controller.collect(&mut heap, &[&roots], None);
         assert!(!mutator.gc_posted());
 
         // L is the vector, so the re-armed threshold is max(1, 2·L). Pairs
@@ -5887,7 +6148,12 @@ mod tests {
         let safe_point =
             |driver: &mut GcDriver| GcController::safe_point(&gc, driver, |collect| collect(&[]));
         let at_call = |driver: &mut GcDriver| {
-            GcController::collect_at_call(&gc, driver, CollectKind::Major, |collect| collect(&[]))
+            GcController::collect_at_call(
+                &gc,
+                driver,
+                AtCall::Asked(CollectKind::Major),
+                |collect| collect(&[]),
+            )
         };
 
         shared.borrow_mut().request_gc();
@@ -5915,6 +6181,7 @@ mod tests {
             mode: GcMode::Zeal,
             collector: MajorGc::new(),
             verify: GcVerify::OFF,
+            owed: None,
         });
         let no_roots = TestRoots::default();
         let mut driver = GcDriver::acquire(&shared).expect("the carrier's driver is free");
@@ -5958,11 +6225,16 @@ mod tests {
         let no_roots = TestRoots::default();
         // `roots` as the backend supplies them, or `None` where it cannot.
         let collect_at_call = |driver: &mut GcDriver, roots: Option<&TestRoots>| {
-            GcController::collect_at_call(&gc, driver, CollectKind::Major, |collect| {
-                if let Some(roots) = roots {
-                    collect(&[roots]);
-                }
-            })
+            GcController::collect_at_call(
+                &gc,
+                driver,
+                AtCall::Asked(CollectKind::Major),
+                |collect| {
+                    if let Some(roots) = roots {
+                        collect(&[roots]);
+                    }
+                },
+            )
         };
         let counts = || {
             let h = shared.borrow();
@@ -6004,7 +6276,7 @@ mod tests {
         drop(driver);
 
         // A loop with no driver, a nested entry's, can only post.
-        GcController::post_at_call(&shared, CollectKind::Major);
+        GcController::post_at_call(&shared, AtCall::Asked(CollectKind::Major));
         assert_eq!(counts(), (2, 4, true));
     }
 
@@ -6029,7 +6301,7 @@ mod tests {
         assert!(GcController::collect_at_call(
             &gc,
             &mut driver,
-            CollectKind::Major,
+            AtCall::Asked(CollectKind::Major),
             |collect| collect(&[&no_roots])
         ));
         assert_eq!(shared.borrow().gc_collections(), 1);
@@ -6191,7 +6463,7 @@ mod tests {
             let shared = new_shared_heap();
             let _nested = NoGcScope::enter(&shared);
             let mut gc = GcController::from_env();
-            gc.collect(&mut shared.borrow_mut(), &[&TestRoots::default()], false);
+            gc.collect(&mut shared.borrow_mut(), &[&TestRoots::default()], None);
         }
 
         /// A collection while a context lives: what a path that reached the
@@ -6210,7 +6482,7 @@ mod tests {
             let heap = shared.clone();
             driver.mutate(&instance, |_cx| {
                 let mut gc = GcController::from_env();
-                gc.collect(&mut heap.borrow_mut(), &[&TestRoots::default()], false);
+                gc.collect(&mut heap.borrow_mut(), &[&TestRoots::default()], None);
             });
         }
 
@@ -6244,7 +6516,7 @@ mod tests {
             assert!(GcController::collect_at_call(
                 &gc,
                 &mut driver,
-                CollectKind::Major,
+                AtCall::Asked(CollectKind::Major),
                 |collect| collect(&[&TestRoots::default()]),
             ));
             assert_eq!(text("/at-call").as_deref(), Some("/at-call"));
@@ -6386,9 +6658,14 @@ mod tests {
             let mut driver = GcDriver::acquire(&shared).expect("the carrier's driver is free");
             let _nested = NoGcScope::enter(&shared);
             let _window = AssertNoGc::new(&shared);
-            GcController::collect_at_call(&gc, &mut driver, CollectKind::Major, |collect| {
-                collect(&[&TestRoots::default()]);
-            });
+            GcController::collect_at_call(
+                &gc,
+                &mut driver,
+                AtCall::Asked(CollectKind::Major),
+                |collect| {
+                    collect(&[&TestRoots::default()]);
+                },
+            );
         }
 
         /// And so is the post of a loop with no driver.
@@ -6401,7 +6678,7 @@ mod tests {
         fn a_post_at_a_call_inside_an_assert_no_gc_panics() {
             let shared = new_shared_heap();
             let _window = AssertNoGc::new(&shared);
-            GcController::post_at_call(&shared, CollectKind::Major);
+            GcController::post_at_call(&shared, AtCall::Asked(CollectKind::Major));
         }
 
         #[test]

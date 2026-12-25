@@ -1186,6 +1186,11 @@ committed for good (#616).
   empty blocks than it keeps. Giving back what a cycle left, whatever the
   heap held, sent `ctakdeep` to the pool and the system and back at each of
   its 2,500 collections, at 94,000 instructions each.
+- **An idle collection's goes at once** (5e.6; §6): the whole sweep runs
+  before the wait it came for, no part of it left to a poll, and a block goes
+  though that major alone found it empty, and so do the large-object space's
+  free pages (`Spaces::sweep_now`). What stays is the same. It counts neither
+  as a return that went too soon nor as one that stood.
 - **What it shows.** `committed-bytes` falls, `metadata-bytes` with it for a
   whole run, and `bytes-decommitted` counts every block given back. A list of
   2,000,000 vectors, dropped, left 92 MiB committed for good, and leaves
@@ -2359,6 +2364,38 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   boost has nothing to hold yet, since the heap grows as it needs to: it
   comes with the blocks 5e.5 gives back. `(gc)`
   does not wait for it: it collects at its call (below, and §7).
+- **One collection where a program starts to wait** (5e.6, #1057; SD7 of
+  `PRD/GC_PRD.md`, the owner's ruling of 2026-12-25; `heap/idle.rs`). A
+  program that drops its data and then waits allocates nothing, so no trigger
+  comes to find the drop, and the memory stayed its for as long as it waited
+  (#616). So a wait has an **idle collection** first, where the heap's
+  footprint, its committed and external bytes, is over 64 MiB:
+  - **Two waits.** A session's prompt (`TreeWalker::collect_idle`,
+    `VmBackend::collect_idle`, which the REPL calls before it reads a line),
+    and a read of standard input that has nothing to read, which asks for it
+    and is called again (§7). A read has something when bytes were read ahead
+    for the program, when Rust's own buffer holds some, or when `poll` says
+    that bytes or the end have come (`Port::would_wait`). A pipe or a
+    terminal opened by name is no wait: the file system answers a reader, and
+    no descriptor to ask.
+  - **How often** (`Backoff`). One paced major, one that the program's
+    allocation brought, comes between an idle collection and the next. One
+    that gives back less than 64 MiB, or than a quarter of the footprint,
+    doubles that number: 2, 4, 8 and so on. It is 1 again after one that
+    gives back as much, and once a paced major finds half as much again live
+    as there was at the last doubling. So a program that waits often over a
+    large live heap pays for at most log₂ P + 1 of them in P paced majors.
+  - **It is a major** like any other, its reason `idle` in the log, but that
+    its sweep ends before the wait (§4.5), and that it neither makes nor ends
+    the boost.
+  - **Where collection is deferred there is none,** nor is one posted for
+    later (`GcController::collect_at_call` with `AtCall::Idle`).
+  - **By mode.** Off and Null have none. Stress and zeal have one at every
+    wait, whatever the footprint, so that their lanes try the point.
+  - **`PATINA_DETERMINISTIC=1`** leaves reads without one, since whether a
+    pipe has anything yet depends on its writer. The prompt keeps its own,
+    which asks nothing of its input. Unset, empty and `0` are the default,
+    and any other value ends the process, as `PATINA_GC`'s do.
 - **The carrier, the `Mutator` (#699; `PRD/GC_PRD.md` §12 and §14).** A post
   goes to the heap's `Mutator`: a `#[repr(C)]`, 128-byte-aligned block of
   words, at the offsets a JIT will read. Its offsets, size and alignment
@@ -3918,6 +3955,24 @@ instruction:
   primitive's `ResumePrimitive` continuation, and the trampoline runs it at
   the top of its loop with that step and the run's entry expression as roots
   (`StepRoots`), then invokes the continuation with whether it collected.
+
+**A read's idle collection (5e.6, #1057)** takes the same way in, though a
+read is no resumable primitive: it is a plain one that takes the context, on
+which every read's speed rests. Before it reads anything it asks
+`Cx::idle_first` whether an idle collection is due and it would wait (§6). If
+so it answers `EvalError::ContinuationEscape`, and the machine makes
+`patina_primitives::idle_step` of that: the same `Collect` step, its argument
+list as the state, with `AtCall::Idle` for the kind. Resumed, the registry
+calls the primitive again on that list, and `idle_first`, which has said yes
+once, says no.
+
+The ten reads are registered with `PrimClass::Transfer`, §12's class for what
+may block, and `PrimitiveRegistry::may_suspend` tells a machine that such a
+call may have to be suspended, as a resumable's may. The VM's
+`CallPrimitive`, which goes to the handler directly, tests for the error on
+its failing path alone. Where no machine runs the call (`apply_by_index`,
+beneath a context), the read is called again at once, with no collection:
+`idle_first` says yes only while a driver is out and no `NoGcScope` is open.
 
 **Loads at a call (#947).** The environment procedures (`environment`,
 `null-environment`, `scheme-report-environment`) load their libraries the

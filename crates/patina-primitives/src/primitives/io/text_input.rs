@@ -6,7 +6,7 @@
 //!
 //! Each takes the context (#706).
 
-use super::ports::get_input_port;
+use super::ports::{before_reading, get_input_port};
 use patina_core::{Cx, Value};
 use patina_runtime::EvalError;
 
@@ -23,6 +23,7 @@ pub(super) fn read_char<'gc>(
     }
 
     let port = get_input_port(cx, args, 0)?;
+    before_reading(cx, &port)?;
     match port.read_char() {
         Ok(Some(ch)) => Ok(Value::character(ch)),
         Ok(None) => Ok(Value::EOF),
@@ -43,6 +44,7 @@ pub(super) fn peek_char<'gc>(
     }
 
     let port = get_input_port(cx, args, 0)?;
+    before_reading(cx, &port)?;
     match port.peek_char() {
         Ok(Some(ch)) => Ok(Value::character(ch)),
         Ok(None) => Ok(Value::EOF),
@@ -109,6 +111,7 @@ pub(super) fn read_line<'gc>(
     } else {
         usize::MAX
     };
+    before_reading(cx, &port)?;
     let mut line = String::new();
     let mut chars_read = 0;
     while chars_read < max {
@@ -176,6 +179,7 @@ pub(super) fn read_string<'gc>(
         return Ok(cx.alloc_string(String::new()));
     }
 
+    before_reading(cx, &port)?;
     let mut result = String::new();
     for _ in 0..k {
         match port.read_char() {

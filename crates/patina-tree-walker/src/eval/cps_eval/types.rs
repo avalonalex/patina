@@ -202,10 +202,11 @@ pub(super) enum StepResult {
     /// own so that the trampoline runs the collection at the top of its
     /// loop, where this step is the whole machine and the run's entry
     /// expression is at hand (`StepRoots`): the primitive's call is
-    /// suspended, and nothing of it is on the Rust stack.
+    /// suspended, and nothing of it is on the Rust stack. A read that is
+    /// about to wait comes here too, for its idle collection (5e.6, #1057).
     CollectAtCall {
         #[trace(skip, reason = "which collection")]
-        kind: patina_core::CollectKind,
+        at: patina_core::AtCall,
         cont: ContValue,
         env: Rc<Environment>,
         cont_env: ContEnv,

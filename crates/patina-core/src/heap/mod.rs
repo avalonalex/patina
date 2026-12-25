@@ -66,6 +66,7 @@ mod finalize;
 pub mod gc;
 pub mod handles;
 mod host_payloads;
+mod idle;
 pub mod interrupt;
 // `CoreModel`, the production object model (5a.4, #1053), whose walk state
 // and heap a visitor of the contract reads (5a.3), and whose table nothing
@@ -879,9 +880,14 @@ impl Heap {
     /// One slice of the last collection's sweep of the blocks, and its post
     /// taken once there is no more ([`GcController::sweep_slice`]).
     pub(crate) fn sweep_slice(&self) {
+        self.sweep_timed(|region| region.sweep_slice(self.empty_bytes_kept()));
+    }
+
+    /// Run `sweep`, a part of the last collection's sweep, which answers
+    /// whether there is more, and take the post where there is not.
+    fn sweep_timed(&self, sweep: impl FnOnce(&patina_gc::MarkRegion<layouts::CoreModel>) -> bool) {
         let begun = std::time::Instant::now();
-        let region = self.region.as_ref();
-        let more = region.is_some_and(|region| region.sweep_slice(self.empty_bytes_kept()));
+        let more = self.region.as_ref().is_some_and(sweep);
         if !more {
             self.mutator.swept();
         }

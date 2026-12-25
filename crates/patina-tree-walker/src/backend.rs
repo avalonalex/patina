@@ -57,6 +57,15 @@ pub struct TreeWalker {
 }
 
 impl TreeWalker {
+    /// Collect before a wait that begins outside any run, as a session's at
+    /// its prompt does, if an idle collection is due (5e.6, #1057;
+    /// `docs/GC_DESIGN.md` §6). Beneath a run it does nothing. Returns
+    /// whether a collection ran.
+    #[doc(hidden)]
+    pub fn collect_idle(&self) -> bool {
+        self.evaluator.collect_idle()
+    }
+
     /// Create a new tree-walking backend with a fresh environment
     ///
     /// This initializes:

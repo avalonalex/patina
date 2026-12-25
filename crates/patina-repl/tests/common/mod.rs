@@ -52,6 +52,8 @@ pub fn patina_command(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Comma
         // A cap exported in the developer's shell would decide how deep a
         // test's recursion may go (#907); a test of the cap passes its own.
         .env_remove("PATINA_STACK_MAX")
+        // Whether a read collects before it waits (5e.6, #1057).
+        .env_remove("PATINA_DETERMINISTIC")
         // A session saves its history under HOME, and a test's input has no
         // business in the developer's own `~/.patina_history`.
         .env("HOME", cwd)

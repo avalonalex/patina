@@ -393,6 +393,7 @@ impl ByteAccount {
                 cells: Cell::new(0),
                 code_units: Cell::new(0),
                 introduced: Cell::new(false),
+                idle: Cell::new(super::idle::Backoff::START),
                 frame_epoch: Cell::new(1),
                 frames_grown: Cell::new(0),
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -489,6 +490,9 @@ pub(super) struct SharedCounts {
     /// macro introduced at top level (5c.9, #1055): whether a marking keeps
     /// a watch on scopes. It latches on. Here for the reason `code_units` is.
     pub(super) introduced: Cell<bool>,
+    /// When a wait may next bring an idle collection (5e.6, #1057;
+    /// `heap/idle.rs`). Here for the reason `code_units` is.
+    pub(super) idle: Cell<super::idle::Backoff>,
     /// The frame epoch now (#991), mirrored from `ByteAccount::frame_epoch`
     /// for the growth charge, which has no heap (`Environment::charge_growth`):
     /// written where that is, at the sweep and by `set_frame_epoch_for_test`.
