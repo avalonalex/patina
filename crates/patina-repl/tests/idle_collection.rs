@@ -205,40 +205,59 @@ fn a_read_that_does_not_wait_collects_nothing() {
     }
 }
 
-/// A read finds what has arrived though nothing more has: in Rust's buffer,
-/// after a character put together from two writes, and on the line that the
-/// reader took whole. So one wait brings it all, and has the one collection.
-/// Nor does a read of a closed port wait, which is an error.
+/// A read finds what has arrived though nothing more has: a character put
+/// together from two writes, and what else is in Rust's buffer. Nor does a
+/// read of a closed port wait, which is an error.
 #[test]
 fn a_read_of_what_has_arrived_collects_nothing() {
     let program = "(import (scheme base) (scheme read) (scheme write))
         (define (rest n) (if (= n 0) '() (let ((c (read-char))) (cons c (rest (- n 1))))))
-        (define first (peek-char))
-        (define all (list first (read-char) (read-u8) (peek-u8) (rest 2) (read) (rest 3)))
+        (define halves (let ((c (peek-char))) (list c (read-char))))
+        (define all (list (read-u8) (peek-u8) (rest 2) (read) (rest 3)))
         (close-port (current-input-port))
-        (write (list all (guard (e (#t 'closed)) (read-char))))
-        (newline)
-        (flush-output-port)
-        (let loop () (loop))";
-    let expected = "((#\\λ #\\λ 97 98 (#\\b #\\c) (d) (#\\space #\\e #\\newline)) closed)\n";
+        (write (list halves all (guard (e (#t 'closed)) (read-char))))";
+    let expected = "((#\\λ #\\λ) (97 98 (#\\b #\\c) (d) (#\\space #\\e #\\newline)) closed)";
     for backend in BOTH_BACKENDS {
         let (dir, mut child) = run(backend, program, &[EVERY_WAIT]);
         let log = dir.path().join("gc.csv");
-        assert!(idle_reaches(&log, 1), "{backend:?}");
-        let pipe = child.stdin.as_mut().unwrap();
+        assert!(idle_reaches(&log, 1), "{backend:?}: the peek waits");
+        let mut pipe = child.stdin.take().unwrap();
         pipe.write_all(b"\xce").unwrap();
-        // Long enough for the read to take the half that has come.
+        // Long enough for the peek to take the half that has come.
         std::thread::sleep(Duration::from_millis(100));
-        pipe.write_all(b"\xbbabc(d) e\n").unwrap();
-        // It writes with the pipe still open, and then runs until killed.
-        let mut answer = vec![0; expected.len()];
-        let mut out = child.stdout.take().unwrap();
-        let read = out.read_exact(&mut answer);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        read.unwrap();
-        assert_eq!(String::from_utf8_lossy(&answer), expected, "{backend:?}");
-        assert_eq!(collections(&log), (1, 0), "{backend:?}");
+        pipe.write_all(b"\xbb").unwrap();
+        assert!(
+            idle_reaches(&log, 2),
+            "{backend:?}: the first byte's read waits"
+        );
+        // Long enough for a read that waited too soon to show.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(collections(&log), (2, 0), "{backend:?}: at the first byte");
+        pipe.write_all(b"abc(d) e\n").unwrap();
+        // The pipe is open until the program has ended.
+        assert_eq!(finish(child), expected, "{backend:?}");
+        assert_eq!(collections(&log), (2, 0), "{backend:?}");
+        drop(pipe);
+    }
+}
+
+/// A program that comes on standard input itself is read a line at a time,
+/// and a read of the rest of its line does not wait. The program's reader is
+/// no wait either, though the next line is long in coming.
+#[test]
+fn a_read_of_the_program_s_own_line_collects_nothing() {
+    for backend in BOTH_BACKENDS {
+        let dir = TempDir::new().unwrap();
+        let mut child = start(dir.path(), backend, &[EVERY_WAIT]);
+        let pipe = child.stdin.as_mut().unwrap();
+        pipe.write_all(b"(import (scheme base) (scheme write))\n")
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        pipe.write_all(b"(define c (read-char))x(write (list c (read-line)))y\n")
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(collections(&dir.path().join("gc.csv")), (0, 0));
+        assert_eq!(finish(child), "(#\\x \"y\")", "{backend:?}");
     }
 }
 
