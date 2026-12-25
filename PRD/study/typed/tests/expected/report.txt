@@ -1,6 +1,6 @@
 in (number->string n (radix))
    I cannot see that (or (and (<= 2 (radix)) (<= (radix) 2)) (and (<= 8 (radix)) (<= (radix) 8)) (and (<= ...) ...) ...)
-   it is not so if (= (radix) 0)
+   say what the parameter can hold: (: radix (Parameterof T))
    this is what it does for (f 12)
 
 in (assq 'a condition)

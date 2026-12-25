@@ -75,8 +75,35 @@ files/not-imported.scm: refused, 1 complaint
 => refused
 
 files/another-car.scm:3:16: in (car '(1))
-   I know no type for car - it comes from (nobody knows) and nobody has checked that: say its type with believe
+   I know no type for car - it comes from (nobody knows) and has no type there that I know: say its type with believe
 files/another-car.scm: refused, 1 complaint
   nobody has checked (nobody knows): say what you use of it with (believe name type)
 => refused
+
+files/no-type-there.scm: car is exported, so it needs a type line 
+files/no-type-there.scm (no type there): refused, 1 complaint; 1 procedure with a type line; 1 not read
+  not read, because nothing here calls it and it has no type line: car
+files/no-type-there.scm:10:42: in (car l)
+   I know no type for car - it comes from (no type there) and has no type there that I know: say its type with believe
+   this is what it does for (sum '(1 2))
+files/no-type-there.scm: refused, 1 complaint; 1 read where it is called
+=> refused
+
+files/own-include.scm: (include "nested/other.scm") reads a file only if include is the one of (scheme base): give the other one another name 
+files/own-include.scm: refused, 1 complaint; 1 not read
+  not read, because nothing here calls it and it has no type line: include
+=> refused
+
+files/renamed.scm:2:9: in (rename (scheme base) (car cdr))
+   two things get the name cdr
+files/renamed.scm: refused, 1 complaint
+=> refused
+
+files/only-macros.scm: accepted; 1 read where it is called
+=> accepted
+
+files/two-helpers.scm (one): accepted; 2 procedures with type lines
+files/two-helpers.scm (two): accepted; 2 procedures with type lines
+files/two-helpers.scm: accepted; 1 procedure with a type line
+=> accepted
 

@@ -123,7 +123,8 @@ def programs_of_the_tests():
             if {'trust', 'believe'} & set(names_in(form)): continue     # these may well be wrong
             where = file.name + ', ' + form[1].strip('"')
             if form[0] == 'good': yield where, form[2:-1]       # the last thing is its value
-            elif form[0] in ('bad', 'strict', 'refused', 'says'): yield where, form[2:]
+            elif form[0] in ('bad', 'strict', 'refused', 'says') and names_in(form[2:]):
+                yield where, form[2:]                           # in () there is nothing to change
 
 # ---- Changes.
 

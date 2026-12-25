@@ -14,13 +14,18 @@
 (define (record-value type name)
   (let ((b (assq name (run-time-value type))))
     (if b ((cddr b)) (error "typed: this has no value at the border" name))))
-;; Is the form with this text the one that runs?  If not, a continuation has come back into it.
-(define (runs-now? text) (and (pair? running) (equal? text (second (car running)))))
+;; Is the form with this text one that runs?  Then those that began later have been left.  If not, a
+;; continuation has come back into it.
+(define (runs-now? text)
+  (let ((r (member text running (lambda (text r) (equal? text (second r))))))
+    (if r (set! running r))
+    r))
 (define (remember! text names)          ; names: what this form has just defined
   (if (runs-now? text)
       (let ((sc (first (car running))))
-        (set! running (cdr running))
-        (remember-all! names sc))))
+        (let ((unseen (third (car running))))
+          (set! running (cdr running))
+          (remember-all! (append unseen names) sc)))))
 (define (remember-all! names sc)        ; names: ((name belief? . thunk) ...)
   (for-each
    (lambda (n)
@@ -35,13 +40,13 @@
          ((result) (number! (result-object (cddr b)) v))
          ((type) (if (tagged? (fourth b) 'rec) (number! (second (fourth b)) names))))
        (if (memq kind '(procedure variable result type assigned))
-           (set! known (cons (list v x (cdr b) sc belief? (and (not belief?) thunk)) known)))))
+           (set! known (cons (list v (strip x) (cdr b) sc belief? thunk) known)))))
    names))
 
 (define (guard-exports text vs inside)  ; the values to export; inside: what it defines
   (if (not (runs-now? text))
       (error "typed: a continuation cannot come back into a form that has an (export ...)"))
-  (let* ((sc (first (car running))) (defined (cddr (car running))) (names (map car defined)))
+  (let* ((sc (first (car running))) (defined (cdddr (car running))) (names (map car defined)))
     (define (guarded x v)
       (let ((b (lookup x sc)))
         (define (guard t)

@@ -7,7 +7,8 @@
           (wrong e (wrong-count least (eqv? least most) n)))
       (let* ((rs (type-all (cdr e) sc)) (inside (learn* rs sc)))
         (if inside (also (f e rs inside want) (afters rs)) never)))))
-(define (all-are? t rs sc) (every? (lambda (r) (fits? (type-now r sc) t)) rs))
+(define (all-are? t rs sc)
+  (every? (lambda (r) (or (fits? (type-now r sc) t) (good-by-cases? r t sc))) rs))
 (define (need t e rs sc)                ; those that are in t; a complaint about each other one
   (append-map (lambda (r i)
                 (if (good? r t sc) (list r) (begin (mismatch (argument e i) r t sc) '())))
@@ -123,17 +124,23 @@
   (cond ((all? 'int) 'int) ((all? '(or int frac)) '(or int frac))
         ((all? real) (if (any? (lambda (r) (fits? (type-now r sc) 'float)) rs) 'float real))
         (else number)))
-(define (number-rule least f)           ; f: the sums of the arguments => a sum or an object
+(define (kind-of-difference rs sc)      ; Gauche: (- 1/2 0.0) is 1/2
+  (let ((k (kind-of-number rs sc)))
+    (if (and (eq? k 'float) (not (all-are? 'float (list (car rs)) sc))
+             (not (all-are? '(or int float) rs sc)))
+        real k)))
+(define (number-rule least kind f)      ; f: the sums of the arguments => a sum or an object
   (rule-of least #f
            (lambda (e rs sc want)
-             (let* ((good (need number e rs sc)) (k (kind-of-number good sc)))
+             (let* ((good (need number e rs sc)) (k (kind good sc)))
                (if (and (eq? k 'int) (= (length good) (length rs)))
                    (value k (sum->object (f (map sum-now rs)))) (value k))))))
-(define plus-rule (number-rule 0 (lambda (sums) (fold plus (constant 0) sums))))
+(define plus-rule (number-rule 0 kind-of-number (lambda (sums) (fold plus (constant 0) sums))))
 (define minus-rule
-  (number-rule 1 (lambda (sums)
-                   (if (null? (cdr sums)) (negative (car sums))
-                       (fold (lambda (s d) (difference d s)) (car sums) (cdr sums))))))
+  (number-rule 1 kind-of-difference
+    (lambda (sums)
+      (if (null? (cdr sums)) (negative (car sums))
+          (fold (lambda (s d) (difference d s)) (car sums) (cdr sums))))))
 (define times-rule
   (rule-of 0 #f
     (lambda (e rs sc want)
@@ -171,21 +178,23 @@
 (define (quotient-rule name floor?)     ; q with a = b*q + r, for a known b, or one above 0
   (lambda (e sc want)
     (let* ((rs (type-all (cdr e) sc))
-           (r (named (call-with (value (type-named name)) rs e sc want))))
+           (r (named (call-with (value (type-named name)) rs e sc want))) (o (result-object r))
+           (two? (tagged? o 'values)))  ; floor/ gives the remainder, too
       (if (never? r) r
           (let* ((sc (learn* rs sc)) (a (sum-now (first rs))) (b (sum-now (second rs)))
-                 (q (->sum (result-object r))) (k (constant-of b)) (least (- 1 (abs k)))
+                 (q (->sum (if two? (second o) o))) (k (constant-of b)) (least (- 1 (abs k)))
                  (up? (prove (list 'ge a) sc)))
             (define (between low x high)
               (conj (at-most (constant low) x) (at-most x (constant high))))
-            (also r (cond ((pair? (terms-of b))
+            (also r (conj (if two? (same (third o) (difference a (->sum (times b q)))) yes)
+                    (cond ((pair? (terms-of b))
                            (if (not (prove (less (constant 0) b) sc)) yes
                                (let ((left (difference a (->sum (times b q)))))
                                  (conj* (list (less left b) (if up? (list 'ge q) yes)
                                               (if (or floor? up?) (list 'ge left)
                                                   (less (negative b) left)))))))
                           (else (between (if (and (> k 0) (or floor? up?)) 0 least)
-                                         (combine 1 a (- k) q) (- (abs k) 1))))))))))
+                                         (combine 1 a (- k) q) (- (abs k) 1)))))))))))
 (define (power-rule e sc want)          ; of two numbers that stand there it is one, too
   (let* ((rs (type-all (cdr e) sc)) (r (call-with (value (type-named 'expt)) rs e sc want))
          (ns (map (lambda (r) (known-number (result-object r))) rs)))

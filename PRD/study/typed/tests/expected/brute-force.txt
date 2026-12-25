@@ -2,4 +2,5 @@
 75 facts, 31 proofs, 0 surprises
 100 systems, 17 of them impossible, 0 surprises
 200 systems with products, 67 of them impossible, 33 by multiplying, 0 surprises
-253 procedures, 3090 calls, 0 surprises
+255 procedures, 3154 calls, 0 surprises
+322 lines of the table, 19295 calls, 0 surprises

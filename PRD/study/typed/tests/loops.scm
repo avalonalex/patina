@@ -283,4 +283,25 @@
             (else (loop (cdr l) a b c d (+ e 1))))))
   (kinds '(1 -2 30 0 500 7))
   (1 1 2 1 1))
+;; What the loop compares its variable with may be true of the result, too.
+(good "the result of a search is an index, or the size"
+  (: at (-> (v : (Vectorof Integer)) Integer))
+  (define (at v)
+    (let ((i (let loop ((i 0)) (if (< i (vector-length v)) (loop (+ i 1)) i))))
+      (if (= i (vector-length v)) 0 (vector-ref v i))))
+  (at (vector 1 2))
+  0)
+(good "a loop counts up to n"
+  (: last (-> (n : Natural) Integer))
+  (define (last n)
+    (let ((i (let loop ((i 0)) (if (= i n) i (loop (+ i 1))))))
+      (vector-ref (make-vector (+ n 1) 0) i)))
+  (last 5)
+  0)
+(bad "a loop counts one too far"
+  (: last (-> (n : Natural) Integer))
+  (define (last n)
+    (let ((i (let loop ((i 0)) (if (< n i) i (loop (+ i 1))))))
+      (vector-ref (make-vector (+ n 1) 0) i)))
+  (last 5))
 (finish)

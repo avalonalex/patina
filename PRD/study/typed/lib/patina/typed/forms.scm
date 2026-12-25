@@ -141,15 +141,25 @@
                               sc xs rs set-later)))
          (entries (map (lambda (x r set?) (entry x r (line-for x forms names) set? sc)) xs rs
                        set-later)))
+    (define anew                        ; what was made for its type line has a new name
+      (conj* (map (lambda (r entry)
+                    (if (or (not (eq? 'result (car entry)))
+                            (equal? (result-object r) (result-object (cdr entry)))) yes
+                        (result-after (cdr entry))))
+                  rs entries)))
     (settle (cells-in entries)
-            (lambda () (run (with-contents entries (fold with-name sc xs entries)))))))
+            (lambda ()
+              (let ((r (run (with-contents entries (fold with-name (assume anew sc) xs entries)))))
+                (if (equal? anew yes) r (also r (true-by-now anew))))))))
 ;; what x stands for, if its value is that of r, and it was declared to be a t
 (define (entry x r t assigned? sc)
   (call-it! (result-object r) x)
   (if (not (or (not t) (equal? (result-type r) t) (good? r t sc))) (mismatch x r t sc))
   (cond (assigned? (cons 'assigned (if t (new-cell t #t)
                                        (new-cell (widen none (with-naturals r sc) counter x) #f))))
-        (else (cons 'result (if t (of-type t r) r)))))
+        (else (let ((new (and t (anew x r t sc))))
+                (cons 'result (cond (new (value t (car new) (cdr new))) (t (of-type t r))
+                                    (else r)))))))
 ;; of the bindings ((x e) ...); names: all that begin there.  What is wrong with a type line, or
 ;; that it speaks of the others, is for `bind` to say.
 (define (start-values bs forms sc names loop?)
@@ -158,10 +168,11 @@
                 (t (and line (attempt (lambda () (parse line (hiding names sc))))))
                 (r (type-as (second b) sc t)))
            (if (not (or line loop?)) (note-new-vector! r (second b) sc))
-           (called (car b) r sc)))
+           (called (car b) r sc (second b))))
        bs))
 (define (type-as e sc line)             ; the value of a variable that has this type line, or none
-  (let ((r (named (type-it e sc line)))) (if (and line (not (never? r))) (of-type line r) r)))
+  (let ((r (named (one-of-it e (type-it e sc line)))))
+    (if (and line (not (never? r))) (of-type line r) r)))
 (define (type-let e sc want)
   (if (identifier? (second e)) (type-named-let e sc want)
       (let* ((bs (second e)) (forms (cddr e)) (rs (start-values bs forms sc (map car bs) #f))
@@ -236,7 +247,8 @@
     (if (not (and b (eq? (car b) 'assigned)))
         (wrong e (if b "until here this variable was one that is never assigned"
                      "I do not know this variable")))
-    (let* ((c (cdr b)) (r (type-it (third e) sc (and (cell-fixed? c) (cell-type c)))))
+    (let* ((c (cdr b))
+           (r (one-of-it (third e) (type-it (third e) sc (and (cell-fixed? c) (cell-type c))))))
       (if (not (cell-fixed? c))
           (put-in-cell! c e r (learn r sc)
             "this is assigned where I can no longer follow it; say the type of the variable"))
@@ -326,7 +338,7 @@
           ((not (pair? d)) (constant-result (strip d)))
           ((is-form? (car d) type-quasiquote sc) (inside 1))
           ((is-form? (car d) type-unquote sc)
-           (if (= depth 1) (type-it (second d) sc #f) (inside -1)))
+           (if (= depth 1) (one-of-it (second d) (type-it (second d) sc #f)) (inside -1)))
           ((is-form? (car d) type-splicing sc)
            (if (= depth 1) (wrong d "this has to be an element of a list") (inside -1)))
           ((and (= depth 1) (pair? (car d)) (is-form? (caar d) type-splicing sc) (one? (car d)))
@@ -336,6 +348,9 @@
           (else (join-parts (go (car d) depth sc) (go (cdr d) depth sc) sc))))
   (accept e (go (second e) 1 sc) sc want))
 (define (type-unquote e sc want) (wrong e "this belongs into a quasiquote"))
+(define (type-include e sc want)
+  (wrong e '("I read a file only for an (include ...) that is itself a form of the program,"
+             "or part of a library")))
 (define (type-splicing e sc want) (wrong e "this belongs into a quasiquote"))
 (define (join-parts a b sc)             ; the result of (cons a b)
   (let* ((rs (map named (list a b))) (inside (learn* rs sc)))

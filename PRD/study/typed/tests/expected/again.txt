@@ -57,5 +57,53 @@ typed: (All (A) (-> A A)) cannot pass the border, because nobody can see that a 
 typed: (All (A) (-> (Box A) A Void)) cannot pass the border, because nobody can see that arguments go together: what A is
 typed: (U (Pairof Integer (-> Integer Integer)) (Pairof Integer (-> String Integer))) cannot pass the border, because one cannot see which of its procedure types a procedure has
 
+3
+not read, because nothing here calls it and it has no type line: add-one
+in (define add-one)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+not read, because nothing here calls it and it has no type line: add-one
+in (define add-one)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+in (define add-one)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+in (define add-one)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+in (define add-one)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+
+hey!!
+in (define shout)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+
+
+
+6
+in (define believed)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+in (define not-yet)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+
+
+
+-2
+in (define one-less)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+
+
+
+2
+in (define third)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+
 2
 typed: the result of argument 1 of use-both has to be Integer, and it is "a"

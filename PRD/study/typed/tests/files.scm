@@ -17,3 +17,8 @@
 (show (check-file "files/not-imported.scm"))
 (show (check-file "files/not-imported.scm" "files/other.scm"))
 (show (check-file "files/another-car.scm"))
+(show (check-file "files/no-type-there.scm"))
+(show (check-file "files/own-include.scm"))
+(show (check-file "files/renamed.scm"))
+(show (check-file "files/only-macros.scm"))
+(show (check-file "files/two-helpers.scm"))

@@ -404,10 +404,11 @@
   (or (and (one-of? '(gcd lcm)) (= 1 (length arguments)))         ; chibi: (gcd -1) is -1
       ;; Gauche: (log +nan.0) is an error.  Patina: (sqrt +nan.0) is not real, its issue 1289.
       (and (one-of? '(log sqrt)) (gets? (lambda (x) (and (real? x) (nan? x)))))
+      (and (one-of? '(expt)) (gets? (lambda (x) (not (real? x)))))   ; chibi dies of (expt +i 0)
       ;; no type says it
       (and (one-of? '(utf8->string)) (gets? (lambda (x) (equal? x (bytevector 255)))))
       (and (one-of? '(make-list make-vector make-string make-bytevector read-string expt))
-           (member large arguments))))                                            ; there is no room
+           (gets? (lambda (x) (and (exact-integer? x) (> (abs x) 1000)))))))      ; there is no room
 (define argument-types
   '(Any Integer Natural Byte Rational Float Real Number Boolean Char String Symbol Bytevector Null
     (Listof Any) (Listof Integer) (Listof Char)
@@ -555,4 +556,124 @@
                              (make-list (* 8 effort) 0)))))))))
  (basic-names))
 (report count-of-names " procedures, " calls " calls")
+;;; 5. The table of the standard procedures once more, and now without the checker.  Each line is
+;;; read as what it says: for arguments of these types for which the conditions are true, the result
+;;; has that type, and its condition is true.  The values are those at the borders, and all of them
+;;; are tried with all others.  A variable for a type stands for Integer here.
+(define whole-numbers
+  (list 0 1 2 3 -1 -2 10 255 256 55295 55296 57343 57344 1114111 1114112 large))
+(define edges
+  (list (cons 'Integer whole-numbers)
+    (cons 'Rational '(1/2 -3/2))
+    (cons 'Float '(0.0 -0.0 1.0 1.5 -2.0 +nan.0 +inf.0 -inf.0 1e300))
+    (cons 'Number (list (make-rectangular 0 1)))
+    (cons 'Char '(#\a #\A #\0 #\space #\x0 #\x10FFFF)) (cons 'Boolean '(#t #f))
+    (cons 'String (list "" "a" "abc" "12" "1/0" "#t"))
+    (cons 'Symbol (list 'a 'b (string->symbol "")))
+    (cons 'Bytevector (list (bytevector) (bytevector 65) (bytevector 65 66 67) (bytevector 255)))
+    (cons 'Null '(()))))
+(define names-for-numbers
+  '((Natural Integer) (Byte Integer) (Rational Integer Rational) (Real Integer Rational Float)
+    (Number Integer Rational Float Number) (A Integer) (B Integer) (C Integer)))
+(define (skip) (raise 'skip))
+(define (in-line? v t)                  ; is v in the type t of the table?
+  (cond ((boolean? t) (eq? v t)) ((assq t atom-tests*) => (lambda (b) ((cdr b) v)))
+        ((not (pair? t)) (skip))
+        (else
+         (case (car t)
+           ((quote) (equal? v (second t))) ((U) (any? (lambda (t) (in-line? v t)) (cdr t)))
+           ((Pairof) (and (pair? v) (in-line? (car v) (second t)) (in-line? (cdr v) (third t))))
+           ((Listof) (and (list? v) (every? (lambda (x) (in-line? x (second t))) v)))
+           ((Vectorof) (and (vector? v) (in-line? (vector->list v) (list 'Listof (second t)))))
+           (else (skip))))))
+(define atom-tests*
+  (list (cons 'Any (lambda (v) #t)) (cons 'Void (lambda (v) v)) (cons 'Integer exact-integer?)
+        (cons 'Natural (lambda (v) (and (exact-integer? v) (<= 0 v))))
+        (cons 'Byte (lambda (v) (and (exact-integer? v) (<= 0 v 255))))
+        (cons 'Rational (lambda (v) (and (real? v) (exact? v))))
+        (cons 'Float (lambda (v) (and (real? v) (inexact? v)))) (cons 'Real real?)
+        (cons 'Number number?) (cons 'String string?) (cons 'Char char?) (cons 'Symbol symbol?)
+        (cons 'Boolean boolean?) (cons 'Bytevector bytevector?) (cons 'Vector vector?)
+        (cons 'Null null?) (cons 'A exact-integer?) (cons 'B exact-integer?)
+        (cons 'C exact-integer?)))
+(define (numbers-for t)
+  (append-map (lambda (n) (cdr (assq n edges))) (cdr (assq t names-for-numbers))))
+(define (a-few l) (first-ones l 3))
+(define (examples-of t)                   ; values of that type
+  (cond ((eq? t 'Any) (list 0 1.5 "a" '() 'a #t #f '(1 2)))
+        ((eq? t 'Vector) (examples-of '(Vectorof Any)))
+        ((assq t names-for-numbers) (filter (lambda (v) (in-line? v t)) (numbers-for t)))
+        ((assq t edges) => cdr) ((boolean? t) (list t)) ((not (pair? t)) (skip))
+        (else
+         (case (car t)
+           ((quote) (cdr t)) ((U) (append-map examples-of (cdr t)))
+           ((Pairof)
+            (append-map (lambda (x) (map (lambda (y) (cons x y)) (a-few (examples-of (third t)))))
+                        (a-few (examples-of (second t)))))
+           ((Listof)
+            (let ((vs (a-few (examples-of (second t))))) (list '() vs (list (car vs)) (cdr vs))))
+           ((Vectorof) (map list->vector (examples-of (list 'Listof (second t)))))
+           (else (skip))))))
+(define (has-name? d) (and (pair? d) (pair? (cdr d)) (eq? ': (second d))))
+(define (conditions-of d) (if (and (has-name? d) (pair? (cdddr d))) (list-tail d 4) '()))
+(define (lines-of t)                    ; its arrows, each as (item ...), the last one is the result
+  (case (car t)
+    ((All) (lines-of (third t))) ((case->) (append-map lines-of (cdr t)))
+    ((->) (list (let cut ((l (cdr t)))
+                  (if (or (null? l) (eq? ': (car l))) '() (cons (car l) (cut (cdr l)))))))
+    (else (skip))))
+(define line-calls 0)
+(define (try-line name items)
+  (define more (memq '* items))
+  (define given (first-ones items (- (length items) (if more (length more) 0) 1)))
+  (define rest (and more (list-ref items (length given))))
+  (define names
+    (map (lambda (d x) (if (has-name? d) (car d) x)) given
+         (first-ones names-of-arguments (length given))))
+  (define result (last items))
+  (define result-name (if (has-name? result) (car result) 'r))
+  (define (condition names ds)
+    (define tests (append-map conditions-of ds))
+    (if (any? (lambda (t) (and (pair? t) (or (eq? ': (car t)) (tagged? (last t) ':)))) tests)
+        (skip))
+    (eval (list 'lambda names (cons 'and tests)) host))
+  (define fits? (condition names given))
+  (define keeps? (condition (cons result-name names) (list result)))
+  (define f (eval name host))
+  (define enough (cond ((> (length given) 3) 5) ((> (length given) 2) 9) (else 100)))
+  (let try ((ds given) (vs '()))
+    (if (pair? ds)
+        (for-each (lambda (v) (try (cdr ds) (cons v vs)))
+                  (first-ones (examples-of (plain-type (car ds))) enough))
+        (let ((vs (reverse vs)))
+          (if (guard (e (#t #f)) (apply fits? vs))
+              (for-each
+               (lambda (more)
+                 (let ((call (cons name (append vs more))) (vs (map copy vs)))
+                   (if (not (peculiar? call))
+                       (let ((r (guard (e (#t failed))
+                                  (parameterize ((current-output-port (open-output-string))
+                                                 (current-input-port (open-input-string "")))
+                                    (apply f (append vs more))))))
+                         (set! line-calls (+ line-calls 1))
+                         (if (not (and (not (eq? r failed)) (in-line? r (plain-type result))
+                                       (apply keeps? r vs)))
+                             (surprise "the table is wrong for" call "it gives" r))))))
+               (if rest (let ((vs (examples-of (plain-type rest)))) (cons '() (map list vs)))
+                   '(()))))))))
+(define (plain-type d) (if (has-name? d) (third d) d))
+(define lines-tried 0)
+(for-each
+ (lambda (row)
+   (for-each
+    (lambda (name)
+      (if (not (memq name not-called))
+          (guard (e ((eq? e 'skip) #f))
+            (for-each (lambda (items)
+                        (guard (e ((eq? e 'skip) #f))
+                          (try-line name items) (set! lines-tried (+ lines-tried 1))))
+                      (lines-of (second row))))))
+    (first row)))
+ (append basics basics-with-parts))
+(report lines-tried " lines of the table, " line-calls " calls")
 (exit (= surprises 0))

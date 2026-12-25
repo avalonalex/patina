@@ -167,7 +167,14 @@
             (if (or (tagged? o 'values) (member f (scope-said sc))) sc
                 ;; it is said first, so that what is decided now knows it
                 (let ((new (narrow o (lambda (t) t) (with-said f sc))))
-                  (if (and new (none? (meet (type-of o new) (third f)))) (unsaid f new) new)))))
+                  (cond ((not new) #f)
+                        ((none? (meet (type-of o new) (third f))) (unsaid f new))
+                        (else (fold (lambda (t sc)     ; not a T, or the condition is not true
+                                      (if (not (tagged? t 'such)) sc
+                                          (assume (disj (list 'isnt o (such-type t))
+                                                        (opposite (such-fact-of t o)))
+                                                  sc)))
+                                    new (members (third f)))))))))
          ((ge) (let ((s (second f)))
                  (if (null? (terms-of s)) (and (>= (constant-of s) 0) sc) (with-sum s sc))))
          ((zero) (measured (second f) (assume (list 'ge (second f))
@@ -234,7 +241,13 @@
                           (not (memq name '(eq? eqv? memq memv assq assv)))    ; which copy?
                           (attempt (lambda ()
                                      (list (if (apply (cdr p) (map value-of os)) yes no)))))))
+        (define (one-thing?)
+          (define t (type-of-object (car os) sc))
+          (and (memq name '(eq? eqv?)) (equal? (car os) (second os))
+               (or (integer? (car os)) (tagged? (car os) 'car 'cdr 'field))
+               (none? (meet t number)) (none? (meet t 'char))))
         (cond (answer (as-asked (car answer)))
+              ((one-thing?) (as-asked yes))
               ((and (memq name '(< <= =))
                     (every? (lambda (o) (fits? (type-of-object o sc) 'int)) os))
                (as-asked (compare name os (lambda (o) #t))))
@@ -349,17 +362,25 @@
 ;; f says what an object is, and there are open choices about that, or something is known of its
 ;; length: a list that is longer than something has a first element.
 (define (by-cases? f sc)
-  (define (about? c)
-    (case (car c)
-      ((and or) (any? about? (cdr c)))
-      ((is isnt) (equal? (second c) (second f)))
-      (else #f)))
+  (define about? (says-what-is? (second f)))
   (define size (list 'length (second f)))
   (define (about-size? s) (any? (lambda (t) (equal? (car t) size)) (terms-of s)))
   (or (and (any? about? (scope-choices sc)) (opposite-impossible? f sc))
       (and (any? about-size? (scope-sums sc))
            (let ((new (assume (opposite f) sc)))
              (not (and new (possible? (related (list (->sum size)) new))))))))
+(define (says-what-is? o)               ; a fact that has something to do with the type of o
+  (define (about? c)
+    (case (car c)
+      ((and or) (any? about? (cdr c))) ((is isnt) (equal? (second c) o)) (else #f)))
+  about?)
+(define (type-in-cases o sc cases)      ; of o; each open choice about that is looked at both ways
+  (let ((c (and (> cases 0) (find? (says-what-is? o) (scope-choices sc)))))
+    (if (not c) (type-of o sc)
+        (let ((rest (with-choices (filter (lambda (d) (not (eq? c d))) (scope-choices sc)) sc)))
+          (join* (map (lambda (g) (let ((sc (assume g rest)))
+                                    (if sc (type-in-cases o sc (- cases 1)) none)))
+                      (cdr c)))))))
 (define (impossible? new old cases rounds)      ; new: all that is known in old, and more
   (or (not new)
       (let ((sums (related (added scope-sums new old) new)))
@@ -393,14 +414,18 @@
                (scope-choices new)))))
 ;; These sums, and all that is known about the unknowns in them, and about the unknowns in that.
 (define (related sums sc)
+  (define (about? s objects)            ; is one of these in it, or a factor of what is in it?
+    (any? (lambda (t)
+            (or (member (car t) objects)
+                (and (tagged? (car t) 'times)
+                     (any? (lambda (o) (member o objects)) (factors-of (car t))))))
+          (terms-of s)))
+  (more-work! (quotient (length (scope-sums sc)) 20))
   (let loop ((new sums) (out '()) (left (scope-sums sc)) (seen '()))
     (if (null? new) out
         (let* ((objects (fold (lambda (o os) (if (or (member o seen) (member o os)) os (cons o os)))
                               '() (append-map with-factors (append-map terms-of new))))
-               (near (filter (lambda (s)
-                               (any? (lambda (o) (member o objects))
-                                     (append-map with-factors (terms-of s))))
-                             left)))
+               (near (filter (lambda (s) (about? s objects)) left)))
           (loop (append near (append-map (lambda (o) (about-size o sc)) objects))
                 (append new out)
                 (filter (lambda (s) (not (memq s near))) left)

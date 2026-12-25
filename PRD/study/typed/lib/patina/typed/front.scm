@@ -58,7 +58,8 @@
                items)
               (set! believed (length (kind-of-items 'believed items)))
               (for-each (lambda (x) (keep-old-value x start replaceable))
-                        (append-map defined-types items))
+                        (append (map second (kind-of-items 'macro items))
+                                (append-map defined-types items)))
               (declare items all sc
                 (lambda (sc ps)
                   (set! procedures ps) (set! end sc)
@@ -171,7 +172,7 @@
 (define was-something-else
   '("this was checked before, and other code relies on what it was;"
     "only a procedure with a type line can be defined again"))
-(define (keep-old-value x sc replaceable)      ; the same for x that is a type now
+(define (keep-old-value x sc replaceable)      ; the same for x that is a type now, or a macro
   (let ((old (assq x (scope-names sc))))
     (if (and old (not (memq old replaceable)) (not (memq (second old) '(type syntax))))
         (wrong x was-something-else))))

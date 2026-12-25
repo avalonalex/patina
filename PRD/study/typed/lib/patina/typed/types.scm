@@ -82,9 +82,11 @@
     record eof void port error other))
 
 ;;; Definitions: of a named type, name -> (parameters type types-of-the-values-it-takes); of a
-;;; record type, name -> (parameters field-types changes test readers numbers this ways).  changes
-;;; says of each field whether it has a modifier.  The types mention the record itself as `this`.
-;;; If it can be made in several ways, ways has the types of the fields for each.
+;;; record type, name -> (parameters field-types changes test readers numbers this ways always
+;;; tested).  changes says of each field whether it has a modifier.  The types mention the record
+;;; itself as `this`.  If it can be made in several ways, ways has the types of the fields for each.
+;;; always is what the conditions on the fields say, and tested says of each parameter whether one
+;;; of them is about it.
 (define definitions '())
 (define (define-name! name . definition)
   (set! unfolded '()) (set! definitions (cons (cons name definition) definitions)))
@@ -119,6 +121,8 @@
   (let ((d (definition name)))
     (if (< (length d) 9) yes
         (substitute-in-fact (list (cons (list-ref d 6) o)) (list-ref d 8)))))
+(define (record-tested name)         ; of each parameter: does a condition on the fields mention it?
+  (let ((d (definition name))) (if (< (length d) 10) '() (list-ref d 9))))
 
 ;;; A test like box? finds out that something is a box, and not what may be in it.  The type for
 ;;; that is (rec Box (var 0)), some box.  What is read from it has to have a type that is large
@@ -132,7 +136,7 @@
         ((tagged? t 'pair) (pair-type (part (second t)) (part (third t))))
         ((tagged? t 'or) (join* (map part (cdr t))))
         ((list-type? t) (list-of (part (third t))))
-        ((and (tagged? t 'fn) (not (fn-test t)))
+        ((and (tagged? t 'fn) (or larger? (not (fn-test t))))
          (make-fn (fn-vars t)
                   (map (lambda (p) (list (first p) (seen (second p) (not larger?)))) (fn-params t))
                   (and (fn-rest t) (seen (fn-rest t) (not larger?))) (part (fn-result t)) #f))

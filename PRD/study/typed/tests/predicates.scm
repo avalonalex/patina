@@ -97,4 +97,23 @@
   (define (call g h) (if (or g h) (if g (g 1) (h 1)) 0))
   (call #f (lambda (n) (+ n 1)))
   2)
+;;; The answer of a test, where its type says what it means: both answers are looked at.
+(good "a test whose type line says what its answer means"
+  (: small? (-> (n : Integer) (r : Boolean where (or (and r (< n 3)) (and (not r) (<= 3 n))))))
+  (define (small? n) (< n 3))
+  (: f (-> Integer Integer))
+  (define (f n) (if (small? n) 0 (vector-ref (make-vector n 5) 2)))
+  (list (f 1) (f 3))
+  (0 5))
+(good "and its answer has a name"
+  (: empty? (-> (l : (Listof Integer)) (r : Boolean where (or (not r) (= (length l) 0)))))
+  (define (empty? l) (let ((answer (null? l))) answer))
+  (empty? '())
+  #t)
+(bad "a test that means something else"
+  (: small? (-> (n : Integer) (r : Boolean where (or (and r (< n 3)) (and (not r) (<= 3 n))))))
+  (define (small? n) (< n 2))
+  (: f (-> Integer Integer))
+  (define (f n) (if (small? n) 0 (vector-ref (make-vector n 5) 2)))
+  (f 2))
 (finish)

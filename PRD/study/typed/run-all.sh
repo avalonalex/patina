@@ -28,7 +28,7 @@ run() {                                 # engine, test
     tree-walker) "$patina" --tree-walker "${ours[@]}" "$2.scm";;
     chibi-scheme) chibi-scheme "${ours[@]}" -I "$out/hosts" "$2.scm";;
     gosh) gosh -r7 "${ours[@]}" -I "$out/hosts" "$2.scm";;
-  esac >"$out/$1.$2.all" 2>&1
+  esac >"$out/$1.$2.all" 2>&1 </dev/null
   echo $? >"$out/$1.$2.status"
   # chibi warns of a name that is not imported; a test uses one on purpose
   grep -v '^WARNING: reference to undefined variable' "$out/$1.$2.all" >"$out/$1.$2"

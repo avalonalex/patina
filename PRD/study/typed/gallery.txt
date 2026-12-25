@@ -579,3 +579,77 @@ in inside.scm
 (: g (-> (Fewer 3) Integer))
 (define (g l) (if (and (pair? l) (pair? (cdr l)) (pair? (cddr l))) (car 1) 0))
 (g (f '(1 2 3)))
+
+# a-guess-is-enough
+What the type variables of a procedure stand for is found once, and nobody looks again.
+in inside.scm
+- (and s2 (with (map cdr (solution (map (lambda (o) (assv (car o) s2)) opened) sc)) s))
++ s2
+(: pick (All (B) (-> (-> Any Any : B) B Integer)))
+(define (pick b? y) (if (b? y) 1 (car '())))
+(: use (-> (-> (-> Any Any : Integer) String Integer) Integer))
+(define (use f) (f exact-integer? "abc"))
+(use pick)
+
+# a-test-in-a-record-of-anything
+A test out of a record of unknown contents is a test for whatever it is given.
+in check.scm
+- (if (not (or (sub t want sc '() (result-object r)) (good? r want sc)))
++ (if #f
+(: make-p (All (A) (-> (-> Any Any : A) (p A))))
+(define-record-type p (make-p t) p? (t p-t))
+(: pick (All (A) (-> (p A) A Integer)))
+(define (pick r y) (if ((p-t r) y) 1 (car '())))
+(: f (-> p Integer))
+(define (f r) (pick r "abc"))
+(f (make-p exact-integer?))
+
+# what-a-field-does-not-hold
+A record of integers is a record of numbers, also where a condition on its fields says no.
+in inside.scm
+- (cond ((or (not s) (not tested?) (equal? y unknown)) s)
++ (cond (#t s)
+(: make-p (All (A) (-> A (x : Any where (not (: x A))) (p A))))
+(define-record-type p (make-p y x) p? (y p-y) (x p-x))
+(: f (-> (p Real) Integer))
+(define (f r) (if (real? (p-x r)) (car '()) 1))
+(f (ann (make-p 1 1.5) (p Integer)))
+
+# made-for-more-and-less
+A new vector that is made for anything still holds only what it was made with.
+in check.scm
+- (let ((new (fresh x)) (old (result-object r)))
++ (let ((new (result-object r)) (old (result-object r)))
+(: same (-> (v : (Vectorof Any)) (r : Vector where (eq? r v))))
+(define (same v)
+  (if (< 0 (vector-length v)) (vector-set! v 0 "a"))
+  (if (eq? v v) v (error "no")))
+(let ((r (same (vector 1))))
+  (if (< 0 (vector-length r)) (+ 1 (vector-ref r 0)) 0))
+
+# only-a-yes-has-a-meaning
+If a type says what the answer of a test means, it is enough to look at a yes.
+in check.scm
+- (and (tells-something? r) (good-if? (result-then r)) (good-if? (result-else r)))
++ (and (tells-something? r) (good-if? (result-then r)))
+(: small? (-> (n : Integer) (r : Boolean where (or (and r (< n 3)) (and (not r) (<= 3 n))))))
+(define (small? n) (< n 2))
+(: f (-> Integer Integer))
+(define (f n) (if (small? n) 0 (vector-ref (make-vector n 5) 2)))
+(f 2)
+
+# what-a-macro-defines
+What a macro defines again changes nothing for the code that was checked before.
+in islands.scm
+- (unseen (if (and o open?) (unseen-names o start defined) '()))
++ (unseen '())
+(import (scheme base) (patina typed))
+(typed
+  (: add-one (-> Integer Integer))
+  (define (add-one n) (+ n 1))
+  (: add-two (-> Integer Integer))
+  (define (add-two n) (add-one (add-one n))))
+(typed
+  (define-syntax def (syntax-rules () ((_ x e) (define x e))))
+  (def add-one (lambda (n) "no")))
+(typed (use add-two) (+ 1 (add-two 1)))

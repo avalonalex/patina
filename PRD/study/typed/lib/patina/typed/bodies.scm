@@ -705,7 +705,15 @@
       (define-name! name ids types (map changes? fields) test (map reader-of fields) readers me
                     (if (null? (cdr arrows)) '()
                         (map (lambda (a) (map (lambda (i) (type-of-field i a)) places)) arrows))
-                    always)
+                    always
+                    (let ((tested (type-variables
+                                   (map (lambda (a)
+                                          (map (lambda (p)
+                                                 (let ((t (bare (second p))))
+                                                   (and (tagged? t 'such) (such-fact t))))
+                                               (fn-params a)))
+                                        arrows))))
+                      (map (lambda (id) (and (memv id tested) #t)) ids)))
       (fold
        (lambda (f t i sc)
          (let ((get (make-fn ids (list (list me self)) #f t #f)) (fixed? (not (changes? f))))

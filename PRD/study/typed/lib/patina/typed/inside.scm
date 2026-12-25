@@ -165,13 +165,17 @@
                   (once a b #f s
                         (lambda (a b o)
                           (define (larger x y s) (and s (sub (seen x #t) (seen y #t) sc s #f)))
+                          (define (as-tested tested? x y s)      ; by a condition on the fields
+                            (cond ((or (not s) (not tested?) (equal? y unknown)) s)
+                                  (else (and (not (equal? x unknown)) (both-ways x y s)))))
                           (fold (lambda (xs ys s) (fold larger s xs ys))
                                 (fold (lambda (changes? x y s)
                                         (let ((s (larger x y s)))
                                           (if changes?
                                               (and s (sub (seen y #f) (seen x #f) sc s #f)) s)))
-                                      s (record-changes (second a)) (field-types a)
-                                      (field-types b))
+                                  (fold as-tested s (record-tested (second a)) (cddr a) (cddr b))
+                                  (record-changes (second a)) (field-types a)
+                                  (field-types b))
                                 (ways-to-make a) (ways-to-make b)))))))
     ((fn both lam rule param escape)
      (cond ((eq? b 'procedure) s)
@@ -184,7 +188,7 @@
               ((both)
                (if (text-type? a)
                    (fold (lambda (p s) (and s (car p) (sub (car p) (cdr p) sc s #f))) s
-                     (by-number (cdr a) b))
+                         (by-number (cdr a) b))
                    (any? (lambda (a) (sub a b sc s #f)) (cdr a))))
               ((rule)
                (or (sub (third a) b sc s #f)
@@ -197,7 +201,7 @@
                       (if (cell-fixed? c) (sub given (cell-type c) sc s #f)
                           (begin (escape-with a (list (value given))
                                               (if (pair? places) (car places) 'program) sc)
-                                 s)))))
+                            s)))))
               ((lam) (separately (lambda () (text-has-type a b sc s))))
               (else (sub-of-procedures a b sc s))))))
     (else #f)))
@@ -206,10 +210,11 @@
 ;;; enough for them: so the parameters are compared the other way round.
 (define (sub-of-procedures a b sc s)
   (cond ((pair? (fn-vars b)) (sub-of-procedures a (with-fixed-variables b) sc s))
-        ((pair? (fn-vars a))
-         (let ((opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars a))))
-           (sub-of-procedures (instance a (map (lambda (o) (list 'var (car o))) opened)) b sc
-                              (append opened s))))
+        ((pair? (fn-vars a))            ; what they stand for is a guess, and then it is checked
+         (let* ((opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars a)))
+                (with (lambda (types s) (sub-of-procedures (instance a types) b sc s)))
+                (s2 (with (map (lambda (o) (list 'var (car o))) opened) (append opened s))))
+           (and s2 (with (map cdr (solution (map (lambda (o) (assv (car o) s2)) opened) sc)) s))))
         (else
          (let loop ((as (fn-params a)) (bs (fn-params b)) (sc sc) (s s) (na '()) (nb '()))
            (define (next name ta tb as bs)  ; one more argument: x, for both
@@ -239,7 +244,7 @@
 (define (inside-tests as bs sc s)
   (define (one f sc s)
     (or (and (eq? (car f) 'is) (open-in? (third f) s)
-             (sub (type-of (second f) sc) (third f) sc s (second f)))
+             (sub (type-in-cases (second f) sc 3) (third f) sc s (second f)))
         (and (prove (substitute-in-fact (solution s sc) f) sc) s)))
   (fold (lambda (a b s)
           (let ((sc (assume a sc)))     ; #f: it never gives this answer

@@ -475,4 +475,98 @@
   (f 5))
 (refused a-word-as-an-element-of-a-vector `#(unquote (car '(1))))
 (good a-word-in-a-list-of-a-vector `#((1 ,(+ 1 1))) #((1 2)))
+;;; What a type variable stands for is a guess, and the last one has to be good for all arguments,
+;;; and also for a procedure with type variables that goes where one without them is wanted.
+(bad a-test-of-a-smaller-type
+  (: pick (All (B) (-> (-> Any Any : B) B Integer)))
+  (define (pick b? y) (if (b? y) 1 (car '())))
+  (: use (-> (-> (-> Any Any : Integer) String Integer) Integer))
+  (define (use f) (f exact-integer? "abc"))
+  (use pick))
+(bad a-variable-found-in-a-smaller-scope
+  (define-type Zero (z : Natural where (= z 0)))
+  (: f (-> (n : Natural) Integer))
+  (define (f n)
+    (define-type Below (y : Natural where (< y n)))
+    (: second-one (All (A) (-> (-> Below (-> A A)) A A)))
+    (define (second-one g x) x)
+    (: use (-> (-> (-> Below (-> Below Zero)) Zero Below) Integer))
+    (define (use h) (vector-ref (make-vector n 5) (h (lambda (i) (lambda (y) 0)) 0)))
+    (use second-one))
+  (f 0))
+(bad a-test-in-a-record-of-unknown-contents
+  (: make-p (All (A) (-> (-> Any Any : A) (p A))))
+  (define-record-type p (make-p t) p? (t p-t))
+  (: pick (All (A) (-> (p A) A Integer)))
+  (define (pick r y) (if ((p-t r) y) 1 (car '())))
+  (: f (-> p Integer))
+  (define (f r) (pick r "abc"))
+  (f (make-p exact-integer?)))
+(bad a-text-that-is-read-before-a-type-grows
+  (define-type (Taker A) (-> A Integer))
+  (: call (All (A) (-> (Taker A) A (-> A) Integer)))
+  (define (call f x y) (f (y)))
+  (call (lambda (x) (string-length x)) "abc" (lambda () 5)))
+(good a-text-that-is-read-again
+  (define-type (Taker A) (-> A Integer))
+  (: call (All (A) (-> (Taker A) A (-> A) Integer)))
+  (define (call f x y) (f (y)))
+  (call (lambda (x) (if (string? x) (string-length x) x)) "abc" (lambda () 5))
+  5)
+(good a-procedure-for-all-types-where-one-is-wanted
+  (: second-one (All (A B) (-> A B B)))
+  (define (second-one x y) y)
+  (: use (-> (-> String Integer Integer) Integer))
+  (define (use f) (+ 1 (f "a" 1)))
+  (use second-one)
+  2)
+
+;;; The type line of a record's maker can say what a field does not hold.
+(bad what-a-field-does-not-hold
+  (: make-p (All (A) (-> A (x : Any where (not (: x A))) (p A))))
+  (define-record-type p (make-p y x) p? (y p-y) (x p-x))
+  (: f (-> (p Real) Integer))
+  (define (f r) (if (real? (p-x r)) (car '()) 1))
+  (f (ann (make-p 1 1.5) (p Integer))))
+(good what-a-field-does-not-hold-either
+  (: make-p (All (A) (-> A (x : Any where (not (: x A))) (p A))))
+  (define-record-type p (make-p y x) p? (y p-y) (x p-x))
+  (: f (-> (p Real) Integer))
+  (define (f r) (if (real? (p-x r)) (car '()) 1))
+  (f (ann (make-p 1 "a") (p Real)))
+  1)
+(good what-a-field-holds
+  (: make-p (All (A) (-> (y : A) (n : Natural where (< 0 n)) (p A))))
+  (define-record-type p (make-p y n) p? (y p-y) (n p-n))
+  (: f (-> (p Real) Real))
+  (define (f r) (vector-ref (make-vector (p-n r) (p-y r)) 0))
+  (: r (p Integer))
+  (define r (make-p 1 2))
+  (f r)
+  1)
+
+;;; A new vector can be made for what is wanted.  Then it is no longer what it was read as.
+(bad a-new-vector-that-comes-back
+  (: same (-> (v : (Vectorof Any)) (r : Vector where (eq? r v))))
+  (define (same v)
+    (if (< 0 (vector-length v)) (vector-set! v 0 "a"))
+    (if (eq? v v) v (error "no")))
+  (let ((r (same (vector 1))))
+    (if (< 0 (vector-length r)) (+ 1 (vector-ref r 0)) 0)))
+(good the-size-of-a-new-vector
+  (: copy
+     (-> (v : (Vectorof Any)) (r : (Vectorof Any) where (= (vector-length r) (vector-length v)))))
+  (define (copy v) (make-vector (vector-length v) 0))
+  (vector-ref (copy (vector 1 2)) 1)
+  0)
+
+;;; A variable, an argument and an element are one value.  Gauche keeps all of them in a variable.
+(refused two-values-in-a-variable
+  (let ((x (values 1 2))) (call-with-values (lambda () x) (lambda (a b) (+ a b)))))
+(refused two-values-as-an-argument
+  (define (f x) (call-with-values (lambda () x) (lambda (a b) (+ a b))))
+  (f (values 1 2)))
+(refused no-value-in-a-variable (define (f) (values)) (let ((x (f))) 1))
+(refused two-values-in-a-list `(1 ,(values 1 2)))
+(good one-value-is-a-value (let ((x (values 1))) (+ x 1)) 2)
 (finish)

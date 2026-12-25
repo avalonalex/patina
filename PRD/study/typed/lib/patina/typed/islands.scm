@@ -10,8 +10,8 @@
     ((_ (use x ...) (export name ...) form ...)
      (begin
        (define-values ()
-         (if (accepted? '(form ...) (meanings-in (form ...)) (list (cons 'x x) ...)
-                        (list (value-named name name) ...))
+         (if (accepted? '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
+                        (list (value-named name name) ...) #f)
              (values)
              (error "typed: this program is refused, and was not run")))
        (define-values (name ...)
@@ -21,8 +21,8 @@
     ((_ (use x ...) form ...)
      (begin
        (define-values ()                ; a definition, since other definitions may follow
-         (if (accepted? '(form ...) (meanings-in (form ...)) (list (cons 'x x) ...)
-                        (values-named form ...))
+         (if (accepted? '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
+                        (values-named form ...) #t)
              (values)
              (error "typed: this program is refused, and was not run")))
        (run-forms '(form ...) (values-named form ...) form ...)))
@@ -70,7 +70,7 @@
              (list (value-named name name) ...) ...))
     ((_ form) '())))
 ;; (value-named x x): the thunk tells what x is, now or later.  If it still is a word of the
-;; language, (lambda () x) would be an error.
+;; language, (lambda () x) would be an error.  (Patina has one more such word, expand.)
 (define-syntax define-value-named
   (syntax-rules ()
     ((_ value-named word ...)
@@ -80,13 +80,15 @@
          ((_ name x) (cons 'x (cons #f (lambda () x)))))))))
 (define-value-named value-named
   => else and begin case cond cond-expand define define-record-type define-syntax define-values do
+  expand
   guard if include include-ci lambda let let* let*-values let-syntax let-values letrec letrec*
   letrec-syntax or parameterize quasiquote quote set! syntax-error unless unquote unquote-splicing
   when syntax-rules case-lambda delay delay-force define-type believe define-lemma ann trust typed)
 
-;;; What typed forms have defined, and what they believe about other things: ((value name entry
-;;; scope belief? thunk) ...).  An entry is one of a scope.  The value of a variable that is
-;;; assigned is what the thunk says.
+;;; What typed forms have defined, what they use under another name, and what they believe about
+;;; other things: ((value name entry scope belief? thunk) ...).  An entry is one of a scope.  The
+;;; value of a variable that is assigned is what the thunk says.  It is #f for what a macro has
+;;; defined: that is known by its name alone.
 (define known '())
 (define (changes-later? k) (eq? 'assigned (car (third k))))
 (define (values-now thunk)              ; none, if it has none yet
@@ -95,31 +97,47 @@
   (if (not (changes-later? k)) (first k)
       (let ((v (values-now (list-ref k 5)))) (if (null? v) known (car v)))))
 
-;; ((scope text (name belief? . thunk) ...) ...) of the forms that are being run, the last first:
-;; what they know, and what they define for others
+;; ((scope text unseen (name belief? . thunk) ...) ...) of the forms that are being run, the last
+;; first: what they know, and what they define for others
 (define running '())
 (define strangers '())                  ; standard names that are something else in this form
 (define relied-on '())                  ; standard names that a checked form uses as such
 ;; If this is true, the form is run now, and `remember!` comes later.
-(define (accepted? forms names used defined)
+(define (accepted? forms names used defined open?)   ; open?: others see all that it defines
   (parameterize ((current-output-port (current-error-port)) (hint-for hint-in-a-form)
                  (hidden? (lambda (name) (memq name strangers))))
     (let* ((start (catch (lambda ()
                            (fold use-it (with-names (names-here names) empty-scope) used))
                          (lambda (c) (print-complaint (cons #f c) "") #f)))
            (o (and start (check-in start (scope-names start) forms)))
+           (unseen (if (and o open?) (unseen-names o start defined) '()))
            (fine? (and o (report o)
-                       (every? (lambda (n) (may-define? n (outcome-scope o))) defined))))
+                       (every? (lambda (n) (may-define? n (outcome-scope o)))
+                               (append unseen defined)))))
+      (define (used-as u)               ; then this variable has to keep its type, too
+        (let ((k (used-one u)))
+          (if (eq? (car u) (second k)) '()
+              (list (list (first k) (car u) (third k) (fourth k) (list-ref k 4) (cddr u))))))
       (define (as-ever? x)              ; is it a standard name, and not defined here?
         (let ((b (assq x (scope-names start))))
           (and b (not (memq x strangers)) (not (assq x used))
                (eq? b (assq x (scope-names (outcome-scope o)))))))
       (if fine?
           ;; the names are known before the last expression is run, and it may not come to its end
-          (begin (set! running (cons (cons (outcome-before o) (cons forms defined)) running))
+          (begin
+            (set! running
+                  (cons (cons (outcome-before o) (cons forms (cons unseen defined))) running))
+            (set! known (append (append-map used-as used) known))
             (relied-on-tests! o)
             (set! relied-on (append (filter as-ever? (map car names)) relied-on))))
       fine?)))
+;; A macro has defined these, or they are macros now.  Which variables they are I do not see.
+(define (unseen-names o start defined)
+  (let ((old (scope-names start)))
+    (let next ((bs (scope-names (outcome-scope o))))
+      (cond ((or (null? bs) (eq? bs old)) '())
+            ((or (memq (car bs) old) (assq (caar bs) defined)) (next (cdr bs)))
+            (else (cons (cons (caar bs) (cons #f #f)) (next (cdr bs))))))))
 ;; names: what stands in the text, ((name standard . thunk) or (name standard) or (name) ...).  Only
 ;; those are known: a macro can take a name out of a constant, and nobody has looked at that one.
 (define (names-here names)
@@ -160,31 +178,44 @@
           (else '("- say with believe what type it has")))))
 ;; A typed form can define a variable of the program that an earlier one has defined, or a standard
 ;; name that an earlier one uses.  Checked code sees the new value from then on, so that needs to
-;; have the old type.  If two variables have one name and one value now, they are the same one.
+;; have the old type.  If two variables have one name and one value now, or none, they are the same
+;; one.  If I do not see one of them, they may be the same one.
 (define (may-define? n sc)              ; n: (name belief? . thunk); a record may have #f as maker
-  (let* ((x (car n)) (now (if (second n) '() (values-now (cddr n)))) (new (lookup x sc)))
-    (define (type-in b) (and (eq? (car b) 'procedure) (not (text-type? (second b))) (second b)))
+  (let* ((x (strip (car n))) (thunk (cddr n)) (now (values-now thunk)) (new (lookup (car n) sc)))
+    (define (type-in b)
+      (case (car b)
+        ((procedure) (let ((t (second b)))
+                       (cond ((tagged? t 'rule) (third t)) ((text-type? t) #f) (else t))))
+        ((variable) (type-of-object (cdr b) sc)) ((result) (result-type (cdr b)))
+        (else #f)))
     (define (same-variable? k)
-      (and (eq? x (second k)) (list-ref k 5) (pair? now)
-           (let ((v (values-now (list-ref k 5)))) (and (pair? v) (eqv? (car v) (car now))))))
+      (and (eq? x (second k))
+           (or (not thunk) (not (list-ref k 5))
+               (let ((old (values-now (list-ref k 5))))
+                 (if (and (pair? old) (pair? now)) (eqv? (car old) (car now))
+                     (and (null? old) (null? now)))))))
     (define (type? b) (and (eq? (car b) 'type) (not (tagged? (third b) 'rec))))    ; code has none
     (define (instead-of! old)
       (if (not (or (type? old) (equal? new old)))
           (keep-old-entry (list 'define x) old (type-in new))))
-    (or (not x)
+    (or (not x) (second n)
         (catch (lambda ()
                  (if (not new) (wrong (list 'export x) "this is not defined here"))
                  (if (memq x relied-on) (wrong (list 'define x) was-something-else))
                  (for-each (lambda (k) (if (same-variable? k) (instead-of! (third k)))) known)
                  #t)
                (lambda (c) (print-complaint (cons #f c) "") #f)))))
-(define (use-it u sc)                   ; u: (name . value)
+(define (use-it u sc)                   ; u: (name #f . thunk)
+  (let ((k (used-one u)))
+    (both-scopes (cons (cons (car u) (third k)) (scope-names sc)) sc (fourth k))))
+(define (used-one u)                    ; the one of known that has its value
   (define (simple? v)                   ; can other things have this value too?
     (or (null? v) (boolean? v) (number? v) (char? v) (symbol? v) (eof-object? v)
         (eq? v (if #f #f))))
   (define (belief-in? k) (list-ref k 4))
   (define (type-in k) (let ((t (second (third k)))) (if (tagged? t 'rule) (third t) t)))
-  (let* ((x (car u)) (v (cdr u)) (called-x? (lambda (k) (eq? x (second k))))
+  (let* ((x (car u)) (v (if (cddr u) ((cddr u)) (list 'nothing)))
+         (called-x? (lambda (k) (eq? x (second k))))
          (ks (filter (lambda (k)
                        (and (eqv? v (value-known k)) (or (not (simple? v)) (called-x? k))))
                      known))
@@ -197,10 +228,10 @@
                   '("this variable gets other values, which can be seen only where it is defined"
                     "- define a procedure there that gives its value")))
           ((not k)
-           (wrong (list 'use x) (list "no typed form has defined" (vector x)
+           (wrong (list 'use x) (list "I see no typed form that has defined" (vector x)
                                       "- say with believe what type it has")))
           ((and (belief-in? k)
                 (any? (lambda (other) (not (equal? (type-in other) (type-in k)))) ks))
            (wrong (list 'use x) '("one typed form believes this about it and another one that"
                                   "- say with believe what type it has")))
-          (else (both-scopes (cons (cons x (third k)) (scope-names sc)) sc (fourth k))))))
+          (else k))))

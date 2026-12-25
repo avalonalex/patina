@@ -111,7 +111,9 @@
                        (if (not (eq? kind 'value)) (parse a sc)
                            (let ((o (parse-term a sc)))
                              (if (and (types-known?) (not (prove (list 'is o takes) sc)))
-                                 (wrong t (list (vector a) "has to be" (vector (show takes)))))
+                                 (wrong t (list (vector a) "has to be" (vector (show takes)))
+                                        (and (pair? a)
+                                             "a condition after where does not count for this")))
                              (->sum o))))
                      (second b) arguments (what-it-takes (third b) arguments))))))
 ;; A program that computes a type is shown other types.  What it puts into its answer is what it was

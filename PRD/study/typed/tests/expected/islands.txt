@@ -14,10 +14,10 @@ not-used-type: in item
    there is no type item - to use what another typed form defines, begin with (use item)
 typed: this program is refused, and was not run
 not-typed: in (use untyped)
-   no typed form has defined untyped - say with believe what type it has
+   I see no typed form that has defined untyped - say with believe what type it has
 typed: this program is refused, and was not run
 not-typed-there: in (use two:total)
-   no typed form has defined two:total - say with believe what type it has
+   I see no typed form that has defined two:total - say with believe what type it has
 typed: this program is refused, and was not run
 a-number: 11
 assigned: in (use counter)
@@ -28,7 +28,7 @@ a-belief-and-a-mistake: in (+ (half 6) 1)
    (half 6) can be #f and has to be Number
 typed: this program is refused, and was not run
 a-belief-about-nothing: in (use later-defined)
-   no typed form has defined later-defined - say with believe what type it has
+   I see no typed form that has defined later-defined - say with believe what type it has
 typed: this program is refused, and was not run
 two-beliefs: in (use another-half)
    one typed form believes this about it and another one that - say with believe what type it has
