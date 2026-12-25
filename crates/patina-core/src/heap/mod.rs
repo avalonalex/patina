@@ -1933,9 +1933,8 @@ impl Heap {
     /// metadata bytes and block table entries of the blocks the spaces have
     /// claimed, 2,064 B a block, less the metadata bytes that went back to
     /// the system with a whole run (5e.5, #1057), reported apart from the
-    /// footprint, which
-    /// leaves them out: the spaces' `metadata_bytes()`, whose blocks hold
-    /// the pairs since 5b.5 (#1054).
+    /// footprint, which leaves them out: the spaces' `metadata_bytes()`,
+    /// whose blocks hold the pairs since 5b.5 (#1054).
     ///
     /// # Panics
     ///

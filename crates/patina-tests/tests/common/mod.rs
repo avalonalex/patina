@@ -1435,6 +1435,47 @@ macro_rules! gc_shared_tests {
         }
 
         #[test]
+        fn a_dropped_peak_s_memory_goes_back_and_is_taken_again() {
+            // 24 MiB of vectors, dropped: the collections after it give the
+            // blocks back to the system, but for the 8 MiB the next interval
+            // may want and a reserve (5e.5, #1057; #616), and the same
+            // vectors built again are taken from them, whole. A check build
+            // finds a block empty two collections late, for its quarantine,
+            // so five run, each followed by the steps its slices take.
+            let read = integers(
+                $eval,
+                r#"(import (patina debug))
+                   (define (stat key) (cdr (assq key (gc-stats))))
+                   (define (build n)
+                     (let loop ((i 0) (acc '()))
+                       (if (< i n) (loop (+ i 1) (cons (make-vector 1000 i) acc)) acc)))
+                   (define (sum l t)
+                     (if (null? l)
+                         t
+                         (sum (cdr l) (+ t (vector-ref (car l) 0) (vector-ref (car l) 999)))))
+                   (define (spin n) (if (> n 0) (spin (- n 1))))
+                   (define (settle k)
+                     (if (> k 0) (begin (gc) (spin 1000) (settle (- k 1)))))
+                   (define peak (build 3000))
+                   (define high (stat 'committed-bytes))
+                   (set! peak #f)
+                   (settle 5)
+                   (define low (stat 'committed-bytes))
+                   (define gone (stat 'bytes-decommitted))
+                   (set! peak (build 3000))
+                   (list high low gone (stat 'committed-bytes) (sum peak 0))"#,
+            );
+            let [high, low, gone, again, sum] = read[..] else {
+                panic!("expected five numbers: {read:?}")
+            };
+            let mib = |n: i64| n << 20;
+            assert!(high > mib(23), "{read:?}");
+            assert!(low < mib(12) && gone >= high - low, "{read:?}");
+            assert!(again > mib(23) && again < high + mib(4), "{read:?}");
+            assert_eq!(sum, 2 * (2999 * 3000 / 2), "{read:?}");
+        }
+
+        #[test]
         fn a_forward_reference_links_the_definition_made_after_a_collection() {
             // `g`'s code reads `h` before anything binds it, and `h` is
             // defined only after two collections. The tree-walker reads it

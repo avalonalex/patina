@@ -1352,8 +1352,8 @@ impl BlockPool {
 
     /// Take `blocks` contiguous blocks for a run of the large-object space
     /// (5d.1, #1056): the lowest that are all free, decommitted ones among
-    /// them, or the free ones just
-    /// below the frontier with as many past it as are wanting; one block is
+    /// them, or the free ones just below the frontier with as many past it
+    /// as are wanting; one block is
     /// the free list's head, as any space takes it. Answers the first, and
     /// the frontier from before, from which the blocks are fresh; `None`
     /// where neither has them.

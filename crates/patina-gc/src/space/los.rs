@@ -648,13 +648,14 @@ mod tests {
                     s.vector(2 * BLOCK / 8 - 1);
                 }
             };
-            let major = |s: &mut Space| {
+            let keeping = |s: &mut Space, keep: usize| {
                 s.spaces.begin_major(&[(&s.buf, &s.l)]);
                 let swept = s.spaces.sweep_large();
                 s.spaces.end_major();
-                while s.spaces.sweep_slice(0) {}
+                while s.spaces.sweep_slice(keep * BLOCK) {}
                 swept.returned_blocks
             };
+            let major = |s: &mut Space| keeping(s, 0);
             vectors(&s, 12);
             // At once, or in a check build once it holds them no more.
             while s.spaces.large().cached_pages == 0 {
@@ -665,8 +666,11 @@ mod tests {
             let left = 48 - 4 * used as u32;
             let gives = left.saturating_sub(IDLE_PAGES) / 2;
             assert_eq!(gives, if used == 0 { 16 } else { 0 });
-            assert_eq!(major(&mut s), gives);
-            assert_eq!(s.spaces.pool().committed_blocks(), 24 - gives);
+            // The 8 blocks left in the cache are among those to keep.
+            let keep = 8 + if used == 0 { 3 } else { 0 };
+            assert_eq!(keeping(&mut s, keep), gives);
+            let went = gives.saturating_sub(3);
+            assert_eq!(s.spaces.pool().committed_blocks(), 24 - went);
         }
     }
 

@@ -321,6 +321,15 @@ class Clauses(unittest.TestCase):
         self.assertIsNone(row.red_reason('SS2', 'tree-walker'))
         self.assertEqual(steady.mark_errors(row), [])
 
+    def test_the_peak_rows_are_red_on_neither_backend(self):
+        # #616's three, whose footprint was the peak's until empty blocks
+        # went back to the system (5e.5, #1057).
+        rows = {row.name: row for row in steady.ROWS}
+        for name in ('peak-then-drop', 'peak-then-sparse', 'pause-after-peak'):
+            self.assertIn('SS2', rows[name].checks(), name)
+            self.assertEqual(rows[name].red, {}, name)
+        self.assertFalse([r.name for r in steady.ROWS if '#616' in r.red.values()])
+
     def test_ss5_marks_name_one_key(self):
         row = steady.Row('r', 'churn', 'x.scm', {}, red={'SS5:ports/vm': '#1'})
         self.assertEqual(row.red_reason('SS5:ports', 'vm'), '#1')
@@ -582,7 +591,7 @@ class Driver(unittest.TestCase):
         self.assertIsNotNone(after)
         self.assertIn('steady-per-owner-keys', after.group(1))
         reading = self.driver[self.driver.index('(define (steady-reading'):]
-        self.assertRegex(reading, r'\(gc\)\s*\(gc\)\s*\(let \(\(after \(gc-stats\)\)\)')
+        self.assertRegex(reading, r'\(gc\)\s*\(gc\)\s*\(steady-settle\)\s*\(let \(\(after \(gc-stats\)\)\)')
         self.assertIn('(steady-print "STEADY-AFTER" at steady-after-keys after)', reading)
 
     def test_every_key_is_read_through_one_lookup(self):

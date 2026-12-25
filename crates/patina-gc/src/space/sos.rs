@@ -3229,6 +3229,23 @@ mod tests {
         assert_eq!((pool.pop_free(), pool.pop_gone()), (None, None));
     }
 
+    /// An allocation before the slices have run takes a block the last major
+    /// emptied, which its scan finds, before one that gave its memory back.
+    #[test]
+    fn a_block_the_scan_finds_empty_is_taken_before_a_decommitted_one() {
+        let (mut spaces, l) = filled(Box::new(VecBacked), 6);
+        major_keeping(&mut spaces, 0, |_| ());
+        major_keeping(&mut spaces, 2, |_| ());
+        fill_blocks(&spaces, &l, 2);
+        spaces.retire(&BumpBuffer::default(), &l);
+        spaces.begin_major(&[]);
+        spaces.end_major();
+        for committed in [2, 2, 3] {
+            spaces.take_empty(space_id::SOS, block_state::FULL);
+            assert_eq!(spaces.pool().committed_blocks(), committed);
+        }
+    }
+
     /// Inside a run that keeps an object, blocks go in stretches of
     /// neighbours, 16 a slice, data alone; and an object's block stays.
     #[test]
@@ -3317,6 +3334,9 @@ mod tests {
         );
         major_keeping(&mut spaces, 0, |_| ());
         assert_eq!(in_memory(&spaces), [0, 0]);
+        // Nor does a check build's sweep bring them back.
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        assert_eq!((spaces.poison_free(), in_memory(&spaces)), (0, [0, 0]));
     }
 
     /// The system's refusal leaves the block as it was, and the heap going.

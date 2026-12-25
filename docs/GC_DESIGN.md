@@ -415,8 +415,8 @@ any other `GcStats::last_swept` is 0. No allocation counts its kind: the counts 
 at 5e.3 (#1057), and the marker keeps its own
 (`MarkRegion::last_marked_of`, 5c.4), from which core reads the
 descriptors'. L is still 16 B a live pair. `(gc-stats)`'s
-`committed-bytes` counts each committed block whole, and `metadata-bytes`
-the blocks' metadata.
+`committed-bytes` counts each committed block whole, less those given back
+to the system since (§4.5), and `metadata-bytes` the blocks' metadata.
 
 **A pair's liveness after a major** is the collector's: the mark bits keep
 no pairs (`Judge`), and `Heap::survives` asks
@@ -1143,6 +1143,44 @@ one; on the tree-walker at the top of the trampoline.
   (`Spaces::begin_major`): the catch-up sweep must be through by then.
   `MarkStats::blocks_left` counts the entries it still had to read, 0 where
   the slices were through.
+
+**Empty memory goes back to the system, in the last of those slices** (5e.5,
+#1057; `PRD/GC_PRD.md` §7, "Decommit"; `Spaces::decommit`,
+`BlockPool::decommit_run`). Until then the blocks of a dropped peak stayed
+committed for good (#616).
+- **When a block goes.** Once two majors running found it empty
+  (`DECOMMIT_AFTER`; Q5 (a), the owner's ruling of 2026-12-25), so a program
+  whose heap swings from one major to the next gives back nothing it is about
+  to want. Each scan counts a major more in the block's entry; an allocation
+  into the block starts the count again.
+- **What stays.** Empty blocks for what the program may allocate before the
+  next collection, the installed threshold, and for the free reserve, 5% of
+  L and that threshold together and 8 blocks at least
+  (`Heap::empty_bytes_kept`). The large-object space's cached pages count
+  among them. Under stress and zeal, whose thresholds count polls, the
+  reserve alone, so that those lanes decommit; with the collector off,
+  everything.
+- **How much at once.** From the top of the heap down, a slice gives back one
+  run of 128 blocks, 4 MiB, or 16 stretches of neighbours inside one that
+  keeps other blocks: 33–44 µs of system calls either way
+  (`scripts/gc_probes/decommit.c`). A run wholly free goes with its metadata
+  bytes; a block inside another run gives back its data pages alone.
+- **Never in a pause**, which a check build asserts. A major that comes before
+  the slices are through drops what is left of the decommit, and the scan
+  after it finds the same blocks a major emptier.
+- **A block given back** (`block_state::DECOMMITTED`, or `BARE` with its
+  metadata gone) is still the heap's, reads as zero, and is taken once no
+  block that holds memory is free, before the heap grows. A check build
+  poisons it then, as it does a fresh block, and its stamps never went.
+- **Large objects.** A dead run's pages go to the recycle cache (§6.4), and
+  what a whole cycle left there but for 256 KiB goes to the pool in the next
+  major's pause, empty by two majors: its memory leaves in that major's
+  slices.
+- **What it shows.** `committed-bytes` falls, `metadata-bytes` with it for a
+  whole run, and `bytes-decommitted` counts every block given back. A list of
+  2,000,000 vectors, dropped, left 92 MiB committed for good, and leaves
+  8.8 MiB after the second collection (2026-12-25); the steady-state lane's
+  three peak rows hold their SS2 since.
 
 Check builds poison what the major freed and hold it in quarantine (§11
 item 13).
@@ -2797,7 +2835,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   account at a collection, #991, 5c.11, so `bytes-allocated` less `bytes-reclaimed`
   also counts every namespace that has died), `committed-bytes` (the
   collector's committed blocks, 32 KiB each, the large-object space's runs
-  among them, live or not; 5e.1, #1057),
+  among them, live or not; 5e.1, #1057; it falls as empty ones go back to
+  the system, which `bytes-decommitted` counts, §4.5),
   `host-frame-bytes` (the part of `external-bytes` that is the
   tree-walker's frames, the frame account above, and on either backend
   the raw frames a host's environment specifiers hold, #1003, and the
@@ -2815,7 +2854,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   `host-frame-bytes` and `host-payload-bytes` are parts of the second that
   never overlap. `metadata-bytes`, the seventh, after
   `external-bytes`, is the metadata and block table of the blocks the
-  spaces have claimed, 2,064 B a block (§6.4; GC_PRD §17.1): outside the
+  spaces have claimed, 2,064 B a block, or 16 for one whose metadata went
+  back with its run's (§6.4; GC_PRD §17.1): outside the
   footprint, and counted against `max_heap` at stage 5e: the blocks the
   pairs claimed since 5b.5 (#1054). The key set is
   diagnostic: a key may be added, renamed or removed between releases
@@ -3145,6 +3185,10 @@ below, or `VecBacked`, the third, as `default_vm` picks for the build.
   floor.
 - **Decommit** gives back the whole pages inside a byte range, which read as
   zero when next touched; a page the range covers in part keeps its bytes.
+  `Reservation::decommit` takes the reservation exclusively, as the register
+  stack does (below); the spaces, which the mutator shares, decommit free
+  blocks through the unsafe `decommit_shared` (5e.5, §4.5), where all anyone
+  may still hold of a block is a reference to cells, valid for any bits.
 - **Why a fresh mapping on macOS.** With 256 MiB written and one call made
   over it (macOS 27.2, 2026-11-24): `MADV_DONTNEED` and `MADV_FREE` left the
   footprint at 257.3 MiB, every page in memory and its bytes as written;
@@ -3521,9 +3565,10 @@ field last in `Heap`. Every heap object is allocated from it.
     (`Spaces::sweep_large`): a run whose start byte does not hold the epoch is
     freed, its two metadata bytes cleared, since a start byte left behind
     would read as marked once the epoch came round. The recycle cache keeps
-    32 MiB past a major and gives whole blocks from its top back to the pool,
-    for either space. It stayed in the pause at 5e.5, since its cost is
-    the live and dead runs', not the peak's; #1057 decommits; stage 7 adds the list `old`.
+    32 MiB past a major, 256 KiB of it left unused by the cycle before, and
+    gives whole blocks from its top back to the pool, for either space or
+    the system (§4.5). It stayed in the pause at 5e.5, since its cost is
+    the live and dead runs', not the peak's; stage 7 adds the list `old`.
 - **Tests.** The sizes tried, over a fake memory; 65,536 reservations of
   8 GiB made and dropped, which a leak would exhaust;
   `heap_reservation_teardown.rs`, one test in its binary, which makes 64

@@ -87,8 +87,8 @@ pub enum EpilogueStep {
     /// 8. Code release: the embedder's ([`EmbedderSteps::release_code`]).
     CodeRelease = 8,
     /// 9. Queue the post-pause work: the block classification, the
-    ///    catch-up sweep and the decommit, which the flip queued, and the embedder runs in
-    ///    slices once the world is released ([`MarkRegion::sweep_slice`];
+    ///    catch-up sweep and the decommit, which the flip queued, and the
+    ///    embedder runs in slices once the world is released ([`MarkRegion::sweep_slice`];
     ///    5e.5, #1057). What stays in the pause is the large objects' sweep,
     ///    whose cost is the runs', and in check builds the quarantine of
     ///    what the major freed ([`Spaces::quarantine`]) and the poisoning of

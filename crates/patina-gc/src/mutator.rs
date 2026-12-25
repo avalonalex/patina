@@ -98,7 +98,8 @@ pub mod event {
     pub const HANDSHAKE: u32 = 1 << 6;
     /// Finalizers queued by a collection, run after its pause (§9.6).
     pub const FINALIZERS_PENDING: u32 = 1 << 7;
-    /// Empty memory to return, after a pause (§7).
+    /// Empty memory to return, after a pause (§7). Not posted: the slices of
+    /// [`Self::SWEEP_PENDING`] end with it (5e.5, #1057).
     pub const DECOMMIT_PENDING: u32 = 1 << 8;
     /// An allocation dipped into the emergency reserve (§8, §17.3).
     pub const HEAP_EXHAUSTED: u32 = 1 << 9;
