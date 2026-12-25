@@ -207,7 +207,7 @@ pub(crate) fn next_hole(
 const SLICE: u32 = 1024;
 
 /// What clearing one block's 2 KiB of metadata counts for in a slice, beside
-/// the 1 of reading its entry: a slice clears at most 60 blocks.
+/// the 1 of reading its entry: a slice clears at most 61 blocks.
 const CLEAR: u32 = 16;
 
 /// The catch-up sweep's clear of one block's metadata: every byte whose

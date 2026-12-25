@@ -1132,7 +1132,7 @@ that does not collect runs one slice (`GcController::sweep_slice`,
 and at a return, so that a long ascent does not take the cold path at each
 one; on the tree-walker at the top of the trampoline.
 - **A slice** reads at most 1,024 block entries, 32 MiB of heap, and a block
-  whose 2 KiB of metadata it clears counts as 17 of them, so at most 60 are
+  whose 2 KiB of metadata it clears counts as 17 of them, so at most 61 are
   cleared.
 - **It moves nothing and frees nothing a program can reach**, so it needs
   neither the driver nor depth 0: a poll beneath a `NoGcScope` runs it too.

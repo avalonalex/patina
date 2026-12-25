@@ -598,7 +598,7 @@ root region, so pause work does not grow with cell history, and a generational m
 marking. The **catch-up sweep** of blocks whose `swept_epoch` lags (so a stale epoch cannot alias), the NMS sweep and
 **block classification** (empty, recyclable, full; decommit candidates; dead LOS runs) run after the world is
 released, in slices from the poll slow path. Built at 5e.5 ([#1057]; `docs/GC_DESIGN.md` §4.5): a slice reads at most
-1,024 block entries and clears at most 60 blocks' metadata, and a major that starts before the slices are through
+1,024 block entries and clears at most 61 blocks' metadata, and a major that starts before the slices are through
 finishes them in its own pause, since the catch-up sweep must come before its flip. Dead LOS runs stay in the pause, whose
 term is the runs of the heap, live and dead.
 
