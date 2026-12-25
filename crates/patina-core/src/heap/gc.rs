@@ -4914,6 +4914,25 @@ mod tests {
         assert_eq!(heap.gc_threshold().bytes, 2 * heap.live_bytes());
     }
 
+    /// Each slice is time the program did not have, as each pause is (5e.5,
+    /// #1057).
+    #[test]
+    fn a_heap_s_slices_are_in_its_utilisation() {
+        let mut heap = Heap::new();
+        let mut gc = GcController::new(GcMode::Off);
+        let intervals = |heap: &Heap| heap.telemetry.with(|telemetry| telemetry.mmu.intervals());
+        gc.collect(&mut heap, &[&TestRoots::default()], true);
+        heap.finish_record(std::time::Duration::ZERO);
+        assert_eq!(intervals(&heap), 1);
+        let mut slices = 0;
+        while heap.mutator().sweep_posted() {
+            heap.sweep_slice();
+            slices += 1;
+        }
+        assert_ne!(slices, 0);
+        assert_eq!(intervals(&heap), 1 + slices);
+    }
+
     /// A dropped peak's blocks go back to the system in the slices after the
     /// second collection that finds them empty (5e.5, #1057), but for what the
     /// program may allocate before the next one and the free reserve: 5% of

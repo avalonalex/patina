@@ -29,11 +29,12 @@
 //! outlives its major and the catch-up sweep has nothing to do here. Freed
 //! runs go to the recycle cache, which keeps up to 32 MiB ([`CACHE_PAGES`]);
 //! past that, whole blocks of its highest runs go back to the pool, for
-//! either space, and the pool's decommit. So does what a whole cycle left in
-//! the cache, but for [`IDLE_PAGES`] (5e.5, #1057): kept, it was memory a
-//! dropped peak held for good. The list is named `young` for stage 7, which
-//! adds `old`. All of this runs in the pause, whose cost is the runs', live
-//! and dead.
+//! either space. Where the heap holds more empty blocks than it keeps, as
+//! many pages as the cache held at its smallest in the last cycle go back
+//! too, in the slices after the pause, for the pool's decommit (5e.5,
+//! #1057): kept, they were memory a dropped peak held for good. The list is
+//! named `young` for stage 7, which adds `old`. The rest runs in the pause,
+//! whose cost is the runs', live and dead.
 //!
 //! **Check builds** hold a freed run out of reuse for two collections, fill
 //! it with `GC_POISON`, and move its start granule to its next generation,
@@ -47,7 +48,7 @@
 use crate::layout::GRANULE;
 use crate::meta::{END, STATE};
 use crate::space::blocks::{
-    BLOCK, BlockIndex, Regions, SMALL_MAX, block_flags, block_state, space_id,
+    BLOCK, BlockIndex, DECOMMIT_AFTER, Regions, SMALL_MAX, block_flags, block_state, space_id,
 };
 use crate::space::sos::{LocalAllocator, Spaces};
 use crate::word::Address;
@@ -60,10 +61,6 @@ pub const LARGE_PAGE: usize = 16 * 1024;
 pub const PAGES_PER_BLOCK: u32 = (BLOCK / LARGE_PAGE) as u32;
 /// The pages the recycle cache keeps past a major: 32 MiB (§7).
 pub const CACHE_PAGES: u32 = (32 << 20) / LARGE_PAGE as u32;
-/// The pages the recycle cache keeps of those no request has wanted since the
-/// last major: 256 KiB, so that a program that wants a little less in one
-/// cycle than in the next does not go to the pool and back for it.
-pub const IDLE_PAGES: u32 = (256 << 10) / LARGE_PAGE as u32;
 /// The collections a check build holds a freed run out of reuse for, as the
 /// quarantine holds a hole.
 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -282,6 +279,12 @@ pub(crate) struct LargeSpace {
     held: Vec<(Run, u8)>,
     /// The recycle cache.
     free: FreeRuns,
+    /// The fewest pages the cache has held since the last major.
+    fewest: u32,
+    /// The fewest it held between that one and the one before it: both found
+    /// that many free, and no request wanted them
+    /// ([`Spaces::return_idle_blocks`]).
+    idle: u32,
 }
 
 /// The large-object space's size ([`Spaces::large`]).
@@ -406,7 +409,11 @@ impl Spaces {
             regions.exhausted_by(pages.div_ceil(PAGES_PER_BLOCK as usize));
         }
         let pages = pages as u32;
-        let cached = self.large.with(|large| large.free.take(pages));
+        let cached = self.large.with(|large| {
+            let run = large.free.take(pages)?;
+            large.fewest = large.fewest.min(large.free.pages());
+            Some(run)
+        });
         let run = cached.unwrap_or_else(|| self.pages_of_new_blocks(pages));
         regions.start_run(run);
         let granules = (bytes / GRANULE) as u32;
@@ -460,9 +467,7 @@ impl Spaces {
         let mut swept = LargeSwept::default();
         let mut returned = Vec::new();
         self.large.with(|large| {
-            // Before the dead runs join them: these were free at the last
-            // major, and are at this one.
-            (large.free).trim(IDLE_PAGES, |block| returned.push((block, 1)));
+            large.idle = large.fewest;
             // The run freed last, not filed yet (`FreeRuns::insert_after`).
             let mut freed = None;
             #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -480,6 +485,8 @@ impl Spaces {
             let LargeSpace {
                 young,
                 free,
+                fewest,
+                idle: _,
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 held,
             } = large;
@@ -510,13 +517,31 @@ impl Spaces {
             if let Some(freed) = freed {
                 free.insert(freed);
             }
-            free.trim(CACHE_PAGES, |block| returned.push((block, 0)));
+            free.trim(CACHE_PAGES, |block| returned.push(block));
+            *fewest = free.pages();
         });
         swept.returned_blocks = returned.len() as u32;
-        for (block, majors) in returned {
-            self.return_block(block, majors);
+        for block in returned {
+            self.return_block(block, 0);
         }
         swept
+    }
+
+    /// Give the pool at most `most` blocks of the recycle cache, and no more
+    /// than the last cycle left there unused, for the decommit to take: any
+    /// free page serves as well as another, so it is the count that two
+    /// majors found free, and the highest runs that go.
+    pub(super) fn return_idle_blocks(&self, most: u32) {
+        let mut returned = Vec::new();
+        self.large.with(|large| {
+            let idle = std::mem::take(&mut large.idle) / PAGES_PER_BLOCK;
+            let keep = (large.free.pages()).saturating_sub(idle.min(most) * PAGES_PER_BLOCK);
+            large.free.trim(keep, |block| returned.push(block));
+            large.fewest = large.fewest.min(large.free.pages());
+        });
+        for block in returned {
+            self.return_block(block, DECOMMIT_AFTER);
+        }
     }
 
     /// Fill `pages` pages from `start` with `GC_POISON`.
@@ -634,43 +659,52 @@ mod tests {
         }
     }
 
-    /// What a whole cycle left in the recycle cache goes back to the pool at
-    /// the next major, but for 256 KiB: found empty by two majors, so its
-    /// memory goes in that major's slices (5e.5, #1057). A cycle that used
-    /// most of the cache leaves it alone.
+    /// Where the heap holds more empty blocks than it keeps, as many of the
+    /// cache's as the last cycle left there unused go to the pool and the
+    /// system, in the slices after a major (5e.5, #1057): none that the cycle
+    /// used, and none where there is no more than is kept.
     #[test]
     fn the_cache_gives_back_what_a_cycle_left_unused() {
-        for used in [0, 9] {
+        // Of 24 cached blocks, those the cycle uses, those to keep, and those
+        // that go.
+        for (used, keep, goes) in [
+            (0, 0u32, 24),
+            (0, 5, 19),
+            (18, 0, 6),
+            (18, 21, 3),
+            (18, 24, 0),
+        ] {
             let mut s = Space::new();
             // Two blocks each.
-            let vectors = |s: &Space, n: usize| {
+            let vectors = |s: &Space, n: u32| {
                 for _ in 0..n {
                     s.vector(2 * BLOCK / 8 - 1);
                 }
             };
-            let keeping = |s: &mut Space, keep: usize| {
+            let major = |s: &mut Space, keep: usize| {
                 s.spaces.begin_major(&[(&s.buf, &s.l)]);
                 let swept = s.spaces.sweep_large();
                 s.spaces.end_major();
                 while s.spaces.sweep_slice(keep * BLOCK) {}
-                swept.returned_blocks
+                assert_eq!(swept.returned_blocks, 0);
             };
-            let major = |s: &mut Space| keeping(s, 0);
             vectors(&s, 12);
             // At once, or in a check build once it holds them no more.
             while s.spaces.large().cached_pages == 0 {
-                assert_eq!(major(&mut s), 0);
+                major(&mut s, 0);
             }
             assert_eq!(s.spaces.large().cached_pages, 48);
-            vectors(&s, used);
-            let left = 48 - 4 * used as u32;
-            let gives = left.saturating_sub(IDLE_PAGES) / 2;
-            assert_eq!(gives, if used == 0 { 16 } else { 0 });
-            // The 8 blocks left in the cache are among those to keep.
-            let keep = 8 + if used == 0 { 3 } else { 0 };
-            assert_eq!(keeping(&mut s, keep), gives);
-            let went = gives.saturating_sub(3);
-            assert_eq!(s.spaces.pool().committed_blocks(), 24 - went);
+            vectors(&s, used / 2);
+            // A check build holds the cycle's runs, and so counts them later.
+            let held = if cfg!(any(debug_assertions, feature = "gc-check")) {
+                used
+            } else {
+                0
+            };
+            major(&mut s, keep.saturating_sub(held) as usize);
+            let left = s.spaces.pool().committed_blocks();
+            assert_eq!(24 - left, goes, "{used} used, {keep} kept");
+            assert_eq!(s.spaces.large().cached_pages, 2 * (left - held));
         }
     }
 

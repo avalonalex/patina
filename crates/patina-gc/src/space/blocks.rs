@@ -1104,6 +1104,8 @@ struct PoolState {
     gone_blocks: u32,
     /// Those of them whose metadata is gone too.
     bare_blocks: u32,
+    /// The decommitted blocks taken since [`BlockPool::retaken`] last asked.
+    retaken: u32,
     /// The fewest contiguous blocks a search of the free ones has failed to
     /// find since one was last freed, 0 for none: a request of as many or
     /// more is not searched for again.
@@ -1252,15 +1254,19 @@ impl BlockPool {
     /// ([`block_state::is_gone`]).
     fn unlisted(&self, state: &mut PoolState, block: BlockIndex) {
         let entry = self.regions.entry(block);
-        match entry.state() {
-            block_state::DECOMMITTED => state.gone_blocks -= 1,
-            block_state::BARE => {
-                state.gone_blocks -= 1;
-                state.bare_blocks -= 1;
-            }
-            _ => state.free_blocks -= 1,
+        if block_state::is_gone(entry.state()) {
+            state.gone_blocks -= 1;
+            state.bare_blocks -= u32::from(entry.state() == block_state::BARE);
+            state.retaken += 1;
+        } else {
+            state.free_blocks -= 1;
         }
         entry.set_flags(entry.flags() & !block_flags::LISTED_FREE);
+    }
+
+    /// The decommitted blocks taken since this last asked.
+    pub(crate) fn retaken(&self) -> u32 {
+        self.state.with(|state| std::mem::take(&mut state.retaken))
     }
 
     /// Whether `block` is free, holds memory, and has been found empty by

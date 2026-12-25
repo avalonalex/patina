@@ -544,9 +544,10 @@ through a recycle cache of up to 32 MiB. Register stacks and store buffers follo
 at returns to the top level.
 
 Built at 5e.5 ([#1057]; `docs/GC_DESIGN.md` §4.5) with the owner's ruling of 2026-12-25 for the 2 majors (Q5 (a)): in the
-slices after the pause (§9.1), a run or 16 stretches of blocks a slice, unlogged, since the log has a line per
-collection and nothing between them; the recycle cache gives up what a whole cycle left in it, but for 256 KiB. The
-idle major's part is 5e.6's.
+slices after the pause (§9.1), a run or 16 stretches of blocks a slice; the slices' time counts in `mmu-10ms`, and has no
+column in the log, whose line is written as the pause ends; the recycle cache gives up as many pages as it held at its
+smallest in the last cycle, where the heap holds more than it keeps; and where a program takes decommitted blocks again
+within 8 majors, the next return waits 2 majors more, then 4, to 64. The idle major's part is 5e.6's.
 
 ## 8. Allocation
 

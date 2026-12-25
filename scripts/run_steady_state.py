@@ -252,7 +252,7 @@ ROWS = [
     # object arena's high-water no longer holds the closures, which made
     # the difference. The peak rows', whose peak is vectors, was #616's on
     # both backends until empty blocks went back to the system (5e.5, #1057):
-    # 5.9 to 13.3 before, 0.95 to 0.97 since.
+    # 3.8 to 13.3 before, 0.95 to 0.97 since.
     Row('steady-alloc', 'server', 'steady-alloc.scm', {'vm': 150000, 'tree-walker': 50000}, pr=True),
     Row('peak-then-drop', 'server', 'peak-then-drop.scm', {'vm': 800000, 'tree-walker': 100000},
         ('2000000',), live_max=4 * MIB),

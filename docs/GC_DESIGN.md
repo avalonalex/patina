@@ -1153,6 +1153,14 @@ committed for good (#616).
   whose heap swings from one major to the next gives back nothing it is about
   to want. Each scan counts a major more in the block's entry; an allocation
   into the block starts the count again.
+- **Less often where it went too soon** (`Returns`). A program whose cycles
+  differ over more than two majors would give back and take again for ever:
+  `io-string`, whose strings grow to 4 MiB and are dropped, did 1 MiB of it
+  at each of 2,500 collections, for a fifth more instructions. So where the
+  program takes a decommitted block within 8 majors of the last return, the
+  next waits 2 majors more, then 4, to 64; a return that stands for 8 starts
+  the count again. A peak dropped by such a program waits too, 64 majors at
+  most.
 - **What stays.** Empty blocks for what the program may allocate before the
   next collection, the installed threshold, and for the free reserve, 5% of
   L and that threshold together and 8 blocks at least
@@ -1172,10 +1180,12 @@ committed for good (#616).
   metadata gone) is still the heap's, reads as zero, and is taken once no
   block that holds memory is free, before the heap grows. A check build
   poisons it then, as it does a fresh block, and its stamps never went.
-- **Large objects.** A dead run's pages go to the recycle cache (§6.4), and
-  what a whole cycle left there but for 256 KiB goes to the pool in the next
-  major's pause, empty by two majors: its memory leaves in that major's
-  slices.
+- **Large objects.** A dead run's pages go to the recycle cache (§6.4). The
+  slices take blocks from it too, as many as it held at its smallest in the
+  last cycle, which two majors found free, and only where the heap holds more
+  empty blocks than it keeps. Giving back what a cycle left, whatever the
+  heap held, sent `ctakdeep` to the pool and the system and back at each of
+  its 2,500 collections, at 94,000 instructions each.
 - **What it shows.** `committed-bytes` falls, `metadata-bytes` with it for a
   whole run, and `bytes-decommitted` counts every block given back. A list of
   2,000,000 vectors, dropped, left 92 MiB committed for good, and leaves
@@ -3099,9 +3109,10 @@ allocated between a collection being posted and its start, with
 most bytes allocated inside one window, with `deferral-site`, its opener;
 `wait-max-us`, the time to safepoint (C12); and the process's
 `resident-bytes` and `cpu-us`. The MMU is kept for windows of 1–100 ms from
-every pause, evaluating the windows that end at a pause's end and those that
-start at a pause's start, which between them hold the worst of each length,
-over a ring of the intervals a window can still reach. `PATINA_GC_LOG=<path>`
+every pause and every slice after one (§4.5), evaluating the windows that end
+where one of them ends and those that start where one starts, which between
+them hold the worst of each length, over a ring of those a window can still
+reach, each with the time of all before it. `PATINA_GC_LOG=<path>`
 writes each record as a CSV line (`docs/TEST_ORGANIZATION.md`, "GC lanes").
 
 **What a pause did, in counts** (5e.5, #1057; SS3 of `PRD/GC_PRD.md` §17.1).
@@ -3565,9 +3576,9 @@ field last in `Heap`. Every heap object is allocated from it.
     (`Spaces::sweep_large`): a run whose start byte does not hold the epoch is
     freed, its two metadata bytes cleared, since a start byte left behind
     would read as marked once the epoch came round. The recycle cache keeps
-    32 MiB past a major, 256 KiB of it left unused by the cycle before, and
-    gives whole blocks from its top back to the pool, for either space or
-    the system (§4.5). It stayed in the pause at 5e.5, since its cost is
+    32 MiB past a major and gives whole blocks from its top back to the pool,
+    for either space; the slices after the pause take more of them for the
+    decommit (§4.5). It stayed in the pause at 5e.5, since its cost is
     the live and dead runs', not the peak's; stage 7 adds the list `old`.
 - **Tests.** The sizes tried, over a fake memory; 65,536 reservations of
   8 GiB made and dropped, which a leak would exhaust;

@@ -2680,10 +2680,14 @@ mod tests {
         assert_eq!(mark.large.objects, 0);
         let returned = committed - 1024;
         assert_eq!(mark.large_swept.returned_blocks, returned);
-        // Found empty once, so none of them gives its memory back.
+        // Found empty once, so none of them gives its memory back; but the
+        // half blocks past each object's end, which the cache has had since
+        // the objects were made, do after a check build's three majors.
         while heap.gc.sweep_slice(0) {}
-        assert_eq!(heap.gc.spaces().bytes_decommitted(), 0);
-        assert_eq!(heap.gc.blocks().free, returned);
+        let tails = if QUARANTINE { 24 } else { 0 };
+        let went = heap.gc.spaces().bytes_decommitted();
+        assert_eq!(went, u64::from(tails) * BLOCK as u64);
+        assert_eq!(heap.gc.blocks().free, returned + tails);
         // The small-object space takes them, and then the large-object
         // space the rest, as contiguous blocks.
         for k in 0..2 * GRANULES_PER_BLOCK as u64 {

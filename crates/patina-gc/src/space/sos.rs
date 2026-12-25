@@ -80,8 +80,9 @@
 //! to the system, but for as many empty blocks as the embedder asks to keep:
 //! what the program will want before the next major, and a reserve. A slice
 //! gives back one run of [`RUN_BLOCKS`] blocks at most, or 16 stretches of
-//! blocks inside one, from the top of the heap down. None of it runs in a
-//! pause: a major that comes first drops what is left, whose blocks the next
+//! blocks inside one, from the top of the heap down. A program that soon
+//! wants back what went is left alone for longer each time ([`Returns`]).
+//! None of it runs in a pause: a major that comes first drops what is left, whose blocks the next
 //! classification finds a major more empty. A check build poisons a
 //! decommitted block as it is taken, as it does a fresh one.
 //!
@@ -229,6 +230,57 @@ const CLEAR: u32 = 16;
 /// inside a run that keeps others: about what one call for a whole run costs,
 /// 33-44 µs (`scripts/gc_probes/decommit.c`: 1.3-2 µs for a lone block).
 const DECOMMITS: u32 = 16;
+
+/// The majors within which a block given back and taken again went too soon.
+/// Giving back what a cycle allocates and faulting it in again costs some 6%
+/// of that cycle (40-75 µs a MiB, `scripts/gc_probes/cycle.c`), so a program
+/// that swings more slowly loses under 1%.
+const TOO_SOON: u32 = 8;
+/// The most majors the decommit waits after it went too soon.
+const LONGEST_WAIT: u32 = 64;
+
+/// Whether the decommit runs after a major (5e.5, #1057). Two majors that
+/// find a block empty show that one cycle had no use for it, and a program
+/// whose cycles differ may want it in the next: `io-string`, whose strings
+/// grow to 4 MiB and are dropped, gave back and took again 1 MiB at each of
+/// 2,500 collections, for a fifth more instructions. So where some of what
+/// went is taken again within [`TOO_SOON`] majors, the next return waits for
+/// 2 majors more, then for 4, to [`LONGEST_WAIT`]; one that stands starts
+/// the count again.
+#[derive(Clone, Copy, Debug, Default)]
+struct Returns {
+    /// The majors since blocks last went, while they may still prove to have
+    /// gone too soon.
+    since: Option<u32>,
+    /// The last wait, 0 for none since a return that stood.
+    last_wait: u32,
+    /// The majors still to wait.
+    wait: u32,
+}
+
+impl Returns {
+    /// Blocks went.
+    fn went(&mut self) {
+        self.since = Some(0);
+    }
+
+    /// A major came; `retaken` where the cycle before it took a decommitted
+    /// block. Answers whether the slices after it may decommit.
+    fn major(&mut self, retaken: bool) -> bool {
+        self.wait = self.wait.saturating_sub(1);
+        match self.since {
+            Some(_) if retaken => {
+                self.last_wait = (2 * self.last_wait).clamp(2, LONGEST_WAIT);
+                self.wait = self.last_wait;
+                self.since = None;
+            }
+            Some(TOO_SOON) => (self.since, self.last_wait) = (None, 0),
+            Some(majors) => self.since = Some(majors + 1),
+            None => {}
+        }
+        self.wait == 0
+    }
+}
 
 /// The catch-up sweep's clear of one block's metadata: every byte whose
 /// `STATE` is an epoch other than `live` (1 to 3) gets `STATE_FREE`, its
@@ -584,6 +636,8 @@ pub struct Spaces {
     /// The blocks decommitted since the heap was made
     /// ([`Spaces::bytes_decommitted`]).
     decommitted: Usize,
+    /// Whether what went stood.
+    returns: Guarded<Returns>,
     /// The carriers bound and not yet unbound.
     bound: Usize,
     /// Whether each major ends by protecting the runs whose blocks are all
@@ -624,6 +678,7 @@ impl Spaces {
             caught_up: U32::default(),
             undecommitted: U32::default(),
             decommitted: Usize::default(),
+            returns: Guarded::new(Returns::default()),
             bound: Usize::default(),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             protect_free: Bool::default(),
@@ -868,6 +923,7 @@ impl Spaces {
             }
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             assert!(!self.paused.get(), "a decommit in a major's pause");
+            self.return_idle_blocks(spare);
             let run = self.undecommitted.get() - 1;
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             self.unprotect_run_of(BlockIndex::new(run * RUN_BLOCKS));
@@ -875,7 +931,10 @@ impl Spaces {
             if through {
                 self.undecommitted.set(run);
             }
-            self.decommitted.set(self.decommitted.get() + went as usize);
+            if went != 0 {
+                self.decommitted.set(self.decommitted.get() + went as usize);
+                self.returns.with(Returns::went);
+            }
             *left = if went == 0 {
                 left.saturating_sub(RUN_BLOCKS)
             } else {
@@ -907,7 +966,10 @@ impl Spaces {
         self.major = self.major.wrapping_add(1);
         self.pool.begin_cycle();
         self.caught_up.set(0);
-        (self.undecommitted).set(self.pool.cycle_blocks().div_ceil(RUN_BLOCKS));
+        let retaken = self.pool.retaken() != 0;
+        let decommits = self.returns.with(|returns| returns.major(retaken));
+        let runs = self.pool.cycle_blocks().div_ceil(RUN_BLOCKS);
+        (self.undecommitted).set(if decommits { runs } else { 0 });
     }
 
     /// Retire a mutator's buffers (§9.1): `buf`, the apart lane's, the old
@@ -1849,8 +1911,8 @@ impl Spaces {
     }
 
     /// Give `block`, of the large-object space, back to the pool, all of it
-    /// free, and found so by `majors` majors before the one that gives it
-    /// back in its pause, which its scan then counts.
+    /// free, and found so by `majors` majors: in a pause not counting this
+    /// one, whose scan is still to come.
     pub(super) fn return_block(&self, block: BlockIndex, majors: u8) {
         let entry = self.regions().entry(block);
         debug_assert_eq!(entry.space(), space_id::LOS);
@@ -3285,6 +3347,47 @@ mod tests {
             (spaces.bytes_decommitted(), spaces.pool().claimed_blocks()),
             (0, 12)
         );
+    }
+
+    /// What went and was wanted again within 8 majors went too soon: the next
+    /// return waits 2 majors more, then 4, to 64, and the count starts again
+    /// once one has stood.
+    #[test]
+    fn returns_wait_longer_each_time_they_went_too_soon() {
+        let mut returns = Returns::default();
+        // The majors until blocks may go again, after some went and the
+        // `after`th major since found them taken again.
+        let waits = |returns: &mut Returns, after: u32| {
+            returns.went();
+            for major in 1..after {
+                assert!(returns.major(false), "major {major} of {after}");
+            }
+            (0..).find(|&major| returns.major(major == 0)).unwrap()
+        };
+        assert!(returns.major(false) && returns.major(true), "none went");
+        let taken: Vec<u32> = (0..8).map(|_| waits(&mut returns, 1)).collect();
+        assert_eq!(taken, [2, 4, 8, 16, 32, 64, 64, 64]);
+        assert_eq!(waits(&mut returns, TOO_SOON), 64, "too soon still");
+        assert_eq!(waits(&mut returns, TOO_SOON + 2), 0, "it had stood");
+        assert_eq!(waits(&mut returns, 3), 2);
+    }
+
+    /// A heap that wants its blocks in every other cycle gives them back at
+    /// the first, at the major after two more, and so on: not at each.
+    #[test]
+    fn a_heap_that_swings_gives_back_less_and_less_often() {
+        let (mut spaces, l) = filled(Box::new(VecBacked), 12);
+        let mut went = Vec::new();
+        for major in 0..20 {
+            if major_keeping(&mut spaces, 2, |_| ()) != 0 {
+                went.push(major);
+            }
+            // Twelve blocks in one cycle, two in the next.
+            fill_blocks(&spaces, &l, if major % 2 == 1 { 12 } else { 2 });
+            spaces.retire(&BumpBuffer::default(), &l);
+        }
+        assert_eq!(went, [1, 5, 11]);
+        assert_eq!(spaces.pool().claimed_blocks(), 12);
     }
 
     /// A major that comes before the slices are through finishes the sweep in

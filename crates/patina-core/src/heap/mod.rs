@@ -879,10 +879,17 @@ impl Heap {
     /// One slice of the last collection's sweep of the blocks, and its post
     /// taken once there is no more ([`GcController::sweep_slice`]).
     pub(crate) fn sweep_slice(&self) {
+        let begun = std::time::Instant::now();
         let region = self.region.as_ref();
-        if !region.is_some_and(|region| region.sweep_slice(self.empty_bytes_kept())) {
+        let more = region.is_some_and(|region| region.sweep_slice(self.empty_bytes_kept()));
+        if !more {
             self.mutator.swept();
         }
+        // Time the program did not have, as a pause's is.
+        let start = begun.duration_since(telemetry::epoch());
+        let end = start + begun.elapsed();
+        self.telemetry
+            .with_mut(|telemetry| telemetry.mmu.record(start, end));
     }
 
     /// The bytes of empty blocks a decommit leaves the heap
