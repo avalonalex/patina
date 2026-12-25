@@ -3610,9 +3610,11 @@ placement + deferral:
      temporaries are dead, and `value_buffer`/`scratch_args` are restored.
      Retirement reads each frame's map at the pc it resumes from.
 
-     **Returns are not poll sites**, as in Chez. A collection posted during
-     a long run of returns waits for the next poll: a deep recursion's
-     ascent, which in `deeprec` and `deep-unwind` conses at every level.
+     **Returns are not poll sites**, as in Chez, but one runs a collection
+     that has waited past a bound (#1205). A collection posted during
+     a long run of returns waits for the next poll, or for the bound: a deep
+     recursion's ascent, which in `deeprec` and `deep-unwind` conses at every
+     level.
      - **The wait.** That is about 15 MiB of allocation at depth 10⁶ (K16's
        first high-water mark, up from almost none), below K16's line, the
        larger of 64 MiB and a quarter of the pacing target. The time to
@@ -3623,8 +3625,20 @@ placement + deferral:
        `deeprec`'s largest pause fell from 17.6 to 5.5 ms, and
        `deep-unwind`'s from 13.9 to 7.1 ms, with its peak RSS 329 → 309 MiB
        (#700).
-     - **The limit.** The wait grows with depth times the allocation per
-       level, so K16 watches it.
+     - **The bound.** The wait grows with depth times the allocation per
+       level, so K16 watches it, and without a bound a recursion 300,000
+       deep that made a vector of 100 at each return waited 225 MiB. So a
+       return reads the poll word, and where something is posted asks
+       whether the collection has waited `telemetry::WAIT_BOUND`, 64 MiB of
+       allocation since the post (`Heap::collection_overdue`), and if so
+       runs it, as a poll would (`collect_if_overdue`, #1205). Its frame is
+       then at the pc it resumes from with the result written, as after a
+       generic call that answered at once. It services nothing else: an
+       interrupt waits for a poll. A return that polled outright would
+       trace the deep stack at every threshold, which is what #700 took
+       away. `test_support::CollectAtReturns` collects at every return, for
+       the detector in `gc_vm.rs`. The tree-walker's trampoline polls at
+       each step, returns included.
    - Tree-walker (#5): top of the trampoline loop in `run_trampoline`
      (`cps_eval/mod.rs`, the one loop every run shares since 2026-09-10). The
      entire machine state is `current_step`, which the safe point passes as a

@@ -12,6 +12,7 @@ thread_local! {
     static DROP_HIGHEST_LIVE: Cell<bool> = const { Cell::new(false) };
     static POLL_IN_WINDOW: Cell<Option<WindowEnd>> = const { Cell::new(None) };
     static UNROOTED_LOAD_COPY: Cell<bool> = const { Cell::new(false) };
+    static COLLECT_AT_RETURNS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The wrong-map switch behind the `DEAD_SLOT` controls (#625,
@@ -135,6 +136,34 @@ impl Drop for UnrootedLoadCopy {
 /// Whether [`UnrootedLoadCopy`] has the load keep its copy raw.
 pub(crate) fn unrooted_load_copy() -> bool {
     UNROOTED_LOAD_COPY.get()
+}
+
+/// The switch behind the detector of a return that collects (#1205,
+/// `crates/patina-tests/tests/gc_vm.rs`). While one is alive, every return
+/// on this thread that lands in a frame its loop runs, where the loop may
+/// collect, posts a collection and runs it, as one that waited past the
+/// bound would be run: what a collection there would miss, a value the
+/// return left only in Rust or a register the frame's map calls dead, a
+/// check build then refuses. Thread-local, as [`DropHighestLive`] is.
+pub struct CollectAtReturns(());
+
+impl CollectAtReturns {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        COLLECT_AT_RETURNS.set(true);
+        Self(())
+    }
+}
+
+impl Drop for CollectAtReturns {
+    fn drop(&mut self) {
+        COLLECT_AT_RETURNS.set(false);
+    }
+}
+
+/// Whether [`CollectAtReturns`] has every return collect.
+pub(crate) fn collect_at_returns() -> bool {
+    COLLECT_AT_RETURNS.get()
 }
 
 /// The switch behind the control of the placeholders a link table keeps
