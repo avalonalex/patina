@@ -4793,6 +4793,8 @@ mod tests {
                 | GcMode::Zeal
                 | GcMode::ZealMajor
                 | GcMode::Null => usize::MAX,
+                #[cfg(feature = "gc-census")]
+                GcMode::Nursery(_) => usize::MAX,
             };
             assert_eq!(heap.gc_threshold().bytes, bytes, "{mode}");
             // Zeal's collection is posted again by the collection itself,

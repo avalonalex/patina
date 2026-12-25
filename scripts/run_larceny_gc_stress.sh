@@ -52,6 +52,10 @@
 # deadline), sort 9 and 52, flonum 6 and 45, text 1.3 and 9. ephemeron
 # allocates about 100 million pairs to force a collection, which is what
 # makes it slow at any interval (#609, closed by 5a.12c's switch, #1053).
+# On the nightly's ubuntu runner the R7RS lane took 384 s on the VM, the
+# slowest suites text (115 s) and char (76 s), and 1438 s on the
+# tree-walker, with stream (363 s), ephemeron (305 s), text (287 s) and char
+# (260 s); the (r6rs ...) lane took 91 s and 144 s.
 #
 # The baseline holds the nightly runner's tallies: flonum fails one more
 # assertion on x86_64 than on arm64 (#634). A row that differs on a platform
@@ -122,7 +126,7 @@ for arg in "$@"; do
         --tree-walker) LANE_FLAGS+=(--tree-walker); BACKEND=tree-walker ;;
         --r6rs) LANE_FLAGS+=(--r6rs); LANE=r6rs ;;
         --update-baseline) UPDATE=1 ;;
-        -h | --help) sed -n '2,87p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,91p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --*) echo "Unknown option: $arg" >&2; exit 2 ;;
         *) SUITES+=("$arg") ;;
     esac
