@@ -117,7 +117,9 @@ impl Heap {
     /// Owned, since a location is built and cannot be lent.
     pub fn source(&self, value: TaggedValue) -> Option<SourceLocation> {
         if let Some(identifier) = self.identifier(value) {
-            return self.documents.location(identifier.source);
+            return self
+                .documents
+                .with(|table| table.location(identifier.source));
         }
         if value.is_pair() {
             return self.form_span(self.car(value));
@@ -132,9 +134,11 @@ impl Heap {
     /// is copied, [`Heap::alloc_identifier_relocated`]). Any other value is
     /// left as it is: a list is located by its head, and nothing else is
     /// located (#792).
-    pub fn record_source(&mut self, value: TaggedValue, location: SourceLocation) {
+    pub fn record_source(&self, value: TaggedValue, location: SourceLocation) {
         if let Some(identifier) = self.identifier(value) {
-            let source = self.documents.relocated(identifier.source, &location);
+            let source = self
+                .documents
+                .with_mut(|table| table.relocated(identifier.source, &location));
             self.set_identifier_source(value, source);
         }
     }
@@ -148,14 +152,14 @@ impl Heap {
                 Heap::map_syntax_identifiers, Heap::alloc_identifier_relocated, \
                 Cx::alloc_relinked_copy), and a list is located by its head identifier"
     )]
-    pub fn inherit_source(&mut self, _original: TaggedValue, _copy: TaggedValue) {}
+    pub fn inherit_source(&self, _original: TaggedValue, _copy: TaggedValue) {}
 
     /// Locate the identifier `copy`, made in the calling context, where the
     /// identifier `original` is: it takes its original's source id, with no
     /// write to the document tables (#791). A no-op for a pair of values
     /// that are not both identifiers. The syntax walks' (#793), for a copy a
     /// caller's transform made.
-    pub(crate) fn locate_copy(&mut self, original: TaggedValue, copy: TaggedValue) {
+    pub(crate) fn locate_copy(&self, original: TaggedValue, copy: TaggedValue) {
         if original == copy {
             return;
         }
@@ -176,7 +180,7 @@ impl Heap {
         &mut self,
         root: TaggedValue,
         transform: impl FnMut(
-            &mut Heap,
+            &Heap,
             TaggedValue,
             std::rc::Rc<str>,
             crate::ScopeSet,
@@ -193,7 +197,7 @@ impl Heap {
         root: TaggedValue,
         replacements: &mut std::collections::HashMap<u64, TaggedValue>,
         mut transform: impl FnMut(
-            &mut Heap,
+            &Heap,
             TaggedValue,
             std::rc::Rc<str>,
             crate::ScopeSet,
@@ -240,17 +244,22 @@ impl Heap {
                 else {
                     unreachable!("the walk hands over identifiers only");
                 };
-                let picked =
-                    !written && picks(heap.symbol_spelling(name), heap.scope_sets.get(from));
+                let picked = !written
+                    && heap
+                        .scope_sets
+                        .with(|table| picks(heap.symbol_spelling(name), table.get(from)));
                 let Some(stamp) = stamp.as_deref_mut() else {
                     if !picked {
                         return None;
                     }
-                    let to = heap.scope_sets.edited(&mut made, from, &rescope);
+                    let to = heap
+                        .scope_sets
+                        .with_mut(|table| table.edited(&mut made, from, &rescope));
                     return Some(heap.alloc_identifier_copy(name, to, relinked, source));
                 };
                 let scopes = if picked {
-                    heap.scope_sets.edited(&mut made, from, &rescope)
+                    heap.scope_sets
+                        .with_mut(|table| table.edited(&mut made, from, &rescope))
                 } else {
                     from
                 };
@@ -269,8 +278,8 @@ impl Heap {
     /// in the source map by line and column is recorded nowhere: #794 ran
     /// the Rust tests, both chibi suites and Larceny's R7RS suites with a
     /// trace of every such location the stamp met, and it met none.
-    pub(crate) fn stamp_source(&mut self, id: SourceId, stamp: &mut Stamping<'_>) -> SourceId {
-        match self.documents.stamp_reading(id) {
+    pub(crate) fn stamp_source(&self, id: SourceId, stamp: &mut Stamping<'_>) -> SourceId {
+        match self.documents.with(|table| table.stamp_reading(id)) {
             None => {
                 if let Some(id) = stamp.at_use {
                     return id;
@@ -279,14 +288,14 @@ impl Heap {
                 if let Some(span) = &mut location.span {
                     span.expansion_chain = Some(stamp.chain_from(span.expansion_chain.as_ref()));
                 }
-                let at_use = self.documents.intern(&location);
+                let at_use = self.documents.with_mut(|table| table.intern(&location));
                 stamp.at_use = Some(at_use);
                 at_use
             }
             Some((_, false)) => id,
             Some((chain, true)) => {
                 let chain = stamp.chain_from(chain.as_ref());
-                self.documents.rechained(id, chain)
+                self.documents.with_mut(|table| table.rechained(id, chain))
             }
         }
     }
@@ -297,7 +306,7 @@ impl Heap {
     /// whatever the original was, and holds the original's name (#790) and
     /// its location (#791).
     pub(crate) fn identifier_adding_scope(
-        &mut self,
+        &self,
         made: &mut ScopeSetMemo,
         scope: ScopeId,
         value: TaggedValue,
@@ -311,7 +320,7 @@ impl Heap {
         } = self.identifier(value)?;
         let to = self
             .scope_sets
-            .edited(made, from, |set| set.with_scope(scope));
+            .with_mut(|table| table.edited(made, from, |set| set.with_scope(scope)));
         Some(self.alloc_identifier_copy(name, to, relinked, source))
     }
 
@@ -319,14 +328,14 @@ impl Heap {
     /// alone: the empty set's with `scope` added, made through `made`
     /// (#788).
     pub(crate) fn identifier_in_scope(
-        &mut self,
+        &self,
         made: &mut ScopeSetMemo,
         scope: ScopeId,
         symbol: TaggedValue,
     ) -> TaggedValue {
         let to = self
             .scope_sets
-            .edited(made, ScopeSetId::EMPTY, |set| set.with_scope(scope));
+            .with_mut(|table| table.edited(made, ScopeSetId::EMPTY, |set| set.with_scope(scope)));
         self.alloc_identifier_with_set(symbol, to)
     }
 
@@ -337,7 +346,7 @@ impl Heap {
         &mut self,
         root: TaggedValue,
         replacements: &mut std::collections::HashMap<u64, TaggedValue>,
-        mut copy_of: impl FnMut(&mut Heap, TaggedValue) -> Option<TaggedValue>,
+        mut copy_of: impl FnMut(&Heap, TaggedValue) -> Option<TaggedValue>,
     ) -> TaggedValue {
         use std::collections::{HashMap, HashSet};
         if let Some(&copy) = replacements.get(&root.raw_bits()) {
@@ -506,7 +515,7 @@ mod tests {
     /// string have none, and recording one on them writes nothing.
     #[test]
     fn a_list_is_located_by_its_head() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut map = SourceMap::new();
         map.set_source_text("(car 5) (1 2) #(1) \"s\"".into());
         let car = heap.intern_symbol("car");
@@ -545,7 +554,7 @@ mod tests {
     /// located at the use as well.
     #[test]
     fn a_template_built_head_takes_the_use_as_its_form_span() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut map = SourceMap::new();
         map.set_source_text("(define-syntax m (car x))\n(m 5)".into());
         let car = heap.intern_symbol("car");

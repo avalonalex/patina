@@ -39,7 +39,7 @@
 use super::block_code::{ClosureCounts, META};
 use super::block_pairs::collector_out;
 use super::layouts::Closure;
-use super::{GC_CHECK, Heap, check_storable};
+use super::{GC_CHECK, Heap, add, check_storable};
 use crate::census::Site;
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, Word};
@@ -106,11 +106,7 @@ impl Heap {
     ///
     /// Where `code` is not a live descriptor of this heap, or its count is
     /// not `free_vars.len()`; while a collection has the collector out.
-    pub fn alloc_vm_closure(
-        &mut self,
-        code: TaggedValue,
-        free_vars: &[TaggedValue],
-    ) -> TaggedValue {
+    pub fn alloc_vm_closure(&self, code: TaggedValue, free_vars: &[TaggedValue]) -> TaggedValue {
         let counts = self
             .closure_counts(code)
             .unwrap_or_else(|| panic!("a closure of {code:?}, which is no live descriptor"));
@@ -134,7 +130,7 @@ impl Heap {
     /// the collector out.
     #[inline]
     pub unsafe fn alloc_vm_closure_unchecked(
-        &mut self,
+        &self,
         code: TaggedValue,
         nfree: usize,
         free_var: impl FnMut(usize) -> TaggedValue,
@@ -148,7 +144,7 @@ impl Heap {
     /// `counts`, and the `nfree` free variables `free_var` answers.
     #[inline(always)]
     fn alloc_closure_with(
-        &mut self,
+        &self,
         code: TaggedValue,
         counts: ClosureCounts,
         nfree: usize,
@@ -176,8 +172,8 @@ impl Heap {
         };
         let bytes = closure_bytes(counts.words);
         self.note_alloc(bytes);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += bytes;
+        add(&self.block_objects_since_gc, 1);
+        add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
@@ -534,7 +530,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "which is no live descriptor")]
     fn a_closure_of_no_descriptor_is_refused() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         heap.alloc_vm_closure(TaggedValue::FALSE, &[]);
     }
 }

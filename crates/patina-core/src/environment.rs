@@ -1889,8 +1889,8 @@ impl Environment {
     /// borrows it only for an import, to store into the import's cell.
     #[inline]
     pub fn set_slot_value(&self, heap: &HeapCell, slot: u32, value: TaggedValue) {
-        if let Some(mut step) = self.write_step(heap) {
-            self.set_slot_value_in(&mut step, slot, value);
+        if let Some(step) = self.write_step(heap) {
+            self.set_slot_value_in(&step, slot, value);
             return;
         }
         self.frame_set_slot_value(heap, slot, value);
@@ -1912,9 +1912,9 @@ impl Environment {
             imported
         };
         if imported {
-            let mut step = self.borrow_write(heap);
+            let step = self.borrow_write(heap);
             let cell = self.frame_import_cell(slot);
-            cell.store(&mut step, value, Site::EnvSetSlot);
+            cell.store(&step, value, Site::EnvSetSlot);
         }
     }
 
@@ -1923,7 +1923,7 @@ impl Environment {
     /// the slot's record names. A frame's slot is written as
     /// [`frame_set_slot_value`](Self::frame_set_slot_value) writes it, with
     /// the heap in hand.
-    fn set_slot_value_in(&self, heap: &mut Heap, slot: u32, value: TaggedValue) {
+    fn set_slot_value_in(&self, heap: &Heap, slot: u32, value: TaggedValue) {
         self.check_heap(heap);
         let word = self.bindings.borrow().read_slot(slot);
         if self.is_namespace() {
@@ -2383,8 +2383,8 @@ impl Environment {
     /// or a re-point alike (#834), each a write of the name's record
     /// (`define_record`); a frame takes no borrow.
     pub fn define(&self, heap: &HeapCell, name: impl Into<Rc<str>>, value: TaggedValue) {
-        if let Some(mut step) = self.write_step(heap) {
-            self.define_record(&mut step, name.into(), value);
+        if let Some(step) = self.write_step(heap) {
+            self.define_record(&step, name.into(), value);
             return;
         }
         self.define_here(name.into(), value);
@@ -2393,7 +2393,7 @@ impl Environment {
     /// [`define`](Self::define) with the heap already borrowed mutably: a
     /// definition for this crate's tests that hold the heap.
     #[cfg(test)]
-    pub(crate) fn define_in(&self, heap: &mut Heap, name: impl Into<Rc<str>>, value: TaggedValue) {
+    pub(crate) fn define_in(&self, heap: &Heap, name: impl Into<Rc<str>>, value: TaggedValue) {
         self.check_heap(heap);
         if self.is_namespace() {
             self.define_record(heap, name.into(), value);
@@ -2431,7 +2431,7 @@ impl Environment {
     ///   the record names it. The library's cell is left alone, as chibi and
     ///   Gauche leave it, and the slot keeps its record.
     /// - An **insert** for a fresh name: a cell and a record, in a new slot.
-    fn define_record(&self, heap: &mut Heap, name: Rc<str>, value: TaggedValue) {
+    fn define_record(&self, heap: &Heap, name: Rc<str>, value: TaggedValue) {
         // A plain binding is reachable by name and by nothing else, so
         // `byname=true` here is a property of the table, not a decision.
         crate::scope_trace::bind(&name, &ScopeSet::new(), true);
@@ -2463,8 +2463,8 @@ impl Environment {
                     return;
                 }
                 crate::census::store(Site::EnvDefine, None, value);
-                // Both allocations are under one `&mut Heap`, which a
-                // collection needs, and allocation never collects
+                // Both allocations are under one borrow of the heap, and a
+                // collection needs it whole, and allocation never collects
                 // (`docs/GC_DESIGN.md` §6): the cell, held only in this
                 // local until the record holds it, cannot be swept between.
                 let cell = BindingCell::new_own(heap, value, self.env_id);
@@ -2532,7 +2532,7 @@ impl Environment {
     /// `introduced.rs`): its binding, or until its `Define` runs a
     /// placeholder, made at the first link and counted with this namespace's
     /// records. `None` for any other name.
-    fn introduced_link(&self, step: &mut Heap, renamed: &str) -> Option<Record> {
+    fn introduced_link(&self, step: &Heap, renamed: &str) -> Option<Record> {
         let rare = self.rare.get()?;
         let (record, made) =
             rare.introduced_global_names
@@ -2605,13 +2605,13 @@ impl Environment {
         heap: &HeapCell,
         name: &N,
     ) -> Option<Record> {
-        let mut step = self.write_step(heap)?;
+        let step = self.write_step(heap)?;
         let shared = name;
         let name = shared.as_ref();
         if let Some(own) = self.local_record(name) {
             return Some(own);
         }
-        if let Some(own) = self.introduced_link(&mut step, name) {
+        if let Some(own) = self.introduced_link(&step, name) {
             return Some(own);
         }
         // `get`'s order: a visible scoped definition here comes before the
@@ -2621,7 +2621,7 @@ impl Environment {
             return None;
         }
         if self.kind != Kind::HostNamespace {
-            return Some(self.placeholder(&mut step, shared).1);
+            return Some(self.placeholder(&step, shared).1);
         }
         let parent = self
             .parent
@@ -2637,7 +2637,7 @@ impl Environment {
             })
         };
         match bound {
-            Some((key, parent_record)) => Some(self.strong_child(&mut step, key, parent_record)),
+            Some((key, parent_record)) => Some(self.strong_child(&step, key, parent_record)),
             // The parent's own `get` finds a visible scoped definition of
             // its own there: read by name, and no placeholder.
             None if parent.read_by_name(name) => None,
@@ -2646,11 +2646,11 @@ impl Environment {
                 // weakly there, so the child over it is too, or this
                 // namespace would keep it: linked code marks the child, and
                 // the child its parent (5c.9).
-                let (key, record) = match parent.introduced_link(&mut step, name) {
+                let (key, record) = match parent.introduced_link(&step, name) {
                     Some(record) => (shared.shared(), record),
-                    None => parent.placeholder(&mut step, shared),
+                    None => parent.placeholder(&step, shared),
                 };
-                Some(self.weak_child(&mut step, key, record))
+                Some(self.weak_child(&step, key, record))
             }
         }
     }
@@ -2748,7 +2748,7 @@ impl Environment {
     /// under `name`'s own `Rc` where the caller has one ([`Spelling`]): a
     /// unit's every fresh top-level definition links one at load, and its
     /// table already holds the spelling.
-    fn placeholder<N: Spelling + ?Sized>(&self, step: &mut Heap, name: &N) -> (Rc<str>, Record) {
+    fn placeholder<N: Spelling + ?Sized>(&self, step: &Heap, name: &N) -> (Rc<str>, Record) {
         debug_assert_eq!(
             self.kind,
             Kind::Namespace,
@@ -2771,7 +2771,7 @@ impl Environment {
 
     /// This host namespace's read-through records, made the first time, and
     /// whether this call made them.
-    fn read_through_table<'a>(&'a self, step: &mut Heap) -> (&'a RefCell<ReadThrough>, bool) {
+    fn read_through_table<'a>(&'a self, step: &Heap) -> (&'a RefCell<ReadThrough>, bool) {
         let rare = self
             .rare
             .get()
@@ -2792,7 +2792,7 @@ impl Environment {
     /// in its table, or one made earlier over the parent's placeholder,
     /// which the parent has since adopted, promoted there out of the
     /// placeholder store (#836), or a new one.
-    fn strong_child(&self, step: &mut Heap, key: Rc<str>, parent_record: Record) -> Record {
+    fn strong_child(&self, step: &Heap, key: Rc<str>, parent_record: Record) -> Record {
         let (table, made) = self.read_through_table(step);
         let mut table = table.borrow_mut();
         if let Some(&child) = table.records.get(&*key) {
@@ -2836,7 +2836,7 @@ impl Environment {
     /// store, or a new one held there, counted a record in the heap's sums by
     /// the store. It names the host's one `unbound` cell, as a strong child
     /// does.
-    fn weak_child(&self, step: &mut Heap, key: Rc<str>, parents: Record) -> Record {
+    fn weak_child(&self, step: &Heap, key: Rc<str>, parents: Record) -> Record {
         let (table, made) = self.read_through_table(step);
         let unbound = table.borrow().unbound;
         if made {
@@ -2922,13 +2922,13 @@ impl Environment {
     /// See [`BindingCell`] for why every import shares, primitives included.
     pub fn import_cell(&self, heap: &HeapCell, name: impl Into<Rc<str>>, cell: BindingCell) {
         match self.write_step(heap) {
-            Some(mut step) => self.bind_cell(&mut step, name.into(), cell),
+            Some(step) => self.bind_cell(&step, name.into(), cell),
             None => self.frame_import(name.into(), cell),
         }
     }
 
     /// [`import_cell`](Self::import_cell) in a namespace, under its step.
-    fn bind_cell(&self, heap: &mut Heap, name: Rc<str>, cell: BindingCell) {
+    fn bind_cell(&self, heap: &Heap, name: Rc<str>, cell: BindingCell) {
         let existing = self.local_record(&name);
         if cell.owned_by(heap, self.env_id) {
             // Two names of one namespace never share a cell, or a later
@@ -3313,7 +3313,7 @@ impl Environment {
                 Some((location, BindingLink::new(record)))
             }
             BindingHit::FrameImport(cell) => {
-                let record = Record::new(&mut self.borrow_write(heap), cell);
+                let record = Record::new(&self.borrow_write(heap), cell);
                 Some((cell.location(), BindingLink::new(record)))
             }
             BindingHit::Frame(_) => None,
@@ -3409,7 +3409,7 @@ impl Environment {
         match hit {
             BindingHit::Record(record) => Some(BindingLink::new(record)),
             BindingHit::FrameImport(cell) => {
-                let record = Record::new(&mut self.borrow_write(heap), cell);
+                let record = Record::new(&self.borrow_write(heap), cell);
                 Some(BindingLink::new(record))
             }
             BindingHit::Frame(_) => {
@@ -3426,12 +3426,12 @@ impl Environment {
     /// it ([`relink_record`](Self::relink_record)). `None` for any other
     /// value, a frame's variable's.
     fn snapshot_of_syntax(&self, heap: &HeapCell, value: TaggedValue) -> Option<BindingLink> {
-        let mut heap = self.borrow_write(heap);
+        let heap = self.borrow_write(heap);
         if !heap.is_macro(value) && heap.get_core_syntax(value).is_none() {
             return None;
         }
-        let cell = BindingCell::free(&mut heap, value);
-        Some(BindingLink::new(Record::new(&mut heap, cell)))
+        let cell = BindingCell::free(&heap, value);
+        Some(BindingLink::new(Record::new(&heap, cell)))
     }
 
     /// Whether `name` is this namespace's import of `location` (#837): a
@@ -3918,9 +3918,7 @@ impl Environment {
         // The step first, before the trace, the latch or the table: a
         // refused borrow then panics with nothing written.
         match self.write_step(heap) {
-            Some(mut step) => {
-                self.insert_scoped_record(&mut step, name, scopes, value, visible_by_name)
-            }
+            Some(step) => self.insert_scoped_record(&step, name, scopes, value, visible_by_name),
             None => self.insert_scoped_here(name, scopes, value, visible_by_name),
         }
     }
@@ -3937,7 +3935,7 @@ impl Environment {
     /// and keeps its record.
     fn insert_scoped_record(
         &self,
-        heap: &mut Heap,
+        heap: &Heap,
         name: Rc<str>,
         scopes: ScopeSet,
         value: TaggedValue,
@@ -3961,12 +3959,13 @@ impl Environment {
             self.has_visible_scoped.set(true);
         }
         let env_id = self.env_id;
-        // Both allocations are under one `&mut Heap`, which a collection
-        // needs, and allocation never collects (`docs/GC_DESIGN.md` §6): the
+        // Both allocations are under one borrow of the heap, and a
+        // collection needs it whole (`&mut Heap`), and allocation never
+        // collects (`docs/GC_DESIGN.md` §6): the
         // cell, held only in a local until its record holds it, cannot be
         // swept between. Allocating with the scoped table borrowed is
         // sound: the heap is another `RefCell`.
-        let fresh = |heap: &mut Heap| {
+        let fresh = |heap: &Heap| {
             let cell = BindingCell::new_own(heap, value, env_id);
             Record::new(heap, cell).word()
         };
@@ -5902,8 +5901,8 @@ mod scoped_index_tests {
         let (oldest, newest) = (link(0), link(11));
         assert_eq!(oldest.value(&heap.borrow()), Some(n(0)));
         assert_eq!(newest.value(&heap.borrow()), Some(n(-11)));
-        assert!(oldest.assign(&mut heap.borrow_mut(), n(40)));
-        assert!(newest.assign(&mut heap.borrow_mut(), n(41)));
+        assert!(oldest.assign(&heap.borrow_mut(), n(40)));
+        assert!(newest.assign(&heap.borrow_mut(), n(41)));
         assert_eq!(
             library.scoped_definition_value(&heap, "count", &identity(0)),
             Some(n(40))
@@ -7299,9 +7298,9 @@ mod relink_link_tests {
 
         let heap = new_shared_heap();
         let record = {
-            let mut heap = heap.borrow_mut();
-            let cell = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
-            Record::new(&mut heap, cell)
+            let heap = heap.borrow_mut();
+            let cell = BindingCell::free(&heap, TaggedValue::UNBOUND);
+            Record::new(&heap, cell)
         };
         crate::NoGcScope::with_cx(&heap, |cx| {
             let link = crate::Linkable::new(BindingLink::new(record), LinkKind::Relinked);
@@ -7522,7 +7521,7 @@ mod introduced_definition_tests {
         assert_eq!(first.value(&heap.borrow()), Some(n(10)));
         assert_eq!(second.value(&heap.borrow()), Some(n(20)));
 
-        assert!(first.assign(&mut heap.borrow_mut(), n(11)));
+        assert!(first.assign(&heap.borrow_mut(), n(11)));
         assert_eq!(first.value(&heap.borrow()), Some(n(11)));
         assert_eq!(
             library.scoped_definition_value(&heap, "count", &scopes(&[1])),
@@ -8726,9 +8725,9 @@ mod read_through_tests {
         let (global, host) = global_and_host(&heap);
         let child = host.link_record(&heap, "x").unwrap();
         {
-            let mut h = heap.borrow_mut();
+            let h = heap.borrow_mut();
             let cell = child.resolved_cell(&h);
-            cell.store(&mut h, n(5), Site::EnvSetSlot);
+            cell.store(&h, n(5), Site::EnvSetSlot);
         }
         assert_eq!(global.get(&heap, "x"), Some(n(5)));
 
@@ -9572,16 +9571,16 @@ mod gc_edge_tests {
             &mut h,
             "Environment.rare: RareTables.read_through: ReadThrough.records, through the parent's record",
         );
-        let unbound = BindingCell::free(&mut h, unbound);
+        let unbound = BindingCell::free(&h, unbound);
         drop(h);
 
         let child = {
             let elsewhere = Rc::new(Environment::with_heap(&heap));
             elsewhere.define(&heap, "x", inherited);
             let parent = elsewhere.local_record("x").unwrap();
-            let mut h = heap.borrow_mut();
-            let marker = BindingCell::free(&mut h, TaggedValue::UNBOUND);
-            Record::read_through(&mut h, marker, parent)
+            let h = heap.borrow_mut();
+            let marker = BindingCell::free(&h, TaggedValue::UNBOUND);
+            Record::read_through(&h, marker, parent)
         };
         let mut records = FxHashMap::default();
         records.insert(Rc::from("x"), child);

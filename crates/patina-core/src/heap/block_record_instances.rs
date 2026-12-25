@@ -84,17 +84,13 @@ fn read_poison(record: TaggedValue) -> ! {
 impl Heap {
     /// Allocate a native record instance of the type `record_type`, a
     /// `RecordType` object, its fields copied from `fields`: only the funnel
-    /// writes them afterwards, through `&mut Heap` (#708, #1024).
+    /// writes them afterwards (#708, #1024).
     ///
     /// # Panics
     ///
     /// If `record_type` is no record type, or its count of fields is not
     /// `fields.len()`; while a collection has the collector out.
-    pub fn alloc_record(
-        &mut self,
-        record_type: TaggedValue,
-        fields: &[TaggedValue],
-    ) -> TaggedValue {
+    pub fn alloc_record(&self, record_type: TaggedValue, fields: &[TaggedValue]) -> TaggedValue {
         // The collector sizes the record by its type's count: one that is
         // not its own would have it trace past the record, or stop short.
         let count = self.record_type_len(record_type);
@@ -208,7 +204,7 @@ impl Heap {
     /// The funnel's write of the record `record`'s field `index` (4g.6,
     /// #1024), as [`Self::write_mutable_cell`] writes a cell's value.
     pub(crate) fn write_record_field(
-        &mut self,
+        &self,
         record: TaggedValue,
         index: usize,
         value: TaggedValue,

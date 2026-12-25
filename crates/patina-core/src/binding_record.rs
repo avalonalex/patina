@@ -138,12 +138,12 @@ pub struct BindingCell(TaggedValue);
 
 impl BindingCell {
     /// A cell of the namespace numbered `env_id`, holding `value`.
-    pub(crate) fn new_own(heap: &mut Heap, value: TaggedValue, env_id: u64) -> Self {
+    pub(crate) fn new_own(heap: &Heap, value: TaggedValue, env_id: u64) -> Self {
         BindingCell(heap.alloc_global_cell(value, owner_tag(env_id)))
     }
 
     /// A free cell, which no namespace owns, holding `value`.
-    pub(crate) fn free(heap: &mut Heap, value: TaggedValue) -> Self {
+    pub(crate) fn free(heap: &Heap, value: TaggedValue) -> Self {
         BindingCell(heap.alloc_global_cell(value, TaggedValue::fixnum(0)))
     }
 
@@ -156,7 +156,7 @@ impl BindingCell {
     /// Store `value` into the cell, logged at `site` with the cell as holder
     /// ([`Heap::store_cell`]).
     #[inline(always)]
-    pub(crate) fn store(self, heap: &mut Heap, value: TaggedValue, site: Site) {
+    pub(crate) fn store(self, heap: &Heap, value: TaggedValue, site: Site) {
         heap.store_cell(self.0, value, site);
     }
 
@@ -191,14 +191,14 @@ impl Record {
     }
 
     /// A record over `cell`, with no flags set.
-    pub(crate) fn new(heap: &mut Heap, cell: BindingCell) -> Self {
+    pub(crate) fn new(heap: &Heap, cell: BindingCell) -> Self {
         Record(heap.alloc_binding_record(cell.0, None, TaggedValue::fixnum(0)))
     }
 
     /// A placeholder over `cell` (#836): the record with [`PLACEHOLDER`]
     /// set. `cell` is a cell of the namespace's own holding
     /// `TaggedValue::UNBOUND`.
-    pub(crate) fn placeholder(heap: &mut Heap, cell: BindingCell) -> Self {
+    pub(crate) fn placeholder(heap: &Heap, cell: BindingCell) -> Self {
         debug_assert_eq!(cell.value(heap), TaggedValue::UNBOUND);
         Record(heap.alloc_binding_record(cell.0, None, TaggedValue::fixnum(PLACEHOLDER)))
     }
@@ -206,7 +206,7 @@ impl Record {
     /// The heap's by-name record (#836): the record with [`BY_NAME`] set,
     /// over a free cell holding `TaggedValue::UNBOUND`, which nothing stores
     /// into. Made once a heap, by `Heap::by_name_record`, which roots it.
-    pub(crate) fn by_name(heap: &mut Heap) -> Self {
+    pub(crate) fn by_name(heap: &Heap) -> Self {
         let cell = BindingCell::free(heap, TaggedValue::UNBOUND);
         Record(heap.alloc_binding_record(cell.0, None, TaggedValue::fixnum(BY_NAME)))
     }
@@ -249,7 +249,7 @@ impl Record {
     /// its parent `parent`. `unbound` is the host namespace's cell holding
     /// `TaggedValue::UNBOUND`, so a read that does not ask whether it reads
     /// through answers that marker rather than a stale value.
-    pub(crate) fn read_through(heap: &mut Heap, unbound: BindingCell, parent: Record) -> Self {
+    pub(crate) fn read_through(heap: &Heap, unbound: BindingCell, parent: Record) -> Self {
         debug_assert_eq!(unbound.value(heap), TaggedValue::UNBOUND);
         debug_assert!(
             parent.parent_record(heap).is_none(),
@@ -308,7 +308,7 @@ impl Record {
     /// Point this record at `cell` instead ([`Heap::set_record_cell`]): a
     /// definition over an import, or an import over a binding.
     #[inline]
-    pub(crate) fn repoint(self, heap: &mut Heap, cell: BindingCell) {
+    pub(crate) fn repoint(self, heap: &Heap, cell: BindingCell) {
         heap.set_record_cell(self.0, cell.0);
     }
 
@@ -317,7 +317,7 @@ impl Record {
     /// becomes a record of its own over `cell`, flags 0
     /// ([`Heap::adopt_record`]). Its word does not change, so code that
     /// linked it reads `cell` from now on.
-    pub(crate) fn adopt(self, heap: &mut Heap, cell: BindingCell) {
+    pub(crate) fn adopt(self, heap: &Heap, cell: BindingCell) {
         debug_assert!(
             self.parent_record(heap).is_some() || self.is_placeholder(heap),
             "only a read-through record or a placeholder is adopted"
@@ -417,7 +417,7 @@ impl BindingLink {
     /// binds: [`value`](Self::value)'s `None`.
     #[inline]
     #[must_use = "`false` is an unbound variable, which the caller reports"]
-    pub fn assign(self, heap: &mut Heap, value: TaggedValue) -> bool {
+    pub fn assign(self, heap: &Heap, value: TaggedValue) -> bool {
         let cell = self.0.held_cell(heap);
         if cell.value(heap) == TaggedValue::UNBOUND {
             return false;
@@ -655,8 +655,8 @@ mod tests {
     #[test]
     fn a_records_key_survives_granule_reuse_and_carries_no_stamp() {
         let mut heap = Heap::new();
-        let cell = BindingCell::free(&mut heap, n(1));
-        let old = Record::new(&mut heap, cell);
+        let cell = BindingCell::free(&heap, n(1));
+        let old = Record::new(&heap, cell);
         let key = old.key();
         assert_eq!(
             key,
@@ -672,7 +672,7 @@ mod tests {
         collect_from(&mut heap, &[cell.0]);
         collect_from(&mut heap, &[cell.0]);
         let fresh = (0..1 << 16)
-            .map(|_| Record::new(&mut heap, cell))
+            .map(|_| Record::new(&heap, cell))
             .find(|fresh| fresh.key() == key)
             .expect("the granule is reused");
         assert_eq!(fresh.key(), key, "and the key with it");
@@ -686,8 +686,8 @@ mod tests {
 
     #[test]
     fn a_cell_is_owned_by_the_namespace_that_made_it_alone() {
-        let mut heap = Heap::new();
-        let cell = BindingCell::new_own(&mut heap, n(10), 5);
+        let heap = Heap::new();
+        let cell = BindingCell::new_own(&heap, n(10), 5);
         assert!(cell.owned_by(&heap, 5));
         assert!(!cell.owned_by(&heap, 6));
         assert!(!cell.owned_by(&heap, 5 << 1));
@@ -701,14 +701,14 @@ mod tests {
 
     #[test]
     fn a_free_cell_belongs_to_no_namespace() {
-        let mut heap = Heap::new();
-        let cell = BindingCell::free(&mut heap, n(3));
+        let heap = Heap::new();
+        let cell = BindingCell::free(&heap, n(3));
         assert_eq!(heap.cell_owner(cell.0), n(0));
         for env_id in [1, 2, 1 << 20, (1 << 56) - 1] {
             assert!(!cell.owned_by(&heap, env_id), "env {env_id}");
         }
         assert_eq!(cell.value(&heap), n(3));
-        cell.store(&mut heap, n(4), Site::EnvSetSlot);
+        cell.store(&heap, n(4), Site::EnvSetSlot);
         assert_eq!(cell.value(&heap), n(4));
         assert_eq!(
             heap.cell_owner(cell.0),
@@ -724,15 +724,15 @@ mod tests {
     /// arrays are laid out by.
     #[test]
     fn a_store_lands_in_the_cell_under_its_census_site() {
-        let mut heap = Heap::new();
-        let cell = BindingCell::new_own(&mut heap, n(1), 3);
-        let record = Record::new(&mut heap, cell);
+        let heap = Heap::new();
+        let cell = BindingCell::new_own(&heap, n(1), 3);
+        let record = Record::new(&heap, cell);
         for (site, value) in [
             (Site::EnvSetSlot, n(2)),
             (Site::EnvDefine, n(3)),
             (Site::EnvSetScoped, n(4)),
         ] {
-            cell.store(&mut heap, value, site);
+            cell.store(&heap, value, site);
             assert_eq!(cell.value(&heap), value, "{site:?}");
             assert_eq!(record.value(&heap), value, "{site:?}");
             assert!(
@@ -752,17 +752,17 @@ mod tests {
 
     #[test]
     fn a_record_names_its_cell_until_it_is_repointed() {
-        let mut heap = Heap::new();
-        let own = BindingCell::new_own(&mut heap, n(1), 4);
-        let foreign = BindingCell::new_own(&mut heap, n(2), 8);
-        let record = Record::new(&mut heap, own);
+        let heap = Heap::new();
+        let own = BindingCell::new_own(&heap, n(1), 4);
+        let foreign = BindingCell::new_own(&heap, n(2), 8);
+        let record = Record::new(&heap, own);
         assert_eq!(heap.record_flags(record.word()), n(0), "no flags are set");
         assert_eq!(Record::from_word(record.word()), record);
         assert_eq!(record.cell(&heap), own);
         assert_eq!(record.value(&heap), n(1));
 
         let word = record.word();
-        record.repoint(&mut heap, foreign);
+        record.repoint(&heap, foreign);
         assert_eq!(record.word(), word, "a re-point moves no record");
         assert_eq!(record.cell(&heap), foreign);
         assert_eq!(record.value(&heap), n(2));
@@ -775,11 +775,11 @@ mod tests {
     /// record of its own answers no parent and resolves to its own cell.
     #[test]
     fn a_read_through_record_resolves_through_its_parent() {
-        let mut heap = Heap::new();
-        let own = BindingCell::new_own(&mut heap, n(1), 3);
-        let parent = Record::new(&mut heap, own);
-        let unbound = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
-        let child = Record::read_through(&mut heap, unbound, parent);
+        let heap = Heap::new();
+        let own = BindingCell::new_own(&heap, n(1), 3);
+        let parent = Record::new(&heap, own);
+        let unbound = BindingCell::free(&heap, TaggedValue::UNBOUND);
+        let child = Record::read_through(&heap, unbound, parent);
         assert_eq!(child.held_cell(&heap), unbound, "its cell names no binding");
         assert_eq!(heap.record_flags(child.word()), n(0));
 
@@ -791,12 +791,12 @@ mod tests {
         // A store through it lands in the parent's cell.
         child
             .resolved_cell(&heap)
-            .store(&mut heap, n(5), Site::EnvSetSlot);
+            .store(&heap, n(5), Site::EnvSetSlot);
         assert_eq!(parent.value(&heap), n(5));
 
         // A re-point of the parent's record is seen through it.
-        let foreign = BindingCell::new_own(&mut heap, n(2), 8);
-        parent.repoint(&mut heap, foreign);
+        let foreign = BindingCell::new_own(&heap, n(2), 8);
+        parent.repoint(&heap, foreign);
         assert_eq!(child.resolved_cell(&heap), foreign);
         assert_eq!(child.parent_record(&heap), Some(parent), "the same record");
         assert_eq!(
@@ -812,19 +812,19 @@ mod tests {
     /// are left alone.
     #[test]
     fn a_read_through_record_reads_through_until_it_is_adopted() {
-        let mut heap = Heap::new();
-        let parents = BindingCell::new_own(&mut heap, n(1), 3);
-        let parent = Record::new(&mut heap, parents);
-        let unbound = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
-        let child = Record::read_through(&mut heap, unbound, parent);
+        let heap = Heap::new();
+        let parents = BindingCell::new_own(&heap, n(1), 3);
+        let parent = Record::new(&heap, parents);
+        let unbound = BindingCell::free(&heap, TaggedValue::UNBOUND);
+        let child = Record::read_through(&heap, unbound, parent);
         let word = child.word();
         assert_eq!(child.parent_record(&heap), Some(parent));
         assert_eq!(child.resolved_cell(&heap), parents);
-        parents.store(&mut heap, n(2), Site::EnvDefine);
+        parents.store(&heap, n(2), Site::EnvDefine);
         assert_eq!(child.resolved_cell(&heap).value(&heap), n(2));
 
-        let own = BindingCell::new_own(&mut heap, n(9), 4);
-        child.adopt(&mut heap, own);
+        let own = BindingCell::new_own(&heap, n(9), 4);
+        child.adopt(&heap, own);
         assert_eq!(child.word(), word, "an adoption moves no record");
         assert!(child.is_own(&heap), "it reads through nothing");
         assert_eq!(child.parent_record(&heap), None);
@@ -841,11 +841,11 @@ mod tests {
     /// build reads the `UNBOUND` marker, never a stale value.
     #[test]
     fn a_read_through_record_read_as_its_own_is_refused_in_a_check_build() {
-        let mut heap = Heap::new();
-        let own = BindingCell::new_own(&mut heap, n(1), 3);
-        let parent = Record::new(&mut heap, own);
-        let unbound = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
-        let child = Record::read_through(&mut heap, unbound, parent);
+        let heap = Heap::new();
+        let own = BindingCell::new_own(&heap, n(1), 3);
+        let parent = Record::new(&heap, own);
+        let unbound = BindingCell::free(&heap, TaggedValue::UNBOUND);
+        let child = Record::read_through(&heap, unbound, parent);
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| child.cell(&heap)));
         if GC_CHECK {
             let payload = read.expect_err("a check build refuses the read");
@@ -873,15 +873,15 @@ mod tests {
         let mut heap = Heap::new();
         let mut s = Sentinels::new(&mut heap);
         let value = s.pair(&mut heap, "a record's cell's value");
-        let cell = BindingCell::new_own(&mut heap, value, 2);
-        let record = Record::new(&mut heap, cell);
+        let cell = BindingCell::new_own(&heap, value, 2);
+        let record = Record::new(&heap, cell);
         collect_only(&mut heap, |visitor| record.trace(visitor));
         s.assert_survived(&heap);
         assert_eq!(record.value(&heap), value);
 
         let mut s = Sentinels::new(&mut heap);
         let value = s.vector(&mut heap, "a free cell's value");
-        let free = BindingCell::free(&mut heap, value);
+        let free = BindingCell::free(&heap, value);
         collect_only(&mut heap, |visitor| free.trace(visitor));
         s.assert_survived(&heap);
         assert_eq!(free.value(&heap), value);
@@ -899,9 +899,9 @@ mod tests {
     #[should_panic(expected = "so the object it was made for has been freed")]
     fn a_store_into_a_freed_cell_is_refused_in_a_check_build() {
         let mut heap = Heap::new();
-        let cell = BindingCell::new_own(&mut heap, n(1), 2);
+        let cell = BindingCell::new_own(&heap, n(1), 2);
         collect_from(&mut heap, &[]);
-        cell.store(&mut heap, n(2), Site::EnvSetSlot);
+        cell.store(&heap, n(2), Site::EnvSetSlot);
     }
 
     #[test]
@@ -912,10 +912,10 @@ mod tests {
     #[should_panic(expected = "so the object it was made for has been freed")]
     fn a_repoint_of_a_freed_record_is_refused_in_a_check_build() {
         let mut heap = Heap::new();
-        let cell = BindingCell::free(&mut heap, n(1));
-        let record = Record::new(&mut heap, cell);
+        let cell = BindingCell::free(&heap, n(1));
+        let record = Record::new(&heap, cell);
         collect_from(&mut heap, &[cell.0]);
-        record.repoint(&mut heap, cell);
+        record.repoint(&heap, cell);
     }
 
     /// A link's write stores into its record's cell, which every name over
@@ -924,16 +924,16 @@ mod tests {
     /// unbound variable.
     #[test]
     fn a_links_write_stores_into_its_records_cell_unless_unbound() {
-        let mut heap = Heap::new();
-        let cell = BindingCell::new_own(&mut heap, n(1), 2);
-        let link = BindingLink::new(Record::new(&mut heap, cell));
-        assert!(link.assign(&mut heap, n(5)));
+        let heap = Heap::new();
+        let cell = BindingCell::new_own(&heap, n(1), 2);
+        let link = BindingLink::new(Record::new(&heap, cell));
+        assert!(link.assign(&heap, n(5)));
         assert_eq!(cell.value(&heap), n(5), "the cell holds the store");
         assert_eq!(link.value(&heap), Some(n(5)));
 
-        let unbound = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
-        let link = BindingLink::new(Record::new(&mut heap, unbound));
-        assert!(!link.assign(&mut heap, n(6)), "no store binds a variable");
+        let unbound = BindingCell::free(&heap, TaggedValue::UNBOUND);
+        let link = BindingLink::new(Record::new(&heap, unbound));
+        assert!(!link.assign(&heap, n(6)), "no store binds a variable");
         assert_eq!(unbound.value(&heap), TaggedValue::UNBOUND, "nothing stored");
         assert_eq!(link.value(&heap), None);
     }

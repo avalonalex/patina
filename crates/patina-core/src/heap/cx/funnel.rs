@@ -248,12 +248,7 @@ impl<'gc> Slot<'gc> for MachinePromiseBox<'gc> {
 /// Make the promise `promise` forced, with `v`, counted in the census at
 /// `site`.
 #[inline]
-fn write_promise(
-    heap: &mut Heap,
-    promise: Value<'_>,
-    v: TaggedValue,
-    site: Site,
-) -> sealed::Written {
+fn write_promise(heap: &Heap, promise: Value<'_>, v: TaggedValue, site: Site) -> sealed::Written {
     let Some(promise_box) = heap.promise_box(promise.tagged()) else {
         return Err("a promise's box of a non-promise");
     };
@@ -267,7 +262,7 @@ fn write_promise(
 /// inner's state, counted at `Site::PromiseUpdate` against the outer
 /// promise (4g.3, #1021).
 pub(crate) fn write_promise_box_state(
-    heap: &mut Heap,
+    heap: &Heap,
     promise: TaggedValue,
     promise_box: TaggedValue,
     state: PromiseState,
@@ -281,11 +276,7 @@ pub(crate) fn write_promise_box_state(
 /// `Heap::promise_update`'s second write: the inner promise is re-pointed
 /// at the outer's box, counted at `Site::PromiseUpdate` against the inner
 /// promise (4g.3, #1021).
-pub(crate) fn write_promise_box_word(
-    heap: &mut Heap,
-    promise: TaggedValue,
-    promise_box: TaggedValue,
-) {
+pub(crate) fn write_promise_box_word(heap: &Heap, promise: TaggedValue, promise_box: TaggedValue) {
     census::store(Site::PromiseUpdate, Some(promise), promise_box);
     heap.set_promise_box_word(promise, promise_box);
 }
@@ -307,12 +298,7 @@ impl<'gc> Slot<'gc> for ConvertedParamValue<'gc> {
 /// Make `v` the current value of the parameter object `param`, counted in
 /// the census at `site`.
 #[inline]
-fn write_parameter(
-    heap: &mut Heap,
-    param: Value<'_>,
-    v: TaggedValue,
-    site: Site,
-) -> sealed::Written {
+fn write_parameter(heap: &Heap, param: Value<'_>, v: TaggedValue, site: Site) -> sealed::Written {
     if !heap.is_parameter(param.tagged()) {
         return Err("a parameter's value of a non-parameter");
     }

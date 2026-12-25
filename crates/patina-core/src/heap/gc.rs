@@ -211,7 +211,7 @@ pub(crate) enum Judge {
 
 impl MarkBits {
     fn for_heap(heap: &Heap) -> Self {
-        let mut scope_sets = BitSet::new(heap.scope_sets.entries());
+        let mut scope_sets = BitSet::new(heap.scope_sets.with(|table| table.entries()));
         // The empty set, id 0, is never given up.
         scope_sets.set(0);
         Self {
@@ -223,7 +223,7 @@ impl MarkBits {
             #[cfg(test)]
             immortals: 0,
             scope_sets,
-            sources: BitSet::new(heap.documents.entries()),
+            sources: BitSet::new(heap.documents.with(|table| table.entries())),
             #[cfg(test)]
             live_payload: 0,
             frame_bytes: 0,
@@ -246,10 +246,10 @@ impl MarkBits {
         // The immortal objects, primitives (5c.5, #1055) and syntactic
         // keywords' markers (5c.10), are live before anything is marked, and
         // no marking marks one.
-        marks.blocks = heap.immortals;
+        marks.blocks = heap.immortals.get();
         #[cfg(test)]
         {
-            marks.immortals = heap.immortals.0;
+            marks.immortals = heap.immortals.get().0;
         }
         marks
     }
@@ -1180,8 +1180,8 @@ impl GcController {
     /// Why the pending flag brought a collection: the count that crossed
     /// its threshold, or a post (`Heap::defer_collection`) if none did.
     fn reason(&self, heap: &Heap) -> CollectReason {
-        let threshold = heap.gc_threshold;
-        if heap.allocs_since_gc >= threshold.allocations {
+        let threshold = heap.gc_threshold.get();
+        if heap.allocs_since_gc.get() >= threshold.allocations {
             if matches!(self.mode, GcMode::Zeal | GcMode::ZealMajor) {
                 CollectReason::Zeal
             } else {
@@ -1520,7 +1520,7 @@ pub(crate) fn trace_heap_roots<V: patina_gc::SlotVisitor<CoreModel> + ?Sized>(
 ) {
     heap.handles.forget_dropped_environments();
     heap.handles.as_ref().trace(visitor);
-    if let Some(tag) = heap.default_prompt_tag {
+    if let Some(tag) = heap.default_prompt_tag.get() {
         visitor.pinned(tag.to_word());
     }
 }
@@ -1683,7 +1683,7 @@ impl Heap {
     pub(crate) fn sweep(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
         self.prune_marked_tables(marks);
         let dead_symbols = self.dead_interned(|symbol| self.survives(marks, symbol));
-        self.intern_table.remove(&dead_symbols);
+        self.intern_table.get_mut().remove(&dead_symbols);
         self.sweep_after_epilogue(marks)
     }
 
@@ -1789,7 +1789,7 @@ impl Heap {
         if released.is_empty() {
             return;
         }
-        let carried = self.scope_sets.scopes();
+        let carried = self.scope_sets.with(|table| table.scopes());
         for scope in released {
             assert!(
                 !carried.contains(scope),
@@ -1830,7 +1830,7 @@ impl Heap {
         let live_objects = marks.marked().total();
         // Provenance is not a root. The scope sets (#788): every set no
         // marked identifier carries is freed, and its id reused.
-        self.scope_sets.sweep(&marks.scope_sets);
+        self.scope_sets.get_mut().sweep(&marks.scope_sets);
         if GC_CHECK {
             self.check_released_scopes(&marks.released);
         }
@@ -1838,31 +1838,31 @@ impl Heap {
         // identifier carries is freed, a slot left with none dropped, and
         // the entries kept numbered again, which the live identifiers learn
         // below.
-        let renumbering = self.documents.sweep(&marks.sources);
+        let renumbering = self.documents.get_mut().sweep(&marks.sources);
         // What died is what was there less what the major kept.
         let pairs_kept = marks.marked().pairs;
-        let pairs_freed = (self.pairs_kept + self.pairs_since_gc).saturating_sub(pairs_kept);
+        let pairs_freed = (self.pairs_kept + self.pairs_since_gc.get()).saturating_sub(pairs_kept);
         self.pairs_kept = pairs_kept;
-        self.pairs_since_gc = 0;
+        self.pairs_since_gc.set(0);
         // The vectors' and strings' bytes are with the other objects',
         // below.
         let vectors_freed =
-            (self.vectors_kept + self.vectors_since_gc).saturating_sub(marks.vectors);
+            (self.vectors_kept + self.vectors_since_gc.get()).saturating_sub(marks.vectors);
         self.vectors_kept = marks.vectors;
-        self.vectors_since_gc = 0;
+        self.vectors_since_gc.set(0);
         let strings_freed =
-            (self.strings_kept + self.strings_since_gc).saturating_sub(marks.strings);
+            (self.strings_kept + self.strings_since_gc.get()).saturating_sub(marks.strings);
         self.strings_kept = marks.strings;
-        self.strings_since_gc = 0;
+        self.strings_since_gc.set(0);
         let (blocks_kept, block_bytes_kept) = marks.blocks;
-        let blocks_freed =
-            (self.block_objects_kept + self.block_objects_since_gc).saturating_sub(blocks_kept);
-        let block_bytes_freed =
-            (self.block_bytes_kept + self.block_bytes_since_gc).saturating_sub(block_bytes_kept);
+        let blocks_freed = (self.block_objects_kept + self.block_objects_since_gc.get())
+            .saturating_sub(blocks_kept);
+        let block_bytes_freed = (self.block_bytes_kept + self.block_bytes_since_gc.get())
+            .saturating_sub(block_bytes_kept);
         self.block_objects_kept = blocks_kept;
         self.block_bytes_kept = block_bytes_kept;
-        self.block_objects_since_gc = 0;
-        self.block_bytes_since_gc = 0;
+        self.block_objects_since_gc.set(0);
+        self.block_bytes_since_gc.set(0);
         // The document table compacted (#791): each live identifier takes
         // its entry's new id. A pass over the blocks' marks, only in a sweep
         // that freed an entry below a live one, which a collection that
@@ -1942,7 +1942,7 @@ impl Heap {
         // (`GcController::finish_collection`).
         let external = account.shared.external.get();
         account.live = live.saturating_add(external);
-        self.allocs_since_gc = 0;
+        self.allocs_since_gc.set(0);
         self.mutator.collected();
         self.gc_collections += 1;
         // The marking that preceded this sweep re-stamped every frame it
@@ -2009,9 +2009,9 @@ impl Heap {
     pub(crate) fn teardown(&mut self) {
         self.queue_every_final();
         self.instance.reset_current_ports();
-        self.intern_table.clear();
-        self.core_syntax_table.clear();
-        self.default_prompt_tag = None;
+        self.intern_table.get_mut().clear();
+        self.core_syntax_table.get_mut().clear();
+        self.default_prompt_tag.set(None);
         self.handles = self.handles.after_teardown();
         // A collection no backend finished is counted now, as the next
         // collection's record would count it: this sweep sets L with no
@@ -2060,7 +2060,7 @@ impl Heap {
     pub(crate) fn settle_frames(&mut self, counted: usize, teardown: bool) {
         let account = &mut self.account;
         let grown = account.shared.frames_grown.replace(0);
-        let before = account.frames_held + account.frames_charged + grown;
+        let before = account.frames_held + account.frames_charged.get() + grown;
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         account
             .shared
@@ -2075,7 +2075,7 @@ impl Heap {
             account.frames_released += before.saturating_sub(counted) as u64;
         }
         account.frames_held = counted;
-        account.frames_charged = 0;
+        account.frames_charged.set(0);
     }
 }
 
@@ -2939,7 +2939,7 @@ mod tests {
     /// ahead of its pairs is not counted before they are made (5b.5, #1054).
     #[test]
     fn a_pair_is_charged_its_granule() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = heap.bytes_since_gc();
         heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         assert_eq!(heap.bytes_since_gc() - before, PAIR_SLOT_BYTES);
@@ -3741,7 +3741,7 @@ mod tests {
             )],
             ..Default::default()
         };
-        let cell = BindingCell::new_own(&mut shared.borrow_mut(), TaggedValue::fixnum(7), 1);
+        let cell = BindingCell::new_own(&shared.borrow_mut(), TaggedValue::fixnum(7), 1);
         let mut grown = Vec::new();
         for i in 0..6 {
             grown.push(charged_as_it_grows(&shared, &frame, || {
@@ -4124,7 +4124,7 @@ mod tests {
                 // (5c.4), the immortal ones among them (5c.5), and the
                 // vectors and strings (5d.2, 5d.3).
                 + heap.block_bytes_kept
-                + heap.block_bytes_since_gc;
+                + heap.block_bytes_since_gc.get();
             (objects + frames(heap)) as u64
         }
         // The frame account: what marking counted, which a check build's
@@ -4132,7 +4132,7 @@ mod tests {
         // and what captures and growth charged since.
         fn frames(heap: &Heap) -> usize {
             heap.account.frames_held
-                + heap.account.frames_charged
+                + heap.account.frames_charged.get()
                 + heap.account.shared.frames_grown()
         }
         // What `committed_bytes` should report, measured.
@@ -4217,7 +4217,7 @@ mod tests {
         // (#788), and the host payload table's for its slab, which holds
         // the closures' entries (#990).
         let external = (heap.external_bytes() - frames(&heap)) as u64;
-        let sets = heap.scope_sets.charged() as u64;
+        let sets = heap.scope_sets.with(|table| table.charged()) as u64;
         let slab = heap.handles.payloads().capacity_bytes() as u64;
         assert!(sets > 0, "the table charges the identifiers' set");
         assert!(slab > 0, "the host payload table charges its slab");
@@ -4295,7 +4295,7 @@ mod tests {
         let allocated = heap.bytes_allocated();
         MajorGc::new().collect(&mut heap, &[&TestRoots::default()]);
         assert_eq!(heap.bytes_allocated(), allocated);
-        assert_eq!(heap.scope_sets.charged(), 0);
+        assert_eq!(heap.scope_sets.with(|table| table.charged()), 0);
         assert_eq!(frames(&heap), 0);
         assert_eq!(heap.external_bytes() as u64, external - sets);
         assert_eq!(
@@ -4311,7 +4311,7 @@ mod tests {
     /// count would have waited for 65,536 of them.
     #[test]
     fn the_adaptive_trigger_counts_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
         let controller = GcController::new(GcMode::On);
         heap.set_gc_threshold(controller.current_threshold());
@@ -4336,7 +4336,7 @@ mod tests {
     /// collection counts do not move with the byte trigger.
     #[test]
     fn stress_counts_allocations_not_bytes() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
         let controller = GcController::new(GcMode::Stress(3));
         heap.set_gc_threshold(controller.current_threshold());
@@ -4434,7 +4434,7 @@ mod tests {
     #[test]
     fn large_objects_pace_a_collection_by_their_pages() {
         const PAGE: usize = patina_gc::space::los::LARGE_PAGE;
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
         heap.set_gc_threshold(GcThreshold::bytes(64 * PAGE));
         let bytes = vector_bytes(1024);
@@ -4447,7 +4447,7 @@ mod tests {
         assert!(mutator.gc_posted());
         assert_eq!(heap.gc_threshold().bytes, 64 * bytes);
 
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         heap.set_gc_threshold(GcThreshold::allocations(3));
         heap.alloc_vector([TaggedValue::NULL; 1024]);
         assert_eq!(heap.gc_threshold(), GcThreshold::allocations(3));
@@ -4914,7 +4914,7 @@ mod tests {
         let shared: SharedHeap = crate::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             let symbol = heap.intern_symbol("kept");
             let vector = heap.alloc_vector(vec![symbol; 4]);
             // The heap now holds the environment, which holds the heap.
@@ -4978,7 +4978,7 @@ mod tests {
         );
         let mut roots = TestRoots::default();
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             roots
                 .values
                 .push(heap.alloc_environment_specifier(Rc::clone(&kept), false));
@@ -5040,7 +5040,7 @@ mod tests {
         assert!(shared.borrow().handles.placeholders().holds(dead_id));
         let mut roots = TestRoots::default();
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             roots
                 .values
                 .push(heap.alloc_environment_specifier(Rc::clone(&kept), false));
@@ -5099,7 +5099,7 @@ mod tests {
         let mut roots = TestRoots::default();
         roots.values.push(record.word());
         {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             roots
                 .values
                 .push(heap.alloc_environment_specifier(Rc::clone(&kept), false));
@@ -5226,8 +5226,8 @@ mod tests {
     fn a_check_build_refuses_a_kept_placeholder_over_a_freed_cell() {
         let mut heap = Heap::new();
         let handle = listed_store(&heap, StoreKind::Placeholders);
-        let cell = BindingCell::new_own(&mut heap, TaggedValue::UNBOUND, 7);
-        let record = Record::placeholder(&mut heap, cell);
+        let cell = BindingCell::new_own(&heap, TaggedValue::UNBOUND, 7);
+        let record = Record::placeholder(&heap, cell);
         handle.store().insert(Rc::from("later"), record);
         let dead = stale(cell.word());
         heap.regions()
@@ -5250,10 +5250,10 @@ mod tests {
     fn a_check_build_refuses_a_kept_read_through_record_over_a_freed_parent() {
         let mut heap = Heap::new();
         let handle = listed_store(&heap, StoreKind::Children);
-        let parent_cell = BindingCell::new_own(&mut heap, TaggedValue::UNBOUND, 6);
-        let parent = Record::placeholder(&mut heap, parent_cell);
-        let unbound = BindingCell::free(&mut heap, TaggedValue::UNBOUND);
-        let child = Record::read_through(&mut heap, unbound, parent);
+        let parent_cell = BindingCell::new_own(&heap, TaggedValue::UNBOUND, 6);
+        let parent = Record::placeholder(&heap, parent_cell);
+        let unbound = BindingCell::free(&heap, TaggedValue::UNBOUND);
+        let child = Record::read_through(&heap, unbound, parent);
         handle.store().insert(Rc::from("y"), child);
         heap.regions()
             .slot(word_of(child, std::mem::offset_of!(BindingRecord, parent)))
@@ -5465,7 +5465,7 @@ mod tests {
 
     #[test]
     fn lowering_threshold_below_counter_raises_flag_immediately() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
         for i in 0..5 {
             heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL);

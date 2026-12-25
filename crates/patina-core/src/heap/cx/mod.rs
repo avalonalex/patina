@@ -520,7 +520,7 @@ impl<'gc> Cx<'gc> {
     pub fn get_identifier_data(&self, v: Value<'gc>) -> Option<(Rc<str>, ScopeSet)> {
         let heap = self.heap.borrow();
         let (name, scopes) = heap.get_identifier_data(v.tagged())?;
-        Some((Rc::from(name), scopes.clone()))
+        Some((Rc::from(name), scopes))
     }
 
     /// [`Heap::get_macro`]: the body, cloned out of the macro's payload.
@@ -882,9 +882,9 @@ impl<'gc> Cx<'gc> {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn unbound_link_for_tests(&mut self) -> crate::Linkable<'gc> {
-        let mut heap = self.heap.borrow_mut();
-        let cell = crate::BindingCell::free(&mut heap, TaggedValue::UNBOUND);
-        let record = crate::binding_record::Record::new(&mut heap, cell);
+        let heap = self.heap.borrow_mut();
+        let cell = crate::BindingCell::free(&heap, TaggedValue::UNBOUND);
+        let record = crate::binding_record::Record::new(&heap, cell);
         crate::Linkable::new(crate::BindingLink::new(record), LinkKind::Early)
     }
 
@@ -974,7 +974,7 @@ impl<'gc> Cx<'gc> {
     #[doc(hidden)]
     #[inline]
     pub fn new_declaration_cell(&mut self) -> crate::BindingCell {
-        crate::BindingCell::free(&mut self.heap.borrow_mut(), TaggedValue::UNSPECIFIED)
+        crate::BindingCell::free(&self.heap.borrow_mut(), TaggedValue::UNSPECIFIED)
     }
 
     /// [`Heap::source`].
@@ -1370,7 +1370,7 @@ impl<'gc> Cx<'gc> {
         addition: &mut ScopeAddition<'gc>,
         v: Value<'gc>,
     ) -> Option<Value<'gc>> {
-        let mut heap = self.heap.borrow_mut();
+        let heap = self.heap.borrow_mut();
         let copy = heap.identifier_adding_scope(&mut addition.made, addition.scope, v.tagged())?;
         drop(heap);
         Some(self.brand(copy))
@@ -1585,9 +1585,7 @@ fn picks_any_identifier(
             continue;
         }
         if !heap.is_source_identifier(value)
-            && heap
-                .get_identifier_data(value)
-                .is_some_and(|(name, scopes)| picks(name, scopes))
+            && heap.with_identifier_data(value, picks) == Some(true)
         {
             return true;
         }

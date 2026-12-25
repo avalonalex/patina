@@ -1169,7 +1169,7 @@ mod tests {
         // `(quote (7))`: its outer pairs are swept once the expansion has
         // read them, which is as it should be.
         let datum = {
-            let mut heap = evaluator.heap.borrow_mut();
+            let heap = evaluator.heap.borrow_mut();
             let quote = heap.intern_symbol("quote");
             let rest = heap.alloc_pair(pair, TaggedValue::NULL);
             heap.alloc_pair(quote, rest)
@@ -1218,7 +1218,7 @@ mod tests {
         for _ in 0..100 {
             let datum = {
                 let pair = fresh_pair(&evaluator);
-                let mut heap = evaluator.heap.borrow_mut();
+                let heap = evaluator.heap.borrow_mut();
                 let quote = heap.intern_symbol("quote");
                 let rest = heap.alloc_pair(pair, TaggedValue::NULL);
                 heap.alloc_pair(quote, rest)

@@ -616,8 +616,8 @@ mod tests {
             &unseen,
             PlaceholderStore::new(7, heap.external_bytes_handle(), StoreKind::Placeholders),
         );
-        let cell = BindingCell::new_own(&mut heap, TaggedValue::UNBOUND, 7);
-        let record = Record::placeholder(&mut heap, cell);
+        let cell = BindingCell::new_own(&heap, TaggedValue::UNBOUND, 7);
+        let record = Record::placeholder(&heap, cell);
         handle.store().insert(Rc::from("later"), record);
         collect_from(&mut heap, &[]);
         unseen.check_swept(&heap);

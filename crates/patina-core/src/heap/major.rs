@@ -356,7 +356,7 @@ pub(crate) fn run_major(
         let watch = walks.take_watch();
         (marks, frame_bytes, watch, finals, steps.dead_symbols)
     };
-    heap.intern_table.remove(&dead_symbols);
+    heap.intern_table.get_mut().remove(&dead_symbols);
     marks.frame_bytes += frame_bytes;
     marks.watch = watch;
     // The code descriptors, each of which the major traced its entry for,

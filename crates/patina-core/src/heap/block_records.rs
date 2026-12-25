@@ -70,11 +70,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub(crate) fn alloc_global_cell(
-        &mut self,
-        value: TaggedValue,
-        owner: TaggedValue,
-    ) -> TaggedValue {
+    pub(crate) fn alloc_global_cell(&self, value: TaggedValue, owner: TaggedValue) -> TaggedValue {
         check_storable(value, "binding cell");
         debug_assert!(owner.is_fixnum());
         let cell = self.alloc_old_words([
@@ -100,7 +96,7 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     pub(crate) fn alloc_binding_record(
-        &mut self,
+        &self,
         cell: TaggedValue,
         parent: Option<TaggedValue>,
         flags: TaggedValue,
@@ -211,7 +207,7 @@ impl Heap {
     /// see.
     #[inline(always)]
     #[track_caller]
-    pub(crate) fn store_cell(&mut self, cell: TaggedValue, value: TaggedValue, site: Site) {
+    pub(crate) fn store_cell(&self, cell: TaggedValue, value: TaggedValue, site: Site) {
         check_storable(value, "binding cell");
         crate::census::store(site, Some(cell), value);
         self.record_slot(cell, GLOBAL_CELL, "binding cell")
@@ -222,7 +218,7 @@ impl Heap {
     /// logged at `EnvRecordRepoint` with the record as holder.
     #[inline]
     #[track_caller]
-    pub(crate) fn set_record_cell(&mut self, record: TaggedValue, cell: TaggedValue) {
+    pub(crate) fn set_record_cell(&self, record: TaggedValue, cell: TaggedValue) {
         if GC_CHECK {
             self.record_slot(cell, GLOBAL_CELL, "binding cell");
         }
@@ -237,7 +233,7 @@ impl Heap {
     /// logged at the same site as an immediate store.
     #[inline]
     #[track_caller]
-    pub(crate) fn adopt_record(&mut self, record: TaggedValue, cell: TaggedValue) {
+    pub(crate) fn adopt_record(&self, record: TaggedValue, cell: TaggedValue) {
         self.set_record_cell(record, cell);
         let none = TaggedValue::fixnum(0);
         crate::census::store(Site::EnvRecordRepoint, Some(record), none);
@@ -263,7 +259,7 @@ mod tests {
     /// writes the one word it names.
     #[test]
     fn a_cell_and_a_record_hold_their_words() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = (heap.stats().pairs, heap.bytes_allocated());
         let cell = heap.alloc_global_cell(n(10), n(5 << 4));
         let parent = heap.alloc_binding_record(cell, None, n(0));
@@ -353,7 +349,7 @@ mod tests {
     )]
     #[should_panic(expected = "is no binding record")]
     fn a_cell_read_as_a_record_is_refused_in_a_check_build() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let cell = heap.alloc_global_cell(n(1), n(0));
         heap.record_cell(cell);
     }

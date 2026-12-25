@@ -832,9 +832,9 @@ mod tests {
     #[test]
     fn a_linked_node_displays_and_needs_scopes() {
         use crate::binding_record::{BindingCell, Record};
-        let mut heap = crate::heap::Heap::new();
-        let cell = BindingCell::free(&mut heap, TaggedValue::fixnum(1));
-        let link = BindingLink::new(Record::new(&mut heap, cell));
+        let heap = crate::heap::Heap::new();
+        let cell = BindingCell::free(&heap, TaggedValue::fixnum(1));
+        let link = BindingLink::new(Record::new(&heap, cell));
         let scopes = ScopeSet::from_iter([crate::scope::ScopeId(3)]);
         let var = CpsExprKind::linked_var("f".into(), scopes.clone(), Some(link));
         assert_eq!(var.to_string(), format!("f@{scopes}@linked"));

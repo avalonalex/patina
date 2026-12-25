@@ -154,8 +154,8 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use super::Heap;
 use super::mutator::{Carrier, event};
+use super::{Heap, add};
 use crate::cont_value::{ExceptionHandler, PromptFrame};
 use crate::continuation::{CpsContinuation, DynamicWindRecord};
 use crate::environment::RC_COUNTS;
@@ -345,7 +345,7 @@ pub(super) struct ByteAccount {
     /// Frame bytes charged at capture since the last sweep
     /// (`Heap::note_frames`): captures only. A frame's growth after its
     /// charge is `SharedCounts::frames_grown`, charged where no heap is.
-    pub(super) frames_charged: usize,
+    pub(super) frames_charged: Cell<usize>,
     /// Frame bytes the last marking counted, and L holds.
     pub(super) frames_held: usize,
     /// Frame bytes the settlements have let go, for the tests' balance.
@@ -385,7 +385,7 @@ impl ByteAccount {
             frame_epoch: 1,
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             markings: Cell::new(0),
-            frames_charged: 0,
+            frames_charged: Cell::new(0),
             frames_held: 0,
             #[cfg(test)]
             frames_released: 0,
@@ -1177,7 +1177,7 @@ impl Heap {
     /// identifiers carry; between collections, those and the ones interned
     /// since. `(gc-stats)`'s `scope-sets`.
     pub fn scope_sets(&self) -> usize {
-        self.scope_sets.len()
+        self.scope_sets.with(|table| table.len())
     }
 
     /// The memory the heap's objects have, live or not: each block the
@@ -1211,7 +1211,9 @@ impl Heap {
     /// definition frame or a foreign expansion's that is not a namespace
     /// (#1026), since the VM captures no frame.
     pub fn host_frame_bytes(&self) -> usize {
-        self.account.frames_held + self.account.frames_charged + self.account.shared.frames_grown()
+        self.account.frames_held
+            + self.account.frames_charged.get()
+            + self.account.shared.frames_grown()
     }
 
     /// Charge `bytes` held outside the heap on an object's behalf: they
@@ -1224,14 +1226,14 @@ impl Heap {
     ///
     /// Saturating, so a size an embedder got wrong cannot wrap the count the
     /// trigger compares and put off the next collection.
-    pub fn charge_external_bytes(&mut self, bytes: usize) {
+    pub fn charge_external_bytes(&self, bytes: usize) {
         self.account.shared.charge_external(bytes);
     }
 
     /// Give back external bytes charged with
     /// [`Heap::charge_external_bytes`]: [`ExternalBytes::release`], for a
     /// caller that holds the heap.
-    pub fn release_external_bytes(&mut self, bytes: usize) {
+    pub fn release_external_bytes(&self, bytes: usize) {
         self.external_bytes_handle().release(bytes);
     }
 
@@ -1241,7 +1243,7 @@ impl Heap {
     /// no collection is pending already, post one for the next safe point
     /// and count it in [`Heap::descriptor_collections`]. The port holds what
     /// this returns until it closes. `alloc_port` calls it, once per port.
-    pub(crate) fn charge_file_port(&mut self) -> FilePortCharge {
+    pub(crate) fn charge_file_port(&self) -> FilePortCharge {
         let counts = &self.account.shared;
         counts.charge_external(FILE_PORT_BYTES);
         let open = counts.descriptors.get().saturating_add(1);
@@ -1249,9 +1251,9 @@ impl Heap {
         counts
             .open_file_ports
             .set(counts.open_file_ports.get().saturating_add(1));
-        if open >= self.gc_threshold.descriptors && !self.mutator.gc_posted() {
+        if open >= self.gc_threshold.get().descriptors && !self.mutator.gc_posted() {
             counts.raise_pending();
-            self.descriptor_collections += 1;
+            add(&self.descriptor_collections, 1);
         }
         FilePortCharge {
             counts: Rc::clone(counts),
@@ -1275,7 +1277,7 @@ impl Heap {
     /// opened since the last collection, and not closed, reached the
     /// threshold with no collection pending already.
     pub fn descriptor_collections(&self) -> u64 {
-        self.descriptor_collections
+        self.descriptor_collections.get()
     }
 }
 

@@ -403,7 +403,7 @@ impl LinkTable {
     /// as a store through a namespace's slot (`Site::EnvSetSlot`), as
     /// `Environment::set` logs the same assignment by name.
     #[inline(always)]
-    pub fn assign(heap: &mut Heap, to: Assignee, value: TaggedValue) {
+    pub fn assign(heap: &Heap, to: Assignee, value: TaggedValue) {
         to.0.store(heap, value, Site::EnvSetSlot);
     }
 
@@ -733,7 +733,7 @@ mod tests {
         linked.link_in(&heap, &ns);
         let store = |table: &LinkTable, k, value| {
             let (to, old) = table.assignee(&heap.borrow(), k).expect("a cell");
-            LinkTable::assign(&mut heap.borrow_mut(), to, value);
+            LinkTable::assign(&heap.borrow_mut(), to, value);
             old
         };
 
@@ -982,7 +982,7 @@ mod tests {
         // A store through the pin writes the library's cell.
         let (to, old) = linked.assignee(&heap.borrow(), 1).expect("its cell");
         assert_eq!(old, n(2));
-        LinkTable::assign(&mut heap.borrow_mut(), to, n(3));
+        LinkTable::assign(&heap.borrow_mut(), to, n(3));
         assert_eq!(library.get(&heap, "f"), Some(n(3)));
         assert_eq!(site.get(&heap, "f"), Some(n(100)), "not the use site's");
     }
@@ -1025,9 +1025,9 @@ mod tests {
         let site = Rc::new(Environment::with_heap(&heap));
         site.define(&heap, "f", n(100));
         let record = {
-            let mut h = heap.borrow_mut();
-            let cell = BindingCell::free(&mut h, TaggedValue::UNBOUND);
-            Record::new(&mut h, cell)
+            let h = heap.borrow_mut();
+            let cell = BindingCell::free(&h, TaggedValue::UNBOUND);
+            Record::new(&h, cell)
         };
         let linked =
             LinkTable::with_links(Box::new([Rc::from("f")]), &[Some(BindingLink::new(record))]);

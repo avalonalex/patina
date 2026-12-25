@@ -1100,7 +1100,7 @@ fn a_delimited_continuations_frame_keeps_its_units_link_table() {
 fn the_code_store_keeps_no_units_link_table() {
     let mut state = VmState::on_a_fresh_heap();
     let (x, y) = {
-        let mut heap = state.heap.borrow_mut();
+        let heap = state.heap.borrow_mut();
         let x = heap.alloc_pair(TaggedValue::fixnum(0), TaggedValue::NULL);
         let y = heap.alloc_vector(vec![TaggedValue::fixnum(1)]);
         (x, y)

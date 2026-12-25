@@ -67,7 +67,7 @@ use super::layouts::{
     NegativeBignum, Parameter, Port, Primitive, Promise, PromiseBox, PromptTag, Ratnum, RecordType,
     Specifier, Symbol, TwClosure, TwContinuation, Values, VmContinuation, VmDelimitedContinuation,
 };
-use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
+use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, add, check_storable};
 use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, HostId, Word};
@@ -295,16 +295,12 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     #[inline(always)]
-    pub(super) fn alloc_words<const N: usize>(
-        &mut self,
-        words: [u64; N],
-        lane: Lane,
-    ) -> TaggedValue {
+    pub(super) fn alloc_words<const N: usize>(&self, words: [u64; N], lane: Lane) -> TaggedValue {
         const { assert!(N == 2 || N == 4, "a kind of one granule or two") };
         let bytes = N * 8;
         self.note_alloc(bytes);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += bytes;
+        add(&self.block_objects_since_gc, 1);
+        add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
@@ -334,10 +330,10 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     #[inline(always)]
-    pub(super) fn take_words(&mut self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u64> {
+    pub(super) fn take_words(&self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u64> {
         self.note_sized_alloc(bytes);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += bytes;
+        add(&self.block_objects_since_gc, 1);
+        add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
@@ -358,12 +354,12 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub(super) fn alloc_old_words<const N: usize>(&mut self, words: [u64; N]) -> TaggedValue {
+    pub(super) fn alloc_old_words<const N: usize>(&self, words: [u64; N]) -> TaggedValue {
         const { assert!(N > 0 && N.is_multiple_of(2), "a kind of whole granules") };
         let bytes = N * 8;
         self.note_alloc(bytes);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += bytes;
+        add(&self.block_objects_since_gc, 1);
+        add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
@@ -488,9 +484,12 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_procedure(&mut self, proc: Rc<Procedure>) -> TaggedValue {
-        let index = TaggedValue::fixnum(self.primitives.len() as i64);
-        self.primitives.push(proc);
+    pub fn alloc_procedure(&self, proc: Rc<Procedure>) -> TaggedValue {
+        let index = self.primitives.with_mut(|table| {
+            table.push(proc);
+            table.len() - 1
+        });
+        let index = TaggedValue::fixnum(index as i64);
         let object = self.alloc_immortal_words([PRIMITIVE, index.raw()]);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(
@@ -509,13 +508,13 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub(super) fn alloc_immortal_words(&mut self, words: [u64; 2]) -> TaggedValue {
+    pub(super) fn alloc_immortal_words(&self, words: [u64; 2]) -> TaggedValue {
         const BYTES: usize = 16;
         self.note_alloc(BYTES);
-        self.immortals.0 += 1;
-        self.immortals.1 += BYTES;
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += BYTES;
+        let (count, bytes) = self.immortals.get();
+        self.immortals.set((count + 1, bytes + BYTES));
+        add(&self.block_objects_since_gc, 1);
+        add(&self.block_bytes_since_gc, BYTES);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
@@ -542,19 +541,23 @@ impl Heap {
     /// [`Heap::alloc_procedure`] as the library was built, is another
     /// object, as it was when each call made one.
     pub fn shared_primitive(
-        &mut self,
+        &self,
         name: &'static str,
         arity: Arity,
         qualified_name: &str,
         registry_index: Option<usize>,
     ) -> TaggedValue {
-        if let Some(&shared) = self.shared_primitives.get(qualified_name) {
+        if let Some(shared) = self
+            .shared_primitives
+            .with(|table| table.get(qualified_name).copied())
+        {
             return shared;
         }
         let qualified: Rc<str> = Rc::from(qualified_name);
         let proc = Procedure::primitive(name, arity, Rc::clone(&qualified), registry_index);
         let shared = self.alloc_procedure(proc);
-        self.shared_primitives.insert(qualified, shared);
+        self.shared_primitives
+            .with_mut(|table| table.insert(qualified, shared));
         shared
     }
 
@@ -564,9 +567,13 @@ impl Heap {
     pub fn get_procedure(&self, tv: TaggedValue) -> Option<Rc<Procedure>> {
         let (_, index) = self.headered_as(tv, PRIMITIVE)?;
         // Its field is the fixnum of its index, which nothing writes again.
-        self.primitives
-            .get((index.load().raw() >> 3) as usize)
-            .cloned()
+        let index = (index.load().raw() >> 3) as usize;
+        // SAFETY: the closure clones an `Rc` out of the table and reaches
+        // nothing else, this table least of all.
+        unsafe {
+            self.primitives
+                .with_unguarded(|table| table.get(index).cloned())
+        }
     }
 
     /// Allocate a native Parameter object whose value is `init`, with
@@ -577,7 +584,7 @@ impl Heap {
     ///
     /// While a collection has the collector out.
     pub fn alloc_parameter(
-        &mut self,
+        &self,
         init: TaggedValue,
         converter: Option<TaggedValue>,
     ) -> TaggedValue {
@@ -586,8 +593,8 @@ impl Heap {
             check_storable(converter, "parameter");
         }
         self.note_alloc(PARAMETER_BYTES);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += PARAMETER_BYTES;
+        add(&self.block_objects_since_gc, 1);
+        add(&self.block_bytes_since_gc, PARAMETER_BYTES);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
@@ -626,8 +633,8 @@ impl Heap {
     /// kind whose header is `header`, in the apart lane where `apart`. What
     /// the entry charges beside it is the caller's to have counted.
     #[inline]
-    fn alloc_handle(&mut self, header: u64, id: HostId, apart: bool) -> TaggedValue {
-        self.block_objects_since_gc += 1;
+    fn alloc_handle(&self, header: u64, id: HostId, apart: bool) -> TaggedValue {
+        add(&self.block_objects_since_gc, 1);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
@@ -664,15 +671,12 @@ impl Heap {
     /// (`account::cps_continuation_payload`), and the frame account for the
     /// continuation levels and frames no capture in this epoch charged,
     /// which this stamps (#991, `CpsContinuation::charge_levels`).
-    pub fn alloc_continuation(
-        &mut self,
-        k: Rc<crate::continuation::CpsContinuation>,
-    ) -> TaggedValue {
+    pub fn alloc_continuation(&self, k: Rc<crate::continuation::CpsContinuation>) -> TaggedValue {
         let bytes = HANDLE_BYTES + account::cps_continuation_payload(&k);
         let levels = k.charge_levels(self.account.frame_epoch);
         self.note_frames(levels.bytes);
         self.note_alloc(bytes);
-        self.block_bytes_since_gc += bytes;
+        add(&self.block_bytes_since_gc, bytes);
         // The entry first, then the object naming it, whose word the entry
         // records as its owner.
         let id = (self.handles.payloads()).register(HostPayload::Continuation(k));
@@ -696,14 +700,14 @@ impl Heap {
     /// (`Environment::charge_captured`, #991); a closure over a namespace
     /// charges none.
     pub fn alloc_closure(
-        &mut self,
+        &self,
         shape: Rc<crate::cps_expr::LambdaShape>,
         env: Rc<crate::environment::Environment>,
     ) -> TaggedValue {
         let frames = env.charge_captured(self.account.frame_epoch);
         self.note_frames(frames);
         self.note_alloc(HANDLE_BYTES);
-        self.block_bytes_since_gc += HANDLE_BYTES;
+        add(&self.block_bytes_since_gc, HANDLE_BYTES);
         let id = (self.handles.payloads()).register(HostPayload::Closure { shape, env });
         let object = self.alloc_handle(TW_CLOSURE, id, true);
         self.handles.payloads().set_owner(id, object);
@@ -739,14 +743,14 @@ impl Heap {
     /// specifier over a namespace charges none, its `NamespaceCharge`
     /// covering its tables.
     pub fn alloc_environment_specifier(
-        &mut self,
+        &self,
         env: Rc<crate::environment::Environment>,
         mutable: bool,
     ) -> TaggedValue {
         let frames = env.charge_captured(self.account.frame_epoch);
         self.note_frames(frames);
         self.note_alloc(HANDLE_BYTES);
-        self.block_bytes_since_gc += HANDLE_BYTES;
+        add(&self.block_bytes_since_gc, HANDLE_BYTES);
         let id = (self.handles.payloads()).register(HostPayload::Environment(env));
         let header = if mutable { MUTABLE << 16 } else { 0 } | SPECIFIER;
         let object = self.alloc_handle(header, id, false);
@@ -834,11 +838,11 @@ impl Heap {
     /// allocator makes: for the positive controls of the checks that refuse
     /// one.
     #[cfg(test)]
-    pub(crate) fn alloc_handle_like(&mut self, like: TaggedValue) -> TaggedValue {
+    pub(crate) fn alloc_handle_like(&self, like: TaggedValue) -> TaggedValue {
         let id = self.payload_id(like).expect("a handle");
         let (header, _) = self.headered(like).expect("a handle");
         self.note_alloc(HANDLE_BYTES);
-        self.block_bytes_since_gc += HANDLE_BYTES;
+        add(&self.block_bytes_since_gc, HANDLE_BYTES);
         self.alloc_handle(header, id, false)
     }
 
@@ -871,7 +875,7 @@ impl Heap {
     /// core a parameter is read by value ([`Self::parameter_parts`]) and
     /// written through [`ParamValue`](crate::ParamValue) (#708).
     #[inline]
-    pub(crate) fn write_parameter(&mut self, tv: TaggedValue, val: TaggedValue) -> bool {
+    pub(crate) fn write_parameter(&self, tv: TaggedValue, val: TaggedValue) -> bool {
         let Some((_, value)) = self.headered_as(tv, PARAMETER) else {
             return false;
         };
@@ -1154,7 +1158,7 @@ impl Heap {
     /// running program makes no more of them.
     #[doc(hidden)]
     pub fn immortal_counts(&self) -> (usize, usize) {
-        self.immortals
+        self.immortals.get()
     }
 }
 
@@ -1170,7 +1174,7 @@ mod tests {
     /// bytes.
     #[test]
     fn a_primitive_is_an_immortal_object_naming_its_table_entry() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = heap.immortal_counts();
         let proc = primitive("car");
         // One `Rc` in two procedures: two words, so not `eq?` (#1025).
@@ -1193,7 +1197,7 @@ mod tests {
     /// The primitives a running program can ask for again are one a name.
     #[test]
     fn a_shared_primitive_is_made_once() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let cons = heap.shared_primitive("cons", Arity::Exact(2), "scheme.base/cons", Some(3));
         let count = heap.immortal_counts();
         for _ in 0..10 {
@@ -1209,7 +1213,7 @@ mod tests {
     /// the store of its value.
     #[test]
     fn a_parameter_holds_its_value_and_its_converter() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         for converter in [None, Some(TaggedValue::FALSE), Some(pair)] {
             let parameter = heap.alloc_parameter(TaggedValue::fixnum(1), converter);

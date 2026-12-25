@@ -569,7 +569,7 @@ mod tests {
     )]
     #[should_panic(expected = "does not name its own object's entry")]
     fn a_check_build_refuses_a_port_object_that_names_another_s_entry() {
-        let mut heap = crate::Heap::new();
+        let heap = crate::Heap::new();
         let port = heap.alloc_port(Port::new_output_string());
         let id = heap.port_id(port).expect("a port");
         let forged = heap.alloc_port_over(id);
@@ -662,7 +662,7 @@ mod tests {
     #[test]
     fn a_port_another_owner_keeps_keeps_its_charge() {
         let fs = crate::vfs::MemoryFs::new();
-        let mut heap = crate::Heap::new();
+        let heap = crate::Heap::new();
         let kept = Port::open_output_file("/kept", &fs).unwrap();
         let alone = heap.alloc_port(Port::open_output_file("/alone", &fs).unwrap());
         let shared = heap.alloc_port(Rc::clone(&kept));
@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn a_port_whose_entries_hold_every_rc_gives_up_its_charge_once() {
         let fs = crate::vfs::MemoryFs::new();
-        let mut heap = crate::Heap::new();
+        let heap = crate::Heap::new();
         let port = Port::open_output_file("/twice", &fs).unwrap();
         let ids: Vec<PortId> = [heap.alloc_port(Rc::clone(&port)), heap.alloc_port(port)]
             .into_iter()
@@ -713,7 +713,7 @@ mod tests {
             let fs = crate::vfs::MemoryFs::new();
             let mut previous: Option<crate::Heap> = None;
             for cycle in 0..CYCLES {
-                let mut heap = crate::Heap::new();
+                let heap = crate::Heap::new();
                 let port = Port::open_output_file(&format!("/out-{cycle}"), &fs).unwrap();
                 heap.alloc_port(Rc::clone(&port));
                 heap.alloc_port(Port::new_output_string());

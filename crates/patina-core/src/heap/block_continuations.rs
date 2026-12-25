@@ -74,7 +74,7 @@ impl Heap {
     /// If `more` answers fewer items than its length says.
     #[inline]
     pub fn alloc_vm_continuation<const N: usize>(
-        &mut self,
+        &self,
         head: [TaggedValue; N],
         more: impl ExactSizeIterator<Item = TaggedValue>,
         stack: &[ValueSlot],
@@ -87,7 +87,7 @@ impl Heap {
     /// `stack`, as [`Self::alloc_vm_continuation`] does a full one.
     #[inline]
     pub fn alloc_vm_delimited_continuation<const N: usize>(
-        &mut self,
+        &self,
         head: [TaggedValue; N],
         stack: &[ValueSlot],
         finish: impl FnOnce(&Heap, &[ValueSlot]),
@@ -98,7 +98,7 @@ impl Heap {
 
     #[inline]
     fn fill_continuation<const N: usize>(
-        &mut self,
+        &self,
         code: u64,
         head: [TaggedValue; N],
         mut more: impl ExactSizeIterator<Item = TaggedValue>,
@@ -280,7 +280,7 @@ mod tests {
     /// writes is what the object holds; the slots copied from keep theirs.
     #[test]
     fn a_captures_last_writes_are_in_its_payload() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let mut frames = [fixnum(7), fixnum(8), fixnum(9)];
         let stack = ValueSlot::from_mut_slice(&mut frames);
         let ids = [fixnum(5)].into_iter();
@@ -334,7 +334,7 @@ mod tests {
     /// A word of another kind is no continuation.
     #[test]
     fn an_accessor_answers_a_word_of_another_kind() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let record_type = heap.alloc_record_type("t", &["x"]);
         let others = [
             TaggedValue::NULL,

@@ -1100,7 +1100,7 @@ pub(crate) mod tests {
     fn classification_asks_about_the_owners_word() {
         let shared = new_shared_heap();
         let env = global(&shared);
-        let mut heap = shared.borrow_mut();
+        let heap = shared.borrow_mut();
         // In the blocks since 5c.5 (#1055), so a check build's word is stamped.
         let owner = heap.alloc_environment_specifier(Rc::clone(&env), false);
         let mut asked = Vec::new();
@@ -1456,7 +1456,7 @@ pub(crate) mod tests {
 
         let shared = new_shared_heap();
         let (key, outer_key) = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             let key = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
             let outer_key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
             (key, outer_key)
@@ -1515,7 +1515,7 @@ pub(crate) mod tests {
 
         let shared = new_shared_heap();
         let (key, outer_key) = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             let key = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
             let outer_key = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
             (key, outer_key)

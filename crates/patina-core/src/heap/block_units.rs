@@ -32,7 +32,7 @@
 
 use super::block_objects::Lane;
 use super::block_pairs::collector_out;
-use super::{GC_CHECK, Heap};
+use super::{GC_CHECK, Heap, add};
 use patina_gc::layout::KindLayout;
 use patina_gc::{Address, GC_POISON, Unit, UnitSlot};
 use std::ops::Range;
@@ -150,14 +150,14 @@ impl Heap {
     /// While a collection has the collector out.
     #[inline(always)]
     pub(super) fn take_units<U: Copy>(
-        &mut self,
+        &self,
         layout: &KindLayout,
         len: usize,
         lane: Lane,
     ) -> *mut U {
         let bytes = unit_array_bytes(layout, len);
         self.note_sized_alloc(bytes);
-        self.block_bytes_since_gc += bytes;
+        add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };

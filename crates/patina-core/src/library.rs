@@ -80,12 +80,12 @@ impl Library {
     /// which every importer shares and which no namespace counts among its
     /// cells. For a library assembled by hand, as the registry's tests do.
     pub fn export_value(&mut self, heap: &HeapCell, name: String, value: TaggedValue) {
-        self.export_free(&mut heap.borrow_mut(), name, value);
+        self.export_free(&heap.borrow_mut(), name, value);
     }
 
     /// [`export_value`](Self::export_value) with the heap in hand, for this
     /// crate's tests.
-    pub(crate) fn export_free(&mut self, heap: &mut Heap, name: String, value: TaggedValue) {
+    pub(crate) fn export_free(&mut self, heap: &Heap, name: String, value: TaggedValue) {
         let cell = BindingCell::free(heap, value);
         self.exports.insert(name, cell);
     }
@@ -286,7 +286,7 @@ mod gc_edge_tests {
 
         // A free cell the environment does not reach, so the export alone
         // keeps its value.
-        let exported = BindingCell::free(&mut heap.borrow_mut(), exported);
+        let exported = BindingCell::free(&heap.borrow_mut(), exported);
         let library = Library {
             name: vec!["sentinel".to_string()],
             exports: HashMap::from([("exported".to_string(), exported)]),

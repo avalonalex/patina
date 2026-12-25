@@ -2204,7 +2204,7 @@ mod tests {
             let open = |name: &str| {
                 Port::open_output_file(dir.join(name).to_str().unwrap(), &NativeFs).unwrap()
             };
-            let mut first = crate::Heap::new();
+            let first = crate::Heap::new();
             let mut second = crate::Heap::new();
             let a = open("shared");
             second.alloc_port(Rc::clone(&a));

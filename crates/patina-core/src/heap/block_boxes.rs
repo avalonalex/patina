@@ -71,7 +71,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_mutable_cell(&mut self, val: TaggedValue) -> TaggedValue {
+    pub fn alloc_mutable_cell(&self, val: TaggedValue) -> TaggedValue {
         check_storable(val, "cell");
         let cell = self.alloc_words([MUTABLE_CELL, val.raw()], Lane::Apart);
         #[cfg(feature = "gc-census")]
@@ -96,7 +96,7 @@ impl Heap {
     ///
     /// Returns `false` if `ptr` does not point to a `MutableCell`.
     #[inline(always)]
-    pub(crate) fn write_mutable_cell(&mut self, ptr: TaggedValue, val: TaggedValue) -> bool {
+    pub(crate) fn write_mutable_cell(&self, ptr: TaggedValue, val: TaggedValue) -> bool {
         let Some((_, value)) = self.headered_as(ptr, MUTABLE_CELL) else {
             return false;
         };
@@ -123,7 +123,7 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub fn alloc_promise(&mut self, state: PromiseState) -> TaggedValue {
+    pub fn alloc_promise(&self, state: PromiseState) -> TaggedValue {
         let (done, value) = state.words();
         check_storable(value, "promise");
         let words = [PROMISE_BOX, done.raw(), value.raw(), PADDING];
@@ -140,7 +140,7 @@ impl Heap {
 
     /// A promise whose box is `promise_box`: a new promise's, or in a test
     /// one another promise has.
-    pub(super) fn alloc_promise_over(&mut self, promise_box: TaggedValue) -> TaggedValue {
+    pub(super) fn alloc_promise_over(&self, promise_box: TaggedValue) -> TaggedValue {
         let promise = self.alloc_words([PROMISE, promise_box.raw()], Lane::Pairs);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(
@@ -207,7 +207,7 @@ impl Heap {
     /// (`heap/cx/funnel.rs`), which check the value and count the store.
     #[inline]
     #[track_caller]
-    pub(super) fn set_promise_box_state(&mut self, promise_box: TaggedValue, state: PromiseState) {
+    pub(super) fn set_promise_box_state(&self, promise_box: TaggedValue, state: PromiseState) {
         let (done, value) = state.words();
         self.box_done(promise_box).store(done);
         self.second_slot(promise_box).store(value.to_word());
@@ -218,7 +218,7 @@ impl Heap {
     /// `promise_box`.
     #[inline]
     #[track_caller]
-    pub(super) fn set_promise_box_word(&mut self, promise: TaggedValue, promise_box: TaggedValue) {
+    pub(super) fn set_promise_box_word(&self, promise: TaggedValue, promise_box: TaggedValue) {
         match self.headered_as(promise, PROMISE) {
             Some((_, held)) => held.store(promise_box.to_word()),
             None => unreachable!("re-pointing a promise's box on a non-promise"),
@@ -231,7 +231,7 @@ impl Heap {
 
     /// A prompt tag of the number `id` and the name `name`, a symbol
     /// ([`Heap::alloc_prompt_tag`]).
-    pub(super) fn alloc_prompt_tag_named(&mut self, id: u64, name: TaggedValue) -> TaggedValue {
+    pub(super) fn alloc_prompt_tag_named(&self, id: u64, name: TaggedValue) -> TaggedValue {
         // A process makes fewer tags than a fixnum counts.
         let id = TaggedValue::fixnum(id as i64);
         let tag = self.alloc_words([PROMPT_TAG, id.raw(), name.raw(), PADDING], Lane::Pairs);
@@ -259,7 +259,7 @@ impl Heap {
     }
 
     /// Allocate a parser label placeholder
-    pub fn alloc_label_placeholder(&mut self, label: usize) -> TaggedValue {
+    pub fn alloc_label_placeholder(&self, label: usize) -> TaggedValue {
         let placeholder = self.alloc_words([LABEL_PLACEHOLDER, label as u64], Lane::Pairs);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(
@@ -294,8 +294,8 @@ impl Heap {
     /// # Panics
     ///
     /// On a form's first use, while a collection has the collector out.
-    pub fn core_syntax(&mut self, form: CoreForm) -> TaggedValue {
-        if let Some(&marker) = self.core_syntax_table.get(&form) {
+    pub fn core_syntax(&self, form: CoreForm) -> TaggedValue {
+        if let Some(marker) = self.interned_core_syntax(form) {
             return marker;
         }
         let place = (ALL_CORE_FORMS.iter())
@@ -310,7 +310,8 @@ impl Heap {
             MARKER_BYTES,
             MARKER_BYTES,
         );
-        self.core_syntax_table.insert(form, marker);
+        self.core_syntax_table
+            .with_mut(|table| table.insert(form, marker));
         marker
     }
 
@@ -318,7 +319,8 @@ impl Heap {
     /// without interning it: for a comparison by identity, which no marker
     /// not yet made can pass (#704).
     pub fn interned_core_syntax(&self, form: CoreForm) -> Option<TaggedValue> {
-        self.core_syntax_table.get(&form).copied()
+        self.core_syntax_table
+            .with(|table| table.get(&form).copied())
     }
 
     /// The form this value denotes, if it is a syntactic-keyword marker.
@@ -360,7 +362,7 @@ mod tests {
     /// A cell's value, as made and as written, and no cell's.
     #[test]
     fn a_cell_holds_its_value() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pair = heap.alloc_pair(n(1), n(2));
         let before = heap.bytes_allocated();
         let cell = heap.alloc_mutable_cell(pair);
@@ -392,7 +394,7 @@ mod tests {
     /// so that forcing one is seen through the other (SRFI 45).
     #[test]
     fn a_promise_reads_its_state_through_its_box() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = heap.bytes_allocated();
         let outer = heap.alloc_promise(PromiseState::Delayed(n(1)));
         let charged = (PROMISE_BYTES + PROMISE_BOX_BYTES) as u64;
@@ -430,7 +432,7 @@ mod tests {
     /// lexer reads among them.
     #[test]
     fn a_tag_and_a_placeholder_hold_their_words() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let a = heap.alloc_prompt_tag("a");
         let b = heap.alloc_prompt_tag("a");
         assert!(heap.is_prompt_tag(a) && !heap.values_eq(a, b));
@@ -456,7 +458,7 @@ mod tests {
     /// Every form's marker is one immortal object, whose form it reads back.
     #[test]
     fn a_marker_is_its_forms_one_immortal_object() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         assert_eq!(heap.interned_core_syntax(CoreForm::If), None);
         let before = heap.immortal_counts();
         let markers: Vec<TaggedValue> = (ALL_CORE_FORMS.iter())

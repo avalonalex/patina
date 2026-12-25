@@ -514,7 +514,7 @@ mod tests {
     /// what it reached: a list of three pairs in a vector, and a string.
     #[test]
     fn a_heap_whose_references_are_live_walks_clean() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let list = heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
         let list = heap.alloc_pair(TaggedValue::fixnum(2), list);
         let list = heap.alloc_pair(TaggedValue::fixnum(1), list);

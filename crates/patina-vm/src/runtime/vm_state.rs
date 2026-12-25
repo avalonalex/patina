@@ -1009,7 +1009,7 @@ impl VmState {
         // collector and the heap's closure accessors (5c.4, #1055).
         let num_free = code.num_free;
         let (desc, body) = {
-            let mut heap = self.heap.borrow_mut();
+            let heap = self.heap.borrow_mut();
             let desc = heap.alloc_vm_code(
                 Box::new(code),
                 constants.into_boxed_slice(),
@@ -3118,7 +3118,7 @@ fn dispatch_one_instruction(
             match target {
                 Some((cell, old)) => {
                     mark_if_shadowing_primitive_value(state, old, val);
-                    LinkTable::assign(&mut state.heap.borrow_mut(), cell, val);
+                    LinkTable::assign(&state.heap.borrow_mut(), cell, val);
                 }
                 None => store_global_cold(state, cur.links(), link, val)?,
             }

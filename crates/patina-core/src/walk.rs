@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn a_node_entered_again_while_open_is_refused_once_the_walk_is_deep() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let pairs: Vec<TaggedValue> = (0..40)
             .map(|i| heap.alloc_pair(TaggedValue::fixnum(i), TaggedValue::NULL))
             .collect();

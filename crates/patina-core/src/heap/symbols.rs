@@ -8,7 +8,8 @@
 //! payload instead (E8 on #1055), and its symbol a header, the hash and the
 //! entry's id. Every word is written as the object is made, and never again,
 //! so both kinds are `never_barrier`, and a name can be lent for as long as
-//! the heap is borrowed: only `&mut Heap` allocates, collects or sweeps.
+//! the heap is borrowed: only `&mut Heap` collects or sweeps, and an
+//! allocation moves nothing.
 //!
 //! **The word.** The object's address under the tag `111`, read as `1111` by
 //! its header, as the other headered kinds' (`heap/block_objects.rs`).
@@ -41,7 +42,7 @@ use super::block_objects::{HEADER_CODE, LONE_SYMBOL, LONG_SYMBOL, SYMBOL};
 use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{LoneSymbol, LongSymbol, Symbol};
-use super::{GC_CHECK, Heap};
+use super::{GC_CHECK, Heap, add};
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::SMALL_MAX;
 use patina_gc::{Address, HostId};
@@ -247,13 +248,14 @@ impl InternTable {
 
 impl Heap {
     /// Intern a symbol (returns existing if already interned)
-    pub fn intern_symbol(&mut self, name: &str) -> TaggedValue {
-        let hash = self.intern_table.hash(name);
+    pub fn intern_symbol(&self, name: &str) -> TaggedValue {
+        let hash = self.intern_table.with(|table| table.hash(name));
         if let Some(symbol) = self.interned(hash, name) {
             return symbol;
         }
         let symbol = self.make_symbol(name, true);
-        self.intern_table.insert(hash, symbol);
+        self.intern_table
+            .with_mut(|table| table.insert(hash, symbol));
         symbol
     }
 
@@ -261,23 +263,26 @@ impl Heap {
     #[inline]
     fn interned(&self, hash: u64, name: &str) -> Option<TaggedValue> {
         self.intern_table
-            .find(hash, |symbol| self.get_symbol_name(symbol) == Some(name))
+            .with(|table| table.find(hash, |symbol| self.get_symbol_name(symbol) == Some(name)))
     }
 
     /// The slots of the interned symbols `live` answers dead, for
     /// [`InternTable::remove`] to drop once the heap is not borrowed. It
     /// allocates where there is one.
     pub(super) fn dead_interned(&self, mut live: impl FnMut(TaggedValue) -> bool) -> Vec<Slot> {
-        (self.intern_table.slots.iter())
-            .filter(|slot| !slot.is_empty() && !live(slot.symbol))
-            .copied()
-            .collect()
+        self.intern_table.with(|table| {
+            (table.slots.iter())
+                .filter(|slot| !slot.is_empty() && !live(slot.symbol))
+                .copied()
+                .collect()
+        })
     }
 
     /// Whether `value` is a symbol the heap's intern table holds.
     pub(crate) fn is_interned_symbol(&self, value: TaggedValue) -> bool {
-        self.get_symbol_name(value)
-            .is_some_and(|name| self.interned(self.intern_table.hash(name), name) == Some(value))
+        self.get_symbol_name(value).is_some_and(|name| {
+            self.interned(self.intern_table.with(|table| table.hash(name)), name) == Some(value)
+        })
     }
 
     /// A symbol named `name` that the intern table does not hold: a relinked
@@ -286,20 +291,20 @@ impl Heap {
     /// # Panics
     ///
     /// While a collection has the collector out.
-    pub(super) fn alloc_symbol(&mut self, name: &str) -> TaggedValue {
+    pub(super) fn alloc_symbol(&self, name: &str) -> TaggedValue {
         self.make_symbol(name, false)
     }
 
     /// A symbol object named `name`, with its name's hash
     /// ([`symbol_name_hash`]): the one constructor of a symbol. Its header
     /// says whether its caller puts it in the intern table, `interned`.
-    fn make_symbol(&mut self, name: &str, interned: bool) -> TaggedValue {
+    fn make_symbol(&self, name: &str, interned: bool) -> TaggedValue {
         let bytes = symbol_bytes(name.len());
         let long = name.len() > INLINE_MAX;
         let charged = charged_bytes(name.len());
         self.note_alloc(charged);
-        self.block_objects_since_gc += 1;
-        self.block_bytes_since_gc += charged;
+        add(&self.block_objects_since_gc, 1);
+        add(&self.block_bytes_since_gc, charged);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
@@ -441,6 +446,31 @@ mod tests {
     use crate::heap::trace_sentinels::collect_from;
     use crate::{ScopeSet, SharedHeap};
 
+    /// An allocation takes the heap shared (5e.2, #1057), so a name one
+    /// borrow lends, short or long, is still the name after others have
+    /// allocated: into the same table until it has grown, and into the same
+    /// spaces.
+    #[test]
+    fn a_name_lent_stays_good_across_allocations() {
+        let heap = &Heap::new();
+        let long = "l".repeat(INLINE_MAX + 1);
+        let (short, spilled) = (heap.intern_symbol("lent"), heap.intern_symbol(&long));
+        let names = (
+            heap.get_symbol_name(short).unwrap(),
+            heap.get_symbol_name(spilled).unwrap(),
+        );
+        let count = if cfg!(miri) { 100 } else { FIRST };
+        for i in 0..count {
+            let symbol = heap.intern_symbol(&format!("name-{i}"));
+            let pair = heap.alloc_pair(symbol, TaggedValue::NULL);
+            assert_eq!(heap.car(pair), symbol);
+        }
+        assert!(cfg!(miri) || heap.intern_table.with(|table| table.slots.len()) > FIRST);
+        assert_eq!(names, ("lent", &*long));
+        assert_eq!(heap.intern_symbol("lent"), short);
+        assert_eq!(heap.intern_symbol(&long), spilled);
+    }
+
     /// A name of every length about the granule's and the longest one held
     /// in place reads back, from a header's count or a payload, with its
     /// hash, and interns to the one word. The last byte of each is one a
@@ -474,13 +504,17 @@ mod tests {
     #[test]
     fn the_table_finds_every_name_as_it_grows() {
         let count = if cfg!(miri) { 200 } else { 3 * FIRST };
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let before = heap.stats().symbols;
         let symbols: Vec<_> = (0..count)
             .map(|i| heap.intern_symbol(&format!("name-{i}")))
             .collect();
         assert_eq!(heap.stats().symbols, before + count);
-        assert!(heap.intern_table.slots.len().is_power_of_two());
+        assert!(
+            heap.intern_table
+                .with(|table| table.slots.len())
+                .is_power_of_two()
+        );
         for (i, symbol) in symbols.iter().enumerate() {
             assert_eq!(heap.intern_symbol(&format!("name-{i}")), *symbol);
         }
@@ -490,7 +524,10 @@ mod tests {
             "each found, none made"
         );
         let absent = "name";
-        assert_eq!(heap.interned(heap.intern_table.hash(absent), absent), None);
+        assert_eq!(
+            heap.interned(heap.intern_table.with(|table| table.hash(absent)), absent),
+            None
+        );
     }
 
     /// A symbol no table holds is `eqv?` and `equal?` to one of its name,
@@ -499,7 +536,7 @@ mod tests {
     /// the symbol's; and neither is one with an object of another kind.
     #[test]
     fn symbols_and_identifiers_compare_by_name() {
-        let mut heap = Heap::new();
+        let heap = Heap::new();
         let interned = heap.intern_symbol("x");
         let alone = heap.alloc_symbol("x");
         let other = heap.intern_symbol("y");
@@ -535,7 +572,7 @@ mod tests {
         let shared: SharedHeap = crate::new_shared_heap();
         let name = "n".repeat(INLINE_MAX + 1);
         let (kept, dead) = {
-            let mut heap = shared.borrow_mut();
+            let heap = shared.borrow_mut();
             heap.intern_symbol(&"d".repeat(INLINE_MAX + 1));
             (heap.intern_symbol(&name), heap.alloc_symbol(&name))
         };
@@ -558,7 +595,7 @@ mod tests {
         let mut heap = Heap::new();
         let name = |i: usize| format!("name-{i}");
         let made: Vec<_> = (0..count).map(|i| heap.intern_symbol(&name(i))).collect();
-        let grown = heap.intern_table.slots.len();
+        let grown = heap.intern_table.with(|table| table.slots.len());
         let held: Vec<_> = made.iter().copied().step_by(7).collect();
         collect_from(&mut heap, &held);
         assert_eq!(heap.stats().symbols, held.len());
@@ -568,7 +605,7 @@ mod tests {
                 assert_eq!(heap.get_symbol_name(symbol), Some(&*name(i)));
                 assert_eq!(heap.intern_symbol(&name(i)), symbol);
             } else {
-                let keyed = heap.intern_table.hash(&name(i));
+                let keyed = heap.intern_table.with(|table| table.hash(&name(i)));
                 assert_eq!(heap.interned(keyed, &name(i)), None, "{i} was dropped");
                 let again = heap.intern_symbol(&name(i));
                 assert_eq!(heap.symbol_hash(again), Some(hash));
@@ -577,7 +614,7 @@ mod tests {
         assert_eq!(heap.stats().symbols, count);
         collect_from(&mut heap, &[]);
         assert_eq!(heap.stats().symbols, 0);
-        assert!(heap.intern_table.slots.len() == FIRST && grown >= FIRST);
+        assert!(heap.intern_table.with(|table| table.slots.len()) == FIRST && grown >= FIRST);
     }
 
     /// The table against a model of it, through random inserts and removals
