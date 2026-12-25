@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25, repository `main` at `5c51ed36` |
-| Status | **Proposed.** There is a design, and a prototype that runs. Nothing is in `lib/`, and no stage is begun without the owner |
+| Status | **Decided, and not begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). There is a design, and a prototype that runs. Nothing is in `lib/` yet, and [T0](#t0) is next |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -28,8 +28,8 @@ design.
 | Does Scheme have to change? | No. `typed` is a macro that uses its text twice, once as data for the checker and once as code. `syntax-rules` is enough. The roadmap used to say that types have to wait for `syntax-case`, and they do not | chapters 16, 18 |
 | Does it work? | Yes. The prototype runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) after five type lines, names for four types and one `assert`, and of ten mistakes put into that program it finds nine. Code from four existing libraries is accepted as it is: the inner procedures of a heap sort and of an insertion sort, a list library, a vector editor and a bit vector, 300 lines with 29 type lines in files beside them. In other libraries that Patina ships it found five mistakes that no test had noticed: three in SRFI 128 ([#1290](https://github.com/avalonalex/patina/issues/1290)), one behind SRFI 146 ([#1291](https://github.com/avalonalex/patina/issues/1291)) and one in SRFI 101, which does no harm on Patina. On seven harder pieces of code it refused between 4 and 38 percent of the definitions. Most of these are right, and to find out why they were refused was most of the work | chapters 17, 19, 20, [README](study/typed/README.md#on-code-that-exists) |
 | What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](typed/TYPED_DESIGN.md#c-what-is-left-out) |
-| What does it cost? | Nothing once the program runs. But a program with `(typed ...)` in it is checked at each start: 0.4 seconds to load the checker, and one to four seconds for 120 to 170 lines of code, on the virtual machine. The tree-walker takes about ten times as long. The kernel of `(patina proof)`, 850 lines, takes half a minute. If the file checker looks at a program instead, the program itself pays nothing. And there are 6,750 lines of Scheme that somebody has to look after. That is the first decision | chapter 21, [D0](#d0) |
-| What is there to decide? | How much of it is built, which programs get types, how far the types go, what happens in doubt, what is promised at the border with other code, where the library lives, and how one writes a type | [§3](#decisions) |
+| What does it cost? | Nothing once the program runs. But a program with `(typed ...)` in it is checked at each start: 0.4 seconds to load the checker, and one to four seconds for 120 to 170 lines of code, on the virtual machine. The tree-walker takes about ten times as long. The kernel of `(patina proof)`, 850 lines, takes half a minute. If the file checker looks at a program instead, the program itself pays nothing. And there are 6,750 lines of Scheme that somebody has to look after. That was the first decision | chapter 21, [D0](#d0) |
+| What is there to decide? | Decided are how much of it is built, which programs get types, where the library lives, and how one writes a type. Open are how far the types go, what happens in doubt, and what is promised at the border with other code | [§3](#decisions) |
 
 ## 2. Goals and limits
 
@@ -80,15 +80,18 @@ Only what is hard to change later. Everything else is decided in [chapter
 18](typed/TYPED_DESIGN.md#18-decisions-and-their-reasons), with reasons, and may be changed by whoever builds a stage.
 To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
-| # | Question | Recommended | Needed by |
+On 2026-12-25 the owner decided [D0](#d0), [D1](#d1), [D5](#d5) and [D6](#d6), each as it was recommended. That is all
+that [T0](#t0) needs. [D3](#d3) is next, before [T1](#t1).
+
+| # | Question | Recommended or decided | Needed by |
 |---|---|---|---|
-| [D0](#d0) | How much of it? | All stages, one at a time, and a look back after [T5](#t5) | [T0](#t0) |
-| [D1](#d1) | Which programs get types? | Scheme programs as they are | [T0](#t0) |
+| [D0](#d0) | How much of it? | Decided: all stages, one at a time, and a look back after [T5](#t5) | [T0](#t0) |
+| [D1](#d1) | Which programs get types? | Decided: Scheme programs as they are | [T0](#t0) |
 | [D2](#d2) | How far do the types go? | Conditions about values, with lemmas for the rest | [T6](#t6) |
 | [D3](#d3) | What happens in doubt? | The program is refused, and one writes a test | [T1](#t1) |
 | [D4](#d4) | What is promised where other code begins? | Nothing, except where one asks for a guard | [T7](#t7) |
-| [D5](#d5) | Where does it live, and under what name? | `(patina typed)`, bundled, marked as an experiment | [T0](#t0) |
-| [D6](#d6) | How does one write a type? | As a set with a name, and conditions as Scheme tests | [T0](#t0) |
+| [D5](#d5) | Where does it live, and under what name? | Decided: `(patina typed)`, bundled, marked as an experiment | [T0](#t0) |
+| [D6](#d6) | How does one write a type? | Decided: as a set with a name, and conditions as Scheme tests | [T0](#t0) |
 
 <a id="d0"></a>**D0. How much of it?** It is large: 6,750 lines of code. `(patina proof)` has 4,000, and all of `lib/`
 has 44,000. What is large is Scheme, and not the theory: for a language of six forms a checker has forty lines ([chapter
@@ -122,11 +125,11 @@ error that comes late, or a wrong answer. It never costs more, because the machi
   would show when it stops working, and then somebody would have to repair it. And a checker that nobody uses finds no
   mistakes.
 
-**Recommended: (a),** with a look back after T5. That look back is decision [D2](#d2). So (a) means: T0 to T5 now, one
-at a time, and the rest if D2 is (a) then. On the table will be: the lines that it has against those in this plan, the
-minutes that its tests add to CI, the mistakes of the checker that were found since T0, and how many of the 68 ordinary
-programs in its tests are accepted, with how many type lines. Types for all bundled libraries are not part of it
-([P1](#p1)): that would be thousands of type lines for other people's code, some of which changes lists in place.
+**Decided 2026-12-25: (a),** with a look back after T5. That look back is decision [D2](#d2). So (a) means: T0 to T5
+now, one at a time, and the rest if D2 is (a) then. On the table will be: the lines that it has against those in this
+plan, the minutes that its tests add to CI, the mistakes of the checker that were found since T0, and how many of the 68
+ordinary programs in its tests are accepted, with how many type lines. Types for all bundled libraries are not part of
+it ([P1](#p1)): that would be thousands of type lines for other people's code, some of which changes lists in place.
 
 <a id="d1"></a>**D1. Which programs get types?**
 
@@ -144,7 +147,7 @@ programs in its tests are accepted, with how many type lines. Types for all bund
   nothing can be trusted more. *Against:* one writes Lean then, not Scheme. Each procedure must be seen to end, and
   nothing is assigned, read or printed.
 
-**Recommended: (a),** with a bridge to (c) for single facts. It cannot be changed later: everything rests on it.
+**Decided 2026-12-25: (a),** with a bridge to (c) for single facts. It cannot be changed later: everything rests on it.
 
 <a id="d2"></a>**D2. How far do the types go?**
 
@@ -154,6 +157,8 @@ programs in its tests are accepted, with how many type lines. Types for all bund
   which is what the course is about. *Against:* a quarter of the code, and more that can be wrong. A complaint about a
   condition is harder to read than one about a string.
 - **(b) No values in types,** as in TypeScript. *For:* 1,850 lines less, with guards and lemmas, and simpler messages.
+  And one waits less: with the numbers switched off, the sudoku solver with its 5 type lines is checked in 0.9 seconds
+  in place of 4.1, and with 22 type lines in 0.6 in place of 1.0, loading included.
   *Against:* no dependent types, and `vector-ref` can still fail in an accepted program. (Numbers in [D0](#d0) (b).)
 - **(c) Any program in a type,** as in Lean. *For:* everything can be said. *Against:* then checking can mean proving.
   What computing and searching do not find, somebody has to prove, and that takes hours where an `assert` takes a
@@ -217,15 +222,15 @@ keys alive, and R7RS has none. Recommended: say so.
 
 - **(a) `lib/patina/typed/`, with the names `(patina typed)` and `(patina typed …)`,** marked as an experiment. *For:*
   it works in every script without a flag, and CI runs its tests. The [bundling
-  policy](../docs/README.md#library-bundling-policy) allows Patina's own libraries. *Against:* `lib/` grows by a
-  seventh, in every copy, and already before the look back. And once people use a name it is hard to take back.
+  policy](../docs/README.md#library-bundling-policy) allows Patina's own libraries. *Against:* `lib/` grows in every
+  copy, by a ninth up to the look back and by a seventh in the end. And once people use a name it is hard to take back.
 - **(b) A repository of its own.** *For:* it is portable, and people with other Schemes could use it. *Against:* a
   second project to look after. The lemmas come from here, and so do the programs that it is tried on.
 - **(c) A directory outside the bundle, at least until the look back after T5.** *For:* no name is taken before it is
   settled, and nobody gets half a library. *Against:* every run needs `-A`, and the tests that walk through `lib/` do
   not see it. For `(patina proof)` the owner decided against this on 2026-12-23.
 
-**Recommended: (a).** The mark goes when [L1](#l1) is finished, as it did for `(patina proof)`.
+**Decided 2026-12-25: (a).** The mark goes when [L1](#l1) is finished, as it did for `(patina proof)`.
 
 <a id="d6"></a>**D6. How does one write a type?** Every type line that somebody writes is written in it.
 
@@ -237,10 +242,11 @@ keys alive, and R7RS has none. Recommended: say so.
 - **(b) A type is a test,** as in the design with the doors: `(-> vector? natural? any?)`. *For:* nothing new to learn,
   and one's own tests are types at once. *Against:* no test can tell whether something is "a procedure from integers to
   integers", or that two arguments hold "the same A".
-- **(c) Lean's notation,** as in `(patina proof)`. *For:* one notation for both libraries. *Against:* its `Int` and
-  `List` are not the integers and lists of Scheme, so the same word would mean two things.
+- **(c) Lean's notation,** as in `(patina proof)`. *For:* one notation for both libraries. *Against:* its `Nat` and
+  `List` are not the numbers and lists of Scheme, so the same word would mean two things. And it has no words for
+  strings and vectors.
 
-**Recommended: (a).**
+**Decided 2026-12-25: (a).**
 
 <a id="stages"></a>
 ## 4. Stages
