@@ -69,7 +69,8 @@ CLAUSES = ('SS1', 'SS2', 'SS3', 'SS4', 'SS5')
 # What SS3 holds of a collection: the log's columns, each with the figure
 # below which it is no growth. Blocks read 0 where the slices after each
 # collection finish its sweep, so twice nothing would allow nothing; 64 are
-# 2 MiB of heap, against the 4,848 of the peak in `pause-after-peak`.
+# 2 MiB of heap, against the 2,936 on the VM and 5,854 on the tree-walker that
+# `pause-after-peak` reads where no slice runs.
 PAUSE_WORK = {'marked_bytes': 64 * KIB, 'root_words': 1024, 'pause_blocks': 64}
 # The per-owner counts of (gc-stats) SS5 holds, one clause each
 # (PRD/GC_PRD.md §17.1; 4b's start decision 11 on #782). driver.scm prints

@@ -3091,7 +3091,9 @@ collection being posted to its start; zero at a call), `allocated_bytes`
 `(gc-stats)`'s `external-bytes` holds since 5c.11, #1055), and
 `live_objects`, of every kind (eight columns by the arenas' groups until
 5e.3, #1057, and a `freed_objects` until 5e.4, when allocations stopped being
-counted). `(gc-stats)`
+counted), then what the collection did in its pause, in counts
+(`docs/GC_DESIGN.md` §6.2; 5e.5): `marked_bytes`, `root_words` and
+`pause_blocks`. `(gc-stats)`
 reports the pause and MMU figures, K16's two high-water marks with their
 sites, and the process's `resident-bytes` and `cpu-us`.
 `crates/patina-repl/tests/gc_log.rs` pins the log and the keys on both
@@ -3107,7 +3109,18 @@ and is held to the clauses it declares (`PRD/GC_PRD.md` §17.1): **SS1**,
 L(4N) − L(N) ≤ 3N·8 B + 64 KiB, which also sets the smallest leak per cycle
 the row can see; **SS2**, footprint (`committed-bytes` plus `external-bytes`)
 ≤ F(L) at both readings, with at least two paced collections in each of
-[N, 2N) and [3N, 4N), or the clause is vacuous and fails; **SS4**, mutator CPU
+[N, 2N) and [3N, 4N), or the clause is vacuous and fails, and with
+`sparse-bytes` added to F(L) on a row whose peak leaves survivors
+(`Row.sparse`, `peak-then-sparse`); **SS3** (5e.5, #1057), what a collection
+does in its pause: each of the log's `marked_bytes`, `root_words` and
+`pause_blocks` at most twice in the second half what it was in the first, or
+under a floor of its own (64 KiB, 1,024 words, 64 blocks), the halves being
+the paced collections of the same two segments, two at least in each. A
+program that drops a peak between them, as `pause-after-peak` does, collects
+once at the drop, and the second half starts with that collection. Where no
+slice of the sweep runs after a collection, that row fails on both backends
+(2,936 blocks on the VM and 5,854 on the tree-walker, against 0), and
+`peak-then-drop`, whose peak is before both halves, does not. **SS4**, mutator CPU
 per cycle (`cpu-us` less `pause-total-us`) over [3N, 4N) ≤ 1.5× that over
 [N, 2N), each segment the minimum of the three runs; **SS5**, each per-owner
 count of `(gc-stats)` at 4N within max(16, 5%) of N, one clause per key:
@@ -3171,7 +3184,7 @@ holds it instead. Its N, pins, bounds and marks name only its backends.
 The REPL rows declare SS1, SS4 and SS5,
 since their growth shows in L and the counts and their footprints are the
 deferred library loads' high-water (#616); the server and churn rows declare
-SS2 as well. A clause a row fails today is marked red in the runner's table
+SS2 and SS3 as well. A clause a row fails today is marked red in the runner's table
 with the issue or stage that fixes it — #616, stage 5c —
 and is reported, not failed; a red clause that passes is called out for
 promotion. A mark names one clause, or one clause on one backend
