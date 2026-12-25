@@ -3,17 +3,27 @@
 ;;; change.  Only the answers of such procedures are facts, `holds` and `fails`.  Does it always
 ;;; end?  Then the checker may also read what an answer means.  Without that, a test that calls
 ;;; itself for ever could be said to answer yes, and everything would follow.
-(define looked-at '())                  ; ((id steady? . ends?) ...)
+(define looked-at '())                  ; ((id (steady? . ends?) procedure ...) ...), see `passed`
+(define passed '())                     ; the procedures that were looked at on the way
+(define tests-used '())                ; if one of these is defined again, what was checked is wrong
 (define (steady? x sc)                  ; x: a name in the scope sc
-  (let ((b (lookup x sc))) (and b (eq? (car b) 'procedure) (car (look-at (cddr b) '())))))
+  (let ((b (lookup x sc))) (and b (eq? (car b) 'procedure) (car (rely-on (cddr b))))))
+(define (rely-on id)                    ; (steady? . ends?)
+  (set! passed '())
+  (let ((answer (look-at id '())))
+    (if (car answer) (set! tests-used (with-these passed tests-used)))
+    answer))
+(define (with-these new l) (fold (lambda (x l) (if (memv x l) l (cons x l))) l new))
 (define (look-at id path)         ; (steady? . ends?); path: the procedures that are being looked at
   (cond ((symbol? id) (if (or (memq id steady-basics) (memq id paths)) '(#t . #t) '(#f . #f)))
         ((memv id path) '(#t . #f))     ; two that call each other: that they end is not seen here
-        ((assv id looked-at) => cdr)
+        ((assv id looked-at)
+         => (lambda (l) (set! passed (append (cddr l) passed)) (second l)))
         ((assv id predicates)
          =>
          (lambda (p)
-           (let* ((text (second p)) (formals (text-formals text)) (calls '()) (others-end? #t))
+           (let* ((text (second p)) (formals (text-formals text)) (calls '()) (others-end? #t)
+                  (earlier passed))
              ;; is a call harmless?  inner: names from inside the text
              (define (call callee arguments inner)
                (cond ((eqv? callee id) (set! calls (cons (cons inner arguments) calls)) #t)
@@ -27,8 +37,10 @@
                  (cons steady? (and steady? others-end? (list? formals)
                                     (falls? formals calls (predicate-type p) (text-scope text))))))
              ;; a badly written text gets its complaint elsewhere
+             (set! passed (list id))
              (let ((answer (or (attempt answer-now) '(#f . #f))))
-               (if (null? path) (set! looked-at (cons (cons id answer) looked-at)))
+               (if (null? path) (set! looked-at (cons (cons id (cons answer passed)) looked-at)))
+               (set! passed (append passed earlier))
                answer))))
         (else '(#f . #f))))
 (define (reads-field b)            ; the entry b of a name: does it read a field that never changes?
@@ -58,7 +70,8 @@
 ;; loops: names of the loops around e, which are looked at anyway
 (define (steady-form? e locals inner loops sc call)
   (define (go e) (steady-form? e locals inner loops sc call))
-  (cond ((identifier? e)
+  (cond ((memq e loops) #f)             ; as a value; who knows what is done with it
+        ((identifier? e)
          (or (memq e locals)
              (let ((b (lookup e sc)))
                (and b (or (memq (car b) '(variable result))
@@ -74,17 +87,17 @@
              ((procedure)
               (and (every? go (cdr e))
                    (cond ((reads-field b) #t)
-                         ;; two pairs with the same parts can differ for these
-                         ((memq (cddr b) '(eq? eqv? memq memv assq assv))
-                          (any? (lambda (e) (or (not (pair? e)) (is-form? (car e) type-quote sc)))
-                                (filter (lambda (e) (not (identifier? e))) (cdr e))))
+                         ((memq (cddr b) '(eq? eqv? memq memv assq assv)) (one-of-a-kind? e sc))
                          (else (call (cddr b) (cdr e) inner)))))
              ((syntax) (go (expand e (cdr b)
-                                   (fold (lambda (x sc) (with-name x '(local) sc)) sc locals))))
+                                   (fold (lambda (x sc) (with-name x '(local) sc)) sc
+                                         (append loops locals)))))
              ((special)
-              (let ((form (cdr b)) (inside (lambda (names loops es)
-                                             (steady-forms? es (append names locals)
-                                                            (append names inner) loops sc call))))
+              (let ((form (cdr b))
+                    (inside (lambda (names loops es)
+                              (steady-forms? es (append names locals) (append names inner)
+                                             (filter (lambda (x) (not (memq x names))) loops)
+                                             sc call))))
                 (cond ((memq form (list type-quote type-line-form)) #t)
                       ((memq form (list type-if type-and type-or type-when type-unless type-begin))
                        (every? go (cdr e)))
@@ -97,10 +110,35 @@
                             (inside (map car (third e)) (cons (second e) loops) (cdddr e))))
                       ((eq? form type-let) (and (every? go (map second (second e)))
                                                 (inside (map car (second e)) loops (cddr e))))
-                      ((eq? form type-let*) (inside (map car (second e)) loops
-                                                    (append (map second (second e)) (cddr e))))
+                      ((eq? form type-let*)
+                       (let next ((bs (second e)) (locals locals) (inner inner) (loops loops))
+                         (define (here es) (steady-forms? es locals inner loops sc call))
+                         (if (null? bs) (here (cddr e))
+                             (let ((x (caar bs)))
+                               (and (here (cdar bs))
+                                    (next (cdr bs) (cons x locals) (cons x inner)
+                                          (filter (lambda (y) (not (eq? x y))) loops)))))))
                       (else #f))))
              (else #f))))))
+
+;; eq? and its relatives.  Two pairs with the same parts can differ for them, and two large numbers
+;; for eq?.  So one side has to be a constant of which there is only one.
+(define (one-of-a-kind? e sc)           ; e: a call of one of them
+  (define name (cddr (lookup (car e) sc)))
+  (define (constant e)                  ; (datum), or ()
+    (cond ((identifier? e) '()) ((not (pair? e)) (list e))
+          ((and (is-form? (car e) type-quote sc) (pair? (cdr e))) (list (strip (second e))))
+          (else '())))
+  (define (one? d)
+    (or (symbol? d) (boolean? d) (null? d)
+        (and (memq name '(eqv? memv assv)) (or (number? d) (char? d)))))
+  (define (each? l)                     ; the elements that it looks through, or their keys
+    (define key (if (memq name '(assq assv)) (lambda (d) (and (pair? d) (one? (car d)))) one?))
+    (and (list? l) (every? key l)))
+  (and (= 3 (length e))
+       (let ((a (constant (second e))) (b (constant (third e))))
+         (or (and (pair? a) (one? (car a)))
+             (and (pair? b) ((if (memq name '(eq? eqv?)) one? each?) (car b)))))))
 
 ;;; What an answer means: what is known if (p o ...) says yes, and what if it says no; from one look
 ;;; at the text of p.  Answers of p to other arguments, further down, are only facts.
@@ -110,7 +148,7 @@
         ((assoc (cons id os) meanings) => cdr)
         (else
          (let* ((p (assv id predicates)) (type (and p (predicate-type p))) (waiting not-yet)
-                (m (and type (cdr (look-at id '())) (not (fn-rest type))
+                (m (and type (cdr (rely-on id)) (not (fn-rest type))
                         (begin (set! not-yet '()) (read-meaning (second p) type os)))))
            (set! not-yet waiting)
            (set! meanings (cons (cons (cons id os) m) meanings))

@@ -1,0 +1,362 @@
+;;; What the last round of attacks found: each `bad` program here was once accepted.  Next to many
+;;; of them stands the right program that looks most like it, which has to stay accepted.
+(import (scheme base) (scheme write) (scheme eval) (scheme process-context) (patina typed))
+(include "harness.scm")
+
+;;; A test is one value, and nobody knows what an unspecified value is.
+(bad two-values-as-a-test (if (values #f 1) (car 1) (car '())))
+(bad two-values-in-and (and (values 1 2) (car '())))
+(bad perhaps-two-values
+  (: g (-> Boolean Integer))
+  (define (g c) (call-with-values (lambda () (if c 1 (values 1 2))) (lambda (x) (string-length x))))
+  (g #f))
+(refused the-value-of-set! (define (f x) (if (set! x #f) 1 (car '()))) (f 1))
+(refused the-value-of-for-each (if (string-for-each (lambda (c) #f) "a") 1 (car '())))
+(refused the-value-of-a-case-without-else (if (case 1 ((2) 3)) 1 (car '())))
+(good two-values-are-received
+  (call-with-values (lambda () (values 1 2)) (lambda (a b) (if (< a b) (+ a b) 0)))
+  3)
+(bad a-yes-that-is-not-true
+  (: h (-> Any (U Integer #f) : Integer))
+  (define (h x) (if (exact-integer? x) x #f))
+  (string-length (if (eq? (h 5) #t) "a" 5)))
+(good a-yes-that-is-a-number
+  (: h (-> Any (U Integer #f) : Integer))
+  (define (h x) (if (exact-integer? x) x #f))
+  (: f (-> Any Integer))
+  (define (f x) (if (h x) (+ x 1) 0))
+  (list (f 5) (f "5"))
+  (6 0))
+
+;;; A promise of a promise: make-promise gives it back as it is.
+(bad a-promise-stays-one-promise
+  (: f (-> (Promiseof Integer)))
+  (define (f) (force (make-promise (delay 5))))
+  (+ 1 (force (car (list (f) (car '()))))))
+(good a-promise-is-given-back (+ 1 (force (make-promise (delay 5)))) 6)
+(good a-promise-can-be-a-pair
+  (: f (-> Any Integer))
+  (define (f x) (if (promise? x) 1 (if (pair? x) 2 3)))
+  (list (f (delay 1)) (f '(1)) (f 1))
+  (1 2 3))
+
+;;; A type line about something else.
+(bad a-line-for-an-outer-variable
+  (define x "abc")
+  (let ((y 1)) (: x Integer) (+ 1 x)))
+(refused a-line-after-the-start
+  (define (f x) (begin (: x String)) (+ 1 x)) (f 5))
+(refused a-line-as-a-value
+  (: f (-> Integer Integer)) (define (f n) (if (< n 0) (: m Integer) n)) (+ 1 (f -1)))
+(refused a-line-in-the-result-of-do
+  (do ((i 0 (+ i 1)) (l '() (cons i l))) ((= i 3) l) (: l (Listof String))))
+(refused a-line-that-mentions-its-neighbour
+  (define a 100)
+  (let ((a 1) (b 50)) (: b (n : Integer where (< n a))) (vector-ref (make-vector a 0) b)))
+(refused a-line-that-means-an-outer-name
+  (define n 3)
+  (define (f n v)
+    (: v (v : (Vectorof Integer) where (= (vector-length v) n)))
+    (if (= (vector-length v) n) 1 (car '())))
+  (f 10 (vector 1 2 3)))
+(good the-last-x-has-the-line
+  (let* ((x 1) (x (list x))) (: x (Listof Integer)) (length x))
+  1)
+
+;;; What a text says is read where the text stands, and not where its result is used.
+(bad an-argument-read-in-another-scope
+  (define x 5)
+  (define (f v)
+    (: v (Vectorof Integer))
+    (let ((w v)) (if (< 0 (vector-length w)) (+ 1 (vector-ref w 0)) 0)))
+  (let ((x "five")) (f (vector x))))
+(bad a-type-that-changes-its-limit
+  (let loop ((i 1) (l '()))
+    (define-type Small (z : Integer where (< z i)))
+    (: below (-> (List Small)))
+    (define (below) (list (- i 1)))
+    (if (null? l) (loop 0 (below))
+        (let ((c (car l))) (if (<= i 0) (quotient 1 c) 0)))))
+(bad a-test-that-changes-its-limit
+  (let loop ((i 1) (l '()))
+    (: small? (-> Integer Boolean))
+    (define (small? z) (< z i))
+    (: below (-> (List (z : Integer where (small? z)))))
+    (define (below) (list (- i 1)))
+    (if (null? l) (loop 0 (below))
+        (let ((c (list-ref l 0))) (if (<= i 0) (quotient 1 c) 0)))))
+(bad a-question-that-is-still-open
+  (: h (-> Any Any))
+  (define (h y)
+    (define-type V (U Null (x : Integer where (not (null? y)))))
+    (define-type W (U (z : V where (not (eq? z 'a))) (z : V where (not (eq? z 'b)))))
+    (: w? (-> Any Boolean : W / Nothing))
+    (define (w? v) (if (exact-integer? v) (not (null? y)) #f))
+    (: l (-> (Listof V)))
+    (define (l) (if (null? y) '() (list 5)))
+    (: f (-> (-> Any Boolean : W / Nothing) Any))
+    (define (f w?)
+      (if (w? y)
+          (let ()
+            (: only-empty (-> (Listof V) (Listof Null)))
+            (define (only-empty l) l)
+            (map length (only-empty (l))))
+          '()))
+    (f w?))
+  (h 5))
+(bad a-parameter-with-the-name-of-another
+  (: later (All (C) (-> C (-> (n : Natural) (-> (m : Natural where (< m n)) C)))))
+  (define (later c) (lambda (n) (lambda (m) (vector-ref (make-vector n 0) m) c)))
+  (((((later (later 1)) 10) 5) 3) 7))
+(bad a-type-variable-with-the-name-of-another
+  (: f (All (C) (-> C (All (A) (-> A C))))) (define (f c) (lambda a c))
+  (define g (f 1))
+  (define (consume g) (g 1))
+  (: mk (All (D) (-> D (-> D Integer) (-> D Integer)))) (define (mk d k) k)
+  (define h (f (mk g consume)))
+  ((h "x") string-length))
+(bad a-named-type-as-a-parameter
+  (define-type (Taker A) (-> A Integer))
+  (: make (-> (n : Integer) (Taker (x : Integer where (< x n)))))
+  (define (make n) (lambda (x) (quotient 1 (- x n))))
+  (map (lambda (f) (f 1)) (map (lambda (n) (make n)) '(1 2 3))))
+(refused a-named-type-that-leaves-its-place
+  (define-type (Taker A) (-> A Integer))
+  (: mk (-> (n : Natural) (Taker (i : Natural where (< i n)))))
+  (define (mk n) (lambda (i) (vector-ref (make-vector n 0) i)))
+  (: call (All (A) (-> (-> A) A)))
+  (define (call f) (f))
+  ((call (lambda () (let ((n (length (features)))) (mk n)))) 10000))
+(bad a-list-whose-tail-has-a-name
+  (define-type Ints (U Null (Pairof Integer Ints)))
+  (: ints (-> Ints)) (define (ints) '(1 2))
+  (: g (-> Integer Void))
+  (define (g n)
+    (for-each string-length
+              (let loop ((n n)) (if (= n 0) '() (if (= n 1) (cons "a" (ints)) (loop (- n 1)))))))
+  (g 1))
+(bad a-list-of-one-of-two-kinds
+  (: f (-> (U (a : (Listof Symbol) where (pair? a)) (b : (Listof String) where (pair? b))) Any))
+  (define (f l) (if (pair? l) (+ 1 (car l)) 0))
+  (f '("s")))
+(bad reversed-or-new
+  (: last-or (-> (Listof String) Integer Integer))
+  (define (last-or l d) (car (if (pair? l) (reverse l) (list d))))
+  (+ 1 (last-or '("a") 0)))
+(bad a-result-that-mentions-itself
+  (: bit (-> Integer (r : Integer where (= r (* r r)))))
+  (define (bit x) (if (= x 0) 0 1))
+  (let ((p (bit 0)) (q (bit 1))) (if (= p q) 1 (car '()))))
+(refused a-procedure-with-other-arguments
+  (: f (-> (-> Integer Integer * Nothing) Integer))
+  (define (f k) (k 1 2))
+  (+ 1 (call-with-current-continuation f)))
+(bad a-receiver-that-is-none (call-with-values (lambda () 1) (car '())))
+
+;;; Names that decide how a body is read.
+(bad a-word-that-is-defined (define lambda 28) (define f (lambda (x) x)) (f 1))
+(bad a-word-in-letrec (letrec ((lambda (list 1)) (f (lambda (x) x))) (f 1)))
+(refused quote-as-a-name (let ((quote -)) (vector-ref (vector 1) '5)))
+(refused unquote-as-a-name (define (f unquote) `(1 ,(car '()))) (f 5))
+(bad a-name-in-a-template-that-is-hidden-later
+  (define-syntax n (syntax-rules () ((_ x) 1)))
+  (define (f)
+    (define-syntax m (syntax-rules () ((_ x) (n x))))
+    (define (n x) "a")
+    (m 5))
+  (+ 1 (f)))
+(good a-name-in-a-template-that-is-not-hidden
+  (define-syntax n (syntax-rules () ((_ x) 1)))
+  (define (f)
+    (define-syntax m (syntax-rules () ((_ x) (n x))))
+    (define (k x) "a")
+    (m 5))
+  (+ 1 (f))
+  2)
+(bad a-literal-that-is-hidden-later
+  (define stop '())
+  (define-syntax m (syntax-rules (stop) ((_ stop) 1) ((_ x) (car x))))
+  (define (f) (define stop '()) (m stop))
+  (f))
+(good a-literal-of-this-body
+  (define (g)
+    (define-syntax m (syntax-rules (stop) ((_ stop) 1) ((_ x) (car x))))
+    (define stop '())
+    (m stop))
+  (+ 1 (g))
+  2)
+(good a-literal-and-a-parameter
+  (define-syntax m (syntax-rules (stop) ((_ stop) 1) ((_ x) (car x))))
+  (define (f stop) (m stop))
+  (f '(2))
+  2)
+(refused a-macro-and-a-record-type-of-one-name
+  (define-syntax m (syntax-rules () ((_) 1)))
+  (define (f) (define-record-type m (mk) m?) (m))
+  (f))
+(refused a-macro-that-defines-itself
+  (define-syntax k (syntax-rules () ((_) "s")))
+  (define-syntax defm (syntax-rules () ((_) (define-syntax k (syntax-rules () ((_) 5))))))
+  (defm)
+  (string-length (k)))
+(good a-macro-that-defines-one-of-this-name
+  (define-syntax defm
+    (syntax-rules () ((_ k v) (define-syntax k (syntax-rules () ((_) v))))))
+  (defm five 5)
+  (+ (five) 1)
+  6)
+
+;;; Is a test steady?
+(bad a-loop-name-that-is-something-else
+  (: x Integer)
+  (define x 1)
+  (define (p? f) (let go ((i 0)) (let ((go f)) (go i))))
+  (define (q i) (= x 1))
+  (define (h f) (if (p? f) (begin (set! x 2) (if (p? f) 0 (car 1))) 0))
+  (h q))
+(bad a-variable-that-let*-hides-too-late
+  (: x Integer)
+  (define x 1)
+  (: p? (-> Integer Boolean))
+  (define (p? n) (let* ((x x)) (= x n)))
+  (define (f n) (if (p? n) (begin (set! x 2) (if (p? n) 0 (car '()))) 0))
+  (f 1))
+(good steady-with-let*
+  (: p? (-> Integer Boolean))
+  (define (p? n) (let* ((x n) (y (+ x 1))) (< y 10)))
+  (: f (-> (n : Integer where (p? n)) Integer))
+  (define (f n) (if (p? n) 1 (car '())))
+  (f 5)
+  1)
+(refused constants-that-look-alike
+  (: p (-> Any Boolean))
+  (define (p x) (eq? x '(1 2)))
+  (define l '(1 2))
+  (if (p l) 0 (if (p l) (car '()) (if (p '(1 2)) (car '()) (car 1)))))
+(good constants-of-which-there-is-one
+  (: p? (-> Any Any))
+  (define (p? x) (or (eq? x 'a) (memv x '(1 2 3)) (memq x '(b c)) (assq x '((d . 1)))))
+  (: f (-> (n : Any where (p? n)) Integer))
+  (define (f n) (if (p? n) 1 (car '())))
+  (list (f 'a) (f 2) (f 'c))
+  (1 1 1))
+(good asked-twice-without-a-boolean
+  (: find-it (-> Symbol (Listof (Pairof Symbol Integer)) (U Integer #f)))
+  (define (find-it x l)
+    (if (null? l) #f (if (symbol=? x (car (car l))) (cdr (car l)) (find-it x (cdr l)))))
+  (: get (-> Symbol (Listof (Pairof Symbol Integer)) Integer))
+  (define (get x l) (if (find-it x l) (let ((n (find-it x l))) (if n (+ n 1) (car '()))) 0))
+  (list (get 'b '((a . 1) (b . 2))) (get 'c '((a . 1))))
+  (3 0))
+(bad asked-twice-and-not-steady
+  (: n Integer)
+  (define n 0)
+  (: next (-> (U Integer #f)))
+  (define (next) (set! n (+ n 1)) (if (= n 1) n #f))
+  (: f (-> Integer))
+  (define (f) (if (next) (let ((p (next))) (if p p (car '()))) 0))
+  (f))
+
+;;; Two numbers of one value can be two things for eq?.
+(refused eq-of-numbers
+  (: f (-> Integer Integer Integer))
+  (define (f a b) (if (eq? a b) (if (eq? (- (+ a 1) 1) b) 1 (car '())) 0))
+  (let ((n (expt 10 30))) (f n n)))
+(refused memq-of-numbers
+  (: g (-> Any (Listof Any) Integer))
+  (define (g x l) (if (memq x l) (if (integer? x) (if (memq (- (+ x 1) 1) l) 1 (car '())) 2) 3))
+  (let ((n (expt 10 30))) (g n (list n))))
+(refused eq-of-something-that-turns-out-to-be-a-number
+  (: f (-> (x : Any) (y : Any where (eq? x y)) Boolean))
+  (define (f x y) (if (eq? x y) (pair? y) (car '())))
+  (: g (-> Any Any Boolean))
+  (define (g x y) (assert (eq? x y)) (if (integer? x) (f (- (+ x 1) 1) y) #f))
+  (let ((n (expt 10 30))) (g n n)))
+(good eq-of-symbols-is-the-same-each-time
+  (: f (-> Symbol Symbol Integer))
+  (define (f a b) (if (eq? a b) (if (eq? a b) 1 (car '())) 0))
+  (list (f 'a 'a) (f 'a 'b))
+  (1 0))
+;; what is the same thing is of the same type
+(good both-are-of-both-types
+  (: f (-> Any (Vectorof Integer) (Vectorof Integer)))
+  (define (f x y) (if (eq? x y) x y))
+  (f 1 (vector 1))
+  #(1))
+(bad equal-is-less
+  (: f (-> (Vectorof Any) (Vectorof Integer) (Vectorof Integer)))
+  (define (f x y) (if (equal? x y) x y))
+  (define v (vector 1))
+  (define w (vector 1))
+  (: spoil! (-> (Vectorof Any) Void))
+  (define (spoil! v) (if (< 0 (vector-length v)) (vector-set! v 0 "a")))
+  (define r (f v w))
+  (spoil! v)
+  (if (< 0 (vector-length r)) (+ 1 (vector-ref r 0)) 0))
+
+;;; Records.
+(bad a-field-that-depends-on-another
+  (: make-p (-> (n : Integer) (l : (List (i : Integer where (= i n)))) p))
+  (define-record-type p (make-p n l) p? (n p-n) (l p-l))
+  (let ((a (car (p-l (make-p 1 '(1))))) (b (car (p-l (make-p 2 '(2))))))
+    (vector-ref (vector 0) (- b a))))
+(good a-field-of-one-record
+  (: make-p (-> (n : Integer) (l : (Listof (i : Integer where (< i n)))) p))
+  (define-record-type p (make-p n l) p? (n p-n) (l p-l))
+  (: all-below (-> (r : p) (Listof (i : Integer where (< i (p-n r))))))
+  (define (all-below r) (p-l r))
+  (length (all-below (make-p 5 '(1 2 3))))
+  3)
+(strict what-is-put-in-later
+  (: make-p (-> (n : Integer) (l : (Listof (i : Integer where (< i n)))) p))
+  (define-record-type p (make-p n l) p? (n p-n) (l p-l set-p-l!))
+  (define q (make-p 5 '(1 2 3)))
+  (set-p-l! q (list 7)))
+(bad two-records-of-unknown-contents
+  (: make-p (All (A) (case-> (-> 'a A (p A)) (-> 'b (-> A Integer) (p A)))))
+  (define-record-type p (make-p k v) p? (k p-k) (v p-v))
+  (: g (-> (p Any) (p Any) Integer))
+  (define (g y z) (if (and (eq? (p-k y) 'a) (eq? (p-k z) 'b)) ((p-v z) (p-v y)) 0))
+  (g (make-p 'a 1) (make-p 'b string-length)))
+(good two-records-of-the-same-contents
+  (: make-p (All (A) (case-> (-> 'a A (p A)) (-> 'b (-> A Integer) (p A)))))
+  (define-record-type p (make-p k v) p? (k p-k) (v p-v))
+  (: g (All (A) (-> (p A) (p A) Integer)))
+  (define (g y z) (if (and (eq? (p-k y) 'a) (eq? (p-k z) 'b)) ((p-v z) (p-v y)) 0))
+  (g (make-p 'a "abc") (make-p 'b string-length))
+  3)
+(good a-flag-says-what-is-in-it
+  (: make-p (All (A) (case-> (-> 'none #f (p A)) (-> 'some (Listof A) (p A)))))
+  (define-record-type p (make-p k v) p? (k p-k) (v p-v))
+  (: size (-> Any Integer))
+  (define (size x) (if (p? x) (if (eq? (p-k x) 'some) (length (p-v x)) 0) -1))
+  (list (size (make-p 'some '(1 2))) (size (make-p 'none #f)) (size 5))
+  (2 0 -1))
+(refused a-maker-without-parentheses (define-record-type p make-p p? (x p-x)) (make-p))
+
+;;; Names that a typed form keeps for itself.
+(good two-helpers-of-one-name
+  (typed (export f)
+    (: f (-> Integer Integer)) (define (helper n) (+ n 1)) (define (f n) (helper n)))
+  (typed (export g)
+    (: g (-> Integer Integer)) (define (helper n) (- n 1)) (define (g n) (helper n)))
+  (f (g 1))
+  1)
+(bad a-helper-is-not-seen-outside
+  (typed (export f)
+    (: f (-> Integer Integer)) (define (helper n) (+ n 1)) (define (f n) (helper n)))
+  (helper 1))
+(bad a-macro-is-not-seen-outside
+  (typed (export f)
+    (define-syntax two (syntax-rules () ((_) 2))) (: f (-> Integer)) (define (f) (two)))
+  (two))
+(good a-type-is-seen-outside
+  (typed (export f make-p)
+    (: make-p (-> Integer p))
+    (define-record-type p (make-p x) p? (x p-x))
+    (: f (-> p Integer)) (define (f a) (p-x a)))
+  (: g (-> p Integer))
+  (define (g a) (f a))
+  (g (make-p 1))
+  1)
+(finish)

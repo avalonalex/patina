@@ -56,6 +56,17 @@
       (define (letter s) (if (eq? s 'small) "S" "L"))
       (display (letter 'large)))
     (typed (use letter size) (display (letter (size))))
+    ;; a test: what it answers is read where something relies on it
+    (typed (: small? (-> Integer Boolean)) (define (small? n) (< n 10))
+           (: long? (-> (Listof Integer) Boolean)) (define (long? l) (< 3 (length l))))
+    (typed (use small?) (: f (-> (n : Integer where (small? n)) (n : Integer where (< n 10))))
+           (define (f n) n))
+    (typed (: long? (-> (Listof Integer) Boolean)) (define (long? l) (< 5 (length l))))
+    (typed (: small? (-> Integer Boolean)) (define (small? n) (< n 20)))
+    ;; a procedure that becomes a type
+    (typed (: half (-> Integer Integer)) (define (half n) (quotient n 2)))
+    (typed (use half) (: more (-> Integer Integer)) (define (more n) (+ 1 (half n))))
+    (typed (define-record-type half (make-half) half?))
    ;; A continuation comes back into a form that has been left.
    (typed (: again (U #f (-> Integer Nothing))) (define again #f)
           (define x (call-with-current-continuation (lambda (k) (set! again k) 1)))
@@ -67,6 +78,9 @@
           (define (use-it f) (string-length (f "abc"))))
    (typed (export set-box-value!) (: make-box (All (A) (-> A (Box A))))
           (define-record-type Box (make-box value) box? (value box-value set-box-value!)))
+   (typed (export p) (: size (-> String Integer)) (define (size s) (string-length s))
+          (: p (U (Pairof Integer (-> Integer Integer)) (Pairof Integer (-> String Integer))))
+          (define p (cons 1 size)))
    ;; Each line of a type that fits the arguments has to be kept.
    (typed (export use-both)
           (: use-both (-> (case-> (-> Integer String) (-> Real Integer)) Real Integer))

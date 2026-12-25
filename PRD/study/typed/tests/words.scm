@@ -30,6 +30,17 @@
 (refused (define (double n) n))        ; the type line of double stands, and other code relies on it
 (refused (: double (-> Any Any)) (define (double n) n))
 (refused (: double (-> Integer Integer)) (define (double n) (+ n n)))   ; this is fine
+;; a test whose answers something relies on, and one that only its own text asks
+(refused (: small? (-> Integer Boolean)) (define (small? n) (< n 10))
+         (: all-small? (-> (Listof Integer) Boolean))
+         (define (all-small? l) (or (null? l) (and (small? (car l)) (all-small? (cdr l))))))
+(refused (: small? (-> Integer Boolean)) (define (small? n) (< n 5)))
+(refused (: all-small? (-> (Listof Integer) Boolean))
+         (define (all-small? l) (if (pair? l) (and (small? (car l)) (all-small? (cdr l))) #t)))
+(refused (define-record-type double (make-double) double?))
+(refused (: later (-> (Listof Integer) Integer)) (define (later l) (if (pair? l) (car l) 0)))
+(refused (: car (-> Any String)) (define (car x) "s"))
+(refused (: cadr (-> Any String)) (define (cadr x) "s") (string-length (cadr 1)))
 (refused (define pi 3) (define pi 4))
 (refused (define (unused x) (car x)))
 (refused (define (never-ends x) (never-ends x)) (never-ends 1) (display "after"))

@@ -54,7 +54,7 @@
   (let ((old (find? (lambda (x) (and (eq? e (first x)) (eq? m (second x))
                                      (every? same-again? (third x))))
                     (uses-of (car e)))))
-    (if old (cdddr old)
+    (if old (begin (set! compared (third old)) (cdddr old))
         (let* ((new (begin (set! compared '()) (expand-now e m sc))))
           (note-use! (car e) (cons e (cons m (cons compared new))))
           new))))

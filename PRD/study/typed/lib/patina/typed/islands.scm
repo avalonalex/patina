@@ -98,7 +98,8 @@
           (and b (not (memq x strangers)) (not (assq x used))
                (eq? b (assq x (scope-names (outcome-scope o)))))))
       (if fine?
-          (begin (set! running (cons (outcome-scope o) running))
+          ;; the names are known before the last expression is run, and it may not come to its end
+          (begin (set! running (cons (outcome-before o) running)) (relied-on-tests! o)
                  (set! relied-on (append (filter as-ever? (map car names)) relied-on))))
       fine?)))
 ;; names: what stands in the text, ((name standard . thunk) or (name standard) or (name) ...)

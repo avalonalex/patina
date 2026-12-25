@@ -2,6 +2,9 @@
 ;;; type.
 
 ;;; Decisions.  then and else are procedures of a scope, the one where the test said yes, or no.
+(define (type-test e sc)                ; the systems do not agree what several values say in a test
+  (let ((r (type-it e sc #f)))
+    (if (one-value? (result-type r)) r (wrong e "a test is one value, and these are several"))))
 (define (branch test then else sc)
   (let* ((sc (learn test sc)) (yes-scope (assume-if-possible (result-then test) sc))
          (no-scope (assume-if-possible (result-else test) sc))
@@ -41,22 +44,22 @@
                                    (conj fb (linked x ob (result-type b)))))))))))))
 (define (void-result e sc want) (accept e (value 'void) sc want))
 (define (type-if e sc want)
-  (branch (type-it (second e) sc #f)
+  (branch (type-test (second e) sc)
           (lambda (sc) (type-it (third e) sc want))
           (lambda (sc) (if (null? (cdddr e)) (void-result e sc want) (type-it (fourth e) sc want)))
           sc))
 
 (define (type-when e sc want)
-  (branch (type-it (second e) sc #f) (lambda (sc) (sequence (cddr e) sc want))
+  (branch (type-test (second e) sc) (lambda (sc) (sequence (cddr e) sc want))
           (lambda (sc) (void-result e sc want)) sc))
 (define (type-unless e sc want)
-  (branch (type-it (second e) sc #f) (lambda (sc) (void-result e sc want))
+  (branch (type-test (second e) sc) (lambda (sc) (void-result e sc want))
           (lambda (sc) (sequence (cddr e) sc want)) sc))
 (define (type-and e sc want)
   (if (null? (cdr e)) (accept e (constant-result #t) sc want) (all-of (cdr e) sc want)))
 (define (all-of es sc want)
   (if (null? (cdr es)) (type-it (car es) sc want)
-      (branch (type-it (car es) sc #f) (lambda (sc) (all-of (cdr es) sc want))
+      (branch (type-test (car es) sc) (lambda (sc) (all-of (cdr es) sc want))
               (lambda (sc) (accept (car es) (constant-result #f) sc want)) sc)))
 (define (type-or e sc want)
   (if (null? (cdr e)) (accept e (constant-result #f) sc want) (one-of (cdr e) sc want)))
@@ -64,7 +67,7 @@
   (if (null? (cdr es)) (type-it (car es) sc want)
       (the-value (car es) (lambda (sc) (one-of (cdr es) sc want)) sc want)))
 (define (the-value e otherwise sc want) ; that of e if it counts as true
-  (let ((r (named (type-it e sc #f))))
+  (let ((r (named (type-test e sc))))
     (branch r (lambda (sc) (accept e (still r sc) sc want)) otherwise sc)))
 
 (define (is-form? x form sc)
@@ -82,13 +85,13 @@
               ((null? (cdr c)) (the-value (car c) more sc want))
               ((is-form? (second c) type-arrow sc)
                (if (not (= 3 (length c))) (wrong c "after => comes one procedure"))
-               (let ((r (named (type-it (car c) sc #f))))
+               (let ((r (named (type-test (car c) sc))))
                  (branch r (lambda (sc)
                              (accept c (call-with (type-it (third c) sc #f) (list (still r sc))
                                                   (list (third c) (car c)) sc want)
                                      sc want))
                          more sc)))
-              (else (branch (type-it (car c) sc #f) (lambda (sc) (sequence (cdr c) sc want)) more
+              (else (branch (type-test (car c) sc) (lambda (sc) (sequence (cdr c) sc want)) more
                             sc))))))
 (define (left-over e sc want)           ; no clause applies: then the value is that of (if #f #f)
   (if (or (not sc) (not want) (fits? 'void want)) (void-result e sc want)
@@ -103,7 +106,7 @@
           ((and (identifier? x) (not (memq x out))) (append out (list x)))
           (else out))))
 (define (type-case e sc want)
-  (let* ((r (named (type-it (second e) sc #f))) (inside (learn r sc)))
+  (let* ((r (named (type-test (second e) sc))) (inside (learn r sc)))
     (define (next cs sc)
       (if (null? cs) (left-over (cons (car e) (list (list (second e)))) sc want)
           (let* ((c (car cs))
@@ -130,9 +133,14 @@
 ;;; Names for values.
 (define (line-for x forms sc) (let ((line (type-line x forms))) (and line (parse line sc))))
 ;; rs: named results, of which sc knows all; forms: with the type lines and assignments
-(define (bind xs rs forms sc run)
-  (let ((entries (map (lambda (x r) (entry x r (line-for x forms sc) (assigned? x forms sc) sc)) xs
-                      rs)))
+(define (bind xs rs forms sc run . more)     ; more: names that begin further inside
+  (let* ((set-later (map (lambda (x) (assigned? x forms sc)) xs))
+         (names (hiding (if (pair? more) (car more) '())
+                        (fold (lambda (x r set? sc)
+                                (with-name x (if set? '(assigned) (cons 'result r)) sc))
+                              sc xs rs set-later)))
+         (entries (map (lambda (x r set?) (entry x r (line-for x forms names) set? sc)) xs rs
+                       set-later)))
     (settle (cells-in entries)
             (lambda () (run (with-contents entries (fold with-name sc xs entries)))))))
 ;; what x stands for, if its value is that of r, and it was declared to be a t
@@ -142,20 +150,21 @@
   (cond (assigned? (cons 'assigned (if t (new-cell t #t)
                                        (new-cell (widen none (with-naturals r sc) counter x) #f))))
         (else (cons 'result (if t (of-type t r) r)))))
-(define (start-values bs forms sc lines) ; of the bindings ((x e) ...); lines: scope for type lines
+;; of the bindings ((x e) ...); names: all that begin there.  What is wrong with a type line, or
+;; that it speaks of the others, is for `bind` to say.
+(define (start-values bs forms sc names loop?)
   (map (lambda (b)
-         (called (car b)
-           (if (not (eq? lines sc))
-               (named (type-it (second b) sc (attempt (lambda () (line-for (car b) forms lines)))))
-               (let* ((line (line-for (car b) forms sc)) (r (type-as (second b) sc line)))
-                 (if (not line) (note-new-vector! r (second b) sc))
-                 r))))
+         (let* ((line (type-line (car b) forms))
+                (t (and line (attempt (lambda () (parse line (hiding names sc))))))
+                (r (type-as (second b) sc t)))
+           (if (not (or line loop?)) (note-new-vector! r (second b) sc))
+           (called (car b) r sc)))
        bs))
 (define (type-as e sc line)             ; the value of a variable that has this type line, or none
   (let ((r (named (type-it e sc line)))) (if (and line (not (never? r))) (of-type line r) r)))
 (define (type-let e sc want)
   (if (identifier? (second e)) (type-named-let e sc want)
-      (let* ((bs (second e)) (forms (cddr e)) (rs (start-values bs forms sc sc))
+      (let* ((bs (second e)) (forms (cddr e)) (rs (start-values bs forms sc (map car bs) #f))
              (inside (learn* rs sc)))
         (if inside
             (binding rs (lambda ()
@@ -166,20 +175,25 @@
   (let ((forms (cddr e)))
     (let next ((bs (second e)) (sc sc))
       (if (null? bs) (body forms sc want)
-          (let* ((rs (start-values (list (car bs)) forms sc sc)) (inside (learn* rs sc)))
+          ;; the last x has the line
+          (let* ((forms (if (assq (caar bs) (cdr bs)) (cons #f forms) forms))
+                 (rs (start-values (list (car bs)) forms sc (map car bs) #f))
+                 (inside (learn* rs sc)))
             (if (not inside) never
                 (binding rs (lambda ()
                               (bind (list (caar bs)) rs (append forms (cdr bs)) inside
-                                    (lambda (sc) (next (cdr bs) sc)))))))))))
-(define (type-letrec* e sc want)
-  (type-bindings (map (lambda (b) (value-item (car b) (second b) sc)) (second e)) e sc want))
+                                    (lambda (sc) (next (cdr bs) sc)) (map car (cdr bs)))))))))))
+(define (type-letrec* e sc want) (type-bindings (values-of (second e) sc) e sc want))
+(define (values-of bs sc)               ; as items; all of these names are known in each value
+  (let ((sc (fold (lambda (b sc) (with-name (car b) '(later . #f) sc)) sc bs)))
+    (map (lambda (b) (value-item (car b) (second b) sc)) bs)))
 (define (type-bindings items e sc want)
   (type-items (append (type-line-items (cddr e)) items
                       (list (list 'expression (lambda (sc want) (body (cddr e) sc want)))))
               (cdr e) sc want))
 ;; In which order the values of a letrec are computed, nobody knows.
 (define (type-letrec e sc want)
-  (let ((items (map (lambda (b) (value-item (car b) (second b) sc)) (second e))))
+  (let ((items (values-of (second e) sc)))
     (type-bindings (cons (list 'together (kind-of-items 'value items))
                          (filter (lambda (i) (eq? (car i) 'procedure)) items))
                    e sc want)))
@@ -207,7 +221,8 @@
     (if (null? bs) (body (cddr e) sc want)
         (taken (car bs) (type-it (second (car bs)) sc #f) sc
                (lambda (xs rs sc new)
-                 (also (bind xs rs (append (cddr e) (cdr bs)) sc (lambda (sc) (next (cdr bs) sc)))
+                 (also (bind xs rs (append (cddr e) (cdr bs)) sc (lambda (sc) (next (cdr bs) sc))
+                             (append-map (lambda (b) (flatten (car b))) (cdr bs)))
                        new))))))
 (define (values-for formals r sc e)     ; one result for each name
   (let give ((rs (each-value r sc)) (formals formals))
@@ -236,9 +251,7 @@
           want))
 (define (type-named-let e sc want)
   (let* ((name (second e)) (bs (third e)) (forms (cdddr e))
-         ;; a type line can mention the other variables of the loop; out here they do not exist
-         (outside (fold (lambda (b sc) (with-name (car b) '(broken) sc)) sc bs))
-         (rs (start-values bs forms sc outside)) (inside (learn* rs sc))
+         (rs (start-values bs forms sc (map car bs) #t)) (inside (learn* rs sc))
          (line (type-line name forms)))
     (define (first-call f sc want) (call-with f rs (cons name (map second bs)) sc want))
     (cond ((not inside) never)
@@ -264,7 +277,7 @@
       (call-with (value t) (type-all steps sc) (cons 'do steps) sc want))
     (set! t (make-text 'do (map car bs) (cons 'do (cdr e)) sc
               (lambda (sc want)
-                (branch (type-it (car end) sc #f)
+                (branch (type-test (car end) sc)
                   (lambda (sc)
                     (if (null? (cdr end)) (void-result e sc want) (sequence (cdr end) sc want)))
                   (lambda (sc) (sequence (append (cdddr e) (list once-more)) sc want))
@@ -306,6 +319,7 @@
       (join-parts (constant-result (strip (car d)))
                   (join-parts (go (second d) (+ depth n) sc) (constant-result '()) sc) sc))
     (cond ((and (pair? d) (one-of-these? d) (not (one? d))) (wrong d "this takes one expression"))
+
           ((vector? d) (let ((r (go (vector->list d) depth sc)))
                          (value (list 'vec (general (elements-of (type-now r (learn r sc))))))))
           ((not (pair? d)) (constant-result (strip d)))

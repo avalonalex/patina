@@ -243,7 +243,10 @@
       ((error-object-message) (-> Error Any)) ((error-object-irritants) (-> Error (Listof Any)))
       ((make-parameter)
        (All (A) (case-> (-> A (Parameterof A)) (-> Any (-> Any A) (Parameterof A)))))
-      ((make-promise) (All (A) (-> A (Promiseof A)))) ((force) (All (A) (-> (Promiseof A) A)))
+      ;; a promise is given back as it is
+      ((make-promise) (case-> (All (A) (-> (Promiseof A) (Promiseof A)))
+                              (All (A) (-> (a : A where (not (: a Promiseof))) (Promiseof A)))
+                              (-> Any (Promiseof Any)))) ((force) (All (A) (-> (Promiseof A) A)))
       ((promise?) (-> Any Boolean : Promiseof))
       ;; input and output
       ((display write write-shared write-simple) (case-> (-> Any Void) (-> Any Port Void)))
@@ -276,8 +279,8 @@
       ((delete-file) (-> String Void))
       ((command-line) (-> (Listof String))) ((get-environment-variable) (-> String (U #f String)))
       ((get-environment-variables) (-> (Listof (Pairof String String))))
-      ((features) (-> (Listof Symbol))) ((environment) (-> (Listof Any) * Any))
-      ((eval) (-> Any Any Any)) ((current-second) (-> Real))
+      ((features) (-> (Listof Symbol))) ((environment) (-> (Listof Any) * Environment))
+      ((eval) (-> Any Environment Any)) ((current-second) (-> Real))
       ((current-jiffy jiffies-per-second) (-> Integer))
       ;; bits, SRFI 151
       ((bitwise-and)
@@ -322,6 +325,7 @@
           (type 'Record 'record) (type 'Error 'error) (type 'Other 'other)
           (type 'Natural (list 'such n 'int (list 'ge (->sum n))))
           (type 'Byte (list 'such b 'int (conj (list 'ge (->sum b)) (less b (constant 256)))))
+          (type 'Environment '(own Environment))
           (list 'Promiseof 'type '(type) '(own Promiseof)))))
 (define (plain-test name)
   (define type (make-fn '() (list (list (fresh 'x) number)) #f boolean #f))

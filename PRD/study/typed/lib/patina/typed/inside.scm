@@ -6,15 +6,23 @@
 ;;; back to itself.  Then there was no reason to say no, and there will be none: the answer is yes.
 ;;; `asked` has the questions that are being answered.  But a question about one object may have
 ;;; been answered with what is known of that object.  If the same types come back with another one,
-;;; the question is asked once more for a value of which nothing is known.
+;;; the question is asked once more for a value of which nothing is known.  And where another
+;;; question comes up on the way, about a condition or a text, those that are open say nothing
+;;; about it: `ask` is for such a question.
 (define asked '())
 (define give-up #f)                     ; says no to the question that was asked first
 ;; a type like (define-type (T A) (U Null (Pairof A (T (Listof A))))) is another type at each step
 (define nesting-limit 60)
+(define (ask a b sc o) (separately (lambda () (sub a b sc '() o))))
+(define (separately thunk)
+  (if (null? asked) (thunk)
+      (let ((outer asked) (up give-up))
+        (set! asked '())
+        (let ((x (thunk))) (set! asked outer) (set! give-up up) x))))
 (define (sub a b sc s o)
   (work!)
   (cond ((or (none? a) (equal? a b)) s)
-        ((eq? b 'any) (and (not (several? a)) s))      ; several values are not a value
+        ((eq? b 'any) (and (one-value? a) s))
         ((and (open? a s) (open? b s)) (bound a b #f sc s))
         ((open? b s) (bound b a #t sc s))
         ((and (open? a s) (not (and (tagged? b 'or) (open-in? b s)))) (bound a b #f sc s))
@@ -104,10 +112,15 @@
                  (else                  ; what counts is what the fields hold
                   (once a b #f s
                         (lambda (o)
-                          (fold (lambda (changes? x y s)
-                                  (let ((s (and s (sub (seen x #t) (seen y #t) sc s #f))))
-                                    (if changes? (and s (sub (seen y #f) (seen x #f) sc s #f)) s)))
-                                s (record-changes (second a)) (field-types a) (field-types b)))))))
+                          (define (larger x y s) (and s (sub (seen x #t) (seen y #t) sc s #f)))
+                          (fold (lambda (xs ys s) (fold larger s xs ys))
+                                (fold (lambda (changes? x y s)
+                                        (let ((s (larger x y s)))
+                                          (if changes?
+                                              (and s (sub (seen y #f) (seen x #f) sc s #f)) s)))
+                                      s (record-changes (second a)) (field-types a)
+                                      (field-types b))
+                                (ways-to-make a) (ways-to-make b)))))))
     ((fn both lam rule param escape)
      (cond ((eq? b 'procedure) s)
            ((and (tagged? a 'param) (tagged? b 'param)) (both-ways (second a) (second b) s))
@@ -124,9 +137,9 @@
               ((rule) (sub (third a) b sc s #f))
               ((param) (sub (make-fn '() '() #f (second a) #f) b sc s #f))
               ((escape)
-               (and (= 1 (length (fn-params b)))
+               (and (= 1 (length (fn-params b))) (not (fn-rest b))
                     (begin (escape-with a (list (value (second (car (fn-params b))))) #f sc) s)))
-              ((lam) (text-has-type a b sc s))
+              ((lam) (separately (lambda () (text-has-type a b sc s))))
               (else (sub-of-procedures a b sc s))))))
     (else #f)))
 
@@ -199,14 +212,15 @@
   (define (walk t follow?)
     (cond ((or (not (pair? t)) (memq (car t) '(sym text lam quote fn both))) '())
           ((or (tagged? t 'vec 'param) (and (tagged? t 'own) (not (eq? (second t) 'Promiseof)))
-               (and (tagged? t 'rec) (any? (lambda (c) c) (record-changes (second t)))))
+               (and (tagged? t 'rec) (or (pair? (ways-to-make t))
+                                         (any? (lambda (c) c) (record-changes (second t))))))
            (type-variables t))
           ((and (tagged? t 'use) (not (list-type? t))) (if follow? (walk (unfold t) #f) '()))
           (else (append (walk (car t) follow?) (walk (cdr t) follow?)))))
   (walk t #t))
 (define (bound v t below? sc s)      ; one more type that must be inside v, or that v must be inside
   (let* ((b (assv (second v) s)) (lowers (second b)) (uppers (third b))
-         (closed (and (not (several? t)) (close-in t (second v) (map car s))))
+         (closed (and (one-value? t) (close-in t (second v) (map car s))))
          (t (cond (below? closed) ((equal? t closed) t) (else #f))))
     (cond ((or (not t) (equal? t unknown)) #f)
           ((member t (if below? lowers uppers)) s)

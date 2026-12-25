@@ -29,3 +29,9 @@ files/bad-import.sld:3:11: in (only (scheme base) define stirng-append)
 files/bad-import.sld (bad import): refused, 1 complaint
 => refused
 
+files/two-cars.scm (two-cars): accepted; 1 procedure with a type line
+files/two-cars.scm: in (import (scheme base) (scheme write) (two-cars))
+   two of these have car and it is not the same in both
+files/two-cars.scm: refused, 1 complaint
+=> refused
+

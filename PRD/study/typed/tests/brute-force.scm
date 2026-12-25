@@ -178,7 +178,7 @@
 (define fact-texts
   '((and (or (not (exact-integer? z)) (<= 0 z)) (exact-integer? z)) (= m 0) (< m n) (<= n m) (= m n)
     (= (* 2 m) (+ n 1)) (< (+ m n) 1) (<= 1 (* 2 m)) (not (= m n)) (< (* m n) 0) (= m (* n n))
-    (positive? m) (zero? n) (even? m) (not (even? m)) (eq? m n) (eqv? m 1) (memv m '(0 2))
+    (positive? m) (zero? n) (even? m) (not (even? m)) (eqv? m n) (eqv? m 1) (memv m '(0 2))
     (memv n '(1)) (or (= m 0) (= n 0))
     (and (< 0 m) (< 0 n)) (or (< m n) (< n m))
     (null? l) (pair? l) (= (length l) m) (< n (length l)) (or (null? l) (< 0 m))

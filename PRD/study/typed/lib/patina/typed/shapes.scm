@@ -20,7 +20,7 @@
     (,type-assert (_ e))
     (,type-define (_ y e) (_ (y . formals) f g ...)) (,type-values (_ formals e))
     (,type-syntax (_ y (s l a ...)))
-    (,type-record (_ y (x x ...) p f ...) (_ y y p f ...))
+    (,type-record (_ y (x x ...) y f ...))
     (,type-line-form (_ y t)) (,type-type (_ y) (_ y t) (_ (y p ...)) (_ (y p ...) t))
     (,type-belief (_ y t) (_ y t b z)) (,type-lemma (_ y t b z))))
 (define shape-of (make-macro-record '() '() '... empty-scope))

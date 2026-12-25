@@ -21,11 +21,19 @@
         ((pair? formals) (cons (car formals) (flatten (cdr formals))))
         (else (list formals))))
 (define (type-line x forms)             ; (: x T) at the start of a body
-  (and (pair? forms) (pair? (car forms)) (memq (caar forms) '(: define-type))
+  (and (pair? forms) (pair? (car forms)) (memq (strip (caar forms)) '(: define-type))
        (if (and (word? (caar forms) ':) (list? (car forms)) (= 3 (length (car forms)))
                 (eq? x (second (car forms))))
-           (third (car forms))
+           (begin (note-line! (car forms)) (third (car forms)))
            (type-line x (cdr forms)))))
+;; Each line in a body has to be one of those: then it is about a variable that begins there.
+(define lines-read '())
+(define (note-line! line)
+  (if (not (line-read? line)) (set! lines-read (cons (original line) lines-read))))
+(define (line-read? line) (memq (original line) lines-read))
+;; A line sees the variables that begin with it, and not what their names mean outside.  Of those
+;; that have no value yet it cannot speak.
+(define (hiding xs sc) (fold (lambda (x sc) (with-name x '(beside) sc)) sc xs))
 ;; the type that a line says, if a value of type t has it; without a line, t
 (define (declared x text names t o sc) ; names: a scope to read the line in
   (let ((line (type-line x (text-forms text))))
@@ -61,11 +69,11 @@
                 (let ((s (read-as-type a b sc s))) (set! claims outer) s)))))
 ;; What a text says of its parameters in type lines, for the open variables that they will get.
 (define (lines-say a b sc s)
+  (define names (hiding (flatten (text-formals (text-of a))) (text-scope (text-of a))))
   (let next ((xs (text-formals (text-of a))) (ps (fn-params b)) (s s))
     (if (not (and (pair? xs) (pair? ps))) s
         (let* ((line (type-line (car xs) (text-forms (text-of a)))) (v (second (car ps)))
-               (t (and line (open? v s)
-                       (attempt (lambda () (parse line (text-scope (text-of a))))))))
+               (t (and line (open? v s) (attempt (lambda () (parse line names))))))
           (next (cdr xs) (cdr ps) (or (and t (sub v t sc s #f)) s))))))
 ;; A loop that hands itself on, or one of which nobody knows what it will give.  Then this counts as
 ;; a call of it, with arguments of the types that it will get.
@@ -96,8 +104,8 @@
     (define (known t s sc)
       (substitute (solution (filter (lambda (o) (or (pair? (second o)) (pair? (third o)))) s) sc)
                   t))
-    (define (add x t sc s k)            ; one parameter: k gets its number, and the scope with it
-      (let* ((line (type-line x (text-forms text)))
+    (define (add x more t sc s k)       ; one parameter: k gets its number, and the scope with it
+      (let* ((line (type-line x (text-forms text))) (names (hiding (cons x (flatten more)) sc))
              (s (or (and line (open-in? (known t s sc) s)
                          (sub (parse line names) t sc s #f))
                     s))
@@ -141,14 +149,14 @@
                (sc (both-scopes (scope-names names) sc (text-scope text))) (names '()) (s s))
       (cond ((not sc) s)
             ((and (pair? formals) (pair? ps))
-             (add (car formals) (substitute names (second (car ps))) sc s
+             (add (car formals) (cdr formals) (substitute names (second (car ps))) sc s
                   (lambda (id sc s)
                     (loop (cdr formals) (cdr ps) sc (cons (cons (first (car ps)) id) names) s))))
             ((pair? formals) (counts-differ))
             ((and (null? formals) (or (pair? ps) rest)) (counts-differ))
             ((null? formals) (finish sc names s))
             (else                       ; a rest parameter
-             (add formals (fold (lambda (p d) (list 'pair (second p) d))
+             (add formals '() (fold (lambda (p d) (list 'pair (second p) d))
                                 (if rest (list-of rest) 'null) (reverse ps))
                   sc s
                   (lambda (id sc s) (finish sc names s))))))))

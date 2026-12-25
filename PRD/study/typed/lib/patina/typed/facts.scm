@@ -10,7 +10,12 @@
 (define empty-scope (make-scope '() '() '() '() '()))
 (define (with-names names sc)
   (make-scope names (scope-types sc) (scope-sums sc) (scope-choices sc) (scope-said sc)))
-(define (with-name name entry sc) (with-names (cons (cons name entry) (scope-names sc)) sc))
+(define (with-name name entry sc)
+  (if (memq (strip name) always-the-same)
+      (wrong name "this word always means the same here: give this another name"))
+  (with-names (cons (cons name entry) (scope-names sc)) sc))
+(define always-the-same
+  '(quote quasiquote unquote unquote-splicing set! define-syntax syntax-rules : define-type))
 (define (with-type o t sc)
   (make-scope (scope-names sc) (cons (cons o t) (scope-types sc)) (scope-sums sc) (scope-choices sc)
               (scope-said sc)))
@@ -44,23 +49,23 @@
            (let ((t (case (car o)
                       ((car) (part-type second (type-of (second o) sc)))
                       ((cdr) (part-type third (type-of (second o) sc)))
-                      (else (field-type (second o) (type-of (third o) sc))))))
+                      (else (field-type (second o) (type-of (third o) sc) (third o))))))
              (if known (meet (cdr known) t) t)))
           (else 'int))))
 (define (part-type which t)             ; which: `second` for the car, `third` for the cdr
   (part-of-each (lambda (m) (if (tagged? m 'pair) (which m) none)) t))
-(define (field-type i t)
+(define (field-type i t o)              ; of the i-th field of o, which is a t
   (part-of-each
    (lambda (m)
      (cond ((eq? m 'record) 'any)
            ;; it may be another record, of which this has just been said, or for which it is not
            ;; true
            ((and (tagged? m 'rec) (< i (length (field-types m))))
-            (seen (list-ref (field-types m) i) #t))
+            (seen (list-ref (field-types m o) i) #t))
            (else none)))
    t))
 (define (part-of-each f t)              ; of a type that is not known here nobody knows the parts
-  (join* (map (lambda (m) (if (tagged? m 'own 'var) 'any (f m))) (members t))))
+  (join* (map (lambda (m) (if (or (eq? m 'void) (tagged? m 'own 'var)) 'any (f m))) (structure t))))
 (define (type-of-datum d)
   (cond ((null? d) 'null) ((eq? d #t) 'true) ((eq? d #f) 'false)
         ((symbol? d) (list 'sym d)) ((string? d) (list 'text d)) ((char? d) 'char)
@@ -82,7 +87,7 @@
 
 ;;; What two types have in common, and what is left of a type without another.  Where the exact
 ;;; answer is not a type here the answer is too large, never too small.
-(define (fits? a b) (and (sub a b empty-scope '() #f) #t))
+(define (fits? a b) (and (ask a b empty-scope #f) #t))
 (define (meet a b) (meet-to 4 a b))
 (define (meet-to depth a b)
   (cond ((eq? a 'any) b) ((eq? b 'any) a) ((fits? a b) a) ((fits? b a) b) ((= depth 0) a)
@@ -99,7 +104,10 @@
         ((tagged? b 'such)
          (inside a (such-type b) (lambda (t) (list 'such (such-name b) t (such-fact b)))))
         ((tagged? a 'var) b) ((tagged? b 'var) a)
-        ((tagged? a 'own) a) ((tagged? b 'own) a)      ; nobody knows what such a value is made of
+        ((and (promise-type? a) (known-kind? b)) none)
+        ((and (known-kind? a) (promise-type? b)) none)
+        ((or (eq? b 'void) (tagged? a 'own)) a)        ; nobody knows what such a value is made of
+        ((eq? a 'void) b) ((tagged? b 'own) a)
         ((and (tagged? a 'pair) (tagged? b 'pair))
          (pair-type (meet-to (- depth 1) (second a) (second b))
                     (meet-to (- depth 1) (third a) (third b))))
@@ -107,6 +115,12 @@
              (and (tagged? a 'rec 'own) (tagged? b 'rec 'own) (eqv? (second a) (second b))))
          a)
         (else none)))
+;; No value is of two of these kinds, says R7RS.  A promise is of none of them on the systems that
+;; we know; but on one of them it is a pair, and R7RS allows that it is a procedure.
+(define (known-kind? m)
+  (or (tagged? m 'sym 'text 'vec 'rec)
+      (memq m '(int frac float complex true false null char string symbol bytes eof vector))))
+(define (promise-type? m) (and (tagged? m 'own) (eq? (second m) 'Promiseof)))
 (define (pair-type a d) (if (or (none? a) (none? d)) none (list 'pair a d)))
 (define (procedure-type? t) (tagged? t 'fn 'both 'lam 'rule 'param 'escape))
 (define (minus a b)
@@ -160,7 +174,17 @@
          ((holds fails)
           (let ((g (settled f sc)))
             (cond ((not (eq? f g)) (assume g sc)) ((member f (scope-said sc)) sc)
-                  (else (assume-answer f sc))))))))
+                  (else
+                   (let ((sc (if (and (eq? (car f) 'holds) (memq (second f) '(eq? eqv?)))
+                                 (assume (same-type (third f) (fourth f) sc) sc) sc)))
+                     (if (and sc (tells? f sc)) (assume-answer f sc) sc)))))))))
+(define (same-type a b sc)              ; a and b are one value
+  (conj (list 'is a (type-of-object b sc)) (list 'is b (type-of-object a sc))))
+;; A large number can be there twice, and x + 1 - 1 has the same name here as x.  So what eq? said
+;; of something says nothing as soon as that turns out to be a number.
+(define (tells? f sc)                   ; f: (holds test object ...), or fails
+  (not (and (memq (second f) '(eq? memq))
+            (any? (lambda (o) (fits? (type-of-object o sc) number)) (cddr f)))))
 (define (assume-answer f sc)            ; and what it means, as far as that is looked up
   (let ((sc (fold (lambda (f sc)
                     (and sc (not (member (opposite f) (scope-said sc))) (with-said f sc)))
@@ -177,9 +201,10 @@
         (narrow (second o) (lambda (t) (of-length n t)) sc)
         sc)))
 (define (of-length n t)
-  (let* ((ms (members t)) (one? (>= 1 (length (filter (lambda (m) (tagged? m 'pair)) ms)))))
+  (let* ((ms (structure t)) (one? (>= 1 (length (filter (lambda (m) (tagged? m 'pair)) ms)))))
     (join* (map (lambda (m)
-                  (cond ((eq? m 'null) (if (= n 0) m none)) ((tagged? m 'var 'own) m)
+                  (cond ((eq? m 'null) (if (= n 0) m none))
+                        ((or (eq? m 'void) (tagged? m 'var 'own)) m)
                         ((or (= n 0) (not (tagged? m 'pair))) none)
                         (else (pair-type (second m)
                                          (if one? (of-length (- n 1) (third m)) (third m))))))
@@ -231,8 +256,9 @@
 (define (sums-said f)
   (case (car f) ((ge zero) (list (second f))) ((and) (append-map sums-said (cdr f))) (else '())))
 (define (possible? sums) (not (eq? 'no (car (checked-solve sums)))))
-;; Nothing is believed because `solve` says so: its proof is checked.  More than half of the questions
-;; have just been asked, because texts are read again and again.  So the last answers are kept.
+;; Nothing is believed because `solve` says so: its proof is checked.  More than half of the
+;; questions have just been asked, because texts are read again and again.  So the last answers are
+;; kept.
 (define last-answers '())                    ; ((sums . answer) ...)
 (define (checked-solve sums)
   (define (start l n) (if (or (= n 0) (null? l)) '() (cons (car l) (start (cdr l) (- n 1)))))
@@ -260,14 +286,14 @@
                 (fold (lambda (part t sc) (and sc (narrow part (lambda (u) (meet u t)) sc))) sc
                       (cdr o) (list (part-type second t) (part-type third t))))))
         ((and (pair? o) (memq (car o) '(car cdr))
-              (every? (lambda (m) (tagged? m 'pair)) (members (type-of (second o) sc))))
+              (every? (lambda (m) (tagged? m 'pair)) (structure (type-of (second o) sc))))
          (narrow (second o)             ; so the whole pair is known better
            (lambda (t)
              (join* (map (lambda (m)
                            (cond ((not (tagged? m 'pair)) none)       ; it is one, so this cannot be
                                  ((eq? (car o) 'car) (pair-type (change (second m)) (third m)))
                                  (else (pair-type (second m) (change (third m))))))
-                         (members t))))
+                         (structure t))))
            (remembered o sc)))
         (else
          (let* ((old (type-of o sc)) (t (bare (change old)))
@@ -301,7 +327,7 @@
       (case (car f)
         ((and) (every? (lambda (g) (prove g sc)) (cdr f)))
         ((is)
-         (or (and (sub (type-of (second f) sc) (third f) sc '() (second f)) #t) (by-cases? f sc)))
+         (or (and (ask (type-of (second f) sc) (third f) sc (second f)) #t) (by-cases? f sc)))
         ((holds fails)
          (let ((g (settled f sc)))
            (if (eq? f g) (opposite-impossible? f sc) (or (member f (scope-said sc)) (prove g sc)))))
@@ -390,7 +416,7 @@
      (let ((t (bare (type-of o sc)))) (if (tagged? t 'such) (sums-in (such-fact-of t o)) '())))
     ((not (size? o)) '())
     (else
-      (let* ((l (second o)) (ms (if (eq? (car o) 'length) (members (type-of l sc)) '(vector)))
+      (let* ((l (second o)) (ms (if (eq? (car o) 'length) (structure (type-of l sc)) '(vector)))
              (size (->sum o)))
         (append (cond ((every? (lambda (m) (eq? m 'null)) ms) (both-ways size))
                       ((every? (lambda (m) (tagged? m 'pair)) ms) (one-more l))

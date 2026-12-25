@@ -18,6 +18,26 @@ refused
 
 accepted
 
+accepted
+
+in small?
+   this was checked before, and other code relies on what it answers; give the new one another name
+refused
+
+accepted
+
+in double
+   this was checked before, and other code relies on what it was; only a procedure with a type line can be defined again
+refused
+
+accepted
+
+in car
+   this was checked before with another type, and other code relies on that
+refused
+
+accepted
+
 in pi
    this is defined twice
 refused

@@ -20,7 +20,8 @@
     (if collected (set! collected (cons c collected)) (raise c))))
 (define work 0)                         ; the questions and expressions so far, for one definition
 (define work-limit 200000)             ; so that there always is an answer
-(define (start-work!) (set! work 0) (set! expanded 0) (set! new-vectors '()))
+(define (start-work!)
+  (set! work 0) (set! expanded 0) (set! new-vectors '()) (set! lines-read '()))
 (define (work!)
   (set! work (+ work 1))
   (if (> work work-limit)
@@ -29,13 +30,13 @@
 (define not-yet '())       ; the numbers of procedures that nobody can call yet: see `run-items`
 (define (state)
   (list active places readings collected asked look-ahead complaints-before not-yet since claims
-        open-cells))
+        open-cells give-up))
 (define (set-state! s)
   (set! active (first s)) (set! places (second s)) (set! readings (third s))
   (set! collected (fourth s)) (set! asked (list-ref s 4))
   (set! look-ahead (list-ref s 5)) (set! complaints-before (list-ref s 6))
   (set! not-yet (list-ref s 7)) (set! since (list-ref s 8)) (set! claims (list-ref s 9))
-  (set! open-cells (list-ref s 10)))
+  (set! open-cells (list-ref s 10)) (set! give-up (list-ref s 11)))
 (define (catch thunk k)                 ; k gets the complaint that ended the thunk, if one did
   (let* ((outer (state))
          (c (call-with-current-continuation
@@ -81,7 +82,7 @@
 ;;; The checker.  For an expression, in a scope, it finds a result: the type of the value; what is
 ;;; known if the value counts as true, and if it is #f; an object that names the value, or #f; and
 ;;; what is known as soon as there is a value at all.  The value of an argument also says which
-;;; expression has just made it.
+;;; expression has just made it, and in which scope: (expression . scope).
 (define-record-type result
   (make-result* type then else object after source) result?
   (type result-type) (then result-then) (else result-else) (object result-object)
@@ -110,9 +111,11 @@
 ;; Nobody else knows the vector that an argument has just made.  So it can be made for what is
 ;; wanted, also if it is an element of a new list.  And the vectors in a constant never change.
 (define (made-as? r t sc)
-  (let ((e (result-source r)))
+  (let ((e (source-of r)))
     (and (or (vector? e) (and (pair? e) (or (holds-vectors? t) (eq? (strip (car e)) 'quote))))
-         (attempt (lambda () (type-it e sc t))))))
+         (let ((there (cdr (result-source r))))
+           (attempt (lambda () (type-it e (both-scopes (scope-names there) sc there) t)))))))
+(define (source-of r) (and (result-source r) (car (result-source r))))
 (define (holds-vectors? t) (part? (lambda (t) (tagged? t 'vec)) t))
 (define (good-by-cases? r t sc)
   (let ((o (result-object r))) (and o (not (sum? o)) (by-cases? (list 'is o t) sc))))
@@ -173,12 +176,12 @@
              r)))
         ((null? e) (wrong e "an empty combination"))
         (else (accept-constant e (strip e) sc want))))
-(define (type-all es sc) (map (lambda (e) (called e (named (type-it e sc #f)))) es))
-(define (called e r)
+(define (type-all es sc) (map (lambda (e) (called e (named (type-it e sc #f)) sc)) es))
+(define (called e r sc)
   (if (procedure? e) r
       (begin (call-it! (result-object r) e)
         (make-result* (result-type r) (result-then r) (result-else r) (result-object r)
-                      (result-after r) e))))
+                      (result-after r) (cons e sc)))))
 (define (accept e r sc want)            ; r, if it is good enough; from here on it is what is wanted
   (if (or (not want) (fits? (result-type r) want)) r
       (let* ((r (named r)) (sc (learn r sc)))
@@ -326,7 +329,8 @@
 (define (each-value r sc)      ; the results that r stands for: several, if it is made with `values`
   (let ((o (result-object r)) (t (type-now r sc)))
     (cond ((tagged? o 'values) (map (lambda (o) (result-named o sc)) (cdr o)))
-          (else (list (still (named r) sc))))))
+          ((one-value? t) (list (still (named r) sc)))
+          (else (wrong (car places) "this does not always give the same number of values")))))
 (define (known-number o) (and (sum? o) (null? (terms-of o)) (constant-of o)))
 (define (constant-result d)
   (let ((o (literal d)) (t (type-of-datum d)))
@@ -360,12 +364,11 @@
     (if (tagged? (result-type f) 'rule)
         ((second (result-type f)) e sc want)
         (let* ((rs (type-all (cdr e) sc)) (r (call-with f rs e sc want)))
-          (if (and (fits? (result-type r) boolean) (identifier? (car e))
+          (if (and (fits? 'false (result-type r)) (identifier? (car e))
                    (not (says-all? (result-type f))) (steady? (car e) sc))
               ;; this will always be its answer
               (let ((said (cons (cddr (lookup (car e) sc)) (map result-object rs))))
-                (make-result (result-type r) (conj (cons 'holds said) (result-then r))
-                  (conj (cons 'fails said) (result-else r)) (result-object r) (result-after r)))
+                (and-known r (cons 'holds said) (cons 'fails said)))
               r)))))
 (define (says-all? f)                   ; does the type tell all that the answer means?
   (and (tagged? f 'fn) (fn-test f) (equal? (second (fn-test f)) (opposite (first (fn-test f))))))
@@ -382,7 +385,7 @@
     ((param) (if (pair? rs) (wrong e "a parameter takes no arguments")) (value (second t)))
     ((escape) (escape-with t rs e sc))
     ((or use)
-     (let ((ms (members t)))
+     (let ((ms (structure t)))
        (cond ((null? ms) never)
              ((null? (cdr ms)) (apply-type (car ms) rs e sc want))
              (else (value (join* (map (lambda (m) (result-type (apply-type m rs e sc want)))
@@ -446,7 +449,7 @@
              (case (tag (type-now r sc))
                ((lam both rule) 'text) ((fn param escape) 'procedure)
                ((vec)
-                (if (and (pair? (result-source r)) (not (pair? (result-object r)))) 'made 'value))
+                (if (and (pair? (source-of r)) (not (pair? (result-object r)))) 'made 'value))
                (else 'value)))
            rs))
     (define (fit kind s)                ; all arguments of one kind
@@ -526,8 +529,11 @@
                             "say it with a type line, or with ann")))
       (if test
           (let ((facts (map (lambda (f) (substitute-in-fact (append s names) f)) test)))
-            (answer (first facts) (second facts)))
+            (and-known (result-of-type out) (first facts) (second facts)))
           (result-of-type out)))))
+(define (and-known r then else)         ; what a yes and a no of r mean, too
+  (make-result (result-type r) (conj then (result-then r)) (conj else (result-else r))
+               (result-object r) (result-after r)))
 
 (define (at-least v t rounds s sc e)    ; the bounds s, and v is at least t
   (small-enough! t e)
@@ -548,7 +554,10 @@
   (if (not (tagged? (bare t) 'such)) (value t)
       (let* ((t (bare t)) (x (such-name t)) (facts (parts-of 'and (such-fact t)))
              (equation (find? (lambda (f)
-                                (and (eq? (car f) 'zero) (memv (coefficient x (second f)) '(1 -1))))
+                                (and (eq? (car f) 'zero) (memv (coefficient x (second f)) '(1 -1))
+                                     (= 1
+                                        (length (filter (lambda (t) (memv x (variables-of (car t))))
+                                                        (terms-of (second f)))))))
                               facts)))
         (if (not equation) (named (value t))
             (let* ((s (second equation)) (k (coefficient x s))

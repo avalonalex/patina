@@ -42,7 +42,7 @@
   (define (type-in b) (and (eq? (car b) 'procedure) (not (text-type? (second b))) (second b)))
   (define (type? b) (and (eq? (car b) 'type) (not (tagged? (third b) 'rec))))    ; code has none
   (if (and (list-ref k 5) (not (type? (third k))) (not (eqv? (first k) ((list-ref k 5)))))
-      (if (and (type-in entry) (type-in (third k))
+      (if (and (type-in entry) (type-in (third k)) (not (memv (cddr (third k)) relied-on-tests))
                (sub (type-in entry) (type-in (third k)) empty-scope '() #f))
           (set-car! k v)
           (error relied-on-message (second k)))))
@@ -105,9 +105,16 @@
                                         (and ((car a) (vector-ref v i) env) (next (+ i 1)))))))
                #f)))
       ((or)
-       (let* ((gs (map go (cdr t))) (wrapped (filter cdr gs)))
-         (if (< 1 (length (filter (lambda (t) (tagged? t 'fn 'both)) (cdr t))))
-             (refuse "one cannot see which of its procedure types a procedure has"))
+       (let* ((ts (filter (lambda (t) (not (eq? t 'void))) (cdr t)))
+              ;; a Void can look like anything: so that comes last
+              (gs (map go (append ts (if (memq 'void (cdr t)) '(void) '()))))
+              (wrapped (filter cdr gs)))
+         (let look ((ts ts))            ; the test must tell what to wrap, and how
+           (if (pair? ts)
+               (begin
+                 (if (any? (lambda (u) (carries? (meet (car ts) u))) (cdr ts))
+                     (refuse "one cannot see which of its procedure types a procedure has"))
+                 (look (cdr ts)))))
          (cons (lambda (v env) (any? (lambda (g) ((car g) v env)) gs))
                (and (pair? wrapped) (lambda (v env who)
                                       (pass (find? (lambda (g) ((car g) v env)) gs) v env who))))))
@@ -120,16 +127,16 @@
                         (lambda (whole) (lambda (v env who) (pass (whole) v env who))))
                  (lambda () (go (unfold t))))))
       ((rec)                   ; that its fields fit its type was seen to when it was made; but with
-       (let ((is? (if (record-test (second t))
-                      (record-value (second t) (strip (record-test (second t))))
-                      ;; parameters there are other types than this
-                      (refuse "this record type has no test"))))
+       (let ((is? (record-value (second t) (strip (record-test (second t))))))
          (if (or (null? (cddr t)) (member unknown (cddr t))) (test is?)
              (once t #f
                (lambda ()
                  (let ((fields (map (lambda (type here x) (field t type here x)) (field-types t)
                                     (second (definition (second t))) (record-readers (second t)))))
-                   (cons (lambda (v env) (and (is? v) (every? (lambda (f) ((car f) v env)) fields)))
+                   (define this (list-ref (definition (second t)) 6))
+                   (cons (lambda (v env)
+                           (let ((env (cons (cons this v) env)))
+                             (and (is? v) (every? (lambda (f) ((car f) v env)) fields))))
                          #f)))))))
       ((such)
        (let ((g (go (such-type t))))
@@ -167,6 +174,7 @@
      (fn-vars f)))
   (define (once t wrap make)            ; the guard of a type that can mention itself
     (let ((old (assoc t open)))
+      (if (> (length open) 60) (refuse "it has too many different parts"))
       (if old (cdr old)
           (let* ((whole #f) (g (cons (lambda (v env) ((car whole) v env))
                                      (and wrap (wrap (lambda () whole))))))
@@ -259,8 +267,7 @@
           (cons 'true (lambda (v) (eq? v #t))) (cons 'false not) (cons 'null null?)
           (cons 'char char?) (cons 'string string?) (cons 'symbol symbol?) (cons 'bytes bytevector?)
           (cons 'eof eof-object?) (cons 'vector vector?) (cons 'port port?)
-          (cons 'error error-object?)
-          (cons 'void (lambda (v) (eq? v (if #f #f)))))))
+          (cons 'error error-object?) (cons 'void (lambda (v) #t)))))      ; it can be anything
 
 ;;; Conditions, at run time.
 (define (true? f env)

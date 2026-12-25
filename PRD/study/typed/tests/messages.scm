@@ -115,9 +115,9 @@
 (says "nothing with this name is known here"
   (: f (-> (i : Integer where (< i n)) Integer)) (define (f i) i))
 (says
-  "a type can mention this only if it has a type line, is never assigned, and is defined with define"
-  (: n Integer) (define n 1) (define (next!) (set! n (+ n 1)))
-  (: f (-> (i : Integer where (< i n)) Integer)) (define (f i) i))
+ "a type can mention this only if it has a type line, is never assigned, and is defined with define"
+ (: n Integer) (define n 1) (define (next!) (set! n (+ n 1)))
+ (: f (-> (i : Integer where (< i n)) Integer)) (define (f i) i))
 (says "a type can only mention variables that are never assigned"
   (define (f) (let ((x 1)) (set! x 2) (ann 1 (i : Integer where (< i x))))) (f))
 (says "in a type, + - * are for whole numbers" (: f (-> (x : Real where (< (+ x 1) 5)) Real))
@@ -162,7 +162,7 @@
   (: make-point (-> Integer Integer)) (define-record-type point (make-point x) point? (x point-x)))
 (says "this is not a field"
   (: make-point (-> Integer point)) (define-record-type point (make-point z) point? (x point-x)))
-(says "this record type is not written as it has to be"
+(says "this form is not written as it has to be"
       (define-record-type point (make-point x) (point?) (x point-x)))
 
 ;;;; Forms.

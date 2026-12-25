@@ -65,8 +65,13 @@
 (define none '(or))
 (define (none? t) (equal? t none))
 (define (no-value? t)                   ; is it in every value of t that there is none?
-  (every? (lambda (m) (and (tagged? m 'pair) (or (no-value? (second m)) (no-value? (third m)))))
-          (members t)))
+  (let none? ((t t) (path '()))         ; path: the names that we are looking into
+    (define (inside t) (none? t path))
+    (if (and (tagged? t 'use) (not (list-type? t)))
+        (or (and (member t path) #t)
+            (and (< (length path) 20) (none? (unfold t) (cons t path))))
+        (every? (lambda (m) (and (tagged? m 'pair) (or (inside (second m)) (inside (third m)))))
+                (if (tagged? t 'or) (cdr t) (members t))))))
 (define real '(or int frac float))
 (define number '(or int frac float complex))
 (define boolean '(or true false))
@@ -77,8 +82,9 @@
     record eof void port error other))
 
 ;;; Definitions: of a named type, name -> (parameters type types-of-the-values-it-takes); of a
-;;; record type, name -> (parameters field-types changes test readers), where changes says of each
-;;; field whether it has a modifier.
+;;; record type, name -> (parameters field-types changes test readers numbers this ways).  changes
+;;; says of each field whether it has a modifier.  The types mention the record itself as `this`.
+;;; If it can be made in several ways, ways has the types of the fields for each.
 (define definitions '())
 (define (define-name! name . definition)
   (set! definitions (cons (cons name definition) definitions)))
@@ -91,9 +97,13 @@
           (else t))))
 (define (first l) (car l))
 
-(define (field-types t)                 ; of a (rec name A ...)
-  (let ((d (definition (second t))))
-    (map (lambda (f) (substitute (map cons (first d) (cddr t)) f)) (second d))))
+(define (field-types t . o)             ; of a (rec name A ...); o: the record, if it has a name
+  (let* ((d (definition (second t))) (s (map cons (first d) (cddr t)))
+         (s (if (pair? o) (cons (cons (list-ref d 6) (car o)) s) s)))
+    (map (lambda (f) (substitute s f)) (second d))))
+(define (ways-to-make t)                ; a list of field types for each
+  (let* ((d (definition (second t))) (s (map cons (first d) (cddr t))))
+    (map (lambda (fs) (map (lambda (f) (substitute s f)) fs)) (list-ref d 7))))
 (define (record-changes name) (third (definition name)))
 (define (record-test name) (fourth (definition name)))   ; what it is called in the program
 ;; the names of the procedures that read the fields
@@ -144,6 +154,9 @@
     ((any) everything)
     (else (list t))))
 
+(define (structure t)                   ; the same, without conditions: what is it made of?
+  (append-map (lambda (m) (if (tagged? m 'such) (structure (such-type m)) (list m))) (members t)))
+
 ;;; Unions.  Only what is plainly inside another member is left out.
 (define (join a b)
   (if (and (several? a) (several? b)) (join* (fold add-values (parts a) (parts b)) join-types)
@@ -152,6 +165,10 @@
 ;; one case.  Where a value of the one is #f and in the other cannot be, a test tells the two apart,
 ;; and both stay.
 (define (several? t) (and (pair? (parts t)) (every? (lambda (m) (tagged? m 'many)) (parts t))))
+(define (one-value? t)                  ; never several?
+  (case (tag t)
+    ((many) #f) ((or) (every? one-value? (cdr t)))
+    ((use) (or (list-type? t) (one-value? (unfold t)))) (else #t)))
 (define (how-many t)                    ; values there are, if that is always the same number; or #f
   (and (several? t) (let ((n (length (cdar (parts t)))))
                       (and (every? (lambda (m) (= n (length (cdr m)))) (parts t)) n))))
@@ -191,9 +208,12 @@
         (else #f))))
 (define (list-type? t) (and (tagged? t 'use) (eq? (second t) 'Listof)))
 (define (elements-of t)                 ; what the elements of a list of this type can be
-  (define (next t) (if (tagged? t 'pair) (join (second t) (elements-of (third t))) none))
-  (if (list-type? t) (third t)
-      (join* (map next (filter (lambda (t) (tagged? t 'pair)) (members t))))))
+  (let elements ((t t) (path '()))      ; path: the names that we have looked into
+    (define (next m)
+      (if (tagged? m 'pair)
+          (join (second m) (elements (third m) (if (tagged? t 'use) (cons t path) path))) none))
+    (cond ((list-type? t) (third t)) ((member t path) none) ((> (length path) 20) 'any)
+          (else (join* (map next (structure t)))))))
 ;; Does found? say yes to a part of the type t?  Into each definition we go once: a type that
 ;; mentions itself with other arguments is another type at each step.
 (define (part? found? t)
@@ -209,7 +229,10 @@
           (else #f)))))
 
 ;;; Facts, and the objects they are about, stand in types; so substitution is for all three.  s is a
-;;; list of (id . type) for type variables and (id . object) for variables.
+;;; list of (id . type) for type variables and (id . object) for variables.  A type can stand inside
+;;; of itself, as in the type of (f (f 1)): so what begins inside is not replaced.
+(define (without ids s)
+  (if (any? (lambda (b) (memv (car b) ids)) s) (filter (lambda (b) (not (memv (car b) ids))) s) s))
 (define (substitute s t)
   (define (go t)
     (if (not (pair? t)) t
@@ -217,11 +240,18 @@
           ((var) (let ((b (assv (second t) s))) (if b (cdr b) t)))
           ((sym text lam) t)
           ((fn)
-           (make-fn (fn-vars t) (map (lambda (p) (list (first p) (go (second p)))) (fn-params t))
-                    (go (fn-rest t)) (go (fn-result t))
-                    (and (fn-test t) (map (lambda (f) (substitute-in-fact s f)) (fn-test t)))))
+           (let next ((ps (fn-params t)) (s (without (fn-vars t) s)) (params '()))
+             (if (pair? ps)
+                 (let ((x (first (car ps))))
+                   (next (cdr ps) (without (list x) s)
+                         (cons (list x (substitute s (second (car ps)))) params)))
+                 (make-fn (fn-vars t) (reverse params) (substitute s (fn-rest t))
+                          (substitute s (fn-result t))
+                          (and (fn-test t)
+                               (map (lambda (f) (substitute-in-fact s f)) (fn-test t)))))))
           ((such)
-           (list 'such (such-name t) (go (such-type t)) (substitute-in-fact s (such-fact t))))
+           (list 'such (such-name t) (go (such-type t))
+                 (substitute-in-fact (without (list (such-name t)) s) (such-fact t))))
           ((or) (join* (map go (cdr t))))
           ((use rec own)
            (if (list-type? t) (list-of (go (third t)))
@@ -381,14 +411,34 @@
       (let mentioned ((f f))
         (case (car f)
           ((is isnt) (not (equal? (third f) (close-in (third f) limit own))))
+          ((holds fails) (younger? (second f) limit))        ; a test that is defined inside
           ((and or) (any? mentioned (cdr f)))
           (else #f)))))
+(define (younger? id limit) (and (integer? id) (> id limit)))
+;; Does the type variable p stand in t only where a larger type for it makes t larger?  path: the
+;; variables for which this is being asked
+(define (only-given? p t path)
+  (define (absent? x) (not (memv p (type-variables x))))
+  (define (inside? t) (only-given? p t path))
+  (case (tag t)
+    ((var) #t) ((or pair many) (every? inside? (cdr t)))
+    ((such) (and (inside? (such-type t)) (absent? (such-fact t))))
+    ((fn) (and (absent? (list (fn-params t) (fn-rest t) (fn-test t))) (inside? (fn-result t))))
+    ((use) (every? (lambda (a q)
+                     (or (absent? a)
+                         (and (inside? a)
+                              (or (memv q path)
+                                  (only-given? q (second (definition (second t)))
+                                               (cons q path))))))
+                   (cddr t) (first (definition (second t)))))
+    (else (absent? t))))
 (define (weaker f limit)                ; the fact without what it says about younger variables
   (case (car f)
     ((and) (conj* (map (lambda (f) (weaker f limit)) (cdr f))))
     ((or) (disj* (map (lambda (f) (weaker f limit)) (cdr f))))
     (else (if (young-fact? f limit '()) yes f))))
 (define (close-in t limit own)          ; own: the variables that the type itself binds
+  (define path '())                     ; the names that we are looking into
   (call-with-current-continuation
    (lambda (give-up)
      ;; where a larger type would be wrong
@@ -413,11 +463,23 @@
                                                (fn-test t))))))
              ((vec own param escape) (map (lambda (a) (fixed a own)) t))
              ((or) (join* (map (lambda (a) (go a own)) (cdr t))))
-             ((use) (if (any? (lambda (a) (and (sum? a) (young-object? a limit own))) (cddr t))
-                        (go (unfold t) own)
-                        (cons 'use (cons (second t)
-                                         (map (lambda (a) (if (sum? a) a (go a own))) (cddr t))))))
-             ((rec) (if (> (second t) limit) (give-up #f))
+             ((use)
+              (let* ((name (second t)) (as (cddr t)) (d (definition name))
+                     (new (map (lambda (a) (if (sum? a) a (go a own))) as)))
+                (cond ((list-type? t) (list-of (car new)))
+                      ((and (not (younger? name limit))
+                            (every? (lambda (p a+b)
+                                      (let ((a (car a+b)))
+                                        (if (sum? a) (not (young-object? a limit own))
+                                            (or (equal? a (cdr a+b))
+                                                (only-given? p (second d) (list p))))))
+                                    (first d) (map cons as new)))
+                       (cons 'use (cons name new)))
+                      ((memv name path) (give-up #f))
+                      (else (let ((outer path))
+                              (set! path (cons name path))
+                              (let ((t (go (unfold t) own))) (set! path outer) t))))))
+             ((rec) (if (younger? (second t) limit) (give-up #f))
               (cons 'rec (cons (second t) (map (lambda (a) (fixed a own)) (cddr t)))))
              (else (cons (car t) (map (lambda (a) (go a own)) (cdr t)))))))
      (go t own))))

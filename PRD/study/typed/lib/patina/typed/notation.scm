@@ -11,6 +11,7 @@
 ;;;   (special . f)            a special form
 ;;;   (syntax . m)             a macro
 ;;;   (broken)                 a variable whose definition has a mistake, which has been reported
+;;;   (beside)                 a variable that begins together with the one whose type line is read
 ;;;   (basic f)                (f) is one of the above; it is only made when somebody asks for it
 (define since '())   ; ((entry . new) ...): of what came later, and has been defined in the meantime
 (define (lookup x sc)
@@ -198,6 +199,7 @@
                           "and is defined with define")))
               (set! mentioned (cons (cdr b) mentioned))
               (cdr b))
+             ((beside) (wrong e "a type line can only mention the variables that come before"))
              (else (wrong e (if b "a type can only mention variables that are never assigned"
                                 (list "nothing with this name is known here;"
                                       "a type can mention the parameters that come before it")))))))

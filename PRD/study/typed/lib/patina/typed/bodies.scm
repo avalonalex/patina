@@ -1,6 +1,6 @@
 ;;; Bodies and programs: definitions, type lines and expressions.  Every form of a body becomes an
 ;;; item:
-;;;   (line x T)                  (: x T)
+;;;   (line x T form)             (: x T), and the form itself, if it stands there
 ;;;   (type head T)               a type, by define-type; without T, one that nobody can look into
 ;;;   (record name maker test fields)
 ;;;   (believed x T)              a name from elsewhere, with the type that it is believed to have
@@ -10,36 +10,84 @@
 ;;;   (value x e)  (values formals e)  another definition
 ;;;   (together ((x e) ...))           several, and none of the e can use one of the x
 ;;;   (expression e)
-;;;   (macro m)                        for define-syntax; the scope knows it by then
+;;;   (macro m name)                   for define-syntax; the scope knows it by then
 ;;; All but the last two kinds are looked at first.  So they can be used further up.
-(define (body forms sc want) (items forms sc (lambda (items sc) (type-items items forms sc want))))
+(define (body forms sc want)
+  (let ((forms (without-hidden forms sc)))
+    (items forms sc (lambda (items sc) (type-items items forms sc want)))))
+;;; What a form is, is decided by the meaning of the word that heads it, and of words that a macro
+;;; looks for in it.  If the body itself defines such a word, R7RS does not say what the form is.
+;;; So that is refused.
 (define (items forms sc k)   ; k gets the items, and the scope with the macros that are defined here
-  (define macros '())                   ; the names of those that are defined here
-  (define words '())                    ; what stood in front of a form, and is no procedure
-  (define (no-word x forms)
-    (if (memq x words)
-        (wrong forms (list x "is a word of the language in this body, and defined in it"))))
-  (let next ((forms forms) (sc sc) (out '()))
-    (if (null? forms)
+  (define macros '())                   ; ((name . macro) ...): those that are defined here
+  (define words '())                    ; what has decided how a form is read
+  (define choices '())                  ; ((macro literal name . same?) ...), see `expand`
+  (define starts '())  ; for each (typed (export ...) ...) around a form, how many items came before
+  ;; Which of the names xs does x stand for, if this body defines them?  A name from the template of
+  ;; a macro that is defined here can be one of them.
+  (define (one-of xs x)
+    (cond ((memq x xs) x)
+          ((and (alias? x) (mine? (alias-macro x))) (one-of xs (alias-name x)))
+          (else #f)))
+  (define (mine? m) (any? (lambda (b) (eq? m (cdr b))) macros))
+  (define (no-words xs place)           ; the names xs are defined here
+    (for-each (lambda (w)
+                (let ((x (one-of xs w)))
+                  (if x (wrong (place x)
+                          (list x "is a word of the language in this body, and defined in it")))))
+              words)
+    (for-each (lambda (c)
+                (let* ((p (and (mine? (first c)) (one-of xs (second c)))) (x (one-of xs (third c)))
+                       (same? (if (or p x) (eq? p x) (cdddr c))))
+                  (if (not (eq? same? (cdddr c)))
+                      (wrong (place (or x p))
+                             (list (or x p)
+                               "decides in this body what a macro does, and is defined in it")))))
+              choices))
+  (define (all-shown n shown out)       ; does a macro define more there than is exported?
+    (if (> n 0)
         (begin
           (for-each (lambda (x)
-                      (if (memq x macros) (wrong x "this is defined twice"))
-                      (no-word x (list 'define x)))
-                    (append-map defined-names out))
-          (k (reverse out) sc))
+                      (if (not (or (alias? x) (memq x shown)))
+                          (wrong x "a macro defines this here, and it is not exported")))
+                    (append (if (eq? (caar out) 'macro) (list (third (car out))) '())
+                            (defined-names (car out))))
+          (all-shown (- n 1) shown (cdr out)))))
+  (define (once x more)
+    (if (or (assq x macros) (memq x more)) (wrong x "this is defined twice")))
+  (define (names-of i)                  ; a program can also use the name of a record type
+    (append (if (eq? (car i) 'record) (list (second i)) '()) (defined-names i)))
+  (define (finish items)
+    (let ((xs (append-map names-of items)))
+      (for-each (lambda (x) (once x '())) xs)
+      (no-words xs (lambda (x) (list 'define x)))
+      (let ((later (fold (lambda (x sc) (with-name x '(later . #f) sc)) sc xs)))
+        (map (lambda (i) (if (eq? (car i) 'value) (value-item (second i) (third i) later) i))
+             items))))
+  (let next ((forms forms) (sc sc) (out '()))
+    (if (null? forms) (k (finish (reverse out)) sc)
         (let* ((f (car forms)) (b (and (pair? f) (identifier? (car f)) (lookup (car f) sc)))
                (form (and b (eq? (car b) 'special) (cdr b))))
           (define (item i) (next (cdr forms) sc (cons i out)))
           (if form (well-formed! f form))
           (if (and b (memq (car b) '(special syntax))) (set! words (cons (car f) words)))
-          (cond ((and b (eq? (car b) 'syntax))
-                 (next (cons (expand f (cdr b) sc) (cdr forms)) sc out))
+          (cond ((and (pair? f) (eq? (car f) region))
+                 (if (not (cdr f)) (set! starts (cons (length out) starts))
+                     (begin (all-shown (- (length out) (car starts)) (cdr f) out)
+                       (set! starts (cdr starts))))
+                 (next (cdr forms) sc out))
+                ((and b (eq? (car b) 'syntax))
+                 (let ((new (expand f (cdr b) sc)))
+                   (set! choices (append (map (lambda (c) (cons (cdr b) c)) compared) choices))
+                   (next (cons new (cdr forms)) sc out)))
                 ((not form) (item (list 'expression f)))
                 ((eq? form type-begin) (next (append (cdr f) (cdr forms)) sc out))
-                ((eq? form type-form) (next (append (without-exports (cdr f)) (cdr forms)) sc out))
+                ((eq? form type-form)
+                 (if (shown-names (cdr f)) (wrong f "a macro cannot write an (export ...)"))
+                 (next (append (without-exports (cdr f)) (cdr forms)) sc out))
                 ((eq? form type-cond-expand)
                  (next (append (chosen-clause f) (cdr forms)) sc out))
-                ((eq? form type-line-form) (item (list 'line (second f) (third f))))
+                ((eq? form type-line-form) (item (list 'line (second f) (third f) f)))
                 ((eq? form type-type) (item (cons 'type (cdr f))))
                 ((or (eq? form type-belief) (eq? form type-lemma))
                  (if (and (pair? (cdddr f)) (not (word? (fourth f) 'by)))
@@ -50,36 +98,74 @@
                 ((eq? form type-values) (item (list 'values (second f) (third f))))
                 ((eq? form type-syntax)
                  (let ((x (second f)) (m (make-macro (third f) sc)))
-                   (no-word x f)
-                   (if (memq x (append macros (append-map defined-names out)))
-                       (wrong x "this is defined twice"))
-                   (set! macros (cons x macros))
+                   (no-words (list x) (lambda (x) f))
+                   (once x (append-map names-of out))
+                   (set! macros (cons (cons x m) macros))
                    (next (cdr forms) (with-name x (cons 'syntax m) sc)
-                         (cons (list 'macro m) (without-macro x out sc)))))
+                         (cons (list 'macro m x) (without-macro x out sc)))))
                 ((eq? form type-define)
                  (item (if (pair? (second f))
                            (list 'procedure (car (second f)) (cons (cdr (second f)) (cddr f)))
-                           (value-item (second f) (third f) sc))))
+                           (list 'value (second f) (third f)))))
                 (else (item (list 'expression f))))))))
 (define originals '())                   ; ((copy . form) ...): of forms where a name got an alias
 (define (original e) (let ((b (assq e originals))) (if b (original (cdr b)) e)))
 ;; What stands before the definition of the macro x does not know it.  There the name gets an alias:
 ;; so it still can be a variable or a symbol, but not this macro.
 (define (without-macro x items sc)
-  (define late (make-alias x (make-macro-record '() '() #f (with-name x '(late) sc)) '()))
   (define (from-template? e)
     (and (alias? e) (not (eq? e x)) (or (eq? (alias-name e) x) (from-template? (alias-name e)))))
-  (define (renamed e)
-    (cond ((eq? e x) late)
-          ((pair? e) (let ((a (renamed (car e))) (d (renamed (cdr e))))
+  (if (somewhere? from-template? items sc)
+      (wrong x "this macro is used before its definition, through another one"))
+  (renamed (list (cons x (new-name x (with-name x '(late) sc)))) items))
+(define (new-name x sc) (make-alias x (make-macro-record '() '() #f sc) '()))
+(define (renamed names e)               ; names: ((name . new) ...)
+  (let go ((e e))
+    (cond ((identifier? e) (let ((b (assq e names))) (if b (cdr b) e)))
+          ((pair? e) (let ((a (go (car e))) (d (go (cdr e))))
                        (if (and (eq? a (car e)) (eq? d (cdr e))) e
                            (let ((new (cons a d))) (set! originals (cons (cons new e) originals))
                              new))))
-          ((vector? e) (list->vector (renamed (vector->list e))))
-          (else e)))
-  (if (somewhere? from-template? items sc)
-      (wrong x "this macro is used before its definition, through another one"))
-  (renamed items))
+          ((vector? e) (list->vector (go (vector->list e))))
+          (else e))))
+;; (typed (export f ...) form ...) shows only f ... to the code around it.  What else it defines has
+;; a name of its own.  Two marks, (region . #f) and (region f ...), stand around these forms.
+(define region "region")
+(define (without-hidden forms sc)
+  (define (typed? f) (and (pair? f) (is-form? (car f) type-form sc) (shown-names (cdr f)) #t))
+  (if (not (any? typed? forms)) forms
+      (append-map
+        (lambda (f)
+          (if (not (typed? f)) (list f)
+              (let* ((shown (shown-names (cdr f))) (inside (without-exports (cdr f)))
+                     (hidden (filter (lambda (x) (not (memq x shown))) (names-written inside sc))))
+                (append (list (cons region #f))
+                        (without-hidden (renamed (map (lambda (x) (cons x (new-name x sc))) hidden)
+                                                 inside)
+                                        sc)
+                        (list (cons region shown))))))
+        forms)))
+(define (shown-names forms)             ; #f if there is no (export ...)
+  (cond ((not (and (pair? forms) (pair? (car forms)))) #f)
+        ((eq? (strip (caar forms)) 'export) (cdar forms))
+        ((eq? (strip (caar forms)) 'use) (shown-names (cdr forms))) (else #f)))
+(define (names-written forms sc)        ; of values and macros that these forms define
+  (append-map
+   (lambda (f)
+     (define (is? form) (is-form? (car f) form sc))
+     (cond ((not (and (pair? f) (pair? (cdr f)))) '())
+           ((is? type-begin) (names-written (cdr f) sc))
+           ((is? type-form) (or (shown-names (cdr f)) (names-written (without-exports (cdr f)) sc)))
+           ((is? type-define) (list (if (pair? (second f)) (car (second f)) (second f))))
+           ((or (is? type-syntax) (is? type-belief) (is? type-lemma)) (list (second f)))
+           ((is? type-values) (flatten (second f)))
+           ((is? type-record)
+            (well-formed! f type-record)
+            (cons (car (third f))
+                  (cons (fourth f) (append-map (lambda (d) (if (pair? d) (cdr d) '()))
+                                               (cddr (cddr f))))))
+           (else '())))
+   forms))
 (define (without-exports forms)          ; and without (use ...), because in a file that is known
   (if (and (pair? forms) (pair? (car forms)) (memq (strip (caar forms)) '(export use)))
       (without-exports (cdr forms))
@@ -93,9 +179,9 @@
 (define (type-line-items forms)
   (append-map (lambda (f)
                 (if (and (pair? f) (word? (car f) ':))
-                    (list (list 'line (second f) (third f))) '()))
+                    (list (list 'line (second f) (third f) f)) '()))
               forms))
-(define (type-line-form e sc want) (value 'void))
+(define (type-line-form e sc want) (wrong e "a type line stands at the start of a body"))
 (define (type-type e sc want) (type-definition e sc want))
 (define (type-belief e sc want) (type-definition e sc want))
 (define (type-lemma e sc want) (type-definition e sc want))
@@ -114,17 +200,14 @@
   ;; the lines are those of parameters
   (if (every? (lambda (i) (memq (car i) '(expression line))) items)
       (begin
-        (for-each (lambda (l) (if (not (variable? (first l) sc)) (wrong (first l) no-definition)))
+        (for-each (lambda (l) (if (not (line-read? (third l))) (wrong (first l) no-definition)))
                   (kind-of-items 'line items))
         (sequence (map first (kind-of-items 'expression items)) sc want))
       (declare items forms sc
                (lambda (sc ps)
-                 (run-items items forms ps sc want #f
-                            (lambda (sc r) r))))))
+                 (run-items items forms ps sc want #f (lambda (sc r before) r))))))
 
 (define no-definition "this has a type line and no definition")
-(define (variable? x sc)
-  (let ((b (lookup x sc))) (and b (memq (car b) '(variable result assigned)) #t)))
 
 ;;; First everything whose value does not have to be computed.  A type can mention the tests, the
 ;;; constants and the records that are defined beside it, and their type lines mention types.  So
@@ -180,8 +263,8 @@
                     (wrong (first l) "this has two type lines")))
               lines)
     (for-each (lambda (l)
-                (if (not (or (memq (first l) defined) (variable? (first l) sc)))
-                    (wrong (first l) no-definition)))
+                (cond ((memq (first l) defined) (if (pair? (cddr l)) (note-line! (third l))))
+                      ((not (line-read? (third l))) (wrong (first l) no-definition))))
               lines))
   (let ((all (append (append-map defined-types items) defined)))
     (for-each (lambda (x) (if (memq x (cdr (memq x all))) (wrong x "this is defined twice"))) all))
@@ -294,6 +377,7 @@
 ;;; Then from top to bottom.  A procedure with a type line is checked when it can be called for the
 ;;; first time, with what is known there: ps are those that have not been checked.  try calls a
 ;;; thunk; at the top of a program it catches the complaints, and then gives its last argument.
+;;; finish gets what is known at the end, the result, and what was known before the last expression.
 (define (run-items items forms ps sc want try-one finish)      ; try-one: #f if this is a body
   (define (try x thunk otherwise) (if try-one (try-one x thunk otherwise) (thunk)))
   (define (numbers i)                   ; of the procedures that the item i defines
@@ -324,7 +408,7 @@
                         (map procedure-number (filter procedure-type ps)) not-yet))
   (let next ((items items) (ps ps) (sc sc) (known yes))
     (see! sc)
-    (cond ((null? items) (check-now ps sc) (finish sc (also (value 'void) known)))
+    (cond ((null? items) (check-now ps sc) (finish sc (also (value 'void) known) sc))
           ((waits? (car items))
            (for-each now! (numbers (car items))) (next (cdr items) ps sc known))
           (else
@@ -348,7 +432,7 @@
                           (true-by-now known))))))
              (define (stops e sc)       ; this does not return
                (try #f (lambda () (wrong e "what comes after this is never reached")) #f)
-               (finish sc never))
+               (finish sc never sc))
              (define (broken xs) (go-on xs (map (lambda (x) '(broken)) xs) sc known))
              (check-now needed sc)
              (case (car i)
@@ -356,13 +440,13 @@
                 (let* ((r (try #f (lambda () (type-it (second i) sc (and last? want)))
                                (value 'any)))
                        (after (learn r sc)))
-                  (cond (last? (finish (or after sc) (also r known)))
+                  (cond (last? (finish (or after sc) (also r known) sc))
                         (after (next (cdr items) ps after (conj known (result-after r))))
                         (else (stops (second i) sc)))))
                ((together)
                 (let* ((bs (second i))
                        (rs (map (lambda (b)
-                                  (called (car b) (type-as (second b) sc (line-of (car b) sc))))
+                                  (called (car b) (type-as (second b) sc (line-of (car b) sc)) sc))
                                 bs))
                        (inside (learn* rs sc)))
                   (if inside (names (map car bs) rs inside (afters rs)) (stops (car bs) sc))))
@@ -506,21 +590,22 @@
 ;;; the maker says what the fields hold.  It may have several arrows, one for each way to make such
 ;;; a record, and conditions on the fields.  They are known of every record, as long as the fields
 ;;; cannot change.
-(define (maker-of r) (if (pair? (second r)) (second r) (list (second r))))
+(define (maker-of r) (second r))
 (define (fields-of r) (map (lambda (f) (if (pair? f) f (list f))) (fourth r)))
 (define (changes? field) (= 3 (length field)))
 (define (reader-of field) (and (pair? (cdr field)) (strip (second field))))
 (define (field? f) (or (identifier? f) (and (list? f) (<= 1 (length f) 3) (every? identifier? f))))
 (define (record-of r sc) (second (third (lookup (first r) sc))))        ; its number
 (define (name-record r lines sc)        ; the type takes the type variables of the maker
-  (if (not (and (every? field? (fourth r)) (or (not (third r)) (identifier? (third r)))))
+  (if (not (every? field? (fourth r)))
       (wrong (first r) "this record type is not written as it has to be"))
   (let* ((line (assq (car (maker-of r)) lines)) (name (fresh (first r)))
          (vars (if (and line (pair? (second line)) (word? (car (second line)) 'All))
                    (second (second line)) '())))
     (define-name! name '() (map (lambda (f) 'any) (fields-of r)) (map changes? (fields-of r))
       (third r) (map reader-of (fields-of r))
-      (map (lambda (f) (fresh (if (pair? (cdr f)) (second f) (first f)))) (fields-of r)))
+      (map (lambda (f) (fresh (if (pair? (cdr f)) (second f) (first f)))) (fields-of r))
+      (fresh 'this) '())
     (with-name (first r) (list 'type (map (lambda (v) 'type) vars) (list 'rec name)) sc)))
 (define (name-readers r sc)            ; so that a type can mention them before their record is read
   (let* ((name (record-of r sc)) (fields (fields-of r))
@@ -547,24 +632,25 @@
                      (make-fn '() '() #f (list 'rec name) #f)))
            (arrows (if (tagged? made 'both) (cdr made) (list made))) (ids (fn-vars (car arrows)))
            (self (cons 'rec (cons name (map (lambda (v) (list 'var v)) ids)))))
+      (define (as-fields arrow t)       ; its parameters are what the fields of the record hold
+        (substitute (map (lambda (p i) (cons (first p) (object i me))) (fn-params arrow) places) t))
       (define (known arrow)             ; of the fields, if the record was made in this way
-        (let ((names (map (lambda (p i) (cons (first p) (object i me))) (fn-params arrow) places)))
-          (conj* (append-map (lambda (p i)
-                               (if (changes? (list-ref fields i)) '()
-                                   (list (list 'is (object i me) (substitute names (second p))))))
-                             (fn-params arrow) places))))
-      (define (type-of-field i)
-        (define change? (changes? (list-ref fields i)))
-        (let ((ts (append-map (lambda (arrow)
-                                (append-map
-                                  (lambda (p j)
-                                    (cond ((not (= i j)) '())
-                                          (change? (list (about-itself p (fn-params arrow))))
-                                          (else (list (plain (second p))))))
-                                  (fn-params arrow) places))
-                              arrows)))
-          (if (null? ts) 'any (join* ts))))
-      (define types (map type-of-field numbers))
+        (conj* (append-map (lambda (p i)
+                             (if (changes? (list-ref fields i)) '()
+                                 (list (list 'is (object i me) (as-fields arrow (second p))))))
+                           (fn-params arrow) places)))
+      (define (type-of-field i arrow)
+        (join* (append-map
+                 (lambda (p j)
+                   (cond ((not (= i j)) '())
+                         ((changes? (list-ref fields i))
+                          (list (as-fields arrow (about-itself p (fn-params arrow)))))
+                         (else (list (as-fields arrow (plain (second p)))))))
+                 (fn-params arrow) places)))
+      (define types
+        (map (lambda (i) (if (memv i places) (join* (map (lambda (a) (type-of-field i a)) arrows))
+                             'any))
+             numbers))
       (define some (cons 'rec (cons name (map (lambda (v) unknown) ids))))
       (define always
         (if (or (pair? (cdr arrows))
@@ -577,12 +663,14 @@
                   (if (not (= (length (fn-params a)) (length places)))
                       (wrong (car maker) "one type for each field")))
                 arrows)
-      (define-name! name ids types (map changes? fields) test (map reader-of fields) readers)
+      (define-name! name ids types (map changes? fields) test (map reader-of fields) readers me
+        (if (null? (cdr arrows)) '()
+            (map (lambda (a) (map (lambda (i) (type-of-field i a)) places)) arrows)))
       (fold
         (lambda (f t i sc)
           (let ((get (make-fn ids (list (list me self)) #f t #f)) (fixed? (not (changes? f))))
             (define (read e sc want)
-              (read-field some i (and fixed? (lambda (o) (object i o))) me always e sc want))
+              (read-field some i (and fixed? (lambda (o) (object i o))) me ids always e sc want))
             (let ((sc (if (null? (cdr f)) sc (add (second f) (make-rule read get (and fixed? i))
                                                   (list-ref readers i) sc))))
               (if fixed? sc (add (third f) (make-fn ids (list (list me self) (list (fresh 'new) t))
@@ -595,10 +683,9 @@
                    places)
               e sc want))
           (add (car maker) (make-rule make made #f) (fresh (car maker))
-               (if test (add test (make-fn '() (list (list x 'any)) #f boolean
-                                           (list (list 'is x some) (list 'isnt x some)))
-                             (fresh test) sc)
-                   sc)))
+               (add test (make-fn '() (list (list x 'any)) #f boolean
+                                  (list (list 'is x some) (list 'isnt x some)))
+                    (fresh test) sc)))
         fields types numbers))))
 ;; The type of a field that can change.  Every value of it keeps the conditions that are about this
 ;; value alone; what a condition says about it and other fields need not stay true.
@@ -622,13 +709,28 @@
                                         (conj (list 'is o t)
                                               (if (fits? t 'int) (same o (result-object a)) yes)))))
                                 objects rs))))))
+;; what f says if nobody knows what these type variables are
+(define (without-variables ids f)
+  (define (without t) (substitute (map (lambda (id) (cons id unknown)) ids) t))
+  (case (car f)
+    ((and) (conj* (map (lambda (f) (without-variables ids f)) (cdr f))))
+    ((or) (disj* (map (lambda (f) (without-variables ids f)) (cdr f))))
+    ((is) (list 'is (second f) (seen (without (third f)) #t)))
+    ((isnt) (if (memv 0 (type-variables (without (third f)))) yes f))
+    (else f)))
 ;; the i-th field, of `some` record of this type; what is in it depends on what is known of the
 ;; record
-(define (read-field some i object me always e sc want)
+(define (read-field some i object me ids always e sc want)
   (let* ((rs (type-all (cdr e) sc))
          (r (call-with (value (make-fn '() (list (list me some)) #f 'any #f)) rs e sc want)))
     (if (never? r) r
-        (let* ((it (result-object (car rs))) (t (field-type i (type-now (car rs) (learn* rs sc))))
+        (let* ((it (result-object (car rs))) (what (type-now (car rs) (learn* rs sc)))
+               (t (field-type i what it))
+               (ms (filter (lambda (m) (tagged? m 'rec)) (structure what)))
+               ;; what the type variables are for this record; or #f, if that is not known
+               (as (and (= 1 (length ms)) (not (member unknown (car ms))) (cddr (car ms))))
+               (always (if as (substitute-in-fact (map cons ids as) always)
+                           (without-variables ids always)))
                (r (also (if (none? t) r (value t #f (result-after r)))
                         (substitute-in-fact (list (cons me it)) always))))
           (if (not object) r
