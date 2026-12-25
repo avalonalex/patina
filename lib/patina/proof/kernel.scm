@@ -1137,9 +1137,7 @@
 
 (define (standard-numbers? env)
   (let ((d (environment-ref env 'Nat)) (nat (mk-const 'Nat '())))
-    (define (is? name type)
-      (let ((d (environment-ref env name)))
-        (and d (null? (declaration-params d)) (def-eq? env (declaration-type d) type))))
+    (define (is? name type) (def-eq? env (declaration-type (environment-ref env name)) type))
     (and d (inductive-info? (declaration-data d))
          (equal? (inductive-constructors (declaration-data d)) '(Nat.zero Nat.succ))
          (is? 'Nat (mk-sort (level-succ level-zero)))

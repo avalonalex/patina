@@ -107,7 +107,7 @@
 (def (swapped (p : (Prod Nat (List Nat)))) (Prod (List Nat) Nat) (Prod.mk (second-of p) (proj Prod 0 p)))
 (test-equal "a field" '((7 8) 5) (cdr (run 'swapped '(Prod.mk 5 (7 8)))))
 (for-each (lambda (d) (run-core env d))
-          '((opaque many () (-> Nat Nat) (fun ((n Nat)) (Nat.add n (lit 1000000)))) (def more () Nat (many (lit 5)))))
+          '((opaque many () (-> Nat Nat) (fun ((n Nat)) (Nat.add (lit 1000000) n))) (def more () Nat (many (lit 5)))))
 (test-equal "a number and an opaque constant" 1000005 (run 'more))
 
 ;; Names that mean something in the code.

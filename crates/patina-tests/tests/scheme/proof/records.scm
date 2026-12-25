@@ -43,7 +43,8 @@
       (axiom g () fun1) (axiom hh () (both P P)) (axiom t0 () (tagged 0)) (axiom t1 () (tagged 1))
       (axiom dd () (duo Nat unit)) (axiom ee () (duo Nat unit)) (axiom uu () (duo unit (tagged 3))) (axiom ww () (duo unit (tagged 3)))
       (def two () Nat 2) (def there () point (point.at 3 4)) (def Pair () (-> Type Type) (fun ((A Type)) (duo A A)))
-      (axiom pr () (Pair Nat)))))
+      (axiom pr () (Pair Nat)) (axiom w () (-> point Nat)) (axiom tuwetali () point)
+      (inductive evid () 1 (-> Prop Type) (evid.mk (forall ((p Prop)) (-> p (evid p))))) (axiom e1 () (evid P)) (axiom e2 () (evid P)))))
 
 (define (type-of x) (outcome (term->core (infer env (core->term x)))))
 (define (value x) (outcome (term->core (whnf env (core->term x)))))
@@ -108,6 +109,8 @@
   (map equal-both-ways?
        '((proj point 0 p) (proj point 0 p) (proj point 0 p) ((proj fun1 0 g) 1) ((proj fun1 0 g) 1) (proj both 0 hh))
        '((proj point 0 p) (proj point 1 p) (proj point 0 q) ((proj fun1 0 g) 2) ((proj fun1 0 g) (lit 1)) k)))
+;; This name was chosen for its hash: with it, fields 0 and 1 have the same one.
+(test-equal "two fields with the same hash" #f (equal-both-ways? '(proj point 0 tuwetali) '(proj point 1 tuwetali)))
 (test-equal "which field must be a number, and the type a name"
   '("(kernel) not a natural number" "(kernel) a name must be a symbol")
   (list (outcome (mk-proj 'point -1 (core->term 'p))) (outcome (mk-proj "point" 0 (core->term 'p)))))
@@ -136,6 +139,10 @@
 (test-equal "no recursor on what contains itself runs without a constructor"
   '((@ self.rec 1) (fun ((x self)) Nat) (fun ((x Nat) (y self) (ih Nat)) ih) s)
   (value '((@ self.rec 1) (fun ((x self)) Nat) (fun ((x Nat) (y self) (ih Nat)) ih) s)))
+;; With an argument the recursor takes it apart, whatever it is.
+(define (waiting body) `((@ point.rec 1) (fun ((x point)) Nat) (fun ((a Nat) (b Nat)) ,body)))
+(test-equal "a recursor that waits for its last argument" '(#t #f #f)
+  (map equal-both-ways? (map waiting '((w (point.at a b)) (w (point.at b a)) a)) `(w w ,(waiting 'b))))
 ;; Nobody should ask this, but who does gets no yes: the types differ, and only they.
 (test-equal "things of two types are not equal" '(#f #f #f #f #f #f #f #f)
   (map equal-both-ways? '((point.at 1 2) (point.at 1 2) (point.at 1 2) u unit.mk t0 fu ((@ Eq.rec 1 1) Nat 0 (fun ((x Nat) (e ((@ Eq 1) Nat 0 x))) Nat) 5 0))
@@ -143,8 +150,8 @@
 
 ;;;; Types with one element
 
-(test-equal "two values of a type with one element" '(#t #t #t #t #f #f)
-  (map equal-both-ways? '(u fu uu u dd p) '(v gu ww unit.mk ee q)))
+(test-equal "two values of a type with one element" '(#t #t #t #t #t #f #f)
+  (map equal-both-ways? '(u fu uu u e1 dd p) '(v gu ww unit.mk e2 ee q)))
 (test-equal "whether a type has more than one is seen in all its fields" #f
   (let ((env (environment nat '(inductive unit () 0 Type (unit.mk unit)) '(inductive late () 0 Type (late.mk (-> unit unit Nat late)))
                           '(axiom a () late) '(axiom b () late))))
@@ -173,10 +180,16 @@
   (map features-of (list pt one coin some loop ix none late early)))
 (test-equal "a type may claim less" '(() (projections) (large-elimination) (large-elimination K) () (impredicative))
   (map claim '(() (projections) (large-elimination) (large-elimination K) () (impredicative)) (list pt pt pt one none one)))
-(test-equal "but no more" (vector->list (make-vector 14 no-feature))
+(test-equal "but no more" (vector->list (make-vector 16 no-feature))
   (map claim '((K) (impredicative) (large-elimination) (K) (projections) (impredicative projections) (impredicative large-elimination)
-               (eta projections) (large-elimination) (projections) (eta) (large-elimination) (beauty) (large-elimination impredicative))
-       (list pt pt coin coin coin some some loop loop ix pt one pt one)))
+               (eta projections) (large-elimination) (projections) (eta) (large-elimination) (beauty) (large-elimination impredicative)
+               (large-elimination impredicative) (large-elimination K impredicative))
+       (list pt pt coin coin coin some some loop loop ix pt one pt one none one)))
+(test-equal "what else is noted: is the type in its own fields, and how many are there for eta" '((#t #f) (#f 2) (#f 0) (#t #f))
+  (map (lambda (name)
+         (let ((i (declaration-data (environment-ref env name))))
+           (list (inductive-recursive? i) (recursor-eta (declaration-data (environment-ref env (inductive-recursor i)))))))
+       '(Nat point unit chain)))
 (test-equal "a field that is too large must be claimed" (list too-large too-large) (map claim '(() ()) (list some late)))
 (define-syntax with-claims
   (syntax-rules ()
@@ -232,13 +245,23 @@
         (let ((env (environment nat holder '(inductive T () 0 (Type 1) (T.end T) (T.mk (-> (proj holder 0 (holder.mk T)) T))))))
           (inductive-features (declaration-data (environment-ref env 'T))))))
 
+;; A type that is a field itself.  Whatever has this type is not a holder, though `holder` stands in the type.
+(let ((env (environment nat holder '(axiom H () holder) '(axiom y () (proj holder 0 H)))))
+  (test-equal "a value whose type is a field" no-field (outcome (infer env (core->term '(proj holder 0 y)))))
+  (test-equal "and a type with such a value in it" '(accepted (large-elimination eta projections))
+    (let ((answer (declare! env '(inductive T () 0 (Type 1) (T.mk (-> (proj holder 0 H) T))))))
+      (list answer (inductive-features (declaration-data (environment-ref env 'T)))))))
+
 ;;;; Constants that never unfold
 
 (define hidden (environment nat '(opaque seven () Nat 7) '(def eight () Nat (lit 8))))
 (test-equal "nobody sees the value of an opaque constant" '(seven (lit 8) #f #t)
   (append (map (lambda (x) (term->core (whnf hidden (core->term x)))) '(seven eight))
           (map (lambda (x) (def-eq? hidden (core->term 'seven) (core->term x))) '(7 seven))))
-(test-equal "but the kernel has checked it" mismatch (declare! hidden '(opaque wrong () Nat Nat)))
+(test-equal "but the kernel has checked it, and all the rest"
+  (list mismatch "(kernel) already declared" "(kernel) not a type" "(kernel) universe parameter given twice" "(kernel) undeclared universe parameter")
+  (map (lambda (d) (declare! hidden d))
+       '((opaque wrong () Nat Nat) (opaque seven () Nat 7) (opaque wrong () 7 7) (opaque wrong (u u) Nat 7) (opaque wrong () Nat (let ((x (Sort (succ u)) (Sort u))) 7)))))
 
 ;;;; What a theorem rests on
 
