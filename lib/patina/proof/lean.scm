@@ -390,7 +390,9 @@
     (let ((message (error-object-message e)))
       (cond ((not (begins? message "(kernel) ")) (raise e))
             ((begins? message "(kernel) gave up") (decline message subject))
-            (else (apply reject message subject (error-object-irritants e))))))
+            (else
+             (let ((about (error-object-irritants e)))
+               (apply reject message (if (memq subject about) about (cons subject about))))))))
 
   (let ((first (read-line-of port)))
     (if (not (pair? first)) (reject "an empty file"))
@@ -418,7 +420,7 @@
 (define (say verdict why)
   (display (if (eq? verdict 'reject) "Rejected: " "Declined: "))
   (display (car why))
-  (for-each (lambda (x) (display " ") (show-datum (if (term? x) "..." x) #f)) (cdr why))
+  (for-each (lambda (x) (if (not (term? x)) (begin (display " ") (show-datum x #f)))) (cdr why))
   (newline)
   verdict)
 

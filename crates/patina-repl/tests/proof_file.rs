@@ -1,10 +1,13 @@
 //! The second check of `(patina proof)` (#1225), which needs two processes: a
 //! theorem forged in the memory of the first passes there, since a program can
 //! reach into every library it has loaded, and the second refuses it.
+//!
+//! And theorems that Lean itself proved (#1232), with the four numbers that the
+//! shell gets for an answer.
 
 mod common;
 
-use common::run_patina_env;
+use common::{patina_command, repo_root, run_patina_env};
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
@@ -124,4 +127,99 @@ fn without_isolated_libraries_the_working_directory_can_bring_its_own_checker() 
         (stdout.as_str(), ok),
         ("refused: (kernel) unknown constant t\n", false)
     );
+}
+
+/// What Lean 4.38.0-rc2 printed for `Nat.add_comm` and for `funext`, with all that
+/// they need. `scripts/proof/export.lean` made it; the terms are those of Lean's
+/// own library, which is under the Apache License 2.0.
+const ADD_COMM: &str = include_str!("fixtures/lean/Nat.add_comm.ndjson");
+const FUNEXT: &str = include_str!("fixtures/lean/funext.ndjson");
+
+/// The end of `scripts/proof/check_lean.scm` for a file of this text, and what it prints.
+fn check_lean(text: &str, options: &[&str], names: &[&str]) -> (i32, String) {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("theorem.ndjson"), text).unwrap();
+    let script = repo_root().join("scripts/proof/check_lean.scm");
+    let arguments = [
+        &["--isolated-libraries"],
+        options,
+        &[script.to_str().unwrap(), "theorem.ndjson"],
+        names,
+    ]
+    .concat();
+    let output = patina_command(dir.path(), &arguments, &[])
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    (output.status.code().unwrap(), said)
+}
+
+#[test]
+fn theorems_that_lean_proved_are_accepted() {
+    for backend in [&[][..], &["--tree-walker"]] {
+        assert_eq!(
+            check_lean(ADD_COMM, backend, &["Nat.add_comm"]).0,
+            0,
+            "{backend:?}"
+        );
+        let (code, said) = check_lean(FUNEXT, backend, &["funext"]);
+        assert_eq!(code, 0, "{said}");
+        assert!(
+            said.contains("It depends on axioms:\n    Quot.sound "),
+            "{said}"
+        );
+    }
+    let (_, said) = check_lean(ADD_COMM, &[], &["Nat.add_comm"]);
+    assert!(said.contains("It does not depend on any axioms."), "{said}");
+}
+
+/// One line is changed, in the statement, in the proof, in a number, and in what
+/// Lean's kernel said of the numbers and of their recursor.
+#[test]
+fn and_with_one_line_changed_they_are_refused() {
+    for (old, new) in [
+        (
+            r#"{"app":{"arg":669,"fn":829},"ie":830}"#,
+            r#"{"app":{"arg":730,"fn":829},"ie":830}"#,
+        ),
+        (
+            r#"{"app":{"arg":11,"fn":836},"ie":837}"#,
+            r#"{"app":{"arg":4,"fn":836},"ie":837}"#,
+        ),
+        (r#""natVal":"1""#, r#""natVal":"2""#),
+        (r#""nfields":1,"rhs":29"#, r#""nfields":1,"rhs":18"#),
+        (
+            r#""hasLargeElim":true,"hasProjections":false,"isImpredicative":false,"isK":false,"isRec":true"#,
+            r#""hasLargeElim":true,"hasProjections":true,"isImpredicative":false,"isK":false,"isRec":true"#,
+        ),
+        (r#""type":832,"value":839"#, r#""type":832,"value":838"#),
+    ] {
+        assert!(ADD_COMM.contains(old), "{old}");
+        let (code, said) = check_lean(&ADD_COMM.replacen(old, new, 1), &[], &[]);
+        assert_eq!(code, 1, "{new}: {said}");
+        assert!(said.starts_with("Rejected: "), "{said}");
+    }
+}
+
+#[test]
+fn what_nobody_knows_and_what_was_not_checked_have_numbers_of_their_own() {
+    let newer = ADD_COMM.replacen("\"3.2.0\"", "\"3.3.0\"", 2);
+    assert_eq!(
+        check_lean(&newer, &[], &[]),
+        (
+            2,
+            "Declined: another version of the format \"3.3.0\"\n".into()
+        )
+    );
+    let dir = TempDir::new().unwrap();
+    let script = repo_root().join("scripts/proof/check_lean.scm");
+    for arguments in [&["missing.ndjson"][..], &[]] {
+        let all = [
+            &["--isolated-libraries", script.to_str().unwrap()],
+            arguments,
+        ]
+        .concat();
+        let output = patina_command(dir.path(), &all, &[]).output().unwrap();
+        assert_eq!(output.status.code(), Some(3), "{arguments:?}");
+    }
 }
