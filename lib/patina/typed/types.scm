@@ -95,6 +95,7 @@
   (or (equal? t u)
       (case (tag u)
         ((any) (not (tagged? t 'many)))
+        ((or) (every? (lambda (t) (any? (lambda (u) (plainly-inside? t u)) (cdr u))) (parts t)))
         ((int nat byte) (and (tagged? t 'nat 'byte 'num) (number-inside? t u)))
         ((symbol) (tagged? t 'sym))
         ((string) (tagged? t 'text))

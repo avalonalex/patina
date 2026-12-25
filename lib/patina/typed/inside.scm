@@ -6,7 +6,7 @@
 ;;; that nobody would wait for the exact one.  So the steps are counted, and when there were too
 ;;; many, what is left to ask is answered with the careful answer: "no" here, and in `meet` and
 ;;; `minus` the larger of two types.
-(define step-limit 20000)
+(define step-limit 100000)              ; two grammars with 30 kinds of nodes need 13000
 (define steps #f)                       ; since the question began, or #f between two questions
 (define (step!) (set! steps (+ steps 1)) (<= steps step-limit))
 (define (weigh x) (if (pair? x) (and (weigh (car x)) (weigh (cdr x))) (step!)))
@@ -48,13 +48,19 @@
   (define (one-of bs) (and (pair? bs) (or (sub a (car bs) s) (one-of (cdr bs)))))
   (or (one-of (filter (lambda (b) (not (open? b s))) bs))
       (one-of (filter (lambda (b) (open? b s)) bs))
-      (and (tagged? a 'pair)            ; a pair of a union is a union of pairs
-           (let ((cars (taken-apart (second a))) (cdrs (taken-apart (third a))))
-             (and (or (pair? (cdr cars)) (pair? (cdr cdrs)))
-                  (fold (lambda (p s) (and s (sub-of-union p bs s))) s
-                    (append-map (lambda (x) (map (lambda (y) (list 'pair x y)) cdrs)) cars)))))))
-(define (taken-apart t)
-  (let ((ms (if (tagged? t 'or 'use) (members t) '()))) (if (null? ms) (list t) ms)))
+      (and (tagged? a 'pair)            ; it can also be in several of them together
+           (covered (second a) (third a)
+                    (filter (lambda (b) (tagged? b 'pair)) (append-map members bs)) s))))
+(define (covered a d bs s)              ; is each pair of an a and a d in one of the pairs bs?
+  (define (left t u) (cond ((not (eq? t 'any)) (left-of t u)) ((eq? u 'any) none) (else t)))
+  (cond ((or (none? a) (none? d)) s)
+        ((null? bs) #f)
+        (else                           ; what is not in the first has to be in the others
+         (let ((left-a (left a (second (car bs)))) (more (cdr bs)))
+           (if (equal? left-a a) (covered a d more s)
+               (let ((s (covered left-a d more s)))
+                 (and s (or (sub d (third (car bs)) s)
+                            (covered a (left d (third (car bs))) more s)))))))))
 (define (sub-of-one a b s)
   (define (both-ways x y s) (let ((s (sub x y s))) (and s (sub y x s))))
   (define (can-be-read x y s) (sub (seen x #t) (seen y #t) s))

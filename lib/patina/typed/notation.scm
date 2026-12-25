@@ -121,8 +121,8 @@
          (parse-one (third form) (append (map variable-named (cdr head) (cdr ids)) names)))))
     (each-type
      (lambda (form head ids)
-       (if (bottomless? (cons 'use (cons (car ids) (map (lambda (id) (list 'var id)) (cdr ids)))) '())
-           (wrong form "this type is defined by nothing but itself:"))
+       (define t (cons 'use (cons (car ids) (map (lambda (id) (list 'var id)) (cdr ids)))))
+       (if (bottomless? t '()) (wrong form "this type is defined by nothing but itself:"))
        (if (in-own-test? (car ids)) (wrong form "this type stands in a test of its own:"))))
     names))
 (define (bottomless? t path)            ; would `members` go on for ever?
@@ -133,8 +133,8 @@
     (else #f)))
 
 ;;; P = (-> Any Boolean : P) would be a paradox.  Take a procedure that says no to itself, and to
-;;; nothing else.  It is a P if its no is right, that is, if it is no P.  So no name may come back to
-;;; itself through a test.  It can also get into one by way of another name, as P does with
+;;; nothing else.  It is a P if its no is right, that is, if it is no P.  So no name may come back
+;;; to itself through a test.  It can also get into one by way of another name, as P does with
 ;;; (define-type (Test A) (-> Any Boolean : A)) in (Test P).  Only names are followed here, because
 ;;; the types behind them can go on for ever.
 (define (in-own-test? name)
@@ -177,7 +177,8 @@
                            (else (list 'Pairof (show (second t)) (show (third t)))))))
            ((vec) (list 'Vectorof (show (second t))))
            ((param) (list 'Parameterof (show (second t))))
-           ((or) (cons 'U (map show (grouped (cdr t)))))
+           ((or) (let ((ts (map show (grouped (cdr t)))))
+                   (if (null? (cdr ts)) (car ts) (cons 'U ts))))
            ((many) (cons 'Values (map show (cdr t))))
            ((both) (cons 'case-> (map show (cdr t))))
            ((var) (spelling (second t)))
