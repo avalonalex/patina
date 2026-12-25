@@ -5270,6 +5270,25 @@ mod tests {
         assert!(!a_window_is_open(&state), "closed when dropped");
     }
 
+    /// A collection's sweep goes on at the polls of a loop with no driver,
+    /// which collects nothing (5e.5, #1057): otherwise the poll word would
+    /// read zero there, and each poll take the slow path, for as long as the
+    /// loop ran.
+    #[test]
+    fn a_nested_loop_s_poll_runs_the_sweep_s_slices() {
+        let mut state = VmState::on_a_fresh_heap();
+        assert!(state.driver.is_none(), "no loop holds the driver");
+        for site in [
+            |s: &mut VmState| assert!(poll(s).is_ok()),
+            collect_if_overdue,
+        ] {
+            state.mutator.post_sweep();
+            assert!(state.mutator.poll_due());
+            site(&mut state);
+            assert!(!state.mutator.poll_due(), "the slices are through");
+        }
+    }
+
     /// The poll checks for an open window first, before it asks whether
     /// anything is posted or whether the running loop holds the driver
     /// (#864): here nothing is posted and no loop holds the driver, so the

@@ -1387,6 +1387,14 @@ impl Heap {
         self.gc_last_ephemeron_checks
     }
 
+    /// How many block entries the last collection had still to read of the
+    /// sweep of the collection before it, in its pause: 0 where the polls
+    /// between the two had finished it (5e.5, #1057), and otherwise up to
+    /// two for each block the heap has claimed (#616).
+    pub fn gc_last_blocks_left(&self) -> u32 {
+        (self.region.as_ref()).map_or(0, |region| region.last_mark().blocks_left)
+    }
+
     /// The objects the most recent collection found live, of every kind:
     /// 0 before the first.
     pub fn gc_live_objects(&self) -> usize {

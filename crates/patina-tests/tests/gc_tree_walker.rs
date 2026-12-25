@@ -43,6 +43,37 @@ fn closure_environment_survives_collection() {
 }
 
 #[test]
+fn the_polls_finish_a_collection_s_sweep_before_the_next() {
+    // A collection leaves the sweep of its blocks to the polls after it
+    // (5e.5, #1057): the 400,000 dropped pairs fill 196 blocks, whose
+    // metadata takes four slices, and the loop between the collections
+    // polls a thousand times. So the second one reads no block entry of the
+    // first's sweep in its pause, which grew with a dropped peak (#616), and
+    // the poll word is back at the stack limit, or the loop's every call
+    // would take the slow path.
+    let interp = tree_walker_interpreter_gc_off();
+    let answer = interp
+        .eval_program_owned(
+            "(import (scheme base) (patina debug))
+             (define (spin n) (if (= n 0) 'done (spin (- n 1))))
+             (define peak (make-list 400000 0))
+             (set! peak #f)
+             (gc)
+             (spin 1000)
+             (gc)
+             (spin 1000)",
+        )
+        .map(|v| interp.display_tagged(&v));
+    assert_eq!(answer.expect("the program"), "done");
+    let heap = interp.backend().heap().borrow();
+    assert_eq!(heap.gc_last_blocks_left(), 0);
+    assert!(
+        !heap.mutator().sweep_posted(),
+        "a slice left after 1,000 polls"
+    );
+}
+
+#[test]
 fn collection_inside_higher_order_primitive_on_the_detached_context() {
     // `gc_shared_tests!`'s `collection_inside_a_comparator_the_internal_member_calls`
     // walk, called from Rust through the evaluator's own `ApplyContext`
