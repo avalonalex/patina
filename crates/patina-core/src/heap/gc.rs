@@ -64,7 +64,7 @@ use rustc_hash::FxHashSet;
 
 use std::cell::{Cell, RefCell};
 
-use super::account::{self, GcThreshold, PAIR_SLOT_BYTES};
+use super::account::{self, GcThreshold};
 #[cfg(test)]
 use super::layouts::BindingRecord;
 use super::layouts::CoreModel;
@@ -133,23 +133,14 @@ impl BitSet {
 pub(crate) struct MarkBits {
     /// Who answers whether an object was marked ([`Heap::survives`]).
     pub(crate) judge: Judge,
-    /// The vectors marked (5d.2, #1056): their count, their bytes in
-    /// `blocks`.
-    pub(crate) vectors: usize,
-    /// The strings, alike (5d.3).
-    pub(crate) strings: usize,
-    /// The code descriptors marking found live, in the non-moving space
-    /// since 5c.3 (#1055), and their bytes: counted with the objects.
-    pub(crate) code: (usize, usize),
-    /// The blocks' other objects marking found live, and their bytes: the
-    /// VM closures since 5c.4 (#1055), the parameters since 5c.5, and the
-    /// immortal primitives, which no marking marks and which count from its
-    /// start. Counted with the objects, as the descriptors are.
-    pub(crate) blocks: (usize, usize),
-    /// How many of `blocks` are immortal, for the reference marker's count
-    /// of its set.
-    #[cfg(test)]
-    pub(crate) immortals: usize,
+    /// The objects marking found live, of every kind: the immortal ones,
+    /// which no marking marks, count from its start.
+    pub(crate) objects: usize,
+    /// Their bytes, but the code descriptors'.
+    pub(crate) bytes: usize,
+    /// The bytes of the code descriptors marking found live, what their
+    /// store charged for each (5c.3, #1055).
+    pub(crate) code_bytes: usize,
     /// While a marking runs its walk state holds this set and the next
     /// ([`TreeWalks::note_scope_set`]), where the marker of either kind can
     /// write them (5c.10, #1055).
@@ -198,9 +189,9 @@ pub(crate) struct MarkBits {
 /// Who judges an object's liveness after a marking ([`Heap::survives`]).
 #[derive(Debug)]
 pub(crate) enum Judge {
-    /// The heap's collector, whose major marked the objects (`run_major`),
-    /// `pairs` pairs among them: its marks answer until the next major.
-    Region { pairs: usize },
+    /// The heap's collector, whose major marked the objects (`run_major`):
+    /// its marks answer until the next major.
+    Region,
     /// The tests' reference marker (`heap/reference_marker.rs`): the
     /// addresses of the objects it marked.
     #[cfg(test)]
@@ -216,12 +207,9 @@ impl MarkBits {
         scope_sets.set(0);
         Self {
             judge: Judge::Dead,
-            vectors: 0,
-            strings: 0,
-            code: (0, 0),
-            blocks: (0, 0),
-            #[cfg(test)]
-            immortals: 0,
+            objects: 0,
+            bytes: 0,
+            code_bytes: 0,
             scope_sets,
             sources: BitSet::new(heap.documents.with(|table| table.entries())),
             #[cfg(test)]
@@ -246,43 +234,17 @@ impl MarkBits {
         // The immortal objects, primitives (5c.5, #1055) and syntactic
         // keywords' markers (5c.10), are live before anything is marked, and
         // no marking marks one.
-        marks.blocks = heap.immortals.get();
-        #[cfg(test)]
-        {
-            marks.immortals = heap.immortals.get().0;
-        }
+        (marks.objects, marks.bytes) = heap.immortals.get();
         marks
     }
 
     /// The bytes marking found live: each object marked, what it holds
     /// outside itself, and the captured frames reached (#991).
     pub(crate) fn live_bytes(&self) -> usize {
-        let live =
-            self.marked().pairs * PAIR_SLOT_BYTES + self.code.1 + self.blocks.1 + self.frame_bytes;
+        let live = self.bytes + self.code_bytes + self.frame_bytes;
         #[cfg(test)]
         let live = live + self.live_payload;
         live
-    }
-
-    /// The objects marked, by kind.
-    pub(crate) fn marked(&self) -> ArenaCounts {
-        ArenaCounts {
-            pairs: match &self.judge {
-                Judge::Region { pairs } => *pairs,
-                // Its set holds the other objects it marked too, which it
-                // counts apart, but no immortal one, which `blocks` counts
-                // from the start.
-                #[cfg(test)]
-                Judge::Reference(set) => {
-                    let apart = self.vectors + self.strings + self.code.0 + self.blocks.0;
-                    set.len() + self.immortals - apart
-                }
-                Judge::Dead => 0,
-            },
-            vectors: self.vectors,
-            strings: self.strings,
-            objects: self.code.0 + self.blocks.0,
-        }
     }
 }
 
@@ -290,9 +252,9 @@ impl MarkBits {
 // Stats
 // ============================================================================
 
-// `ArenaCounts` and `GcStats` moved to `patina-gc` with the contract's other
-// types (5a.3, #1053); their paths here and at the crate root are kept.
-pub use patina_gc::stats::{ArenaCounts, GcStats};
+// `GcStats` moved to `patina-gc` with the contract's other types (5a.3,
+// #1053); its paths here and at the crate root are kept.
+pub use patina_gc::stats::GcStats;
 
 // ============================================================================
 // Traits
@@ -1121,8 +1083,8 @@ impl GcController {
             // bytes held now: the finish's settle takes what marking found
             // from the two (`Heap::settle_live_bytes`).
             external,
-            marked: stats.last_marked,
-            swept: stats.last_swept,
+            live_objects: stats.last_marked,
+            freed_objects: stats.last_swept,
             wait_bytes,
             wait,
         });
@@ -1685,13 +1647,14 @@ impl Heap {
     /// [`Heap::settle_frames`], before it drops its copy of the registered
     /// providers.
     ///
-    /// Answers the objects that died, by kind, and the external bytes it read to set L:
+    /// Answers the objects that died, of every kind, and the external bytes
+    /// it read to set L:
     /// the collection's record takes that figure, not a second reading, so
     /// that the record's `live` less its `external` is what marking found
     /// live whatever gives bytes back once the sweep has read them.
     ///
     /// Crate-private with the rest of the collector (#624).
-    pub(crate) fn sweep(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
+    pub(crate) fn sweep(&mut self, marks: &mut MarkBits) -> (usize, usize) {
         self.prune_marked_tables(marks);
         let dead_symbols = self.dead_interned(|symbol| self.survives(marks, symbol));
         self.intern_table.get_mut().remove(&dead_symbols);
@@ -1714,7 +1677,7 @@ impl Heap {
             // once its descriptor, which counts its words, died with it,
             // and any once a check build's sweep has poisoned it. Dead each
             // way: a live object is never refused.
-            Judge::Region { .. } => self
+            Judge::Region => self
                 .region
                 .as_ref()
                 .expect("the heap's collector, back after its major")
@@ -1814,7 +1777,7 @@ impl Heap {
     /// [`Self::sweep`] after a major whose epilogue ran
     /// [`Self::prune_marked_tables`]' passes (`run_major`): the rest, the
     /// provenance tables, the counts and the account.
-    pub(crate) fn sweep_after_epilogue(&mut self, marks: &mut MarkBits) -> (ArenaCounts, usize) {
+    pub(crate) fn sweep_after_epilogue(&mut self, marks: &mut MarkBits) -> (usize, usize) {
         // A marking and its sweep are a pair (#991): the bits are of this
         // epoch, and no marking began after the one that made them.
         #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -1838,7 +1801,6 @@ impl Heap {
         // (`collect_accounted`).
         self.release_introduced(marks);
         let live = marks.live_bytes();
-        let live_objects = marks.marked().total();
         // Provenance is not a root. The scope sets (#788): every set no
         // marked identifier carries is freed, and its id reused.
         self.scope_sets.get_mut().sweep(&marks.scope_sets);
@@ -1850,29 +1812,14 @@ impl Heap {
         // the entries kept numbered again, which the live identifiers learn
         // below.
         let renumbering = self.documents.get_mut().sweep(&marks.sources);
-        // What died is what was there less what the major kept.
-        let pairs_kept = marks.marked().pairs;
-        let pairs_freed = (self.pairs_kept + self.pairs_since_gc.get()).saturating_sub(pairs_kept);
-        self.pairs_kept = pairs_kept;
-        self.pairs_since_gc.set(0);
-        // The vectors' and strings' bytes are with the other objects',
-        // below.
-        let vectors_freed =
-            (self.vectors_kept + self.vectors_since_gc.get()).saturating_sub(marks.vectors);
-        self.vectors_kept = marks.vectors;
-        self.vectors_since_gc.set(0);
-        let strings_freed =
-            (self.strings_kept + self.strings_since_gc.get()).saturating_sub(marks.strings);
-        self.strings_kept = marks.strings;
-        self.strings_since_gc.set(0);
-        let (blocks_kept, block_bytes_kept) = marks.blocks;
-        let blocks_freed = (self.block_objects_kept + self.block_objects_since_gc.get())
-            .saturating_sub(blocks_kept);
-        let block_bytes_freed = (self.block_bytes_kept + self.block_bytes_since_gc.get())
-            .saturating_sub(block_bytes_kept);
-        self.block_objects_kept = blocks_kept;
-        self.block_bytes_kept = block_bytes_kept;
-        self.block_objects_since_gc.set(0);
+        // What died is what was there less what the major kept: the blocks
+        // keep no count of what a collection freed. Every object is counted
+        // where it is charged, once ([`Heap::note_alloc`]).
+        let swept = (self.objects_kept + self.allocs_since_gc.get()).saturating_sub(marks.objects);
+        self.objects_kept = marks.objects;
+        let bytes_freed =
+            (self.bytes_kept + self.block_bytes_since_gc.get()).saturating_sub(marks.bytes);
+        self.bytes_kept = marks.bytes;
         self.block_bytes_since_gc.set(0);
         // The document table compacted (#791): each live identifier takes
         // its entry's new id. A pass over the blocks' marks, only in a sweep
@@ -1880,7 +1827,7 @@ impl Heap {
         // read, expanded or evaluated nothing since the last does not.
         if let Some(renumbering) = renumbering {
             self.renumber_sources(&renumbering, |each| match &marks.judge {
-                Judge::Region { .. } => self
+                Judge::Region => self
                     .region
                     .as_ref()
                     .expect("the heap's collector, back after its major")
@@ -1912,17 +1859,10 @@ impl Heap {
             self.assert_finals_queued(&finalized);
             self.handles.placeholders().check_swept(self);
         }
-        // The code descriptors freed since the last sweep, by step 8 or a
-        // release, whose granules the non-moving space's sweep frees (5c.3,
-        // #1055): counted with the objects.
-        let (code_freed, code_bytes) = self.handles.code().take_swept();
-        let freed_bytes = pairs_freed * PAIR_SLOT_BYTES + code_bytes + block_bytes_freed;
-        let swept = ArenaCounts {
-            pairs: pairs_freed,
-            vectors: vectors_freed,
-            strings: strings_freed,
-            objects: code_freed + blocks_freed,
-        };
+        // The bytes of the code descriptors freed since the last sweep, by
+        // step 8 or a release, whose granules the non-moving space's sweep
+        // frees (5c.3, #1055): their store's figure.
+        let freed_bytes = bytes_freed + self.handles.code().take_swept_bytes();
         let account = &mut self.account;
         account.reclaimed += freed_bytes as u64;
         // The frame account is not settled here: its driver settles it
@@ -1970,8 +1910,7 @@ impl Heap {
             .shared
             .frame_epoch
             .set(self.account.frame_epoch);
-        self.gc_last_swept = swept.total();
-        self.gc_live_objects = live_objects;
+        self.gc_last_swept = swept;
         (swept, external)
     }
 
@@ -2186,13 +2125,12 @@ impl MajorGc {
         #[cfg(feature = "gc-census")]
         heap.census_collection(&marks);
         let sweep = Instant::now();
-        let marked = marks.marked();
         let (swept, external) = heap.sweep_after_epilogue(&mut marks);
         phases.sweep += around + released + sweep.elapsed();
 
         self.live_bytes_after_last = heap.live_bytes();
         self.stats.collections += 1;
-        self.stats.last_marked = marked;
+        self.stats.last_marked = marks.objects;
         self.stats.last_swept = swept;
         self.stats.last_pause_micros = phases.total().as_micros();
         self.stats.last_phases = phases;
@@ -2332,13 +2270,13 @@ mod tests {
         };
         let stats = collect(&mut heap, &roots);
 
-        assert_eq!(stats.last_marked.pairs, 1);
-        assert_eq!(stats.last_swept.pairs, 1);
+        assert_eq!(stats.last_marked, 1);
+        assert_eq!(stats.last_swept, 1);
         assert!(heap.was_swept(dead) && !heap.was_swept(live));
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
         assert_eq!(heap.cdr(live), TaggedValue::fixnum(2));
         // `live-objects` is the marking's count of every kind (5a.0.8b).
-        assert_eq!(heap.gc_live_objects(), stats.last_marked.total());
+        assert_eq!(heap.gc_live_objects(), stats.last_marked);
         assert_eq!(heap.stats().gc_live_objects, 1);
         // A freed granule's reuse, which waits out a check build's
         // quarantine first, is #621's reuse controls' since 5b.5 (#1054):
@@ -2487,13 +2425,13 @@ mod tests {
         let token = heap.root_set().register(Box::new(Holding(held)));
 
         let stats = collect(&mut heap, &TestRoots::default());
-        assert_eq!(stats.last_marked.pairs, 1);
+        assert_eq!(stats.last_marked, 1);
         assert!(!heap.was_swept(held));
         assert_eq!(heap.car(held), TaggedValue::fixnum(1));
 
         drop(token);
         let stats = collect(&mut heap, &TestRoots::default());
-        assert_eq!(stats.last_swept.pairs, 1);
+        assert_eq!(stats.last_swept, 1);
         assert!(heap.was_swept(held));
     }
 
@@ -2534,14 +2472,14 @@ mod tests {
         }
         let dead = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::NULL);
         let stats = MajorGc::new().collect(&mut heap, &[&winds]);
-        assert_eq!(stats.last_marked.pairs, 12);
-        assert_eq!(stats.last_swept.pairs, 1);
+        assert_eq!(stats.last_marked, 12);
+        assert_eq!(stats.last_swept, 1);
         assert!(heap.was_swept(dead));
 
         // Removing the records must release the same payloads.
         winds.0.clear();
         let stats = MajorGc::new().collect(&mut heap, &[&winds]);
-        assert_eq!(stats.last_swept.pairs, 12);
+        assert_eq!(stats.last_swept, 12);
     }
 
     #[test]
@@ -2558,8 +2496,8 @@ mod tests {
         };
         let stats = collect(&mut heap, &roots);
 
-        assert_eq!(stats.last_marked.strings, 1);
-        assert_eq!(stats.last_swept.strings, 1);
+        assert_eq!(stats.last_marked, 3, "the vector, the pair and the string");
+        assert_eq!(stats.last_swept, 1);
         assert!(heap.was_swept(dead_string));
         assert_eq!(heap.get_string_as_utf8(s), "live");
     }
@@ -2580,7 +2518,7 @@ mod tests {
         };
         let stats = collect(&mut heap, &roots);
 
-        assert_eq!(stats.last_swept.pairs, 1);
+        assert_eq!(stats.last_swept, 1);
         assert!(heap.was_swept(dead));
         assert_eq!(heap.cdr(live), live);
     }
@@ -2606,7 +2544,7 @@ mod tests {
             let mut heap = shared.borrow_mut();
             let stats = collect(&mut heap, &TestRoots::default());
             // The specifier, and the binding's record and cell.
-            assert_eq!(stats.last_swept.objects, 3);
+            assert_eq!(stats.last_swept, 3);
         }
         // The sweep freed the slot, and left the payload to the drain.
         assert_eq!(Rc::strong_count(&env), 2, "dropped in the sweep");
@@ -2637,8 +2575,8 @@ mod tests {
         let stats = collect(&mut heap, &roots);
 
         // The value, and the binding's record and cell (#834).
-        assert_eq!((stats.last_marked.pairs, stats.last_marked.objects), (1, 2));
-        assert_eq!(stats.last_swept.pairs, 1);
+        assert_eq!(stats.last_marked, 3);
+        assert_eq!(stats.last_swept, 1);
         assert!(heap.was_swept(dead));
         assert_eq!(heap.car(live), TaggedValue::fixnum(1));
     }
@@ -2678,7 +2616,7 @@ mod tests {
 
         let stats = collect(&mut heap, &roots);
 
-        assert_eq!(stats.last_swept.objects, 1);
+        assert_eq!(stats.last_swept, 1);
         assert_eq!(heap.stats().symbols, 1);
         assert_eq!(heap.get_symbol_name(kept), Some("kept-alive"));
         assert_eq!(heap.intern_symbol("kept-alive"), kept);
@@ -2699,7 +2637,7 @@ mod tests {
         };
         let stats = collect(&mut heap, &roots);
 
-        assert_eq!(stats.last_swept.pairs, 0);
+        assert_eq!(stats.last_swept, 0);
         assert_eq!(heap.car(boxed), TaggedValue::fixnum(1));
         assert_eq!(heap.car(grouped), TaggedValue::fixnum(2));
     }
@@ -2728,7 +2666,7 @@ mod tests {
         let mut heap = shared.borrow_mut();
         let stats = collect(&mut heap, &roots);
 
-        assert_eq!(stats.last_swept.pairs, 0);
+        assert_eq!(stats.last_swept, 0);
         assert_eq!(heap.car(literal), TaggedValue::fixnum(42));
     }
 
@@ -2739,11 +2677,11 @@ mod tests {
         let second = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
 
         let stats = collect(&mut heap, &TestRoots::default());
-        assert_eq!(stats.last_swept.pairs, 2);
+        assert_eq!(stats.last_swept, 2);
         assert!(heap.was_swept(first) && heap.was_swept(second));
 
         let stats = collect(&mut heap, &TestRoots::default());
-        assert_eq!(stats.last_swept.pairs, 0);
+        assert_eq!(stats.last_swept, 0);
         assert!(heap.was_swept(first) && heap.was_swept(second));
     }
 
@@ -2965,7 +2903,7 @@ mod tests {
         let heap = Heap::new();
         let before = heap.bytes_since_gc();
         heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-        assert_eq!(heap.bytes_since_gc() - before, PAIR_SLOT_BYTES);
+        assert_eq!(heap.bytes_since_gc() - before, crate::heap::PAIR_SLOT_BYTES);
     }
 
     /// A lambda's shape with parameters `params` and the rest parameter
@@ -4140,14 +4078,11 @@ mod tests {
     #[test]
     fn the_byte_account_balances() {
         fn occupied(heap: &Heap) -> u64 {
-            // The pairs the blocks hold, live or not yet found dead (5b.5).
-            let objects = heap.stats().pairs * PAIR_SLOT_BYTES
-                // The code descriptors the non-moving space holds (5c.3).
-                + heap.handles.code().occupied_bytes()
-                // The blocks' other objects, live or not yet found dead
-                // (5c.4), the immortal ones among them (5c.5), and the
-                // vectors and strings (5d.2, 5d.3).
-                + heap.block_bytes_kept
+            // The code descriptors the non-moving space holds (5c.3).
+            let objects = heap.handles.code().occupied_bytes()
+                // Every other object, live or not yet found dead, the
+                // immortal ones among them (5c.5).
+                + heap.bytes_kept
                 + heap.block_bytes_since_gc.get();
             (objects + frames(heap)) as u64
         }
@@ -4661,7 +4596,7 @@ mod tests {
             (record.number, record.allocated, record.freed),
             (before.number, before.allocated, before.freed)
         );
-        assert_eq!(record.marked.total(), before.marked.total());
+        assert_eq!(record.live_objects, before.live_objects);
         assert_eq!(heap.live_bytes(), marked + KEPT);
         // Settled once: nothing has moved since.
         assert!(!heap.settle_live_bytes());
@@ -4948,8 +4883,8 @@ mod tests {
         crate::heap::teardown(&shared);
         let stats = shared.borrow().stats();
         assert_eq!(
-            (stats.pairs, stats.vectors, stats.strings, stats.symbols),
-            (0, 0, 0, 0),
+            (stats.gc_live_objects, stats.symbols),
+            (0, 0),
             "counted after teardown: {stats:?}"
         );
         assert_eq!(stats.gc_collections, 0);
@@ -5526,7 +5461,7 @@ mod tests {
         // the refill (5b.4, #1054): those short of it stay quiet, the one
         // that reaches it raises the flag.
         let threshold = 2 * heap.live_bytes();
-        assert_eq!(threshold, 4 * PAIR_SLOT_BYTES);
+        assert_eq!(threshold, 4 * crate::heap::PAIR_SLOT_BYTES);
         for _ in 1..threshold.div_ceil(vector_bytes(0)) {
             heap.alloc_vector_fill(0, TaggedValue::NULL);
         }
@@ -5850,7 +5785,7 @@ mod tests {
         };
         let stats = collect(&mut heap, &roots);
 
-        assert_eq!(stats.last_swept.pairs, 0);
+        assert_eq!(stats.last_swept, 0);
         assert_eq!(heap.car(field_val), TaggedValue::fixnum(7));
     }
 

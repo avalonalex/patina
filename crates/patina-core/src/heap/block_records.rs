@@ -260,15 +260,14 @@ mod tests {
     #[test]
     fn a_cell_and_a_record_hold_their_words() {
         let heap = Heap::new();
-        let before = (heap.stats().pairs, heap.bytes_allocated());
+        let before = heap.bytes_allocated();
         let cell = heap.alloc_global_cell(n(10), n(5 << 4));
         let parent = heap.alloc_binding_record(cell, None, n(0));
         let record = heap.alloc_binding_record(cell, Some(parent), n(3));
-        assert_eq!(heap.stats().pairs, before.0, "neither is a pair");
-        let charged = heap.bytes_allocated() - before.1;
+        let charged = heap.bytes_allocated() - before;
         assert_eq!(charged, 3 * RECORD_BYTES as u64);
         for word in [cell, parent, record] {
-            assert!(word.is_object() && !word.is_record_word());
+            assert!(word.is_object() && !word.is_pair() && !word.is_record_word());
             assert!(!heap.is_procedure(word) && !heap.is_symbol(word));
         }
         assert_eq!(heap.get_object_type(cell), HeapObjectType::GlobalCell);

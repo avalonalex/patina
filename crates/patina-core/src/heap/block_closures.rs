@@ -172,7 +172,6 @@ impl Heap {
         };
         let bytes = closure_bytes(counts.words);
         self.note_alloc(bytes);
-        add(&self.block_objects_since_gc, 1);
         add(&self.block_bytes_since_gc, bytes);
         let Some(region) = self.region.as_ref() else {
             collector_out()

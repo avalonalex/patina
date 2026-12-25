@@ -403,26 +403,27 @@ both went with the arena. A binding record is told from the frame-only import
 marker by `Record::is_record`, the one test of its representation
 (`binding_record.rs`).
 
-**What core counts of the pairs.** The blocks keep no free list of pairs
-and no count of what a major freed, so core counts them itself: every
-`alloc_pair`, and the pairs each major kept, which the marker counts by
-kind (`MarkRegion::last_marked_of`, 5c.4: objects and granules by kind,
-counted in place of its two totals with as many writes, and summed into
-`MarkStats`'s), from which a sweep's freed count is figured (`pairs_kept`,
-`pairs_since_gc`). So `last-marked` and
-`last-swept` still count pairs, L is still 16 B a live pair, and each `cons`
-still charges 16 B: core counts every pair in Rust,
-so the trigger needs no slow-path switch on the carrier; that comes with
-inline allocation, when `LocalAllocator::refilled` will charge the holes.
-`(gc-stats)`'s `pairs` is the pairs kept and made since, `free-pairs` 0,
+**What core counts.** The blocks keep no count of what a major freed, so
+core figures it from a total: every object is counted once, where it is
+charged (`Heap::note_alloc`, `allocs_since_gc`), and a major counts the ones
+it marked, so what a sweep freed is what the last one kept (`objects_kept`)
+and those made since, less what this one kept. Their bytes go the same way
+(`block_bytes_since_gc`, `bytes_kept`), but the code descriptors', which
+their store counts. No allocation counts its kind: the counts by kind went
+at 5e.3 (#1057), and the marker keeps its own
+(`MarkRegion::last_marked_of`, 5c.4), from which core reads the
+descriptors'. L is still 16 B a live pair, and each `cons` still charges
+16 B: core counts every pair in Rust, so the trigger needs no slow-path
+switch on the carrier; that comes with inline allocation, when
+`LocalAllocator::refilled` will charge the holes. `(gc-stats)`'s
 `committed-bytes` counts each committed block whole, and `metadata-bytes`
 the blocks' metadata.
 
 **A pair's liveness after a major** is the collector's: the mark bits keep
-no pairs (`PairMarks`), and `Heap::survives` asks
+no pairs (`Judge`), and `Heap::survives` asks
 `MarkRegion::is_marked`, which reads the granule's mark against the epoch,
 right after the major and before anything allocates. Teardown's bits judge
-every pair dead (`PairMarks::Dead`), so its placeholder pass empties every
+every pair dead (`Judge::Dead`), so its placeholder pass empties every
 store; it frees no pair, which holds no `Rc` and goes with the reservation
 when the heap drops. The reference marker of the tests
 (`heap/reference_marker.rs`) keeps its own set of the objects' addresses.
@@ -895,8 +896,8 @@ pub(crate) trait Collector {
 /// In `patina-gc` since 5a.3 (#1053), re-exported by core at its old path.
 pub struct GcStats {
     pub collections: u64,
-    pub last_marked: ArenaCounts,      // live objects: pairs, vectors, strings, the rest
-    pub last_swept: ArenaCounts,       // freed ones
+    pub last_marked: usize,            // live objects, of every kind
+    pub last_swept: usize,             // freed ones
     pub last_pause_micros: u128,
     pub last_phases: PhaseTimes,       // §6.2
     pub complete: bool,                // §14's completeness obligation
@@ -2732,9 +2733,10 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   collection for the next safe point that may collect, as every `(gc)` did
   before #639, and counts it in `(gc-stats)`'s `deferred-collections`. This
   is what makes collection testable without process-global environment
-  variables. `(gc-stats)` reports counts of
-  objects, those of the arenas until 5e.3 retires what no longer means
-  anything (#1057), and seven byte keys: `live-bytes` (L, 0 before the first
+  variables. `(gc-stats)` reports `live-objects`, the objects of every kind
+  the last collection found live (the arenas' counts by kind, their
+  `free-` twins, `allocs-since-gc`, `allocs-trigger` and `last-swept` went
+  at 5e.3, #1057), and seven byte keys: `live-bytes` (L, 0 before the first
   collection, and settled when the collection is finished, §6.2),
   `bytes-allocated` (every byte charged, external bytes
   included), `bytes-reclaimed` (every byte of a dead object a collection
@@ -2769,8 +2771,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   pressure (#607): `descriptors-since-gc`, the file ports opened since the
   last collection and not closed since, and `descriptor-collections`, the
   collections it has posted. Each limit sits beside its use (#663):
-  `allocs-trigger` after `allocs-since-gc`, `bytes-trigger` (max(8 MiB,
-  2 × L), less what the large objects made since leave of their last pages)
+  `bytes-trigger` (max(8 MiB, 2 × L), less what the large objects made since leave of their last pages)
   after `bytes-since-gc`, `descriptors-trigger` (min(128,
   `RLIMIT_NOFILE` / 4)) after `descriptors-since-gc`, and `descriptor-limit`
   (the soft `RLIMIT_NOFILE`) after `open-file-ports`, the file ports open

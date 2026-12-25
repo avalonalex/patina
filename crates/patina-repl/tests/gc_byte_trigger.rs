@@ -602,17 +602,16 @@ fn a_frame_ten_closures_share_is_charged_once() {
     assert!(apart < CALLS * 9 * 300, "{r10:?} {r1:?}");
 }
 
-/// Each trigger beside its count (#663), right after a collection, in each
+/// The byte trigger beside its count (#663), right after a collection, in each
 /// GC mode. The default counts bytes and collects again after max(8 MiB,
 /// 2 × `live-bytes`): the floor with a small heap, twice L with a kept
-/// vector of 2 M elements. `PATINA_GC_STRESS=N` counts allocations, and
-/// `PATINA_GC=0` neither; a trigger the mode does not use reads `#f`. Every
-/// collection is a major.
+/// vector of 2 M elements. `PATINA_GC_STRESS=N` counts allocations instead,
+/// and `PATINA_GC=0` neither, so there it reads `#f`. Every collection is a
+/// major.
 #[test]
 fn each_trigger_shows_beside_its_count() {
     const KEYS: &str = "(write (map (lambda (key) (cdr (assq key (gc-stats))))
-            '(live-bytes bytes-since-gc bytes-trigger allocs-since-gc allocs-trigger
-              collections minors majors)))
+            '(live-bytes bytes-since-gc bytes-trigger collections minors majors)))
 (newline)
 ";
     let modes: [(&str, &[(&str, &str)]); 3] = [
@@ -649,21 +648,15 @@ fn each_trigger_shows_beside_its_count() {
                         .parse()
                         .unwrap_or_else(|_| panic!("{backend:?} {mode}: {stdout}"))
                 };
-                let (live, since, bytes_trigger, allocs, allocs_trigger) =
-                    (count(0), count(1), values[2], count(3), values[4]);
-                let (collections, minors, majors) = (count(5), count(6), count(7));
+                let (live, since, bytes_trigger) = (count(0), count(1), values[2]);
+                let (collections, minors, majors) = (count(3), count(4), count(5));
                 let context = format!("{backend:?} {mode} {kept:?}: {stdout}");
                 match mode {
                     "default" => {
                         assert_eq!(bytes_trigger, FLOOR.max(2 * live).to_string(), "{context}");
                         assert!(since < FLOOR.max(2 * live), "{context}");
-                        assert_eq!(allocs_trigger, "#f", "{context}");
                     }
-                    "stress" => {
-                        assert_eq!((bytes_trigger, allocs_trigger), ("#f", "4096"), "{context}");
-                        assert!(allocs < 4096, "{context}");
-                    }
-                    _ => assert_eq!((bytes_trigger, allocs_trigger), ("#f", "#f"), "{context}"),
+                    _ => assert_eq!(bytes_trigger, "#f", "{context}"),
                 }
                 if !kept.is_empty() {
                     assert!(2 * live > FLOOR, "{context}: the kept vector should lift L");

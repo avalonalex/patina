@@ -11,7 +11,6 @@
 //!
 //! [K16]: https://github.com/avalonalex/patina/blob/main/PRD/GC_PRD.md#k16
 
-use super::gc::ArenaCounts;
 use std::collections::VecDeque;
 use std::panic::Location;
 use std::sync::OnceLock;
@@ -81,8 +80,9 @@ pub(crate) struct CollectionRecord {
     /// from. Without the frame account's, which L holds from the marking's
     /// count and `Heap::external_bytes` adds (5c.11, #1055).
     pub external: usize,
-    pub marked: ArenaCounts,
-    pub swept: ArenaCounts,
+    /// The objects it found live, and those it freed, of every kind.
+    pub live_objects: usize,
+    pub freed_objects: usize,
     /// From the collection being posted to its start, in bytes and in time;
     /// zero for one that ran at its call.
     pub wait_bytes: u64,
@@ -294,8 +294,7 @@ mod gc_log {
 
     pub(super) const HEADER: &str = "heap,number,start_us,reason,pause_us,roots_us,mark_us,\
         weak_us,sweep_us,after_us,wait_us,wait_bytes,allocated_bytes,live_bytes,\
-        freed_bytes,external_bytes,marked_pairs,marked_vectors,marked_strings,marked_objects,\
-        swept_pairs,swept_vectors,swept_strings,swept_objects";
+        freed_bytes,external_bytes,live_objects,freed_objects";
 
     fn log() -> Option<&'static Mutex<std::fs::File>> {
         static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
@@ -323,7 +322,7 @@ mod gc_log {
         let us = |d: std::time::Duration| d.as_micros();
         let p = &r.phases;
         format!(
-            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.number,
             us(r.start),
             r.reason.as_str(),
@@ -339,14 +338,8 @@ mod gc_log {
             r.live,
             r.freed,
             r.external,
-            r.marked.pairs,
-            r.marked.vectors,
-            r.marked.strings,
-            r.marked.objects,
-            r.swept.pairs,
-            r.swept.vectors,
-            r.swept.strings,
-            r.swept.objects,
+            r.live_objects,
+            r.freed_objects,
         )
     }
 
@@ -610,8 +603,8 @@ mod tests {
             live: 50,
             freed: 40,
             external: 10,
-            marked: ArenaCounts::default(),
-            swept: ArenaCounts::default(),
+            live_objects: 0,
+            freed_objects: 0,
             wait_bytes: 7,
             wait: ms(1),
         };

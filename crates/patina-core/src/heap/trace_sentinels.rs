@@ -189,11 +189,7 @@ fn a_macros_relinks_die_with_the_macro() {
             .last_swept
     };
     let swept = collect(h, &[root]);
-    assert_eq!(
-        (swept.pairs, swept.objects),
-        (0, 1),
-        "the macro is rooted: only the plain one is swept"
-    );
+    assert_eq!(swept, 1, "the macro is rooted: only the plain one is swept");
     let carried = h.macro_relinks(root);
     assert_eq!(carried.len(), 1);
     assert_eq!(carried[0].link(), link);
@@ -202,8 +198,7 @@ fn a_macros_relinks_die_with_the_macro() {
 
     let swept = collect(h, &[]);
     assert_eq!(
-        (swept.pairs, swept.objects),
-        (1, 3),
+        swept, 4,
         "the macro was swept, and its relink's record, cell and value with it"
     );
 }

@@ -30,7 +30,7 @@ use super::block_units::{
     units_equal, write_run,
 };
 use super::layouts::Str;
-use super::{GC_CHECK, Heap, add};
+use super::{GC_CHECK, Heap};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, UnitSlot, Word};
 use std::cmp::Ordering;
@@ -351,7 +351,6 @@ impl Heap {
     /// written with a `char`'s bits.
     #[inline(always)]
     unsafe fn string_made(&self, units: *mut u32) -> TaggedValue {
-        add(&self.strings_since_gc, 1);
         let word = Word::from_raw(start_of(units).addr().get() as u64 | STRING_TAG);
         // SAFETY: the word names the string just made in this heap's spaces
         // (this function's contract), stamped as its granule is.
@@ -524,7 +523,7 @@ mod tests {
             }
             assert!(heap.block_word_is_live(string));
         }
-        assert_eq!(heap.stats().strings, lengths().count());
+        assert_eq!(heap.allocs_since_gc(), lengths().count());
     }
 
     /// Each constructor makes the same string, charged its bytes.
@@ -773,13 +772,13 @@ mod tests {
             heap.alloc_string_fill(len, 'x');
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &kept);
-        assert_eq!(heap.stats().strings, kept.len());
+        assert_eq!(heap.gc_live_objects(), kept.len());
         assert_eq!(heap.stats().gc_last_swept, kept.len());
         assert_eq!(heap.live_bytes(), lengths().map(string_bytes).sum());
         for (&string, len) in kept.iter().zip(lengths()) {
             assert_eq!(heap.get_string_as_utf8(string), text(0..len));
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &[]);
-        assert_eq!((heap.stats().strings, heap.live_bytes()), (0, 0));
+        assert_eq!((heap.gc_live_objects(), heap.live_bytes()), (0, 0));
     }
 }

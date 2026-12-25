@@ -79,11 +79,6 @@
 //! closure over a namespace charges no frame: the namespace's tables are
 //! external bytes already. `host-frame-bytes` reports the frames alone.
 //!
-//! The object counts before them (`pairs`, `allocs-since-gc`, `last-swept`
-//! and the rest) are the arenas', which went at 5e.1: `objects` and the
-//! `free-` ones read 0, and 5e.3 (#1057) retires those that no longer mean
-//! anything.
-//!
 //! `deferred-collections` counts the collections asked for at a call where
 //! collection was deferred, and posted instead (`Heap::defer_collection`,
 //! #639): the windows that cannot collect, kept visible. GC_PRD's K16
@@ -102,12 +97,9 @@
 //!
 //! Each limit beside its use (#663, GC_PRD §15). Each pair is a count and
 //! the value at which it acts. A trigger the GC mode does not use reads
-//! `#f`: `PATINA_GC=0` uses none, the default counts no allocations, and
-//! `PATINA_GC_STRESS` and zeal count no bytes.
+//! `#f`: `PATINA_GC=0` uses none, and `PATINA_GC_STRESS` and zeal, which
+//! count allocations, count no bytes.
 //!
-//! - `allocs-since-gc` and `allocs-trigger`: allocations since the last
-//!   collection, and the count that posts one (`PATINA_GC_STRESS=N`'s N,
-//!   zeal's 0).
 //! - `bytes-since-gc` and `bytes-trigger`: bytes charged since the last
 //!   collection, and the count that posts one, `max(8 MiB, 2 × live-bytes)`
 //!   as the last collection set it.
@@ -220,8 +212,7 @@
 //! what a namespace holds when it drops. So they are exact once the dead
 //! namespaces have dropped and the pass has run, which a collection does
 //! for the specifiers it frees and the code it lets go: the
-//! steady-state driver reads them after `(gc) (gc)`. A record and a cell are
-//! each a pair, so both are counted in `pairs` as well. `code-units` is the
+//! steady-state driver reads them after `(gc) (gc)`. `code-units` is the
 //! size of the VM's table of units, written whenever the table changes. A
 //! `(gc)` that collects lets go, before it returns, of every unit no live
 //! closure, frame or continuation holds; but a loaded unit's constants are
@@ -259,7 +250,7 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         "patina.debug",
         "gc-stats",
         Arity::Exact(0),
-        "Return an alist of heap object counts, GC counters, byte totals, pause and MMU figures, K16's high-water marks, and the process's resident size and CPU time.",
+        "Return an alist of GC counters, counts per owner, byte totals, pause and MMU figures, K16's high-water marks, and the process's resident size and CPU time.",
         gc_stats,
     ));
 }
@@ -301,17 +292,7 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
     };
     let threshold = cx.gc_threshold();
     let entries = [
-        ("pairs", n(stats.pairs)),
-        ("vectors", n(stats.vectors)),
-        ("strings", n(stats.strings)),
-        ("objects", n(stats.objects)),
         ("symbols", n(stats.symbols)),
-        ("free-pairs", n(stats.free_pairs)),
-        ("free-vectors", n(stats.free_vectors)),
-        ("free-strings", n(stats.free_strings)),
-        ("free-objects", n(stats.free_objects)),
-        ("allocs-since-gc", n(stats.allocs_since_gc)),
-        ("allocs-trigger", limit(threshold.allocations)),
         ("collections", n(stats.gc_collections as usize)),
         // Every collection is a major until a nursery (GC_PRD stage 7).
         ("minors", n(0)),
@@ -326,7 +307,6 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
             "descriptor-collections",
             n(stats.descriptor_collections as usize),
         ),
-        ("last-swept", n(stats.gc_last_swept)),
         ("live-objects", n(stats.gc_live_objects)),
         ("live-bytes", n(stats.live_bytes)),
         ("bytes-since-gc", n(cx.bytes_since_gc())),
