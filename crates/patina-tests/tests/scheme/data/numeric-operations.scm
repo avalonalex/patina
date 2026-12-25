@@ -518,8 +518,75 @@
                      (rationalize 314159/100000 1/100) (rationalize 3/2 1/10)
                      (rationalize 333/1000 1/100))))
 
+;; The simplest number of a range is the one with the numerator and the
+;; denominator closest to zero. Below zero that is its highest integer; the
+;; lowest was the answer until #1333.
+(test-equal "rationalize answers the simplest number in the range"
+  '(4 -4 1/3 -1/3 2 -2)
+  (list (rationalize 5 1) (rationalize -5 1)
+        (rationalize 3/10 1/10) (rationalize -3/10 1/10)
+        (rationalize 5/2 1) (rationalize -5/2 1)))
+
+;; Exact numbers went through flonums, and only denominators to 100 were tried
+;; (#1333): 355/113 answered 884279794090999/281474976710656. The last one is
+;; the ratio of two Fibonacci numbers, whose continued fraction has 200 terms.
+(define golden
+  (let next ((a 1) (b 1) (n 200))
+    (if (= n 0) (/ b a) (next b (+ a b) (- n 1)))))
+(test-equal "rationalize of exact numbers is computed exactly"
+  (list 355/113 -661/482 1/1001 117/686 12345678901234567890
+        (- (expt 10 400) 1) golden)
+  (list (rationalize 355/113 0) (rationalize -661/482 0)
+        (rationalize 1/1001 1/10000000) (rationalize 117/686 1/749796)
+        (rationalize 12345678901234567890 0) (rationalize (expt 10 400) 1)
+        (rationalize golden (/ 1 (expt 10 100)))))
+(test-equal "rationalize of flonums, from small to large"
+  (list -4.0 (inexact 1/810) 1e19 1e300 (- 1.7e308 1e308) (- 1e308 1.7e308))
+  (list (rationalize -5.0 1.0) (rationalize 0.001234 1e-6) (rationalize 1e19 1)
+        (rationalize 1e300 1e-300) (rationalize 1.7e308 1e308)
+        (rationalize -1.7e308 1e308)))
+(test-equal "rationalize of a flonum and an exact number beyond the flonums"
+  '(+inf.0 -inf.0 1.0000000000000006e307 0.0)
+  (list (rationalize (expt 10 400) 1.0) (rationalize (- (expt 10 400)) 1.0)
+        (rationalize (* 18 (expt 10 307)) 1.7e308)
+        (rationalize 1.0 (expt 10 400))))
+;; The flonum 1.1 is a little more than 1 + 0.1, but `(- 1.1 0.1)` is 1.0.
+(test-equal "rationalize rounds the ends of a range of flonums" 1.0
+  (rationalize 1.1 0.1))
+;; `(- 3959.77 0.02)` is 3959.75, which a search in flonums steps over.
+(test-equal "rationalize searches a range of flonums exactly" 3959.75
+  (rationalize 3959.77 0.02))
+(test-equal "rationalize takes the size of a negative distance" '(4 -4.0)
+  (list (rationalize 5 -1) (rationalize -5.0 -1.0)))
+(test-equal "rationalize answers 0 when it is in the range" '(0 0 0 0 0 0)
+  (list (rationalize 1/2 1/2) (rationalize -1/2 1/2) (rationalize 0 1)
+        (rationalize 1/2 3/2) (rationalize -1/2 3/2) (rationalize 1/2 2)))
+
+;; The lowest denominator with a numerator in the range, by trying them all.
+(define (simplest-by-search x y)
+  (let next ((d 1))
+    (let ((low (ceiling (* d (- x y)))) (high (floor (* d (+ x y)))))
+      (cond ((> low high) (next (+ d 1)))
+            ((positive? low) (/ low d))
+            (else (/ high d))))))
+(test-equal "rationalize agrees with a search through the denominators" '()
+  (let next ((n -50) (d 1) (ys '(0 1/1000 1/50 1/7 2/5 3)) (wrong '()))
+    (cond ((> n 50) wrong)
+          ((> d 9) (next (+ n 1) 1 ys wrong))
+          (else
+           (let ((x (/ n d)))
+             (next n (+ d 1) ys
+                   (let check ((ys ys) (wrong wrong))
+                     (cond ((null? ys) wrong)
+                           ((or (<= (abs x) (car ys))       ; 0 is in the range
+                                (= (rationalize x (car ys))
+                                   (simplest-by-search x (car ys))))
+                            (check (cdr ys) wrong))
+                           (else (check (cdr ys)
+                                        (cons (list x (car ys)) wrong)))))))))))
+
 ;; **Larceny family 8** (`scheme_tests/reports/larceny_triage.md`), moved here
-;; from `larceny_families.rs` to sit beside the `rationalize` row above.
+;; from `larceny_families.rs` to sit beside the `rationalize` rows above.
 ;;
 ;; R7RS §6.2.6 at the infinities: `(rationalize +inf.0 3)` is `+inf.0`, and
 ;; `(rationalize 3 +inf.0)` is `0.0` — inexact, because the tolerance is. The
