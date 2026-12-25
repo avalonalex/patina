@@ -43,8 +43,8 @@ one. Each had to be a library in plain Scheme, to run on the four systems, and t
 programs that are right and 20 that are wrong. The ideas:
 
 * **Contracts first.** A type is a test that Scheme can run, such as `natural?`. A procedure with a contract gets a door
-  that tests what goes in and what comes out. Then a checker runs the procedure once on unknown values. Where it finds
-  a proof, the tests are taken away, and where it finds none, they stay.
+  that tests what goes in and what comes out. Then a checker runs the procedure once on unknown values. Where it finds a
+  proof, the tests are taken away, and where it finds none, they stay.
 * **Kernel first.** The program is translated into a term of the kernel of `(patina proof)`, with a proof of every
   condition in it. The kernel checks the term. Then all proofs are crossed out again, and what is left must be the
   program as it was written.
@@ -74,13 +74,23 @@ to write, ordinary programs, wrong ones, and attacks. Each had a question of its
 |---|---|---|
 | a teacher: what can one learn from it, and can one read it? | on descriptions | contracts, kernel, this one |
 | a user: what is it like to write programs with it? | this one | contracts, on descriptions, kernel |
-| somebody who wants to break it: what does it promise, and does it keep that? | BREAKER | BREAKER |
+| somebody who wants to break it: what does it promise, and does it keep that? | this one | kernel, on descriptions, contracts |
 
 The teacher put this one last because of its size: twice as much to read as the smallest, and no small model of it. The
 second point is not quite fair. The description that the judges got did not say that the course begins with a checker of
 forty lines, and that was a mistake of whoever wrote the description. The first point is right, and so it is now the
-first decision in the [plan](../../TYPED_PRD.md#d0). The user put it first. It reads files as they are, it needed one line
-for a program of 54 lines, found all twelve mistakes that were put into that, and said where they were.
+first decision in the [plan](../../TYPED_PRD.md#d0). The user put it first. It reads files as they are, it needed one
+line for a program of 54 lines, found all twelve mistakes that were put into that, and said where they were.
+
+The one who wanted to break them put it first as well, just before the kernel. 440 programs written by hand and 11,500
+made at random broke none of its rules. They found four lines in the table of types that knew too little of `+nan.0`, of
+an inexact zero, or of bytes that are no text, each on one or two of the systems. And they found two gaps at the border:
+plain code hands over one vector twice, under two types, or it defines a name again on which typed code relies. (What
+could be repaired is repaired, and the rest stands in [chapter
+17](../../typed/TYPED_DESIGN.md#17-how-a-checker-goes-wrong).) What was held against this design: nearly everything in
+it has to be believed. In the one with the kernel, three rules were taken out of the search, and no wrong program got
+through. That is so in no other. And of five wrong lines that were planted in the table of types, the tests here noticed
+one. Now `brute-force.scm` asks each line without the checker, too, and they notice all five.
 
 **What was taken over.** Products of unknowns, such as the index in a matrix: all three others could follow them, and
 this one could not. Small numbers in its examples. It proposes the type line that a record's constructor needs. And
@@ -98,11 +108,11 @@ The programs are in [`compared.txt`](compared.txt) for the two others, each with
 [`tests/compared.scm`](tests/compared.scm) for this library, so that this column is checked at every run. How it was
 done, on 24 December 2026:
 
-* **Typed Racket**, the nightly version, was asked through Compiler Explorer, which checks a program and does not run it.
-  That an accepted program fails follows from what `vector-ref`, `car` and `quotient` do with these arguments.
-* **TypeScript 6.0.3** with `strict` was asked in its playground, and the accepted programs were run there: a `TypeError`
-  or a `RangeError` each time, and `NaN` for the loop. With `noUncheckedIndexedAccess` it refuses the three programs with
-  an index, and also `v[i]` behind `0 <= i && i < v.length`.
+* **Typed Racket**, the nightly version, was asked through Compiler Explorer, which checks a program and does not run
+  it. That an accepted program fails follows from what `vector-ref`, `car` and `quotient` do with these arguments.
+* **TypeScript 6.0.3** with `strict` was asked in its playground, and the accepted programs were run there: a
+  `TypeError` or a `RangeError` each time, and `NaN` for the loop. With `noUncheckedIndexedAccess` it refuses the three
+  programs with an index, and also `v[i]` behind `0 <= i && i < v.length`.
 * The twelve programs were chosen by the author of this library, so they show where the border was drawn and not who is
   better.
 * Typed Racket has a mistake of the kind that this library had too (chapter 17): a condition that came with one value is

@@ -185,7 +185,8 @@ in types.scm
 - (define (fixed t own) (if (equal? t (go t own)) t (give-up #f)))
 + (define (fixed t own) (go t own))
 in check.scm
-- (if (not (good? r want sc)) (mismatch (argument e i) r want sc))
+- (if (not (or (sub t want sc '() (result-object r)) (good? r want sc)))
+-     (mismatch (argument e i) r want sc))
 + want
 (: outer (-> (x : Any) (-> (f : (-> Any Boolean : (: x Number))) Number)))
 (define (outer x) (lambda (f) (if (f x) (+ x 1) 1)))
@@ -194,15 +195,12 @@ in check.scm
 
 # an-old-vector-counts-as-new
 A new vector can be made for what is wanted.  Here one that already has a name still counts as new.
-in forms.scm
-- (called (car b)
-+ (called (second b)
 in check.scm
 - (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
 + (make-result* (type-now r sc) (result-then r) (result-else r) (result-object r) yes (result-source r)))
 in check.scm
-- (result-after r) (cons e sc)))))
-+ (result-after r) (or (result-source r) (cons e sc))))))
+- (result-after r) (cons (if (pair? from) (car from) e) sc)))))
++ (result-after r) (or (result-source r) (cons (if (pair? from) (car from) e) sc))))))
 (: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
 (define (halve! v) (vector-set! v 0 1/2) (vector-ref v 0))
 (let ((v (vector 1 2 3))) (halve! v) (even? (vector-ref v 0)))
@@ -526,8 +524,8 @@ in forms.scm
 - (if (not (and b (eq? (car b) 'assigned))) (wrong e (if b
 + (if (not (and b (eq? (car b) 'assigned))) ((lambda (e why) e) e (if b
 in forms.scm
-- (let* ((c (cdr b)) (r (type-it (third e) sc (and (cell-fixed? c) (cell-type c)))))
-+ (let* ((c (if (eq? (car b) 'assigned) (cdr b) (make-cell 'any #t 0 #f #f))) (r (type-it (third e) sc (and (cell-fixed? c) (cell-type c)))))
+- (let* ((c (cdr b))
++ (let* ((c (if (eq? (car b) 'assigned) (cdr b) (make-cell 'any #t 0 #f #f)))
 (define-syntax put! (syntax-rules () ((_ x v) (set! x v))))
 (define (f)
   (let ((x "abc"))

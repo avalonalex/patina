@@ -28,7 +28,7 @@ design.
 | Does Scheme have to change? | No. `typed` is a macro that uses its text twice, once as data for the checker and once as code. `syntax-rules` is enough. The roadmap used to say that types have to wait for `syntax-case`, and they do not | chapters 16, 18 |
 | Does it work? | Yes. The prototype runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) after nine type lines and one `assert`, and of ten mistakes put into that program it finds nine. Four existing libraries are accepted as they are: a heap sort, a vector editor, a list library and a bit vector, 365 lines of code with 29 type lines in files beside them | chapters 17, 20 |
 | What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](typed/TYPED_DESIGN.md#c-what-is-left-out) |
-| What does it cost? | Nothing when the program runs. Before that, a third of a second to load the checker, and a second or two for a program of 250 lines. And 6,500 lines of Scheme that somebody has to look after. That is the first decision | chapter 21, [D0](#d0) |
+| What does it cost? | Nothing when the program runs. Before that, a third of a second to load the checker, and a second or two for a program of 250 lines. And 6,700 lines of Scheme that somebody has to look after. That is the first decision | chapter 21, [D0](#d0) |
 | What is there to decide? | How much of it is built, which programs get types, how far the types go, what happens in doubt, what is promised at the border with other code, where the library lives, and how one writes a type | [§3](#decisions) |
 
 ## 2. Goals and limits
@@ -55,10 +55,16 @@ design.
 - A machine that finds all types by itself. What others call needs a type line.
 
 **What "accepted" means.** It does not mean "proved". The checker went through everything that it says it has read, and
-found a reason for each step; and as far as anybody knows, its reasons are good. The promise is about the steps that a
-program takes, and not that it arrives. And it rests on what the program says about itself. An `assert` that is wrong
-stops the program there. What `trust` and `believe` say is looked at by nobody. For a file, the last line of the answer
-counts them, and names what was not read.
+found a reason for each step. Are its reasons good? They have been attacked, and that is all one can say. While it was
+built, well over a hundred mistakes were found by which it accepted a wrong program. When these were repaired, three
+attackers who had not seen it before got an hour each, and found fifteen more. Fourteen of them are closed, and the last
+one is in the [list of known gaps](typed/TYPED_DESIGN.md#the-promise-exactly). Who looks for a sixteenth will probably
+find it.
+
+The promise is about the steps that a program takes, and not that it arrives. It is about standard Scheme, and where one
+of the four systems has an answer of its own, the list says so. And it rests on what the program says about itself. An
+`assert` that is wrong stops the program there. What `trust` and `believe` say is looked at by nobody. For a file, the
+last line of the answer counts them, and names what was not read.
 
 **What earlier plans wanted.** Phase 4 of the [roadmap](README.md#phase-4-gradual-typing) and a [paper of
 2025](ARCHIVE/UNIQUE_FEATURES_ANALYSIS.md) hoped for four things: the notation of Typed Racket, types found by the
@@ -84,7 +90,7 @@ To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendat
 | [D5](#d5) | Where does it live, and under what name? | `(patina typed)`, bundled, marked as an experiment | [T0](#t0) |
 | [D6](#d6) | How does one write a type? | As a set with a name, and conditions as Scheme tests | [T0](#t0) |
 
-<a id="d0"></a>**D0. How much of it?** It is large: 6,500 lines of code. `(patina proof)` has 4,000, and all of `lib/`
+<a id="d0"></a>**D0. How much of it?** It is large: 6,700 lines of code. `(patina proof)` has 4,000, and all of `lib/`
 has 44,000. What is large is Scheme, and not the theory: for a language of six forms a checker has forty lines ([chapter
 3](typed/TYPED_DESIGN.md#3-a-checker-in-forty-lines)). Four designs were built for this plan, apart from one another
 ([README](study/typed/README.md#other-designs)), and each needed 2,500 lines or more before it could read everyday
@@ -92,11 +98,11 @@ programs. And nearly every line has to be right, since any of them can let a wro
 an error that comes late, or a wrong answer. It never costs more, because the machine goes on testing ([rule
 7](#5-rules-for-every-stage)).
 
-- **(a) All stages up to [L1](#l1), one at a time.** From T3 on, each brings something that is useful without the next. *For:*
-  only at the end is there what the course is about: types that mention values, loops that need no type lines, and
-  reasons. *Against:* it is the most to read, and to keep right. While others attacked the prototype, it grew from 4,700
-  lines to 6,500.
-- **(b) Up to [T3](#t3):** types for everyday Scheme, without numbers, 3,900 lines. *For:* what most languages offer
+- **(a) All stages up to [L1](#l1), one at a time.** From T3 on, each brings something that is useful without the next.
+  *For:* only at the end is there what the course is about: types that mention values, loops that need no type lines,
+  and reasons. *Against:* it is the most to read, and to keep right. While others attacked the prototype, it grew from
+  4,700 lines to 6,700.
+- **(b) Up to [T3](#t3):** types for everyday Scheme, without numbers, 4,000 lines. *For:* what most languages offer
   that have types, and messages that are easy to read. *Against:* no dependent types, and `vector-ref` can still fail in
   an accepted program.
 - **(c) Only tests at the border.** A type is a test that Scheme can run, such as `natural?`. A procedure gets a door
@@ -170,9 +176,16 @@ argument.
   programs have become many times slower where this was
   [measured](typed/TYPED_DESIGN.md#16-typed-code-meets-other-code). And a procedure or a vector behind a guard is not
   the same object any more.
-- **(c) No guards at all,** as in TypeScript. *For:* 280 lines less. *Against:* a library could not protect its door.
+- **(c) No guards at all,** as in TypeScript. *For:* 290 lines less. *Against:* a library could not protect its door.
 
-**Recommended: (a).**
+**Recommended: (a),** and the manual shows the form with `export` wherever untyped code is the caller. A plain `typed`
+leaves its names open: what runs is what one wrote, so anybody can define or assign them.
+
+The weak place of a guard is a vector, because it can be changed. The guard looks at it when it crosses. Afterwards the
+outside can write something else into it, or hand it in a second time as a vector of something else. There are three
+answers. One can say so and leave it, as now. One can hand in a copy, but then a procedure that is to fill the caller's
+vector fills the copy. Or one can remember as what each vector has crossed, which needs a table that does not keep its
+keys alive, and R7RS has none. Recommended: say so.
 
 <a id="d5"></a>**D5. Where does it live, and under what name?**
 
@@ -208,19 +221,19 @@ The prototype works as a whole. A stage takes a part of it into `lib/`, with its
 
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
-| [T0](#t0) | Types as sets of values, and how one writes them | 700 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | |
-| [T1](#t1) | The checker for everyday types, in two parts | 2,200 | T0, [D3](#d3) | 3–7 | |
+| [T0](#t0) | Types as sets of values, and how one writes them | 720 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | |
+| [T1](#t1) | The checker for everyday types, in two parts | 2,300 | T0, [D3](#d3) | 3–7 | |
 | [T2](#t2) | A type for everything in standard Scheme; macros | 600 | T1 | 4, 19 | |
-| [T3](#t3) | `typed` and `use` in a program | 340 | T2 | 1, 16 | |
-| [T4](#t4) | Numbers: conditions in types | 1,270 | T1, [D2](#d2) | 9, 10 | |
-| [T5](#t5) | Loops, and procedures without a type line | 400 | T4 | 5, 8, 11 | |
-| [T6](#t6) | Files and libraries | 380 | T2 | 19 | |
-| [T7](#t7) | Guards at the border | 280 | T3, [D4](#d4) | 16 | |
+| [T3](#t3) | `typed` and `use` in a program | 370 | T2 | 1, 16 | |
+| [T4](#t4) | Numbers: conditions in types | 1,300 | T1, [D2](#d2) | 9, 10 | |
+| [T5](#t5) | Loops, and procedures without a type line | 420 | T4 | 5, 8, 11 | |
+| [T6](#t6) | Files and libraries | 400 | T2 | 19 | |
+| [T7](#t7) | Guards at the border | 290 | T3, [D4](#d4) | 16 | |
 | [T8](#t8) | Your own tests in types, computed types, lemmas | 250 | T5 | 12, 13, 15 | |
 | [B1](#b1) | Try to break it | tests | T8 | 17 | |
 | [L1](#l1) | Types for some of Patina's libraries; the course moves to `docs/` | tests | B1, T6, T7 | 14, 20, 21 | |
 
-**Where one can stop.** After T3, with 3,900 lines, there are types for everyday Scheme. After T4 and T5, with 5,500,
+**Where one can stop.** After T3, with 4,000 lines, there are types for everyday Scheme. After T4 and T5, with 5,700,
 there are types that mention values. T6, T7 and T8 are small, and none of them needs the others.
 
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),
@@ -261,7 +274,8 @@ answer is recomputed from its certificate.
 what makes type lines inside of procedures unnecessary.
 
 <a id="t6"></a>**T6. Files.** A checker that reads a file without running it, sees its imports, and says line and
-column. Type lines can stand in a file next to it, so that other people's code can be checked as it is.
+column. Type lines can stand in a file next to it, so that other people's code can be checked as it is. The answer lists
+what was only believed, each `trust`, `believe`, rule and lemma with its place. (The prototype counts them.)
 
 <a id="t7"></a>**T7. Guards.** What comes in through an exported procedure is looked at, and an error says who is to
 blame.
@@ -346,7 +360,8 @@ finds on the way, eight so far. Four are about macros: [#1285](https://github.co
 [#1296](https://github.com/avalonalex/patina/issues/1296). Two are about numbers:
 [#1289](https://github.com/avalonalex/patina/issues/1289) and [#1297](https://github.com/avalonalex/patina/issues/1297).
 And two are in bundled libraries: [#1290](https://github.com/avalonalex/patina/issues/1290) and
-[#1291](https://github.com/avalonalex/patina/issues/1291).
+[#1291](https://github.com/avalonalex/patina/issues/1291). One more thing is no mistake, and may be worth a look: bytes
+that are no text are an error for `utf8->string` in Patina, and chibi and Gauche put in a replacement character.
 
 ## 7. Risks
 
@@ -363,7 +378,8 @@ And two are in bundled libraries: [#1290](https://github.com/avalonalex/patina/i
 
 ## 8. Not verified
 
-- Nobody has proved that the checker is right. There are tests, comparisons and attacks.
+- Nobody has proved that the checker is right. There are tests, comparisons and attacks, and the last attack still found
+  something ([§2](#2-goals-and-limits)).
 - No person has read the course as a learner. The reader so far was a language model. So were the authors of the other
   three designs, and those who compared the four.
 - Nobody has written a program with it for longer than an hour. What annoys on the third day is not known.

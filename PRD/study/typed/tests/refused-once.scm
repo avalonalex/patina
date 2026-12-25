@@ -70,6 +70,19 @@
       (and (pair? ls) (or (vector-ref board (cadr (car ls))) (loop (cdr ls))))))
   (taken? (make-vector 9 #f)))
 
+;;; Two things that are the same are the same, whichever comes first.
+(good the-same-thing
+  (: both (-> (x : Any) (y : Any where (eq? x y)) Any))
+  (define (both x y) (list x y))
+  (: f (-> (Pairof Any Any) Any Any))
+  (define (f p x) (if (eq? x (car p)) (both (car p) x) 'other))
+  (list (f '(a . b) 'a) (f '(a . b) 'b))
+  ((a a) other))
+(strict the-same-thing-and-nobody-looked
+  (: both (-> (x : Any) (y : Any where (eq? x y)) Any))
+  (define (both x y) (list x y))
+  (both (car '(a . b)) (list 'a)))
+
 ;;; What the standard procedures say about their numbers.
 (good two-lists-of-one-length
   (: last-sum

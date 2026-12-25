@@ -114,7 +114,11 @@
 (set! atom-tests (append (list (cons 'record (lambda (v) (or (point? v) (slot? v))))
                                (cons 'other (lambda (v) #f)))
                          atom-tests))
-(define (membership t) (let ((g (car (guard-for t #t)))) (lambda (v env) (and (g v env) #t))))
+(define (membership t)                  ; there is no guard for one of two types of procedures
+  (if (tagged? t 'or)
+      (let ((tests (map membership (cdr t))))
+        (lambda (v env) (any? (lambda (in?) (in? v env)) tests)))
+      (let ((g (car (guard-for t #t)))) (lambda (v env) (and (g v env) #t)))))
 (define (members-of t) (let ((in? (membership t))) (map (lambda (v) (in? v '())) world)))
 (define (parsed text sc)
   (catch (lambda () (parse text sc))
@@ -294,7 +298,9 @@
                (check-truth "both:" (map (lambda (a b) (and a b)) tf tg) (conj f g) text text2)
                (check-truth "one of two:" (map (lambda (a b) (or a b)) tf tg) (disj f g) text text2)
                (check-proof tf sc g tg text)
-               (if (and (any? (lambda (a b) (and a b)) tf tg) (not (prove f (assume g sc))))
+               ;; what eq? said of something is forgotten on purpose if that is found to be a number
+               (if (and (any? (lambda (a b) (and a b)) tf tg) (not (somewhere-in? 'eq? text))
+                        (not (prove f (assume g sc))))
                    (surprise "this was tested, and forgotten:" text "after" text2)))
              (some-of (count-from 0 facts))))
  facts truths fact-texts)

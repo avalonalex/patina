@@ -248,6 +248,8 @@
                (none? (meet t number)) (none? (meet t 'char))))
         (cond (answer (as-asked (car answer)))
               ((one-thing?) (as-asked yes))
+              ((and (memq name '(eq? eqv? equal?)) (before? (second os) (car os)))
+               (list (car f) name (second os) (car os)))
               ((and (memq name '(< <= =))
                     (every? (lambda (o) (fits? (type-of-object o sc) 'int)) os))
                (as-asked (compare name os (lambda (o) #t))))
