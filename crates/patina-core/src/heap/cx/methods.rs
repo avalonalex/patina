@@ -21,7 +21,7 @@ use super::Cx;
 use crate::error::SourceLocation;
 use crate::heap::account::GcThreshold;
 use crate::heap::handles::{Owned, OwnedEnvironment};
-use crate::heap::telemetry::HighWater;
+use crate::heap::telemetry::{HighWater, PauseWork};
 use crate::heap::{HeapStats, SpineEnd};
 use crate::numeric::NumericError;
 use crate::value::Value;
@@ -788,6 +788,12 @@ impl<'gc> Cx<'gc> {
     #[inline]
     pub fn last_pause(&self) -> Duration {
         self.heap().last_pause()
+    }
+
+    /// [`Heap::last_work`](crate::Heap::last_work) on this context's heap.
+    #[inline]
+    pub fn last_work(&self) -> PauseWork {
+        self.heap().last_work()
     }
 
     /// [`Heap::lcm_many`](crate::Heap::lcm_many) on this context's heap.

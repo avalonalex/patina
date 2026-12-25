@@ -3068,6 +3068,24 @@ start at a pause's start, which between them hold the worst of each length,
 over a ring of the intervals a window can still reach. `PATINA_GC_LOG=<path>`
 writes each record as a CSV line (`docs/TEST_ORGANIZATION.md`, "GC lanes").
 
+**What a pause did, in counts** (5e.5, #1057; SS3 of `PRD/GC_PRD.md` §17.1).
+Times depend on the machine, so each collection also counts its work
+(`patina_gc::PauseWork`, `MarkStats::work`), which the log writes and
+`(gc-stats)` gives for the last one:
+- `last-pause-marked-bytes`: the bytes of the objects it marked;
+- `last-pause-root-words`: the words the root providers reported, whatever
+  they held, counted where the marker is shown each. The VM's frames report
+  their live registers and closures so, and have no count of their own;
+- `last-pause-blocks`: what the slices since the last collection left of its
+  sweep (§4.5), a block once for each of the two walks, the blocks rescanned
+  because the mark stack was full, and the large objects gone over, live and
+  dead.
+
+What core's own tables take in the pause (the namespaces' pass, the drain) is
+not among them. `sparse-bytes` is no pause's: the blocks the last collection
+found live in less than a quarter, which `(gc-stats)` walks the block table
+for.
+
 ### 6.3 The memory budget, detected (#907)
 
 `crates/patina-gc/src/budget.rs` reads what the process can find out

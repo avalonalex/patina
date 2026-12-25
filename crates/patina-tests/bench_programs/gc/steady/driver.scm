@@ -10,7 +10,7 @@
 ;; The first, `steady-before-keys`, at each of the four. At N and 4N it is
 ;; read before the driver calls (gc) twice, and the second,
 ;; `steady-after-keys`, after: what the collection found, live-bytes, the
-;; footprint's two parts and the per-owner counts, then the times. (gc)
+;; footprint's two parts, sparse-bytes and the per-owner counts, then the times. (gc)
 ;; collects at its call, so these readings are deterministic. The segments
 ;; [N, 2N) and [3N, 4N) are timed by cpu-us less pause-total-us, and the
 ;; forced collections fall outside them.
@@ -39,7 +39,7 @@
 (define steady-before-keys '(cpu-us pause-total-us collections))
 
 (define steady-after-keys
-  (append '(live-bytes committed-bytes external-bytes)
+  (append '(live-bytes committed-bytes external-bytes sparse-bytes)
           steady-per-owner-keys
           '(resident-bytes cpu-us pause-total-us collections)))
 

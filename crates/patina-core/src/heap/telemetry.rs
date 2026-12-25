@@ -60,7 +60,7 @@ impl CollectReason {
 
 // `PhaseTimes` moved to `patina-gc` with `GcStats`, which holds it (5a.3,
 // #1053); its path here is kept.
-pub use patina_gc::stats::PhaseTimes;
+pub use patina_gc::stats::{PauseWork, PhaseTimes};
 
 /// The most a posted collection may wait, in bytes allocated since the post,
 /// before a return on the VM runs it, which is otherwise no poll site
@@ -89,6 +89,8 @@ pub(crate) struct CollectionRecord {
     pub external: usize,
     /// The objects it found live, of every kind.
     pub live_objects: usize,
+    /// What it did in its pause (5e.5, #1057).
+    pub work: PauseWork,
     /// From the collection being posted to its start, in bytes and in time;
     /// zero for one that ran at its call.
     pub wait_bytes: u64,
@@ -219,6 +221,7 @@ impl HighWater {
 #[derive(Debug, Default)]
 pub(crate) struct Telemetry {
     pub last_pause: Duration,
+    pub last_work: PauseWork,
     pub pause_max: Duration,
     pub pause_total: Duration,
     pub mmu: Mmu,
@@ -281,6 +284,7 @@ impl Telemetry {
     pub fn finish(&mut self, record: CollectionRecord) {
         let pause = record.phases.total();
         self.last_pause = pause;
+        self.last_work = record.work;
         self.pause_max = self.pause_max.max(pause);
         self.pause_total += pause;
         self.mmu.record(record.start, record.start + pause);
@@ -300,7 +304,7 @@ mod gc_log {
 
     pub(super) const HEADER: &str = "heap,number,start_us,reason,pause_us,roots_us,mark_us,\
         weak_us,sweep_us,after_us,wait_us,wait_bytes,allocated_bytes,live_bytes,\
-        freed_bytes,external_bytes,live_objects";
+        freed_bytes,external_bytes,live_objects,marked_bytes,root_words,pause_blocks";
 
     fn log() -> Option<&'static Mutex<std::fs::File>> {
         static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
@@ -328,7 +332,7 @@ mod gc_log {
         let us = |d: std::time::Duration| d.as_micros();
         let p = &r.phases;
         format!(
-            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.number,
             us(r.start),
             r.reason.as_str(),
@@ -345,6 +349,9 @@ mod gc_log {
             r.freed,
             r.external,
             r.live_objects,
+            r.work.marked_bytes,
+            r.work.root_words,
+            r.work.blocks,
         )
     }
 
@@ -515,6 +522,11 @@ impl super::Heap {
         self.telemetry.with(|telemetry| telemetry.last_pause)
     }
 
+    /// What the last collection did in its pause (5e.5, #1057).
+    pub fn last_work(&self) -> PauseWork {
+        self.telemetry.with(|telemetry| telemetry.last_work)
+    }
+
     /// The longest pause so far.
     pub fn pause_max(&self) -> Duration {
         self.telemetry.with(|telemetry| telemetry.pause_max)
@@ -619,6 +631,11 @@ mod tests {
             freed: 40,
             external: 10,
             live_objects: 0,
+            work: PauseWork {
+                marked_bytes: 48,
+                root_words: 6,
+                blocks: 2,
+            },
             wait_bytes: 7,
             wait: ms(1),
         };

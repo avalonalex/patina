@@ -1979,6 +1979,21 @@ impl Heap {
             .metadata_bytes()
     }
 
+    /// `(gc-stats)`'s `sparse-bytes` (`PRD/GC_PRD.md` §17.1; 5e.5, #1057):
+    /// the blocks the last collection left live but under a quarter full. It
+    /// walks the block table.
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    pub fn sparse_bytes(&self) -> usize {
+        self.region
+            .as_ref()
+            .expect("the heap's collector, not out for a collection")
+            .spaces()
+            .sparse_bytes()
+    }
+
     /// The host payloads held, queued ones included, and the queued ones.
     #[cfg(test)]
     pub(crate) fn host_payload_counts(&self) -> (usize, usize) {

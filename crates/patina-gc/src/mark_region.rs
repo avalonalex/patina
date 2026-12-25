@@ -47,7 +47,7 @@ use crate::space::los::{LargeCounts, LargeSwept};
 use crate::space::mark::{HEADER_LOW, Refusal};
 use crate::space::marker::{KINDS, KindMarks, MarkCounts, Marker};
 use crate::space::sos::{BumpBuffer, LocalAllocator, Spaces};
-use crate::stats::{GcStats, PhaseTimes};
+use crate::stats::{GcStats, PauseWork, PhaseTimes};
 use crate::visit::RootPass;
 use crate::vm::VirtualMemory;
 use crate::weak::HostTable;
@@ -173,6 +173,8 @@ pub struct MarkStats {
     /// The block entries the major read as it started, to finish the last
     /// one's sweep: 0 where the slices since had ([`MarkRegion::sweep_slice`]).
     pub blocks_left: u32,
+    /// The words the root providers reported.
+    pub root_words: u64,
     /// The large-object space after its sweep (5d.1, #1056).
     pub large: LargeCounts,
     /// What that sweep freed.
@@ -210,6 +212,18 @@ impl MarkStats {
             && self.finals_refused == 0
             && self.hosts_refused == 0
             && self.embedder_refused == 0
+    }
+
+    /// The major's work in its pause, as SS3 counts it (5e.5, #1057).
+    pub fn work(&self) -> PauseWork {
+        PauseWork {
+            marked_bytes: self.marked_bytes,
+            root_words: self.root_words,
+            blocks: u64::from(self.blocks_left)
+                + self.counts.rescanned_blocks
+                + self.large.objects
+                + self.large_swept.freed,
+        }
     }
 }
 
@@ -684,6 +698,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         let traced = Instant::now();
         let mut stats = MarkStats {
             blocks_left,
+            root_words: marker.counts().reported_words,
             ..MarkStats::default()
         };
         // Each step's time, booked to its phase after the loop.
@@ -767,6 +782,7 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.last_mark = stats;
         self.stats.collections += 1;
         self.stats.complete = stats.is_complete();
+        self.stats.last_work = stats.work();
         self.stats.last_pause_micros = (end - start).as_micros();
         // The fixpoint is marking: it drains what the trace left, and traces
         // the host payloads, a tree-walker program's closures among them
@@ -1958,11 +1974,21 @@ mod tests {
         while heap.gc.sweep_slice() {}
         heap.major(&[kept]);
         assert_eq!(heap.gc.last_mark().blocks_left, 0, "swept since the last");
+        let work = |blocks| PauseWork {
+            marked_bytes: 16,
+            root_words: 1,
+            blocks,
+        };
+        assert_eq!(heap.gc.stats().last_work, work(0));
         heap.major(&[kept]);
         assert_eq!(
             heap.gc.last_mark().blocks_left,
             2 * heap.committed(),
             "at once after another"
+        );
+        assert_eq!(
+            heap.gc.stats().last_work,
+            work(2 * u64::from(heap.committed()))
         );
         assert_eq!(heap.get(kept, 1), fixnum(2));
     }
