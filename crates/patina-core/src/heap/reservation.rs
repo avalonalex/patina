@@ -16,8 +16,7 @@ use crate::heap::config::HeapConfig;
 use patina_gc::vm::default_vm;
 
 /// The heap's reservation of address space (5a.2, #1053), made with the
-/// heap: [`MemoryLimits::heap_reservation_for`] the limit `config` gives it,
-/// or the floor alone where the memory commits what it reserves (an
+/// heap: `HeapConfig::heap_reservation_in` the machine's limits, or the floor alone where the memory commits what it reserves (an
 /// allocation: under Miri, which has no budget to read either). Every heap
 /// object is allocated from it; the heap's drop gives it back. Answers the
 /// limits it read, too, which the heap's own limit comes from.
@@ -30,10 +29,7 @@ pub(crate) fn heap_reservation(config: &HeapConfig) -> (Reservation, MemoryLimit
     let vm = default_vm();
     let (limits, wanted) = if vm.lazy() {
         let limits = MemoryLimits::detect();
-        (
-            limits,
-            limits.heap_reservation_for(config.heap_limit_in(&limits)),
-        )
+        (limits, config.heap_reservation_in(&limits))
     } else {
         (MemoryLimits::default(), HEAP_RESERVATION_FLOOR)
     };

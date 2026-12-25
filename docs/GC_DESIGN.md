@@ -3266,10 +3266,8 @@ below, or `VecBacked`, the third, as `default_vm` picks for the build.
 (`heap::reservation::heap_reservation`) and unmapped at its teardown, the
 field last in `Heap`. Every heap object is allocated from it.
 
-- **Size.** `MemoryLimits::heap_reservation_for` (`patina_gc::budget`) the
-  heap's limit: for the default limit, and any other it holds,
-  `heap_reservation_bytes`,
-  min(16 GiB, 75%·B) (T2-5), and at most a quarter of a soft `RLIMIT_AS`, as
+- **Size.** `HeapConfig::heap_reservation_in` the machine's limits: for the
+  default limit, and any set that it holds, `heap_reservation_bytes`, min(16 GiB, 75%·B) (T2-5), and at most a quarter of a soft `RLIMIT_AS`, as
   the main stack's default is (T2-20, 2026-12-07), rounded down to 2 MiB so
   that the size asked is the size made on any page, never below a floor of
   64 MiB (4 MiB under Miri). A refused size halves to the floor, as above. A
@@ -3280,9 +3278,8 @@ field last in `Heap`. Every heap object is allocated from it.
   22 GiB or more, so that a large object finds a run of blocks in a heap
   whose free ones are scattered. A limit set above it asks for as many whole
   2 MiB as hold that limit's blocks and what the carve keeps beside them,
-  with no quarter of `RLIMIT_AS` taken, as for a stack cap that was asked
-  for: what the system refuses is halved, and the limit held to what it
-  granted.
+  past a quarter of `RLIMIT_AS` too, as for a stack cap that was asked for:
+  what the system refuses is halved, and the limit held to what it granted.
 - **Where it lies** is the system's choice since 5e.1 (#1057). From 5a.2
   until then a placement rule (DESIGN Appendix E.5) asked for it at hints
   from 2⁴⁰ up and took it between 2³⁶ and 2⁴⁸ alone, so that a block address
@@ -3718,7 +3715,10 @@ tree-walker has pending, which nothing counts (ruling 6 on #782).
 
 **How a heap keeps to it.** Allocation goes on between a collection's post
 and the safe point that runs it, so a collection is posted a reserve short of
-the limit: 4 MiB, or a 16th of a limit under 64 MiB. Three things post it.
+the limit: 64 MiB, or a 16th of a limit under 1 GiB. A primitive's call has no
+safe point in it, so what one call allocates in small objects, a
+`vector->list`'s pairs, has to fit there too: four million pairs from a limit
+of 1 GiB up. Three things post it.
 
 - *The byte trigger*, held after every collection to what the limit leaves
   above L with L's metadata taken off (`Heap::within_limit`). A steady

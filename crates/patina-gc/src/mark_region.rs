@@ -267,8 +267,7 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// metadata is carved.
     pub fn new(config: &HeapConfig, vm: Box<dyn VirtualMemory>) -> Result<Self, HeapError> {
         let wanted = if vm.lazy() {
-            let limits = MemoryLimits::detect();
-            limits.heap_reservation_for(config.heap_limit_in(&limits))
+            config.heap_reservation_in(&MemoryLimits::detect())
         } else {
             HEAP_RESERVATION_FLOOR
         };

@@ -579,7 +579,7 @@ checks that the emitter writes every word of every inline-allocated kind (listin
 | 4. Then | the next recyclable block, a free block, or newly committed blocks; a block whose `counted_epoch` is stale holds nothing live, and its metadata is cleared as it is taken, not in the pause |
 | 5. Accounting at refill (built at 5e.4) | `bytes_since_gc += hole_bytes`, less what was left of the hole before; crossing the nursery budget or the major target makes an owner post of `GC_MINOR` or `GC_MAJOR` (§12) and allocation continues; [K16](#k16) bounds the windows in which a posted collection cannot run |
 | 6. **User-sized requests are fallible, and retried after a collection** | `make-vector`, `make-string`, `make-bytevector`, string-port growth and `read-string` call `try_alloc(bytes) -> Result<_, Oom>` before any visible change. On `Oom` the machine treats the failure as `Step::Collect` (the mechanism `EMFILE` uses, §9.6): a full major at the call's return pc, where the arguments are still in the suspended frame, then one more call; only a second `Oom` raises `&heap-exhausted`. A request larger than `max_heap` − reserve − the uncollectable floor raises at once (§17.3). These primitives stay `Leaf` in JIT code, whose `Transfer` path for the status does the same; where collection is deferred (`NoGcScope`, a nested tree-walker trampoline) the first `Oom` raises. **Capture** (§13) does the same through `try_alloc` and never draws on the emergency reserve |
-| 7. Hard ceiling `max_heap` | a small infallible allocation dips into a 4 MiB emergency reserve and posts `HEAP_EXHAUSTED`; the next poll follows §17.3's steps (a maximal major, then a catchable `&heap-exhausted` if still over; uncaught, a non-zero exit). If the reserve runs out before a poll, the process flushes ports (F1) and aborts with a diagnostic and a non-zero exit |
+| 7. Hard ceiling `max_heap` | a small infallible allocation dips into an emergency reserve (min(64 MiB, `max_heap` / 16) since 5e.7) and posts `HEAP_EXHAUSTED`; the next poll follows §17.3's steps (a maximal major, then a catchable `&heap-exhausted` if still over; uncaught, a non-zero exit). If the reserve runs out before a poll, the process flushes ports (F1) and aborts with a diagnostic and a non-zero exit |
 
 ## 9. Collection
 
@@ -2022,7 +2022,7 @@ Each per-owner key arrives with its table, `code-units` ahead of 4b.9's link tab
 
 ### 17.3 Limits
 
-A steady program stays under `max_heap` while F(L) plus metadata fits under `max_heap` − 4 MiB reserve. That allows L
+A steady program stays under `max_heap` while F(L) plus metadata fits under `max_heap` less the reserve, min(64 MiB, `max_heap` / 16) since 5e.7. That allows L
 up to about 27% of `max_heap`, or 1.1 GiB at 4 GiB. Beyond that the target clamps and majors come more often.
 
 **Memory budget.** Defaults derive from B = min(physical RAM, the cgroup limit: v2 `memory.max`, v1

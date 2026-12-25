@@ -35,8 +35,9 @@ use patina_gc::space::blocks::{BLOCK, METADATA_PER_BLOCK};
 use patina_gc::space::sos::Spaces;
 
 /// What is kept of the limit for the allocation between a collection's post
-/// and its safe point: 4 MiB, or a 16th of a limit under 64 MiB.
-const RESERVE: usize = 4 << 20;
+/// and its safe point: 64 MiB, or a 16th of a limit under 1 GiB. One call of
+/// a primitive has no safe point in it, and may make a list of millions.
+const RESERVE: usize = 64 << 20;
 
 /// The collections' worth of allocation a heap may hold at once. A check
 /// build keeps what a collection freed out of reuse for two more (5b.1,
@@ -276,8 +277,10 @@ mod tests {
             heap.memory_budget(),
             limits.memory_budget().map(|b| b as usize)
         );
-        // A reservation cut to a small address space cuts the limit too.
-        if limits.address_space.is_none() {
+        // A reservation too small for the default, as in a small address
+        // space, cuts the limit too.
+        let default = limits.default_heap_limit();
+        if limits.heap_reservation_bytes() >= limits.heap_reservation_for(default) {
             assert_eq!(heap.heap_limit() as u64, limits.default_heap_limit());
         }
     }

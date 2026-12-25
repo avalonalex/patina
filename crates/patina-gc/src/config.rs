@@ -181,6 +181,19 @@ impl HeapConfig {
         }
     }
 
+    /// The size a heap of this configuration asks for its reservation, on a
+    /// machine of `limits`: what holds the limit that was set
+    /// ([`MemoryLimits::heap_reservation_for`]), or the default's
+    /// ([`MemoryLimits::heap_reservation_bytes`]), at most a quarter of an
+    /// `RLIMIT_AS` that nobody asked the heap to pass.
+    #[doc(hidden)]
+    pub fn heap_reservation_in(&self, limits: &MemoryLimits) -> u64 {
+        match self.max_heap {
+            Some(_) => limits.heap_reservation_for(self.heap_limit_in(limits)),
+            None => limits.heap_reservation_bytes(),
+        }
+    }
+
     /// The collection policy a heap built from this configuration runs
     /// ([`HeapPolicy`]): `{false, false}` until stage 7, since nothing sets
     /// it yet.
@@ -347,6 +360,26 @@ mod tests {
         config.max_heap(0);
         assert_eq!(config.heap_limit_in(&machine), 16 << 20);
         assert_eq!(config.max_stack, Some(GIB));
+    }
+
+    /// The default limit takes no more than a quarter of an address-space
+    /// limit, though it is above that; one that was set asks for all it
+    /// needs.
+    #[test]
+    fn only_a_limit_that_was_set_passes_a_quarter_of_the_address_space() {
+        const GIB: u64 = 1 << 30;
+        let machine = MemoryLimits {
+            physical: Some(64 * GIB),
+            address_space: Some(4 * GIB),
+            ..MemoryLimits::default()
+        };
+        let mut config = HeapConfig::new();
+        assert_eq!(config.heap_limit_in(&machine), 4 * GIB);
+        assert_eq!(config.heap_reservation_in(&machine), GIB);
+        config.max_heap(GIB / 2);
+        assert_eq!(config.heap_reservation_in(&machine), GIB);
+        config.max_heap(2 * GIB);
+        assert!(config.heap_reservation_in(&machine) > 2 * GIB);
     }
 
     /// Every configuration's policy is whole-heap and non-moving until a

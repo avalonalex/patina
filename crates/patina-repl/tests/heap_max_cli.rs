@@ -73,10 +73,11 @@ fn the_limit_is_the_flag_s_then_the_variable_s_then_the_default() {
         assert_eq!(printed(backend, &variable, LIMIT), "67108864");
         let small = with(&["--heap-max", "1"]);
         assert_eq!(printed(&small, &[], LIMIT), "16777216", "the floor");
-        // An address-space limit may have cut the reservation, and with it
-        // the limit.
-        if limits.address_space.is_none() {
-            let default = limits.default_heap_limit().to_string();
+        // A reservation too small for the default, as in a small address
+        // space, cuts the limit too.
+        let default = limits.default_heap_limit();
+        if limits.heap_reservation_bytes() >= limits.heap_reservation_for(default) {
+            let default = default.to_string();
             assert_eq!(printed(backend, &[], LIMIT), default);
             let empty = [("PATINA_HEAP_MAX", "")];
             assert_eq!(printed(backend, &empty, LIMIT), default);
@@ -152,6 +153,21 @@ fn garbage_does_not_reach_the_limit() {
     for backend in BACKENDS {
         let args = [backend, &["--heap-max", "32M"]].concat();
         assert_eq!(printed(&args, &[], program), "7 within collected");
+    }
+}
+
+/// A call that makes a long list has no safe point in it: what it allocates
+/// past the collection's post, 5 MB here, is within the reserve.
+#[test]
+fn a_long_list_made_in_one_call_does_not_reach_the_limit() {
+    let program = "
+(define kept (make-vector 12500000 0))
+(define v (make-vector 300000 0))
+(repeat 100 (lambda () (vector->list v)))
+(write (vector-length kept))";
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "256M"]].concat();
+        assert_eq!(printed(&args, &[], program), "12500000");
     }
 }
 

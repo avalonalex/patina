@@ -186,9 +186,10 @@ impl MemoryLimits {
     /// The size a heap whose limit is `limit` bytes asks for (5e.7, #1057):
     /// [`Self::heap_reservation_bytes`], or as many whole
     /// [`HEAP_RESERVATION_UNIT`]s as hold that limit's blocks and what a
-    /// carve keeps beside them, where that is more. `RLIMIT_AS` is not read
-    /// for a limit above the default's reservation, as it is not for a stack
-    /// cap that was asked for ([`Self::stack_cap_for`]): what it refuses is
+    /// carve keeps beside them, where that is more. For a limit that was set
+    /// (`HeapConfig::heap_reservation_in`): `RLIMIT_AS` is not read for one
+    /// above the default's reservation, as it is not for a stack cap that was
+    /// asked for ([`Self::stack_cap_for`]): what it refuses is
     /// halved until it is granted, and the heap's limit held to what was.
     pub fn heap_reservation_for(&self, limit: u64) -> u64 {
         let blocks = limit.div_ceil((BLOCK + METADATA_PER_BLOCK) as u64);
