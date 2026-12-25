@@ -5041,20 +5041,19 @@ pub(super) fn exec_call_primitive_direct(
     let index = func_id.0 as usize;
     // A primitive that takes the context is called here, with no
     // `ApplyContext` and no `Step` between: it cannot call back (#706), and
-    // only a read about to wait asks for anything (`wait_idle`).
+    // only a read about to wait asks for anything (`cx_call_failed`).
     if let Some(handler) = state.primitive_registry().cx_handler(index) {
         state
             .primitive_registry()
             .check_arity(index, arg_vals.len())
             .map_err(eval_to_vm_error)?;
-        match state.call_cx(handler, arg_vals) {
-            Ok(value) => state.execution.set_top(base, dst, value),
-            Err(patina_primitives::EvalError::ContinuationEscape) => {
-                wait_idle(state, index, arg_vals, dst)?
+        return match state.call_cx(handler, arg_vals) {
+            Ok(value) => {
+                state.execution.set_top(base, dst, value);
+                Ok(None)
             }
-            Err(e) => return Err(eval_to_vm_error(e)),
-        }
-        return Ok(None);
+            Err(error) => cx_call_failed(state, base, dst, error),
+        };
     }
     let registry = Rc::clone(state.primitive_registry());
     let ctx = VmApplyContext {
@@ -5085,31 +5084,58 @@ pub(super) fn exec_call_primitive_direct(
     Ok(None)
 }
 
-/// Suspend the call of the read at `index`, which answered that an idle
-/// collection should come before its wait (5e.6, #1057): `collect_stub`'s
-/// frame runs one, then calls the read again.
+/// The rest of [`exec_call_primitive_direct`] for a primitive that takes the
+/// context and answered `error`. A read's may say that an idle collection
+/// should come before its wait (5e.6, #1057): its call is suspended, and
+/// `collect_stub`'s frame runs one, then calls the read again. Any other is
+/// the call's error.
+///
+/// The two are told apart here, and the primitive and its arguments taken
+/// from the instruction again, so that a call that succeeds pays for neither:
+/// telling them apart where the call is made cost `fibfp` 0.8% of its
+/// instructions.
 ///
 /// # State contract
 ///
-/// Requires the calling frame on top, its dst valid. Allocates the argument
-/// list and pushes one frame returning to dst; calls no Scheme.
+/// Requires the calling frame on top, at the pc past the call, its registers
+/// as the call read them, and its dst valid. Allocates the argument list and
+/// pushes one frame returning to dst; calls no Scheme.
 #[cold]
 #[inline(never)]
-fn wait_idle(
+fn cx_call_failed(
     state: &mut VmState,
-    index: usize,
-    args: &[TaggedValue],
+    base: usize,
     dst: u16,
-) -> Result<(), VmError> {
+    error: patina_primitives::EvalError,
+) -> Result<Option<TaggedValue>, VmError> {
+    let patina_primitives::EvalError::ContinuationEscape = error else {
+        return Err(eval_to_vm_error(error));
+    };
+    let (index, args) = {
+        let frame = state.execution.top_frame().expect("no active frame");
+        // The top frame's code, which its frame roots.
+        let code = state.code_ref(frame.desc)?;
+        match (frame.pc.checked_sub(1)).and_then(|pc| code.instructions.get(pc)) {
+            Some(
+                Instruction::CallPrimitive { func_id, args, .. }
+                | Instruction::CallPrimitiveDirect { func_id, args, .. },
+            ) => {
+                let args: Vec<_> = args.iter().map(|&r| state.reg_at(base, r)).collect();
+                (func_id.0 as usize, args)
+            }
+            other => unreachable!("a read is called by {other:?}"),
+        }
+    };
     let ctx = VmApplyContext {
         state: state as *mut VmState,
     };
     // The calling frame awaits the read's value, as below (#904).
     state.execution.mark_awaiting();
-    match vm_step(state, patina_primitives::idle_step(&ctx, args))? {
-        VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, dst),
+    match vm_step(state, patina_primitives::idle_step(&ctx, &args))? {
+        VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, dst)?,
         VmStep::Done(_) => unreachable!("an idle step suspends"),
     }
+    Ok(None)
 }
 
 /// Call a primitive procedure (as returned by `primitive_procedure`).
