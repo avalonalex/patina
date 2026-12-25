@@ -447,8 +447,9 @@ fn every_reentry_reason_opens_with_its_tags() {
         "the tags the re-entry reasons carry (left) and the counts `REENTRY_TAGS` pins (right) \
          differ: a site added, removed or re-argued updates its tag's count there (#948)"
     );
-    // The scan itself is under test: it must find the sites that exist.
-    assert!(sites >= 120, "found {sites} sites");
+    // The scan itself is under test: it must find sites. The counts above say
+    // how many there are, so this is a floor well below them.
+    assert!(sites >= 90, "found {sites} sites");
 }
 
 /// Positive control: the reason scan reads a reason split over lines with a

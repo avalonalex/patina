@@ -71,18 +71,15 @@ without adding another parser or evaluation loop.
 **Backend** - Handles evaluation of parsed expressions:
 ```rust
 trait Backend {
-    // Required until stage 5e, and deprecated for callers:
-    fn eval(&self, expr: TaggedValue, env: &Rc<Environment>)
-        -> Result<TaggedValue, Self::Error>;
-    fn global_env(&self) -> &Rc<Environment>;
-    // Required:
+    // Required: the heap, a held datum evaluated in a held namespace, and
+    // a handle on the backend's own namespace (#839).
     fn heap(&self) -> &SharedHeap;
-    // Provided, over handles (#839):
     fn eval_in(&self, env: &OwnedEnvironment, expr: &Owned,
         source_map: Option<&Rc<RefCell<SourceMap>>>) -> Result<Owned, Self::Error>;
+    fn global_namespace(&self) -> OwnedEnvironment;
+    // Provided over those:
     fn define_in(&self, env: &OwnedEnvironment, name: &str, value: &Owned);
     fn call_owned(&self, f: &Owned, args: &[Owned]) -> Result<Owned, Self::Error>;
-    fn global_namespace(&self) -> OwnedEnvironment;
 }
 ```
 

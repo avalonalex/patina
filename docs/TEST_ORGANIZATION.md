@@ -1272,17 +1272,12 @@ cargo test --package patina-tests --test scheme_suite
 
 ### 3. Compile-time refusals (`compile_fail` doctests)
 
-**Location:** doc comments beside the API each refusal is about. The pins of
-the four routes to a host's environment that #831 deprecated are the
-exception: they sit on their replacement, `Interpreter::new_environment`,
-which core's doctests cannot reach, beside one twin that calls it.
-`Interpreter::heap`'s pin sits on `heap`, beside a twin that calls
-`gc_stats()`. S1's pins of `Backend`'s six deprecated methods (#839) sit on
-`Interpreter::backend`, beside one twin that calls the four handle methods
-over the same scaffolding, a twin through a generic bound and
-`dyn Backend`, and the implementor's pins; those of `Interpreter::global_env`
-and `raw_environment` sit on each, beside a twin calling `lookup` or
-`lookup_in`.
+**Location:** doc comments beside the API each refusal is about.
+`Interpreter::heap`, `global_env` and `raw_environment` each carry the pin of
+their own deprecation, beside a twin that calls a replacement.
+`Interpreter::backend` carries twins alone: the `Backend` trait's methods
+called through a generic bound and through `dyn Backend`, and a host's
+backend that implements the three required ones (#839, #1057).
 
 **Purpose:** pin what the compiler must refuse. That covers the brand of
 `PRD/GC_PRD.md` §11.3 (#703, #709), the store funnel's seal (#708), the
@@ -1291,8 +1286,7 @@ visitor contract's unsafe impl and lent heap, the provider contract's
 unsafe impl, and the collector contract's unsafe impl, exclusive `collect`
 and unsafe registration (5a.3), the
 carrier's pin (#1096), the carrier's balance protocol (D8 (b), 5a.3)
-and the deprecations #831 and #839 made by #601's convention, and what an
-implementor of `Backend` sees of the latter.
+and the deprecations #831 and #839 made by #601's convention.
 - **Each case** is a `compile_fail` doctest with its error code pinned,
   beside a positive twin: the same code with the violation removed, which
   compiles.
