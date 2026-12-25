@@ -1170,7 +1170,7 @@ committed for good (#616).
   everything.
 - **How much at once.** From the top of the heap down, a slice gives back one
   run of 128 blocks, 4 MiB, or 16 stretches of neighbours inside one that
-  keeps other blocks: 33–44 µs of system calls either way
+  keeps other blocks: some 15 µs of system calls either way
   (`scripts/gc_probes/decommit.c`). A run wholly free goes with its metadata
   bytes; a block inside another run gives back its data pages alone.
 - **Never in a pause**, which a check build asserts. A major that comes before

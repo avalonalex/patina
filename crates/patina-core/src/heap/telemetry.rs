@@ -649,6 +649,13 @@ mod tests {
         // Times in quarters of a millisecond, on which every window's ends
         // fall too.
         let quarters = |n: u64| Duration::from_micros(250 * n);
+        let defined = |all: &[(Duration, Duration)], from: Duration, window: Duration| {
+            let busy = |&(start, end): &(Duration, Duration)| {
+                end.min(from + window).saturating_sub(start.max(from))
+            };
+            let busy: Duration = all.iter().map(busy).sum();
+            1.0 - busy.as_secs_f64() / window.as_secs_f64()
+        };
         for _ in 0..400 {
             let start = at + next(4) * next(20);
             let end = start + next(3) * next(12);
@@ -657,19 +664,20 @@ mod tests {
             mmu.record(quarters(early), quarters(end));
             all.push((quarters(early.max(at)), quarters(end)));
             at = end.max(early.max(at));
+            // The ring still answers for the windows that end now.
+            for window in MMU_WINDOWS_MS.map(ms) {
+                if let Some(from) = quarters(at).checked_sub(window) {
+                    let read = mmu.utilisation(from, window);
+                    assert!((read - defined(&all, from, window)).abs() < 1e-9);
+                }
+            }
         }
         for window_ms in MMU_WINDOWS_MS {
             let window = ms(window_ms);
             let least = (0..at)
                 .map(quarters)
                 .take_while(|&from| from + window <= quarters(at))
-                .map(|from| {
-                    let busy = |&(start, end): &(Duration, Duration)| {
-                        end.min(from + window).saturating_sub(start.max(from))
-                    };
-                    let busy: Duration = all.iter().map(busy).sum();
-                    1.0 - busy.as_secs_f64() / window.as_secs_f64()
-                })
+                .map(|from| defined(&all, from, window))
                 .fold(1.0, f64::min);
             let read = mmu.at(window_ms).unwrap();
             assert!(

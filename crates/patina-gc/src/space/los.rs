@@ -108,12 +108,19 @@ struct FreeRuns {
     /// each time, and each page filed on its own when freed, a page cost
     /// `abort100` 1,200 instructions a capture (5d.6, #1056).
     open: Option<Run>,
+    /// The fewest pages it has held since [`Self::begin_cycle`].
+    fewest: u32,
 }
 
 impl FreeRuns {
     /// The pages of all the free runs.
     fn pages(&self) -> u32 {
         self.pages + self.open.map_or(0, |run| run.pages)
+    }
+
+    /// The least of [`Self::pages`] is that of now, from here on.
+    fn begin_cycle(&mut self) {
+        self.fewest = self.pages();
     }
 
     /// File the open run with the others.
@@ -224,6 +231,7 @@ impl FreeRuns {
                 pages: run.pages - pages,
             });
         }
+        self.fewest = self.fewest.min(self.pages());
         Some(Run { pages, ..run })
     }
 
@@ -263,6 +271,7 @@ impl FreeRuns {
             for block in (from..end).rev() {
                 give(BlockIndex::new(block));
             }
+            self.fewest = self.fewest.min(self.pages);
         }
     }
 }
@@ -279,11 +288,9 @@ pub(crate) struct LargeSpace {
     held: Vec<(Run, u8)>,
     /// The recycle cache.
     free: FreeRuns,
-    /// The fewest pages the cache has held since the last major.
-    fewest: u32,
-    /// The fewest it held between that one and the one before it: both found
-    /// that many free, and no request wanted them
-    /// ([`Spaces::return_idle_blocks`]).
+    /// The fewest pages the cache held in the cycle before the last major:
+    /// it and the one before found that many free, and no request between
+    /// them wanted those ([`Spaces::return_idle_blocks`]).
     idle: u32,
 }
 
@@ -409,11 +416,7 @@ impl Spaces {
             regions.exhausted_by(pages.div_ceil(PAGES_PER_BLOCK as usize));
         }
         let pages = pages as u32;
-        let cached = self.large.with(|large| {
-            let run = large.free.take(pages)?;
-            large.fewest = large.fewest.min(large.free.pages());
-            Some(run)
-        });
+        let cached = self.large.with(|large| large.free.take(pages));
         let run = cached.unwrap_or_else(|| self.pages_of_new_blocks(pages));
         regions.start_run(run);
         let granules = (bytes / GRANULE) as u32;
@@ -467,7 +470,7 @@ impl Spaces {
         let mut swept = LargeSwept::default();
         let mut returned = Vec::new();
         self.large.with(|large| {
-            large.idle = large.fewest;
+            large.idle = large.free.fewest;
             // The run freed last, not filed yet (`FreeRuns::insert_after`).
             let mut freed = None;
             #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -485,7 +488,6 @@ impl Spaces {
             let LargeSpace {
                 young,
                 free,
-                fewest,
                 idle: _,
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 held,
@@ -518,7 +520,7 @@ impl Spaces {
                 free.insert(freed);
             }
             free.trim(CACHE_PAGES, |block| returned.push(block));
-            *fewest = free.pages();
+            free.begin_cycle();
         });
         swept.returned_blocks = returned.len() as u32;
         for block in returned {
@@ -537,7 +539,6 @@ impl Spaces {
             let idle = std::mem::take(&mut large.idle) / PAGES_PER_BLOCK;
             let keep = (large.free.pages()).saturating_sub(idle.min(most) * PAGES_PER_BLOCK);
             large.free.trim(keep, |block| returned.push(block));
-            large.fewest = large.fewest.min(large.free.pages());
         });
         for block in returned {
             self.return_block(block, DECOMMIT_AFTER);
@@ -660,20 +661,13 @@ mod tests {
     }
 
     /// Where the heap holds more empty blocks than it keeps, as many of the
-    /// cache's as the last cycle left there unused go to the pool and the
-    /// system, in the slices after a major (5e.5, #1057): none that the cycle
-    /// used, and none where there is no more than is kept.
+    /// cache's as it held at its smallest in the last cycle go to the pool
+    /// and the system, in the slices after a major (5e.5, #1057): none that
+    /// the cycle used, or only freed, and none that are kept.
     #[test]
     fn the_cache_gives_back_what_a_cycle_left_unused() {
-        // Of 24 cached blocks, those the cycle uses, those to keep, and those
-        // that go.
-        for (used, keep, goes) in [
-            (0, 0u32, 24),
-            (0, 5, 19),
-            (18, 0, 6),
-            (18, 21, 3),
-            (18, 24, 0),
-        ] {
+        // Of 24 blocks, those each cycle uses, and those the last major keeps.
+        for (used, keep) in [(0, 0u32), (0, 5), (6, 0), (6, 10), (6, 24)] {
             let mut s = Space::new();
             // Two blocks each.
             let vectors = |s: &Space, n: u32| {
@@ -685,31 +679,62 @@ mod tests {
                 s.spaces.begin_major(&[(&s.buf, &s.l)]);
                 let swept = s.spaces.sweep_large();
                 s.spaces.end_major();
-                while s.spaces.sweep_slice(keep * BLOCK) {}
+                while s.spaces.sweep_slice(keep) {}
                 assert_eq!(swept.returned_blocks, 0);
             };
             vectors(&s, 12);
-            // At once, or in a check build once it holds them no more.
-            while s.spaces.large().cached_pages == 0 {
-                major(&mut s, 0);
+            for cycle in 0..8 {
+                major(&mut s, usize::MAX);
+                // A check build has the 24 back from its quarantine by then.
+                if cycle >= 3 {
+                    vectors(&s, used / 2);
+                }
             }
-            assert_eq!(s.spaces.large().cached_pages, 48);
-            vectors(&s, used / 2);
-            // A check build holds the cycle's runs, and so counts them later.
-            let held = if cfg!(any(debug_assertions, feature = "gc-check")) {
-                used
-            } else {
-                0
-            };
-            major(&mut s, keep.saturating_sub(held) as usize);
+            assert_eq!(s.spaces.pool().committed_blocks(), 24);
+            major(&mut s, keep as usize * BLOCK);
+            // A check build holds this cycle's and the last one's out of use.
+            let checks = cfg!(any(debug_assertions, feature = "gc-check"));
+            let cached = 24 - if checks { 2 * used } else { 0 };
+            let goes = (cached - used).min(cached.saturating_sub(keep));
             let left = s.spaces.pool().committed_blocks();
             assert_eq!(24 - left, goes, "{used} used, {keep} kept");
-            assert_eq!(s.spaces.large().cached_pages, 2 * (left - held));
+            assert_eq!(s.spaces.large().cached_pages, 2 * (cached - goes));
         }
     }
 
+    /// Pages the cache gained in the cycle, the ends of the blocks its
+    /// objects were given, have been found free by one major and no more: they
+    /// do not send as many others back.
+    #[test]
+    fn pages_a_cycle_leaves_over_are_not_idle() {
+        let mut s = Space::new();
+        for _ in 0..12 {
+            s.vector(2 * BLOCK / 8 - 1);
+        }
+        let major = |s: &mut Space| {
+            s.spaces.begin_major(&[(&s.buf, &s.l)]);
+            s.spaces.sweep_large();
+            s.spaces.end_major();
+            while s.spaces.sweep_slice(0) {}
+        };
+        // The next major frees those 24 blocks, in a check build the third.
+        if cfg!(any(debug_assertions, feature = "gc-check")) {
+            major(&mut s);
+            major(&mut s);
+        }
+        // Three pages each, of two blocks.
+        for _ in 0..8 {
+            s.vector(3 * LARGE_PAGE / 8 - 1);
+        }
+        assert_eq!(s.spaces.large().cached_pages, 8);
+        major(&mut s);
+        assert!(s.spaces.large().cached_pages >= 48 + 8);
+        assert_eq!(s.spaces.bytes_decommitted(), 0);
+    }
+
     /// The free runs against a bitmap of the pages: after every step the two
-    /// hold the same pages, as maximal runs, and a request is answered from
+    /// hold the same pages, as maximal runs, and agree on the fewest there
+    /// have been in the cycle, and a request is answered from
     /// the lowest run of its size class that fits, or the lowest of the next
     /// class that has one, and refused only where no run is long enough.
     #[test]
@@ -740,9 +765,25 @@ mod tests {
             (seed >> 33) % n
         };
         let steps = if cfg!(miri) { 120 } else { 20_000 };
-        let mut opened = 0;
+        let (mut opened, mut fewest) = (0, 0);
         for _ in 0..steps {
-            if below(2) == 0 && !live.is_empty() {
+            if below(16) == 0 {
+                // A major trims it, and a cycle begins.
+                let keep = below(PAGES as u64) as u32;
+                let mut given = Vec::new();
+                free.trim(keep, |block| given.push(block.get()));
+                for page in given.iter().map(|block| block * PAGES_PER_BLOCK) {
+                    bits[page as usize..(page + PAGES_PER_BLOCK) as usize].fill(false);
+                    live.push(Run {
+                        page,
+                        pages: PAGES_PER_BLOCK,
+                    });
+                }
+                if below(2) == 0 {
+                    free.begin_cycle();
+                    fewest = free.pages();
+                }
+            } else if below(2) == 0 && !live.is_empty() {
                 // Free part of a live run: its first pages.
                 let i = below(live.len() as u64) as usize;
                 let run = live.swap_remove(i);
@@ -772,6 +813,8 @@ mod tests {
             listed.sort_unstable();
             assert_eq!(listed, runs(&bits));
             assert_eq!(free.pages() as usize, bits.iter().filter(|b| **b).count());
+            fewest = fewest.min(free.pages());
+            assert_eq!(free.fewest, fewest);
             opened += usize::from(free.open.is_some() && !filed.is_empty());
             let mut classed: Vec<_> = free
                 .by_class

@@ -228,13 +228,13 @@ const CLEAR: u32 = 16;
 
 /// The calls of the system one slice may make for the blocks it gives back
 /// inside a run that keeps others: about what one call for a whole run costs,
-/// 33-44 µs (`scripts/gc_probes/decommit.c`: 1.3-2 µs for a lone block).
+/// 15 µs (`scripts/gc_probes/decommit.c`: 0.8-1 µs for a lone block).
 const DECOMMITS: u32 = 16;
 
 /// The majors within which a block given back and taken again went too soon.
-/// Giving back what a cycle allocates and faulting it in again costs some 6%
-/// of that cycle (40-75 µs a MiB, `scripts/gc_probes/cycle.c`), so a program
-/// that swings more slowly loses under 1%.
+/// A MiB that goes and comes costs 32-61 µs (`scripts/gc_probes/cycle.c`),
+/// so a program that swings more slowly than this pays under 8 µs a MiB for
+/// each major.
 const TOO_SOON: u32 = 8;
 /// The most majors the decommit waits after it went too soon.
 const LONGEST_WAIT: u32 = 64;
@@ -274,8 +274,8 @@ impl Returns {
                 self.wait = self.last_wait;
                 self.since = None;
             }
-            Some(TOO_SOON) => (self.since, self.last_wait) = (None, 0),
-            Some(majors) => self.since = Some(majors + 1),
+            Some(majors) if majors + 1 < TOO_SOON => self.since = Some(majors + 1),
+            Some(_) => (self.since, self.last_wait) = (None, 0),
             None => {}
         }
         self.wait == 0
@@ -3368,7 +3368,7 @@ mod tests {
         let taken: Vec<u32> = (0..8).map(|_| waits(&mut returns, 1)).collect();
         assert_eq!(taken, [2, 4, 8, 16, 32, 64, 64, 64]);
         assert_eq!(waits(&mut returns, TOO_SOON), 64, "too soon still");
-        assert_eq!(waits(&mut returns, TOO_SOON + 2), 0, "it had stood");
+        assert_eq!(waits(&mut returns, TOO_SOON + 1), 0, "it had stood");
         assert_eq!(waits(&mut returns, 3), 2);
     }
 
@@ -3388,6 +3388,33 @@ mod tests {
         }
         assert_eq!(went, [1, 5, 11]);
         assert_eq!(spaces.pool().claimed_blocks(), 12);
+    }
+
+    /// Only a decommitted block taken makes a return one that went too soon,
+    /// and only the next: not a free block that holds memory, taken as each
+    /// cycle takes some, nor a retake that a wait has answered for.
+    #[test]
+    fn a_return_that_stands_makes_the_next_wait_for_nothing() {
+        let (mut spaces, l) = filled(Box::new(VecBacked), 12);
+        // The blocks each cycle fills, those its major keeps, and those it
+        // gives back: ten at once, wanted again by the next cycle; six after
+        // the wait; and four at the next major, where the cycle took two of
+        // the six that were left.
+        for (fills, keep, gives) in [
+            (0, 2, 0),
+            (0, 2, 10),
+            (12, 2, 0),
+            (0, 2, 0),
+            (0, 6, 6),
+            (2, 2, 4),
+        ] {
+            fill_blocks(&spaces, &l, fills);
+            spaces.retire(&BumpBuffer::default(), &l);
+            let before = spaces.bytes_decommitted();
+            major_keeping(&mut spaces, keep, |_| ());
+            let gave = (spaces.bytes_decommitted() - before) / BLOCK as u64;
+            assert_eq!(gave, gives, "{fills} filled, {keep} kept");
+        }
     }
 
     /// A major that comes before the slices are through finishes the sweep in
