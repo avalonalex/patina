@@ -89,6 +89,11 @@
     (add-axiom! env 'a params (core->term '(Sort (max u v))))
     (set-car! params 'w)
     (declaration-params (environment-ref env 'a))))
+(test-equal "the parameters given to add-opaque!" '(u v)
+  (let ((env (start)) (params (list 'u 'v)))
+    (add-opaque! env 'a params (core->term 'True) (core->term 'True.intro))
+    (set-car! params 'w)
+    (declaration-params (environment-ref env 'a))))
 (test-equal "the parameters given to add-theorem!" '(u v)
   (let ((env (start)) (params (list 'u 'v)))
     (add-theorem! env 'a params (core->term 'True) (core->term 'True.intro))
@@ -169,6 +174,7 @@
         (list 'add-axiom! (lambda (l) (add-axiom! (start) 'a l nat)) 'u)
         (list 'add-definition! (lambda (l) (add-definition! (start) 'a l nat nat)) 'u)
         (list 'add-theorem! (lambda (l) (add-theorem! (start) 'a l nat nat)) 'u)
+        (list 'add-opaque! (lambda (l) (add-opaque! (start) 'a l nat nat)) 'u)
         (list 'add-inductive! (lambda (l) (add-inductive! (start) 'a l 0 (mk-sort level-zero) '())) 'u)
         (list 'constructors (lambda (l) (add-inductive! (start) 'a '() 0 (mk-sort level-zero) l)) (cons 'c nat))))
 (test-equal "lists that go round in a circle"
@@ -310,6 +316,7 @@
         (list 'prop? (lambda () (prop? env nat)))
         (list 'add-axiom! (lambda () (add-axiom! env 'a1 '() nat)))
         (list 'add-definition! (lambda () (add-definition! env 'a2 '() nat sum)))
+        (list 'add-opaque! (lambda () (add-opaque! env 'a5 '() nat sum)))
         (list 'add-inductive! (lambda () (add-inductive! env 'a4 '() 0 (core->term 'Type) '())))
         (list 'add-theorem!
               (lambda () (add-theorem! env 'a3 '() (core->term 'True) (core->term 'True.intro))))))

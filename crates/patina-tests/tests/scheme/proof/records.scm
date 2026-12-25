@@ -36,6 +36,7 @@
       (inductive chain () 0 Type (chain.end chain) (chain.next (-> chain chain)))
       (inductive self () 0 Type (self.mk (-> Nat self self)))
       (inductive at () 0 (-> Nat Type) (at.mk (-> Nat (at 0))))
+      (inductive nest () 0 Type (nest.mk (-> nest nest))) (axiom bean-galey () nest)
       (axiom P () Prop) (axiom h () P) (axiom k () P)
       (axiom p () point) (axiom q () point) (axiom f () (-> Nat point)) (axiom n () Nat)
       (axiom u () unit) (axiom v () unit) (axiom u2 () unit2) (axiom fu () (-> Nat unit)) (axiom gu () (-> Nat unit))
@@ -84,7 +85,9 @@
         (number-in '(inductive Nat () 0 (Type 1) (Nat.zero Nat) (Nat.succ (-> Nat Nat))))
         (number-in '(inductive Nat () 0 Type (Nat.zero (-> Prop Nat)) (Nat.succ (-> Nat Nat))))
         (number-in '(inductive Nat () 0 Type (Nat.zero Nat) (Nat.succ (-> Nat Nat Nat))))
-        (number-in '(inductive Nat (u) 0 Type (Nat.zero (@ Nat u)) (Nat.succ (-> (@ Nat u) (@ Nat u)))))))
+        (number-in '(inductive other () 0 Type (Nat other)))))
+(test-equal "nor for one with levels" #f                      ; the second kernel has another reason
+  (eq? 'accepted (number-in '(inductive Nat (u) 0 Type (Nat.zero (@ Nat u)) (Nat.succ (-> (@ Nat u) (@ Nat u)))))))
 (test-equal "Nat may be written in other words" 'accepted
   (number-in '(def Small () (Type 1) Type) '(inductive Nat () 0 Small (Nat.zero Nat) (Nat.succ (forall ((n Nat)) Nat)))))
 (test-equal "a type cannot hide itself in a number" no-numbers
@@ -111,6 +114,14 @@
        '((proj point 0 p) (proj point 1 p) (proj point 0 q) ((proj fun1 0 g) 2) ((proj fun1 0 g) (lit 1)) k)))
 ;; This name was chosen for its hash: with it, fields 0 and 1 have the same one.
 (test-equal "two fields with the same hash" #f (equal-both-ways? '(proj point 0 tuwetali) '(proj point 1 tuwetali)))
+;; And with this one, field 0 has the hash of the whole, and so has field 0 of that.
+(test-equal "a field and its own field, with the same hash" '(#f #f)
+  (let* ((a (mk-proj 'nest 0 (core->term 'bean-galey))) (b (mk-proj 'nest 0 a)))
+    (list (def-eq? env a b) (def-eq? env b a))))
+;; Not a question that the kernel asks itself, since one of the two has no type.
+(test-equal "the same field, said to be of two types" '(#f #f)
+  (map (lambda (a b) (eq? #t (outcome (def-eq? env (core->term a) (core->term b)))))
+       '((proj point 0 p) (proj both 0 p)) '((proj both 0 p) (proj point 0 p))))
 (test-equal "which field must be a number, and the type a name"
   '("(kernel) not a natural number" "(kernel) a name must be a symbol")
   (list (outcome (mk-proj 'point -1 (core->term 'p))) (outcome (mk-proj "point" 0 (core->term 'p)))))
@@ -157,6 +168,43 @@
                           '(axiom a () late) '(axiom b () late))))
     (def-eq? env (core->term 'a) (core->term 'b))))
 
+;; What each of these holds is not to be seen at once: a type under another name, one that depends on
+;; the field before or on the argument of the function, and one that computes only for a record.
+(define hiding
+  (apply environment nat
+    `(,@logic
+      (inductive unit () 0 Type (unit.mk unit)) (def U () Type unit)
+      (inductive evid () 1 (-> Prop Type) (evid.mk (forall ((p Prop)) (-> p (evid p)))))
+      (def pick () (-> unit Type) (fun ((a unit)) ((@ unit.rec 2) (fun ((x unit)) Type) unit a)))
+      (inductive alias () 0 Type (alias.mk (-> U alias)))
+      (inductive later () 0 Type (later.mk (forall ((a unit) (b (pick a))) later)))
+      (inductive units () 0 Type (units.mk (-> (-> Nat unit) units)))
+      (inductive numbers () 0 Type (numbers.mk (-> (-> Nat Nat) numbers))))))
+(test-equal "types with one element that hide it, and one with more" '(#t #t #t #t #t #t #f)
+  (map (lambda (type)
+         (let ((x (fresh-fvar 'x (core->term type))) (y (fresh-fvar 'y (core->term type))))
+           (outcome (def-eq? hiding x y))))
+       '((-> Nat U) (forall ((n Nat)) (evid ((@ Eq 1) Nat n n))) (forall ((p Prop)) (evid p)) alias later units numbers)))
+
+;; A recursor that waits for the number n stands in front: of a type, of a record, of an element.
+(define waiting-for-n
+  (environment nat
+    '(inductive unit () 0 Type (unit.mk unit)) '(inductive point () 0 Type (point.at (-> Nat Nat point)))
+    '(axiom n () Nat) '(axiom p () point) '(axiom q () point) '(axiom u () unit)
+    '(def T () Type ((@ Nat.rec 2) (fun ((x Nat)) Type) unit (fun ((k Nat) (r Type)) unit) n)) '(axiom x () T) '(axiom y () T)
+    '(def r () point ((@ Nat.rec 1) (fun ((x Nat)) point) p (fun ((k Nat) (r point)) q) n))
+    '(def u1 () unit ((@ Nat.rec 1) (fun ((x Nat)) unit) unit.mk (fun ((k Nat) (r unit)) r) n))
+    '(def u2 () unit ((@ Nat.rec 1) (fun ((x Nat)) unit) u (fun ((k Nat) (r unit)) unit.mk) n))))
+(define (equal-while-waiting? a b)
+  (outcome (def-eq? waiting-for-n (core->term a) (core->term b))))
+(test-equal "a type that is not known yet is no record" (list #f no-field)
+  (list (equal-while-waiting? 'x 'y) (outcome (infer waiting-for-n (core->term '(proj unit 0 x))))))
+(test-equal "a record that is not known yet has its fields all the same" '((proj point 1 r) #t #t)
+  (list (outcome (term->core (whnf waiting-for-n (core->term '(proj point 1 r)))))
+        (equal-while-waiting? '((@ point.rec 1) (fun ((x point)) Nat) (fun ((a Nat) (b Nat)) b) r) '(proj point 1 r))
+        (equal-while-waiting? 'r '(point.at (proj point 0 r) (proj point 1 r)))))
+(test-equal "and two elements that are not known yet may be the same" #t (equal-while-waiting? 'u1 'u2))
+
 ;;;; Claims
 
 (define (claim features type . context)
@@ -190,6 +238,9 @@
          (let ((i (declaration-data (environment-ref env name))))
            (list (inductive-recursive? i) (recursor-eta (declaration-data (environment-ref env (inductive-recursor i)))))))
        '(Nat point unit chain)))
+(test-equal "whether anything was claimed is noted" '(#f #t #t)
+  (map (lambda (d) (inductive-claimed? (declaration-data (environment-ref (environment nat d) 'pt))))
+       (list pt `(claims () ,pt) `(claims (projections) ,pt))))
 (test-equal "a field that is too large must be claimed" (list too-large too-large) (map claim '(() ()) (list some late)))
 (define-syntax with-claims
   (syntax-rules ()
@@ -248,6 +299,10 @@
 ;; A type that is a field itself.  Whatever has this type is not a holder, though `holder` stands in the type.
 (let ((env (environment nat holder '(axiom H () holder) '(axiom y () (proj holder 0 H)))))
   (test-equal "a value whose type is a field" no-field (outcome (infer env (core->term '(proj holder 0 y)))))
+  (test-equal "a type, and the field of such a record" '(#f #f)
+    (let ((a (core->term 'holder)) (b (core->term '(proj holder 0 H)))) (list (def-eq? env a b) (def-eq? env b a))))
+  (test-equal "so neither is taken for the other" (list mismatch mismatch)
+    (map (lambda (t) (outcome (infer env (core->term t)))) '(((fun ((x (proj holder 0 H))) x) H) ((fun ((x holder)) x) y))))
   (test-equal "and a type with such a value in it" '(accepted (large-elimination eta projections))
     (let ((answer (declare! env '(inductive T () 0 (Type 1) (T.mk (-> (proj holder 0 H) T))))))
       (list answer (inductive-features (declaration-data (environment-ref env 'T)))))))

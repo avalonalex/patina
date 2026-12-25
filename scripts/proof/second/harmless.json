@@ -46,7 +46,11 @@
   ["same-application?", "(cons b (vapp-unlike a))", "b"],
   ["same-application?", "(cons b (vapp-unlike a))", "(vapp-unlike a)"],
   ["same-application?", "(cons b (vapp-unlike a))", "(cons (vapp-unlike a) b)"],
-  ["same-application?", "(vapp-unlike a)", "a", 2]]},
+  ["same-application?", "(vapp-unlike a)", "a", 2],
+  ["recursor-rule", "(constructor? m)", "#f"],
+  ["same-record?", "(and (constructor? a) (constructor? b))", "#f"],
+  ["same-record?", "(constructor? a)", "#f", 2],
+  ["same-record?", "(constructor? b)", "#f", 2]]},
 {"why": "Done at once, and not when somebody asks for it.  It costs time and steps, and changes no answer but \"gave up\".",
  "mistakes": [
   ["apply-value", "(delay (apply-value u args))", "(apply-value u args)"],
@@ -146,5 +150,24 @@
   ["same-spine?", "(app? t)", "#t"],
   ["same-spine?", "(app? u)", "#t"],
   ["same-spine?", "(app? t)", "t"],
-  ["same-spine?", "(app? u)", "u"]]}
+  ["same-spine?", "(app? u)", "u"]]},
+{"why": "Whether the last argument of a recursor is computed first.  It is not if it is a proof, to save time.  If a type may be a proposition, then its recursor makes only proofs, and all proofs of one thing are equal; or it computes by K or by the fields, and neither needs the computed argument.",
+ "mistakes": [
+  ["recursor-rule", "(and (recursor-proofs? r) (proposition? (major-type args)))", "#f"],
+  ["recursor-rule", "(recursor-proofs? r)", "#f"],
+  ["recursor-rule", "(proposition? (major-type args))", "#t"],
+  ["recursor-rule", "(proposition? (major-type args))", "#f"],
+  ["as-written", "(later? proof)", "#f"],
+  ["as-written", "(let* ((t (later-term proof)) (vals (later-vals proof)) (head (term-head t)) (args (append (map (lambda (a) (later env a vals)) (term-args t)) args))) (cond ((const? head) (stuck (constant env head) a", "#t"],
+  ["as-written", "(let* ((t (later-term proof)) (vals (later-vals proof)) (head (term-head t)) (args (append (map (lambda (a) (later env a vals)) (term-args t)) args))) (cond ((const? head) (stuck (constant env head) a", "#f"],
+  ["as-written", "(const? head)", "#f"],
+  ["as-written", "(bvar? head)", "#f"]]},
+{"why": "Asked where nothing depends on the answer: a promise that is only kept for a record, a place in a term that nobody looks at, and a value that is a term, which is a sort or a number, after the sorts have been taken care of.",
+ "mistakes": [
+  ["make-constant", "(can? 'projections (declaration-data d))", "#t"],
+  ["proof-of-nothing", "0", "1"],
+  ["vlit?", "(lit? v)", "#t"]]},
+{"why": "No number is below zero, so another number is found to be different one step later.",
+ "mistakes": [
+  ["is-number?", "(> n 0)", "#t"]]}
 ]

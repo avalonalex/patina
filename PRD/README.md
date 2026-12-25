@@ -70,7 +70,7 @@ Project Reactor-style observable streams with backpressure.
 miniKanren embedding.
 
 ### Phase 7: A Small Prover
-**Status**: Built; two later stages are proposals
+**Status**: Built, with the three stages that were proposed for later
 
 `(patina proof)`: state a theorem in Scheme, prove it with a term or with tactics, and have a small kernel check the
 proof by the rules of Lean 4. It is library work and independent of the other phases. See the [plan](PROOF_PRD.md) and

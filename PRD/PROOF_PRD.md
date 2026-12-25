@@ -150,8 +150,8 @@ around a library and put a false theorem into memory ([chapter 9](../docs/PROOF_
 - **(c) With [K3](#k3):** a kernel, and proofs written out in full. *For:* half the work, and all of the part that must
   be right. *Against:* nobody writes proofs like that, and tactics are the part of Lean that people see.
 
-**Recommended: (a)**, and a look at (b) when L1 is done. **Decided 2026-12-24: (b)**, by
-the owner, with a kernel of more than 1,000 lines. It has 1,050 now.
+**Recommended: (a)**, and a look at (b) when L1 is done. **Decided 2026-12-24: (b)**, by the owner, with a kernel of
+more than 1,000 lines. It has 1,050 now.
 
 <a id="stages"></a>
 ## 4. Stages

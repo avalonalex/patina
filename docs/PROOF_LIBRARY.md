@@ -42,11 +42,11 @@ search](#13-letting-the-machine-search) · [14. A program that is proved right](
 [15. One argument, three times](#15-one-argument-three-times). The library: [16. The ladder](#16-the-ladder) · [17.
 Decisions and their reasons](#17-decisions-and-their-reasons) · [18. The library from
 outside](#18-the-library-from-outside) · [19. What it asks of Patina](#19-what-it-asks-of-patina) · [20. How it is
-tested](#20-how-it-is-tested) · [21. How fast it is](#21-how-fast-it-is) · [22. A second kernel](#22-a-second-kernel) · [23. Reading Lean's own
-proofs](#23-reading-leans-own-proofs).
-Appendices: [A. Lean and this library, side by side](#a-lean-and-this-library-side-by-side) · [B. Often said, and not
-so](#b-often-said-and-not-so) · [C. What is known about the theory](#c-what-is-known-about-the-theory) · [D. What is
-left out](#d-what-is-left-out) · [E. Where to read on](#e-where-to-read-on) · [F. Words](#f-words)
+tested](#20-how-it-is-tested) · [21. How fast it is](#21-how-fast-it-is) · [22. A second kernel](#22-a-second-kernel) ·
+[23. Reading Lean's own proofs](#23-reading-leans-own-proofs). Appendices: [A. Lean and this library, side by
+side](#a-lean-and-this-library-side-by-side) · [B. Often said, and not so](#b-often-said-and-not-so) · [C. What is known
+about the theory](#c-what-is-known-about-the-theory) · [D. What is left out](#d-what-is-left-out) · [E. Where to read
+on](#e-where-to-read-on) · [F. Words](#f-words)
 
 ### Running the examples
 
@@ -69,10 +69,9 @@ today opens with Lean 4.38.0-rc2; the menu at its top has 4.37.1 as "Stable Rele
 [answers](../crates/patina-tests/tests/scheme/proof/exercises.scm).
 
 Some blocks are excerpts, and those are for reading, not for typing. Chapters 3 to 6 quote `kernel.scm`, chapter 7
-`prelude.scm`, chapter 11 `tactic.scm`, chapter 13 `reflection.scm`, chapter 14 `sort.scm`, chapter 22 `compute.scm`
-and chapter 23 `kernel.scm` again.
-Some need what stands before them in their file, some are in the library already, and one would put the kernel's `check`
-in the place of the command.
+`prelude.scm`, chapter 11 `tactic.scm`, chapter 13 `reflection.scm`, chapter 14 `sort.scm`, chapter 22 `compute.scm` and
+chapter 23 `kernel.scm` again. Some need what stands before them in their file, some are in the library already, and one
+would put the kernel's `check` in the place of the command.
 
 None of this was typed from memory. A [script](../scripts/proof/check_document.py) runs every Scheme example on Patina's
 two backends, on chibi and on Gauche, and compares the output with the text. The Lean examples were run in Lean 4.37.1
@@ -272,10 +271,10 @@ and there are ten kinds. Eight are enough for nearly all of this course:
 | Local definition | `(let ((x v)) b)` | `letE` | our front end puts v in for x at once |
 
 The other two are `lit`, a number in one piece, and `proj`, which takes a field out of a record. Our front end makes
-neither: it piles up `Nat.succ`, and takes values apart with `match`. The kernel knows them because Lean's own proofs are
-full of them, and [chapter 23](#23-reading-leans-own-proofs) is about that. Lean's `lit` can also be a string or, from
-4.38, an array of bytes. And Lean has two more kinds. `mdata` is a note the kernel skips. `mvar` is a hole; only the
-elaborator uses it, and the kernel refuses a term with one in it.
+neither: it piles up `Nat.succ`, and takes values apart with `match`. The kernel knows them because Lean's own proofs
+are full of them, and [chapter 23](#23-reading-leans-own-proofs) is about that. Lean's `lit` can also be a string or,
+from 4.38, an array of bytes. And Lean has two more kinds. `mdata` is a note the kernel skips. `mvar` is a hole; only
+the elaborator uses it, and the kernel refuses a term with one in it.
 
 There is no kind for "implies" and none for "for every". Both are the function type, as the table in [chapter
 1](#1-a-proof-is-a-program) suggests: a proof of "for every n, P(n)" is a procedure whose result type depends on its
@@ -611,12 +610,13 @@ where the kernel concludes something from a "not equal" of its own, and [that ha
 
 A few more rules are left for [chapter 23](#23-reading-leans-own-proofs), since nothing before it needs them. Most of
 them are about *structures*, types with one constructor ([chapter 7](#7-inductive-types-and-recursors)). A field taken
-out of a structure computes: `(mk a b).1` is a. A pair p equals `(mk p.1 p.2)`, which is called *eta for structures*. Any
-two values of a structure are equal if nothing can tell them apart, that is, if each field is a proof or again a value of
-such a type. `Unit`, which has no fields, is the simplest one. And a number written in one piece is what it would be as a
-pile of `Nat.succ`. One more is new in 4.38 and seldom needed: a cast that still waits for its proof, `(Eq.rec m)`, is
-the function that gives m whatever proof it gets ([lean4#12520](https://github.com/leanprover/lean4/issues/12520)). Only
-one of Lean's rules is missing here: it does arithmetic with such numbers at once, and our kernel counts.
+out of a structure computes: `(mk a b).1` is a. A pair p equals `(mk p.1 p.2)`, which is called *eta for structures*.
+Any two values of a structure are equal if nothing can tell them apart, that is, if each field is a proof or again a
+value of such a type. `Unit`, which has no fields, is the simplest one. And a number written in one piece is what it
+would be as a pile of `Nat.succ`. One more is new in 4.38 and seldom needed: a cast that still waits for its proof,
+`(Eq.rec m)`, is the function that gives m whatever proof it gets
+([lean4#12520](https://github.com/leanprover/lean4/issues/12520)). Only one of Lean's rules is missing here: it does
+arithmetic with such numbers at once, and our kernel counts.
 
 **How to compare without computing too much.** Running both sides to the end and comparing the results lets nothing
 false through, and is hopeless. `(= (* 1000 1000) (* 1000 1000))` is true at a glance, and a million steps by the direct
@@ -649,8 +649,8 @@ That is Lean's order, from its `is_def_eq`, without the shortcuts. Step 4 is cal
           (else (def-eq-again env (unfold env a) (unfold env b))))))
 ```
 
-Heights only choose the order, so a wrong one never lets anything false through. It costs time, and with bad luck so much
-that the kernel gives up.
+Heights only choose the order, so a wrong one never lets anything false through. It costs time, and with bad luck so
+much that the kernel gives up.
 
 *The trap in step 4.* Compare `(* 8 16)` with `(* 16 8)`. Both have the same definition in front, so the arguments are
 compared; they differ, but one finds that out only at the bottom. Then both sides are unfolded, and the same thing
@@ -953,9 +953,9 @@ the rule of Lean 4.38. Up to 4.37 a few more were let through ([chapter 12](#12-
   (fun (h) (Eq.mp (congrArg isZero h) True.intro)))
 ```
 
-**Left out here.** Lean also takes *mutual* types, which refer to each other, and *nested* ones such as
-`node : List Tree → Tree`. Its kernel turns a nested type into a mutual one by making a private copy of `List`, and in
-that translation sat the best known bug of 2026. Our kernel has neither, and no theorem of the ladder misses them.
+**Left out here.** Lean also takes *mutual* types, which refer to each other, and *nested* ones such as `node : List
+Tree → Tree`. Its kernel turns a nested type into a mutual one by making a private copy of `List`, and in that
+translation sat the best known bug of 2026. Our kernel has neither, and no theorem of the ladder misses them.
 *Structures* are inductive types with one constructor, for which Lean adds direct access to the fields. The kernel has
 that ([chapter 23](#23-reading-leans-own-proofs)), the front end has not.
 
@@ -2369,9 +2369,8 @@ changed at random. We also gave it 80,000 of these at one time, and it answered 
 oddity, a type mentioned in the type of its own parameter. Lean's kernel accepts it by an accident of counting, the
 program had followed Lean, and our kernel is stricter ([appendix D](#d-what-is-left-out)). An earlier run had shown one
 difference in some 480,000: two calls of one function with two proofs of one statement. There the program had run both
-sides to the end, and it was wrong. The other way round, it
-and the questions to Lean showed three places where our kernel was more generous than Lean's. None of them proved
-anything false, and all three are mended.
+sides to the end, and it was wrong. The other way round, it and the questions to Lean showed three places where our
+kernel was more generous than Lean's. None of them proved anything false, and all three are mended.
 
 **Attacks.** Four times a language model that had not written this kernel tried to prove `False` with it. The rules held
 each time. What was found lay around them, and [chapter 9](#9-how-a-kernel-goes-wrong) tells of it: lists that could be
@@ -2690,9 +2689,9 @@ python3 scripts/proof/second/assemble.py /tmp/second
 
 ## 23. Reading Lean's own proofs
 
-So far our kernel has checked what our own front end wrote. But a proof in Lean is a term as well, and Lean can write its
-terms to a file. So the halves can be exchanged: Lean finds the proof, and the kernel of chapters 3 to 8 checks it. Here
-is `n + m = m + n` as it stands in Lean's library:
+So far our kernel has checked what our own front end wrote. But a proof in Lean is a term as well, and Lean can write
+its terms to a file. So the halves can be exchanged: Lean finds the proof, and the kernel of chapters 3 to 8 checks it.
+Here is `n + m = m + n` as it stands in Lean's library:
 
 ```bash
 ./target/release/patina --isolated-libraries scripts/proof/check_lean.scm \
@@ -2702,15 +2701,17 @@ is `n + m = m + n` as it stands in Lean's library:
 Checked: 52 declarations, 5 of them theorems.
 Not what the prelude has under these names: Nat.add
 Theorem Nat.add_comm
-  (forall ((n Nat) (m Nat)) ((@ Eq 1) Nat ((@ HAdd.hAdd 0 0 0) Nat Nat Nat ((@ instHAdd 0) Nat instAddNat) n m) ((@ HAdd.hAdd 0 0 0) Nat Nat Nat ((@ instHAdd 0) Nat instAddNat) m n)))
+  (forall ((n Nat) (m Nat)) ((@ Eq 1) Nat ((@ HAdd.hAdd 0 0 0) Nat Nat Nat ((@ instHAdd 0) Nat instAddNat) n m)
+    ((@ HAdd.hAdd 0 0 0) Nat Nat Nat ((@ instHAdd 0) Nat instAddNat) m n)))
   It does not depend on any axioms.
-  To know what this says, read also: HAdd.hAdd outParam HAdd instHAdd Add Add.add instAddNat Nat.add Nat.brecOn Nat.below PUnit PProd Nat.brecOn.go Nat.add._f Nat.add.match_1 Nat.casesOn
+  To know what this says, read also: HAdd.hAdd outParam HAdd instHAdd Add Add.add instAddNat Nat.add Nat.brecOn
+    Nat.below PUnit PProd Nat.brecOn.go Nat.add._f Nat.add.match_1 Nat.casesOn
 ```
 
 **A theorem of your own.** Open [live.lean-lang.org](https://live.lean-lang.org/), and paste
-[`export.lean`](../scripts/proof/export.lean) into it. Write your theorem above the last line, and its name into the last
-line. Copy what appears on the right into a file, and check that as above. The program `lean4export` does the same for
-whole libraries. (This wants Lean 4.38. Earlier versions do not write down all that the kernel asks for.)
+[`export.lean`](../scripts/proof/export.lean) into it. Write your theorem above the last line, and its name into the
+last line. Copy what appears on the right into a file, and check that as above. The program `lean4export` does the same
+for whole libraries. (This wants Lean 4.38. Earlier versions do not write down all that the kernel asks for.)
 
 **What is in such a file.** One line for each thing, and each thing has a number:
 
@@ -2725,8 +2726,9 @@ whole libraries. (This wants Lean 4.38. Earlier versions do not write down all t
 
 `in` is the number of a name, `ie` that of a term, and `il` that of a level. Name 1 is `Nat`, and name 2 is name 1 with
 `zero` behind it. Term 0 is the constant called name 1. Term 1 is a function type from term 0 to term 0, `(-> Nat Nat)`,
-whose variable is called n. A line speaks only of lines above it. Whatever occurs often is written once: the file has 840
-lines for terms, and its definitions and theorems alone would have 3,173 nodes if they were written out. At the end stands the theorem, a name, a type and a value:
+whose variable is called n. A line speaks only of lines above it. Whatever occurs often is written once: the file has
+840 lines for terms, and its definitions and theorems alone would have 3,173 nodes if they were written out. At the end
+stands the theorem, a name, a type and a value:
 
 ```json Nat.add_comm.ndjson
 {"thm":{"all":[239],"levelParams":[],"name":239,"type":832,"value":839}}
@@ -2796,8 +2798,8 @@ The first two rules are as short as they sound. Here a number is opened, and the
 ```
 
 The other three are of another sort. Up to now the kernel looked at two terms, and their form said whether they are
-equal. `p` and `(Pair.mk …)`, or two variables u and v, look as different as can be. Only their *type* says that they are
-equal. So when the terms themselves have nothing more to say, the kernel asks for their type. If it is a type of
+equal. `p` and `(Pair.mk …)`, or two variables u and v, look as different as can be. Only their *type* says that they
+are equal. So when the terms themselves have nothing more to say, the kernel asks for their type. If it is a type of
 functions, both get a new variable and the question is asked again; if it is a record, the fields are compared; if it is
 a record in which nothing can differ, the answer is yes. The kernel of [chapter 22](#22-a-second-kernel) had it easier.
 It asked for the type from the start.
@@ -2812,21 +2814,22 @@ So the kernel notes five facts about each inductive type:
 | `K` | a statement with one constructor that has no fields, such as `Eq` | its recursor computes on any proof that fits, without looking at it |
 | `projections` | a type with one constructor and without index, that is not impredicative | its fields can be taken out |
 | `eta` | the same, if the type does not occur in its own fields | a value equals the record of its fields |
-| `large-elimination` | a type that is never a statement; and of the statements, those with K or eta, or without a constructor | its recursor may make data |
+| `large-elimination` | a type that is never a statement; and of the others, those with K or eta, or without a constructor | its recursor may make data |
 
 ```scheme
 (define (facts name) (inductive-features (declaration-data (environment-ref env name))))
 (map (lambda (name) (list name (facts name))) '(Nat Pair And Or Exists Eq False))
 ```
 ```text
-((Nat (large-elimination)) (Pair (large-elimination eta projections)) (And (large-elimination eta projections)) (Or ()) (Exists (impredicative)) (Eq (large-elimination K)) (False (large-elimination)))
+((Nat (large-elimination)) (Pair (large-elimination eta projections)) (And (large-elimination eta projections))
+  (Or ()) (Exists (impredicative)) (Eq (large-elimination K)) (False (large-elimination)))
 ```
 
 `And` has projections: a field of a proof of `(and p q)` is a proof, and nobody can tell which. `Or` has two
 constructors, and `Exists` a field that is no proof. Since 4.38 Lean's kernel works with the same five facts, and Lean's
-files have them. We do not take them from the file. The kernel works out which ones a type may have, and refuses the file
-if it claims another. If it claims less than it might, then the type gets less. That is Lean's rule, and it is harmless:
-a kernel that knows fewer rules proves fewer theorems.
+files have them. We do not take them from the file. The kernel works out which ones a type may have, and refuses the
+file if it claims another. If it claims less than it might, then the type gets less. That is Lean's rule, and it is
+harmless: a kernel that knows fewer rules proves fewer theorems.
 
 In the [gallery](#9-how-a-kernel-goes-wrong) the last four rows belong to this chapter. Each is a proof of `False` that
 gets through if one condition is left out. The shortest is this one:
@@ -2859,10 +2862,10 @@ its recursor, with type and rules. We do not use it. The kernel makes its own ([
 6](#6-equal-by-computing)) are worked out here too. The names of variables are only for the reader.
 
 Would it notice if something were wrong? We changed each line of the file above, one at a time and all but the first,
-which names the format: a number at random went up or down by one, or "true" became "false". 950 of the files were rejected and one declined. 187 were
-accepted, and they are right to be. In 175 of them only a name is different, of a variable or of a definition wherever it
-occurs. In 10 it is a note that is not used. And in the last two a term was replaced by another that computes to the
-same.
+which names the format: a number at random went up or down by one, or "true" became "false". 950 of the files were
+rejected and one declined. 187 were accepted, and they are right to be. In 175 of them only a name is different, of a
+variable or of a definition wherever it occurs. In 10 it is a note that is not used. And in the last two a term was
+replaced by another that computes to the same.
 
 **Lean's own test cases.** The [Lean Kernel Arena](https://arena.lean-lang.org/) collects files with a known answer, for
 everybody who writes a kernel. Some are small and lead through the rules one by one. Some are about what is new in 4.38.
@@ -2876,10 +2879,26 @@ Without the five new rules, by the way, the kernel accepts 85 of the 91 right fi
 than one would think with functions, inductive types and proof irrelevance alone.
 
 **What do real proofs need?** In [chapter 16](#16-the-ladder) we took the rules out one at a time, and looked which
-theorems of the ladder were lost. Here is the same for Lean's proofs. We took `Nat.add_comm`, `Nat.gcd_comm`,
-`List.reverse_reverse`, `Classical.em` and 12 others, with everything they rest on:
+theorems of the ladder were lost. Here is the same for Lean's proofs. We took `Nat.gcd_comm`, `List.reverse_reverse`,
+`Classical.em` and 13 others, with everything they rest on. `Nat.add_comm` is among that.
 
-@@RULES@@
+| Rule taken out | Declarations refused, of 535 |
+|---|---|
+| beta | 385 |
+| delta | 295 |
+| congruence | 178 |
+| a field of a record computes | 161 |
+| iota: recursors compute | 146 |
+| the laws of levels | 141 |
+| a number literal is the successor of another | 106 |
+| proof irrelevance | 5 |
+| zeta | 2, one of them `Classical.em` |
+| the quotient's rule | 1: `funext` |
+| eta | 1: `funext` |
+| K | 1: `eq_of_heq` |
+| a record equals the record of its fields | none |
+| two values of a type of one element are equal | none |
+| a cast that waits for its proof is a function | none |
 
 The order is nearly that of the ladder. But now the laws of levels are needed, and the two new rules about numbers and
 fields. The other three are not needed at all here. They matter to those who write Lean's library, who leave out a proof
@@ -2887,7 +2906,20 @@ when the kernel sees by itself that two things are equal. In all of `Init.Prelud
 
 **What it takes.**
 
-@@TIMES@@
+| Theorem | Lines in the file | Declarations | Theorems among them | Time |
+|---|---|---|---|---|
+| `funext` | 340 | 12 | 2 | 0.17 s |
+| `Nat.add_comm` | 1,139 | 52 | 5 | 0.23 s |
+| `List.reverse_reverse` | 1,069 | 41 | 10 | 0.21 s |
+| `Classical.em` | 3,123 | 127 | 34 | 0.34 s |
+| `Int.mul_comm` | 2,954 | 112 | 20 | 0.49 s |
+| `Nat.dvd_antisymm` | 6,510 | 175 | 43 | 0.75 s |
+| `Nat.gcd_comm` | 21,954 | 520 | 183 | 2.8 s |
+
+The time is that of the whole process on Patina's VM, and a tenth of a second of it is for starting. Lean needs 183
+theorems to say that the greatest common divisor of n and m is that of m and n, and all of them were checked here. But
+most of Lean's library is out of reach. The proof in Mathlib that there are infinitely many primes takes a file of 13 MB
+with strings and nested types in it.
 
 **What it cannot read.**
 
@@ -2900,8 +2932,8 @@ when the kernel sees by itself that two things are equal. In all of `Init.Prelud
 
 **What you know afterwards.** That the theorem follows from the definitions *in the file*. The checker prints the
 statement, and it says which names in it you have to know. For `Nat.add_comm` these are 16, from `HAdd.hAdd` on, because
-of the record that `+` hides in. It also says that this `Nat.add` is not written like the one in our prelude, and that is
-true. Lean's is made by its own translation of recursion ([chapter 12](#12-recursion)).
+of the record that `+` hides in. It also says that this `Nat.add` is not written like the one in our prelude, and that
+is true. Lean's is made by its own translation of recursion ([chapter 12](#12-recursion)).
 
 > **Try it.** For which of these types does the kernel say that any two values are equal: `Unit`, `(-> Nat Unit)`,
 > `False`, `(-> False Nat)`, a record with two fields of type `Unit`? For which is it true? Ask `same?` about two axioms
