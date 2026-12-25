@@ -87,8 +87,8 @@ disallowed-methods = [
     { path = "patina_interpreter::Interpreter::eval_program_with_fold_case", reason = "evaluates a program, outermost, so it may collect; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_interpreter::Interpreter::eval_program_in_env", reason = "evaluates a program, outermost, so it may collect; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_interpreter::Interpreter::eval_program_resilient_with_source_name", reason = "evaluates a program, outermost, so it may collect; give what the caller holds across it in an `expect` (#622)" },
-    # and their names until stage 5e, deprecated aliases (#1057)
     { path = "patina_interpreter::Interpreter::call", reason = "applies a procedure, outermost, so it may collect; give what the caller holds across it in an `expect` (#622, #710)" },
+    # and their names until stage 5e, deprecated aliases (#1057)
     { path = "patina_interpreter::Interpreter::eval_str_owned", reason = "evaluates a program, outermost, so it may collect; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_interpreter::Interpreter::eval_str_with_source_name_owned", reason = "evaluates a program, outermost, so it may collect; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_interpreter::Interpreter::eval_program_owned", reason = "evaluates a program, outermost, so it may collect; give what the caller holds across it in an `expect` (#622)" },
