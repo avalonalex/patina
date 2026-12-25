@@ -300,7 +300,8 @@ impl Heap {
     fn make_symbol(&self, name: &str, interned: bool) -> TaggedValue {
         let bytes = symbol_bytes(name.len());
         let long = name.len() > INLINE_MAX;
-        self.charge_beside(charged_bytes(name.len()) - bytes);
+        let charged = charged_bytes(name.len());
+        self.charge_beside(charged - bytes);
         let start = self.alloc_old_bytes(bytes);
         let (header, id) = if long {
             let id = (self.handles.payloads()).register(HostPayload::Name(Rc::from(name)));

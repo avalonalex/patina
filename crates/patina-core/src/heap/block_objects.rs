@@ -646,7 +646,7 @@ impl Heap {
         self.census_alloc_block(
             object,
             crate::census::imp::V_TW_CONTINUATION,
-            bytes,
+            HANDLE_BYTES + payload,
             HANDLE_BYTES,
         );
         object
