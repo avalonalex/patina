@@ -37,9 +37,9 @@
 //! pairs, kept by a major (the marker's count by kind) and made since.
 
 use super::block_code::{ClosureCounts, META};
-use super::block_pairs::collector_out;
+use super::block_objects::Lane;
 use super::layouts::Closure;
-use super::{GC_CHECK, Heap, add, check_storable};
+use super::{GC_CHECK, Heap, check_storable};
 use crate::census::Site;
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, Word};
@@ -171,15 +171,9 @@ impl Heap {
             None
         };
         let bytes = closure_bytes(counts.words);
-        self.note_alloc(bytes);
-        add(&self.block_bytes_since_gc, bytes);
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe { region.alloc_apart_bound(&self.mutator, bytes) }.cast::<u64>();
-        // SAFETY: initializing stores into the `bytes` bytes `alloc_bound`
+        let regions = self.regions();
+        let start = self.alloc_bytes(bytes, Lane::Apart).cast::<u64>();
+        // SAFETY: initializing stores into the `bytes` bytes `alloc_bytes`
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
         // until this one is made (the raw access `HeapSlot::at`'s contract
@@ -206,7 +200,6 @@ impl Heap {
                 start.add(1 + counts.words).write(0);
             }
         }
-        let regions = region.spaces().regions();
         let word = regions.stamped(Word::from_raw(start.addr().get() as u64 | CLOSURE_TAG));
         // SAFETY: the word names the closure just made in this heap's
         // spaces, stamped as its granule is.

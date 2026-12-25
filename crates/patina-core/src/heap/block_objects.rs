@@ -67,7 +67,7 @@ use super::layouts::{
     NegativeBignum, Parameter, Port, Primitive, Promise, PromiseBox, PromptTag, Ratnum, RecordType,
     Specifier, Symbol, TwClosure, TwContinuation, Values, VmContinuation, VmDelimitedContinuation,
 };
-use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, add, check_storable};
+use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, HostId, Word};
@@ -222,7 +222,7 @@ pub(super) enum Lane {
     /// Beside the pairs: for what a program keeps as it keeps its pairs.
     Pairs,
     /// Apart, for what mostly dies before the next major
-    /// (`MarkRegion::alloc_apart_bound`, 5c.4).
+    /// (`MarkRegion::bump_apart_bound`, 5c.4).
     Apart,
 }
 
@@ -297,20 +297,7 @@ impl Heap {
     #[inline(always)]
     pub(super) fn alloc_words<const N: usize>(&self, words: [u64; N], lane: Lane) -> TaggedValue {
         const { assert!(N == 2 || N == 4, "a kind of one granule or two") };
-        let bytes = N * 8;
-        self.note_alloc(bytes);
-        add(&self.block_bytes_since_gc, bytes);
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe {
-            match lane {
-                Lane::Pairs => region.alloc_bound(&self.mutator, bytes),
-                Lane::Apart => region.alloc_apart_bound(&self.mutator, bytes),
-            }
-        };
+        let start = self.alloc_bytes(N * 8, lane);
         // SAFETY: initializing stores into the `bytes` bytes the allocator
         // just took: 16-aligned, of the data, reached through the
         // reservation's provenance, and named by no word until this one is
@@ -330,20 +317,7 @@ impl Heap {
     /// While a collection has the collector out.
     #[inline(always)]
     pub(super) fn take_words(&self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u64> {
-        self.note_sized_alloc(bytes);
-        add(&self.block_bytes_since_gc, bytes);
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe {
-            match lane {
-                Lane::Pairs => region.alloc_bound(&self.mutator, bytes),
-                Lane::Apart => region.alloc_apart_bound(&self.mutator, bytes),
-            }
-        };
-        start.cast()
+        self.alloc_bytes(bytes, lane).cast()
     }
 
     /// An object of `words`, a whole kind's, header and padding included,
@@ -354,13 +328,7 @@ impl Heap {
     /// While a collection has the collector out.
     pub(super) fn alloc_old_words<const N: usize>(&self, words: [u64; N]) -> TaggedValue {
         const { assert!(N > 0 && N.is_multiple_of(2), "a kind of whole granules") };
-        let bytes = N * 8;
-        self.note_alloc(bytes);
-        add(&self.block_bytes_since_gc, bytes);
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        let start = region.alloc_old(&self.mutator, bytes);
+        let start = self.alloc_old_bytes(N * 8);
         // SAFETY: initializing stores into the `bytes` bytes `alloc_old`
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
@@ -368,6 +336,22 @@ impl Heap {
         // allows for an object's words written as it is made).
         unsafe { start.cast().write(words) };
         self.object_word(start)
+    }
+
+    /// `bytes` new bytes of the non-moving space, charged where they came
+    /// from a refill: the address of an object's first word.
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    pub(super) fn alloc_old_bytes(&self, bytes: usize) -> std::ptr::NonNull<u8> {
+        self.count_object();
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        let start = region.alloc_old(&self.mutator, bytes);
+        self.charge_refills(region);
+        start
     }
 
     /// The second field's slot of `tv`, an object of two granules or more,
@@ -507,10 +491,10 @@ impl Heap {
     /// While a collection has the collector out.
     pub(super) fn alloc_immortal_words(&self, words: [u64; 2]) -> TaggedValue {
         const BYTES: usize = 16;
-        self.note_alloc(BYTES);
+        self.count_object();
+        self.charge_beside(BYTES);
         let (count, bytes) = self.immortals.get();
         self.immortals.set((count + 1, bytes + BYTES));
-        add(&self.block_bytes_since_gc, BYTES);
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
@@ -588,20 +572,13 @@ impl Heap {
         if let Some(converter) = converter {
             check_storable(converter, "parameter");
         }
-        self.note_alloc(PARAMETER_BYTES);
-        add(&self.block_bytes_since_gc, PARAMETER_BYTES);
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe { region.alloc_bound(&self.mutator, PARAMETER_BYTES) };
+        let start = self.alloc_bytes(PARAMETER_BYTES, Lane::Pairs);
         let payload = if converter.is_some() {
             HAS_CONVERTER
         } else {
             0
         };
-        // SAFETY: initializing stores into the 32 bytes `alloc_bound` just
+        // SAFETY: initializing stores into the 32 bytes `alloc_bytes` just
         // took, as `alloc_immortal_words`'s; the last word is padding, and holds
         // fixnum 0, as an absent converter's does (Invariant W).
         unsafe {
@@ -626,21 +603,11 @@ impl Heap {
 
     /// Allocate a handle over the entry `id` (5c.5, #1055), an object of the
     /// kind whose header is `header`, in the apart lane where `apart`. What
-    /// the entry charges beside it is the caller's to have counted.
+    /// the entry holds beside it is the caller's to have charged.
     #[inline]
     fn alloc_handle(&self, header: u64, id: HostId, apart: bool) -> TaggedValue {
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe {
-            if apart {
-                region.alloc_apart_bound(&self.mutator, HANDLE_BYTES)
-            } else {
-                region.alloc_bound(&self.mutator, HANDLE_BYTES)
-            }
-        };
+        let lane = if apart { Lane::Apart } else { Lane::Pairs };
+        let start = self.alloc_bytes(HANDLE_BYTES, lane);
         // SAFETY: initializing stores into the 16 bytes just taken, as
         // `alloc_immortal_words`'s.
         unsafe {
@@ -666,11 +633,10 @@ impl Heap {
     /// continuation levels and frames no capture in this epoch charged,
     /// which this stamps (#991, `CpsContinuation::charge_levels`).
     pub fn alloc_continuation(&self, k: Rc<crate::continuation::CpsContinuation>) -> TaggedValue {
-        let bytes = HANDLE_BYTES + account::cps_continuation_payload(&k);
+        let payload = account::cps_continuation_payload(&k);
         let levels = k.charge_levels(self.account.frame_epoch);
         self.note_frames(levels.bytes);
-        self.note_alloc(bytes);
-        add(&self.block_bytes_since_gc, bytes);
+        self.charge_beside(payload);
         // The entry first, then the object naming it, whose word the entry
         // records as its owner.
         let id = (self.handles.payloads()).register(HostPayload::Continuation(k));
@@ -680,7 +646,7 @@ impl Heap {
         self.census_alloc_block(
             object,
             crate::census::imp::V_TW_CONTINUATION,
-            bytes,
+            HANDLE_BYTES + payload,
             HANDLE_BYTES,
         );
         object
@@ -700,8 +666,6 @@ impl Heap {
     ) -> TaggedValue {
         let frames = env.charge_captured(self.account.frame_epoch);
         self.note_frames(frames);
-        self.note_alloc(HANDLE_BYTES);
-        add(&self.block_bytes_since_gc, HANDLE_BYTES);
         let id = (self.handles.payloads()).register(HostPayload::Closure { shape, env });
         let object = self.alloc_handle(TW_CLOSURE, id, true);
         self.handles.payloads().set_owner(id, object);
@@ -743,8 +707,6 @@ impl Heap {
     ) -> TaggedValue {
         let frames = env.charge_captured(self.account.frame_epoch);
         self.note_frames(frames);
-        self.note_alloc(HANDLE_BYTES);
-        add(&self.block_bytes_since_gc, HANDLE_BYTES);
         let id = (self.handles.payloads()).register(HostPayload::Environment(env));
         let header = if mutable { MUTABLE << 16 } else { 0 } | SPECIFIER;
         let object = self.alloc_handle(header, id, false);
@@ -835,8 +797,6 @@ impl Heap {
     pub(crate) fn alloc_handle_like(&self, like: TaggedValue) -> TaggedValue {
         let id = self.payload_id(like).expect("a handle");
         let (header, _) = self.headered(like).expect("a handle");
-        self.note_alloc(HANDLE_BYTES);
-        add(&self.block_bytes_since_gc, HANDLE_BYTES);
         self.alloc_handle(header, id, false)
     }
 

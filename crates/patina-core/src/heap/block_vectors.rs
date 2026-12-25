@@ -37,10 +37,10 @@
 //! bytes, its pages' slack apart, and core counts its vectors as it counts
 //! its pairs, kept by a major (the marker's count by kind) and made since.
 
-use super::block_objects::HEADER_CODE;
-use super::block_pairs::{another_kind, collector_out};
+use super::block_objects::{HEADER_CODE, Lane};
+use super::block_pairs::another_kind;
 use super::layouts::Vector;
-use super::{GC_CHECK, Heap, add, check_storable};
+use super::{GC_CHECK, Heap, check_storable};
 use crate::census::Site;
 use crate::tagged_value::TaggedValue;
 use crate::value::Value;
@@ -421,15 +421,8 @@ impl Heap {
     #[inline(always)]
     fn take_vector(&self, len: usize) -> *mut u64 {
         let bytes = vector_bytes(len);
-        self.note_sized_alloc(bytes);
-        add(&self.block_bytes_since_gc, bytes);
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        // SAFETY: the heap's carrier, bound to this collector when the heap
-        // was made (`Carrier::new_bound`), and never unbound.
-        let start = unsafe { region.alloc_bound(&self.mutator, bytes) }.cast::<u64>();
-        // SAFETY: initializing stores into the `bytes` bytes `alloc_bound`
+        let start = self.alloc_bytes(bytes, Lane::Pairs).cast::<u64>();
+        // SAFETY: initializing stores into the `bytes` bytes `alloc_bytes`
         // just took for this heap's carrier: 16-aligned, of the data,
         // reached through the reservation's provenance, and named by no word
         // until `vector_made` (the raw access `HeapSlot::at`'s contract
@@ -899,7 +892,7 @@ mod tests {
         }
         crate::heap::trace_sentinels::collect_from(&mut heap, &kept);
         assert_eq!(heap.gc_live_objects(), LENGTHS.len());
-        assert_eq!(heap.stats().gc_last_swept, LENGTHS.len());
+        assert_eq!(heap.gc_last_swept(), LENGTHS.len());
         let bytes: usize = LENGTHS.iter().map(|&len| vector_bytes(len)).sum();
         assert_eq!(heap.live_bytes(), bytes);
         for (&vector, len) in kept.iter().zip(LENGTHS) {

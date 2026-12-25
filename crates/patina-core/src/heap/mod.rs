@@ -48,9 +48,10 @@ mod cell;
 pub use block_bytevectors::bytevector_bytes;
 pub use block_continuations::vm_continuation_bytes;
 use block_numbers::HeapNumber;
-use block_objects::BlockObject;
 #[cfg(test)]
 pub(crate) use block_objects::HANDLE_BYTES;
+use block_objects::{BlockObject, Lane};
+use block_pairs::collector_out;
 pub use block_strings::{StringChars, string_bytes};
 pub use block_vectors::{VectorElements, vector_bytes};
 pub mod budget;
@@ -177,6 +178,13 @@ impl SharedHeap {
         WeakHeap(Rc::downgrade(&self.0))
     }
 }
+
+/// Whether this build counts the objects it allocates, each as it is made: a
+/// check build, the census's, and this crate's own tests in any build, which
+/// hold a sweep to the count. In any other an allocation counts nothing
+/// (5e.4, #1057), and [`Heap::allocs_since_gc`] and [`Heap::gc_last_swept`]
+/// read 0.
+pub(crate) const COUNTS_OBJECTS: bool = GC_CHECK || crate::census::GC_CENSUS || cfg!(test);
 
 /// `n` more in one of the heap's counters, which are `Cell`s so that an
 /// allocation counts itself through a shared heap (5e.2, #1057).
@@ -508,9 +516,9 @@ pub struct Heap {
     /// (#618), which teardown ([`teardown`]) puts back to the standard ones.
     instance: Rc<crate::instance::Instance>,
 
-    /// Objects allocated since the last collection, each counted once, where
-    /// it is charged ([`Heap::note_alloc`]): what a census build's nurseries
-    /// count, and `PATINA_GC_STRESS` did until 5e.4 (#1057).
+    /// Objects allocated since the last collection, in a build that counts
+    /// them ([`COUNTS_OBJECTS`]), and 0 in any other: what a census build's
+    /// nurseries count, and `PATINA_GC_STRESS` did until 5e.4 (#1057).
     allocs_since_gc: Cell<usize>,
 
     /// The objects the last collection found live, of every kind: with
@@ -520,8 +528,14 @@ pub struct Heap {
     objects_kept: usize,
 
     /// The same of their bytes, but the code descriptors', which their store
-    /// counts: allocated since the last collection, and kept by it.
+    /// counts: charged since the last collection, the room the buffers have
+    /// among them until the sweep takes it off
+    /// ([`Heap::settle_refills`]), and kept by it. The refills' part wraps:
+    /// a descriptor's bytes come off before its refill is charged.
     block_bytes_since_gc: Cell<usize>,
+    /// What of the collector's count of the bytes it handed out
+    /// (`MarkRegion::refilled`) is charged ([`Heap::charge_refills`]).
+    refills_charged: Cell<usize>,
     bytes_kept: usize,
 
     /// The immortal objects among those, and their bytes: the primitives
@@ -543,7 +557,7 @@ pub struct Heap {
     /// what the adaptive trigger counts and `(gc-stats)` reports.
     account: ByteAccount,
 
-    /// The counts at which `note_alloc` raises the collection-pending flag.
+    /// The counts at which a charge raises the collection-pending flag.
     /// [`GcThreshold::NEVER`] (the default) is inert: only `request_gc`
     /// raises the flag. A backend installs its policy's threshold via
     /// `GcController::current_threshold` when heap and controller are paired,
@@ -553,7 +567,7 @@ pub struct Heap {
     gc_threshold: Cell<GcThreshold>,
 
     /// The carrier (`heap/mutator.rs`), over its `Mutator`'s words
-    /// (`patina_gc::mutator`, #699): `note_alloc` and `request_gc` post a
+    /// (`patina_gc::mutator`, #699): a charge and `request_gc` post a
     /// collection there, zeroing its poll word, and `sweep` takes the post.
     /// It lives outside the heap's cell, shared by a pinned `Rc` with
     /// the machines ([`Heap::mutator`]), so a backend safe point is a
@@ -803,6 +817,7 @@ impl Heap {
             allocs_since_gc: Cell::new(0),
             objects_kept: 0,
             block_bytes_since_gc: Cell::new(0),
+            refills_charged: Cell::new(0),
             bytes_kept: 0,
             immortals: Cell::new((0, 0)),
             primitives: HeapTable::new(Vec::new()),
@@ -852,7 +867,7 @@ impl Heap {
         let region = loan.region.take().expect("a loan holds its collector");
         self.region_lent.set(false);
         // The one this heap's carrier is bound to, which `alloc_pair`'s
-        // unchecked allocation relies on (`MarkRegion::alloc_bound`):
+        // unchecked allocation relies on (`MarkRegion::bump_bound`):
         // `local` panics for any other.
         let _ = region.spaces().local(&self.mutator);
         self.region = Some(region);
@@ -1056,7 +1071,8 @@ impl Heap {
     // GC bookkeeping (see heap/gc.rs and docs/GC_DESIGN.md)
     // =========================================================================
 
-    /// Allocations since the last collection.
+    /// Allocations since the last collection, in a build that counts them;
+    /// 0 in any other (5e.4, #1057).
     pub fn allocs_since_gc(&self) -> usize {
         self.allocs_since_gc.get()
     }
@@ -1072,9 +1088,9 @@ impl Heap {
         let threshold = self.gc_threshold.get();
         if threshold.polls == 0
             || self.nursery_full(threshold)
-            || self.bytes_since_gc() >= threshold.bytes
+            || self.account.shared.since_gc.get() >= threshold.bytes
         {
-            self.account.shared.raise_pending();
+            self.raise_pending();
         }
     }
 
@@ -1124,38 +1140,135 @@ impl Heap {
             return;
         }
         add(&self.account.frames_charged, bytes);
-        if self.account.shared.count(bytes) >= self.gc_threshold.get().bytes {
-            self.account.shared.raise_pending();
-        }
+        self.charge_uncounted(bytes);
     }
 
-    /// Count one allocation of `bytes` — its slot and its payload
-    /// (`heap/account.rs`) — raising the collection-pending flag when the
-    /// policy's threshold is crossed. Called by every `alloc_*`; this is
-    /// where the collection decision is *made*, so safe points only have to
-    /// read the flag (design §6.1).
+    /// `bytes` new bytes of the small-object space in `lane`, or of the
+    /// large-object space over 8 KiB: the address of an object's first
+    /// word. Its caller writes every word before it makes one that names it.
     ///
-    /// The byte count is shared with the external-bytes handles
-    /// (`heap/account.rs`), which add to it without the heap.
-    #[inline]
-    fn note_alloc(&self, bytes: usize) {
-        add(&self.allocs_since_gc, 1);
-        let since_gc = self.account.shared.count(bytes);
-        let threshold = self.gc_threshold.get();
-        if self.nursery_full(threshold) || since_gc >= threshold.bytes {
-            self.account.shared.raise_pending();
+    /// The bump counts nothing in a plain build (5e.4, #1057): the bytes
+    /// are charged where its buffer is refilled ([`Self::alloc_refilled`]).
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    #[inline(always)]
+    fn alloc_bytes(&self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u8> {
+        self.count_object();
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        // SAFETY: the heap's carrier, bound to this collector when the heap
+        // was made (`Carrier::new_bound`), and never unbound.
+        let bumped = unsafe {
+            match lane {
+                Lane::Pairs => region.bump_bound(&self.mutator, bytes),
+                Lane::Apart => region.bump_apart_bound(&self.mutator, bytes),
+            }
+        };
+        match bumped {
+            Some(start) => start,
+            None => self.alloc_refilled(bytes, lane),
         }
     }
 
-    /// [`Self::note_alloc`] for an object of the blocks whose size its
-    /// caller learns as it runs, which over 8 KiB is the large-object
-    /// space's.
-    #[inline(always)]
-    fn note_sized_alloc(&self, bytes: usize) {
+    /// [`Self::alloc_bytes`] where the bump had no room, or the object is
+    /// over 256 B: from the collector's slow path, whose refill is charged.
+    #[cold]
+    #[inline(never)]
+    fn alloc_refilled(&self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u8> {
         if bytes > patina_gc::space::blocks::SMALL_MAX {
             self.pace_by_pages(bytes);
         }
-        self.note_alloc(bytes);
+        let Some(region) = self.region.as_ref() else {
+            collector_out()
+        };
+        // SAFETY: as in `alloc_bytes`.
+        let (start, refilled) = unsafe {
+            match lane {
+                Lane::Pairs => region.refill_bound(&self.mutator, bytes),
+                Lane::Apart => region.refill_apart_bound(&self.mutator, bytes),
+            }
+        };
+        self.charge_refilled(refilled);
+        start
+    }
+
+    /// Charge what the collector has handed out to the heap's buffers since
+    /// this last looked (`PRD/GC_PRD.md` §8 step 5): each hole whole, as it
+    /// goes to a buffer, less what was never used of the one before. So the
+    /// count the trigger compares runs ahead of the bytes allocated by the
+    /// room the buffers have ([`Self::bytes_since_gc`] takes it off), and a
+    /// collection is posted that much early, never late. Called after each
+    /// allocation that can refill; this is where the collection decision is
+    /// *made*, so safe points only have to read the flag (design §6.1).
+    ///
+    /// The count is shared with the external-bytes handles
+    /// (`heap/account.rs`), which add to it without the heap.
+    #[inline]
+    fn charge_refills(&self, region: &patina_gc::MarkRegion<layouts::CoreModel>) {
+        self.charge_refilled(region.refilled(&self.mutator));
+    }
+
+    /// [`Self::charge_refills`], the collector's count in hand.
+    #[inline]
+    fn charge_refilled(&self, refilled: usize) {
+        let bytes = refilled - self.refills_charged.replace(refilled);
+        if bytes != 0 {
+            self.charge_beside(bytes);
+        }
+    }
+
+    /// Charge `bytes` of the heap's own that no refill handed out: what an
+    /// object holds outside the blocks, or an immortal object's.
+    fn charge_beside(&self, bytes: usize) {
+        let blocks = self.block_bytes_since_gc.get().wrapping_add(bytes);
+        self.block_bytes_since_gc.set(blocks);
+        self.charge_uncounted(bytes);
+    }
+
+    /// [`Self::charge_beside`] for bytes the sweep reads from elsewhere: a
+    /// code descriptor's, which its store counts.
+    fn charge_uncounted(&self, bytes: usize) {
+        if self.account.shared.count(bytes) >= self.gc_threshold.get().bytes {
+            self.raise_pending();
+        }
+    }
+
+    /// Post a collection, at the bytes allocated now.
+    fn raise_pending(&self) {
+        self.account.shared.raise_pending_at(self.bytes_since_gc());
+    }
+
+    /// Retire the heap's buffers and take what was left of them off the
+    /// account, which then counts the bytes allocated, exactly: the sweep's
+    /// first step. A major has retired them already, and this only settles.
+    ///
+    /// Nothing where a collection that panicked dropped the collector, and
+    /// the buffers with it: the heap's teardown sweeps then too.
+    fn settle_refills(&mut self) {
+        let Some(region) = self.region.as_ref() else {
+            return;
+        };
+        region.retire(&self.mutator);
+        let refilled = region.refilled(&self.mutator);
+        let unused = self.refills_charged.replace(refilled) - refilled;
+        let blocks = self.block_bytes_since_gc.get().wrapping_sub(unused);
+        self.block_bytes_since_gc.set(blocks);
+        self.account.shared.uncount(unused);
+    }
+
+    /// Count an object made, where the build counts them
+    /// ([`COUNTS_OBJECTS`]).
+    #[inline(always)]
+    fn count_object(&self) {
+        if COUNTS_OBJECTS {
+            add(&self.allocs_since_gc, 1);
+            if self.nursery_full(self.gc_threshold.get()) {
+                self.raise_pending();
+            }
+        }
     }
 
     /// Take what a large object of `bytes` leaves of its last page off the
@@ -1206,7 +1319,7 @@ impl Heap {
         self.gc_threshold.get()
     }
 
-    /// Install the threshold at which `note_alloc` raises the pending flag.
+    /// Install the threshold at which a charge raises the pending flag.
     /// Called with `GcController::current_threshold` when heap and
     /// controller are paired, again after each collection, and once more
     /// when the collection's finish moved L (the adaptive term changes only
@@ -1232,7 +1345,7 @@ impl Heap {
     /// collects at its call (`GcController::collect_at_call`, #639), and
     /// posts through [`Heap::defer_collection`] only where it cannot.
     pub fn request_gc(&self) {
-        self.account.shared.raise_pending();
+        self.raise_pending();
     }
 
     /// Post a collection that was asked for at a call where collection is
@@ -1249,7 +1362,8 @@ impl Heap {
         self.gc_collections
     }
 
-    /// Slots reclaimed by the most recent collection.
+    /// The objects the last collection freed, in a build that counts what
+    /// it allocates ([`COUNTS_OBJECTS`]); 0 in any other.
     pub fn gc_last_swept(&self) -> usize {
         self.gc_last_swept
     }
@@ -2936,7 +3050,6 @@ impl Heap {
         HeapStats {
             symbols: self.intern_table.with(|table| table.len()),
             gc_collections: self.gc_collections,
-            gc_last_swept: self.gc_last_swept,
             gc_live_objects: self.gc_live_objects(),
             gc_deferred_collections: self.gc_deferred_collections.get(),
             descriptors_since_gc: self.descriptors_since_gc(),
@@ -2962,8 +3075,6 @@ pub struct HeapStats {
     /// The interned symbols.
     pub symbols: usize,
     pub gc_collections: u64,
-    /// [`Heap::gc_last_swept`]: the objects the last collection freed.
-    pub gc_last_swept: usize,
     /// [`Heap::gc_live_objects`]: the objects the last collection found
     /// live, of every kind.
     pub gc_live_objects: usize,

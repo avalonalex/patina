@@ -14,12 +14,11 @@
 //! Collection never happens on its own: a backend drives it by calling
 //! [`GcController::safe_point`] at a point where every live value is
 //! reachable from the roots it supplies. Whether that collects is decided
-//! *ahead of time*, where the answer changes: `Heap::note_alloc` posts a
+//! *ahead of time*, where the answer changes: `Heap::charge_refills` posts a
 //! collection to the heap's carrier, in its `Mutator`
-//! (`patina_gc::mutator`, #699), when allocation crosses the
-//! [`GcMode`]-derived threshold — in bytes for the adaptive default, in
-//! allocations for stress, never for `Off`
-//! (`heap/account.rs`, #606) — `Heap::request_gc` posts one for a request
+//! (`patina_gc::mutator`, #699), when the bytes a refill hands out cross the
+//! [`GcMode`]-derived threshold (`heap/account.rs`, #606) — stress counts
+//! polls instead, at each — `Heap::request_gc` posts one for a request
 //! from elsewhere, and the safe point itself is a single load of the
 //! carrier's poll word (design §6.1).
 //!
@@ -1025,7 +1024,7 @@ impl GcController {
         count_log::note_backend(backend);
     }
 
-    /// The threshold at which `Heap::note_alloc` should raise the
+    /// The threshold at which `Heap::charge_refills` should raise the
     /// collection-pending flag — the mode made concrete, and the single owner
     /// of that mapping. A backend installs this into its heap when the pair
     /// is wired up (`Heap::set_gc_threshold`); `GcController::collect`
@@ -1096,7 +1095,7 @@ impl GcController {
         self.collector
             .judge_yield(held, reason == CollectReason::Bytes);
         // Sweep lowered the pending flag; re-arm the threshold that raises it.
-        // This is what lets `note_alloc` compare against a stored number
+        // This is what lets a refill compare against a stored number
         // instead of safe points re-deriving the policy per instruction.
         heap.set_gc_threshold(self.current_threshold());
         heap.record_collection(CollectionRecord {
@@ -1112,7 +1111,6 @@ impl GcController {
             // from the two (`Heap::settle_live_bytes`).
             external,
             live_objects: stats.last_marked,
-            freed_objects: stats.last_swept,
             wait_bytes,
             wait,
         });
@@ -1188,7 +1186,7 @@ impl GcController {
             || heap.nursery_full(threshold)
         {
             CollectReason::Stress
-        } else if heap.bytes_since_gc() >= threshold.bytes {
+        } else if heap.account.shared.since_gc.get() >= threshold.bytes {
             CollectReason::Bytes
         } else if heap.account.shared.descriptors.get() >= threshold.descriptors {
             CollectReason::Descriptors
@@ -1218,7 +1216,7 @@ impl GcController {
     /// The fast path is one load of the poll word, through the driver's
     /// carrier, and one branch — no borrow of the heap, no mode dispatch. The
     /// collection *decision* was already made where it becomes true, in
-    /// `Heap::note_alloc` / `Heap::request_gc`, which post it to the carrier
+    /// `Heap::charge_refills` / `Heap::request_gc`, which post it to the carrier
     /// (design §6.1, #699), or, under stress, by the backend's poll itself,
     /// which counts before it comes here ([`GcController::post_counted`]).
     ///
@@ -1863,9 +1861,15 @@ impl Heap {
         // below.
         let renumbering = self.documents.get_mut().sweep(&marks.sources);
         // What died is what was there less what the major kept: the blocks
-        // keep no count of what a collection freed. Every object is counted
-        // where it is charged, once ([`Heap::note_alloc`]).
-        let swept = (self.objects_kept + self.allocs_since_gc.get()).saturating_sub(marks.objects);
+        // keep no count of what a collection freed. Its bytes are charged at
+        // each refill, and what was left of the last ones comes off here;
+        // its objects are counted in a check build and the census's alone.
+        self.settle_refills();
+        let swept = if super::COUNTS_OBJECTS {
+            (self.objects_kept + self.allocs_since_gc.get()).saturating_sub(marks.objects)
+        } else {
+            0
+        };
         self.objects_kept = marks.objects;
         let bytes_freed =
             (self.bytes_kept + self.block_bytes_since_gc.get()).saturating_sub(marks.bytes);
@@ -2172,7 +2176,7 @@ impl MajorGc {
     /// The adaptive trigger: bytes of allocation since the last collection at
     /// which the next one fires, half as many again while the boost is on
     /// ([`Boost`]). Installed into the heap via
-    /// `GcController::current_threshold` so `note_alloc` can raise the
+    /// `GcController::current_threshold` so a refill can raise the
     /// pending flag without consulting policy.
     pub fn auto_threshold(&self) -> usize {
         let target = self
@@ -2853,9 +2857,9 @@ mod tests {
         assert_eq!(heap.committed_bytes(), before + 4 * BLOCK);
     }
 
-    /// The counter and the threshold, driven by empty vectors: each is
-    /// charged its bytes at its allocation, where a block pair is charged
-    /// with its hole at the refill (5b.4, #1054).
+    /// The counter and the threshold, driven by empty vectors: the counter
+    /// reads the bytes allocated, to the byte, though a refill charges its
+    /// hole whole (5e.4, #1057).
     #[test]
     fn byte_counter_and_adaptive_threshold() {
         let mut heap = Heap::new();
@@ -4212,7 +4216,9 @@ mod tests {
                 // Every other object, live or not yet found dead, the
                 // immortal ones among them (5c.5).
                 + heap.bytes_kept
-                + heap.block_bytes_since_gc.get();
+                + heap.block_bytes_since_gc.get()
+                // Charged with its hole, and not allocated yet (5e.4).
+                - heap.region.as_ref().unwrap().room(heap.mutator());
             (objects + frames(heap)) as u64
         }
         // The frame account: what marking counted, which a check build's
@@ -4482,9 +4488,6 @@ mod tests {
         let nested = NoGcScope::enter(&shared);
         shared.borrow_mut().request_gc();
         let before = shared.borrow().bytes_allocated();
-        // Vectors, each charged at its allocation: a block pair is charged
-        // with its hole at the refill, which may fall outside the window
-        // (5b.4, #1054).
         for i in 0..1000 {
             shared
                 .borrow_mut()
@@ -5146,7 +5149,7 @@ mod tests {
             "a namespace outlived teardown"
         );
         crate::heap::teardown(&shared);
-        assert_eq!(shared.borrow().stats().gc_last_swept, 0);
+        assert_eq!(shared.borrow().gc_last_swept(), 0);
         // A symbol is interned anew.
         let again = shared.borrow_mut().intern_symbol("kept");
         assert_eq!(shared.borrow().get_symbol_name(again), Some("kept"));
@@ -5634,16 +5637,21 @@ mod tests {
 
     #[test]
     fn alloc_crossing_threshold_raises_pending_flag() {
+        const BLOCK: usize = patina_gc::space::blocks::BLOCK;
+        const PAIR_SLOT_BYTES: usize = crate::heap::PAIR_SLOT_BYTES;
         let mut heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
-        heap.set_gc_threshold(GcThreshold::bytes(3 * vector_bytes(0)));
+        heap.set_gc_threshold(GcThreshold::bytes(3 * BLOCK));
 
-        heap.alloc_vector_fill(0, TaggedValue::NULL);
-        heap.alloc_vector_fill(0, TaggedValue::NULL);
-        assert!(!mutator.gc_posted());
-
-        heap.alloc_vector_fill(0, TaggedValue::NULL);
+        // Each refill charges a block, whole (5e.4, #1057): the third
+        // crosses, as its first pair is made, and none before it.
+        for _ in 0..2 * BLOCK / PAIR_SLOT_BYTES {
+            heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+            assert!(!mutator.gc_posted());
+        }
+        heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         assert!(mutator.gc_posted());
+        assert_eq!(heap.bytes_since_gc(), 2 * BLOCK + PAIR_SLOT_BYTES);
 
         // Sweep is the "collection happened" boundary: it lowers the flag
         // along with the counter.
@@ -5684,6 +5692,7 @@ mod tests {
 
     #[test]
     fn controller_collect_rearms_adaptive_threshold() {
+        const BLOCK: usize = patina_gc::space::blocks::BLOCK;
         let mut heap = Heap::new();
         let mutator = Pin::clone(heap.mutator());
         // Simulate GcMode::On with a tiny floor so the adaptive `2·L` term
@@ -5694,30 +5703,31 @@ mod tests {
             verify: GcVerify::OFF,
         };
 
-        // Two live pairs held by a root, one garbage.
-        let a = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
-        let b = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
-        heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
+        // A live vector of over two blocks held by a root, one garbage.
+        let len = 2 * BLOCK / 8;
+        let kept = heap.alloc_vector_fill(len, TaggedValue::NULL);
+        heap.alloc_vector_fill(len, TaggedValue::NULL);
         let roots = TestRoots {
-            values: vec![a, b],
+            values: vec![kept],
             ..Default::default()
         };
         controller.collect(&mut heap, &[&roots], false);
         assert!(!mutator.gc_posted());
 
-        // L is two pairs, so the re-armed threshold is max(1, 2·L), four
-        // pairs' worth. Empty vectors cross it, each charged its bytes at
-        // its allocation, where a block pair is charged with its hole at
-        // the refill (5b.4, #1054): those short of it stay quiet, the one
-        // that reaches it raises the flag.
+        // L is the vector, so the re-armed threshold is max(1, 2·L). Pairs
+        // cross it at the refill whose block reaches it, so with no more
+        // than that block still to allocate, and never past it (5e.4).
         let threshold = 2 * heap.live_bytes();
-        assert_eq!(threshold, 4 * crate::heap::PAIR_SLOT_BYTES);
-        for _ in 1..threshold.div_ceil(vector_bytes(0)) {
-            heap.alloc_vector_fill(0, TaggedValue::NULL);
+        assert_eq!(threshold, 2 * vector_bytes(len));
+        while !mutator.gc_posted() {
+            assert!(heap.bytes_since_gc() < threshold);
+            heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         }
-        assert!(!mutator.gc_posted());
-        heap.alloc_vector_fill(0, TaggedValue::NULL);
-        assert!(mutator.gc_posted());
+        let posted = heap.bytes_since_gc();
+        assert!(
+            posted <= threshold && threshold - posted < BLOCK,
+            "posted at {posted} B of {threshold}"
+        );
     }
 
     #[test]

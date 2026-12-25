@@ -81,9 +81,8 @@ pub(crate) struct CollectionRecord {
     /// from. Without the frame account's, which L holds from the marking's
     /// count and `Heap::external_bytes` adds (5c.11, #1055).
     pub external: usize,
-    /// The objects it found live, and those it freed, of every kind.
+    /// The objects it found live, of every kind.
     pub live_objects: usize,
-    pub freed_objects: usize,
     /// From the collection being posted to its start, in bytes and in time;
     /// zero for one that ran at its call.
     pub wait_bytes: u64,
@@ -295,7 +294,7 @@ mod gc_log {
 
     pub(super) const HEADER: &str = "heap,number,start_us,reason,pause_us,roots_us,mark_us,\
         weak_us,sweep_us,after_us,wait_us,wait_bytes,allocated_bytes,live_bytes,\
-        freed_bytes,external_bytes,live_objects,freed_objects";
+        freed_bytes,external_bytes,live_objects";
 
     fn log() -> Option<&'static Mutex<std::fs::File>> {
         static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
@@ -323,7 +322,7 @@ mod gc_log {
         let us = |d: std::time::Duration| d.as_micros();
         let p = &r.phases;
         format!(
-            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{heap},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.number,
             us(r.start),
             r.reason.as_str(),
@@ -340,7 +339,6 @@ mod gc_log {
             r.freed,
             r.external,
             r.live_objects,
-            r.freed_objects,
         )
     }
 
@@ -605,7 +603,6 @@ mod tests {
             freed: 40,
             external: 10,
             live_objects: 0,
-            freed_objects: 0,
             wait_bytes: 7,
             wait: ms(1),
         };

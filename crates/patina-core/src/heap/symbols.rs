@@ -39,10 +39,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 
 use super::block_objects::{HEADER_CODE, LONE_SYMBOL, LONG_SYMBOL, SYMBOL};
-use super::block_pairs::collector_out;
 use super::host_payloads::HostPayload;
 use super::layouts::{LoneSymbol, LongSymbol, Symbol};
-use super::{GC_CHECK, Heap, add};
+use super::{GC_CHECK, Heap};
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::SMALL_MAX;
 use patina_gc::{Address, HostId};
@@ -302,12 +301,8 @@ impl Heap {
         let bytes = symbol_bytes(name.len());
         let long = name.len() > INLINE_MAX;
         let charged = charged_bytes(name.len());
-        self.note_alloc(charged);
-        add(&self.block_bytes_since_gc, charged);
-        let Some(region) = self.region.as_ref() else {
-            collector_out()
-        };
-        let start = region.alloc_old(&self.mutator, bytes);
+        self.charge_beside(charged - bytes);
+        let start = self.alloc_old_bytes(bytes);
         let (header, id) = if long {
             let id = (self.handles.payloads()).register(HostPayload::Name(Rc::from(name)));
             let payload = if interned { 0 } else { LONE };

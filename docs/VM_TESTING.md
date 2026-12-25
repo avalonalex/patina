@@ -169,11 +169,12 @@ comparison results must not be mixed with these measurements.
 The allocation report also includes a separate probe of **1,000 calls × 256
 pairs**, after a requested full collection. Snapshots before/after the workload
 and after another requested collection report the objects the latest collection
-found live, symbols, allocations since it, the collection count and the latest
-swept count. Subtract collection counts to see automatic collections during the
+found live, symbols, bytes allocated since it and the collection count.
+Subtract collection counts to see automatic collections during the
 probe, which also includes parsing/compilation of its driver and answer check.
-Object counts are not bytes or RSS; `allocations_since_gc` is not total
-allocation count, and `last_swept` is not cumulative. No GC pause latency or
+Object counts are not bytes or RSS, and `bytes_since_gc` is not the total
+allocated. (Reports before 5e.4, #1057, have `allocations_since_gc` and
+`last_swept`, object counts an allocation no longer keeps.) No GC pause latency or
 allocation-throughput claim can be made from these counters.
 
 The dated 2026-09-30 baseline is linked from

@@ -160,8 +160,7 @@ fn heap_counters(interp: &BenchInterp) -> serde_json::Value {
     let s = heap.stats();
     json!({
         "live_objects": s.gc_live_objects, "symbols": s.symbols,
-        "allocations_since_gc": heap.allocs_since_gc(),
-        "collections": s.gc_collections, "last_swept": s.gc_last_swept
+        "bytes_since_gc": heap.bytes_since_gc(), "collections": s.gc_collections
     })
 }
 

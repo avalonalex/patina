@@ -16,7 +16,9 @@ pub struct GcStats {
     pub collections: u64,
     /// Objects found live in the last collection.
     pub last_marked: usize,
-    /// Objects reclaimed in the last collection.
+    /// Objects reclaimed in the last collection, in a build that counts the
+    /// objects it allocates: core's check builds and its census's. 0 in any
+    /// other, where an allocation counts nothing (5e.4, #1057).
     pub last_swept: usize,
     /// Duration of the last collection in microseconds: its marking and
     /// sweep, without the work after it.

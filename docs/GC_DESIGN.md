@@ -404,18 +404,17 @@ marker by `Record::is_record`, the one test of its representation
 (`binding_record.rs`).
 
 **What core counts.** The blocks keep no count of what a major freed, so
-core figures it from a total: every object is counted once, where it is
-charged (`Heap::note_alloc`, `allocs_since_gc`), and a major counts the ones
-it marked, so what a sweep freed is what the last one kept (`objects_kept`)
-and those made since, less what this one kept. Their bytes go the same way
-(`block_bytes_since_gc`, `bytes_kept`), but the code descriptors', which
-their store counts. No allocation counts its kind: the counts by kind went
+core figures it from a total: what a sweep freed is the bytes the last one
+kept (`bytes_kept`) and those allocated since (`block_bytes_since_gc`), less
+what this one marked, but for the code descriptors', which their store
+counts. The bytes allocated are charged where a buffer is refilled, since
+5e.4 (#1057, §6), and an allocation counts nothing. The objects freed go the
+same way (`objects_kept`, `allocs_since_gc`) in a build that counts each
+object as it is made, a check build or the census's (`COUNTS_OBJECTS`); in
+any other `GcStats::last_swept` is 0. No allocation counts its kind: the counts by kind went
 at 5e.3 (#1057), and the marker keeps its own
 (`MarkRegion::last_marked_of`, 5c.4), from which core reads the
-descriptors'. L is still 16 B a live pair, and each `cons` still charges
-16 B: core counts every pair in Rust, so the trigger needs no slow-path
-switch on the carrier; that comes with inline allocation, when
-`LocalAllocator::refilled` will charge the holes. `(gc-stats)`'s
+descriptors'. L is still 16 B a live pair. `(gc-stats)`'s
 `committed-bytes` counts each committed block whole, and `metadata-bytes`
 the blocks' metadata.
 
@@ -519,8 +518,8 @@ this and 13.3 with it, where vectors of their shape take 10.3, and in the
 object arena, before 5d.5, they took 8.2, and 0.4 to sweep (2026-12-23).
 
 **Tests say "swept", not "on a free list"** (5b.4, #1054). A pair never
-reaches a free list, and will be charged with the whole hole its refill
-takes once allocation is inline. So a test shows that a collection reclaimed
+reaches a free list, and is charged with the whole hole its refill takes
+(5e.4, #1057). So a test shows that a collection reclaimed
 something with `Heap::was_swept` (test-support), which a pair answers from
 its granule (5b.5): in a check build its stamp is stale, the granule having
 moved a generation when the pair died; in a release build the granule is
@@ -897,7 +896,7 @@ pub(crate) trait Collector {
 pub struct GcStats {
     pub collections: u64,
     pub last_marked: usize,            // live objects, of every kind
-    pub last_swept: usize,             // freed ones
+    pub last_swept: usize,             // freed ones, in a build that counts them (5e.4)
     pub last_pause_micros: u128,
     pub last_phases: PhaseTimes,       // §6.2
     pub complete: bool,                // §14's completeness obligation
@@ -2255,12 +2254,22 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
 
 ## 6. Trigger Policy
 
-- Each `alloc_*` calls `note_alloc(bytes)`, which counts one allocation
-  (`allocs_since_gc`) and **charges its bytes** (`bytes_since_gc`), and
-  **posts a collection** to the heap's carrier, the `Mutator` (below), when
-  the bytes reach `Heap.gc_threshold`, a
-  `GcThreshold { polls, bytes, descriptors }` (the allocation count triggers
-  nothing since 5e.4, #1057, but in a census build's nursery mode). The threshold is the
+- **Bytes are charged at the refill** (5e.4, #1057; `PRD/GC_PRD.md` §8 step
+  5). An allocation bumps a buffer (`Heap::alloc_bytes`) and counts nothing.
+  Where the buffer has no room, the collector hands it another hole or block,
+  and `Heap::charge_refills` charges that whole, less what was left of the one
+  before (`LocalAllocator::refilled`), as it charges a large object's own
+  bytes; what an object holds outside the blocks is charged beside it
+  (`Heap::charge_beside`). The charge **posts a collection** to the heap's
+  carrier, the `Mutator` (below), when the bytes charged reach
+  `Heap.gc_threshold`, a `GcThreshold { polls, bytes, descriptors }`. They run
+  ahead of the bytes allocated by the room the buffers have left, so a
+  collection is posted that much early, never late. A reader sees the bytes
+  allocated, exactly: `bytes_since_gc` takes the room off
+  (`MarkRegion::room`), and the sweep, before which a major retires the
+  buffers, settles the account the same way (`Heap::settle_refills`). An
+  allocation is counted only in a check build and the census's, whose nursery
+  mode is triggered by the count. The threshold is the
   mode made concrete — `GcController::current_threshold`, the single owner
   of that mapping: never for Off, the collector's adaptive `max(8 MiB, 2·L)`
   bytes for On, `n` polls for Stress, 0 polls for Zeal, and for
@@ -2890,9 +2899,10 @@ measurable.
 
 The flaw was architectural, not micro: **the safe point asked a question whose
 answer only changes when something allocates.** #8 therefore moved the
-decision to where allocation happens — `Heap::note_alloc` raises a pending
-flag when its count crosses the mode-derived threshold (§6), and every
-mode's safe point collapsed to a single flag test. The flag lives outside the
+decision to where allocation happens — `Heap::note_alloc` raised a pending
+flag when its count crossed the mode-derived threshold (§6), and every
+mode's safe point collapsed to a single flag test. (Since 5e.4, #1057, the
+refill of an allocation buffer raises it, §6.) The flag lives outside the
 heap's cell (an `Rc<Cell<bool>>`; dispatch loops hoist a handle at
 entry), so the fast path has no borrow either.
 
