@@ -377,6 +377,36 @@ impl<M: ObjectModel> MarkRegion<M> {
         self.spaces.bump_apart(l, bytes)
     }
 
+    /// `bytes` new bytes where [`Self::bump_bound`] had no room for them, of
+    /// any size, with the bytes handed out so far, this refill's among them
+    /// ([`Self::refilled`]).
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
+    #[inline]
+    pub unsafe fn refill_bound(&self, mutator: &Mutator, bytes: usize) -> (NonNull<u8>, usize) {
+        // SAFETY: the caller's.
+        let (buf, l) = unsafe { self.spaces.local_bound(mutator) };
+        (self.spaces.alloc_slow(buf, l, bytes), l.refilled())
+    }
+
+    /// [`Self::refill_bound`] where [`Self::bump_apart_bound`] had none.
+    ///
+    /// # Safety
+    ///
+    /// `mutator` is bound to this collector ([`Self::bind_mutator`]).
+    #[inline]
+    pub unsafe fn refill_apart_bound(
+        &self,
+        mutator: &Mutator,
+        bytes: usize,
+    ) -> (NonNull<u8>, usize) {
+        // SAFETY: the caller's.
+        let (_, l) = unsafe { self.spaces.local_bound(mutator) };
+        (self.spaces.apart_slow(l, bytes), l.refilled())
+    }
+
     /// The bytes handed out to `mutator`'s buffers so far
     /// ([`LocalAllocator::refilled`]).
     ///
@@ -440,19 +470,6 @@ impl<M: ObjectModel> MarkRegion<M> {
     pub fn alloc_old(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
         let (_, l) = self.spaces.local(mutator);
         self.spaces.alloc_old(l, bytes)
-    }
-
-    /// The first byte of `bytes` new bytes for `mutator`, bound to this
-    /// collector, in blocks apart from the others' ([`Spaces::alloc_apart`]),
-    /// as [`Self::alloc_apart_bound`] answers, checked.
-    ///
-    /// # Panics
-    ///
-    /// As [`Self::alloc`].
-    #[inline]
-    pub fn alloc_apart(&self, mutator: &Mutator, bytes: usize) -> NonNull<u8> {
-        let (_, l) = self.spaces.local(mutator);
-        self.spaces.alloc_apart(l, bytes)
     }
 
     /// [`Self::alloc_old`] for a code descriptor, in the descriptors' own

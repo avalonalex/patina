@@ -1213,7 +1213,7 @@ impl Spaces {
     /// only where the main lane would: a program whose closures leave one
     /// survivor in every block fills their holes before it grows.
     #[inline(never)]
-    fn apart_slow(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
+    pub(crate) fn apart_slow(&self, l: &LocalAllocator, bytes: usize) -> NonNull<u8> {
         if bytes > SMALL_MAX {
             return self.alloc_large(l, bytes);
         }
@@ -1376,11 +1376,16 @@ impl Spaces {
             // A lowered limit: the hole still has room, so bump into it and
             // leave the buffer lowered.
             let hole_end = regions.block_addr(block).get() + lane.cursor.get() as usize * GRANULE;
-            if ap != 0 && ap + bytes <= hole_end {
-                buf.set(ap + bytes, ap + bytes);
-                return regions.ptr(Address::new(ap));
+            if ap != 0 {
+                if ap + bytes <= hole_end {
+                    buf.set(ap + bytes, ap + bytes);
+                    return regions.ptr(Address::new(ap));
+                }
+                // [`Self::give_up`], its room read already: a heap whose
+                // holes are an object long comes here at every allocation.
+                l.give_back(hole_end - ap);
+                buf.set(0, 0);
             }
-            self.give_up(buf, lane, l);
             // §8 step 3: the next hole of the current block.
             if let Some(start) = self.refill(block, buf, lane, l, bytes) {
                 return start;

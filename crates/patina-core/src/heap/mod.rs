@@ -1183,11 +1183,14 @@ impl Heap {
         let Some(region) = self.region.as_ref() else {
             collector_out()
         };
-        let start = match lane {
-            Lane::Pairs => region.alloc(&self.mutator, bytes),
-            Lane::Apart => region.alloc_apart(&self.mutator, bytes),
+        // SAFETY: as in `alloc_bytes`.
+        let (start, refilled) = unsafe {
+            match lane {
+                Lane::Pairs => region.refill_bound(&self.mutator, bytes),
+                Lane::Apart => region.refill_apart_bound(&self.mutator, bytes),
+            }
         };
-        self.charge_refills(region);
+        self.charge_refilled(refilled);
         start
     }
 
@@ -1204,7 +1207,12 @@ impl Heap {
     /// (`heap/account.rs`), which add to it without the heap.
     #[inline]
     fn charge_refills(&self, region: &patina_gc::MarkRegion<layouts::CoreModel>) {
-        let refilled = region.refilled(&self.mutator);
+        self.charge_refilled(region.refilled(&self.mutator));
+    }
+
+    /// [`Self::charge_refills`], the collector's count in hand.
+    #[inline]
+    fn charge_refilled(&self, refilled: usize) {
         let bytes = refilled - self.refills_charged.replace(refilled);
         if bytes != 0 {
             self.charge_beside(bytes);
