@@ -23,7 +23,7 @@
 //!
 //! | shape | route |
 //! |---|---|
-//! | a top-level program | `Backend::eval` → `Desugarer` |
+//! | a top-level program | `Backend::eval_in` → `Desugarer` |
 //! | `eval` | the `eval` primitive's own desugarer |
 //! | a library `begin` body | the backends' library loaders |
 //! | a `.sld` *declaration* | `library_parser.rs`, a different code path |

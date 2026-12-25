@@ -84,7 +84,8 @@ fi
 # of them were measured 2026-12-24 for 5e.4 (#1057), which moved stress from
 # counting allocations to counting polls and so moved every one; what the
 # pins were before, and which change moved each, is in this file's history.
-# 5e.10 (#1057) took a test from host_environments with the adapter it tested.
+# 5e.10 (#1057) took two tests from host_environments, with the adapter and
+# the entries they tested.
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
 # raise_site_matrix's, which are midway between their two.
 TARGETS=(
@@ -96,7 +97,7 @@ TARGETS=(
     "finished_forms_release_code 3 4211 12"   # 8423 (15)
     "gc_tree_walker 101 251861 49"            # 283986 (219736)
     "gc_vm 13 77778 64"                       # 98141 (57416)
-    "host_environments 101 71743 35"          # 143486 (764)
+    "host_environments 101 59855 34"          # 119711 (762)
     "hygiene_matrix 3 15575 31"               # 31151 (2160)
     "interpreter_api 3 2298 28"               # 4596 (8)
     "library_loading 3 100 9"                 # 201 (0): see the header

@@ -1343,13 +1343,8 @@ implementor of `Backend` sees of the latter.
 | interpreter | `Interpreter::with` | a value leaving `with` (#710) | a lifetime error, no code |
 | interpreter | `Interpreter::call` | a call made inside `with`, so a value from `with` passed to `call` there (#710) | E0499 |
 | interpreter | `PrimSpec` | a host primitive keeping its argument in a `static` (#710) | E0277 |
-| interpreter | `Interpreter::new_environment` | a call of `Heap::hold_environment` under `#![deny(deprecated)]` (#831) | a lint error, no code |
-| interpreter | `Interpreter::new_environment` | a call of `Cx::hold_environment` under `#![deny(deprecated)]` (#831) | a lint error, no code |
-| interpreter | `Interpreter::new_environment` | a call of `Heap::hold_global`, `Backend::global_namespace`'s route, under `#![deny(deprecated)]` (#839) | a lint error, no code |
 | interpreter | `Interpreter::heap` | a call of `Interpreter::heap` under `#![deny(deprecated)]` (#831) | a lint error, no code |
-| interpreter | `Interpreter::backend` | a call of `Backend::eval`, `eval_global`, `eval_with_source_map`, `define`, `call` or `global_env` under `#![deny(deprecated)]`, one pin each (#839) | a lint error, no code |
-| interpreter | `Interpreter::backend` | an implementor whose `global_namespace` is written over `self.global_env()` under `#![deny(deprecated)]`; its twins, an implementor of the required methods and one overriding the four handle methods from its fields, compile (#839) | a lint error, no code |
-| interpreter | `Interpreter::backend` | none: the handle methods through a generic bound and through `&dyn Backend` compile under `#![deny(deprecated)]`, so a provided method that is not dyn-compatible fails here (#839) | — |
+| interpreter | `Interpreter::backend` | none: the trait's methods through a generic bound and through `&dyn Backend` compile, so one that is not dyn-compatible fails here (#839), and so does a host's backend that implements `heap`, `eval_in` and `global_namespace` alone (#1057) | — |
 | interpreter | `AsValue` | none: `&dyn AsValue` compiles, so a method added without `where Self: Sized` that is not dyn-compatible fails here (#839) | — |
 | interpreter | `Interpreter::global_env` | a call of `Interpreter::global_env` under `#![deny(deprecated)]` (#839) | a lint error, no code |
 | interpreter | `Interpreter::raw_environment` | a call of `Interpreter::raw_environment` under `#![deny(deprecated)]` (#839) | a lint error, no code |
@@ -1450,27 +1445,22 @@ Both CI platform test jobs run it.
 The consumer covers malformed input (#329), library/macro imports, macro and
 runtime diagnostics with source positions, multiple/cyclic result formatting,
 host command lines, the handle forms (#605), a host's definition over a
-primitive's name and `Backend::define`'s default on the host-supplied backend
+primitive's name and `Backend::define_in`'s default on the host-supplied backend
 (#673), `Backend`'s handle methods (#839), old pipeline module paths with a
 child environment, whose heap value is read back after a collection outside
 it (#620), and `heap()`'s
 replacements (`gc_stats()`, `take_interrupt()`, `display_notation()` and the
 teardown probe) on each backend and on the host-supplied one (#831).
-For `Backend`'s handle methods (#839) it has two host backends: the
-host-supplied `LiteralBackend` implements only the required methods and takes
-every default, its `impl` under `#[deny(deprecated)]`, which pins from
-outside the workspace that an implementation draws no warning; and
-`HandleBackend`, the state at 5e, implements `heap` and the four handle
-methods (over `LiteralBackend`'s), its old ones `unreachable!`, and runs the
-interpreter's entries, so no entry reaches an old method of its own. `handle_methods`, under `#[deny(deprecated)]`, calls
-the four on both identity backends, with a fresh name for `define_in`, and
+The host-supplied `LiteralBackend` implements only what `Backend` requires,
+`heap`, `eval_in` and `global_namespace`, takes both defaults, and runs every
+entry of the interpreter (#839, #1057). `handle_methods`, under
+`#[deny(deprecated)]`, calls the trait's four on it, with a fresh name for
+`define_in`, and
 `scheme_handle_methods` on each Patina backend the features build, with
 data read in the interpreter's context. The script runs the consumer with no
 `-D warnings`, so only these `deny` scopes make a deprecation fatal there.
 `patina-tests/tests/host_calls.rs` holds `Interpreter::call`, which reaches
-`Backend::call_owned`, on both backends, and one row of the deprecated
-`Backend::call`, promised until 5e, which nothing else runs on the real
-backends since S1 (#839).
+`Backend::call_owned`, on both backends (#839).
 `include_syntax.rs`'s `a_programs_relative_include_resolves_beside_the_program`
 holds the source map an entry passes to `Backend::eval_in`: it alone names
 the program's file, so a relative `include` that resolves beside the program
@@ -1603,11 +1593,10 @@ namespace since #835, to rooting what is bound in it, on both backends
 
 - a value the host binds, across a program that collects outside the
   environment;
-- a definition the program makes in the environment through `Backend::eval`,
-  and through `Backend::eval_in` over handles (#839);
-- #620's table through `Backend::eval`, `eval_with_source_map` and
-  `eval_in` with no source map and with one (#839), each route binding `f`
-  with `Interpreter::define` of a handle, so only the evaluation differs: a
+- a definition the program makes in the environment through
+  `Backend::eval_in` (#839);
+- #620's table through `Backend::eval_in`, with no source map and with one
+  (#839): a
   read, a closure and a definition in the environment, which the VM ran in
   the global environment until it ran the code as a closure over the one it
   was given, and now runs as a top-level frame whose unit is linked in it
@@ -1623,11 +1612,9 @@ namespace since #835, to rooting what is bound in it, on both backends
   forbids, so it is not #857's acceptance test (question 3 (a) on #839,
   ruled 2026-11-16);
 - a tree-walker whose `Evaluator::global_env`, a pub field, is a frame
-  (`a_tree_walker_whose_global_is_a_frame_runs_until_5e`, #839): it runs a
-  program as before S1, `global_namespace` holding the frame through the
-  deprecated holder until 5e (question 4 (b), ruled 2026-11-16), and checks
-  that the handle holds the frame itself and that the program defined in
-  it, not in the namespace beneath, which answers the program's 42 too;
+  (`a_tree_walker_whose_global_is_a_frame_is_refused`): a handle holds a
+  namespace, so its first evaluation panics and says so (question 4 (b) on
+  #839, ruled 2026-11-16, from 5e on);
 - `eval_str_in` and `eval_program_in`: a definition kept across a collection
   while the environment's code runs, an import bound in it alone, an error,
   and a continuation's escape;
@@ -1722,38 +1709,22 @@ handle are let go, and one collection gives `binding-records` and
 `namespaces` back, the pass dropping each child with the placeholder it read
 through; a second leaves them there.
 
-The VM's refusal of a frame adds one more (#835), where the backends
-diverge: `a_raw_frame_is_refused_by_the_vm`. A raw frame of the global
-namespace, one of a host namespace and a frame of temporaries are each given
-`Backend::eval`, an `import` by `eval_with_source_map`, and `eval_str_in`,
-`eval_program_in` and `Backend::eval_in` (#839) through the deprecated
-`Heap::hold_environment`. On the VM
-each answers an error naming the frame's kind, not a panic; the refused
-`import` binds nothing, and a `define-library` refused in the global
-namespace's frame loads nothing, so a later global `import` of it fails.
-After each refusal the next form evaluates. The tree-walker evaluates in each
-frame by name, as both backends did before the refusal, and its answers are
-pinned at the base's (e392fe3d). Each frame is also given `Backend::define`,
-and through its handle `define_in` (#839), which answer no `Result` and
-write the frame itself on both backends, a frame of temporaries included,
-binding nothing in the global namespace. The
-test fails when the VM evaluates a frame, when it asks the kind only after a
-`define-library` or an `import`, and when either backend's `Backend::define`
-skips a frame or writes the global namespace instead.
-
-Scheme `eval` and `load` through an environment specifier over a frame are
-refused alike (#853): `a_specifier_over_a_raw_frame_is_refused_by_the_vm`.
-The host makes an immutable and a mutable specifier over each of the same
-three kinds of frame, a fresh frame for each specifier, with
+A handle holds no frame since 5e (#1057), so none reaches a backend's top
+level. Scheme `eval` and `load` through an environment specifier over a frame
+still reach the VM's compile, which refuses it where the tree-walker evaluates
+in it by name (#835, #853): `a_specifier_over_a_raw_frame_is_refused_by_the_vm`.
+The host makes an immutable and a mutable specifier over each of three kinds
+of frame, a raw frame of the global namespace, one of a host namespace and a
+frame of temporaries, a fresh frame for each specifier, with
 `Cx::alloc_environment_specifier`, and calls `eval` through
 `Interpreter::call` with a `let` and an `import`; through the mutable
 specifier also with a `define`, and `load` with a file that defines. A
 procedure defined at top level evaluates `(+ 1 2)` through each specifier
 under a `guard` that answers `caught`, and another under a `guard` that
-answers the message `error-object-message` reads, which is compared whole,
-as is what `Backend::eval` answers for the frame itself. On the VM each
+answers the message `error-object-message` reads, which is compared whole.
+On the VM each
 `eval` and `load` answers the error naming the frame's kind, which the
-`guard` catches, with the message `Backend::eval` answers, and nothing
+`guard` catches, and nothing
 binds, neither in the frame nor in the global namespace; after each the
 next form evaluates. The tree-walker evaluates through each frame by name,
 its `eval` and `load` answers pinned at those both backends gave before #853
@@ -1773,8 +1744,8 @@ when it asks only after the expansion (the `import` binds `iota` in the
 frame), when the refusal is an error no `guard` can catch (a `Compile`
 error), when it refuses a host namespace, when only one of its two callers
 asks (`eval_closure`, for `eval`, `load` and `Step::Eval`, or
-`vm_eval_expr`, for `eval_expr`), and when the message at either refusing
-site drifts from the other's.
+`vm_eval_expr`, for `eval_expr`), and when the message drifts from the one
+the test spells.
 
 4b.9's forward references add one more (#836), on both backends:
 `a_host_forward_reference_reads_the_global_definition_made_after_a_collection`.
@@ -1813,10 +1784,8 @@ parent, and the global `car` stays the primitive; and the same through a
 VM, which adopts the read-through record the code compiled there links, and
 never writes through it into the global binding (#836, #852).
 `Interpreter::define` and `define_in` reach the backend through
-`Backend::define_in` (#839), which the VM overrides with the same marking;
-the global case also runs through the deprecated `Backend::define`,
-promised until 5e, which must mark the same way.
-Without the VM's `Backend::define` and `define_in` the VM's code calls the
+`Backend::define_in` (#839), which the VM overrides with the same marking.
+Without the VM's `define_in` the VM's code calls the
 primitive, which is what a write to
 the environment itself still does. A definition marks the primitive by the
 environment's own binding only, so a host environment's `car` leaves the

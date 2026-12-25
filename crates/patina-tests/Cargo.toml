@@ -53,7 +53,7 @@ harness = false
 
 # The workspace clippy.toml asks for a reason at every Rust re-entry into the
 # evaluator (#622). The tests here run Scheme from Rust throughout, as an
-# embedder does (`Interpreter::eval_*`, `Backend::eval`, library loading), so
+# embedder does (`Interpreter::eval_*`, `Backend::eval_in`, library loading), so
 # the crate allows the lint once instead of a reason at each call.
 # `thread_local!` (disallowed-macros) stays checked.
 [lints.clippy]

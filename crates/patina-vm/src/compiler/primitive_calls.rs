@@ -19,7 +19,7 @@
 //! on the generic `Call` path.
 //! Rebinding a primitive name *after* compilation is handled at runtime, not
 //! here: the `Define`/`StoreGlobal` handlers, the import path and a host's
-//! definitions (`Backend::define`, #673) mark the overwritten primitive in
+//! definitions (`Backend::define_in`, #673) mark the overwritten primitive in
 //! `VmState::shadowed_primitives`, and marked ids fall back to the full
 //! name-lookup call path (see the `CallPrimitive` arm in `vm_state.rs`).
 

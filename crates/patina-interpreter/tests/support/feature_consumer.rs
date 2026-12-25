@@ -32,9 +32,8 @@ fn replacements<B: Backend>(interpreter: &Interpreter<B>) {
 
 // A host-supplied backend needs neither of Patina's concrete backends: a
 // global environment, and the heap its values live on. It implements only
-// the methods the trait requires and takes every default, the four handle
-// methods' included (#839); rustc warns no implementation of a deprecated
-// method, which the `deny` pins from outside the workspace.
+// the methods the trait requires and takes both defaults, `define_in`'s and
+// `call_owned`'s (#839, #1057).
 struct LiteralBackend(Rc<Environment>, SharedHeap);
 impl LiteralBackend {
     fn new() -> Self {
@@ -45,67 +44,20 @@ impl LiteralBackend {
 #[deny(deprecated)]
 impl Backend for LiteralBackend {
     type Error = EvalError;
-    fn eval(&self, datum: TaggedValue, _: &Rc<Environment>) -> Result<TaggedValue, EvalError> {
-        Ok(datum)
-    }
-    fn global_env(&self) -> &Rc<Environment> {
-        &self.0
-    }
     fn heap(&self) -> &SharedHeap {
         &self.1
     }
-}
-
-// The state at stage 5e: a backend that implements only the handle methods
-// (#839), over `LiteralBackend`'s, and whose old methods, required and
-// provided alike, are unreachable. The interpreter it serves calls none of
-// them.
-struct HandleBackend(LiteralBackend);
-#[deny(deprecated)]
-impl Backend for HandleBackend {
-    type Error = EvalError;
-    fn eval(&self, _: TaggedValue, _: &Rc<Environment>) -> Result<TaggedValue, EvalError> {
-        unreachable!("S1: the interpreter calls the handle methods")
-    }
-    fn global_env(&self) -> &Rc<Environment> {
-        unreachable!("S1: the interpreter calls the handle methods")
-    }
-    fn heap(&self) -> &SharedHeap {
-        self.0.heap()
-    }
-    fn eval_global(&self, _: TaggedValue) -> Result<TaggedValue, EvalError> {
-        unreachable!("S1: the interpreter calls the handle methods")
-    }
-    fn eval_with_source_map(
-        &self,
-        _: TaggedValue,
-        _: &Rc<Environment>,
-        _: &Rc<RefCell<SourceMap>>,
-    ) -> Result<TaggedValue, EvalError> {
-        unreachable!("S1: the interpreter calls the handle methods")
-    }
-    fn define(&self, _: &Rc<Environment>, _: &str, _: TaggedValue) {
-        unreachable!("S1: the interpreter calls the handle methods")
-    }
-    fn call(&self, _: TaggedValue, _: &[TaggedValue]) -> Result<TaggedValue, EvalError> {
-        unreachable!("S1: the interpreter calls the handle methods")
-    }
     fn eval_in(
         &self,
-        env: &OwnedEnvironment,
+        _: &OwnedEnvironment,
         expr: &Owned,
-        source_map: Option<&Rc<RefCell<SourceMap>>>,
+        _: Option<&Rc<RefCell<SourceMap>>>,
     ) -> Result<Owned, EvalError> {
-        self.0.eval_in(env, expr, source_map)
-    }
-    fn define_in(&self, env: &OwnedEnvironment, name: &str, value: &Owned) {
-        self.0.define_in(env, name, value)
-    }
-    fn call_owned(&self, f: &Owned, args: &[Owned]) -> Result<Owned, EvalError> {
-        self.0.call_owned(f, args)
+        let heap = self.1.borrow();
+        Ok(heap.hold(heap.held(expr)))
     }
     fn global_namespace(&self) -> OwnedEnvironment {
-        self.0.global_namespace()
+        self.1.borrow().hold_namespace(Rc::clone(&self.0))
     }
 }
 
@@ -258,8 +210,7 @@ fn main() {
     let host = Interpreter::new(LiteralBackend::new());
     assert_eq!(host.eval_program("40 42").unwrap().as_fixnum(), Some(42));
     assert!(host.eval_program("42 (").is_err());
-    // `Backend::define_in`'s default, over `define`'s, which a host-supplied
-    // backend takes.
+    // `Backend::define_in`'s default, which a host-supplied backend takes.
     host.define("answer", TaggedValue::fixnum(42));
     let answer = host.lookup("answer").expect("`answer` is bound");
     assert_eq!(host.raw_value(&answer).as_fixnum(), Some(42));
@@ -274,9 +225,9 @@ fn main() {
             .held_environment(&host.backend().global_namespace()),
         &host.backend().0
     ));
-    // A host backend that implements only the handle methods runs the
-    // interpreter's entries, none of which reaches an old method.
-    let mut handles = Interpreter::new(HandleBackend(LiteralBackend::new()));
+    // The rest of the interpreter's entries, on the methods the trait
+    // requires and the two defaults.
+    let mut handles = Interpreter::new(LiteralBackend::new());
     let value = handles.eval_program_owned("40 42").unwrap();
     assert_eq!(handles.raw_value(&value).as_fixnum(), Some(42));
     let value = handles.eval_str_owned("7").unwrap();

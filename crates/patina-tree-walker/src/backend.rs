@@ -140,8 +140,7 @@ impl TreeWalker {
         &self.evaluator
     }
 
-    /// Shared body of `eval` and `eval_with_source_map` — the two entries
-    /// differ only in desugarer construction.
+    /// `eval_in`'s work, over the words its handles hold.
     fn eval_datum(
         &self,
         expr: TaggedValue,
@@ -236,7 +235,7 @@ impl TreeWalker {
         value
     }
 
-    /// [`Backend::call`]: the application of `f` to `args` as a form of the
+    /// [`Backend::call_owned`]'s work: the application of `f` to `args` as a form of the
     /// global environment, built as `CoreExpr` from literals, so no binding
     /// is consulted, and run as [`Self::eval_datum`] runs a form (#710).
     fn call_procedure(
@@ -337,37 +336,12 @@ impl patina_primitives::HostPrimitives for TreeWalker {
 impl Backend for TreeWalker {
     type Error = EvalError;
 
-    fn eval(&self, expr: TaggedValue, env: &Rc<Environment>) -> Result<TaggedValue, Self::Error> {
-        self.eval_datum(expr, env, None)
-    }
-
-    fn global_env(&self) -> &Rc<Environment> {
-        &self.evaluator.global_env
-    }
-
     fn heap(&self) -> &patina_core::SharedHeap {
         &self.evaluator.heap
     }
 
     /// The source map's positions are attached to CoreExpr nodes during
     /// desugaring.
-    fn eval_with_source_map(
-        &self,
-        expr: TaggedValue,
-        env: &Rc<Environment>,
-        source_map: &Rc<RefCell<SourceMap>>,
-    ) -> Result<TaggedValue, Self::Error> {
-        self.eval_datum(expr, env, Some(source_map))
-    }
-
-    /// Builds the application as `CoreExpr` and runs it as a form, consulting
-    /// no binding (`call_procedure`, #710).
-    fn call(&self, f: TaggedValue, args: &[TaggedValue]) -> Result<TaggedValue, Self::Error> {
-        self.call_procedure(f, args)
-    }
-
-    /// Evaluates through `eval_datum`, as `eval` does, and holds the answer
-    /// (#839). A frame is evaluated by name.
     fn eval_in(
         &self,
         env: &OwnedEnvironment,
@@ -382,18 +356,8 @@ impl Backend for TreeWalker {
         Ok(self.evaluator.heap.borrow().hold(value))
     }
 
-    /// Writes the binding, as `define`'s default does: the tree-walker
-    /// looks a name up at each call.
-    fn define_in(&self, env: &OwnedEnvironment, name: &str, value: &Owned) {
-        let (env, value) = {
-            let heap = self.evaluator.heap.borrow();
-            (heap.held_environment(env), heap.held(value))
-        };
-        patina_core::NamespaceView::of(&env).define(&self.evaluator.heap, name, value);
-    }
-
-    /// Runs the application as `call` does (`call_procedure`, #710), with
-    /// the words read from the caller's handles, and holds the answer.
+    /// Builds the application as `CoreExpr` and runs it as a form, consulting
+    /// no binding (`call_procedure`, #710).
     fn call_owned(&self, f: &Owned, args: &[Owned]) -> Result<Owned, Self::Error> {
         let (callee, operands) = {
             let heap = self.evaluator.heap.borrow();
@@ -406,20 +370,14 @@ impl Backend for TreeWalker {
         Ok(self.evaluator.heap.borrow().hold(value))
     }
 
-    /// Holds the evaluator's global environment through `hold_global`, as
-    /// the default does: `Evaluator::global_env` is a pub field a host can
-    /// set to a frame, which is held through the deprecated holder until
-    /// stage 5e (question 4 (b) on #839, ruled 2026-11-16).
-    #[allow(
-        deprecated,
-        reason = "a frame global (a pub `Evaluator` field) is held through the deprecated holder \
-                  until stage 5e, question 4 (b) (#839)"
-    )]
+    /// Panics where a host has set `Evaluator::global_env`, a pub field, to a
+    /// frame: a handle holds a namespace (question 4 (b) on #839, ruled
+    /// 2026-11-16).
     fn global_namespace(&self) -> OwnedEnvironment {
         self.evaluator
             .heap
             .borrow()
-            .hold_global(Rc::clone(&self.evaluator.global_env))
+            .hold_namespace(Rc::clone(&self.evaluator.global_env))
     }
 }
 
@@ -429,22 +387,20 @@ impl Backend for TreeWalker {
     reason = "[test] unit tests evaluate through `Backend` from outside any loop, as an embedder \
               does"
 )]
-#[allow(
-    deprecated,
-    reason = "the tests reach the global environment and evaluate in a raw frame through the old \
-              methods until stage 5e (#839)"
-)]
 mod tests {
     use super::*;
 
-    /// Helper: parse a string and evaluate it via the Backend trait
+    /// `code`'s one datum, evaluated through the `Backend` trait in the
+    /// global namespace: the answer's word, which holds until the next
+    /// evaluation.
     fn eval_str(backend: &TreeWalker, code: &str) -> Result<TaggedValue, EvalError> {
-        let heap = Backend::heap(backend);
-        let expr = patina_core::NoGcScope::with_cx(heap, |cx| {
+        let expr = patina_core::NoGcScope::with_cx(backend.heap(), |cx| {
             let mut parser = patina_frontend::Parser::new(code).unwrap();
-            parser.parse(cx).unwrap().tagged()
+            let datum = parser.parse(cx).unwrap();
+            cx.hold(datum)
         });
-        backend.eval_global(expr)
+        let value = backend.eval_in(&backend.global_namespace(), &expr, None)?;
+        Ok(backend.heap().borrow().held(&value))
     }
 
     /// A capture's `CpsContinuation` is a host payload (#988): the sweep
@@ -517,7 +473,8 @@ mod tests {
     #[test]
     fn test_tree_walker_creation() {
         let backend = TreeWalker::new();
-        assert!(backend.global_env().get(backend.heap(), "car").is_some());
+        let global = &backend.evaluator().global_env;
+        assert!(global.get(backend.heap(), "car").is_some());
     }
 
     #[test]
@@ -537,26 +494,26 @@ mod tests {
     #[test]
     fn test_tree_walker_default() {
         let backend = TreeWalker::default();
-        assert!(backend.global_env().get(backend.heap(), "+").is_some());
+        let global = &backend.evaluator().global_env;
+        assert!(global.get(backend.heap(), "+").is_some());
     }
 
+    /// A datum evaluated in a namespace a handle holds reads its bindings.
     #[test]
     fn test_tree_walker_eval_in_custom_env() {
         let backend = TreeWalker::new();
-        let custom_env = Rc::new(Environment::child_frame(backend.global_env().clone()));
-
-        // Define a variable in custom env
-        custom_env.define(backend.heap(), "x".to_string(), TaggedValue::fixnum(99));
-
-        // Parse and evaluate x in custom env
-        let heap = Backend::heap(&backend);
-        let expr = patina_core::NoGcScope::with_cx(heap, |cx| {
-            let mut parser = patina_frontend::Parser::new("x").unwrap();
-            parser.parse(cx).unwrap().tagged()
-        });
-        let result = backend.eval(expr, &custom_env).unwrap();
-
-        assert_eq!(result.as_fixnum(), Some(99));
+        let global = backend.global_namespace();
+        let (env, value, expr) = {
+            let heap = backend.heap().borrow();
+            (
+                heap.new_host_namespace(&heap.held_environment(&global)),
+                heap.hold(TaggedValue::fixnum(99)),
+                heap.hold(heap.intern_symbol("x")),
+            )
+        };
+        backend.define_in(&env, "x", &value);
+        let result = backend.eval_in(&env, &expr, None).unwrap();
+        assert_eq!(backend.heap().borrow().held(&result).as_fixnum(), Some(99));
     }
 
     #[test]

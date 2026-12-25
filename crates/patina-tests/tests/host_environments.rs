@@ -9,21 +9,19 @@
 //! heap's handle table roots, with everything bound in it, until the handle
 //! is dropped.
 //!
-//! The VM evaluated in the global environment whatever environment
-//! `Backend::eval` was given; it now evaluates where the tree-walker does,
-//! linking the code's unit in the environment (#836), and
-//! `eval_str_in` and `eval_program_in` evaluate in a handle's namespace on
-//! both backends. The VM evaluates only in a namespace: a raw frame, or a
-//! frame under a host namespace, it refuses with an error naming the kind,
-//! where the tree-walker evaluates one by name (#835). The VM refuses a frame
-//! that reaches its compile by another route the same way (#853): Scheme
-//! `eval` and `load` through an environment specifier a host made over one,
-//! and a host primitive's `Step::Eval` or `ApplyContext::eval_expr` in one.
+//! The VM evaluated in the global environment whatever environment it was
+//! given; it now evaluates where the tree-walker does, linking the code's
+//! unit in the environment (#836), and `eval_str_in`, `eval_program_in` and
+//! `Backend::eval_in` evaluate in a handle's namespace on both backends. A
+//! handle holds no frame (#831). A frame reaches the VM's compile only
+//! through Scheme `eval` and `load`, by an environment specifier a host made
+//! over one, or in a host primitive's `Step::Eval` or
+//! `ApplyContext::eval_expr`, and the VM refuses it with an error naming its
+//! kind, where the tree-walker evaluates in one by name (#835, #853).
 
 #![allow(
     deprecated,
-    reason = "#620's tests and the raw frames run through the old `Backend` methods beside the \
-              handle methods, and introspect through `Interpreter::global_env` and \
+    reason = "the tests introspect, and build raw frames, through `Interpreter::global_env` and \
               `raw_environment`, until stage 5e (#839)"
 )]
 #![expect(
@@ -58,7 +56,7 @@ fn collections<B: Backend>(interp: &Interpreter<B>) -> u64 {
     interp.gc_stats().collections
 }
 
-/// One datum of `source`, read on `heap` as the word `Backend::eval` takes.
+/// One datum of `source`, read on `heap`: a bare word, which the caller holds.
 fn read(source: &str, heap: &patina_core::SharedHeap) -> TaggedValue {
     let mut parser = Parser::new(source).unwrap();
     patina_core::NoGcScope::with_cx(heap, |cx| parser.parse(cx).unwrap().tagged())
@@ -102,24 +100,17 @@ fn a_value_bound_in_a_host_environment_survives_a_program_that_collects() {
 }
 
 /// #620's second program: a definition the program makes in the host
-/// environment through `Backend::eval`, or through `Backend::eval_in` with
-/// handles (#839), across a program that collects outside it.
-fn defined_across_a_collection<B: Backend>(interp: Interpreter<B>, by_eval_in: bool) {
+/// environment through `Backend::eval_in` (#839), across a program that
+/// collects outside it.
+fn defined_across_a_collection<B: Backend>(interp: Interpreter<B>) {
     interp.eval_program_owned(PRELUDE).unwrap();
     let env = interp.new_environment();
     let datum = read(
         "(define kept (list 'kept (vector 4 5 6)))",
         interp.backend().heap(),
     );
-    if by_eval_in {
-        let datum = interp.backend().heap().borrow().hold(datum);
-        interp.backend().eval_in(&env, &datum, None).unwrap();
-    } else {
-        interp
-            .backend()
-            .eval(datum, &interp.raw_environment(&env))
-            .unwrap();
-    }
+    let datum = interp.backend().heap().borrow().hold(datum);
+    interp.backend().eval_in(&env, &datum, None).unwrap();
     assert!(
         interp.lookup("kept").is_none(),
         "defined in the global environment"
@@ -135,46 +126,23 @@ fn defined_across_a_collection<B: Backend>(interp: Interpreter<B>, by_eval_in: b
 
 #[test]
 fn a_definition_made_in_a_host_environment_survives_a_program_that_collects() {
-    for by_eval_in in [false, true] {
-        defined_across_a_collection(vm_interpreter(), by_eval_in);
-        defined_across_a_collection(tree_walker_interpreter(), by_eval_in);
-    }
+    defined_across_a_collection(vm_interpreter());
+    defined_across_a_collection(tree_walker_interpreter());
 }
 
-/// The routes #620's last table evaluates a datum by.
-#[derive(Clone, Copy, Debug)]
-enum Route {
-    Eval,
-    EvalWithSourceMap,
-    /// `Backend::eval_in` over handles (#839), with no source map or one.
-    EvalIn(bool),
-}
-
-/// #620's last table: through `Backend::eval`, `eval_with_source_map`, or
-/// `eval_in` over handles (#839), a datum evaluated in a host environment
-/// reads its bindings, closes over them, and defines in it alone, on both
-/// backends. Every route binds `f` the same way, with `Interpreter::define`
-/// of a handle, so only the evaluation differs.
-fn evaluated_in_the_environment<B: Backend>(interp: Interpreter<B>, route: Route) -> [String; 4] {
+/// #620's last table: through `Backend::eval_in` (#839), with no source map
+/// or one, a datum evaluated in a host environment reads its bindings,
+/// closes over them, and defines in it alone, on both backends.
+fn evaluated_in_the_environment<B: Backend>(interp: Interpreter<B>, mapped: bool) -> [String; 4] {
     let env = interp.new_environment();
-    let raw = interp.raw_environment(&env);
     interp.define_in(&env, "x", TaggedValue::fixnum(99));
     interp.eval_program_owned("(define x 1)").unwrap();
     let heap = interp.backend().heap().clone();
     let source_map = Rc::new(RefCell::new(SourceMap::new()));
     let eval = |source: &str| -> Owned {
-        let datum = read(source, &heap);
-        let backend = interp.backend();
-        let value = match route {
-            Route::Eval => backend.eval(datum, &raw),
-            Route::EvalWithSourceMap => backend.eval_with_source_map(datum, &raw, &source_map),
-            Route::EvalIn(with_source_map) => {
-                let datum = heap.borrow().hold(datum);
-                let map = with_source_map.then_some(&source_map);
-                return backend.eval_in(&env, &datum, map).unwrap();
-            }
-        };
-        heap.borrow().hold(value.unwrap())
+        let datum = heap.borrow().hold(read(source, &heap));
+        let map = mapped.then_some(&source_map);
+        interp.backend().eval_in(&env, &datum, map).unwrap()
     };
     let x = interp.display_tagged(eval("x"));
     let closure = eval("(lambda () x)");
@@ -189,21 +157,16 @@ fn evaluated_in_the_environment<B: Backend>(interp: Interpreter<B>, route: Route
 #[test]
 fn backend_eval_evaluates_in_the_environment_it_is_given() {
     let expected = ["99", "99", "42", "None"];
-    for route in [
-        Route::Eval,
-        Route::EvalWithSourceMap,
-        Route::EvalIn(false),
-        Route::EvalIn(true),
-    ] {
+    for mapped in [false, true] {
         assert_eq!(
-            evaluated_in_the_environment(vm_interpreter(), route),
+            evaluated_in_the_environment(vm_interpreter(), mapped),
             expected,
-            "VM, {route:?}"
+            "VM, a source map: {mapped}"
         );
         assert_eq!(
-            evaluated_in_the_environment(tree_walker_interpreter(), route),
+            evaluated_in_the_environment(tree_walker_interpreter(), mapped),
             expected,
-            "tree-walker, {route:?}"
+            "tree-walker, a source map: {mapped}"
         );
     }
 }
@@ -245,41 +208,18 @@ fn a_held_raw_namespace_keeps_its_bindings_across_a_collection() {
     );
 }
 
-/// A tree-walker whose `Evaluator::global_env`, a pub field, is a frame
-/// runs programs as before S1: `global_namespace` holds the frame through
-/// the deprecated holder until stage 5e (question 4 (b) on #839, ruled
-/// 2026-11-16).
+/// A tree-walker whose `Evaluator::global_env`, a pub field, is a frame has
+/// no global namespace to hold, and says so at the first evaluation: a
+/// handle holds a namespace (question 4 (b) on #839, ruled 2026-11-16, from
+/// stage 5e on).
 #[test]
-fn a_tree_walker_whose_global_is_a_frame_runs_until_5e() {
+#[should_panic(expected = "a handle holds only a namespace")]
+fn a_tree_walker_whose_global_is_a_frame_is_refused() {
     let mut evaluator = patina_interpreter::Evaluator::new();
-    let namespace = Rc::clone(&evaluator.global_env);
-    let frame = Rc::new(Environment::child_frame(Rc::clone(&namespace)));
-    evaluator.global_env = Rc::clone(&frame);
+    let frame = Environment::child_frame(Rc::clone(&evaluator.global_env));
+    evaluator.global_env = Rc::new(frame);
     let interp = patina_interpreter::TreeWalkInterpreter::from_evaluator(evaluator);
-    interp
-        .backend()
-        .add_library_search_path(common::test_lib_root());
-    let answer = interp
-        .eval_program_owned("(import (scheme base)) (define x 40) (+ x 2)")
-        .unwrap();
-    assert_eq!(interp.display_tagged(&answer), "42");
-    // The handle holds the frame itself, and the program defined in it, not
-    // in the namespace beneath: a `global_namespace` that walked up to the
-    // nearest namespace would answer 42 too.
-    let heap = interp.backend().heap().clone();
-    let global = interp.backend().global_namespace();
-    let held = heap.borrow().held_environment(&global);
-    assert!(Rc::ptr_eq(&held, &frame), "the handle holds the frame");
-    assert!(
-        frame.local_names(&heap).iter().any(|name| name == "x"),
-        "the program defined `x` in the frame"
-    );
-    assert!(
-        patina_core::NamespaceView::of(&namespace)
-            .get(&heap, "x")
-            .is_none(),
-        "the program defined `x` in the namespace beneath the frame"
-    );
+    let _ = interp.eval_str_owned("42");
 }
 
 /// The handle forms evaluate in a host environment: its definitions and
@@ -1483,13 +1423,6 @@ fn a_host_namespace_s_placeholders_are_dropped_with_their_code() {
     host_placeholders_dropped(tree_walker_interpreter(), "tree-walker");
 }
 
-/// The library a raw frame of the global namespace is given to define:
-/// a name no other test loads.
-const REFUSED_LIBRARY: &str = "(define-library (host4b refused)
-      (export refused-value)
-      (import (scheme base))
-      (begin (define refused-value 'loaded)))";
-
 /// The three raw frames the refusal tests give each backend: a frame of the
 /// global namespace, a frame of the host namespace `host`, and a frame of
 /// temporaries over the global namespace.
@@ -1508,104 +1441,7 @@ fn three_raw_frames<B: Backend>(
     ]
 }
 
-/// What each entry answers for three raw frames ([`three_raw_frames`]): one
-/// of the global namespace, one of a host namespace, and one of temporaries
-/// over the global namespace. Each frame is given `Backend::eval`, an
-/// `import` by `eval_with_source_map`, and, held through the deprecated
-/// `Heap::hold_environment`, `eval_str_in`, `eval_program_in` and
-/// `Backend::eval_in` (#839); after each entry the interpreter evaluates a
-/// global form. Each is then given `Backend::define` and, through the held
-/// frame, `Backend::define_in`, which answer no `Result`. The frame of the global
-/// namespace is also given a `define-library`, which a later global
-/// `import` asks for. No frame is given a `define` form: the tree-walker
-/// binds a frame of temporaries' definitions in the environment above it
-/// (#680), where `Backend::define` writes the frame it is given.
-#[allow(
-    deprecated,
-    reason = "holds the raw frames the refusal is for through `hold_environment`, which goes at \
-              stage 5e (#831)"
-)]
-fn raw_frames<B: Backend>(interp: Interpreter<B>) -> Vec<String> {
-    interp.eval_program_owned("(import (scheme base))").unwrap();
-    let host = interp.new_environment();
-    let heap = interp.backend().heap().clone();
-    let shown = |result: Result<TaggedValue, B::Error>| match result {
-        Ok(value) => interp.display_tagged(value),
-        Err(e) => format!("error: {e}"),
-    };
-    let shown_owned = |result: Result<_, _>| match result {
-        Ok(value) => interp.display_tagged(&value),
-        Err(e) => format!("error: {e}"),
-    };
-    let next = || interp.display_tagged(interp.eval_str_owned("(+ 40 2)").unwrap());
-    let frames = three_raw_frames(&interp, &host);
-    let mut out = Vec::new();
-    for frame in &frames {
-        out.push(shown(
-            interp.backend().eval(read("(let ((x 7)) x)", &heap), frame),
-        ));
-        out.push(next());
-        let source_map = Rc::new(RefCell::new(SourceMap::new()));
-        out.push(shown(interp.backend().eval_with_source_map(
-            read("(import (srfi 1))", &heap),
-            frame,
-            &source_map,
-        )));
-        out.push(next());
-        out.push(format!(
-            "frame binds iota: {}",
-            frame.local_names(&heap).iter().any(|name| name == "iota")
-        ));
-        out.push(format!(
-            "global binds iota: {}",
-            interp.lookup("iota").is_some()
-        ));
-        let held = heap.borrow().hold_environment(Rc::clone(frame));
-        out.push(shown_owned(interp.eval_str_in(&held, "(+ 1 2)")));
-        out.push(next());
-        out.push(shown_owned(
-            interp.eval_program_in(&held, "(+ 1 2) (* 2 3)"),
-        ));
-        out.push(next());
-        let datum = read("(let ((x 7)) x)", &heap);
-        let datum = heap.borrow().hold(datum);
-        out.push(shown_owned(
-            interp
-                .backend()
-                .eval_in(&held, &datum, None)
-                .map_err(InterpreterError::Backend),
-        ));
-        out.push(next());
-        interp
-            .backend()
-            .define(frame, "defined-here", TaggedValue::fixnum(5));
-        let five = heap.borrow().hold(TaggedValue::fixnum(5));
-        interp.backend().define_in(&held, "defined-in", &five);
-        for name in ["defined-here", "defined-in"] {
-            out.push(format!(
-                "frame binds {name}: {}",
-                frame.local_names(&heap).iter().any(|local| local == name)
-            ));
-            out.push(format!(
-                "global binds {name}: {}",
-                interp.lookup(name).is_some()
-            ));
-        }
-    }
-    out.push(shown(
-        interp
-            .backend()
-            .eval(read(REFUSED_LIBRARY, &heap), &frames[0]),
-    ));
-    out.push(next());
-    out.push(shown_owned(
-        interp.eval_program_owned("(import (host4b refused)) refused-value"),
-    ));
-    out.push(next());
-    out
-}
-
-/// An answer of [`raw_frames`] or [`specifiers_over_raw_frames`], with the
+/// An answer of [`specifiers_over_raw_frames`] or its sibling, with the
 /// VM's refusal shortened to the kind it names.
 fn refusal_named(answer: String) -> String {
     const REFUSAL: &str = "the VM evaluates only in a namespace, and was given a ";
@@ -1615,94 +1451,6 @@ fn refusal_named(answer: String) -> String {
         }
         _ => answer,
     }
-}
-
-/// The VM evaluates only in a namespace, and refuses a frame with an error
-/// naming its kind, not a panic (#835): a raw frame of the global
-/// namespace, one of a host namespace, and one of temporaries, by
-/// `Backend::eval`, by `eval_with_source_map`, and by `eval_str_in`,
-/// `eval_program_in` and `Backend::eval_in` (#839) on a frame held through
-/// the deprecated `Heap::hold_environment`. The kind is asked before anything else, so an
-/// `import` refused binds nothing, and a `define-library` refused loads
-/// nothing: a later global `import` of the library fails. After each
-/// refusal the next form evaluates. The tree-walker evaluates each frame by
-/// name, as it did before the refusal: the answers below are the base's
-/// (e392fe3d), where the VM answered the same. `Backend::define`, and
-/// `define_in` through the held frame, still write each frame on both
-/// backends, a frame of temporaries included, and bind nothing in the
-/// global namespace.
-#[test]
-fn a_raw_frame_is_refused_by_the_vm() {
-    let by_vm: Vec<String> = raw_frames(vm_interpreter())
-        .into_iter()
-        .map(refusal_named)
-        .collect();
-    let mut expected = Vec::new();
-    for kind in ["frame", "frame", "frame of temporaries"] {
-        let refused = format!("refused: {kind}");
-        expected.extend(
-            [
-                refused.as_str(),
-                "42",
-                &refused,
-                "42",
-                "frame binds iota: false",
-                "global binds iota: false",
-                &refused,
-                "42",
-                &refused,
-                "42",
-                &refused,
-                "42",
-                "frame binds defined-here: true",
-                "global binds defined-here: false",
-                "frame binds defined-in: true",
-                "global binds defined-in: false",
-            ]
-            .map(String::from),
-        );
-    }
-    expected.extend(["refused: frame", "42"].map(String::from));
-    assert_eq!(by_vm.len(), expected.len() + 2, "VM: {by_vm:?}");
-    assert_eq!(by_vm[..expected.len()], expected, "VM");
-    let library = &by_vm[expected.len()];
-    assert!(
-        library.starts_with("error: ") && library.contains("Library (host4b refused) not found"),
-        "VM: the refused library was loaded: {library}"
-    );
-    assert_eq!(
-        by_vm[expected.len() + 1],
-        "42",
-        "VM: the form after the library's import"
-    );
-
-    let mut expected = Vec::new();
-    for _ in 0..3 {
-        expected.extend([
-            "7",
-            "42",
-            "#<unspecified>",
-            "42",
-            "frame binds iota: true",
-            "global binds iota: false",
-            "3",
-            "42",
-            "6",
-            "42",
-            "7",
-            "42",
-            "frame binds defined-here: true",
-            "global binds defined-here: false",
-            "frame binds defined-in: true",
-            "global binds defined-in: false",
-        ]);
-    }
-    expected.extend(["#<unspecified>", "42", "loaded", "42"]);
-    assert_eq!(
-        raw_frames(tree_walker_interpreter()),
-        expected,
-        "tree-walker"
-    );
 }
 
 /// The file `load` is given through a specifier: a definition, then an
@@ -1817,15 +1565,13 @@ fn bound_where<B: Backend>(interp: &Interpreter<B>, env: &Environment, name: &st
 /// specifier over each of three fresh frames, then a mutable one over three
 /// more. Through each, `eval` is given a `let` and an `import`, `guarded`
 /// evaluates `(+ 1 2)`, and `message-of` answers the message of what that
-/// raised, beside what `Backend::eval` answers for it in the frame itself,
-/// unshortened, so that the two refusals' messages are compared whole.
+/// raised, unshortened, so that the refusal's message is compared whole.
 /// Through the mutable specifier, `eval` is also given a `define`, and
 /// `load` a file that defines. After each entry the interpreter evaluates a
 /// global form.
 fn specifiers_over_raw_frames<B: Backend>(mut interp: Interpreter<B>) -> Vec<String> {
     let calls = SpecifierCalls::new(&mut interp);
     let host = interp.new_environment();
-    let heap = interp.backend().heap().clone();
     let mut out = Vec::new();
     for mutable in [false, true] {
         for frame in three_raw_frames(&interp, &host) {
@@ -1839,11 +1585,6 @@ fn specifiers_over_raw_frames<B: Backend>(mut interp: Interpreter<B>) -> Vec<Str
             out.push(next_global(&interp));
             out.extend(bound_where(&interp, &frame, "iota"));
             out.push(format!("message: {}", calls.message_of(&mut interp, &spec)));
-            let by_backend = interp.backend().eval(read("(+ 1 2)", &heap), &frame);
-            out.push(match by_backend {
-                Ok(value) => format!("backend: {}", interp.display_tagged(value)),
-                Err(e) => format!("backend: {e}"),
-            });
             if mutable {
                 out.push(calls.eval(&mut interp, "(define via-spec 5)", &spec));
                 out.push(next_global(&interp));
@@ -1898,9 +1639,8 @@ fn specifiers_over_namespaces<B: Backend>(mut interp: Interpreter<B>) -> Vec<Str
     out
 }
 
-/// The message the VM refuses a frame of `kind` with, whole: what
-/// `Backend::eval` answers and what a program's `guard` reads with
-/// `error-object-message`.
+/// The message the VM refuses a frame of `kind` with, whole: what a
+/// program's `guard` reads with `error-object-message`.
 fn frame_refusal(kind: &str) -> String {
     format!(
         "the VM evaluates only in a namespace, and was given a {kind}: a host evaluates in the \
@@ -1908,15 +1648,14 @@ fn frame_refusal(kind: &str) -> String {
     )
 }
 
-/// Scheme `eval` and `load` refuse a specifier over a frame on the VM, as
-/// the backend's entries refuse the frame itself (#853, #835): a specifier
-/// a host makes over each of [`a_raw_frame_is_refused_by_the_vm`]'s three
-/// frames, immutable and mutable, answers the error naming the frame's
+/// Scheme `eval` and `load` refuse a specifier over a frame on the VM
+/// (#853, #835): a specifier a host makes over each of
+/// [`three_raw_frames`]' frames, immutable and mutable, answers the error naming the frame's
 /// kind. The VM asks the kind before its compile expands the datum or binds
 /// an import, so an `import` refused binds nothing, nor a `define` or a
 /// `load`, neither in the frame nor in the global namespace. The error is
 /// one a program catches: `guarded`'s `guard` answers `caught`, and the
-/// message it reads is the one `Backend::eval` answers for the frame, whole.
+/// message it reads names the frame's kind, whole.
 /// After each refusal the next form evaluates. A specifier over a
 /// namespace, a host namespace's or the global namespace's, still evaluates
 /// on the VM, as on the tree-walker.
@@ -1927,9 +1666,7 @@ fn frame_refusal(kind: &str) -> String {
 /// except over the frame of temporaries, where it binds a definition, the
 /// `define`'s and the loaded file's, in the environment above the frame, the
 /// global namespace (#680), and the VM bound it in the frame. The rows that
-/// read the message and `Backend::eval`'s answer for the frame were added
-/// after that recording; `Backend::eval` already refused the frame on the VM
-/// (#835).
+/// read the message were added after that recording.
 #[test]
 fn a_specifier_over_a_raw_frame_is_refused_by_the_vm() {
     let by_vm: Vec<String> = specifiers_over_raw_frames(vm_interpreter())
@@ -1943,10 +1680,7 @@ fn a_specifier_over_a_raw_frame_is_refused_by_the_vm() {
             expected.extend([&refused, "42", &refused, "42"].map(String::from));
             expected
                 .extend(["frame binds iota: false", "global binds iota: false"].map(String::from));
-            expected.extend([
-                format!("message: {}", frame_refusal(kind)),
-                format!("backend: {}", frame_refusal(kind)),
-            ]);
+            expected.push(format!("message: {}", frame_refusal(kind)));
             if mutable {
                 expected.extend(
                     [
@@ -1986,7 +1720,6 @@ fn a_specifier_over_a_raw_frame_is_refused_by_the_vm() {
                     "frame binds iota: true",
                     "global binds iota: false",
                     "message: 3",
-                    "backend: 3",
                 ]
                 .map(String::from),
             );

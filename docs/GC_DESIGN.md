@@ -4254,9 +4254,7 @@ tree-walker's `run_trampoline`, every function that starts one (`eval_cps`,
 `across_reentry`, the tree-walker has no such boundary), its library loading,
 and `eval`'s expansion (`expand_for_eval`, `eval_step`), which loads the
 libraries a datum imports while `resumable_step` holds a primitive's state and
-the step's stacks; `Backend::eval_in` and `call_owned` (#839), and the
-deprecated `Backend::eval`, `eval_global`, `eval_with_source_map` and `call`,
-until 5e; `Interpreter::eval_*` and `call` (#710), and the historical
+the step's stacks; `Backend::eval_in` and `call_owned` (#839); `Interpreter::eval_*` and `call` (#710), and the historical
 `Pipeline` trait's two; and the frame constructors,
 `Environment::child_frame` and `for_temporaries` (#681), since an environment
 built with one is reachable from no root unless its caller makes it so

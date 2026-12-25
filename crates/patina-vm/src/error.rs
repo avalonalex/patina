@@ -123,9 +123,9 @@ pub enum VmError {
 
 /// The message the VM refuses a frame with, naming the kind
 /// [`Environment::frame_kind`](patina_core::environment::Environment::frame_kind)
-/// answers: the VM evaluates only in a namespace (#835). One function for
-/// both sites that refuse, `VmBackend`'s `eval_datum` and the runtime's
-/// `compile_for_eval` (#853), so that the two cannot drift.
+/// answers: the VM evaluates only in a namespace (#835). The runtime's
+/// `compile_for_eval` refuses with it (#853); a handle, which the backend's
+/// top level evaluates in, holds no frame.
 #[cold]
 #[inline(never)]
 pub(crate) fn frame_refusal(kind: &str) -> String {

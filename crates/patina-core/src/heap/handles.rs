@@ -12,8 +12,7 @@
 //! bindings went the same way (#620). An [`OwnedEnvironment`] handle roots
 //! one, a namespace: the host namespace an interpreter's `new_environment`
 //! answers, made held (`Heap::new_host_namespace`, #835), or one
-//! `Heap::hold_namespace` held; until stage 5e the deprecated
-//! `hold_environment` holds any environment of the heap (#831). The table
+//! `Heap::hold_namespace` held (#831). The table
 //! holds the environment, and a collection queues it with `walks::env` and
 //! walks it in the marker's drain (`walks::drain`, through
 //! `walks::visit_env_chain`), its bindings and its parent chain.
@@ -497,10 +496,8 @@ impl fmt::Debug for Owned {
 /// the handle is dropped (#620).
 ///
 /// It holds a namespace: a host namespace from an interpreter's
-/// `new_environment`, or one `Heap::hold_namespace` held. The deprecated
-/// holders hold any environment of the heap until stage 5e, so the
-/// guarantee holds from then (#831); the VM refuses to evaluate in a frame
-/// one of them held (#835). The interpreter that made it uses it;
+/// `new_environment`, or one `Heap::hold_namespace` held, never a frame
+/// (#831). The interpreter that made it uses it;
 /// it panics on a handle from another interpreter. Like [`Owned`], the
 /// handle keeps neither the heap nor its interpreter alive, and dropping it
 /// after the interpreter does nothing.
