@@ -2604,6 +2604,8 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
         // - on a generic call's return (`dispatch_one_instruction`);
         // - where an escape lands (below);
         // - at the loop's start (above).
+        // A return is none, but runs a collection that has waited past the
+        // bound (`collect_if_overdue`, #1205).
         // Every loop the compiler emits passes one, since its jumps only go
         // forward.
         //
@@ -2795,13 +2797,7 @@ fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
     if state.mutator.take_signal() {
         return Err(VmError::Interrupt);
     }
-    if let Some(mut driver) = state.driver.take() {
-        let collected = maybe_collect(state, &mut driver);
-        state.driver = Some(driver);
-        if collected {
-            state.after_collection();
-        }
-    }
+    collect_posted(state);
     // The stack (#907). Asked of the carrier's limit, not of the poll word,
     // which still reads zero where a post could not be serviced here (a
     // collection posted beneath a nested loop with no driver).
@@ -2809,6 +2805,37 @@ fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
         return Err(state.stack_exhausted());
     }
     Ok(())
+}
+
+/// Run the posted collection, where the running loop holds the driver.
+fn collect_posted(state: &mut VmState) {
+    if let Some(mut driver) = state.driver.take() {
+        let collected = maybe_collect(state, &mut driver);
+        state.driver = Some(driver);
+        if collected {
+            state.after_collection();
+        }
+    }
+}
+
+/// What a return does while something is posted (#1205): it runs a
+/// collection that has waited past the bound (`Heap::collection_overdue`),
+/// and leaves everything else for the next poll. A return is otherwise no
+/// poll site (`docs/GC_DESIGN.md` §7), so that a deep recursion's ascent is
+/// not collected at each threshold with the stack still deep; without the
+/// bound the ascent's allocation, however much, waited for its end.
+#[cold]
+#[inline(never)]
+fn collect_if_overdue(state: &mut VmState) {
+    if state.driver.is_none() || state.mutator.no_gc_depth() != 0 {
+        return;
+    }
+    if switches::collect_at_returns() {
+        state.heap.borrow().request_gc();
+    } else if !state.heap.borrow().collection_overdue() {
+        return;
+    }
+    collect_posted(state);
 }
 
 /// Point B (#677): where a library's load ends at the top level, a pending
@@ -3370,6 +3397,12 @@ fn dispatch_one_instruction(
                 .execution
                 .return_into(ReturnFrame::Top, return_reg, result)?;
             pop_resolved_extents(state, exit_depth);
+            // No poll site, but the bound of a posted collection's wait
+            // (#1205): the frame is at the pc it resumes from, its result
+            // written, as after a generic call that answered at once.
+            if state.mutator.poll_due() || switches::collect_at_returns() {
+                collect_if_overdue(state);
+            }
         }
 
         // ── call-with-values (instruction-level) ─────────────────────────

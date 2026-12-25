@@ -1220,7 +1220,8 @@ Scheme: under M:1 the one carrier; when carriers share a mutator token (§18.7),
 
 **Where polls are.** Codegen emits forward jumps only, so every loop passes through a closure call or tail call (which
 enters its callee through the check) or a `Transfer` operation (which polls on return). `Leaf` primitive sites cannot
-loop and need no poll.
+loop and need no poll. A `Return` is no poll site, but it runs a collection that has waited for 64 MiB of allocation, so
+that a deep recursion's ascent cannot hold one off for good ([#1205]).
 
 | Site | Interpreter | JIT | Extra cost |
 |---|---|---|---|

@@ -862,3 +862,113 @@ fn metadata_bytes_counts_the_blocks_the_pairs_claimed() {
     );
     assert_eq!(answer, "(#t #t #t #t #t)");
 }
+
+#[test]
+fn a_collection_a_recursion_s_ascent_posts_waits_no_longer_than_the_bound() {
+    // A return is no poll site, so while a deep recursion returns nothing
+    // polls, and what it allocates on the way, here a vector of 8 KB at each
+    // of 24,000 levels, 188 MiB, waited for the recursion's end (#1205). A
+    // return runs the collection once it has waited `WAIT_BOUND`, 64 MiB.
+    // The margin is the room of the buffers and the vector that crosses.
+    let code = r#"
+        (import (scheme base) (patina debug))
+        (define (stat key) (cdr (assq key (gc-stats))))
+        (define (f n)
+          (if (= n 0) 0 (+ (f (- n 1)) (vector-length (make-vector 1000 0)))))
+        (gc)
+        (define collections (stat 'collections))
+        (define sum (f 24000))
+        (list sum (- (stat 'collections) collections) (stat 'wait-max-bytes))
+        "#;
+    let [sum, ran, wait] = integers(eval_program_vm_adaptive, code)[..] else {
+        panic!("expected three counts from\n{code}")
+    };
+    let bound = patina_core::heap::telemetry::WAIT_BOUND as i64;
+    assert_eq!(sum, 24_000_000);
+    assert!(ran >= 2, "{ran} collections in the ascent");
+    assert!(
+        (bound - (1 << 20)..bound + (1 << 20)).contains(&wait),
+        "waited {wait} B"
+    );
+}
+
+#[test]
+fn a_collection_at_every_return_finds_what_the_program_holds() {
+    // The detector of a return that collects (#1205): with every return in
+    // the outermost loop collecting, a value the return left where no root
+    // sees it, or a register the caller's map calls dead and the caller
+    // reads, is refused by a check build, and an answer goes wrong. The
+    // programs return through each kind of frame: a closure's, with other
+    // operands pending, and the stubs of winds, handlers, prompts,
+    // `call-with-values`, `parameterize`, `force`, `eval` and a resumable
+    // primitive.
+    let programs = [
+        (
+            "(define (build n) (if (= n 0) '() (cons (list n) (build (- n 1)))))
+             (define (add t) (if (pair? t) (+ (add (car t)) (add (cdr t))) (if (null? t) 0 t)))
+             (add (build 60))",
+            "1830",
+        ),
+        (
+            "(define log '())
+             (define (note x) (set! log (cons (list x) log)) (vector x))
+             (define (pick a b c) (list a b c))
+             (define r (dynamic-wind (lambda () (note 'in))
+                                     (lambda () (pick (note 1) (string-append \"a\" \"b\") (note 2)))
+                                     (lambda () (note 'out))))
+             (list r log)",
+            "((#(1) \"ab\" #(2)) ((out) (2) (1) (in)))",
+        ),
+        (
+            "(define k #f)
+             (define n 0)
+             (define (id x) (list x))
+             (define r (cons (id 'a) (call/cc (lambda (c) (set! k c) (id 0)))))
+             (set! n (+ n 1))
+             (if (< n 4) (k (id n)))
+             (list r n)",
+            "(((a) 3) 4)",
+        ),
+        (
+            "(define (two x) (values (list x) (vector x)))
+             (define (three) (call-with-values (lambda () (two 1.5)) (lambda (a b) (list a b (car a)))))
+             (let-values (((a b) (two 2)) ((c) (three))) (list a b c))",
+            "((2) #(2) ((1.5) #(1.5) 1.5))",
+        ),
+        (
+            "(define (boom x) (raise (list 'boom x)))
+             (define (safe x) (guard (e ((pair? e) (cons 'caught e))) (list (boom (vector x)))))
+             (define (cont x) (with-exception-handler (lambda (c) (list c 'resumed))
+                                (lambda () (cons x (raise-continuable (list x))))))
+             (list (safe 1) (cont 2))",
+            "((caught boom #(1)) (2 (2) resumed))",
+        ),
+        (
+            "(define p (make-parameter (list 1) (lambda (x) (vector x))))
+             (define (get) (list (p)))
+             (define s (delay (get)))
+             (list (parameterize ((p (list 2))) (list (get) (get))) (force s) (get))",
+            "(((#((2))) (#((2)))) (#((1))) (#((1))))",
+        ),
+        (
+            "(define env (environment '(scheme base)))
+             (define (sq x) (list x x))
+             (define o (open-output-string))
+             (call-with-port o (lambda (port) (write (map sq '(1 2)) port)))
+             (list (eval '(let ((f (lambda (x) (cons x (list x))))) (f (f 1))) env)
+                   (map sq '(a b)) (assoc 2.0 '((1 one) (2 two)) (lambda (a b) (car (list (= a b))))))",
+            "(((1 1) (1 1)) ((a a) (b b)) (2 two))",
+        ),
+    ];
+    let prelude = "(import (scheme base) (scheme eval) (scheme lazy) (scheme write) (patina debug))
+        (define collections (cdr (assq 'collections (gc-stats))))\n";
+    for (code, expected) in programs {
+        let code = format!("{prelude}{code}");
+        assert_eq!(eval_program_vm(&code), expected, "{code}");
+        let _switch = patina_vm::test_support::CollectAtReturns::new();
+        assert_eq!(eval_program_vm(&code), expected, "at every return: {code}");
+        let count = format!("{code}\n(- (cdr (assq 'collections (gc-stats))) collections)");
+        let ran: i64 = eval_program_vm(&count).parse().expect("a count");
+        assert!(ran >= 8, "{ran} collections at returns: {code}");
+    }
+}

@@ -464,6 +464,13 @@ pub(in crate::runtime) mod switches {
     pub(in crate::runtime) fn unrooted_load_copy() -> bool {
         false
     }
+
+    /// Whether every return collects (#1205,
+    /// `test_support::CollectAtReturns`): never.
+    #[inline(always)]
+    pub(in crate::runtime) fn collect_at_returns() -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "test-support")]
