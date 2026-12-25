@@ -121,6 +121,7 @@ def programs_of_the_tests():
         for form in read(file.read_text()):
             if not isinstance(form, list) or len(form) < 3 or not isinstance(form[1], str): continue
             if {'trust', 'believe'} & set(names_in(form)): continue     # these may well be wrong
+            if '#0=' in str(form): continue     # the parts of a ring cannot be moved apart
             where = file.name + ', ' + form[1].strip('"')
             if form[0] == 'good': yield where, form[2:-1]       # the last thing is its value
             elif form[0] in ('bad', 'strict', 'refused', 'says') and names_in(form[2:]):
@@ -500,8 +501,13 @@ class Types:
             looks += self.has_to_be(put_in(part, names), x)
             if has_name(part): names[part[0]] = x
             if without_name(part) == without_name(result): same.append(x)
-        result = put_in(result, names)
-        if says and xs: value = self.fact(says[0], xs[0], '#f')
+        result, stop = put_in(result, names), ['raise', ['quote', 'no-value']]
+        if says and xs:
+            value = self.fact(says[0], xs[0], '#f')
+            if result not in ('Boolean', 'Any'):    # a yes is one of its values, and a no is #f
+                no = any(part in ('#f', 'Boolean', 'Any') for part in head_and_parts(result)[1])
+                yes = ['or', self.value(result, depth - 1), stop]
+                value = ['if', value, yes, '#f' if no else stop]
         else:
             def some(): return self.value(result, depth - 1)
             a, b = (rnd.choice(same) if same and rnd.random() < .3 else some() for _ in 'ab')
@@ -509,7 +515,7 @@ class Types:
             if self.has_conditions(result):
                 r = self.fresh('r')     # if it does not fulfil them, the call stops here
                 value = ['let', [[r, value]],
-                         ['if', self.test(result, r, '#f'), r, ['raise', ['quote', 'no-value']]]]
+                         ['if', self.test(result, r, '#f'), r, stop]]
         return ['lambda', (xs + ['.', 'more'] if xs else 'more') if more else xs] + looks + [value]
 
     def argument(self, t, x):

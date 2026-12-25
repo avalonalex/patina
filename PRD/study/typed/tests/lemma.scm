@@ -52,9 +52,9 @@
   (write (sum-to 100)) (newline))
 
 (define (try forms)
+  (newline)
   (forget-program!)
   (display (if (check-forms forms) "accepted" "refused"))
-  (newline)
   (newline))
 ;; without the lemma; with a lemma that says too much; with a theorem that nobody has proved
 (try '((: sum-to (-> (n : Natural) (r : Natural where (= (* 2 r) (* n (+ n 1))))))

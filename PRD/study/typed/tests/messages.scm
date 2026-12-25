@@ -17,8 +17,19 @@
 (says "this takes 2 arguments and gets 1" (define (add a b) (+ a b)) (add 1))
 (says "this takes 1 argument or more, and gets 0" (max))
 (says "a parameter takes no arguments" (define p (make-parameter 1)) (p 2))
-(says "this list can have any number of elements, and I do not see that the procedure takes that"
+(says "I do not see that the procedure takes any number of arguments of the type Integer"
   (: f (-> (Listof Integer) Integer)) (define (add a b) (+ a b)) (define (f l) (apply add l)))
+(says "l is Any and has to be (Listof Any)" (: f (-> Any Any)) (define (f l) (apply + l)))
+(says "this is no name of a feature" (cond-expand (1 2) (else 3)))
+(says "I know and, or, not and library here" (cond-expand ((cons r7rs) 1) (else 2)))
+(says "the number of arguments is not right"
+  (: f (-> (n : Integer where (even?)) Integer)) (define (f n) n))
+(says "after this I want  : type  or  : type / type"
+  (: f (-> Any Boolean : Integer /)) (define (f x) #f))
+(says "3 is Integer and has to be String"
+  (define limit 3) (: limit String) (define-type Small (n : Natural where (< n limit))) 1)
+(says "this is Any and has to be Integer"
+  (: f (-> Any)) (define (f) 5) (: g (-> Integer)) (define (g) (f)))
 (says "no clause may apply, and the value has to be Integer"
   (: f (-> Symbol Integer)) (define (f x) (cond ((eq? x 'a) 1) ((eq? x 'b) 2))))
 (says "the number of values is not right" (let-values (((a b) (values 1 2 3))) a))

@@ -153,16 +153,17 @@
         (else
          (let* ((p (assv id predicates)) (type (and p (predicate-type p))) (waiting not-yet)
                 (m (and type (cdr (ask-about id)) (not (fn-rest type))
+                        (every? (lambda (l) (same-length? l os))
+                                (list (fn-params type) (text-formals (second p))))
                         (begin (set! not-yet '()) (read-meaning (second p) type os)))))
            (set! not-yet waiting)
            (set! meanings (cons (cons (cons id os) m) meanings))
            (if m (used! id))
            m))))
+(define (same-length? a b) (and (list? a) (= (length a) (length b))))
 (define (read-meaning text type os)     ; type: that of its type line
   (looking 0
     (lambda ()
-
-
       (let* ((limit counter) (names (map (lambda (p o) (cons (first p) o)) (fn-params type) os))
              (sc (fold (lambda (p o sc) (assume (list 'is o (substitute names (second p))) sc))
                        (text-scope text) (fn-params type) os))

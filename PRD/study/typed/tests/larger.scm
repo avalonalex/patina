@@ -599,7 +599,7 @@
   (2 . 2))
 (good "a procedure that makes one"
   (define (question f) (lambda args (apply f args)))
-  (: g (-> Integer Integer))
+  (: g (-> Any Integer))
   (define g (question (lambda (x) 5)))
   (: h (-> Any Integer))
   (define (h x) (g x))

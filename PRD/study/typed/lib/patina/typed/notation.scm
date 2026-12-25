@@ -11,6 +11,7 @@
 ;;;   (special . f)            a special form
 ;;;   (syntax . m)             a macro
 ;;;   (broken)                 a variable whose definition has a mistake, which has been reported
+;;;   (broken complaint)       the same, and this is the mistake
 ;;;   (beside)                 a variable that begins together with the one whose type line is read
 ;;;   (basic f)                (f) is one of the above; it is only made when somebody asks for it
 (define since '())   ; ((entry . new) ...): of what came later, and has been defined in the meantime
@@ -150,20 +151,22 @@
     (cond ((null? items) (wrong '-> "a procedure type ends with the type of the result"))
           ((or (null? (cdr items)) (word? (second items) ':))
            (let* ((params (reverse params)) (about (and (pair? params) (first (car params)))))
+             (define (test? t) (and (pair? t) (memq (strip (car t)) '(: and or not if < <= = > >=))))
              (define (known t)          ; a test, or a type that the first argument has
-               (if (and (pair? t) (memq (strip (car t)) '(: and or not if < <= = > >=)))
-                   (parse-fact t sc)
+               (if (test? t) (parse-fact t sc)
                    (list 'is
                          (or about (wrong ': "this is about the first argument, and there is none"))
                          (parse t sc))))
+             (define (meaning-of l)     ; (yes), or (yes / no)
+               (cond ((null? l) (wrong ': "after : comes what a true answer means"))
+                     ((null? (cdr l)) (let ((yes (known (car l)))) (list yes (opposite yes))))
+                     ((not (and (= 3 (length l)) (word? (second l) '/)))
+                      (wrong (car items) "after this I want  : type  or  : type / type"))
+                     (else (list (known (car l))
+                                 (opposite (if (and (boolean? (third l)) (test? (car l)))
+                                               (parse-fact (third l) sc) (known (third l))))))))
              (make-fn '() params rest (parse (car items) sc)
-               (and (pair? (cdr items))
-                    (let ((yes (known (if (pair? (cddr items)) (third items)
-                                          (wrong ': "after : comes what a true answer means")))))
-                      (list yes
-                        (cond ((null? (cdddr items)) (opposite yes))
-                              ((word? (fourth items) '/) (opposite (known (list-ref items 4))))
-                              (else (wrong (car items) "I want  : type  or  : type / type")))))))))
+                      (and (pair? (cdr items)) (meaning-of (cddr items))))))
           ((word? (second items) '*) (loop (cddr items) params (parse (car items) sc) sc))
           ((named-item? (car items))
            (parse-item (car items) sc (lambda (id type sc)
@@ -243,9 +246,7 @@
                                           (second (first (fn-params get))))))
                         (cddr b))
                   (wrong e "this cannot stand in a type"))))))))
-(define (same-length? es formals)
-  (cond ((pair? formals) (and (pair? es) (same-length? (cdr es) (cdr formals))))
-        (else (or (not (null? formals)) (null? es)))))
+
 ;; Each test is only asked if the ones before it said yes.
 (define (parse-facts tests sc)
   (let loop ((ps tests) (sc sc) (known yes))
@@ -279,8 +280,7 @@
             (let ((b (lookup (car p) sc)))
               (if (not (and b (eq? (car b) 'procedure)))
                   (wrong p (list (car p) "is not a test that I know")))
-              (if (and (tagged? (second b) 'lam)
-                       (not (same-length? (cdr p) (text-formals (text-of (second b))))))
+              (if (not (can-take? (second b) (length (cdr p))))
                   (wrong p "the number of arguments is not right"))
               (let* ((os (map (lambda (e) (parse-term e sc)) (cdr p)))
                      (rs (map (lambda (o) (named (value (type-of-object o sc) o))) os))

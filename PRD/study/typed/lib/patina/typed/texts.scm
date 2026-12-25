@@ -18,7 +18,8 @@
 (define (written-out rule b)
   (let ((e (cons 'it (map (lambda (p i) (if (= i 0) 'x (list-ref '(x y z u v w) (modulo i 6))))
                           (fn-params b) (count-from 0 (fn-params b))))))
-    (make-text #f (cdr e) (list e) empty-scope (lambda (sc want) ((second rule) e sc want)))))
+    (make-text #f (cdr e) (list e) empty-scope
+      (lambda (sc want) (accept e ((second rule) e sc want) sc want)))))
 ;; the names of the place where the text stands, and all that is known here or there
 (define (inside text sc)
   (both-scopes (scope-names (text-scope text)) sc (text-scope text)))

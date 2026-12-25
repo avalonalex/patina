@@ -22,6 +22,7 @@ line: in (format text n)
    this takes 1 argument and gets 2
 refused
 
+
 "ab"
 
 in (pick 0 (make-tree "a"))
@@ -39,4 +40,3 @@ in (+ 1 (size "abc"))
 in a-rule-that-is-not-there
    there is no type rule with this name
 "typed: this program is refused, and was not run"
-

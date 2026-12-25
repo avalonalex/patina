@@ -569,4 +569,114 @@
 (refused no-value-in-a-variable (define (f) (values)) (let ((x (f))) 1))
 (refused two-values-in-a-list `(1 ,(values 1 2)))
 (good one-value-is-a-value (let ((x (values 1))) (+ x 1)) 2)
+
+;;; From here on, what random programs found when nobody expected anything more.
+
+;;; A mistake in an inner definition, and then the name is used.  This ended the look at the whole
+;;; with "there has been a complaint about this name", and with that the complaint itself was lost.
+;;; A repair had opened this hole.  See also planted.scm.
+(bad a-mistake-in-an-inner-value (define (f) (define w (car 5)) w) (f))
+(bad a-mistake-with-a-type-line
+  (: f (-> Any)) (define (f) (define v (vector 1)) (define w (5)) (vector-ref w 0)) (f))
+(bad a-mistake-in-a-procedure-inside
+  (define (f) (define (g) (car 5)) (define w (g)) (list w w)) (f))
+(bad a-mistake-among-several-values
+  (define (f) (define-values (a b) (values 1 (car 5))) (+ a b)) (f))
+(bad a-mistake-in-let (let ((w (car 5))) (list w)))
+(bad a-mistake-in-let* (let* ((w (car 5)) (v (list w))) v))
+(bad a-mistake-in-letrec (letrec ((y 5) (l (list (5)))) (+ 1 ((car l)))))
+(bad a-mistake-beside-it-in-letrec (letrec ((y 5) (l (car 5))) y))
+(bad a-mistake-in-letrec* (letrec* ((y 5) (l (car y))) (list y l)))
+(bad a-mistake-in-a-loop (let loop ((i 0)) (define w (car i)) (if (< i w) (loop (+ i 1)) w)))
+(bad a-mistake-in-do (do ((i 0 (+ i w)) (w (car 5) w)) ((= i 3) w)))
+(good no-mistake-in-an-inner-value (define (f) (define w (car '(5))) w) (f) 5)
+(good no-mistake-in-letrec (letrec ((y 5) (l (list (lambda () y)))) (+ 1 ((car l)))) 6)
+(good no-mistake-in-letrec* (letrec* ((y '(5)) (l (car y))) (list y l)) ((5) 5))
+(good no-mistake-in-a-loop
+  (let loop ((i 0)) (define w (car (list 3))) (if (< i w) (loop (+ i 1)) w)) 3)
+;; the complaint is about the mistake, and there is only this one
+(only "5 is Integer and has to be" (define (f) (define w (car 5)) (define v (list w)) v) (f))
+(only "this is called, and it is Integer" (letrec ((y 5) (l (5))) (list y l)))
+
+;;; A standard procedure where a procedure is wanted.  What it gives was not compared with that.
+(bad a-standard-procedure-as-another-one
+  (: f (-> (-> Integer String) Integer)) (define (f g) (string-length (g 1))) (f -))
+(bad the-same-with-ann (string-length ((ann car (-> (List Integer) String)) '(1))))
+(bad the-same-with-map
+  (: f (-> (Listof Integer) (Listof String))) (define (f l) (map - l)) (map string-length (f '(1))))
+(bad the-same-with-two-lists
+  (: f (-> (Listof Integer) (Listof Symbol) (Listof (List Symbol Symbol))))
+  (define (f a b) (map list a b))
+  (map (lambda (l) (symbol->string (car l))) (f '(1) '(b))))
+(good a-standard-procedure-under-its-type
+  (: f (-> (Listof Integer) Natural)) (define f length)
+  (: g (-> (Listof Integer) (Listof Symbol) (Listof (List Integer Symbol))))
+  (define (g a b) (map list a b))
+  (list (f '(1)) (g '(1) '(b)) ((ann car (-> (List Integer) Integer)) '(1)))
+  (1 ((1 b)) 1))
+
+;;; One after the other: nobody knows at first what the second one takes, only that it is a pair.
+(bad first-one-then-the-other
+  (: do-both (All (A B C) (-> (-> B C) (-> A B) A C)))
+  (define (do-both g f x) (g (f x)))
+  (+ 1 (do-both (ann car (-> (List Integer) Integer)) cdr '(1 "a"))))
+(bad first-one-then-one-that-takes-something-else
+  (: do-both (All (A B C) (-> (-> B C) (-> A B) A C)))
+  (define (do-both g f x) (g (f x)))
+  (do-both vector-length cdr '(1 2)))
+(good first-one-then-the-right-one
+  (: do-both (All (A B C) (-> (-> B C) (-> A B) A C)))
+  (define (do-both g f x) (g (f x)))
+  (list (do-both car cdr '(1 2)) (do-both car list 5) (do-both length list 5)
+        (do-both (ann car (-> (List Integer) Integer)) cdr '(1 2))
+        (do-both (ann (lambda (l) (car l)) (-> (List Integer) Integer))
+                 (ann cdr (-> (List Integer Integer) (List Integer))) '(1 2)))
+  (2 5 1 2 2))
+;; whatever a procedure can do, others see what its type line says
+(strict a-line-says-less-than-there-is
+  (define (question f) (lambda args (apply f args)))
+  (: g (-> Integer Integer)) (define g (question (lambda (x) 5)))
+  (: h (-> Any Integer)) (define (h x) (g x)) (h 'a))
+
+;;; Another name for a new vector.  When the vector got something else to hold, only the look at
+;;; what is inside that name was repeated, and not the one at the vector's own.
+(bad a-procedure-that-changes-a-new-vector
+  (define (put! v) (vector-set! v 0 "a"))
+  (let ((v (vector 1 2 3))) (put! v) (even? (vector-ref v 0))))
+(bad another-name-for-a-new-vector
+  (let ((v (vector 1 2 3))) (let ((w v)) (vector-set! w 0 "a")) (even? (vector-ref v 0))))
+(bad another-name-by-let-values
+  (let ((v (vector 1 2 3)))
+    (let-values (((w) (values v))) (vector-set! w 0 "a")) (even? (vector-ref v 0))))
+(bad another-name-by-apply
+  (define (halve! n v) (vector-set! v 0 1/2))
+  (let ((v (vector 1 2 3))) (apply halve! 1 (list v)) (even? (vector-ref v 0))))
+(bad another-name-in-a-body
+  (define (put! v x) (let ((u v)) (vector-set! u 0 x)))
+  (define (f) (define v (vector 1 2 3)) (define w v) (put! w "a") (even? (vector-ref v 0)))
+  (f))
+(bad another-name-after-a-use
+  (let ((v (vector 1 2 3)))
+    (define (g) (even? (vector-ref v 0))) (let ((w v)) (vector-set! w 0 "a")) (g)))
+(good another-name-and-nothing-wrong
+  (define (put! v x) (let ((u v)) (vector-set! u 0 x)))
+  (define (swap! v i j)
+    (let ((x (vector-ref v i))) (vector-set! v i (vector-ref v j)) (vector-set! v j x)))
+  (let ((v (vector 1 2 3)) (w (make-vector 2 #f)))
+    (put! v "a") (put! w 'b) (swap! w 0 1)
+    (list (vector-ref v 0) (let ((x (vector-ref w 1))) (if x (symbol->string x) "none"))))
+  ("a" "b"))
+;;; After a condition, / #f says that a no means nothing.  It was read as the type of #f.
+(good a-no-that-means-nothing
+  (: small? (-> (x : Any) Boolean : (: x Integer) / #f))
+  (define (small? x) (and (exact-integer? x) (< x 10)))
+  (: f (-> Any Integer)) (define (f x) (if (small? x) (+ x 1) 0))
+  (list (f 5) (f 50) (f "5") (f #f)) (6 0 0 0))
+(bad it-means-nothing
+  (: small? (-> (x : Any) Boolean : (: x Integer) / #f))
+  (define (small? x) (and (exact-integer? x) (< x 10)))
+  (: f (-> (U Integer String) Integer)) (define (f x) (if (small? x) (+ x 1) (string-length x)))
+  (f 50))
+;;; Nothing is known about the list: this ran until the memory was full.
+(refused a-list-of-which-nothing-is-known (: f (-> Any Any)) (define (f l) (apply + l)))
 (finish)

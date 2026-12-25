@@ -1,5 +1,6 @@
 5
 5050
+
 sum-to: in (quotient (* n (+ n 1)) 2)
    I cannot see that (= (+ n (* n n)) (* 2 (quotient (* n (+ n 1)) 2)))
    I do see that (<= (+ n (* n n)) (+ (* 2 (quotient (* n (+ n 1)) 2)) 1)) and (<= (* 2 (quotient (* n (+ n 1)) 2)) (+ n (* n n))) and (<= 0 n)
@@ -47,4 +48,3 @@ in equal
    the theorem all_equal rests on the axiom all_equal
    - if you believe it, say so with believe
 refused
-

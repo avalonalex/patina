@@ -128,8 +128,8 @@ in lists r6rs/lists.body.scm
 in lists r6rs/lists.body.scm
 -     ((obj)
 -      obj)
-- 
-+ 
+-
++
 = refused
 
 in lists r6rs/lists.body.scm

@@ -1,6 +1,7 @@
 (import (scheme base) (scheme write) (scheme eval) (scheme process-context) (patina typed))
 (include "harness.scm")
-;;; The programs of appendix A of the course.  compared.txt has them for Typed Racket and TypeScript.
+;;; The programs of appendix A of the course.  They are in compared.txt for Typed Racket and for
+;;; TypeScript.
 (bad forgot-a-case
   (: size (-> Any Integer))
   (define (size x) (if (string? x) (string-length x) (string-length (symbol->string x))))

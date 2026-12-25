@@ -21,4 +21,5 @@
 (show (check-file "files/own-include.scm"))
 (show (check-file "files/renamed.scm"))
 (show (check-file "files/only-macros.scm"))
-(show (check-file "files/two-helpers.scm"))
+(display (if (check-file "files/two-helpers.scm") "=> accepted" "=> refused"))
+(newline)

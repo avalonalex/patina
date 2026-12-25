@@ -61,9 +61,9 @@
   (syntax-rules ()
     ((_ form ...)
      (begin
+       (newline)
        (write (parameterize ((current-error-port (current-output-port)))
                 (guard (e (#t (error-object-message e))) (typed form ...))))
-       (newline)
        (newline)))))
 (attempt (use pick)
   (define-record-type leaf (make-leaf a) leaf? (a leaf-a))

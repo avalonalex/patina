@@ -651,3 +651,32 @@ in islands.scm
   (define-syntax def (syntax-rules () ((_ x e) (define x e))))
   (def add-one (lambda (n) "no")))
 (typed (use add-two) (+ 1 (add-two 1)))
+
+# what-was-noticed-inside
+If a name stands for something with a mistake, then that has been said, and it need not be said again.
+in bodies.scm
+- (map (lambda (x) (cons 'broken why)) xs)
++ (map (lambda (x) (list 'broken)) xs)
+in front.scm
+- (if (or (null? cs) (pair? said)) said
++ (if #t said
+(: ends (-> (Listof Integer) Integer))
+(define (ends l) (define x (car (length l))) (define y (list x)) (length y))
+(ends '(1 2 3))
+
+# what-a-standard-procedure-gives
+A standard procedure with a rule of its own is given another type, and only the arguments are looked at.
+in texts.scm
+- (accept e ((second rule) e sc want) sc want)
++ ((second rule) e sc want)
+(: size-of (-> (List String Integer) Integer))
+(define (size-of l) (string-length ((ann cdr (-> (List String Integer) String)) l)))
+(size-of '("a" 1))
+
+# another-name-for-a-new-vector
+A new vector has changed only if it was changed under its first name.
+in check.scm
+- (settle-new (filter (lambda (c) (eq? 'new (cell-state c))) cells) look)
++ (settle-new cells look)
+(define (put! v) (vector-set! v 0 "a"))
+(let ((v (vector 1 2 3))) (put! v) (even? (vector-ref v 0)))

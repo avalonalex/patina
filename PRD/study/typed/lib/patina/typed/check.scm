@@ -159,8 +159,10 @@
 (define (and-then r f)                  ; f is known as soon as r is there
   (make-result (result-type r) (result-then r) (result-else r) (result-object r)
                (conj (result-after r) f)))
+;; From here on a procedure is only what t says: `car` is more than (ann car (-> (List T) T)).
 (define (of-type t r)
-  (make-result t (result-then r) (result-else r) (result-object r) (result-after r)))
+  (make-result t (result-then r) (result-else r)
+               (if (procedure-type? (bare t)) #f (result-object r)) (result-after r)))
 (define (learn r sc)                    ; the scope where the value of r is there
   (let ((sc (if (never? r) #f (assume (result-after r) sc))) (o (result-object r)))
     (if (and sc o (not (sum? o))
@@ -235,12 +237,12 @@
         (if (and (second f) (null? (type-variables want)) (assume f sc))
             (set! as-if (cons f as-if))))))
 (define as-if '())                      ; what is supposed since the expression began
-(define (has-mistake? e)
+(define (has-mistake? e)                ; the complaint, or #f
   (and collected
-       (any? (lambda (c)
-               (if (pair? e) (memq e (complaint-places c))
-                   (and (eq? e (complaint-expression c)) (eq? places (complaint-places c)))))
-             collected)))
+       (find? (lambda (c)
+                (if (pair? e) (memq e (complaint-places c))
+                    (and (eq? e (complaint-expression c)) (eq? places (complaint-places c)))))
+              collected)))
 (define (does-not-fit e r want sc)
   (let* ((t (type-now r sc)) (o (result-object r)) (named want) (want (bare want))
          (n (and (not (number? e)) (known-number o))))
@@ -416,7 +418,7 @@
        (if (not (and (nothing-runs?) (cdr b))) (wrong x "this may be used before it has a value"))
        (if (integer? (cdr b)) (result-named (cdr b) sc) (constant-result (second (cdr b)))))
       ((late) (wrong x "this macro is used before its definition"))
-      ((broken) (wrong x))
+      ((broken) (if (null? (cdr b)) (wrong x) (raise (second b))))
       ((type) (wrong x "this is a type, and not a value"))
       ((special syntax) (wrong x "this is the name of a form, and not a value"))
       (else (wrong x (why-no-type x))))))
@@ -428,11 +430,11 @@
   (append (list "I know no type for" (vector x)) ((hint-for) (strip x) #f)))
 (define (result-named o sc)
   (make-result (if (sum? o) 'int (type-of o sc)) (list 'isnt o 'false) (list 'is o 'false) o yes))
-(define (each-value r sc)      ; the results that r stands for: several, if it is made with `values`
+(define (each-value r sc e)    ; the results that r stands for: several, if it is made with `values`
   (let ((o (result-object r)) (t (type-now r sc)))
     (cond ((tagged? o 'values) (map (lambda (o) (result-named o sc)) (cdr o)))
           ((one-value? t) (list (still (named r) sc)))
-          (else (wrong (car places) "this does not always give the same number of values")))))
+          (else (wrong e "this does not always give the same number of values")))))
 (define (known-number o) (and (sum? o) (null? (terms-of o)) (constant-of o)))
 (define (constant-result d)
   (let ((o (literal d)) (t (type-of-datum d)))
@@ -523,6 +525,10 @@
   (or (not want) (let ((r (named r))) (good? r want (learn r sc)))))
 (define (text-type? t)                  ; of a procedure without a type line
   (or (tagged? t 'lam) (and (tagged? t 'both) (tagged? (second t) 'lam))))
+(define (can-take? t n)                 ; so many arguments
+  (case (tag t)
+    ((rule) (can-take? (third t) n)) ((both) (any? (lambda (t) (can-take? t n)) (cdr t)))
+    ((fn lam) (takes? t n)) (else #t)))
 (define (takes? f n)
   (define (count formals) (if (pair? formals) (+ 1 (count (cdr formals))) 0))
   (if (tagged? f 'lam)
@@ -686,27 +692,32 @@
 
 ;;; A variable that is assigned somewhere has a cell, with the type of everything it is given.
 (define-record-type cell
-  (make-cell type fixed? age changed? closed?) cell?
+  (make-cell type fixed? age changed? state) cell?
   (type cell-type set-cell-type!)       ; fixed?: it was declared
   (fixed? cell-fixed?) (age cell-age) (changed? cell-changed? set-cell-changed!)
-  (closed? cell-closed? set-cell-closed!))
-(define (new-cell type fixed?) (make-cell type fixed? counter #f #f))
+  (state cell-state set-cell-state!))   ; new, open, or closed: see `settle`
+(define (new-cell type fixed?) (make-cell type fixed? counter #f 'new))
 (define (put-in-cell! c e r sc why)
   (cond ((or (never? r) (sub (type-now r sc) (cell-type c) sc '() (result-object r))) #t)
         ((cell-fixed? c) (mismatch e r (cell-type c) sc))
-        ((cell-closed? c) (wrong e why))
+        ((eq? 'closed (cell-state c)) (wrong e why))
         (else (set-cell-type! c (widen (cell-type c) (with-naturals r sc) (cell-age c) e))
               (set-cell-changed! c #t))))
 (define open-cells '())                 ; those whose change is seen, and leads to another look
-(define (settle cells look)             ; look again, until no look puts something new into a cell
+;; Look again, until no look puts something new into a cell.  Only the look for which a cell is new
+;; does this: another name for a vector has the same cell, and must not hide the change from it.
+(define (settle cells look)
+  (settle-new (filter (lambda (c) (eq? 'new (cell-state c))) cells) look))
+(define (settle-new cells look)
   (if (every? cell-fixed? cells) (look)
       (let ((outer open-cells))
         (set! open-cells (append cells outer))
+        (for-each (lambda (c) (set-cell-state! c 'open)) cells)
         (let ((r (last-look look (lambda (r)
                                    (let ((again? (any? cell-changed? cells)))
                                      (for-each (lambda (c) (set-cell-changed! c #f)) cells)
                                      again?)))))
-          (for-each (lambda (c) (set-cell-closed! c #t)) cells) (set! open-cells outer)
+          (for-each (lambda (c) (set-cell-state! c 'closed)) cells) (set! open-cells outer)
           r))))
 ;; A new vector that gets a name has a cell too, for what it can hold.  First that is what it is
 ;; made with.  If it is given something else, or somebody wants a vector for something else, then it

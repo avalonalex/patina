@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """gallery.py [NAME ...]: what goes wrong when a rule of the checker is weakened.
 
-Each entry of gallery.txt changes one place of a copy of the library.  Then the program below it
-has to be refused by the checker as it is (or stopped by one of its guards), accepted by the
-weakened one, and has to raise an error when it runs.  So the entry shows what the rule is for, and that this program would notice if the
-rule were lost.
+Each entry of gallery.txt changes one place, or a few, of a copy of the library.  Then the program
+below it has to be refused by the checker as it is (or stopped by one of its guards), accepted by
+the weakened one, and has to raise an error when it runs.  So the entry shows what the rule is for,
+and that this program would notice if the rule were lost.
 PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time
 (default 4)."""
 import concurrent.futures, os, pathlib, re, shutil, subprocess, sys, tempfile

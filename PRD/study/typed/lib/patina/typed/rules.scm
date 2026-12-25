@@ -325,8 +325,10 @@
                  (apply-text f (taken (- (length (flatten (text-formals (text-of f)))) 1) all) e sc
                              want 'taken))
                 ((any? (lambda (a) (and (fn-rest a) (fitting a all))) (arrows f)))
-                (else (wrong e (list "this list can have any number of elements,"
-                                     "and I do not see that the procedure takes that")))))))))
+                ((has-mistake? (last e)) (value 'any))
+                (else (wrong e (list "I do not see that the procedure takes any number of arguments"
+                                     "of the type"
+                                     (vector (show (elements-of (type-now (last rs) sc)))))))))))))
 (define (with-count n rule)             ; for a rule that does not use rule-of
   (lambda (e sc want)
     (if (not (= n (length (cdr e))))
@@ -353,4 +355,4 @@
   (let* ((giver (type-it (second e) sc #f)) (taker (type-it (third e) sc #f))
          (r (named (call-with giver '() e sc #f))) (inside (learn r sc)))
     (if (not inside) never
-        (also (call-with taker (each-value r inside) e inside want) (result-after r)))))
+        (also (call-with taker (each-value r inside e) e inside want) (result-after r)))))

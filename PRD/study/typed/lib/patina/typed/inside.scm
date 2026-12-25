@@ -184,7 +184,6 @@
            ((not (tagged? b 'fn)) #f)
            (else
             (case (car a)
-
               ((both)
                (if (text-type? a)
                    (fold (lambda (p s) (and s (car p) (sub (car p) (cdr p) sc s #f))) s
@@ -214,7 +213,17 @@
          (let* ((opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars a)))
                 (with (lambda (types s) (sub-of-procedures (instance a types) b sc s)))
                 (s2 (with (map (lambda (o) (list 'var (car o))) opened) (append opened s))))
-           (and s2 (with (map cdr (solution (map (lambda (o) (assv (car o) s2)) opened) sc)) s))))
+           ;; For example `car` where (-> B C) is wanted, and B is not known yet.  Then B is a pair,
+           ;; and nobody knows of what.  So nothing is learned now; later there can be more.
+           (define (unknown-yet? o) (equal? (cdr (assv (car o) s2)) '(() ())))
+           (define (waits-for-it? o)
+             (any? (lambda (b)
+                     (and (assv (car b) s) (any? (lambda (t) (mentions? (car o) t)) (third b))))
+                   s2))
+           (cond ((not s2) #f)
+                 ((any? (lambda (o) (and (unknown-yet? o) (waits-for-it? o))) opened) s)
+                 (else
+                  (with (map cdr (solution (map (lambda (o) (assv (car o) s2)) opened) sc)) s)))))
         (else
          (let loop ((as (fn-params a)) (bs (fn-params b)) (sc sc) (s s) (na '()) (nb '()))
            (define (next name ta tb as bs)  ; one more argument: x, for both

@@ -78,9 +78,18 @@
                                          (try x (lambda () (type-it (list x) sc #f)) #f))))
                                  ps)))))))))
       #f)
-    (make-outcome (without-repetition (filter (lambda (c) (pair? (complaint-lines (cdr c))))
-                                              (reverse complaints)))
+    (make-outcome (without-repetition (with-words (reverse complaints)))
                   end before-end procedures believed trusted tests)))
+;; A complaint without words is about a name whose definition has been complained of.  If nothing
+;; else is there, that one was lost, and this must not look as if all was well.
+(define (with-words cs)
+  (let ((said (filter (lambda (c) (pair? (complaint-lines (cdr c)))) cs)))
+    (if (or (null? cs) (pair? said)) said
+        (let ((c (cdar cs)))
+          (list (cons (caar cs)
+                      (make-complaint (complaint-places c) (complaint-readings c)
+                                      (complaint-expression c)
+                                      '("this relies on something that has a mistake"))))))))
 (define (not-endless! forms)            ; data can hold itself: '#0=(1 . #0#)
   (let loop ((todo (list forms)) (left 1000000))
     (cond ((null? todo))

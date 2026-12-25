@@ -80,7 +80,7 @@ files/another-car.scm: refused, 1 complaint
   nobody has checked (nobody knows): say what you use of it with (believe name type)
 => refused
 
-files/no-type-there.scm: car is exported, so it needs a type line 
+files/no-type-there.scm: car is exported, so it needs a type line
 files/no-type-there.scm (no type there): refused, 1 complaint; 1 procedure with a type line; 1 not read
   not read, because nothing here calls it and it has no type line: car
 files/no-type-there.scm:10:42: in (car l)
@@ -89,7 +89,7 @@ files/no-type-there.scm:10:42: in (car l)
 files/no-type-there.scm: refused, 1 complaint; 1 read where it is called
 => refused
 
-files/own-include.scm: (include "nested/other.scm") reads a file only if include is the one of (scheme base): give the other one another name 
+files/own-include.scm: (include "nested/other.scm") reads a file only if include is the one of (scheme base): give the other one another name
 files/own-include.scm: refused, 1 complaint; 1 not read
   not read, because nothing here calls it and it has no type line: include
 => refused
@@ -106,4 +106,3 @@ files/two-helpers.scm (one): accepted; 2 procedures with type lines
 files/two-helpers.scm (two): accepted; 2 procedures with type lines
 files/two-helpers.scm: accepted; 1 procedure with a type line
 => accepted
-

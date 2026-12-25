@@ -434,11 +434,12 @@
                     (set! not-yet waiting) (set! since (append new before))
                     (next (cdr items) ps (with-contents entries (fold with-name sc xs entries))
                           (true-by-now known))))))
-             (define (broken xs) (go-on xs (map (lambda (x) '(broken)) xs) sc known))
+             (define (broken xs . why)    ; why: the complaint, if nobody has reported it yet
+               (go-on xs (map (lambda (x) (cons 'broken why)) xs) sc known))
              ;; e does not return, and its value was for the xs.  But if it has a mistake, then all
              ;; that is known here is what would be so without it.
              (define (stops e sc xs)
-               (if (has-mistake? e) (broken xs)
+               (if (has-mistake? e) (broken xs (has-mistake? e))
                    (begin
                      (try #f (lambda () (wrong e "what comes after this is never reached")) #f)
                      (finish sc never sc))))
@@ -475,12 +476,13 @@
                                 (accept x (value (procedure-of (car (third i)) (cdr (third i)) sc))
                                         sc want))))
                        (r (try x (lambda () (type-as e sc t)) #f)))
-                  (cond (r (let ((after (learn r sc)))
+                  (cond (r (let* ((after (learn r sc)) (known (and after (known-as x r after)))
+                                  (after (and known (learn known after))))
                              (if (not after) (stops e sc (list x))
-                                 (let ((known (known-as x r after)))
+                                 (begin
                                    (if (not (or t try-one (eq? (car i) 'procedure)))
                                        (note-new-vector! known e sc))
-                                   (names (list x) (list known) (learn known after)
+                                   (names (list x) (list known) after
                                           (conj (result-after r) (result-after known)))))))
                         (t (let ((r (named (value t))))
                              (names (list x) (list r) (learn r sc) (result-after r))))
@@ -613,8 +615,10 @@
     (if (pair? l) (if (memq (car l) (cdr l)) (wrong (car l) "a field with this name stands twice")
                       (twice (cdr l)))))
   (let* ((line (assq (car (maker-of r)) lines)) (name (fresh (first r)))
-         (vars (if (and line (pair? (second line)) (word? (car (second line)) 'All))
-                   (second (second line)) '())))
+         (type (if line (second line) #f))
+         (vars (if (and (list? type) (= 3 (length type)) (word? (car type) 'All)
+                        (list? (second type)))
+                   (second type) '())))
     (define-name! name '() (map (lambda (f) 'any) (fields-of r)) (map changes? (fields-of r))
       (third r) (map reader-of (fields-of r))
       (map (lambda (f) (fresh (if (pair? (cdr f)) (second f) (first f)))) (fields-of r))

@@ -239,7 +239,8 @@
           (join (second m)
                 (elements (third m) (if (tagged? t 'use) (cons (car key) path) path)))
           none))
-    (cond ((list-type? t) (third t)) ((member (car key) path) none) ((> (length path) 20) 'any)
+    (cond ((list-type? t) (third t)) ((member (car key) path) none)
+          ((or (eq? t 'any) (> (length path) 20)) 'any)
           (else (join* (map next (structure (if (null? (cdr key)) t (caar (any-numbers t)))))))))
   (or (close (elements t '()) limit) 'any))
 ;; Does found? say yes to a part of the type t?  Into each definition we go once: a type that
