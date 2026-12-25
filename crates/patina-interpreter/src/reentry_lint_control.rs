@@ -95,6 +95,10 @@ fn every_nameable_entry_is_matched() {
     let _ = |b: &VmBackend, e: &crate::OwnedEnvironment, d: &crate::Owned| b.eval_in(e, d, None);
     #[expect(clippy::disallowed_methods, reason = "positive control")]
     let _ = |b: &VmBackend, f: &crate::Owned| b.call_owned(f, &[]);
+    #[expect(clippy::disallowed_methods, reason = "positive control")]
+    let _ = |b: &VmBackend| b.notify_idle();
+    #[expect(clippy::disallowed_methods, reason = "positive control")]
+    let _ = |i: &Vm| i.notify_idle();
 
     // patina-interpreter: a host's call of a procedure (#710)
     #[expect(clippy::disallowed_methods, reason = "positive control")]
@@ -328,9 +332,9 @@ pub struct After { objects: Vec<u8> }
 ///   and never beside a deferral (`guarded`, `cx`, `no-driver`).
 /// - `test`: a test's call, on state the test owns.
 const REENTRY_TAGS: &[(&str, usize)] = &[
-    ("may-collect", 40),
+    ("may-collect", 41),
     ("wrapper", 17),
-    ("holds-nothing", 29),
+    ("holds-nothing", 30),
     ("rooted", 22),
     ("machine", 8),
     ("guarded", 11),

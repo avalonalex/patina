@@ -78,6 +78,8 @@ disallowed-methods = [
     # patina-runtime and patina-interpreter: the embedding entries
     { path = "patina_runtime::backend::Backend::eval_in", reason = "evaluates a form, outermost when nothing else runs, so it may collect; give what the caller holds across it in an `expect` (#622, #839)" },
     { path = "patina_runtime::backend::Backend::call_owned", reason = "applies a procedure as a form, outermost when nothing else runs, so it may collect; give what the caller holds across it in an `expect` (#622, #710, #839)" },
+    { path = "patina_runtime::backend::Backend::notify_idle", reason = "collects before a wait, outermost when nothing else runs; give what the caller holds across it in an `expect` (#622, #1057)" },
+    { path = "patina_interpreter::Interpreter::notify_idle", reason = "collects before a wait, outermost; give what the caller holds across it in an `expect` (#622, #1057)" },
     { path = "patina_interpreter::Interpreter::eval_str", reason = "evaluates a program, outermost, so it may collect; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_interpreter::Interpreter::eval_str_with_source_name", reason = "evaluates a program, outermost, so it may collect; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_interpreter::Interpreter::eval_str_in_env", reason = "evaluates a program, outermost, so it may collect; give what the caller holds across it in an `expect` (#622)" },
