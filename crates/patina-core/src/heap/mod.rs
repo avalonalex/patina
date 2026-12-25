@@ -509,7 +509,8 @@ pub struct Heap {
     instance: Rc<crate::instance::Instance>,
 
     /// Objects allocated since the last collection, each counted once, where
-    /// it is charged ([`Heap::note_alloc`]): what `PATINA_GC_STRESS` counts.
+    /// it is charged ([`Heap::note_alloc`]): what a census build's nurseries
+    /// count, and `PATINA_GC_STRESS` did until 5e.4 (#1057).
     allocs_since_gc: Cell<usize>,
 
     /// The objects the last collection found live, of every kind: with
@@ -1061,16 +1062,27 @@ impl Heap {
     }
 
     /// The single invariant of the trigger design: the pending flag is up
-    /// whenever either count has reached its threshold (or `(gc)` raised it
+    /// whenever a count has reached its threshold (or `(gc)` raised it
     /// directly). Descriptor pressure is compared where a file port opens
-    /// (`Heap::charge_file_port`), the only place its count grows.
+    /// (`Heap::charge_file_port`), the only place its count grows, and polls
+    /// where each is made (`Carrier::count_poll`); a threshold of no polls,
+    /// zeal's, is reached already.
     #[inline]
     fn refresh_gc_pending(&self) {
-        if self.allocs_since_gc.get() >= self.gc_threshold.get().allocations
-            || self.bytes_since_gc() >= self.gc_threshold.get().bytes
+        let threshold = self.gc_threshold.get();
+        if threshold.polls == 0
+            || self.nursery_full(threshold)
+            || self.bytes_since_gc() >= threshold.bytes
         {
             self.account.shared.raise_pending();
         }
+    }
+
+    /// Whether the census's nursery has had its allocations
+    /// (`GcMode::Nursery`). Never, and nothing compared, in any other build.
+    #[inline(always)]
+    fn nursery_full(&self, threshold: GcThreshold) -> bool {
+        crate::census::GC_CENSUS && self.allocs_since_gc.get() >= threshold.allocations
     }
 
     /// Sets the frame epoch, for the test that forces its wrap (#991).
@@ -1129,9 +1141,8 @@ impl Heap {
     fn note_alloc(&self, bytes: usize) {
         add(&self.allocs_since_gc, 1);
         let since_gc = self.account.shared.count(bytes);
-        if self.allocs_since_gc.get() >= self.gc_threshold.get().allocations
-            || since_gc >= self.gc_threshold.get().bytes
-        {
+        let threshold = self.gc_threshold.get();
+        if self.nursery_full(threshold) || since_gc >= threshold.bytes {
             self.account.shared.raise_pending();
         }
     }
@@ -1205,6 +1216,12 @@ impl Heap {
         self.gc_threshold.set(threshold);
         // Mirrored where an external charge, which has no heap, compares.
         self.account.shared.threshold.set(threshold.bytes);
+        // Counted down where each poll is made. An interval that `ticks`
+        // cannot hold is cut to what it can.
+        self.mutator.set_ticks(match threshold.polls {
+            usize::MAX => 0,
+            polls => i32::try_from(polls).unwrap_or(i32::MAX),
+        });
         self.refresh_gc_pending();
     }
 

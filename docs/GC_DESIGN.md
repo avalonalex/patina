@@ -877,7 +877,7 @@ pub struct PinToken { /* Weak<PinTable>, obj; `inert` for a collector that never
 
 /// Swappable algorithm. Non-moving is a contract: implementations may not
 /// relocate live slots. Automatic policy is expressed as a threshold (bytes
-/// for the adaptive default, allocations for stress; `GcThreshold`) the
+/// for the adaptive default, polls for stress; `GcThreshold`) the
 /// controller installs into the heap (§6), not a per-query method — the
 /// safe point never asks the collector anything. Crate-private
 /// since #624. It keeps its name beside patina-gc's `Collector<M>` until
@@ -2258,11 +2258,12 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
 - Each `alloc_*` calls `note_alloc(bytes)`, which counts one allocation
   (`allocs_since_gc`) and **charges its bytes** (`bytes_since_gc`), and
   **posts a collection** to the heap's carrier, the `Mutator` (below), when
-  either count reaches `Heap.gc_threshold`, a
-  `GcThreshold { allocations, bytes, descriptors }`. The threshold is the
+  the bytes reach `Heap.gc_threshold`, a
+  `GcThreshold { polls, bytes, descriptors }` (the allocation count triggers
+  nothing since 5e.4, #1057, but in a census build's nursery mode). The threshold is the
   mode made concrete — `GcController::current_threshold`, the single owner
   of that mapping: never for Off, the collector's adaptive `max(8 MiB, 2·L)`
-  bytes for On, `n` allocations for Stress, 0 allocations for Zeal, and for
+  bytes for On, `n` polls for Stress, 0 polls for Zeal, and for
   each of the last three descriptor pressure's `min(128, RLIMIT_NOFILE / 4)`
   open file ports (below), compared where a file port opens. The backend
   installs it when heap and controller are paired (a bare heap defaults to
@@ -2357,8 +2358,22 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     process by SIGINT's default action, as before forwarding.
   - **Reserved words.** They stay zero until a later stage uses them: the
     allocation buffer (5a), the barrier (7), the register stack's top
-    (reserved past 4d, decision A4 on #782), Tick mode's count, and the
-    words C1 and C10 reserve.
+    (reserved past 4d, decision A4 on #782), and the words C1 and C10
+    reserve.
+  - **`ticks`, stress's countdown** (5e.4, #1057). `PATINA_GC_STRESS=n`
+    collects at every `n`th poll: arming the threshold sets the word to `n`,
+    each poll takes one from it, and the poll that takes the last posts a
+    collection, which its own safe point then runs. Every loop's polls count,
+    a nested one's too, and so does the end of a library's load at the top
+    level. A check build counts at the poll itself
+    (`Carrier::count_poll`), before it reads the poll word, which stays the
+    machine's own, so its fast path stays the one production runs. A plain
+    build's fast path counts nothing: while the countdown is armed the poll
+    word is held at 0, so every poll takes the slow path, which counts
+    (`Carrier::count_held_poll`). Compiled code that polls would do as the
+    check build does, a decrement at each poll it compiles, or take the held
+    word. Both count the same polls, so a program collects at the same places
+    in either build.
   - **`GcAttrs::non_moving`** (`patina_gc::attrs` since 5a.3, re-exported by
     core at `heap::attrs`) describes today's collector to a future JIT: no
     barrier, no inline allocation, nothing moves, polls fold into
@@ -2707,7 +2722,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   | On (default) | — | adaptive threshold above: `max(8 MiB, 2·L)` bytes, ×1.5 while the boost is on |
   | Off | `PATINA_GC=0` *(testing lanes only — the no-collection reference run the differential suite diffs against, §11)* | collect only when `(gc)` has been called, or an open or a library read has run out of descriptors (#607, #783); no descriptor pressure |
   | Null | `PATINA_GC=null` *(measurement only — the GC benchmark set's lower bound, GC_PRD §16; 5a.9)* | never collect: no threshold is armed, `(gc)` and a descriptor retry do nothing, and a collection posted anyway (descriptor pressure, a nested loop's `(gc)`) is dropped at the next safe point. Memory grows without bound |
-  | Stress | `PATINA_GC_STRESS[=n]` | collect once `n` allocations (default 1) have happened, whatever their size, **bypassing the adaptive `2·L` floor**; it still counts allocations, so the stress lanes' pinned counts do not depend on the byte account |
+  | Stress | `PATINA_GC_STRESS[=n]` | collect at every `n`th poll (default 1), **bypassing the adaptive `2·L` floor**. It counted allocations until 5e.4 (#1057), when a refill of the allocation buffer became the only place an allocation could be counted; polls depend on neither the byte account nor what a stretch allocates, so at 1 it collects where zeal does. The tree-walker polls at each step of its trampoline, several to each poll of the VM, so its lanes take a longer interval |
   | Zeal | `PATINA_GC_ZEAL=entry` *(the zeal lane, §11 item 7)* | collect at **every** outermost safe point, allocation or not: the threshold is 0, so the collection that lowers the pending flag re-installs it and raises the flag again. Any other value but `major` panics; `entry` is GC_PRD §14's name, and the PRD's other zeal modes come with the redesign |
   | Zeal-major | `PATINA_GC_ZEAL=major` *(5a.9; a check build's mode)* | zeal's trigger, with the verifier on before and after every collection (§11 item 7; Q-Z1 (b) on #1053): every collection is a major until stage 7's minors, so the name says what is collected, not when. It panics in a build without the stale-reference checks, which its verifier reads |
 
@@ -5472,12 +5487,13 @@ visitor exists, and the stress lane is the real safety net.
 ## 11. Testing Strategy
 
 1. **Differential lanes:** the default (non-collecting) build must be
-   bit-identical to today; `PATINA_GC_STRESS=1` must produce identical output
-   on the full chibi suite for **both** backends. Tree-walker:
+   bit-identical to today; `PATINA_GC_STRESS` must produce identical output
+   on the full chibi suite for **both** backends, at 1 on the VM and at 7 on
+   the tree-walker, which polls several times as often. Tree-walker:
    ```bash
    S=(-A test-lib scheme_tests/chibi/r7rs-tests.scm)   # (chibi test) is supplied, not bundled
    ./target/release/patina --tree-walker "${S[@]}" > base.txt 2>&1
-   PATINA_GC_STRESS=1 ./target/release/patina --tree-walker "${S[@]}" > stress.txt 2>&1
+   PATINA_GC_STRESS=7 ./target/release/patina --tree-walker "${S[@]}" > stress.txt 2>&1
    grep -qE '^1226 out of 1226 .*tests passed' base.txt \
      || echo "suite did not run in full — the diff below proves nothing"
    diff base.txt stress.txt   # must be empty
@@ -5567,10 +5583,11 @@ visitor exists, and the stress lane is the real safety net.
    `crates/patina-tests/tests/scheme/control/` except `tail-recursion.scm`
    under `PATINA_GC_ZEAL=entry` (§6), on both backends, in a check build,
    and requires each to be byte-identical to GC-off, to exit 0 and to have
-   collected. Stress collects only after allocations, so it never checks the
-   maps at a pc no allocation precedes; zeal collects at every outermost safe
-   point. It costs about 7× stress 1 (the full chibi suite under zeal: 882–920
-   s on the VM, measured 2026-10-01), so it runs on that subset, in CI's
+   collected. Zeal collects at every outermost safe point, so it checks the
+   maps at each pc a collection can run at. Stress at 1 collects there too
+   since 5e.4 (#1057), when it left counting allocations for counting polls;
+   what this lane has beside it is the verifier around every collection
+   (`major`, below), whose cost keeps it on that subset, in CI's
    `gc-zeal.yml`, path-filtered and weekly (docs/TEST_ORGANIZATION.md, "GC
    lanes"). The
    VM learns that a collection ran from `maybe_collect`'s answer, not from the
@@ -5579,7 +5596,7 @@ visitor exists, and the stress lane is the real safety net.
    finished form's code would be let go (#338). The positive control for the
    mode itself is `crates/patina-repl/tests/gc_zeal.rs`: a loop that
    allocates nothing collects at least once an iteration under zeal and
-   hardly at all at stress 1, on both backends. That test runs in `ci.yml`,
+   never by the default trigger, on both backends. That test runs in `ci.yml`,
    not against the lane's binary, and the lane's check that each file
    collected cannot see a binary that ignores the variable, since a control
    file can collect under the default GC too (`cps-features.scm` does once;
@@ -5634,11 +5651,12 @@ visitor exists, and the stress lane is the real safety net.
    ephemeron holding a continuation, which that suite never builds, and
    #605 and #620 are reachable only through the embedding API. So two more
    lanes run under stress in a check build. Per pull request,
-   `scripts/run_gc_stress_tests.sh` runs sixteen `cargo test` targets that
+   `scripts/run_gc_stress_tests.sh` runs seventeen `cargo test` targets that
    drive the collector, control flow and library loading from Rust at
-   `PATINA_GC_STRESS=16`, and `scheme_suite.rs` at 4096 (one of its files,
-   `srfi/regex-graphemes.scm`, kept it from finishing at 16), in the Test
-   Suite job's debug build. Nightly,
+   `PATINA_GC_STRESS=3`, but the five that poll most at 13 or 101, and
+   `scheme_suite.rs` at 32749 (one of its files,
+   `srfi/regex-graphemes.scm`, polls hundreds of millions of times), in a
+   debug build. Nightly,
    `scripts/run_larceny_gc_stress.sh` runs Larceny's suites (R7RS and
    `(r6rs ...)`, on both backends) in the release `gc-check` build, each
    suite at its own interval, and holds each tally to

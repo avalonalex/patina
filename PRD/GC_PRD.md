@@ -1195,7 +1195,7 @@ fast path only while `cell.value == expected`, keeping the tail-shape deoptimiza
 
 **Mutator words** (offsets in §14): `reg_limit` (`AtomicUsize`; non-zero values written only by the owner through
 `set_limit`, zero by any poster), `event` (`AtomicU32`; remote posters `fetch_or`, the owner swaps), `pending`
-(`Cell<u32>`, owner posts only) and `ticks` (`Cell<i32>`, Tick mode only). Relaxed atomic loads and stores are plain
+(`Cell<u32>`, owner posts only) and `ticks` (`Cell<i32>`, stress's countdown of polls since 5e.4, and Tick mode's). Relaxed atomic loads and stores are plain
 `ldr`/`str`, so the atomics cost nothing and a signal handler writing them is sound. **Event bits:** `GC_MINOR`,
 `GC_MAJOR`, `PREEMPT`, `SIGNAL`, `DEBUGGER`, `TERMINATE`, `HANDSHAKE` (reserved), `FINALIZERS_PENDING`,
 `DECOMMIT_PENDING`, `HEAP_EXHAUSTED`, `STACK_GROW`.
@@ -1710,7 +1710,7 @@ after the spike.
 | 0x30 | `reg_limit` | `AtomicUsize` | call check, back-edge poll; non-zero values written only through `set_limit` |
 | 0x38 | `event` | `AtomicU32` | poll slow path |
 | 0x3C | `pending` | `Cell<u32>` | barrier slow path (owner posts) |
-| 0x40 | `ticks` | `Cell<i32>` | Tick mode only |
+| 0x40 | `ticks` | `Cell<i32>` | stress (5e.4) and Tick mode |
 | 0x44 | `barrier_mode` | `Cell<u8>` | slow paths only (0 generational; reserved: incremental update, SATB); a cell since 5a.3 (D7 (a) on [#1053]), so a collector sets it through the `&Mutator` that `MutatorSet` yields |
 | 0x45 | `safepoint_state` | `AtomicU8` | protocol (`Running`/`AtSafepoint`/`InSafeRegion`) |
 | 0x48 | `thread` | `Cell<*mut GreenThread>` | helpers |
@@ -1770,7 +1770,7 @@ lanes, or removed by a stated stage; the choice is made at that gate. Off and nu
 | whole-heap / sticky generational / with evacuation | per-heap policy, set from `HeapConfig` at creation (§9): generational once the generational experiment says so ([K1](#k1)); evacuation from stage 8 | production |
 | off | `PATINA_GC=0`: no automatic trigger, but `(gc)` still runs a full major, as `GcMode::Off` does today | the differential reference run |
 | null | `PATINA_GC=null`: no automatic trigger, `(gc)` a no-op, `BarrierKind::None`; a run that reaches `max_heap` fails | measurement only, not offered to embedders: the lower bound (JEP 318) |
-| stress | `PATINA_GC_STRESS=n`: a collection every n allocations until 5e, every n polls after | differential lane |
+| stress | `PATINA_GC_STRESS=n`: a collection at every nth poll (since 5e.4; every n allocations before) | differential lane |
 | zeal | `PATINA_GC_ZEAL=major\|minor\|alternate\|move-all\|entry` (`jit-invalidate` once a JIT exists), `PATINA_GC_VERIFY=1`, `PATINA_GC_VERIFY_ROOTS=1` | torture lanes |
 | debug-poison | debug builds: eager poisoning sweep, hole quarantine, `DEAD_SLOT` fill | use-after-free detection |
 | two-mutator | `PATINA_GC_MUTATORS=2`: two `Mutator`s alternate deterministically on one OS thread | N-readiness lane, generalized at stage 9 into a seeded multi-carrier simulation |

@@ -9,113 +9,115 @@
 # `-` for status and passed holds only the total, and that the suite reached
 # a tally: `time`, whose passed count measures the machine's clock and speed.
 # min_collections is half the collections the row's run made, a count that
-# is deterministic for a suite at a given interval, and at least 1.
+# is deterministic for a suite at a given interval, and at least 1. `time`'s
+# is a tenth, set by hand: its loop runs to a deadline, so how often it polls
+# follows the machine's speed.
 #
 # A change that moves a suite's tally moves its rows here in the same pull
 # request, on every lane it moves; scripts/run_larceny_tests.sh warns when a
 # tally differs from its row.
 #
-# Measured against larcenists/larceny at fef550c7d392, on macOS arm64
-# (2026-10-02), and checked on the nightly's ubuntu x86_64 runner
-# (2026-10-03, #633's first run). The rows are the runner's: on x86_64,
+# Measured against larcenists/larceny at fef550c7d392 on the nightly's ubuntu
+# x86_64 runner, 2026-12-24, when stress left counting allocations for
+# counting polls (5e.4, #1057); no tally moved. The rows are the runner's: on x86_64,
 # flonum fails one more assertion than on arm64 (flonum.sld:693, #634), with
 # or without stress, so on macOS arm64 the lane reports flonum as "not the
-# collector". Every other row and every collection count held on both.
-r7rs-vm	base	fail	1086	1094	507
-r7rs-vm	box	pass	10	10	4
-r7rs-vm	case-lambda	pass	5	5	3
-r7rs-vm	char	pass	139	139	841
-r7rs-vm	charset	pass	93	93	1623
-r7rs-vm	comparator	pass	158	158	115
-r7rs-vm	complex	fail	68	69	41
-r7rs-vm	cxr	pass	28	28	10
-r7rs-vm	ephemeron	pass	6	6	190
-r7rs-vm	eval	pass	5	5	4
-r7rs-vm	file	fail	70	75	44
-r7rs-vm	flonum	fail	1278	1280	289
-r7rs-vm	generator	pass	49	49	126
-r7rs-vm	hash-table	pass	82	82	1460
-r7rs-vm	ideque	pass	114	114	2540
-r7rs-vm	ilist	fail	337	345	419
-r7rs-vm	inexact	pass	592	592	296
-r7rs-vm	lazy	pass	33	33	6836
-r7rs-vm	list	fail	171	172	223
-r7rs-vm	list-queue	pass	40	40	36
-r7rs-vm	load	pass	4	4	11
-r7rs-vm	lseq	pass	109	109	108
-r7rs-vm	process-context	pass	2	2	1
-r7rs-vm	read	pass	44	44	88
-r7rs-vm	repl	pass	10	10	11
-r7rs-vm	rlist	pass	82	82	269
-r7rs-vm	set	truncated	16	16	132
-r7rs-vm	sort	pass	2562	2562	696
-r7rs-vm	stream	pass	81	81	15646
-r7rs-vm	text	pass	1069	1069	26745
-r7rs-vm	time	-	-	2	4
-r7rs-vm	vector	pass	103	103	71
-r7rs-vm	write	fail	60	63	95
-r7rs-tree-walker	base	fail	1086	1094	510
-r7rs-tree-walker	box	pass	10	10	34
-r7rs-tree-walker	case-lambda	pass	5	5	32
-r7rs-tree-walker	char	pass	139	139	1107
-r7rs-tree-walker	charset	pass	93	93	1501
-r7rs-tree-walker	comparator	pass	158	158	142
-r7rs-tree-walker	complex	fail	68	69	54
-r7rs-tree-walker	cxr	pass	28	28	39
-r7rs-tree-walker	ephemeron	pass	6	6	190
-r7rs-tree-walker	eval	pass	5	5	38
-r7rs-tree-walker	file	fail	70	75	70
-r7rs-tree-walker	flonum	fail	1278	1280	255
-r7rs-tree-walker	generator	pass	49	49	207
-r7rs-tree-walker	hash-table	pass	82	82	1307
-r7rs-tree-walker	ideque	pass	114	114	2522
-r7rs-tree-walker	ilist	fail	337	345	416
-r7rs-tree-walker	inexact	pass	592	592	307
-r7rs-tree-walker	lazy	pass	33	33	6836
-r7rs-tree-walker	list	fail	171	172	272
-r7rs-tree-walker	list-queue	pass	40	40	68
-r7rs-tree-walker	load	pass	4	4	43
-r7rs-tree-walker	lseq	pass	109	109	164
-r7rs-tree-walker	process-context	pass	2	2	31
-r7rs-tree-walker	read	pass	44	44	89
-r7rs-tree-walker	repl	pass	10	10	42
-r7rs-tree-walker	rlist	pass	82	82	290
-r7rs-tree-walker	set	truncated	16	16	212
-r7rs-tree-walker	sort	pass	2562	2562	619
-r7rs-tree-walker	stream	pass	81	81	15637
-r7rs-tree-walker	text	pass	1069	1069	26486
-r7rs-tree-walker	time	-	-	2	33
-r7rs-tree-walker	vector	pass	103	103	121
-r7rs-tree-walker	write	fail	60	63	123
-r6rs-vm	arithmetic/fixnums	pass	3379	3379	5352
-r6rs-vm	base	fail	2026	2035	1631
-r6rs-vm	bytevectors	pass	469	469	534
-r6rs-vm	control	pass	11	11	5
-r6rs-vm	enums	pass	26	26	171
-r6rs-vm	eval	pass	2	2	1
-r6rs-vm	exceptions	pass	9	9	13
-r6rs-vm	hashtables	pass	249	249	337
-r6rs-vm	io/simple	fail	49	56	31
-r6rs-vm	lists	pass	72	72	97
-r6rs-vm	mutable-pairs	pass	3	3	2
-r6rs-vm	mutable-strings	pass	3	3	2
-r6rs-vm	programs	pass	2	2	1
-r6rs-vm	r5rs	pass	71	71	27
-r6rs-vm	sorting	pass	4	4	8
-r6rs-vm	unicode	pass	118	118	2012
-r6rs-tree-walker	arithmetic/fixnums	pass	3379	3379	5359
-r6rs-tree-walker	base	fail	2026	2035	1651
-r6rs-tree-walker	bytevectors	pass	469	469	526
-r6rs-tree-walker	control	pass	11	11	39
-r6rs-tree-walker	enums	pass	26	26	177
-r6rs-tree-walker	eval	pass	2	2	36
-r6rs-tree-walker	exceptions	pass	9	9	47
-r6rs-tree-walker	hashtables	pass	249	249	332
-r6rs-tree-walker	io/simple	fail	49	56	60
-r6rs-tree-walker	lists	pass	72	72	122
-r6rs-tree-walker	mutable-pairs	pass	3	3	32
-r6rs-tree-walker	mutable-strings	pass	3	3	31
-r6rs-tree-walker	programs	pass	2	2	30
-r6rs-tree-walker	r5rs	pass	71	71	61
-r6rs-tree-walker	sorting	pass	4	4	41
-r6rs-tree-walker	unicode	pass	118	118	2014
+# collector". The counts read on both that day were the same.
+r7rs-vm	base	fail	1086	1094	2197
+r7rs-vm	box	pass	10	10	32
+r7rs-vm	case-lambda	pass	5	5	24
+r7rs-vm	char	pass	139	139	861
+r7rs-vm	charset	pass	93	93	4393
+r7rs-vm	comparator	pass	158	158	532
+r7rs-vm	complex	fail	68	69	116
+r7rs-vm	cxr	pass	28	28	58
+r7rs-vm	ephemeron	pass	6	6	199
+r7rs-vm	eval	pass	5	5	44
+r7rs-vm	file	fail	70	75	209
+r7rs-vm	flonum	fail	1278	1280	2981
+r7rs-vm	generator	pass	49	49	479
+r7rs-vm	hash-table	pass	82	82	6837
+r7rs-vm	ideque	pass	114	114	14199
+r7rs-vm	ilist	fail	337	345	2802
+r7rs-vm	inexact	pass	592	592	1162
+r7rs-vm	lazy	pass	33	33	5301
+r7rs-vm	list	fail	171	172	1285
+r7rs-vm	list-queue	pass	40	40	166
+r7rs-vm	load	pass	4	4	109
+r7rs-vm	lseq	pass	109	109	512
+r7rs-vm	process-context	pass	2	2	18
+r7rs-vm	read	pass	44	44	201
+r7rs-vm	repl	pass	10	10	91
+r7rs-vm	rlist	pass	82	82	1566
+r7rs-vm	set	truncated	16	16	577
+r7rs-vm	sort	pass	2562	2562	4453
+r7rs-vm	stream	pass	81	81	11786
+r7rs-vm	text	pass	1069	1069	27339
+r7rs-vm	time	-	-	2	260
+r7rs-vm	vector	pass	103	103	369
+r7rs-vm	write	fail	60	63	357
+r7rs-tree-walker	base	fail	1086	1094	1552
+r7rs-tree-walker	box	pass	10	10	20
+r7rs-tree-walker	case-lambda	pass	5	5	15
+r7rs-tree-walker	char	pass	139	139	1050
+r7rs-tree-walker	charset	pass	93	93	7367
+r7rs-tree-walker	comparator	pass	158	158	371
+r7rs-tree-walker	complex	fail	68	69	103
+r7rs-tree-walker	cxr	pass	28	28	36
+r7rs-tree-walker	ephemeron	pass	6	6	700
+r7rs-tree-walker	eval	pass	5	5	43
+r7rs-tree-walker	file	fail	70	75	155
+r7rs-tree-walker	flonum	fail	1278	1280	2233
+r7rs-tree-walker	generator	pass	49	49	384
+r7rs-tree-walker	hash-table	pass	82	82	6893
+r7rs-tree-walker	ideque	pass	114	114	10445
+r7rs-tree-walker	ilist	fail	337	345	2103
+r7rs-tree-walker	inexact	pass	592	592	883
+r7rs-tree-walker	lazy	pass	33	33	5414
+r7rs-tree-walker	list	fail	171	172	868
+r7rs-tree-walker	list-queue	pass	40	40	111
+r7rs-tree-walker	load	pass	4	4	105
+r7rs-tree-walker	lseq	pass	109	109	397
+r7rs-tree-walker	process-context	pass	2	2	10
+r7rs-tree-walker	read	pass	44	44	162
+r7rs-tree-walker	repl	pass	10	10	87
+r7rs-tree-walker	rlist	pass	82	82	925
+r7rs-tree-walker	set	truncated	16	16	566
+r7rs-tree-walker	sort	pass	2562	2562	2608
+r7rs-tree-walker	stream	pass	81	81	13166
+r7rs-tree-walker	text	pass	1069	1069	22795
+r7rs-tree-walker	time	-	-	2	53
+r7rs-tree-walker	vector	pass	103	103	270
+r7rs-tree-walker	write	fail	60	63	272
+r6rs-vm	arithmetic/fixnums	pass	3379	3379	27634
+r6rs-vm	base	fail	2026	2035	6332
+r6rs-vm	bytevectors	pass	469	469	2201
+r6rs-vm	control	pass	11	11	37
+r6rs-vm	enums	pass	26	26	498
+r6rs-vm	eval	pass	2	2	20
+r6rs-vm	exceptions	pass	9	9	58
+r6rs-vm	hashtables	pass	249	249	1625
+r6rs-vm	io/simple	fail	49	56	141
+r6rs-vm	lists	pass	72	72	345
+r6rs-vm	mutable-pairs	pass	3	3	20
+r6rs-vm	mutable-strings	pass	3	3	20
+r6rs-vm	programs	pass	2	2	17
+r6rs-vm	r5rs	pass	71	71	134
+r6rs-vm	sorting	pass	4	4	52
+r6rs-vm	unicode	pass	118	118	10652
+r6rs-tree-walker	arithmetic/fixnums	pass	3379	3379	20466
+r6rs-tree-walker	base	fail	2026	2035	4726
+r6rs-tree-walker	bytevectors	pass	469	469	2562
+r6rs-tree-walker	control	pass	11	11	24
+r6rs-tree-walker	enums	pass	26	26	546
+r6rs-tree-walker	eval	pass	2	2	11
+r6rs-tree-walker	exceptions	pass	9	9	44
+r6rs-tree-walker	hashtables	pass	249	249	1458
+r6rs-tree-walker	io/simple	fail	49	56	100
+r6rs-tree-walker	lists	pass	72	72	302
+r6rs-tree-walker	mutable-pairs	pass	3	3	12
+r6rs-tree-walker	mutable-strings	pass	3	3	12
+r6rs-tree-walker	programs	pass	2	2	10
+r6rs-tree-walker	r5rs	pass	71	71	82
+r6rs-tree-walker	sorting	pass	4	4	39
+r6rs-tree-walker	unicode	pass	118	118	11239

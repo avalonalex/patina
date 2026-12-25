@@ -223,6 +223,8 @@ impl<'a> CpsEvaluator<'a> {
     pub(crate) fn collect_if_pending(&self) {
         let evaluator = self.evaluator;
         let heap = &evaluator.heap;
+        // A poll, which stress counts as one (5e.4, #1057).
+        GcController::count_poll_outside(heap);
         if !evaluator.mutator.gc_posted() || evaluator.mutator.no_gc_depth() != 0 {
             return;
         }
@@ -468,7 +470,16 @@ impl<'a> CpsEvaluator<'a> {
             // run holds the driver, so a check inside it would almost never
             // run.
             assert_no_gc.assert_none_open();
+            // Stress counts every poll, a nested trampoline's too (5e.4,
+            // #1057): before the poll word is read in a check build, and
+            // where it reads due in a plain one.
+            if self.evaluator.mutator.count_poll() {
+                GcController::post_counted(heap);
+            }
             if self.evaluator.mutator.poll_due() {
+                if self.evaluator.mutator.count_held_poll() {
+                    GcController::post_counted(heap);
+                }
                 // An interrupt is raised at any step, beneath a `NoGcScope`
                 // too (#701). At `Done` only where the outermost run
                 // returns: an interrupt posted during a form's last returns

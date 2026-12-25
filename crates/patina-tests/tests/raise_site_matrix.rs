@@ -125,7 +125,7 @@
 //! `plus` rows' values carry `mine`, which only the site's frame held across
 //! the `AddImm`. A collection is a `(gc)`, which collects at its call in every
 //! mode (#639), around an allocation loop, which collects too where
-//! collections follow allocations (`PATINA_GC_STRESS`).
+//! collections follow polls (`PATINA_GC_STRESS`, zeal).
 //!
 //! The answer is half the check. A debug build, and release built with
 //! `--features patina-core/gc-check`, panic on a reference to a freed or
@@ -416,8 +416,8 @@ impl Row {
 /// capture, and a way to print a raised object that every implementation
 /// prints alike.
 ///
-/// The allocation loop is 100 long: 200 allocations, a dozen collections at
-/// `PATINA_GC_STRESS=16`. Under zeal the tree-walker collects at every step
+/// The allocation loop is 100 long: a poll an iteration on the VM, so about 33
+/// collections at `PATINA_GC_STRESS=3`. Under zeal the tree-walker collects at every step
 /// of it: at 1,000 the zeal test took 40 s in the debug build, where it
 /// takes about 5.
 const HELPERS: &str = "\

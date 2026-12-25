@@ -145,7 +145,8 @@
 //! threshold again from the settled L: an L that counted a dead namespace
 //! put each collection further off than the one before, by about 1.76 times
 //! in a loop that made nothing else, so its garbage grew without bound.
-//! `PATINA_GC_STRESS` still counts allocations, not bytes ([`GcThreshold`]).
+//! `PATINA_GC_STRESS` counts polls, not bytes ([`GcThreshold`]; allocations
+//! until 5e.4, #1057).
 //! Descriptor pressure applies in every mode that collects on its own, and
 //! not under `PATINA_GC=0`.
 
@@ -229,15 +230,21 @@ pub(crate) fn cps_continuation_payload(k: &CpsContinuation) -> usize {
         + k.exception_handlers.capacity() * size_of::<ExceptionHandler>()
 }
 
-/// What raises the collection-pending flag: allocations since the last
-/// collection reaching `allocations`, bytes reaching `bytes`, or file ports
-/// opened and not closed reaching `descriptors`, whichever comes first. The
-/// mode made concrete (`GcController::current_threshold`): the adaptive
-/// default counts bytes, `PATINA_GC_STRESS` allocations, and zeal's
-/// threshold of no allocations is already crossed; each of them counts
-/// descriptors too, and `PATINA_GC=0` counts nothing.
+/// What raises the collection-pending flag: polls since the last collection
+/// reaching `polls`, bytes allocated reaching `bytes`, or file ports opened
+/// and not closed reaching `descriptors`, whichever comes first. The mode
+/// made concrete (`GcController::current_threshold`): the adaptive default
+/// counts bytes, `PATINA_GC_STRESS` polls, and zeal's threshold of no polls
+/// is already crossed; each of them counts descriptors too, and
+/// `PATINA_GC=0` counts nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GcThreshold {
+    /// Counted down in the carrier's `ticks` (`patina_gc::Mutator::tick`),
+    /// which stops at `i32::MAX` of them. Until 5e.4 (#1057) stress counted
+    /// allocations.
+    pub polls: usize,
+    /// Allocations, which only the census build compares: its nurseries
+    /// (`GcMode::Nursery`).
     pub allocations: usize,
     pub bytes: usize,
     /// Descriptor pressure's threshold (#607): file ports opened since the
@@ -249,12 +256,22 @@ pub struct GcThreshold {
 impl GcThreshold {
     /// Never crossed: only `(gc)` raises the flag.
     pub const NEVER: Self = Self {
+        polls: usize::MAX,
         allocations: usize::MAX,
         bytes: usize::MAX,
         descriptors: usize::MAX,
     };
 
-    /// Crossed after `n` allocations, whatever their size.
+    /// Crossed at the `n`th poll, or already, with an `n` of 0.
+    pub const fn polls(n: usize) -> Self {
+        Self {
+            polls: n,
+            ..Self::NEVER
+        }
+    }
+
+    /// Crossed after `n` allocations, whatever their size, in a census
+    /// build; in any other nothing counts toward it.
     pub const fn allocations(n: usize) -> Self {
         Self {
             allocations: n,

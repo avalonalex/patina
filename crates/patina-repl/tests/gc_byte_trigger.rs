@@ -606,7 +606,7 @@ fn a_frame_ten_closures_share_is_charged_once() {
 /// The byte trigger beside its count (#663), right after a collection, in each
 /// GC mode. The default counts bytes and collects again after max(8 MiB,
 /// 2 × `live-bytes`): the floor with a small heap, twice L with a kept
-/// vector of 2 M elements. `PATINA_GC_STRESS=N` counts allocations instead,
+/// vector of 2 M elements. `PATINA_GC_STRESS=N` counts polls instead,
 /// and `PATINA_GC=0` neither, so there it reads `#f`. Every collection is a
 /// major.
 #[test]

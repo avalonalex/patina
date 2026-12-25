@@ -2765,6 +2765,11 @@ fn maybe_collect(state: &mut VmState, driver: &mut GcDriver) -> bool {
 #[inline]
 pub(super) fn poll(state: &mut VmState) -> Result<(), VmError> {
     state.assert_no_gc.assert_none_open();
+    // Stress's count, in a check build (5e.4, #1057): `poll_slow` keeps it
+    // in a plain one.
+    if state.mutator.count_poll() {
+        GcController::post_counted(&state.heap);
+    }
     // The frame-entry check and the poll, in one compare (§12, #907): the
     // poll word is zero while something is posted, and the address of the
     // stack's limit otherwise, so the stack's top is at or past it in
@@ -2784,6 +2789,9 @@ pub(super) fn poll(state: &mut VmState) -> Result<(), VmError> {
 #[cold]
 #[inline(never)]
 fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
+    if state.mutator.count_held_poll() {
+        GcController::post_counted(&state.heap);
+    }
     if state.mutator.take_signal() {
         return Err(VmError::Interrupt);
     }
@@ -2809,7 +2817,10 @@ fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
 /// same safe point a dispatch loop polls, outside any loop: it takes the
 /// carrier's driver, so it collects only where no driver entry is running
 /// and no `NoGcScope` is open (#702), and does nothing anywhere else.
+///
+/// It is a poll, and stress counts it as one.
 pub(crate) fn collect_if_pending(state: &mut VmState) {
+    GcController::count_poll_outside(&state.heap);
     if !state.mutator.gc_posted() || state.mutator.no_gc_depth() != 0 {
         return;
     }

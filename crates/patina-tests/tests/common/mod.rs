@@ -179,8 +179,8 @@ pub fn vm_interpreter_gc_off() -> Interpreter<VmBackend> {
 /// [`vm_interpreter`], collecting where the adaptive byte threshold says,
 /// as a program run with no GC variable set does (`GcMode::On`), whatever
 /// `PATINA_GC_STRESS` or `PATINA_GC_ZEAL` say: for a test of the pacing
-/// itself, which stress and zeal replace with a count of allocations and
-/// with every safe point. Its collections count in the stress lane's record
+/// itself, which stress and zeal replace with a count of polls and with
+/// every one of them. Its collections count in the stress lane's record
 /// whatever the lane's variable says.
 pub fn vm_interpreter_adaptive() -> Interpreter<VmBackend> {
     vm_interpreter_with(VmBackend::with_gc_mode(GcMode::On))
@@ -196,8 +196,7 @@ pub fn tree_walker_interpreter_gc_off() -> TreeWalkInterpreter {
 /// environment says: for a test that must hold with a collection at each
 /// of them, allocating or not, in every lane, the plain debug run included.
 /// On the VM that is a frame's entry or a generic call's return (#700).
-/// Stress counts allocations, so a stretch that allocates nothing never
-/// collects under it (#625). Its collections count in the stress lane's
+/// Its collections count in the stress lane's
 /// record whatever the lane's variable says.
 pub fn vm_interpreter_zeal() -> Interpreter<VmBackend> {
     vm_interpreter_with(VmBackend::with_gc_mode(GcMode::Zeal))

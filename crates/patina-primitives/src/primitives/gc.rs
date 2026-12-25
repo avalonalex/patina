@@ -100,7 +100,7 @@
 //! Each limit beside its use (#663, GC_PRD §15). Each pair is a count and
 //! the value at which it acts. A trigger the GC mode does not use reads
 //! `#f`: `PATINA_GC=0` uses none, and `PATINA_GC_STRESS` and zeal, which
-//! count allocations, count no bytes.
+//! count polls, count no bytes.
 //!
 //! - `bytes-since-gc` and `bytes-trigger`: bytes charged since the last
 //!   collection, and the count that posts one, `max(8 MiB, 2 × live-bytes)`,

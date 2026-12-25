@@ -39,31 +39,28 @@
 # quoting the suite (it is LGPL): the classifier's detail and the failing
 # assertions' permalinks, as the tracked reports give them.
 #
-# Intervals. A collection costs time in proportion to the live heap, so a
-# stress run costs about allocations x live / interval. Most suites run at
-# 16, as the chibi lanes do, and so does every (r6rs ...) suite. Five R7RS
-# suites that allocate heavily over a large live heap run at 4096, which
-# still collects every few thousand allocations: on the VM at 16 they took
-# from 300 s to over 900 s each (2026-10-01, #626). ephemeron joined with
-# the switch (5a.12c, #1053), which closes #609, at 262144: it allocates
-# about 100 million pairs to force a collection, so at 4096 it collected
-# 10,521 times in 600 s, about 57 ms each over the live heap its libraries
-# hold, and timed out, as it did at 16; at 262144 it collects 381 times and
-# takes 30 s on the VM, 326 s on the tree-walker (2026-12-17, an M-series
-# Mac under other load). Until the switch every collection also rescanned
-# the pending ephemerons, and it did not finish in 900 s at 4096. Measured 2026-10-02 on an M-series Mac under other
-# load, the R7RS lane took 307 s on the VM, the slowest suites text (165 s
-# at 16), stream (56 s) and char (54 s), and 855-1008 s on the tree-walker,
-# with stream (338-486 s), text (276-281 s) and char (155 s); the
-# (r6rs ...) lane took 20-22 s and 32-36 s. On the nightly's ubuntu runner
-# (2026-10-03) each took about 2.2 times as long: the VM's R7RS lane 434 s
-# (text 180 s), the tree-walker's 1774 s (stream 783 s, text 414 s, char
-# 394 s), and the (r6rs ...) lanes 24 s and 51 s. The baseline was measured
-# on the Mac and checked on the runner, whose tallies it holds: flonum fails
-# one more assertion on x86_64 than on arm64 (#634). A row that differs on a
-# platform and is not the collector's doing (the plain re-run above says
-# which) is re-pinned from the runner, with nightly.yml's update-baseline
-# input.
+# Intervals, in polls since 5e.4 (#1057; allocations until then). A
+# collection costs time in proportion to the live heap, so a stress run costs
+# about polls x live / interval. Most suites run at 5 on the VM and 37 on the
+# tree-walker, which polls at each step of its trampoline, several to each of
+# the VM's polls, as run_gc_differential.sh's lanes do; so does every
+# (r6rs ...) suite. The suites that poll millions of times have an interval
+# of their own (interval_for, below), chosen 2026-12-24 to collect about as
+# often as they did when stress counted allocations. The polls each makes, in
+# millions, VM and tree-walker: ephemeron 100 and 1,400, stream 236 and
+# 1,317, lazy 53 and 325, char 34 and 420, time 22 and 24 (it runs to a
+# deadline), sort 9 and 52, flonum 6 and 45, text 1.3 and 9. ephemeron
+# allocates about 100 million pairs to force a collection, which is what
+# makes it slow at any interval (#609, closed by 5a.12c's switch, #1053).
+# On the nightly's ubuntu runner the R7RS lane took 384 s on the VM, the
+# slowest suites text (115 s) and char (76 s), and 1438 s on the
+# tree-walker, with stream (363 s), ephemeron (305 s), text (287 s) and char
+# (260 s); the (r6rs ...) lane took 91 s and 144 s.
+#
+# The baseline holds the nightly runner's tallies: flonum fails one more
+# assertion on x86_64 than on arm64 (#634). A row that differs on a platform
+# and is not the collector's doing (the plain re-run above says which) is
+# re-pinned from the runner, with nightly.yml's update-baseline input.
 #
 # Run it against a check build, where a stale reference panics at its first
 # use instead of reading whatever reused the slot: release built with
@@ -129,7 +126,7 @@ for arg in "$@"; do
         --tree-walker) LANE_FLAGS+=(--tree-walker); BACKEND=tree-walker ;;
         --r6rs) LANE_FLAGS+=(--r6rs); LANE=r6rs ;;
         --update-baseline) UPDATE=1 ;;
-        -h | --help) sed -n '2,86p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,91p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --*) echo "Unknown option: $arg" >&2; exit 2 ;;
         *) SUITES+=("$arg") ;;
     esac
@@ -144,13 +141,25 @@ case "$LANE" in
     r6rs) RUN_DIR=tests/r6rs/run ;;
 esac
 
-# The interval a suite runs at. None is left out since ephemeron joined
-# (5a.12c, #1053).
+# The interval a suite runs at, in polls. None is left out since ephemeron
+# joined (5a.12c, #1053). Odd or prime, so that a loop whose turns poll a
+# round number of times is collected at more places than one.
 interval_for() {
     case "$LANE_NAME:$1" in
-        r7rs-*:ephemeron) echo 262144 ;;
-        r7rs-*:char | r7rs-*:flonum | r7rs-*:lazy | r7rs-*:sort | r7rs-*:stream) echo 4096 ;;
-        *) echo 16 ;;
+        r7rs-vm:char) echo 20011 ;;
+        r7rs-vm:ephemeron) echo 250007 ;;
+        r7rs-vm:flonum | r7rs-vm:sort) echo 1009 ;;
+        r7rs-vm:lazy | r7rs-vm:time) echo 4999 ;;
+        r7rs-vm:stream) echo 10007 ;;
+        r7rs-vm:text) echo 23 ;;
+        r7rs-tree-walker:char) echo 200003 ;;
+        r7rs-tree-walker:ephemeron) echo 999983 ;;
+        r7rs-tree-walker:flonum | r7rs-tree-walker:sort) echo 10007 ;;
+        r7rs-tree-walker:lazy | r7rs-tree-walker:time) echo 30011 ;;
+        r7rs-tree-walker:stream) echo 50021 ;;
+        r7rs-tree-walker:text) echo 199 ;;
+        *-tree-walker:*) echo 37 ;;
+        *) echo 5 ;;
     esac
 }
 
