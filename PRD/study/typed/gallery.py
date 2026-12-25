@@ -52,7 +52,7 @@ def run(library, program):
     """What the checker says to it, and what it does when it is run without a checker."""
     if not program.startswith('(import'): return scheme(library, FORMS % program)[0]
     said, status = scheme(library, program)
-    refused = re.search('typed: this (program is refused|was checked before)', said)
+    refused = 'typed: ' in said         # by the checker, or by a guard
     _, alone = scheme(library, program.replace('(patina typed)', '(patina typed notation)'))
     crashes = alone != 0 and (refused or status != 0)
     return said + ('REFUSED ' if refused else 'ACCEPTED ') + ('CRASHES' if crashes else 'RUNS')

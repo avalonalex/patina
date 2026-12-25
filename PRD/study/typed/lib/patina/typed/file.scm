@@ -102,12 +102,9 @@
     (newline) (verdict #f 1) (newline) (stop #f))
   (define (read-source name)
     (if (not (and (string? name) (file-exists? name))) (broken name "there is no such file"))
-    (let ((items (call-with-current-continuation
-                  (lambda (k)
-                    (with-exception-handler
-                     (lambda (e)
-                       (k (if (error-object? e) (error-object-message e) "I cannot read this")))
-                     (lambda () (call-with-input-file name read-everything)))))))
+    (let ((items (guard (e (#t (if (error-object? e) (error-object-message e)
+                                   "I cannot read this")))
+                   (call-with-input-file name read-everything))))
       (if (string? items) (broken name items))
       (set! sources (cons (cons name items) sources))
       (map car items)))

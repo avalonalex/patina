@@ -70,8 +70,8 @@
    ;; A variable of the program that gets other values, beside one that never does.
    (typed (define one (list 1)) (: two (U (Listof Integer) String)) (define two one)
           (: change! (-> Void)) (define (change!) (set! two "s")))
-   (typed (use one) (display (car one)))
-   (typed (use two change!) (change!) (display (car two)))
+   (typed (use one) (display (list-ref one 0)))
+   (typed (use two change!) (change!) (display (list-ref two 0)))
    ;; What was exported is defined again, with another type and with the same one.
    (typed (export twice) (: twice (-> Integer Integer)) (define (twice n) (* 2 n)))
    (typed (use twice) (: four-times (-> Integer Integer)) (define (four-times n) (twice (twice n))))

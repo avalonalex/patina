@@ -64,14 +64,14 @@
 
 (define none '(or))
 (define (none? t) (equal? t none))
-(define (no-value? t)                   ; is it in every value of t that there is none?
-  (let none? ((t t) (path '()))         ; path: the names that we are looking into
-    (define (inside t) (none? t path))
-    (if (and (tagged? t 'use) (not (list-type? t)))
-        (or (and (member t path) #t)
-            (and (< (length path) 20) (none? (unfold t) (cons t path))))
-        (every? (lambda (m) (and (tagged? m 'pair) (or (inside (second m)) (inside (third m)))))
-                (if (tagged? t 'or) (cdr t) (members t))))))
+(define (no-value? t) (empty? t '()))   ; is it in every value of t that there is none?
+(define (empty? t path)                 ; path: the names that we are looking into
+  (if (and (tagged? t 'use) (not (list-type? t)))
+      (or (and (member t path) #t)
+          (and (< (length path) 20) (empty? (unfold t) (cons t path))))
+      (every? (lambda (m)
+                (and (tagged? m 'pair) (or (empty? (second m) path) (empty? (third m) path))))
+              (if (tagged? t 'or) (cdr t) (members t)))))
 (define real '(or int frac float))
 (define number '(or int frac float complex))
 (define boolean '(or true false))

@@ -14,18 +14,20 @@
 (define (record-value type name)
   (let ((b (assq name (run-time-value type))))
     (if b ((cddr b)) (error "typed: this has no value at the border" name))))
-(define (remember! names)      ; ((name belief? . thunk) ...): what has just been defined
-  (define (here? n) (or (not (car n)) (assq (car n) (scope-names (caar running)))))
-  ;; a continuation can come back into the form later; then all this has been done
-  (if (and (pair? running) (every? here? names))
-      (let ((sc (caar running))) (set! running (cdr running)) (remember-all! names sc))))
-(define (remember-all! names sc)
+;; Is the form with this text the one that runs?  If not, a continuation has come back into it.
+(define (runs-now? text) (and (pair? running) (equal? text (second (car running)))))
+(define (remember! text names)          ; names: what this form has just defined
+  (if (runs-now? text)
+      (let ((sc (first (car running))))
+        (set! running (cdr running))
+        (remember-all! names sc))))
+(define (remember-all! names sc)        ; names: ((name belief? . thunk) ...)
   (for-each
    (lambda (n)
      (let* ((x (car n)) (belief? (second n)) (thunk (cddr n)) (b (assq x (scope-names sc)))
             (kind (and b (second b)))
             ;; what somebody believes may be about something that is defined later
-            (v (if (and belief? (not (works? thunk))) (list 'nothing) (thunk))))
+            (v (if (and thunk (or (not belief?) (works? thunk))) (thunk) (list 'nothing))))
        (define (number! o v)
          (if (integer? o) (set! numbered-values (cons (cons o v) numbered-values))))
        (case kind
@@ -36,8 +38,10 @@
            (set! known (cons (list v x (cdr b) sc belief? (and (not belief?) thunk)) known)))))
    names))
 
-(define (guard-exports names vs inside)      ; the values to export
-  (let ((sc (caar running)) (defined (cdar running)))
+(define (guard-exports text vs inside)  ; the values to export; inside: what it defines
+  (if (not (runs-now? text))
+      (error "typed: a continuation cannot come back into a form that has an (export ...)"))
+  (let* ((sc (first (car running))) (defined (cddr (car running))) (names (map car defined)))
     (define (guarded x v)
       (let ((b (lookup x sc)))
         (define (guard t)
@@ -49,7 +53,8 @@
           ((assigned)
            (error "typed: this is assigned somewhere, so it cannot be exported" x))
           (else (error "typed: this cannot be exported" x)))))
-    (remember! inside)
+    (set! running (cdr running))
+    (remember-all! inside sc)
     (let ((vs (map guarded names vs)))
       (for-each (lambda (x v d) (set! known (cons (list v x (lookup x sc) sc #f (cddr d)) known)))
                 names vs defined)

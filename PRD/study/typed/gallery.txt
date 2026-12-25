@@ -31,8 +31,8 @@ in check.scm
 # a-field-that-can-change
 What a test said of a field stays true, although the field has a modifier.
 in bodies.scm
-- (read-field some i (and fixed? (lambda (o) (object i o))) me always e sc want)
-+ (read-field some i (lambda (o) (object i o)) me always e sc want)
+- (read-field some i (and fixed? (lambda (o) (object i o))) me ids always e sc want)
++ (read-field some i (lambda (o) (object i o)) me ids always e sc want)
 (: make-box (-> (U Integer String) box))
 (define-record-type box (make-box it) box? (it box-it set-box-it!))
 (define (f b) (if (string? (box-it b)) (begin (set-box-it! b 5) (string-length (box-it b))) 0))
@@ -78,7 +78,7 @@ in inside.scm
 # a-test-that-never-ends
 The meaning of a test is used, although the test may never end: this one says yes exactly when it says no.
 in steady.scm
-- (m (and type (cdr (look-at id '())) (not (fn-rest type))
+- (m (and type (cdr (rely-on id)) (not (fn-rest type))
 + (m (and type (not (fn-rest type))
 (: liar? (-> Integer Boolean))
 (define (liar? x) (not (liar? x)))
@@ -148,7 +148,7 @@ in basics.scm
 # too-early
 A procedure can use everything that is defined in the program, whenever it is called.
 in bodies.scm
-- (needed (if last? ps (reachable (cdr i) ps sc)))
+- (needed (if last? ps (reachable i ps sc)))
 + (needed (if last? ps '()))
 in bodies.scm
 - (map procedure-number (filter procedure-type ps)) not-yet))
@@ -201,8 +201,8 @@ in check.scm
 - (make-result (type-now r sc) (result-then r) (result-else r) (result-object r) yes))
 + (make-result* (type-now r sc) (result-then r) (result-else r) (result-object r) yes (result-source r)))
 in check.scm
-- (result-after r) e))))
-+ (result-after r) (or (result-source r) e)))))
+- (result-after r) (cons e sc)))))
++ (result-after r) (or (result-source r) (cons e sc))))))
 (: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))
 (define (halve! v) (vector-set! v 0 1/2) (vector-ref v 0))
 (let ((v (vector 1 2 3))) (halve! v) (even? (vector-ref v 0)))
@@ -211,8 +211,8 @@ in check.scm
 A typed form takes what another typed form has defined by its name, although something else has got
 this name since.
 in islands.scm
-- (and (eqv? v (first k)) (or (not (simple? v)) (eq? x (second k))))
-+ (eq? x (second k))
+- (and (eqv? v (value-known k)) (or (not (simple? v)) (called-x? k)))
++ (called-x? k)
 (import (scheme base) (patina typed))
 (typed (: size (-> String Integer)) (define (size s) (string-length s)))
 (define (size s) "three")
@@ -259,10 +259,14 @@ in proof.sld
   (f 5))
 
 # what-is-not-in-it
-A type can say of its values that they are not in it.
+A type can say of its values that they are not in it.  And a question that comes back to itself is
+answered with yes, also if another one was asked on the way.
 in bodies.scm
 - (in-a-condition? this this)
 + #f
+in inside.scm
+- (if (null? asked) (thunk) (let ((outer asked) (up give-up))
++ (if #t (thunk) (let ((outer asked) (up give-up))
 (define-type T (x : Integer where (not (: x T))))
 (: f (-> Integer T))
 (define (f x) x)
@@ -280,10 +284,11 @@ in check.scm
 # a-literal-is-a-literal
 What a macro use stands for does not depend on the variables around it.
 in macros.scm
-- (every? same-again? (third x))))
-+ #t))
+- (every? same-again? (third x))
++ #t
 (define-syntax pick (syntax-rules (else) ((_ (else a)) a) ((_ (b a)) (if b a "no"))))
-(let loop ((i 0)) (if (< i 3) (loop (+ i 1)) (+ 1 (let ((else #f)) (pick (else 1))))))
+(define-syntax twice (syntax-rules () ((_ x e) (list e (let ((x #f)) e)))))
+(+ 1 (cadr (twice else (pick (else 1)))))
 
 # a-line-for-a-loop-variable
 The type line of a loop variable holds, and nobody asks whether the calls inside keep to it.
@@ -295,7 +300,7 @@ in texts.scm
 # the-same-in-every-round
 A loop variable is always what it starts with, although the loop hands something else on.
 in texts.scm
-- (not (somewhere? changes? forms (text-scope text)))
+- (not (looking-in text changes?))
 + #t
 in texts.scm
 - (if (or (not old) (equal? (result-object old) (result-object r))) old (begin (set-round-changed! round #t) #f))
@@ -318,8 +323,8 @@ in check.scm
 # two-values-are-one
 What gives two values gives a value.
 in inside.scm
-- (and (not (several? a)) s)
-+ s
+- ((eq? b 'any) (and (one-value? a) s))
++ ((eq? b 'any) s)
 (: f (-> Any))
 (define (f) (values 1 2))
 (call-with-values f (lambda (x) x))
@@ -397,8 +402,8 @@ in check.scm
 
 # a-later-form
 A typed form can give a standard name another value, although an earlier one was checked with it.
-in guards.scm
-- (if (memq x relied-on) (error relied-on-message x))
+in islands.scm
+- (if (memq x relied-on) (wrong (list 'define x) was-something-else))
 + x
 (import (scheme base) (patina typed))
 (typed
@@ -440,3 +445,82 @@ in check.scm
 (define (f) (let ((v (the-old-one))) (vector-set! v 0 "one")))
 (f)
 (+ 1 (vector-ref old 0))
+
+# a-no-that-says-too-much
+If this test says no, then its argument has no value at all.  This was in the prototype for an hour.
+in basics.scm
+- ((file-error? read-error?) (-> Any Boolean : Error / Nothing))
++ ((file-error? read-error?) (-> Any Boolean : Error / Any))
+(define (f x) (if (file-error? x) 0 (car x)))
+(f 5)
+
+# the-value-of-today
+The value that a variable has now tells which variable it is, also if it gets another one later.
+in islands.scm
+- (changing? (any? changes-later? ks))
++ (changing? #f)
+in islands.scm
+- (cond ((or (any? changes-later? ks) (and changing? (not k)))
++ (cond (changing?
+(import (scheme base) (patina typed))
+(typed
+  (define start (list 1))
+  (: get (-> (Listof Integer)))
+  (define (get) start)
+  (: numbers (U (Listof Integer) String))
+  (define numbers start)
+  (: change! (-> Void))
+  (define (change!) (set! numbers "none")))
+(typed (use get) (define some (get)))
+(typed (use numbers change!) (change!) (length numbers))
+
+# a-word-that-becomes-a-procedure
+A word of the language stays one, also if the program defines it further down.
+in front.scm
+- (for-each used-before!
++ (for-each (lambda (x) #t)
+(import (scheme base) (patina typed))
+(typed
+  (define (g) (if #f "a" 1))
+  (define (if a b c) (string-append b "x"))
+  (string-length (g)))
+
+# a-macro-that-assigns
+To see whether a variable is assigned, it is enough to look for set! in the text as it stands.
+in shapes.scm
+- (new (and b (eq? (car b) 'syntax) (attempt (lambda () (list (expand e (cdr b) sc))))))
++ (new #f)
+in forms.scm
+- (if (not (and b (eq? (car b) 'assigned))) (wrong e (if b
++ (if (not (and b (eq? (car b) 'assigned))) ((lambda (e why) e) e (if b
+in forms.scm
+- (let* ((c (cdr b)) (r (type-it (third e) sc (and (cell-fixed? c) (cell-type c)))))
++ (let* ((c (if (eq? (car b) 'assigned) (cdr b) (make-cell 'any #t 0 #f #f))) (r (type-it (third e) sc (and (cell-fixed? c) (cell-type c)))))
+(define-syntax put! (syntax-rules () ((_ x v) (set! x v))))
+(define (f)
+  (let ((x "abc"))
+    (: x (U String Integer))
+    (if (string? x) (begin (put! x 5) (string-length x)) 0)))
+(f)
+
+# good-for-every-type
+A guard can let a procedure in that is said to work for every type.
+in guards.scm
+- (cond ((and in? (has? (fn-result f)))
++ (cond ((and in? #f)
+(import (scheme base) (patina typed))
+(typed (export use-it)
+  (: use-it (-> (All (A) (-> A A)) Integer))
+  (define (use-it f) (string-length (f "abc"))))
+(use-it (lambda (x) 5))
+
+# one-line-of-several
+If a procedure from outside has several types, it is enough that a call keeps to one of them.
+in guards.scm
+- (in? (apply (all-of clauses) xs))
++ (in? (call c f xs))
+(import (scheme base) (patina typed))
+(typed (export use-both)
+  (: use-both (-> (case-> (-> Integer String) (-> Real Integer)) Real Integer))
+  (define (use-both f x) (+ 1 (f x))))
+(use-both (lambda (x) "a") 1)

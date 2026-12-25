@@ -11,88 +11,92 @@
      (begin
        (define-values ()
          (if (accepted? '(form ...) (meanings-in (form ...)) (list (cons 'x x) ...)
-                        (list (value-named name) ...))
+                        (list (value-named name name) ...))
              (values)
              (error "typed: this program is refused, and was not run")))
        (define-values (name ...)
          (let ()
            form ...
-           (guard-exports '(name ...) (list name ...) (values-named () form ...))))))
+           (guard-exports '(form ...) (list name ...) (values-named form ...))))))
     ((_ (use x ...) form ...)
      (begin
        (define-values ()                ; a definition, since other definitions may follow
          (if (accepted? '(form ...) (meanings-in (form ...)) (list (cons 'x x) ...)
-                        (values-named () form ...))
+                        (values-named form ...))
              (values)
              (error "typed: this program is refused, and was not run")))
-       (run-forms (values-named () form ...) form ...)))
+       (run-forms '(form ...) (values-named form ...) form ...)))
     ((_ (export name ...) (use x ...) form ...)
      (typed (use x ...) (export name ...) form ...))
     ((_ form ...) (typed (use) form ...))))
 ;; The value is that of the last form, if it is an expression.
+;; (The first two parts of run-forms and run-all are the text of the form, and what it defines:
+;; that is asked twice, since on some systems a definition makes a new variable.)
 (define-syntax run-forms
   (syntax-rules (begin define define-values define-record-type define-syntax : define-type believe
                  define-lemma)
-    ((_ values) (remember! values))
-    ((_ values form ... (begin . x)) (run-all values form ... (begin . x)))
-    ((_ values form ... (define . x)) (run-all values form ... (define . x)))
-    ((_ values form ... (define-values . x)) (run-all values form ... (define-values . x)))
-    ((_ values form ... (define-record-type . x))
-     (run-all values form ... (define-record-type . x)))
-    ((_ values form ... (define-syntax . x)) (run-all values form ... (define-syntax . x)))
-    ((_ values form ... (: . x)) (run-all values form ... (: . x)))
-    ((_ values form ... (define-type . x)) (run-all values form ... (define-type . x)))
-    ((_ values form ... (believe . x)) (run-all values form ... (believe . x)))
-    ((_ values form ... (define-lemma . x)) (run-all values form ... (define-lemma . x)))
-    ((_ values form ... last) (begin form ... (remember! values) last))))
-(define-syntax run-all (syntax-rules () ((_ values form ...) (begin form ... (remember! values)))))
-(define-syntax value-named              ; the thunk tells what it is, now or later
-  (syntax-rules () ((_ name) (cons 'name (cons #f (lambda () name))))))
-(define-syntax belief-named (syntax-rules () ((_ name) (cons 'name (cons #t (lambda () name))))))
+    ((_ text names) (remember! text names))
+    ((_ text names form ... (begin . x)) (run-all text names form ... (begin . x)))
+    ((_ text names form ... (define . x)) (run-all text names form ... (define . x)))
+    ((_ text names form ... (define-values . x))
+     (run-all text names form ... (define-values . x)))
+    ((_ text names form ... (define-record-type . x))
+     (run-all text names form ... (define-record-type . x)))
+    ((_ text names form ... (define-syntax . x))
+     (run-all text names form ... (define-syntax . x)))
+    ((_ text names form ... (: . x)) (run-all text names form ... (: . x)))
+    ((_ text names form ... (define-type . x)) (run-all text names form ... (define-type . x)))
+    ((_ text names form ... (believe . x)) (run-all text names form ... (believe . x)))
+    ((_ text names form ... (define-lemma . x)) (run-all text names form ... (define-lemma . x)))
+    ((_ text names form ... last) (begin form ... (remember! text names) last))))
+(define-syntax run-all
+  (syntax-rules () ((_ text names form ...) (begin form ... (remember! text names)))))
 (define-syntax values-named    ; ((name belief? . thunk) ...) for what is defined or believed
+  (syntax-rules () ((_ form ...) (append (values-in form) ...))))
+(define-syntax values-in
   (syntax-rules (begin define define-values define-record-type define-type define-lemma believe)
-    ((_ found) (list . found))
-    ((_ found (begin form ...) more ...) (values-named found form ... more ...))
-    ((_ found (define (name . formals) . body) more ...)
-     (values-named ((value-named name) . found) more ...))
-    ((_ found (define name e) more ...) (values-named ((value-named name) . found) more ...))
-    ((_ found (define-values (name ...) e) more ...)
-     (values-named ((value-named name) ... . found) more ...))
-    ((_ found (define-type (name . parameters) . type) more ...)
-     (values-named ((value-named name) . found) more ...))
-    ((_ found (define-type name . type) more ...)
-     (values-named ((value-named name) . found) more ...))
-    ((_ found (define-lemma name . type) more ...)
-     (values-named ((value-named name) . found) more ...))
-    ((_ found (believe name . type) more ...)
-     (values-named ((belief-named name) . found) more ...))
-    ((_ found (define-record-type type (maker . x) test field ...) more ...)
-     (values-named ((value-named maker) . found) (define-record-type type #f test field ...)
-                   more ...))
-    ((_ found (define-record-type type maker test field ...) more ...)
-     (fields-named ((value-named type) (value-named maker) (value-named test) . found)
-                   (field ...)
-                   more ...))
-    ((_ found form more ...) (values-named found more ...))))
-(define-syntax fields-named
+    ((_ (begin form ...)) (values-named form ...))
+    ((_ (define (name . formals) . body)) (list (value-named name name)))
+    ((_ (define name e)) (list (value-named name name)))
+    ((_ (define-values (name ...) e)) (list (value-named name name) ...))
+    ((_ (define-type (name . parameters) . type)) (list (value-named name name)))
+    ((_ (define-type name . type)) (list (value-named name name)))
+    ((_ (define-lemma name . type)) (list (value-named name name)))
+    ((_ (believe name . type)) (list (cons 'name (cons #t (lambda () name)))))
+    ((_ (define-record-type type (maker . x) test field ...))
+     (values-in (define-record-type type maker test field ...)))
+    ((_ (define-record-type type maker test (field name ...) ...))
+     (append (list (value-named type type) (value-named maker maker) (value-named test test))
+             (list (value-named name name) ...) ...))
+    ((_ form) '())))
+;; (value-named x x): the thunk tells what x is, now or later.  If it still is a word of the
+;; language, (lambda () x) would be an error.
+(define-syntax define-value-named
   (syntax-rules ()
-    ((_ found () form ...) (values-named found form ...))
-    ((_ found ((field name ...) more ...) form ...)
-     (fields-named ((value-named name) ... . found) (more ...) form ...))
-    ((_ found (field more ...) form ...) (fields-named found (more ...) form ...))))
+    ((_ value-named word ...)
+     (define-syntax value-named
+       (syntax-rules (word ...)
+         ((_ word x) (cons 'x (cons #f #f))) ...
+         ((_ name x) (cons 'x (cons #f (lambda () x)))))))))
+(define-value-named value-named
+  => else and begin case cond cond-expand define define-record-type define-syntax define-values do
+  guard if include include-ci lambda let let* let*-values let-syntax let-values letrec letrec*
+  letrec-syntax or parameterize quasiquote quote set! syntax-error unless unquote unquote-splicing
+  when syntax-rules case-lambda delay delay-force define-type believe define-lemma ann trust typed)
 
 ;;; What typed forms have defined, and what they believe about other things: ((value name entry
 ;;; scope belief? thunk) ...).  An entry is one of a scope.  The value of a variable that is
 ;;; assigned is what the thunk says.
 (define known '())
 (define (changes-later? k) (eq? 'assigned (car (third k))))
-(define (values-now thunk) (if (works? thunk) (list (thunk)) '()))    ; none, if it has none yet
+(define (values-now thunk)              ; none, if it has none yet
+  (if (and thunk (works? thunk)) (list (thunk)) '()))
 (define (value-known k)
   (if (not (changes-later? k)) (first k)
       (let ((v (values-now (list-ref k 5)))) (if (null? v) known (car v)))))
 
-;; ((scope (name belief? . thunk) ...) ...) of the forms that are being run, the last first: what
-;; they know, and what they define for others
+;; ((scope text (name belief? . thunk) ...) ...) of the forms that are being run, the last first:
+;; what they know, and what they define for others
 (define running '())
 (define strangers '())                  ; standard names that are something else in this form
 (define relied-on '())                  ; standard names that a checked form uses as such
@@ -112,7 +116,7 @@
                (eq? b (assq x (scope-names (outcome-scope o)))))))
       (if fine?
           ;; the names are known before the last expression is run, and it may not come to its end
-          (begin (set! running (cons (cons (outcome-before o) defined) running))
+          (begin (set! running (cons (cons (outcome-before o) (cons forms defined)) running))
             (relied-on-tests! o)
             (set! relied-on (append (filter as-ever? (map car names)) relied-on))))
       fine?)))
@@ -161,13 +165,13 @@
   (let* ((x (car n)) (now (if (second n) '() (values-now (cddr n)))) (new (lookup x sc)))
     (define (type-in b) (and (eq? (car b) 'procedure) (not (text-type? (second b))) (second b)))
     (define (same-variable? k)
-      (and (eq? x (second k)) (list-ref k 5)
+      (and (eq? x (second k)) (list-ref k 5) (pair? now)
            (let ((v (values-now (list-ref k 5)))) (and (pair? v) (eqv? (car v) (car now))))))
     (define (type? b) (and (eq? (car b) 'type) (not (tagged? (third b) 'rec))))    ; code has none
     (define (instead-of! old)
       (if (not (or (type? old) (equal? new old)))
           (keep-old-entry (list 'define x) old (type-in new))))
-    (or (not x) (and new (null? now))
+    (or (not x)
         (catch (lambda ()
                  (if (not new) (wrong (list 'export x) "this is not defined here"))
                  (if (memq x relied-on) (wrong (list 'define x) was-something-else))
