@@ -147,13 +147,13 @@ The free lists are **drained** by `alloc_pair` (:307), `alloc_vector` (:357),
 sweep phase slots directly into this: reclaimed indices go onto the free lists
 and the allocation path needs zero changes.
 
-`SharedHeap`, a handle of its own type over `Rc<HeapCell>`, the cell a
-`RefCell<Heap>` until stage 5e (`heap/mod.rs`; an alias of
-`Rc<RefCell<Heap>>` until 5a.0.6, #1053). One heap instance is shared by
+`SharedHeap`, a handle of its own type over `Rc<HeapCell>`
+(`heap/mod.rs`; an alias of `Rc<RefCell<Heap>>` until 5a.0.6, #1053), whose
+cell was a `RefCell<Heap>` until 5e.2 (#1057; `heap/cell.rs`, §4.1). One heap instance is shared by
 the parser, macro expander, environments, and both backends. Primitives take
 short-lived `borrow()` guards constantly, for a read, a store and an
 allocation alike since 5e.2 (#1057) — any GC entry point must hold no
-outstanding borrow, since a collection takes `borrow_mut()`.
+outstanding borrow, since a collection takes the heap whole and panics on one.
 
 ### 3.2 Value encoding
 
@@ -978,12 +978,29 @@ Notes:
   the shared heap would write under its reader: the deprecated
   `Cx::vector_slice`, `Cx::get_string_chars` and `Cx::get_values`, which
   did, went with the last of the exclusive stores. A context's methods, a
-  namespace's step and the machines borrow the heap shared too, and
-  `borrow_mut()` is left to a collection, the drain, a finished form's code
-  (`release_vm_code`) and the calls that set the heap up. The heap is still
-  behind its `RefCell`, which goes next.
-- Borrow discipline: `collect` needs `&mut Heap`, so the caller must hold the
-  single `borrow_mut()` for the whole collection — which is exactly why safe
+  namespace's step and the machines take it shared too, and so do the
+  drain, a finished form's code (`release_vm_code`) and the calls that set
+  the heap up.
+- **The heap's cell** (`heap/cell.rs`; 5e.2, #1057) is no `RefCell`. It
+  answers three kinds of access:
+  - a **borrow** (`HeapCell::borrow`), counted in every build. A collection
+    that meets one panics, and so does a borrow inside a collection. There is
+    no `borrow_mut()`: nothing outside core could use one;
+  - a **reach** (`HeapCell::reach`), a plain `&Heap` nothing counts. It is
+    `unsafe`: its holder vouches that nothing collects, or tears the heap
+    down, while it lives. A context reaches the heap for its whole extent
+    (§7), and the VM reads a code descriptor's parts through one between two
+    safe points;
+  - **the heap whole** (`HeapCell::exclusive`, core's own), `&mut Heap`, at
+    three places: the driver's collection at a safe point and its collection
+    at a call, through `GcDriver::heap_whole`, and a heap's teardown. The
+    teardown declines, and leaves the heap to its last handle, where a scope
+    is open or the driver is out, as it does where a borrow is held. A run a
+    host's `catch_unwind` cut short leaves the VM's state with the driver, so
+    the VM's `Drop` gives it back first. A check build asserts at each that
+    no context is alive.
+- Borrow discipline: `collect` needs `&mut Heap`, so the driver holds the
+  heap whole for the whole collection — which is exactly why safe
   points must be borrow-free (§7). But the environment walk
   (`walks::visit_env_chain`, through the environments' traces) and
   object-variant tracing read interiors: environments' binding maps, which are `RefCell`s. Those
@@ -2849,7 +2866,7 @@ answer only changes when something allocates.** #8 therefore moved the
 decision to where allocation happens — `Heap::note_alloc` raises a pending
 flag when its count crosses the mode-derived threshold (§6), and every
 mode's safe point collapsed to a single flag test. The flag lives outside the
-heap's `RefCell` (an `Rc<Cell<bool>>`; dispatch loops hoist a handle at
+heap's cell (an `Rc<Cell<bool>>`; dispatch loops hoist a handle at
 entry), so the fast path has no borrow either.
 
 Re-measured after the redesign (same rig and methodology; `fib 33` for
@@ -3643,8 +3660,11 @@ beside today's `SharedHeap` surface until they do.
     the argument words it hands over are live. A primitive that takes the
     context cannot call back, so it reaches no safe point, and a check
     build's assertion that no context lives at a collection backs the claim.
+    An embedder's call through the tree-walker's detached `ApplyContext` is
+    inside no step, so it opens a `NoGcScope` first.
 
-  It borrows the heap for each call, and its methods take `&Cx`, a read, a
+  It reaches the heap by a plain reference, which nothing counts (§4.1), and
+  its methods take `&Cx`, a read, a
   store and an allocation alike (5e.2, #1057), so what a read borrows, a
   symbol's name or a vector's view, can be held across an allocation. A
   primitive is still handed `&mut Cx`, and calls back into the program with
@@ -3731,8 +3751,8 @@ beside today's `SharedHeap` surface until they do.
     `vector_slice_mut`, `get_string_chars_mut` and `get_bytevector_mut`
     are gone (#708).
 - **Checked.** Debug and `gc-check` builds count the live contexts on the
-  carrier (`Mutator::live_cx`), and `GcController::collect` asserts that none
-  is live.
+  carrier (`Mutator::live_cx`), and taking the heap whole
+  (`HeapCell::exclusive`) asserts that none is live.
 
 **Collections at a call (#639).** A collection at a call is the second way
 in. A primitive that needs a collection at its own call — `(gc)`, and an
@@ -4598,8 +4618,8 @@ environment payload is queued, and every port object's entry but a file port's
 leaves the `PortTable`; then, with the borrow released, the drain finalizes
 every `FinalRegistry` entry, live or queued, so each file port whose last
 `Rc` its entry held flushes and closes with no heap borrow open (§4.6, #785,
-F5). A heap someone still holds a borrow of is left as it is. Under the
-borrow, teardown first puts the interpreter's standard ports back as its
+F5). A heap someone still holds a borrow of, or a `NoGcScope` over, is left
+as it is. Under the borrow, teardown first puts the interpreter's standard ports back as its
 current ports (`Instance::reset_current_ports`, #618), so a file port left
 current drops and is written out with the rest. The
 interned symbols and core forms go with their slots. Values do not outlive

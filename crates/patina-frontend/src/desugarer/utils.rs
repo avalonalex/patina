@@ -129,7 +129,7 @@ pub fn strip_identifiers_tagged<'gc>(
 /// per-expansion definitions collapse onto a single binding.
 pub fn symbol_or_identifier<'gc>(tv: Value<'gc>, cx: &Cx<'gc>) -> Option<(Symbol, ScopeSet)> {
     if let Some(s) = cx.get_symbol_name(tv) {
-        return Some((Rc::from(&*s), ScopeSet::new()));
+        return Some((Rc::from(s), ScopeSet::new()));
     }
     cx.get_identifier_data_any(tv)
 }
@@ -234,7 +234,7 @@ mod tests {
             assert_eq!(cx.car(stripped), Value::fixnum(1));
             let changed = cx.cdr(stripped);
             let head = cx.car(changed);
-            assert_eq!(cx.get_symbol_name(head).as_deref(), Some("x"));
+            assert_eq!(cx.get_symbol_name(head), Some("x"));
             assert_eq!(cx.cdr(changed), unchanged_tail);
             let original_rest = cx.cdr(original);
             assert_eq!(cx.car(original_rest), identifier);
@@ -248,7 +248,7 @@ mod tests {
             let original = cx.alloc_pair(Value::fixnum(1), identifier);
             let stripped = strip_identifiers_tagged(original, cx, &mut HashMap::new());
             let tail = cx.cdr(stripped);
-            assert_eq!(cx.get_symbol_name(tail).as_deref(), Some("tail"));
+            assert_eq!(cx.get_symbol_name(tail), Some("tail"));
             assert_eq!(cx.cdr(original), identifier);
         });
     }
@@ -267,7 +267,7 @@ mod tests {
             assert_ne!(vector, cx.car(original));
             let copied = cx.vector_ref(vector, 0);
             let head = cx.car(copied);
-            assert_eq!(cx.get_symbol_name(head).as_deref(), Some("nested"));
+            assert_eq!(cx.get_symbol_name(head), Some("nested"));
             assert_eq!(cx.cdr(copied), cycle);
             assert_eq!(cx.vector_ref(vector, 1), cycle);
             assert_eq!(cx.cdr(stripped), cycle);

@@ -18,7 +18,7 @@ fn build_simple_math(
     env: Rc<Environment>,
     heap: &patina_core::SharedHeap,
 ) -> Vec<String> {
-    let h = heap.borrow_mut();
+    let h = heap.borrow();
 
     let pi_tv = h.alloc_real(std::f64::consts::PI);
     let e_tv = h.alloc_real(std::f64::consts::E);

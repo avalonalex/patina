@@ -35,7 +35,7 @@ struct Sentinel {
 impl Sentinels {
     /// Start a test's sentinels on `heap`, with the decoy the collection
     /// must reclaim.
-    pub fn new(heap: &mut Heap) -> Self {
+    pub fn new(heap: &Heap) -> Self {
         let decoy = heap.alloc_pair(TaggedValue::fixnum(-1), TaggedValue::NULL);
         Sentinels {
             made: Vec::new(),
@@ -57,26 +57,26 @@ impl Sentinels {
     }
 
     /// A fresh pair for `field`, whose car is its number.
-    pub fn pair(&mut self, heap: &mut Heap, field: impl Into<String>) -> TaggedValue {
+    pub fn pair(&mut self, heap: &Heap, field: impl Into<String>) -> TaggedValue {
         let value = heap.alloc_pair(TaggedValue::fixnum(self.next()), TaggedValue::NULL);
         self.keep(field, value)
     }
 
     /// A fresh one-element vector for `field`, holding its number.
-    pub fn vector(&mut self, heap: &mut Heap, field: impl Into<String>) -> TaggedValue {
+    pub fn vector(&mut self, heap: &Heap, field: impl Into<String>) -> TaggedValue {
         let value = heap.alloc_vector(vec![TaggedValue::fixnum(self.next())]);
         self.keep(field, value)
     }
 
     /// A fresh string for `field`, spelling its number.
-    pub fn string(&mut self, heap: &mut Heap, field: impl Into<String>) -> TaggedValue {
+    pub fn string(&mut self, heap: &Heap, field: impl Into<String>) -> TaggedValue {
         let value = heap.alloc_string(format!("sentinel {}", self.next()));
         self.keep(field, value)
     }
 
     /// A fresh object under tag `111` for `field`: two values, its number
     /// the first.
-    pub fn object(&mut self, heap: &mut Heap, field: impl Into<String>) -> TaggedValue {
+    pub fn object(&mut self, heap: &Heap, field: impl Into<String>) -> TaggedValue {
         let value = heap.alloc_values(vec![TaggedValue::fixnum(self.next()), TaggedValue::NULL]);
         self.keep(field, value)
     }
@@ -85,7 +85,7 @@ impl Sentinels {
     /// with the fields `fields`.
     pub fn record_type(
         &mut self,
-        heap: &mut Heap,
+        heap: &Heap,
         field: impl Into<String>,
         fields: &[&str],
     ) -> TaggedValue {

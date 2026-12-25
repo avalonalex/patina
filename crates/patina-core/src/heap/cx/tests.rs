@@ -69,10 +69,7 @@ fn every_slot_kind_stores_through_the_funnel() {
         let record_type = cx.alloc_record_type("point", &["x", "y"]);
         let y = cx.intern_symbol("y");
         assert_eq!(cx.record_type_field_index(record_type, y), Some(1));
-        assert_eq!(
-            cx.record_type_spelling(record_type).as_deref(),
-            Some("point")
-        );
+        assert_eq!(cx.record_type_spelling(record_type), Some("point"));
         let record = cx.alloc_record(record_type, &[Value::fixnum(0), Value::fixnum(0)]);
         assert_eq!(cx.record_type_of(record), Some(record_type));
         cx.store(RecordField(record, 1), Value::fixnum(4));
@@ -217,7 +214,6 @@ fn a_strings_view_reads_what_it_was_made_with() {
             assert!(chars.iter().eq(made.iter().copied()));
             assert_eq!(chars.get(1), made.get(1).copied());
             let text = chars.to_utf8();
-            drop(chars);
             let again = [cx.alloc_str(&text), cx.alloc_string(text)];
             for other in again.into_iter().chain([cx.alloc_string_chars(made)]) {
                 assert!(cx.string_chars(other).view() == cx.string_chars(string).view());
@@ -291,7 +287,7 @@ fn reads_that_handed_out_heap_references_answer_owned_or_borrowed() {
             Some(num_bigint::BigInt::from(1u64 << 62) * 4)
         );
         let sym = cx.intern_symbol("hello");
-        assert_eq!(cx.get_symbol_name(sym).as_deref(), Some("hello"));
+        assert_eq!(cx.get_symbol_name(sym), Some("hello"));
         let values = cx.alloc_values(vec![Value::fixnum(1), Value::TRUE]);
         assert_eq!(
             cx.values_elements(values).map(|vs| vs.to_vec()),
@@ -338,7 +334,7 @@ fn syntax_identifiers_map_through_the_context() {
             cx.map_syntax_identifiers(list, |cx, _id, name, _scopes| Some(cx.intern_symbol(&name)));
         assert_ne!(mapped, list, "a list holding an identifier is copied");
         let first = cx.car(mapped);
-        assert_eq!(cx.get_symbol_name(first).as_deref(), Some("x"));
+        assert_eq!(cx.get_symbol_name(first), Some("x"));
         assert_eq!(cx.car(list), x, "the original is unchanged");
     });
 }
@@ -573,7 +569,7 @@ fn a_relinked_identifiers_spelling_stays_uninterned() {
             "secret.7-3"
         );
         assert_eq!(
-            &*cx.get_symbol_or_identifier_name(copy).unwrap(),
+            cx.get_symbol_or_identifier_name(copy).unwrap(),
             "secret.7-3"
         );
         assert_eq!(cx.format_brief(first), "secret.7-3");
@@ -619,7 +615,7 @@ fn a_borrow_of_the_context_stands_beside_a_store_and_an_allocation() {
         assert_eq!(elements.to_vec(), [made, Value::TRUE, Value::TRUE]);
         assert_eq!(chars.to_utf8(), "λλλ");
         assert_eq!(values.to_vec(), [vector, string]);
-        assert_eq!(&*name, "lent");
+        assert_eq!(name, "lent");
         let defined = cx.lookup(&namespace, "lent");
         assert_eq!(defined, Some(made));
     });

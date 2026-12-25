@@ -65,7 +65,7 @@ pub fn matches_literal<'gc>(
     let Some(input_name) = cx.get_symbol_or_identifier_name(input) else {
         return Ok(false);
     };
-    let (lit_name, input_name) = (&*lit_name, &*input_name);
+    let (lit_name, input_name) = (lit_name, input_name);
     // The expansion flipped its own scope onto the input, so an input
     // identifier carrying nothing else was written at the use site. The scope
     // can stay in the set it is resolved with: it was minted after every
@@ -342,7 +342,7 @@ mod relinked_tests {
     fn world() -> World {
         let heap = patina_core::new_shared_heap();
         let library = Rc::new(Environment::with_heap(&heap));
-        let object = |n: u8| heap.borrow_mut().alloc_bytevector(vec![n]);
+        let object = |n: u8| heap.borrow().alloc_bytevector(vec![n]);
         let shared = object(1);
         library.define(&heap, "lit", shared);
         library.define(&heap, "twin", shared);

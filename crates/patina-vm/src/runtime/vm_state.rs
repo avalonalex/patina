@@ -474,6 +474,14 @@ impl LoadedUnit {
 }
 
 impl VmState {
+    /// Give the driver back to the carrier, for the backend's teardown: a
+    /// panic a host caught unwound the run past the point that puts it back
+    /// (`run_loop_until_outcome`), and a teardown declines while the driver
+    /// is out (#1057). The machine runs nothing afterwards.
+    pub(crate) fn give_back_driver(&mut self) {
+        self.driver = None;
+    }
+
     /// [`Self::reentry_kept`] for a continuation captured inside a boundary
     /// that has returned: past the count of any boundary still there.
     pub(super) const RETURNED_BOUNDARY: usize = usize::MAX;
@@ -1348,7 +1356,7 @@ impl VmState {
             if slot.id != id {
                 continue;
             }
-            let taken = (self.heap.borrow_mut()).release_vm_code(slot.desc, slot.body as *const ());
+            let taken = (self.heap.borrow()).release_vm_code(slot.desc, slot.body as *const ());
             debug_assert!(
                 taken.is_some(),
                 "{id:?}'s descriptor gave up its body before the release, unabsorbed"
@@ -1489,7 +1497,9 @@ impl VmState {
             .nth(frame_from_top)
             .expect("the reading frame is on the stack");
         // Asked for, not taken: a panic of its own would hide this one.
-        let id = (self.heap.try_borrow().ok())
+        let id = self
+            .heap
+            .try_borrow()
             .and_then(|heap| CodeRef::of(&heap, frame.desc).map(|code| code.id));
         panic!(
             "read of a retired register {how}: r{reg} at pc {} of #{} \
@@ -4695,7 +4705,7 @@ mod tests {
         let mut state = VmState::on_a_fresh_heap();
         let literals = patina_core::LiteralPool::new(&state.heap.borrow());
         // Fresh, so that nothing but the pool and then the code reaches it.
-        let pair = (state.heap.borrow_mut()).alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL);
+        let pair = (state.heap.borrow()).alloc_pair(TaggedValue::fixnum(7), TaggedValue::NULL);
         // SAFETY: allocated just now, and nothing has collected since.
         let quoted = unsafe { literals.add_word(pair) };
         let expr = CoreExpr::new(CoreExprKind::Quote(quoted));
@@ -4710,7 +4720,7 @@ mod tests {
         drop(expr);
 
         // The window: compiled, not yet loaded.
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
 
         let globals = Rc::clone(state.global_env());
         let unit = state.load_unit(top, nested, &globals, literals);
@@ -4794,7 +4804,7 @@ mod tests {
         )
         .expect("compiles");
         drop(expr);
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
 
         let unit = state.load_unit(top, nested, &globals, literals);
         #[expect(
@@ -4944,7 +4954,7 @@ mod tests {
         // Nothing holds the second unit's code, as after a form whose
         // closure a collection has freed: the hook lets it go after the
         // collection that finds its descriptor dead.
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
         state.absorb_dead_code();
         assert_eq!(
             counts(&state),
@@ -5013,7 +5023,7 @@ mod tests {
         assert!(state.heap.borrow().is_released_vm_code(desc));
 
         // The collection that frees the descriptor.
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
         assert_eq!(
             state.heap.borrow().vm_code_store_counts(),
             (0, 0),
@@ -5041,7 +5051,7 @@ mod tests {
         state.execution.set_running(desc);
         state.release_unit_if_unescaped(id);
         let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+            collect_for_tests(&state.heap, &[&state]);
         }));
         let message = collected.err().map(|panic| {
             (panic.downcast_ref::<String>().cloned())
@@ -5090,7 +5100,7 @@ mod tests {
         let nested = state.code_units[&top].members[1];
         let nested_desc = state.code_desc(nested).unwrap();
         let table = Rc::downgrade(&state.code_links(top));
-        let closure = (state.heap.borrow_mut()).alloc_vm_closure(nested_desc, &[]);
+        let closure = (state.heap.borrow()).alloc_vm_closure(nested_desc, &[]);
         // What `MakeClosure` does beside the allocation.
         state.code_object(nested).unwrap().escaped.set();
         state.scratch_args.push(closure);
@@ -5098,7 +5108,7 @@ mod tests {
         assert!(state.code_object(top).is_ok(), "an escaped unit is kept");
 
         // Nothing roots the top code's descriptor.
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
         assert_eq!(
             state.heap.borrow().vm_code_store_counts(),
             (1, 1),
@@ -5113,7 +5123,7 @@ mod tests {
 
         // The closure dies, and with it the nested code's descriptor.
         state.scratch_args.clear();
-        collect_for_tests(&mut state.heap.borrow_mut(), &[&state]);
+        collect_for_tests(&state.heap, &[&state]);
         state.absorb_dead_code();
         assert!(state.code_object(nested).is_err());
         assert!(!state.code_units.contains_key(&top), "the unit let go");

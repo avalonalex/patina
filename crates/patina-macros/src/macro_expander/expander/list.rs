@@ -130,7 +130,7 @@ impl<'gc> Expander<'gc> {
                 Template::Symbol(id) => id.name().as_ref() == "quote",
                 Template::Literal(id) => {
                     let literal = self.literal(cx, *id);
-                    cx.get_symbol_name(literal).as_deref() == Some("quote")
+                    cx.get_symbol_name(literal) == Some("quote")
                 }
                 _ => false,
             }

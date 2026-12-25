@@ -68,6 +68,7 @@ TOOLCHAIN="nightly-2026-12-01"
 SUBSET=(
     value::tests:: # also tagged_value::tests::
     heap::mutator::tests::
+    heap::cell:: # the heap's cell: its borrows, reaches and the heap whole (5e.2)
     heap::cx::tests::
     heap::interrupt::tests::
     heap::handles::tests::
@@ -149,11 +150,11 @@ if [[ $custom -eq 0 ]]; then
     fi
     case "$(uname -s)" in
         Darwin)
-            CORE_PASSED=320 CORE_IGNORED=2
+            CORE_PASSED=324 CORE_IGNORED=2
             GC_PASSED=417 GC_IGNORED=28
             ;;
         Linux)
-            CORE_PASSED=320 CORE_IGNORED=2
+            CORE_PASSED=324 CORE_IGNORED=2
             GC_PASSED=417 GC_IGNORED=29
             ;;
         *)

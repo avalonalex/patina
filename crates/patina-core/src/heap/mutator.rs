@@ -294,6 +294,18 @@ impl Carrier {
         self.embedder().set_driver_out(false);
     }
 
+    /// Whether the carrier's driver is out.
+    #[inline]
+    pub(crate) fn driver_out(&self) -> bool {
+        self.embedder().driver_out()
+    }
+
+    /// The contexts alive over the heap, which only a check build counts.
+    #[cfg(any(debug_assertions, feature = "gc-check"))]
+    pub(crate) fn live_cx(&self) -> u32 {
+        self.embedder().live_cx()
+    }
+
     /// A `Cx` was made, in a check build ([`GC_CHECK`](crate::GC_CHECK),
     /// the one the collection's assertion reads).
     #[inline]

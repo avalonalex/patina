@@ -6,7 +6,7 @@
 //! - **A file port** (`FinalKind::Port`): its drop flushes and closes a
 //!   file, and a `FileSystem` other than the operating system's may supply
 //!   the writer that does it. So a dead file port is not dropped inside the
-//!   collection, under the heap's mutable borrow, but registered when its
+//!   collection, which has the heap whole, but registered when its
 //!   object is made (`Heap::alloc_port`), queued by the collection that
 //!   finds the object dead, and dropped by the drain, once the collection
 //!   has returned.
@@ -39,16 +39,16 @@
 //!   settlement of the frame account (`ByteAccount`) reclaims them.
 //! - **The drain** ([`finalize_after_collection`]) runs in both collection
 //!   entries, `GcController::safe_point` and `collect_at_call`, once the
-//!   collection has returned and the heap's borrow with it: before Scheme
+//!   collection has returned and given the heap back: before Scheme
 //!   resumes, and before a call retried after `Step::Collect` opens again.
 //!   It takes the queued entries out in id order, their ports and their
 //!   payloads out of their tables, and drops them with no heap borrow and
 //!   no table access open, under F4's checks ([`finalizing`]). The
 //!   machine's run is still on the stack, so a writer must not call back
 //!   into the interpreter.
-//! - **Teardown** ([`teardown`]) queues every entry and every payload under
-//!   the heap's borrow, so that no registered index names a slot it frees,
-//!   and drains them once the borrow is released (F5).
+//! - **Teardown** ([`teardown`]) queues every entry and every payload with
+//!   the heap taken whole, so that no registered index names a slot it frees,
+//!   and drains them once it is given back (F5).
 //!
 //! None of this table, the `PortTable` and the `HostPayloadTable` is
 //! accessed inside an access to another (#687). The registry is on the
@@ -336,7 +336,7 @@ fn not_queued(id: PortId) -> ! {
 pub(crate) fn finalize_after_collection(heap: &SharedHeap) {
     let started = Instant::now();
     run_finalizers(heap);
-    heap.borrow_mut().note_finalized(started.elapsed());
+    heap.borrow().note_finalized(started.elapsed());
 }
 
 /// Free every slot of `heap` and finalize every entry, as its owner does
@@ -344,10 +344,25 @@ pub(crate) fn finalize_after_collection(heap: &SharedHeap) {
 /// under the borrow, which teardown's sweep needs, and finalized once the
 /// borrow is released, so that a file port's writer flushes with no heap
 /// borrow open. A heap someone still holds a borrow of is left as it is,
-/// leaking rather than freeing what the borrow may read. A second teardown
-/// frees and finalizes nothing.
+/// leaking rather than freeing what the borrow may read, and so is one a
+/// context may be alive over: while a [`NoGcScope`](crate::NoGcScope) is
+/// open or the driver is out. A second teardown frees and finalizes nothing.
 pub fn teardown(heap: &SharedHeap) {
-    let Ok(mut torn) = heap.try_borrow_mut() else {
+    let context_free = {
+        let Some(heap) = heap.try_borrow() else {
+            return;
+        };
+        heap.mutator().no_gc_depth() == 0 && !heap.mutator().driver_out()
+    };
+    if !context_free {
+        return;
+    }
+    // SAFETY: a reference that nothing counts is a context's or a machine's.
+    // No context is alive: each is made by the driver, which is in, or
+    // beneath a `NoGcScope`, and none is open, or by a machine for a call
+    // that does not tear the heap down (`cx::enter_call`'s contract), as a
+    // machine does not between its own safe points.
+    let Some(mut torn) = (unsafe { heap.try_exclusive() }) else {
         return;
     };
     torn.teardown();
@@ -689,6 +704,38 @@ mod tests {
         teardown(&shared);
         assert_eq!(held.handles.finals().counts(), (1, 0));
         assert_eq!(text(&fs, "/out"), None);
+    }
+
+    /// A heap a context may be alive over is not torn down: a context
+    /// counts no borrow, so while a scope is open, or the driver is out, the
+    /// heap is left alone (5e.2, #1057). Its file is written out when the
+    /// heap goes, with the last handle.
+    #[test]
+    fn teardown_leaves_a_heap_a_context_may_be_over_alone() {
+        let fs = crate::vfs::MemoryFs::new();
+        let shared: SharedHeap = crate::new_shared_heap();
+        let port = Port::open_output_file("/out", &fs).unwrap();
+        port.write_string("out").unwrap();
+        shared.borrow().alloc_port(port);
+
+        crate::NoGcScope::with_cx(&shared, |cx| {
+            let pair = cx.alloc_pair(crate::Value::fixnum(1), crate::Value::NULL);
+            teardown(&shared);
+            assert_eq!(cx.car(pair), crate::Value::fixnum(1));
+        });
+        assert_eq!(shared.borrow().handles.finals().counts(), (1, 0));
+
+        let driver = crate::GcDriver::acquire(&shared).expect("the driver is in");
+        teardown(&shared);
+        assert_eq!(shared.borrow().handles.finals().counts(), (1, 0));
+        drop(driver);
+
+        let scope = crate::NoGcScope::enter(&shared);
+        teardown(&shared);
+        assert_eq!(text(&fs, "/out"), None);
+        drop(shared);
+        drop(scope);
+        assert_eq!(text(&fs, "/out").as_deref(), Some("out"));
     }
 
     /// A check build refuses a sweep that frees a port object whose entry is

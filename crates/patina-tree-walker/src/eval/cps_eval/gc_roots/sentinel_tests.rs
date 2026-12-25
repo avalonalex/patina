@@ -54,7 +54,7 @@ struct Stacks {
     exception_handlers: Vec<ExceptionHandler>,
 }
 
-fn stacks(heap: &mut Heap, s: &mut Sentinels, step: &'static str) -> Stacks {
+fn stacks(heap: &Heap, s: &mut Sentinels, step: &'static str) -> Stacks {
     let label = |field: &str| format!("{step}.{field}");
     Stacks {
         prompt_stack: vec![PromptFrame {
@@ -88,9 +88,9 @@ fn stacks(heap: &mut Heap, s: &mut Sentinels, step: &'static str) -> Stacks {
 #[test]
 fn every_step_result_field_is_traced() {
     let shared = patina_core::new_shared_heap();
-    let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let h: &mut Heap = &mut heap;
+    let heap = shared.borrow();
+    let mut s = Sentinels::new(&heap);
+    let h: &Heap = &heap;
 
     let entry = s.pair(h, "StepRoots.expr");
     let done = s.vector(h, "StepResult::Done");
@@ -200,9 +200,8 @@ fn every_step_result_field_is_traced() {
         .map(|r| r as &dyn RootProvider<CoreModel>)
         .collect();
 
-    let mut heap = shared.borrow_mut();
-    collect_for_tests(&mut heap, &providers);
-    s.assert_survived(&heap);
+    collect_for_tests(&shared, &providers);
+    s.assert_survived(&shared.borrow());
 }
 
 /// `Evaluator`, every field: its global environment, and the value and
@@ -212,11 +211,11 @@ fn every_step_result_field_is_traced() {
 fn every_evaluator_root_is_traced() {
     let shared = patina_core::new_shared_heap();
     let global_env = Rc::new(Environment::with_heap(&shared));
-    let mut heap = shared.borrow_mut();
-    let mut s = Sentinels::new(&mut heap);
-    let global = s.pair(&mut heap, "Evaluator.global_env");
-    let escaping = s.vector(&mut heap, "Evaluator.pending_escape: the value");
-    let held = s.string(&mut heap, "Evaluator.pending_escape: the continuation");
+    let heap = shared.borrow();
+    let mut s = Sentinels::new(&heap);
+    let global = s.pair(&heap, "Evaluator.global_env");
+    let escaping = s.vector(&heap, "Evaluator.pending_escape: the value");
+    let held = s.string(&heap, "Evaluator.pending_escape: the continuation");
     let mutator = Pin::clone(heap.mutator());
     let instance = Rc::clone(heap.instance());
     drop(heap);
@@ -255,9 +254,7 @@ fn every_evaluator_root_is_traced() {
             resume: None,
         }),
     );
-    let mut heap = shared.borrow_mut();
-    collect_for_tests(&mut heap, &[&evaluator]);
-    s.assert_survived(&heap);
-    drop(heap);
+    collect_for_tests(&shared, &[&evaluator]);
+    s.assert_survived(&shared.borrow());
     assert!(evaluator.take_pending_escape().is_some());
 }

@@ -52,7 +52,7 @@
 //! one without: the handle needs no heap borrow, because such a holder
 //! usually dies when the last `Rc` naming it drops, and that can be in the
 //! drain, where a macro's body drops (#1026), or at classification, which
-//! holds the heap's `RefCell` mutably, where a namespace only dead host
+//! has the heap whole, where a namespace only dead host
 //! payload entries hold gives its charge up (ruling 6 (iv) on #782, #992),
 //! and a namespace's tables grow wherever a definition lands. The sweep
 //! settles L after classification, so what that gave back is out of the L it
@@ -329,7 +329,7 @@ pub(super) struct ByteAccount {
     /// when it was finished included, or when it swept if no backend has
     /// finished it ([`Heap::settle_live_bytes`]). Zero before the first
     /// collection.
-    pub(super) live: usize,
+    pub(super) live: Cell<usize>,
     /// The frame epoch (#991): what a frame's stamp names when it is in the
     /// frame account. Starts at 1 — 0 is never an epoch — and advances at
     /// every sweep, teardown's included, wrapping after `EPOCH_MAX` to 1
@@ -381,7 +381,7 @@ impl ByteAccount {
             }),
             through_last_gc: 0,
             reclaimed: 0,
-            live: 0,
+            live: Cell::new(0),
             frame_epoch: 1,
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             markings: Cell::new(0),
@@ -449,7 +449,7 @@ pub(super) struct SharedCounts {
     /// The live namespaces (`Environment`'s `NamespaceCharge`), counted
     /// when one is made and when its charge is given up, at classification
     /// or at its drop (#992): here for the reason the external bytes are,
-    /// since either can be under the heap's mutable borrow.
+    /// since either can be inside a collection, which has the heap whole.
     pub(super) namespaces: Cell<usize>,
     /// The binding records the live namespaces hold (#834): a running sum,
     /// raised as a namespace makes one and lowered by its records when it
@@ -711,7 +711,7 @@ struct LedgerEntry {
 /// beside the file, so both go together: when the port is closed, or when
 /// its last `Rc` drops. A collection that finds the port's objects dead,
 /// with its every `Rc` held by their queued entries, takes the charge out at
-/// classification, before it settles L, while the heap is borrowed mutably,
+/// classification, before it settles L, while the collection has the heap whole,
 /// so giving it back needs no heap borrow; the drain after the collection
 /// closes the file (#785).
 #[derive(Debug)]
@@ -795,8 +795,8 @@ impl ExternalBytes {
     /// A namespace dropped, holding `records` binding records and `cells`
     /// cells of its own: it leaves [`Heap::namespaces`], and they leave
     /// [`Heap::binding_records`] and [`Heap::cells`]. Borrow-free, since a
-    /// namespace gives its charge up at classification, under the heap's
-    /// mutable borrow, or at its drop, wherever that is (#992).
+    /// namespace gives its charge up at classification, inside a
+    /// collection, or at its drop, wherever that is (#992).
     pub(crate) fn namespace_dropped(&self, records: usize, cells: usize) {
         let counts = &self.0;
         debug_assert!(
@@ -1011,7 +1011,7 @@ impl Heap {
     /// (`Heap::settle_live_bytes`), or when it swept, for a collection no
     /// backend finished. Zero before the first collection.
     pub fn live_bytes(&self) -> usize {
-        self.account.live
+        self.account.live.get()
     }
 
     /// Settle L for the collection whose record is unfinished, once the
@@ -1047,23 +1047,25 @@ impl Heap {
     /// a teardown, which does not and closes the record instead
     /// (`Heap::teardown`). Settled from that record, L would take an earlier
     /// collection's marked bytes for this sweep's.
-    pub(crate) fn settle_live_bytes(&mut self) -> bool {
-        let Some(record) = self.telemetry.unfinished.as_mut() else {
-            return false;
-        };
-        if record.number != self.gc_collections {
-            return false;
-        }
-        let external = self.account.shared.external.get();
-        if external == record.external {
-            return false;
-        }
-        let marked = record.live.saturating_sub(record.external);
-        let live = marked.saturating_add(external);
-        record.live = live;
-        record.external = external;
-        self.account.live = live;
-        true
+    pub(crate) fn settle_live_bytes(&self) -> bool {
+        self.telemetry.with_mut(|telemetry| {
+            let Some(record) = telemetry.unfinished.as_mut() else {
+                return false;
+            };
+            if record.number != self.gc_collections {
+                return false;
+            }
+            let external = self.account.shared.external.get();
+            if external == record.external {
+                return false;
+            }
+            let marked = record.live.saturating_sub(record.external);
+            let live = marked.saturating_add(external);
+            record.live = live;
+            record.external = external;
+            self.account.live.set(live);
+            true
+        })
     }
 
     /// Every byte charged since the heap was made: each allocation's slot and

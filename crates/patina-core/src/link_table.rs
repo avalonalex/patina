@@ -904,13 +904,13 @@ mod tests {
     #[test]
     fn link_table_fields() {
         let heap = new_shared_heap();
-        let mut s = Sentinels::new(&mut heap.borrow_mut());
+        let mut s = Sentinels::new(&heap.borrow_mut());
         let value = s.pair(
-            &mut heap.borrow_mut(),
+            &heap.borrow_mut(),
             "LinkTable.entries[0]: through x's record and its cell",
         );
         let bound = s.vector(
-            &mut heap.borrow_mut(),
+            &heap.borrow_mut(),
             "LinkTable.namespace: y, bound only there",
         );
         let record = {
@@ -1082,9 +1082,9 @@ mod tests {
     #[test]
     fn a_pinned_entry_keeps_its_record_before_the_table_is_linked() {
         let heap = new_shared_heap();
-        let mut s = Sentinels::new(&mut heap.borrow_mut());
+        let mut s = Sentinels::new(&heap.borrow_mut());
         let value = s.pair(
-            &mut heap.borrow_mut(),
+            &heap.borrow_mut(),
             "LinkTable.entries[0], pinned: through f's record and its cell",
         );
         let record = {
@@ -1334,10 +1334,10 @@ mod tests {
     #[test]
     fn a_linked_table_holds_its_namespace() {
         let heap = new_shared_heap();
-        let mut s = Sentinels::new(&mut heap.borrow_mut());
-        let x = s.pair(&mut heap.borrow_mut(), "x: linked by the table");
+        let mut s = Sentinels::new(&heap.borrow_mut());
+        let x = s.pair(&heap.borrow_mut(), "x: linked by the table");
         let y = s.vector(
-            &mut heap.borrow_mut(),
+            &heap.borrow_mut(),
             "y: bound in the namespace the table was linked in, and not linked",
         );
         let linked = table(&["x"]);

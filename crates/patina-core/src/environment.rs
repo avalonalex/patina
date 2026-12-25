@@ -1,7 +1,7 @@
 use crate::Trace;
 use crate::binding_record::{BindingCell, BindingLink, Record};
 use crate::census::Site;
-use crate::heap::{ExternalBytes, Heap, HeapCell, SharedHeap};
+use crate::heap::{ExternalBytes, Heap, HeapCell, HeapRef, SharedHeap};
 use crate::introduced::{Defined, IntroducedGlobals, Recorded};
 use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
 use crate::scope::{ScopeId, ScopeSet};
@@ -837,8 +837,8 @@ fn flagged_record_in_a_slot(name: &str) -> ! {
 /// **Borrow-free**: the charge goes through an [`ExternalBytes`] handle,
 /// which shares the trigger's count with the heap, because a table grows
 /// wherever a definition lands, some under a heap borrow; and the charge is
-/// given back through the same handle, because that happens under the
-/// heap's mutable borrow too: at classification, when queued host payload
+/// given back through the same handle, because that happens inside a
+/// collection too, which has the heap whole: at classification, when queued host payload
 /// entries hold every `Rc` of the namespace (ruling 6 (iv) on #782, #992),
 /// or at its drop, in the drain, at the VM's code release, or wherever a
 /// host's or a frame's last `Rc` goes, whichever comes first
@@ -1152,8 +1152,8 @@ fn fresh_env_id() -> u64 {
 /// shared for both since 5e.2 (#1057). The borrow covers the binding's
 /// record, which is the word in a namespace's slot or scoped entry, and the
 /// cell it names (`binding_record.rs`), with a debug check that `heap` is
-/// this environment's. A caller that holds the heap exclusively across a
-/// namespace access panics, in every build.
+/// this environment's. A namespace access inside a collection, which has
+/// the heap whole, panics in every build.
 ///
 /// A frame's own binding takes no borrow. A frame's import borrows the heap
 /// to read it and to write it, since it reads or writes a cell on the heap:
@@ -1360,8 +1360,8 @@ impl Environment {
     /// A namespace charges the heap's external bytes for its tables, now and
     /// as they grow, and gives them back when it drops (`NamespaceCharge`),
     /// so a collection comes as often as the memory namespaces hold calls
-    /// for. Borrows `heap` for its account, so it must not be borrowed
-    /// mutably here: a test in this crate that holds it passes the account
+    /// for. Borrows `heap` for its account, so a collection must not
+    /// have it whole here: a test in this crate that does passes the account
     /// itself, to `Environment::namespace`.
     ///
     /// Nothing roots the namespace it answers but its caller and, while it
@@ -2067,7 +2067,7 @@ impl Environment {
     /// frame, whose own bindings take no borrow.
     #[inline(always)]
     #[must_use = "the step's borrow must span the access"]
-    fn step<'h>(&self, heap: &'h HeapCell) -> Option<Ref<'h, Heap>> {
+    fn step<'h>(&self, heap: &'h HeapCell) -> Option<HeapRef<'h>> {
         if !self.is_namespace() {
             return None;
         }
@@ -2077,7 +2077,7 @@ impl Environment {
     /// The step's borrow whatever the kind, with the debug identity check:
     /// for a frame's import, which reads or writes its cell.
     #[inline(always)]
-    fn borrow_step<'h>(&self, heap: &'h HeapCell) -> Ref<'h, Heap> {
+    fn borrow_step<'h>(&self, heap: &'h HeapCell) -> HeapRef<'h> {
         let heap = heap.borrow();
         self.check_heap(&heap);
         heap
@@ -2332,7 +2332,7 @@ impl Environment {
             return specifier;
         }
         let specifier = heap
-            .borrow_mut()
+            .borrow()
             .alloc_environment_specifier(Rc::clone(self), true);
         rare.specifier.set(Some(specifier));
         specifier
@@ -3152,7 +3152,7 @@ impl Environment {
     /// This is the primary API - accepts TaggedValue directly.
     ///
     /// The binding it writes, in a namespace, is written at that
-    /// namespace's step, under a mutable borrow of `heap` (#834).
+    /// namespace's step, under a borrow of `heap` (#834).
     pub fn set(&self, heap: &HeapCell, name: &str, value: TaggedValue) -> Result<(), String> {
         // A loop up the chain, not a call per parent: a chain is as long as
         // the code is nested, and recursing on it overflowed the native stack
@@ -3944,7 +3944,7 @@ impl Environment {
         // collects (`docs/GC_DESIGN.md` §6): the
         // cell, held only in a local until its record holds it, cannot be
         // swept between. Allocating with the scoped table borrowed is
-        // sound: the heap is another `RefCell`.
+        // sound: the heap is another cell.
         let fresh = |heap: &Heap| {
             let cell = BindingCell::new_own(heap, value, env_id);
             Record::new(heap, cell).word()
@@ -4272,7 +4272,7 @@ impl Environment {
     /// worth anything.
     ///
     /// The binding it writes, in a namespace, is written at that
-    /// namespace's step, under a mutable borrow of `heap` (#834); the
+    /// namespace's step, under a borrow of `heap` (#834); the
     /// resolution reads scope sets only, and takes none.
     ///
     /// [`get_with_scopes`]: Self::get_with_scopes
@@ -6346,8 +6346,8 @@ mod shared_binding_tests {
         }
 
         let heap = new_shared_heap();
-        let mut s = Sentinels::new(&mut heap.borrow_mut());
-        let value = s.pair(&mut heap.borrow_mut(), "the library's cell's value");
+        let mut s = Sentinels::new(&heap.borrow_mut());
+        let value = s.pair(&heap.borrow_mut(), "the library's cell's value");
         let library = Rc::new(Environment::with_heap(&heap));
         library.define(&heap, "count", value);
         let cell = library.cell_of(&heap, "count").unwrap();
@@ -9446,13 +9446,13 @@ mod gc_edge_tests {
     #[test]
     fn environment_edges() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
-        let plain = s.pair(&mut h, "Environment.bindings");
-        let scoped = s.vector(&mut h, "Environment.scoped_bindings");
-        let imported = s.object(&mut h, "Environment.rare: RareTables.frame_imports");
-        let specifier = s.object(&mut h, "Environment.rare: RareTables.specifier");
-        let inherited = s.pair(&mut h, "Environment.parent");
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
+        let plain = s.pair(&h, "Environment.bindings");
+        let scoped = s.vector(&h, "Environment.scoped_bindings");
+        let imported = s.object(&h, "Environment.rare: RareTables.frame_imports");
+        let specifier = s.object(&h, "Environment.rare: RareTables.specifier");
+        let inherited = s.pair(&h, "Environment.parent");
         drop(h);
 
         let parent = Rc::new(Environment::with_heap(&heap));
@@ -9529,14 +9529,14 @@ mod gc_edge_tests {
     #[test]
     fn read_through_edges() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
         let unbound = s.pair(
-            &mut h,
+            &h,
             "Environment.rare: RareTables.read_through: ReadThrough.unbound",
         );
         let inherited = s.vector(
-            &mut h,
+            &h,
             "Environment.rare: RareTables.read_through: ReadThrough.records, through the parent's record",
         );
         let unbound = BindingCell::free(&h, unbound);
@@ -9592,13 +9592,10 @@ mod gc_edge_tests {
     #[test]
     fn a_namespace_record_keeps_its_cell_and_value() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
-        let slotted = s.pair(&mut h, "Environment.bindings: a slot's record's cell");
-        let scoped = s.vector(
-            &mut h,
-            "Environment.scoped_bindings: an entry's record's cell",
-        );
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
+        let slotted = s.pair(&h, "Environment.bindings: a slot's record's cell");
+        let scoped = s.vector(&h, "Environment.scoped_bindings: an entry's record's cell");
         drop(h);
 
         let ns = Rc::new(Environment::with_heap(&heap));
@@ -9628,9 +9625,9 @@ mod gc_edge_tests {
     #[test]
     fn a_cell_only_an_importer_holds_outlives_its_exporter() {
         let heap = new_shared_heap();
-        let mut h = heap.borrow_mut();
-        let mut s = Sentinels::new(&mut h);
-        let exported = s.string(&mut h, "an imported cell, its exporter dropped");
+        let h = heap.borrow_mut();
+        let mut s = Sentinels::new(&h);
+        let exported = s.string(&h, "an imported cell, its exporter dropped");
         drop(h);
 
         let importer = Rc::new(Environment::with_heap(&heap));
@@ -9736,7 +9733,7 @@ mod heap_step_tests {
     fn ignore<T>(_: T) {}
 
     /// The tree-walker's per-call binds take no borrow of the heap: with it
-    /// borrowed mutably elsewhere, each still binds, and reads back as
+    /// taken whole elsewhere, each still binds, and reads back as
     /// `define`'s binding would (#834).
     #[test]
     fn a_frames_binds_take_no_borrow() {
@@ -9788,7 +9785,7 @@ mod heap_step_tests {
         let local = frame.local_slot("local").unwrap();
         let host_own = host.local_slot("host-own").unwrap();
 
-        // A read of a namespace's binding, under the heap borrowed mutably.
+        // A read of a namespace's binding, with the heap taken whole.
         {
             let held = heap.borrow_mut();
             let reads: [Case<'_>; 13] = [
@@ -9912,7 +9909,7 @@ mod heap_step_tests {
         assert_eq!(host.get(&heap, "host-own"), Some(n(9)));
         assert_eq!(host.local_slot("host-fresh"), None);
 
-        // A frame's own binding, under the heap borrowed mutably: no borrow.
+        // A frame's own binding, with the heap taken whole: no borrow.
         // Nor does installing a frame's import, which allocates nothing
         // (#834, ruling D5/D6).
         let held = heap.borrow_mut();
@@ -9932,7 +9929,7 @@ mod heap_step_tests {
     }
 
     /// The step's borrow is checked against the environment's heap: a
-    /// namespace read with another heap's `RefCell` is refused in a debug
+    /// namespace read through another heap's cell is refused in a debug
     /// build.
     #[test]
     #[cfg(debug_assertions)]

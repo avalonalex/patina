@@ -505,11 +505,7 @@ fn expect_error(which: Which, code: &str, mode: Mode) {
 /// could otherwise collect what it posts before anything after the call
 /// could look.
 fn without_safe_points<B: Backend>(interp: Interpreter<B>) -> Interpreter<B> {
-    interp
-        .backend()
-        .heap()
-        .borrow_mut()
-        .set_skip_safe_points(true);
+    interp.backend().heap().borrow().set_skip_safe_points(true);
     interp
 }
 

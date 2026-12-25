@@ -474,7 +474,7 @@ impl LibraryLoaderRegistry {
         libraries: &Rc<RefCell<crate::LibraryRegistry>>,
         loaders: &Rc<RefCell<Self>>,
     ) {
-        heap.borrow_mut()
+        heap.borrow()
             .set_library_availability(Rc::new(RegistryLibraryAvailability {
                 libraries: Rc::downgrade(libraries),
                 loaders: Rc::downgrade(loaders),

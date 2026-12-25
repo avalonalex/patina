@@ -68,7 +68,7 @@ fn collection_inside_higher_order_primitive_on_the_detached_context() {
     let list = interp
         .backend()
         .heap()
-        .borrow_mut()
+        .borrow()
         .list_from_iter((1..=4).map(TaggedValue::fixnum).collect::<Vec<_>>());
     let found = interp
         .evaluator()

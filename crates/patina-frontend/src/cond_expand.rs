@@ -81,7 +81,7 @@ where
 {
     // Simple feature identifier (symbol)
     if let Some(name) = cx.get_symbol_name(req) {
-        return Ok(features.has_feature(&name));
+        return Ok(features.has_feature(name));
     }
 
     // Check for identifier (from macro expansion)

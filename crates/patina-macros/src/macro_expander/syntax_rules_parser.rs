@@ -120,7 +120,7 @@ pub fn parse_syntax_rules<'gc>(
 /// Check if a value is the `syntax-rules` keyword
 fn is_syntax_rules_keyword<'gc>(tv: Value<'gc>, cx: &Cx<'gc>) -> bool {
     cx.get_symbol_or_identifier_name(tv)
-        .is_some_and(|n| &*n == "syntax-rules")
+        .is_some_and(|n| n == "syntax-rules")
 }
 
 /// Parse the literals list: `(lit1 lit2 ...)`

@@ -677,7 +677,7 @@ mod tests {
                 let mut parser = Parser::new_case_insensitive(name).unwrap();
                 let value = parser.parse(cx).unwrap();
                 assert_eq!(
-                    cx.get_symbol_name(value).as_deref(),
+                    cx.get_symbol_name(value),
                     Some(name.to_lowercase().as_str()),
                     "{name}"
                 );
@@ -1188,7 +1188,7 @@ mod tests {
             // #; abc def -> def
             let mut parser = Parser::new("#; abc def").unwrap();
             let result = parser.parse(cx).unwrap();
-            assert_eq!(cx.get_symbol_name(result).as_deref(), Some("def"));
+            assert_eq!(cx.get_symbol_name(result), Some("def"));
         });
     }
 
@@ -1202,7 +1202,7 @@ mod tests {
             // Should be a list with two elements: abs and -16
             assert!(result.is_pair());
             let car = cx.car(result);
-            assert_eq!(cx.get_symbol_name(car).as_deref(), Some("abs"));
+            assert_eq!(cx.get_symbol_name(car), Some("abs"));
         });
     }
 
@@ -1216,11 +1216,11 @@ mod tests {
 
             // Should be a list (a d)
             assert!(result.is_pair());
-            assert_eq!(cx.get_symbol_name(cx.car(result)).as_deref(), Some("a"));
+            assert_eq!(cx.get_symbol_name(cx.car(result)), Some("a"));
 
             let cdr = cx.cdr(result);
             assert!(cdr.is_pair());
-            assert_eq!(cx.get_symbol_name(cx.car(cdr)).as_deref(), Some("d"));
+            assert_eq!(cx.get_symbol_name(cx.car(cdr)), Some("d"));
             assert!(cx.cdr(cdr).is_null());
         });
     }
@@ -1233,9 +1233,9 @@ mod tests {
             // transitively blocked 19 vendored packages.
             let mut parser = Parser::new("(a b #;c)").unwrap();
             let result = parser.parse(cx).unwrap();
-            assert_eq!(cx.get_symbol_name(cx.car(result)).as_deref(), Some("a"));
+            assert_eq!(cx.get_symbol_name(cx.car(result)), Some("a"));
             let cdr = cx.cdr(result);
-            assert_eq!(cx.get_symbol_name(cx.car(cdr)).as_deref(), Some("b"));
+            assert_eq!(cx.get_symbol_name(cx.car(cdr)), Some("b"));
             assert!(cx.cdr(cdr).is_null());
         });
     }
@@ -1279,11 +1279,11 @@ mod tests {
             let result = parser.parse(cx).unwrap();
 
             assert!(result.is_pair());
-            assert_eq!(cx.get_symbol_name(cx.car(result)).as_deref(), Some("a"));
+            assert_eq!(cx.get_symbol_name(cx.car(result)), Some("a"));
 
             let cdr = cx.cdr(result);
             assert!(cdr.is_pair());
-            assert_eq!(cx.get_symbol_name(cx.car(cdr)).as_deref(), Some("e"));
+            assert_eq!(cx.get_symbol_name(cx.car(cdr)), Some("e"));
             assert!(cx.cdr(cdr).is_null());
         });
     }
@@ -1296,8 +1296,8 @@ mod tests {
             let result = parser.parse(cx).unwrap();
 
             assert!(result.is_pair());
-            assert_eq!(cx.get_symbol_name(cx.car(result)).as_deref(), Some("a"));
-            assert_eq!(cx.get_symbol_name(cx.cdr(result)).as_deref(), Some("c"));
+            assert_eq!(cx.get_symbol_name(cx.car(result)), Some("a"));
+            assert_eq!(cx.get_symbol_name(cx.cdr(result)), Some("c"));
         });
     }
 
@@ -1310,8 +1310,8 @@ mod tests {
             let result = parser.parse(cx).unwrap();
 
             assert!(result.is_pair());
-            assert_eq!(cx.get_symbol_name(cx.car(result)).as_deref(), Some("a"));
-            assert_eq!(cx.get_symbol_name(cx.cdr(result)).as_deref(), Some("b"));
+            assert_eq!(cx.get_symbol_name(cx.car(result)), Some("a"));
+            assert_eq!(cx.get_symbol_name(cx.cdr(result)), Some("b"));
         });
     }
 
@@ -1323,7 +1323,7 @@ mod tests {
             // (the ; comment is just a line comment consumed as whitespace)
             let mut parser = Parser::new("#; ; comment\n def ghi").unwrap();
             let result = parser.parse(cx).unwrap();
-            assert_eq!(cx.get_symbol_name(result).as_deref(), Some("ghi"));
+            assert_eq!(cx.get_symbol_name(result), Some("ghi"));
         });
     }
 
@@ -1344,7 +1344,7 @@ mod tests {
             // #;'foo bar -> bar
             let mut parser = Parser::new("#;'foo bar").unwrap();
             let result = parser.parse(cx).unwrap();
-            assert_eq!(cx.get_symbol_name(result).as_deref(), Some("bar"));
+            assert_eq!(cx.get_symbol_name(result), Some("bar"));
         });
     }
 
@@ -1693,7 +1693,7 @@ mod tests {
 
             // First element should be (a b)
             assert!(first.is_pair());
-            assert_eq!(cx.get_symbol_name(cx.car(first)).as_deref(), Some("a"));
+            assert_eq!(cx.get_symbol_name(cx.car(first)), Some("a"));
 
             // Second element of outer list should also be the same (a b)
             assert!(second_cell.is_pair());
@@ -1771,7 +1771,7 @@ mod tests {
             let pair = cx.vector_ref(vector, 0);
             assert!(pair.is_pair());
             assert_eq!(cx.vector_ref(vector, 1), pair);
-            assert_eq!(cx.get_symbol_name(cx.car(pair)).as_deref(), Some("x"));
+            assert_eq!(cx.get_symbol_name(cx.car(pair)), Some("x"));
             assert_eq!(cx.cdr(pair), vector);
         });
     }
@@ -1787,7 +1787,7 @@ mod tests {
             let mut symbols = Vec::new();
             let mut current = result;
             while current.is_pair() {
-                if let Some(name) = cx.get_symbol_name(cx.car(current)).as_deref() {
+                if let Some(name) = cx.get_symbol_name(cx.car(current)) {
                     symbols.push(name.to_string());
                 }
                 current = cx.cdr(current);
@@ -1890,10 +1890,10 @@ mod tests {
             let value = parser.parse(cx).unwrap();
             let quoted = cx.vector_ref(value, 0);
             assert_eq!(cx.vector_ref(value, 1), quoted);
-            assert_eq!(cx.get_symbol_name(cx.car(quoted)).as_deref(), Some("quote"));
+            assert_eq!(cx.get_symbol_name(cx.car(quoted)), Some("quote"));
             let pair = cx.car(cx.cdr(quoted));
-            assert_eq!(cx.get_symbol_name(cx.car(pair)).as_deref(), Some("a"));
-            assert_eq!(cx.get_symbol_name(cx.cdr(pair)).as_deref(), Some("b"));
+            assert_eq!(cx.get_symbol_name(cx.car(pair)), Some("a"));
+            assert_eq!(cx.get_symbol_name(cx.cdr(pair)), Some("b"));
             assert!(cx.is_bytevector(cx.vector_ref(value, 2)));
         });
     }
@@ -1999,16 +1999,13 @@ mod tests {
                 cx.is_source_identifier(head),
                 "the head is a written identifier"
             );
-            assert_eq!(
-                cx.get_symbol_or_identifier_name(head).as_deref(),
-                Some("quote")
-            );
+            assert_eq!(cx.get_symbol_or_identifier_name(head), Some("quote"));
             let own = cx.source(head).unwrap();
             assert_eq!((own.line, own.column, own.length), (1, 1, Some(1)));
 
             let mut parser = Parser::new("'(1 2 3)").unwrap();
             let datum = parser.parse(cx).unwrap();
-            assert_eq!(cx.get_symbol_name(cx.car(datum)).as_deref(), Some("quote"));
+            assert_eq!(cx.get_symbol_name(cx.car(datum)), Some("quote"));
         });
     }
 
@@ -2113,7 +2110,7 @@ mod occurrence_span_tests {
             let mut datum_reader = Parser::new("(same same)").unwrap();
             let datum = datum_reader.parse(cx).unwrap();
             assert_eq!(cx.car(datum), cx.car(cx.cdr(datum)));
-            assert_eq!(cx.get_symbol_name(cx.car(datum)).as_deref(), Some("same"));
+            assert_eq!(cx.get_symbol_name(cx.car(datum)), Some("same"));
             assert!(cx.source(datum).is_none());
         });
     }

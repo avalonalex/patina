@@ -2179,7 +2179,7 @@ impl Drop for Watched {
         let heap = WATCHED
             .with(|watched| watched.borrow().upgrade())
             .expect("the watched heap is alive while its ports drop");
-        let heap_free = heap.try_borrow_mut().is_ok();
+        let heap_free = !heap.is_borrowed();
         let collections = heap.try_borrow().map_or(0, |heap| heap.gc_collections());
         self.seen.lock().unwrap().push(WatchedDrop {
             name: std::mem::take(&mut self.name),

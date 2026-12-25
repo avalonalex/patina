@@ -344,7 +344,7 @@ mod quasiquote_lowering_tests {
 
     /// The symbol `name`, as a literal of `literals`.
     fn symbol(heap: &SharedHeap, literals: &LiteralPool, name: &str) -> Lit {
-        let symbol = heap.borrow_mut().intern_symbol(name);
+        let symbol = heap.borrow().intern_symbol(name);
         // SAFETY: interned just now, and nothing has collected.
         unsafe { literals.add_word(symbol) }
     }

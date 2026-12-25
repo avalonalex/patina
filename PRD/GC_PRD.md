@@ -1048,8 +1048,9 @@ the machine beneath a `Cx`, so its evaluation runs under `NoGcScope` and its all
   and zeal. JIT entry passes the heap's shared part as a raw pointer (through the record at the `Mutator`'s word 0x50, §14), through
   which each helper takes a shared reference (Stacked Borrows, checked by Miri on the Rust twins). The one exclusive
   reference is the driver's to the collector, for `collect` alone, under its token: one driver per carrier,
-  `no_gc_depth == 0`, and no live `Cx` (counted in check builds). Until 5e the heap is behind a checked `RefCell`
-  (`HeapCell`) and the driver stands beside it (T2-13a (a), 2026-12-06).
+  `no_gc_depth == 0`, and no live `Cx` (counted in check builds). The heap was behind a checked `RefCell` until
+  5e.2 ([#1057]); its cell (`HeapCell`) counts the borrows of whoever is no context, in every build, and only the driver
+  and a teardown take it whole (T2-13a (a), 2026-12-06).
 - **`NoGcScope` is a type with a counter behind it.** The type is the rule: nothing beneath a `Cx` can name the
   carrier's `GcDriver`, so safe Rust there can neither collect nor forget a scope. The counter is the rule's run-time
   form for the trusted island, which reaches the heap through a raw pointer: each nested entry opens a `NoGcScope` guard
@@ -1091,7 +1092,8 @@ safe `Word → Value` API is added, and each crossing goes when its caller conve
 
 **Across a collection**, only these hold values: resumable-primitive state (in the VM `resume_stub` frame or the
 tree-walker's `ResumePrimitive` continuation, both traced); a **`RootScope<'h>`**, which wraps the `&'h mut Heap`
-capability so `mem::swap` cannot break LIFO, and whose `Rooted` values carry `{heap_id, generation}`, checked on `get`;
+capability so `mem::swap` cannot break LIFO, and whose `Rooted` values carry `{heap_id, generation}`, checked on `get`
+(not built at 5e.2, [#1057]: the capability is the driver's alone, and the few values Rust code keeps are in handles);
 an **`Owned` handle** (`{heap_id, index, generation}` plus a `Weak<HandleTable>`, so a `Drop` after teardown is a
 no-op); `RootToken` and `PinToken`, which hold a `Weak` to their table.
 

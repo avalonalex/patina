@@ -20,7 +20,7 @@
 
 mod common;
 use common::{tree_walker_interpreter, vm_interpreter};
-use patina_interpreter::{Backend, Interpreter};
+use patina_interpreter::{Arity, Backend, HostPrimitives, Interpreter, PrimClass, PrimSpec};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -222,6 +222,55 @@ fn exit_flushes_every_interpreter() {
             );
         }
     }
+}
+
+/// A host's primitive that panics, as a host's bug would.
+fn host_panics<'gc>(
+    _: &mut patina_core::Cx<'gc>,
+    _: &[patina_core::Value<'gc>],
+) -> Result<patina_core::Value<'gc>, patina_interpreter::EvalError> {
+    panic!("the host's primitive panics")
+}
+
+/// An interpreter whose evaluation a panic unwound, which the host caught, is
+/// torn down like any other (#1057): its file port is written out at the drop
+/// though the host still holds the heap, which would otherwise be freed, and
+/// the port with it, only with the host's handle. The VM's state still has
+/// the driver of the run the panic abandoned, and a teardown declines while
+/// the driver is out.
+#[test]
+fn an_interpreter_dropped_after_a_caught_panic_is_torn_down() {
+    fn written_at_the_drop<B: Backend + HostPrimitives>(mut interp: Interpreter<B>, path: &Path) {
+        interp
+            .register_primitive(
+                &["host", "bug"],
+                "host-panics",
+                PrimSpec {
+                    f: host_panics,
+                    arity: Arity::Exact(0),
+                    class: PrimClass::Leaf,
+                },
+            )
+            .expect("register");
+        let program = format!(
+            "(import (scheme base) (scheme file) (host bug))
+             (define port (open-output-file {path:?}))
+             (write-string \"hello\" port)
+             (host-panics)"
+        );
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = interp.eval_program_owned(&program);
+        }))
+        .expect_err("the primitive panics");
+        let heap = interp.backend().heap().clone();
+        drop(interp);
+        let written = std::fs::read_to_string(path).unwrap();
+        assert_eq!(written, "hello", "{path:?}");
+        drop(heap);
+    }
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    written_at_the_drop(tree_walker_interpreter(), &dir.path().join("tree-walker"));
+    written_at_the_drop(vm_interpreter(), &dir.path().join("vm"));
 }
 
 /// The registry of the thread's `PortTable`s follows the live interpreters

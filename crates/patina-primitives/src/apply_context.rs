@@ -236,7 +236,7 @@ mod tests {
             registry.apply_tagged(&format!("scheme.base/{name}"), args, &ctx)
         };
         let pair = heap
-            .borrow_mut()
+            .borrow()
             .alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
         assert_eq!(apply("pair?", &[pair]).unwrap(), TaggedValue::TRUE);
         assert_eq!(apply("list?", &[pair]).unwrap(), TaggedValue::TRUE);

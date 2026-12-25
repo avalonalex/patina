@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn a_record_keeps_its_cell_its_parent_and_their_values() {
         let mut heap = Heap::new();
-        let mut made = Sentinels::new(&mut heap);
+        let mut made = Sentinels::new(&heap);
         let record = read_through(&mut heap, &mut made);
         collect_from(&mut heap, &[record]);
         made.assert_survived(&heap);

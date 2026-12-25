@@ -12,7 +12,10 @@
 //!   every collection posted until the scope closes.
 //!
 //! Debug and `gc-check` builds also count live contexts on the carrier and
-//! assert at every collection that none is live.
+//! assert at every collection that none is live. That is why a context's
+//! methods borrow nothing: each reaches the heap by a plain reference
+//! (`HeapCell::reach`; 5e.2, #1057), and a collection's only guard against
+//! one is the two rules above.
 //!
 //! **The brand.** Each context's `'gc` is the lifetime of one `mutate` call,
 //! chosen by a higher-ranked closure, as gc-arena's arenas choose theirs. The
@@ -23,8 +26,7 @@
 //! allocation alike (5e.2, #1057), but the walks whose closure is handed the
 //! context ([`Cx::map_syntax_identifiers`]). Nothing beneath a context moves
 //! or frees an object, so what a read borrows stays good across an
-//! allocation and a store: a symbol's name, a [`Ref`] tied to the `&Cx`
-//! borrow, which nothing writes, and a vector's or a string's view, which
+//! allocation and a store: a symbol's name, which nothing writes, and a vector's or a string's view, which
 //! reads each unit as it is asked for. What may not be held across a store
 //! is a slice of an object's words, and no method answers one: none returns
 //! `&BigInt`, `&mut [char]` or `&mut [TaggedValue]` into the heap, and none
@@ -140,7 +142,6 @@
 //! assert_eq!(car, Some(7));
 //! ```
 
-use std::cell::Ref;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -219,10 +220,11 @@ pub(crate) fn enter<R>(
 ///
 /// # Safety
 ///
-/// - No collection runs while `f` runs. A machine vouches for it where it
-///   calls a primitive between its safe points: inside one instruction or
-///   one step, by a primitive that cannot call back, and so reaches none. A
-///   check build asserts it: every collection asserts that no context lives.
+/// - No collection runs while `f` runs, and nothing tears the heap down. A
+///   machine vouches for it where it calls a primitive between its safe
+///   points: inside one instruction or one step, by a primitive that cannot
+///   call back, and so reaches none. A check build asserts it: whoever takes
+///   the heap whole asserts that no context lives.
 /// - Each word of `args` is live, on this heap: the machine read it from its
 ///   registers or its step as it made the call.
 pub unsafe fn enter_call<R>(
@@ -290,6 +292,19 @@ pub enum PromiseView<'gc> {
 }
 
 impl<'gc> Cx<'gc> {
+    /// The heap this context is over, which nothing counts as borrowed: the
+    /// context is what vouches that no collection runs (5e.2, #1057).
+    #[inline(always)]
+    fn heap(&self) -> &'gc Heap {
+        // SAFETY: nothing takes the heap whole while a context lives. A
+        // collection needs the driver, which a context the driver made
+        // borrows, at depth 0, which the scope of one made beneath a
+        // `NoGcScope` rules out; a machine's call of a primitive ends before
+        // the machine's next safe point (`enter_call`'s contract). A
+        // teardown declines while the driver is out or a scope is open.
+        unsafe { self.heap.reach() }
+    }
+
     /// Brand a word the heap answered within this context. Sound because no
     /// collection runs while the context lives: a word read now stays valid
     /// for `'gc`, whatever is stored over it meanwhile.
@@ -319,13 +334,13 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::get_bigint`], owned: no `&BigInt` into the heap.
     #[inline]
     pub fn get_bigint(&self, v: Value<'gc>) -> Option<BigInt> {
-        self.heap.borrow().get_bigint(v.tagged())
+        self.heap().get_bigint(v.tagged())
     }
 
     /// [`Heap::get_rational`], owned.
     #[inline]
     pub fn get_rational(&self, v: Value<'gc>) -> Option<BigRational> {
-        self.heap.borrow().get_rational(v.tagged())
+        self.heap().get_rational(v.tagged())
     }
 
     /// The string `s`'s characters, read in place: a view that borrows this
@@ -343,7 +358,7 @@ impl<'gc> Cx<'gc> {
     /// ```
     #[inline]
     pub fn string_chars(&self, s: Value<'gc>) -> Chars<'_> {
-        Chars::new(self.heap.borrow(), s.tagged())
+        Chars::new(self.heap(), s.tagged())
     }
 
     /// `string-fill!`'s write: `ch` into `range` of the string `s`, in place,
@@ -351,7 +366,7 @@ impl<'gc> Cx<'gc> {
     /// is no string or the range exceeds it; the caller checks both first.
     pub fn string_fill(&self, s: Value<'gc>, ch: char, range: std::ops::Range<usize>) {
         assert!(s.is_string(), "Cx::string_fill: not a string");
-        self.heap.borrow().string_fill_chars(s.tagged(), range, ch);
+        self.heap().string_fill_chars(s.tagged(), range, ch);
     }
 
     /// `string-copy!`'s write: `chars` into the string `s` from `at`. Panics
@@ -359,7 +374,7 @@ impl<'gc> Cx<'gc> {
     /// both first.
     pub fn string_copy_chars(&self, s: Value<'gc>, at: usize, chars: &[char]) {
         assert!(s.is_string(), "Cx::string_copy_chars: not a string");
-        self.heap.borrow().string_copy_chars(s.tagged(), at, chars);
+        self.heap().string_copy_chars(s.tagged(), at, chars);
     }
 
     /// `string-copy!`'s write from a string: the characters `range` of
@@ -377,22 +392,20 @@ impl<'gc> Cx<'gc> {
             to.is_string() && from.is_string(),
             "Cx::string_copy_from: not a string"
         );
-        (self.heap.borrow()).string_copy_from(to.tagged(), at, from.tagged(), range);
+        self.heap()
+            .string_copy_from(to.tagged(), at, from.tagged(), range);
     }
 
     /// [`Heap::get_symbol_name`], as a borrow tied to `&self`.
     #[inline]
-    pub fn get_symbol_name(&self, v: Value<'gc>) -> Option<Ref<'_, str>> {
-        Ref::filter_map(self.heap.borrow(), |h| h.get_symbol_name(v.tagged())).ok()
+    pub fn get_symbol_name(&self, v: Value<'gc>) -> Option<&str> {
+        self.heap().get_symbol_name(v.tagged())
     }
 
     /// [`Heap::get_symbol_or_identifier_name`], as a borrow tied to `&self`.
     #[inline]
-    pub fn get_symbol_or_identifier_name(&self, v: Value<'gc>) -> Option<Ref<'_, str>> {
-        Ref::filter_map(self.heap.borrow(), |h| {
-            h.get_symbol_or_identifier_name(v.tagged())
-        })
-        .ok()
+    pub fn get_symbol_or_identifier_name(&self, v: Value<'gc>) -> Option<&str> {
+        self.heap().get_symbol_or_identifier_name(v.tagged())
     }
 
     /// The several values the `values` object `v` carries, read in place, or
@@ -401,7 +414,7 @@ impl<'gc> Cx<'gc> {
     /// 5d.5, #1056).
     #[inline]
     pub fn values_elements(&self, v: Value<'gc>) -> Option<Elements<'_, 'gc>> {
-        Elements::of_values(self.heap.borrow(), v)
+        Elements::of_values(self.heap(), v)
     }
 
     /// The vector `v`'s elements, read in place, as values: a view that
@@ -434,12 +447,12 @@ impl<'gc> Cx<'gc> {
     /// ```
     #[inline]
     pub fn vector_elements(&self, v: Value<'gc>) -> Elements<'_, 'gc> {
-        Elements::new(self.heap.borrow(), v)
+        Elements::new(self.heap(), v)
     }
 
     /// [`Heap::get_exception`], owned: its kind, message and irritants.
     pub fn get_exception(&self, v: Value<'gc>) -> Option<(ExceptionKind, String, Vec<Value<'gc>>)> {
-        let heap = self.heap.borrow();
+        let heap = self.heap();
         let (kind, message, irritants) = heap.get_exception(v.tagged())?;
         Some((
             kind,
@@ -450,13 +463,13 @@ impl<'gc> Cx<'gc> {
 
     /// [`Heap::exception_message`].
     pub fn exception_message(&self, v: Value<'gc>) -> Option<String> {
-        self.heap.borrow().exception_message(v.tagged())
+        self.heap().exception_message(v.tagged())
     }
 
     /// [`Heap::exception_irritants`], without the copy of the message
     /// [`Cx::get_exception`] makes.
     pub fn exception_irritants(&self, v: Value<'gc>) -> Option<Vec<Value<'gc>>> {
-        let irritants = self.heap.borrow().exception_irritants(v.tagged())?;
+        let irritants = self.heap().exception_irritants(v.tagged())?;
         Some(irritants.into_iter().map(|w| self.brand(w)).collect())
     }
 
@@ -465,13 +478,13 @@ impl<'gc> Cx<'gc> {
     /// the message and the irritants [`Cx::get_exception`] makes.
     #[inline]
     pub fn exception_kind(&self, v: Value<'gc>) -> Option<ExceptionKind> {
-        self.heap.borrow().exception_kind(v.tagged())
+        self.heap().exception_kind(v.tagged())
     }
 
     /// [`Heap::get_identifier_data`], owned.
     #[inline]
     pub fn get_identifier_data(&self, v: Value<'gc>) -> Option<(Rc<str>, ScopeSet)> {
-        let heap = self.heap.borrow();
+        let heap = self.heap();
         let (name, scopes) = heap.get_identifier_data(v.tagged())?;
         Some((Rc::from(name), scopes))
     }
@@ -479,7 +492,7 @@ impl<'gc> Cx<'gc> {
     /// [`Heap::get_macro`]: the body, cloned out of the macro's payload.
     #[inline]
     pub fn get_macro(&self, v: Value<'gc>) -> Option<Rc<CompiledMacro>> {
-        self.heap.borrow().get_macro(v.tagged())
+        self.heap().get_macro(v.tagged())
     }
 
     /// The literal `id` of the macro `mac` ([`Heap::macro_literal`]): `None`
@@ -487,7 +500,7 @@ impl<'gc> Cx<'gc> {
     /// live for `'gc`, and the object it names traces its literals (#718).
     #[inline]
     pub fn macro_literal(&self, mac: Value<'gc>, id: LiteralId) -> Option<Value<'gc>> {
-        let word = self.heap.borrow().macro_literal(mac.tagged(), id)?;
+        let word = self.heap().macro_literal(mac.tagged(), id)?;
         Some(self.brand(word))
     }
 
@@ -498,35 +511,35 @@ impl<'gc> Cx<'gc> {
     /// read made it longer, about 8 instructions a call more.
     #[inline(always)]
     pub fn get_port(&self, v: Value<'gc>) -> Option<Rc<Port>> {
-        self.heap.borrow().get_port(v.tagged())
+        self.heap().get_port(v.tagged())
     }
 
     /// [`Heap::is_port`]: whether `v` is a port, from its slot alone, with no
     /// read of the heap's `PortTable`.
     #[inline]
     pub fn is_port(&self, v: Value<'gc>) -> bool {
-        self.heap.borrow().is_port(v.tagged())
+        self.heap().is_port(v.tagged())
     }
 
     /// The record type `v`'s name, a symbol, or `None` if `v` is no record
     /// type (4g.5, #1023).
     #[inline]
     pub fn record_type_name(&self, v: Value<'gc>) -> Option<Value<'gc>> {
-        let (name, _) = self.heap.borrow().record_type_parts(v.tagged())?;
+        let (name, _) = self.heap().record_type_parts(v.tagged())?;
         Some(self.brand(name))
     }
 
     /// [`Heap::record_type_name`]: the spelling of the record type `v`'s
     /// name, as a borrow tied to `&self`.
     #[inline]
-    pub fn record_type_spelling(&self, v: Value<'gc>) -> Option<Ref<'_, str>> {
-        Ref::filter_map(self.heap.borrow(), |h| h.record_type_name(v.tagged())).ok()
+    pub fn record_type_spelling(&self, v: Value<'gc>) -> Option<&str> {
+        self.heap().record_type_name(v.tagged())
     }
 
     /// The record type `v`'s fields' names, symbols in declaration order, or
     /// `None` if `v` is no record type.
     pub fn record_type_fields(&self, v: Value<'gc>) -> Option<Vec<Value<'gc>>> {
-        let heap = self.heap.borrow();
+        let heap = self.heap();
         let (_, fields) = heap.record_type_parts(v.tagged())?;
         Some(fields.iter().map(|field| self.brand(field)).collect())
     }
@@ -535,7 +548,7 @@ impl<'gc> Cx<'gc> {
     /// record type.
     #[inline]
     pub fn record_type_field_count(&self, v: Value<'gc>) -> Option<usize> {
-        let heap = self.heap.borrow();
+        let heap = self.heap();
         let (_, fields) = heap.record_type_parts(v.tagged())?;
         Some(fields.len())
     }
@@ -544,7 +557,7 @@ impl<'gc> Cx<'gc> {
     /// `v`: compared by word, since both are interned. `None` if `v` is no
     /// record type or has no such field.
     pub fn record_type_field_index(&self, v: Value<'gc>, field: Value<'gc>) -> Option<usize> {
-        let heap = self.heap.borrow();
+        let heap = self.heap();
         let (_, fields) = heap.record_type_parts(v.tagged())?;
         fields.iter().position(|name| name == field.tagged())
     }
@@ -553,7 +566,7 @@ impl<'gc> Cx<'gc> {
     /// out of the host payload table (#992).
     #[inline]
     pub fn get_environment_specifier(&self, v: Value<'gc>) -> Option<(Rc<Environment>, bool)> {
-        self.heap.borrow().get_environment_specifier(v.tagged())
+        self.heap().get_environment_specifier(v.tagged())
     }
 
     /// `env`'s mutable specifier ([`Environment::mutable_specifier`]): the
@@ -571,7 +584,7 @@ impl<'gc> Cx<'gc> {
     /// constructors build.
     #[inline]
     pub fn new_namespace(&self) -> Environment {
-        Environment::namespace(&self.heap.borrow())
+        Environment::namespace(self.heap())
     }
 
     /// Bind `name` in `env` to the primitive `library`'s `name`, through the
@@ -590,7 +603,7 @@ impl<'gc> Cx<'gc> {
         let qualified = format!("{}/{}", library.join("."), name);
         // The borrow ends with its statement, before `define` takes the
         // namespace step.
-        let shared = (self.heap.borrow()).shared_primitive(name, arity, &qualified, None);
+        let shared = self.heap().shared_primitive(name, arity, &qualified, None);
         crate::NamespaceView::of(env).define(self.heap, name, shared);
     }
 
@@ -601,7 +614,7 @@ impl<'gc> Cx<'gc> {
     #[inline]
     pub fn lookup(&self, env: &Environment, name: &str) -> Option<Value<'gc>> {
         debug_assert!(
-            env.heap_id() == self.heap.borrow().id(),
+            env.heap_id() == self.heap().id(),
             "Cx::lookup: an environment of another heap"
         );
         crate::NamespaceView::of(env)
@@ -614,7 +627,7 @@ impl<'gc> Cx<'gc> {
     /// environment's.
     #[inline]
     pub fn literal_pool(&self) -> crate::LiteralPool {
-        crate::LiteralPool::new(&self.heap.borrow())
+        crate::LiteralPool::new(self.heap())
     }
 
     /// What `name`, written with `scopes`, resolves to in `env`
@@ -632,7 +645,7 @@ impl<'gc> Cx<'gc> {
         scopes: &ScopeSet,
     ) -> Result<(Option<Value<'gc>>, bool), Box<crate::scope_resolve::AmbiguousReference>> {
         debug_assert!(
-            env.heap_id() == self.heap.borrow().id(),
+            env.heap_id() == self.heap().id(),
             "Cx::resolve_with_scopes: an environment of another heap"
         );
         let (word, selected) = env.resolve_with_scopes(self.heap, name, scopes)?;
@@ -811,7 +824,7 @@ impl<'gc> Cx<'gc> {
     /// no record a link names does. Raw: names `Linkable`.
     #[inline]
     pub fn linked_value(&self, link: crate::Linkable<'gc>) -> Option<Value<'gc>> {
-        let value = link.link().value(&self.heap.borrow())?;
+        let value = link.link().value(self.heap())?;
         Some(self.brand(value))
     }
 
@@ -823,7 +836,7 @@ impl<'gc> Cx<'gc> {
     /// (the rulings of 2026-11-03). Raw: names `Linkable`.
     #[inline]
     pub fn linked_location(&self, link: crate::Linkable<'gc>) -> BindingLocation {
-        link.link().record().cell(&self.heap.borrow()).location()
+        link.link().record().cell(self.heap()).location()
     }
 
     /// A record over a fresh free cell holding `UNBOUND`, branded by this
@@ -835,9 +848,9 @@ impl<'gc> Cx<'gc> {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn unbound_link_for_tests(&self) -> crate::Linkable<'gc> {
-        let heap = self.heap.borrow();
-        let cell = crate::BindingCell::free(&heap, TaggedValue::UNBOUND);
-        let record = crate::binding_record::Record::new(&heap, cell);
+        let heap = self.heap();
+        let cell = crate::BindingCell::free(heap, TaggedValue::UNBOUND);
+        let record = crate::binding_record::Record::new(heap, cell);
         crate::Linkable::new(crate::BindingLink::new(record), LinkKind::Early)
     }
 
@@ -928,13 +941,13 @@ impl<'gc> Cx<'gc> {
     #[doc(hidden)]
     #[inline]
     pub fn new_declaration_cell(&self) -> crate::BindingCell {
-        crate::BindingCell::free(&self.heap.borrow(), TaggedValue::UNSPECIFIED)
+        crate::BindingCell::free(self.heap(), TaggedValue::UNSPECIFIED)
     }
 
     /// [`Heap::source`].
     #[inline]
     pub fn source(&self, v: Value<'gc>) -> Option<SourceLocation> {
-        self.heap.borrow().source(v.tagged())
+        self.heap().source(v.tagged())
     }
 
     /// [`Heap::alloc_identifier_relocated`]: a copy of the identifier `v`
@@ -947,8 +960,7 @@ impl<'gc> Cx<'gc> {
         location: &SourceLocation,
     ) -> Option<Value<'gc>> {
         let copy = self
-            .heap
-            .borrow()
+            .heap()
             .alloc_identifier_relocated(v.tagged(), location)?;
         Some(self.brand(copy))
     }
@@ -961,10 +973,7 @@ impl<'gc> Cx<'gc> {
         v: Value<'gc>,
         form: Option<&SourceLocation>,
     ) -> Option<Value<'gc>> {
-        let copy = self
-            .heap
-            .borrow()
-            .alloc_identifier_formed(v.tagged(), form)?;
+        let copy = self.heap().alloc_identifier_formed(v.tagged(), form)?;
         Some(self.brand(copy))
     }
 
@@ -972,59 +981,59 @@ impl<'gc> Cx<'gc> {
     /// this context, written in place. Raw: the template expander's (#792).
     #[inline]
     pub fn record_form(&self, v: Value<'gc>, form: Option<&SourceLocation>) {
-        self.heap.borrow().record_form(v.tagged(), form)
+        self.heap().record_form(v.tagged(), form)
     }
 
     /// [`Heap::form_span`]: the span of the list the identifier `v` heads,
     /// which is that list's location ([`Self::source`]).
     #[inline]
     pub fn form_span(&self, v: Value<'gc>) -> Option<SourceLocation> {
-        self.heap.borrow().form_span(v.tagged())
+        self.heap().form_span(v.tagged())
     }
 
     /// [`Heap::record_form_span`]: the reader's, when a list closes.
     #[inline]
     pub fn record_form_span(&self, v: Value<'gc>, form: &SourceLocation) {
-        self.heap.borrow().record_form_span(v.tagged(), form)
+        self.heap().record_form_span(v.tagged(), form)
     }
 
     /// [`Heap::record_head_source`]: the reader's, for a list's head it has
     /// just made, when the list closes.
     #[inline]
     pub fn record_head_source(&self, v: Value<'gc>, own: &SourceLocation, form: &SourceLocation) {
-        self.heap.borrow().record_head_source(v.tagged(), own, form)
+        self.heap().record_head_source(v.tagged(), own, form)
     }
 
     /// [`Heap::documents`]: `(gc-stats)`'s `documents` (#791).
     #[inline]
     pub fn documents(&self) -> usize {
-        self.heap.borrow().documents()
+        self.heap().documents()
     }
 
     /// [`Heap::document_bytes`]: `(gc-stats)`'s `document-bytes` (#791).
     #[inline]
     pub fn document_bytes(&self) -> usize {
-        self.heap.borrow().document_bytes()
+        self.heap().document_bytes()
     }
 
     /// [`Heap::host_payload_bytes`]: `(gc-stats)`'s `host-payload-bytes`
     /// (#990).
     #[inline]
     pub fn host_payload_bytes(&self) -> usize {
-        self.heap.borrow().host_payload_bytes()
+        self.heap().host_payload_bytes()
     }
 
     /// [`Heap::metadata_bytes`]: `(gc-stats)`'s `metadata-bytes` (#1053).
     #[inline]
     pub fn metadata_bytes(&self) -> usize {
-        self.heap.borrow().metadata_bytes()
+        self.heap().metadata_bytes()
     }
 
     /// [`Heap::host_frame_bytes`]: `(gc-stats)`'s `host-frame-bytes`
     /// (#991).
     #[inline]
     pub fn host_frame_bytes(&self) -> usize {
-        self.heap.borrow().host_frame_bytes()
+        self.heap().host_frame_bytes()
     }
 
     /// [`Heap::get_object_type`]: which kind of object `v` is, for the datum
@@ -1034,7 +1043,7 @@ impl<'gc> Cx<'gc> {
     /// object itself (#1053).
     #[inline]
     pub fn object_type(&self, v: Value<'gc>) -> HeapObjectType {
-        self.heap.borrow().get_object_type(v.tagged())
+        self.heap().get_object_type(v.tagged())
     }
 
     // ------------------------------------------------------------------------
@@ -1049,7 +1058,7 @@ impl<'gc> Cx<'gc> {
     /// If `record_type` is no record type, or has another number of fields.
     pub fn alloc_record(&self, record_type: Value<'gc>, fields: &[Value<'gc>]) -> Value<'gc> {
         let words = Value::tagged_slice(fields);
-        let r = self.heap.borrow().alloc_record(record_type.tagged(), words);
+        let r = self.heap().alloc_record(record_type.tagged(), words);
         self.brand(r)
     }
 
@@ -1057,7 +1066,7 @@ impl<'gc> Cx<'gc> {
     /// (4g.4, #1022), or `None` if `v` is no record.
     #[inline]
     pub fn record_type_of(&self, v: Value<'gc>) -> Option<Value<'gc>> {
-        let record_type = self.heap.borrow().record_type_of(v.tagged())?;
+        let record_type = self.heap().record_type_of(v.tagged())?;
         Some(self.brand(record_type))
     }
 
@@ -1066,8 +1075,7 @@ impl<'gc> Cx<'gc> {
     /// is no record type answers `false`, since no record's type is it.
     #[inline]
     pub fn is_record_of(&self, v: Value<'gc>, rtd: Value<'gc>) -> bool {
-        self.heap
-            .borrow()
+        self.heap()
             .record_type_of(v.tagged())
             .is_some_and(|record_type| record_type == rtd.tagged())
     }
@@ -1075,7 +1083,7 @@ impl<'gc> Cx<'gc> {
     /// How many fields the record `v` has, or `None` if `v` is no record.
     #[inline]
     pub fn record_len(&self, v: Value<'gc>) -> Option<usize> {
-        self.heap.borrow().record_len(v.tagged())
+        self.heap().record_len(v.tagged())
     }
 
     /// Field `index` of the record `v`, or `None` if `v` is no record or has
@@ -1083,7 +1091,7 @@ impl<'gc> Cx<'gc> {
     /// ([`RecordField`]).
     #[inline]
     pub fn record_ref(&self, v: Value<'gc>, index: usize) -> Option<Value<'gc>> {
-        let word = self.heap.borrow().record_ref(v.tagged(), index)?;
+        let word = self.heap().record_ref(v.tagged(), index)?;
         Some(self.brand(word))
     }
 
@@ -1091,8 +1099,7 @@ impl<'gc> Cx<'gc> {
     /// one.
     pub fn alloc_parameter(&self, init: Value<'gc>, converter: Option<Value<'gc>>) -> Value<'gc> {
         let r = self
-            .heap
-            .borrow()
+            .heap()
             .alloc_parameter(init.tagged(), converter.map(Value::tagged));
         self.brand(r)
     }
@@ -1100,14 +1107,14 @@ impl<'gc> Cx<'gc> {
     /// Whether `v` is a parameter object.
     #[inline]
     pub fn is_parameter(&self, v: Value<'gc>) -> bool {
-        self.heap.borrow().is_parameter(v.tagged())
+        self.heap().is_parameter(v.tagged())
     }
 
     /// The current value of the parameter object `v`, or `None` if `v` is
     /// none. It is written through the funnel ([`ParamValue`]).
     #[inline]
     pub fn parameter_value(&self, v: Value<'gc>) -> Option<Value<'gc>> {
-        let (value, _) = self.heap.borrow().parameter_parts(v.tagged())?;
+        let (value, _) = self.heap().parameter_parts(v.tagged())?;
         Some(self.brand(value))
     }
 
@@ -1115,7 +1122,7 @@ impl<'gc> Cx<'gc> {
     /// `Some(None)` if it has none.
     #[inline]
     pub fn parameter_converter(&self, v: Value<'gc>) -> Option<Option<Value<'gc>>> {
-        let (_, converter) = self.heap.borrow().parameter_parts(v.tagged())?;
+        let (_, converter) = self.heap().parameter_parts(v.tagged())?;
         Some(converter.map(|w| self.brand(w)))
     }
 
@@ -1123,21 +1130,21 @@ impl<'gc> Cx<'gc> {
     /// ([`Heap::standard_port_parameter`], #608).
     #[inline]
     pub fn standard_port_parameter(&self, v: Value<'gc>) -> Option<crate::CurrentPort> {
-        self.heap.borrow().standard_port_parameter(v.tagged())
+        self.heap().standard_port_parameter(v.tagged())
     }
 
     /// `parameterize`'s loop for bindings that are not all parameter
     /// objects, once its first use has compiled it
     /// ([`Heap::parameterize_each`], #817).
     pub fn parameterize_each(&self) -> Option<Value<'gc>> {
-        let each = self.heap.borrow().parameterize_each()?;
+        let each = self.heap().parameterize_each()?;
         Some(self.brand(each))
     }
 
     /// Record `parameterize`'s loop, rooted for the heap's life. A root,
     /// not a heap object's field, so no store funnel.
     pub fn set_parameterize_each(&self, procedure: Value<'gc>) {
-        self.heap.borrow().set_parameterize_each(procedure.tagged());
+        self.heap().set_parameterize_each(procedure.tagged());
     }
 
     /// A promise in `state`.
@@ -1146,7 +1153,7 @@ impl<'gc> Cx<'gc> {
             PromiseView::Delayed(thunk) => PromiseState::Delayed(thunk.tagged()),
             PromiseView::Forced(value) => PromiseState::Forced(value.tagged()),
         };
-        let r = self.heap.borrow().alloc_promise(state);
+        let r = self.heap().alloc_promise(state);
         self.brand(r)
     }
 
@@ -1154,7 +1161,7 @@ impl<'gc> Cx<'gc> {
     /// value is stored through the funnel ([`PromiseBox`]).
     #[inline]
     pub fn promise_state(&self, v: Value<'gc>) -> Option<PromiseView<'gc>> {
-        let state = self.heap.borrow().promise_state(v.tagged())?;
+        let state = self.heap().promise_state(v.tagged())?;
         Some(match state {
             PromiseState::Delayed(thunk) => PromiseView::Delayed(self.brand(thunk)),
             PromiseState::Forced(value) => PromiseView::Forced(self.brand(value)),
@@ -1173,8 +1180,7 @@ impl<'gc> Cx<'gc> {
         I::IntoIter: DoubleEndedIterator,
     {
         let r = self
-            .heap
-            .borrow()
+            .heap()
             .list_from_iter(iter.into_iter().map(Value::tagged));
         self.brand(r)
     }
@@ -1187,8 +1193,7 @@ impl<'gc> Cx<'gc> {
         I::IntoIter: DoubleEndedIterator,
     {
         let r = self
-            .heap
-            .borrow()
+            .heap()
             .list_from_iter_with_tail(iter.into_iter().map(Value::tagged), tail.tagged());
         self.brand(r)
     }
@@ -1203,7 +1208,7 @@ impl<'gc> Cx<'gc> {
     /// registers a [`WeakRoots`](crate::WeakRoots) over what it owns, as the
     /// runtime's library registry does.
     pub fn register_root(&self, provider: Box<dyn RootProvider<CoreModel>>) -> RootToken {
-        self.heap.borrow().root_set().register(provider)
+        self.heap().root_set().register(provider)
     }
 
     // ------------------------------------------------------------------------
@@ -1213,21 +1218,21 @@ impl<'gc> Cx<'gc> {
     /// `v` written for a diagnostic: [`format_tagged`](crate::format_tagged).
     #[inline]
     pub fn format(&self, v: Value<'gc>) -> String {
-        crate::format_tagged(v.tagged(), &self.heap.borrow())
+        crate::format_tagged(v.tagged(), self.heap())
     }
 
     /// `v` written briefly, for a diagnostic about part of a form:
     /// [`format_tagged_brief`](crate::format_tagged_brief).
     #[inline]
     pub fn format_brief(&self, v: Value<'gc>) -> String {
-        crate::format_tagged_brief(v.tagged(), &self.heap.borrow())
+        crate::format_tagged_brief(v.tagged(), self.heap())
     }
 
     /// `v` written with each identifier's scopes, for the macro debug log:
     /// [`format_tagged_with_scopes`](crate::format_tagged_with_scopes).
     #[inline]
     pub fn format_with_scopes(&self, v: Value<'gc>) -> String {
-        crate::format_tagged_with_scopes(v.tagged(), &self.heap.borrow())
+        crate::format_tagged_with_scopes(v.tagged(), self.heap())
     }
 
     // ------------------------------------------------------------------------
@@ -1254,12 +1259,11 @@ impl<'gc> Cx<'gc> {
         picks: impl Fn(&str, &ScopeSet) -> bool,
         rescope: impl Fn(&ScopeSet) -> ScopeSet,
     ) -> Value<'gc> {
-        if !picks_any_identifier(&self.heap.borrow(), root.tagged(), &picks) {
+        if !picks_any_identifier(self.heap(), root.tagged(), &picks) {
             return root;
         }
         let word = self
-            .heap
-            .borrow()
+            .heap()
             .rescope_identifiers(root.tagged(), picks, rescope, None);
         self.brand(word)
     }
@@ -1280,12 +1284,9 @@ impl<'gc> Cx<'gc> {
         macro_name: &str,
     ) -> Value<'gc> {
         let mut stamping = crate::heap::Stamping::new(stamp, macro_name);
-        let word = self.heap.borrow().rescope_identifiers(
-            root.tagged(),
-            picks,
-            rescope,
-            Some(&mut stamping),
-        );
+        let word =
+            self.heap()
+                .rescope_identifiers(root.tagged(), picks, rescope, Some(&mut stamping));
         self.brand(word)
     }
 
@@ -1310,9 +1311,8 @@ impl<'gc> Cx<'gc> {
         addition: &mut ScopeAddition<'gc>,
         v: Value<'gc>,
     ) -> Option<Value<'gc>> {
-        let heap = self.heap.borrow();
+        let heap = self.heap();
         let copy = heap.identifier_adding_scope(&mut addition.made, addition.scope, v.tagged())?;
-        drop(heap);
         Some(self.brand(copy))
     }
 
@@ -1325,11 +1325,9 @@ impl<'gc> Cx<'gc> {
         addition: &mut ScopeAddition<'gc>,
         symbol: Value<'gc>,
     ) -> Value<'gc> {
-        let word = self.heap.borrow().identifier_in_scope(
-            &mut addition.made,
-            addition.scope,
-            symbol.tagged(),
-        );
+        let word =
+            self.heap()
+                .identifier_in_scope(&mut addition.made, addition.scope, symbol.tagged());
         self.brand(word)
     }
 
@@ -1338,7 +1336,7 @@ impl<'gc> Cx<'gc> {
     /// ([`Cx::alloc_relinked_identifier`]). No table holds it. Raw: it
     /// answers the raw [`RelinkedName`].
     pub fn relinked_name(&self, spelling: Rc<str>) -> RelinkedName<'gc> {
-        let word = self.heap.borrow().alloc_relinked_name(&spelling);
+        let word = self.heap().alloc_relinked_name(&spelling);
         RelinkedName {
             name: self.brand(word),
         }
@@ -1353,10 +1351,9 @@ impl<'gc> Cx<'gc> {
         name: &RelinkedName<'gc>,
         scopes: ScopeSet,
     ) -> Value<'gc> {
-        let word =
-            self.heap
-                .borrow()
-                .alloc_relinked_copy(original.tagged(), name.name.tagged(), scopes);
+        let word = self
+            .heap()
+            .alloc_relinked_copy(original.tagged(), name.name.tagged(), scopes);
         self.brand(word)
     }
 
@@ -1369,8 +1366,7 @@ impl<'gc> Cx<'gc> {
         scopes: ScopeSet,
     ) -> Value<'gc> {
         let word = self
-            .heap
-            .borrow()
+            .heap()
             .alloc_relinked_identifier(name.name.tagged(), scopes);
         self.brand(word)
     }
@@ -1444,9 +1440,7 @@ impl<'gc> Cx<'gc> {
             }
             if self.is_identifier(value) {
                 if let Some(copy) = copy_of(self, value) {
-                    self.heap
-                        .borrow()
-                        .locate_copy(value.tagged(), copy.tagged());
+                    self.heap().locate_copy(value.tagged(), copy.tagged());
                     replacements.insert(value, copy);
                     changed.push(value);
                 }
