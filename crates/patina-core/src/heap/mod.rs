@@ -180,10 +180,11 @@ impl SharedHeap {
 }
 
 /// Whether this build counts the objects it allocates, each as it is made: a
-/// check build, whose tests hold a sweep to the count, and the census's. In
-/// any other an allocation counts nothing (5e.4, #1057), and
-/// [`Heap::allocs_since_gc`] and [`Heap::gc_last_swept`] read 0.
-pub(crate) const COUNTS_OBJECTS: bool = GC_CHECK || crate::census::GC_CENSUS;
+/// check build, the census's, and this crate's own tests in any build, which
+/// hold a sweep to the count. In any other an allocation counts nothing
+/// (5e.4, #1057), and [`Heap::allocs_since_gc`] and [`Heap::gc_last_swept`]
+/// read 0.
+pub(crate) const COUNTS_OBJECTS: bool = GC_CHECK || crate::census::GC_CENSUS || cfg!(test);
 
 /// `n` more in one of the heap's counters, which are `Cell`s so that an
 /// allocation counts itself through a shared heap (5e.2, #1057).
