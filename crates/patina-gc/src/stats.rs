@@ -27,6 +27,8 @@ pub struct GcStats {
     /// the backend's, which the record adds
     /// (`GcController::finish_collection` in core).
     pub last_phases: PhaseTimes,
+    /// The work the last collection did in its pause, counted.
+    pub last_work: PauseWork,
     /// Whether the last collection was complete (`PRD/GC_PRD.md` §14's
     /// completeness obligation): it found every unreachable object, so it
     /// broke every ephemeron whose key was dead and queued every registered
@@ -34,6 +36,23 @@ pub struct GcStats {
     /// before the first collection; every collection so far is complete,
     /// since each marks the whole heap.
     pub complete: bool,
+}
+
+/// What one collection did in its pause, in counts that do not depend on the
+/// machine (SS3, `PRD/GC_PRD.md` §17.1; 5e.5, #1057): a program whose live
+/// data stays bounded must not see them grow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PauseWork {
+    /// The bytes of the objects it marked, each a whole number of granules.
+    pub marked_bytes: u64,
+    /// The words the root providers reported, a stack's live registers among
+    /// them, whatever each held.
+    pub root_words: u64,
+    /// The blocks and the large objects it went over: what the slices after
+    /// the last collection left of that one's sweep, a block once for each
+    /// of its two walks; the blocks scanned again because the mark stack was
+    /// full; and each large object, live or dead.
+    pub blocks: u64,
 }
 
 /// The phases of one collection's pause.

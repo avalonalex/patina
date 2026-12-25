@@ -1117,12 +1117,33 @@ marks a pair by writing its granule's metadata byte with the epoch (and
 `END`); the granules a major left unmarked become holes when the
 allocator's lazy sweep reaches their block (`next_hole`,
 `crates/patina-gc/src/space/sos.rs`), and their words stay as they were
-until then. Before the next major flips the epoch, the catch-up sweep
-(`Spaces::catch_up_sweep`) clears the stale states of every block the lazy
-sweep has not reached, so that the epoch, which cycles through three
-values, never aliases a granule marked two majors ago; at the pause's end
-classification (`Spaces::classify_rest`) counts each block's free granules.
-Both run inside the pause through 5d, a departure from `PRD/GC_PRD.md` §9.1 that #1057 ends.
+until then. Two walks over every claimed block follow each major.
+Classification reads each block's entry and files the empty and the
+recyclable ones; then, before the next major flips the epoch, the catch-up
+sweep clears the stale states of every block the lazy sweep has not
+reached, so that the epoch, which cycles through three values, never
+aliases a granule marked two majors ago.
+
+**Both run after the pause, in slices** (5e.5, #1057; `PRD/GC_PRD.md`
+§9.1). In the pause they made every collection after a dropped peak pay for
+the peak's blocks (#616). A collection posts `SWEEP_PENDING`, and each poll
+that does not collect runs one slice (`GcController::sweep_slice`,
+`Spaces::sweep_slice`) until there is none left: on the VM in `poll_slow`,
+and at a return, so that a long ascent does not take the cold path at each
+one; on the tree-walker at the top of the trampoline.
+- **A slice** reads at most 1,024 block entries, 32 MiB of heap, and a block
+  whose 2 KiB of metadata it clears counts as 17 of them, so at most 61 are
+  cleared.
+- **It moves nothing and frees nothing a program can reach**, so it needs
+  neither the driver nor depth 0: a poll beneath a `NoGcScope` runs it too.
+- **Allocation does not wait for it.** The allocator goes on with the
+  classification itself where it wants a block, and a large object finishes
+  it before the heap grows (`Spaces::take_blocks`).
+- **An early major finishes it**, in its pause and before the flip
+  (`Spaces::begin_major`): the catch-up sweep must be through by then.
+  `MarkStats::blocks_left` counts the entries it still had to read, 0 where
+  the slices were through.
+
 Check builds poison what the major freed and hold it in quarantine (§11
 item 13).
 
@@ -2942,7 +2963,8 @@ collection, so the allocation path decides nothing new; the **phase times**
 of roots, marking, the weak fixpoint (its code-id rounds too, until #943,
 and its continuation-id rounds until 4e.5, when the providers' `sweep_weak`,
 a phase of its own, `prune`, went too; #945), the heap's
-sweep (classification included) and the work after it, the drain's and the
+sweep (what was left of the last major's sweep of the blocks included, §4.5)
+and the work after it, the drain's and the
 backend's, whose sum is the pause; the bytes
 allocated since the last collection, found live, freed and held externally;
 objects marked and swept, by the groups the arenas had; and the **wait** since the collection was
@@ -3045,6 +3067,24 @@ every pause, evaluating the windows that end at a pause's end and those that
 start at a pause's start, which between them hold the worst of each length,
 over a ring of the intervals a window can still reach. `PATINA_GC_LOG=<path>`
 writes each record as a CSV line (`docs/TEST_ORGANIZATION.md`, "GC lanes").
+
+**What a pause did, in counts** (5e.5, #1057; SS3 of `PRD/GC_PRD.md` §17.1).
+Times depend on the machine, so each collection also counts its work
+(`patina_gc::PauseWork`, `MarkStats::work`), which the log writes and
+`(gc-stats)` gives for the last one:
+- `last-pause-marked-bytes`: the bytes of the objects it marked;
+- `last-pause-root-words`: the words the root providers reported, whatever
+  they held, counted where the marker is shown each. The VM's frames report
+  their live registers and closures so, and have no count of their own;
+- `last-pause-blocks`: what the slices since the last collection left of its
+  sweep (§4.5), a block once for each of the two walks, the blocks rescanned
+  because the mark stack was full, and the large objects gone over, live and
+  dead.
+
+What core's own tables take in the pause (the namespaces' pass, the drain) is
+not among them. `sparse-bytes` is no pause's: the blocks the last collection
+found live in less than a quarter, which `(gc-stats)` walks the block table
+for.
 
 ### 6.3 The memory budget, detected (#907)
 
@@ -3196,7 +3236,7 @@ field last in `Heap`. Every heap object is allocated from it.
   inline (stage 6) needs the buffer where its code can read it.
   Classification has one rule and one cursor (D6), the pool's scan over
   the blocks claimed before the last flip, which step 4 advances lazily
-  and `classify_rest` drains for the collector's pause. The flip keeps the
+  and the slices after the pause take on (`sweep_slice`; 5e.5). The flip keeps the
   free list, whose blocks belong to no space, and the scan counts each a
   major more empty. A block taken this cycle, which the overflow
   allocator can take off the free list ahead of the scan, carries this
@@ -3266,7 +3306,7 @@ field last in `Heap`. Every heap object is allocated from it.
   So a stale word is never read
   or written outside its block, though one that lands on a granule of a
   block in use may pass (decision 3 of 5a.6's plan on #1053). `begin_major` retires the
-  buffers, then runs the catch-up sweep, then flips: the epochs rotate
+  buffers, then finishes what the slices left of the catch-up sweep (5e.5), then flips: the epochs rotate
   through three values, so a start byte a major marked reads live again
   three flips later, and a block no sweep has taken to its end in this
   major or the one before (full, recyclable and never taken, or retired
@@ -3341,8 +3381,8 @@ field last in `Heap`. Every heap object is allocated from it.
   Liveness is the marks', inside the collection: an object allocated
   since the last major has an unmarked start byte, so the contract's
   `is_live` waits for the `Collector` impl. Steps 5 and 8 are empty until
-  weak tables and code release reach the new heap; step 9's block
-  classification in the pause until #1057; step 10's `MarkStats`, L
+  weak tables and code release reach the new heap; step 9 leaves the blocks'
+  classification to the slices after the pause (5e.5, #1057); step 10's `MarkStats`, L
   being the marked bytes. The payload table is the model's
   (`ObjectModel::Hosts`, a `HostTable`, `weak.rs`; Q-W1 (b) on #1053),
   which a major borrows through its `WeakRegistry` (`with_hosts`, or
@@ -3481,13 +3521,13 @@ field last in `Heap`. Every heap object is allocated from it.
     goes on a list beside the stack with what is left of it, since a rescan
     walks one block and the object has many. A tail is scanned 256 words at a
     time, as any other.
-  - *The pause* sweeps the one list of runs, `young`, after classification
+  - *The pause* sweeps the one list of runs, `young`, at step 9
     (`Spaces::sweep_large`): a run whose start byte does not hold the epoch is
     freed, its two metadata bytes cleared, since a start byte left behind
     would read as marked once the epoch came round. The recycle cache keeps
     32 MiB past a major and gives whole blocks from its top back to the pool,
-    for either space. #1057 moves the sweep past the pause and decommits;
-    stage 7 adds the list `old`.
+    for either space. It stayed in the pause at 5e.5, since its cost is
+    the live and dead runs', not the peak's; #1057 decommits; stage 7 adds the list `old`.
 - **Tests.** The sizes tried, over a fake memory; 65,536 reservations of
   8 GiB made and dropped, which a leak would exhaust;
   `heap_reservation_teardown.rs`, one test in its binary, which makes 64
@@ -5773,7 +5813,8 @@ visitor exists, and the stress lane is the real safety net.
    free run, from a static block of it, and the quarantine reads a
    granule's words through its block's pointer: a word at a time through
    checked slots, the three took core's Miri subset from 392 s to 1335 s
-   once every core heap claimed a block (5b.5, #1054). Last in the pause, a heap that asked for it
+   once every core heap claimed a block (5b.5, #1054). At the end of a
+   major's sweep (its last slice since 5e.5), a heap that asked for it
    (`Spaces::set_protect_free_runs`; core's `PATINA_GC_PROTECT_FREE=1`,
    which the zeal lane sets) protects `PROT_NONE` the data of every 4 MiB
    run of blocks that are all free (`RUN_BLOCKS`), flagging its blocks

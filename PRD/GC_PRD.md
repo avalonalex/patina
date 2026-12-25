@@ -597,7 +597,10 @@ set; in generational mode `LOG` armed on every granule of a pointerful object; l
 root region, so pause work does not grow with cell history, and a generational major re-derives every `LOG` bit by
 marking. The **catch-up sweep** of blocks whose `swept_epoch` lags (so a stale epoch cannot alias), the NMS sweep and
 **block classification** (empty, recyclable, full; decommit candidates; dead LOS runs) run after the world is
-released, in slices from the poll slow path.
+released, in slices from the poll slow path. Built at 5e.5 ([#1057]; `docs/GC_DESIGN.md` §4.5): a slice reads at most
+1,024 block entries and clears at most 61 blocks' metadata, and a major that starts before the slices are through
+finishes them in its own pause, since the catch-up sweep must come before its flip. Dead LOS runs stay in the pause, whose
+term is the runs of the heap, live and dead.
 
 ### 9.2 Minor collection (sticky marks; generational heaps only)
 
@@ -795,8 +798,8 @@ Both kinds of pause have a budget of one form: a constant plus terms in work the
 dead objects, committed heap size or the arena high-water mark** (decision 6). Stage 5a's mark microbenchmark
 (records, closures, vectors, deep stacks) measures a, b and c; stage 7b extends it with store-buffer entries to measure
 c_min and d. Its first readings (5a.11, `crates/patina-gc/benches/mark.rs`, 2026-12-11) put b at 0.37–0.73 ms per live
-MiB on dense chains and a at 21 ms per million frames, both over budget, and c under 1 µs. The catch-up sweep, in the
-pause until #1057, adds about 0.01 ms per dead MiB and 0.004 ms per committed MiB; and the same live list spread one
+MiB on dense chains and a at 21 ms per million frames, both over budget, and c under 1 µs. The catch-up sweep, which ran in the
+pause until 5e.5 ([#1057]), added about 0.01 ms per dead MiB and 0.004 ms per committed MiB; and the same live list spread one
 pair per 272 B costs 7.4× per object, a locality term the budget's form does not name. [#1113] has them and the
 decision they need. The budgets are checked on the GBS, `deep-descent`, `deep-unwind` and `large-live` (0.5 and 1 GiB live)
 by per-workload max pause and MMU(10 ms).
@@ -1122,6 +1125,12 @@ in the interpreter tier only.
 
 ### 11.4 The tree-walker: it stays correct and may lag
 
+Its job is to be easy to understand and to reason about, not to be fast: speed work goes to the VM, and later the JIT
+(the owner's ruling of 2026-12-24 on [#1057], which ends the hold of a pull request for a small tree-walker cost). A
+pull request states what it costs the tree-walker; one above +0.5% in instructions on the geomean, or past the stage's
+budget, goes to the owner. Where a faster tree-walker and a plainer one differ, the plainer one wins, and soundness comes
+before either.
+
 Its heaps are `HeapPolicy { generational: false, evacuation: false }` **for good**: whole-heap and non-moving, sharing
 the object model, primitives, allocator and funnel, collecting only at its outermost trampoline safepoint (nested
 trampolines keep `NoGcScope`). Its `Rc<Environment>` frames, `ContValue` chains, `StepResult` fields, `CpsExpr` literals
@@ -1198,7 +1207,7 @@ fast path only while `cell.value == expected`, keeping the tail-shape deoptimiza
 (`Cell<u32>`, owner posts only) and `ticks` (`Cell<i32>`, stress's countdown of polls since 5e.4, and Tick mode's). Relaxed atomic loads and stores are plain
 `ldr`/`str`, so the atomics cost nothing and a signal handler writing them is sound. **Event bits:** `GC_MINOR`,
 `GC_MAJOR`, `PREEMPT`, `SIGNAL`, `DEBUGGER`, `TERMINATE`, `HANDSHAKE` (reserved), `FINALIZERS_PENDING`,
-`DECOMMIT_PENDING`, `HEAP_EXHAUSTED`, `STACK_GROW`.
+`DECOMMIT_PENDING`, `HEAP_EXHAUSTED`, `STACK_GROW`, `SWEEP_PENDING` (slices left of §9.1's sweep after the pause, 5e.5).
 
 **Protocol.** Owner posts (allocation slow path, barrier soft limit, finalizers, decommit, stack growth):
 `pending |= bit; reg_limit.store(0, Relaxed)`. Remote posts (signal handlers, timers, profilers; later, other
@@ -1937,7 +1946,7 @@ deterministic.
 |---|---|---|---|
 | SS1 | L follows the program, not its history | L(4N) − L(N) ≤ 3N·8 B + 64 KiB | symbol churn: 192 B per symbol [P] (chibi 166, Chez 0) |
 | SS2 | Footprint ≤ F(L) | at every paced major in the window, footprint ≤ F(L) = 1.1·(L + max(8 MiB, 2·L)) + free reserve | the arenas' high-water ([#616]); a dead unit's constants counted in L one collection longer (`const-lambda`, VM; [#866], fixed at 4e.2, [#942], and the row promoted) |
-| SS3 | Pause work stationary | in-pause work counters (frames scanned, bytes marked, root-region words, blocks touched): the second half's maximum ≤ 2× the first half's | pauses after a dropped peak ([#616]) |
+| SS3 | Pause work stationary | in-pause work counters (bytes marked, root words reported, a stack's live registers among them, and blocks touched): the second half's maximum ≤ 2× the first half's, or a small floor. The lane holds it since 5e.5 ([#1057]; `docs/GC_DESIGN.md` §6.2) | none since 5e.5: pauses after a dropped peak until then ([#616]) |
 | SS4 | Operation cost flat | mutator CPU time per cycle over [3N, 4N) ≤ 1.5× that over [N, 2N), each segment the minimum of 3 runs | none since [#822] |
 | SS5 | Side structures bounded | each per-owner count in `(gc-stats)` at 4N within max(16, 5%) of N; byte-valued keys under SS1's bound. Each per-owner key is a clause, labelled red or green on its own: `SS5:symbols`, `SS5:ports`, `SS5:cells`, `SS5:binding-records`, `SS5:namespaces`, `SS5:code-units`, answering 0 on the tree-walker, and `SS5:scope-sets`, which landed with 4c.2's scope-set table ([#788]). The runner change landed with [#841] (4b.4, [#832]), with `ports` checked from then on (4b's start decision 11 on [#782]). The later keys land with the tables they count, as the rulings of 2026-11-02 on [#782] place them: `cells`, `binding-records` and `namespaces` landed with 4b.6's ([#834]; R1, R11), where `hidden-define`'s `SS5:cells` and `SS5:binding-records`, one record and one cell a cycle, are labelled 'stage 5c' as a re-baseline (R1, amending start decision 11); and `code-units` landed with 4b.9's second PR ([#836]; R8), ahead of the link tables it was to come with, so that the PRs that build them hold `SS5:code-units` and a unit leak shows in the PR that causes it; the link tables landed with 4b.9's third PR ([#860]) and were linked at load with its sixth ([#867]), and closures stopped holding an environment with its seventh, with `SS5:code-units` green on every row that declares SS5 | fresh symbols (`sym-churn`, `unbound-ref`; stage 5c) |
 

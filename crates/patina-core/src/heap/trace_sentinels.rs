@@ -1470,9 +1470,11 @@ fn a_check_build_refuses_a_released_descriptor_marking_reaches() {
 /// the descriptors' class, whose holes nothing else is allocated in; a stale
 /// flonum's word and a stale pair's are no descriptor, whatever
 /// descriptors are made after their collection; and a dead
-/// descriptor's own word, read before anything reuses its granules, reads
-/// as no live descriptor (step 8's `DEAD_STORE` in a plain build). A check
-/// build refuses a stale `111` word, by the poisoning sweep's word.
+/// descriptor's own word, read before anything reuses its granules, has no
+/// parts (step 8's `DEAD_STORE` in a plain build, whether or not a slice of
+/// the sweep has found its block empty yet, 5e.5), and names no descriptor
+/// at all once one has. A check build refuses a stale `111` word, by the
+/// poisoning sweep's word.
 #[test]
 fn a_stale_word_never_reads_as_a_new_descriptor() {
     let shared = new_shared_heap();
@@ -1491,19 +1493,26 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
     );
     MajorGc::new().collect(&mut heap, &[]);
     drop(heap.take_dead_vm_code());
-    let names_no_descriptor = |heap: &Heap, stale| {
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            heap.vm_code_parts(stale).is_some() || heap.is_vm_code(stale)
-        }));
-        match read {
-            Ok(found) => !super::GC_CHECK && !found,
-            Err(_) => super::GC_CHECK,
-        }
+    let refused = |read: &dyn Fn() -> bool| match std::panic::catch_unwind(
+        std::panic::AssertUnwindSafe(read),
+    ) {
+        Ok(found) => !super::GC_CHECK && !found,
+        Err(_) => super::GC_CHECK,
     };
-    assert!(names_no_descriptor(&heap, dead_code), "names no entry");
+    let names_no_descriptor = |heap: &Heap, stale| {
+        refused(&|| heap.vm_code_parts(stale).is_some() || heap.is_vm_code(stale))
+    };
+    assert!(
+        refused(&|| heap.vm_code_parts(dead_code).is_some()),
+        "names no entry"
+    );
     if !super::GC_CHECK {
         assert!(!heap.is_released_vm_code(dead_code));
     }
+    while heap.mutator().sweep_posted() {
+        heap.sweep_slice();
+    }
+    assert!(names_no_descriptor(&heap, dead_code), "of an empty block");
     let made: Vec<TaggedValue> = (2..40)
         .map(|unit| vm_code(&mut heap, unit, vec![TaggedValue::fixnum(unit as i64)]))
         .collect();

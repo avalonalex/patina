@@ -110,9 +110,14 @@ impl<'a> CpsEvaluator<'a> {
     /// driver, where the entire live machine state is reachable from `step` +
     /// `expr` and no heap borrow is outstanding (`docs/GC_DESIGN.md` §7). The
     /// protocol itself lives in `GcController::safe_point`; this supplies
-    /// only the roots.
+    /// only the roots. Answers whether a collection ran.
     #[inline]
-    fn maybe_collect(&self, driver: &mut GcDriver, step: &StepResult, expr: Option<&CpsExpr>) {
+    fn maybe_collect(
+        &self,
+        driver: &mut GcDriver,
+        step: &StepResult,
+        expr: Option<&CpsExpr>,
+    ) -> bool {
         let evaluator = self.evaluator;
         let collected = GcController::safe_point(&evaluator.gc, driver, |collect| {
             // A `Step::Eval`'s retired pool has done its work: its step was
@@ -146,6 +151,7 @@ impl<'a> CpsEvaluator<'a> {
                 std::time::Duration::ZERO,
             );
         }
+        collected
     }
 
     /// Raise a posted interrupt in `step`'s dynamic environment (#701): the
@@ -489,8 +495,12 @@ impl<'a> CpsEvaluator<'a> {
                 if raise_here && self.evaluator.mutator.take_signal() {
                     current_step = self.raise_interrupt(current_step)?;
                 }
-                if let Some(driver) = driver.as_mut() {
-                    self.maybe_collect(driver, &current_step, expr);
+                let collected = driver
+                    .as_mut()
+                    .is_some_and(|driver| self.maybe_collect(driver, &current_step, expr));
+                // A slice of the last collection's sweep (5e.5, #1057).
+                if !collected && self.evaluator.mutator.sweep_posted() {
+                    GcController::sweep_slice(heap);
                 }
             }
 

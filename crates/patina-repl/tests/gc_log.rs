@@ -66,7 +66,8 @@ const CHURN: &str = "(import (scheme base) (scheme write) (patina debug))
 (for-each (lambda (key)
             (write key) (display \" \") (write (cdr (assq key (gc-stats)))) (newline))
           '(collections last-pause-us pause-max-us pause-total-us mmu-10ms
-            resident-bytes cpu-us))
+            resident-bytes cpu-us last-pause-marked-bytes last-pause-root-words
+            last-pause-blocks))
 ";
 
 #[test]
@@ -99,7 +100,24 @@ fn the_log_has_a_line_per_collection_whose_phases_make_its_pause() {
             let pause = number("pause_us");
             assert!(phases <= pause && pause <= phases + 5, "{line}");
             assert!(number("live_objects") > 0, "{line}");
+            // A pair is the smallest object, of 16 bytes.
+            let marked = number("marked_bytes");
+            assert!(marked >= 16 * number("live_objects"), "{line}");
+            assert!(number("root_words") > 0, "{line}");
             reasons.push(fields[column("reason")].to_owned());
+        }
+        // The last one's counts are `(gc-stats)`'s (5e.5, #1057).
+        let last: Vec<&str> = lines[lines.len() - 1].split(',').collect();
+        for (key, name) in [
+            ("last-pause-marked-bytes", "marked_bytes"),
+            ("last-pause-root-words", "root_words"),
+            ("last-pause-blocks", "pause_blocks"),
+        ] {
+            assert_eq!(
+                reading(&stdout, key),
+                last[column(name)],
+                "{backend:?}: {key}"
+            );
         }
         // The trigger brought the churn's collections, and `(gc)` the last.
         assert!(

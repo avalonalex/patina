@@ -19,15 +19,20 @@ spec.loader.exec_module(steady)
 MIB = 1 << 20
 
 
+def collection(number, reason='bytes', **work):
+    """One collection of the log, its counts at SS3's floors unless given."""
+    return {'number': number, 'reason': reason, **steady.PAUSE_WORK, **work}
+
+
 def run(n, live=(100_000, 100_000), counts=None, cpu=(1000, 2000, 3000, 4000),
         footprint=(5 * MIB, 5 * MIB), paced=(3, 3)):
     """Readings of one run: L, the footprint and each per-owner count at N
     and 4N (40 and 40 unless `counts` gives a key's pair); cpu-us at N (after
     the forced collections), 2N, 3N and 4N; paced collections in [N, 2N) and
-    [3N, 4N). Built from the runner's list, so a key added there needs
-    nothing here."""
+    [3N, 4N), and the log of them all. Built from the runner's list, so a
+    key added there needs nothing here."""
     counts = {key: (40, 40) for key in steady.PER_OWNER_KEYS} | (counts or {})
-    after = lambda i, l, f, c: {'live-bytes': l, 'committed-bytes': f, 'external-bytes': 0,
+    after = lambda i, l, f, c: {'live-bytes': l, 'committed-bytes': f, 'external-bytes': 0, 'sparse-bytes': MIB,
                                 'cpu-us': c, 'pause-total-us': 0, 'collections': 10,
                                 **{key: pair[i] for key, pair in counts.items()}}
     return {
@@ -37,6 +42,7 @@ def run(n, live=(100_000, 100_000), counts=None, cpu=(1000, 2000, 3000, 4000),
                 2 * n: {'cpu-us': cpu[1], 'pause-total-us': 0, 'collections': 10 + paced[0]},
                 3 * n: {'cpu-us': cpu[2], 'pause-total-us': 0, 'collections': 20},
                 4 * n: {'cpu-us': cpu[3], 'pause-total-us': 0, 'collections': 20 + paced[1]}},
+        'log': [collection(k) for k in range(1, 21 + paced[1])],
     }
 
 
@@ -62,8 +68,8 @@ class Clauses(unittest.TestCase):
     def test_a_flat_row_holds_every_clause(self):
         results = steady.evaluate(self.row, 'vm', [run(1000)] * 3, 1000)
         self.assertEqual({c: r[2] for c, r in results.items()}, {c: True for c in self.row.checks()})
-        self.assertEqual(self.row.checks()[:3], ['SS1', 'SS2', 'SS4'])
-        self.assertEqual(self.row.checks()[3:], [f'SS5:{key}' for key in steady.PER_OWNER_KEYS])
+        self.assertEqual(self.row.checks()[:4], ['SS1', 'SS2', 'SS3', 'SS4'])
+        self.assertEqual(self.row.checks()[4:], [f'SS5:{key}' for key in steady.PER_OWNER_KEYS])
 
     def test_ss1_bound_is_3n_times_8_plus_64_kib(self):
         n = 1000
@@ -82,6 +88,61 @@ class Clauses(unittest.TestCase):
         thin = run(1000, live=(live, live), paced=(1, 3))
         value, _, holds = steady.evaluate(self.row, 'vm', [thin], 1000)['SS2']
         self.assertEqual((value, holds), ('vacuous (1 paced)', False))
+
+    def test_a_sparse_row_s_footprint_may_hold_its_sparse_blocks(self):
+        live = 1 * MIB
+        bound = int(steady.footprint_bound(live)) + MIB
+        sparse = dataclasses.replace(self.row, sparse=True)
+        for footprint, holds in ((bound, True), (bound + 1, False)):
+            r = run(1000, live=(live, live), footprint=(footprint, footprint))
+            self.assertEqual(steady.evaluate(sparse, 'vm', [r], 1000)['SS2'][2], holds)
+            self.assertFalse(steady.evaluate(self.row, 'vm', [r], 1000)['SS2'][2])
+
+    def ss3(self, *runs):
+        return steady.evaluate(self.row, 'vm', list(runs), 1000)['SS3']
+
+    def test_ss3_holds_each_count_to_twice_the_first_half_s_most(self):
+        # Collections 11 to 13 are the first half's, 21 to 23 the second's.
+        for key, floor in steady.PAUSE_WORK.items():
+            r = run(1000)
+            r['log'][11][key] = 5 * floor
+            r['log'][21][key] = 10 * floor
+            self.assertTrue(self.ss3(r)[2], key)
+            r['log'][21][key] += 1
+            self.assertEqual(self.ss3(run(1000), r), (f'{key} {10 * floor + 1} after {5 * floor}', 1.0, False))
+            # What the others did does not count: before N, the two the
+            # driver forces at N, and those of [2N, 3N).
+            for k in (2, 8, 9, 14, 19):
+                r = run(1000)
+                r['log'][k][key] = 100 * floor
+                self.assertTrue(self.ss3(r)[2], (key, k))
+
+    def test_ss3_lets_a_count_rise_to_its_floor(self):
+        r = run(1000)
+        for k in (10, 11, 12):
+            r['log'][k]['pause_blocks'] = 0
+        self.assertTrue(self.ss3(r)[2])
+        r['log'][20]['pause_blocks'] = steady.PAUSE_WORK['pause_blocks'] + 1
+        self.assertFalse(self.ss3(r)[2])
+
+    def test_ss3_s_second_half_starts_at_the_drop_a_program_forces(self):
+        r = run(1000)
+        r['log'][15]['reason'] = 'call'
+        r['log'][14]['marked_bytes'] = 100 * MIB  # The peak's own growth.
+        self.assertTrue(self.ss3(r)[2])
+        for k in (15, 16, 22):
+            grown = run(1000)
+            grown['log'][15]['reason'] = 'call'
+            grown['log'][k]['pause_blocks'] = 4848
+            self.assertFalse(self.ss3(grown)[2], k)
+
+    def test_ss3_is_vacuous_without_two_paced_collections(self):
+        self.assertEqual(self.ss3(run(1000), run(1000, paced=(3, 1))), ('vacuous (1 paced)', 1.0, False))
+        # The one a program forces is not paced.
+        r = run(1000, paced=(3, 0))
+        for k, reason in ((17, 'call'), (18, 'bytes'), (19, 'call')):
+            r['log'][k]['reason'] = reason
+        self.assertEqual(self.ss3(r), ('vacuous (1 paced)', 1.0, False))
 
     def test_ss4_takes_each_segment_s_minimum_over_the_runs(self):
         # Early segment: 1000 us in one run, 4000 in another: the minimum is
@@ -318,6 +379,27 @@ class Readings(unittest.TestCase):
         del readings['pre'][2 * n]
         self.assertEqual(steady.reading_failure(row, readings, n), f'no reading at [{2 * n}]')
 
+    def test_ss3_needs_the_log_and_its_counts(self):
+        n = 10
+        row = steady.Row('r', 'churn', 'x.scm', {}, red={'SS3': '#1'})
+        for log, problem in (([], 'no PATINA_GC_LOG'),
+                             (steady.parse_log('number,reason,marked_bytes,root_words\n1,call,16,2\n'),
+                              'no `pause_blocks` in PATINA_GC_LOG')):
+            readings = run(n) | {'log': log}
+            self.assertEqual(steady.reading_failure(row, readings, n), problem)
+            self.assertIsNone(steady.reading_failure(dataclasses.replace(row, clauses=steady.REPL), readings, n))
+        log = steady.parse_log('heap,number,reason,marked_bytes,root_words,pause_blocks\n1,7,bytes,48,6,2\n')
+        self.assertEqual(log, [collection(7, marked_bytes=48, root_words=6, pause_blocks=2)])
+
+    def test_a_sparse_row_reads_sparse_bytes(self):
+        n = 10
+        readings = run(n)
+        del readings['after'][n]['sparse-bytes']
+        row = steady.Row('r', 'churn', 'x.scm', {})
+        self.assertIsNone(steady.reading_failure(row, readings, n))
+        self.assertEqual(steady.reading_failure(dataclasses.replace(row, sparse=True), readings, n),
+                         f'no reading of `sparse-bytes` at [{n}]')
+
     def test_only_the_resident_size_cap_is_red_on_a_marked_row(self):
         marked = steady.Row('r', 'REPL', 'x.scm', {}, clauses=steady.REPL, red={'SS5:symbols/vm': '#1'})
         unmarked = steady.Row('r', 'REPL', 'x.scm', {}, clauses=steady.REPL)
@@ -522,7 +604,8 @@ class Environment(unittest.TestCase):
             binary.write_text('#!/usr/bin/env python3\nimport json, os, sys\n'
                               'open(sys.argv[-1], "w").write(json.dumps(sorted(os.environ)))\n')
             binary.chmod(0o755)
-            row = steady.Row('r', 'churn', 'x.scm', {}, args=('{scratch}/environment.json',))
+            # REPL's clauses: SS3 asks for the log, in the runner's own file.
+            row = steady.Row('r', 'REPL', 'x.scm', {}, args=('{scratch}/environment.json',), clauses=steady.REPL)
             caller = {'MallocNanoZone': '0', 'MallocXzoneThreadCaching': '0', 'PATINA_GC_STRESS': '16',
                       'STEADY_TEST_KEPT': '1'}
             # run_once leaves the child's pipes for the collector to close.
