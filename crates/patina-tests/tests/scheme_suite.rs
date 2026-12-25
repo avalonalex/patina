@@ -178,7 +178,7 @@ const SUITE: &[(&str, i64)] = &[
     ("srfi/sets.scm", 22),
     ("srfi/sorting.scm", 5),
     ("srfi/string-cursors.scm", 15),
-    ("stdlib/comparators.scm", 5),
+    ("stdlib/comparators.scm", 29),
     ("stdlib/eval.scm", 48),
     ("stdlib/hash-tables.scm", 7),
     ("stdlib/lazy-evaluation.scm", 33),

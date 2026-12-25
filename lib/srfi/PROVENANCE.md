@@ -186,8 +186,9 @@ The file is upstream's, not chibi's, and the difference is one line: chibi
 comments out `default-comparator` because its own `comparators.scm` defines it,
 while the SRFI 128 reference implementation Patina uses does not. Taking the
 SRFI's copy means the import is byte-identical to the specification's own
-sample implementation, and `bundled_provenance.rs` pins it — unlike the rest of
-`128/`, which is the adapted port.
+sample implementation, and `bundled_provenance.rs` pins it. It pins the other
+two files of `128/` as well, which are the SRFI 128 repository's with the local
+edits that `128.sld` lists.
 
 `(srfi 125)` is the one entry not from a snow-fort tarball: snow-fort has no
 SRFI 125 package, so `125/hash.scm` is taken from the pinned chibi checkout and
@@ -246,9 +247,8 @@ diffing against upstream will be standing.
 3. `hash-by-identity` is a real identity hash rather than an alias for the
    structural `hash`. Upstream can define it as an alias because chibi's SRFI
    69 is C-backed and never runs this file; here it meant `(make-hash-table
-   eq?)` — and, since SRFI 125's `make-eq-comparator` routes through it, every
-   eq-comparator table — lost a key that was mutated after insertion, errored
-   on a procedure key, and did not terminate on a circular one.
+   eq?)` lost a key that was mutated after insertion, errored on a procedure
+   key, and did not terminate on a circular one.
 
 **SRFI 134 is split, not edited.** Upstream ships the implementation inline in
 its `srfi/134.sld` rather than as a separate include, so
@@ -932,7 +932,7 @@ The rule and its enforcement: § The rule below, and
 the authoritative scope.
 
 **The boundary:** the adapted ports elsewhere in this tree (SRFI 1, 69, 113,
-128, 133, 158, …) are *not* byte-identical to any upstream and are
+133, 158, …) are *not* byte-identical to any upstream and are
 deliberately unpinned; their sources and known deviations are Track L
 territory (`PRD/ARCHIVE/TRACK_L_SNOW_LIBRARIES_PRD.md`) until each is reconciled to
 this standard or recorded here.

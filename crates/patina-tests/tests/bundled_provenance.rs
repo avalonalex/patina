@@ -7,7 +7,7 @@
 //! "files Patina ships": `test-lib/` holds libraries supplied to the test
 //! lanes with `-A` rather than bundled, and they are watched the same way.
 //!
-//! The adapted ports one directory over (SRFI 1, 69, 113, 128, 133, 158, …)
+//! The adapted ports one directory over (SRFI 1, 69, 113, 133, 158, …)
 //! are deliberately not pinned — they are not byte-identical to anything;
 //! see `lib/srfi/PROVENANCE.md` for that boundary.
 //!
@@ -51,10 +51,12 @@ const PINNED: &[(&str, u64)] = &[
         "scheme_tests/upstream/srfi/141/division-tests.scm",
         0x398c8ebd5c348d0b,
     ),
-    // SRFI 162's own sample implementation, byte-identical. The rest of
-    // lib/srfi/128/ is the adapted SRFI 128 port and is deliberately unpinned
-    // (see the module docs); this file is not adapted, so it is watched.
+    // SRFI 162's own sample implementation, byte-identical.
     ("lib/srfi/128/162-impl.scm", 0xf93547f60a36817a),
+    // SRFI 128's own reference implementation, pinned *post-edit*: six PATINA
+    // LOCAL EDITs (#1290, #1206, #1321), marked in place and listed in 128.sld.
+    ("lib/srfi/128/128.body1.scm", 0x17c82df11a160e28),
+    ("lib/srfi/128/128.body2.scm", 0x19204f485f19f746),
     // SRFI 116's own reference implementation (John Cowan, MIT). The impl
     // file is pinned *post-edit* — three PATINA LOCAL EDITs, marked in place
     // and recorded in PROVENANCE.md — and the `.sld` is ours, as for 117 and
@@ -317,18 +319,14 @@ const PINNED: &[(&str, u64)] = &[
 /// one is caught rather than silently unguarded.
 ///
 /// Listed rather than derived from the directory component of each `PINNED`
-/// path, because two of those directories are mixed and would fail: `lib/srfi`
-/// holds Patina-authored `.sld` wrappers beside the vendored subdirectories,
-/// and `lib/srfi/128` holds `128.body1.scm` and `128.body2.scm`, which are
-/// upstream (John Cowan, MIT) but have never been pinned. That second one is a
-/// real gap in this guard and is left as one deliberately: pinning those files
-/// means first establishing what they are byte-identical to, which is not this
-/// list's job to assume.
+/// path, because one of those directories is mixed and would fail: `lib/srfi`
+/// holds Patina-authored `.sld` wrappers beside the vendored subdirectories.
 const PINNED_TREES: &[&str] = &[
     "lib/srfi/116",
     "lib/srfi/117",
     "lib/srfi/125",
     "lib/srfi/127",
+    "lib/srfi/128",
     "lib/srfi/132",
     "lib/srfi/134",
     "lib/srfi/135",

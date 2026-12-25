@@ -4,6 +4,23 @@
 ;; Original author: John Cowan
 ;; License: MIT (see README.md in this directory)
 ;;
+;; `128.body1.scm` and `128.body2.scm` are the SRFI repository's
+;; `srfi/128.body1.scm` and `srfi/128.body2.scm` at c0a7966c with six edits,
+;; each marked `;; PATINA LOCAL EDIT:` at its site:
+;;
+;;   - #1290: two empty lists, and two equal lists under a list comparator, are
+;;     not smaller than each other; `number-hash` takes a complex number with an
+;;     infinite part; and a comparator without a hash function says so when it
+;;     is asked for a hash.
+;;   - #1206: objects of a type that SRFI 128 does not name, such as records and
+;;     procedures, compare with `equal?` and hash to match, where they were all
+;;     the same key. Such types are ordered, two objects of one type are not:
+;;     `<?` is an error if they differ.
+;;   - #1321: the `eq?` comparator hashes by identity, and so does the `eqv?`
+;;     comparator, except for numbers.
+;;
+;; `bundled_provenance.rs` pins both files with these edits.
+;;
 ;; SRFI 162's bindings are exported from here rather than from a library of
 ;; their own, because SRFI 162 says to: "Implementers are urged to add them to
 ;; their SRFI 128 libraries, for which reason they are not packaged as a
@@ -44,7 +61,9 @@
           (scheme char)
           (scheme inexact)
           (scheme complex)
-          (only (patina internal predicates) equal-hash))
+          (only (patina internal predicates) equal-hash identity-hash)
+          (only (patina internal records)
+                %record? %record-type-of %record-type-name))
 
   (include "128/128.body1.scm")
   (include "128/128.body2.scm")

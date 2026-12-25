@@ -77,7 +77,11 @@
     (if (eq? type-test #t) (lambda (x) #t) type-test)
     (if (eq? equality #t) (lambda (x y) (eqv? (ordering x y) 0)) equality)
     (if ordering ordering (lambda (x y) (error "ordering not supported")))
-    (if hash hash (lambda (x y) (error "hashing not supported")))
+    ;; PATINA LOCAL EDIT: #1290. Upstream's procedure takes two arguments, as
+    ;; the one for ordering does. A hash function is called with one, or with
+    ;; SRFI 69's bound as a second, so a program that asked for a hash was told
+    ;; about the number of arguments.
+    (if hash hash (lambda (obj . bound) (error "hashing not supported")))
     (if ordering #t #f)
     (if hash #t #f)))
 
@@ -163,10 +167,13 @@
 (define (number-hash obj)
   (cond
     ((nan? obj) (%salt%))
+    ;; PATINA LOCAL EDIT: #1290. Upstream has this clause last, and so asks
+    ;; `positive?` of a complex number with an infinite part, which is an error.
+    ((not (real? obj))
+     (+ (number-hash (real-part obj)) (number-hash (imag-part obj))))
     ((and (infinite? obj) (positive? obj)) (* 2 (%salt%)))
     ((infinite? obj) (* (%salt%) 3))
-    ((real? obj) (abs (exact (round obj))))
-    (else (+ (number-hash (real-part obj)) (number-hash (imag-part obj))))))
+    (else (abs (exact (round obj))))))
 
 ;; Lexicographic ordering of complex numbers
 (define (complex<? a b)
@@ -185,11 +192,20 @@
 ;;; Wrapped equality predicates
 ;;; These comparators don't have ordering functions.
 
+;; PATINA LOCAL EDIT: #1321. Upstream has `default-hash` in the first two
+;; comparators below as well. That is a hash of an object's contents, so a table
+;; that compares by identity lost a list, a vector or a string once it was
+;; changed, and would lose a record since #1206. `identity-hash` is `eq?`'s own
+;; hash, and `eqv?` differs from `eq?` for numbers only. SRFI 128's third
+;; post-finalization note leaves both hash functions to the implementation.
+(define (eqv-hash obj)
+  (if (number? obj) (number-hash obj) (identity-hash obj)))
+
 (define (make-eq-comparator)
-  (make-comparator #t eq? #f default-hash))
+  (make-comparator #t eq? #f identity-hash))
 
 (define (make-eqv-comparator)
-  (make-comparator #t eqv? #f default-hash))
+  (make-comparator #t eqv? #f eqv-hash))
 
 (define (make-equal-comparator)
   (make-comparator #t equal? #f default-hash))
@@ -278,7 +294,10 @@
           (elem<? (comparator-ordering-predicate element-comparator)))
       (let loop ((a a) (b b))
         (cond
-          ((and (empty? a) (empty? b) #f))
+          ;; PATINA LOCAL EDIT: #1290. Upstream's `srfi/` copy has the `#f`
+          ;; inside the `and`, so this clause never held and two equal lists
+          ;; compared as `a < b`. Its `comparators/` copy has it here.
+          ((and (empty? a) (empty? b)) #f)
           ((empty? a) #t)
           ((empty? b) #f)
           ((elem=? (head a) (head b)) (loop (tail a) (tail b)))
