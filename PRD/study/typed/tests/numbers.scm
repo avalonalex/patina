@@ -223,4 +223,105 @@
   (: middle (-> (Listof Integer) Integer))
   (define (middle l) (if (= (length l) 1) (cadr l) 0))
   (middle '(1)))
+;;;; Whole numbers as types, products, and what is known of the parts of a list.
+(good "bit"
+  (define-type Bit (U 0 1))
+  (: flip (-> Bit Bit))
+  (define (flip b) (- 1 b))
+  (list (flip 0) (flip 1))
+  (1 0))
+(strict "bit 2"
+  (define-type Bit (U 0 1))
+  (: flip (-> Bit Bit))
+  (define (flip b) (- 2 b))
+  (flip 0))
+(good "bit list"
+  (define-type Bit (U 0 1))
+  (: value (-> (Listof Bit) Natural))
+  (define (value l) (let loop ((l l) (n 0)) (if (null? l) n (loop (cdr l) (+ (* 2 n) (car l))))))
+  (value '(1 0 1))
+  5)
+(good "bits"
+  (define-type Bit (U 0 1))
+  (: bits (-> Natural (Listof Bit)))
+  (define (bits n)
+    (let loop ((n n) (out '()))
+      (: out (Listof Bit))
+      (if (= n 0) out (loop (quotient n 2) (cons (remainder n 2) out)))))
+  (bits 6)
+  (1 1 0))
+(good "bits 2"
+  (define-type Bit (U 0 1))
+  (: bits (-> Natural (Listof Bit)))
+  (define (bits n) (if (= n 0) '() (cons (remainder n 2) (bits (quotient n 2)))))
+  (bits 6)
+  (0 1 1))
+(strict "wrong bit"
+  (define-type Bit (U 0 1))
+  (: f (-> Bit Integer))
+  (define (f b) b)
+  (f 2))
+(good "test for bit"
+  (define-type Bit (U 0 1))
+  (: f (-> Integer (U Bit #f)))
+  (define (f n) (if (or (= n 0) (= n 1)) n #f))
+  (f 1)
+  1)
+(good "vector of bits"
+  (define-type Bit (U 0 1))
+  (: v (Vectorof Bit))
+  (define v (make-vector 3 0))
+  (vector-set! v 0 1)
+  v
+  #(1 0 0))
+(good "factorial"
+  (: fact (-> Natural (r : Natural where (< 0 r))))
+  (define (fact n) (if (= n 0) 1 (* n (fact (- n 1)))))
+  (fact 5)
+  120)
+(good "power"
+  (: power (-> (b : Natural where (< 0 b)) Natural (r : Natural where (< 0 r))))
+  (define (power b n) (if (= n 0) 1 (* b (power b (- n 1)))))
+  (power 2 5)
+  32)
+(good "product at least"
+  (: f (-> (a : Natural) (b : Natural where (< 0 b)) (r : Natural where (<= a r))))
+  (define (f a b) (* a b))
+  (f 2 5)
+  10)
+(strict "product at least"
+  (: f (-> (a : Natural) (b : Natural) (r : Natural where (<= a r))))
+  (define (f a b) (* a b))
+  (f 2 0))
+(good "sum of naturals"
+  (: sum (-> (Listof Natural) Natural))
+  (define (sum l) (let loop ((l l) (n 0)) (if (null? l) n (loop (cdr l) (+ n (car l))))))
+  (sum '(1 0 1))
+  2)
+(good "sum of naturals, with a name"
+  (: sum (-> (Listof Natural) Natural))
+  (define (sum l)
+    (let loop ((l l) (n 0)) (if (null? l) n (let ((x (car l))) (loop (cdr l) (+ n x))))))
+  (sum '(1 0 1))
+  2)
+(good "sum of bits"
+  (: sum (-> (Listof (U 0 1)) Natural))
+  (define (sum l) (let loop ((l l) (n 0)) (if (null? l) n (loop (cdr l) (+ n (car l))))))
+  (sum '(1 0 1))
+  2)
+(good "bits, twice"
+  (: value (-> (Listof (U 0 1)) Natural))
+  (define (value l) (let loop ((l l) (n 0)) (if (null? l) n (loop (cdr l) (+ (* 2 n) (car l))))))
+  (value '(1 0 1))
+  5)
+(good "bits, direct"
+  (: value (-> (Listof (U 0 1)) Natural))
+  (define (value l) (if (null? l) 0 (+ (* 2 (value (cdr l))) (car l))))
+  (value '(1 0 1))
+  5)
+(good "naturals, twice"
+  (: value (-> (Listof Natural) Natural))
+  (define (value l) (let loop ((l l) (n 0)) (if (null? l) n (loop (cdr l) (+ (* 2 n) (car l))))))
+  (value '(1 0 1))
+  5)
 (finish)

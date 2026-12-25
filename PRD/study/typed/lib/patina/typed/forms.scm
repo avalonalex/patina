@@ -133,8 +133,8 @@
 (define (bind xs rs forms sc run)
   (let ((entries (map (lambda (x r) (entry x r (line-for x forms sc) (assigned? x forms sc) sc)) xs
                       rs)))
-    (settle (append-map (lambda (b) (if (eq? (car b) 'assigned) (list (cdr b)) '())) entries)
-            (lambda () (run (fold with-name sc xs entries))))))
+    (settle (cells-in entries)
+            (lambda () (run (with-contents entries (fold with-name sc xs entries)))))))
 ;; what x stands for, if its value is that of r, and it was declared to be a t
 (define (entry x r t assigned? sc)
   (call-it! (result-object r) x)
@@ -145,9 +145,11 @@
 (define (start-values bs forms sc lines) ; of the bindings ((x e) ...); lines: scope for type lines
   (map (lambda (b)
          (called (car b)
-           (if (eq? lines sc) (type-as (second b) sc (line-for (car b) forms sc))
-               (named (type-it (second b) sc
-                               (attempt (lambda () (line-for (car b) forms lines))))))))
+           (if (not (eq? lines sc))
+               (named (type-it (second b) sc (attempt (lambda () (line-for (car b) forms lines)))))
+               (let* ((line (line-for (car b) forms sc)) (r (type-as (second b) sc line)))
+                 (if (not line) (note-new-vector! r (second b) sc))
+                 r))))
        bs))
 (define (type-as e sc line)             ; the value of a variable that has this type line, or none
   (let ((r (named (type-it e sc line)))) (if (and line (not (never? r))) (of-type line r) r)))
@@ -155,27 +157,29 @@
   (if (identifier? (second e)) (type-named-let e sc want)
       (let* ((bs (second e)) (forms (cddr e)) (rs (start-values bs forms sc sc))
              (inside (learn* rs sc)))
-        (if inside (also (bind (map car bs) rs forms inside (lambda (sc) (body forms sc want)))
-                         (afters rs))
+        (if inside
+            (binding rs (lambda ()
+                          (bind (map car bs) rs forms inside (lambda (sc) (body forms sc want)))))
             never))))
+(define (binding rs look) (let ((r (look))) (also r (true-by-now (afters rs)))))
 (define (type-let* e sc want)
   (let ((forms (cddr e)))
     (let next ((bs (second e)) (sc sc))
       (if (null? bs) (body forms sc want)
           (let* ((rs (start-values (list (car bs)) forms sc sc)) (inside (learn* rs sc)))
             (if (not inside) never
-                (also (bind (list (caar bs)) rs (append forms (cdr bs)) inside
-                            (lambda (sc) (next (cdr bs) sc)))
-                      (afters rs))))))))
+                (binding rs (lambda ()
+                              (bind (list (caar bs)) rs (append forms (cdr bs)) inside
+                                    (lambda (sc) (next (cdr bs) sc)))))))))))
 (define (type-letrec* e sc want)
-  (type-bindings (map (lambda (b) (value-item (car b) (second b) e sc)) (second e)) e sc want))
+  (type-bindings (map (lambda (b) (value-item (car b) (second b) sc)) (second e)) e sc want))
 (define (type-bindings items e sc want)
   (type-items (append (type-line-items (cddr e)) items
                       (list (list 'expression (lambda (sc want) (body (cddr e) sc want)))))
               (cdr e) sc want))
 ;; In which order the values of a letrec are computed, nobody knows.
 (define (type-letrec e sc want)
-  (let ((items (map (lambda (b) (value-item (car b) (second b) e sc)) (second e))))
+  (let ((items (map (lambda (b) (value-item (car b) (second b) sc)) (second e))))
     (type-bindings (cons (list 'together (kind-of-items 'value items))
                          (filter (lambda (i) (eq? (car i) 'procedure)) items))
                    e sc want)))
@@ -299,8 +303,11 @@
       (if (not (and (list? d) (= 2 (length d)))) (wrong d "this takes one expression"))
       (join-parts (constant-result (strip (car d)))
                   (join-parts (go (second d) (+ depth n) sc) (constant-result '()) sc) sc))
-    (cond ((vector? d) (let ((r (go (vector->list d) depth sc)))
-                         (value (list 'vec (general (element-of (type-now r (learn r sc))))))))
+    (cond ((and (pair? d) (null? (cdr d)) (any? (lambda (f) (is-form? (car d) f sc))
+                                                (list type-quasiquote type-unquote type-splicing)))
+           (wrong d "this takes one expression"))
+          ((vector? d) (let ((r (go (vector->list d) depth sc)))
+                         (value (list 'vec (general (elements-of (type-now r (learn r sc))))))))
           ((not (pair? d)) (constant-result (strip d)))
           ((is-form? (car d) type-quasiquote sc) (inside 1))
           ((is-form? (car d) type-unquote sc)

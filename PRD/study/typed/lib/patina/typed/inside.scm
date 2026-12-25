@@ -19,6 +19,9 @@
         ((open? b s) (bound b a #t sc s))
         ((and (open? a s) (not (and (tagged? b 'or) (open-in? b s)))) (bound a b #f sc s))
         ((tagged? a 'or) (fold (lambda (m s) (and s (sub m b sc s o))) s (cdr a)))
+        ((or (and (number-with-condition? a) (no-number? b))    ; often asked, and easy
+             (and (no-number? a) (number-with-condition? b)))
+         #f)
         ((tagged? a 'such)
          (let* ((x (or o (fresh (spelling (such-name a))))) (sc (assume (list 'is x a) sc)))
            (if sc (sub (such-type a) b sc s x) s)))
@@ -34,6 +37,8 @@
         ((and o (tagged? b 'var 'own) (member (cons o b) (scope-types sc))) s)
         ((eq? a 'any) #f)
         (else (sub-of-one a b sc s o))))
+(define (number-with-condition? t) (and (tagged? t 'such) (eq? (such-type t) 'int)))
+(define (no-number? t) (tagged? t 'pair 'vec 'rec 'sym 'text 'fn 'both 'param))
 (define (once a b o s ask)
   (define (same-types? q) (and (equal? a (first q)) (equal? b (second q))))
   (cond ((member (list a b o) asked) s)

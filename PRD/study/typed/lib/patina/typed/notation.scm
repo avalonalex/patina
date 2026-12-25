@@ -32,6 +32,7 @@
   (cond ((and (shown) (assq t (car (shown)))) => (lambda (w) (as-shown t (cdr w) sc)))
         ((identifier? t) (parse-name t '() t sc))
         ((null? t) 'null) ((eq? t #t) 'true) ((eq? t #f) 'false)
+        ((whole? t) (whole-numbers-type (list t)))
         ((and (shown) (or (string? t) (number? t))) (type-of-datum t))
         ((not (pair? t)) (wrong t "this is not a type"))
         ((not (list? t)) (wrong t "a type is a list, and this ends with a dot and something else"))
@@ -41,15 +42,19 @@
         (else
          (case (strip (car t))
            ((quote) (takes 1) (if (symbol? (second t)) (list 'sym (second t)) (go (second t))))
-           ((U) (join* (map go (cdr t))))
+           ((U) (let ((numbers (filter whole? (cdr t))))
+                  (join* (append (if (pair? numbers) (list (whole-numbers-type numbers)) '())
+                                 (map go (filter (lambda (t) (not (whole? t))) (cdr t)))))))
            ((Pairof) (takes 2) (pair-type (go (second t)) (go (third t))))
            ((Listof) (takes 1) (list-of (go (second t))))
            ((List) (fold (lambda (a d) (pair-type (go a) d)) 'null (reverse (cdr t))))
            ((Vectorof) (takes 1) (list 'vec (go (second t))))
            ((Parameterof) (takes 1) (list 'param (go (second t))))
            ((Values) (cons 'many (map go (cdr t))))
-           ((case->) (if (pair? (cdr t)) (cons 'both (map go (cdr t)))
-                         (wrong t "case-> takes procedure types, one or more")))
+           ((case->)
+            (let ((ts (map go (cdr t))))
+              (if (and (pair? ts) (every? (lambda (t) (tagged? t 'fn)) ts)) (cons 'both ts)
+                  (wrong t "case-> takes procedure types, one or more"))))
            ((->) (parse-procedure (cdr t) sc))
            ((All)
             (takes 2) (if (not (and (list? (second t)) (every? identifier? (second t))))
@@ -63,6 +68,15 @@
                     (wrong t "All is for the type of a procedure")))
               (if (tagged? body 'both) (cons 'both (map all (cdr body))) (all body))))
            (else (wrong t (list "there is no type" (car t))))))))
+;; One of these whole numbers.  What they lie between is said too: sums need that.
+(define (whole-numbers-type numbers)
+  (let* ((ks (fold (lambda (k ks) (if (memv k ks) ks (cons k ks))) '() numbers))
+         (low (apply min ks)) (high (apply max ks)) (n (fresh 'n)))
+    (list 'such n 'int
+      (if (= low high) (same n (constant low))
+          (conj* (list (at-most (constant low) n) (at-most n (constant high))
+                       (if (= (length ks) (+ 1 (- high low))) yes
+                           (disj* (map (lambda (k) (same n (constant k))) (reverse ks))))))))))
 (define (parse-name name arguments t sc)
   (let* ((b (or (lookup name sc) (wrong t (append (list "there is no type" name)
                                                   ((hint-for) (strip name))))))
@@ -239,11 +253,12 @@
                                  "always gives the same answer for the same arguments,"
                                  "so a type cannot speak of it")))
                 (cond ((and (text-type? type) (not (types-known?))) says)
-                      ((tagged? type 'rule) (fact-by-rule p (second type) rs sc unclear))
+                      ((tagged? type 'rule) (fact-by-rule p (second type) rs sc says unclear))
                       ((not (or (says-all? type) (steady? (car p) sc))) (unclear))
                       (else
-                       (parameterize ((nothing-runs? #t))         ; it has to take these values
-                         (apply-type type rs p sc #f))
+                       (if (types-known?)       ; it has to take these values
+                           (parameterize ((nothing-runs? #t))
+                             (at-once p (lambda () (apply-type type rs p sc #f)))))
                        (if (not (and (tagged? type 'fn) (fn-test type))) says
                            (conj (substitute-in-fact (map (lambda (p o) (cons (first p) o))
                                                           (fn-params type) os)
@@ -251,10 +266,10 @@
                                  (if (says-all? type) yes says))))))))))))
 ;; What a program learns from a yes of the test p.  It has to be all that a yes means: after a no
 ;; it cannot be.
-(define (fact-by-rule p rule rs sc unclear)
+(define (fact-by-rule p rule rs sc says unclear)
   (let ((r (attempt (lambda ()
                       (rule (cons (car p) (map (lambda (r) (lambda (sc want) r)) rs)) sc #f)))))
-    (cond ((not r) (wrong p (list (car p) "does not take this")))
+    (cond ((not r) (if (types-known?) (wrong p (list (car p) "does not take this")) says))
           ((or (any? (lambda (f) (eq? (car f) 'holds)) (parts-of 'and (result-then r)))
                (equal? (result-then r) (opposite (result-else r)))
                (equal? (result-else r) (opposite (result-then r))))
@@ -313,9 +328,13 @@
                   (cons name (map (lambda (a) (if (sum? a) (show-object (sum->object a)) (show a)))
                                   (cddr t))))))
            ((such)
-            (if (equal? (such-fact t) (list 'ge (->sum (such-name t)))) 'Natural
-                (cons (spelling (such-name t))
-                  (cons ': (cons (show (such-type t)) (cons 'where (show-facts (such-fact t))))))))
+            (let* ((f (such-fact t)) (x (->sum (such-name t)))
+                   (rest (and (eq? (car f) 'zero) (difference (second f) x))))
+              (cond ((equal? f (list 'ge x)) 'Natural)
+                    ((and rest (null? (terms-of rest)) (eq? (such-type t) 'int))
+                     (- (constant-of rest)))
+                    (else (cons (spelling (such-name t))
+                            (cons ': (cons (show (such-type t)) (cons 'where (show-facts f)))))))))
            ((fn)
             (let* ((mentioned? (lambda (id)
                                  (mentions? id (list (map second (fn-params t)) (fn-result t)

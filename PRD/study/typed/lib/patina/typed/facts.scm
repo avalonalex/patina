@@ -51,10 +51,14 @@
   (part-of-each (lambda (m) (if (tagged? m 'pair) (which m) none)) t))
 (define (field-type i t)
   (part-of-each
-    (lambda (m)
-      (cond ((tagged? m 'rec) (seen (list-ref (field-types m) i) #t)) ((eq? m 'record) 'any)
-            (else none)))
-    t))
+   (lambda (m)
+     (cond ((eq? m 'record) 'any)
+           ;; it may be another record, of which this has just been said, or for which it is not
+           ;; true
+           ((and (tagged? m 'rec) (< i (length (field-types m))))
+            (seen (list-ref (field-types m) i) #t))
+           (else none)))
+   t))
 (define (part-of-each f t)              ; of a type that is not known here nobody knows the parts
   (join* (map (lambda (m) (if (tagged? m 'own 'var) 'any (f m))) (members t))))
 (define (type-of-datum d)
@@ -65,9 +69,10 @@
          (cond ((not (real? d)) 'complex) ((inexact? d) 'float) ((integer? d) 'int) (else 'frac)))
         ((vector? d)
          (list 'vec (join* (map (lambda (d) (general (type-of-datum d))) (vector->list d)))))
-        ((and (list? d) (> (length d) 8)) (list-of (join* (map type-of-datum d))))
-        ((pair? d) (list 'pair (type-of-datum (car d)) (type-of-datum (cdr d))))
+        ((and (list? d) (> (length d) 8)) (list-of (join* (map type-of-part d))))
+        ((pair? d) (list 'pair (type-of-part (car d)) (type-of-part (cdr d))))
         (else 'other)))
+(define (type-of-part d) (if (and (whole? d) (>= d 0)) natural (type-of-datum d)))
 (define (general t)                     ; for a place that can be written to later: #f may become #t
   (cond ((tagged? t 'true 'false) boolean) ((tagged? t 'sym) 'symbol) ((tagged? t 'text) 'string)
         ((tagged? (bare t) 'such) (general (plain t)))
@@ -293,13 +298,20 @@
         (else (opposite-impossible? f sc)))))
 (define (opposite-impossible? f sc)
   (impossible? (looking (if (= look-ahead 0) 0 3) (lambda () (assume (opposite f) sc))) sc 3 8))
-(define (by-cases? f sc)           ; f says what an object is, and there are open choices about that
+;; f says what an object is, and there are open choices about that, or something is known of its
+;; length: a list that is longer than something has a first element.
+(define (by-cases? f sc)
   (define (about? c)
     (case (car c)
       ((and or) (any? about? (cdr c)))
       ((is isnt) (equal? (second c) (second f)))
       (else #f)))
-  (and (any? about? (scope-choices sc)) (opposite-impossible? f sc)))
+  (define size (list 'length (second f)))
+  (define (about-size? s) (any? (lambda (t) (equal? (car t) size)) (terms-of s)))
+  (or (and (any? about? (scope-choices sc)) (opposite-impossible? f sc))
+      (and (any? about-size? (scope-sums sc))
+           (let ((new (assume (opposite f) sc)))
+             (not (and new (possible? (related (list (->sum size)) new))))))))
 (define (impossible? new old cases rounds)      ; new: all that is known in old, and more
   (or (not new)
       (let ((sums (related (added scope-sums new old) new)))
@@ -346,7 +358,8 @@
                 (filter (lambda (s) (not (memq s near))) left)
                 (append objects seen))))))
 ;; What is always true of a length: it is not negative; that of () is 0, and that of a pair is one
-;; more than that of its cdr.  Of a product: it is not negative if no factor is.
+;; more than that of its cdr.  Of a product: it is not negative if no factor is.  Of a part of a
+;; pair or record: what its type says.
 (define (about-size o sc)
   (define (both-ways s) (list s (negative s)))
   (define (one-more p)
@@ -354,13 +367,22 @@
                            (plus (constant 1) (->sum (part-of 'length (part-of 'cdr p)))))))
   (define (size? o)
     (and (pair? o) (memq (car o) '(length vector-length string-length bytevector-length))))
-  (if (not (size? o))
-      (if (and (pair? o) (eq? (car o) 'times)
-               (every? (lambda (o) (or (size? o) (member (->sum o) (scope-sums sc)))) (cdr o)))
-          (list (->sum o)) '())
+  (define (sums-in f)
+    (case (car f)
+      ((ge) (list (second f))) ((zero) (both-ways (second f))) ((and) (append-map sums-in (cdr f)))
+      (else '())))
+  (cond
+    ((integer? o) '())
+    ((eq? (car o) 'times)
+     (if (every? (lambda (o) (or (size? o) (member (->sum o) (scope-sums sc)))) (cdr o))
+         (list (->sum o)) '()))
+    ((memq (car o) '(car cdr field))
+     (let ((t (bare (type-of o sc)))) (if (tagged? t 'such) (sums-in (such-fact-of t o)) '())))
+    ((not (size? o)) '())
+    (else
       (let* ((l (second o)) (ms (if (eq? (car o) 'length) (members (type-of l sc)) '(vector)))
              (size (->sum o)))
         (append (cond ((every? (lambda (m) (eq? m 'null)) ms) (both-ways size))
                       ((every? (lambda (m) (tagged? m 'pair)) ms) (one-more l))
                       (else (list size)))
-                (if (and (eq? (car o) 'length) (tagged? l 'cdr)) (one-more (second l)) '())))))
+                (if (and (eq? (car o) 'length) (tagged? l 'cdr)) (one-more (second l)) '()))))))

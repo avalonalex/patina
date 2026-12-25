@@ -119,7 +119,10 @@
         ((pair? p) (append (variables-in (car p) m) (variables-in (cdr p) m)))
         ((vector? p) (variables-in (vector->list p) m)) (else '())))
 (define (fill t found rename dots)
-  (cond ((identifier? t) (let ((b (assq t found))) (if b (cddr b) (rename t))))
+  (cond ((identifier? t)
+         (let ((b (assq t found)))
+           (cond ((not b) (rename t)) ((= 0 (second b)) (cddr b))
+                 (else (wrong t "in the pattern this stands before dots, and here it does not")))))
         ((and (pair? t) (same-name? (car t) dots) (pair? (cdr t)))
          (fill (second t) found rename #f))                  ; (... t): here ... is an ordinary name
         ((repeated? t dots)

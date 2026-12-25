@@ -20,7 +20,7 @@
     (if collected (set! collected (cons c collected)) (raise c))))
 (define work 0)                         ; the questions and expressions so far, for one definition
 (define work-limit 200000)             ; so that there always is an answer
-(define (start-work!) (set! work 0) (set! expanded 0))
+(define (start-work!) (set! work 0) (set! expanded 0) (set! new-vectors '()))
 (define (work!)
   (set! work (+ work 1))
   (if (> work work-limit)
@@ -28,12 +28,14 @@
       "this takes too long; type lines for the procedures and loops that are used here will help")))
 (define not-yet '())       ; the numbers of procedures that nobody can call yet: see `run-items`
 (define (state)
-  (list active places readings collected asked look-ahead complaints-before not-yet since claims))
+  (list active places readings collected asked look-ahead complaints-before not-yet since claims
+        open-cells))
 (define (set-state! s)
   (set! active (first s)) (set! places (second s)) (set! readings (third s))
   (set! collected (fourth s)) (set! asked (list-ref s 4))
   (set! look-ahead (list-ref s 5)) (set! complaints-before (list-ref s 6))
-  (set! not-yet (list-ref s 7)) (set! since (list-ref s 8)) (set! claims (list-ref s 9)))
+  (set! not-yet (list-ref s 7)) (set! since (list-ref s 8)) (set! claims (list-ref s 9))
+  (set! open-cells (list-ref s 10)))
 (define (catch thunk k)                 ; k gets the complaint that ended the thunk, if one did
   (let* ((outer (state))
          (c (call-with-current-continuation
@@ -50,16 +52,21 @@
                 (lambda () (let ((x (thunk))) (lambda () x))))))))
     (if (complaint? c) (begin (set-state! outer) (k c)) (c))))
 (define (attempt thunk)                 ; its value, or #f if something is wrong
-  (let ((outer collected))
-    (set! collected #f)
-    (let ((x (catch thunk (lambda (c) #f)))) (set! collected outer) x)))
+  (let ((outer collected) (open open-cells) (before mismatches))
+    (set! collected #f) (set! open-cells '())
+    (let ((x (catch thunk (lambda (c) #f))))
+      (set! collected outer) (set! open-cells open) (set! mismatches before)
+      x)))
+(define (at-once e thunk)               ; the thunk looks at e, and the first complaint ends it
+  (let ((outer (state)))
+    (set! collected #f) (set! places (cons e places)) (thunk) (set-state! outer)))
 (define mismatches 0)                   ; how often a type did not fit, and not only a condition
 (define (types-fit? thunk)
-  (let ((outer collected) (before mismatches))
-    (set! collected '())
-    (let ((x (catch (lambda () (thunk) #t) (lambda (c) #f))))
-      (set! collected outer)
-      (and x (= before mismatches)))))
+  (let ((outer collected) (open open-cells) (before mismatches))
+    (set! collected '()) (set! open-cells '())
+    (let* ((x (catch (lambda () (thunk) #t) (lambda (c) #f))) (fit? (and x (= before mismatches))))
+      (set! collected outer) (set! open-cells open) (set! mismatches before)
+      fit?)))
 ;; look, as long as it says that it has to be done again; only complaints of the last look count
 (define (last-look look again?)
   (let ((outer collected))
@@ -106,14 +113,7 @@
   (let ((e (result-source r)))
     (and (or (vector? e) (and (pair? e) (or (holds-vectors? t) (eq? (strip (car e)) 'quote))))
          (attempt (lambda () (type-it e sc t))))))
-(define (holds-vectors? t)
-  (let in? ((t t) (seen '()))
-    (case (tag t)
-      ((vec) #t) ((or pair many) (any? (lambda (t) (in? t seen)) (cdr t)))
-      ((such) (in? (such-type t) seen))
-      ((use) (cond ((list-type? t) (in? (third t) seen)) ((member t seen) #f)
-                   (else (in? (unfold t) (cons t seen)))))
-      (else #f))))
+(define (holds-vectors? t) (part? (lambda (t) (tagged? t 'vec)) t))
 (define (good-by-cases? r t sc)
   (let ((o (result-object r))) (and o (not (sum? o)) (by-cases? (list 'is o t) sc))))
 (define (also r f)                      ; f was known before
@@ -137,9 +137,16 @@
       (let ((ts (map (lambda (o t) (meet (type-of o sc) t)) (cdr o) (cdr m))))
         (if (any? none? ts) none (cons 'many ts))))
     (cond ((or (not o) (sum? o) (not sc)) t)
+          ((tagged? o 'cons) (meet t (type-of o sc)))
           ((and (tagged? o 'values) (eqv? (how-many t) (length (cdr o))))
            (join* (map possible (parts t))))
           (else (type-of o sc)))))
+
+;; Data can be passed on, and then only the type is known: so it says whether a number is negative.
+(define (type-in-data r sc)
+  (let ((t (type-now r sc)))
+    (if (and (eq? t 'int) (result-object r) (prove (list 'ge (->sum (result-object r))) sc)) natural
+        t)))
 
 ;;; type-it: the result of the expression e in the scope sc; if want is a type, the value must have
 ;;; it.  A scope of #f is a place that is never reached: nothing is wrong there.
@@ -180,7 +187,8 @@
             ;; good, and nothing else is known of it: so nobody complains again.
             (begin (if (<= (complaints-now) complaints-before) (mismatch e r want sc))
                    (also (value want) (result-after r)))))))
-(define (mismatch e r want sc)
+(define (mismatch e r want sc) (if (not (can-grow? e r want sc)) (does-not-fit e r want sc)))
+(define (does-not-fit e r want sc)
   (let* ((t (type-now r sc)) (o (result-object r)) (named want) (want (bare want))
          (n (and (not (number? e)) (known-number o))))
     (if (and (tagged? want 'such)
@@ -371,13 +379,19 @@
     (if (null? fitting) (wrong e (list "this does not take" (length rs)
                                        (if (= 1 (length rs)) "argument" "arguments"))))
     (let loop ((left (if (tagged? (car fitting) 'lam) '() fitting)))  ; of texts, the first one runs
-      (cond ((null? left) ((look (if (tagged? (car fitting) 'lam) (car fitting)
-                                     ;; where only a condition is not seen; or else the last one,
-                                     ;; which is the one that takes most
-                                     (or (find? (lambda (f) (types-fit? (look f))) fitting)
-                                         (last fitting))))))
-            ((attempt (look (car left))))
+      (cond ((and (null? left) (tagged? (car fitting) 'lam)) ((look (car fitting))))
+            ;; If none does, the complaint is about the value of the first one that takes these
+            ;; arguments; or else about the first one where only a condition is not seen; or else
+            ;; about the last one, which is the one that takes most.
+            ((null? left)
+             (or (and want (pair? (cdr fitting))
+                      (any? (lambda (f) (attempt (lambda () (apply-type f rs e sc #f)))) fitting))
+                 ((look (or (find? (lambda (f) (types-fit? (look f))) fitting) (last fitting))))))
+            ((attempt (look (car left)))
+             => (lambda (r) (if (is-wanted? r want sc) r (loop (cdr left)))))
             (else (loop (cdr left)))))))
+(define (is-wanted? r want sc)
+  (or (not want) (let ((r (named r))) (good? r want (learn r sc)))))
 (define (text-type? t)                  ; of a procedure without a type line
   (or (tagged? t 'lam) (and (tagged? t 'both) (tagged? (second t) 'lam))))
 (define (takes? f n)
@@ -390,7 +404,10 @@
 (define (apply-procedure t rs e sc want)
   (if (not (takes? t (length rs)))
       (wrong e (wrong-count (length (fn-params t)) (not (fn-rest t)) (length rs))))
-  (let* ((types (map (lambda (r) (with-names-for-unknown (type-now r sc))) rs))
+  (let* ((types (map (lambda (r)
+                       (if (null? (fn-vars t)) (type-now r sc)
+                           (with-names-for-unknown (type-in-data r sc))))
+                     rs))
          (opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars t)))
          (t (instance t (map (lambda (o) (list 'var (car o))) opened)))
          (names (let loop ((ps (fn-params t)) (rs rs))
@@ -409,7 +426,9 @@
       (map (lambda (r)
              (case (tag (type-now r sc))
                ((lam both rule) 'text) ((fn param escape) 'procedure)
-               ((vec) (if (pair? (result-source r)) 'made 'value)) (else 'value)))
+               ((vec)
+                (if (and (pair? (result-source r)) (not (pair? (result-object r)))) 'made 'value))
+               (else 'value)))
            rs))
     (define (fit kind s)                ; all arguments of one kind
       (fold (lambda (r t want k i s)
@@ -428,7 +447,12 @@
     ;; what is known by then.  A type can grow by what a procedure gives back, and that may be what
     ;; the procedure is given the next time: then all procedures are looked at again.
     (define before (complaints-now))
-    (define values-first (fit 'made (fit 'value hinted)))
+    (define lines-first
+      (fold (lambda (r want s)
+              (if (and (tagged? (type-now r sc) 'lam) (tagged? want 'fn))
+                  (lines-say (type-now r sc) want sc s) s))
+            hinted rs wants))
+    (define values-first (fit 'made (fit 'value lines-first)))
     (define given
       (filter (lambda (v) (assv v opened))
               (append-map (lambda (want k) (if (memq k '(value made)) '() (given-in want))) wants
@@ -453,7 +477,7 @@
                (cond ((memv (car b) given) (assv (car b) old))
                      ;; what the program can write to later may get other values
                      ((and (memv (car b) written) (null? (third (assv (car b) found))))
-                      (cons (car b) (general (cdr b))))
+                      (cons (car b) (for-writing (cdr b))))
                      (else b)))
              (solution found sc))))
     ;; and now each argument has to fit; a text has just been read with these types
@@ -518,14 +542,92 @@
         ((cell-closed? c) (wrong e why))
         (else (set-cell-type! c (widen (cell-type c) (type-now r sc) (cell-age c) e))
               (set-cell-changed! c #t))))
+(define open-cells '())                 ; those whose change is seen, and leads to another look
 (define (settle cells look)             ; look again, until no look puts something new into a cell
   (if (every? cell-fixed? cells) (look)
-      (let ((r (last-look look (lambda (r)
-                                 (let ((again? (any? cell-changed? cells)))
-                                   (for-each (lambda (c) (set-cell-changed! c #f)) cells)
-                                   again?)))))
-        (for-each (lambda (c) (set-cell-closed! c #t)) cells)
-        r)))
+      (let ((outer open-cells))
+        (set! open-cells (append cells outer))
+        (let ((r (last-look look (lambda (r)
+                                   (let ((again? (any? cell-changed? cells)))
+                                     (for-each (lambda (c) (set-cell-changed! c #f)) cells)
+                                     again?)))))
+          (for-each (lambda (c) (set-cell-closed! c #t)) cells) (set! open-cells outer)
+          r))))
+;; A new vector that gets a name has a cell too, for what it can hold.  First that is what it is
+;; made with.  If it is given something else, or somebody wants a vector for something else, then it
+;; is made for that, if it can be, and we look again.
+(define-record-type new-vector
+  (make-new-vector object cell expression scope changes) new-vector?
+  (object vector-object) (cell vector-cell) (expression vector-expression) (scope vector-scope)
+  (changes vector-changes set-vector-changes!))         ; how often it was made for something else
+(define new-vectors '())
+(define (note-new-vector! r e sc)       ; r is the value of e, and gets a name
+  (let ((t (plain (result-type r))))
+    (if (and (pair? e) (integer? (result-object r)) (tagged? t 'vec))
+        (set! new-vectors
+          (cons (make-new-vector (result-object r) (new-cell (second t) #f) e sc 0)
+                new-vectors)))))
+(define (new-vector-named o)
+  (and o (find? (lambda (v) (eqv? o (vector-object v))) new-vectors)))
+(define (new-vectors-in entries)
+  (append-map (lambda (b)
+                (let ((v (and (eq? (car b) 'result) (new-vector-named (result-object (cdr b))))))
+                  (if v (list v) '())))
+              entries))
+(define (cells-in entries)
+  (append (map cdr (filter (lambda (b) (eq? (car b) 'assigned)) entries))
+          (map vector-cell (new-vectors-in entries))))
+(define (type-by-now v) (list 'vec (cell-type (vector-cell v))))
+(define (changed? v) (> (vector-changes v) 0))
+(define (with-contents entries sc)
+  (fold (lambda (v sc) (if (changed? v) (with-type (vector-object v) (type-by-now v) sc) sc)) sc
+        (new-vectors-in entries)))
+(define (true-by-now f)                ; what was known when they were made says what they were then
+  (conj* (map (lambda (f)
+                (let ((v (and (eq? (car f) 'is) (new-vector-named (second f)))))
+                  (define (now t)       ; what is said of the size stays
+                    (if (tagged? (bare t) 'such)
+                        (let ((t (bare t)))
+                          (list 'such (such-name t) (now (such-type t)) (such-fact t)))
+                        (type-by-now v)))
+                  (if (and v (changed? v)) (list 'is (second f) (now (third f))) f)))
+              (parts-of 'and f))))
+(define exactly? (make-parameter #f))   ; what is it made with?  #f, say, and not a Boolean
+(define (for-writing t) ((if (exactly?) widened general) t))
+(define (made-again v t)
+  (attempt (lambda () (result-type (type-it (vector-expression v) (vector-scope v) t)))))
+(define (can-grow? e r want sc)         ; e: a vector, or what is put into one
+  (let ((v (new-vector-named (result-object r))) (call (if (pair? places) (car places) #f))
+        (ts (filter (lambda (m) (tagged? m 'vec)) (members (plain want)))))
+    ;; one change for each look: what comes after it knows only the old type, and says nothing
+    (define (grow v t wanted?)
+      (or (and (memq (vector-cell v) open-cells) (cell-changed? (vector-cell v)))
+          (grow! v t wanted?)))
+    (cond ((null? open-cells) #f)
+          ((and v (pair? ts) (null? (cdr ts))) (grow v (second (car ts)) #t))
+          ((and (pair? call) (list? call) (eq? e (last call))
+                (or (word? (car call) 'vector-set!) (word? (car call) 'vector-fill!)))
+           (let ((v (new-vector-named (result-object (type-it (second call) sc #f)))))
+             (and v (grow v (type-now r sc) #f))))
+          (else #f))))
+(define (grow! v t wanted?)             ; wanted?: the vector is to be for just this
+  (let* ((c (vector-cell v)) (old (cell-type c)) (limit (cell-age c)) (e (vector-expression v))
+         (least (lambda ()
+                  (let ((t (parameterize ((exactly? #t)) (made-again v #f))))
+                    (if (and t (tagged? (plain t) 'vec)) (second (plain t)) old))))
+         (new (and (memq c open-cells) (not (cell-changed? c))
+                   (attempt (lambda ()
+                              (if wanted? (or (close t limit) (wrong e))
+                                  (widen (if (changed? v) old (least)) t limit e)))))))
+    (cond ((or (not new) (equal? new old)) #f)
+          ;; it can be wanted for less than it was given, if that can be made for less too; but not
+          ;; again and again
+          ((and (or (not wanted?) (< (vector-changes v) 4) (fits? old new))
+                (made-again v (list 'vec new)))
+           (set-cell-type! c new) (set-cell-changed! c #t)
+           (set-vector-changes! v (+ 1 (vector-changes v)))
+           #t)
+          (else #f))))
 
 ;;; A type that has to hold for many values, made from the types of some.  What is only true of one
 ;;; of them goes; and a list that grows is a list of any length.
@@ -548,17 +650,14 @@
 ;; What is being built?  () or (x . ()) or (y . (x . ())) ... is a list.  And (a . b) or (c . d) is
 ;; a pair of a or c and of b or d, unless different symbols stand in front, as they do in data.
 (define (general-list t)
-  (let* ((ms (parts t)) (pair-type? (lambda (m) (tagged? m 'pair))) (pairs (filter pair-type? ms))
+  (let* ((ms (map (lambda (m) (if (list-type? m) (list-of (general-list (third m))) m)) (parts t)))
+         (t (join* ms)) (pair-type? (lambda (m) (tagged? m 'pair))) (pairs (filter pair-type? ms))
          (lists (filter (lambda (m)
                           (or (eq? m 'null) (list-type? m)
                               (and (pair-type? m) (fits? m any-list))))
                         ms))
          (symbols (filter (lambda (m) (tagged? (second m) 'sym)) pairs)))
-    (define (element t)
-      (cond ((tagged? t 'pair) (join (second t) (element (third t))))
-            ((tagged? t 'or) (join* (map element (cdr t))))
-            ((list-type? t) (third t))
-            (else none)))
+
     (define (with-the-others t these)
       (join t (join* (filter (lambda (m) (not (memq m these))) ms))))
     (define (together part) (general-list (join* (map part pairs))))
@@ -569,5 +668,5 @@
            (if (null? (cdr pairs)) t
                (with-the-others (list 'pair (together second) (together third)) pairs)))
           ((and (pair? lists) (pair? (cdr lists)) (any? pair-type? lists))
-           (with-the-others (list-of (join* (map element lists))) lists))
+           (with-the-others (list-of (join* (map elements-of lists))) lists))
           (else t))))

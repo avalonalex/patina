@@ -350,8 +350,8 @@
           `(All (T ,@others) (-> ,(argument (reverse takes) others) T))))
   (define (form name f) (cons name (cons 'special f)))
   (define numeric                       ; the sum of nothing is the exact 0
-    '(case-> (-> Integer * Integer) (-> Rational * Rational) (-> Float Float * Float)
-      (-> Real * Real) (-> Number * Number)))
+    '(case-> (-> Natural * Natural) (-> Integer * Integer) (-> Rational * Rational)
+      (-> Float Float * Float) (-> Real * Real) (-> Number * Number)))
   (define whole '(-> Integer (b : Integer where (not (= b 0))) Integer))
   (define extreme '(case-> (-> Integer Integer * Integer) (-> Rational Rational * Rational)
                     (-> Float Float * Float) (-> Real Real * Real)))

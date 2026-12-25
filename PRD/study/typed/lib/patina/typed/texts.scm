@@ -22,7 +22,9 @@
         (else (list formals))))
 (define (type-line x forms)             ; (: x T) at the start of a body
   (and (pair? forms) (pair? (car forms)) (memq (caar forms) '(: define-type))
-       (if (and (word? (caar forms) ':) (eq? x (second (car forms)))) (third (car forms))
+       (if (and (word? (caar forms) ':) (list? (car forms)) (= 3 (length (car forms)))
+                (eq? x (second (car forms))))
+           (third (car forms))
            (type-line x (cdr forms)))))
 ;; the type that a line says, if a value of type t has it; without a line, t
 (define (declared x text names t o sc) ; names: a scope to read the line in
@@ -48,10 +50,39 @@
                  (map (lambda (p) (list (first p) (substitute known (second p)))) (fn-params b))
                  (and (fn-rest b) (substitute known (fn-rest b))) wanted (fn-test b)))
          (claim (cons (second a) type)) (outer claims))
-    (cond ((or (none? wanted) (pair? (fn-vars b)) (open-in? type s)) (read-as-type a b sc s))
+    (cond ((or (none? wanted) (pair? (fn-vars b)) (open-in? type s))
+           (if (or (fn-rest b) (fn-test b) (pair? (fn-vars b)) (open-in? type s)
+                   (not (uses-itself? (text-of a))))
+               (read-as-type a b sc s)
+               (as-called a type out sc s)))
           ((member claim claims) (if (open? out s) (sub wanted out sc s #f) s))
           (else (set! claims (cons claim claims))
                 (let ((s (read-as-type a b sc s))) (set! claims outer) s)))))
+;; What a text says of its parameters in type lines, for the open variables that they will get.
+(define (lines-say a b sc s)
+  (let next ((xs (text-formals (text-of a))) (ps (fn-params b)) (s s))
+    (if (not (and (pair? xs) (pair? ps))) s
+        (let* ((line (type-line (car xs) (text-forms (text-of a)))) (v (second (car ps)))
+               (t (and line (open? v s)
+                       (attempt (lambda () (parse line (text-scope (text-of a))))))))
+          (next (cdr xs) (cdr ps) (or (and t (sub v t sc s #f)) s))))))
+;; Nobody knows what a loop will give that is handed on.  Then this counts as a call of it, with
+;; arguments of the types that it will get.
+(define (as-called a b out sc s)
+  (let next ((ps (fn-params b)) (names '()) (rs '()) (sc sc))
+    (cond ((not sc) s)
+          ((pair? ps)
+           (let ((r (named (value (substitute names (second (car ps)))))))
+             (next (cdr ps) (cons (cons (first (car ps)) (result-object r)) names) (cons r rs)
+                   (learn r sc))))
+          (else
+           (let* ((text (text-of a)) (e (cons (text-name text) (flatten (text-formals text))))
+                  (r (named (apply-text a (reverse rs) e sc #f))) (sc (learn r sc)))
+             (cond ((not sc) s)
+                   ((sub (type-now r sc) (substitute names out) sc s (result-object r)))
+                   (else (mismatch e r (substitute (solution s sc) out) sc) s)))))))
+(define (uses-itself? text)
+  (and (text-name text) (uses? (text-name text) (text-forms text) (text-scope text))))
 (define (read-as-type a b sc s)
   (let* ((text (text-of a)) (vars (fn-vars b))
          (fixed (map (lambda (v) (list 'var (fresh (spelling v)))) vars))
@@ -93,6 +124,8 @@
             (let* ((r (named r)) (sc (learn r sc)))
               (if (not sc) s
                   (or (sub (type-now r sc) out sc s (result-object r))
+                      ;; it is as wanted, though its type alone does not say so
+                      (and want (good? r want sc) (sub want out sc s #f))
                       (begin
                         (mismatch (last (text-forms text)) r (substitute (solution s sc) out) sc)
                         s)))))))
@@ -154,8 +187,7 @@
     (set-text-read?! text #t)
     (cond ((and busy (procedure? (cdr busy))) ((cdr busy) #f))
           (busy (again (cdr busy) rs e sc))
-          ((and (not (and (text-name text)
-                          (uses? (text-name text) (text-forms text) (text-scope text))))
+          ((and (not (uses-itself? text))
                 (read (lambda ()
                         (call-with-current-continuation
                          (lambda (k)
@@ -223,8 +255,11 @@
                                  (round-facts round))))
              (r (named ((text-run text) inner want))) (after (learn r inner)))
         (if after
-            (let ((out (widen (round-out round) (with-naturals r after) limit e))
-                  (first? (none? (round-out round))))
+            (let* ((old (round-out round)) (first? (none? old))
+                   ;; where a type grows and grows, it is enough to know that it is what is wanted
+                   (new (if (and want (equal? old want)) old
+                            (widen old (with-naturals r after) limit e)))
+                   (out (if (and want (> (round-number round) 3) (not (equal? new old))) want new)))
               (define same
                 (let ((o (result-object r)) (old (round-same round)))
                   (and o old (every? (lambda (id) (<= id limit)) (variables-of o))

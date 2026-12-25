@@ -112,9 +112,9 @@
   ((1 2) (a) 3))
 (bad no-second-part
   (map cadr '((a 1) (b))))
-;;; "For every A" means that each call may choose another A.  So nothing may pass from one call to the
-;;; next: not in a vector, not in a variable, and not through a continuation (a trick that Harper and
-;;; Lillibridge found for ML in 1991).
+;;; "For every A" means that each call may choose another A.  So nothing may pass from one call to
+;;; the next: not in a vector, not in a variable, and not through a continuation (a trick that
+;;; Harper and Lillibridge found for ML in 1991).
 (bad one-vector-for-every-type
   (: f (All (A) (-> (U #f A) (U #f A))))
   (define f
@@ -141,4 +141,78 @@
   (: both (-> (All (A) (-> A A)) Integer))
   (define (both same) (+ (same 1) (string-length (same "abc"))))
   (both (lambda (x) 5)))
+;;;; What is wanted of the result, and what a type line says inside a procedure, reach a call of
+;;;; map.
+(good "1"
+  (: f (-> (Listof Integer) (Listof (U 0 1))))
+  (define (f l) (map (lambda (x) (if (< x 0) 1 0)) l))
+  (f '(1))
+  (0))
+(good "2"
+  (: f (-> (Pairof Integer (Listof Integer)) (Listof (U 0 1))))
+  (define (f l) (map (lambda (x) (if (< x 0) 1 0)) l))
+  (f '(1))
+  (0))
+(good "3"
+  (: f (-> (Listof Integer) (Listof (Listof (U 0 1)))))
+  (define (f l) (map (lambda (x) (map (lambda (y) (if (< x y) 1 0)) l)) l))
+  (f '(1 2))
+  ((0 1) (0 0)))
+(good "4"
+  (: f (-> (Listof Integer) (Listof (Listof (U 0 1)))))
+  (define (f l) (if (null? l) '() (map (lambda (x) (map (lambda (y) (if (< x y) 1 0)) l)) l)))
+  (f '(1 2))
+  ((0 1) (0 0)))
+(good "vector 1"
+  (: f (-> (m : (Vectorof Number) where (<= 3 (vector-length m))) Any))
+  (define (f m)
+    (vector-map (lambda (j) (vector-ref m j))
+                (ann #(0 1 2) (Vectorof (j : Natural where (< j 3))))))
+  (f #(1 2 3))
+  #(1 2 3))
+(strict "vector 2"
+  (: f (-> (m : (Vectorof Number) where (<= 3 (vector-length m))) Any))
+  (define (f m) (map (lambda (j) (vector-ref m j)) '(0 1 2)))
+  (f #(1 2 3)))
+(good "vector 3"
+  (: f (-> (m : (Vectorof Number) where (<= 3 (vector-length m))) Any))
+  (define (f m)
+    (vector-map (lambda (j) (: j (j : Natural where (< j 3))) (vector-ref m j)) #(0 1 2)))
+  (f #(1 2 3))
+  #(1 2 3))
+(bad "line, wrong"
+  (: f (-> (m : (Vectorof Number) where (<= 3 (vector-length m))) Any))
+  (define (f m) (map (lambda (j) (: j (j : Natural where (< j 3))) (vector-ref m j)) '(0 1 3)))
+  (f #(1 2 3)))
+(good "line, right"
+  (: f (-> (m : (Vectorof Number) where (<= 3 (vector-length m))) Any))
+  (define (f m) (map (lambda (j) (: j (j : Natural where (< j 3))) (vector-ref m j)) '(0 1 2)))
+  (f #(1 2 3))
+  (1 2 3))
+(good "line, wider"
+  (map (lambda (j) (: j Real) (+ j 1)) '(0 1 3))
+  (1 2 4))
+(bad "line, another type"
+  (map (lambda (j) (: j String) (string-length j)) '(0 1 3)))
+(good "line, a new vector"
+  (vector-map (lambda (j) (: j Real) (+ j 1)) (make-vector 3 1))
+  #(2 2 2))
+(strict "wanted, wrong"
+  (: f (-> (Listof Integer) (Listof (U 0 1))))
+  (define (f l) (map (lambda (x) (if (< x 0) 1 2)) l))
+  (f '(1)))
+;;;; Arguments before the list of apply.
+(bad "apply"
+  (: f (-> (Listof String) Any))
+  (define (f l) (apply + 1 l))
+  (f '("a")))
+(good "apply, right"
+  (: f (-> (Listof Integer) Any))
+  (define (f l) (apply + 1 l))
+  (f '(1))
+  2)
+(bad "apply, 2"
+  (: f (-> (Listof Integer) Any))
+  (define (f l) (apply + "a" l))
+  (f '(1)))
 (finish)

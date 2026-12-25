@@ -115,7 +115,7 @@
            (let ((a (go (third t))))
              (cons (lambda (v env) (and (list? v) (every? (lambda (v) ((car a) v env)) v)))
                    (and (cdr a) (lambda (v env who) (map (lambda (v) (pass a v env who)) v)))))
-           (once t (and (carries? t '())
+           (once t (and (carries? t)
                         (lambda (whole) (lambda (v env who) (pass (whole) v env who))))
                  (lambda () (go (unfold t))))))
       ((rec)                   ; that its fields fit its type was seen to when it was made; but with
@@ -178,12 +178,8 @@
           (else (let ((g (go type)) (read (record-value (second t) reader)))
                   (if (cdr g) (refuse "a record cannot be shared and have its fields wrapped"))
                   (cons (lambda (v env) ((car g) (read v) env)) #f)))))
-  (define (carries? t path)             ; can there be a procedure in it?
-    (case (tag t)
-      ((fn both procedure) #t) ((any) (not in?))
-      ((use) (and (not (member t path)) (carries? (unfold t) (cons t path))))
-      ((pair or) (any? (lambda (t) (carries? t path)) (cdr t)))
-      ((such) (carries? (such-type t) path)) (else #f)))
+  (define (carries? t)                  ; can there be a procedure in it?
+    (part? (lambda (t) (or (memq (tag t) '(fn both procedure)) (and (eq? t 'any) (not in?)))) t))
   (define (wrapper arrows)              ; for a procedure that has all these types
     (define clauses
       (map (lambda (f)

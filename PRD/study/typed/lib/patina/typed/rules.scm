@@ -16,7 +16,7 @@
 
 ;;; Pairs.
 (define (made-pair a b sc)
-  (make-result (list 'pair (type-now a sc) (type-now b sc)) yes no
+  (make-result (list 'pair (type-in-data a sc) (type-in-data b sc)) yes no
                (list 'cons (result-object a) (result-object b)) yes))
 (define (list-of-results rs sc)
   (fold (lambda (r d) (made-pair r d (learn d sc))) (constant-result '()) (reverse rs)))
@@ -52,8 +52,7 @@
   (wrong e (list "here a pair never changes, because what a test said about it must stay true:"
                  "make a new list, or use a vector or a record")))
 (define (type-of-object o sc) (if (sum? o) 'int (type-of o sc)))
-(define (element-of t)
-  (join* (map (lambda (m) (if (tagged? m 'pair) (second m) none)) (members t))))
+
 
 ;;; Tests.  What eq?, eqv? or equal? says about a and b, two facts: for yes and for no.  From a no
 ;;; of eq? nothing follows about numbers, because a large number can be there twice.
@@ -136,10 +135,21 @@
       (need number e rs sc)
       (cond ((all-are? 'int rs sc)
              (let ((o (fold (lambda (r o) (times (->sum o) (sum-now r))) (constant 1) rs)))
-               (value 'int o (if (every? (lambda (r) (prove (list 'ge (sum-now r)) sc)) rs)
-                                 (list 'ge (->sum o)) yes))))       ; lost when it is multiplied out
+               (value 'int o (about-product o (map sum-now rs) sc))))
             ((find? (lambda (t) (all-are? t rs sc)) (list 'float '(or int frac) real)) => value)
             (else (value number))))))                                           ; (* 0 1.5) may be 0
+;; A product is not negative if no factor is; and then it is at least as large as each factor for
+;; which all the others are at least 1.
+(define (about-product o factors sc)
+  (define (at-least? k s) (prove (list 'ge (plus (constant (- k)) s)) sc))
+  (define (without i) (append-map (lambda (s j) (if (= i j) '() (list s))) factors numbers))
+  (define numbers (count-from 0 factors))
+  (if (not (every? (lambda (s) (at-least? 0 s)) factors)) yes
+      (conj* (cons (list 'ge (->sum o))
+                   (map (lambda (s i)
+                          (if (every? (lambda (s) (at-least? 1 s)) (without i))
+                              (list 'ge (difference (->sum o) s)) yes))
+                        factors numbers)))))
 (define divide-rule
   (rule-of 1 #f
            (lambda (e rs sc want)
@@ -191,7 +201,7 @@
                       ((and (pair? wanted) (null? (cdr wanted)))
                        (need (second (car wanted)) e rs sc) (car wanted))
                       (else
-                       (list 'vec (join* (map (lambda (r) (general (type-now r sc))) rs)))))))
+                       (list 'vec (join* (map (lambda (r) (for-writing (type-now r sc))) rs)))))))
         (value t x (conj (list 'is x t)
                          (same (part-of 'vector-length x) (constant (length rs)))))))))
 (define (each-rule name)                ; map and its relatives, for as many lists as there are
@@ -274,7 +284,7 @@
         (define (fitting a all)         ; the result, if a is a procedure type that takes them
           (attempt (lambda ()
                      (let* ((rs (taken (length (fn-params a)) all))
-                            (one (named (value (element-of (type-now (last rs) sc))))))
+                            (one (named (value (elements-of (type-now (last rs) sc))))))
                        (apply-type a (append (all-but-last rs) (list one)) e (learn one sc)
                                    want)))))
         (if (not (fits? (type-now l sc) any-list)) (mismatch (last e) l any-list sc))

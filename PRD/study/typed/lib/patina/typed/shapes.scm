@@ -1,6 +1,6 @@
 ;;; How each form has to be written, as the patterns of a macro.  x is a name, and all of them are
-;;; different; y is a name; formals are the parameters of a procedure; everything else is not looked
-;;; at here.
+;;; different; y is a name; formals are the parameters of a procedure; step is one expression or
+;;; none, in a list; everything else is not looked at here.
 (define shapes
   `((,type-quote (_ d)) (,type-if (_ a b) (_ a b c)) (,type-lambda (_ formals f g ...))
     (,type-case-lambda (_ (formals f g ...) ...))
@@ -11,7 +11,7 @@
     (,type-letrec* (_ ((x e) ...) f g ...))
     (,type-let-values (_ ((formals e) ...) f g ...))
     (,type-let*-values (_ ((formals e) ...) f g ...))
-    (,type-do (_ ((x a) ...) (t r ...) c ...) (_ ((x a b ...) ...) (t r ...) c ...))
+    (,type-do (_ ((x a . step) ...) (t r ...) c ...))
     (,type-when (_ a f g ...)) (,type-unless (_ a f g ...)) (,type-cond (_ (a b ...) ...))
     (,type-case (_ k (d a b ...) ...))
     (,type-guard (_ (y (a b ...) ...) f g ...)) (,type-parameterize (_ ((p e) ...) f g ...))
@@ -40,9 +40,14 @@
                    (case (car v)
                      ((x) (and (every? identifier? (names v)) (different? (names v))))
                      ((y) (every? identifier? (names v)))
-                     ((formals) (every? formals? (names v))) (else #t)))
+                     ((formals) (every? formals? (names v)))
+                     ((step) (every? (lambda (l) (or (null? l) (and (pair? l) (null? (cdr l)))))
+                                     (names v)))
+                     (else #t)))
                  found)))
   (let ((patterns (assq form shapes)))
     (if (and patterns
              (not (any? (lambda (p) (fits? (match p e shape-of empty-scope))) (cdr patterns))))
-        (wrong e "this form is not written as it has to be"))))
+        (begin
+          (set! places (cons e places))
+          (wrong e "this form is not written as it has to be")))))

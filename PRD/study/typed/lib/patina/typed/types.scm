@@ -98,6 +98,7 @@
 (define (record-test name) (fourth (definition name)))   ; what it is called in the program
 ;; the names of the procedures that read the fields
 (define (record-readers name) (list-ref (definition name) 4))
+(define (record-numbers name) (list-ref (definition name) 5))    ; and their numbers
 
 ;;; A test like box? finds out that something is a box, and not what may be in it.  The type for
 ;;; that is (rec Box (var 0)), some box.  What is read from it has to have a type that is large
@@ -189,6 +190,23 @@
         ((use) (and (list-type? t) (list-type? u) (plainly-inside? (third t) (third u))))
         (else #f))))
 (define (list-type? t) (and (tagged? t 'use) (eq? (second t) 'Listof)))
+(define (elements-of t)                 ; what the elements of a list of this type can be
+  (define (next t) (if (tagged? t 'pair) (join (second t) (elements-of (third t))) none))
+  (if (list-type? t) (third t)
+      (join* (map next (filter (lambda (t) (tagged? t 'pair)) (members t))))))
+;; Does found? say yes to a part of the type t?  Into each definition we go once: a type that
+;; mentions itself with other arguments is another type at each step.
+(define (part? found? t)
+  (let in? ((t t) (names '()))
+    (define (one-of? ts) (any? (lambda (t) (in? t names)) ts))
+    (or (found? t)
+        (case (tag t)
+          ((or pair many) (one-of? (cdr t)))
+          ((such) (in? (such-type t) names))
+          ((use) (or (one-of? (cddr t))
+                     (and (not (memv (second t) names))
+                          (in? (second (definition (second t))) (cons (second t) names)))))
+          (else #f)))))
 
 ;;; Facts, and the objects they are about, stand in types; so substitution is for all three.  s is a
 ;;; list of (id . type) for type variables and (id . object) for variables.

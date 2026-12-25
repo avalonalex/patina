@@ -91,4 +91,10 @@
       (list (f (delay 1)) (f 2)) (1 2))
 (bad "what a promise gives can be anything"
   (: f (-> Any Integer)) (define (f x) (if (promise? x) (+ 1 (force x)) 0)) (f (delay "s")))
+(bad "field of another record"
+  (: make-a (-> Integer a))
+  (define-record-type a (make-a x) a? (x a-x))
+  (: make-b (-> Integer Integer b))
+  (define-record-type b (make-b x y) b? (x b-x) (y b-y))
+  (b-y (make-a 1)))
 (finish)

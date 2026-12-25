@@ -222,4 +222,53 @@
     (if (= i 3) k (loop (+ i 1) (+ k 5)))))
 (strict "one for something that is not there"
   (define (f n) (: loop Integer) (+ n 1)) (f 1))
+;;;; A loop that hands itself to another procedure: its value is not known yet, or its type grows.
+(good "walk"
+  (: f (-> Any Any))
+  (define (f t) (let walk ((t t)) (if (list? t) (map walk t) 1)))
+  (f '(1 (2 (3))))
+  (1 (1 (1))))
+(good "walk, a procedure"
+  (: f (-> Any Any))
+  (define (walk t) (if (list? t) (map walk t) 1))
+  (define (f t) (walk t))
+  (f '(1 (2 (3))))
+  (1 (1 (1))))
+(strict "walk, given to map"
+  (: f (-> (Listof Any) Any))
+  (define (walk t) (if (list? t) (map walk t) 1))
+  (define (f t) (map walk t))
+  (f '(1 (2 (3)))))
+(good "count leaves"
+  (: f (-> Any Integer))
+  (define (f t) (let walk ((t t)) (if (list? t) (apply + (map walk t)) 1)))
+  (f '(1 (2 (3))))
+  3)
+(bad "count leaves, wrong"
+  (: f (-> Any Integer))
+  (define (f t) (let walk ((t t)) (if (list? t) (apply + (map walk t)) "a")))
+  (f '(1 (2 (3)))))
+(strict "without a line"
+  (define (walk t) (if (list? t) (map walk t) 1))
+  (walk '(1 (2 (3)))))
+(good "two arguments"
+  (: f (-> Any Any Any))
+  (define (f t u) (let walk ((t t) (u u)) (if (and (list? t) (list? u)) (map walk t u) 1)))
+  (f '(1 (2 (3))) '(1 (2 (3))))
+  (1 (1 (1))))
+(strict "for-each"
+  (: f (-> Any Any))
+  (define (f t) (let walk ((t t)) (if (list? t) (for-each walk t) (string-length t))))
+  (f '("a")))
+(good "group-by"
+  (: group-by (All (K A) (-> (-> A K) (Listof A) (Listof (Pairof K (Listof A))))))
+  (define (group-by key l)
+    (let loop ((l l) (groups '()))
+      (if (null? l) groups
+          (let* ((k (key (car l))) (old (assoc k groups)))
+            (loop (cdr l)
+              (if old (map (lambda (g) (if (eq? g old) (cons k (cons (car l) (cdr g))) g)) groups)
+                  (cons (list k (car l)) groups)))))))
+  (group-by even? '(1 2 3 4))
+  ((#t 4 2) (#f 3 1)))
 (finish)

@@ -104,4 +104,38 @@
   (define (f x) (if (same? x #f) 1 (car '())))
   (define (g) (if (same? 1 #f) (begin (vector-set! v 0 2) (f 1)) 0))
   (g))
+;;;; Forms that are not written as they have to be.
+(bad "a clause that is no list"
+  (define f (case-lambda ((a) (car a)) b)))
+(strict "case-> without arrow"
+  (: f (case-> (-> Integer Integer) Integer))
+  (define (f x) x)
+  'done)
+(strict "case-> in case->"
+  (: f (case-> (case-> (-> Integer Integer) (-> String Integer)) (-> Symbol Integer)))
+  (define (f x) 1)
+  'done)
+(bad "(: loop)"
+  (define (f) (let loop ((i 0)) (: loop) (if (= i 3) i (loop (+ i 1)))))
+  (f))
+(strict "unquote"
+  `(1 `(2 ,@(3 (unquote)))))
+(bad "do with two steps"
+  (define (f n) (do ((i 0 (+ i 1) "x")) ((= i n) i)))
+  (f 5))
+(good "do"
+  (define (f n) (do ((i 0 (+ i 1)) (j 1)) ((= i n) j)))
+  (f 5)
+  1)
+(bad "no dots"
+  (define-syntax m (syntax-rules () ((_ x ...) (list x))))
+  (m car (list 1)))
+;;;; A vector in a quasiquote.
+(bad "quasi"
+  (define v `#(1 ,(string #\a)))
+  (if (< 1 (vector-length v)) (+ 1 (vector-ref v 1)) 0))
+(good "quasi, right"
+  (define v `#(1 ,(string #\a)))
+  (if (< 1 (vector-length v)) (vector-ref v 1) 0)
+  "a")
 (finish)
