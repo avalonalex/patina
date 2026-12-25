@@ -234,7 +234,7 @@
 ;;;; 8. Loops
 ;; 1. For even n.  Two statements were crossed out: i is not Natural any more, since 1 - 2 is less
 ;; than 0; and the sum of i and the length of `out` is not always n.
-(says "out is (Listof Integer) and has to be (r : (Listof Natural) where (= n (length r)))"
+(says "I cannot see that (= n (length out))"
   (: squares (-> (n : Natural) (r : (Listof Natural) where (= (length r) n))))
   (define (squares n)
     (let loop ((i n) (out '()))
@@ -284,6 +284,21 @@ round 3: l is (Listof Any); last is (U String #f)
   (define (take l n) (if (= n 0) '() (cons (car l) (take (cdr l) (- n 1)))))
   (take '(a b c) 2)
   (a b))
+;; 4. The first matrix has as many columns as the second has rows: n.
+(good "9.4"
+  (define-type (Vec A (n : Integer)) (l : (Listof A) where (= (length l) n)))
+  (define-type (Matrix (w : Natural) (h : Natural)) (Vec (Vec Integer w) h))
+  (: turned (-> (w : Natural) (h : Natural) (Matrix w h) (Matrix h w)))
+  (define (turned w h m)
+    (if (= w 0) '() (cons (map car m) (turned (- w 1) h (map cdr m)))))
+  (: dot (-> (n : Natural) (Vec Integer n) (Vec Integer n) Integer))
+  (define (dot n v w) (apply + (map * v w)))
+  (: product (-> (w : Natural) (n : Natural) (h : Natural) (Matrix n h) (Matrix w n) (Matrix w h)))
+  (define (product w n h a b)
+    (let ((columns (turned w n b)))
+      (map (lambda (row) (map (lambda (column) (dot n row column)) columns)) a)))
+  (product 2 3 1 '((1 2 3)) '((1 0) (0 1) (1 1)))
+  ((4 5)))
 
 ;;;; 10. How a machine does sums
 (define (keep good? l) (apply append (map (lambda (x) (if (good? x) (list x) '())) l)))
@@ -323,7 +338,15 @@ round 3: l is (Listof Any); last is (U String #f)
 ;; are multiplied by something above 0, and nothing turns round.
 (is "10.3" (impossible? '((-1 (x . 2)) (1 (x . -2)))) #t)
 (is "10.3 two is possible" (impossible? '((-2 (x . 2)) (2 (x . -2)))) #f)
-;; 4. 100.  Then 50 * 50 = 2,500, and then 1,250 * 1,250 = 1,562,500.
+;; 4. At h x + y.  Now one more column is room for h more elements: h >= 0, times w - x - 1 >= 0.
+(good "10.4"
+  (: at (All (A) (-> (cells : (Vectorof A)) (w : Natural)
+                     (h : Natural where (= (vector-length cells) (* w h)))
+                     (x : Natural where (< x w)) (y : Natural where (< y h)) A)))
+  (define (at cells w h x y) (vector-ref cells (+ (* h x) y)))
+  (at (vector 'a 'b 'c 'd 'e 'f) 3 2 1 1)
+  d)
+;; 5. 100.  Then 50 * 50 = 2,500, and then 1,250 * 1,250 = 1,562,500.
 
 ;;;; 11. What stays true in every round
 ;; 1. If hi is lo + 1, then mid is lo, and the next round is the same as this one: it goes on for
@@ -372,6 +395,14 @@ round 3: l is (Listof Any); last is (U String #f)
   (turn-round! v)
   v
   #(5 4 3 2 1))
+;; 4. Twice the root may be one too low, so try the higher one first.
+(good "11.4"
+  (: root (-> (n : Natural) (r : Natural where (<= (* r r) n) (< n (* (+ r 1) (+ r 1))))))
+  (define (root n)
+    (if (= n 0) 0
+        (let ((r (+ 1 (* 2 (root (quotient n 4)))))) (if (<= (* r r) n) r (- r 1)))))
+  (root 2026)
+  45)
 
 ;;;; 12. Your own tests in types
 ;; 1. The type line says that an integer comes out, and not which one.  Since the list is sorted,
@@ -484,68 +515,40 @@ round 3: l is (Listof Any); last is (U String #f)
                   ((cons k x rest ih) (exact (Vec.cons (+ k n) x ih)))))))
         "refused")
   #t)
+;; For the Vec of chapter 9 they are the same sum, and either will do.
+(good "14.2 with the Vec of chapter 9"
+  (define-type (Vec A (n : Integer)) (l : (Listof A) where (= (length l) n)))
+  (: joined (All (A) (-> (m : Natural) (n : Natural) (Vec A m) (Vec A n) (Vec A (+ n m)))))
+  (define (joined m n v w) (append v w))
+  (: joined-2 (All (A) (-> (m : Natural) (n : Natural) (Vec A m) (Vec A n) (Vec A (+ m n)))))
+  (define (joined-2 m n v w)
+    (if (null? v) w (cons (car v) (joined-2 (- m 1) n (cdr v) w))))
+  (list (joined 2 1 '(a b) '(c)) (joined-2 2 1 '(a b) '(c)))
+  ((a b c) (a b c)))
 
 ;;;; 15. A proof where the machine gives up
-(theorem (add_assoc (a b c : Nat)) (= (+ (+ a b) c) (+ a (+ b c)))
-  (by (induction c
-        (zero (rfl))
-        ((succ k ih) (exact (congrArg Nat.succ ih))))))
-(theorem (rows (w r k : Nat)) (= (+ (+ (* w r) w) (* w k)) (* w (+ r (Nat.succ k))))
-  (by (induction k
-        (zero (rfl))
-        ((succ k ih) (rw Nat.mul (<- add_assoc) ih)))))
-(theorem (row_fits_proof (w r h : Nat))
-  (-> (exists ((k : Nat)) (= (+ r (Nat.succ k)) h))
-      (exists ((k : Nat)) (= (+ (+ (* w r) w) k) (* w h))))
-  (by (intro below)
-      (cases below ((intro k e) (exists (* w k)) (rw (<- e) rows)))))
-(define-syntax with-row-fits
-  (syntax-rules ()
-    ((_ name form ...)
-     (good name
-       (define-lemma row-fits
-         (-> (w : Natural) (r : Natural) (h : Natural where (< r h))
-             (p : Void where (<= (+ (* w r) w) (* w h))))
-         by row_fits_proof)
-       form ...))))
-;; 1. No, it is the same index.
-(with-row-fits "15.1"
-  (: matrix-set!
-     (All (A) (-> (cells : (Vectorof A)) (w : Natural)
-                  (h : Natural where (= (vector-length cells) (* w h)))
-                  (r : Natural where (< r h)) (c : Natural where (< c w)) A
-                  Void)))
-  (define (matrix-set! cells w h r c x)
-    (row-fits w r h)
-    (vector-set! cells (+ (* w r) c) x))
-  (define cells (vector 1 2 3 4 5 6))
-  (matrix-set! cells 3 2 1 0 0)
-  cells
-  #(1 2 3 0 5 6))
-;; 2. Once, before the loop: it speaks about w, r and h, and they do not change.
-(with-row-fits "15.2"
-  (: row-sum
-     (-> (cells : (Vectorof Real)) (w : Natural)
-         (h : Natural where (= (vector-length cells) (* w h))) (r : Natural where (< r h))
-         Real))
-  (define (row-sum cells w h r)
-    (row-fits w r h)
-    (let loop ((c 0) (sum 0))
-      (if (= c w) sum (loop (+ c 1) (+ sum (vector-ref cells (+ (* w r) c)))))))
-  (row-sum (vector 1 2 3 4 5 6) 3 2 1)
-  15)
-;; 3. The same one with other numbers: a column has h elements, and column c fits if c < w.
-(with-row-fits "15.3"
-  (: matrix-ref
-     (All (A) (-> (cells : (Vectorof A)) (w : Natural)
-                  (h : Natural where (= (vector-length cells) (* w h)))
-                  (r : Natural where (< r h)) (c : Natural where (< c w))
-                  A)))
-  (define (matrix-ref cells w h r c)
-    (row-fits h c w)
-    (vector-ref cells (+ (* h c) r)))
-  (matrix-ref (vector 'a 'b 'c 'd 'e 'f) 3 2 1 2)
-  f)
+;; 1. The statement is the type line.  (zero (rfl)) is (if (= n 0) 0 ...): for 0 both sides are 0.
+;; ih is what the type line promises for (slow (- n 1)).
+;; 2. Which of the two is larger.  Then the difference is not negative, and its square is at hand.
+(good "15.2"
+  (: squares (-> (a : Integer) (b : Integer)
+                 (x : Any where (<= (* 2 a b) (+ (* a a) (* b b))))))
+  (define (squares a b) (if (< a b) 'the-second-is-larger 'the-first-is))
+  (squares 3 5)
+  the-second-is-larger)
+(says "I cannot see that (<= (* 2 (* a b)) (+ (* a a) (* b b)))"
+  (: squares (-> (a : Integer) (b : Integer)
+                 (x : Any where (<= (* 2 a b) (+ (* a a) (* b b))))))
+  (define (squares a b) 'so-it-is))
+;; 3. Two.  The square of 2h is 4 times h h, and the square of 2h + 1 is 4 times (h h + h), and 1.
+(good "15.3"
+  (: remainder-of-square (-> (n : Natural) (q : Integer)
+                             (a : Any where (not (= (* n n) (+ (* 4 q) 2)))
+                                            (not (= (* n n) (+ (* 4 q) 3))))))
+  (define (remainder-of-square n q)
+    (let ((h (quotient n 2))) (if (= n (* 2 h)) 'n-is-even 'n-is-odd)))
+  (remainder-of-square 7 0)
+  n-is-odd)
 
 ;;;; 16. Typed code meets other code
 ;; 1. At nothing: every value is an A for some A.  For `twice` it is always the outside: once for

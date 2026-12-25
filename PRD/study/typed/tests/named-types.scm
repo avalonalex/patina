@@ -350,4 +350,18 @@
   (define (f n l) (if (= n 0) 0 (car l)))
   (f 1 '(1))
   1)
+;;;; A type that nobody can look into can take numbers, too.
+(good "the same numbers"
+  (define-type (Id (n : Integer)))
+  (: same (-> (n : Integer) (m : Integer where (= m n)) (Id n) (Id m)))
+  (define (same n m x) x)
+  (: again (-> (n : Integer) (Id n) Integer))
+  (define (again n x) (let loop ((y x) (i 0)) (if (< i 3) (loop y (+ i 1)) i)))
+  5
+  5)
+(strict "another number"
+  (define-type (Id (n : Integer)))
+  (: next (-> (n : Integer) (Id n) (Id (+ n 1))))
+  (define (next n x) x)
+  5)
 (finish)

@@ -149,7 +149,7 @@
           ((or (null? (cdr items)) (word? (second items) ':))
            (let* ((params (reverse params)) (about (and (pair? params) (first (car params)))))
              (define (known t)          ; a test, or a type that the first argument has
-               (if (and (pair? t) (memq (strip (car t)) '(: and or not < <= = > >=)))
+               (if (and (pair? t) (memq (strip (car t)) '(: and or not if < <= = > >=)))
                    (parse-fact t sc)
                    (list 'is
                          (or about (wrong ': "this is about the first argument, and there is none"))
@@ -179,7 +179,7 @@
 (define hidden? (make-parameter (lambda (name) #f)))    ; is it something else around the program?
 (define (word-in-type x sc)
   (let ((b (lookup x sc)) (name (strip x)))
-    (if (and (or (assq name parts-in-types) (memq name '(+ - * quote and or not < <= = > >=)))
+    (if (and (or (assq name parts-in-types) (memq name '(+ - * quote and or not if < <= = > >=)))
              (if (not b) ((hidden?) name)
                  (not (or (eq? (car b) 'special)
                           (and (eq? (car b) 'procedure) (eq? (cddr b) name))))))
@@ -212,6 +212,9 @@
               (set! mentioned (cons (cdr b) mentioned))
               (cdr b))
              ((beside) (wrong e "a type line can only mention the variables that come before"))
+             ((procedure)
+              (wrong e (list "a type cannot mention a procedure: define a test that needs none,"
+                             "such as (define (digits? l) (for-all? digit? l))")))
              (else (wrong e (if b "a type can only mention variables that are never assigned"
                                 (list "nothing with this name is known here;"
                                       "a type can mention the parameters that come before it")))))))
@@ -232,7 +235,11 @@
                                                    (tagged? (second b) 'rule) (fourth (second b)))))
               (if (and i (= 2 (length e)))
                   (list 'field i
-                        (go (second e) (second (first (fn-params (third (second b)))))) (cddr b))
+                        (go (second e)
+                            (let ((get (third (second b))))
+                              (substitute (map (lambda (v) (cons v unknown)) (fn-vars get))
+                                          (second (first (fn-params get))))))
+                        (cddr b))
                   (wrong e "this cannot stand in a type"))))))))
 (define (same-length? es formals)
   (cond ((pair? formals) (and (pair? es) (same-length? (cdr es) (cdr formals))))
@@ -247,7 +254,7 @@
   (cond ((eq? p #t) yes) ((eq? p #f) no)
         ((identifier? p) (list 'isnt (parse-term p sc) 'false))
         ((not (and (pair? p) (list? p))) (wrong p "this is not a test"))
-        ((let ((n (assq (strip (car p)) '((not . 1) (: . 2)))))
+        ((let ((n (assq (strip (car p)) '((not . 1) (: . 2) (if . 3)))))
            (and n (not (= (cdr n) (length (cdr p))))))
          (wrong p "the number of arguments is not right"))
         (else
@@ -255,6 +262,10 @@
            ((and) (parse-facts (cdr p) sc))
            ((or) (opposite (parse-facts (map (lambda (q) (list 'not q)) (cdr p)) sc)))
            ((not) (opposite (parse-fact (second p) sc)))
+           ((if)
+            (let ((f (parse-fact (second p) sc)))
+              (define (then f q) (conj f (parse-facts (list q) (or (assume f sc) sc))))
+              (disj (then f (third p)) (then (opposite f) (fourth p)))))
            ((< <= = > >=)
             (if (< (length p) 3) (wrong p "this needs two numbers"))
             (let ((os (map (lambda (e) (parse-term e sc)) (cdr p)))

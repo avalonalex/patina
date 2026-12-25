@@ -301,12 +301,13 @@
             ((< 4 (car l)) (loop (cdr l) (cons (car l) out)))
             (else (loop (cdr l) out)))))
   (f '(1 5 7)))
-(strict "do"
+(good "do"
   (: f (-> (Listof Integer) (Listof (n : Integer where (< 5 n)))))
   (define (f l)
-    (do ((l l (cdr l)) (out '() (if (< 5 (car l)) (cons (car l) out) out))) ((null? l)
-                                                                             (reverse out))))
-  (f '(1 6 7)))
+    (do ((l l (cdr l)) (out '() (if (< 5 (car l)) (cons (car l) out) out)))
+      ((null? l) (reverse out))))
+  (f '(1 6 7))
+  (6 7))
 (good "word"
   (: letters (-> String (Listof (U 'a 'b))))
   (define (letters s)
@@ -688,11 +689,6 @@
   (define size (expt 2 5))
   size
   32)
-(strict "a place in a grid"
-  (: at (-> (v : (Vectorof Integer)) (w : Natural) (h : Natural where (= (vector-length v) (* w h)))
-            (x : Natural where (< x w)) (y : Natural where (< y h)) Integer))
-  (define (at v w h x y) (vector-ref v (+ x (* w y))))
-  (at (vector 1 2 3 4) 2 2 1 1))
 (good "a list that is turned round in each round (another)"
   (: f (-> (l : (Listof Integer)) (n : Natural where (<= n (length l))) Integer))
   (define (f l n) (let loop ((l l) (n n)) (if (= n 0) 0 (+ (car l) (loop (reverse l) (- n 1))))))

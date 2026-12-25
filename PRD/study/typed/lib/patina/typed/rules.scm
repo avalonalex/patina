@@ -139,22 +139,19 @@
     (lambda (e rs sc want)
       (need number e rs sc)
       (cond ((all-are? 'int rs sc)
-             (let ((o (fold (lambda (r o) (times (->sum o) (sum-now r))) (constant 1) rs)))
-               (value 'int o (about-product o (map sum-now rs) sc))))
+             ;; that a factor is not negative is said for `products`, which looks for facts
+             (let* ((sums (map sum-now rs))
+                    (product (fold (lambda (s o) (times (->sum o) s)) (constant 1) sums)))
+               (define (not-negative s)
+                 (let ((f (list 'ge s))) (if (and (pair? (terms-of s)) (prove f sc)) f yes)))
+               (value 'int product
+                      (cond ((< (length (filter (lambda (s) (pair? (terms-of s))) sums)) 2) yes)
+                            ((and (= 2 (length sums)) (equal? (first sums) (second sums)))
+                             (conj (list 'ge (->sum product)) (not-negative (first sums))))
+                            (else (conj* (map not-negative sums)))))))
             ((find? (lambda (t) (all-are? t rs sc)) (list 'float '(or int frac) real)) => value)
             (else (value number))))))                                           ; (* 0 1.5) may be 0
-;; A product is not negative if no factor is; and then it is at least as large as each factor for
-;; which all the others are at least 1.
-(define (about-product o factors sc)
-  (define (at-least? k s) (prove (list 'ge (plus (constant (- k)) s)) sc))
-  (define (without i) (append-map (lambda (s j) (if (= i j) '() (list s))) factors numbers))
-  (define numbers (count-from 0 factors))
-  (if (not (every? (lambda (s) (at-least? 0 s)) factors)) yes
-      (conj* (cons (list 'ge (->sum o))
-                   (map (lambda (s i)
-                          (if (every? (lambda (s) (at-least? 1 s)) (without i))
-                              (list 'ge (difference (->sum o) s)) yes))
-                        factors numbers)))))
+
 (define divide-rule
   (rule-of 1 #f
            (lambda (e rs sc want)
@@ -163,12 +160,15 @@
                  (if (not (none? (meet t 'int)))
                      (let ((f (opposite (if (fits? t 'int) (same o (constant 0))
                                             (list 'holds '= o (constant 0))))))
-                       (if (not (prove f sc)) (unproved (argument e i) f sc))))))
+                       (cond ((equal? 0 (known-number (->sum o)))
+                              (complain (argument e i)
+                                        (list "this is 0 here, and nothing can be divided by 0")))
+                             ((not (prove f sc)) (unproved (argument e i) f sc)))))))
              (need number e rs sc)
              (if (null? (cdr rs)) (check (car rs) 0)
                  (for-each check (cdr rs) (map (lambda (i) (+ i 1)) (count-from 0 (cdr rs)))))
              (value (if (all-are? '(or int frac) rs sc) '(or int frac) (kind-of-number rs sc))))))
-(define (quotient-rule name floor?)     ; q with a = k*q + r, for a known k
+(define (quotient-rule name floor?)     ; q with a = b*q + r, for a known b, or one above 0
   (lambda (e sc want)
     (let* ((rs (type-all (cdr e) sc))
            (r (named (call-with (value (type-named name)) rs e sc want))))
@@ -178,8 +178,12 @@
                  (up? (prove (list 'ge a) sc)))
             (define (between low x high)
               (conj (at-most (constant low) x) (at-most x (constant high))))
-            (also r (cond ((pair? (terms-of b)) (if (and up? (prove (less (constant 0) b) sc))
-                                                    (conj (list 'ge q) (at-most q a)) yes))
+            (also r (cond ((pair? (terms-of b))
+                           (if (not (prove (less (constant 0) b) sc)) yes
+                               (let ((left (difference a (->sum (times b q)))))
+                                 (conj* (list (less left b) (if up? (list 'ge q) yes)
+                                              (if (or floor? up?) (list 'ge left)
+                                                  (less (negative b) left)))))))
                           (else (between (if (and (> k 0) (or floor? up?)) 0 least)
                                          (combine 1 a (- k) q) (- (abs k) 1))))))))))
 (define (power-rule e sc want)          ; of two numbers that stand there it is one, too

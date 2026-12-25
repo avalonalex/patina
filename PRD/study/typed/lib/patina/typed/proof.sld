@@ -55,8 +55,10 @@
           (cond ((null? (cdr items))
                  (if (or (null? tests) (not (eq? (list-ref i 2) 'Void)))
                      (no "a lemma ends with (y : Void where test ...):" i))
-                 (list 'forall (map (lambda (x) (list x ': 'Nat)) (reverse names))
-                       (append '(->) (reverse conditions) (list ((test names) (cons 'and tests))))))
+                 (let ((then ((test names) (cons 'and tests))))
+                   (list 'forall (map (lambda (x) (list x ': 'Nat)) (reverse names))
+                         (if (null? conditions) then
+                             (append '(->) (reverse conditions) (list then))))))
                 ((and named? (memq (car i) names)) (no "two arguments have one name:" (car i)))
                 ((and named? (eq? (list-ref i 2) 'Natural))
                  (let ((names (cons (car i) names)))

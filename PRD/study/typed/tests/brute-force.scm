@@ -343,6 +343,43 @@
         (next (- i 1)))))
 (report (* 100 effort) " systems, " none-possible " of them impossible")
 
+;; The same with products of the unknowns.  Here only a no is looked at: to the method a product is
+;; one more unknown, so an example of it can be no solution.
+(define (value-of o x y)
+  (case o ((1) x) ((2) y) (else (* (value-of (second o) x y) (value-of (third o) x y)))))
+(define (mentions-one-of? words x)
+  (if (pair? x) (or (mentions-one-of? words (car x)) (mentions-one-of? words (cdr x)))
+      (memq x words)))
+(define impossible-ones 0)
+(define by-multiplying 0)
+(let next ((i (* 200 effort)))
+  (if (> i 0)
+      (let* ((row (lambda ()
+                    (let ((ks (times-do 5 (lambda () (if (= 0 (random 2)) 0 (- (random 5) 2))))))
+                      (cons 'sum (cons (- (random 9) 4)
+                                   (filter (lambda (t) (not (= 0 (cdr t))))
+                                     (map cons '(1 2 (times 1 1) (times 1 2) (times 2 2)) ks)))))))
+             (rows (times-do (+ 2 (random 4)) row)) (answer (solve rows)))
+        (if (eq? (car answer) 'no)
+            (begin
+              (set! impossible-ones (+ impossible-ones 1))
+              (if (mentions-one-of? '(product square) (cdr answer))
+                  (set! by-multiplying (+ by-multiplying 1)))
+              (if (not (absurd? (conclusion (cdr answer) rows)))
+                  (surprise "a proof that proves nothing:" rows))
+              (for-each
+               (lambda (xyz)
+                 (let ((x (first xyz)) (y (second xyz)))
+                   (if (every? (lambda (s)
+                                 (<= 0 (fold (lambda (t n) (+ n (* (cdr t) (value-of (car t) x y))))
+                                             (constant-of s) (terms-of s))))
+                               rows)
+                       (surprise "said to be impossible:" rows "and there are" x "and" y))))
+               all-triples)))
+        (next (- i 1)))))
+(report (* 200 effort) " systems with products, " impossible-ones " of them impossible, "
+        by-multiplying " by multiplying")
+
 ;;; 4. The standard procedures.  Each is called in the checker with variables of all kinds of
 ;;; types.  Where that is accepted it is called with values of these types: it has to give what the
 ;;; checker says.

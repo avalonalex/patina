@@ -1,7 +1,7 @@
 ;;; Sixty-eight ordinary programs that were written for another checker: for one of the other
 ;;; designs that the README compares, before this one was tried on them.  Their contract lines were
 ;;; translated to type lines, and nothing else was changed.  This prints those that are refused, and
-;;; why; and at the end five of them are there again, with the help that they need.
+;;; why; and at the end four of them are there again, with the help that they need.
 (import (scheme base) (scheme char) (scheme cxr) (scheme lazy) (scheme case-lambda)
         (scheme inexact) (scheme write) (scheme eval) (scheme process-context) (patina typed))
 (include "harness.scm")
@@ -582,9 +582,9 @@
           ((compose-all (lambda (x) (+ x 1)) (lambda (x) (* x 2))) 5))
 (display accepted) (display " are accepted as they are") (newline) (newline)
 
-;;; The others again, with the help that they need: what kind of help it is, and the program.  Two
-;;; are missing.  The queue changes the cdr of a pair, which typed code cannot do; and with
-;;; (apply map list rows) the number of lists is not known.  They have to be written in another way.
+;;; The others again, with the help that they need: what kind of help it is, and the program.  One
+;;; is missing: the queue changes the cdr of a pair, and typed code cannot do that.  It has to be
+;;; written in another way.
 (define (look-again name help forms)
   (let ((said (complaints-about forms)))
     (display name) (display ", ") (display help) (display (if said ": " ": accepted"))
@@ -602,17 +602,6 @@
                              (begin (set! items (cdr now)) (car now)))))
                 ((size) (length items))
                 (else (error "unknown message" message)))))))
-(helped "a matrix product, one place" "the program tests it"
-        (: place (-> (a : (Vectorof Number)) (b : (Vectorof Number))
-                     (n : Natural where (= (vector-length a) (* n n)) (= (vector-length b) (* n n)))
-                     (i : Natural where (< i n)) (j : Natural where (< j n)) Number))
-        (define (place a b n i j)
-          (let loop ((k 0) (sum 0))
-            (if (= k n) sum (begin
-                              (assert (< (+ (* i n) k) (* n n)))
-                              (assert (< (+ (* k n) j) (* n n)))
-                              (loop (+ k 1) (+ sum (* (vector-ref a (+ (* i n) k))
-                                                      (vector-ref b (+ (* k n) j))))))))))
 (helped "matrices as vectors of rows" "a line for a parameter"
   (define-type (matrix-of w) (Vectorof (row : (Vectorof Number) where (= (vector-length row) 3))))
   (: transpose3 (-> (m : (Vectorof (row : (Vectorof Number) where (= (vector-length row) 3))) where

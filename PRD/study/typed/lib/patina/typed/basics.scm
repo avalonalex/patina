@@ -57,8 +57,8 @@
     (list '(read-bytevector!)
           (arrows-of '((-> Bytevector (U Eof Natural)))
                      (ranges '((b : Bytevector) Port) 'b 'bytevector-length '(U Eof Natural) #f)))))
-;; (map f l ...): the type depends on how many lists there are.
-(define (each-type name n)
+;; (map f l ...): the type depends on how many lists there are.  With 'any: for apply.
+(define (each-type name n . any)
   (define vars
     (map (lambda (i) (string->symbol (string-append "A" (number->string i))))
          (count-from 1 (vector->list (make-vector n 0)))))
@@ -80,9 +80,13 @@
                                 names))
                   'Void)))))
   (list 'All (append vars '(B))
-    (cons 'case-> (cons (arrow vars (lambda (v) (if element container (list container v))))
-                    (if (memq name '(vector-map vector-for-each))
-                        (list (arrow (map (lambda (v) 'Any) vars) (lambda (v) 'Vector))) '())))))
+    (append (list 'case-> (arrow vars (lambda (v) (if element container (list container v)))))
+            (if (memq name '(vector-map vector-for-each))
+                (list (arrow (map (lambda (v) 'Any) vars) (lambda (v) 'Vector))) '())
+            (case (and (pair? any) name)
+              ((map) '((-> (-> A1 * B) (Listof A1) (Listof A1) * (Listof B))))
+              ((for-each) '((-> (-> A1 * Any) (Listof A1) (Listof A1) * Void)))
+              (else '())))))
 (define basics                          ; ((name ...) type), as a program would write the type
   (append basics-with-parts
     '(((null?) (-> Any Boolean : Null)) ((pair?) (-> Any Boolean : (Pairof Any Any)))
@@ -429,7 +433,7 @@
      (rule 'call-with-values (with-count 2 receive-rule))
      (rule 'call-with-current-continuation (with-count 1 escape-rule))
      (rule 'call/cc (with-count 1 escape-rule)))
-   (map (lambda (name) (rule name (each-rule name) (each-type name 1)))
+   (map (lambda (name) (rule name (each-rule name) (each-type name 1 'any)))
         '(map for-each vector-map vector-for-each string-map string-for-each))
    (list (rule 'vector-copy! copy-rule (type-of-row 'vector-copy!)))
    (map path paths)

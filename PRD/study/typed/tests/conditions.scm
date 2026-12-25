@@ -223,4 +223,50 @@
   (: half (-> (n : Natural where (ev? n)) Natural))
   (define (half n) (if (= n 0) 0 (half (- n 2))))
   1)
+;;;; `if` in a condition is what it is in a program.
+(good "if in a type"
+  (: pick (-> (first? : Boolean) (a : (Listof Integer))
+              (b : (Listof Integer) where (if first? (pair? a) (pair? b))) Integer))
+  (define (pick first? a b) (if first? (car a) (car b)))
+  (list (pick #t '(1) '()) (pick #f '() '(2)))
+  (1 2))
+(says "this cannot stand in a type"      ; it can be a condition, and not a part of one
+  (: pick (-> (first? : Boolean) (a : (Listof Integer))
+              (b : (Listof Integer) where (pair? (if first? a b))) Integer))
+  (define (pick first? a b) (if first? (car a) (car b))))
+(bad "if in a type, the other way round"
+  (: pick (-> (first? : Boolean) (a : (Listof Integer))
+              (b : (Listof Integer) where (if first? (pair? a) (pair? b)))
+              Integer))
+  (define (pick first? a b) (if first? (car b) (car a)))
+  (pick #t '(1) '()))
+(says "I cannot see that"
+  (: f (-> (yes? : Boolean) (n : Integer where (if yes? (< 0 n) (< n 0))) Integer))
+  (define (f yes? n) (if yes? (quotient 1 n) (quotient 1 (+ n 1)))))
+
+;;;; What the maker of a record says about a field is known before the field was read.
+(good "a field that nobody has read yet"
+  (: make-box (-> Natural box))
+  (define-record-type box (make-box size) box? (size box-size))
+  (: f (-> (b : box) (r : Integer where (<= r (box-size b)))))
+  (define (f b) 0)
+  (f (make-box 2))
+  0)
+(good "the first of a queue, for every A"
+  (: make-queue
+     (All (A) (-> (front : (Listof A)) (back : (Listof A) where (or (pair? front) (null? back)))
+                  (queue A))))
+  (define-record-type queue (make-queue front back) queue? (front queue-front) (back queue-back))
+  (: peek (All (A) (-> (q : (queue A) where (pair? (queue-front q))) A)))
+  (define (peek q) (car (queue-front q)))
+  (peek (make-queue '(1) '()))
+  1)
+(bad "the first of an empty queue"
+  (: make-queue
+     (All (A) (-> (front : (Listof A)) (back : (Listof A) where (or (pair? front) (null? back)))
+                  (queue A))))
+  (define-record-type queue (make-queue front back) queue? (front queue-front) (back queue-back))
+  (: peek (All (A) (-> (q : (queue A) where (pair? (queue-front q))) A)))
+  (define (peek q) (car (queue-front q)))
+  (peek (make-queue '() '())))
 (finish)

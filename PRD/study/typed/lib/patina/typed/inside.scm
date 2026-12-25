@@ -99,9 +99,9 @@
       (else t)))
   (go t))
 (define (same-numbers a b sc)           ; b with the numbers of a, if they are the same all the same
-  (and (tagged? a 'use) (tagged? b 'use) (eqv? (second a) (second b))
-       (let ((new (cons 'use (cons (second b) (map (lambda (x y number?) (if number? x y))
-                                                   (cddr a) (cddr b) (which-numbers b))))))
+  (and (tagged? a 'use 'own) (tagged? b (car a)) (eqv? (second a) (second b))
+       (let ((new (cons (car b) (cons (second b) (map (lambda (x y) (if (sum? x) x y))
+                                                      (cddr a) (cddr b))))))
          (and (not (equal? new b))
               (every? (lambda (x y) (or (equal? x y) (prove (same x y) sc))) (cddr new) (cddr b))
               new))))

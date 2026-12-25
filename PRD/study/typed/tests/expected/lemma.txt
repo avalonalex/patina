@@ -1,7 +1,13 @@
 5
-matrix-ref: in (vector-ref cells (+ (* i width) j))
-   I cannot see that (< (+ j (* width i)) (vector-length cells))
-   it is not so if (= j 0) and (= (* width i) 0) and (= (vector-length cells) 0)
+5050
+sum-to: in (quotient (* n (+ n 1)) 2)
+   I cannot see that (= (+ n (* n n)) (* 2 (quotient (* n (+ n 1)) 2)))
+   I do see that (<= (+ n (* n n)) (+ (* 2 (quotient (* n (+ n 1)) 2)) 1)) and (<= (* 2 (quotient (* n (+ n 1)) 2)) (+ n (* n n))) and (<= 0 n)
+refused
+
+in never-odd
+   the theorem never_odd_proof has to prove (forall ((n : Nat) (q : Nat)) (not (= (* n (+ n 2)) (+ (* 2 q) 1))))
+   type mismatch never_odd_proof has type (forall ((n q : Nat)) (not (= (* n (+ n 1)) (+ (* 2 q) 1)))) but is expected to have type (forall ((n q : Nat)) (not (= (* n (+ n 2)) (+ (* 2 q) 1))))
 refused
 
 in index-in-matrix

@@ -324,4 +324,8 @@
   (define (value l) (let loop ((l l) (n 0)) (if (null? l) n (loop (cdr l) (+ (* 2 n) (car l))))))
   (value '(1 0 1))
   5)
+(good "constants with an imaginary part"
+  (define (f x) (list (eqv? 1+2i 3+4i) (case 1+2i ((3+4i) 1) (else 2)) (= x 1+2i)))
+  (f 5)
+  (#f 2 #f))
 (finish)

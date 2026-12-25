@@ -153,8 +153,13 @@
 (says "x has to be Real" (: f (-> (x : Any where (< x 5)) Integer)) (define (f x) 1))
 
 ;;;; Records.
-(says "the type line of this procedure has to say what the fields hold"
+(says "a type line has to say what the fields hold, perhaps (: make-point (-> Natural point))"
   (define-record-type point (make-point x) point? (x point-x)) (make-point 1))
+(says "what the fields hold, perhaps (: make-account (-> Symbol Integer account))"
+  (define-record-type account (make-account name money) account? (name name-of) (money money-of))
+  (define all (list (make-account 'tom 5) (make-account 'ann -3))))
+(says "a type line has to say what the fields hold, perhaps (: make-point (-> Any point))"
+  (define-record-type point (make-point x) point? (x point-x)))
 (says "here stands one type for each field"
   (: make-point (-> Integer Integer point))
   (define-record-type point (make-point x) point? (x point-x)))
@@ -164,6 +169,31 @@
   (: make-point (-> Integer point)) (define-record-type point (make-point z) point? (x point-x)))
 (says "this form is not written as it has to be"
       (define-record-type point (make-point x) (point?) (x point-x)))
+
+;;;; Conditions.
+(says
+  "a type cannot mention a procedure: define a test that needs none, such as (define (digits? l)"
+  (: for-all? (-> (-> Any Boolean) (Listof Any) Boolean))
+  (define (for-all? f l) (or (null? l) (and (f (car l)) (for-all? f (cdr l)))))
+  (: digit? (-> Any Boolean)) (define (digit? x) (and (exact-integer? x) (< -1 x 10)))
+  (: f (-> (l : (Listof Any) where (for-all? digit? l)) Integer)) (define (f l) 1))
+(says "of numbers that need not be whole I know only what a test has said"
+  (: rest (-> (a : Real where (<= 0 a)) (b : Real where (<= 0 b)) (r : Real where (<= 0 r))))
+  (define (rest a b) (if (< a b) 0 (- a b))))
+(says "x can be +nan.0, and that is not even = to itself"
+  (: same (-> (x : Real) (r : Real where (= r x)))) (define (same x) x))
+(says "this is 0 here, and nothing can be divided by 0"
+  (: f (-> Integer Number)) (define (f n) (/ n (- 5 5))))
+(says "this is what it does for (use)"   ; nobody calls it, but one can see what a call would do
+  (: inc (-> Integer Integer)) (define (inc n) (+ n 1)) (define (use) (inc "a")))
+
+;; An example in which a product is the product of its factors.
+(says "it is not so if (= j 0) and (= h 2) and (= i 1) and (= (vector-length v) 2)"
+  (: at (-> (w : Natural) (h : Natural) (v : (Vectorof Integer) where (= (vector-length v) (* w h)))
+            (i : Natural where (< i h)) (j : Natural where (< j w)) Integer))
+  (define (at w h v i j) (vector-ref v (+ (* i h) j))))
+(says "it is not so if (= a 1) and (= b -1)"
+  (: f (-> (a : Integer) (b : Integer) Natural)) (define (f a b) (* a b)))
 
 ;;;; Forms.
 (says "I do not know this form" (let-syntax ((m (syntax-rules () ((_) 1)))) (m)))

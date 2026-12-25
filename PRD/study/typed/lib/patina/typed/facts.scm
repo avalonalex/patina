@@ -393,19 +393,21 @@
 (define (related sums sc)
   (let loop ((new sums) (out '()) (left (scope-sums sc)) (seen '()))
     (if (null? new) out
-        (let* ((objects (fold (lambda (t os)
-                                (if (or (member (car t) seen) (member (car t) os)) os
-                                    (cons (car t) os)))
-                              '() (append-map terms-of new)))
-               (near (filter (lambda (s) (any? (lambda (t) (member (car t) objects)) (terms-of s)))
+        (let* ((objects (fold (lambda (o os) (if (or (member o seen) (member o os)) os (cons o os)))
+                              '() (append-map with-factors (append-map terms-of new))))
+               (near (filter (lambda (s)
+                               (any? (lambda (o) (member o objects))
+                                     (append-map with-factors (terms-of s))))
                              left)))
           (loop (append near (append-map (lambda (o) (about-size o sc)) objects))
                 (append new out)
                 (filter (lambda (s) (not (memq s near))) left)
                 (append objects seen))))))
+(define (with-factors t)
+  (let ((o (car t))) (if (tagged? o 'times) (append (cdr o) (list o)) (list o))))
 ;; What is always true of a length: it is not negative; that of () is 0, and that of a pair is one
-;; more than that of its cdr.  Of a product: it is not negative if no factor is.  Of a part of a
-;; pair or record, and of its length: what the type of the part says.
+;; more than that of its cdr.  Of a part of a pair or record, and of its length: what the type of
+;; the part says.
 (define (about-size o sc)
   (define (both-ways s) (list s (negative s)))
   (define (one-more p)
@@ -416,15 +418,17 @@
   (define (sums-in f)
     (case (car f)
       ((ge) (list (second f))) ((zero) (both-ways (second f))) ((and) (append-map sums-in (cdr f)))
+      ((is) (let ((t (bare (third f))))
+              (if (tagged? t 'such) (sums-in (such-fact-of t (second f))) '())))
       (else '())))
   (define (said-by-type o)
-    (let ((t (and (tagged? o 'car 'cdr 'field) (bare (type-of o sc)))))
-      (if (tagged? t 'such) (sums-in (such-fact-of t o)) '())))
+    (let ((made (if (tagged? o 'field) (structure (type-of (third o) sc)) '())))
+      (append (if (tagged? o 'car 'cdr 'field) (sums-in (list 'is o (type-of o sc))) '())
+              (if (and (pair? made) (null? (cdr made)) (tagged? (car made) 'rec))
+                  (sums-in (record-always (second (car made)) (third o))) '()))))
   (cond
     ((integer? o) '())
-    ((eq? (car o) 'times)
-     (if (every? (lambda (o) (or (size? o) (member (->sum o) (scope-sums sc)))) (cdr o))
-         (list (->sum o)) '()))
+
     ((not (size? o)) (said-by-type o))
     (else
       (let* ((l (second o)) (ms (if (eq? (car o) 'length) (structure (type-of l sc)) '(vector)))

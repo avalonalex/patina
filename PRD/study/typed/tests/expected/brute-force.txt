@@ -1,4 +1,5 @@
 95 types and 57 values, 0 surprises
 75 facts, 31 proofs, 0 surprises
 100 systems, 17 of them impossible, 0 surprises
-253 procedures, 3266 calls, 0 surprises
+200 systems with products, 67 of them impossible, 33 by multiplying, 0 surprises
+253 procedures, 3090 calls, 0 surprises

@@ -66,7 +66,7 @@ in texts.scm
 # one-element-is-not-all
 A question about a type that contains itself is answered with yes when it comes back, although it was asked about the first element and comes back about another one.
 in inside.scm
-- (cond ((member (list a b o) asked) s)
+- (cond ((assoc (list a b o) asked) s)
 + (cond ((any? same-types? asked) s)
 (define-type Positives (U Null (Pairof (x : Integer where (< 0 x)) Positives)))
 (: inverses (-> Positives (Listof Rational)))
@@ -362,11 +362,43 @@ in bodies.scm
 # a-product-is-not-smaller
 A product is at least as large as each of its factors, if none of them is negative.
 in rules.scm
-- (if (every? (lambda (s) (at-least? 1 s)) (without i)) (list 'ge (difference (->sum o) s)) yes)
-+ (list 'ge (difference (->sum o) s))
+- (else (conj* (map not-negative sums)))
++ (else (conj* (append (map not-negative sums) (map (lambda (s) (if (prove (list 'ge s) sc) (list 'ge (difference (->sum product) s)) yes)) sums))))
 (: corner (-> Natural Natural Integer))
 (define (corner w h) (let ((v (make-vector (* w h) 0))) (if (< 0 w) (vector-ref v 0) 0)))
 (corner 1 0)
+
+# a-factor-below-0
+A fact can be multiplied by any number, also by one that may be negative.
+in arithmetic.scm
+- (filter (lambda (s) (not (= 0 (coefficient o s)))) facts)
++ (cons (->sum o) (filter (lambda (s) (not (= 0 (coefficient o s)))) facts))
+in arithmetic.scm
+- ((known) (and (member (cadr proof) facts) (cadr proof)))
++ ((known) (cadr proof))
+(: more (-> (k : Integer) (n : Integer where (< 0 n)) (Vectorof Integer)))
+(define (more k n) (make-vector (- (* k n) k) 0))
+(more -1 2)
+
+# what-is-left-is-not-negative
+What is left of a division is not negative, also if the number that is divided is.
+in rules.scm
+- (if (or floor? up?) (list 'ge left) (less (negative b) left))
++ (list 'ge left)
+(: round-and-round (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Integer Integer))
+(define (round-and-round v i)
+  (let ((n (vector-length v))) (vector-ref v (- i (* n (quotient i n))))))
+(round-and-round (vector 1 2 3) -1)
+
+# what-is-left-is-smaller
+What is left of a division is smaller than the number that one divides by, also if that one is negative.
+in rules.scm
+- (if (not (prove (less (constant 0) b) sc)) yes
++ (if #f yes
+(: pick (-> (v : (Vectorof Integer)) (n : Integer where (not (= 0 n)) (<= n (vector-length v)))
+            Natural Integer))
+(define (pick v n i) (vector-ref v (- i (* n (quotient i n)))))
+(pick (vector 1) -5 3)
 
 # as-many-as-it-takes
 A list that is handed to a procedure with apply has as many elements as the procedure takes.

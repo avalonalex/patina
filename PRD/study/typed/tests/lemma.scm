@@ -1,22 +1,8 @@
 ;;; A fact that the checker cannot find, proved in (patina proof) and used in a program.
 (import (scheme base) (scheme write) (patina proof) (patina typed) (patina typed proof))
 
-(theorem (succ_add (n m : Nat)) (= (+ (Nat.succ n) m) (Nat.succ (+ n m)))
-  (by (induction m (zero (rfl)) ((succ k ih) (exact (congrArg Nat.succ ih))))))
-(theorem (zero_add (n : Nat)) (= (+ 0 n) n)
-  (by (induction n (zero (rfl)) ((succ k ih) (exact (congrArg Nat.succ ih))))))
-(theorem (add_comm (n m : Nat)) (= (+ n m) (+ m n))
-  (by (induction m (zero (rw zero_add)) ((succ k ih) (rw Nat.add ih succ_add)))))
-(theorem (add_assoc (n m k : Nat)) (= (+ (+ n m) k) (+ n (+ m k)))
-  (by (induction k (zero (rfl)) ((succ k ih) (exact (congrArg Nat.succ ih))))))
-(theorem (succ_mul (n m : Nat)) (= (* (Nat.succ n) m) (+ (* n m) m))
-  (by (induction m (zero (rfl))
-        ((succ k ih) (rw Nat.mul Nat.mul ih Nat.add Nat.add add_assoc add_assoc (add_comm k n))))))
-(theorem (zero_mul (n : Nat)) (= (* 0 n) 0)
-  (by (induction n (zero (rfl)) ((succ k ih) (exact ih)))))
-(theorem (add_mul (a b c : Nat)) (= (* (+ a b) c) (+ (* a c) (* b c)))
-  (by (induction b (zero (rw Nat.add zero_mul))
-                 ((succ k ih) (rw Nat.add succ_mul ih add_assoc succ_mul)))))
+(include "files/laws.scm")
+
 ;; r + (k + 1) = h and c + (j + 1) = w; then (r * w + c) + (j + k * w + 1) = h * w.
 (theorem (rest_of_row (c j w m : Nat))
   (-> (= (+ c (Nat.succ j)) w) (= (+ c (Nat.succ (+ j m))) (+ m w)))
@@ -44,17 +30,39 @@
     (vector-ref cells (+ (* i width) j)))
   (write (matrix-ref (vector 1 2 3 4 5 6) 3 2 1 1)) (newline))
 
+;; 1 + 2 + ... + n is half of n * (n + 1), and that is a whole number: n * (n + 1) is never odd.
+(def (sum (n : Nat)) Nat (match n (zero 0) ((succ k) (+ (sum k) (+ k 1)))))
+(theorem (gauss (n : Nat)) (= (* 2 (sum n)) (* n (+ n 1)))
+  (by (induction n (zero (rfl)) ((succ k ih) (rw sum mul_add ih (<- add_mul) mul_comm)))))
+(def (Odd (n : Nat)) Prop (match n (zero False) ((succ k) (not (Odd k)))))
+(theorem (twice_is_not_odd (k : Nat)) (not (Odd (* 2 k)))
+  (by (induction k (zero (intro h) (exact h)) ((succ k ih) (intro h) (exact (h ih))))))
+(theorem (never_odd_proof (n q : Nat)) (not (= (* n (+ n 1)) (+ (* 2 q) 1)))
+  (by (intro e) (apply (twice_is_not_odd (sum n))) (rw gauss e) (exact (twice_is_not_odd q))))
+(typed
+  (define-lemma never-odd
+                (-> (n : Natural) (q : Natural)
+                    (p : Void where (not (= (* n (+ n 1)) (+ (* 2 q) 1)))))
+                by never_odd_proof)
+  (: sum-to (-> (n : Natural) (r : Natural where (= (* 2 r) (* n (+ n 1))))))
+  (define (sum-to n)
+    (let ((q (quotient (* n (+ n 1)) 2)))
+      (never-odd n q)
+      q))
+  (write (sum-to 100)) (newline))
+
 (define (try forms)
   (forget-program!)
   (display (if (check-forms forms) "accepted" "refused"))
   (newline)
   (newline))
 ;; without the lemma; with a lemma that says too much; with a theorem that nobody has proved
-(try '((: matrix-ref
-          (All (A) (-> (cells : (Vectorof A)) (width : Natural)
-                       (height : Natural where (= (vector-length cells) (* height width)))
-                       (i : Natural where (< i height)) (j : Natural where (< j width)) A)))
-       (define (matrix-ref cells width height i j) (vector-ref cells (+ (* i width) j)))))
+(try '((: sum-to (-> (n : Natural) (r : Natural where (= (* 2 r) (* n (+ n 1))))))
+       (define (sum-to n) (quotient (* n (+ n 1)) 2))))
+(try '((define-lemma never-odd
+                     (-> (n : Natural) (q : Natural)
+                         (p : Void where (not (= (* n (+ n 2)) (+ (* 2 q) 1)))))
+                     by never_odd_proof)))
 (try '((define-lemma index-in-matrix
                      (-> (r : Natural) (c : Natural) (w : Natural) (h : Natural where (< r h))
                          (p : Void where (< (+ (* r w) c) (* h w))))

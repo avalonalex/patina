@@ -67,7 +67,15 @@
                                              start replaceable))
                             names)
                   (run-items items all ps sc #f try
-                             (lambda (sc r before) (set! end sc) (set! before-end before)))))))))
+                             (lambda (sc r before)
+                               (set! end sc) (set! before-end before)
+                               ;; one that takes nothing can be read as if somebody called it
+                               (for-each
+                                 (lambda (p)
+                                   (let ((x (procedure-name p)))
+                                     (if (and (unread? p) (any? takes-nothing? (procedure-texts p)))
+                                         (try x (lambda () (type-it (list x) sc #f)) #f))))
+                                 ps)))))))))
       #f)
     (make-outcome (without-repetition (filter (lambda (c) (pair? (complaint-lines (cdr c))))
                                               (reverse complaints)))
@@ -86,12 +94,11 @@
 (define (from-template? x)              ; the name x
   (and (alias? x) (or (pair? (macro-rules (alias-macro x))) (from-template? (alias-name x)))))
 ;; procedures that have no type line, and that nobody calls: nothing is known of them
-(define (not-read o)
-  (map procedure-name
-       (filter (lambda (p)
-                 (and (not (procedure-type p))
-                      (every? (lambda (t) (not (text-read? (text-of t)))) (procedure-texts p))))
-               (outcome-procedures o))))
+(define (unread? p)
+  (and (not (procedure-type p))
+       (every? (lambda (t) (not (text-read? (text-of t)))) (procedure-texts p))))
+(define (takes-nothing? t) (null? (text-formals (text-of t))))
+(define (not-read o) (map procedure-name (filter unread? (outcome-procedures o))))
 
 ;; To see how a loop is understood: what is guessed of its variables, round by round.
 (define watching? #f)

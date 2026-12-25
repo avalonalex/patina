@@ -115,6 +115,10 @@
 ;; the names of the procedures that read the fields
 (define (record-readers name) (list-ref (definition name) 4))
 (define (record-numbers name) (list-ref (definition name) 5))    ; and their numbers
+(define (record-always name o)          ; what is true of the fields of each such record o
+  (let ((d (definition name)))
+    (if (< (length d) 9) yes
+        (substitute-in-fact (list (cons (list-ref d 6) o)) (list-ref d 8)))))
 
 ;;; A test like box? finds out that something is a box, and not what may be in it.  The type for
 ;;; that is (rec Box (var 0)), some box.  What is read from it has to have a type that is large
@@ -134,7 +138,8 @@
                   (and (fn-rest t) (seen (fn-rest t) (not larger?))) (part (fn-result t)) #f))
         ((not larger?) none)
         ((tagged? t 'rec 'own)
-         (cons (car t) (cons (second t) (map (lambda (a) unknown) (cddr t)))))
+         (cons (car t)
+               (cons (second t) (map (lambda (a) (if (sum? a) a unknown)) (cddr t)))))
         ((tagged? t 'vec) 'vector)
         (else 'any)))
 ;; One value of such a type has something in it.  Where it is given to a procedure that has a type
@@ -327,19 +332,6 @@
         (else (list which o))))
 (define (literal d) (if (whole? d) (constant d) (list 'quote d)))
 (define (whole? d) (and (number? d) (exact? d) (integer? d)))
-(define (times a b)                     ; of two sums, multiplied out
-  (define (factors o) (if (and (pair? o) (eq? (car o) 'times)) (cdr o) (list o)))
-  (define (one-product t u)             ; of two terms (o . k)
-    (list 'sum 0 (cons (cons 'times (fold in-order (factors (car t)) (factors (car u))))
-                       (* (cdr t) (cdr u)))))
-  (let ((products (append-map (lambda (t) (map (lambda (u) (one-product t u)) (terms-of b)))
-                              (terms-of a))))
-    (sum->object (fold plus (combine (constant-of a) b (constant-of b) (combine 1 a 0 a))
-                       (cons (constant (- (* (constant-of a) (constant-of b)))) products)))))
-(define (in-order o os)                 ; so that a product has one form only
-  (cond ((null? os) (list o))
-        ((before? o (car os)) (cons o os))
-        (else (cons (car os) (in-order o (cdr os))))))
 
 ;;; Facts:
 ;;;   (is o A) (isnt o A)          the value is in the type; is not in it
@@ -484,7 +476,12 @@
                          (and (fn-rest t) (fixed (fn-rest t) own)) (go (fn-result t) own)
                          (and (fn-test t) (map (lambda (f) (if (young-fact? f limit own) yes f))
                                                (fn-test t))))))
-             ((vec own param escape) (map (lambda (a) (fixed a own)) t))
+             ((vec param escape) (map (lambda (a) (fixed a own)) t))
+             ((own)
+              (map (lambda (a)
+                     (cond ((not (sum? a)) (fixed a own)) ((young-object? a limit own) (give-up #f))
+                           (else a)))
+                   t))
              ((or) (join* (map (lambda (a) (go a own)) (cdr t))))
              ((use)
               (let* ((name (second t)) (as (cddr t)) (d (definition name))

@@ -26,9 +26,9 @@
   (cons 'sum
         (cons (+ (* j (constant-of a)) (* k (constant-of b))) (add (scaled j a) (scaled k b)))))
 (define (before? a b)        ; an order of all objects, so that a sum can be written in one way only
-  (define (kind x) (cond ((number? x) 0) ((symbol? x) 1) ((pair? x) 3) (else 2)))
+  (define (kind x) (cond ((real? x) 0) ((symbol? x) 1) ((pair? x) 3) (else 2)))
   (cond ((not (= (kind a) (kind b))) (< (kind a) (kind b)))
-        ((number? a) (< a b))
+        ((real? a) (< a b))
         ((symbol? a) (string<? (symbol->string a) (symbol->string b)))
         ((pair? a)
          (if (equal? (car a) (car b)) (before? (cdr a) (cdr b)) (before? (car a) (car b))))
@@ -37,10 +37,25 @@
 (define (plus a b) (combine 1 a 1 b))
 (define (difference a b) (combine 1 a -1 b))
 (define (negative s) (combine -1 s 0 s))
+(define (times a b)                     ; of two sums, multiplied out
+
+  (define (one-product t u)             ; of two terms (o . k)
+    (list 'sum 0 (cons (cons 'times (fold in-order (factors-of (car t)) (factors-of (car u))))
+                       (* (cdr t) (cdr u)))))
+  (let ((products (append-map (lambda (t) (map (lambda (u) (one-product t u)) (terms-of b)))
+                              (terms-of a))))
+    (sum->object (fold plus (combine (constant-of a) b (constant-of b) (combine 1 a 0 a))
+                       (cons (constant (- (* (constant-of a) (constant-of b)))) products)))))
+(define (in-order o os)                 ; so that a product has one form only
+  (cond ((null? os) (list o))
+        ((before? o (car os)) (cons o os))
+        (else (cons (car os) (in-order o (cdr os))))))
 
 ;;; Facts are sums that are at least 0.  A proof shows that one more sum is:
 ;;;   (known s)                 s is one of the facts
 ;;;   (added (k . proof) ...)   k times each, added up; every k is a positive integer
+;;;   (product proof proof)     one times the other
+;;;   (square s)                a sum times itself
 ;;;   (divided d proof)         d divides every coefficient.  The constant is rounded down, which is
 ;;;                             right because all the rest is a whole number
 (define (conclusion proof facts)        ; the sum that a proof is about, or #f if it proves nothing
@@ -51,6 +66,10 @@
              (let ((s (conclusion (cdr step) facts)))
                (and total s (integer? (car step)) (> (car step) 0) (combine 1 total (car step) s))))
            (constant 0) (cdr proof)))
+    ((product)
+     (let ((a (conclusion (cadr proof) facts)) (b (conclusion (list-ref proof 2) facts)))
+       (and a b (->sum (times a b)))))
+    ((square) (->sum (times (cadr proof) (cadr proof))))
     ((divided)
      (let ((d (cadr proof)) (s (conclusion (list-ref proof 2) facts)))
        (and s (> d 0) (every? (lambda (t) (= 0 (modulo (cdr t) d))) (terms-of s))
@@ -66,7 +85,61 @@
 ;;; that bounds it from below to every fact that bounds it from above, and go on without it.  A row
 ;;; is a pair (sum . proof).
 (define row-limit 600)
-(define (solve facts) (solve-rows (map (lambda (s) (cons s (list 'known s))) facts) '()))
+(define (solve facts)
+  (let* ((rows (map (lambda (s) (cons s (list 'known s))) facts)) (answer (solve-rows rows '()))
+         (more (if (eq? (car answer) 'no) '() (products facts))))
+    (if (null? more) answer
+        (begin (more-work! (length more)) (solve-rows (append rows more) '())))))
+;; To the method a product of unknowns is one more unknown.  What it has to do with its factors is
+;; said by products of facts, one about each factor, and by squares.
+(define product-limit 200)
+(define (products facts)
+  (define (about o)
+    (map (lambda (s) (cons s (list 'known s)))
+         (filter (lambda (s) (not (= 0 (coefficient o s)))) facts)))
+  (define (product p q) (cons (->sum (times (car p) (car q))) (list 'product (cdr p) (cdr q))))
+  (define (square o) (cons (->sum (times (->sum o) (->sum o))) (list 'square (->sum o))))
+  (define (choices os)                  ; of a fact about each of them, multiplied
+    (if (null? (cdr os)) (about (car os))
+        (let ((others (choices (cdr os))))
+          (if (> (length others) product-limit) '()
+              (append-map (lambda (p) (map (lambda (q) (product p q)) others)) (about (car os)))))))
+  (define (add o rows)
+    (cond ((or (not (and (pair? o) (eq? (car o) 'times))) (> (length rows) product-limit)) rows)
+          ((equal? (cadr o) (list-ref o 2))
+           (cons (square (cadr o)) (append (choices (cdr o)) rows)))
+          (else (append (choices (cdr o)) rows))))
+  (let loop ((os (append-map (lambda (s) (map car (terms-of s))) facts)) (seen '()) (rows '()))
+    (cond ((null? os) rows) ((member (car os) seen) (loop (cdr os) seen rows))
+          (else (loop (cdr os) (cons (car os) seen) (add (car os) rows))))))
+;; To the method a product can be anything, so an example of it may be none.  This one is the
+;; example with what the factors say, or #f if then something is not true.
+(define (factors-of o) (if (and (pair? o) (eq? (car o) 'times)) (cdr o) (list o)))
+(define (value-in e o)                  ; in an example: ((object . integer) ...); or #f
+  (let ((ns (map (lambda (o) (let ((b (assoc o e))) (and b (cdr b)))) (factors-of o))))
+    (if (memq #f ns) (let ((b (assoc o e))) (and b (cdr b))) (apply * ns))))
+(define (true-in? e s otherwise)        ; otherwise: for a sum in which something has no number
+  (let loop ((ts (terms-of s)) (n (constant-of s)))
+    (if (null? ts) (>= n 0)
+        (let ((v (value-in e (caar ts))))
+          (if v (loop (cdr ts) (+ n (* v (cdar ts))))
+              (if (eq? otherwise 'zero) (loop (cdr ts) n) otherwise))))))
+(define (with-products e facts)
+  (and (every? (lambda (s) (true-in? e s 'zero)) facts)
+       (map (lambda (b) (cons (car b) (value-in e (car b)))) e)))
+;; Or one in small numbers.  The unknowns get theirs one after the other, and a fact is looked at as
+;; soon as all of its unknowns have one.
+(define (small-example facts)
+  (define os (append-map (lambda (s) (map car (terms-of s))) facts))
+  (define steps 1000)
+  (define (next os e)
+    (set! steps (- steps 1))
+    (cond ((null? os) e) ((< steps 0) #f) ((assoc (car os) e) (next (cdr os) e))
+          (else (any? (lambda (n)
+                        (let ((e (cons (cons (car os) n) e)))
+                          (and (every? (lambda (s) (true-in? e s #t)) facts) (next (cdr os) e))))
+                      '(0 1 2 3 4 -1)))))
+  (and (any? (lambda (o) (pair? (cdr (factors-of o)))) os) (next (append-map factors-of os) '())))
 (define (solve-rows new old)            ; old: the rows that have gone through this before
   (let* ((rows (tidy (map rounded new) old)) (wrong (find? (lambda (r) (absurd? (car r))) rows)))
     (cond (wrong (cons 'no (cdr wrong)))
@@ -137,14 +210,24 @@
          (if (or (null? ts) (null? us)) (and (null? ts) (null? us))
              (and (= 0 (+ (cdar ts) (cdar us))) (equal? (caar ts) (caar us))
                   (loop (cdr ts) (cdr us)))))))
-(define (cheapest rows)                 ; the unknown whose departure makes the fewest new rows
-  (define (counted o k cs)              ; cs: ((unknown lows highs) ...)
-    (cond ((null? cs) (list (if (> k 0) (list o 1 0) (list o 0 1))))
+;; The unknown that goes next: the one whose departure makes the fewest new rows.  But if it occurs
+;; two times or more in a low row and in a high one, their sum forgets that it is a whole number.
+;; So all others go before it.
+(define (cheapest rows)
+  (define (counted o k cs)              ; cs: ((unknown lows highs largest-low largest-high) ...)
+    (define (with n m a b) (list o n m a b))
+    (cond ((null? cs) (list (if (> k 0) (with 1 0 k 1) (with 0 1 1 (- k)))))
           ((equal? o (caar cs))
-           (let ((n (second (car cs))) (m (third (car cs))))
-             (cons (if (> k 0) (list o (+ n 1) m) (list o n (+ m 1))) (cdr cs))))
+           (let ((c (cdar cs)))
+             (cons (if (> k 0)
+                       (with (+ (first c) 1) (second c) (max k (third c)) (fourth c))
+                       (with (first c) (+ (second c) 1) (third c) (max (- k) (fourth c))))
+                   (cdr cs))))
           (else (cons (car cs) (counted o k (cdr cs))))))
-  (define (cost c) (let ((n (second c)) (m (third c))) (- (* n m) n m)))
+  (define (cost c)
+    (let ((n (second c)) (m (third c)))
+      (+ (- (* n m) n m)
+         (if (or (= n 0) (= m 0) (= 1 (fourth c)) (= 1 (list-ref c 4))) 0 1000000))))
   (let loop ((cs (fold (lambda (r cs)
                          (fold (lambda (t cs) (counted (car t) (cdr t) cs)) cs (terms-of (car r))))
                        '() rows))

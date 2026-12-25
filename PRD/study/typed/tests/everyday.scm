@@ -393,4 +393,39 @@
   (: f (-> (r : Integer where (p? r))))
   (define (f) 1)
   (car (f)))
+;; An argument that is an `if` or a `cond`: each of its ends has to be what is wanted.
+(good "what a loop collects, or not"
+  (define-type Digit (d : Integer where (<= 0 d) (<= d 9)))
+  (: evens (-> (Listof Digit)))
+  (define (evens)
+    (let loop ((d 9) (acc '()))
+      (: acc (Listof Digit))
+      (if (= d 0) acc (loop (- d 1) (if (even? d) (cons d acc) acc)))))
+  (evens)
+  (2 4 6 8))
+(good "a cond as an argument"
+  (define-type Digit (d : Integer where (<= 0 d) (<= d 9)))
+  (: count (-> (Listof Digit) Integer))
+  (define (count l) (length l))
+  (: digits (-> Integer Integer))
+  (define (digits d) (count (cond ((< d 0) '()) ((< d 10) (list d)) (else (list 1 2)))))
+  (digits 3)
+  1)
+(strict "a cond as an argument, and one end is wrong"
+  (define-type Digit (d : Integer where (<= 0 d) (<= d 9)))
+  (: count (-> (Listof Digit) Integer))
+  (define (count l) (length l))
+  (: digits (-> Integer Integer))
+  (define (digits d) (count (cond ((< d 0) '()) ((< d 11) (list d)) (else (list 1 2)))))
+  (digits 10))
+;; Any number of lists.
+(good "columns to rows, with apply"
+  (: turned (-> (Listof (Listof Symbol)) (Listof (Listof Symbol))))
+  (define (turned rows) (if (null? rows) '() (apply map list rows)))
+  (turned '((a b) (c d) (e f)))
+  ((a c e) (b d f)))
+(bad "columns to rows, and there may be none"
+  (: turned (-> (Listof (Listof Symbol)) (Listof (Listof Symbol))))
+  (define (turned rows) (apply map list rows))
+  (turned '()))
 (finish)
