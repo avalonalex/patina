@@ -503,12 +503,12 @@ pub(super) struct SharedCounts {
     /// The blocks that held memory when a refill last looked whether the
     /// heap had grown (`Heap::note_growth`).
     pub(super) blocks_seen: Cell<u32>,
-    /// The external bytes that may be charged before the heap is past its
-    /// limit, no block more or less: what `Heap::keep_to_limit` left, and
-    /// under 0 once they were more.
+    /// What may be charged outside the heap, no block more or less, before
+    /// a collection is posted for its limit's sake: what
+    /// `Heap::keep_to_limit` left, and under 0 once it was more.
     pub(super) external_room: Cell<isize>,
-    /// Whether they were since then, so that the collection it posted gives
-    /// the free blocks' memory back.
+    /// Whether it was since then, so that the collection it posted gives the
+    /// free blocks' memory back.
     pub(super) external_over: Cell<bool>,
     /// The frame epoch now (#991), mirrored from `ByteAccount::frame_epoch`
     /// for the growth charge, which has no heap (`Environment::charge_growth`):
@@ -576,7 +576,7 @@ impl SharedCounts {
 
     /// Hold `bytes` more outside the heap and count them like an
     /// allocation, raising the pending flag if they cross the byte threshold,
-    /// or the heap's limit.
+    /// or bring the heap near its limit.
     fn charge_external(&self, bytes: usize) {
         self.external.set(self.external.get().saturating_add(bytes));
         self.charge_outside(bytes);
@@ -592,8 +592,8 @@ impl SharedCounts {
         }
     }
 
-    /// `bytes` more are held outside the heap: whether they take it past its
-    /// limit.
+    /// `bytes` more are held outside the heap: whether they bring it near
+    /// its limit (`Heap::keep_to_limit`).
     #[inline]
     pub(super) fn take_external_room(&self, bytes: usize) -> bool {
         let bytes = isize::try_from(bytes).unwrap_or(isize::MAX);
@@ -927,7 +927,7 @@ impl ExternalBytes {
 
     /// A frame charged this epoch grew by `bytes` (#991, 4f.6b): counted
     /// toward `bytes-allocated` and the trigger as an allocation's, raising
-    /// the pending flag if they cross the threshold, or take the heap past
+    /// the pending flag if they cross the threshold, or bring the heap near
     /// its limit, and into the frame account the collection settles. Not
     /// external bytes.
     pub(crate) fn charge_frame_growth(&self, bytes: usize) {

@@ -65,6 +65,11 @@ impl TreeWalker {
     /// - Bootstrap macros (let, cond, case, etc.)
     ///
     /// All evaluation uses CPS transformation for full continuation support.
+    ///
+    /// The heap's limit is
+    /// [`HeapConfig::from_env`](patina_core::HeapConfig::from_env)'s, here
+    /// and in [`Self::with_fs`], which panics where a variable is not a size;
+    /// [`Self::with_config`] takes another.
     pub fn new() -> Self {
         TreeWalker {
             evaluator: Rc::new(Evaluator::new()),

@@ -1576,6 +1576,11 @@ impl Interpreter<TreeWalker> {
     /// use patina_interpreter::{Interpreter, TreeWalker};
     /// let interp = Interpreter::new(TreeWalker::new());
     /// ```
+    ///
+    /// Its heap's limit is the environment's ([`HeapConfig::from_env`]:
+    /// `PATINA_HEAP_MAX`), as [`Interpreter::new_vm`]'s is, and it panics
+    /// where that does; [`Interpreter::new_tree_walker_with_config`] takes
+    /// the host's own.
     pub fn new_tree_walker() -> Self {
         Self::new(TreeWalker::new())
     }

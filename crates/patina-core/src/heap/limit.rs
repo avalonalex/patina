@@ -14,9 +14,9 @@
 //! collects more often. Since a block can hold more memory than objects, a
 //! refill that finds the heap has taken another block looks at what it holds
 //! now ([`Heap::note_growth`]). And since the heap keeps free blocks, what is
-//! charged outside it can take the two past the limit
-//! (`SharedCounts::take_external_room`): that posts one too, whose end gives
-//! those blocks' memory back ([`Heap::check_limit`]).
+//! charged outside it can bring the two there with less than that allocated
+//! (`SharedCounts::take_external_room`): the collection it posts gives those
+//! blocks' memory back ([`Heap::check_limit`]).
 //!
 //! **Where it cannot**, the process stops with a message that names the
 //! limit: where what it holds is past the limit once every free block's
@@ -149,11 +149,12 @@ impl Heap {
     }
 
     /// Where the heap holds more than its limit, or what is held outside it
-    /// took it past since the last look, give back the memory of its free
-    /// blocks, and stop the process if it still holds more.
+    /// posted a collection since the last look, give back the memory of its
+    /// free blocks, and stop the process if it still holds more.
     fn keep_to_limit(&self) {
         let shared = &self.account.shared;
-        let limit = shared.limit.get().bytes;
+        let limits = shared.limit.get();
+        let limit = limits.bytes;
         if shared.external_over.take() || self.held_bytes() > limit {
             self.sweep_timed(|region| {
                 region.sweep_now(0);
@@ -164,9 +165,15 @@ impl Heap {
         if held > limit {
             stop(Full::Holds { held }, limit);
         }
+        // Up to where a collection is posted, or to the limit for a heap so
+        // scattered that it is past that: not one for every charge.
+        let up_to = match limits.posted_at() {
+            posted_at if held <= posted_at => posted_at,
+            _ => limit,
+        };
         shared.external_room.set(match self.gc_threshold() {
             GcThreshold::NEVER => isize::MAX,
-            _ => (limit - held) as isize,
+            _ => (up_to - held) as isize,
         });
     }
 
@@ -307,6 +314,9 @@ mod tests {
         pairs_until_posted(&shared.borrow());
         let held = shared.borrow().held_bytes();
         assert!((30 * MIB..=30 * MIB + 2 * BLOCK).contains(&held), "{held}");
+        // Past there, what is held outside may still take it to the limit.
+        let room = shared.borrow().account.shared.external_room.get();
+        assert_eq!(room, (32 * MIB - held) as isize);
         assert_eq!(collect(&shared, &gc), CollectReason::Limit);
         assert!(!shared.borrow().mutator().gc_posted());
 
@@ -319,9 +329,10 @@ mod tests {
     }
 
     /// Every charge of what is held outside the heap posts a collection
-    /// where it takes the heap past its limit, and a release makes room.
+    /// where it brings the heap within the reserve of its limit, and a
+    /// release makes room.
     #[test]
-    fn what_is_held_outside_posts_a_collection_at_the_limit() {
+    fn what_is_held_outside_posts_a_collection_near_the_limit() {
         type Charge = fn(&Heap, usize);
         let charges: [(&str, Charge); 3] = [
             ("external bytes", |heap, bytes| {
@@ -338,7 +349,7 @@ mod tests {
             heap.set_gc_threshold(GcThreshold::bytes(60 * MIB));
             // The first block, at which the heap looks what it holds.
             heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-            let room = 32 * MIB - heap.held_bytes();
+            let room = 30 * MIB - heap.held_bytes();
             heap.charge_external_bytes(MIB);
             heap.release_external_bytes(MIB);
             charge(&heap, room);
@@ -348,11 +359,12 @@ mod tests {
         }
     }
 
-    /// What is held outside the heap can take the two past the limit while
+    /// What is held outside the heap can bring the two to the limit while
     /// the heap keeps blocks that a collection emptied: the collection it
-    /// posts gives them back, though what brought it was dead by then.
+    /// posts gives them back, though what brought it was dead by then. A
+    /// heap past where one is posted has the reserve still.
     #[test]
-    fn external_bytes_past_the_limit_take_the_free_blocks() {
+    fn external_bytes_near_the_limit_take_the_free_blocks() {
         let (shared, gc) = limited(32, GcMode::On);
         shared
             .borrow()
