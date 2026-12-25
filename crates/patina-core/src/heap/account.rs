@@ -1227,7 +1227,8 @@ impl Heap {
 
     /// The memory the heap's objects have, live or not: each block the
     /// collector has committed, whole (5b.5, #1054), and each large object's
-    /// run of pages. It does not count the metadata (`metadata-bytes`), the
+    /// run of pages, less what it has given back to the system since (5e.5,
+    /// #1057; [`Heap::bytes_decommitted`]). It does not count the metadata (`metadata-bytes`), the
     /// external bytes, which [`Heap::external_bytes`] reports apart (GC_PRD's
     /// footprint is the two together), the frames the tree-walker's payloads
     /// captured among them, or the tables beside the heap.

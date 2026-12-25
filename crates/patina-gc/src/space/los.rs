@@ -29,9 +29,11 @@
 //! outlives its major and the catch-up sweep has nothing to do here. Freed
 //! runs go to the recycle cache, which keeps up to 32 MiB ([`CACHE_PAGES`]);
 //! past that, whole blocks of its highest runs go back to the pool, for
-//! either space. The list is named `young` for stage 7, which adds `old`.
-//! Through 5d all of this runs in the pause (#1052); #1057 moves it after,
-//! and decommits.
+//! either space, and the pool's decommit. So does what a whole cycle left in
+//! the cache, but for [`IDLE_PAGES`] (5e.5, #1057): kept, it was memory a
+//! dropped peak held for good. The list is named `young` for stage 7, which
+//! adds `old`. All of this runs in the pause, whose cost is the runs', live
+//! and dead.
 //!
 //! **Check builds** hold a freed run out of reuse for two collections, fill
 //! it with `GC_POISON`, and move its start granule to its next generation,
@@ -58,6 +60,10 @@ pub const LARGE_PAGE: usize = 16 * 1024;
 pub const PAGES_PER_BLOCK: u32 = (BLOCK / LARGE_PAGE) as u32;
 /// The pages the recycle cache keeps past a major: 32 MiB (§7).
 pub const CACHE_PAGES: u32 = (32 << 20) / LARGE_PAGE as u32;
+/// The pages the recycle cache keeps of those no request has wanted since the
+/// last major: 256 KiB, so that a program that wants a little less in one
+/// cycle than in the next does not go to the pool and back for it.
+pub const IDLE_PAGES: u32 = (256 << 10) / LARGE_PAGE as u32;
 /// The collections a check build holds a freed run out of reuse for, as the
 /// quarantine holds a hole.
 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -454,6 +460,9 @@ impl Spaces {
         let mut swept = LargeSwept::default();
         let mut returned = Vec::new();
         self.large.with(|large| {
+            // Before the dead runs join them: these were free at the last
+            // major, and are at this one.
+            (large.free).trim(IDLE_PAGES, |block| returned.push((block, 1)));
             // The run freed last, not filed yet (`FreeRuns::insert_after`).
             let mut freed = None;
             #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -501,11 +510,11 @@ impl Spaces {
             if let Some(freed) = freed {
                 free.insert(freed);
             }
-            free.trim(CACHE_PAGES, |block| returned.push(block));
+            free.trim(CACHE_PAGES, |block| returned.push((block, 0)));
         });
         swept.returned_blocks = returned.len() as u32;
-        for block in returned {
-            self.return_block(block);
+        for (block, majors) in returned {
+            self.return_block(block, majors);
         }
         swept
     }
@@ -519,6 +528,12 @@ impl Spaces {
                 LARGE_PAGE / 8,
             );
         }
+    }
+
+    /// The blocks' worth of pages the recycle cache holds.
+    pub(super) fn large_cached_blocks(&self) -> u32 {
+        self.large
+            .with(|large| large.free.pages() / PAGES_PER_BLOCK)
     }
 
     /// The large-object space's size, between collections.
@@ -616,6 +631,42 @@ mod tests {
             let entry = self.spaces.regions().entry(BlockIndex::new(block));
             assert_eq!(entry.space(), space_id::LOS);
             (entry.state(), entry.flags())
+        }
+    }
+
+    /// What a whole cycle left in the recycle cache goes back to the pool at
+    /// the next major, but for 256 KiB: found empty by two majors, so its
+    /// memory goes in that major's slices (5e.5, #1057). A cycle that used
+    /// most of the cache leaves it alone.
+    #[test]
+    fn the_cache_gives_back_what_a_cycle_left_unused() {
+        for used in [0, 9] {
+            let mut s = Space::new();
+            // Two blocks each.
+            let vectors = |s: &Space, n: usize| {
+                for _ in 0..n {
+                    s.vector(2 * BLOCK / 8 - 1);
+                }
+            };
+            let major = |s: &mut Space| {
+                s.spaces.begin_major(&[(&s.buf, &s.l)]);
+                let swept = s.spaces.sweep_large();
+                s.spaces.end_major();
+                while s.spaces.sweep_slice(0) {}
+                swept.returned_blocks
+            };
+            vectors(&s, 12);
+            // At once, or in a check build once it holds them no more.
+            while s.spaces.large().cached_pages == 0 {
+                assert_eq!(major(&mut s), 0);
+            }
+            assert_eq!(s.spaces.large().cached_pages, 48);
+            vectors(&s, used);
+            let left = 48 - 4 * used as u32;
+            let gives = left.saturating_sub(IDLE_PAGES) / 2;
+            assert_eq!(gives, if used == 0 { 16 } else { 0 });
+            assert_eq!(major(&mut s), gives);
+            assert_eq!(s.spaces.pool().committed_blocks(), 24 - gives);
         }
     }
 

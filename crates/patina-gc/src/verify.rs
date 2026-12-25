@@ -429,7 +429,7 @@ impl<M: ObjectModel> Walk<'_, M> {
             }
         });
         let major = self.spaces.major();
-        for b in 0..self.spaces.pool().committed_blocks() {
+        for b in 0..self.spaces.pool().claimed_blocks() {
             let entry = regions.entry(crate::space::blocks::BlockIndex::new(b));
             if !space_id::is_swept(entry.space()) {
                 continue;

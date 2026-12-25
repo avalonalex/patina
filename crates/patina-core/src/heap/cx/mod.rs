@@ -1029,6 +1029,13 @@ impl<'gc> Cx<'gc> {
         self.heap().metadata_bytes()
     }
 
+    /// [`Heap::bytes_decommitted`]: `(gc-stats)`'s `bytes-decommitted`
+    /// (#1057).
+    #[inline]
+    pub fn bytes_decommitted(&self) -> u64 {
+        self.heap().bytes_decommitted()
+    }
+
     /// [`Heap::sparse_bytes`]: `(gc-stats)`'s `sparse-bytes` (#1057).
     #[inline]
     pub fn sparse_bytes(&self) -> usize {

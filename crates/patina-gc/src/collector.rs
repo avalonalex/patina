@@ -63,9 +63,14 @@ pub enum CollectionKind {
 /// [`block_meta`](crate::space::Regions::block_meta) and
 /// [`entry`](crate::space::Regions::entry)) have two properties:
 /// - they check it against a reservation that stays mapped while it is
-///   borrowed (only [`Reservation::decommit`](crate::Reservation::decommit),
-///   through `&mut`, decommits, and a page never written reads as zero);
+///   borrowed, and a page never written, or decommitted since, reads as
+///   zero;
 /// - they answer a cell valid for any bits.
+///
+/// The second is what lets a space decommit a free block under a shared
+/// borrow (5e.5, #1057): a cell someone still holds of it reads as zero, as
+/// it might have after a reuse. A check build refuses such a word first, by
+/// its stamp, whose table no decommit touches.
 ///
 /// The spaces' methods reach heap memory only through them. So a freed and
 /// reused word reads as some value, never as undefined memory. The other
@@ -89,9 +94,8 @@ pub enum CollectionKind {
 /// through the public `safe_point` and `collect_at_call`, which take the
 /// carrier's `GcDriver` and the roots its backend lends (#624, #702). This
 /// paragraph needs a review for any later safe API of this crate that
-/// reaches memory at an address without both properties: a space that
-/// decommits under a shared borrow (5e), or a reader that answers a typed
-/// reference.
+/// reaches memory at an address without both properties, as a reader that
+/// answers a typed reference would.
 ///
 /// # Safety
 ///

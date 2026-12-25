@@ -330,7 +330,7 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         cap: Option<usize>,
         heap: Option<&'a M::Heap>,
     ) -> Self {
-        let cap = cap.unwrap_or_else(|| default_cap(spaces.pool().committed_blocks()));
+        let cap = cap.unwrap_or_else(|| default_cap(spaces.pool().claimed_blocks()));
         assert!(cap >= 1, "a mark stack of no entries");
         for tag in (0..16).filter(|tag| tag & Self::REFERENCE_BITS == 0) {
             assert!(
@@ -1519,7 +1519,7 @@ mod tests {
                 "the counts by kind sum to what was marked"
             );
             let regions = self.spaces.regions();
-            for b in 0..self.spaces.pool().committed_blocks() {
+            for b in 0..self.spaces.pool().claimed_blocks() {
                 let flags = regions.entry(BlockIndex::new(b)).flags();
                 assert_eq!(flags & block_flags::RESCAN, 0, "block {b} left flagged");
                 let meta = regions.block_meta(BlockIndex::new(b));
@@ -1533,7 +1533,7 @@ mod tests {
 
         /// The granules the spaces have committed.
         fn committed_granules(&self) -> u64 {
-            self.spaces.pool().committed_blocks() as u64 * GRANULES_PER_BLOCK as u64
+            self.spaces.pool().claimed_blocks() as u64 * GRANULES_PER_BLOCK as u64
         }
 
         fn marked(&self, object: Word) -> bool {
@@ -1636,7 +1636,7 @@ mod tests {
         );
         // A block whose own rescan overflowed is flagged and rescanned
         // again: more rescans than blocks.
-        let blocks = u64::from(heap.spaces.pool().committed_blocks());
+        let blocks = u64::from(heap.spaces.pool().claimed_blocks());
         assert!(
             counts.rescanned_blocks > blocks,
             "{counts:?}, {blocks} blocks"

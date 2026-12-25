@@ -247,6 +247,9 @@ impl std::fmt::Debug for WeakHeap {
 /// would be stored (`check_storable`).
 pub const GC_CHECK: bool = cfg!(any(debug_assertions, feature = "gc-check"));
 
+/// The least the free reserve is (`PRD/GC_PRD.md` §17.1): 8 blocks.
+const FREE_RESERVE_MIN: usize = 8 * patina_gc::space::blocks::BLOCK;
+
 /// Panic, in a check build, if `value` is a retired register's fill about to
 /// be stored where a later read would find it (#625). The VM checks its own
 /// reads of registers; this is the second line, for a dead word that left a
@@ -877,9 +880,27 @@ impl Heap {
     /// taken once there is no more ([`GcController::sweep_slice`]).
     pub(crate) fn sweep_slice(&self) {
         let region = self.region.as_ref();
-        if !region.is_some_and(|region| region.sweep_slice()) {
+        if !region.is_some_and(|region| region.sweep_slice(self.empty_bytes_kept())) {
             self.mutator.swept();
         }
+    }
+
+    /// The bytes of empty blocks a decommit leaves the heap
+    /// (`PRD/GC_PRD.md` §7; 5e.5, #1057): what the program may allocate
+    /// before the next collection, and the free reserve, 5% of what the heap
+    /// will hold by then and 8 blocks at least.
+    ///
+    /// Under `PATINA_GC_STRESS` and zeal, which count polls, the reserve
+    /// alone, so that the stress lanes decommit. With the collector off the
+    /// next collection never comes, and everything is kept.
+    fn empty_bytes_kept(&self) -> usize {
+        let threshold = self.gc_threshold.get();
+        let headroom = match threshold.bytes {
+            usize::MAX if threshold.polls != usize::MAX => 0,
+            bytes => bytes,
+        };
+        let target = self.live_bytes().saturating_add(headroom);
+        headroom.saturating_add((target / 20).max(FREE_RESERVE_MIN))
     }
 
     /// The heap's reservation of address space, in bytes of the address
@@ -1910,7 +1931,9 @@ impl Heap {
 
     /// `(gc-stats)`'s `metadata-bytes` (`PRD/GC_PRD.md` §17.1): the
     /// metadata bytes and block table entries of the blocks the spaces have
-    /// claimed, 2,064 B a block, reported apart from the footprint, which
+    /// claimed, 2,064 B a block, less the metadata bytes that went back to
+    /// the system with a whole run (5e.5, #1057), reported apart from the
+    /// footprint, which
     /// leaves them out: the spaces' `metadata_bytes()`, whose blocks hold
     /// the pairs since 5b.5 (#1054).
     ///
@@ -1923,6 +1946,21 @@ impl Heap {
             .expect("the heap's collector, not out for a collection")
             .spaces()
             .metadata_bytes()
+    }
+
+    /// `(gc-stats)`'s `bytes-decommitted` (5e.5, #1057): the bytes of blocks
+    /// given back to the system so far ([`Heap::empty_bytes_kept`] has what
+    /// stays).
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out.
+    pub fn bytes_decommitted(&self) -> u64 {
+        self.region
+            .as_ref()
+            .expect("the heap's collector, not out for a collection")
+            .spaces()
+            .bytes_decommitted()
     }
 
     /// `(gc-stats)`'s `sparse-bytes` (`PRD/GC_PRD.md` §17.1; 5e.5, #1057):
@@ -3072,7 +3110,7 @@ pub struct HeapStats {
     /// [`Heap::bytes_reclaimed`]: every byte the collections have freed.
     pub bytes_reclaimed: u64,
     /// [`Heap::committed_bytes`]: the blocks the heap has committed, live or
-    /// not.
+    /// not, less those it has given back.
     pub committed_bytes: usize,
     /// [`Heap::external_bytes`]: what is held outside the blocks on heap
     /// objects' behalf, now.
