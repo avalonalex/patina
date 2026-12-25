@@ -1029,6 +1029,12 @@ impl<'gc> Cx<'gc> {
         self.heap().metadata_bytes()
     }
 
+    /// [`Heap::sparse_bytes`]: `(gc-stats)`'s `sparse-bytes` (#1057).
+    #[inline]
+    pub fn sparse_bytes(&self) -> usize {
+        self.heap().sparse_bytes()
+    }
+
     /// [`Heap::host_frame_bytes`]: `(gc-stats)`'s `host-frame-bytes`
     /// (#991).
     #[inline]

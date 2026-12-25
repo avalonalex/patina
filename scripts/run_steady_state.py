@@ -10,7 +10,15 @@ the clauses it declares:
   SS1  L(4N) - L(N) <= 3N * 8 B + 64 KiB          (L: live-bytes after (gc))
   SS2  footprint <= F(L) at N and at 4N, F(L) = 1.1 * (L + max(8 MiB, 2L))
        plus the free reserve, max(8 blocks of 32 KiB, 5% of L + max(8 MiB, 2L))
-       (footprint: committed-bytes plus external-bytes)
+       (footprint: committed-bytes plus external-bytes); on a row that says
+       so (`Row.sparse`), plus sparse-bytes, the blocks a few survivors of
+       its peak keep, which a heap that moves nothing cannot give back
+  SS3  what a collection does in its pause does not grow: for each count of
+       PAUSE_WORK, read from PATINA_GC_LOG, the most any collection of the
+       second half did <= 2 x the most any of the first did, or the count's
+       floor. The halves are the paced collections of [N, 2N) and of
+       [3N, 4N), two at least in each; a program that drops a peak between
+       them collects once at the drop, and the second half starts there
   SS4  mutator CPU per cycle over [3N, 4N) <= 1.5 x that over [N, 2N),
        each segment the minimum of the runs (cpu-us less pause-total-us)
   SS5  each per-owner count of (gc-stats), PER_OWNER_KEYS, at 4N within
@@ -57,7 +65,12 @@ STEADY = ROOT / 'crates/patina-tests/bench_programs/gc/steady'
 MIB = 1 << 20
 KIB = 1 << 10
 BACKENDS = ('vm', 'tree-walker')
-CLAUSES = ('SS1', 'SS2', 'SS4', 'SS5')
+CLAUSES = ('SS1', 'SS2', 'SS3', 'SS4', 'SS5')
+# What SS3 holds of a collection: the log's columns, each with the figure
+# below which it is no growth. Blocks read 0 where the slices after each
+# collection finish its sweep, so twice nothing would allow nothing; 64 are
+# 2 MiB of heap, against the 4,848 of the peak in `pause-after-peak`.
+PAUSE_WORK = {'marked_bytes': 64 * KIB, 'root_words': 1024, 'pause_blocks': 64}
 # The per-owner counts of (gc-stats) SS5 holds, one clause each
 # (PRD/GC_PRD.md §17.1; 4b's start decision 11 on #782). driver.scm prints
 # them, from its `steady-per-owner-keys`, which must be this list. A key
@@ -111,6 +124,10 @@ class Row:
     # bound is to hold, and the lane holds every run's reading as the
     # result `bound:<key>`. No mark may name one: a bound is a gate.
     bounds: dict = None
+    # A row whose peak leaves survivors scattered over its blocks: F(L) is
+    # raised by `sparse-bytes`, the phase-change rule's allowance until
+    # objects move (PRD/GC_PRD.md §17.1; 5e.5, #1057).
+    sparse: bool = False
     # The backends the row runs on, both unless it says otherwise. A row on
     # one backend measures what only that backend does, where the other's
     # answer is no defect a red mark could name a fixer for: nested-churn's
@@ -244,6 +261,12 @@ ROWS = [
         ('2000000',), live_max=4 * MIB,
         red={'SS2': '#616'}),
     Row('peak-then-sparse', 'server', 'peak-then-sparse.scm', {'vm': 800000, 'tree-walker': 100000},
+        ('2000000',), live_max=4 * MIB, sparse=True,
+        red={'SS2': '#616'}),
+    # A peak dropped between the timed segments (5e.5, #1057): SS3 holds the
+    # collections from the drop on to those before the peak. With the sweep
+    # in the pause, as until 5e.5, they read the peak's blocks (#616).
+    Row('pause-after-peak', 'server', 'pause-after-peak.scm', {'vm': 800000, 'tree-walker': 100000},
         ('2000000',), live_max=4 * MIB,
         red={'SS2': '#616'}),
     Row('deep-then-steady', 'server', 'deep-then-steady.scm', {'vm': 800000, 'tree-walker': 100000},
@@ -352,6 +375,42 @@ def segment(run, start, end, n, start_after):
     return ((b['cpu-us'] - a['cpu-us']) - (b['pause-total-us'] - a['pause-total-us'])) / n
 
 
+def parse_log(text):
+    """The collections of a `PATINA_GC_LOG`, in order, each {'number',
+    'reason'} and the counts of PAUSE_WORK."""
+    header, *lines = text.splitlines() or ['']
+    columns = header.split(',')
+    records = []
+    for line in lines:
+        fields = dict(zip(columns, line.split(',')))
+        records.append({'number': int(fields['number']), 'reason': fields['reason'],
+                        **{key: int(fields[key]) for key in PAUSE_WORK if key in fields}})
+    return records
+
+
+def pause_halves(run, n):
+    """SS3's two halves of a run: the paced collections of [N, 2N), and
+    those of [3N, 4N), with everything from the one the program forced in
+    [2N, 3N), where it forced one."""
+    at = {point: run['pre'][point]['collections'] for point in (2 * n, 3 * n, 4 * n)}
+    paced = lambda low, high: [r for r in run['log'] if low < r['number'] <= high and r['reason'] != 'call']
+    forced = [r for r in run['log'] if at[2 * n] < r['number'] <= at[3 * n] and r['reason'] == 'call']
+    start = forced[0]['number'] if forced else at[3 * n]
+    return paced(run['after'][n]['collections'], at[2 * n]), forced[:1] + paced(start, at[4 * n])
+
+
+def pause_work(runs, n):
+    """SS3's result: the count that grew most against what it may."""
+    halves = [pause_halves(run, n) for run in runs]
+    paced = min(len([r for r in half if r['reason'] != 'call']) for pair in halves for half in pair)
+    if paced < 2:
+        return f'vacuous ({paced} paced)', 1.0, False
+    most = lambda k, key: max(r[key] for pair in halves for r in pair[k])
+    ratios = {key: most(1, key) / max(2 * most(0, key), floor) for key, floor in PAUSE_WORK.items()}
+    worst = max(ratios, key=ratios.get)
+    return (f'{worst} {most(1, worst)} after {most(0, worst)}', 1.0, ratios[worst] <= 1.0)
+
+
 def evaluate(row, backend, runs, n):
     """Each declared clause's value, bound and whether it holds."""
     median = lambda f: statistics.median(f(r) for r in runs)
@@ -377,9 +436,12 @@ def evaluate(row, backend, runs, n):
         for point in (first, last):
             live = median(lambda r: point(r)['live-bytes'])
             fp = median(lambda r: point(r)['committed-bytes'] + point(r)['external-bytes'])
-            ratio = fp / footprint_bound(live)
+            sparse = median(lambda r: point(r)['sparse-bytes']) if row.sparse else 0
+            ratio = fp / (footprint_bound(live) + sparse)
             worst = ratio if worst is None else max(worst, ratio)
         results['SS2'] = (worst, 1.0, worst <= 1.0) if paced >= 2 else (f'vacuous ({paced} paced)', 1.0, False)
+    if 'SS3' in row.clauses:
+        results['SS3'] = pause_work(runs, n)
     if 'SS4' in row.clauses:
         early = min(segment(r, n, 2 * n, n, True) for r in runs)
         late = min(segment(r, 3 * n, 4 * n, n, False) for r in runs)
@@ -449,13 +511,15 @@ def read_keys(row, n):
     'after' (the after-collection readings at N and 4N) or 'pre' (the readings
     at 2N, 3N and 4N). L and the footprint's two parts are read at N and 4N
     for every row, since its verdict line prints them; SS5 reads each
-    per-owner key there; SS2 and SS4 read where `evaluate` and `segment`
-    read their counts and times."""
+    per-owner key there; SS2, SS3 and SS4 read where `evaluate`,
+    `pause_halves` and `segment` read their counts and times."""
     both = {'live-bytes', 'committed-bytes', 'external-bytes'}
     if 'SS5' in row.clauses:
         both |= set(PER_OWNER_KEYS)
+    if row.sparse:
+        both.add('sparse-bytes')
     after_n, pre = set(both), set()
-    if 'SS2' in row.clauses:
+    if 'SS2' in row.clauses or 'SS3' in row.clauses:
         after_n.add('collections')
         pre.add('collections')
     if 'SS4' in row.clauses:
@@ -483,6 +547,13 @@ def reading_failure(row, readings, n):
         for key in sorted(row.bounds):
             if bound.get(key) is None:
                 return f'no reading of `{key}` for its bound'
+    if 'SS3' in row.clauses:
+        log = readings.get('log') or []
+        if not log:
+            return 'no PATINA_GC_LOG'
+        for key in PAUSE_WORK:
+            if any(key not in record for record in log):
+                return f'no `{key}` in PATINA_GC_LOG'
     keys = read_keys(row, n)
     for kind in ('after', 'pre'):
         points = sorted(at for k, at in keys if k == kind)
@@ -557,6 +628,11 @@ def run_once(binary, row, backend, n, timeout, cap_mib, scratch):
     # (macOS's `Malloc...` variables, which move SS4's times and the
     # resident size; scripts/gc_bench.py's ALLOCATOR_SETTINGS, #862).
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PATINA_', 'Malloc'))}
+    # SS3's counts, one line per collection.
+    log = Path(scratch) / 'gc.csv'
+    log.unlink(missing_ok=True)
+    if 'SS3' in row.clauses:
+        env['PATINA_GC_LOG'] = str(log)
     start = time.monotonic()
     child = subprocess.Popen(cmd, cwd=STEADY, env=env, stdin=stdin, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
@@ -596,6 +672,8 @@ def run_once(binary, row, backend, n, timeout, cap_mib, scratch):
     if failure is None and child.returncode != 0:
         failure = f'exited {child.returncode}: {stderr.strip()[-300:]}'
     readings = parse(stdout)
+    if failure is None and log.exists():
+        readings['log'] = parse_log(log.read_text())
     if failure is None:
         failure = reading_failure(row, readings, n)
     return readings, failure, seconds, maxrss

@@ -70,6 +70,21 @@
 //!   blocks the spaces have claimed, 2,064 B a block (GC_PRD §17.1; 5a.5,
 //!   #1053). The footprint leaves them out; `max_heap` will count them
 //!   (stage 5e). The pairs' blocks since 5b.5 (#1054).
+//! - `sparse-bytes`: the part of `committed-bytes` in blocks the last
+//!   collection found under a quarter live, and not empty (GC_PRD §17.1;
+//!   5e.5, #1057): what a heap that moves nothing keeps committed for the few
+//!   survivors of a peak. Not the large-object space's.
+//!
+//! What the last collection did in its pause, in counts that do not depend on
+//! the machine (SS3, GC_PRD §17.1; 5e.5, #1057). `PATINA_GC_LOG` has them for
+//! every collection.
+//!
+//! - `last-pause-marked-bytes`: the bytes of the objects it marked.
+//! - `last-pause-root-words`: the words its roots reported, the live
+//!   registers of every frame of the VM's stack among them.
+//! - `last-pause-blocks`: the blocks and large objects it went over: what the
+//!   slices after the collection before had left of its sweep, 0 where they
+//!   were through, and the large objects, live and dead.
 //!
 //! The frames a tree-walker closure or capture holds are charged exactly
 //! (#991): each frame once, at its first capture in an epoch, at what it
@@ -319,6 +334,7 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
         ("host-frame-bytes", n(cx.host_frame_bytes())),
         ("external-bytes", n(stats.external_bytes)),
         ("metadata-bytes", n(cx.metadata_bytes())),
+        ("sparse-bytes", n(cx.sparse_bytes())),
         ("ports", n(cx.port_entries())),
         ("open-file-ports", n(cx.open_file_ports())),
         (
@@ -356,8 +372,12 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
     let wait = cx.wait_high_water();
     let deferral = cx.deferral_high_water();
     let mmu = cx.mmu(10).unwrap_or(1.0);
+    let work = cx.last_work();
     let mut values = vec![
         ("last-pause-us", micros(cx.last_pause())),
+        ("last-pause-marked-bytes", bytes(work.marked_bytes)),
+        ("last-pause-root-words", bytes(work.root_words)),
+        ("last-pause-blocks", bytes(work.blocks)),
         ("pause-max-us", micros(cx.pause_max())),
         ("pause-total-us", micros(cx.pause_total())),
         ("mmu-10ms", cx.alloc_real(mmu)),

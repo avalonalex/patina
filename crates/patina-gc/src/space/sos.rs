@@ -202,6 +202,10 @@ pub(crate) fn next_hole(
     (None, n as u16)
 }
 
+/// The live granules from which a block is no longer sparse
+/// ([`Spaces::sparse_bytes`]): a quarter of it.
+const SPARSE: u16 = (GRANULES_PER_BLOCK / 4) as u16;
+
 /// What one slice of the work after the pause may do ([`Spaces::sweep_slice`]),
 /// in blocks read: 32 MiB of heap, whose entries are 16 KiB.
 const SLICE: u32 = 1024;
@@ -731,6 +735,24 @@ impl Spaces {
     /// The `metadata-bytes` key: the claimed blocks' metadata and entries.
     pub fn metadata_bytes(&self) -> usize {
         self.pool.metadata_bytes()
+    }
+
+    /// The `sparse-bytes` key (`PRD/GC_PRD.md` §17.1; 5e.5, #1057): the bytes
+    /// of the blocks in which the last major marked something, and less than
+    /// a quarter of the block. A heap that moves nothing cannot give them
+    /// back. A block taken since that major is not among them, nor one of
+    /// the large-object space, whose free pages are the recycle cache's.
+    pub fn sparse_bytes(&self) -> usize {
+        let regions = self.regions();
+        (0..self.pool.committed_blocks())
+            .map(|k| regions.entry(BlockIndex::new(k)))
+            .filter(|e| {
+                space_id::is_swept(e.space())
+                    && e.counted_epoch() == self.major
+                    && (1..SPARSE).contains(&e.live_granules())
+            })
+            .count()
+            * BLOCK
     }
 
     /// Start a major (§9.1), in the order its steps need: every mutator's
@@ -2636,6 +2658,32 @@ mod tests {
                     assert_ne!(state, epoch, "a dead pair reads live at {major}");
                 }
             }
+        }
+    }
+
+    /// `sparse-bytes` (5e.5, #1057): the blocks the last major found live in
+    /// less than a quarter, neither the empty ones nor those taken since,
+    /// before the slices as after them.
+    #[test]
+    fn a_sparse_block_is_one_the_last_major_left_under_a_quarter_live() {
+        for (live, sparse) in [(0, 0), (1, 1), (SPARSE - 1, 1), (SPARSE, 0)] {
+            let mut spaces = spaces();
+            let (buf, l) = (BumpBuffer::default(), LocalAllocator::default());
+            let pairs: Vec<_> = (0..GRANULES_PER_BLOCK)
+                .map(|_| spaces.alloc_small(&buf, &l, 16))
+                .collect();
+            assert_eq!(spaces.sparse_bytes(), 0, "nothing marked yet");
+            spaces.begin_major(&[(&buf, &l)]);
+            for &p in &pairs[..live as usize] {
+                spaces.mark_object(at(p), 1);
+            }
+            assert_eq!(spaces.sparse_bytes(), sparse * BLOCK, "{live} live");
+            spaces.finish_sweep();
+            // Into the block's holes, and then into a new block.
+            for _ in 0..GRANULES_PER_BLOCK {
+                spaces.alloc_small(&buf, &l, 16);
+            }
+            assert_eq!(spaces.sparse_bytes(), sparse * BLOCK, "{live} live, swept");
         }
     }
 

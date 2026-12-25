@@ -130,7 +130,7 @@ pub use reservation::Reservation;
 pub use roots::{RootSet, RootToken, Roots};
 pub use slot::{HeapSlot, Unit, UnitSlot};
 pub use space::marker::{KindMarks, MarkCounts};
-pub use stats::{GcStats, PhaseTimes};
+pub use stats::{GcStats, PauseWork, PhaseTimes};
 pub use table::HeapTable;
 pub use verify::{VerifyPhase, VerifyReport, Violation, verify};
 pub use visit::{RootPass, RootProvider, SlotVisitor, WalkState};

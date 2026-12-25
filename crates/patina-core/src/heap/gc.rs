@@ -1111,6 +1111,7 @@ impl GcController {
             // from the two (`Heap::settle_live_bytes`).
             external,
             live_objects: stats.last_marked,
+            work: stats.last_work,
             wait_bytes,
             wait,
         });
@@ -2281,6 +2282,7 @@ impl MajorGc {
         self.stats.last_swept = swept;
         self.stats.last_pause_micros = phases.total().as_micros();
         self.stats.last_phases = phases;
+        self.stats.last_work = major.last_work;
         // The major's judgment (§14's completeness obligation): every
         // collection marks the whole heap, so a major that reads incomplete
         // is a defect the lanes see.

@@ -113,6 +113,9 @@ pub struct MarkCounts {
     pub marked_granules: u64,
     /// The large objects among them (5d.1, #1056).
     pub large_objects: u64,
+    /// The words a visitor's caller reported, whatever they held: the root
+    /// providers', then those of the structures the walks are over.
+    pub reported_words: u64,
     /// The most entries the stack held at once.
     pub stack_peak: usize,
     /// Objects set aside because the stack was at its cap.
@@ -1281,14 +1284,17 @@ impl<M: ObjectModel> Drop for Marker<'_, M> {
 // `None` where none is.
 unsafe impl<M: ObjectModel> SlotVisitor<M> for Marker<'_, M> {
     fn slot(&mut self, slot: &HeapSlot) {
+        self.counts.reported_words += 1;
         self.root(slot.load());
     }
 
     fn pinned(&mut self, word: Word) {
+        self.counts.reported_words += 1;
         self.root(word);
     }
 
     fn host(&mut self, id: HostId) {
+        self.counts.reported_words += 1;
         #[cfg(any(test, debug_assertions, feature = "gc-check"))]
         assert!(
             !self.in_payload,
