@@ -65,6 +65,14 @@
     (first-level-overlooked
      ("(loop (cdr ls) (flags-or f (level-flags (car ls))))"
       "(loop (cdr ls) (level-flags (car ls)))"))
+    (terms-with-one-hash
+     ("(or (eq? a b)\n      (and (= (term-hash a) (term-hash b))"
+      "(or (= (term-hash a) (term-hash b))\n      (and (eq? a b)"))
+    (names-with-one-hash
+     ("((const) (and (eq? (const-name a) (const-name b))" "((const) (and #t"))
+    (looks-without-end ("(< (* 4 looks) (+ 4000 (- step-limit steps-left)))" "#t"))
+    (no-looks-at-all ("(< (* 4 looks) (+ 4000 (- step-limit steps-left)))" "#f"))
+    (looks-not-renewed ("(set! looks 0)" "#t"))
     ;; Typing.
     (argument-not-checked
      ("(if check? (check env (car args) (instantiate* (binder-type type) vals)))" "#t"))
@@ -80,7 +88,8 @@
       "(l2 (infer-sort env (instantiate (binder-body t) x) #f))"))
     (not-a-type-is-fine ("(refuse \"not a type\" t s)" "level-zero"))
     (type-of-types-stays ("((sort) (mk-sort (level-succ (sort-level t))))" "((sort) t)"))
-    (let-value-not-checked ("(check env (let-value t) (let-type t))" "#t"))
+    (let-value-not-checked ("(check env value (let-type t))" "(infer env value #f)"))
+    (let-value-of-another-type ("(check env value (let-type t))" "(infer env value #t)"))
     (let-type-not-checked ("(infer-sort env (let-type t) #t)" "#t"))
     (let-body-not-checked
      ("(infer env (instantiate (let-body t) (let-value t)) check?)"
@@ -88,11 +97,15 @@
     (let-value-lost-in-typing
      ("(infer env (instantiate (let-body t) (let-value t)) check?)"
       "(infer env (instantiate (let-body t) (fresh-fvar (let-name t) (let-type t))) check?)"))
+    (let-value-has-the-written-type
+     ("(hash-table-set! checked value (check env value (let-type t)))"
+      "(begin (check env value (let-type t)) (hash-table-set! checked value (let-type t)))"))
+    (let-value-not-remembered ("(hash-table-set! checked value (check" "(begin (check"))
+    (checked-in-another-question ("(set! checked #f)" "#t"))
     (levels-not-counted
      ("(if (not (= (size (const-levels t)) (size (declaration-params d))))" "(if #f"))
     (type-keeps-its-levels
-     ("(instantiate-level-params (declaration-type d) (declaration-params d)"
-      "((lambda (type params levels) type) (declaration-type d) (declaration-params d)"))
+     ("(at-levels d (declaration-type d) (const-levels t))" "(declaration-type d)"))
     ;; Computing.
     (arguments-after-beta-lost
      ("(apply-term (instantiate* f vals) args)" "(instantiate* f vals)"))
@@ -100,15 +113,21 @@
      ("((let) (whnf-core env (instantiate (let-body t) (let-value t))))"
       "((let) (whnf-core env (instantiate (let-body t) (let-type t))))"))
     (definition-keeps-its-levels
-     ("(instantiate-level-params (declaration-value d) (declaration-params d)"
-      "((lambda (value params levels) value) (declaration-value d) (declaration-params d)"))
+     ("(at-levels d (declaration-value d) (const-levels head))" "(declaration-value d)"))
+    (copy-for-any-levels ("(and last (levels-seen-same? (cadr last) levels))" "last"))
+    (copy-of-any-part
+     ("(and (eq? (caar c) part) (eq? (cdar c) params))" "(eq? (cdar c) params)"))
+    (copy-for-any-parameters
+     ("(and (eq? (caar c) part) (eq? (cdar c) params))" "(eq? (caar c) part)"))
+    (new-copy-under-the-old-levels ("(set-cdr! last new)" "(set-cdr! (cdr last) (cdr new))"))
     ;; Comparing.
     (sorts-all-equal ("((sort) (level=? (sort-level a) (sort-level b)))" "((sort) #t)"))
     (levels-of-constants-ignored
      ("(and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))" "#t"))
     (second-level-ignored
      ("(and (level=? (car x) (car y)) (loop (cdr x) (cdr y)))" "(level=? (car x) (car y))"))
-    (constants-by-levels-only ("(and (eq? (const-name a) (const-name b))" "(and #t"))
+    (constants-by-levels-only
+     ("(and (eq? (const-name a) (const-name b))\n       (let loop" "(and #t\n       (let loop"))
     (variables-all-equal ("(if (eqv? (fvar-id a) (fvar-id b)) #t 'unknown)" "#t"))
     (functions-all-equal ("((fvar) (eqv? (fvar-id f) (fvar-id g)))" "((fvar) #t)"))
     (proofs-of-anything-equal ("(if (def-eq? env type (infer env b #f)) 'yes 'no)" "'yes"))
@@ -117,7 +136,16 @@
     (same-shape-is-the-same
      ("((not (eq? (term-kind a) (term-kind b))) 'unknown)"
       "((and (app? a) (app? b)) #t) ((not (eq? (term-kind a) (term-kind b))) 'unknown)"))
-    (arguments-not-compared-first ("((and (app? a) (app? b) (same-spine? env a b)) #t)" "(#f #t)"))
+    (arguments-not-compared-first
+     ("(or (same-spine? env a b) (remember-failure! a b))" "(remember-failure! a b)"))
+    (different-calls-forgotten ("(or (same-spine? env a b) (remember-failure! a b))" "(same-spine? env a b)"))
+    (different-calls-kept-for-ever ("(vector-fill! failed '())" "#t"))
+    (different-calls-by-their-place-only
+     ("(and (term-same? a (car p)) (term-same? b (cdr p)))" "#t"))
+    (different-calls-by-the-first-only
+     ("(and (term-same? a (car p)) (term-same? b (cdr p)))" "(term-same? a (car p))"))
+    (different-calls-by-the-second-only
+     ("(and (term-same? a (car p)) (term-same? b (cdr p)))" "(term-same? b (cdr p))"))
     (heights-all-equal ("(+ 1 (term-height env value))" "1"))
     (eta-without-looking
      ("(and (pi? type)\n              (def-eq? env a" "(or (pi? type)\n             (def-eq? env a"))
@@ -129,7 +157,9 @@
      ("must be a proposition\" name type)))\n  (check-closed name params value)"
       "must be a proposition\" name type)))"))
     (steps-not-renewed
-     ("(lambda args (set! steps-left step-limit) (apply f args))" "(lambda args (apply f args))"))
+     ("(set! steps-left step-limit)\n    (set! looks" "(set! looks"))
+    (any-number-for-an-index
+     ("(and (exact-integer? i) (<= 0 i 1000000))" "#t"))
     (levels-kept-as-given ("(mk-const name (copy levels))" "(mk-const name levels)"))
     (anything-for-the-name-of-a-variable
      ("(if (symbol? name) (apply make name parts)" "(if #t (apply make name parts)"))
@@ -169,8 +199,7 @@
     (K-only-at-first-sight
      ("(type (whnf env (infer env major #f)))" "(type (infer env major #f))"))
     (rule-keeps-its-levels
-     ("(instantiate-level-params (cdr rule) (declaration-params d)"
-      "((lambda (rule params levels) rule) (cdr rule) (declaration-params d)"))
+     ("(at-levels d (cdr rule) (const-levels head))" "(cdr rule)"))
     (arguments-after-the-major-lost ("(list-tail args (+ at 1))" "'()"))
     (fields-with-parameters
      ("(list-tail (term-args major) (recursor-nparams r))" "(term-args major)"))

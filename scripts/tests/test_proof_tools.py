@@ -49,7 +49,7 @@ def changes_of_weaken():
 class ProofTools(unittest.TestCase):
     def test_every_planted_mistake_is_in_the_kernel_once(self):
         kernel, planted = mutate.kernel(), changes_of_weaken()
-        self.assertEqual(len(planted), 97)
+        self.assertEqual(len(planted), 116)
         for name, changes in planted.items():
             text = kernel
             self.assertTrue(changes, name)

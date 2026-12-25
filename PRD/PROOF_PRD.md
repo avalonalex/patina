@@ -24,9 +24,9 @@ manual.
 | What is it? | A library, `(patina proof)`. You state a theorem and prove it, with a term or with tactics, and a small program checks the proof by the rules of Lean 4 | chapters 1, 2 |
 | What is it for? | To understand Lean 4 by having one that can be read in an afternoon. The manual is the course and the library its second half | chapters 1–15 |
 | What can it prove? | 48 theorems, from "p implies p" by way of `reverse (reverse xs) = xs` and Cantor's theorem to "p or not p". And a sorting procedure that is proved right and then runs as Scheme | chapters 14, 16 |
-| Does it work? | Yes, in 3,190 lines of code. Patina's two backends, chibi and Gauche agree on every answer. Lean proves the same theorems, and Lean's own kernel accepts every declaration that our front end wrote for them. A second kernel, which computes in another way, and a checker in Python give the same verdicts, but for a few answers that chapter 20 names | chapter 20 |
+| Does it work? | Yes, in 3,340 lines of code. Patina's two backends, chibi and Gauche agree on every answer. Lean proves the same theorems, and Lean's own kernel accepts every declaration that our front end wrote for them. A second kernel, which computes in another way, and a checker in Python give the same verdicts, but for a few answers that chapter 20 names | chapter 20 |
 | Is it library work? | Yes. It needs no change to the runtime, the compiler or the collector. Outside `lib/` it adds tests, scripts, one CI job and rows in lists | [§6](#6-beside-the-collector-and-the-jit) |
-| What is left to do? | Nothing that was planned. Three more stages are proposed | [§4](#stages) |
+| What is left to do? | Nothing that was planned. Of the three stages that were proposed for later, two are done, S1 and K4. One is left, I1 | [§4](#stages) |
 | What did the owner have to decide? | Which rules, which name, what it may be built on, what "proved" promises, and where it ends | [§3](#decisions) |
 
 ## 2. Goals and limits
@@ -144,8 +144,8 @@ around a library and put a false theorem into memory ([chapter 9](../docs/PROOF_
 - **(b) With [I1](#i1):** the kernel reads what Lean exports, checks `Nat.add_comm` as it stands in Lean, and takes part
   in the [Lean Kernel Arena](https://arena.lean-lang.org/). *For:* the strongest evidence there is, and something to
   show. *Against:* number literals, projections and "a record equals the record of its fields" become part of the
-  kernel. For the first and the last we measured about 150 lines, all of them trusted. With the 80 of [S1](#s1) the
-  kernel would pass the 1,000 lines of rule 6, so the owner would have to agree to a larger one.
+  kernel. For the first and the last we measured about 150 lines, all of them trusted. The kernel has 924 lines
+  now, so it would pass the 1,000 of rule 6, and the owner would have to agree to a larger one.
 - **(c) With [K3](#k3):** a kernel, and proofs written out in full. *For:* half the work, and all of the part that must
   be right. *Against:* nobody writes proofs like that, and tactics are the part of Lean that people see.
 
@@ -173,7 +173,7 @@ around a library and put a false theorem into memory ([chapter 9](../docs/PROOF_
 
 | Stage | What | After | Issue |
 |---|---|---|---|
-| [S1](#s1) | Speed, and the inputs that explode | G1 | [#1230](https://github.com/avalonalex/patina/issues/1230) |
+| [S1](#s1) ✓ | Speed, and the inputs that explode. Built, with changes to chapters 5, 6, 17 and 21 | G1 | [#1230](https://github.com/avalonalex/patina/issues/1230) |
 | [K4](#k4) ✓ | A second kernel, written differently. Built, with chapter 22 | G1 | [#1231](https://github.com/avalonalex/patina/issues/1231) |
 | [I1](#i1) | Read real Lean proofs | L1, [D5](#d5) | [#1232](https://github.com/avalonalex/patina/issues/1232) |
 
@@ -227,9 +227,14 @@ document in CI. The document moves to `docs/` as manual and course, after somebo
 done the exercises. **Done.** The reader was a language model that knew nothing of the work before. It did all the
 exercises, was stopped in nine places, and those are mended. The prototype is gone, since the library has replaced it.
 
-<a id="s1"></a>**S1. Speed, and the inputs that explode.** Two cures for inputs that take twice as long with each step,
-and three changes that together take a third off the time of everything else. They were tried and measured, and would
-add 80 lines to the kernel ([chapter 21](../docs/PROOF_LIBRARY.md#21-how-fast-it-is)).
+<a id="s1"></a>**S1. Speed, and the inputs that explode.** Two cures for inputs that took twice as long with each step,
+a chain of `let` and products with their factors swapped, and two changes that make the rest faster. **Done** at the
+owner's word of 2026-12-24. The good declarations take 19% less time than before and long computations 25%, for 77 more
+lines in the kernel. No verdict has changed, except that some things are accepted now on which the kernel gave up
+before. Two earlier versions passed every test and were taken back, after attacks on them had found a right definition
+that the first refused and a long statement on which the second gave up. [Chapter
+17](../docs/PROOF_LIBRARY.md#remembering) tells of that, and says what the kernel remembers and why it is safe. [Chapter
+21](../docs/PROOF_LIBRARY.md#what-made-it-faster) says what each change brought.
 
 <a id="k4"></a>**K4. A second kernel.** It computes with Scheme closures in place of substitution, and it is the
 second opinion in the tests. **Done** at the owner's word of 2026-12-24: the kernel is in

@@ -61,6 +61,21 @@
     (map (lambda (x) (outcome (term->core (infer env (core->term x)))))
          '((fun ((x Nat) (y Nat) (h (P x))) (use y h)) (forall ((x Nat) (y Nat) (h (P x))) (use y h))))))
 
+;; Each type may speak about all the variables before it.
+(define (implicits t) (if (or (lam? t) (pi? t)) (cons (binder-info t) (implicits (binder-body t))) '()))
+(test-equal "the type of a function of five variables"
+  '((forall ((A Type) (P (-> A Prop)) (x A)) (-> (P x) A (P x))) (implicit explicit implicit explicit explicit))
+  (let* ((f (core->term '(fun ((A Type) (P (-> A Prop)) (x A) (h (P x)) (y A)) h)))
+         (P (binder-body f)) (x (binder-body P))
+         (f (mk-lam 'A (binder-type f) (mk-lam 'P (binder-type P) (mk-lam 'x (binder-type x) (binder-body x) 'implicit)
+                                               'explicit) 'implicit))
+         (type (infer env f)))
+    (list (term->core type) (implicits type))))
+(test-equal "runs of different length" '(#t #t #f #f)
+  (map (lambda (p) (same? (car p) (cadr p)))
+       '(((fun ((x Nat) (y Nat)) (f x y)) (fun ((x Nat)) (f x))) ((fun ((x Nat)) (f x)) (fun ((x Nat) (y Nat)) (f x y)))
+         ((fun ((x Nat) (y Nat)) (f y x)) (fun ((x Nat)) (f x))) ((-> Nat Nat Nat) (-> Nat Nat)))))
+
 ;; Three answers, not two.  Lean once took the third for "no" (lean4#14807).
 (test-equal "is it a proposition?" '(#t #t #f #f "(kernel) not a type")
   (map (lambda (x) (outcome (prop? env (core->term x))))
@@ -190,6 +205,193 @@
     (test-equal "comparing two large types gives up" "(kernel) gave up; steps allowed:"
       (outcome (def-eq? env (tree) (tree)))))
   (set-step-limit! 5000000))
+
+;; ---------------------------------------------------------------------------
+;; Quick questions
+;; ---------------------------------------------------------------------------
+
+;; Each of these is answered within so many steps, so whoever makes the kernel faster for one
+;; of them sees here what becomes of the others.
+(define numbers (make-environment))
+(for-each
+ (lambda (d) (run-core numbers d))
+ '((inductive Nat () 0 Type (Nat.zero Nat) (Nat.succ (-> Nat Nat)))
+   (inductive And () 2 (-> Prop Prop Prop) (And.intro (forall ((p Prop) (q Prop)) (-> p q (And p q)))))
+   (def + () (-> Nat Nat Nat)
+     (fun ((m Nat) (n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) Nat) m (fun ((k Nat) (ih Nat)) (Nat.succ ih)) n)))
+   (def * () (-> Nat Nat Nat)
+     (fun ((m Nat) (n Nat)) ((@ Nat.rec 1) (fun ((x Nat)) Nat) 0 (fun ((k Nat) (ih Nat)) (+ ih m)) n)))
+   (def cube () (-> Nat Nat) (fun ((n Nat)) (* n (* n n))))
+   (axiom g () (-> Nat Nat Nat))))
+(define-syntax within
+  (syntax-rules ()
+    ((_ steps question)
+     (begin (set-step-limit! steps)
+            (let ((answer (outcome question))) (set-step-limit! 5000000) answer)))))
+(define (equal-within steps a b) (within steps (def-eq? numbers (core->term a) (core->term b))))
+
+(test-equal "the factor is computed before the cube of it" #t (equal-within 2000 '(cube (+ 10 10)) '(cube 20)))
+(test-equal "two hundred lines, and each uses the one before it twice" '(-> Nat Nat)
+  (let ((x (lambda (i) (string->symbol (string-append "x" (number->string i))))))
+    (within 5000 (term->core
+      (infer numbers (core->term
+        `(fun ((x0 Nat))
+           ,(let loop ((i 0))
+              (if (= i 200) (x i) `(let ((,(x (+ i 1)) Nat (g ,(x i) ,(x i)))) ,(loop (+ i 1))))))))))))
+;; The same with the three lines before it.  A memory that is searched from its end finds the last one
+;; at once and these not so soon.
+(test-equal "a hundred lines, and each uses the three before it" '(-> Nat Nat)
+  (let ((x (lambda (i) (string->symbol (string-append "x" (number->string (max i 0)))))))
+    (within 5000 (term->core
+      (infer numbers (core->term
+        `(fun ((x0 Nat))
+           ,(let loop ((i 0))
+              (if (= i 100) (x i)
+                  `(let ((,(x (+ i 1)) Nat (g ,(x (- i 2)) (g ,(x (- i 1)) ,(x i))))) ,(loop (+ i 1))))))))))))
+;; Three hundred variables, each of a type that is the first of them.  To open them all at once is
+;; no good idea: then each type has to look for that one behind all the others.
+(test-equal "three hundred binders" '(Type #t)
+  (let* ((a (lambda (i) (string->symbol (string-append "a" (number->string i)))))
+         (binders (cons '(A Type) (let loop ((i 300) (bs '())) (if (= i 0) bs (loop (- i 1) (cons (list (a i) 'A) bs))))))
+         (type (core->term `(forall ,binders Nat)))
+         (one (core->term `(fun ,binders 0))) (other (core->term `(fun ,binders ((fun ((n Nat)) n) 0)))))
+    (list (within 4000 (begin (infer numbers type) 'Type)) (within 4000 (def-eq? numbers one other)))))
+;; The variable of a `let` stands for its value inside, also with something behind it.  In the
+;; answer it is gone.
+(test-equal "inside of a let the value is known" '(Nat (T Nat) Nat "(kernel) type mismatch:")
+  (let ((env (make-environment)))
+    (for-each (lambda (d) (run-core env d))
+              '((axiom Nat () Type) (axiom Nat.zero () Nat) (axiom Nat.succ () (-> Nat Nat))
+                (axiom T () (-> Type Type)) (axiom t () (forall ((A Type)) (-> A (T A))))))
+    (map (lambda (x) (outcome (term->core (infer env (core->term x)))))
+         '((let ((F (-> Type Type) (fun ((B Type)) B))) (let ((n (F Nat) 1)) (Nat.succ n)))
+           (let ((A Type Nat)) (let ((n A 1)) (t A n)))
+           (let ((A Type ((fun ((B Type)) B) Nat))) (let ((n A 1)) (Nat.succ n)))
+           (let ((A Type (-> Nat Nat))) (let ((n A Nat.succ)) (Nat.succ n)))))))
+
+;; Inside of a `let` the variable has the type of its value, and not what is written beside it.  The
+;; two are equal, but that is not the same: D h is D b, by proof irrelevance, and D b is 0, by
+;; computing, but this kernel does not see that D h is 0 (chapter 6).  (Lean's kernel does.  It knows
+;; that h is the pair of its halves, so it accepts the third as well.)
+(test-equal "the type of a let variable" '(accepted accepted "(kernel) type mismatch:")
+  (let ((env (make-environment)))
+    (for-each (lambda (d) (run-core env d))
+              '((axiom Nat () Type) (axiom Nat.zero () Nat)
+                (inductive True () 0 Prop (True.intro True))
+                (inductive Both () 0 Prop (Both.intro (-> True True Both)))
+                (def b () Both (Both.intro True.intro True.intro))
+                (def D () (-> Both Nat) (fun ((h Both)) ((@ Both.rec 1) (fun ((h Both)) Nat) (fun ((a True) (b True)) 0) h)))
+                (axiom P () (-> Nat Type)) (axiom v () (P (D (Both.intro True.intro True.intro))))
+                (axiom g () (-> (P 0) Nat)) (axiom k () (forall ((h Both)) (-> (P (D h)) Nat)))
+                (axiom w () (forall ((h Both)) (P (D h))))))
+    (map (lambda (x) (outcome (begin (infer env (core->term x)) 'accepted)))
+         '((fun ((h Both)) (let ((x (P (D h)) v)) (g x)))
+           (fun ((h Both)) (let ((x (P 0) v)) (k h x)))
+           (fun ((h Both)) (g (w h)))))))
+;; To check a `let` must not cost more than to check the body with the value in it.
+(test-equal "what is written beside a let variable is computed once" 'accepted
+  (within 60000 (begin (infer numbers (core->term
+    `(let ((F (-> Nat Type) (fun ((n Nat)) Nat)))
+       (let ((x (F (* 12 12)) 0)) ,(let loop ((i 0)) (if (= i 50) 'x `(g x ,(loop (+ i 1))))))))) 'accepted)))
+;; D60 n is a statement about a number that is written with 2^60 n's.  With 0 for n nobody has to
+;; walk through it.
+(test-equal "a value in a type that doubles 60 times" '(accepted accepted)
+  (let ((env (make-environment)) (D (lambda (i) (string->symbol (string-append "D" (number->string i))))))
+    (for-each (lambda (d) (run-core env d))
+              '((axiom Nat () Type) (axiom Nat.zero () Nat) (axiom Pair () (-> Nat Nat Nat)) (axiom True () Prop)
+                (def P () (-> Nat Nat Prop) (fun ((z Nat) (q Nat)) True))
+                (def D0 () (-> Nat Prop) (fun ((z Nat)) (forall ((q Nat)) (P z q))))))
+    (let loop ((i 1))
+      (if (<= i 60)
+          (begin (run-core env `(def ,(D i) () (-> Nat Prop) (fun ((z Nat)) (,(D (- i 1)) (Pair z z))))) (loop (+ i 1)))))
+    (run-core env '(axiom c () (forall ((x Nat)) (D60 x))))
+    (set-step-limit! 20000)
+    (let ((answers (map (lambda (x) (outcome (begin (infer env (core->term x)) 'accepted)))
+                        '((let ((x Nat 0)) ((c x) 0)) (let ((x Nat 0)) (fun ((y Nat)) ((c x) y)))))))
+      (set-step-limit! 5000000)
+      answers)))
+
+;; Terms have a hash, and it is looked at first.  The names glad and curie have the same, and so has
+;; everything that is made of them in the same way.  So have the function and the type made of the
+;; same two parts, and all sorts, and a constant at all levels.
+(test-equal "other things with the same hash" '()
+  (let ((env (make-environment)))
+    (for-each (lambda (d) (run-core env d))
+              '((axiom Nat () Type) (axiom Nat.zero () Nat) (axiom g () (-> Nat Nat Nat))
+                (axiom glad () Nat) (axiom curie () Nat) (axiom glad.T () Type) (axiom curie.T () Type) (axiom at (u) Nat)))
+    (let loop ((ps (map (lambda (p) (map core->term p))
+                        '((glad curie) ((g glad 0) (g curie 0)) ((g 0 glad) (g 0 curie))
+                          ((fun ((x glad.T)) 0) (fun ((x curie.T)) 0)) ((fun ((x Nat)) glad) (fun ((x Nat)) curie))
+                          ((-> glad.T Nat) (-> curie.T Nat)) ((-> Nat glad.T) (-> Nat curie.T))
+                          ((fun ((x Nat)) Nat) (-> Nat Nat))
+                          ((let ((x Nat glad)) x) (let ((x Nat curie)) x))
+                          ((let ((x Nat 0)) glad) (let ((x Nat 0)) curie))
+                          ((Sort u) (Sort v)) ((Sort u) (Sort (succ u))) ((Sort (succ u)) (Sort (succ v)))
+                          ((Sort (max u v)) (Sort (max w v))) ((Sort (max u v)) (Sort (max u w)))
+                          ((Sort (max u v)) (Sort (imax u v))) ((@ at u) (@ at v)))))
+               (called-equal '()))
+      (cond ((null? ps) called-equal)
+            ((def-eq? env (caar ps) (cadar ps)) (loop (cdr ps) (cons (map term->core (car ps)) called-equal)))
+            (else (loop (cdr ps) called-equal))))))
+;; Names chosen by hash, so that a term b has the same one as a term a that is a part of it.  With a
+;; hash of 24 bits a program finds such names in a few seconds.
+(test-equal "a term and one that holds it, with the same hash" '(#f #f #f #f #f #f #f #f)
+  (let* ((env (make-environment)) (term (lambda (x) (core->term x))) (nat (term 'Nat))
+         (both-ways (lambda (a b) (list (def-eq? env a b) (def-eq? env b a)))))
+    (for-each (lambda (d) (run-core env d))
+              '((axiom Nat () Type) (axiom Nat.succ () (-> Nat Nat)) (axiom nought () Nat)
+                (axiom flub-droll () Type) (axiom zonal-fire () Type)
+                (axiom calm-dap () (-> Nat Nat)) (axiom bees-wain () Nat)))
+    (append
+     (let* ((b (term 'flub-droll)) (a (mk-pi 'x nat b 'explicit)))
+       (both-ways a (mk-pi 'x a b 'explicit)))
+     (let* ((t (term 'zonal-fire)) (a (mk-pi 'x t nat 'explicit)))
+       (both-ways a (mk-pi 'x t a 'explicit)))
+     (let* ((body (mk-app (term 'calm-dap) (mk-bvar 0))) (a (mk-let 'x nat (term 'nought) body)))
+       (both-ways a (mk-let 'x nat a body)))
+     (let* ((v (term 'bees-wain)) (a (mk-let 'x nat v (mk-app (term 'Nat.succ) (mk-bvar 1))))
+            (of-y (lambda (body) (mk-lam 'y nat body 'explicit))))
+       (both-ways (of-y a) (of-y (mk-let 'x nat v a)))))))
+(test-equal "three hundred, written twice" #t (equal-within 4000 300 300))
+;; With all its parts written out this has 2^40 numbers, and there are two of them.  Nobody
+;; needs to look at them, neither when they are thrown away nor in a proof.  So all looks in
+;; advance together may take a quarter of the steps of the rest of the work, and 1,000 more.
+(define (doubled) (let loop ((i 0) (t (core->term 0)))
+                    (if (= i 40) t (loop (+ i 1) (apply-term (mk-const 'g '()) (list t t))))))
+(define (thrown-away) (mk-app (core->term '(fun ((x Nat)) 0)) (doubled)))
+(define (many-of f) (let loop ((i 0)) (if (= i 20) (core->term 0) (apply-term (mk-const 'g '()) (list (f) (loop (+ i 1)))))))
+(test-equal "large terms that are thrown away: two, and twenty times two" '(#t #t)
+  (list (within 200 (def-eq? numbers (thrown-away) (thrown-away)))
+        (within 2000 (def-eq? numbers (many-of thrown-away) (many-of thrown-away)))))
+(test-equal "two large proofs of one statement" #t
+  (let ((h (fresh-fvar 'h (core->term '(-> Nat (forall ((p Prop)) (-> p p)))))))
+    (within 12000 (def-eq? numbers (mk-app h (doubled)) (mk-app h (doubled))))))
+
+;; Both are unfolded at each step, and the same two sums come up again and again.
+(test-equal "two factors that change places" #t (equal-within 400000 '(* 8 16) '(* 16 8)))
+;; The kernel remembers which calls had different arguments.  Here are a hundred, which are
+;; equal once both are unfolded, and then two calls that are equal for no other reason than their
+;; arguments: two proofs of one statement.  Those have to be compared, whatever came before.
+(for-each
+ (lambda (d) (run-core numbers d))
+ '((def I () Prop (forall ((p Prop)) (-> p p)))
+   (axiom both () (And I I))
+   (def zero () (-> Nat Nat) (fun ((n Nat)) 0))
+   (def zero-too () (-> Nat Nat) (fun ((n Nat)) 0))
+   (def nothing () (-> Nat Nat) (fun ((n Nat)) (zero n)))
+   (def of-pair () (-> (And I I) Nat)
+     (fun ((h (And I I))) ((@ And.rec 1) I I (fun ((h (And I I))) Nat) (fun ((a I) (b I)) 0) h)))
+   (def of-pair-too () (-> Nat (And I I) Nat)
+     (fun ((n Nat) (h (And I I))) ((@ And.rec 1) I I (fun ((h (And I I))) Nat) (fun ((a I) (b I)) 0) h)))))
+(define named '(of-pair both))
+(define written-out '(of-pair (And.intro I I (fun ((p Prop) (h p)) h) (fun ((p Prop) (h p)) h))))
+(define (after-many left right)
+  (let ((calls (lambda (f last) (let loop ((i 0)) (if (= i 100) last `(g ,(f i) ,(loop (+ i 1))))))))
+    (equal-within 200000 (calls left named) (calls right written-out))))
+(test-equal "many calls that differ, and one that does not: others, its left side, its right side" '(#t #t #t)
+  (list (after-many (lambda (i) `(zero ,i)) (lambda (i) `(zero-too ,i)))
+        (after-many (lambda (i) named) (lambda (i) `(of-pair-too ,i both)))
+        (after-many (lambda (i) `(nothing ,i)) (lambda (i) written-out))))
 
 ;; ---------------------------------------------------------------------------
 ;; Environments

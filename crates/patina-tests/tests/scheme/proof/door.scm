@@ -130,6 +130,10 @@
 (refused "half a variable" #t (env)
          (add-definition! env 'a '() (core->term '(-> Nat Nat Nat))
                           (mk-lam 'x nat (mk-lam 'y nat (mk-bvar 1/2) 'explicit) 'explicit)))
+;; Whoever adds 1 to an index that is no exact number gets one that is not above it.
+(define (an-index i) (lambda () (add-axiom! (start) 'a '() (mk-pi 'x nat (mk-bvar i) 'explicit))))
+(test-equal "what is no index" (make-list 6 "(kernel) not an index")
+  (map (lambda (i) (outcome ((an-index i)))) (list -1 1/2 1. 1e30 (expt 10 100) 'x)))
 (refused "a string for a name" "(kernel) a name must be a symbol" (env)
          (add-axiom! env "a" '() nat))
 (refused "a number for a level parameter"
@@ -230,17 +234,21 @@
 (test-equal "a name given twice, but not at first" "(kernel) universe parameter given twice"
   (outcome (add-axiom! (start) 'a '(w u u) nat)))
 
-;; Each line uses the one before it twice, so this is a tree with 2^60 leaves.
-(define big
-  `(def big () (-> Nat Nat)
-     (fun ((x Nat))
-       ,(let loop ((i 0) (x 'x))
-          (if (= i 60)
-              x
-              (let ((y (string->symbol (string-append "x" (number->string i)))))
-                `(let ((,y Nat (Pair ,x ,x))) ,(loop (+ i 1) y))))))))
+;; Each line uses the one before it twice, so with all of them filled in this is a tree with
+;; 2^60 leaves.  Nobody fills them in to see that the last one is a number.  But a type that
+;; speaks about the last one is answered without the lines, and there they are filled in.
+(define (doubling end)
+  `(fun ((x Nat))
+     ,(let loop ((i 0) (x 'x))
+        (if (= i 60)
+            (end x)
+            (let ((y (numbered "x" i)))
+              `(let ((,y Nat (Pair ,x ,x))) ,(loop (+ i 1) y)))))))
+(define big `(def big () (forall ((x Nat)) ((@ Eq 1) Nat x x)) ,(doubling (lambda (x) `((@ Eq.refl 1) Nat ,x)))))
 (set-step-limit! 20000)
-(test-equal "a term that doubles 60 times" (list gave-up #f)
+(test-equal "a term that doubles 60 times" 'accepted
+  (outcome (declare! (start) `(def small () (-> Nat Nat) ,(doubling (lambda (x) x))))))
+(test-equal "a type that doubles 60 times" (list gave-up #f)
   (let ((env (start)))
     (list (outcome (declare! env big)) (environment-ref env 'big))))
 

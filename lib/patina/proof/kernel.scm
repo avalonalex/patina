@@ -14,6 +14,19 @@
   (set! steps-left (- steps-left 1))
   (if (< steps-left 0) (refuse "gave up; steps allowed:" step-limit)))
 
+;; Some questions have a shortcut: to see that two terms are the same one, or to find
+;; an answer that is known.  But whoever looks for a shortcut may look in vain.  So all
+;; looks together get a quarter of the steps that the rest of the work takes, and 1,000
+;; more.  If there are none left, the answer is found without.  They do not count for
+;; the limit.
+(define looks 0)
+(define (may-look?)
+  (and (< (* 4 looks) (+ 4000 (- step-limit steps-left)))
+       (begin (set! looks (+ looks 1)) #t)))
+(define (recall fits? known)            ; the first entry that fits
+  (and (pair? known) (may-look?)
+       (if (fits? (car known)) (car known) (recall fits? (cdr known)))))
+
 ;; A list can be long, so walks over lists count too: `length`, `memq` and `assq`.
 (define (size l)
   (let loop ((l l) (n 0)) (if (null? l) n (begin (step!) (loop (cdr l) (+ n 1))))))
@@ -46,17 +59,25 @@
     ((succ) (level-max a b))
     (else (if (eq? a b) a (level-of-two 'imax a b)))))
 
-;; The same tree, not merely the same number.
-(define (level-same? a b)
-  (step!)
-  (or (eq? a b)
-      (and (eq? (level-kind a) (level-kind b))
-           (case (level-kind a)
-             ((zero) #t)
-             ((param) (eq? (level-a a) (level-a b)))
-             ((succ) (level-same? (level-a a) (level-a b)))
-             (else (and (level-same? (level-a a) (level-a b))
-                        (level-same? (level-b a) (level-b b))))))))
+;; The same tree, not merely the same number.  With may-look? a no may be a mistake.
+(define (same-level? go-on?)
+  (define (same? a b)
+    (and (go-on?)
+         (or (eq? a b)
+             (and (eq? (level-kind a) (level-kind b))
+                  (case (level-kind a)
+                    ((zero) #t)
+                    ((param) (eq? (level-a a) (level-a b)))
+                    ((succ) (same? (level-a a) (level-a b)))
+                    (else (and (same? (level-a a) (level-a b))
+                               (same? (level-b a) (level-b b)))))))))
+  same?)
+(define level-same? (same-level? (lambda () (step!) #t)))
+(define level-seen-same? (same-level? may-look?))
+(define (levels-seen-same? x y)
+  (or (eq? x y)
+      (and (pair? x) (pair? y)
+           (level-seen-same? (car x) (car y)) (levels-seen-same? (cdr x) (cdr y)))))
 
 (define (level-parameters l found)
   (step!)
@@ -148,11 +169,20 @@
 ;;; bound-variable index that points outside the term, so 0 means there is
 ;;; none.  `flags` is 1 if a free variable occurs, 2 if a level parameter
 ;;; does, 3 for both.  They let a walk stop early.
+;;; hash: a number made from all its parts.  Two terms that are the same have the
+;;; same hash, so if the hashes differ nobody has to look further.  Nothing is ever
+;;; called equal because its hashes are.
+
+(define (mix a b) (let ((c (+ (* 31 a) b 1))) (modulo (* c c) 16777213)))
+(define (name-hash name)                ; what is no symbol is refused elsewhere
+  (let* ((s (if (symbol? name) (symbol->string name) "")) (end (string-length s)))
+    (let loop ((i (max 0 (- end 16))) (h 0))
+      (if (= i end) h (loop (+ i 1) (mix h (char->integer (string-ref s i))))))))
 
 (define-record-type <term>
-  (make-term kind range flags a b c d)
+  (make-term kind hash range flags a b c d)
   term?
-  (kind term-kind) (range term-range) (flags term-flags)
+  (kind term-kind) (hash term-hash) (range term-range) (flags term-flags)
   (a term-a) (b term-b) (c term-c) (d term-d))
 
 (define (kind? k) (lambda (t) (eq? (term-kind t) k)))
@@ -188,23 +218,26 @@
 
 (define (level-flags l) (if (level-has-param? l) 2 0))
 
-(define (mk-bvar i) (make-term 'bvar (+ i 1) 0 i #f #f #f))
-(define (mk-sort l) (make-term 'sort 0 (level-flags l) l #f #f #f))
-(define (mk-const name levels)
-  (make-term 'const 0
+(define (mk-bvar i) (make-term 'bvar i (+ i 1) 0 i #f #f #f))
+(define (mk-sort l) (make-term 'sort 1 0 (level-flags l) l #f #f #f))
+;; The hash is that of the name alone, so a copy with other levels has the same one.
+(define (mk-const name levels) (const-with (name-hash name) name levels))
+(define (const-with hash name levels)
+  (make-term 'const hash 0
              (let loop ((ls levels) (f 0))
                (if (null? ls) f (loop (cdr ls) (flags-or f (level-flags (car ls))))))
              name levels #f #f))
 (define (mk-app f a)
-  (make-term 'app (max (term-range f) (term-range a))
+  (make-term 'app (mix (term-hash f) (term-hash a)) (max (term-range f) (term-range a))
              (flags-or (term-flags f) (term-flags a)) f a #f #f))
 (define (binder kind name type body info)
-  (make-term kind (max (term-range type) (- (term-range body) 1))
+  (make-term kind (mix (term-hash type) (term-hash body))
+             (max (term-range type) (- (term-range body) 1))
              (flags-or (term-flags type) (term-flags body)) type body name info))
 (define (mk-lam name type body info) (binder 'lam name type body info))
 (define (mk-pi name type body info) (binder 'pi name type body info))
 (define (mk-let name type value body)
-  (make-term 'let
+  (make-term 'let (mix (term-hash value) (term-hash body))
              (max (term-range type) (term-range value) (- (term-range body) 1))
              (flags-or (term-flags type)
                        (flags-or (term-flags value) (term-flags body)))
@@ -216,12 +249,31 @@
 (define next-id 0)
 (define (fresh-fvar name type)
   (set! next-id (+ next-id 1))
-  (make-term 'fvar 0 1 next-id name type 'explicit))
+  (make-term 'fvar next-id 0 1 next-id name type 'explicit))
 ;; info is what a binder made from the variable will say: explicit or implicit.
 ;; The kernel never looks at it; it is for the reader and the elaborator.
 (define fvar-info term-d)
 (define (implicit v)
-  (make-term 'fvar 0 1 (fvar-id v) (fvar-name v) (fvar-type v) 'implicit))
+  (make-term 'fvar (fvar-id v) 0 1 (fvar-id v) (fvar-name v) (fvar-type v) 'implicit))
+
+;; The same term, but for the names of bound variables?  A no may be a mistake.
+(define (term-same? a b)
+  (or (eq? a b)
+      (and (= (term-hash a) (term-hash b))
+           (eq? (term-kind a) (term-kind b))
+           (may-look?)
+           (case (term-kind a)
+             ((bvar) (= (bvar-index a) (bvar-index b)))
+             ((fvar) (eqv? (fvar-id a) (fvar-id b)))
+             ((sort) (level-seen-same? (sort-level a) (sort-level b)))
+             ((const) (and (eq? (const-name a) (const-name b))
+                           (levels-seen-same? (const-levels a) (const-levels b))))
+             ((app) (and (term-same? (app-fn a) (app-fn b)) (term-same? (app-arg a) (app-arg b))))
+             ((lam pi) (and (term-same? (binder-type a) (binder-type b))
+                            (term-same? (binder-body a) (binder-body b))))
+             (else (and (term-same? (let-type a) (let-type b))
+                        (term-same? (let-value a) (let-value b))
+                        (term-same? (let-body a) (let-body b))))))))
 
 (define (apply-term f args)
   (if (null? args) f (begin (step!) (apply-term (mk-app f (car args)) (cdr args)))))
@@ -296,9 +348,9 @@
         (cond ((< (term-flags t) 2) t)
               ((sort? t) (mk-sort (level-substitute (sort-level t) params levels)))
               ((const? t)
-               (mk-const (const-name t)
-                         (map (lambda (l) (level-substitute l params levels))
-                              (const-levels t))))
+               (const-with (term-hash t) (const-name t)
+                           (map (lambda (l) (level-substitute l params levels))
+                                (const-levels t))))
               (else (map-parts t depth walk))))))
 
 ;;;; Environments
@@ -361,12 +413,31 @@
         (loop (binder-body f) (cdr args) (cons (car args) vals))
         (apply-term (instantiate* f vals) args))))
 
+;; A part of declaration d, its type or its value or a rule, with these levels for the
+;; parameters.  A computation asks for the same rule of the same recursor at every step,
+;; so the last answer for each part is kept, until the question is answered.  One term
+;; can be a part of two declarations, with other parameters, so these belong to the key.
+(define copies (make-vector 61 '()))    ; lists of ((part . params) levels . answer)
+(define (at-levels d part levels)
+  (if (< (term-flags part) 2)            ; there is no parameter in it
+      part
+      (let* ((params (declaration-params d)) (slot (modulo (term-hash part) 61))
+             (last (recall (lambda (c) (and (eq? (caar c) part) (eq? (cdar c) params)))
+                           (vector-ref copies slot))))
+        (if (and last (levels-seen-same? (cadr last) levels))
+            (cddr last)
+            (let ((new (cons levels (instantiate-level-params part params levels))))
+              (if last
+                  (set-cdr! last new)
+                  (vector-set! copies slot
+                               (cons (cons (cons part params) new) (vector-ref copies slot))))
+              (cdr new))))))
+
 ;; Only definitions unfold.  What a theorem says matters, not how it was proved.
 (define (constant-value env head)
   (let ((d (environment-ref env (const-name head))))
     (and d (eq? (declaration-kind d) 'definition)
-         (instantiate-level-params (declaration-value d) (declaration-params d)
-                                   (const-levels head)))))
+         (at-levels d (declaration-value d) (const-levels head)))))
 
 ;; Everything but unfolding definitions.
 (define (whnf-core env t)
@@ -418,8 +489,7 @@
                 (rule (and (const? c) (entry (const-name c) (recursor-rules r)))))
            (and rule
                 (let* ((fields (list-tail (term-args major) (recursor-nparams r)))
-                       (rhs (instantiate-level-params (cdr rule) (declaration-params d)
-                                                      (const-levels head))))
+                       (rhs (at-levels d (cdr rule) (const-levels head))))
                   (beta rhs (append (list-prefix args first-index) fields
                                     (list-tail args (+ at 1))))))))))
 
@@ -447,8 +517,15 @@
 ;;; With check? the term is not trusted and every part is checked.  Without it
 ;;; the term is known to have a type, and the shortest way to it is taken.
 
+;; Terms that have been checked, each with its type: the values of `let`.  A value takes
+;; the place of a variable, so one object can stand in many places.
+(define checked #f)                     ; a table, once there is something in it
 (define (infer env t check?)
   (step!)
+  (or (and check? checked (hash-table-ref/default checked t #f))
+      (infer-anew env t check?)))
+
+(define (infer-anew env t check?)
   (case (term-kind t)
     ((fvar) (fvar-type t))
     ((sort) (mk-sort (level-succ (sort-level t))))
@@ -457,8 +534,7 @@
        (if (not d) (refuse "unknown constant" (const-name t)))
        (if (not (= (size (const-levels t)) (size (declaration-params d))))
            (refuse "wrong number of universe levels" (const-name t)))
-       (instantiate-level-params (declaration-type d) (declaration-params d)
-                                 (const-levels t))))
+       (at-levels d (declaration-type d) (const-levels t))))
     ((app) (infer-app env t check?))
     ((lam)
      (if check? (infer-sort env (binder-type t) #t))
@@ -472,8 +548,10 @@
        (mk-sort (level-imax l1 l2))))
     ((let)
      (if check?
-         (begin (infer-sort env (let-type t) #t)
-                (check env (let-value t) (let-type t))))
+         (let ((value (let-value t)))
+           (infer-sort env (let-type t) #t)
+           (if (not checked) (set! checked (make-hash-table eq?)))
+           (hash-table-set! checked value (check env value (let-type t)))))
      (infer env (instantiate (let-body t) (let-value t)) check?))
     (else (refuse "loose bound variable" t))))
 
@@ -493,9 +571,11 @@
   (let ((s (whnf env (infer env t check?))))
     (if (sort? s) (sort-level s) (refuse "not a type" t s))))
 
+;; The type of t, which must be equal to this one.
 (define (check env t type)
   (let ((found (infer env t #t)))
-    (if (not (def-eq? env found type))
+    (if (def-eq? env found type)
+        found
         (refuse "type mismatch:" t "has type" found "but is expected to have type" type))))
 
 ;; Is this type a proposition?  Something that is no type at all is an error,
@@ -516,7 +596,7 @@
 
 ;; #t, #f, or 'unknown when the two must be computed further.
 (define (quick-eq env a b)
-  (cond ((eq? a b) #t)
+  (cond ((term-same? a b) #t)
         ((not (eq? (term-kind a) (term-kind b))) 'unknown)
         (else
          (case (term-kind a)
@@ -555,8 +635,23 @@
     (cond ((and (not ha) (not hb)) (stuck-eq? env a b))
           ((or (not hb) (and ha (> ha hb))) (def-eq-again env (unfold env a) b))
           ((or (not ha) (< ha hb)) (def-eq-again env a (unfold env b)))
-          ((and (app? a) (app? b) (same-spine? env a b)) #t)
+          ((and (app? a) (app? b) (not (failed-before? a b))
+                (or (same-spine? env a b) (remember-failure! a b)))
+           #t)
           (else (def-eq-again env (unfold env a) (unfold env b))))))
+
+;; Two calls of one function whose arguments are not equal.  Both are unfolded, and
+;; what comes out often holds the same two calls again, twice.  So the kernel keeps
+;; such pairs, by their hashes, until the question is answered.
+(define failed (make-vector 61 '()))
+(define (failure-slot a b) (modulo (mix (term-hash a) (term-hash b)) 61))
+(define (failed-before? a b)
+  (recall (lambda (p) (and (term-same? a (car p)) (term-same? b (cdr p))))
+          (vector-ref failed (failure-slot a b))))
+(define (remember-failure! a b)
+  (let ((slot (failure-slot a b)))
+    (vector-set! failed slot (cons (cons a b) (vector-ref failed slot)))
+    #f))
 
 (define (def-eq-again env a b)
   (let* ((a (whnf-core env a)) (b (whnf-core env b)) (quick (quick-eq env a b)))
@@ -984,7 +1079,16 @@
 ;;; steps, so only one thread may use it at a time.
 
 (define (question f)
-  (lambda args (set! steps-left step-limit) (apply f args)))
+  (lambda args
+    (set! steps-left step-limit)
+    (set! looks 0)
+    (set! checked #f)
+    (vector-fill! failed '())
+    (vector-fill! copies '())
+    (apply f args)))
+;; An index says how many binders to go outwards.
+(define (door:mk-bvar i)
+  (if (and (exact-integer? i) (<= 0 i 1000000)) (mk-bvar i) (refuse "not an index" i)))
 (define (proper l) (if (list? l) l (refuse "not a list")))      ; it may go round in a circle
 (define (copy l) (list-copy (proper l)))
 (define (copy-pairs l) (map (lambda (p) (cons (car p) (cdr p))) (proper l)))
