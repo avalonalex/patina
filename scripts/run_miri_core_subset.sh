@@ -46,7 +46,8 @@
 # `sysctlbyname`, and no files under isolation). The passed and ignored counts of each part
 # are pinned below, for each system the script runs on, so that a filter
 # that stops matching, or one more ignore, does not go unnoticed. Tests that
-# are only slow there run smaller under `cfg(miri)`.
+# are only slow there run smaller under `cfg(miri)`, and so do the ones that
+# fill whole runs of blocks, whose length is an eighth there (`RUN_BLOCKS`).
 #
 # A `MIRIFLAGS` in the environment is appended to the script's flags, and the
 # summary line prints the flags Miri ran with.
@@ -57,7 +58,8 @@
 #        scripts/run_miri_core_subset.sh --print-toolchain
 #   --tree-borrows     check under Tree Borrows instead of Stacked Borrows
 #   --part PART        one of the two parts alone, `core` or `gc`, held to its
-#                      counts: CI runs each in a job of its own
+#                      counts: CI runs each in a job of its own. `gc` runs as
+#                      four processes at once
 #   FILTER...          test-name filters for core in place of the subset;
 #                      `patina-gc` is not run then
 #   --print-toolchain  print the pinned nightly and exit (for the CI job)
@@ -103,6 +105,17 @@ SUBSET=(
     heap::block_macros:: # macros: theirs (5c.10)
     heap::symbols:: # symbols: their stores, and the names lent from them (5c.6)
     heap::block_records:: # cells and records: their initializing stores and accessors (5c.8)
+)
+
+# The arguments of the processes `patina-gc`'s tests run in, at once: Miri
+# interprets on one core, and in one process they were the longest job of the
+# CI by far (43 minutes on 2026-12-25). About equal, and the last takes what
+# the others leave; the counts below hold the split to every test, once.
+GC_SPLIT=(
+    "space::sos::"
+    "mark_region:: --skip conformance::" # which has an `on_mark_region::`
+    "conformance::"
+    "--skip space::sos:: --skip mark_region:: --skip conformance::"
 )
 
 cd "$(dirname "$0")/.."
@@ -173,31 +186,50 @@ if ! cargo "+$TOOLCHAIN" miri --version >/dev/null 2>&1; then
     exit 2
 fi
 
-log="$(mktemp -t patina-miri.XXXXXX)"
-trap 'rm -f "$log"' EXIT
+logs="$(mktemp -d -t patina-miri.XXXXXX)"
+trap 'rm -rf "$logs"' EXIT
 
-# run_part NAME EXPECTED_PASSED EXPECTED_IGNORED CARGO_ARGS... -- TEST_ARGS...
-# Runs one crate's tests under Miri and holds them to their counts, which a
-# custom filter (EXPECTED_PASSED empty) checks only for a test run at all.
+# run_part NAME EXPECTED_PASSED EXPECTED_IGNORED CRATE TEST_ARGS...
+# Runs a crate's unit tests under Miri, a process for each TEST_ARGS, a
+# string of filters, and holds their sum to the counts, which a custom filter
+# (EXPECTED_PASSED empty) checks only for a test run at all.
 summary=()
 run_part() {
-    local name=$1 want_passed=$2 want_ignored=$3
-    shift 3
-    local start=$SECONDS status=0
-    MIRIFLAGS="$flags" cargo "+$TOOLCHAIN" miri test "$@" 2>&1 | tee "$log" || status=$?
+    local name=$1 want_passed=$2 want_ignored=$3 crate=$4
+    shift 4
+    local start=$SECONDS status=0 process=0 args pid
+    local pids=() run=(cargo "+$TOOLCHAIN" miri test -p "$crate" --lib)
+    rm -f "$logs"/*
+    # Built once, before the processes that would each wait to build it.
+    MIRIFLAGS="$flags" "${run[@]}" --no-run || exit
+    for args in "$@"; do
+        # Whole lines, since the processes share the output. A subshell, whose
+        # status is the tests' under `pipefail`.
+        # shellcheck disable=SC2086 # the filters are words
+        (MIRIFLAGS="$flags" "${run[@]}" -- $args 2>&1 |
+            grep --line-buffered '' | tee "$logs/$process") &
+        pids+=($!)
+        process=$((process + 1))
+    done
+    for pid in "${pids[@]}"; do
+        wait "$pid" || status=$?
+    done
     if [[ $status -ne 0 ]]; then
-        echo "Miri FAILED on $name (exit $status) after $((SECONDS - start)) s" >&2
+        echo "Miri FAILED on $name (exit $status) after $((SECONDS - start)) s:" >&2
+        grep -hE '^test .* FAILED|^error|panicked at' "$logs"/* >&2 || true
         exit "$status"
     fi
-    local result passed ignored
-    result="$(grep -E '^test result: ' "$log" | tail -1 || true)"
-    if [[ -z "$result" ]]; then
-        echo "Miri printed no test result line for $name" >&2
-        exit 1
-    fi
-    passed="$(sed -E 's/.* ([0-9]+) passed.*/\1/' <<<"$result")"
-    ignored="$(sed -E 's/.* ([0-9]+) ignored.*/\1/' <<<"$result")"
-    if [[ -z "$passed" || "$passed" -eq 0 ]]; then
+    local passed=0 ignored=0 log result
+    for log in "$logs"/*; do
+        result="$(grep -E '^test result: ' "$log" | tail -1 || true)"
+        if [[ -z "$result" ]]; then
+            echo "Miri printed no test result line for a process of $name" >&2
+            exit 1
+        fi
+        passed=$((passed + $(sed -E 's/.* ([0-9]+) passed.*/\1/' <<<"$result")))
+        ignored=$((ignored + $(sed -E 's/.* ([0-9]+) ignored.*/\1/' <<<"$result")))
+    done
+    if [[ "$passed" -eq 0 ]]; then
         echo "Miri ran no test of $name: the filters match nothing" >&2
         exit 1
     fi
@@ -207,21 +239,21 @@ run_part() {
     fi
     if [[ -n "$want_ignored" && "$ignored" -ne "$want_ignored" ]]; then
         echo "Miri ignored $ignored tests of $name, expected $want_ignored:" >&2
-        grep -E '^test .* \.\.\. ignored' "$log" >&2 || true
+        grep -hE '^test .* \.\.\. ignored' "$logs"/* >&2 || true
         exit 1
     fi
     summary+=("$name: $passed passed, $ignored ignored, $((SECONDS - start)) s")
 }
 
 if [[ $custom -eq 1 ]]; then
-    run_part "patina-core (filtered)" "" "" -p patina-core --lib -- "${SUBSET[@]}"
+    run_part "patina-core (filtered)" "" "" patina-core "${SUBSET[*]}"
 else
     if [[ "$part" != gc ]]; then
         run_part "patina-core's subset" "$CORE_PASSED" "$CORE_IGNORED" \
-            -p patina-core --lib -- "${SUBSET[@]}"
+            patina-core "${SUBSET[*]}"
     fi
     if [[ "$part" != core ]]; then
-        run_part "patina-gc" "$GC_PASSED" "$GC_IGNORED" -p patina-gc --lib
+        run_part "patina-gc" "$GC_PASSED" "$GC_IGNORED" patina-gc "${GC_SPLIT[@]}"
     fi
 fi
 for line in "${summary[@]}"; do

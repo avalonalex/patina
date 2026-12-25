@@ -597,7 +597,11 @@ jobs:
     # until they were written as one copy and read through one pointer
     # (494 s). By 5c's exit the two parts in one job took 20 to 43 minutes
     # from runner to runner (2026-12-23), so each has a job of its own
-    # (5d.1, #1056): patina-gc's took 24 minutes of the 43.
+    # (5d.1, #1056): patina-gc's took 24 minutes of the 43. By 5e.6 (#1057)
+    # that part took 30 to 45 alone, and passed the limit on `main` and on two
+    # pull requests in one day (2026-12-25), 7 to 8 of them in one test that
+    # filled a run of blocks nine times. Such tests fill shorter runs under
+    # Miri since, and the script runs the part as four processes, one a core.
     timeout-minutes: 45
     strategy:
       fail-fast: false
