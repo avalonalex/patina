@@ -1,6 +1,6 @@
 # Typed Patina: the prototype
 
-2026-12-24, on `main` at `2df2f26e`. This is the library that [`PRD/typed/TYPED_DESIGN.md`](../../typed/TYPED_DESIGN.md)
+2026-12-25, on `main` at `5c51ed36`. This is the library that [`PRD/typed/TYPED_DESIGN.md`](../../typed/TYPED_DESIGN.md)
 explains and [`PRD/TYPED_PRD.md`](../../TYPED_PRD.md) plans to build. This file says what lies where, how to run it,
 what came out, and which other designs were tried.
 
@@ -29,11 +29,74 @@ PRD/study/typed/run-all.sh
 
 ## What came out
 
-RESULTS
+All of this was done with the library as it lies here.
+
+| what was done | how much | what came out |
+|---|---|---|
+| the programs in `tests/`, on Patina's two backends, chibi and Gauche | 41 files, 1,250 programs | all four print what is expected |
+| checkers with one rule weakened ([`gallery.txt`](gallery.txt)) | 58 | each accepts a program that fails, and the library as it is refuses it |
+| wrong versions of real code ([`mutants.txt`](mutants.txt)) | 50 | 44 are refused. The other six do something else than they should, and nothing that their types forbid |
+| every rule, asked about every value of a small world ([`brute-force.scm`](tests/brute-force.scm)) | 57 values, 95 types, 75 facts, 300 systems of sums, 255 procedures | no wrong answer in 22,000 calls, and none with ten times as many questions |
+| good programs, changed at random ([`random-programs.py`](random-programs.py)) | RND | RNA are accepted, and none of these fails |
+| the examples of the report on Scheme ([`report.scm`](tests/report.scm)) | 288 | 271 are accepted. For the others the file prints the reason |
+| wrong programs that were accepted once ([`found.scm`](tests/found.scm)) | 114, with right ones that look like them | the wrong ones are refused now, and the right ones are accepted |
+| right programs that were refused once ([`refused-once.scm`](tests/refused-once.scm)) | 43, with wrong ones that look like them | the right ones are accepted now, and the wrong ones are refused |
+
+**Attacks.** Twice others tried to get a wrong program through. They were language models, and they got the library and
+the course. The first three had half a day each. They tried half a million programs, nearly all of them made by
+generators, and their lists had 150 entries, many of them the same mistake seen from different sides. When these were
+repaired, three more came, who knew nothing of the first ones, and had an hour each:
+
+| what they tried | programs | accepted | mistakes of the checker behind the accepted ones that fail | right programs that it refused |
+|---|---|---|---|---|
+| numbers, conditions, loops | 36,603 | 12,565 | 0 | 10 |
+| data: records, unions, type variables, vectors | 25,413 | 3,577 | 7 | 7 |
+| whole programs, macros, imports, files | 19,142 | 5,976 | 8 | 10 |
+
+Fourteen of the fifteen are repaired. The last one stands with the other known gaps in [chapter
+17](../../typed/TYPED_DESIGN.md#the-promise-exactly): a program imports a name such as `car` twice, from the standard
+and from a library that nobody has checked. For ten gaps that one can show in a few lines there is a test,
+[`tests/holes.scm`](tests/holes.scm).
 
 ## On code that exists
 
-FOUR
+**As it is.** Four libraries are accepted without a change, with type lines in files beside them: a heap sort (128 lines
+of code), a list library (124), a bit vector (60) and a vector editor (53), 29 type lines together. The sudoku solver of
+[`examples/`](../../../examples/sudoku.scm) needs nine type lines and one `assert`. `tests/real.scm` checks them.
+
+**New programs.** One of the attackers wrote 43 programs of 22 to 60 lines, first without a thought of types, and then
+added these. All were accepted in the end. For 28 of them it took nothing but type lines above the procedures, 3 to 15
+of them. The others needed one in a loop or a `let` as well, or a small change.
+
+**All of `lib/`, without a single type line.** Of 182 library files 20 are accepted. 78 only pass on what other
+libraries export, and nobody has checked those. The other 84 are told to say types first: of what they export, of the
+fields of a record, or of a variable that is assigned. None of them stops the checker.
+
+**Larger code.** Somebody else wrote type lines for libraries that are harder, without changing the code:
+
+| | lines of code | definitions | with a type line | refused |
+|---|---|---|---|---|
+| the kernel of `(patina proof)` | 847 | 178 | 148 | 16 |
+| its translator (`core`), and its printer | 287 | 23 | 23 | 6 |
+| SRFI 1 (lists), without the procedures that change them | 765 | 110 | 78 | 4 |
+| SRFI 128 (comparators) | 409 | 76 | 76 | 7 |
+| SRFI 101 (lists with fast access) | 326 | 73 | 69 | 16 |
+| a red-black tree | 346 | 39 | 39 | 11 |
+| a hash trie, and three helpers of it | 977 | 84 | 82 | 21, all in the trie |
+
+Five of the complaints were about mistakes that nobody had planted. In SRFI 128 the empty list is smaller than itself,
+and two rarer cases stop with an error that has nothing to do with them
+([#1290](https://github.com/avalonalex/patina/issues/1290)). In the red-black tree, which is behind SRFI 146, two trees
+that are joined become as deep as a list ([#1291](https://github.com/avalonalex/patina/issues/1291)). And in SRFI 101,
+`for-each` with several lists uses the helper of `map`, so it keeps the order only where arguments are evaluated from
+left to right. Three more mistakes were seen by reading these texts for their types. In the kernel of `(patina proof)`
+one door is open: a constant can get the number 5 as its name, which does no harm, since such a term has no type.
+
+Most of the rest that was refused is right, and the checker cannot follow it: fields of a record that depend on one
+another, a vector that is used as a record, a tree whose leaves can be anything, a procedure that takes any number of
+lists. The verdict of the one who did it: to write the lines was the small part, and to find out why something right was
+refused was the work. It would be worth it for a library of lists, trees or comparators that one looks after, and not
+for a trie of this kind. The kernel takes the checker half a minute, and the others two to ten seconds.
 
 <a id="other-designs"></a>
 ## Other designs
@@ -57,9 +120,9 @@ programs that are right and 20 that are wrong. The ideas:
 | in doubt | the test stays, and the program runs | it is refused | it is refused, or *not certain* | it is refused |
 | the 16 that are right: accepted | 16, with 36 lines added | 16, with 35 | 16, with 5 | 16, with 6 |
 | the 20 that are wrong: refused | 20 | 19 | 20 | 18 without a line, 19 with |
-| lines of code | 3,700 | 2,800 long ones | 4,200 | 6,500 |
+| lines of code | 3,700 | 2,800 long ones | 4,200 | 6,700 |
 | of these have to be right | 2,900 | 1,700, and the kernel | 3,500 | nearly all |
-| loading, on Patina's virtual machine | 0.3 s | 0.7 to 1 s | 0.3 s | 0.3 s |
+| loading, on Patina's virtual machine | 0.3 s | 0.7 to 1 s | 0.3 s | 0.4 s |
 
 Each of them has something that the others do not have. The one with contracts says which call goes wrong:
 `(average '()) keeps the contract, and fails`. The one with the kernel proves laws about procedures that are typed

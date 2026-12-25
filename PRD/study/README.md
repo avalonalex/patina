@@ -12,4 +12,4 @@ work items are GitHub issues").
 |---|---|---|---|
 | [`gc/`](gc/README.md): garbage collector redesign, threading model, cost of future shared-memory parallelism, steady state and limits | 2026-09-30 to 2026-10-01 | `main` at `28a94f8` | [`PRD/GC_PRD.md`](../GC_PRD.md) |
 | [`jit/`](jit/README.md): what limits the VM, cheaper changes than a JIT, Cranelift, prior art, and three designs | 2026-12-23 | `main` at `a8469135` | [`PRD/JIT_PRD.md`](../JIT_PRD.md) |
-| [`typed/`](typed/README.md): prototype of a type checker for Scheme programs, with its tests, and the other designs that were tried | 2026-12-24 | `main` at `2df2f26e` | [`PRD/TYPED_PRD.md`](../TYPED_PRD.md) and [`PRD/typed/TYPED_DESIGN.md`](../typed/TYPED_DESIGN.md) |
+| [`typed/`](typed/README.md): prototype of a type checker for Scheme programs, with its tests, and the other designs that were tried | 2026-12-24 to 2026-12-25 | `main` at `5c51ed36` | [`PRD/TYPED_PRD.md`](../TYPED_PRD.md) and [`PRD/typed/TYPED_DESIGN.md`](../typed/TYPED_DESIGN.md) |

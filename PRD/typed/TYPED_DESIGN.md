@@ -3186,8 +3186,7 @@ has to name:
 ```text
 4
 in (use size)
-      I see no typed form that has defined size - say with believe what type it has
-
+   I see no typed form that has defined size - say with believe what type it has
 ```
 
 `(use size)` does not look for the name. It takes the *value* that the name has at this place, and looks for the typed
@@ -3996,6 +3995,42 @@ puzzle. To the checker a row and a column are the same: a number from 0 to 8. *A
 fits.* Languages in which a type is more of a name than a set can tell the two apart, if somebody gives them two
 names. Here one would need two kinds of records, and they would be there when the program runs.
 
+### Mistakes that nobody had planted
+
+Type lines were also written for some libraries that come with Patina: lists, comparators, trees. They are copies of
+code that is in use in many places. They have tests, and they pass them. The checker found five mistakes. Here are
+two.
+
+`(srfi 128)` compares things of every kind. One of its procedures says whether `a` is smaller than `b`, for two things
+of the same kind. The kinds have numbers, and the empty list has the number 0:
+
+```scheme -
+(define (dispatch-ordering type a b)
+  (case type
+    ((0) 0) ; All empty lists are equal
+    ((1) ((make-pair<? (make-default-comparator) (make-default-comparator)) a b))
+    ((2) (boolean<? a b))
+    ...
+```
+
+`0 is Integer and has to be Boolean`, says the checker. The 0 must have come from a time when the answer was −1, 0 or
+1. Now it is yes or no, and in Scheme everything but `#f` means yes, 0 too. So the empty list was [smaller than
+itself](https://github.com/avalonalex/patina/issues/1290), and whoever sorts with such an answer can get anything.
+
+The other one is in the trees behind `(srfi 146)`. To join two trees, one goes down in the higher one until what is
+left is as high as the other, and joins them there. At this place the checker says:
+`tree can be #f and has to be Tree`. How can there be no tree? Only if one goes down too far, and that cannot happen,
+since the two heights were computed before. So somebody looked at how they are computed. The answer was always 0. (A
+pattern asked for the colour `red`, and what stood there was a variable with this name, which fits every colour.) So
+no tree was ever higher than another one, nobody ever went down, and joined trees became [as deep as a
+list](https://github.com/avalonalex/patina/issues/1291). Everything in them was still found, so no test noticed. It
+only took hundreds of times longer.
+
+Look at the second case again. The complaint was not about the mistake. It was about a place where the program relied
+on something and did not say so. **If a checker complains about something that cannot happen, ask why it cannot.**
+Most of the time there is a good reason. Then write it down, in a type or with `assert`. And now and then there is
+none.
+
 ### If it complains
 
 One mistake should give one complaint. If there are several about the same line, begin with the first one. Each has
@@ -4133,14 +4168,17 @@ computing time on a laptop (an Apple M4 Pro), from a cold start:
 
 | | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
 |---|---|---|---|---|---|
-| loading `(patina typed)` | 4,800 | T1 | | | |
-| and 16 small programs without type lines | 170 | T2 | | | |
-| and a heap sort with its helpers | 262 | T3 | | | |
-| and a bit vector | 000 | T4 | | | |
-| `(patina typed notation)`, which has the words and no checker | 23 | T5 | | | |
+| loading `(patina typed)` | 6,600 | 0.4 | 0.4 | 1.1 | 0.3 |
+| and a bit vector | 60 | 0.5 | 1.6 | 1.3 | 0.4 |
+| and 16 small programs without type lines | 117 | 1.0 | 8.5 | 2.4 | 1.1 |
+| and a heap sort with its helpers | 128 | 1.8 | 21 | 5.4 | 1.9 |
+| and a sudoku solver with 5 type lines | 169 | 4.6 | 56 | 11 | 5.1 |
+| and the same solver with 22 type lines | 186 | 1.2 | 11 | 2.9 | 1.6 |
+| `(patina typed notation)`, which has the words and no checker | 26 | 0.01 | 0.01 | 0.1 | 0.1 |
 
-A quarter of a second for loading is the price that one pays most often. With a faster start, for example by keeping
-the library in a compiled form, it would go away. The rest is spent by looking up what is known.
+The 0.4 seconds for loading are the price that one pays most often. With a faster start, for example by keeping the
+library in a compiled form, they would go away. Most of the rest goes into keeping what is known at each place, and
+asking what follows from it.
 
 ### What can take long
 
@@ -4182,8 +4220,8 @@ in (f1 (f1 x))
 #f
 ```
 
-It stops after one second, and says what to do. **The checker always answers.** There is a limit for everything that
-could go on for ever:
+It stops after little more than a second, and says what to do. **The checker always answers.** There is a limit for
+everything that could go on for ever:
 
 | what | how much of it | what the checker says then |
 |---|---|---|
@@ -4212,20 +4250,26 @@ twenty take no time at all:
 #t
 ```
 
-This is the rule for large programs: a type line is a wall, and what is behind it is read once. With type lines at the
+This is the rule for large programs: a type line is a wall, and what is behind it is read once. The table shows it for
+the sudoku solver. It is accepted with five type lines. But then the other 18 procedures are read where they are
+called, again for each call, and in each round of a loop. With a line for nearly all of them, which are [17 more
+lines](../study/typed/tests/files/sudoku-all.types), it takes a quarter of the time. And with type lines at the
 borders of files, a change in one file has effects in this file only.
 
 ### Measure first
 
 One of the tests of this library turns a vector of vectors over, so that rows become columns. It has ten lines, with
-two loops, and the checker needed SLOW seconds for it. Where did they go? A count said: into sums. The method of
+two loops, and the checker needed 2.5 seconds for it. Where did they go? A count said: into sums. The method of
 [chapter 10](#10-how-a-machine-does-sums) was asked 6,882 times.
 
 So the method was made faster. In place of names such as `(vector-length v)`, which are long to compare, it worked
 with numbers. It was a nice idea, and it gained nothing: to replace the names took as long as had been saved. A second
 count helped. Of the 6,882 questions, 5,765 had been among the last forty. A loop is read in several rounds, and in
 each round most of its lines ask what they have asked before. Now the last forty answers are kept, which takes eight
-lines, and FAST seconds are left.
+lines, and 0.6 seconds were left.
+
+Since then the checker has learned to multiply, and other things, and for the same program it asks 15,000 questions.
+With the memory this takes two seconds. Without it, it would take five, and then the checker would give up.
 
 There are two things in this for any program. Before you make something faster, count how often it is done, and how
 often in vain. And the memory for old answers was easy to add, because the answer to a question about sums depends on

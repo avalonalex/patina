@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Date | 2026-12-24, repository `main` at `2df2f26e` |
+| Date | 2026-12-25, repository `main` at `5c51ed36` |
 | Status | **Proposed.** There is a design, and a prototype that runs. Nothing is in `lib/`, and no stage is begun without the owner |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and the other designs that were tried |
@@ -26,9 +26,9 @@ design.
 | What is it for? | To find mistakes in Scheme programs before they run. And to understand types, by having a checker that can be read. The design is the course, and the library its second half | chapters 1–15 |
 | Has it dependent types? | Yes, in two steps. A type can mention values: "an index below the length of `v`", "a matrix of `w` by `h`", "a list for which my own `sorted?` says yes". The checker settles such conditions by calculating with inequalities. Where that is not enough, somebody gives a reason: a lemma, which is an ordinary procedure, or a theorem of `(patina proof)`, and there the types are those of Lean | chapters 9, 12, 15 |
 | Does Scheme have to change? | No. `typed` is a macro that uses its text twice, once as data for the checker and once as code. `syntax-rules` is enough. The roadmap used to say that types have to wait for `syntax-case`, and they do not | chapters 16, 18 |
-| Does it work? | Yes. The prototype runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) after nine type lines and one `assert`, and of ten mistakes put into that program it finds nine. Four existing libraries are accepted as they are: a heap sort, a vector editor, a list library and a bit vector, 365 lines of code with 29 type lines in files beside them | chapters 17, 20 |
+| Does it work? | Yes. The prototype runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) after nine type lines and one `assert`, and of ten mistakes put into that program it finds nine. Four existing libraries are accepted as they are: a heap sort, a vector editor, a list library and a bit vector, 365 lines of code with 29 type lines in files beside them. And in other libraries that Patina ships it found five mistakes that no test had noticed ([#1290](https://github.com/avalonalex/patina/issues/1290), [#1291](https://github.com/avalonalex/patina/issues/1291)) | chapters 17, 19, 20 |
 | What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](typed/TYPED_DESIGN.md#c-what-is-left-out) |
-| What does it cost? | Nothing when the program runs. Before that, a third of a second to load the checker, and a second or two for a program of 250 lines. And 6,700 lines of Scheme that somebody has to look after. That is the first decision | chapter 21, [D0](#d0) |
+| What does it cost? | Nothing when the program runs. Before that, 0.4 seconds to load the checker, and one to four seconds for a program of 120 to 250 lines. With a type line for each procedure it is a second for the longest of them. And 6,700 lines of Scheme that somebody has to look after. That is the first decision | chapter 21, [D0](#d0) |
 | What is there to decide? | How much of it is built, which programs get types, how far the types go, what happens in doubt, what is promised at the border with other code, where the library lives, and how one writes a type | [§3](#decisions) |
 
 ## 2. Goals and limits
@@ -315,7 +315,7 @@ still have to be believed there, beside the kernel, and it wants a type line for
 <a id="e1"></a>**E1. `patina --check FILE`.** The checker for files behind a flag of the command line. The first change
 outside `lib/`.
 
-<a id="s1"></a>**S1. A faster start.** Most of the third of a second goes into reading and compiling the library itself.
+<a id="s1"></a>**S1. A faster start.** Most of the 0.4 seconds goes into reading and compiling the library itself.
 
 <a id="p1"></a>**P1. More of the bundled libraries.** One type file for each library that a program is likely to import.
 Until then a program says with `believe` what it uses of them.
