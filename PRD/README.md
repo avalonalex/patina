@@ -55,7 +55,7 @@ Full `syntax-case` with `syntax->datum`, `datum->syntax`. See
 mechanization evaluation transferred from Track H.
 
 ### Phase 4: Gradual Typing
-**Status**: Proposed, with a working prototype
+**Status**: To be built in stages, with a look back after the sixth. There is a working prototype
 
 `(patina typed)`: write a type above a procedure, and a checker reads the code before it runs. The notation is that of
 Typed Racket, and types can mention values, such as "an index below the length of this vector". It is library work in
@@ -87,7 +87,7 @@ PRD/
 ├── GC_PRD.md                           # GC redesign: design and plan
 ├── JIT_PRD.md                          # Faster interpreter, then a Cranelift JIT (after GC stage 5)
 ├── PROOF_PRD.md                        # A small prover that works like Lean 4: plan
-├── TYPED_PRD.md                        # Types for Scheme programs, as a library: plan (proposed)
+├── TYPED_PRD.md                        # Types for Scheme programs, as a library: plan
 ├── phase2/
 │   └── README.md                      # Phase 2A completion and follow-ons
 ├── macro/
