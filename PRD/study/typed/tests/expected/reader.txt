@@ -1,0 +1,44 @@
+43 texts, 0 read in another way
+1:1 (define (f x)
+1:9 (f x)
+2:3 (if (null? x)
+2:7 (null? x)
+3:7 '()
+4:7 (g (car x) #| here |# (h x))))
+4:10 (car x) #| here |# (h x))))
+4:29 (h x))))
+5:3 (f 1)
+"(a (b c)": line 1, column 1: this list does not end
+"(a))": line 1, column 4: there is a ) too many
+")": line 1, column 1: there is a ) too many
+"\"abc": line 1, column 1: this does not end
+"|abc": line 1, column 1: this does not end
+"#| abc": line 1, column 1: this comment does not end
+"(a . )": line 1, column 4: something is missing after this
+"(a . b c)": line 1, column 4: a dot stands in a wrong place
+"(. a)": line 1, column 2: a dot stands in a wrong place
+". a": line 1, column 1: a dot stands alone
+"'": line 1, column 1: something is missing after this
+"(a ')": line 1, column 4: something is missing after this
+"#;": line 1, column 1: something is missing after this
+"#\\nosuchname": line 1, column 1: I do not know this character: nosuchname
+"#(1 . 2)": line 1, column 1: this holds a dot, and it is no list
+"#u8(1 a)": line 1, column 1: a bytevector holds whole numbers from 0 to 255
+"#u8(256)": line 1, column 1: a bytevector holds whole numbers from 0 to 255
+"#<a>": line 1, column 1: I cannot read this: #<a>
+"#z": line 1, column 1: I cannot read this: #z
+"#0=(a)": line 1, column 1: I cannot read this: #0=
+"#!fold-case A": line 1, column 1: I cannot read this: #!fold-case
+"a #!eof b": line 1, column 3: I cannot read this: #!eof
+"\"\\q\"": line 1, column 1: I do not know this character: \q
+"\"\\x41\"": line 1, column 1: after \x41 comes a ;
+"\"\\x41": line 1, column 1: after \x41 comes a ;
+"\"\\xyz;\"": line 1, column 1: I do not know this character: xyz
+"\"\\  a\"": line 1, column 1: after \ and blanks the line has to end
+"#\\": line 1, column 1: something is missing after this
+"#\\xD800": line 1, column 1: I do not know this character: xD800
+"\"\\": line 1, column 1: this does not end
+"(a . (b)": line 1, column 1: this list does not end
+"(a #;)": line 1, column 4: something is missing after this
+"'. a": line 1, column 2: a dot stands in a wrong place
+"a\n(b\n  (c d)\n  \"e": line 4, column 3: this does not end

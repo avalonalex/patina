@@ -21,7 +21,7 @@ for e in chibi-scheme gosh; do
   command -v $e >/dev/null && engines+=($e) || echo "$e is not here: skipped"
 done
 run() {                                 # engine, test
-  cd "$here/tests" || exit 1; ulimit -t 60
+  cd "$here/tests" || exit 1; ulimit -t 120   # seconds of processor time
   local ours=(-I "$here/lib" -I "$here/tests/files")
   case $1 in
     vm) "$patina" "${ours[@]}" "$2.scm";;

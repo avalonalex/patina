@@ -47,7 +47,7 @@ refused
 
 typed: this program is refused, and was not run
 #t
-round 1: l is (Listof String); n is Natural; (= (+ n (length l)) (length l)); (<= n 0)
+round 1: l is (Listof String); n is Natural; (<= n (length l)); (= (+ n (length l)) (length l)); (<= n 0)
 round 2: l is (Listof String); n is Natural
 round 3: l is (Listof String); n is Natural
 round 4: l is (Listof String); n is Natural

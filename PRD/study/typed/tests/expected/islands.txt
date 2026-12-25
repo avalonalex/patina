@@ -1,7 +1,7 @@
 a-type-and-a-procedure: ("rose")
 another-name: 3
 the-wrong-argument: in (total '(1 2))
-   '(1 2) is (List Integer Integer) and has to be Basket
+   '(1 2) is (List Natural Natural) and has to be Basket
 typed: this program is refused, and was not run
 a-condition: 1
 a-condition-that-nobody-tested: 1

@@ -5,6 +5,7 @@
 ;;;   (strict name form ...)         refused, although it runs: what the checker cannot see
 ;;;   (refused name form ...)        refused, and not run here: it would not end, or only some
 ;;;                                  systems raise an error
+;;;   (says "words" form ...)        refused, and the complaint has these words in it; not run
 (define env
   (environment '(scheme base) '(scheme char) '(scheme cxr) '(scheme lazy) '(scheme case-lambda)
                '(scheme inexact) '(scheme write) '(scheme eval) '(patina typed)))
@@ -39,4 +40,14 @@
 (define-syntax bad (syntax-rules () ((_ name form ...) (judge 'name '(form ...) 'bad #f))))
 (define-syntax refused (syntax-rules () ((_ name form ...) (judge 'name '(form ...) 'refused #f))))
 (define-syntax strict (syntax-rules () ((_ name form ...) (judge 'name '(form ...) 'strict #f))))
+(define (has? text words)
+  (let ((n (string-length words)))
+    (let loop ((i 0))
+      (and (<= (+ i n) (string-length text))
+           (or (string=? words (substring text i (+ i n))) (loop (+ i 1)))))))
+(define (says-it words forms)
+  (set! count (+ count 1))
+  (let ((said (complaints-about forms)))
+    (if (not (and said (has? said words))) (fails! words (list "it says " said)))))
+(define-syntax says (syntax-rules () ((_ words form ...) (says-it words '(form ...)))))
 (define (finish) (say count " programs, " wrong " surprises") (exit (if (= wrong 0) 0 1)))

@@ -5,9 +5,14 @@ files/use-shapes.scm:5:25: in (* 2 x)
 files/use-shapes.scm:9:11: in (sqrt 2)
    I know no type for sqrt - (scheme inexact) is not imported here
 files/use-shapes.scm:10:16: in (area '(circle 1))
-   '(circle 1) is (List 'circle Integer) and has to be Shape
+   '(circle 1) is (List 'circle Natural) and has to be Shape
 files/use-shapes.scm: refused, 3 complaints; 1 read where it is called; 1 not read
   not read, because nothing here calls it and it has no type line: unused
+=> refused
+
+files/circles.scm:6:18: in (bigger (make-box 1 1) (make-box 2 3))
+   (make-box 1 1) is box and has to be circle
+files/circles.scm: refused, 1 complaint; 1 procedure with a type line
 => refused
 
 ../../../../lib/patina/bitvector.sld (patina bitvector): accepted; 7 procedures with type lines; 3 read where they are called

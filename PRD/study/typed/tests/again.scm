@@ -19,7 +19,9 @@
                 (for-each (lambda (x) (display " ") (write x)) (error-object-irritants e)))
               (display "an error, and none of a guard"))
           (newline) (k #f)))
-      (lambda () (eval form here) (newline))))))
+      (lambda ()                        ; what a checker says stands where it was said
+        (parameterize ((current-error-port (current-output-port))) (eval form here))
+        (newline))))))
 (for-each (lambda (form) (eval form here))
           '((import (scheme base)) (import (scheme write)) (import (patina typed))))
 (for-each show

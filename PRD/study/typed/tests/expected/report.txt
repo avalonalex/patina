@@ -41,27 +41,20 @@ in (vector-ref '#(1 1 2 3 5 8 13 21) (exact (round (* 2 (acos -1)))))
    I cannot see that (<= 0 (exact (round (* 2 (acos -1)))))
    it is not so if (= (exact (round (* 2 (acos -1)))) -1)
 
-in (vector-set! vec 1 '("Sue" "Sue"))
-   '("Sue" "Sue") is (List "Sue" "Sue") and has to be (U Integer (List Integer Integer Integer Integer) String)
-   if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))
-
 in (vector-fill! a 'smash 2 4)
    'smash has to be Integer
-
-in (expt n n)
-   I cannot see that (<= 0 n)
-   it is not so if (= n -1)
 
 in (integer->char (+ 1 (char->integer c)))
    I cannot see that (<= (char->integer c) 1114110)
    it is not so if (= (char->integer c) 1114111)
 
 in (expt n n)
-   n is Any and has to be (a : Number where (not (= a 0)))
+   I cannot see that (<= 0 n)
+   it is not so if (= n -1)
 
 in (vector-set! v i (* i i))
-   I cannot see that (<= 0 i)
-   it is not so if (= i -1)
+   I cannot see that (< i (vector-length v))
+   it is not so if (= i 5) and (= (vector-length v) 5)
 
 in (+ (raise-continuable "should be a number") 23)
    (raise-continuable "should be a number") is Any and has to be Number
@@ -69,4 +62,4 @@ in (+ (raise-continuable "should be a number") 23)
 in (f + 10)
    this is called, and it is Any
 
-288 examples, 19 refused
+288 examples, 17 refused

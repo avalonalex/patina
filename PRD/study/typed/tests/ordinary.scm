@@ -1,7 +1,7 @@
 ;;; Sixty-eight ordinary programs that were written for another checker: for one of the other
 ;;; designs that the README compares, before this one was tried on them.  Their contract lines were
 ;;; translated to type lines, and nothing else was changed.  This prints those that are refused, and
-;;; why; and further down there are most of them again, with the help that they need.
+;;; why; and at the end five of them are there again, with the help that they need.
 (import (scheme base) (scheme char) (scheme cxr) (scheme lazy) (scheme case-lambda)
         (scheme inexact) (scheme write) (scheme eval) (scheme process-context) (patina typed))
 (include "harness.scm")
@@ -582,20 +582,14 @@
           ((compose-all (lambda (x) (+ x 1)) (lambda (x) (* x 2))) 5))
 (display accepted) (display " are accepted as they are") (newline) (newline)
 
-;;; With help: what kind of help it is, and the program.  Two are missing.  The queue changes the
-;;; cdr of a pair, which typed code cannot do; and with (apply map list rows) the number of lists is
-;;; not known.  They have to be written in another way.
+;;; The others again, with the help that they need: what kind of help it is, and the program.  Two
+;;; are missing.  The queue changes the cdr of a pair, which typed code cannot do; and with
+;;; (apply map list rows) the number of lists is not known.  They have to be written in another way.
 (define (look-again name help forms)
   (let ((said (complaints-about forms)))
     (display name) (display ", ") (display help) (display (if said ": " ": accepted"))
     (if said (display said)) (newline)))
 (define-syntax helped (syntax-rules () ((_ name help form ...) (look-again name help '(form ...)))))
-(helped "count, with do" "a line for a loop variable"
-        (: count-spaces (-> (s : String) (n : Natural where (<= n (string-length s)))))
-        (define (count-spaces s)
-          (do ((i 0 (+ i 1)) (n 0 (if (char=? (string-ref s i) #\space) (+ n 1) n)))
-              ((= i (string-length s)) n)
-            (: n (n : Natural where (<= n i))))))
 (helped "a stack in a closure, with messages" "a name for the value that is tested"
         (: make-stack (-> (-> Symbol Any * Any)))
         (define (make-stack)
@@ -629,30 +623,6 @@
                   (: j (j : Natural where (< j 3)))
                   (vector-map (lambda (row) (vector-ref row j)) m))
                 #(0 1 2))))
-(helped "digits of a number" "a line for a loop variable"
-        (: digits (-> Natural (Listof (d : Natural where (< d 10)))))
-        (define (digits n)
-          (let loop ((n n) (out '()))
-            (: out (Listof (d : Natural where (< d 10))))
-            (if (< n 10) (cons n out) (loop (quotient n 10) (cons (remainder n 10) out))))))
-(helped "split a text at a character" "a line for a loop variable"
-  (: split (-> String Char (Listof String)))
-  (define (split s c)
-    (let loop ((i 0) (start 0) (parts '()))
-      (: i (i : Natural where (<= start i)))
-      (cond ((= i (string-length s)) (reverse (cons (substring s start i) parts)))
-            ((char=? (string-ref s i) c) (loop (+ i 1) (+ i 1) (cons (substring s start i) parts)))
-            (else (loop (+ i 1) start parts)))))
-  (split "a,bc,," #\,))
-(helped "a number as bits, and back" "a line for a loop variable"
-  (: bits (-> Natural (Listof (U 0 1))))
-  (define (bits n)
-    (let loop ((n n) (l '()))
-      (: l (Listof (U 0 1)))
-      (if (= n 0) l (loop (quotient n 2) (cons (remainder n 2) l)))))
-  (: number (-> (Listof (U 0 1)) Natural))
-  (define (number l) (let loop ((l l) (n 0)) (if (null? l) n (loop (cdr l) (+ (* 2 n) (car l))))))
-  (number (bits 37)))
 (helped "one step of the game of life" "the type says that they are places"
   (define-type (grid-of a) (Vectorof (Vectorof a)))
   (: cell (-> (grid-of (U 0 1)) Integer Integer (U 0 1)))

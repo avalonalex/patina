@@ -66,16 +66,17 @@
 ;;; that bounds it from below to every fact that bounds it from above, and go on without it.  A row
 ;;; is a pair (sum . proof).
 (define row-limit 600)
-(define (solve facts) (solve-rows (map (lambda (s) (cons s (list 'known s))) facts)))
-(define (solve-rows rows)
-  (let* ((rows (tidy (map rounded rows))) (wrong (find? (lambda (r) (absurd? (car r))) rows)))
+(define (solve facts) (solve-rows (map (lambda (s) (cons s (list 'known s))) facts) '()))
+(define (solve-rows new old)            ; old: the rows that have gone through this before
+  (let* ((rows (tidy (map rounded new) old)) (wrong (find? (lambda (r) (absurd? (car r))) rows)))
     (cond (wrong (cons 'no (cdr wrong)))
           ((null? rows) (cons 'yes (lambda () '(()))))
           ((> (length rows) row-limit) '(unknown))
           (else
-           (let* ((o (cheapest rows)) (answer (solve-rows (without o rows))))
+           (let* ((o (cheapest rows)) (parts (parts-for o rows))
+                  (answer (solve-rows (sums-of-pairs o (second parts) (third parts)) (first parts))))
              (if (eq? (car answer) 'yes)
-                 (cons 'yes (lambda () (with-value-for o rows ((cdr answer))))) answer))))))
+                 (cons 'yes (lambda () (with-value-for o parts ((cdr answer))))) answer))))))
 (define (rounded r)
   (let ((d (fold (lambda (t d) (gcd (cdr t) d)) 0 (terms-of (car r)))))
     (if (<= d 1) r
@@ -83,8 +84,8 @@
 (define (divide-sum s d)
   (cons 'sum (cons (floor-quotient (constant-of s) d)
                    (map (lambda (t) (cons (car t) (quotient (cdr t) d))) (terms-of s)))))
-(define (tidy rows)       ; without what says nothing, and of rows with the same terms the strongest
-  (let loop ((rows rows) (out '()))
+(define (tidy new old)    ; without what says nothing, and of rows with the same terms the strongest
+  (let loop ((rows new) (out old))
     (cond ((null? rows) out)
           ((and (null? (terms-of (caar rows))) (>= (constant-of (caar rows)) 0))
            (loop (cdr rows) out))
@@ -95,19 +96,23 @@
                    ((<= (constant-of (car old)) (constant-of (car r))) (loop (cdr rows) out))
                    (else (loop (cdr rows)
                                (cons r (filter (lambda (q) (not (eq? q old))) out))))))))))
-(define (bounds o rows sign)          ; the rows that bound o from below (sign 1) or above (sign -1)
-  (filter (lambda (r) (> (* sign (coefficient o (car r))) 0)) rows))
-(define (without o rows)
-  (append (filter (lambda (r) (= 0 (coefficient o (car r)))) rows)
-          (append-map
-           (lambda (low)
-             (map (lambda (high)
-                    (let* ((k (coefficient o (car low))) (j (- (coefficient o (car high))))
-                           (d (gcd j k)) (j (quotient j d)) (k (quotient k d)))
-                      (cons (combine j (car low) k (car high))
-                            (list 'added (cons j (cdr low)) (cons k (cdr high))))))
-                  (bounds o rows -1)))
-           (bounds o rows 1))))
+(define (parts-for o rows)      ; the rows without o, and those that bound it from below, from above
+  (let loop ((rows rows) (none '()) (lows '()) (highs '()))
+    (if (null? rows) (list none (reverse lows) (reverse highs))
+        (let ((r (car rows)) (k (coefficient o (caar rows))))
+          (cond ((= k 0) (loop (cdr rows) (cons r none) lows highs))
+                ((> k 0) (loop (cdr rows) none (cons r lows) highs))
+                (else (loop (cdr rows) none lows (cons r highs))))))))
+(define (sums-of-pairs o lows highs)    ; none of them has o
+  (append-map
+   (lambda (low)
+     (map (lambda (high)
+            (let* ((k (coefficient o (car low))) (j (- (coefficient o (car high))))
+                   (d (gcd j k)) (j (quotient j d)) (k (quotient k d)))
+              (cons (combine j (car low) k (car high))
+                    (list 'added (cons j (cdr low)) (cons k (cdr high))))))
+          highs))
+   lows))
 (define (cheapest rows)                 ; the unknown whose departure makes the fewest new rows
   (define (counted o k cs)              ; cs: ((unknown lows highs) ...)
     (cond ((null? cs) (list (if (> k 0) (list o 1 0) (list o 0 1))))
@@ -125,14 +130,14 @@
           (else (loop (cdr cs) best low)))))
 (define example-limit 12)
 ;; each example, with integers for o near 0 that all rows allow
-(define (with-value-for o rows examples)
+(define (with-value-for o parts examples)
   (define (extend example)
     (define (limit r round)             ; k*o + rest >= 0
       (let ((k (coefficient o (car r)))) (round (- (value-of (without-term o (car r)) example)) k)))
     (let* ((low (fold (lambda (r m) (let ((n (limit r ceiling-quotient))) (if m (max m n) n))) #f
-                      (bounds o rows 1)))
+                      (second parts)))
            (high (fold (lambda (r m) (let ((n (limit r floor-quotient))) (if m (min m n) n))) #f
-                       (bounds o rows -1)))
+                       (third parts)))
            (start (cond ((and low (> low 0)) low) ((and high (< high 0)) high) (else 0))))
       (map (lambda (n) (cons (cons o n) example))
            (filter (lambda (n) (and (or (not low) (<= low n)) (or (not high) (<= n high))))

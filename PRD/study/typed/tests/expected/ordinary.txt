@@ -1,0 +1,38 @@
+a stack in a closure, with messages: make-stack: in (car items)
+   items can be '() and has to be (Pairof Any Any)
+   items is assigned somewhere, so a test does not tell what it is later: give the value a name with let, and test that
+make-stack: in (cdr items)
+   items can be '() and has to be (Pairof Any Any)
+   items is assigned somewhere, so a test does not tell what it is later: give the value a name with let, and test that
+
+a queue with two ends: enqueue!: in (set-cdr! (back q) cell)
+   here a pair never changes, because what a test said about it must stay true: make a new list, or use a vector or a record
+
+a matrix product, one place: place: in (vector-ref a (+ (* i n) k))
+   I cannot see that (< (+ k (* n i)) (vector-length a))
+   it is not so if (= k 0) and (= (* n i) 0) and (= (vector-length a) 0)
+place: in (vector-ref b (+ (* k n) j))
+   I cannot see that (< (+ j (* n k)) (vector-length b))
+   it is not so if (= j 0) and (= (* n k) 0) and (= (vector-length b) 0)
+
+matrices as vectors of rows: transpose3: in (vector-ref row j)
+   I cannot see that (<= 0 j)
+   it is not so if (= j -1)
+
+zip with any number of lists: transpose: in (apply map list rows)
+   this list can have any number of elements, and I do not see that the procedure takes that
+
+one step of the game of life: step: in (vector-ref g 0)
+   I cannot see that (< 0 (vector-length g))
+   it is not so if (= (vector-length g) 0)
+
+compose any number of procedures: in (compose-all (lambda (x) (+ x 1)) (lambda (x) (* x 2)))
+   I cannot tell what type this has; say it with (: x T)
+
+61 are accepted as they are
+
+a stack in a closure, with messages, a name for the value that is tested: accepted
+a matrix product, one place, the program tests it: accepted
+matrices as vectors of rows, a line for a parameter: accepted
+one step of the game of life, the type says that they are places: accepted
+compose any number of procedures, lines for the parameters: accepted

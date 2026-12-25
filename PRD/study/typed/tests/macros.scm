@@ -118,7 +118,7 @@
 (bad "(: loop)"
   (define (f) (let loop ((i 0)) (: loop) (if (= i 3) i (loop (+ i 1)))))
   (f))
-(strict "unquote"
+(refused "unquote"
   `(1 `(2 ,@(3 (unquote)))))
 (bad "do with two steps"
   (define (f n) (do ((i 0 (+ i 1) "x")) ((= i n) i)))

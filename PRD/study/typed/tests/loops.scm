@@ -246,7 +246,7 @@
   3)
 (bad "count leaves, wrong"
   (: f (-> Any Integer))
-  (define (f t) (let walk ((t t)) (if (list? t) (apply + (map walk t)) "a")))
+  (define (f t) (let walk ((t t)) (if (list? t) (apply + 0 (map walk t)) "a")))
   (f '(1 (2 (3)))))
 (strict "without a line"
   (define (walk t) (if (list? t) (map walk t) 1))

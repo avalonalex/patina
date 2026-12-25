@@ -8,6 +8,11 @@ typed: this was checked before, and other code relies on what it was next
 typed: this was checked before, and other code relies on what it was car
 abab
 4
+
+L
+in (letter (size))
+   (size) is Integer and has to be Size
+typed: this program is refused, and was not run
 12
 typed: (All (A) (-> A A)) cannot pass the border, because nobody can see that a procedure works for every type
 typed: (All (A) (-> (Box A) A Void)) cannot pass the border, because nobody can see that arguments go together: what A is
