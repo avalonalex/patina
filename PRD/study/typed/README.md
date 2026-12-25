@@ -39,6 +39,7 @@ All of this was done with the library as it lies here.
 | wrong versions of real code ([`mutants.txt`](mutants.txt)) | 50 | 44 are refused. The other six do something else than they should, and nothing that their types forbid |
 | every rule, asked about every value of a small world ([`brute-force.scm`](tests/brute-force.scm)) | 57 values, 95 types, 75 facts, 300 systems of sums, 255 procedures | no wrong answer in 22,800 calls. With ten times as many random questions (`EFFORT=10`: 3,000 systems, 54,700 calls, on the virtual machine) there was none either |
 | test programs, changed at random ([`random-programs.py`](random-programs.py)) | 545,930 | 48,742 are accepted, and none of these fails |
+| and what is that worth? Each of the 61 weakened checkers got such programs for one minute (`gallery.py --random=60`) | 1,800 to 3,900 programs each | 32 accept one that fails, and 16 if only the right test programs are changed (`--right`). Some of the wrong ones were written for just these mistakes |
 | the examples of the report on Scheme ([`report.scm`](tests/report.scm)) | 288 | 271 are accepted. For the others the file prints the reason |
 | wrong programs that were accepted once ([`found.scm`](tests/found.scm)) | 110, and 46 right ones that look like them | the wrong ones are refused now, and the right ones are accepted |
 | right programs that were refused once, or got a poor message ([`refused-once.scm`](tests/refused-once.scm)) | 21, and 18 wrong ones that look like them | the right ones are accepted now, and the wrong ones are refused |

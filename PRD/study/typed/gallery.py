@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""gallery.py [NAME ...]: what goes wrong when a rule of the checker is weakened.
+"""gallery.py [--random=SECONDS [--right]] [NAME ...]: what goes wrong when a rule is weakened.
 
 Each entry of gallery.txt changes one place, or a few, of a copy of the library.  Then the program
 below it has to be refused by the checker as it is (or stopped by one of its guards), accepted by
 the weakened one, and has to raise an error when it runs.  So the entry shows what the rule is for,
 and that this program would notice if the rule were lost.
+
+With --random the programs of the gallery are not used.  Each weakened checker gets changed test
+programs for so many seconds (random-programs.py), and is caught if it accepts one that fails.
+--right changes only the right ones.  So this says what the random programs are worth.
+
 PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time
 (default 4)."""
 import concurrent.futures, os, pathlib, re, shutil, subprocess, sys, tempfile
@@ -57,26 +62,58 @@ def run(library, program):
     crashes = alone != 0 and (refused or status != 0)
     return said + ('REFUSED ' if refused else 'ACCEPTED ') + ('CRASHES' if crashes else 'RUNS')
 
+def weakened(patches, folder):
+    """A copy of the library with these changes, or None and what does not fit."""
+    library = pathlib.Path(folder) / 'lib'
+    shutil.copytree(here / 'lib', library)
+    for file, old, new in patches:
+        p = library / 'patina/typed' / file
+        text, old, new = p.read_text(), '\n'.join(old), '\n'.join(new)
+        # line breaks do not count
+        places = list(re.finditer(r'\s+'.join(re.escape(w) for w in old.split()), text))
+        if len(places) != 1: return None, f'to change, {len(places)} times there: {old[:80]}'
+        p.write_text(text[:places[0].start()] + new + text[places[0].end():])
+    return library, None
+
 def examine(entry):
     name, about, patches, program = entry
     with tempfile.TemporaryDirectory() as d:
-        library = pathlib.Path(d) / 'lib'
-        shutil.copytree(here / 'lib', library)
-        for file, old, new in patches:
-            p = library / 'patina/typed' / file
-            text, old, new = p.read_text(), '\n'.join(old), '\n'.join(new)
-            # line breaks do not count
-            places = list(re.finditer(r'\s+'.join(re.escape(w) for w in old.split()), text))
-            if len(places) != 1:
-                return name, about, [f'to change, {len(places)} times there: {old[:80]}'], ''
-            p.write_text(text[:places[0].start()] + new + text[places[0].end():])
+        library, misfit = weakened(patches, d)
+        if misfit: return name, about, [misfit], ''
         true, weak = run(here / 'lib', program), run(library, program)
     wrong = []
     if 'REFUSED CRASHES' not in true: wrong.append('the checker as it is: ' + true.strip()[-400:])
     if 'ACCEPTED CRASHES' not in weak: wrong.append('the weakened checker: ' + weak.strip()[-400:])
     return name, about, wrong, true
 
-chosen = [e for e in entries() if not sys.argv[1:] or e[0] in sys.argv[1:]]
+def hunt(entry):
+    """How many changed programs fail that this weakened checker accepts, or what is wrong."""
+    with tempfile.TemporaryDirectory() as d:
+        library, misfit = weakened(entry[2], d)
+        if misfit: return entry[0], misfit, None
+        search = [sys.executable, str(here / 'random-programs.py'), seconds[0], '--seed=7']
+        done = subprocess.run(search + [f'--library={library}'] + right, env=env,
+                              capture_output=True, text=True)
+        checked = re.search(r'(\d+) programs were checked', done.stdout)
+        failed = re.search(r'(\d+) failed', done.stdout)
+    if not failed: return entry[0], (done.stdout + done.stderr)[-400:], None
+    return entry[0], f'{failed[1]} of {checked[1]} programs', int(failed[1])
+
+names = [a for a in sys.argv[1:] if not a.startswith('--')]
+seconds = [a[9:] for a in sys.argv[1:] if a.startswith('--random=')]
+right = [a for a in sys.argv[1:] if a == '--right']
+chosen = [e for e in entries() if not names or e[0] in names]
+unknown = set(names) - {e[0] for e in chosen}
+if unknown: sys.exit('not in gallery.txt: ' + ', '.join(sorted(unknown)))
+if seconds:
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as pool:
+        found = []
+        for name, said, failed in pool.map(hunt, chosen):
+            found.append(failed)
+            how = 'WRONG ' if failed is None else 'caught' if failed else 'missed'
+            print(f'{how} {name}: {said}', flush=True)
+    print(f'{len(chosen)} weakened checkers, {sum(bool(n) for n in found)} caught')
+    sys.exit(None in found)
 bad = 0
 with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as pool:
     for name, about, wrong, said in pool.map(examine, chosen):

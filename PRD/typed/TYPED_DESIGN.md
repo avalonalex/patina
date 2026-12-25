@@ -1899,7 +1899,7 @@ What does it take to see that `turned` is right? `(map car m)` takes the first e
 since each row has `w` elements, and `w` is not 0. The new row has `h` elements, since there are `h` rows. In
 `(map cdr m)` each row is one shorter, so it is a `(Matrix (- w 1) h)`, and `turned` can be called with it. What comes
 back has `w - 1` rows, and with the first one there are `w`. The checker does this for all sizes at once, and it takes
-a fiftieth of a second.
+a few hundredths of a second.
 
 The second program asks another question, and it looks just as good: go on until there are no more rows. It is wrong
 twice. If a matrix without rows is turned, there have to be `w` rows with nothing in them, and it gives none. And the
@@ -3584,11 +3584,13 @@ that was not. Most of what comes out is nonsense, and the checker refuses it. Wh
 gets arguments that fit its type line, made up at random, and what it returns has to be what the type line promises.
 
 <!-- numbers of the last run: PRD/study/typed/README.md -->
-In the last run N programs were checked. M of them were accepted, and none of these failed in a way that the checker
-had excluded. What does that say? One can ask the weakened checkers of the gallery: 16 of the first 21 were caught in
-the same way, by programs that nobody had written for them. The others need something that the changed programs hardly
-ever do, such as untyped code beside the typed one, or a test that never ends. So it is good to know, and it is no
-proof.
+In the last run 546,000 programs were checked. 49,000 of them were accepted, and none of these failed in a way that
+the checker had excluded. What does that say? One can ask the weakened checkers of the gallery. Each of them got
+changed test programs for one minute, about three thousand. 32 of the 61 accepted one that failed. But there is some
+cheating in this number, since some of the test programs had been written for just these mistakes. When only programs
+that are right were changed, it was 16. The others need something that the changed programs hardly ever do, such as
+untyped code beside the typed one, or a test that never ends. The checker itself got more than a hundred times as many
+programs as each of these, so its result is worth something. But it is no proof.
 
 ### Somebody who wants to break it
 
@@ -4321,6 +4323,7 @@ PRD/study/typed/run-all.sh              # the tests, on every system that is the
 PRD/study/typed/gallery.py              # the weakened checkers
 PRD/study/typed/mutants.py              # wrong versions of real libraries
 PRD/study/typed/random-programs.py 60   # changed programs, for 60 seconds
+PRD/study/typed/gallery.py --random=60  # the same for each weakened checker
 PRD/study/typed/check-document.py       # this document; --hosts for all systems
 ```
 
@@ -4333,10 +4336,10 @@ computing time on a laptop (an Apple M4 Pro), from a cold start:
 |---|---|---|---|---|---|
 | loading `(patina typed)` | 6,750 | 0.4 | 0.4 | 1.1 | 0.3 |
 | and a bit vector | 60 | 0.5 | 1.6 | 1.3 | 0.4 |
-| and 16 small programs, with six lines of types beside them | 117 | 1.0 | 8.5 | 2.4 | 1.1 |
-| and a heap sort with its helpers | 128 | 1.8 | 21 | 5.4 | 1.9 |
-| and a sudoku solver with 5 type lines | 169 | 4.6 | 56 | 11 | 5.1 |
-| and the same solver with 22 type lines | 186 | 1.2 | 11 | 2.9 | 1.6 |
+| and 16 small programs, with six lines of types beside them | 117 | 1.0 | 8.4 | 2.4 | 1.1 |
+| and a heap sort with its helpers | 128 | 1.8 | 21 | 5.5 | 1.8 |
+| and a sudoku solver with 5 type lines | 169 | 3.9 | 48 | 9.0 | 4.2 |
+| and the same solver with 22 type lines | 186 | 1.0 | 7.4 | 2.2 | 1.1 |
 | `(patina typed notation)`, which has the words and no checker | 26 | 0.01 | 0.01 | 0.1 | 0.1 |
 
 The 0.4 seconds for loading are the price that one pays most often. With a faster start, for example by keeping the
@@ -4437,7 +4440,8 @@ each round most of its lines ask what they have asked before. Now the last forty
 lines, and 0.6 seconds were left.
 
 Since then the checker has learned to multiply, and other things, and for the same program it asks 15,000 questions.
-With the memory this takes two seconds. Without it, it would take five, and then the checker would give up.
+With the memory this takes a little more than two seconds. Without it, it would take five, and then the checker would
+give up.
 
 There are two things in this for any program. Before you make something faster, count how often it is done, and how
 often in vain. And the memory for old answers was easy to add, because the answer to a question about sums depends on

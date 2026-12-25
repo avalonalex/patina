@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--library=FOLDER] [--out=FILE]
+"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--library=FOLDER] [--out=FILE]
 
 Looks for programs that the checker accepts and that fail all the same.
 
@@ -16,6 +16,7 @@ program that changes a constant is left out, because the checker does not look f
 --seed=N          where the random numbers start (default 1).  The same seed makes the same
                   programs, and the time says how many of them.
 --jobs=N          so many Scheme processes run at a time (default 1)
+--right           changes only the programs that are right, not those that have to be refused
 --library=FOLDER  the checker is patina/typed.sld in this folder (default: lib beside this script)
 --out=FILE        gets what was found, each time a whole program that can be run again
 
@@ -114,8 +115,9 @@ def with_at(form, place, new):
     i = place[0]
     return form[:i] + [with_at(form[i], place[1:], new)] + form[i + 1:]
 
-def programs_of_the_tests():
-    """(where it stands, its forms) for each program in tests/, except the known holes."""
+def programs_of_the_tests(right):
+    """(where it stands, its forms) for each program in tests/, except the known holes; or only for
+    those that are right."""
     for file in sorted((here / 'tests').glob('*.scm')):
         if file.name == 'holes.scm': continue
         for form in read(file.read_text()):
@@ -124,6 +126,7 @@ def programs_of_the_tests():
             if '#0=' in str(form): continue     # the parts of a ring cannot be moved apart
             where = file.name + ', ' + form[1].strip('"')
             if form[0] == 'good': yield where, form[2:-1]       # the last thing is its value
+            elif right: continue
             elif form[0] in ('bad', 'strict', 'refused', 'says') and names_in(form[2:]):
                 yield where, form[2:]                           # in () there is nothing to change
 
@@ -819,9 +822,9 @@ def stop_all():
 Finding = collections.namedtuple('Finding', 'kind number where program call message')
 
 class Search:
-    def __init__(self, seed, library, folder):
+    def __init__(self, seed, library, folder, right):
         self.seed, self.library, self.folder, self.lock = seed, library, folder, threading.Lock()
-        self.starts, self.seen, self.made = list(programs_of_the_tests()), set(), 0
+        self.starts, self.seen, self.made = list(programs_of_the_tests(right)), set(), 0
         # The longer a program is, the more time it takes, and the less often it comes.
         self.weights = [len(show(program)) ** -.5 for _, program in self.starts]
         self.counts, self.findings = collections.Counter(), []
@@ -942,13 +945,15 @@ def main():
     parser.add_argument('seconds', type=float)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--jobs', type=int, default=1)
+    parser.add_argument('--right', action='store_true')
     parser.add_argument('--library', type=pathlib.Path, default=here / 'lib')
     parser.add_argument('--out', type=pathlib.Path)
     options = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP): signal.signal(number, signal.default_int_handler)
     interrupted = False
     with tempfile.TemporaryDirectory() as folder:
-        search = Search(options.seed, options.library.resolve(), pathlib.Path(folder).resolve())
+        search = Search(options.seed, options.library.resolve(), pathlib.Path(folder).resolve(),
+                        options.right)
         try: search.go_on(options.jobs, options.seconds)
         except KeyboardInterrupt: interrupted = True
         finally: stop_all()
