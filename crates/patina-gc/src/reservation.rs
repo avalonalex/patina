@@ -128,8 +128,9 @@ impl Reservation {
 
     /// Returns where `end`, in bytes from the base, is within the
     /// reservation; past it, stops the process with one line on stderr (ruling T2-5 (a)
-    /// on #1052: filling the heap's reservation aborts with a diagnostic
-    /// until stage 5e fits it). Whatever claims room in the heap's
+    /// on #1052). A heap meets its limit first (5e.7, #1057), which the
+    /// reservation holds, unless its free blocks are so scattered that a
+    /// large object finds no run of them. Whatever claims room in the heap's
     /// reservation checks the claim's end here first (5a.5's frontier);
     /// the diagnostic names the heap's. The VM's register stack does not
     /// call it: it refuses a frame at limits of its own (`StackExhausted`,
@@ -286,8 +287,8 @@ impl std::fmt::Display for Full {
         write!(
             f,
             "patina: the heap's address-space reservation is full: {end} bytes \
-             needed, {size} reserved; the heap cannot grow past it until stage \
-             5e (#1057)"
+             needed, {size} reserved; its size follows the heap's limit \
+             (--heap-max, PATINA_HEAP_MAX), the machine's memory and RLIMIT_AS"
         )
     }
 }

@@ -1,0 +1,251 @@
+//! `--heap-max` and `PATINA_HEAP_MAX` through the command line (5e.7,
+//! #1057): the heap's limit, what stays within it, and what a program that
+//! cannot is told. Each on both backends, whose heaps are one kind.
+
+mod common;
+
+use common::patina_command;
+use std::os::unix::process::ExitStatusExt;
+use std::process::Output;
+use tempfile::TempDir;
+
+const BACKENDS: [&[&str]; 2] = [&[], &["--tree-walker"]];
+
+const HEADER: &str = "(import (scheme base) (scheme write) (patina debug))
+(define (stat name) (cdr (assq name (gc-stats))))
+(define (repeat n thunk) (if (> n 0) (begin (thunk) (repeat (- n 1) thunk))))
+";
+
+/// Run `program`, after [`HEADER`], with `args` before the file's name and
+/// `envs` set.
+fn run(args: &[&str], envs: &[(&str, &str)], program: &str) -> Output {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("program.scm"),
+        format!("{HEADER}{program}\n"),
+    )
+    .unwrap();
+    let mut all = args.to_vec();
+    all.push("program.scm");
+    patina_command(dir.path(), &all, envs)
+        .output()
+        .expect("spawn patina")
+}
+
+/// The same, of a program that runs to its end: what it printed.
+fn printed(args: &[&str], envs: &[(&str, &str)], program: &str) -> String {
+    let output = run(args, envs, program);
+    assert!(output.status.success(), "{args:?} {envs:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The same, of a program its limit stops: by an abort, after one line on
+/// stderr that says what happened and how to give it more. Answers the line.
+fn stopped(args: &[&str], envs: &[(&str, &str)], program: &str) -> String {
+    let output = run(args, envs, program);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        output.status.signal(),
+        Some(libc::SIGABRT),
+        "{args:?} {envs:?}: {stderr}"
+    );
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.starts_with("patina: the heap is full: "), "{stderr}");
+    assert!(
+        stderr.contains("--heap-max") && stderr.contains("PATINA_HEAP_MAX"),
+        "{stderr}"
+    );
+    stderr
+}
+
+const LIMIT: &str = "(write (stat 'heap-limit))";
+
+/// The flag, the variable, both, neither, and a size under the floor.
+#[test]
+fn the_limit_is_the_flag_s_then_the_variable_s_then_the_default() {
+    let variable = [("PATINA_HEAP_MAX", "64M")];
+    let limits = patina_core::heap::budget::MemoryLimits::detect();
+    for backend in BACKENDS {
+        let with = |args: &[&'static str]| [backend, args].concat();
+        let flag = with(&["--heap-max", "128M"]);
+        assert_eq!(printed(&flag, &[], LIMIT), "134217728");
+        assert_eq!(printed(&flag, &variable, LIMIT), "134217728");
+        assert_eq!(printed(backend, &variable, LIMIT), "67108864");
+        let small = with(&["--heap-max", "1"]);
+        assert_eq!(printed(&small, &[], LIMIT), "16777216", "the floor");
+        // A reservation too small for the default, as in a small address
+        // space, cuts the limit too.
+        let default = limits.default_heap_limit();
+        if limits.heap_reservation_bytes() >= limits.heap_reservation_for(default) {
+            let default = default.to_string();
+            assert_eq!(printed(backend, &[], LIMIT), default);
+            let empty = [("PATINA_HEAP_MAX", "")];
+            assert_eq!(printed(backend, &empty, LIMIT), default);
+        }
+    }
+}
+
+/// The limit takes any size up to the machine's memory, 16 GiB, the
+/// default's reservation, being no bound; and past memory it is held to it.
+#[test]
+fn a_limit_may_be_as_large_as_memory_and_no_larger() {
+    let limits = patina_core::heap::budget::MemoryLimits::detect();
+    let (Some(budget), None) = (limits.budget(), limits.address_space) else {
+        eprintln!("no memory budget can be read here, or the address space is limited");
+        return;
+    };
+    let program = "(write (stat 'heap-limit)) (display \" \") (write (stat 'memory-budget))";
+    let text = printed(&["--heap-max", "17179869183G"], &[], program);
+    assert_eq!(text, format!("{budget} {budget}"));
+}
+
+/// What is not a size is refused before anything runs, by the flag and by
+/// the variable, on either backend.
+#[test]
+fn a_malformed_size_is_refused_before_anything_runs() {
+    for backend in BACKENDS {
+        for size in ["2MB", "lots", "-1"] {
+            let flag = [backend, &["--heap-max", size]].concat();
+            let variable = [("PATINA_HEAP_MAX", size)];
+            for (named, output) in [
+                ("--heap-max", run(&flag, &[], "(display \"ran\")")),
+                (
+                    "PATINA_HEAP_MAX",
+                    run(backend, &variable, "(display \"ran\")"),
+                ),
+            ] {
+                let stderr = String::from_utf8(output.stderr).unwrap();
+                assert_eq!(output.status.code(), Some(1), "{size}: {stderr}");
+                assert_eq!(output.stdout, b"", "{size}");
+                assert!(
+                    stderr.starts_with(&format!("Error: {named}: "))
+                        && stderr.contains(&format!("`{size}`")),
+                    "{size}: {stderr}"
+                );
+            }
+        }
+    }
+    let output = run(&["--stack-max", "2M", "--heap-max", "8X"], &[], "");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
+/// A program whose garbage is many times the limit stays within it, in
+/// objects of every space and in a port's text. What the limit counts is
+/// read at each step, so a passing excess would show.
+#[test]
+fn garbage_does_not_reach_the_limit() {
+    let program = "
+(define peak 0)
+(define (note)
+  (let ((held (+ (stat 'committed-bytes) (stat 'metadata-bytes) (stat 'external-bytes))))
+    (if (> held peak) (set! peak held))))
+(define kept (vector-map (lambda (i) (make-vector 1000 i)) (make-vector 1000 7)))
+(define (cycle n thunk) (repeat n (lambda () (thunk) (note))))
+(cycle 40 (lambda () (vector->list (make-vector 50000 0))))
+(cycle 200 (lambda () (make-vector 60000 0)))
+(cycle 200 (lambda () (make-string 100000 #\\a)))
+(cycle 100 (lambda ()
+  (let ((port (open-output-string)) (text (make-string 10000 #\\b)))
+    (repeat 40 (lambda () (write-string text port))))))
+(write (vector-ref (vector-ref kept 999) 999))
+(display (if (<= peak (stat 'heap-limit)) \" within \" \" past \"))
+(display (if (< 10 (stat 'collections)) 'collected (stat 'collections)))";
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "32M"]].concat();
+        assert_eq!(printed(&args, &[], program), "7 within collected");
+    }
+}
+
+/// A call that makes a long list has no safe point in it: what it allocates
+/// past the collection's post, 5 MB here, is within the reserve.
+#[test]
+fn a_long_list_made_in_one_call_does_not_reach_the_limit() {
+    let program = "
+(define kept (make-vector 12500000 0))
+(define v (make-vector 300000 0))
+(repeat 100 (lambda () (vector->list v)))
+(write (vector-length kept))";
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "256M"]].concat();
+        assert_eq!(printed(&args, &[], program), "12500000");
+    }
+}
+
+/// What a program keeps past the limit stops it: many small objects, one
+/// large one, a port's text, and what the heap keeps with no collector.
+/// What it had printed is out.
+#[test]
+fn a_program_that_keeps_more_than_the_limit_is_stopped() {
+    let list = "(display \"before\") (newline)
+(define (grow kept) (grow (cons 1 kept)))
+(grow '())";
+    let vector = "(define v (make-vector 10000000 0))";
+    let text = "(define port (open-output-string))
+(define (grow) (write-string \"0123456789012345678901234567890123456789\" port) (grow))
+(grow)";
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "32M"]].concat();
+        let line = stopped(&args, &[], list);
+        assert!(line.contains("in use after a collection"), "{line}");
+        assert!(line.contains("its limit is 33554432 "), "{line}");
+        let line = stopped(&args, &[], vector);
+        assert!(line.contains("it needs 8"), "{line}");
+        let line = stopped(&args, &[], text);
+        assert!(line.contains("in use after a collection"), "{line}");
+        let line = stopped(&args, &[("PATINA_GC", "0")], list);
+        assert!(line.contains("it needs 33"), "{line}");
+        let output = run(&args, &[], list);
+        assert_eq!(output.stdout, b"before\n");
+    }
+}
+
+/// A program that keeps 24 MiB runs under 32, and under 30.
+#[test]
+fn a_program_that_keeps_most_of_its_limit_still_runs() {
+    let program = "
+(define kept (make-vector (* 3 1048576) 0))
+(repeat 100 (lambda () (vector->list (make-vector 10000 0))))
+(write (vector-length kept))";
+    for backend in BACKENDS {
+        for max in ["32M", "30M"] {
+            let args = [backend, &["--heap-max", max]].concat();
+            assert_eq!(printed(&args, &[], program), "3145728", "{max}");
+        }
+    }
+}
+
+/// Under a real address-space limit startup succeeds, with a smaller
+/// reservation, and the limit and the budget are what that leaves (5e.7's
+/// acceptance). macOS refuses to set `RLIMIT_AS`, so this runs on the Linux
+/// leg only.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_limit_fits_under_a_real_address_space_limit() {
+    for backend in BACKENDS {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("program.scm"),
+            format!("{HEADER}(write (stat 'memory-budget)) (newline) {LIMIT}\n"),
+        )
+        .unwrap();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("ulimit -S -v 4194304 && exec \"$0\" \"$@\"")
+            .arg(env!("CARGO_BIN_EXE_patina"))
+            .args(backend)
+            .arg("program.scm")
+            .env_remove("PATINA_STACK_MAX")
+            .env_remove("PATINA_HEAP_MAX")
+            .env("HOME", dir.path())
+            .current_dir(dir.path())
+            .output()
+            .expect("spawn sh");
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let mut sizes = text.lines().map(|line| line.parse::<u64>().unwrap());
+        let budget = sizes.next().unwrap();
+        assert!(budget <= 4 << 30, "{text}");
+        let limit = sizes.next().unwrap();
+        assert!((16 << 20..=1 << 30).contains(&limit), "{text}");
+    }
+}

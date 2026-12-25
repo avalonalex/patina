@@ -4,8 +4,9 @@
 Each row is a program that repeats one cycle 4N times through
 crates/patina-tests/bench_programs/gc/steady/driver.scm, which prints the
 heap's readings at N, 2N, 3N and 4N. This runner runs every row three times
-on each backend, under a timeout and a resident-size watchdog, and holds it to
-the clauses it declares:
+on each backend, under a timeout, a heap limit (`--heap-max`) and a
+resident-size watchdog of the same size, and holds it to the clauses it
+declares:
 
   SS1  L(4N) - L(N) <= 3N * 8 B + 64 KiB          (L: live-bytes after (gc))
   SS2  footprint <= F(L) at N and at 4N, F(L) = 1.1 * (L + max(8 MiB, 2L))
@@ -44,7 +45,7 @@ or `idle`, which are gates. Every other failure does, whatever the row's marks: 
 a run that exits non-zero, a missing reading (a reading the driver did not
 print, or `none` in a key a declared clause or bound reads, a per-owner key
 among them) or a timeout. The
-watchdog's resident-size cap fails a row with no red mark and is reported
+cap, by the watchdog or the heap's limit, fails a row with no red mark and is reported
 red on one with a red mark, except on a pinned row run at its own N, which
 it fails: a cost past the cap is past the pin.
 
@@ -615,9 +616,9 @@ def reading_failure(row, readings, n):
 
 def problem_verdict(row, backend, problem, n):
     """A row whose run at N = `n` stopped with `problem`: 'RED' with the
-    marks' reasons when the watchdog's resident-size cap stopped it and a
-    clause of the row is marked red on this backend (a cap hit is red,
-    §17.4), else 'FAIL': a timeout, a non-zero exit or a missing reading
+    marks' reasons when the watchdog's resident-size cap or its heap's limit
+    stopped it and a clause of the row is marked red on this backend (a cap
+    hit is red, §17.4), else 'FAIL': a timeout, a non-zero exit or a missing reading
     fails the row whatever its marks, and so does a cap hit on a row whose
     pin is held at this N, since a cost that reaches the cap is past the pin,
     which no mark silences."""
@@ -625,7 +626,7 @@ def problem_verdict(row, backend, problem, n):
         return 'FAIL', []
     clauses = [c for c in row.checks() if c not in ('D', 'peak', 'idle') and not c.startswith('bound:')]
     reasons = sorted({row.red_reason(c, backend) for c in clauses} - {None})
-    if reasons and 'resident size' in problem:
+    if reasons and any(cap in problem for cap in ('resident size', 'the heap is full')):
         return 'RED', reasons
     return 'FAIL', []
 
@@ -658,7 +659,11 @@ def program_text(row, n):
 
 def run_once(binary, row, backend, n, timeout, cap_mib, scratch):
     """One run: (readings, failure or None, seconds, max RSS in MiB)."""
-    cmd = [str(binary)] + (['--tree-walker'] if backend == 'tree-walker' else [])
+    # The heap's limit is the cap (5e.7, #1057). The watchdog below stays for
+    # what the limit does not count: the VM's stack, the tree-walker's pending
+    # calls, and what no charge covers.
+    cmd = [str(binary), '--heap-max', f'{cap_mib}M']
+    cmd += ['--tree-walker'] if backend == 'tree-walker' else []
     stdin = subprocess.DEVNULL
     if row.program.startswith('stream:'):
         path = Path(scratch) / f'{row.name}.scm'
@@ -735,7 +740,7 @@ def main(argv=None):
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--binary', default=str(ROOT / 'target/release/patina'))
     parser.add_argument('--timeout', type=int, default=600, help='seconds per run')
-    parser.add_argument('--cap', type=int, default=4096, help='resident-size cap per run, MiB')
+    parser.add_argument('--cap', type=int, default=4096, help="each run's heap limit and resident-size cap, MiB")
     parser.add_argument('--scale', type=float, default=1.0, help='multiply every N')
     args = parser.parse_args(argv)
     errors = [e for row in ROWS for e in mark_errors(row)]

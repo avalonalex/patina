@@ -1003,7 +1003,8 @@ pub struct GcController {
 
 /// [`GcController::owed`].
 enum Owed {
-    /// The byte trigger brought it: one of those the back-off counts.
+    /// The byte trigger or the heap's limit brought it: one of those the
+    /// back-off counts.
     Paced,
     /// It was an idle one, which found this footprint: the rest of its work.
     Idle { footprint: usize },
@@ -1110,7 +1111,7 @@ impl GcController {
         let started = Instant::now();
         let reason = reason.unwrap_or_else(|| self.reason(heap));
         self.owed = match reason {
-            CollectReason::Bytes => Some(Owed::Paced),
+            CollectReason::Bytes | CollectReason::Limit => Some(Owed::Paced),
             CollectReason::Idle => Some(Owed::Idle {
                 footprint: heap.footprint(),
             }),
@@ -1134,7 +1135,7 @@ impl GcController {
         // Sweep lowered the pending flag; re-arm the threshold that raises it.
         // This is what lets a refill compare against a stored number
         // instead of safe points re-deriving the policy per instruction.
-        heap.set_gc_threshold(self.current_threshold());
+        heap.set_gc_threshold(heap.within_limit(self.current_threshold()));
         heap.record_collection(CollectionRecord {
             start: started.saturating_duration_since(super::telemetry::epoch()),
             reason,
@@ -1213,9 +1214,10 @@ impl GcController {
     fn finish(&mut self, heap: &Heap, after: std::time::Duration) {
         if heap.settle_live_bytes() {
             self.collector.settle(heap.live_bytes());
-            heap.set_gc_threshold(self.current_threshold());
+            heap.set_gc_threshold(heap.within_limit(self.current_threshold()));
         }
         heap.finish_record(after);
+        heap.check_limit();
         match self.owed.take() {
             Some(Owed::Paced) => heap.note_paced(),
             Some(Owed::Idle { footprint }) => {
@@ -1239,6 +1241,8 @@ impl GcController {
             CollectReason::Bytes
         } else if heap.account.shared.descriptors.get() >= threshold.descriptors {
             CollectReason::Descriptors
+        } else if heap.near_limit() {
+            CollectReason::Limit
         } else {
             CollectReason::Posted
         }
@@ -5834,6 +5838,48 @@ mod tests {
         heap.sweep(&mut marks);
     }
 
+    /// A port in memory is charged what its text or bytes have room for,
+    /// from its object on, as each write changes it, until it closes or
+    /// its object is found dead (5e.7, #1057).
+    #[test]
+    fn a_port_in_memory_is_charged_its_buffer() {
+        use crate::port::Port;
+
+        let mut heap = Heap::new();
+        let input = Port::new_input_string("x".repeat(100));
+        assert_eq!(heap.external_bytes(), 0, "charged with its object");
+        let input = heap.alloc_port(input);
+        heap.alloc_port(Port::new_input_bytevector(vec![0; 1000]));
+        assert_eq!(heap.external_bytes(), 1100);
+        // A second object for one port is charged nothing more.
+        let port = heap.get_port(input).unwrap();
+        heap.alloc_port(Rc::clone(&port));
+        assert_eq!(heap.external_bytes(), 1100);
+        port.close();
+        port.close();
+        assert_eq!(heap.external_bytes(), 1000);
+
+        let text = heap.alloc_port(Port::new_output_string());
+        let bytes = heap.alloc_port(Port::new_output_bytevector());
+        assert_eq!(heap.external_bytes(), 1000);
+        let (text, bytes) = (heap.get_port(text).unwrap(), heap.get_port(bytes).unwrap());
+        let since = heap.bytes_since_gc();
+        for _ in 0..1000 {
+            text.write_string("0123456789").unwrap();
+            bytes.write_u8(1).unwrap();
+            bytes.write_bytevector(&[0; 19]).unwrap();
+        }
+        // What is there, and no more than doubling leaves room for; counted
+        // as allocation too, so that a text that grows brings a collection.
+        let held = heap.external_bytes() - 1000;
+        assert!((30_000..=60_000).contains(&held), "{held}");
+        assert_eq!(heap.bytes_since_gc() - since, held);
+        drop((text, bytes, port));
+
+        GcController::new(GcMode::On).collect(&mut heap, &[], None);
+        assert_eq!(heap.external_bytes(), 0, "what died gave it back");
+    }
+
     /// An open file port is charged its buffer and its place in descriptor
     /// pressure when it gets its heap object, once, and gives both back when
     /// it closes, or when the collection that finds its object dead queues
@@ -5865,8 +5911,9 @@ mod tests {
         assert_eq!(held(&heap), (1, FILE_PORT_BYTES));
 
         // Neither a port that is not a file's nor a second heap object for
-        // a file port is charged.
-        heap.alloc_port(Port::new_input_string("text".into()));
+        // a file port is charged as one.
+        let text = heap.alloc_port(Port::new_input_string("text".into()));
+        heap.get_port(text).unwrap().close();
         let again = heap.get_port(kept).unwrap();
         let kept_again = heap.alloc_port(again);
         assert_eq!(held(&heap), (1, FILE_PORT_BYTES));

@@ -421,6 +421,9 @@ class Readings(unittest.TestCase):
         self.assertEqual(steady.problem_verdict(marked, 'vm', cap, 10), ('RED', ['#1']))
         self.assertEqual(steady.problem_verdict(marked, 'tree-walker', cap, 10), ('FAIL', []))
         self.assertEqual(steady.problem_verdict(unmarked, 'vm', cap, 10), ('FAIL', []))
+        full = 'exited -6: patina: the heap is full: it needs 4294999999 bytes, and its limit is 4294967296'
+        self.assertEqual(steady.problem_verdict(marked, 'vm', full, 10), ('RED', ['#1']))
+        self.assertEqual(steady.problem_verdict(unmarked, 'vm', full, 10), ('FAIL', []))
         for problem in ('timed out after 600 s', 'exited 1: boom', 'no reading at [10]',
                         'no reading of `ports` at [10]'):
             self.assertEqual(steady.problem_verdict(marked, 'vm', problem, 10), ('FAIL', []), problem)
@@ -536,7 +539,8 @@ class Bounds(unittest.TestCase):
         self.assertEqual((each.args_for('vm'), each.args_for('tree-walker')), (('10',), ('1',)))
         self.assertEqual(steady.mark_errors(each), [])
         self.assertEqual(len(steady.mark_errors(steady.Row('o', 'server', 'x.scm', {}, {'vm': ('10',)}))), 1)
-        # What a run is given: N, then the backend's own arguments.
+        # What a run is given: the heap's limit, N, then the backend's own
+        # arguments.
         with tempfile.TemporaryDirectory() as scratch:
             binary = Path(scratch) / 'patina'
             binary.write_text('#!/usr/bin/env python3\nimport json, sys\n'
@@ -550,7 +554,8 @@ class Bounds(unittest.TestCase):
                     steady.run_once(binary, row, backend, 5, 60, 4096, scratch)
             seen = [json.loads(line) for line in (Path(scratch) / 'argv.txt').read_text().splitlines()]
         program = str(steady.STEADY / 'x.scm')
-        self.assertEqual(seen, [[program, '5', '10'], ['--tree-walker', program, '5', '1']])
+        limit = ['--heap-max', '4096M']
+        self.assertEqual(seen, [limit + [program, '5', '10'], limit + ['--tree-walker', program, '5', '1']])
 
     def test_the_stack_returned_row_holds_4d_s_gate(self):
         # Row 4d's gate (PRD/GC_PRD.md §19): a 10 M-deep recursion on the VM,

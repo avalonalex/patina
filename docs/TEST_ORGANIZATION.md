@@ -1204,6 +1204,15 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   malformed size refused before anything runs, the exit
   status of an uncaught exhaustion, `-k` after the hard cap, and, on Linux,
   the default cap under `ulimit -v`
+- `crates/patina-repl/tests/heap_max_cli.rs` — the heap's limit (5e.7,
+  #1057) through the command line, on both backends: `--heap-max` and
+  `PATINA_HEAP_MAX`, their precedence, floor and budget, a malformed size
+  refused before anything runs, garbage many times a limit of 32 MiB that
+  stays within it, a program that keeps most of its limit, what stops one
+  that keeps more (a list, one large vector, a port's text, and a list with
+  the collector off), and, on Linux, the default under `ulimit -v`. The
+  limit's own rules are unit tests of `patina-core`'s `heap/limit.rs`, and
+  its sizes on any machine `patina-gc`'s `budget.rs`'s
 
 #### **Library Tests**
 - `sld_file_loading.rs` — library loading from `.sld` files
@@ -3078,7 +3087,9 @@ of `crates/patina-tests/bench_programs/gc/steady/`, each a program that repeats
 one cycle 4N times through `driver.scm`, which reads the heap at N, 2N, 3N
 and 4N: at N and 4N after two `(gc)` calls, which collect at their call, and
 5,000 steps in which the heap gives back what the second found empty again
-(`steady-settle`; 5e.5, #1057), so the readings are deterministic. Every row runs three times on each backend
+(`steady-settle`; 5e.5, #1057), so the readings are deterministic. Every row runs three times on each backend,
+under a heap limit of 4 GiB (`--heap-max`, 5e.7; `--cap` sets another) and a
+watchdog of the same resident size, for what the limit does not count,
 and is held to the clauses it declares (`PRD/GC_PRD.md` §17.1): **SS1**,
 L(4N) − L(N) ≤ 3N·8 B + 64 KiB, which also sets the smallest leak per cycle
 the row can see; **SS2**, footprint (`committed-bytes` plus `external-bytes`)
