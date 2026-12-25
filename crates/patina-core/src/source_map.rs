@@ -53,9 +53,8 @@ pub fn source_lines(mut text: &str) -> impl Iterator<Item = &str> {
 /// Holds a primary source document, for caret-style error display and the
 /// expansion records keyed by its lines. Where each datum came from is the
 /// heap's provenance (`Heap::source`); the map's own table of parsed node
-/// locations, which nothing outside tests read, is gone (#643), and the
-/// methods that served it are deprecated no-ops until stage 5e of
-/// `PRD/GC_PRD.md`.
+/// locations, which nothing outside tests read, is gone (#643), and so are
+/// the methods that served it (#1057).
 #[derive(Debug, Default)]
 pub struct SourceMap {
     document: Option<Arc<SourceDocument>>,
