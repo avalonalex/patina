@@ -256,9 +256,9 @@ pub struct MarkRegion<M: ObjectModel> {
 
 impl<M: ObjectModel> MarkRegion<M> {
     /// The collector of one heap, its address space reserved through `vm`
-    /// as core reserves its heap's: the budget's size where `vm` is lazy,
-    /// the floor where it commits what it reserves. `config` sets nothing it reads yet; 5e's
-    /// limits come through it.
+    /// as core reserves its heap's: what `config`'s limit asks for where `vm`
+    /// is lazy, the floor where it commits what it reserves. The limit itself
+    /// is the embedder's to hold, which knows what is held outside the heap.
     ///
     /// # Errors
     ///
@@ -266,9 +266,9 @@ impl<M: ObjectModel> MarkRegion<M> {
     /// [`HeapError::CarveTooSmall`] where it holds no block once its
     /// metadata is carved.
     pub fn new(config: &HeapConfig, vm: Box<dyn VirtualMemory>) -> Result<Self, HeapError> {
-        let _ = config;
         let wanted = if vm.lazy() {
-            MemoryLimits::detect().heap_reservation_bytes()
+            let limits = MemoryLimits::detect();
+            limits.heap_reservation_for(config.heap_limit_in(&limits))
         } else {
             HEAP_RESERVATION_FLOOR
         };

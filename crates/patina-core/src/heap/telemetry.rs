@@ -35,6 +35,9 @@ pub enum CollectReason {
     Zeal,
     /// Descriptor pressure (#607).
     Descriptors,
+    /// The heap grew near its limit before the byte trigger (5e.7, #1057;
+    /// `heap/limit.rs`).
+    Limit,
     /// A collection a call asked for where collection was deferred, which
     /// waited for the next safe point that may collect (`Heap::defer_collection`).
     Posted,
@@ -54,6 +57,7 @@ impl CollectReason {
             Self::Stress => "stress",
             Self::Zeal => "zeal",
             Self::Descriptors => "descriptors",
+            Self::Limit => "limit",
             Self::Posted => "posted",
             Self::Call => "call",
             Self::Idle => "idle",

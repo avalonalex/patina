@@ -73,6 +73,7 @@ pub mod interrupt;
 // reads yet. The model is re-exported at the crate root.
 #[doc(hidden)]
 pub mod layouts;
+mod limit;
 mod major;
 pub mod mutator;
 mod numeric;
@@ -298,7 +299,14 @@ fn stored_a_retired_register(into: &str) -> ! {
 /// Create a new shared heap, inside the embedding API's promise as
 /// [`SharedHeap`] is (#831).
 pub fn new_shared_heap() -> SharedHeap {
-    SharedHeap(Rc::new(HeapCell::new(Heap::new())))
+    new_shared_heap_with(&config::HeapConfig::new())
+}
+
+/// [`new_shared_heap`] under `config`: the heap's limit is the
+/// configuration's ([`HeapConfig::max_heap`](config::HeapConfig::max_heap)).
+/// What each backend makes its heap with.
+pub fn new_shared_heap_with(config: &config::HeapConfig) -> SharedHeap {
+    SharedHeap(Rc::new(HeapCell::new(Heap::with_config(config))))
 }
 
 // ============================================================================
@@ -780,18 +788,22 @@ impl Heap {
 
     /// Create a new empty heap
     pub fn new() -> Self {
-        Self::with_capacity(0, 0, 0)
+        Self::with_config(&config::HeapConfig::new())
     }
 
-    /// Create a heap with pre-allocated capacity. Its `PortTable` is
-    /// registered with the thread's registry of tables, for exit to write
-    /// out the file ports a program leaves open (#786). The counts are
-    /// ignored: pairs are in the collector's blocks since 5b.5 (#1054), and
-    /// vectors and strings since 5d.2 and 5d.3 (#1056), which claim what
-    /// they need.
+    /// [`Heap::new`]. The counts are ignored: pairs are in the collector's
+    /// blocks since 5b.5 (#1054), and vectors and strings since 5d.2 and
+    /// 5d.3 (#1056), which claim what they need.
     pub fn with_capacity(pairs: usize, vectors: usize, strings: usize) -> Self {
         let _ = (pairs, vectors, strings);
-        let reservation = reservation::heap_reservation();
+        Self::new()
+    }
+
+    /// Create a heap under `config`, which sets its limit (`heap/limit.rs`).
+    /// Its `PortTable` is registered with the thread's registry of tables,
+    /// for exit to write out the file ports a program leaves open (#786).
+    pub fn with_config(config: &config::HeapConfig) -> Self {
+        let (reservation, limits) = reservation::heap_reservation(config);
         let base = reservation.base().addr().get();
         let reservation_range = base..base + reservation.size();
         let region = patina_gc::MarkRegion::with_reservation(reservation).unwrap_or_else(|error| {
@@ -803,6 +815,7 @@ impl Heap {
         let mutator = mutator::Carrier::new_bound(&region);
         let telemetry = telemetry::Telemetry::new();
         let account = ByteAccount::new(Pin::clone(&mutator));
+        (account.shared.limit).set(limit::Limit::new(config, &limits, region.spaces()));
         let handles = HandleTable::new(telemetry.heap_id, account.external_bytes_handle());
         port_table::register(handles.ports());
         let scope_sets = HeapTable::new(ScopeSetTable::new(account.external_bytes_handle()));
@@ -1133,6 +1146,9 @@ impl Heap {
         }
         add(&self.account.frames_charged, bytes);
         self.charge_uncounted(bytes);
+        if self.external_bytes() > self.account.shared.external_room.get() {
+            self.raise_pending();
+        }
     }
 
     /// `bytes` new bytes of the small-object space in `lane`, or of the
@@ -1209,6 +1225,7 @@ impl Heap {
         let bytes = refilled - self.refills_charged.replace(refilled);
         if bytes != 0 {
             self.charge_beside(bytes);
+            self.note_growth();
         }
     }
 

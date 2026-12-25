@@ -1,7 +1,7 @@
 //! What a host sets of an interpreter's memory before it is built (#907,
-//! `PRD/GC_PRD.md` §14): the main stack's cap and the collector's policy
-//! (5a.3, #1053), to which 5e adds the heap's limits and 5g a shared
-//! budget. Core re-exports it at its old paths, `patina_core::HeapConfig`
+//! `PRD/GC_PRD.md` §14): the main stack's cap, the heap's limit (5e.7,
+//! #1057) and the collector's policy (5a.3, #1053), to which 5g adds a
+//! shared budget. Core re-exports it at its old paths, `patina_core::HeapConfig`
 //! and `patina_core::heap::config`, which it was promised at (#907).
 //!
 //! A [`HeapConfig`] is taken at construction, by reference, and is not kept:
@@ -10,10 +10,11 @@
 //! and it is built by methods, so a later stage adds a setting without
 //! breaking a host that builds one today.
 //!
-//! Precedence, for the stack's cap: what the configuration says, held to
-//! the machine's memory budget ([`MemoryLimits::stack_cap_for`], #929);
-//! where it says nothing, the default fitted to the machine
-//! ([`MemoryLimits::default_stack_cap`]). The environment is read only by
+//! Precedence, for each limit: what the configuration says, held to the
+//! machine's memory budget ([`MemoryLimits::stack_cap_for`],
+//! [`MemoryLimits::heap_limit_for`], #929); where it says nothing, the
+//! default fitted to the machine ([`MemoryLimits::default_stack_cap`],
+//! [`MemoryLimits::default_heap_limit`]). The environment is read only by
 //! [`HeapConfig::from_env`], which the constructors that take no
 //! configuration use: a host that passes its own configuration gets what it
 //! wrote, held to the memory budget, whatever the process's environment
@@ -26,12 +27,18 @@ use crate::budget::MemoryLimits;
 /// the command line, and wins over it.
 pub const STACK_MAX_VAR: &str = "PATINA_STACK_MAX";
 
+/// The variable [`HeapConfig::from_env`] reads the heap's limit from, in
+/// the same grammar. `--heap-max` is the same setting on the command line,
+/// and wins over it.
+pub const HEAP_MAX_VAR: &str = "PATINA_HEAP_MAX";
+
 /// An interpreter's memory settings (the module comment says how one is
 /// used). `HeapConfig::new()` is the default configuration: every setting
 /// left to its default, and nothing read from the environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeapConfig {
     max_stack: Option<u64>,
+    max_heap: Option<u64>,
     policy: HeapPolicy,
 }
 
@@ -63,8 +70,9 @@ impl HeapConfig {
         Self::default()
     }
 
-    /// The configuration the environment asks for: [`STACK_MAX_VAR`] where
-    /// it is set and not empty, and the defaults otherwise. What the
+    /// The configuration the environment asks for: [`STACK_MAX_VAR`] and
+    /// [`HEAP_MAX_VAR`] where each is set and not empty, and the defaults
+    /// otherwise. What the
     /// constructors that take no configuration use.
     ///
     /// # Panics
@@ -76,18 +84,31 @@ impl HeapConfig {
     pub fn from_env() -> Self {
         match Self::try_from_env() {
             Ok(config) => config,
-            Err(error) => panic!("{STACK_MAX_VAR}: {error}"),
+            Err(error) => panic!(
+                "{}: {error}",
+                error.variable().unwrap_or("a memory setting")
+            ),
         }
     }
 
     /// [`HeapConfig::from_env`], answering a malformed variable as an error
-    /// where that panics.
+    /// where that panics; [`SizeError::variable`] names it.
     pub fn try_from_env() -> Result<Self, SizeError> {
-        let mut config = Self::new();
-        if let Some(text) = std::env::var_os(STACK_MAX_VAR).filter(|text| !text.is_empty()) {
-            config.max_stack(parse_size(&text.to_string_lossy())?);
-        }
-        Ok(config)
+        let read = |variable: &'static str| {
+            let text = std::env::var_os(variable).filter(|text| !text.is_empty());
+            text.map(|text| {
+                parse_size(&text.to_string_lossy()).map_err(|error| SizeError {
+                    variable: Some(variable),
+                    ..error
+                })
+            })
+            .transpose()
+        };
+        Ok(Self {
+            max_stack: read(STACK_MAX_VAR)?,
+            max_heap: read(HEAP_MAX_VAR)?,
+            ..Self::new()
+        })
     }
 
     /// Set the main stack's cap, in bytes: the most the VM's frames and
@@ -118,6 +139,48 @@ impl HeapConfig {
         }
     }
 
+    /// Set the heap's limit, in bytes: the most the heap may hold, its
+    /// objects' memory, their metadata, and what is held outside it for them
+    /// (`(gc-stats)`'s `committed-bytes`, `metadata-bytes` and
+    /// `external-bytes`; the owner's rulings of 2026-12-25, Q2 and Q6 on
+    /// #1057). A heap that cannot stay within it stops the process with a
+    /// message that names the limit, until 5e.9 makes that a condition a
+    /// program can catch.
+    ///
+    /// A value under [`HEAP_LIMIT_FLOOR`](crate::budget::HEAP_LIMIT_FLOOR)
+    /// (16 MiB) is raised to it, and one above the memory budget, physical
+    /// memory or the cgroup's limit, is held to it.
+    /// [`HeapConfig::heap_limit`] answers what that makes of it. The limit
+    /// is not the process's: the VM's stack has a cap of its own
+    /// ([`HeapConfig::max_stack`]), and the tree-walker's pending calls are
+    /// counted by nothing.
+    pub fn max_heap(&mut self, bytes: u64) -> &mut Self {
+        self.max_heap = Some(bytes);
+        self
+    }
+
+    /// The heap's limit under this configuration, in bytes: what
+    /// [`HeapConfig::max_heap`] set, raised to the floor and held to the
+    /// memory budget ([`MemoryLimits::heap_limit_for`]), or the default, 4
+    /// GiB or three quarters of the budget
+    /// ([`MemoryLimits::default_heap_limit`]). The limits are read at this
+    /// call. A heap whose reservation the system would not grant whole, as
+    /// under a small `RLIMIT_AS`, holds what it was granted, and
+    /// `(gc-stats)`'s `heap-limit` says so.
+    pub fn heap_limit(&self) -> u64 {
+        self.heap_limit_in(&MemoryLimits::detect())
+    }
+
+    /// [`HeapConfig::heap_limit`] on a machine of `limits`: a heap's own
+    /// reading, which has them, and the tests'.
+    #[doc(hidden)]
+    pub fn heap_limit_in(&self, limits: &MemoryLimits) -> u64 {
+        match self.max_heap {
+            Some(bytes) => limits.heap_limit_for(bytes),
+            None => limits.default_heap_limit(),
+        }
+    }
+
     /// The collection policy a heap built from this configuration runs
     /// ([`HeapPolicy`]): `{false, false}` until stage 7, since nothing sets
     /// it yet.
@@ -133,6 +196,16 @@ impl HeapConfig {
 pub struct SizeError {
     text: String,
     reason: &'static str,
+    variable: Option<&'static str>,
+}
+
+impl SizeError {
+    /// The environment variable that held the text, where
+    /// [`HeapConfig::try_from_env`] read it: [`STACK_MAX_VAR`] or
+    /// [`HEAP_MAX_VAR`]. The message does not name it.
+    pub fn variable(&self) -> Option<&'static str> {
+        self.variable
+    }
 }
 
 impl std::fmt::Display for SizeError {
@@ -148,8 +221,8 @@ impl std::fmt::Display for SizeError {
 
 impl std::error::Error for SizeError {}
 
-/// A size in bytes from its text, the grammar `--stack-max` and
-/// [`STACK_MAX_VAR`] share: decimal digits, then optionally one of `K`, `M`
+/// A size in bytes from its text, the grammar `--stack-max`, `--heap-max`
+/// and their variables share: decimal digits, then optionally one of `K`, `M`
 /// or `G` in either case, binary (1024, 1024², 1024³), as `java -Xss` and
 /// GHC's `-K` read theirs. Nothing else: no sign, no fraction, no space, no
 /// `B`.
@@ -157,6 +230,7 @@ pub fn parse_size(text: &str) -> Result<u64, SizeError> {
     let error = |reason| SizeError {
         text: text.to_string(),
         reason,
+        variable: None,
     };
     let (digits, shift) = match text.as_bytes().last() {
         Some(b'K' | b'k') => (&text[..text.len() - 1], 10),
@@ -251,6 +325,28 @@ mod tests {
         let copy = config.clone();
         config.max_stack(16 << 20);
         assert_eq!((copy.stack_cap(), config.stack_cap()), (8 << 20, 16 << 20));
+    }
+
+    /// The heap's limit is what was set, held to the floor and to memory,
+    /// or the default, and is no part of the stack's cap.
+    #[test]
+    fn the_heap_s_limit_is_what_was_set_or_the_default() {
+        const GIB: u64 = 1 << 30;
+        let machine = MemoryLimits {
+            physical: Some(8 * GIB),
+            ..MemoryLimits::default()
+        };
+        let mut config = HeapConfig::new();
+        assert_eq!(config.heap_limit_in(&machine), 4 * GIB);
+        config.max_stack(GIB);
+        assert_eq!(config.heap_limit_in(&machine), 4 * GIB);
+        config.max_heap(GIB).max_heap(5 * GIB);
+        assert_eq!(config.heap_limit_in(&machine), 5 * GIB);
+        config.max_heap(9 * GIB);
+        assert_eq!(config.heap_limit_in(&machine), 8 * GIB);
+        config.max_heap(0);
+        assert_eq!(config.heap_limit_in(&machine), 16 << 20);
+        assert_eq!(config.max_stack, Some(GIB));
     }
 
     /// Every configuration's policy is whole-heap and non-moving until a

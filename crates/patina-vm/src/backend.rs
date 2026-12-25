@@ -196,11 +196,14 @@ impl VmBackend {
         Self::with_fs_and_gc_mode(fs, patina_core::GcMode::from_env())
     }
 
-    /// A VM backend under `config` (#907): its stack's cap is the
-    /// configuration's ([`HeapConfig::stack_cap`](patina_core::HeapConfig::stack_cap)),
-    /// whatever `PATINA_STACK_MAX` says. [`Self::new`] and [`Self::with_fs`]
-    /// take [`HeapConfig::from_env`](patina_core::HeapConfig::from_env),
-    /// which reads the variable. The configuration is read here and not
+    /// A VM backend under `config` (#907): its stack's cap and its heap's
+    /// limit are the configuration's
+    /// ([`HeapConfig::stack_cap`](patina_core::HeapConfig::stack_cap),
+    /// [`HeapConfig::heap_limit`](patina_core::HeapConfig::heap_limit)),
+    /// whatever `PATINA_STACK_MAX` and `PATINA_HEAP_MAX` say. [`Self::new`]
+    /// and [`Self::with_fs`] take
+    /// [`HeapConfig::from_env`](patina_core::HeapConfig::from_env),
+    /// which reads the variables. The configuration is read here and not
     /// kept.
     pub fn with_config(config: &patina_core::HeapConfig) -> Self {
         Self::with_fs_and_config(std::sync::Arc::new(patina_core::NativeFs), config)
@@ -251,7 +254,7 @@ impl VmBackend {
         mode: patina_core::GcMode,
         config: &patina_core::HeapConfig,
     ) -> Self {
-        let heap = patina_core::new_shared_heap();
+        let heap = patina_core::new_shared_heap_with(config);
         let global_env = Rc::new(Environment::with_heap(&heap));
         // Name this backend to `cond-expand` and `(features)`, once, on the
         // heap they both read. `crates/patina-tests/tests/backend_feature.rs`

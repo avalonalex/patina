@@ -394,6 +394,9 @@ impl ByteAccount {
                 code_units: Cell::new(0),
                 introduced: Cell::new(false),
                 idle: Cell::new(super::idle::Backoff::START),
+                limit: Cell::new(super::limit::Limit::NONE),
+                blocks_seen: Cell::new(0),
+                external_room: Cell::new(usize::MAX),
                 frame_epoch: Cell::new(1),
                 frames_grown: Cell::new(0),
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -493,6 +496,15 @@ pub(super) struct SharedCounts {
     /// When a wait may next bring an idle collection (5e.6, #1057;
     /// `heap/idle.rs`). Here for the reason `code_units` is.
     pub(super) idle: Cell<super::idle::Backoff>,
+    /// The heap's limit (5e.7, #1057; `heap/limit.rs`). Here for the reason
+    /// `code_units` is, as the next is.
+    pub(super) limit: Cell<super::limit::Limit>,
+    /// The blocks that held memory when a refill last looked whether the
+    /// heap had grown (`Heap::note_growth`).
+    pub(super) blocks_seen: Cell<u32>,
+    /// The external bytes that the limit leaves beside those blocks: past
+    /// it, a charge posts a collection.
+    pub(super) external_room: Cell<usize>,
     /// The frame epoch now (#991), mirrored from `ByteAccount::frame_epoch`
     /// for the growth charge, which has no heap (`Environment::charge_growth`):
     /// written where that is, at the sweep and by `set_frame_epoch_for_test`.
@@ -558,10 +570,12 @@ impl SharedCounts {
     }
 
     /// Hold `bytes` more outside the heap and count them like an
-    /// allocation, raising the pending flag if they cross the byte threshold.
+    /// allocation, raising the pending flag if they cross the byte threshold,
+    /// or the heap's limit.
     fn charge_external(&self, bytes: usize) {
-        self.external.set(self.external.get().saturating_add(bytes));
-        if self.count(bytes) >= self.threshold.get() {
+        let held = self.external.get().saturating_add(bytes);
+        self.external.set(held);
+        if self.count(bytes) >= self.threshold.get() || held > self.external_room.get() {
             self.raise_pending();
         }
     }
