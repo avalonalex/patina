@@ -74,6 +74,14 @@ pub(super) fn before_reading(cx: &Cx<'_>, port: &Port) -> Result<(), EvalError> 
     Ok(())
 }
 
+/// [`before_reading`], for a read of a datum: whitespace is nothing for it.
+pub(super) fn before_reading_datum(cx: &Cx<'_>, port: &Port) -> Result<(), EvalError> {
+    if port.may_wait() && cx.idle_first(|| port.would_wait_for_datum()) {
+        return Err(EvalError::ContinuationEscape);
+    }
+    Ok(())
+}
+
 // =============================================================================
 // Port Predicates
 // =============================================================================

@@ -3,7 +3,7 @@
 //! This module implements the R7RS read procedure for parsing
 //! S-expressions from input ports.
 
-use super::ports::{before_reading, get_input_port};
+use super::ports::{before_reading_datum, get_input_port};
 use patina_core::{Cx, Value};
 use patina_frontend::Parser;
 use patina_runtime::EvalError;
@@ -20,7 +20,7 @@ pub(super) fn read<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'
 
     // Extract port from tagged args or use current-input-port
     let port = get_input_port(cx, args, 0)?;
-    before_reading(cx, &port)?;
+    before_reading_datum(cx, &port)?;
 
     // The reader reads through this primitive's own context (#704, #706).
     let name = port.input_name();

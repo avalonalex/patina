@@ -877,12 +877,16 @@ impl Spaces {
     /// collection's, before the wait that brought it (5e.6, #1057). Every
     /// empty block but `keep` bytes of them gives its memory back, though
     /// that major alone found it empty: no cycle follows that might want it
-    /// soon. Nothing it gives back tells [`Returns`] how the paced decommits
-    /// do.
+    /// soon. Where some went, [`Returns`] judges the last paced decommit no
+    /// more: what is taken again may be either's.
     pub fn sweep_now(&self, keep: usize) {
         let runs = self.pool.cycle_blocks().div_ceil(RUN_BLOCKS);
         self.undecommitted.set(runs);
+        let before = self.decommitted.get();
         while self.sweep_some(SLICE, keep, 1) {}
+        if self.decommitted.get() != before {
+            self.returns.with(|returns| returns.since = None);
+        }
     }
 
     /// [`Self::sweep_slice`], of `left` block entries' worth, whose decommit
@@ -3385,6 +3389,27 @@ mod tests {
         spaces.end_major();
         spaces.sweep_now(0);
         assert_eq!(spaces.pool().committed_blocks(), 0);
+    }
+
+    /// What a program takes again of an idle collection's return is no sign
+    /// that the paced one before it went too soon (5e.6, #1057): the next
+    /// paced one waits for no more majors.
+    #[test]
+    fn an_idle_return_is_not_held_against_the_paced_one_before() {
+        const ALL: u32 = RUN_BLOCKS + 9;
+        let (mut spaces, l) = filled(Box::new(VecBacked), ALL);
+        let paced = |spaces: &mut Spaces, keep| {
+            spaces.retire(&BumpBuffer::default(), &l);
+            (1..).find(|_| major_keeping(spaces, keep, |_| ()) > 0)
+        };
+        assert_eq!(paced(&mut spaces, 5), Some(2));
+        spaces.begin_major(&[]);
+        spaces.end_major();
+        spaces.sweep_now(0);
+        assert_eq!(spaces.pool().committed_blocks(), 0);
+        // What the paced return left would have held these.
+        fill_blocks(&spaces, &l, 5);
+        assert_eq!(paced(&mut spaces, 0), Some(2));
     }
 
     /// A program that wants its peak again before the second major gives

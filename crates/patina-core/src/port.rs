@@ -811,6 +811,24 @@ impl Port {
             && stdin_is_empty()
     }
 
+    /// [`Port::would_wait`] of a read of a datum, which passes over the
+    /// whitespace before it, as the end of the last datum's line: what has
+    /// been read ahead of that goes first. It takes nothing from the system,
+    /// which might be the end of a terminal's input, told only once.
+    pub fn would_wait_for_datum(&self) -> bool {
+        if self.may_wait() && matches!(*self.data.borrow(), PortData::Stdio(StdioKind::Stdin)) {
+            self.with_stdin_reader(|reader| {
+                while !reader.carried().is_empty() || reader.inner.buffered != 0 {
+                    match reader.fill_buf() {
+                        Ok([b' ' | b'\t' | b'\n' | b'\r', ..]) => reader.consume(1),
+                        _ => break,
+                    }
+                }
+            });
+        }
+        self.would_wait()
+    }
+
     /// The consumed position, unaffected by lookahead or peeking.
     pub fn input_position(&self) -> InputPosition {
         *self.input.position.borrow()

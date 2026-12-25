@@ -1190,7 +1190,8 @@ committed for good (#616).
   before the wait it came for, no part of it left to a poll, and a block goes
   though that major alone found it empty, and so do the large-object space's
   free pages (`Spaces::sweep_now`). What stays is the same. It counts neither
-  as a return that went too soon nor as one that stood.
+  as a return that went too soon nor as one that stood, and the paced return
+  before it is judged no more, since what is taken again may be either's.
 - **What it shows.** `committed-bytes` falls, `metadata-bytes` with it for a
   whole run, and `bytes-decommitted` counts every block given back. A list of
   2,000,000 vectors, dropped, left 92 MiB committed for good, and leaves
@@ -2375,8 +2376,10 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     and a read of standard input that has nothing to read, which asks for it
     and is called again (§7). A read has something when bytes were read ahead
     for the program, when Rust's own buffer holds some, or when `poll` says
-    that bytes or the end have come (`Port::would_wait`). A pipe or a
-    terminal opened by name is no wait: the file system answers a reader, and
+    that bytes or the end have come (`Port::would_wait`). For `read`,
+    whitespace that was read ahead is nothing, or the newline after each
+    datum would hide every wait but the first
+    (`Port::would_wait_for_datum`). A pipe or a terminal opened by name is no wait: the file system answers a reader, and
     no descriptor to ask.
   - **How often** (`Backoff`). One paced major, one that the program's
     allocation brought, comes between an idle collection and the next. One

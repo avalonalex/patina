@@ -241,6 +241,32 @@ fn a_read_of_what_has_arrived_collects_nothing() {
     }
 }
 
+/// A loop that reads a datum from each line waits at every line: the
+/// newline that the last one left is nothing for `read`, though it is for
+/// `read-char`, and a datum on the same line is there.
+#[test]
+fn each_datum_of_a_line_of_its_own_is_waited_for() {
+    let program = "(import (scheme base) (scheme read) (scheme write))
+        (let loop ((all '()))
+          (let ((datum (read)))
+            (if (eof-object? datum)
+                (write all)
+                (loop (cons (if (eq? datum 'char) (read-char) datum) all)))))";
+    let lines = ["(a 1)\n", "\"b\" c \t\r\n", "char\n", "d\n"];
+    for backend in BOTH_BACKENDS {
+        let (dir, mut child) = run(backend, program, &[EVERY_WAIT]);
+        let log = dir.path().join("gc.csv");
+        for (n, line) in lines.iter().enumerate() {
+            assert!(idle_reaches(&log, n + 1), "{backend:?}: before {line:?}");
+            let pipe = child.stdin.as_mut().unwrap();
+            pipe.write_all(line.as_bytes()).unwrap();
+        }
+        assert!(idle_reaches(&log, 5), "{backend:?}: before the end");
+        assert_eq!(finish(child), "(d #\\newline c \"b\" (a 1))", "{backend:?}");
+        assert_eq!(collections(&log), (5, 0), "{backend:?}");
+    }
+}
+
 /// A program that comes on standard input itself is read a line at a time,
 /// and a read of the rest of its line does not wait. The program's reader is
 /// no wait either, though the next line is long in coming.
