@@ -361,12 +361,10 @@ same set as `Listof`:
 It is accepted, both ways. The checker asks: is `(Listof Integer)` inside `(Chain Integer)`? The empty list is. And a
 pair is, if its car is an `Integer` and its cdr, a `(Listof Integer)`, is in `(Chain Integer)`. But that is the
 question we came from. A naive checker would go round for ever. This one remembers which questions it is working on,
-and when one of them comes back it says yes:
+and when one of them comes back it says yes. This is the line that does it:
 
 ```scheme inside.scm
-(define (once a b o s ask)
-  (define (same-types? q) (and (equal? a (first q)) (equal? b (second q))))
-  (cond ((member (list a b o) asked) s)
+  (cond ((assoc (list a b o) asked) s)
 ```
 
 The question is whether `a` is inside `b`. `asked` has the questions that are open, and `s` stands for yes. (`o` is
@@ -733,7 +731,6 @@ document is about them:
 The second way is easy, and that is its danger. An `assert` says where the program stops, and not that it will not
 stop. If you put one wherever the checker complains, the complaints are gone and the mistakes are still there. They
 only come up later. So first ask whether the checker is right.
-
 
 Most typed languages also have a fourth way, a word that means "believe me". Here it is `(trust e T)`. It is checked
 by nobody, and the summary of `check-file` counts how often it is used. In C it is a pointer cast, in TypeScript
@@ -1193,7 +1190,7 @@ always returns 1. Can the checker find that out?
 ```text
 same: in (k (lambda (y) x))
    x is A and has to be A
-   two types have this name here: it stands for another one at each call, or in each round of a loop
+   two types have this name: there are two definitions, or one that means another type at each call, or in each round of a loop
 ```
 
 It does not have to understand what the program does. `x` is in the `A` of the call that has brought it. What is
@@ -2062,12 +2059,14 @@ in column `x` and row `y` is at `w y + x`:
 e
 at2: in (vector-ref cells (+ (* w x) y))
    I cannot see that (< (+ y (* w x)) (vector-length cells))
-   I do see that (< y h) and (<= 0 y) and (< x w) and (<= 0 x) and (= (* w h) (vector-length cells))
+   it is not so if (= y 0) and (= w 2) and (= x 1) and (= (vector-length cells) 2)
 ```
 
 Why is w y + x less than w h? Two of the facts are w ≥ 0 and h − y − 1 ≥ 0. Their product is w h − w y − w ≥ 0. In
-words: if there is one more row, then there is room for `w` more elements. The rest is adding up. (The second program
-has mixed up rows and columns.)
+words: if there is one more row, then there is room for `w` more elements. The rest is adding up.
+
+The second program has mixed up rows and columns. The example that the checker gives is a table with one row and two
+elements. Somebody asks for the element in column 1, and the program looks for it at place 2, behind the end.
 
 Which facts should be multiplied? The library first tries without. If it finds no contradiction, it looks for the
 products that occur, takes for each of them all facts about the one factor and all facts about the other, multiplies
@@ -2205,7 +2204,7 @@ true. Sometimes the right one is not on the list. Here two vectors, each in orde
 ```text
 merge: in (vector-ref a i)
    I cannot see that (< i (vector-length a))
-   it is not so if (= i 0) and (= (vector-length a) 0)
+   it is not so if (= i 1) and (= (vector-length a) 1)
 ```
 
 Is `(vector-ref a i)` right? If `b` is used up and there is still room in `r`, then something must be left of `a`.
@@ -2266,14 +2265,14 @@ So whoever has read the type line knows what `root` does, and need not read on.
 
 Now compare the promise with the text. The promise has two halves. The first, *r is not too large*, is the invariant.
 The second, *the next one would be*, is the test that ends the loop. That is no accident, it is a method: **cut the
-promise in two, keep one half true in every round, and go on until the other half is true.** Edsger Dijkstra taught
-people to write loops in this way, starting from what they are for.
+promise in two, keep one half true in every round, and go on until the other half is true.** It is one of several ways
+that lead from what a loop is for to its invariant. A textbook of 1981, by David Gries, has [a chapter about
+them](https://link.springer.com/chapter/10.1007/978-1-4612-5983-1_17).
 
 This loop takes as many rounds as `r` is large. There is a way that needs only a few steps, and it is the fourth
 exercise. Its type line is the same. So one can be put in the place of the other, and no caller has to think about it.
 
 ### A program from 1998
-
 
 Olin Shivers wrote a library of sorting procedures that many Scheme systems use, Patina among them. In its heap sort
 the indices of the two children are computed from that of their parent. They are `(+ 1 k*2-start)` and
@@ -3023,11 +3022,12 @@ The first takes a minute to write, the second an hour, and the third perhaps an 
 ### How others do it
 
 Dafny, F* and Liquid Haskell have lemmas of the second kind: procedures that are proved by their own text and are
-called where the solver needs a hint. There they are not run. For that the checker also has to see that they come to
-an end, and it refuses one like `anything`. In Lean everything is one language, and the machine for sums is a tactic
-called `omega`, which writes a proof that the kernel then reads. There a program can carry its proofs with it: `xs[i]`
-is accepted if a proof that `i` is in range can be found or is given. Here the two halves are separate, and that has a
-reason. The typed half can deal with Scheme as it is, and the proving half has a kernel that is small enough to read.
+called where the solver needs a hint. Their checkers also want to see that a lemma comes to an end, and refuse one
+like `anything`. So it need not be run, and in Dafny and F* it is not. In Lean everything is one language, and the
+machine for sums is a tactic called `omega`, which writes a proof that the kernel then reads. There a program can
+carry its proofs with it: `xs[i]` is accepted if a proof that `i` is in range can be found or is given. Here the two
+halves are separate, and that has a reason. The typed half can deal with Scheme as it is, and the proving half has a
+kernel that is small enough to read.
 
 **Try it.**
 
@@ -3110,6 +3110,19 @@ argument 1*. It was not `tabulate` that made the mistake, but the procedure that
 that takes procedures that take procedures the roles change with each level, just as in [chapter 5](#5-procedures) the
 direction of *fits* did.
 
+And a condition? It is a test, and so the guard runs it. It has the other arguments at hand, also the numbers in types
+such as the `(Matrix w h)` of [chapter 9](#9-sizes):
+
+```scheme
+(typed (export element)
+  (: element (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any))
+  (define (element v i) (vector-ref v i)))
+(element (vector 'a 'b) 2)
+```
+```text
+error: typed: argument 2 of element has to be (i : Integer where (<= 0 i) (< i (vector-length v))), and it is 2
+```
+
 ### The other way round
 
 Typed code also calls code without types. There `believe` says what is to be expected, and the word is meant as it is
@@ -3173,7 +3186,8 @@ has to name:
 ```text
 4
 in (use size)
-   no typed form has defined size - say with believe what type it has
+      I see no typed form that has defined size - say with believe what type it has
+
 ```
 
 `(use size)` does not look for the name. It takes the *value* that the name has at this place, and looks for the typed
@@ -3185,7 +3199,8 @@ it.)
 
 Can a later form define `how-long` again? The code that was checked with the old one would call the new one. So it is
 looked at before the form runs, and it is refused, unless the new one is a procedure of the same type, or of a smaller
-one.
+one. That goes for the names of standard Scheme, too. Once checked code has used `car`, no later typed form may define
+a `car`, not even in a program that has left the old one out of its imports.
 
 The names of standard Scheme are a question of their own. Is `string-upcase` in this program the one of the standard?
 The program may have defined another one, or it may have forgotten the import. A checker that sees nothing but the
@@ -3258,14 +3273,17 @@ type `A` finds nothing wrong with either. And the third is a choice between proc
 `(U (-> Integer Integer) (-> String Integer))`. A procedure that comes in does not say which of them it is.
 
 And there are things that a guard does not notice. A vector of numbers is looked at when it crosses, and only then. If
-the outside keeps it and later writes a string into it, nobody sees that. A guard goes by the type that stands in the
-type line. If a procedure returns `Any`, the guard sees whether that is a procedure, and then lets nobody call it. But
-it does not look for procedures that lie in a list or a vector, and what is thrown with `raise` goes past it. It calls
-a procedure from outside with as many arguments as the type says, and whether that one takes so many, it cannot ask.
-Then an error can come out of checked code, although the outside is to blame. These are gaps in the promise of the
-[next chapter](#17-how-a-checker-goes-wrong). And if a type contains itself, like the trees of [chapter
-2](#2-a-type-is-a-set-of-values), its guard walks through the whole value. If that one has a ring in it, the guard
-never comes back.
+the outside keeps it and later writes a string into it, nobody sees that. The outside can even have it written by
+typed code: it gives the vector to one exported procedure that wants numbers, and then to another one that fills
+vectors of anything.
+
+A guard goes by the type that stands in the type line. If a procedure returns `Any`, the guard sees whether that is a
+procedure, and then lets nobody call it. But it does not look for procedures that lie in a list or a vector, and what
+is thrown with `raise` goes past it. It calls a procedure from outside with as many arguments as the type says, and
+whether that one takes so many, it cannot ask. Then an error can come out of checked code, although the outside is to
+blame. These are gaps in the promise of the [next chapter](#17-how-a-checker-goes-wrong). And if a type contains
+itself, like the trees of [chapter 2](#2-a-type-is-a-set-of-values), its guard walks through the whole value. If that
+one has a ring in it, the guard never comes back.
 
 ### How others do it
 
@@ -3402,7 +3420,6 @@ disease from the other side: **a thing is taken for a name.** After `(define a b
 the checker took them for one. But `a` was assigned later, and `b` was not. And a macro can look for a certain word,
 as `cond` looks for `else`. The checker took every variable with the same value for that word.
 
-
 **A word means more in the checker than in the program.** From a no of `eq?` it followed that two whole numbers are
 different. But `eq?` asks whether something is the same *object*, and a large number can be there twice: if `n` is
 large, `(eq? (* n n) (* n n))` is `#f`. In a type, `(< (* 2 x) 5)` was taken to mean that `(* 2 x)` is at most 4. That
@@ -3414,7 +3431,8 @@ and then the answer is yes ([chapter 2](#2-a-type-is-a-set-of-values)). But it w
 about *the first element* of a list, about which a test had said something, came back as a question about *the next
 one*, about which nothing was known. And a type could speak of itself in its own condition. Is 1 in
 `(define-type T (x : Integer where (not (: x T))))`? It is, exactly if it is not. With such a type everything can be
-shown.
+shown. Later there was the opposite. For a list whose length stands in its type, a question about `n` elements led to
+one about `n - 1`, and that to one about `n - 2`. No question ever came back, and the checker did not either.
 
 **Something is known too early.** Every procedure of a program was taken as there from the start. But if
 `(define n (size))` stands above the definition of `size`, there is nothing to call yet. It was the same with records
@@ -3439,9 +3457,9 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-`gallery.txt` has fifty-two of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
-its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These are
-some, and you know most of the reasons:
+`gallery.txt` has fifty-eight of them. Each entry weakens the checker in one place, in a way that looks reasonable.
+Then its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These
+are some, and you know most of the reasons:
 
 | entry | the weakened checker believes that ... | then this is accepted, and fails |
 |---|---|---|
@@ -3466,7 +3484,7 @@ strings, lists, vectors and records. In a world of this size one can look at eve
 first must be in the second. Does a fact follow from two others? Then it must be true wherever they are. What does a
 test in a type mean? The same as when Scheme runs it, for all these values. The arithmetic gets hundreds of random
 systems of facts, and where it says that they cannot all be true, no small numbers may be found for which they are.
-And 253 standard procedures are really called with what their types allow, three thousand times, directly and through
+And 255 standard procedures are really called with what their types allow, three thousand times, directly and through
 `apply`, and have to give what their types promise. (The others stop the program, wait, touch files, or take
 procedures.)
 
@@ -3479,6 +3497,14 @@ the argument is an `Error`, and a no means nothing. That is `(-> Any Boolean : E
 everything is accepted. It is the mistake with `short?` from the beginning of this chapter, made by the one who had
 put it there as a warning. The program that was written by hand to test the new line had nothing to say. The small
 world said it 68 times.
+
+And is the small world itself a good test? Somebody else put five mistakes into the table of types, to find that out,
+and it noticed one of them. It had chosen its arguments with a die, eight times for each procedure, and the die had
+never come to the place where the line was wrong: an index that is as large as the list, a string that is no number, a
+negative number to divide, or one of the numbers from 55296 to 57343, which belong to no character. So now each line
+of the table is also asked with all the values at such edges, each one together with all others. These are nineteen
+thousand calls, and all five mistakes are found. **Tests are programs too. If you want to know what yours are worth,
+put mistakes in.**
 
 Such a test cannot show that a rule is right, since the world is larger than 57 values. But most wrong rules are wrong
 in a small world already.
@@ -3504,7 +3530,15 @@ Whoever has written a checker wants it to be right. That is a bad state of mind 
 others got the checker and this course, with one task: find a program that is accepted, and then does what the checker
 had excluded. (They were language models, which can write programs and run them.) In half a day they tried half a
 million programs, most of them made by generators, and a few thousand written by hand. Their lists had about 150
-entries, many of them the same mistake seen from different sides. Much of the list above is theirs, and ROUND2
+entries, many of them the same mistake seen from different sides. Much of the list above is theirs.
+
+When all of that was repaired, three others came, who knew nothing of the first ones, and had an hour each. They tried
+81,000 programs. 22,000 of these were accepted, and they found fifteen new holes. Half of them had to do with a name
+that means something else later: a macro defines it again, or an import gives it to a second thing. The others were of
+a kind of their own each, such as a guess about a type variable at which nobody had looked again in the end. The one
+who had asked only about numbers, conditions and loops found none. Fourteen of the fifteen are closed, and the last
+one stands in the table below. So the second round found less than the first, and it did find something. Nobody should
+expect that a third one would find nothing.
 
 What they did can be learned.
 
@@ -3574,16 +3608,18 @@ most of them, which is accepted and fails:
 | what | an example |
 |---|---|
 | Untyped code changes something that typed code relies on | below. Or it calls a typed procedure too early, before a definition that this one needs has run |
+| Untyped code gives one vector to typed code twice, as two things | one exported procedure adds up a vector of integers, and another one, with the type `(-> (Vectorof Any) Void)`, fills any vector with `'()`. Typed code cannot give the same vector to both ([chapter 7](#7-things-that-change)). The outside can, and no guard finds anything wrong |
 | A procedure gets out where no guard looks | it is thrown with `raise`, or lies in a list that goes out as `Any`. Then the outside can call it with anything. And with how many arguments a procedure from outside may be called, no guard can see |
 | `trust` and `believe` are believed | chapter 16; they are counted in the summary. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true |
 | A program changes a constant, such as a string that stands in it, or one that `symbol->string` has returned | standard Scheme does not allow it, and not every system notices |
-| `use` looks once | if *untyped* code gives the name another value later, with `set!` or by defining it again, the type stays. (A typed form that does this is refused.) |
+| Untyped code gives a name another value | with `set!`, or by defining it again. What came through `use` keeps its type, and what was checked in a plain `(typed ...)` calls the new one. (A typed form that does this is refused, and what stands in a `(typed (export ...) ...)` cannot be reached from outside) |
+| A library that nobody has checked exports a name of standard Scheme, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one of the standard, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
 | A continuation goes back into the right side of a definition | the variable gets another value then, and the procedures that were made before see it. Standard Scheme forbids this inside of a body |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two |
 | The maker of a record leaves out a field | `(define-record-type p (make-p x) p? (x p-x) (y p-y))`: what is in `y` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read |
-| The system itself has a mistake | `(sqrt +nan.0)` [stops with an error in Patina](https://github.com/avalonalex/patina/issues/1289), and `+nan.0` is a number |
+| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` is a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289). Elsewhere both are `+nan.0`, and that is a `Real` |
 
 The first one looks like this:
 
@@ -3712,7 +3748,7 @@ In Scheme a pair can be changed. So a checker can treat lists as Racket does, as
 forget what a test on a part of a list has shown as soon as another procedure is called, because that one may have
 changed the list. [Flow does this](https://flow.org/en/docs/lang/refinements/) for the fields of JavaScript's objects.
 Then `(if (null? (cdr l)) (car l) (loop (cdr l)))` would do, and most longer procedures would not. Few programs change
-pairs: `set-car!` or `set-cdr!` stands in 25 of the 311 library files that come with Patina. So the choice was easy.
+pairs: `set-car!` or `set-cdr!` stands in 26 of the 313 library files that come with Patina. So the choice was easy.
 Vectors, strings and records are for what changes ([chapter 7](#7-things-that-change)).
 
 ### Types are gone when the program runs
@@ -3786,7 +3822,7 @@ to do when the checker complains.
 | `(define-type name type)` | a name for a type. With `(define-type (name A (n : Integer)) type)` it takes types and numbers |
 | `(ann e type)` | the value of `e`. *The checker* has to see that it is in this type, and from here on it has this type and no smaller one |
 | `(trust e type)` | the value of `e`. *You* say that it is in this type. It is counted in the summary |
-| `(assert test)` | *the program* looks, when it runs, and stops with an error if it is not so. After it the checker knows the test |
+| `(assert test)` | *the program* looks, when it runs, and stops with an error if it is not so. After it the checker knows the test. It costs what the test costs, each time |
 | `(believe name type)` | the type of something that is defined elsewhere, in code that nobody has checked. It is counted too. With `by rule` at its end, the type is computed for each call ([chapter 13](#13-types-that-are-computed)) |
 | `(define-lemma name type by theorem)` | [chapter 15](#15-a-proof-where-the-machine-gives-up). It needs `(patina typed proof)` as well |
 
@@ -3862,16 +3898,21 @@ That `high` is not below `low` was demanded when the record was made. So it is k
 They can be about names that are never assigned, constants, `car` and `cdr`, fields of records that cannot be changed,
 `length`, `vector-length`, `string-length` and `bytevector-length`. `+`, `-` and `*` are for whole numbers only, and
 `*` may stand between two unknowns, as in `(* w h)`. As in a program, a test may need the ones before it:
-`(x : Any where (pair? x) (number? (car x)))`.
+`(x : Any where (pair? x) (number? (car x)))`. The names in a type are those of the standard, also where a program
+imports them under other names.
 
 ### Two ways in
 
 **A form in a program.** `(typed form ...)` checks when it is evaluated, at the prompt too, form by form. It sees only
 the forms that stand in it, and knows the names of standard Scheme, if they mean what they should mean at this place.
-What other typed forms have defined it takes with `use`, and everything else needs `believe`. Macros can be defined in
-it, and they can also make type lines and types. But it cannot see the macros of other forms or libraries. At the
-prompt a name can be defined again, with one exception: if checked code relies on it, the new thing has to be a
-procedure of the same type or a smaller one.
+What other typed forms have defined it takes with `use`, and everything else needs `believe`. That goes for a typed
+form inside of another one as well. Macros can be defined in it, and they can also make type lines and types. But it
+cannot see the macros of other forms or libraries. If there are definitions in it, it has to stand where definitions
+may stand, and not in the middle of an expression.
+
+When a form is refused, nothing in it runs. Only its macros are there afterwards, because Scheme defines macros before
+anything runs. At the prompt a name can be defined again, with one exception: if checked code relies on it, the new
+thing has to be a procedure of the same type or a smaller one.
 
 **A checker for files.** `(check-file "area.sld")` reads a file and does not run it. It sees the imports, follows them
 to files that have been checked before, finds macros and types there, and it can say the line and the column of a
@@ -3912,7 +3953,6 @@ before there was a checker. This is what the checker says about it:
 ../../../examples/sudoku.scm: refused, 1 complaint
 ```
 
-
 So one begins there. What do the four fields hold? A board has 81 digits, and three tables say for each of the nine
 rows, columns and boxes which of the ten digits it has already. That is worth four names, and three more procedures
 get a line:
@@ -3941,7 +3981,7 @@ tests/files/sudoku.scm: accepted; 3 procedures with type lines; 18 read where th
 ```
 
 No index in this program can be out of range now, for any puzzle. And if somebody makes a mistake? Ten were put into
-it, one at a time (they are in `mutants.txt`). Nine are refused, each with one complaint at the right place. Here are
+it, one at a time (they are in `mutants.txt`). Nine are refused, each with a complaint at the right place. Here are
 four of them:
 
 | what the program says | in place of | and what the checker says |
@@ -4001,7 +4041,6 @@ the expression, then what is wrong with it, and sometimes a hint. These are the 
 | `this may be used before its definition` | when this runs, a definition further down has not run yet. The same is said of macros | put the definition first. That is needed as well before a `lambda` whose type is known, and before a `delay`: they are read where they stand |
 | `this has a type line and no definition` | often a name with a typing error | correct it. For something that is defined elsewhere it is `believe` |
 | `this was checked before, and other code relies on what it was` | an earlier form uses this name, and now it is to be something of another type | the old type, or another name |
-
 | `... cannot pass the border` | nothing can look at values of this type from outside | [chapter 16](#16-typed-code-meets-other-code). Let another type stand in the type line of what is exported |
 
 ## 20. How it is built, and how it is tested
@@ -4013,24 +4052,24 @@ read, with their lines of code, without comments:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `types.scm` | 415 | types as sets: what is in both, in one or the other, in the first and not in the second | 2, 3 |
-| `arithmetic.scm` | 229 | sums, and whether some of them can all be true | 10 |
-| `facts.scm` | 395 | what is known at a place, and whether something follows from it | 4, 10 |
-| `inside.scm` | 273 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
-| `check.scm` | 678 | an expression, and what comes out of it; calls; complaints | 3, 5 |
-| `forms.scm` | 362 | `if`, `cond`, `let`, `lambda` and the other forms | 4 |
-| `bodies.scm` | 705 | definitions, type lines, records | 5 |
-| `texts.scm` | 401 | procedures without a type line, and loops | 5, 8, 11 |
-| `rules.scm` | 324 | procedures for which a type says too little: `list`, `append`, `+`, `apply`, `map` | 9 |
-| `steady.scm` | 155 | which procedures of a program may stand in types | 12 |
+| `types.scm` | 417 | types as sets: what is in both, in one or the other, in the first and not in the second | 2, 3 |
+| `arithmetic.scm` | 242 | sums, and whether some of them can all be true | 10 |
+| `facts.scm` | 424 | what is known at a place, and whether something follows from it | 4, 10 |
+| `inside.scm` | 282 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
+| `check.scm` | 754 | an expression, and what comes out of it; calls; complaints | 3, 5 |
+| `forms.scm` | 377 | `if`, `cond`, `let`, `lambda` and the other forms | 4 |
+| `bodies.scm` | 716 | definitions, type lines, records | 5 |
+| `texts.scm` | 418 | procedures without a type line, and loops | 5, 8, 11 |
+| `rules.scm` | 333 | procedures for which a type says too little: `list`, `append`, `+`, `apply`, `map` | 9 |
+| `steady.scm` | 156 | which procedures of a program may stand in types | 12 |
 | `macros.scm` | 174 | `syntax-rules` | |
-| `notation.scm` | 412 | types as people write them, and back | 19 |
-| `basics.scm` | 428 | the types of the standard procedures | 9 |
+| `notation.scm` | 415 | types as people write them, and back | 19 |
+| `basics.scm` | 434 | the types of the standard procedures | 9 |
 | `shapes.scm`, `lists.scm` | 181 | how each form is written; small things | |
-| `front.scm` | 225 | `check-forms`, and how complaints are printed | 19 |
-| `words.scm`, `standard.scm`, `islands.scm` | 308 | `:` and the other words, what the names of standard Scheme mean at a place, `typed` and `use` | 16 |
-| `reader.scm`, `file.scm` | 384 | files, places in files, imports | 19 |
-| `guards.scm` | 280 | the border | 16 |
+| `front.scm` | 226 | `check-forms`, and how complaints are printed | 19 |
+| `words.scm`, `standard.scm`, `islands.scm` | 337 | `:` and the other words, what the names of standard Scheme mean at a place, `typed` and `use` | 16 |
+| `reader.scm`, `file.scm` | 395 | files, places in files, imports | 19 |
+| `guards.scm` | 285 | the border | 16 |
 | `proof.sld` | 72 | lemmas | 15 |
 
 Most of this is not deep, and it adds up: Scheme has some forty forms and 294 standard procedures, and each needs its
@@ -4053,18 +4092,19 @@ few lines. A checker for a language with fewer forms would be much smaller. The 
 
 | what | how many | |
 |---|---|---|
-| programs that must be accepted, and run | 423 | `(good name form ... value)`: the last expression gives this value |
-| programs that must be refused, and fail when they run | 306 | `(bad name form ...)` |
-| the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 127 | `(refused name form ...)` |
-| programs that are refused although they run | 85 | `(strict name form ...)`: what one would like to have, and what is wrong without failing |
-| complaints, and which words have to be in them | 130 | `(says "words" form ...)` |
+| programs that must be accepted, and run | 452 | `(good name form ... value)`: the last expression gives this value |
+| programs that must be refused, and fail when they run | 328 | `(bad name form ...)` |
+| the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 131 | `(refused name form ...)` |
+| programs that are refused although they run | 90 | `(strict name form ...)`: what one would like to have, and what is wrong without failing |
+| complaints, and which words have to be in them | 144 | `(says "words" form ...)` |
+| programs with one mistake, about which there must be one complaint | 8 | `(only "words" form ...)` |
 | known holes | 10 | [chapter 17](#the-promise-exactly) |
 | ordinary programs that somebody else wrote for another checker | 68 | 63 are accepted with nothing changed but the notation of their types, four more with a line of help |
 | the examples of the report on Scheme | 288 | 271 are accepted; the others are printed, each with the reason |
-| what the checker believes, held against a world of 57 values | 95 types, 75 facts, 300 systems of sums, 3,090 calls | [chapter 17](#every-rule-asked-about-everything) |
-| real libraries, as they are | 4 | a heap sort, a vector editor, a bit vector, the list library of R6RS |
-| wrong versions of three of these | 40 | 35 are refused; the other five do nothing that their types forbid |
-| weakened checkers | 52 | [chapter 17](#a-program-for-every-rule) |
+| what the checker believes, held against a world of 57 values | 95 types, 75 facts, 300 systems of facts about numbers, 22,000 calls | [chapter 17](#every-rule-asked-about-everything) |
+| real programs, to which type lines were added | 5 | a heap sort, a vector editor, a bit vector, the list library of R6RS, and [a sudoku solver](#a-whole-program) |
+| wrong versions of four of these | 50 | 44 are refused; the other six do nothing that their types forbid |
+| weakened checkers | 58 | [chapter 17](#a-program-for-every-rule) |
 | programs changed at random | thousands | [chapter 17](#programs-that-nobody-wrote) |
 | the answers to the exercises | all | `tests/exercises.scm` |
 | the examples of this document | all | each is run, and has to print what stands here |
@@ -4131,12 +4171,12 @@ twelve the checker needs one second. What does it do for twenty?
 (check-forms (doubled 20))
 ```
 ```text Patina
-in (+ x 1)
+in (f1 (f1 x))
    this takes too long; type lines for the procedures and loops that are used here will help
-   this is what it does for (f0 x)
-   this is what it does for (f1 x)
    this is what it does for (f2 x)
    this is what it does for (f3 (f3 x))
+   this is what it does for (f4 (f4 x))
+   this is what it does for (f5 x)
    ...
    this is what it does for (f20 0)
 #f
@@ -4153,7 +4193,9 @@ could go on for ever:
 | uses of macros in one definition | 1,000 | it says after how many it stopped |
 | types that lie in one another, when two are compared | 60 | that the one has to be the other |
 | cases within cases, when it looks for a reason | 3 | `I cannot see that` |
-| sums in one question | 600 | the same |
+| facts about numbers in one question | 600 | the same |
+| the same question, with other numbers each time | 3 | that the one has to be the other |
+| files that include one another | 40 | `these files include each other` |
 
 If one is reached, the program is refused, never accepted. With a type line each procedure is read once, and the
 twenty take no time at all:
