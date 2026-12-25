@@ -153,7 +153,7 @@
   (let ((env (with-slow '(def n () Nat x))))
     (set-step-limit! 20)
     (let ((first (same-in? env)))
-      (set-step-limit! 5000000)
+      (set-step-limit! 30000)
       (list first (same-in? env)))))
 
 ;; ---------------------------------------------------------------------------

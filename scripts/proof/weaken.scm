@@ -244,9 +244,12 @@
     (records-of-fields-ignored ("(def-eq? env (proj-struct f) (proj-struct g))" "#t"))
     (mention-in-a-record-overlooked ("((proj) (walk (proj-struct t)))   ; not of this type" "((proj) #f)   ; not of this type"))
     (two-written-records-are-equal ("((and (made? x) (made? y)) #f)" "((and (made? x) (made? y)) #t)"))
+    ;; The constructor and its parameters say the type as well, if as-record makes one only for a record.
     (record-of-another-type
      ("(and (types-eq?) (same-spine? env (as-record env x) (as-record env y)))"
-      "(same-spine? env (as-record env x) (as-record env y))"))
+      "(same-spine? env (as-record env x) (as-record env y))")
+     ("(if (can? 'eta info) (constructed env type t (field-count env info)) t)"
+      "(constructed env type t (field-count env info))"))
     (one-element-of-another-type ("(and (one-element? env type) (types-eq?))" "(one-element? env type)"))
     (function-of-another-type ("(and (types-eq?) (def-eq-again env x1 y1))" "(def-eq-again env x1 y1)"))
     (axiom-in-a-record-overlooked ("((proj) (visit (proj-of t)) (walk (proj-struct t)))" "((proj) #t)"))

@@ -21,7 +21,7 @@ first: each chapter explains one part of Lean and then shows the same part in Sc
 | What does the kernel do? | It checks types, and for that it has to run programs that contain unknown values | [3](#3-terms)–[8](#8-quotients-and-axioms) |
 | What does everything else do? | It fills in what you left out, runs tactics, turns recursion into something the kernel knows, and makes machine code | [10](#10-filling-in-what-you-left-out)–[14](#14-a-program-that-is-proved-right) |
 | Can Scheme do that? | Yes. A kernel of 1,050 lines, 2,900 more for everything around it, and a ladder of 48 theorems from "p implies p" to "p or not p" by way of `reverse` and Cantor | [16](#16-the-ladder) |
-| How sure are we? | Lean's own kernel was given the same declarations. It gives the same verdicts, but for a few that are marked, makes the same recursors, and accepts the whole ladder as this library wrote it. Our kernel refuses 19 complete proofs of `False`, and each of them gets through on a copy that lacks the guard against it. A second kernel, which computes in another way, and a checker in Python agree with it. The tests find all 125 mistakes that we planted in the kernel, and of the @@ALL@@ that a script made by itself they miss only harmless ones | [20](#20-how-it-is-tested) |
+| How sure are we? | Lean's own kernel was given the same declarations. It gives the same verdicts, but for a few that are marked, makes the same recursors, and accepts the whole ladder as this library wrote it. Our kernel refuses 19 complete proofs of `False`, and each of them gets through on a copy that lacks the guard against it. A second kernel, which computes in another way, and a checker in Python agree with it. The tests find all 125 mistakes that we planted in the kernel, and of the 5,329 that a script made by itself they miss only harmless ones | [20](#20-how-it-is-tested) |
 | Can it check what Lean has proved? | Yes. Lean writes `Nat.add_comm`, `Nat.gcd_comm` or `Classical.em` to a file, with everything they rest on, and our kernel checks it. Of the test cases that the makers of Lean kernels share it gets none wrong, and says "I do not know" to some | [23](#23-reading-leans-own-proofs) |
 | Is it fast enough? | A theorem takes a few milliseconds, loading the library a third of a second | [21](#21-how-fast-it-is) |
 | Does it need changes to Patina? | No. It is a library in portable Scheme | [19](#19-what-it-asks-of-patina) |
@@ -1206,13 +1206,13 @@ of them was to forget the search for free variables in the proof of a theorem. T
 and with it `False` is proved by a variable that nobody introduced. The guard had been there from the start. But if
 somebody had taken it out, no test would have told us.
 
-Now the script makes 4,449 mistakes, and no test notices 308 of them. We have read these one by one, and
-[`harmless.json`](../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the
-point. At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could
-be found, because they did harm: with one, the kernel compared two large types without counting its steps, and might
-never have come back; with another it refused types that are right. So the tests got more rows. Now they find each
-single slip that anybody could name. What they cannot find is a rule that was misunderstood from the start, for then the
-tests are wrong as well. For that one needs another judge ([chapter 20](#20-how-it-is-tested)).
+Now the script makes 5,329 mistakes, and no test notices 346 of them. We have read these one by one, and
+[`harmless.json`](../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the point.
+At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could be
+found, because they did harm: with one, the kernel compared two large types without counting its steps, and might never
+have come back; with another it refused types that are right. So the tests got more rows. Now they find each single slip
+that anybody could name. What they cannot find is a rule that was misunderstood from the start, for then the tests are
+wrong as well. For that one needs another judge ([chapter 20](#20-how-it-is-tested)).
 
 Nor can they find what nobody thought of. So before the rest was built on the kernel, somebody who had not written it
 got the task to break it. They tried lists that change, error handlers that return, variables numbered 1/2 and types
@@ -2109,6 +2109,10 @@ and compare:
 | Substitution | 924 | 78 ms | 178 ms | 286 ms |
 | Closures | 1,014 | 101 ms | 74 ms | 26 ms |
 
+This was before the rules of [chapter 23](#23-reading-leans-own-proofs). With them the kernels have 1,050 and 1,165
+lines, and the first has 1% more to do for the good declarations and the long computations, and 8% more for the swapped
+products.
+
 They give the same verdicts, but for a few questions that [chapter 22](#22-a-second-kernel) lists. We keep the first. It
 can be read side by side with Lean's, it is shorter, and on small theorems it is even a little quicker. The second is
 not wasted. Two kernels that were written differently and agree are worth more than one, so it is the second opinion in
@@ -2260,7 +2264,7 @@ of forty characters describes a term without end.
 
 ## 19. What it asks of Patina
 
-**Nothing but a library.** It is 3,340 lines of portable Scheme, and nothing in it needed a change to the runtime, the
+**Nothing but a library.** It is 3,920 lines of portable Scheme, and nothing in it needed a change to the runtime, the
 compiler or the collector. Outside `lib/patina/proof/` it has:
 
 | | Where |
@@ -2320,7 +2324,7 @@ here.
 | Are universe levels compared by what they mean? | [`levels.scm`](../crates/patina-tests/tests/scheme/proof/levels.scm) makes levels at random and tries numbers for their parameters |
 | Are the kernel's answers right, and not only its verdicts? | [`questions.scm`](../crates/patina-tests/tests/scheme/proof/questions.scm): what does this compute to, are these two equal, what does it rest on, is a term that was printed read back as the same one |
 | Is what you wrote what was checked? | [`front.scm`](../crates/patina-tests/tests/scheme/proof/front.scm), [`elaborate.scm`](../crates/patina-tests/tests/scheme/proof/elaborate.scm) and [`terms.scm`](../crates/patina-tests/tests/scheme/proof/terms.scm) |
-| Would these tests notice a mistake? | [`weaken.scm`](../scripts/proof/weaken.scm) makes 141 damaged kernels, 16 without a guard and 125 with a mistake, and each has to behave differently on some test. 16 more, each without one rule of [chapter 6](#6-equal-by-computing) or [chapter 23](#23-reading-leans-own-proofs), show what the rule is for. [`mutate.py`](../scripts/proof/mutate.py) makes every simple mistake, @@ALL@@ of them, and lists those that no test notices and nobody has read ([chapter 9](#9-how-a-kernel-goes-wrong)) |
+| Would these tests notice a mistake? | [`weaken.scm`](../scripts/proof/weaken.scm) makes 141 damaged kernels, 16 without a guard and 125 with a mistake, and each has to behave differently on some test. 16 more, each without one rule of [chapter 6](#6-equal-by-computing) or [chapter 23](#23-reading-leans-own-proofs), show what the rule is for. [`mutate.py`](../scripts/proof/mutate.py) makes every simple mistake, 5,329 of them, and lists those that no test notices and nobody has read ([chapter 9](#9-how-a-kernel-goes-wrong)) |
 | Is anything believed that a tactic only claims? | the last group of [`tactics.scm`](../crates/patina-tests/tests/scheme/proof/tactics.scm) |
 | Does a fresh process agree? | [`proof_file.rs`](../crates/patina-repl/tests/proof_file.rs), and [`file.scm`](../crates/patina-tests/tests/scheme/proof/file.scm) |
 | Do four engines agree? | [`scheme_suite.rs`](../crates/patina-tests/tests/scheme_suite.rs) runs the tests on Patina's VM and on its tree-walker, and [`run_suite_oracles.sh`](../scripts/run_suite_oracles.sh) on chibi and on Gauche. The damaged kernels run on the VM only |
@@ -2358,7 +2362,7 @@ checked at the door, so a mistake there would be in both. Typing, computing and 
 four rows come out differently. In two it is stricter: asked to compute with a constant that is not declared, or that
 has too few levels, it refuses, where the first leaves the constant alone. And in two it gives up, because it writes out
 a type in which a number stands 2⁶⁰ times, or looks at each of 2⁶⁰ equal parts of a proof. @@DECLS@@ declarations,
-changed at random or built on a changed one, and @@EQS@@ equations between open terms brought no other difference
+changed at random or built on a changed one, and 50,000 equations between open terms brought no other difference
 ([chapter 22](#22-a-second-kernel)).
 
 The checker in Python shares no code with either, and one method with both: of two definitions the higher one is
@@ -2373,14 +2377,15 @@ difference in some 480,000: two calls of one function with two proofs of one sta
 sides to the end, and it was wrong. The other way round, it and the questions to Lean showed three places where our
 kernel was more generous than Lean's. None of them proved anything false, and all three are mended.
 
-**Attacks.** Four times a language model that had not written this kernel tried to prove `False` with it. The rules held
-each time. What was found lay around them, and [chapter 9](#9-how-a-kernel-goes-wrong) tells of it: lists that could be
-changed after they were checked, walks that nobody counted, texts that the front end read as something else, and names
-that were printed like something else. The last one also tried more than 40,000 random proofs and functions, and found a
-proof on which the front end ran for ever ([#1266](https://github.com/avalonalex/patina/issues/1266)). All of that is
-mended, and has its tests. When the kernel had been made faster, it was attacked again, by programs that ran on the old
-one and on the new one. Those attacks proved nothing false either, but they found a right definition that was refused
-and statements that took much longer than before. Both are repaired, and [chapter 17](#remembering) tells of them.
+**Attacks.** Four times, before [chapter 23](#23-reading-leans-own-proofs) was there, a language model that had not
+written this kernel tried to prove `False` with it. The rules held each time. What was found lay around them, and
+[chapter 9](#9-how-a-kernel-goes-wrong) tells of it: lists that could be changed after they were checked, walks that
+nobody counted, texts that the front end read as something else, and names that were printed like something else. The
+last one also tried more than 40,000 random proofs and functions, and found a proof on which the front end ran for ever
+([#1266](https://github.com/avalonalex/patina/issues/1266)). All of that is mended, and has its tests. When the kernel
+had been made faster, it was attacked again, by programs that ran on the old one and on the new one. Those attacks
+proved nothing false either, but they found a right definition that was refused and statements that took much longer
+than before. Both are repaired, and [chapter 17](#remembering) tells of them.
 
 The rules of [chapter 23](#23-reading-leans-own-proofs) were attacked in the same way, with well-typed terms made at
 random, with 21,000 inductive types, and by hand. Again nothing false was proved. But a file of 200 lines kept the
@@ -2461,8 +2466,9 @@ Scheme's integers do not overflow.
 
 ### What made it faster
 
-Four changes to the first version, each on top of the ones before it. The first figure is for the good corpus, the
-second for six long computations, the third for three products with their factors swapped:
+Four changes to the first version, each on top of the ones before it, and all of them older than [chapter
+23](#23-reading-leans-own-proofs). The first figure is for the good corpus as it was then, the second for six long
+computations, the third for three products with their factors swapped:
 
 | Change | More lines | 164 good declarations | six long computations | three swapped products |
 |---|---|---|---|---|
@@ -2476,9 +2482,9 @@ The second and the third are there for the inputs that took twice as long with e
 The second needs the hash to find its pairs. Alone the hash makes swapped products slower, because every term that is
 made costs a little more.
 
-**What else was tried,** on an earlier copy. Number literals, with the host's arithmetic, brought the long computations
-from 217 ms down to 77. But their 60 lines are trusted, and so is the host's `*`. Some things that sound as if they
-should help did not: hash-consing made everything 1.7 times slower, and tables keyed by `eq?` 1.1 to 1.2 times.
+**What else was tried,** on an earlier copy. Numbers in one piece, with the host's arithmetic, brought the long
+computations from 217 ms down to 77. But their 60 lines are trusted, and so is the host's `*`. Some things that sound as
+if they should help did not: hash-consing made everything 1.7 times slower, and tables keyed by `eq?` 1.1 to 1.2 times.
 
 **What it will not do.** The kernel can read Lean's files ([chapter 23](#23-reading-leans-own-proofs)), and a theorem
 with everything it rests on takes it a second or so. A whole library is something else. Mathlib took Lean's own kernel
@@ -2650,11 +2656,10 @@ fail if the table is kept.
 place. So [`compare_kernels.py`](../scripts/proof/compare_kernels.py) asks both the same questions, made at random, and
 stops at the first that they answer differently. Half of them are declarations with something changed. The others are
 pairs of terms with free variables: is `(F (fun (v) (fst (f v) n)))` equal to `(F f)`? A third of the pairs are equal by
-the way they were made, so that a no is wrong even if both say it. On 24 December 2026 it asked about 113,035
-declarations and 50,000 equations. Both kernels accepted 58,646 of the declarations and refused 54,312. Both believed
-33,179 of the equations, and neither believed 16,251. What is left, 77 declarations and 570 equations, only the second
-kernel believes, because of the cast in the table above. There the program does not take our word for it. It asks the
-checker in Python, which must refuse the thing by the rule of the first kernel and accept it by the rule of the second.
+the way they were made, so that a no is wrong even if both say it. On 24 December 2026 it asked about @@DECLS@@
+declarations and 50,000 equations. Both kernels accepted @@OK@@ of the declarations and refused @@NO@@. Both believed
+36,804 of the equations, and neither believed 13,196. Every tenth equation goes to the checker in Python as well, and it
+agreed with them.
 
 Would it notice a mistake? [`mutate.py`](../scripts/proof/mutate.py) `--second` plants them in `compute.scm`, as it does
 in the first kernel, and asks the tests and then a thousand random questions of each kind. The first time it made 1,574
@@ -2766,10 +2771,11 @@ All of them in one session:
 (import (patina proof kernel) (patina proof core))
 (define env (proof-environment))
 (define (same? a b) (def-eq? env (core->term a) (core->term b)))
-(run-core env '(inductive Pair () 0 Type (Pair.mk (-> Nat Nat Pair))))
-(run-core env '(inductive Unit () 0 Type (Unit.mk Unit)))
-(run-core env '(axiom p () Pair))
-(run-core env '(axiom F () (-> Unit Nat)))
+(define (declare! . ds) (for-each (lambda (d) (run-core env d)) ds) 'declared)
+(declare! '(inductive Pair () 0 Type (Pair.mk (-> Nat Nat Pair)))
+          '(inductive Unit () 0 Type (Unit.mk Unit))
+          '(axiom p () Pair)
+          '(axiom F () (-> Unit Nat)))
 
 (term->core (whnf env (core->term '(proj Pair 1 (Pair.mk 1 2)))))
 (same? '(lit 3) '(Nat.succ (Nat.succ (Nat.succ Nat.zero))))
@@ -2778,10 +2784,7 @@ All of them in one session:
 (same? '(fun ((u Nat)) u) '(fun ((u Nat)) 0))
 ```
 ```text
-(#<record <declaration>> #<record <declaration>> #<record <declaration>>)
-(#<record <declaration>> #<record <declaration>> #<record <declaration>>)
-#<record <declaration>>
-#<record <declaration>>
+declared
 (Nat.succ (Nat.succ Nat.zero))
 #t
 #t

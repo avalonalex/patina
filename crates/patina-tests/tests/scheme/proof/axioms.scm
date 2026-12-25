@@ -209,6 +209,7 @@
 (test-equal "in a constructor of a type, and in what is made from it" '((some-type) (some-type) (some-type))
   (map (lambda (name) (axioms-used env name)) '(holds in-a-constructor in-a-recursor)))
 ;; Such a file from Lean has one line for each part, however often it stands in the proof.
+(set-step-limit! 20000)               ; the second kernel looks at each of them, and gives up
 (test-equal "a proof that has the same part 2^60 times" '(some-statement some-proof in-both)
   (let* ((env (make-environment)) (P (mk-const 'some-statement '())) (both (mk-const 'in-both '())))
     (for-each (lambda (d) (run-core env d))
@@ -218,6 +219,7 @@
         (define (with-this t) (outside (mk-let 'x P v t)))
         (if (= i 60) (with-this v) (loop (+ i 1) (mk-app (mk-app both v) v) with-this))))
     (axioms-used env 'large)))
+(set-step-limit! 5000000)
 (test-equal "an axiom rests on itself" '(some-type) (axioms-used env 'some-type))
 ;; The first version said "no axioms" here.
 (test-equal "a name that nothing has" "(kernel) not declared" (outcome (axioms-used env 'nobody)))

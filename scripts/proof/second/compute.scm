@@ -254,7 +254,7 @@
     (define (with-constructor args)
       (let ((m (major args)))
         (cond ((constructor? m) m)
-              ((recursor-eta r) => (lambda (n) (constructed (major-type args) (list-ref args at) n)))
+              ((recursor-eta r) => (lambda (n) (constructed (major-type args) (or m (list-ref args at)) n)))
               ((vlit? m) (open-number env m))
               (else m))))
     (lambda (args)
