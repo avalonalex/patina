@@ -12,7 +12,7 @@
 use patina_interpreter::{Backend, Interpreter, PipelineError, TreeWalkInterpreter};
 
 fn answer<B: Backend>(interp: &Interpreter<B>, program: &str) -> String {
-    interp.display_tagged(&interp.eval_program_owned(program).unwrap())
+    interp.display_tagged(interp.eval_program_owned(program).unwrap())
 }
 
 fn corrected<B: Backend>(interp: Interpreter<B>) {
