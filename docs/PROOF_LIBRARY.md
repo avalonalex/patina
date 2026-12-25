@@ -1206,7 +1206,7 @@ of them was to forget the search for free variables in the proof of a theorem. T
 and with it `False` is proved by a variable that nobody introduced. The guard had been there from the start. But if
 somebody had taken it out, no test would have told us.
 
-Now the script makes 5,329 mistakes, and no test notices 346 of them. We have read these one by one, and
+Now the script makes 5,329 mistakes, and no test notices 350 of them. We have read these one by one, and
 [`harmless.json`](../scripts/proof/harmless.json) says of each why it is harmless. Writing the reason down is the point.
 At first it was 221, and "a shortcut, no doubt" would have passed for all of them. But for some no reason could be
 found, because they did harm: with one, the kernel compared two large types without counting its steps, and might never
@@ -2671,7 +2671,7 @@ first argument. With a third, sixty small functions that each call the last one 
 The kernel had none of these mistakes, but if it had, nobody would have told us. The tests were written for the first
 kernel, and there the same slip, the type in the place of the variable, makes more than a hundred of them fail. A second
 kernel can go wrong in ways of its own. Random questions did not help with this one, for they are well-typed terms, and
-the mistake lets in what is not. So the tests got more rows. Now 120 of 1,545 are left, and
+the mistake lets in what is not. So the tests got more rows. Now 151 of 2,043 are left, and
 [`harmless.json`](../scripts/proof/second/harmless.json) says why each does no harm. The random questions have their use
 as well: five mistakes were noticed by nothing else.
 

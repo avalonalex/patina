@@ -424,5 +424,13 @@
   ["axioms-used", "(proj-of t)", "t"]]},
 {"why": "A number that is counted up from 0 to this one.",
  "mistakes": [
-  ["constructed", "=", ">="]]}
+  ["constructed", "=", ">="]]},
+{"why": "Asked again by the procedures that are called next: as-record and one-element? leave a type alone that has not this feature.",
+ "mistakes": [
+  ["eq-by-type?", "(not (can? 'eta (head-data env type)))", "#f"],
+  ["eq-by-type?", "(can? 'eta (head-data env type))", "'eta"],
+  ["eq-by-type?", "(can? 'eta (head-data env type))", "(head-data env type)"]]},
+{"why": "The constructor that as-record writes has the parameters of the type, and same-spine? compares them.  weaken.scm leaves out both.",
+ "mistakes": [
+  ["eq-by-type?", "(types-eq?)", "#t", 2]]}
 ]
