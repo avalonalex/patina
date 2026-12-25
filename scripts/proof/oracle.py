@@ -17,8 +17,6 @@ two differ.  The recursors that the kernel makes are compared as well.  The exit
 anything differed.  Options:
   --lib=DIR          another lib/, such as one with a kernel that weaken.scm has damaged
   --scheme=COMMAND   a Scheme that takes -I; patina if not given
-  --casts=yes        believe also that a cast which still waits for its proof is the function that
-                     ignores it.  Lean 4.38 and the second kernel do, the first kernel does not
 
 The corpora are the lists `good` and `bad` in check.scm and `paradoxes` in paradox.scm, which are
 tests of the suite, and the ladder is ladder.scm there.
@@ -31,7 +29,7 @@ from types import SimpleNamespace as Record
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPOSITORY = os.path.dirname(os.path.dirname(HERE))
 SUITE = os.path.join(REPOSITORY, 'crates', 'patina-tests', 'tests', 'scheme', 'proof')
-OPTIONS = {'--lib': os.path.join(REPOSITORY, 'lib'), '--scheme': 'patina', '--casts': ''}
+OPTIONS = {'--lib': os.path.join(REPOSITORY, 'lib'), '--scheme': 'patina'}
 
 class Refused(Exception): "The declaration is wrong."
 class Slow(Exception): "Too many steps.  That says nothing about the declaration."
@@ -101,6 +99,7 @@ def put(l, values):
 # ---- Terms -------------------------------------------------------------------------------
 # ('var', i)  ('sort', l)  ('const', name, levels)  ('app', f, x)
 # ('fun', A, b)  ('forall', A, B)  ('let', A, x, b)       i counts binders from the inside
+# ('lit', number)  ('proj', type's name, which field, t)
 
 UNDER = {'fun': 2, 'forall': 2, 'let': 3}               # which part is under the binder
 
@@ -113,6 +112,12 @@ def term(x, scope=()):
     if type(x) is not list: raise ValueError
     word, *parts = x
     if word == '@': return ('const', parts.pop(0) if parts else term(None), tuple(map(level, parts)))
+    if word == 'lit' and [type(p) for p in parts] == [int] and parts[0] >= 0: return ('lit', parts[0])
+    if word == 'proj':
+        name, i, t = parts
+        if type(name) is not str or type(i) is not int or i < 0: raise ValueError
+        return ('proj', name, i, term(t, scope))
+    if word in ('lit', 'proj'): raise ValueError
     if word in ('Sort', 'Type'): l, = map(level, parts); return ('sort', l if word == 'Sort' else ('succ', l))
     if word == '->':
         first, *more = parts
@@ -132,21 +137,27 @@ def declaration(x):
     "The declaration x with its terms read."
     try:
         kind, *parts = x if type(x) is list else ()
+        claims = None
+        if kind == 'claims': claims, (kind, *parts) = parts
+        if type(claims) not in (list, type(None)) or claims is not None and kind != 'inductive': raise ValueError
         if kind == 'inductive':
             name, params, nparams, ty, *constructors = parts
-            return [kind, name, params, nparams, term(ty), [(c, term(t)) for c, t in constructors]]
-        if len(parts) != {'quotient': 0, 'axiom': 3, 'def': 4, 'theorem': 4}[kind]: raise ValueError
+            return [kind, name, params, nparams, term(ty), [(c, term(t)) for c, t in constructors], claims]
+        if len(parts) != {'quotient': 0, 'axiom': 3, 'def': 4, 'theorem': 4, 'opaque': 4}[kind]: raise ValueError
         return x[:3] + list(map(term, x[3:]))
     except (ValueError, KeyError, TypeError): refuse('malformed')
 
 def from_file(x, names=()):
     "Core notation for x, a term or a declaration as file.scm writes it, with numbers for variables."
     kind, *parts = x
+    if kind == 'claims': return x[:2] + [from_file(x[2])]
     if kind == 'inductive': return x[:4] + [from_file(x[4])] + [[c, from_file(t)] for c, t in x[5:]]
-    if kind in ('axiom', 'definition', 'theorem', 'quotient'):
+    if kind in ('axiom', 'definition', 'theorem', 'opaque', 'quotient'):
         return ['def' if kind == 'definition' else kind] + x[1:3] + list(map(from_file, x[3:]))
     if kind == 'var': return names[parts[0]]
     if kind == 'sort': return ['Sort', parts[0]]
+    if kind == 'lit': return x
+    if kind == 'proj': return x[:3] + [from_file(x[3], names)]
     if kind == 'const': return ['@'] + parts if parts[1:] else parts[0]
     if kind == 'app': return [from_file(p, names) for p in parts]
     name = 'v%d' % len(names)
@@ -156,7 +167,8 @@ def from_file(x, names=()):
 
 class Later:
     """A value nobody has asked for yet.  It remembers how it was written: a term, with values for its
-    variables and levels for its parameters; or ('call', function, arguments), with values in it."""
+    variables and levels for its parameters; or ('call', function, arguments) or ('field', type's name, which,
+    record), with values in them."""
     __slots__ = 'term', 'env', 'levels', 'value'
     def __init__(self, term, env=None, levels=None):
         self.term, self.env, self.levels, self.value = term, env, levels, None
@@ -164,7 +176,9 @@ class Later:
 Sort = namedtuple('Sort', 'level')
 Pi = namedtuple('Pi', 'dom cod uses', defaults=((),))   # cod: from a value to the type that belongs to it
 Lam = namedtuple('Lam', 'body uses')                    # uses: the values from which it was made
-Stuck = namedtuple('Stuck', 'head args more', defaults=(None,))     # head: ('var', number, type) or ('const', name, levels)
+Number = namedtuple('Number', 'n')
+Stuck = namedtuple('Stuck', 'head args more', defaults=(None,))     # head: ('var', number, type), ('const', name, levels)
+                                                        # or ('proj', type's name, which field, record)
                                                         # more: what it is when the definition in front is replaced
 
 def lookup(env, i):
@@ -172,6 +186,7 @@ def lookup(env, i):
     return env[0]
 def later(t, env, levels=None): return lookup(env, t[1]) if t[0] == 'var' else Later(t, env, levels)
 def call(f, *args): return Later(('call', f, args)) if args else f
+def field(name, i, v): return Later(('field', name, i, v))
 def const(name, levels, *args): return call(Stuck(('const', name, levels), ()), *args)
 def telescope(steps, end, xs=()):
     "A function type.  Each step makes the type of an argument from the arguments before it, and `end` the result."
@@ -195,10 +210,15 @@ def mentions(v, name):
     def walk(t, depth):
         if t[0] == 'const': return t[1] == name
         if t[0] == 'var': return t[1] >= depth and mentions(lookup(v.env, t[1] - depth), name)
+        if t[0] == 'lit': return name == 'Nat'
+        if t[0] == 'proj': return t[1] == name or walk(t[3], depth)
         return t[0] != 'sort' and any(walk(p, depth + (UNDER.get(t[0]) == i)) for i, p in enumerate(t[1:], 1))
+    if type(v) is Number: return name == 'Nat'
+    if type(v) is Later and v.term[0] == 'field': return v.term[1] == name or mentions(v.term[3], name)
     if type(v) is Later and v.term[0] != 'call': return walk(v.term, 0)
     if type(v) is Later: return any(mentions(p, name) for p in (v.term[1], *v.term[2]))
-    if type(v) is Stuck: return v.head[1] == name or any(mentions(a, name) for a in v.args)
+    if type(v) is Stuck: return (v.head[1] == name or v.head[0] == 'proj' and mentions(v.head[3], name)
+                                     or any(mentions(a, name) for a in v.args))
     return type(v) is not Sort and any(mentions(u, name) for u in v.uses)
 
 def uniform(t, name, own, nparams, depth=0):
@@ -208,7 +228,8 @@ def uniform(t, name, own, nparams, depth=0):
     if head[:2] == ('const', name):
         return (head[2] == own and args[:nparams] == [('var', depth - 1 - i) for i in range(nparams)] and nparams <= depth
                 and all(uniform(a, name, own, nparams, depth) for a in args[nparams:]))
-    return t[0] in ('var', 'sort', 'const') or all(
+    if t[0] == 'proj': return uniform(t[3], name, own, nparams, depth)
+    return t[0] in ('var', 'sort', 'const', 'lit') or all(
         uniform(p, name, own, nparams, depth + (UNDER.get(t[0]) == i)) for i, p in enumerate(t[1:], 1))
 
 # ---- The checker -------------------------------------------------------------------------
@@ -269,6 +290,11 @@ class Checker:
         if t[0] == 'var': return self.apply(lookup(env, t[1]), args)
         if t[0] == 'call': return self.apply(t[1], args + list(reversed(t[2])))
         if t[0] == 'sort': return Sort(put(t[1], levels))
+        if t[0] == 'lit': return Number(t[1])
+        if t[0] in ('proj', 'field'):
+            v = self.force(later(t[3], env, levels) if t[0] == 'proj' else t[3])
+            fields = self.fields(v)
+            return self.apply(Stuck(('proj', *t[1:3], v), ()) if fields is None else fields[t[2]], args)
         if t[0] == 'const':
             d, own = self.declared[t[1]], tuple(put(l, levels) for l in t[2])
             return self.apply(Stuck(('const', t[1], own), (), d.value and d.value(own)), args)
@@ -286,9 +312,35 @@ class Checker:
             if result is not None: f = self.core(result)
         return f
 
+    # Records and numbers
+
+    def fields(self, v):
+        "The fields that stand in v, if it is made by a constructor."
+        T = self.declared[v.head[1]].made if type(v) is Stuck and v.head[0] == 'const' else None
+        return v.args[T.nparams:] if T else None
+
+    def record(self, ty):
+        "What is known of the type ty, if it is the inductive type of something."
+        d = self.declared[ty.head[1]] if type(ty) is Stuck and ty.head[0] == 'const' else None
+        return d.info if d and d.info and d.info.name == ty.head[1] else None
+
+    def field_type(self, ty, v, i):
+        "The type of field number i of v, which has the type ty."
+        T = self.record(ty)
+        given = ty.args[:T.nparams] + tuple(field(T.name, j, v) for j in range(i))
+        return self.behind(self.declared[T.constructors[0][0]].type(ty.head[2]), given).dom
+
+    def opened_number(self, v):
+        "A number as its constructor makes it."
+        if type(v) is not Number: return v
+        return Stuck(('const', 'Nat.succ', ()), (Number(v.n - 1),)) if v.n else Stuck(('const', 'Nat.zero', ()), ())
+
     # Comparing
 
-    def type_of(self, head): return head[2] if head[0] == 'var' else self.declared[head[1]].type(head[2])
+    def type_of(self, head):
+        if head[0] == 'const': return self.declared[head[1]].type(head[2])
+        if head[0] == 'var': return head[2]
+        return self.field_type(self.behind(self.type_of(head[3].head), head[3].args), *head[:1:-1])
     def behind(self, ty, args):
         "What is left of the function type ty when these arguments are given."
         for a in args: ty = self.force(ty).cod(a)
@@ -318,10 +370,14 @@ class Checker:
         self.step()
         ty = self.force(ty)
         if a is b or type(ty) is not Sort and not self.strict and is_zero(self.level_of(ty)): return True
+        T = self.record(ty)
+        if T and T.eta:                                         # each is the record of its fields
+            a, b = self.meet(a, b) or (None, None)
+            return a is b or self.same_call(a, b) or all(
+                self.same(field(T.name, i, a), field(T.name, i, b), self.field_type(ty, a, i)) for i in range(T.constructors[0][1]))
         if type(ty) is not Pi: return self.same_type(a, b)
         x, (f, g) = self.fresh(ty.dom), self.meet(a, b) or (None, None)
         if f is g or type(f) is type(g) is Stuck and self.same_call(f, g): return True
-        if type(f) is type(g) is Stuck and not OPTIONS['--casts']: return False     # eta_expand_iota_reduce_recursor in type_checker.cpp
         return self.same(call(f, x), call(g, x), ty.cod(x))
 
     def same_type(self, a, b):
@@ -329,6 +385,8 @@ class Checker:
         self.step()
         a, b = self.meet(a, b) or (None, None)
         if a is b: return True
+        if type(a) is type(b) is Number: return a.n == b.n
+        a, b = self.opened_number(a), self.opened_number(b)
         if type(a) is not type(b): return False
         if type(a) is Sort: return same_level(a.level, b.level)
         if type(a) is Stuck: return self.same_call(a, b)
@@ -336,10 +394,14 @@ class Checker:
         return self.same_type(a.dom, b.dom) and self.same_type(a.cod(x), b.cod(x))
 
     def same_call(self, a, b):
-        "The same variable or constant with equal arguments?"
+        "The same variable, constant or field with equal arguments?"
         f, g = a.head, b.head
-        return (f[0] in ('var', 'const') and f[:2] == g[:2] and len(a.args) == len(b.args)
-                and (f[0] == 'var' or all(map(same_level, f[2], g[2]))) and self.same_all(self.type_of(f), a.args, b.args))
+        if f[:2] != g[:2] or len(a.args) != len(b.args): return False
+        if f[0] == 'const' and not all(map(same_level, f[2], g[2])): return False
+        if f[0] == 'proj':
+            if f[2] != g[2] or not self.same_type(*(self.behind(self.type_of(h[3].head), h[3].args) for h in (f, g))): return False
+            if not self.same_call(f[3], g[3]): return False
+        return self.same_all(self.type_of(f), a.args, b.args)
 
     def same_all(self, ty, xs, ys):
         for x, y in zip(xs, ys):
@@ -365,6 +427,14 @@ class Checker:
             if type(f) is not Pi: refuse('not a function')
             if check: self.check(t[2], f.dom, env, types)
             return f.cod(later(t[2], env))
+        if kind == 'lit':
+            if check and not self.standard_numbers(): refuse('no standard numbers')
+            return const('Nat', ())
+        if kind == 'proj':
+            ty = self.force(self.infer(t[3], env, types, check))
+            T = self.record(ty)
+            if not T or T.name != t[1] or not T.projections or t[2] >= T.constructors[0][1]: refuse('no such field')
+            return self.field_type(ty, later(t[3], env), t[2])
         first = later(t[1], env)
         l = self.sort(t[1], env, types, check) if check or kind == 'forall' else None
         if kind == 'let':
@@ -398,11 +468,18 @@ class Checker:
         for v in value: self.check(v, Later(ty), None, None)
         self.declare(name, params, ty, *value[:kind == 'def'])
 
-    def declare(self, name, params, ty, value=None, rule=None, info=None):
+    def standard_numbers(self):
+        "Is Nat what everybody means by it?"
+        T, N = self.declared.get('Nat') and self.declared['Nat'].info, const('Nat', ())
+        return (T and [c[0] for c in T.constructors] == ['Nat.zero', 'Nat.succ'] and not T.params
+                and self.same_type(self.declared['Nat'].type(()), Sort(1)) and self.same_type(self.declared['Nat.zero'].type(()), N)
+                and self.same_type(self.declared['Nat.succ'].type(()), Pi(N, lambda v: N)))
+
+    def declare(self, name, params, ty, value=None, rule=None, info=None, made=None):
         at = lambda t: t and lru_cache(None)(lambda levels: Later(t, None, dict(zip(params, levels))))
         used = lambda t: (self.declared[t[1]].height if t[0] == 'const' else
                           max((used(p) for p in t[1:] if type(p) is tuple), default=0) if t[0] != 'sort' else 0)
-        self.declared[name] = Record(params=params, type=at(ty), value=at(value), rule=rule, info=info,
+        self.declared[name] = Record(params=params, type=at(ty), value=at(value), rule=rule, info=info, made=made,
                                      height=1 + used(value) if value else 0)
 
     def header(self, name, params, ty):
@@ -422,7 +499,7 @@ class Checker:
             ty = self.force(ty.cod(xs[-1]))
         return xs, ty
 
-    def inductive(self, name, params, nparams, ty, constructors):
+    def inductive(self, name, params, nparams, ty, constructors, claims):
         self.header(name, params, ty)
         if type(nparams) is not int or nparams < 0: refuse('not a number of parameters')
         if name + '.rec' in self.declared: refuse('already declared')
@@ -430,7 +507,8 @@ class Checker:
         js, result = self.opened(rest)
         if len(ps) < nparams: refuse('fewer arguments than parameters')
         if type(result) is not Sort: refuse('not a type')
-        T = Record(name=name, params=params, nparams=nparams, nindices=len(js), level=result.level, constructors=[])
+        T = Record(name=name, params=params, nparams=nparams, nindices=len(js), level=result.level, constructors=[],
+                   projections=False, eta=False)                # nothing is known yet
         self.declare(name, params, ty, info=T)                  # constructors: (name, fields, which are recursive)
         proposition, never, large, seems_recursive = is_zero(T.level), at_most(1, T.level), False, False
         for c, cty in constructors:
@@ -452,11 +530,21 @@ class Checker:
                 v, i = v.cod(self.fresh(v.dom)), i + 1
             if not self.is_own(written(v), T, ps): refuse('does not make its own type')
             T.constructors.append((c, i, recursive))
-        for c, cty in constructors: self.declare(c, params, cty)
+        for c, cty in constructors: self.declare(c, params, cty, made=T)
         only = T.constructors[0] if len(constructors) == 1 else None
         T.k = bool(only) and proposition and only[1] == 0
-        packs = only and not js and not large and not seems_recursive                       # is_rec
-        T.large = never or not constructors or T.k or bool(packs)
+        T.features, has = [], lambda feature: feature in T.features
+        def may(feature, right, wanted=True):
+            if feature in claims if claims is not None else right and wanted:
+                T.features.append(feature) if right else refuse('claims too much')
+        if large and claims is not None and 'impredicative' not in claims: refuse('field too large')
+        may('impredicative', proposition, bool(large))
+        may('K', T.k)
+        may('projections', bool(only) and not js and not has('impredicative'))
+        may('eta', has('projections') and not seems_recursive)                              # is_rec
+        may('large-elimination', not has('impredicative') and (never or not constructors or has('K') or has('eta')))
+        if not set(claims or ()) <= set(T.features): refuse('no such feature')
+        T.k, T.projections, T.eta, T.large = map(has, ('K', 'projections', 'eta', 'large-elimination'))
         self.recursor(T)
 
     def is_own(self, v, T, ps):
@@ -509,11 +597,13 @@ class Checker:
             if T.k and self.same_all(self.declared[T.name].type(own(levels)), fixed[:n] + js,
                                      after(T.constructors[0][0], levels, fixed[:n]).args): return reduct(fixed, 0, levels, ())
             if not is_zero(put(T.level, dict(zip(T.params, own(levels))))): major = self.force(major)   # a proof is never run
-            head, given, _ = written(major)
+            if T.eta and written(major).head[:2] != ('const', T.constructors[0][0]):
+                return reduct(fixed, 0, levels, tuple(field(T.name, i, major) for i in range(T.constructors[0][1])))
+            head, given, _ = written(self.opened_number(major))
             for i, (c, _, _) in enumerate(T.constructors):
                 if head[:2] == ('const', c): return reduct(fixed, i, levels, given[n:])
         T.goal, T.reduct, T.after = goal, reduct, after
-        self.declared[name] = Record(params=[None] * T.large + T.params, type=lru_cache(None)(type_), value=None, info=T,
+        self.declared[name] = Record(params=[None] * T.large + T.params, type=lru_cache(None)(type_), value=None, info=T, made=None,
                                      rule=(k + T.nindices + 1, rule) if T.large else None, height=0)
 
     def quotient(self):
@@ -541,8 +631,10 @@ class Checker:
             if len(params) != len(d.params) or len(set(params)) < len(params): return 'level parameters'
             if not self.same_type(d.type(levels), Later(term(ty))): return 'type'
             if not more: return None
-            T, (numbers, rules) = d.info, more
-            if numbers != [T.nparams, 1, len(T.constructors), T.nindices, T.k, not at_most(1, T.level)]: return 'numbers'
+            T, (numbers, rules, features) = d.info, more
+            if numbers != [T.nparams, 1, len(T.constructors), T.nindices, T.k, not at_most(1, T.level),
+                           T.eta and T.constructors[0][1]]: return 'numbers'
+            if sorted(features) != sorted(T.features): return 'features'
             if [c for c, _ in rules] != [c[0] for c in T.constructors] * T.large: return 'which rules'
             fixed, _ = self.opened(d.type(levels), T.nparams + 1 + len(T.constructors))
             for i, (c, rule) in enumerate(rules):
@@ -619,6 +711,7 @@ def compare_levels(seed, count):
 # This part works on core notation, where a variable has a name.
 
 BINDERS = 'fun', 'forall', 'let'
+FEATURES = 'impredicative', 'K', 'projections', 'eta', 'large-elimination'
 
 def put_names(x, new):
     "x with other terms or levels for some of the names in it."
@@ -629,25 +722,34 @@ def put_names(x, new):
 def places(x, scope={}, path=()):
     "Every term in the term x, the variables around it with their types, and the way to it."
     yield x, scope, path
-    if type(x) is not list or x[0] in ('@', 'Sort', 'Type'): return
+    if type(x) is not list or x[0] in ('@', 'Sort', 'Type', 'lit'): return
     if x[0] in BINDERS:
         for i, b in enumerate(x[1]):
             for j in range(1, len(b)): yield from places(b[j], scope, path + (1, i, j))
             scope = {**scope, b[0]: b[1]}
-    for i in range(2 if x[0] in BINDERS else x[0] == '->', len(x)): yield from places(x[i], scope, path + (i,))
+    for i in range(2 if x[0] in BINDERS else 3 if x[0] == 'proj' else x[0] == '->', len(x)): yield from places(x[i], scope, path + (i,))
 
 def replace(x, path, new):
     return x[:path[0]] + [replace(x[path[0]], path[1:], new)] + x[path[0] + 1:] if path else new
 
+def unclaimed(d): return d[2] if type(d) is list and len(d) == 3 and d[0] == 'claims' and type(d[2]) is list and d[2] else d
+
 def known(ds):
     "What these declarations declare: name -> (parameters, type, value or None)."
     table = {}
-    for d in ds:
+    for d in map(unclaimed, ds):
         try: readable = declaration(d) != ['quotient'] and type(d[1]) is str and type(d[2]) is list
         except Refused: readable = False
         if readable and d[0] != 'inductive': table[d[1]] = d[2], d[3], d[4] if d[0] == 'def' else None
         elif readable: table.update({c: (d[2], t, None) for c, t in [[d[1], d[4]]] + d[5:] if type(c) is str})
     return table
+
+def records(ds):
+    "Those that may be types of records: name -> (constructor, parameters, how many fields)."
+    def arguments(t):
+        if type(t) is not list or t[:1] not in (['->'], ['forall']): return 0
+        return len(t) - 2 if t[0] == '->' else len(t[1]) + arguments(t[2])
+    return {d[1]: (d[5][0], d[3], arguments(d[5][1]) - d[3]) for d in map(unclaimed, ds) if known([d]) and d[0] == 'inductive' and len(d) == 6}
 
 class Changes:
     def __init__(self, seed, good, bad, paradox, ladder):
@@ -666,7 +768,7 @@ class Changes:
             for name in known(ds) if env != 'new' and self.random.random() < .97 else ():       # they stand there already
                 if name.endswith('.rec'): continue              # this goes with the type
                 ds = read(re.sub(r'(?<=[ (])%s(?=[ .)])' % re.escape(name), '%s%d' % (name, i), write(ds)))[0]
-            self.known = {**self.tables[env], **known(ds)}
+            self.known, self.records = {**self.tables[env], **known(ds)}, {**records(self.start.get(env, ())), **records(ds)}
             at = max(self.random.randrange(len(ds)), self.random.randrange(len(ds)))
             d = ds[at]
             for _ in range(self.pick((1, 1, 1, 2, 3))): d = self.change(d) if known([d]) else d
@@ -674,11 +776,20 @@ class Changes:
 
     def change(self, d):
         "The declaration d with one thing changed."
+        if d[0] == 'claims':
+            if self.random.random() < .7: return d[:2] + [self.change(d[2])]
+            return [d[0], [f for f in FEATURES if (f in d[1]) != (self.random.random() < .2)], d[2]]
+        if d[0] == 'inductive' and self.random.random() < .15:
+            return ['claims', self.random.sample(FEATURES, self.random.randrange(6)), d]
         self.params, inductive = [p for p in d[2] if type(p) is str], d[0] == 'inductive'
         at = self.pick([(4,)] + [(i, 1) for i in range(5, len(d))] if inductive else [(i,) for i in range(3, len(d))])
         self.parts = list(places(d[at[0]][1] if inductive and at[1:] else d[at[0]]))
         x, scope, path = self.pick(self.parts)
         chance = self.random.random()
+        special = [p for p in self.parts if type(p[0]) is int or self.record_of(p[0], p[1])] if chance > .75 else []
+        if special:
+            x, scope, path = self.pick(special)
+            return replace(d, at + path, self.equal(x, scope))
         if chance < .1: return self.frame(d, x)
         return replace(d, at + path, self.equal(x, scope) if chance < .64 else self.other(x, scope))
 
@@ -706,12 +817,20 @@ class Changes:
         params, ty, _ = self.known.get(name, ((), None, None)) if name not in scope else ((), scope[name], None)
         return put_names(ty, dict(zip(params, ls))) if len(params) == len(ls) else None
 
+    def record_of(self, x, scope):
+        "If x is a variable or constant whose type may be a type of records: that type's name, levels and arguments."
+        ty = self.type_of(x, scope)
+        head, *given = ty if type(ty) is list and ty else [ty]
+        T, *levels = head[1:] if type(head) is list and head[:1] == ['@'] else [head]
+        return (T, levels, given) if type(T) is str and T in self.records else None
+
     def level(self):
         return self.pick([0, 0, 1, 1, 2] + 3 * self.params + [[kind, 1, p] for p in self.params for kind in ('max', 'imax')])
 
     def atom(self, scope, ty=None):
         "A variable, of this type if there is one; or a constant, or a sort."
         near = [y for y, _, _ in self.parts if type(y) is str or type(y) is list and y[0] == '@']
+        if self.random.random() < .1: return ['lit', self.random.randrange(4)]
         if scope and self.random.random() < .5: return self.pick([v for v in scope if scope[v] == ty] or list(scope))
         if near and self.random.random() < .6: return self.pick(near)
         name = self.pick(list(self.known))
@@ -720,6 +839,18 @@ class Changes:
     def equal(self, x, scope):
         "Another term, which ought to be equal to x by computing."
         z, ty, y = 'z%d' % self.random.randrange(100), self.type_of(x, scope), self.atom(scope)
+        if type(x) is int or type(x) is list and x[0] == 'lit':
+            n = x if type(x) is int else x[1]
+            return self.pick([['lit', n], ['Nat.succ', ['lit', n - 1]] if n else 'Nat.zero', n])
+        record = self.record_of(x, scope)
+        if record and self.random.random() < .7:                # it is the record of its fields
+            T, levels, given = record
+            c, nparams, nfields = self.records[T]
+            fields = [['proj', T, i, x] for i in range(nfields)]
+            made = [['@', c] + levels] + given[:nparams] + fields
+            z = 'z%d' % self.random.randrange(100)
+            return self.pick([made, made, made[:-1] + [self.equal(made[-1], scope)] if fields else made,
+                              ['let', [[z, ty, x]], made[:1] + given[:nparams] + [f[:3] + [z] for f in fields]]])
         A, a, body = self.pick([(ty, x, z), (self.type_of(y, scope), y, x), (None, None, None)])
         if A: return self.pick([[['fun', [[z, A]], body], a], ['let', [[z, A, a]], body]])
         if type(ty) is list and ty[0] in ('forall', '->'):
@@ -738,7 +869,10 @@ class Changes:
 
     def other(self, x, scope):
         "Another term in the place of x."
-        what, (y, there, _) = self.random.randrange(6), self.pick(self.parts)
+        what, (y, there, _) = self.random.randrange(7), self.pick(self.parts)
+        if type(x) is list and x[0] == 'proj' and self.random.random() < .5:
+            return self.pick([x[:2] + [x[2] + 1, x[3]], x[:2] + [max(0, x[2] - 1), x[3]], ['proj', self.pick(list(self.known))] + x[2:], x[3]])
+        if what == 6 and self.records: return ['proj', self.pick(list(self.records)), self.random.randrange(3), self.pick([x, self.atom(scope)])]
         if what == 0: return self.atom(scope, self.type_of(x, scope))
         if what == 1: return put_names(y, {v: self.pick(list(scope)) for v in there if v not in scope}) if scope else y
         if what == 2: return ['->', self.pick([x, self.atom(scope)]), x]
@@ -804,10 +938,14 @@ def main(arguments):
                    + [('good', [('bad, before the last', d) for d in e[1:-1]] + [('bad, the last', e[-1])]) for e in bad]
                    + [('new', [('paradox', d) for d in e[2:]]) for e in paradox])
 
-if __name__ == '__main__':
+def in_a_deep_thread(main):
+    "Run it where Python can call itself often enough, and exit with 1 if it answers something or fails."
     sys.setrecursionlimit(200000)
     threading.stack_size(512 * 1024 * 1024)
     result = []
-    thread = threading.Thread(target=lambda: result.append(main(sys.argv[1:] or ['corpus'])))
+    thread = threading.Thread(target=lambda: result.append(main()))
     thread.start(); thread.join()
     sys.exit(1 if not result or result[0] else 0)
+
+if __name__ == '__main__':
+    in_a_deep_thread(lambda: main(sys.argv[1:] or ['corpus']))

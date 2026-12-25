@@ -21,11 +21,7 @@ CHANGES = {
         ('(after (beta (cdr rule) (append fixed fields))))',
          '(after (whnf-core env (apply-term (cdr rule) (append fixed fields)))))'),
         # a question knows nothing from the one before
-        ('  (lambda args (set! steps-left step-limit) (apply f args)))\n',
-         '  (lambda args\n'
-         '    (set! steps-left step-limit)\n'
-         '    (set! seen (make-hash-table eq?))\n'
-         '    (apply f args)))\n')],
+        ("    (set! checked #f)\n    (vector-fill! failed '())\n    (vector-fill! copies '())\n", '    (set! seen (make-hash-table eq?))\n')],
     'kernel.sld': [
         ('(import (scheme base) (scheme cxr) (srfi 69))',
          '(import (scheme base) (scheme cxr) (scheme lazy) (srfi 69))')]}

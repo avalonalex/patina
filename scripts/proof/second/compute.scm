@@ -3,9 +3,10 @@
 ;;; and runs that, so Scheme's own variables do the substituting.  What comes
 ;;; out is a value: the term computed as far as its head.  It is one of
 ;;;
-;;;   a sort, which is the term itself;
+;;;   a sort or a number, which is the term itself;
 ;;;   a closure: a function or a function type, whose body is a procedure;
-;;;   a head, which is a variable or a constant, with its arguments.
+;;;   a head, which is a variable, a constant or a field of something that is no
+;;;   constructor, with its arguments.
 
 ;; body: takes the value of the argument and answers that of the body.
 (define-record-type <closure>
@@ -14,7 +15,8 @@
   (kind closure-kind) (name closure-name) (info closure-info)
   (domain closure-domain) (body closure-body))
 (define (vpi? v) (and (closure? v) (eq? (closure-kind v) 'pi)))
-(define vsort? term?)                   ; no other term is a value
+(define (vsort? v) (and (term? v) (sort? v)))
+(define (vlit? v) (and (term? v) (lit? v)))
 
 ;; If the head is a definition, `unfolded` promises what comes out without it.
 ;; The short form is what is compared first and what is printed.  `unlike` lists
@@ -28,10 +30,14 @@
 
 ;; term: the variable or the constant.  height: of a definition, or -1.
 ;; apply: takes a list of arguments, answers the value of the head with them.
+;; info: what the environment knows about the constant.  part: for a type with
+;; projections a promise of its constructor's head, for a field what it is a field of.
 (define-record-type <head>
-  (make-head term type height apply)
+  (make-head term type height apply info part)
   head?
-  (term head-term) (type head-type) (height head-height) (apply head-apply))
+  (term head-term) (type head-type) (height head-height) (apply head-apply)
+  (info head-info) (part head-part))
+(define (info-of v) (and (vapp? v) (head-info (vapp-head v))))
 
 ;; What nobody has asked for yet: a term, the values of its bound variables, and
 ;; a promise of the code for it.  `value` keeps what came out, once it is known.
@@ -65,7 +71,7 @@
           (else ((head-apply (vapp-head f)) (append (vapp-args f) args))))))
 
 (define (variable t type)
-  (letrec ((h (make-head t type -1 (lambda (args) (stuck h args))))) (stuck h '())))
+  (letrec ((h (make-head t type -1 (lambda (args) (stuck h args)) #f #f))) (stuck h '())))
 (define (new-variable name type) (variable (fresh-fvar name (read-back type)) type))
 (define (variable-for c) (new-variable (closure-name c) (closure-domain c)))
 
@@ -94,7 +100,10 @@
     ((let)
      (let ((value (compile-later env (let-value t))) (body (compile env (let-body t))))
        (lambda (vals args) (body (cons (value vals) vals) args))))
-    ((sort) (lambda (vals args) t))
+    ((sort lit) (lambda (vals args) t))
+    ((proj)
+     (let ((s (compile-later env (proj-struct t))))
+       (lambda (vals args) (apply-value (field (proj-of t) (proj-index t) (s vals)) args))))
     (else (let ((v (free-variable env t))) (lambda (vals args) (apply-value v args))))))
 
 ;; The same for a part that may not be needed: what comes out waits.
@@ -158,8 +167,53 @@
           (lambda (args) (step!) (make-vapp h args (delay ((force code) '() args)) '()))))
        ((recursor) (by (recursor-rule env c (declaration-data d) at-levels)))
        ((quotient) (by (quotient-rule (declaration-name d))))
-       (else (lambda (args) (stuck h args))))))
+       (else (lambda (args) (stuck h args))))
+     (declaration-data d)
+     (and (can? 'projections (declaration-data d))
+          (delay (constant env (mk-const (car (inductive-constructors (declaration-data d)))
+                                         (const-levels c)))))))
   h)
+
+;;;; Records and numbers
+
+;; Field number i of s, a value whose type has this name.
+(define (field name i s)
+  (let* ((v (head-normal s)) (c (info-of v)))
+    (if (constructor-info? c)
+        (now (list-ref (vapp-args v) (+ (constructor-nparams c) i)))
+        (letrec ((h (make-head (mk-proj name i proof-of-nothing)
+                               (delay (field-type (type-after (vapp-head v) (vapp-args v)) s i))
+                               -1 (lambda (args) (stuck h args)) #f s)))
+          (stuck h '())))))
+(define proof-of-nothing (mk-bvar 0))   ; a place in the term that nobody looks at
+;; The same, but it waits like any other value.
+(define (field-later name i s)
+  (make-later (mk-proj name i (mk-bvar 0)) (list s)
+              (delay (lambda (vals args) (apply-value (field name i s) args))) #f))
+;; The constructor of this type, applied to the first n fields of s.
+(define (constructed type s n)
+  (let* ((t (head-normal type)) (name (const-name (head-term (vapp-head t)))))
+    (stuck (force (head-part (vapp-head t)))
+           (append (vapp-args t)
+                   (let fields ((i 0))
+                     (if (= i n) '() (cons (field-later name i s) (fields (+ i 1)))))))))
+;; What the constructor wants after them.
+(define (field-type type s i)
+  (let ((c (constructed type s i)))
+    (closure-domain (head-normal (type-after (vapp-head c) (vapp-args c))))))
+(define (constructor? v) (constructor-info? (info-of v)))
+
+(define (open-number env v)
+  (let ((n (lit-value v)))
+    (if (= n 0)
+        (stuck (constant env (mk-const 'Nat.zero '())) '())
+        (stuck (constant env (mk-const 'Nat.succ '())) (list (mk-lit (- n 1)))))))
+;; Is v the number n, if it does not compute?
+(define (is-number? v n)
+  (case (applied-constant-name v)
+    ((Nat.zero) (= n 0))
+    ((Nat.succ) (and (> n 0) (same? (mk-lit (- n 1)) (car (vapp-args v)))))
+    (else #f)))
 
 ;;;; What recursors and quotients compute
 ;;; A rule takes the arguments and answers what comes out, or #f.
@@ -196,9 +250,16 @@
             ((and (recursor-proofs? r) (proposition? (major-type args)))
              (as-written env (list-ref args at) '()))
             (else (head-normal (list-ref args at)))))
+    ;; A record is the record of its fields, and a number is made by a constructor too.
+    (define (with-constructor args)
+      (let ((m (major args)))
+        (cond ((constructor? m) m)
+              ((recursor-eta r) => (lambda (n) (constructed (major-type args) (or m (list-ref args at)) n)))
+              ((vlit? m) (open-number env m))
+              (else m))))
     (lambda (args)
       (and (pair? rules) (> (length args) at)
-           (let* ((m (major args)) (rule (assq (applied-constant-name m) rules)))
+           (let* ((m (with-constructor args)) (rule (assq (applied-constant-name m) rules)))
              (and rule
                   ((force (cdr rule)) '()
                    (append (list-prefix args first-index)
@@ -238,8 +299,12 @@
            (binder (closure-kind v) (closure-name v) (read-back (closure-domain v))
                    (abstract (read-back ((closure-body v) x)) (head-term (vapp-head x)))
                    (closure-info v))))
-        ((vapp? v) (apply-term (head-term (vapp-head v)) (map read-back (vapp-args v))))
+        ((vapp? v) (apply-term (read-head (vapp-head v)) (map read-back (vapp-args v))))
         (else v)))
+
+(define (read-head h)
+  (let ((t (head-term h)))
+    (if (proj? t) (mk-proj (proj-of t) (proj-index t) (read-back (head-part h))) t)))
 
 (define (close t vals)
   (let walk ((t t) (depth 0))
@@ -274,7 +339,7 @@
 ;;;; Definitional equality
 ;;; Two values are compared at their type.  At a proposition there is nothing to
 ;;; compare: that is proof irrelevance.  At a function type both are applied to
-;;; one new variable: that is eta.
+;;; one new variable: that is eta.  At a record type each is the record of its fields.
 
 (define (equal-at? type a b)
   (or (eq? a b)
@@ -284,7 +349,30 @@
           (if (vpi? t)
               (let ((x (list (variable-for t))))
                 (loop ((closure-body t) (car x)) (apply-value a x) (apply-value b x)))
-              (same? a b))))))
+              (or (same? a b)
+                  (and (can? 'eta (info-of t)) (same-record? t a b))))))))
+
+;; Two that are not the same as they stand.
+(define (same-record? type a b)
+  (let* ((a (head-normal a)) (b (head-normal b)) (n (constructor-nfields (head-info (force (head-part (vapp-head type)))))))
+    (cond ((and (constructor? a) (constructor? b)) #f)
+          ((constructor? a) (same-application? a (constructed type b n)))
+          ((constructor? b) (same-application? (constructed type a n) b))
+          (else (one-element? type)))))
+
+;; No more than one element: a record of proofs and of fields with such types, or a
+;; function that makes one.
+(define (one-element? type)
+  (define (under t) ((closure-body t) (variable-for t)))
+  (let ((t (head-normal type)))
+    (cond ((vpi? t) (one-element? (under t)))
+          ((can? 'eta (info-of t))
+           (let ((c (constructed t #f 0)))
+             (let loop ((t (head-normal (type-after (vapp-head c) (vapp-args c)))))
+               (or (not (vpi? t))
+                   (and (or (proposition? (closure-domain t)) (one-element? (closure-domain t)))
+                        (loop (head-normal (under t))))))))
+          (else #f))))
 
 ;; Two types, or two values whose type is no proposition and no function type.
 ;; Definitions are unfolded one at a time, and only when nothing else helps.
@@ -306,12 +394,15 @@
                 (let ((x (variable-for a)))
                   (same? ((closure-body a) x) ((closure-body b) x)))))
           ((and (vsort? a) (vsort? b)) (level=? (sort-level a) (sort-level b)))
+          ((and (vlit? a) (vlit? b)) (= (lit-value a) (lit-value b)))
+          ((vlit? a) (is-number? b (lit-value a)))
+          ((vlit? b) (is-number? a (lit-value b)))
           (else #f))))
 
 ;; The same head, and the same arguments?  The type of the head gives the type of
 ;; each argument.  A no is remembered, for the same two values come back.
 (define (same-application? a b)
-  (and (same-head? (head-term (vapp-head a)) (head-term (vapp-head b)))
+  (and (same-head? (vapp-head a) (vapp-head b))
        (not (memq b (vapp-unlike a)))
        (or (let loop ((type (head-type (vapp-head a))) (x (vapp-args a)) (y (vapp-args b)))
              (cond ((null? x) (null? y))
@@ -322,10 +413,13 @@
                            (loop ((closure-body type) (car x)) (cdr x) (cdr y)))))))
            (begin (set-vapp-unlike! a (cons b (vapp-unlike a))) #f))))
 
-(define (same-head? f g)
-  (if (const? f)
-      (and (const? g) (eq? (const-name f) (const-name g)) (same-levels? f g level=?))
-      (and (fvar? g) (eqv? (fvar-id f) (fvar-id g)))))
+(define (same-head? h k)
+  (let ((f (head-term h)) (g (head-term k)))
+    (and (eq? (term-kind f) (term-kind g))
+         (case (term-kind f)
+           ((const) (and (eq? (const-name f) (const-name g)) (same-levels? f g level=?)))
+           ((proj) (and (same-field? f g) (same? (head-part h) (head-part k))))
+           (else (eqv? (fvar-id f) (fvar-id g)))))))
 
 ;;;; Typing
 ;;; Types are values.  `vals` and `types` hold the value and the type of each
@@ -366,6 +460,18 @@
             (l2 (level-of (later env (binder-body t) vals)
                           (infer-type env (binder-body t) vals (cons domain types) check?))))
        (mk-sort (level-imax l1 l2))))
+    ((lit)
+     (if (and check? (not (standard-numbers? env)))
+         (refuse "numbers need the standard natural numbers" 'Nat))
+     (head-type (constant env (mk-const 'Nat.zero '()))))
+    ((proj)
+     (let* ((type (head-normal (infer-type env (proj-struct t) vals types check?))) (info (info-of type)))
+       (if (not (and (can? 'projections info)
+                     (eq? (applied-constant-name type) (proj-of t))
+                     (< (proj-index t)
+                        (constructor-nfields (head-info (force (head-part (vapp-head type))))))))
+           (refuse "no such field" (close t vals) (read-back type)))
+       (field-type type (later env (proj-struct t) vals) (proj-index t))))
     (else                               ; let
      (let ((type (later env (let-type t) vals)))
        (if check?
@@ -403,12 +509,11 @@
 (define (whnf-core env t) (unless-same t (now (value-of env t))))
 (define (whnf env t) (unless-same t (head-normal (value-of env t))))
 (define (unless-same t v)
-  (if (memq (term-kind t) '(sort lam pi))
+  (if (memq (term-kind t) '(sort lam pi lit))
       t
       (let ((u (read-back v))) (if (same-spine? t u) t u))))
+;; What was not touched comes back as it is: the head, and each argument.
 (define (same-spine? t u)
   (or (eq? t u)
       (and (app? t) (app? u)
-           (same-spine? (app-fn t) (app-fn u)) (same-spine? (app-arg t) (app-arg u)))
-      (and (const? t) (const? u) (eq? (const-name t) (const-name u)))
-      (and (fvar? t) (fvar? u) (eqv? (fvar-id t) (fvar-id u)))))
+           (eq? (app-arg t) (app-arg u)) (same-spine? (app-fn t) (app-fn u)))))

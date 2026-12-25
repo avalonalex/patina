@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-23, repository `main` at `2f1bf52c` |
-| Status | **Built,** up to stage [L1](#l1), on 2026-12-24. The stages after it are [proposals](#stages), and none is begun without the owner |
+| Status | **Built,** up to stage [L1](#l1), on 2026-12-24, and [K4](#k4) on the same day. The two stages that are left are [proposals](#stages), and none is begun without the owner |
 | Manual | [`docs/PROOF_LIBRARY.md`](../docs/PROOF_LIBRARY.md) explains how Lean 4 works and how the library does the same. This file says what was to be built, in which order, and what had to be decided |
 | Builds on | R7RS-small and SRFI 69. No Rust |
 | Work items | [#1219](https://github.com/avalonalex/patina/issues/1219) and its sub-issues, one for each stage |
@@ -24,9 +24,9 @@ manual.
 | What is it? | A library, `(patina proof)`. You state a theorem and prove it, with a term or with tactics, and a small program checks the proof by the rules of Lean 4 | chapters 1, 2 |
 | What is it for? | To understand Lean 4 by having one that can be read in an afternoon. The manual is the course and the library its second half | chapters 1–15 |
 | What can it prove? | 48 theorems, from "p implies p" by way of `reverse (reverse xs) = xs` and Cantor's theorem to "p or not p". And a sorting procedure that is proved right and then runs as Scheme | chapters 14, 16 |
-| Does it work? | Yes, in 3,190 lines of code. Patina's two backends, chibi and Gauche agree on every answer. Lean proves the same theorems, and Lean's own kernel accepts every declaration that our front end wrote for them. A second kernel, which computes in another way, and a checker in Python give the same verdicts, but for a few answers that chapter 20 names | chapter 20 |
+| Does it work? | Yes, in 3,900 lines of code. Patina's two backends, chibi and Gauche agree on every answer. Lean proves the same theorems, and Lean's own kernel accepts every declaration that our front end wrote for them. The other way round, our kernel checks theorems that Lean proved. A second kernel, which computes in another way, and a checker in Python give the same verdicts, but for a few answers that chapter 20 names | chapters 20, 23 |
 | Is it library work? | Yes. It needs no change to the runtime, the compiler or the collector. Outside `lib/` it adds tests, scripts, one CI job and rows in lists | [§6](#6-beside-the-collector-and-the-jit) |
-| What is left to do? | Nothing that was planned. Three more stages are proposed | [§4](#stages) |
+| What is left to do? | Nothing. The three stages that were proposed for later, S1, K4 and I1, are done as well | [§4](#stages) |
 | What did the owner have to decide? | Which rules, which name, what it may be built on, what "proved" promises, and where it ends | [§3](#decisions) |
 
 ## 2. Goals and limits
@@ -35,7 +35,8 @@ manual.
 
 1. A reader who knows Scheme and no type theory can say afterwards what Lean's kernel, its elaborator and its tactics
    do, and why one may believe a theorem.
-2. The part that must be right, the *kernel*, stays under 1,000 lines of code and can be read beside Lean's.
+2. The part that must be right, the *kernel*, stays small enough to be read in an afternoon, beside Lean's. (Up to I1
+   that meant 1,000 lines of code. See rule 6.)
 3. Every theorem of the [ladder](../docs/PROOF_LIBRARY.md#16-the-ladder) is checked on four Scheme systems, and stands
    there in Lean as well.
 4. A mistake in the kernel is noticed by the tests. That is itself tested, with mistakes that somebody thought of and
@@ -61,8 +62,8 @@ Only what is hard to change later. Everything else is decided in [chapter
 stage. To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
 On 2026-12-23 the owner decided [D2](#d2) and [D3](#d3) and gave the word to build the stages up to [L1](#l1). The other
-three were not taken up one by one: work goes ahead on what is recommended, and each can still be decided otherwise. For
-[D1](#d1) that gets expensive once [K1](#k1) has landed.
+three were not taken up one by one, so work went ahead on what was recommended. On 2026-12-24 the owner decided
+[D5](#d5) as well.
 
 | # | Question | Recommended or decided | Needed by |
 |---|---|---|---|
@@ -70,7 +71,7 @@ three were not taken up one by one: work goes ahead on what is recommended, and 
 | [D2](#d2) | Where does it live, and under what name? | Decided: `(patina proof)`, bundled, marked as an experiment | [K0](#k0) |
 | [D3](#d3) | What may it be built on? | Decided: portable Scheme only | [K0](#k0) |
 | [D4](#d4) | What does "proved" promise? | What a fresh process has checked | [C1](#c1) |
-| [D5](#d5) | Where does it end? | With [L1](#l1) | [E1](#e1), if the answer is (c), otherwise [L1](#l1) |
+| [D5](#d5) | Where does it end? | Decided: with [I1](#i1) | [E1](#e1), if the answer is (c), otherwise [L1](#l1) |
 
 <a id="d1"></a>**D1. Whose rules?**
 
@@ -144,12 +145,13 @@ around a library and put a false theorem into memory ([chapter 9](../docs/PROOF_
 - **(b) With [I1](#i1):** the kernel reads what Lean exports, checks `Nat.add_comm` as it stands in Lean, and takes part
   in the [Lean Kernel Arena](https://arena.lean-lang.org/). *For:* the strongest evidence there is, and something to
   show. *Against:* number literals, projections and "a record equals the record of its fields" become part of the
-  kernel. For the first and the last we measured about 150 lines, all of them trusted. With the 80 of [S1](#s1) the
-  kernel would pass the 1,000 lines of rule 6, so the owner would have to agree to a larger one.
+  kernel. For the first and the last we measured about 150 lines, all of them trusted. The kernel had 924 lines
+  before, so it would pass the 1,000 of rule 6, and the owner would have to agree to a larger one.
 - **(c) With [K3](#k3):** a kernel, and proofs written out in full. *For:* half the work, and all of the part that must
   be right. *Against:* nobody writes proofs like that, and tactics are the part of Lean that people see.
 
-**Recommended: (a)**, and a look at (b) when L1 is done.
+**Recommended: (a)**, and a look at (b) when L1 is done. **Decided 2026-12-24: (b)**, by the owner, with a kernel of
+more than 1,000 lines. It has 1,050 now.
 
 <a id="stages"></a>
 ## 4. Stages
@@ -173,9 +175,9 @@ around a library and put a false theorem into memory ([chapter 9](../docs/PROOF_
 
 | Stage | What | After | Issue |
 |---|---|---|---|
-| [S1](#s1) | Speed, and the inputs that explode | G1 | [#1230](https://github.com/avalonalex/patina/issues/1230) |
-| [K4](#k4) | A second kernel, written differently | G1 | [#1231](https://github.com/avalonalex/patina/issues/1231) |
-| [I1](#i1) | Read real Lean proofs | L1, [D5](#d5) | [#1232](https://github.com/avalonalex/patina/issues/1232) |
+| [S1](#s1) ✓ | Speed, and the inputs that explode. Built, with changes to chapters 5, 6, 17 and 21 | G1 | [#1230](https://github.com/avalonalex/patina/issues/1230) |
+| [K4](#k4) ✓ | A second kernel, written differently. Built, with chapter 22 | G1 | [#1231](https://github.com/avalonalex/patina/issues/1231) |
+| [I1](#i1) ✓ | Read real Lean proofs. Built, with chapter 23 | L1, [D5](#d5) | [#1232](https://github.com/avalonalex/patina/issues/1232) |
 
 K0 to K3 are the trusted part and go one after the other. Then G1, C1 and E1 do not depend on each other. For the other
 gaps in appendix D, such as type classes or nested types, no stage is planned. Each would need a theorem that somebody
@@ -227,17 +229,28 @@ document in CI. The document moves to `docs/` as manual and course, after somebo
 done the exercises. **Done.** The reader was a language model that knew nothing of the work before. It did all the
 exercises, was stopped in nine places, and those are mended. The prototype is gone, since the library has replaced it.
 
-<a id="s1"></a>**S1. Speed, and the inputs that explode.** Two cures for inputs that take twice as long with each step,
-and three changes that together take a third off the time of everything else. They were tried and measured, and would
-add 80 lines to the kernel ([chapter 21](../docs/PROOF_LIBRARY.md#21-how-fast-it-is)).
+<a id="s1"></a>**S1. Speed, and the inputs that explode.** Two cures for inputs that took twice as long with each step,
+a chain of `let` and products with their factors swapped, and two changes that make the rest faster. **Done** at the
+owner's word of 2026-12-24. The good declarations take 19% less time than before and long computations 24%, for 77 more
+lines in the kernel. No verdict has changed, except that some things are accepted now on which the kernel gave up
+before. Two earlier versions passed every test and were taken back, after attacks on them had found a right definition
+that the first refused and a long statement on which the second gave up. [Chapter
+17](../docs/PROOF_LIBRARY.md#remembering) tells of that, and says what the kernel remembers and why it is safe. [Chapter
+21](../docs/PROOF_LIBRARY.md#what-made-it-faster) says what each change brought.
 
-<a id="k4"></a>**K4. A second kernel.** It computes with Scheme closures in place of substitution. There is
-one in [`scripts/proof/second/`](../scripts/proof/second/), and it is the second opinion in the tests. This stage
-gives it a chapter on normalization by evaluation.
+<a id="k4"></a>**K4. A second kernel.** It computes with Scheme closures in place of substitution, and it is the
+second opinion in the tests. **Done** at the owner's word of 2026-12-24: the kernel is in
+[`scripts/proof/second/`](../scripts/proof/second/), `compare_kernels.py` puts random questions to both kernels,
+`mutate.py --second` plants mistakes in this one, and [chapter 22](../docs/PROOF_LIBRARY.md#22-a-second-kernel)
+explains it.
 
 <a id="i1"></a>**I1. Real Lean proofs.** The other direction, from our kernel to Lean's, exists already. This stage
-reads what Lean exports, so that `Nat.add_comm` is checked as it stands in Lean, and Lean's own test cases with it. The
-kernel needs three more rules for that.
+reads what Lean exports, so that `Nat.add_comm` is checked as it stands in Lean, and Lean's own test cases with it.
+**Done** at the owner's word of 2026-12-24. The kernel learned number literals, projections, "a record equals the record
+of its fields", types with one element, and casts that wait for their proof: 126 lines. `lean.scm` reads the files,
+[`export.lean`](../scripts/proof/export.lean) writes them, and [chapter
+23](../docs/PROOF_LIBRARY.md#23-reading-leans-own-proofs) explains both. Left out on purpose: built-in arithmetic,
+strings, and types that are mutual or nested. Where a file needs one of these, the answer is "I do not know".
 
 ## 5. Rules for every stage
 
@@ -249,7 +262,8 @@ kernel needs three more rules for that.
 4. **Code and chapter change together.** `scripts/proof/check_document.py` runs every example of the text and looks up
    every excerpt, and CI runs it.
 5. **Lean's names,** so that what is learned here can be typed there.
-6. **The kernel gets a line only for a reason that is written down.** Over 1,000 lines something has to leave.
+6. **The kernel gets a line only for a reason that is written down.** The limit was 1,000 lines of code, and the owner
+   agreed to more for I1. It has 1,050. Whoever wants to add to that takes something out, or asks.
 7. **A mistake in the kernel is an issue before it is a fix,** and its proof of `False` joins the gallery.
 
 **Tests outside `lib/`.** The corpora and the ladder become SRFI 64 files in `crates/patina-tests/tests/scheme/proof/`,
@@ -303,7 +317,7 @@ like to be faster. It is offered as a benchmark when the collector's stages no l
 | Lean 4.38 comes out with a rule changed | the kernel follows ([D1](#d1)). G1 compares it with 4.38.0 itself, so no stage has to wait |
 | somebody proves `False` | everything stops until it is understood. That is what G1 is for, and why the kernel is small |
 | the second kernel or the Python checker disagrees with the first in a new place | find out which is right by Lean's rules before anything is merged |
-| the kernel grows past 1,000 lines | take something out, or move it to I1. If that is not possible, the idea of the afternoon has failed, and the owner decides again |
+| the kernel grows past its 1,050 lines | take something out. If that is not possible, the idea of the afternoon has failed, and the owner decides again |
 | readers do not get through | the text is the product, so it is mended before the library grows |
 | nobody wants more after K3 | stop there. The kernel and nine chapters are worth having by themselves |
 | Patina changes and breaks it | then a portable program found a mistake in Patina, which is worth an issue |
@@ -311,7 +325,8 @@ like to be faster. It is offered as a benchmark when the collector's stages no l
 ## 8. Not verified
 
 - No person has read the document as a learner yet. The reader of L1 was a language model.
-- The kernel has not run Lean's own test cases. That is I1.
+- The cases of the Lean Kernel Arena were run by hand on 2026-12-24, and are not in the repository. If Lean's format or
+  its rules change, nobody notices until somebody runs them again.
 - Nobody has proved this kernel right. Tests and comparisons are all there is.
 - What `Quot`, `PUnit` and `PProd` look like in the final 4.38.0. The text follows release candidate 2.
 - All times are from one machine, an Apple M4 Pro.

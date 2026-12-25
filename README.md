@@ -586,7 +586,8 @@ a kernel checks every theorem, and nothing else has to be right.
 ```
 
 [Its manual](docs/PROOF_LIBRARY.md) is also a course on how Lean 4 works, with
-exercises. No knowledge of Lean or of type theory is needed for it.
+exercises. No knowledge of Lean or of type theory is needed for it. The kernel can
+also check theorems that Lean itself has proved and written to a file.
 
 A limited Snow workflow is available for an explicitly selected set of source archives:
 

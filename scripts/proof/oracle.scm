@@ -7,7 +7,7 @@
 ;;;
 ;;; An answer is (ok constant ...), (refused message), (slow) or (crash message).  The
 ;;; constants are those that the kernel made by itself: (name parameters type), and for a
-;;; recursor also (number ...) and ((constructor rule) ...).
+;;; recursor also (number ...), ((constructor rule) ...) and what the type may do.
 
 (import (scheme base) (scheme cxr) (scheme file) (scheme read) (scheme write)
         (scheme process-context) (patina proof kernel) (patina proof core))
@@ -19,8 +19,9 @@
     `(,name ,(declaration-params d) ,(term->core (declaration-type d))
       ,@(if (recursor-info? r)
             (list (list (recursor-nparams r) 1 (recursor-nminors r)     ; one motive
-                        (recursor-nindices r) (recursor-k? r) (recursor-proofs? r))
-                  (map (lambda (rule) (list (car rule) (term->core (cdr rule)))) (recursor-rules r)))
+                        (recursor-nindices r) (recursor-k? r) (recursor-proofs? r) (recursor-eta r))
+                  (map (lambda (rule) (list (car rule) (term->core (cdr rule)))) (recursor-rules r))
+                  (inductive-features (declaration-data (environment-ref env (recursor-inductive r)))))
             '()))))
 
 (define (made-by d)

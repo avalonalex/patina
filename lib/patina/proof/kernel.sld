@@ -16,14 +16,16 @@
    level? level-kind level-a level-b (rename door:level-substitute level-substitute)
    (rename door:level=? level=?) (rename door:level<=? level<=?)
    ;; terms
-   mk-bvar mk-sort mk-app (rename door:mk-lam mk-lam) (rename door:mk-pi mk-pi)
+   (rename door:mk-bvar mk-bvar) mk-sort mk-app (rename door:mk-lam mk-lam) (rename door:mk-pi mk-pi)
    (rename door:mk-let mk-let) (rename door:mk-const mk-const)
-   term? bvar? fvar? sort? const? app? lam? pi? let?
+   (rename door:mk-lit mk-lit) (rename door:mk-proj mk-proj)
+   term? bvar? fvar? sort? const? app? lam? pi? let? lit? proj?
    bvar-index fvar-id fvar-name fvar-type sort-level
    const-name (rename door:const-levels const-levels)
    app-fn app-arg
    binder-name binder-type binder-body binder-info
    let-name let-type let-value let-body
+   lit-value proj-of proj-index proj-struct
    term-range term-open? (rename door:fresh-fvar fresh-fvar)
    (rename door:apply-term apply-term) (rename door:term-head term-head)
    (rename door:term-args term-args)
@@ -37,12 +39,13 @@
    (rename door:declaration-params declaration-params)
    declaration-type declaration-value declaration-height declaration-data
    recursor-info? recursor-inductive recursor-nparams recursor-nminors recursor-nindices
-   (rename door:recursor-rules recursor-rules) recursor-k? recursor-proofs?
+   (rename door:recursor-rules recursor-rules) recursor-k? recursor-proofs? recursor-eta
    inductive-info? inductive-nparams inductive-nindices
    (rename door:inductive-constructors inductive-constructors) inductive-recursor
+   (rename door:inductive-features inductive-features) inductive-claimed? inductive-recursive?
    constructor-info? constructor-inductive constructor-nparams constructor-nfields
    (rename door:add-axiom! add-axiom!) (rename door:add-definition! add-definition!)
-   (rename door:add-theorem! add-theorem!) (rename door:add-inductive! add-inductive!)
+   (rename door:add-opaque! add-opaque!) (rename door:add-theorem! add-theorem!) (rename door:add-inductive! add-inductive!)
    (rename door:add-quotient! add-quotient!)
    ;; the judgements
    (rename door:infer infer) type-of-checked (rename door:whnf whnf) (rename door:whnf-core whnf-core)

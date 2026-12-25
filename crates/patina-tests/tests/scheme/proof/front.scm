@@ -44,6 +44,18 @@
 ;; What the commands answer and print
 ;; ---------------------------------------------------------------------------
 
+;; A field of a record: Lean's p.1 is (proj Prod 0 p), and its holes are filled like others.
+(inductive (Prod (A B : Type)) Type (Prod.mk (-> A B (Prod A B))))
+(test-equal "a field" "accepted"
+  (outcome (theorem (first-and-second (A B : Type) (p : (Prod A B))) (= (Prod.mk (proj Prod 0 p) (proj Prod 1 p)) p) (by rfl))))
+(prints ("(fun ((p : (Prod Nat Nat))) (proj Prod 1 p)) : (-> (Prod Nat Nat) Nat)\n" (check (fun ((p : (Prod Nat Nat))) (proj Prod 1 p))))
+        ("3\n" (reduce (proj Prod 1 (Prod.mk 2 3))))
+        ("(fun ((f : (-> Nat (Prod Nat Nat)))) (proj Prod 0 (f 3)))\n" (reduce (fun ((f : (-> Nat (Prod Nat Nat)))) (proj Prod 0 (f (+ 1 2))))))
+        ("(fun ((f : (-> Nat (Prod (-> Nat Nat) Nat)))) ((proj Prod 0 (f 3)) 2))\n"
+         (reduce (fun ((f : (-> Nat (Prod (-> Nat Nat) Nat)))) ((proj Prod 0 (f (+ 1 2))) (+ 1 1))))))
+(refused "malformed (proj Prod 0)" (check (proj Prod 0)))
+(refused "malformed (proj Prod 0 1 2)" (check (proj Prod 0 1 2)))
+
 (theorem (And.symm (p q : Prop) (h : (and p q))) (and q p)
   (And.intro (And.right h) (And.left h)))
 (def (twice (n : Nat)) Nat (+ n n))
@@ -440,7 +452,7 @@
 
 ;; When a function is declared its equations cannot refuse it any more.  One that needs too many
 ;; steps is left out.
-(set-step-limit! 740)
+(set-step-limit! 440)
 (prints ("dear.eq_2 is left out: (kernel) gave up; steps allowed:\n"
          (def (dear (n : Nat)) Nat (match n (zero (* 9 9)) ((succ k) (+ (dear k) (* 7 7)))))))
 (set-step-limit! 5000000)

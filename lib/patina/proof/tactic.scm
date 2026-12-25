@@ -228,6 +228,7 @@
             ((app? t) (or (walk (app-fn t)) (walk (app-arg t))))
             ((or (lam? t) (pi? t)) (or (walk (binder-type t)) (walk (binder-body t))))
             ((let? t) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
+            ((proj? t) (walk (proj-struct t)))
             (else #f)))))
 
 ;; Hypotheses whose types mention one of vs, oldest first.
@@ -396,6 +397,7 @@
     (or (and (= 0 (term-range t)) (same? (resolve pattern) t))
         (cond ((app? t) (or (walk (app-fn t)) (walk (app-arg t))))
               ((or (lam? t) (pi? t)) (or (walk (binder-type t)) (walk (binder-body t))))
+              ((proj? t) (walk (proj-struct t)))
               (else #f)))))
 (define (replace-instances pattern t v)
   (let walk ((t t))
@@ -403,6 +405,7 @@
           ((app? t) (mk-app (walk (app-fn t)) (walk (app-arg t))))
           ((lam? t) (mk-lam (binder-name t) (walk (binder-type t)) (walk (binder-body t)) (binder-info t)))
           ((pi? t) (mk-pi (binder-name t) (walk (binder-type t)) (walk (binder-body t)) (binder-info t)))
+          ((proj? t) (mk-proj (proj-of t) (proj-index t) (walk (proj-struct t))))
           (else t))))
 (define-tactic (rewrite . xs) (for-each rewrite! xs))
 (define-tactic (rw . xs)
@@ -437,6 +440,7 @@
                     ((app? t) (mk-app (walk (app-fn t)) (walk (app-arg t))))
                     ((lam? t) (mk-lam (binder-name t) (walk (binder-type t)) (walk (binder-body t)) (binder-info t)))
                     ((pi? t) (mk-pi (binder-name t) (walk (binder-type t)) (walk (binder-body t)) (binder-info t)))
+                    ((proj? t) (mk-proj (proj-of t) (proj-index t) (walk (proj-struct t))))
                     (else t))))
          (g2 (new-goal t (goal-context g))))
     (if (not found) (proof-error "nothing to unfold: no" name 'in (show-goal g)))

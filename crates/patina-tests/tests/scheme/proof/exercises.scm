@@ -3,8 +3,8 @@
 ;; Each uses what the text has taught up to there.  Try them yourself first: most have more
 ;; than one right answer.
 
-(import (scheme base) (scheme write)
-        (patina proof) (patina proof kernel) (patina proof tactic) (srfi 64))
+(import (scheme base) (scheme lazy) (scheme write)
+        (patina proof) (patina proof kernel) (patina proof core) (patina proof tactic) (srfi 64))
 
 (test-begin "proof exercises")
 
@@ -325,5 +325,43 @@
 (test-equal "and that rests on nothing"
   "'List.length_reverse' does not depend on any axioms\n"
   (said (print axioms List.length_reverse)))
+
+;;;; Chapter 22: an evaluator with `let`, which computes an argument when it is needed.
+;; `let` is the rule that chapter 6 calls zeta: the value goes where the variable is looked up.
+;; An argument is a promise, so whoever looks at a value has to force it first.
+(define (now v) (if (promise? v) (force v) v))
+(define (evaluate t vals)
+  (cond ((number? t) (now (list-ref vals t)))
+        ((symbol? t) t)
+        ((eq? (car t) 'fun) (lambda (x) (evaluate (cadr t) (cons x vals))))
+        ((eq? (car t) 'let)
+         (evaluate (list-ref t 2) (cons (delay (evaluate (cadr t) vals)) vals)))
+        (else (apply-value (evaluate (car t) vals) (delay (evaluate (cadr t) vals))))))
+(define (apply-value f a) (if (procedure? f) (f a) (list f a)))
+(define (read-back v depth)
+  (cond ((promise? v) (read-back (force v) depth))
+        ((procedure? v) (list 'fun (read-back (v (vector depth)) (+ depth 1))))
+        ((vector? v) (- depth (vector-ref v 0) 1))
+        ((pair? v) (list (read-back (car v) depth) (read-back (cadr v) depth)))
+        (else v)))
+(define (normal t) (read-back (evaluate t '()) 0))
+(test-equal "a let, and a let under a function" '((g a) (fun ((g 0) (g 0))))
+  (map normal '((let a (g 0)) (fun (let (g 0) (0 0))))))
+(test-equal "nobody needs the argument that runs for ever" 'a
+  (normal '(((fun (fun 1)) a) ((fun (0 0)) (fun (0 0))))))
+(test-equal "2 + 2 is still 4" '(fun (fun (1 (1 (1 (1 0))))))
+  (normal '(((fun (fun (fun (fun ((3 1) ((2 1) 0)))))) (fun (fun (1 (1 0))))) (fun (fun (1 (1 0)))))))
+
+;;;; Chapter 23: where any two values are equal, and nobody has to prove it.
+;; For the last one it is true as well: such a function is never called, so with funext (chapter 8)
+;; any two are equal.  But the kernel does not see it, for `Nat` is no type with one element.
+(define env (proof-environment))
+(run-core env '(inductive One () 0 Type (One.mk One)))
+(run-core env '(inductive Two-ones () 0 Type (Two-ones.mk (-> One One Two-ones))))
+(define (alike? type)
+  (let ((x (fresh-fvar 'x (core->term type))) (y (fresh-fvar 'y (core->term type))))
+    (def-eq? env x y)))
+(test-equal "types with one element, a statement, and one that only we see through" '(#t #t #t #t #f)
+  (map alike? '(One (-> Nat One) Two-ones False (-> False Nat))))
 
 (test-end "proof exercises")
