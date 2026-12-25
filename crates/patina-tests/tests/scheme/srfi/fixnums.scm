@@ -114,6 +114,9 @@
 
 (test-equal "fxsqrt returns the root and the remainder" '(4 1)
   (call-with-values (lambda () (fxsqrt 17)) list))
+(test-assert "fxsqrt of fx-greatest has a remainder that fits"      ; #1317
+  (call-with-values (lambda () (fxsqrt fx-greatest))
+    (lambda (s r) (and (= fx-greatest (+ (* s s) r)) (<= 0 r (* 2 s))))))
 
 ;; R7RS-large names this `(scheme fixnum)`. Imported with a prefix so the row
 ;; does not depend on whether an implementation's two names share bindings —
