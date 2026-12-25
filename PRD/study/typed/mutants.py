@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mutants.py: wrong versions of real libraries, and what the checker says to each (mutants.txt).
+"""mutants.py: wrong versions of real code, and what the checker says to each (mutants.txt).
 
 PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time (default 4)."""
 import concurrent.futures, os, pathlib, re, subprocess, sys, tempfile
@@ -20,13 +20,15 @@ def examine(entry):
     library, file, old, new, says = entry
     files = here / 'tests/files'
     with tempfile.TemporaryDirectory() as d:
-        d, texts = pathlib.Path(d), {library + '.types': (files / (library + '.types')).read_text()}
+        d, name = pathlib.Path(d), library + ('.sld' if (files / (library + '.sld')).exists() else '.scm')
+        types = files / (library + '.types')
+        texts = {types.name: types.read_text()} if types.exists() else {}
         def local(m): name = m.group(1); texts[name] = (root / 'lib' / name).read_text(); return '"' + name.replace('/', '-') + '"'
-        texts[library + '.sld'] = re.sub(r'"(?:\.\./)+lib/([^"]*)"', local, (files / (library + '.sld')).read_text())
+        texts[name] = re.sub(r'"(?:\.\./)+lib/([^"]*)"', local, (files / name).read_text())
         if old not in texts[file]: return entry, 'the text to change is not there', ''
         texts[file] = texts[file].replace(old, new, 1)
-        for name, text in texts.items(): (d / name.replace('/', '-')).write_text(text)
-        (d / 'check.scm').write_text('(import (scheme base) (patina typed))\n(check-file "%s/%s.sld")\n' % (d, library))
+        for f, text in texts.items(): (d / f.replace('/', '-')).write_text(text)
+        (d / 'check.scm').write_text('(import (scheme base) (patina typed))\n(check-file "%s/%s")\n' % (d, name))
         try: out = subprocess.run([patina, '-I', str(here / 'lib'), str(d / 'check.scm')], env=env, capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired: return entry, 'no answer in a minute', ''
     text = (out.stdout + out.stderr).replace(str(d) + '/', '')

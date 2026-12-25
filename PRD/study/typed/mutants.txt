@@ -1,6 +1,7 @@
-Wrong versions of the three real libraries of tests/real.scm.  Each changes one place of a copy; then the
-checker has to refuse it, but for the few that no type line speaks against.  mutants.py reads this:
-"in LIBRARY FILE", the old text after "- ", the new one after "+ ", and what the checker has to say, after "= ".
+Wrong versions of the three real libraries and the program of tests/real.scm.  Each changes one place of a
+copy; then the checker has to refuse it, but for the few that no type line speaks against.  mutants.py reads
+this: "in LIBRARY FILE", the old text after "- ", the new one after "+ ", and what the checker has to say, after
+"= ".
 
 in sorts srfi/132/vhsort.scm
 - (>= k first-leaf)
@@ -205,3 +206,53 @@ in vector-edit vector-edit.types
 - (= (vector-length r) (vector-length v))
 + (= (vector-length r) (+ 1 (vector-length v)))
 = refused
+
+in sudoku sudoku.scm
+- (* 3 (quotient row 3))
++ (* 3 row)
+= refused
+
+in sudoku sudoku.scm
+- (vector-ref table (+ (* unit 10) digit))
++ (vector-ref table (+ (* digit 10) unit))
+= refused
+
+in sudoku sudoku.scm
+- (let loop ((digit 9) (acc
++ (let loop ((digit 10) (acc
+= refused
+
+in sudoku sudoku.scm
+- (cond ((= idx 81) best)
++ (cond ((> idx 81) best)
+= refused
+
+in sudoku sudoku.scm
+- (if (not cell)
++ (if (eq? cell 'none)
+= refused
+
+in sudoku sudoku.scm
+- (place! s row col (car digits))
++ (place! s row (car digits) col)
+= refused
+
+in sudoku sudoku.scm
+- (board-ref s 0 2)))
++ (board-ref 0 2)))
+= refused
+
+in sudoku sudoku.scm
+- (+ (* row 9) col)
++ (+ (* row 10) col)
+= refused
+
+in sudoku sudoku.scm
+- (>= (string-length line) 9)
++ (>= (string-length line) 8)
+= refused
+
+in sudoku sudoku.scm
+- (mark! s (quotient idx 9) (remainder idx 9) digit
++ (mark! s (remainder idx 9) (quotient idx 9) digit
+= accepted: row and column are exchanged, and both are places

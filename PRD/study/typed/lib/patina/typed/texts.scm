@@ -246,6 +246,7 @@
 ;; type that is wanted of the loop in a type line.
 (define (in-rounds key text rs e sc want)
   (define (look supposed) (lambda () (rounds key text rs e sc want supposed)))
+
   (define wanted (if (and want (not (eq? 'any (plain want)))) (list want (plain want)) '()))
   (define supposed
     (map (lambda (r)
@@ -255,7 +256,7 @@
          rs))
   (define as-they-are (map (lambda (r) #f) rs))
   (if (not (any? (lambda (t) t) supposed)) ((look as-they-are))
-      (or (attempt (look as-they-are)) (attempt (look supposed)) ((look as-they-are)))))
+      (best-of (look as-they-are) (look supposed))))
 (define (rounds key text rs e sc want supposed)
   (let* ((limit counter) (forms (text-forms text)) (formals (flatten (text-formals text)))
          (ids (map fresh formals)) (out-id (fresh 'result))

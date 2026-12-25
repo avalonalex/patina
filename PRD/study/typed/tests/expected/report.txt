@@ -35,11 +35,6 @@ in (list-copy 5)
 
 in (round (* 2 (acos -1)))
    (* 2 (acos -1)) can be Complex and has to be Real
-in (exact (round (* 2 (acos -1))))
-   I cannot see that (finite? (round (* 2 (acos -1))))
-in (vector-ref '#(1 1 2 3 5 8 13 21) (exact (round (* 2 (acos -1)))))
-   I cannot see that (<= 0 (exact (round (* 2 (acos -1)))))
-   it is not so if (= (exact (round (* 2 (acos -1)))) -1)
 
 in (vector-fill! a 'smash 2 4)
    'smash has to be Integer

@@ -12,8 +12,7 @@
 ;; because a loop is looked at several times, and only the last look counts.
 (define collected #f)                   ; a list; or #f, if the first complaint is to end everything
 (define (wrong e . lines) (raise (make-complaint places readings e (filter (lambda (l) l) lines))))
-;; how many there were when we came to the expression that is being looked at
-(define complaints-before 0)
+
 (define (complaints-now) (if collected (length collected) 0))
 (define (complain e . lines)
   (let ((c (make-complaint places readings e (filter (lambda (l) l) lines))))
@@ -30,14 +29,14 @@
       "this takes too long; type lines for the procedures and loops that are used here will help")))
 (define not-yet '())       ; the numbers of procedures that nobody can call yet: see `run-items`
 (define (state)
-  (list active places readings collected asked look-ahead complaints-before not-yet since claims
-        open-cells give-up))
+  (list active places readings collected asked look-ahead not-yet since claims open-cells give-up
+        as-if))
 (define (set-state! s)
   (set! active (first s)) (set! places (second s)) (set! readings (third s))
   (set! collected (fourth s)) (set! asked (list-ref s 4))
-  (set! look-ahead (list-ref s 5)) (set! complaints-before (list-ref s 6))
-  (set! not-yet (list-ref s 7)) (set! since (list-ref s 8)) (set! claims (list-ref s 9))
-  (set! open-cells (list-ref s 10)) (set! give-up (list-ref s 11)))
+  (set! look-ahead (list-ref s 5)) (set! not-yet (list-ref s 6)) (set! since (list-ref s 7))
+  (set! claims (list-ref s 8)) (set! open-cells (list-ref s 9)) (set! give-up (list-ref s 10))
+  (set! as-if (list-ref s 11)))
 (define (catch thunk k)                 ; k gets the complaint that ended the thunk, if one did
   (let* ((outer (state))
          (c (call-with-current-continuation
@@ -59,6 +58,20 @@
     (let ((x (catch thunk (lambda (c) #f))))
       (set! collected outer) (set! open-cells open) (set! mismatches before)
       x)))
+;; the value of the first thunk in which nothing is wrong; if there is none, that of the one with
+;; the fewest complaints, and its complaints count
+(define (best-of . thunks)
+  (define (tried thunk)                 ; its value in a list, or the number of complaints
+    (let ((outer collected) (open open-cells) (before mismatches))
+      (set! collected '()) (set! open-cells '())
+      (let* ((x (catch (lambda () (list (thunk))) (lambda (c) #f))) (n (length collected)))
+        (set! collected outer) (set! open-cells open) (set! mismatches before)
+        (cond ((not x) 1000) ((> n 0) n) (else x)))))
+  (let next ((left thunks) (best (car thunks)) (fewest 1000))
+    (if (null? left) (best)
+        (let ((x (tried (car left))))
+          (cond ((pair? x) (car x)) ((< x fewest) (next (cdr left) (car left) x))
+                (else (next (cdr left) best fewest)))))))
 (define (at-once e thunk)               ; the thunk looks at e, and the first complaint ends it
   (let ((outer (state)))
     (set! collected #f) (set! places (cons e places)) (thunk) (set-state! outer)))
@@ -165,25 +178,24 @@
 ;;; it.  A scope of #f is a place that is never reached: nothing is wrong there.
 (define (type-it e sc want)
   (work!)
-  (let ((before complaints-before))
-    (set! complaints-before (complaints-now))
-    (let ((r (type-of-expression e sc want))) (set! complaints-before before) r)))
-(define (type-of-expression e sc want)
   (cond ((not sc) never)
         ((procedure? e) (e sc want))    ; an expression that the checker made itself
         ((identifier? e) (accept e (reference e sc) sc want))
         ((pair? e)
-         (let ((outer places) (b (and (identifier? (car e)) (lookup (car e) sc))))
+         (let ((outer places) (before as-if) (b (and (identifier? (car e)) (lookup (car e) sc))))
            (set! places (cons e outer))
+           (set! as-if '())
            (let ((r (case (and b (car b))
                       ((special) (well-formed! e (cdr b)) ((cdr b) e sc want))
                       ((syntax) (type-it (expand e (cdr b) sc) sc want))
                       (else (if (not (list? e))
                                 (wrong e
                                   "a call is a list, and this ends with a dot and something else"))
-                            (accept e (call e sc want) sc want)))))
+                            (accept e (call e sc want) sc want))))
+                 (now as-if))
              (set! places outer)
-             r)))
+             (set! as-if before)
+             (if (null? now) r (also r (conj* now))))))
         ((null? e) (wrong e "an empty combination"))
         (else (accept-constant e (strip e) sc want))))
 (define (type-all es sc) (map (lambda (e) (called e (named (type-it e sc #f)) sc)) es))
@@ -196,11 +208,23 @@
   (if (or (not want) (fits? (result-type r) want)) r
       (let* ((r (named r)) (sc (learn r sc)))
         (if (good? r want sc) (of-type want r)
-            ;; If a part of e has a mistake, that is the reason.  And then we go on as if it was
-            ;; good, and nothing else is known of it: so nobody complains again.
-            (begin (if (<= (complaints-now) complaints-before) (mismatch e r want sc))
-                   (also (value want) (result-after r)))))))
-(define (mismatch e r want sc) (if (not (can-grow? e r want sc)) (does-not-fit e r want sc)))
+            ;; then we go on as if it was good, and nothing else is known of it
+            (begin (mismatch e r want sc) (also (value want) (result-after r)))))))
+;; If a part of e has a mistake, that is the reason why e does not fit.  And after a complaint we go
+;; on as if e was what it has to be.
+(define (mismatch e r want sc)
+  (if (not (or (has-mistake? e) (can-grow? e r want sc)))
+      (let ((f (list 'is (result-object r) want)))
+        (does-not-fit e r want sc)
+        (if (and (second f) (null? (type-variables want)) (assume f sc))
+            (set! as-if (cons f as-if))))))
+(define as-if '())                      ; what is supposed since the expression began
+(define (has-mistake? e)
+  (and collected
+       (any? (lambda (c)
+               (if (pair? e) (memq e (complaint-places c))
+                   (and (eq? e (complaint-expression c)) (eq? places (complaint-places c)))))
+             collected)))
 (define (does-not-fit e r want sc)
   (let* ((t (type-now r sc)) (o (result-object r)) (named want) (want (bare want))
          (n (and (not (number? e)) (known-number o))))

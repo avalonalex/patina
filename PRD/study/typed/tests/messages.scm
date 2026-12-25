@@ -195,6 +195,28 @@
 (says "it is not so if (= a 1) and (= b -1)"
   (: f (-> (a : Integer) (b : Integer) Natural)) (define (f a b) (* a b)))
 
+;;;; One mistake is one complaint.
+(only "\"a\" has to be Number" (+ 1 (* 2 (+ "a" 1))))
+(only "(* 2 (acos -1)) can be Complex and has to be Real" (exact (round (* 2 (acos -1)))))
+(only "x can be '() and has to be (Pairof Any Any)"
+  (: f (-> (Listof Integer) Integer)) (define (f x) (let ((a (car x))) (+ a (length (cdr x))))))
+;; What a loop collects would be right without the mistake.
+(only "it is not so if (= i 9) and (= (vector-length v) 10)"
+  (define-type Digit (d : Integer where (<= 0 d) (<= d 9)))
+  (: up-to (-> (v : (Vectorof Boolean) where (= 10 (vector-length v))) (Listof Digit)))
+  (define (up-to v)
+    (let loop ((i 9) (acc '()))
+      (if (= i 0) acc (loop (- i 1) (if (vector-ref v (* 2 i)) (cons i acc) acc))))))
+(only "it is not so if (= i 10) and (= (vector-length v) 10)"
+  (define-type Digit (d : Integer where (<= 0 d) (<= d 9)))
+  (: first-yes (-> (v : (Vectorof Boolean) where (= 10 (vector-length v))) (U Digit #f)))
+  (define (first-yes v)
+    (let loop ((i 0) (found #f))
+      (cond ((> i 10) found) ((vector-ref v i) (loop (+ i 1) (or found i)))
+            (else (loop (+ i 1) found))))))
+;; Two mistakes are two.
+(says "\"b\" has to be Number" (define (f) (display (+ 1 "a")) (+ 2 "b")) (f))
+
 ;;;; Forms.
 (says "I do not know this form" (let-syntax ((m (syntax-rules () ((_) 1)))) (m)))
 (says "I do not know this variable" (set! nothing 1))
