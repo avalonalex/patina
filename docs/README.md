@@ -152,23 +152,21 @@ What `patina-interpreter` exports, at its root unless a module is named:
 | `ExternalAccounter` | inside, `new` raw | `new` takes the raw `ExternalBytes`; a host's accounter comes from `external_bytes()` |
 | `LexError`, `ParseError`, `DesugarError`, `Lexer`, `Parser` | inside | |
 | `Desugarer` | raw | |
-| `prune_freed_locations` | inside, deprecated | a no-op, until 5e (#643) |
 | `Backend` | inside | its methods change by the convention, and its words keep the "# Words" rules; `eval_in`, `define_in`, `call_owned` and `global_namespace` take and answer handles, provided over the old methods, which are deprecated for callers, `eval` and `global_env` staying required of implementors until 5e; `heap` is required and not deprecated (S1, #839) |
-| `Environment` | type inside, members raw | `with_parent` is deprecated (#831) and goes at 5e; the workspace builds its frames with the `#[doc(hidden)]` `child_frame`, on #622's list; `for_temporaries` is hidden too; `namespace_root`, the nearest namespace, is raw as `root` is (#835); `frame_kind`, which names a frame's kind for the VM's refusal and answers `None` for a namespace, is hidden and raw (#835) |
+| `Environment` | type inside, members raw | `with_parent`, deprecated by #831, went at 5e (#1057); the workspace builds its frames with the `#[doc(hidden)]` `child_frame`, on #622's list; `for_temporaries` is hidden too; `namespace_root`, the nearest namespace, is raw as `root` is (#835); `frame_kind`, which names a frame's kind for the VM's refusal and answers `None` for a namespace, is hidden and raw (#835) |
 | `RecordTypeDescriptor` and `next_record_type_id` until 4g.5; `PromptTag` until 4g.2 | raw | classified raw by the owner's ruling of 2026-12-04 (Q3 of 4g's plan on #782), with the `Cx` and `Heap` methods whose signatures name them, which change without a deprecated twin. `PromptTag` went in 4g.2 (#1020): a prompt tag is a heap object of plain fields, made by `Cx::alloc_prompt_tag(&str)` and compared by its word. In 4g.4 (#1022) a record holds its type's word: `Cx::alloc_record` and `Heap::alloc_record` take it, and `Cx::record_type_of` answers it. In 4g.5 (#1023) the descriptor and its process-global id went: a record type is a heap object of plain fields, its name and fields' names symbols, made by `Cx::alloc_record_type(&str, &[&str])` and read through `Heap::record_type_parts` and `Cx`'s `record_type_name`, `record_type_spelling`, `record_type_fields`, `record_type_field_count` and `record_type_field_index`. These `Cx` and `Heap` record methods stay raw after their signatures stop naming the descriptor, since the ruling classified them: in 4g.6 (#1024) `Cx::alloc_record` and `Heap::alloc_record` take their fields as a slice, which the record copies into a plain `Box<[TaggedValue]>`, with no twin |
 | `Procedure` | raw | a heap payload no promised signature names; it holds only primitives since #990, when tree-walker closures became host payloads, read through `Heap::closure_parts` |
 | `Prim`, `ApplyContext`, `CallArgs`, `HostPrimitives`, `PrimClass`, `ResumableStart`, `ResumableResume`, `Step` | inside | `Prim` is `CxHandler`, and `CallArgs` a `smallvec::SmallVec`. `Step` is exhaustive: its four cases, `Done`, `Call`, `Eval` and `Collect`, are all it has, so a host may match it with no wildcard arm. A case is added only by a successor type beside it, the old one deprecated, at a stage that changes the API (Q2 (b) on #782, the owner's ruling of 2026-11-28) |
 | `VmBackend` (vm); `TreeWalker`, `Evaluator` (tree-walker) | type and setup inside, other members raw | setup: `new`, `with_fs`, `TreeWalker::from_evaluator`, `Default`, `add_library_search_path`, `prepend_library_search_path`, `bootstrap_error`; raw: the other inherent methods, `#[doc(hidden)]` ones included, and `Evaluator`'s pub fields |
 | `VmBackendError` (vm) | inside | |
-| `SimpleInterpreter`, `StandardPipeline` (legacy-pipeline; also under `simple` and `legacy`) | inside, deprecated | the `simple` module holds only `SimpleInterpreter` |
-| `Pipeline`, `PipelineError` (legacy-pipeline; also under `legacy`), `legacy::{PipelineResult, EvaluationStrategy}` | inside | not deprecated, so 5e does not remove them or the `legacy` module; their fate is not #831's |
+| `Pipeline`, `PipelineError` (legacy-pipeline; also under `legacy`), `legacy::{PipelineResult, EvaluationStrategy}` | inside | not deprecated, so 5e keeps them and the `legacy` module, though nothing here implements the trait since `StandardPipeline` went there (#1057) |
 
 Not re-exported, so a host that names one imports it from its crate: the
 types promised signatures name, and the raw types a host reaches from them:
 
 | Item | Side | Note |
 |------|------|------|
-| `patina_core::Cx` | inside, by its method rule | a method is inside unless its signature names a raw type (`object_type`'s `HeapObjectType`, `register_root`'s `RootProvider<CoreModel>` (an unsafe trait since 5a.3; a crate that forbids unsafe code registers core's `WeakRoots`), `get_procedure`'s `Procedure`, a primitive, …), which makes it raw; an `Environment` or a `Library` keeps it inside. `hold_environment` and `track_environment` are deprecated (#831), until 5e. `vector_slice`, `get_string_chars` and `get_values`, deprecated at 5d (#1056) for `vector_elements`, `string_chars` and `values_elements`, went at 5e.2 (#1057), whose stores through `&Cx` a slice could not stand beside. A method that took `&mut Cx` until then takes `&Cx`, which its callers still satisfy |
+| `patina_core::Cx` | inside, by its method rule | a method is inside unless its signature names a raw type (`object_type`'s `HeapObjectType`, `register_root`'s `RootProvider<CoreModel>` (an unsafe trait since 5a.3; a crate that forbids unsafe code registers core's `WeakRoots`), `get_procedure`'s `Procedure`, a primitive, …), which makes it raw; an `Environment` or a `Library` keeps it inside. `hold_environment` is deprecated (#831), until 5e, where `track_environment` and the no-op `inherit_source` went (#1057). `vector_slice`, `get_string_chars` and `get_values`, deprecated at 5d (#1056) for `vector_elements`, `string_chars` and `values_elements`, went at 5e.2 (#1057), whose stores through `&Cx` a slice could not stand beside. A method that took `&mut Cx` until then takes `&Cx`, which its callers still satisfy |
 | `patina_core::Value` | inside | through `with`, `Prim` and `ApplyContext` |
 | `patina_core::FileSystem` | inside | through the `with_fs` constructors |
 | `patina_runtime::{HasDiagnostic, Diagnostic, DiagnosticKind}` | inside | through `Backend::Error`'s bound |
@@ -198,7 +196,7 @@ A change to an inside item takes four steps:
 1. **Add the replacement beside the old API.**
 2. **Mark the old one deprecated:** `#[deprecated(note = "use …")]`, naming
    its replacement. Existing callers then compile, with a warning that says
-   what to do. #831's five are each pinned by a `compile_fail` doctest under
+   what to do. #831's are each pinned by a `compile_fail` doctest under
    `#![deny(deprecated)]`, beside a twin that compiles with the replacement
    (on `Interpreter::new_environment` and `Interpreter::heap`), and so are
    S1's nine (#839): `Backend`'s six on `Interpreter::backend`, with the
@@ -224,7 +222,13 @@ A change to an inside item takes four steps:
    built against each feature set, and an external `Backend`, still compile.
 
 Removal waits for the stage the GC redesign names: the deprecated forms go at
-stage 5e (`PRD/GC_PRD.md` §11.5, DESIGN E.3). A new driver entry also goes on
+stage 5e (`PRD/GC_PRD.md` §11.5, DESIGN E.3). Its first part (#1057) took what
+had stopped doing anything, or had no caller left: `SourceMap`'s `record`,
+`get`, `len`, `is_empty`, `record_expansion`, `iter_locations`, `prune_freed`
+and `clear_locations`, `prune_freed_locations`, `inherit_source`,
+`default_features`, `ParsedLibrary::into_declarations`,
+`Environment::with_parent`, `track_environment`, `SimpleInterpreter` and
+`StandardPipeline`. An item's pin goes with it. A new driver entry also goes on
 #622's clippy list, with its control in `reentry_lint_control.rs` (AGENTS.md).
 
 ## Current Status

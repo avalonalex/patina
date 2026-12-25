@@ -1453,29 +1453,11 @@ impl Environment {
         env
     }
 
-    /// Create a new environment with a parent: a frame, which never charges
-    /// for its tables (`NamespaceCharge`).
-    ///
-    /// Deprecated for hosts (#831): nothing roots a frame built here between
-    /// calls (#620), and `Interpreter::new_environment` answers a host
-    /// namespace held (#835). It goes at stage 5e. The workspace builds its
-    /// frames with [`Environment::child_frame`]. The VM refuses to evaluate
-    /// in a frame built here, with an error naming its kind, where the
-    /// tree-walker evaluates in one by name (#835).
-    #[deprecated(
-        note = "use `Interpreter::new_environment`, which answers an environment held between \
-                calls; nothing roots a frame built here (#620), and this goes at stage 5e (#831)"
-    )]
-    pub fn with_parent(parent: Rc<Environment>) -> Self {
-        Self::frame(parent, Kind::Frame)
-    }
-
     /// A frame whose parent is `parent`, which never charges for its tables
     /// (`NamespaceCharge`): the desugarer's scopes, and a frame of the
-    /// tree-walker's per call. What [`Environment::with_parent`] made, for
-    /// the workspace's own callers once it was deprecated (#831). Hidden,
-    /// since a host keeps an environment through `Interpreter::new_environment`,
-    /// and raw, as every `Environment` method is.
+    /// tree-walker's per call. Nothing roots one between calls (#620), so it
+    /// is hidden: a host keeps an environment through
+    /// `Interpreter::new_environment`. Raw, as every `Environment` method is.
     #[doc(hidden)]
     pub fn child_frame(parent: Rc<Environment>) -> Self {
         Self::frame(parent, Kind::Frame)

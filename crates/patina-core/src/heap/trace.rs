@@ -9,7 +9,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use smallvec::{Array, SmallVec};
 
@@ -238,16 +238,6 @@ impl Trace for Cell<Option<TaggedValue>> {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
         if let Some(value) = self.get() {
             visitor.pinned(value.to_word());
-        }
-    }
-}
-
-/// An environment held weakly, as the handle table holds the ones hosts lend
-/// it (#620): traced for as long as something else holds it.
-impl Trace for Weak<Environment> {
-    fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        if let Some(env) = self.upgrade() {
-            walks::env(visitor, &env);
         }
     }
 }

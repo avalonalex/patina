@@ -325,8 +325,7 @@ pub trait Backend {
     /// environment. A fresh handle each call.
     ///
     /// Until stage 5e, a host backend whose global environment is a frame
-    /// (as the deprecated `Environment::with_parent` makes) gets a handle on
-    /// the frame, through the deprecated holder; from 5e, when the deprecated
+    /// gets a handle on the frame, through the deprecated holder; from 5e, when the deprecated
     /// holders go, the handle holds a namespace, as `OwnedEnvironment`'s own
     /// documentation says (question 4 (b) on #839, ruled 2026-11-16). An
     /// implementor that overrides this writes it from its own

@@ -4,8 +4,6 @@
 
 use crate::error::SourceLocation;
 use crate::source_document::{SourceDocument, SourceSpan};
-use crate::{SharedHeap, TaggedValue};
-use std::cell::RefCell;
 use std::sync::Arc;
 
 /// A character-based source position using R7RS 7.1.1 line endings.
@@ -55,9 +53,8 @@ pub fn source_lines(mut text: &str) -> impl Iterator<Item = &str> {
 /// Holds a primary source document, for caret-style error display and the
 /// expansion records keyed by its lines. Where each datum came from is the
 /// heap's provenance (`Heap::source`); the map's own table of parsed node
-/// locations, which nothing outside tests read, is gone (#643), and the
-/// methods that served it are deprecated no-ops until stage 5e of
-/// `PRD/GC_PRD.md`.
+/// locations, which nothing outside tests read, is gone (#643), and so are
+/// the methods that served it (#1057).
 #[derive(Debug, Default)]
 pub struct SourceMap {
     document: Option<Arc<SourceDocument>>,
@@ -174,99 +171,17 @@ impl SourceMap {
         Some(format!("{}{}\n{}{}", prefix, line_text, indent, carets))
     }
 
-    /// Formerly recorded a datum's location in the map's own table, which
-    /// nothing outside tests read (#643). Records nothing.
-    #[deprecated(
-        note = "a no-op; an identifier holds its location (Heap::source), and a list is \
-                located by its head identifier"
-    )]
-    pub fn record(&mut self, _tv: TaggedValue, _loc: SourceLocation) {}
-
-    /// Formerly looked a datum's location up in the map's own table (#643).
-    /// Answers `None`.
-    #[deprecated(note = "answers None; use Heap::source")]
-    pub fn get(&self, _tv: TaggedValue) -> Option<&SourceLocation> {
-        None
-    }
-
-    /// Formerly the number of entries in the map's own table (#643).
-    /// Answers 0.
-    #[deprecated(note = "answers 0; the map no longer records datum locations")]
-    pub fn len(&self) -> usize {
-        0
-    }
-
-    /// Formerly whether the map's own table was empty (#643). Answers `true`.
-    #[deprecated(note = "answers true; the map no longer records datum locations")]
-    pub fn is_empty(&self) -> bool {
-        true
-    }
-
-    /// Record that a macro with the given name was expanded at this location,
-    /// by its line and column in its document: for a location whose span
-    /// holds no chain. Nothing in the workspace calls it since #794: an
-    /// expansion's chain is on its identifiers' locations, and the reader
-    /// makes no location without a document, where a chain could not be
-    /// held. [`Self::get_expansions`] still answers what it recorded.
-    #[deprecated(
-        note = "nothing records an expansion by position since #794: an expansion's chain is \
-                on its identifiers' locations (SourceSpan::expansion_chain)"
-    )]
-    pub fn record_expansion(&mut self, loc: &SourceLocation, macro_name: String) {
-        if let Some(document) = loc
-            .span
-            .as_ref()
-            .map(|s| &s.document)
-            .or(self.document.as_ref())
-        {
-            document.record_expansion(loc.line, loc.column, macro_name);
-        }
-    }
-
-    /// Formerly iterated over the map's own table (#643). Yields nothing.
-    #[deprecated(note = "yields nothing; the map no longer records datum locations")]
-    pub fn iter_locations(&self) -> impl Iterator<Item = &SourceLocation> {
-        std::iter::empty()
-    }
-
-    /// Return the ordered list of macro names expanded at this location, if any.
+    /// The macros whose expansions made what is at `loc`, in order, if any:
+    /// the location holds their chain (#794).
     pub fn get_expansions(&self, loc: &SourceLocation) -> Option<Vec<String>> {
-        if let Some(chain) = loc
-            .span
-            .as_ref()
-            .and_then(|span| span.expansion_chain.as_ref())
-        {
-            return Some(chain.names());
-        }
-        loc.span
-            .as_ref()
-            .map(|s| &s.document)
-            .or(self.document.as_ref())?
-            .expansions(loc.line, loc.column)
+        let chain = loc.span.as_ref()?.expansion_chain.as_ref()?;
+        Some(chain.names())
     }
-
-    /// Formerly dropped the table's entries for reclaimed slots (#643). Does
-    /// nothing.
-    #[deprecated(note = "a no-op; the map no longer records datum locations")]
-    pub fn prune_freed(&mut self, _freed: &[u64]) {}
-
-    /// Formerly forgot every entry of the map's own table (#643). Does
-    /// nothing.
-    #[deprecated(note = "a no-op; the map no longer records datum locations")]
-    pub fn clear_locations(&mut self) {}
 }
-
-/// Formerly dropped the map's entries for the slots the GC reclaimed, which
-/// the drivers called between top-level forms. The map no longer records
-/// datum locations, and the heap's provenance is pruned by sweep, so there
-/// is nothing to prune (#643). Does nothing.
-#[deprecated(note = "a no-op; the heap's provenance is pruned by sweep")]
-pub fn prune_freed_locations(_heap: &SharedHeap, _source_map: &RefCell<SourceMap>) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     #[test]
     fn source_lines_and_cursor_agree_on_all_three_endings() {
@@ -312,24 +227,12 @@ mod tests {
 
     /// A source read a line at a time is quoted by its own line numbers, and
     /// forgetting old lines bounds what is held without dropping the line an
-    /// unfinished datum began on, or the expansion records of lines kept.
+    /// unfinished datum began on.
     #[test]
-    #[expect(
-        deprecated,
-        reason = "records an expansion by position, which a host may still do (#794)"
-    )]
     fn lines_read_one_at_a_time_are_quoted_and_the_oldest_forgotten() {
         let mut sm = SourceMap::new();
-        let loc = |line| SourceLocation {
-            source: Arc::from("<stdin>"),
-            line,
-            column: 1,
-            length: None,
-            span: None,
-        };
         for line in 1..=4 {
             sm.push_source_line(line, &format!("(form {line})\r\n"));
-            sm.record_expansion(&loc(line), format!("m{line}"));
         }
         assert_eq!(sm.get_line(2).as_deref(), Some("(form 2)"));
         assert_eq!(sm.get_line(5).as_deref(), None);
@@ -343,15 +246,10 @@ mod tests {
 
         sm.forget_old_source_lines(10, 3);
         assert_eq!(sm.get_line(2).as_deref(), None);
-        assert!(sm.get_expansions(&loc(2)).is_none());
         assert_eq!(
             sm.get_line(3).as_deref(),
             Some("(form 3)"),
             "an unfinished datum's line stays"
-        );
-        assert_eq!(
-            sm.get_expansions(&loc(3)).as_deref(),
-            Some(&["m3".to_string()][..])
         );
 
         sm.set_source_text("x\n".to_string());
@@ -360,37 +258,5 @@ mod tests {
             Some("x"),
             "whole text starts at line 1 again"
         );
-    }
-
-    /// The table of datum locations is gone (#643): what is left of its API
-    /// records nothing and answers empty, and the expansion records, which
-    /// belong to the document, are unaffected.
-    #[test]
-    #[expect(deprecated, reason = "pins the deprecated no-ops' answers")]
-    fn the_location_table_answers_empty() {
-        let heap = crate::new_shared_heap();
-        let datum = heap
-            .borrow_mut()
-            .alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
-        let sm = RefCell::new(SourceMap::new());
-        sm.borrow_mut().set_source_text("(m 1)\n".into());
-        let at = sm.borrow().location("test.scm", 1, 1, 1, 6);
-        sm.borrow_mut().record(datum, at.clone());
-        sm.borrow_mut()
-            .record_expansion(&SourceLocation::new("test.scm", 1, 1), "m".into());
-        prune_freed_locations(&heap, &sm);
-        sm.borrow_mut().prune_freed(&[datum.raw_bits()]);
-        sm.borrow_mut().clear_locations();
-        let sm = sm.borrow();
-        assert!(sm.get(datum).is_none());
-        assert_eq!(sm.len(), 0);
-        assert!(sm.is_empty());
-        assert_eq!(sm.iter_locations().count(), 0);
-        assert_eq!(
-            sm.get_expansions(&SourceLocation::new("test.scm", 1, 1))
-                .as_deref(),
-            Some(&["m".to_string()][..])
-        );
-        assert!(sm.format_context(&at).unwrap().contains("(m 1)"));
     }
 }

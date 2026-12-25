@@ -143,17 +143,6 @@ impl Heap {
         }
     }
 
-    /// Formerly located `copy` where `original` was: a container through
-    /// the raw-bits provenance table, which #793 deleted, and an identifier
-    /// through its source id. Does nothing.
-    #[deprecated(
-        note = "a no-op since #793: an identifier holds its location as a source id, which every \
-                copy the heap makes of it takes (Cx::rescope_identifiers, \
-                Heap::map_syntax_identifiers, Heap::alloc_identifier_relocated, \
-                Cx::alloc_relinked_copy), and a list is located by its head identifier"
-    )]
-    pub fn inherit_source(&self, _original: TaggedValue, _copy: TaggedValue) {}
-
     /// Locate the identifier `copy`, made in the calling context, where the
     /// identifier `original` is: it takes its original's source id, with no
     /// write to the document tables (#791). A no-op for a pair of values

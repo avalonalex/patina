@@ -225,19 +225,3 @@ fn a_bundled_library_is_not_changed_by_a_foreign_library_being_reachable() {
         .add_library_search_path(root.path().to_path_buf());
     assert_eq!(run(&tw, PROGRAM), "(#t #t)");
 }
-
-#[test]
-#[allow(deprecated)] // Deliberately cover the legacy facade.
-fn standalone_pipeline_uses_its_evaluators_catalogue() {
-    use patina_interpreter::{Pipeline, StandardPipeline};
-    let pipeline = StandardPipeline::new();
-    let env = &pipeline.evaluator().global_env;
-    assert_eq!(
-        pipeline.eval(QUERY, env).unwrap(),
-        patina_core::TaggedValue::TRUE
-    );
-    assert_eq!(
-        pipeline.eval_program(QUERY, env).unwrap(),
-        patina_core::TaggedValue::TRUE
-    );
-}

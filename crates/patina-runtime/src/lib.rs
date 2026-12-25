@@ -61,6 +61,4 @@ pub use patina_core::features::FeatureRegistry;
 /// [`patina_core::Heap`] can carry one per interpreter instance — see its
 /// `features` field. Existing `patina_runtime::FeatureRegistry` paths keep
 /// working.
-#[allow(deprecated)]
-pub use patina_core::features::default_features;
 pub use rust_library_loader::RustLibraryLoader;

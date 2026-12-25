@@ -190,10 +190,6 @@ pub enum ImportSet {
 /// ends there (#677). Every loader does since 4e.8b, the VM's loader for the
 /// loads running code asks for too, whose load a load stub's
 /// `LoadLibraryAtCall` starts with the driver it lends may collect (#948).
-/// [`ParsedLibrary::into_declarations`], which keeps the guard until the
-/// body has run, has had no caller in the workspace since then. It is
-/// deprecated since 5e.2 (Q9 (a) on #1057) and goes with the other
-/// deprecated forms at 5e.10.
 pub struct ParsedLibrary {
     /// Library name
     pub name: Vec<String>,
@@ -226,13 +222,12 @@ impl ParsedLibrary {
     /// library built without one would carry no guard at all (#624). The
     /// loader lends it for the call (#707), but the guard keeps a clone of
     /// it, inside core's `NoGcScope`, until [`Self::hand_to`] gives the body
-    /// to the registry entry, or until this value drops,
-    /// [`Self::into_declarations`] included.
+    /// to the registry entry, or until this value drops.
     ///
     /// The guard's drop takes heap borrows: a mutable one when it closes the
     /// last `NoGcScope`, and in a check build a shared one to read the
-    /// collection count. So a `ParsedLibrary` is not dropped, handed over or
-    /// turned into its declarations while a heap borrow is outstanding.
+    /// collection count. So a `ParsedLibrary` is not dropped or handed over
+    /// while a heap borrow is outstanding.
     pub fn new(
         name: Vec<String>,
         imports: Vec<ImportSet>,
@@ -269,29 +264,6 @@ impl ParsedLibrary {
         loading.hold(Rc::clone(env), body);
         // Only now that the entry roots the body.
         drop(guard);
-        LibraryDeclarations {
-            name,
-            imports,
-            exports,
-            source,
-        }
-    }
-
-    /// What is left once the body has run under this value's guard, for a
-    /// loader that keeps the guard rather than hand the body over.
-    #[deprecated(
-        note = "use `ParsedLibrary::hand_to`, which roots the body in the load's registry entry \
-                and lets the load collect; this goes at stage 5e (#1057)"
-    )]
-    pub fn into_declarations(self) -> LibraryDeclarations {
-        let ParsedLibrary {
-            name,
-            imports,
-            body: _,
-            exports,
-            source,
-            _gc_defer: _,
-        } = self;
         LibraryDeclarations {
             name,
             imports,

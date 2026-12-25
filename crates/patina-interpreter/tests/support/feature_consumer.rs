@@ -334,61 +334,41 @@ fn main() {
             patina_interpreter::HeapConfig::new().max_stack(8 << 20),
         ),
     );
-    #[cfg(any(feature = "legacy-pipeline", feature = "defaults"))]
+    // The historical names (#1057): both crates and the old module paths
+    // expose identical types, and a host's own pipeline converts an
+    // interpreter's error.
+    #[cfg(feature = "legacy-pipeline")]
     {
-        use patina_interpreter::{Pipeline, SimpleInterpreter, StandardPipeline};
-        let simple = SimpleInterpreter::new();
-        assert!(simple.eval_str("42 (").is_err());
-        assert_eq!(simple.eval_program("").unwrap(), TaggedValue::UNSPECIFIED);
-        #[cfg(feature = "legacy-pipeline")]
-        {
-            let pipeline = StandardPipeline::with_evaluator(patina_interpreter::Evaluator::new());
-            // Both crates and the old module paths expose identical types.
-            let pipeline: patina_pipeline::standard::StandardPipeline = pipeline;
-            let _: patina_pipeline::pipeline::EvaluationStrategy = pipeline.strategy();
-            let _: Option<patina_pipeline::error::PipelineError> = None;
-            assert_eq!(
-                pipeline
-                    .eval("42", &pipeline.evaluator().global_env)
-                    .unwrap()
-                    .as_fixnum(),
-                Some(42)
-            );
+        use patina_interpreter::{Pipeline, PipelineError, TreeWalkInterpreter};
+        struct HostPipeline(TreeWalkInterpreter);
+        impl Pipeline for HostPipeline {
+            fn eval(
+                &self,
+                code: &str,
+                env: &Rc<Environment>,
+            ) -> patina_pipeline::error::PipelineResult<TaggedValue> {
+                self.eval_program(code, env)
+            }
+            fn eval_program(
+                &self,
+                code: &str,
+                _: &Rc<Environment>,
+            ) -> Result<TaggedValue, PipelineError> {
+                let value = self.0.eval_program_owned(code)?;
+                Ok(self.0.raw_value(&value))
+            }
+            fn strategy(&self) -> patina_pipeline::pipeline::EvaluationStrategy {
+                patina_interpreter::legacy::EvaluationStrategy::CoreExpr
+            }
         }
-        let pipeline = StandardPipeline::new();
-        let child = Rc::new(Environment::with_parent(
-            pipeline.evaluator().global_env.clone(),
+        let host = HostPipeline(TreeWalkInterpreter::new_tree_walker());
+        let env = Rc::new(Environment::with_heap(host.0.backend().heap()));
+        let host: &dyn patina_pipeline::Pipeline = &host;
+        assert_eq!(host.eval("42", &env).unwrap().as_fixnum(), Some(42));
+        assert!(matches!(
+            host.eval_program("42 (", &env),
+            Err(PipelineError::Frontend(_))
         ));
-        pipeline
-            .eval_program("(define host-local (list 'host 42))", &child)
-            .unwrap();
-        // A collection outside the child, then allocation into what it freed:
-        // the heap traces the child for as long as this host holds it (#620).
-        pipeline
-            .eval_program(
-                "(import (patina debug)) (gc) (define keep (list 'a 'b 'c 'd))",
-                &pipeline.evaluator().global_env,
-            )
-            .unwrap();
-        assert_eq!(
-            pipeline
-                .eval("(if (eq? (car host-local) 'host) (car (cdr host-local)) #f)", &child)
-                .unwrap()
-                .as_fixnum(),
-            Some(42)
-        );
-        assert!(
-            pipeline
-                .evaluator()
-                .global_env
-                .get(&pipeline.evaluator().heap, "host-local")
-                .is_none()
-        );
-        assert!(pipeline.eval("42 (", &child).is_err());
-        assert_eq!(
-            pipeline.eval_program("", &child).unwrap(),
-            TaggedValue::UNSPECIFIED
-        );
     }
     println!("embedding consumer passed");
 }

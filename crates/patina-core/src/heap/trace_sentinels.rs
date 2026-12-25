@@ -599,7 +599,7 @@ fn a_visitors_walks_queue_into_its_own_state() {
     let code = literal(TaggedValue::fixnum(14));
     let held = (
         Rc::clone(&env),
-        Rc::downgrade(&env),
+        Rc::clone(&env),
         (Rc::clone(&k), cont_env.clone(), code),
     );
     let mut recording = Recording::default();
