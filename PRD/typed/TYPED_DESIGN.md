@@ -528,8 +528,8 @@ returns a set, and a clause for `if` that learns something for each branch.
 There is one sentence that tells, and every clause has to keep it:
 
 > If the checker does not complain, and the value of each variable is in the set that the checker has for it, then the
-> value of the expression, if there is one, is in the set that the checker gives, and on the way no procedure gets a >
-value that it does not take.
+> value of the expression, if there is one, is in the set that the checker gives, and on the way no procedure gets a
+> value that it does not take.
 
 Put a clause beside the same clause of an evaluator, and look. Take `(if a b c)`, and suppose that the three parts
 keep the sentence. The value is that of `b` or that of `c`. The set is the union of the two, so the value is in it.
@@ -3684,7 +3684,7 @@ of the three, since each of them had been written for a mistake that somebody ha
 
 What was done about it, besides three repairs?
 
-* There is a program now that takes the good programs of all tests and puts a mistake into them, such as `(car 5)`:
+* There is a program now that takes the good programs of the tests and puts a mistake into them, such as `(car 5)`:
   before each expression, one after the other. These are 39,000 programs, and each of them has to be refused, or to
   give the same value as before, because nobody ever gets to that place. Of the 630 for a single file of tests, the
   checker of that evening accepted 46.
