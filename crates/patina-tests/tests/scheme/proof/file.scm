@@ -54,6 +54,27 @@
   (map declaration-name (environment-declarations env))
   (map declaration-name (environment-declarations again)))
 
+;; Types that claim less than they might, constants that never unfold, numbers and fields.
+(define lines-of-lean
+  '("(patina-proof 1)"
+    "(inductive Nat () 0 (sort (succ 0)) (Nat.zero (const Nat)) (Nat.succ (forall _ (const Nat) (const Nat))))"
+    "(claims (large-elimination projections) (inductive two () 0 (sort (succ 0)) (two.mk (forall _ (const Nat) (forall _ (const Nat) (const two))))))"
+    "(claims () (inductive No () 0 (sort 0)))"
+    "(opaque hidden () (const Nat) (lit 1000000000000000000000))"
+    "(definition first () (forall _ (const two) (const Nat)) (fun p (const two) (proj two 0 (var 0))))"))
+(define of-lean
+  (environment-of '(inductive Nat () 0 Type (Nat.zero Nat) (Nat.succ (-> Nat Nat)))
+                  '(claims (projections large-elimination) (inductive two () 0 Type (two.mk (-> Nat Nat two)))) '(claims () (inductive No () 0 Prop))
+                  '(opaque hidden () Nat (lit 1000000000000000000000)) '(def first () (-> two Nat) (fun ((p two)) (proj two 0 p)))))
+(define (kinds env) (map (lambda (d) (list (declaration-name d) (declaration-kind d))) (environment-declarations env)))
+(define (features env name) (inductive-features (declaration-data (environment-ref env name))))
+(define lean-again (check-declarations (open-input-string (joined lines-of-lean))))
+(test-equal "their text" (joined lines-of-lean) (text-of of-lean))
+(test-equal "read and written again" (joined lines-of-lean) (text-of lean-again))
+(test-equal "with the same declarations" (kinds of-lean) (kinds lean-again))
+(test-equal "and no feature more" '((large-elimination projections) () (large-elimination))
+  (list (features lean-again 'two) (features lean-again 'No) (features lean-again 'Nat)))
+
 ;; ---------------------------------------------------------------------------
 ;; A file that somebody changed
 ;; ---------------------------------------------------------------------------
@@ -125,7 +146,13 @@
          '(definition T () (sort 0)) '(definition T () (sort 0) (const True) (const True))
          '(inductive T () 0) '(inductive T () 0 (sort (succ 0)) (T.mk)) '(inductive T () 0 (sort (succ 0)) T.mk)
          '(inductive T () 0 (sort (succ 0)) ()) '(inductive T () 0 (sort (succ 0)) (T.mk (const T) (const T)))
-         '(quotient Quot) '(quotient Quot ()) '() 'T 5 "axiom")
+         '(quotient Quot) '(quotient Quot ()) '() 'T 5 "axiom"
+         '(opaque a () (const True)) '(opaque a () (const True) (const True.intro) (const True))
+         '(claims) '(claims ()) '(claims () (axiom a () (sort 0) (sort 0))) '(claims () (inductive T () 0))
+         '(claims eta (inductive T () 0 (sort 0))) '(claims (eta . K) (inductive T () 0 (sort 0))) '(claims () (inductive T () 0 (sort 0)) ()))
+(refused "(kernel) the type may not have this feature"
+         '(claims (impredicative) (inductive T () 0 (sort (succ 0)))) '(claims (large) (inductive T () 0 (sort 0)))
+         '(claims (5) (inductive T () 0 (sort 0))))
 (refused "not a declaration" '(data T () (sort 0)) '(recursor T () (sort 0)) '((axiom) a ()))
 (refused "(kernel) a name must be a symbol" '(axiom 5 () (const True)) '(axiom (a) () (const True)))
 (refused "(kernel) universe parameters must be a list of symbols" '(axiom a (5) (const True)))
@@ -136,7 +163,9 @@
            '(sort (max 0)) '(sort (max 0 0 u)) '(sort (imax)) '(sort (imax 0 0 0)) '(sort (succ 0 0)) '(sort 1) '(const)
            '(app) '(app (const True)) '(app (const True) (const True) (const True)) '(app . x)
            '(fun) '(fun p (sort 0)) '(forall p) '(forall p (sort 0)) '(forall p (sort 0) (var 0) (const True))
+           '(lit) '(lit 1 2) '(proj) '(proj True 0) '(proj True 0 (const True.intro) 0)
            '(let) '(let p (sort 0) (const True)) '(let p (sort 0) (const True) (var 0) (var 0)))
+(statement "(kernel) not a natural number" '(lit x) '(lit -1) '(lit 1/2) '(lit "1") '(proj True x (const True.intro)) '(proj True -1 (const True.intro)))
 (statement "not a term" '(True 0) '(succ 0) '((const) 0))
 (statement "not a level" '(sort (plus 0 0)) '(sort (0 0)))
 (statement "(kernel) loose bound variable" '(var 0) '(forall p (sort 0) (var 1)))

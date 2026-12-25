@@ -206,10 +206,7 @@ fn what_nobody_knows_and_what_was_not_checked_have_numbers_of_their_own() {
     let newer = ADD_COMM.replacen("\"3.2.0\"", "\"3.3.0\"", 2);
     assert_eq!(
         check_lean(&newer, &[], &[]),
-        (
-            2,
-            "Declined: another version of the format \"3.3.0\"\n".into()
-        )
+        (2, "Declined: another version of the format 3.3.0\n".into())
     );
     let dir = TempDir::new().unwrap();
     let script = repo_root().join("scripts/proof/check_lean.scm");

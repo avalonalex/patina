@@ -102,7 +102,7 @@
     ;; make sense where they were given, as with a proof of False.
     (define (definition name)
       (let ((d (environment-ref env name)))
-        (if (not (and d (eq? (declaration-kind d) 'definition)))
+        (if (not (and d (memq (declaration-kind d) '(definition opaque))))
             (error "not a definition, so there is nothing to run" name))
         (if (no-value-type? env (declaration-type d))
             (error "a type or a proof, so there is nothing to run" name))
@@ -142,15 +142,10 @@
           (list 'lambda (list n)
                 (compile (instantiate (binder-body t) v) (cons (cons (fvar-id v) n) names)))))
        ((let? t) (bind (let-name t) (let-type t) (let-value t) (let-body t) '() names))
-       ((lit? t) (number (lit-value t)))
+       ((lit? t) (lit-value t))        ; the kernel has them for the standard Nat only
        ((proj? t) (compile (by-recursor t) names))
        (else (application (term-head t) (term-args t) names))))
 
-    ;; n, if Nat has the representation above.
-    (define (number n)
-      (if (not (eqv? 0 ((cadddr (representation env 'Nat 'Nat.zero)))))
-          (error "a number, but Nat is not represented by numbers" n)
-          n))
     ;; A field of s is what the recursor makes of s with (fun (fields ...) field).
     (define (by-recursor t)
       (let* ((s (proj-struct t)) (type (whnf env (type-of-checked env s))) (x (fresh-fvar 'x type))
@@ -199,7 +194,7 @@
               (apply (cadddr (representation env (constructor-inductive data) name))
                      (compile-all (keep (list-tail args np) (list-tail flags np)) names))))
            ((recursor-info? data) (recursion head data args names))
-           ((eq? (declaration-kind d) 'definition)
+           ((memq (declaration-kind d) '(definition opaque))
             (need! name)
             (apply-values (if (null? flags) name (cons name (compile-all (keep (take args n) flags) names)))
                           (list-tail args n) names))
