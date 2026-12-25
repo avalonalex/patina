@@ -2797,7 +2797,9 @@ fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
     if state.mutator.take_signal() {
         return Err(VmError::Interrupt);
     }
-    collect_posted(state);
+    if !collect_posted(state) {
+        sweep_posted(state);
+    }
     // The stack (#907). Asked of the carrier's limit, not of the poll word,
     // which still reads zero where a post could not be serviced here (a
     // collection posted beneath a nested loop with no driver).
@@ -2808,25 +2810,39 @@ fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
 }
 
 /// Run the posted collection, where the running loop holds the driver.
-fn collect_posted(state: &mut VmState) {
-    if let Some(mut driver) = state.driver.take() {
-        let collected = maybe_collect(state, &mut driver);
-        state.driver = Some(driver);
-        if collected {
-            state.after_collection();
-        }
+/// Answers whether it ran.
+fn collect_posted(state: &mut VmState) -> bool {
+    let Some(mut driver) = state.driver.take() else {
+        return false;
+    };
+    let collected = maybe_collect(state, &mut driver);
+    state.driver = Some(driver);
+    if collected {
+        state.after_collection();
+    }
+    collected
+}
+
+/// Run a slice of the last collection's sweep, if it has one left (5e.5,
+/// #1057).
+fn sweep_posted(state: &VmState) {
+    if state.mutator.sweep_posted() {
+        GcController::sweep_slice(&state.heap);
     }
 }
 
 /// What a return does while something is posted (#1205): it runs a
 /// collection that has waited past the bound (`Heap::collection_overdue`),
-/// and leaves everything else for the next poll. A return is otherwise no
-/// poll site (`docs/GC_DESIGN.md` §7), so that a deep recursion's ascent is
-/// not collected at each threshold with the stack still deep; without the
-/// bound the ascent's allocation, however much, waited for its end.
+/// or a slice of the last one's sweep, so that a long ascent does not come
+/// here at each return for it, and leaves everything else for the next
+/// poll. A return is otherwise no poll site (`docs/GC_DESIGN.md` §7), so
+/// that a deep recursion's ascent is not collected at each threshold with
+/// the stack still deep; without the bound the ascent's allocation, however
+/// much, waited for its end.
 #[cold]
 #[inline(never)]
 fn collect_if_overdue(state: &mut VmState) {
+    sweep_posted(state);
     if state.driver.is_none() || state.mutator.no_gc_depth() != 0 {
         return;
     }

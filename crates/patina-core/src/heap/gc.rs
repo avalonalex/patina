@@ -1285,6 +1285,18 @@ impl GcController {
         collected
     }
 
+    /// One slice of the last collection's sweep of the blocks, where a poll
+    /// found it posted (5e.5, #1057; `docs/GC_DESIGN.md` §4.2): the blocks
+    /// classified, then caught up with the mark epochs, which the pause did
+    /// while it stopped the program (#616). A backend's poll calls it where
+    /// it did not collect, whatever scope is open and whoever holds the
+    /// driver: it moves and frees nothing a program can reach.
+    #[cold]
+    #[inline(never)]
+    pub fn sweep_slice(heap: &SharedHeap) {
+        heap.borrow().sweep_slice();
+    }
+
     /// Post the collection that a counted poll made due (`PATINA_GC_STRESS`;
     /// 5e.4, #1057): a backend's poll calls it where
     /// [`Carrier::count_poll`], or [`Carrier::count_held_poll`] on its slow
@@ -1949,6 +1961,8 @@ impl Heap {
         account.live.set(live.saturating_add(external));
         self.allocs_since_gc.set(0);
         self.mutator.collected();
+        // The blocks' sweep is the polls' to do from here ([`Heap::sweep_slice`]).
+        self.mutator.post(patina_gc::event::SWEEP_PENDING);
         self.gc_collections += 1;
         // The marking that preceded this sweep re-stamped every frame it
         // counted for the next epoch (#991); this starts it, and mirrors it

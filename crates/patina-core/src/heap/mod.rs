@@ -873,6 +873,15 @@ impl Heap {
         self.region = Some(region);
     }
 
+    /// One slice of the last collection's sweep of the blocks, and its post
+    /// taken once there is no more ([`GcController::sweep_slice`]).
+    pub(crate) fn sweep_slice(&self) {
+        let region = self.region.as_ref();
+        if !region.is_some_and(|region| region.sweep_slice()) {
+            self.mutator.swept();
+        }
+    }
+
     /// The heap's reservation of address space, in bytes of the address
     /// space (5a.2, #1053), from which the pairs are allocated since 5b.5
     /// (#1054). For the teardown test, the

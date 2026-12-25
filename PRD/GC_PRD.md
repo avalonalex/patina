@@ -1198,7 +1198,7 @@ fast path only while `cell.value == expected`, keeping the tail-shape deoptimiza
 (`Cell<u32>`, owner posts only) and `ticks` (`Cell<i32>`, stress's countdown of polls since 5e.4, and Tick mode's). Relaxed atomic loads and stores are plain
 `ldr`/`str`, so the atomics cost nothing and a signal handler writing them is sound. **Event bits:** `GC_MINOR`,
 `GC_MAJOR`, `PREEMPT`, `SIGNAL`, `DEBUGGER`, `TERMINATE`, `HANDSHAKE` (reserved), `FINALIZERS_PENDING`,
-`DECOMMIT_PENDING`, `HEAP_EXHAUSTED`, `STACK_GROW`.
+`DECOMMIT_PENDING`, `HEAP_EXHAUSTED`, `STACK_GROW`, `SWEEP_PENDING` (slices left of §9.1's sweep after the pause, 5e.5).
 
 **Protocol.** Owner posts (allocation slow path, barrier soft limit, finalizers, decommit, stack growth):
 `pending |= bit; reg_limit.store(0, Relaxed)`. Remote posts (signal handlers, timers, profilers; later, other
