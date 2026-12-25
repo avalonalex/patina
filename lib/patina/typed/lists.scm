@@ -9,7 +9,6 @@
 (define (fold f seed l) (if (null? l) seed (fold f (f (car l) seed) (cdr l))))
 (define (any? p l) (and (pair? l) (or (p (car l)) (any? p (cdr l)))))
 (define (every? p l) (or (null? l) (and (p (car l)) (every? p (cdr l)))))
-(define (find? p l) (and (pair? l) (if (p (car l)) (car l) (find? p (cdr l)))))
 (define (append-map f l) (apply append (map f l)))
 (define (map-in-order f l)              ; `map` may begin anywhere
   (if (null? l) '() (let ((x (f (car l)))) (cons x (map-in-order f (cdr l))))))

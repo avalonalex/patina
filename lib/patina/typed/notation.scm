@@ -69,7 +69,7 @@
                          "; is an (All (A ...) ...) missing around it?" "")
                      ":")))
          (n (second meaning)) (type (third meaning)))
-    (cond ((and (null? arguments) (> n 0) (tagged? type 'rec 'own))     ; Box: some box
+    (cond ((and (null? arguments) (tagged? type 'rec 'own))     ; Box: some box
            (append type (map (lambda (x) unknown) (make-list n))))
           ((not (= n (length arguments)))
            (wrong t "this name takes " n (if (= n 1) " type" " types") ", and gets "
@@ -102,7 +102,7 @@
   (define (head-of form)                ; (name A ...)
     (let ((head (and (list? form) (<= 2 (length form) 3) (eq? (car form) 'define-type)
                      (if (pair? (second form)) (second form) (list (second form))))))
-      (if (and head (list? head) (every? symbol? head) (not (twice? (cdr head)))) head
+      (if (and (list? head) (every? symbol? head) (not (twice? (cdr head)))) head
           (wrong form "I want (define-type name type) or (define-type (name A ...) type):"))))
   (let* ((heads (map-in-order head-of forms))
          (ids (map (lambda (head) (map fresh head)) heads))     ; for the name, and for each A
@@ -121,50 +121,56 @@
          (parse-one (third form) (append (map variable-named (cdr head) (cdr ids)) names)))))
     (each-type
      (lambda (form head ids)
-       (define t (cons 'use (cons (car ids) (map (lambda (id) (list 'var id)) (cdr ids)))))
-       (if (bottomless? t '()) (wrong form "this type is defined by nothing but itself:"))
+       (if (bottomless? (car ids)) (wrong form "this type is defined by nothing but itself:"))
        (if (in-own-test? (car ids)) (wrong form "this type stands in a test of its own:"))))
     names))
-(define (bottomless? t path)            ; would `members` go on for ever?
-  (case (tag t)
-    ((or) (any? (lambda (t) (bottomless? t path)) (cdr t)))
-    ((use) (or (and (member t path) #t) (> (length path) 60)
-               (bottomless? (unfold t) (cons t path))))
-    (else #f)))
-
-;;; P = (-> Any Boolean : P) would be a paradox.  Take a procedure that says no to itself, and to
-;;; nothing else.  It is a P if its no is right, that is, if it is no P.  So no name may come back
-;;; to itself through a test.  It can also get into one by way of another name, as P does with
-;;; (define-type (Test A) (-> Any Boolean : A)) in (Test P).  Only names are followed here, because
-;;; the types behind them can go on for ever.
-(define (in-own-test? name)
-  (let* ((names (mentioned (list 'use name) '())) (bodies (map body names)))
-    (let next ((tested '()))            ; the parameters that are known to stand in a test
-      (let* ((tests (append-map (lambda (x) (tests-in x tested)) bodies))
-             (new (append-map type-variables tests)))
-        (if (every? (lambda (v) (memv v tested)) new)
-            (any? (lambda (t) (memv name (mentioned t '()))) tests)
-            (next (append new tested)))))))
+;;; Two kinds of definitions make no sense.  Only names are followed here, because the types behind
+;;; them can grow for ever.
 (define (body name) (second (definition name)))
+(define (arguments-for ids t)           ; of a (use name A ...), those for the parameters in ids
+  (map cdr (filter (lambda (b) (memv (car b) ids))
+                   (map cons (first (definition (second t))) (cddr t)))))
+
+;; Such as (define-type A (U A Integer)): nobody could say what its members are.
+(define (bottomless? name)
+  (define (on-top found)                ; found: names and parameters that stand on top of it
+    (define (add t found)
+      (case (tag t)
+        ((or) (fold add found (cdr t)))
+        ((var) (with (second t) found))
+        ((use) (fold add (with (second t) found) (arguments-for found t)))
+        (else found)))
+    (fold add found (map body (cons name (filter (lambda (id) (assv id definitions)) found)))))
+  (and (memv name (closure on-top)) #t))
+(define (with x l) (if (memv x l) l (cons x l)))
+(define (closure more)                  ; from nothing on, for as long as there is more
+  (let next ((found '()))
+    (let ((all (more found))) (if (= (length all) (length found)) found (next all)))))
+
+;; P = (-> Any Boolean : P) would be a paradox.  Take a procedure that says no to itself, and to
+;; nothing else.  It is a P if its no is right, that is, if it is no P.  So no name may come back to
+;; itself through a test.  It can also get into one by way of another name, as P does with
+;; (define-type (Test A) (-> Any Boolean : A)) in (Test P).
+(define (in-own-test? name)
+  (define bodies (map body (mentioned (list 'use name) '())))
+  (define (tests tested) (append-map (lambda (x) (tests-in x tested)) bodies))
+  (define (parameters tested) (fold with tested (append-map type-variables (tests tested))))
+  (any? (lambda (t) (memv name (mentioned t '()))) (tests (closure parameters))))
 (define (mentioned x found)             ; the names that x needs, with all that these need
-  (cond ((or (not (pair? x)) (memq (tag x) '(num sym text var))) found)
+  (cond ((not (pair? x)) found)
         ((and (tagged? x 'use 'rec) (not (memv (second x) found)))
          (fold mentioned (mentioned (body (second x)) (cons (second x) found)) (cddr x)))
         (else (fold mentioned found x))))
 (define (tests-in x tested)             ; the types that stand in a test there
-  (if (or (not (pair? x)) (memq (tag x) '(num sym text var))) '()
+  (if (not (pair? x)) '()
       (append (case (tag x)
-                ((fn) (or (fn-test x) '()))
-                ((use rec) (map cdr (filter (lambda (b) (memv (car b) tested))
-                                            (map cons (first (definition (second x))) (cddr x)))))
-                (else '()))
+                ((fn) (or (fn-test x) '())) ((use rec) (arguments-for tested x)) (else '()))
               (append-map (lambda (x) (tests-in x tested)) x))))
 
 ;;; Back again.
 (define shown                           ; the types with a name, or a value, of their own
   (append '((true . #t) (false . #f) (null . '()))
-          (map (lambda (l) (cons (third l) (first l)))
-               (filter (lambda (l) (= 0 (second l))) standard-types))))
+          (map (lambda (l) (cons (third l) (first l))) standard-types)))
 (define (show t)
   (cond ((assoc t shown) => cdr)
         (else

@@ -24,6 +24,7 @@
    Symbol Bytevector Eof Void Port Error Procedure Vector Record Other Environment
    #t #f '() 'tea 0 -7
    (U 'a 'b) (U 0 1) (U Integer String) (U #f Integer) (U Boolean '()) (U Real 'none)
+   (U 256 Byte) (U -1 Byte) (U -1 Natural)
    (Pairof Integer String) (Pairof 'a (Pairof 'b Integer)) (Pairof Any (Listof Any))
    (List Integer) (List 'add Integer Integer) (Listof Integer) (Listof (U Integer Symbol))
    (Vectorof Integer) (Vectorof Nothing) (Parameterof Any) (Promiseof (Listof Integer))
@@ -45,20 +46,23 @@
  '((Null '()) ('5 5) ('#t #t) ((quote ()) '()) ((List) '())
    ((U) Nothing) ((U Integer) Integer) ((U Integer Any) Any) ((U (U 'a 'b) (U 'b 'c)) (U 'a 'b 'c))
    ((U 1 Integer 'a Symbol) (U Integer Symbol)) ((U Natural Byte 7 -7) (U Natural -7))
+   ((U 0 Natural) Natural) ((U 0 Byte) Byte) ((U Byte 255) Byte)
    ((U #t #f) Boolean) ((U #f Integer #t) (U Boolean Integer))
    ((U '() (Pairof Any Any) Number Boolean Char String Symbol Vector Bytevector Procedure Record Eof
        Void Port Error Other)
     Any)                                ; that is all there is
    ((U Integer Fraction) Rational) ((U Float Rational) Real) ((U Complex Real) Number)
    ((U Procedure (-> Integer)) Procedure) ((U (Vectorof Integer) Vector) Vector)
+   ((U (Pairof 1 'a) (Pairof Integer Symbol)) (Pairof Integer Symbol))
    ((U '() (Listof Integer)) (Listof Integer)) ((U (List Integer) (Listof Real)) (Listof Real))
+   ((U (Listof Integer) (Listof Real)) (Listof Real))
    ((U (List #t 1) (Listof (U Boolean Integer))) (Listof (U Boolean Integer)))
    ((Pairof Integer '()) (List Integer)) ((Pairof 'a (List 'b)) (List 'a 'b))
    ;; nothing can be the car of a pair
    ((Pairof Integer Nothing) Nothing) ((List Integer Nothing) Nothing) ((Listof Nothing) '())
    ((U Integer (Pairof Nothing Any)) Integer)
    ((-> Any Boolean : Integer / Integer) (-> Any Boolean : Integer))
-   ((All (A) (All (B) (-> A B))) (All (A B) (-> A B)))
+   ((All (A) (All (B) (-> A B))) (All (A B) (-> A B))) ((All (A) (U (-> A A))) (All (A) (-> A A)))
    ((All (A) (case-> (-> A) (-> A A))) (case-> (All (A) (-> A)) (All (A) (-> A A))))))
 
 ;; ---- What makes no sense
@@ -73,6 +77,7 @@
  (lambda (l) (test-equal (text (car l)) (cdr l) (refused (parse (car l) names))))
  '((Strnig "there is no type with this name:" Strnig)
    ((-> Integer (Listof (U Symbol Strnig))) "there is no type with this name:" Strnig)
+   ((Strnig Integer) "there is no type with this name:" Strnig)
    ((-> A A) "there is no type with this name; is an (All (A ...) ...) missing around it?:" A)
    ((Listof) "this name takes 1 type, and gets 0:" (Listof))
    (Listof "this name takes 1 type, and gets 0:" Listof)
@@ -98,15 +103,25 @@
                        (-> Any Boolean :))
    ((-> Any Boolean : Integer Real) "after the : I want one type, or two with a / between them:"
                                     (-> Any Boolean : Integer Real))
+   ((-> Any Boolean : 1 - 2) "after the : I want one type, or two with a / between them:"
+                             (-> Any Boolean : 1 - 2))
    ((All (A) Integer) "All is for the type of a procedure:" (All (A) Integer))
    ((All A (-> A A)) "I want (All (A ...) type), with different names:" (All A (-> A A)))
-   ((All (A A) (-> A A)) "I want (All (A ...) type), with different names:" (All (A A) (-> A A)))
+   ((All (A B B) (-> A B)) "I want (All (A ...) type), with different names:"
+                           (All (A B B) (-> A B)))
+   ((All (1) (-> 1)) "I want (All (A ...) type), with different names:" (All (1) (-> 1)))
+   ((All (A) (-> A) A) "I want (All (A ...) type), with different names:" (All (A) (-> A) A))
    ((case->) "case-> takes types that begin with ->, one or more:" (case->))
    ((case-> Integer) "case-> takes types that begin with ->, one or more:" (case-> Integer))
    ((Listof (Values Integer Integer)) "here is a place for one value, and not for several:"
                                       (Values Integer Integer))
    ((-> (Values Integer Integer) Integer) "here is a place for one value, and not for several:"
                                           (Values Integer Integer))))
+
+;; A name of one's own comes first: here (List A) is a vector.
+(test-equal "List" '("this name takes 1 type, and gets 2:" (List Integer Integer))
+  (refused (parse '(List Integer Integer)
+                  (define-types '((define-type (List A) (Vectorof A))) names))))
 
 ;; Of several things that are wrong the first one is named, on every system.
 (test-equal "the first" '("there is no type with this name:" One)
@@ -118,9 +133,16 @@
  (lambda (l) (test-equal (text (car l)) (cdr l) (refused (define-types (car l) names))))
  '((((define-type "T" Integer))
     "I want (define-type name type) or (define-type (name A ...) type):" (define-type "T" Integer))
-   (((define-type (T A A) (List A)))
+   (((define-type (T A B B) (List A)))
     "I want (define-type name type) or (define-type (name A ...) type):"
-    (define-type (T A A) (List A)))
+    (define-type (T A B B) (List A)))
+   (((define-type (T . A) (List A)))
+    "I want (define-type name type) or (define-type (name A ...) type):"
+    (define-type (T . A) (List A)))
+   (((define-type . T))
+    "I want (define-type name type) or (define-type (name A ...) type):" (define-type . T))
+   (((define T Integer))
+    "I want (define-type name type) or (define-type (name A ...) type):" (define T Integer))
    (((define-type T Integer String))
     "I want (define-type name type) or (define-type (name A ...) type):"
     (define-type T Integer String))
@@ -163,6 +185,7 @@
 (for-each
  (lambda (ds) (test-equal (text ds) #f (refused (define-types ds names))))
  '(((define-type (Id A) A) (define-type T (Id (Id Integer))))
+   ((define-type (Id A) A) (define-type T (U '() (Pairof (Id T) '()))))
    ((define-type (T A) (U '() (Pairof A (T (Listof A))))))      ; it goes on for ever
    ((define-type (T A) (U '() (Pairof A (T (Pairof A A))))))
    ((define-type P (-> P Boolean : Integer)))

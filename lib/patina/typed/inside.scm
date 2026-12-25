@@ -6,7 +6,7 @@
 ;;; that nobody would wait for the exact one.  So the steps are counted, and when there were too
 ;;; many, what is left to ask is answered with the careful answer: "no" here, and in `meet` and
 ;;; `minus` the larger of two types.
-(define step-limit 100000)              ; two grammars with 30 kinds of nodes need 13000
+(define step-limit 50000)               ; two grammars with 30 kinds of nodes need 5000
 (define steps #f)                       ; since the question began, or #f between two questions
 (define (step!) (set! steps (+ steps 1)) (<= steps step-limit))
 (define (weigh x) (if (pair? x) (and (weigh (car x)) (weigh (cdr x))) (step!)))
@@ -26,16 +26,15 @@
 (define asked '())
 (define (sub a b s)
   (cond ((not (step!)) #f)
-        ((or (none? a) (equal? a b)) s)
+        ((equal? a b) s)
         ((eq? b 'any) (and (one-value? a) s))
-        ((and (open? a s) (open? b s)) (bound a b #f s))
+        ((open? a s) (bound a b #f s))
         ((open? b s) (bound b a #t s))
-        ((and (open? a s) (not (and (tagged? b 'or) (open-in? b s)))) (bound a b #f s))
         ((tagged? a 'or) (fold (lambda (m s) (and s (sub m b s))) s (cdr a)))
         ((and (list-type? a) (list-type? b)) (sub (third a) (third b) s))
         ((tagged? a 'use) (once a b s (lambda () (sub (unfold a) b s))))
         ((tagged? b 'use) (once a b s (lambda () (sub a (unfold b) s))))
-        ((and (eq? a 'any) (tagged? b 'or)) (sub (cons 'or everything) b s))
+        ((eq? a 'any) (sub (cons 'or everything) b s))
         ((tagged? b 'or) (sub-of-union a (cdr b) s))
         (else (sub-of-one a b s))))
 (define (once a b s ask)                ; (ask) looks at what the types are made of
@@ -45,23 +44,36 @@
          (let ((outer asked))
            (set! asked (cons (list a b) asked))
            (let ((answer (ask))) (set! asked outer) answer)))))
+;; Is a in one of the bs?  Open variables come last: they get only what has no other place.  And a
+;; type of pairs can be in several of them together, as (Pairof Boolean Any) is in one with #t and
+;; one with #f.
 (define (sub-of-union a bs s)
   (define (one-of bs) (and (pair? bs) (or (sub a (car bs) s) (one-of (cdr bs)))))
-  (or (one-of (filter (lambda (b) (not (open? b s))) bs))
-      (one-of (filter (lambda (b) (open? b s)) bs))
-      (and (tagged? a 'pair)            ; it can also be in several of them together
-           (covered (second a) (third a)
-                    (filter (lambda (b) (tagged? b 'pair)) (append-map members bs)) s))))
-(define (covered a d bs s)              ; is each pair of an a and a d in one of the pairs bs?
-  (define (left t u) (cond ((not (eq? t 'any)) (left-of t u)) ((eq? u 'any) none) (else t)))
-  (cond ((or (none? a) (none? d)) s)
-        ((null? bs) #f)
-        (else                           ; what is not in the first has to be in the others
-         (let ((left-a (left a (second (car bs)))) (more (cdr bs)))
-           (if (equal? left-a a) (covered a d more s)
-               (let ((s (covered left-a d more s)))
-                 (and s (or (sub d (third (car bs)) s)
-                            (covered a (left d (third (car bs))) more s)))))))))
+  (define (meets? a b) (not (none? (meet-to 2 a b))))
+  (let ((bs (append-map members bs)))
+    (or (one-of (filter (lambda (b) (not (open? b s))) bs))
+        (one-of (filter (lambda (b) (open? b s)) bs))
+        (and (tagged? a 'pair)
+             (let ((bs (filter (lambda (b) (and (tagged? b 'pair) (meets? (second a) (second b))
+                                                (meets? (third a) (third b))))
+                               bs)))
+               (and (pair? bs) (pair? (cdr bs))
+                    (covered (second a) (third a) (by-car bs) '() '() s)))))))
+;; Is each pair of an a and a d in one of the pairs bs?  A pair that is in none of them has for each
+;; b a car that is not in b's, or a cdr that is not in b's.  So all ways to say which of the two are
+;; tried, and none may leave such a pair: each a has to be in one of `cars`, those where it is the
+;; car, or each d in one of `cdrs`.
+(define (covered a d bs cars cdrs s)
+  (and (pair? bs)
+       (let* ((cars2 (cons (second (car bs)) cars)) (cdrs2 (cons (third (car bs)) cdrs))
+              (s (or (sub a (cons 'or cars2) s) (covered a d (cdr bs) cars2 cdrs s))))
+         (and s (or (sub d (cons 'or cdrs2) s) (covered a d (cdr bs) cars cdrs2 s))))))
+(define (by-car bs)                     ; one for all with the same car, as each b doubles the ways
+  (define (same? b) (and (step!) (equal? (second b) (second (car bs)))))
+  (if (null? bs) '()
+      (cons (list 'pair (second (car bs))
+                  (cons 'or (map third (filter same? bs))))
+            (by-car (filter (lambda (b) (not (same? b))) (cdr bs))))))
 (define (sub-of-one a b s)
   (define (both-ways x y s) (let ((s (sub x y s))) (and s (sub y x s))))
   (define (can-be-read x y s) (sub (seen x #t) (seen y #t) s))
@@ -108,16 +120,24 @@
 ;;; Procedures.  What b's callers give must be good enough for a, and what a gives must be good
 ;;; enough for them: so the parameters are compared the other way round.
 (define (sub-of-procedures a b s)
+  (define (new-variables f) (map (lambda (v) (fresh (spelling v))) (fn-vars f)))
   (cond ((pair? (fn-vars b))            ; it has to be good for any types
-         (sub-of-procedures
-           a (instance b (map (lambda (v) (list 'var (fresh (spelling v)))) (fn-vars b))) s))
-        ((pair? (fn-vars a)) (sub-of-instance a b s))
+         (sub-of-procedures a (instance b (new-variables b)) s))
+        ((pair? (fn-vars a))
+         (let* ((ids (new-variables a)) (a (instance a ids))
+                (s2 (sub-of-procedures a b (append (map (lambda (v) (list v '() '())) ids) s))))
+           (cond ((not s2) #f)
+                 ((pair? s) s2)         ; whoever has opened the others asks once more
+                 (else (sub-of-procedures (solved a s2) b '())))))
         (else
          (let* ((s (sub-of-parameters (fn-params a) (fn-params b) (fn-rest a) (fn-rest b) s))
                 (s (and s (sub (fn-result a) (fn-result b) s))))
            (if (and s (fn-test b))
                (sub-of-tests (fn-test a) (fn-test b) (first (fn-params b)) s)
                s)))))
+(define (instance f ids)                ; without an All, for the types with these numbers
+  (substitute (map (lambda (v id) (list v 'var id)) (fn-vars f) ids)
+              (cons 'fn (cons '() (cddr f)))))
 (define (sub-of-parameters as bs rest-a rest-b s)
   (cond ((not s) #f)
         ((and (pair? as) (pair? bs))
@@ -131,53 +151,25 @@
 ;; of a means that it is an A, and then it has to be a B.  And where b's no says that it is no B2,
 ;; every B2 has to be an A2, because to one of those a does not say no.
 (define (sub-of-tests a b t s)
-  (let ((a (or a (list 'any none))) (b2 (substitute (solution s) (second b))))
+  (let ((a (or a (list 'any none))) (b2 (solved (second b) s)))
     (and (fits? (meet t b2) (second a)) (sub (meet t (first a)) (first b) s))))
-(define (instance f types)              ; a procedure type for all types, for these types
-  (substitute (map cons (fn-vars f) types) (cons 'fn (cons '() (cddr f)))))
-(define (sub-of-instance a b s)         ; what the variables stand for is a guess, and is checked
-  (let* ((new (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars a)))
-         (with (lambda (types s) (sub-of-procedures (instance a types) b s)))
-         (s2 (with (map (lambda (o) (list 'var (car o))) new) (append new s))))
-    ;; For example `car` where (-> B C) is wanted, and B is not known yet.  Then B is a pair, and
-    ;; nobody knows of what.  So nothing is learned now, and whoever has opened B asks again.
-    (define (waits? o)
-      (and (equal? (cdr (assv (car o) s2)) '(() ()))
-           (any? (lambda (b) (and (assv (car b) s) (memv (car o) (type-variables (third b))))) s2)))
-    (cond ((not s2) #f)
-          ((any? waits? new) s)
-          (else (with (map cdr (solution (map (lambda (o) (assv (car o) s2)) new))) s)))))
 
 ;;; Open variables.  They are found from what is asked of them.
 (define (open? t s) (and (tagged? t 'var) (assv (second t) s) #t))
-(define (open-in? t s) (and (pair? s) (any? (lambda (v) (assv v s)) (type-variables t))))
 (define (bound v t below? s)            ; t has to be inside v, or v inside t
   (let* ((b (assv (second v) s)) (lowers (second b)) (uppers (third b)))
-    (define (too-young? w) (and (> w (second v)) (not (assv w s))))     ; it begins further inside
-    (cond ((or (not (one-value? t)) (equal? t unknown) (any? too-young? (type-variables t))) #f)
+    (cond ((or (not (one-value? t)) (equal? t unknown)) #f)
           ((member t (if below? lowers uppers)) s)
-          (else
-           (let ((s (cons (if below? (list (car b) (cons t lowers) uppers)
-                              (list (car b) lowers (cons t uppers)))
-                          (filter (lambda (c) (not (eq? c b))) s))))
-             (if below?
-                 (fold (lambda (u s) (and s (sub t u s))) s uppers)
-                 (fold (lambda (l s) (and s (sub l t s))) s lowers)))))))
-;; For each the smallest type that will do.  This is a guess: where a variable comes back to itself,
-;; for one thing, it is wrong.
-(define (solution s)
-  (define (solve v path)                ; path: the variables on the way here
-    (let ((b (assv v s)))
-      (define (types ts) (map (lambda (t) (solved t (cons v path))) ts))
-      (cond ((memv v path) none)
-            ((pair? (second b)) (join* (types (reverse (second b)))))
-            ((pair? (third b)) (smallest (types (third b))))
-            (else none))))
-  (define (solved t path)
-    (if (open-in? t s) (substitute (map (lambda (b) (cons (car b) (solve (car b) path))) s) t) t))
-  (map (lambda (b) (cons (car b) (solve (car b) '()))) s))
-(define (smallest ts)                   ; one that is inside all of them, if I find one
-  (if (null? (cdr ts)) (car ts)
-      (or (find? (lambda (t) (every? (lambda (u) (fits? t u)) ts))
-                 (append ts (list (fold meet 'any ts))))
-          (car ts))))
+          (below? (fold (lambda (u s) (and s (sub t u s)))
+                        (cons (list (car b) (cons t lowers) uppers) s) uppers))
+          (else (fold (lambda (l s) (and s (sub l t s)))
+                      (cons (list (car b) lowers (cons t uppers)) s) lowers)))))
+;; With the smallest type that will do in the place of each open variable.  This is a guess, and has
+;; to be checked: where a variable comes back to itself, for one thing, it is wrong.
+(define (solved t s)
+  (let next ((t t) (path '()))          ; path: the variables on the way here
+    (define (solve v)
+      (cons v (if (or (memv v path) (not (step!))) none
+                  (join* (map (lambda (t) (next t (cons v path)))
+                              (reverse (second (assv v s))))))))
+    (substitute (map solve (filter (lambda (v) (assv v s)) (type-variables t))) t)))

@@ -1,0 +1,94 @@
+;; Record types with a parameter, and what is known of a record without knowing its parameter.
+;;
+;; `box?` finds out that something is a box, but not what may be in it.  The type for that is (box)
+;; without an argument, some box.  What one reads from it can be anything, and nothing can be
+;; written into it.  How this comes out depends on where in the types of the fields the parameter
+;; stands, and on whether the field can be changed: so here is a record for each case.
+
+(import (scheme base) (scheme write) (patina typed types) (srfi 64))
+
+(test-begin "typed records")
+
+(define (text x) (let ((port (open-output-string))) (write x port) (get-output-string port)))
+
+;; There is no notation for records yet.  A line is (name changes? field ...): the types of the
+;; fields can mention the record itself and its parameter A.
+(define (with-record line names)
+  (let* ((id (fresh (car line))) (A (fresh 'A)) (fields (cddr line))
+         (names (cons (list (car line) 1 (list 'rec id)) names))
+         (inside (cons (list 'A 0 (list 'var A)) names)))
+    (define-name! id (list A) (map (lambda (t) (parse t inside)) fields)
+      (map (lambda (t) (cadr line)) fields))
+    names))
+(define names
+  (let next ((lines '((node #f A (U '() (node A))) (box #t A)
+                      ;; not one of these can be changed
+                      (row #f (List A Integer)) (rows #f (Listof A)) (maybe #f (U A #f))
+                      (source #f (-> A)) (sink #f (-> A Integer)) (sinks #f (-> A * Integer))
+                      (test #f (-> Any Boolean : A)) (several #f (-> (Values A Integer)))
+                      (keeper #f (box A)) (table #f (Vectorof A)) (step #f (-> (box A) (box A)))
+                      ;; and these can
+                      (row! #t (List A Integer)) (maybe! #t (U A #f)) (sink! #t (-> A Integer))
+                      (test! #t (-> Any Boolean : A)) (keeper! #t (box A))))
+             (names standard-types))
+    (if (null? lines) names (next (cdr lines) (with-record (car lines) names)))))
+(define (type t) (parse t names))
+(define (ask! expected questions)
+  (for-each (lambda (q) (test-equal (text q) expected (fits? (type (car q)) (type (cadr q)))))
+            questions))
+
+;; Each record is a record, and one of its own kind.
+(for-each
+ (lambda (name)
+   (ask! #t (list (list (list name 'Integer) (list name 'Integer)) (list (list name 'Integer) name)
+                  (list name name) (list name 'Record) (list (list name 'Integer) 'Any)))
+   (ask! #f (list (list 'Record name) (list 'Any name)
+                  (list (list name 'Integer) (if (eq? name 'box) 'node 'box)))))
+ '(node box row rows maybe source sink sinks test several keeper table step row! maybe! sink! test!
+        keeper!))
+
+(ask! #t
+ '(;; what can only be read may be taken for something larger
+   ((node Integer) (node Real)) ((node (node Integer)) (node (node Any))) ((rows 1) (rows Integer))
+   ((source Integer) (source Any)) ((sink Any) (sink Integer)) ((several 1) (several Any))
+   ((maybe #f) (maybe Integer))         ; the same set of records
+   ;; so this is what can be read from some node, some row, ...
+   (node (node Any)) (row (row Any)) (rows (rows Any)) (maybe (maybe Any)) (source (source Any))
+   (several (several Any)) (sink (sink Nothing)) (sinks (sinks Nothing))))
+
+(ask! #f
+ '(((node Any) (node Integer)) ((source Any) (source Integer)) (source (source Integer))
+   (node (node Integer)) (row (row Integer)) (rows (rows Integer)) (maybe (maybe Integer))
+   ((sink Integer) (sink Any)) (sink (sink Integer)) (sinks (sinks Integer))     ; it may get a "x"
+   ;; its yes would have to say something of all values, and its no
+   (test (test Any)) (test (test Nothing)) ((test 1) (test Integer))
+   ;; what can be changed has to be the same
+   ((box Integer) (box Real)) ((box Real) (box Integer)) (box (box Any)) (box (box Nothing))
+   ((row! 1) (row! Integer)) ((sink! Any) (sink! Integer)) ((maybe! 1) (maybe! Integer))
+   (row! (row! Any)) (maybe! (maybe! Any)) (sink! (sink! Nothing)) (test! (test! Nothing))
+   ;; also what is only inside a field that cannot be changed
+   ((keeper Integer) (keeper Any)) (keeper (keeper Any)) (keeper! (keeper! Any))
+   ((table Integer) (table Any)) (table (table Any))
+   ;; careful: nobody can make a (box Nothing) or a (row Nothing), and the library does not see it
+   (step (step Nothing)) ((row Nothing) Nothing)))
+
+(for-each                               ; a, b, what is in both, what is in a and not in b
+ (lambda (l)
+   (let ((a (type (car l))) (b (type (cadr l))))
+     (test-equal (text (list (car l) (cadr l)))
+       (cddr l) (list (show (meet a b)) (show (minus a b))))))
+ '(((node Real) (node Integer)    (node Integer) (node Real))
+   ((node Integer) (node Real)    (node Integer) Nothing)
+   (node (node Integer)    (node Integer) node) ((node Integer) node    (node Integer) Nothing)
+   (Record box    box Record) ((U box node) box    box node)
+   ((node Integer) (box Integer)    Nothing (node Integer))
+   ;; what one of them says is right for the other too, if the same record can be both
+   ((box Integer) (box String)    (box Integer) (box Integer))
+   ((box Integer) (Promiseof Integer)    Nothing (box Integer))
+   ((Vectorof Integer) (box Integer)    Nothing (Vectorof Integer))))
+
+(for-each (lambda (l) (test-equal (text (car l)) (cadr l) (show (type (car l)))))
+ '(((U (box Integer) Record) Record) ((U Record box) Record) ((U box node) (U box node))
+   (box box) ((box box) (box box)) ((node (U Integer Symbol)) (node (U Integer Symbol)))))
+
+(test-end)
