@@ -712,9 +712,23 @@ fn call_here(
     handler: CxHandler,
     args: &[TaggedValue],
 ) -> Result<TaggedValue, EvalError> {
+    /// Apart, so that a call that succeeds does not pay for telling the
+    /// errors apart.
+    #[cold]
+    fn failed(
+        ctx: &dyn ApplyContext,
+        handler: CxHandler,
+        args: &[TaggedValue],
+        error: EvalError,
+    ) -> Result<TaggedValue, EvalError> {
+        match error {
+            EvalError::ContinuationEscape => ctx.call_cx(handler, args),
+            error => Err(error),
+        }
+    }
     match ctx.call_cx(handler, args) {
-        Err(EvalError::ContinuationEscape) => ctx.call_cx(handler, args),
-        answer => answer,
+        Ok(value) => Ok(value),
+        Err(error) => failed(ctx, handler, args, error),
     }
 }
 
