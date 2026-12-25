@@ -411,7 +411,7 @@
   (define (one-of? names) (memq name names))
   (define (gets? test) (any? test arguments))
   (or (and (one-of? '(gcd lcm)) (= 1 (length arguments)))         ; chibi: (gcd -1) is -1
-      ;; Gauche: (log +nan.0) is an error.  Patina: (sqrt +nan.0) is not real, its issue 1289.
+      ;; Gauche: (log +nan.0) is an error.  Patina before its issue 1289 was fixed: (sqrt +nan.0) is not real.
       (and (one-of? '(log sqrt)) (gets? (lambda (x) (and (real? x) (nan? x)))))
       (and (one-of? '(expt)) (gets? (lambda (x) (not (real? x)))))   ; chibi dies of (expt +i 0)
       ;; no type says it

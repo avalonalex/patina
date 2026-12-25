@@ -3760,7 +3760,7 @@ most of them, which is accepted and fails:
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two |
 | The maker of a record leaves out a field | `(define-record-type p (make-p) p? (x p-x set-p-x!))`: what is in `x` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read |
-| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` is a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289). Elsewhere both are `+nan.0`, and that is a `Real` |
+| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` was a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289) when this was written. Elsewhere both are `+nan.0`, and that is a `Real` |
 
 The first one looks like this:
 
@@ -4159,7 +4159,7 @@ names. Here one would need two kinds of records, and they would be there when th
 
 Type lines were also written for some libraries that come with Patina: lists, comparators, trees. They are copies of
 code that is in use in many places. They have tests, and they pass them. Five mistakes came to light. Here are two.
-Both are still there while this is written.
+Both were still there when this was written.
 
 `(srfi 128)` compares things of every kind. One of its procedures says whether `a` is smaller than `b`, for two things
 of the same kind. The kinds have numbers, and the empty list has the number 0:
@@ -4184,8 +4184,9 @@ since the two heights were computed before. So somebody looked at how they are c
 pattern asks for the colour `red`, and what stands there is a variable with this name, which fits every colour.) So no
 tree is ever higher than another one, nobody ever goes down, and joined trees become [as deep as a
 list](https://github.com/avalonalex/patina/issues/1291). Everything in them is still found, so no test noticed. It
-only takes hundreds of times longer. (Behind this mistake there is another one. The loop also counts the red nodes,
-and as long as its answer is always 0, nobody can see that.)
+only takes hundreds of times longer, and now and then taking something out of such a tree stops with an error. (Behind
+this mistake there is another one. The loop also counts the red nodes, and as long as the height is always 0, nobody
+can see that.)
 
 Look at the second case again. The complaint was not about the mistake. It was about a place where the program relied
 on something and did not say so. **If a checker complains about something that cannot happen, ask why it cannot.**

@@ -101,10 +101,10 @@ changing the code:
 (What has no type line is read where it is called. In SRFI 1 these are 32 definitions. 6 of them are read, and 26 are
 not, since nothing there calls them.)
 
-Five of the complaints were about mistakes that nobody had planted. In SRFI 128 the empty list is smaller than itself,
-and two rarer cases stop with an error that has nothing to do with them
+Five of the complaints were about mistakes that nobody had planted. In SRFI 128 the empty list was smaller than itself,
+and two rarer cases stopped with an error that has nothing to do with them
 ([#1290](https://github.com/avalonalex/patina/issues/1290)). In the red-black tree, which is behind SRFI 146, two trees
-that are joined become as deep as a list ([#1291](https://github.com/avalonalex/patina/issues/1291)). And in SRFI 101,
+that were joined became as deep as a list ([#1291](https://github.com/avalonalex/patina/issues/1291)). And in SRFI 101,
 `for-each` with several lists uses the helper of `map`, so it keeps the order only where arguments are evaluated from
 left to right. Patina does that, so there is no issue for it. Three more mistakes were seen by reading these texts for
 their types. In the kernel of `(patina proof)` one door is open: a constant can get the number 5 as its name. That does
