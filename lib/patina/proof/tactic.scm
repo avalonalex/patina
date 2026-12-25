@@ -228,6 +228,7 @@
             ((app? t) (or (walk (app-fn t)) (walk (app-arg t))))
             ((or (lam? t) (pi? t)) (or (walk (binder-type t)) (walk (binder-body t))))
             ((let? t) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
+            ((proj? t) (walk (proj-struct t)))
             (else #f)))))
 
 ;; Hypotheses whose types mention one of vs, oldest first.

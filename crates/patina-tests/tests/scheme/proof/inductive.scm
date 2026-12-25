@@ -258,13 +258,13 @@
   (let ((x '(either.rec (fun ((e either)) True) True.intro True.intro unsure)))
     (list (recursor-k? (info 'either.rec)) (if (equal? (normal x) x) "stays" (normal x)))))
 
-;; To be taken apart a proof must stand there as a pair.  It is not computed: this
-;; one would never end.
+;; A proof is not computed to find out whether it is a pair: this one would never end.  And it
+;; need not be, since every proof of (And p q) is the pair of its halves.
 (define (first-of proof)
   `((@ And.rec 1) True True (fun ((h (And True True))) Nat) (fun ((a True) (b True)) 3) ,proof))
 (test-equal "a pair of proofs is taken apart" #t
   (equal-terms? (first-of '(And.intro True True True.intro True.intro)) 3))
-(test-equal "a proof is not computed to find a pair" #f
+(test-equal "a proof is taken apart without computing it" #t
   (equal-terms? (first-of '(omega (And True True) both)) 3))
 (test-equal "two proofs of one statement, one without end" #t (equal-terms? 'True.intro '(omega True True.intro)))
 

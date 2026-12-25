@@ -4,7 +4,10 @@
 ;;; itself (recursors) is not written: it is made again.
 ;;;
 ;;;   (var i)  (sort l)  (const name l ...)  (app f a)
-;;;   (fun x A b)  (forall x A B)  (let x A v b)
+;;;   (fun x A b)  (forall x A B)  (let x A v b)  (lit n)  (proj name i s)
+;;;
+;;; (claims (feature ...) (inductive ...)) is a type that has these features (kernel.scm) and
+;;; no others, though the kernel might allow more.
 
 ;; x, if it is a list of n parts (or more, if more? is given).  What is
 ;; written must be all there is: nothing is passed over in silence.  Operands
@@ -63,6 +66,8 @@
         ((const? t) (cons* 'const (const-name t) (map level (const-levels t))))
         ((app? t) (list 'app (part (app-fn t)) (part (app-arg t))))
         ((let? t) (list 'let (let-name t) (part (let-type t)) (part (let-value t)) (part (let-body t))))
+        ((lit? t) (list 'lit (lit-value t)))
+        ((proj? t) (list 'proj (proj-of t) (proj-index t) (part (proj-struct t))))
         (else (list (if (lam? t) 'fun 'forall) (binder-name t)
                     (part (binder-type t)) (part (binder-body t))))))
 (define (cons* a b rest) (cons a (cons b rest)))
@@ -81,6 +86,8 @@
       (a-name (cadr x)) (datum->term (caddr x)) (datum->term (cadddr x)) 'explicit))
     ((let) (parts x 5) (mk-let (a-name (cadr x)) (datum->term (caddr x)) (datum->term (cadddr x))
                                (datum->term (list-ref x 4))))
+    ((lit) (mk-lit (cadr (parts x 2))))
+    ((proj) (parts x 4) (mk-proj (a-name (cadr x)) (caddr x) (datum->term (cadddr x))))
     (else (error "not a term" x))))
 
 (define (declaration->datum env d)
@@ -89,15 +96,17 @@
         (type (write-term (declaration-type d) 0)))
     (case (declaration-kind d)
       ((axiom) (cons 'axiom (append head (list type))))
-      ((definition theorem)
+      ((definition theorem opaque)
        (cons (declaration-kind d)
              (append head (list type (write-term (declaration-value d) 0)))))
       ((inductive)
-       (cons 'inductive
-             (append head (list (inductive-nparams (declaration-data d)) type)
-                     (map (lambda (c)
-                            (list c (write-term (declaration-type (environment-ref env c)) 0)))
-                          (inductive-constructors (declaration-data d))))))
+       (let* ((data (declaration-data d))
+              (x (cons 'inductive
+                       (append head (list (inductive-nparams data) type)
+                               (map (lambda (c)
+                                      (list c (write-term (declaration-type (environment-ref env c)) 0)))
+                                    (inductive-constructors data))))))
+         (if (inductive-claimed? data) (list 'claims (inductive-features data) x) x)))
       ((quotient) (and (eq? (declaration-name d) 'Quot) '(quotient)))
       (else #f))))
 
@@ -112,6 +121,12 @@
 
 (define (add-datum! env x)
   (set! calls-left calls-allowed)
+  (if (and (pair? x) (eq? (car x) 'claims))
+      (begin (parts x 3) (parts (caddr x) 5 'more)
+             (if (not (eq? (car (caddr x)) 'inductive)) (error "malformed" x))
+             (add-declaration! env (caddr x) (parts (cadr x) 0 'more)))
+      (add-declaration! env x)))
+(define (add-declaration! env x . claims)
   (if (pair? (cdr (parts x 1 'more)))
       (begin (a-name (cadr x)) (for-each a-name (parts (caddr (parts x 3 'more)) 0 'more))))    ; the parameters
   (case (car x)
@@ -119,13 +134,17 @@
     ((definition)
      (parts x 5)
      (add-definition! env (cadr x) (caddr x) (datum->term (cadddr x)) (datum->term (list-ref x 4))))
+    ((opaque)
+     (parts x 5)
+     (add-opaque! env (cadr x) (caddr x) (datum->term (cadddr x)) (datum->term (list-ref x 4))))
     ((theorem)
      (parts x 5)
      (add-theorem! env (cadr x) (caddr x) (datum->term (cadddr x)) (datum->term (list-ref x 4))))
     ((inductive)
      (parts x 5 'more)
-     (add-inductive! env (cadr x) (caddr x) (cadddr x) (datum->term (list-ref x 4))
-                     (map (lambda (c) (parts c 2) (cons (a-name (car c)) (datum->term (cadr c)))) (list-tail x 5))))
+     (apply add-inductive! env (cadr x) (caddr x) (cadddr x) (datum->term (list-ref x 4))
+            (map (lambda (c) (parts c 2) (cons (a-name (car c)) (datum->term (cadr c)))) (list-tail x 5))
+            claims))
     ((quotient) (parts x 1) (add-quotient! env))
     (else (error "not a declaration" x))))
 
@@ -146,6 +165,8 @@
       (if (eof-object? x)
           env
           (let ((name (cond ((equal? x '(quotient)) 'Quot)
+                            ((and (list? x) (= (length x) 3) (eq? (car x) 'claims) (list? (caddr x))
+                                  (pair? (cdr (caddr x))) (symbol? (cadr (caddr x)))) (cadr (caddr x)))
                             ((and (pair? x) (pair? (cdr x)) (symbol? (cadr x))) (cadr x))
                             (else (list 'after last)))))
             (guard (e ((error-object? e) (refused name e)))
@@ -172,7 +193,7 @@
           ((memq (car x) '(fun forall let)) (cons* (car x) '_ (map walk (cddr x))))
           ((eq? (car x) 'const) (cons* 'const (cadr x) (map walk (cddr x))))
           (else (cons (car x) (map walk (cdr x))))))
-  (let ((x (declaration->datum env d)))
+  (let* ((x (declaration->datum env d)) (x (if (eq? (car x) 'claims) (caddr x) x)))
     (cons (length (caddr x)) (map walk (cdddr x)))))
 
 ;; Is d what the prelude has under this name?  Of a theorem only the statement counts, and what
@@ -190,6 +211,9 @@
            ((recursor) (of-the-type recursor-inductive))
            ((quotient) #t)
            ((theorem) (same? cadr))
+           ((inductive) (and (equal? (inductive-features (declaration-data d))
+                                     (inductive-features (declaration-data p)))
+                             (same? (lambda (x) x))))
            (else (same? (lambda (x) x)))))))
 
 ;; What has to be read to know what these terms say, beside the prelude: the names of all
@@ -202,6 +226,8 @@
             ((app? t) (walk (app-fn t)) (walk (app-arg t)))
             ((let? t) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))
             ((or (lam? t) (pi? t)) (walk (binder-type t)) (walk (binder-body t)))
+            ((lit? t) (visit 'Nat))
+            ((proj? t) (visit (proj-of t)) (walk (proj-struct t)))
             (else #f)))
     (define (visit name)
       (if (not (or (memq name seen) (eq? (declaration-kind (environment-ref env name)) 'theorem)))

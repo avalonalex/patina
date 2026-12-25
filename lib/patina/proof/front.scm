@@ -74,7 +74,8 @@
                ((const? t) (for-each level! (const-levels t)))
                ((app? t) (walk (app-fn t)) (walk (app-arg t)))
                ((or (lam? t) (pi? t)) (walk (binder-type t)) (walk (binder-body t)))
-               ((let? t) (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))))
+               ((let? t) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))
+               ((proj? t) (walk (proj-struct t))))))
      ts)
     (reverse found)))
 

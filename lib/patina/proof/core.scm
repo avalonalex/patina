@@ -65,6 +65,8 @@
          (let ((b (parts (car (parts (cadr (parts x 3)) 1)) 3)))
            (mk-let (variable (car b)) (read (cadr b) scope) (read (caddr b) scope)
                    (read (caddr x) (cons (car b) scope)))))
+        ((lit) (mk-lit (cadr (parts x 2))))
+        ((proj) (parts x 4) (mk-proj (cadr x) (caddr x) (read (cadddr x) scope)))
         (else
          (apply-term (read (car x) scope)
                      (map (lambda (a) (read a scope)) (cdr x)))))))))
@@ -85,10 +87,11 @@
            (or (walk (binder-type t) i) (walk (binder-body t) (+ i 1))))
           ((let? t) (or (walk (let-type t) i) (walk (let-value t) i)
                         (walk (let-body t) (+ i 1))))
+          ((proj? t) (walk (proj-struct t) i))
           (else #f))))
 
 ;; Words that mean something else than a variable or a constant.
-(define reserved '(Prop Type Sort @ forall fun -> let))
+(define reserved '(Prop Type Sort @ forall fun -> let lit proj))
 
 (define (term->core t)
   ;; The names of the variables around a place.  A theorem can have thousands of binders with
@@ -122,6 +125,8 @@
      ((bvar? t) (if (< (bvar-index t) (length scope)) (list-ref scope (bvar-index t))
                     (list 'bvar (bvar-index t))))
      ((fvar? t) (fvar-name t))
+     ((lit? t) (list 'lit (lit-value t)))
+     ((proj? t) (list 'proj (proj-of t) (proj-index t) (show (proj-struct t) scope)))
      ((sort? t)
       (let ((l (level->core (sort-level t))))
         (cond ((eqv? l 0) 'Prop) ((eqv? l 1) 'Type)
@@ -179,13 +184,15 @@
 
 ;; Add one declaration written in core notation:
 ;;   (axiom name (u ...) type)          (def name (u ...) type value)
-;;   (theorem name (u ...) type value)  (quotient)
+;;   (theorem name (u ...) type value)  (opaque name (u ...) type value)  (quotient)
 ;;   (inductive name (u ...) nparams type (constructor type) ...)
 (define (run-core env d)
   (case (car (parts d 1 'more))
     ((axiom) (parts d 4) (add-axiom! env (cadr d) (caddr d) (core->term (cadddr d))))
     ((def) (parts d 5) (add-definition! env (cadr d) (caddr d) (core->term (cadddr d))
                             (core->term (car (cddddr d)))))
+    ((opaque) (parts d 5) (add-opaque! env (cadr d) (caddr d) (core->term (cadddr d))
+                           (core->term (car (cddddr d)))))
     ((theorem) (parts d 5) (add-theorem! env (cadr d) (caddr d) (core->term (cadddr d))
                              (core->term (car (cddddr d)))))
     ((inductive)

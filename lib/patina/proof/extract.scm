@@ -81,6 +81,7 @@
           ((app? t) (or (walk (app-fn t)) (walk (app-arg t))))
           ((or (lam? t) (pi? t)) (or (walk (binder-type t)) (walk (binder-body t))))
           ((let? t) (or (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
+          ((proj? t) (walk (proj-struct t)))
           (else #f))))
 (define (mentions? t v) (find-var (lambda (x) (eqv? (fvar-id x) (fvar-id v))) t))
 (define (mentions-twice? t v)
@@ -141,7 +142,31 @@
           (list 'lambda (list n)
                 (compile (instantiate (binder-body t) v) (cons (cons (fvar-id v) n) names)))))
        ((let? t) (bind (let-name t) (let-type t) (let-value t) (let-body t) '() names))
+       ((lit? t) (number (lit-value t)))
+       ((proj? t) (compile (by-recursor t) names))
        (else (application (term-head t) (term-args t) names))))
+
+    ;; n, if Nat has the representation above.
+    (define (number n)
+      (if (not (eqv? 0 ((cadddr (representation env 'Nat 'Nat.zero)))))
+          (error "a number, but Nat is not represented by numbers" n)
+          n))
+    ;; A field of s is what the recursor makes of s with (fun (fields ...) field).
+    (define (by-recursor t)
+      (let* ((s (proj-struct t)) (type (whnf env (type-of-checked env s))) (x (fresh-fvar 'x type))
+             (c (car (inductive-constructors (declaration-data (environment-ref env (proj-of t))))))
+             (level (sort-level (whnf env (type-of-checked env (type-of-checked env t)))))
+             (levels (const-levels (term-head type)))
+             (minor (let open ((c-type (type-of-checked env (apply-term (mk-const c levels) (term-args type)))) (vs '()))
+                      (if (pi? c-type)
+                          (let ((v (fresh-fvar (binder-name c-type) (binder-type c-type))))
+                            (open (instantiate (binder-body c-type) v) (cons v vs)))
+                          (lam-over (reverse vs) (list-ref (reverse vs) (proj-index t)))))))
+        (apply-term (mk-const (inductive-recursor (declaration-data (environment-ref env (proj-of t))))
+                              (cons level levels))
+                    (append (term-args type)
+                            (list (lam-over (list x) (type-of-checked env (mk-proj (proj-of t) (proj-index t) x)))
+                                  minor s)))))
 
     ;; body, which may use the value, and what it is applied to.  The value is computed once.
     ;; If body only has a type because of what the value is, it goes into its place.

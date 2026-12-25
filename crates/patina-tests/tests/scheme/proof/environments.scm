@@ -89,37 +89,37 @@
 ;; One question, asked before and after something changed
 ;; ---------------------------------------------------------------------------
 
-;; `of-pair` computes on a pair of proofs that is written out, and not on one that has only a
-;; name.  So these two calls are equal only if their arguments are: the numbers, and then two
-;; proofs of one statement.  Whoever looks up that the arguments differed gets no second chance.
-(define (with-pairs . more)
+;; Twenty times the double of 3, and of n.  If n is 3, the arguments show that both are the same,
+;; as soon as somebody looks at them.  Computed they are numbers of more than three million, and
+;; to compare those the kernel gives up.  Whoever remembers from another time that the arguments
+;; differed gives up too.
+(define (with-doubles . more)
   (let ((env (start)))
     (for-each (lambda (d) (run-core env d))
-              `((inductive And () 2 (-> Prop Prop Prop) (And.intro (forall ((p Prop) (q Prop)) (-> p q (And p q)))))
-                (axiom T () (-> Nat Prop)) (axiom t () (forall ((i Nat)) (T i)))
-                (axiom named () (forall ((i Nat)) (And (T i) (T i))))
-                (def of-pair () (forall ((i Nat)) (-> (And (T i) (T i)) Nat))
-                  (fun ((i Nat) (h (And (T i) (T i))))
-                    ((@ And.rec 1) (T i) (T i) (fun ((h (And (T i) (T i)))) Nat) (fun ((a (T i)) (b (T i))) 0) h)))
+              `((def double () (-> Nat Nat)
+                  (fun ((n Nat)) ((@ Nat.rec 1) (fun ((n Nat)) Nat) 0 (fun ((n Nat) (ih Nat)) (Nat.succ (Nat.succ ih))) n)))
                 ,@more))
     env))
-(define by-name (core->term '(of-pair 3 (named 3))))
-(define written-out (core->term '(of-pair n (And.intro (T n) (T n) (t n) (t n)))))
+(define (doubles x) (let loop ((i 0)) (if (= i 20) x (list 'double (loop (+ i 1))))))
+(define by-name (core->term (doubles 'n)))
+(define written-out (core->term (doubles 3)))
+(define gave-up "(kernel) gave up; steps allowed:")
 (define (same-in? env)
   (guard (e ((error-object? e) (error-object-message e))) (def-eq? env by-name written-out)))
-(test-equal "n is 2 here and 3 there" '(#f #t #f #t)
-  (let ((two (with-pairs '(def n () Nat 2))) (three (with-pairs '(def n () Nat 3))))
+(set-step-limit! 30000)
+(test-equal "n is 2 here and 3 there" (list gave-up #t gave-up #t)
+  (let ((two (with-doubles '(def n () Nat 2))) (three (with-doubles '(def n () Nat 3))))
     (map same-in? (list two three two three))))
 (test-equal "n is declared after the first time" '(accepted #t)
-  (let* ((env (with-pairs))
+  (let* ((env (with-doubles))
          (before (same-in? env))
          (declared (declare! env '(def n () Nat 3))))
     (list declared (same-in? env))))
-(test-equal "a declaration compares the two and is refused, and another n is declared" (list mismatch 'accepted #t)
-  (let* ((env (with-pairs '(def n () Nat 2)))
+(test-equal "a declaration compares the two and gives up, and another n is declared" (list gave-up 'accepted #t)
+  (let* ((env (with-doubles '(def n () Nat 2)))
          (first (outcome (add-theorem! env 'a '() (core->term `((@ Eq 1) Nat ,(term->core by-name) ,(term->core written-out)))
                                        (core->term `((@ Eq.refl 1) Nat ,(term->core by-name))))))
-         (env (with-pairs))
+         (env (with-doubles))
          (second (declare! env '(def n () Nat 3))))
     (list first second (same-in? env))))
 ;; The value of a `let` is checked once, and its type is known for the rest of the question.
@@ -132,7 +132,7 @@
       (run-core env '(axiom m () Nat))
       (let* ((there (ask env)) (here (ask other))) (list before there here (ask env))))))
 (test-equal "the kernel gives up, and is asked again" '("(kernel) gave up; steps allowed:" #t)
-  (let ((env (with-pairs '(def n () Nat 3))))
+  (let ((env (with-doubles '(def n () Nat 3))))
     (set-step-limit! 20)
     (let ((first (same-in? env)))
       (set-step-limit! 5000000)

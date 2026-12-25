@@ -6,5 +6,5 @@
   (import (scheme base) (scheme cxr) (scheme read) (scheme write) (scheme file)
           (scheme process-context) (patina proof kernel) (patina proof core))
   (export write-declarations check-declarations check-port check-file add-datum! term->datum
-          set-parts-limit!)
+          set-parts-limit! report)
   (include "standard.scm" "file.scm"))

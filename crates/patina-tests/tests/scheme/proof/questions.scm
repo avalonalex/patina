@@ -270,10 +270,8 @@
            (let ((A Type (-> Nat Nat))) (let ((n A Nat.succ)) (Nat.succ n)))))))
 
 ;; Inside of a `let` the variable has the type of its value, and not what is written beside it.  The
-;; two are equal, but that is not the same: D h is D b, by proof irrelevance, and D b is 0, by
-;; computing, but this kernel does not see that D h is 0 (chapter 6).  (Lean's kernel does.  It knows
-;; that h is the pair of its halves, so it accepts the third as well.)
-(test-equal "the type of a let variable" '(accepted accepted "(kernel) type mismatch:")
+;; two are equal, so either will do: D h is 0, since h is the pair of its halves.
+(test-equal "the type of a let variable" '(accepted accepted accepted)
   (let ((env (make-environment)))
     (for-each (lambda (d) (run-core env d))
               '((axiom Nat () Type) (axiom Nat.zero () Nat)
