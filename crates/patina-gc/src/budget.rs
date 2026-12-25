@@ -197,7 +197,7 @@ impl MemoryLimits {
             .saturating_mul((BLOCK + CARVE_PER_BLOCK) as u64)
             .saturating_add(BLOCK as u64);
         let holds = (holds.checked_next_multiple_of(HEAP_RESERVATION_UNIT))
-            .unwrap_or(u64::MAX & !(HEAP_RESERVATION_UNIT - 1));
+            .unwrap_or(!(HEAP_RESERVATION_UNIT - 1));
         self.heap_reservation_bytes().max(holds)
     }
 
@@ -838,7 +838,7 @@ mod tests {
         }
         assert_eq!(
             machine.heap_reservation_for(u64::MAX),
-            u64::MAX & !(HEAP_RESERVATION_UNIT - 1)
+            !(HEAP_RESERVATION_UNIT - 1)
         );
         // A small machine's limit is above its reservation where it is
         // above three quarters of memory; a quarter of an address space

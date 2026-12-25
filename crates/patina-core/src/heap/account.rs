@@ -396,7 +396,8 @@ impl ByteAccount {
                 idle: Cell::new(super::idle::Backoff::START),
                 limit: Cell::new(super::limit::Limit::NONE),
                 blocks_seen: Cell::new(0),
-                external_room: Cell::new(usize::MAX),
+                external_room: Cell::new(isize::MAX),
+                external_over: Cell::new(false),
                 frame_epoch: Cell::new(1),
                 frames_grown: Cell::new(0),
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -502,9 +503,13 @@ pub(super) struct SharedCounts {
     /// The blocks that held memory when a refill last looked whether the
     /// heap had grown (`Heap::note_growth`).
     pub(super) blocks_seen: Cell<u32>,
-    /// The external bytes that the limit leaves beside those blocks: past
-    /// it, a charge posts a collection.
-    pub(super) external_room: Cell<usize>,
+    /// The external bytes that may be charged before the heap is past its
+    /// limit, no block more or less: what `Heap::keep_to_limit` left, and
+    /// under 0 once they were more.
+    pub(super) external_room: Cell<isize>,
+    /// Whether they were since then, so that the collection it posted gives
+    /// the free blocks' memory back.
+    pub(super) external_over: Cell<bool>,
     /// The frame epoch now (#991), mirrored from `ByteAccount::frame_epoch`
     /// for the growth charge, which has no heap (`Environment::charge_growth`):
     /// written where that is, at the sweep and by `set_frame_epoch_for_test`.
@@ -573,11 +578,31 @@ impl SharedCounts {
     /// allocation, raising the pending flag if they cross the byte threshold,
     /// or the heap's limit.
     fn charge_external(&self, bytes: usize) {
-        let held = self.external.get().saturating_add(bytes);
-        self.external.set(held);
-        if self.count(bytes) >= self.threshold.get() || held > self.external_room.get() {
+        self.external.set(self.external.get().saturating_add(bytes));
+        self.charge_outside(bytes);
+    }
+
+    /// Count `bytes` held outside the heap, external bytes or a frame's, as
+    /// [`Self::charge_external`] says.
+    #[inline]
+    fn charge_outside(&self, bytes: usize) {
+        let paced = self.count(bytes) >= self.threshold.get();
+        if self.take_external_room(bytes) || paced {
             self.raise_pending();
         }
+    }
+
+    /// `bytes` more are held outside the heap: whether they take it past its
+    /// limit.
+    #[inline]
+    pub(super) fn take_external_room(&self, bytes: usize) -> bool {
+        let bytes = isize::try_from(bytes).unwrap_or(isize::MAX);
+        let room = self.external_room.get().saturating_sub(bytes);
+        self.external_room.set(room);
+        if room < 0 {
+            self.external_over.set(true);
+        }
+        room < 0
     }
 
     /// Hold `bytes` fewer outside the heap ([`ExternalBytes::release`]).
@@ -588,6 +613,8 @@ impl SharedCounts {
             "released {bytes} external bytes, but only {held} are charged"
         );
         self.external.set(held.saturating_sub(bytes));
+        let bytes = isize::try_from(bytes).unwrap_or(isize::MAX);
+        (self.external_room).set(self.external_room.get().saturating_add(bytes));
     }
 
     /// The sweep's part of descriptor pressure: the ports opened before this
@@ -900,14 +927,13 @@ impl ExternalBytes {
 
     /// A frame charged this epoch grew by `bytes` (#991, 4f.6b): counted
     /// toward `bytes-allocated` and the trigger as an allocation's, raising
-    /// the pending flag if they cross the threshold, and into the frame
-    /// account the collection settles. Not external bytes.
+    /// the pending flag if they cross the threshold, or take the heap past
+    /// its limit, and into the frame account the collection settles. Not
+    /// external bytes.
     pub(crate) fn charge_frame_growth(&self, bytes: usize) {
         let s = &self.0;
         s.frames_grown.set(s.frames_grown.get() + bytes);
-        if s.count(bytes) >= s.threshold.get() {
-            s.raise_pending();
-        }
+        s.charge_outside(bytes);
     }
 
     /// The recount's record of a capture's charge (#991, [`FrameLedger`]):

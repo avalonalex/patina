@@ -3728,9 +3728,10 @@ the limit: 4 MiB, or a 16th of a limit under 64 MiB. Three things post it.
   fill, so a refill that finds the pool has committed a block since the last
   one reads what the heap holds, and posts past the reserve
   (`Heap::note_growth`). A refill that took no block compares two words.
-- *External bytes*, where they take the heap past its limit while it keeps
-  free blocks: each charge compares them with what the limit leaves beside
-  the committed blocks (`SharedCounts::external_room`).
+- *What is held outside*, external bytes and frames, where it takes the heap
+  past its limit while it keeps free blocks: each charge is taken off what
+  the limit left beside the blocks (`SharedCounts::take_external_room`), and
+  the collection posted gives the free blocks' memory back.
 
 Such a collection's reason in the log is `limit`, unless the byte trigger had
 been reached too. A check build keeps what a collection freed out of reuse

@@ -1146,7 +1146,7 @@ impl Heap {
         }
         add(&self.account.frames_charged, bytes);
         self.charge_uncounted(bytes);
-        if self.external_bytes() > self.account.shared.external_room.get() {
+        if self.account.shared.take_external_room(bytes) {
             self.raise_pending();
         }
     }

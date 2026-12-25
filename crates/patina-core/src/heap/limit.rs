@@ -13,10 +13,10 @@
 //! limit leaves above L ([`Heap::within_limit`]): near the limit a heap
 //! collects more often. Since a block can hold more memory than objects, a
 //! refill that finds the heap has taken another block looks at what it holds
-//! now ([`Heap::note_growth`]). And since the heap keeps free blocks, a
-//! charge of external bytes that takes the two past the limit posts one too
-//! (`SharedCounts::external_room`): the collection's end gives those blocks'
-//! memory back ([`Heap::check_limit`]).
+//! now ([`Heap::note_growth`]). And since the heap keeps free blocks, what is
+//! charged outside it can take the two past the limit
+//! (`SharedCounts::take_external_room`): that posts one too, whose end gives
+//! those blocks' memory back ([`Heap::check_limit`]).
 //!
 //! **Where it cannot**, the process stops with a message that names the
 //! limit: where what it holds is past the limit once every free block's
@@ -148,24 +148,25 @@ impl Heap {
         }
     }
 
-    /// Where the heap holds more than its limit, give back the memory of its
-    /// free blocks, and stop the process if it still does.
+    /// Where the heap holds more than its limit, or what is held outside it
+    /// took it past since the last look, give back the memory of its free
+    /// blocks, and stop the process if it still holds more.
     fn keep_to_limit(&self) {
         let shared = &self.account.shared;
         let limit = shared.limit.get().bytes;
-        if self.held_bytes() > limit {
+        if shared.external_over.take() || self.held_bytes() > limit {
             self.sweep_timed(|region| {
                 region.sweep_now(0);
                 false
             });
-            let held = self.held_bytes();
-            if held > limit {
-                stop(Full::Holds { held }, limit);
-            }
+        }
+        let held = self.held_bytes();
+        if held > limit {
+            stop(Full::Holds { held }, limit);
         }
         shared.external_room.set(match self.gc_threshold() {
-            GcThreshold::NEVER => usize::MAX,
-            _ => limit - self.committed_bytes() - self.metadata_bytes(),
+            GcThreshold::NEVER => isize::MAX,
+            _ => (limit - held) as isize,
         });
     }
 
@@ -317,9 +318,39 @@ mod tests {
         assert!(!heap.mutator().gc_posted());
     }
 
+    /// Every charge of what is held outside the heap posts a collection
+    /// where it takes the heap past its limit, and a release makes room.
+    #[test]
+    fn what_is_held_outside_posts_a_collection_at_the_limit() {
+        type Charge = fn(&Heap, usize);
+        let charges: [(&str, Charge); 3] = [
+            ("external bytes", |heap, bytes| {
+                heap.charge_external_bytes(bytes)
+            }),
+            ("a captured frame", Heap::note_frames),
+            ("a frame's growth", |heap, bytes| {
+                heap.external_bytes_handle().charge_frame_growth(bytes);
+            }),
+        ];
+        for (name, charge) in charges {
+            let (shared, _) = limited(32, GcMode::On);
+            let heap = shared.borrow();
+            heap.set_gc_threshold(GcThreshold::bytes(60 * MIB));
+            // The first block, at which the heap looks what it holds.
+            heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+            let room = 32 * MIB - heap.held_bytes();
+            heap.charge_external_bytes(MIB);
+            heap.release_external_bytes(MIB);
+            charge(&heap, room);
+            assert!(!heap.mutator().gc_posted(), "{name}");
+            charge(&heap, 1);
+            assert!(heap.mutator().gc_posted(), "{name}");
+        }
+    }
+
     /// What is held outside the heap can take the two past the limit while
-    /// the heap keeps blocks that a collection emptied: it posts one, whose
-    /// end gives them back.
+    /// the heap keeps blocks that a collection emptied: the collection it
+    /// posts gives them back, though what brought it was dead by then.
     #[test]
     fn external_bytes_past_the_limit_take_the_free_blocks() {
         let (shared, gc) = limited(32, GcMode::On);
@@ -344,14 +375,9 @@ mod tests {
             assert!(shared.borrow().held_bytes() <= 32 * MIB + (64 << 10));
         }
         assert!(charged < 8 * MIB, "{charged}");
-        assert_eq!(collect(&shared, &gc), CollectReason::Limit);
-        let heap = shared.borrow();
-        assert!(
-            heap.committed_bytes() < 2 * MIB,
-            "{}",
-            heap.committed_bytes()
-        );
-        assert!(heap.held_bytes() < 8 * MIB);
         external.release(charged);
+        collect(&shared, &gc);
+        let committed = shared.borrow().committed_bytes();
+        assert!(committed < 2 * MIB, "{committed}");
     }
 }
