@@ -2680,6 +2680,9 @@ mod tests {
         assert_eq!(mark.large.objects, 0);
         let returned = committed - 1024;
         assert_eq!(mark.large_swept.returned_blocks, returned);
+        // Found empty once, so none of them gives its memory back.
+        while heap.gc.sweep_slice(0) {}
+        assert_eq!(heap.gc.spaces().bytes_decommitted(), 0);
         assert_eq!(heap.gc.blocks().free, returned);
         // The small-object space takes them, and then the large-object
         // space the rest, as contiguous blocks.
