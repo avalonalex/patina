@@ -72,7 +72,8 @@ together. Of the sorts, 63 lines are read, the inner procedures. The procedures 
 arguments out of a rest list. The checker cannot follow that, so they have no type line and were not read. And in the
 list library `for-all`, `exists` and the folds are typed for one list at a time. The sudoku solver of
 [`examples/`](../../../examples/sudoku.scm) needs five type lines, names for four types, and one `assert`.
-`tests/real.scm` checks all of them.
+[`tests/real.scm`](tests/real.scm) checks all of them, except the bit vector, which is in
+[`tests/files.scm`](tests/files.scm).
 
 **New programs.** One of the attackers wrote 43 programs of 22 to 60 lines, first without a thought of types, and then
 added these. All were accepted in the end. For 28 of them it took nothing but type lines above the procedures, 3 to 15
