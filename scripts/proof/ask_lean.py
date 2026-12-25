@@ -17,15 +17,16 @@ the one that Lean's kernel made: its type, its counts and its rules for computin
 
 The second form asks about a file of declarations, as `write-declarations` writes it.
 
-`Nat` gets another name on the way, so that Lean's built-in arithmetic stays out of it.  From 4.38 on
-the kernel wants to be told five facts about an inductive type and checks them.  The file asks for as
-much as the kernel will grant.
+`Nat` gets another name on the way, so that Lean's built-in arithmetic stays out of it, but not where
+numbers are written in one piece: those belong to `Nat`.  From 4.38 on the kernel wants to be told five
+facts about an inductive type and checks them.  The file asks for as much as the kernel will grant, or for
+what the declaration claims.
 """
-import sys
+import re, sys
 import oracle
 def quoted(name, forms):
     """These forms for Lean, and how many of them it should find."""
-    text = ' '.join(map(oracle.write, forms))
+    text = ' '.join(re.sub(r'(?<![\w])Nat(?![\w])', 'NAT', t) if '(lit ' in t else t for t in map(oracle.write, forms))
     assert '"#' not in text
     return 'def %s := readAll r#"%s"# %d\n' % (name, text, len(forms))
 def in_file(name):
@@ -61,7 +62,7 @@ where
       go ((c :: cs).drop w.length) (push (.atom (String.ofList w)) st)
 
 def name (s : String) : Name :=
-  (s.splitOn ".").foldl (fun n p => .str n (if p == "Nat" then "Num" else p)) .anonymous
+  (s.splitOn ".").foldl (fun n p => .str n (if p == "Nat" then "Num" else if p == "NAT" then "Nat" else p)) .anonymous
 
 def times {α : Type} (f : α → α) : Nat → α → α
   | 0, x => x
@@ -86,6 +87,8 @@ partial def term (scope : List String) : Sexp → Expr
       | some n => times (.app (.const (name "Nat.succ") [])) n (.const (name "Nat.zero") [])
       | none => .const (name s) []
   | .list (.atom "@" :: .atom c :: ls) => .const (name c) (ls.map level)
+  | .list [.atom "lit", .atom n] => .lit (.natVal n.toNat!)
+  | .list [.atom "proj", .atom c, .atom i, t] => .proj (name c) i.toNat! (term scope t)
   | .list [.atom "Sort", l] => .sort (level l)
   | .list [.atom "Type", l] => .sort (.succ (level l))
   | .list [.atom "forall", .list bs, b] => binders (.forallE · · · .default) scope bs b
@@ -140,11 +143,24 @@ def addInductive (st : State) (us : List Name) (n : Nat) (name : Name) (type : E
   match all.findSome? (fun t => (try' t).toOption) with
   | some st => .ok st
   | none => try' (false, false, false, false, false)
+
+/-- The same with these facts and no others. -/
+def addClaimed (st : State) (us : List Name) (n : Nat) (name : Name) (type : Expr)
+    (ctors : List Constructor) (claims : List Sexp) : Except String State :=
+  let has (s : String) := claims.any fun | .atom c => c == s | _ => false
+  let (isImpredicative, isK) := (has "impredicative", has "K")
+  let (hasProjections, hasEta, hasLargeElim) := (has "projections", has "eta", has "large-elimination")
+  let t := { name, type, ctors, isImpredicative, isK, hasProjections, hasEta, hasLargeElim }
+  add st (.inductDecl us n [t] false)
 ''')
 else:
     print('''def addInductive (st : State) (us : List Name) (n : Nat) (name : Name) (type : Expr)
     (ctors : List Constructor) : Except String State :=
   add st (.inductDecl us n [{ name, type, ctors }] false)
+
+def addClaimed (_ : State) (_ : List Name) (_ : Nat) (_ : Name) (_ : Expr)
+    (_ : List Constructor) (_ : List Sexp) : Except String State :=
+  .error "no claims before 4.38"
 ''')
 print('''def params (us : List Sexp) : List Name :=
   us.map fun | .atom s => .mkSimple s | _ => .anonymous
@@ -163,12 +179,18 @@ def declare (st : State) (d : Sexp) (term : Sexp → Expr := term []) : Except S
     return { st with heights := st.heights.insert (name n) (h + 1) }
   | .list [.atom "theorem", .atom n, .list us, t, v] =>
     add st (.thmDecl { name := name n, levelParams := params us, type := term t, value := term v })
+  | .list [.atom "opaque", .atom n, .list us, t, v] =>
+    add st (.opaqueDecl { name := name n, levelParams := params us, type := term t, value := term v, isUnsafe := false, all := [name n] })
   | .list (.atom "inductive" :: .atom n :: .list us :: .atom k :: t :: cs) =>
-    addInductive st (params us) k.toNat! (name n) (term t) <| cs.map fun
-      | .list [.atom c, t] => { name := name c, type := term t }
-      | _ => panic! "not a constructor"
+    addInductive st (params us) k.toNat! (name n) (term t) (cs.map ctor)
+  | .list [.atom "claims", .list fs, .list (.atom "inductive" :: .atom n :: .list us :: .atom k :: t :: cs)] =>
+    addClaimed st (params us) k.toNat! (name n) (term t) (cs.map ctor) fs
   | .list [.atom "quotient"] => add st .quotDecl
   | _ => .error "not a declaration"
+where
+  ctor : Sexp → Constructor
+    | .list [.atom c, t] => { name := name c, type := term t }
+    | _ => panic! "not a constructor"
 
 /-- A term as `write-declarations` writes it. -/
 partial def written : Sexp → Expr
@@ -180,6 +202,8 @@ partial def written : Sexp → Expr
   | .list [.atom "forall", .atom x, a, b] => .forallE (.mkSimple x) (written a) (written b) .default
   | .list [.atom "let", .atom x, a, v, b] =>
     .letE (.mkSimple x) (written a) (written v) (written b) false
+  | .list [.atom "lit", .atom n] => .lit (.natVal n.toNat!)
+  | .list [.atom "proj", .atom c, .atom i, t] => .proj (name c) i.toNat! (written t)
   | _ => panic! "not a term"
 
 /-- What differs between our recursor and Lean's, names of variables aside.  Ours is in core notation. -/
@@ -203,6 +227,7 @@ def differences (env : Kernel.Environment) : Sexp → List String
 
 def called : Sexp → String
   | .list (_ :: .atom n :: _) => n
+  | .list [_, _, .list (_ :: .atom n :: _)] => n
   | _ => "quotient"
 ''')
 if WRITTEN:
@@ -250,13 +275,14 @@ print('''#eval show IO Unit from do
   for entry in paradox do
     let .list (.atom guard :: .atom _ :: ds) := entry | continue
     let mut now := empty
-    let mut verdict := "NOT AS EXPECTED: False is a theorem"
+    let mut verdict := if guard == "standard-numbers" then "accepted: Lean believes that whatever is called Nat has the numbers"
+      else "NOT AS EXPECTED: False is a theorem"
     for d in ds do
       match declare now d with
       | .ok next => now := next
       | .error e => verdict := s!"refused at {called d}: {e}"; stopped := stopped + 1; break
     IO.println s!"  {guard}: {verdict}"
-  IO.println s!"paradox: {stopped} of {paradox.length} refused"
+  IO.println s!"paradox: {stopped} of {paradox.length} refused, one accepted that this library refuses"
   IO.println s!"Lean {Lean.versionString}"'''.replace('@@RECURSORS@@', '''  let mut same := 0
   for r in recursors do
     match differences st.env r with
