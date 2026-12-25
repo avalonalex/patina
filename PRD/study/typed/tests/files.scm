@@ -7,3 +7,12 @@
 (show (check-file "files/bad-import.sld"))
 (show (check-file "files/two-cars.scm"))
 (show (check-file "files/two-literals.scm"))
+
+;; Files that cannot be read, or that need others.
+(show (check-file "files/open.scm"))
+(show (check-file "files/no-such-file.scm"))
+(show (check-file "files/nested.scm"))
+(show (check-file "files/ring.scm"))
+(show (check-file "files/not-imported.scm"))
+(show (check-file "files/not-imported.scm" "files/other.scm"))
+(show (check-file "files/another-car.scm"))

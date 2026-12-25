@@ -6,52 +6,40 @@
 ;;; where that is v itself.  Conditions mention variables, and env has their values: ((number .
 ;;; value) ...).
 ;; Values, by the numbers that things have in types: for a variable and a procedure its value; for a
-;; record type ((name value . thunk) ...), where its test and its readers can be found.
+;; record type ((name belief? . thunk) ...), where its test and its readers can be found.
 (define numbered-values '())
 (define (run-time-value o)              ; a standard procedure has its name instead of a number
   (let ((b (or (assv o numbered-values) (assq o steady-values) (assq o path-values))))
     (if b (cdr b) (error "typed: this has no value at the border" (spelling o)))))
 (define (record-value type name)
   (let ((b (assq name (run-time-value type))))
-    (if b (cadr b) (error "typed: this has no value at the border" name))))
-(define (remember! names+values)        ; of what has just been defined, as it was checked
-  (define (here? n) (or (not (car n)) (assq (car n) (scope-names (car running)))))
+    (if b ((cddr b)) (error "typed: this has no value at the border" name))))
+(define (remember! names)      ; ((name belief? . thunk) ...): what has just been defined
+  (define (here? n) (or (not (car n)) (assq (car n) (scope-names (caar running)))))
   ;; a continuation can come back into the form later; then all this has been done
-  (if (and (pair? running) (every? here? names+values))
-      (let ((sc (car running))) (set! running (cdr running)) (remember-all! names+values sc))))
-(define (remember-all! names+values sc)
+  (if (and (pair? running) (every? here? names))
+      (let ((sc (caar running))) (set! running (cdr running)) (remember-all! names sc))))
+(define (remember-all! names sc)
   (for-each
    (lambda (n)
-     (let* ((x (car n)) (belief (belief? (cadr n))) (v (if belief (belief-value (cadr n)) (cadr n)))
-            (b (assq x (scope-names sc))) (kind (and b (second b))))
+     (let* ((x (car n)) (belief? (second n)) (thunk (cddr n)) (b (assq x (scope-names sc)))
+            (kind (and b (second b)))
+            ;; what somebody believes may be about something that is defined later
+            (v (if (and belief? (not (works? thunk))) (list 'nothing) (thunk))))
        (define (number! o v)
          (if (integer? o) (set! numbered-values (cons (cons o v) numbered-values))))
        (case kind
          ((procedure) (number! (cdddr b) v)) ((variable) (number! (cddr b) v))
          ((result) (number! (result-object (cddr b)) v))
-         ((type) (if (tagged? (fourth b) 'rec) (number! (second (fourth b)) names+values))))
-       (if (memq kind '(procedure variable result type))
-           (begin
-             (if (memq x relied-on) (error relied-on-message x))
-             (for-each (lambda (k) (if (eq? x (second k)) (keep-old-value! k v (cdr b)))) known)
-             (set! known (cons (list v x (cdr b) sc belief (and (not belief) (cddr n))) known))))))
-   names+values))
-;; A typed form can define a variable of the program that an earlier one has defined.  What was
-;; checked with the earlier one now sees the new value, so that needs to have the old type.
-(define (keep-old-value! k v entry)
-  (define (type-in b) (and (eq? (car b) 'procedure) (not (text-type? (second b))) (second b)))
-  (define (type? b) (and (eq? (car b) 'type) (not (tagged? (third b) 'rec))))    ; code has none
-  (if (and (list-ref k 5) (not (type? (third k))) (not (eqv? (first k) ((list-ref k 5)))))
-      (if (and (type-in entry) (type-in (third k)) (not (memv (cddr (third k)) relied-on-tests))
-               (sub (type-in entry) (type-in (third k)) empty-scope '() #f))
-          (set-car! k v)
-          (error relied-on-message (second k)))))
-(define relied-on-message "typed: this was checked before, and other code relies on what it was")
+         ((type) (if (tagged? (fourth b) 'rec) (number! (second (fourth b)) names))))
+       (if (memq kind '(procedure variable result type assigned))
+           (set! known (cons (list v x (cdr b) sc belief? (and (not belief?) thunk)) known)))))
+   names))
 
-(define (guard-exports names vs names+values)      ; the values to export
-  (let ((sc (car running)))
+(define (guard-exports names vs inside)      ; the values to export
+  (let ((sc (caar running)) (defined (cdar running)))
     (define (guarded x v)
-      (let ((b (or (lookup x sc) (error "typed: this is exported and not defined here" x))))
+      (let ((b (lookup x sc)))
         (define (guard t)
           (if (text-type? t) (error "typed: this is exported, so it needs a type line" x))
           (pass (guard-for t #f) v '() x))
@@ -61,9 +49,10 @@
           ((assigned)
            (error "typed: this is assigned somewhere, so it cannot be exported" x))
           (else (error "typed: this cannot be exported" x)))))
-    (remember! names+values)
+    (remember! inside)
     (let ((vs (map guarded names vs)))
-      (for-each (lambda (x v) (set! known (cons (list v x (lookup x sc) sc #f #f) known))) names vs)
+      (for-each (lambda (x v d) (set! known (cons (list v x (lookup x sc) sc #f (cddr d)) known)))
+                names vs defined)
       (apply values vs))))
 (define (pass g v env who) (if (cdr g) ((cdr g) v env who) v))
 (define (words . parts)                 ; a message, as a string

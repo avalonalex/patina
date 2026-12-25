@@ -116,9 +116,9 @@
 ;; What stands before the definition of the macro x does not know it.  There the name gets an alias:
 ;; so it still can be a variable or a symbol, but not this macro.
 (define (without-macro x items sc)
-  (define (from-template? e)
+  (define (from-template? e . sc)
     (and (alias? e) (not (eq? e x)) (or (eq? (alias-name e) x) (from-template? (alias-name e)))))
-  (if (somewhere? from-template? items sc)
+  (if (any? (lambda (i) (in-item? from-template? i sc)) items)
       (wrong x "this macro is used before its definition, through another one"))
   (renamed (list (cons x (new-name x (with-name x '(late) sc)))) items))
 (define (new-name x sc) (make-alias x (make-macro-record '() '() #f sc) '()))
@@ -416,7 +416,7 @@
            (for-each now! (numbers (car items))) (next (cdr items) ps sc known))
           (else
            (let* ((i (car items)) (last? (null? (cdr items)))
-                  (needed (if last? ps (reachable (cdr i) ps sc)))
+                  (needed (if last? ps (reachable i ps sc)))
                   (ps (filter (lambda (p) (not (memq p needed))) ps)))
              (define (names xs rs sc more) ; from here on the xs stand for the values of rs
                (let ((entries (map (lambda (x r)
@@ -483,18 +483,19 @@
   (set! not-yet
         (let without ((l not-yet))
           (cond ((null? l) l) ((eqv? n (car l)) (cdr l)) (else (cons (car l) (without (cdr l))))))))
-(define (reachable x ps sc)              ; those of ps that x can call
-  (define (called? p x) (uses? (procedure-name p) x sc))
-  (let find ((seen '()) (new (filter (lambda (p) (called? p x)) ps)))
+(define (reachable i ps sc)              ; those of ps that the item i can call
+  (let find ((seen '())
+             (new (filter (lambda (p) (in-item? (named? (procedure-name p) sc) i sc)) ps)))
     (if (null? new) seen
         (let ((seen (append new seen)))
-          (find seen (filter (lambda (p)
-                               (and (not (memq p seen))
-                                    (any? (lambda (q)
-                                            (any? (lambda (t) (called? p (text-forms (text-of t))))
-                                                  (procedure-texts q)))
-                                          new)))
-                             ps))))))
+          (find seen
+                (filter (lambda (p)
+                          (and (not (memq p seen))
+                               (any? (lambda (q)
+                                       (any? (lambda (t) (uses? (procedure-name p) (text-of t)))
+                                             (procedure-texts q)))
+                                     new)))
+                        ps))))))
 (define (check-procedure p sc)          ; against each arrow of its type line
   (for-each
     (lambda (arrow)
@@ -602,6 +603,9 @@
 (define (name-record r lines sc)        ; the type takes the type variables of the maker
   (if (not (every? field? (fourth r)))
       (wrong (first r) "this record type is not written as it has to be"))
+  (let twice ((l (map first (fields-of r))))
+    (if (pair? l) (if (memq (car l) (cdr l)) (wrong (car l) "a field with this name stands twice")
+                      (twice (cdr l)))))
   (let* ((line (assq (car (maker-of r)) lines)) (name (fresh (first r)))
          (vars (if (and line (pair? (second line)) (word? (car (second line)) 'All))
                    (second (second line)) '())))
@@ -663,8 +667,9 @@
       (for-each (lambda (a)
                   (if (not (equal? (fn-result a) self))
                       (wrong (car maker) (list "this has to give" (show self))))
-                  (if (not (= (length (fn-params a)) (length places)))
-                      (wrong (car maker) "one type for each field")))
+                  (if (or (fn-rest a) (fn-test a)
+                          (not (= (length (fn-params a)) (length places))))
+                      (wrong (car maker) "here stands one type for each field, and nothing else")))
                 arrows)
       (define-name! name ids types (map changes? fields) test (map reader-of fields) readers me
         (if (null? (cdr arrows)) '()

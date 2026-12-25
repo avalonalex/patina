@@ -7,11 +7,17 @@
 ;;; `prefix`, under another one; and (name) for everything else.  On some systems a name that means
 ;;; nothing at all fits its literal as well; so the thunk uses the name, and fails if it is nothing.
 (define-syntax meanings-in
-  (syntax-rules (quote)
-    ((_ (quote x)) '())
+  (syntax-rules ()
+    ((_ (part x)) (meanings-in-two part part x))
     ((_ (part ...)) (append (meanings-in part) ...))
     ((_ (part . rest)) (append (meanings-in part) (meanings-in rest)))
+    ((_ #(part ...)) (append (meanings-in part) ...))
     ((_ x) (base-word x x))))
+(define-syntax meanings-in-two          ; (first first second); in a constant there are no names
+  (syntax-rules (quote unquote)
+    ((_ quote word (unquote x)) (append (base-word word word) (meanings-in (unquote x))))
+    ((_ quote word x) (base-word word word))
+    ((_ part same x) (append (meanings-in part) (meanings-in x)))))
 ;; For each library: the words that are always there, words with an example of their use, and the
 ;; procedures.  Each group becomes a macro, which asks the next one if it does not know the name;
 ;; one macro for all of them would be slow to make on some systems.

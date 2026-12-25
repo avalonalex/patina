@@ -185,6 +185,15 @@
   (define (both f) (list (f 1) (f "one")))
   (both list)
   ((1) ("one")))
+;; 4. A yes of `all?` says something about every element, and a no says nothing.
+(good "6.4"
+  (: all? (All (A B) (-> (-> A Any : B / Nothing) (l : (Listof A)) Boolean
+                         : (: l (Listof B)) / Nothing)))
+  (define (all? good? l) (or (null? l) (and (good? (car l)) (all? good? (cdr l)))))
+  (: lengths (-> (Listof Any) (Listof Integer)))
+  (define (lengths l) (if (all? string? l) (map string-length l) '()))
+  (list (lengths '("one" "three")) (lengths '("one" 2)))
+  ((3 5) ()))
 
 ;;;; 7. Things that change
 ;; 1. The second and the third.

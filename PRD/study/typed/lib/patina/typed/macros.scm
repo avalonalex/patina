@@ -21,7 +21,6 @@
 ;; (syntax-rules (literal ...) (pattern template) ...), maybe with another name for ...
 (define (make-macro spec sc)
   (define (rule? r) (and (list? r) (= 2 (length r)) (pair? (car r)) (identifier? (caar r))))
-
   (if (not (and (pair? spec) (eq? (strip (car spec)) 'syntax-rules)))
       (wrong spec "of macros I only know those made with syntax-rules"))
   (let* ((own? (and (list? spec) (pair? (cdr spec)) (identifier? (second spec))))
@@ -161,7 +160,7 @@
         ((vector? t) (list->vector (fill (vector->list t) found rename dots)))
         (else t)))
 (define (repeat t found f)              ; f once for each round of the variables in t that have dots
-  (let* ((names (names-in (if (vector? t) (vector->list t) t)))
+  (let* ((names (all-names t '()))
          (driving (filter (lambda (b) (and (> (second b) 0) (memq (car b) names))) found))
          (others (filter (lambda (b) (not (memq b driving))) found)))
     (if (null? driving) (wrong t "nothing here says how often to repeat this"))
@@ -175,43 +174,3 @@
                                   driving lists)
                              others))
                   (next (map cdr lists))))))))
-;;; Some things are asked of a text before its turn comes: is this variable assigned in it, does it
-;;; use that name?  `somewhere?` asks the test of every part, and looks through macros.
-(define (opened e sc)                   ; what stands there, if e is the use of a macro
-  (let ((b (and (pair? e) (identifier? (car e)) (lookup (car e) sc))))
-    (if (and b (eq? (car b) 'syntax))
-        (let ((new (attempt (lambda () (list (expand e (cdr b) sc))))))
-          (if new (opened (car new) sc) e))
-        e)))
-(define (somewhere? test e sc)
-  (let look ((e e) (sc sc))
-    (let ((name (and (pair? e) (identifier? (car e)) (car e))) (e (opened e sc)))
-      (cond ((or (test e) (and name (test name))) #t)
-            ((or (not (pair? e)) (and (identifier? (car e)) (eq? 'quote (strip (car e))))) #f)
-            (else (let next ((l e) (sc sc))
-                    (cond ((not (pair? l)) (and (not (null? l)) (look l sc)))
-                          ((look (car l) sc) #t)
-                          (else (next (cdr l) (with-macro-of (car l) sc))))))))))
-(define (with-macro-of f sc)            ; if the form f defines a macro, the forms after it know it
-  (or (and (list? f) (= 3 (length f)) (identifier? (car f)) (eq? 'define-syntax (strip (car f)))
-           (attempt (lambda () (with-name (second f) (cons 'syntax (make-macro (third f) sc)) sc))))
-      sc))
-(define (uses? x e sc)
-  (let ((x (strip x))) (somewhere? (lambda (e) (and (identifier? e) (eq? x (strip e)))) e sc)))
-(define (assignment? e)
-  (and (pair? e) (identifier? (car e)) (eq? 'set! (strip (car e))) (pair? (cdr e))))
-(define (assigned? x forms sc)
-  (and (memq (strip x) assigned-somewhere)
-       (somewhere? (lambda (e) (and (assignment? e) (eq? x (second e)))) forms sc)))
-;; names; most are not assigned, and then there is nothing to look for
-(define assigned-somewhere '())
-(define (note-assignments! forms sc)
-  (define (look e)
-    (if (assignment? e) (set! assigned-somewhere (cons (strip (second e)) assigned-somewhere)))
-    #f)
-  (let next ((fs forms) (sc sc))
-    (if (pair? fs) (begin
-                     (start-work!)
-                     (somewhere? look (car fs) sc)
-                     (next (cdr fs) (with-macro-of (car fs) sc)))))
-  (start-work!))

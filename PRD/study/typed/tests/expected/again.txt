@@ -1,11 +1,17 @@
 1
-typed: this was checked before, and other code relies on what it was numbers
+in (define numbers)
+   this was checked before, and other code relies on what it was; only a procedure with a type line can be defined again
+typed: this program is refused, and was not run
 2
 3
 11
 21
-typed: this was checked before, and other code relies on what it was next
-typed: this was checked before, and other code relies on what it was car
+in (define next)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+in (define car)
+   this was checked before, and other code relies on what it was; only a procedure with a type line can be defined again
+typed: this program is refused, and was not run
 abab
 4
 
@@ -16,10 +22,29 @@ typed: this program is refused, and was not run
 
 
 
-typed: this was checked before, and other code relies on what it was small?
+in (define small?)
+   this was checked before, and other code relies on what it answers; give the new one another name
+typed: this program is refused, and was not run
 
 
-typed: this was checked before, and other code relies on what it was half
+in (define half)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+
+1
+in (use two)
+   this variable gets other values, which can be seen only where it is defined - define a procedure there that gives its value
+typed: this program is refused, and was not run
+
+
+in (define twice)
+   this was checked before with another type, and other code relies on that
+typed: this program is refused, and was not run
+
+4
+in (export nothing-like-this)
+   this is not defined here
+typed: this program is refused, and was not run
 12
 typed: (All (A) (-> A A)) cannot pass the border, because nobody can see that a procedure works for every type
 typed: (All (A) (-> (Box A) A Void)) cannot pass the border, because nobody can see that arguments go together: what A is

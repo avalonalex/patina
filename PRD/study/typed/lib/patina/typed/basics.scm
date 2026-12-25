@@ -98,7 +98,6 @@
       ((rational?) (-> Any Boolean : Real / Rational))
       ((integer?) (-> Any Boolean : (U Integer Float) / Integer))
       ((exact?) (case-> (-> Real Boolean : Rational) (-> Number Boolean)))
-
       ((inexact?) (case-> (-> Real Boolean : Float) (-> Number Boolean)))
       ((not) (-> Any Boolean : #f))
       ((finite? nan?) (-> Number Boolean)) ((even? odd?) (-> Integer Boolean))
@@ -236,10 +235,11 @@
       ((bytevector-append) (-> Bytevector * Bytevector))
       ;; control
       ((error) (-> Any Any * Nothing)) ((raise) (-> Any Nothing)) ((raise-continuable) (-> Any Any))
-      ((exit emergency-exit) (case-> (-> Nothing) (-> Any Nothing)))
+      ((exit emergency-exit) (case-> (-> Nothing) (-> (U Boolean Integer) Nothing)))
       ((with-exception-handler) (All (A) (-> (-> Any Any) (-> A) A)))
       ((dynamic-wind) (All (A) (-> (-> Any) (-> A) (-> Any) A)))
-      ((error-object?) (-> Any Boolean : Error)) ((file-error? read-error?) (-> Any Boolean))
+      ((error-object?) (-> Any Boolean : Error))
+      ((file-error? read-error?) (-> Any Boolean : Error / Nothing))   ; so it is on all four
       ((error-object-message) (-> Error Any)) ((error-object-irritants) (-> Error (Listof Any)))
       ((make-parameter)
        (All (A) (case-> (-> A (Parameterof A)) (-> Any (-> Any A) (Parameterof A)))))

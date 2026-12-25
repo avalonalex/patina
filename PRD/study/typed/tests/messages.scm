@@ -155,7 +155,7 @@
 ;;;; Records.
 (says "the type line of this procedure has to say what the fields hold"
   (define-record-type point (make-point x) point? (x point-x)) (make-point 1))
-(says "one type for each field"
+(says "here stands one type for each field"
   (: make-point (-> Integer Integer point))
   (define-record-type point (make-point x) point? (x point-x)))
 (says "this has to give point"

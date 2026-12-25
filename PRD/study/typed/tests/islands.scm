@@ -79,6 +79,8 @@
  (another-cdr (: rest (-> (Pairof Integer String) String))
               (define (rest p) (cdr p))
               (rest '(1 . "a")))
+ (another-cdr-in-a-vector (define v `#(,(cdr '(1 . "a"))))
+                          (if (< 0 (vector-length v)) (string-length (vector-ref v 0)) 0))
  (another-cdr-in-a-type (: f (-> (l : Any where (pair? l) (null? (cdr l))) Integer))
                         (define (f l) (length l))
                         (f '(1)))

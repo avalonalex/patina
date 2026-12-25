@@ -134,7 +134,7 @@
 (define (line-for x forms sc) (let ((line (type-line x forms))) (and line (parse line sc))))
 ;; rs: named results, of which sc knows all; forms: with the type lines and assignments
 (define (bind xs rs forms sc run . more)     ; more: names that begin further inside
-  (let* ((set-later (map (lambda (x) (assigned? x forms sc)) xs))
+  (let* ((set-later (let ((sc (hiding xs sc))) (map (lambda (x) (assigned? x forms sc)) xs)))
          (names (hiding (if (pair? more) (car more) '())
                         (fold (lambda (x r set? sc)
                                 (with-name x (if set? '(assigned) (cons 'result r)) sc))
@@ -312,14 +312,15 @@
   (body (cddr e) sc want))
 (define (type-quasiquote e sc want)
   (define (go d depth sc)
-    (define (one-of-these? d) (any? (lambda (f) (is-form? (car d) f sc))
-                                    (list type-quasiquote type-unquote type-splicing)))
+    (define (quasi? x)
+      (any? (lambda (f) (is-form? x f sc)) (list type-quasiquote type-unquote type-splicing)))
     (define (one? d) (and (list? d) (= 2 (length d)))) ; Patina takes several, as R6RS does
     (define (inside n)
       (join-parts (constant-result (strip (car d)))
                   (join-parts (go (second d) (+ depth n) sc) (constant-result '()) sc) sc))
-    (cond ((and (pair? d) (one-of-these? d) (not (one? d))) (wrong d "this takes one expression"))
-
+    (cond ((and (pair? d) (quasi? (car d)) (not (one? d))) (wrong d "this takes one expression"))
+          ((and (vector? d) (any? quasi? (vector->list d)))
+           (wrong d "the systems do not agree what such a word does as an element of a vector"))
           ((vector? d) (let ((r (go (vector->list d) depth sc)))
                          (value (list 'vec (general (elements-of (type-now r (learn r sc))))))))
           ((not (pair? d)) (constant-result (strip d)))

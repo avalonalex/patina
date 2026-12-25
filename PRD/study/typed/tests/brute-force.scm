@@ -60,9 +60,9 @@
           (or (null? l) (and (exact-integer? (car l)) (small? (car l)) (small-ones? (cdr l))))))))
     (surprise "the world is refused"))
 ;; now the checker knows the types of these, and a guard can find their values
-(set! running (list program))
+(set! running (list (list program)))
 (define-syntax remember-these!
-  (syntax-rules () ((_ x ...) (remember! (list (value-named x x) ...)))))
+  (syntax-rules () ((_ x ...) (remember! (list (value-named x) ...)))))
 (remember-these! point point? point-x point-y slot slot? slot-content small? small-ones?)
 (define world
   (append '(0 1 2 -1 5 1/2 0.5 1.0 +nan.0 #t #f a b "" "text" "12" #\a () (0) (1) (1 2) (2 1) (a)

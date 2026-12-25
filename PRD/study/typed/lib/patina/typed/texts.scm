@@ -33,7 +33,7 @@
 (define (line-read? line) (memq (original line) lines-read))
 ;; A line sees the variables that begin with it, and not what their names mean outside.  Of those
 ;; that have no value yet it cannot speak.
-(define (hiding xs sc) (fold (lambda (x sc) (with-name x '(beside) sc)) sc xs))
+(define (hiding xs sc) (fold (lambda (x sc) (with-name x (list 'beside) sc)) sc xs))
 ;; the type that a line says, if a value of type t has it; without a line, t
 (define (declared x text names t o sc) ; names: a scope to read the line in
   (let ((line (type-line x (text-forms text))))
@@ -90,8 +90,11 @@
              (cond ((not sc) s)
                    ((sub (with-naturals r sc) (substitute names out) sc s (result-object r)))
                    (else (mismatch e r (substitute (solution s sc) out) sc) s)))))))
-(define (uses-itself? text)
-  (and (text-name text) (uses? (text-name text) (text-forms text) (text-scope text))))
+(define (uses-itself? text) (and (text-name text) (uses? (text-name text) text)))
+(define (uses? x text) (looking-in text (named? x (text-scope text))))
+(define (looking-in text test)          ; the names that begin there hide what is outside
+  (let ((forms (text-forms text)) (sc (hiding (flatten (text-formals text)) (text-scope text))))
+    (somewhere? test forms (scope-inside forms sc))))
 (define (read-as-type a b sc s)
   (let* ((text (text-of a)) (vars (fn-vars b))
          (fixed (map (lambda (v) (list 'var (fresh (spelling v)))) vars))
@@ -347,12 +350,12 @@
 (define (handed-on? x text)
   (define name (text-name text))
   (define place (length (memq x (reverse (flatten (text-formals text))))))
-  (define (changes? e)
+  (define (changes? e sc)
     (and (pair? e) (eq? (car e) name) (list? e) (> (length e) place)
          (not (eq? x (list-ref e place)))))
   (define forms (text-forms text))
   (if (and (eq? name 'do) (eq? (car forms) 'do)) (null? (cddr (assq x (second forms))))
-      (not (somewhere? changes? forms (text-scope text)))))
+      (not (looking-in text changes?))))
 
 ;;; Guesses, for whole numbers and for the lengths of lists: that a variable never falls below, or
 ;;; rises above, what it starts with; the comparisons that stand in the text; that the sum or the
@@ -407,7 +410,7 @@
 (define (sizes-in e sc)
   (let ((found '()))
     (somewhere?
-     (lambda (e)
+     (lambda (e here)
        (let* ((which (and (pair? e) (list? e) (> (length e) 2)
                           (assq (car e) '((vector-ref . vector-length) (vector-set! . vector-length)
                                           (string-ref . string-length) (string-set! . string-length)
@@ -417,17 +420,17 @@
                          (attempt (lambda () (parse-term (list (cdr which) (second e)) sc))))))
          (if (and size (not (member size found))) (set! found (cons size found))))
        #f)
-     e sc)
+     e (scope-inside e sc))
     (reverse found)))
 (define (comparisons e sc)    ; b - a for every (< a b) and the like, if a and b can stand in a type
   (let ((found '()))
     (somewhere?
-     (lambda (e)
+     (lambda (e here)
        (if (and (pair? e) (memq (car e) '(< <= = > >=)) (list? e) (= 3 (length e)))
            (let ((d (attempt (lambda ()
                                (difference (->sum (parse-term (third e) sc))
                                            (->sum (parse-term (second e) sc)))))))
              (if d (set! found (cons d found)))))
        #f)
-     e sc)
+     e (scope-inside e sc))
     (reverse found)))

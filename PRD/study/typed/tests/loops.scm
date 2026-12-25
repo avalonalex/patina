@@ -271,4 +271,16 @@
                   (cons (list k (car l)) groups)))))))
   (group-by even? '(1 2 3 4))
   ((#t 4 2) (#f 3 1)))
+;; Five counters that change independently of each other.
+(good "five counters"
+  (: kinds (-> (Listof Integer) (Listof Integer)))
+  (define (kinds l)
+    (let loop ((l l) (a 0) (b 0) (c 0) (d 0) (e 0))
+      (cond ((null? l) (list a b c d e)) ((< (car l) 0) (loop (cdr l) (+ a 1) b c d e))
+            ((= (car l) 0) (loop (cdr l) a (+ b 1) c d e))
+            ((< (car l) 10) (loop (cdr l) a b (+ c 1) d e))
+            ((< (car l) 100) (loop (cdr l) a b c (+ d 1) e))
+            (else (loop (cdr l) a b c d (+ e 1))))))
+  (kinds '(1 -2 30 0 500 7))
+  (1 1 2 1 1))
 (finish)

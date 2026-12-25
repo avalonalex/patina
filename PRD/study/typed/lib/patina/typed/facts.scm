@@ -255,19 +255,31 @@
 
 (define (sums-said f)
   (case (car f) ((ge zero) (list (second f))) ((and) (append-map sums-said (cdr f))) (else '())))
-(define (possible? sums) (not (eq? 'no (car (checked-solve sums)))))
+(define (possible? sums)
+  (if (< (length sums) 30) (not (eq? 'no (car (checked-solve sums))))
+      (or (any? (lambda (e) (every? (lambda (s) (>= (value-of s e) 0)) sums)) last-examples)
+          (let* ((answer (checked-solve sums))
+                 (examples (if (eq? (car answer) 'yes) ((cdr answer)) '())))
+            (if (pair? examples)
+                (set! last-examples (cons (car examples) (first-ones last-examples 12))))
+            (not (eq? (car answer) 'no))))))
+;; Many long questions in a row have the same answer for the same reason: so the last numbers for
+;; which everything was true are tried first.
+(define last-examples '())
+(define (first-ones l n)
+  (if (or (= n 0) (null? l)) '() (cons (car l) (first-ones (cdr l) (- n 1)))))
 ;; Nothing is believed because `solve` says so: its proof is checked.  More than half of the
 ;; questions have just been asked, because texts are read again and again.  So the last answers are
 ;; kept.
 (define last-answers '())                    ; ((sums . answer) ...)
 (define (checked-solve sums)
-  (define (start l n) (if (or (= n 0) (null? l)) '() (cons (car l) (start (cdr l) (- n 1)))))
+
   (let ((old (assoc sums last-answers)))
     (if old (cdr old)
         (let ((answer (solve sums)))
           (if (and (eq? (car answer) 'no) (not (absurd? (conclusion (cdr answer) sums))))
               (error "the arithmetic gave a wrong proof" answer))
-          (set! last-answers (cons (cons sums answer) (start last-answers 40)))
+          (set! last-answers (cons (cons sums answer) (first-ones last-answers 40)))
           answer))))
 ;; A value of a type that is not known here can be found to be a string, say.  It is still of that
 ;; type: both are kept, and `sub` looks at the older one too.

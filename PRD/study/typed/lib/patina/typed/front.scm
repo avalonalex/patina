@@ -35,6 +35,18 @@
                      "give the name to that macro"))))
              (kind-of-items 'macro items))
             (note-assignments! all sc)
+            (let next ((is items) (before '()))
+              (define (used-before! x)
+                (let ((b (lookup x sc)))
+                  (if (and b (memq (car b) '(special syntax))
+                           (any? (lambda (i) (in-item? (named? x sc) i sc)) before))
+                      (wrong x '("further up this is a word of the language, or a macro:"
+                                 "give the new one another name")))))
+              (if (pair? is)
+                  (begin
+                    (for-each used-before!
+                              (append (defined-names (car is)) (defined-types (car is))))
+                    (next (cdr is) (cons (car is) before)))))
             (let ((names (append-map defined-names items)))
                  (set! names-of-program (append names names-of-program))
                  (for-each
@@ -118,6 +130,7 @@
     o))
 (define (all-names x names)             ; these names, and those in x
   (cond ((pair? x) (all-names (cdr x) (all-names (car x) names)))
+        ((vector? x) (all-names (vector->list x) names))
         ((or (not (identifier? x)) (memq x names)) names)
         (else (cons x names))))
 (define relied-on-tests '())            ; their numbers
@@ -137,17 +150,17 @@
     (else '())))
 ;; What was checked before relies on what x was then.
 (define (keep-old-type x p sc replaceable)
-  (let* ((old (assq x (scope-names sc)))
-         (typed? (and old (eq? (second old) 'procedure) (not (text-type? (third old))))))
-    (cond ((or (not old) (memq old replaceable)))
-          ((and typed? (memv (cdddr old) relied-on-tests))
-           (wrong x (list "this was checked before, and other code relies on what it answers;"
-                          "give the new one another name")))
-          ((not (and typed? p (procedure-type p)
-                     (sub (procedure-type p) (third old) empty-scope '() #f)))
-           (wrong x (if typed?
-                        "this was checked before with another type, and other code relies on that"
-                        was-something-else))))))
+  (let ((old (assq x (scope-names sc))))
+    (if (and old (not (memq old replaceable)))
+        (keep-old-entry x (cdr old) (and p (procedure-type p))))))
+(define (keep-old-entry place old type)       ; type: of the new one, #f without a type line
+  (cond ((not (and (eq? (car old) 'procedure) (not (text-type? (second old)))))
+         (wrong place was-something-else))
+        ((memv (cddr old) relied-on-tests)
+         (wrong place '("this was checked before, and other code relies on what it answers;"
+                        "give the new one another name")))
+        ((not (and type (sub type (second old) empty-scope '() #f)))
+         (wrong place "this was checked before with another type, and other code relies on that"))))
 (define was-something-else
   '("this was checked before, and other code relies on what it was;"
     "only a procedure with a type line can be defined again"))

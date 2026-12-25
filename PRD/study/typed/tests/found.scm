@@ -413,4 +413,66 @@
   x)
 (strict a-constant-with-a-ring-in-it (car '#0=(1 . #0#)))
 (says "about the first argument, and there is none" (: yes? (-> Boolean : #t)) (define (yes?) #t) 1)
+;;; A name that begins in a form hides what has the same name outside, also for the look ahead.
+(good a-macro-that-binds-its-own-name
+  (define-syntax twice (syntax-rules () ((_ e) (let ((twice (+ e e))) twice))))
+  (: n Integer)
+  (define n 1)
+  (: next! (-> Integer))
+  (define (next!) (set! n (+ n (twice 1))) n)
+  (next!)
+  3)
+(good a-pattern-variable-that-is-assigned
+  (define counter 5)
+  (define-syntax put! (syntax-rules () ((_ counter e) (set! counter e))))
+  (let ((x 1)) (put! x 2) (+ x counter))
+  7)
+(good a-local-variable-with-the-name-of-a-later-one
+  (define total (let ((sum 5)) (+ sum 1)))
+  (: sum (-> Integer Integer))
+  (define (sum n) (+ n total))
+  (sum 1)
+  7)
+(refused a-word-that-becomes-a-procedure (define (g) (when #f 1) 5) (define (when c) c) (g))
+(refused a-macro-that-becomes-a-procedure
+  (define-syntax add (syntax-rules () ((_ x) (+ x 1))))
+  (define (g) (add 1))
+  (define (add x) x)
+  (g))
+(good a-quoted-pattern-variable
+  (define-syntax names (syntax-rules () ((_ x ...) (list 'x ...))))
+  (names a b)
+  (a b))
+(good a-vector-of-pattern-variables
+  (define-syntax row (syntax-rules () ((_ x ...) '(#(x 0) ...))))
+  (row a b)
+  (#(a 0) #(b 0)))
+
+;;; The type line of a record's maker says one type for each field, and nothing more.
+(refused a-maker-that-takes-more (: make-p (-> Integer Integer * p))
+         (define-record-type p (make-p x) p? (x p-x))
+         (p-x (make-p 1 2)))
+(refused a-maker-that-is-a-test
+  (: make-p (-> Any p : String))
+  (define-record-type p (make-p x) p? (x p-x))
+  (: f (-> Any Integer))
+  (define (f x) (if (make-p x) (string-length x) 0))
+  (f 5))
+(refused a-field-that-stands-twice
+  (: make-p (-> Integer p))
+  (define-record-type p (make-p x) p? (x p-x) (x p-also-x))
+  (make-p 1))
+(refused an-exit-with-a-symbol (exit 'done))
+(good what-a-file-error-is
+  (: words (-> Any String))
+  (define (words e)
+    (if (file-error? e) (begin (error-object-message e) "a file") "nothing"))
+  (words 5)
+  "nothing")
+(refused what-no-file-error-is
+  (: f (-> Any Integer))
+  (define (f e) (if (file-error? e) 1 (car e)))
+  (f 5))
+(refused a-word-as-an-element-of-a-vector `#(unquote (car '(1))))
+(good a-word-in-a-list-of-a-vector `#((1 ,(+ 1 1))) #((1 2)))
 (finish)

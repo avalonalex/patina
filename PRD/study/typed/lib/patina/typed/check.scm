@@ -22,8 +22,9 @@
 (define work-limit 200000)             ; so that there always is an answer
 (define (start-work!)
   (set! work 0) (set! expanded 0) (set! new-vectors '()) (set! lines-read '()))
-(define (work!)
-  (set! work (+ work 1))
+(define (work!) (more-work! 1))
+(define (more-work! n)
+  (set! work (+ work n))
   (if (> work work-limit)
     (wrong (if (pair? places) (car places) 'program)
       "this takes too long; type lines for the procedures and loops that are used here will help")))

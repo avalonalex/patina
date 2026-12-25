@@ -43,3 +43,34 @@ files/two-literals.scm:12:22: in (other-kind stop)
 files/two-literals.scm: refused, 2 complaints
 => refused
 
+files/open.scm: line 3, column 1: this list does not end
+files/open.scm: refused, 1 complaint
+=> refused
+
+files/no-such-file.scm: there is no such file
+files/no-such-file.scm: refused, 1 complaint
+=> refused
+
+files/nested.scm:4:13: in (+ 1 what)
+   what is "beside part.scm" and has to be Number
+files/nested.scm: refused, 1 complaint
+=> refused
+
+files/ring.scm: these files include each other
+files/ring.scm: refused, 1 complaint
+=> refused
+
+files/not-imported.scm:3:19: half: in (assert (even? n))
+   I know no type for assert - (patina typed) is not imported here
+files/not-imported.scm: refused, 1 complaint; 1 procedure with a type line
+=> refused
+
+files/other.scm: beside a program I read type lines, define-type and believe, not (define what 5)
+files/not-imported.scm: refused, 1 complaint
+=> refused
+
+files/another-car.scm: in (import (scheme base) (scheme write) (only (nobody knows) car))
+   two of these have car and it is not the same in both
+files/another-car.scm: refused, 1 complaint
+=> refused
+

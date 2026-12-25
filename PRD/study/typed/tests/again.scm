@@ -67,6 +67,18 @@
     (typed (: half (-> Integer Integer)) (define (half n) (quotient n 2)))
     (typed (use half) (: more (-> Integer Integer)) (define (more n) (+ 1 (half n))))
     (typed (define-record-type half (make-half) half?))
+   ;; A variable of the program that gets other values, beside one that never does.
+   (typed (define one (list 1)) (: two (U (Listof Integer) String)) (define two one)
+          (: change! (-> Void)) (define (change!) (set! two "s")))
+   (typed (use one) (display (car one)))
+   (typed (use two change!) (change!) (display (car two)))
+   ;; What was exported is defined again, with another type and with the same one.
+   (typed (export twice) (: twice (-> Integer Integer)) (define (twice n) (* 2 n)))
+   (typed (use twice) (: four-times (-> Integer Integer)) (define (four-times n) (twice (twice n))))
+   (typed (export twice) (: twice (-> Integer String)) (define (twice n) (number->string n)))
+   (typed (export twice) (: twice (-> Integer Natural)) (define (twice n) (* 2 (abs n))))
+   (typed (use four-times) (display (four-times -1)))
+   (typed (export nothing-like-this) (define x 1))
    ;; A continuation comes back into a form that has been left.
    (typed (: again (U #f (-> Integer Nothing))) (define again #f)
           (define x (call-with-current-continuation (lambda (k) (set! again k) 1)))
