@@ -1,0 +1,166 @@
+;; The types of `(patina typed types)`, held against real values.
+;;
+;; A type is a set of values.  So what the library says about two types can be found out
+;; without it: try every value of a small world.  This is done for every pair of the types
+;; below.  Is a inside b?  What is in both, what in one or the other, what in a and not in b?
+;;
+;; An answer may be more careful than the values are.  "No" is always allowed, and what is
+;; in both, or left, may be more than it has to be.  But never less: a checker would believe
+;; it.  The places where the library is careful are pinned at the end, with the reasons.
+;;
+;; What a type means is written down here once more, from chapters 2 and 19 of
+;; PRD/typed/TYPED_DESIGN.md, and nothing of it comes from the library.  procedures.scm
+;; does the same for what one has to call to know what it is.
+
+(import (scheme base) (scheme complex) (scheme write)
+        (patina typed types) (srfi 64) (srfi 151))
+
+(test-begin "typed sets")
+
+(define (any? p l) (and (pair? l) (or (p (car l)) (any? p (cdr l)))))
+(define (every? p l) (or (null? l) (and (p (car l)) (every? p (cdr l)))))
+
+;; ---- The values
+
+(define-record-type point (make-point x y) point? (x point-x) (y point-y))
+(define-record-type slot (make-slot content) slot? (content slot-content set-slot-content!))
+(define world
+  (append
+    '(0 1 2 -1 255 256 1/2 0.5 #t #f a b c "tea" #\a ()
+      (0) (1) (1 2) (0 1 2) (1/2) (0.5) (a) (a b) (#f) ("tea") (()) (() ()) (1 a)
+      (a . 1) (b . 2) (a . "tea") (b . "tea") (1 . 2) (1 . a) (#f . 1) (() . a)
+      ((1)) ((1) (a)) ((a) b) (1 (2 (a))) ((() ()) ())
+      #() #(1) #(1/2) #(a) #(1 a) #((1)))
+    (list (make-rectangular 0 1) (make-point 0 1) (make-point 'a 1/2)
+          (make-slot 1) (make-slot 1/2) (make-slot 'a) (list (make-slot 1)) (cons (make-slot 'a) 1)
+          car (eof-object) (bytevector 1 2)
+          (guard (e (#t e)) (error "an error object")))))
+;; A set of values is a number, with one bit for each of them.  (They are few enough for a
+;; small number.  chibi 0.12 gives wrong answers for some of 64 bits.)
+(test-assert "one bit for each value" (<= (length world) 60))
+
+;; ---- What the types mean
+
+(define definitions
+  '((define-type Tree (U '() (Pairof Tree Tree)))
+    (define-type (Nest A) (U A (Listof (Nest A))))
+    (define-type (Chain A) (U '() (Pairof A (Chain A))))
+    (define-type (Even A) (U '() (Pairof A (Odd A))))
+    (define-type (Odd A) (Pairof A (Even A)))))
+(define (whole? v) (and (number? v) (exact? v) (integer? v)))
+(define kinds
+  (list (cons 'Integer whole?) (cons 'Natural (lambda (v) (and (whole? v) (<= 0 v))))
+        (cons 'Byte (lambda (v) (and (whole? v) (<= 0 v 255))))
+        (cons 'Fraction (lambda (v) (and (real? v) (exact? v) (not (integer? v)))))
+        (cons 'Rational (lambda (v) (and (real? v) (exact? v))))
+        (cons 'Float (lambda (v) (and (real? v) (inexact? v))))
+        (cons 'Real real?) (cons 'Complex (lambda (v) (and (number? v) (not (real? v)))))
+        (cons 'Number number?) (cons 'Boolean boolean?) (cons 'Char char?) (cons 'String string?)
+        (cons 'Symbol symbol?) (cons 'Bytevector bytevector?) (cons 'Eof eof-object?)
+        (cons 'Error error-object?) (cons 'Vector vector?) (cons 'Procedure procedure?)
+        (cons 'Record (lambda (v) (or (point? v) (slot? v)))) (cons 'point point?) (cons 'slot slot?)
+        (cons 'Any (lambda (v) #t)) (cons 'Nothing (lambda (v) #f))
+        ;; there is a type for each value of this world, so nothing is left for these
+        (cons 'Port (lambda (v) #f)) (cons 'Void (lambda (v) #f)) (cons 'Other (lambda (v) #f))))
+(define (definition t)                  ; of Tree or (Chain Integer): the type that it stands for
+  (define (replace what with t)
+    (cond ((pair? t) (cons (replace what with (car t)) (replace what with (cdr t))))
+          ((eq? t what) with) (else t)))
+  (let next ((ds definitions))
+    (cond ((null? ds) #f)
+          ((eq? t (cadar ds)) (car (cddar ds)))
+          ((and (pair? t) (pair? (cadar ds)) (eq? (car t) (car (cadar ds))))
+           (replace (cadr (cadar ds)) (cadr t) (car (cddar ds))))
+          (else (next (cdr ds))))))
+(define (in? v t)
+  (define (all-in? vs t) (every? (lambda (v) (in? v t)) vs))
+  (cond ((assq t kinds) => (lambda (kind) ((cdr kind) v)))
+        ((definition t) => (lambda (t) (in? v t)))
+        ((not (pair? t)) (equal? v t))
+        (else
+         (case (car t)
+           ((quote) (eqv? v (cadr t)))
+           ((U) (any? (lambda (t) (in? v t)) (cdr t)))
+           ((Pairof) (and (pair? v) (in? (car v) (cadr t)) (in? (cdr v) (cadr (cdr t)))))
+           ((List) (if (null? (cdr t)) (null? v)
+                       (and (pair? v) (in? (car v) (cadr t)) (in? (cdr v) (cons 'List (cddr t))))))
+           ((Listof) (and (list? v) (all-in? v (cadr t))))
+           ((Vectorof) (and (vector? v) (all-in? (vector->list v) (cadr t))))
+           ((slot) (and (slot? v) (in? (slot-content v) (cadr t))))
+           (else (error "this test does not know the type" t))))))
+(define known '())                      ; the sets of the types that have come up
+(define (values-in t)
+  (cond ((and (pair? t) (eq? (car t) 'U)) (apply bitwise-ior 0 (map values-in (cdr t))))
+        ((assoc t known) => cdr)
+        (else
+         (let next ((vs world) (bit 1) (set 0))
+           (if (pair? vs) (next (cdr vs) (* 2 bit) (if (in? (car vs) t) (+ set bit) set))
+               (begin (set! known (cons (cons t set) known)) set))))))
+
+;; ---- The types, for the library
+
+(define names                           ; a record type has no notation of its own yet
+  (let ((point (fresh 'point)) (slot (fresh 'slot)) (A (fresh 'A)))
+    (define-name! point '() '(any any) '(#f #f))        ; what it takes, its fields, can they change?
+    (define-name! slot (list A) (list (list 'var A)) '(#t))
+    (define-types definitions
+      (append (list (list 'point 0 (list 'rec point)) (list 'slot 1 (list 'rec slot)))
+              standard-types))))
+(define types                           ; each with the type of the library, and with its set
+  (map (lambda (t) (list t (parse t names) (values-in t)))
+       '(Any Nothing Integer Natural Byte Fraction Float Real Rational Number Boolean #t #f 'a 'b 1 2
+         Symbol String '() Vector Procedure Record
+         (U 1 2) (U 'a 'b) (U Integer String) (U #f Integer) (U Symbol Boolean) (U '() Integer)
+         (U 'a Natural)
+         (Pairof Any Any) (Pairof Integer Integer) (Pairof Real '()) (Pairof #f Any)
+         (Pairof 'a Any) (Pairof (U 'a 'b) Integer) (U (Pairof 'a Integer) (Pairof 'b Integer))
+         (U (Pairof 'a Integer) (Pairof 'b String)) (U '() (Pairof Integer Any))
+         (Pairof Any (Listof Any))
+         (Listof Integer) (Listof Real) (Listof Any) (Listof Symbol) (Listof (U Integer Symbol))
+         (Listof (Listof Integer)) (List Integer) (List Any Any) (List Natural Symbol)
+         Tree (Nest Integer) (Nest Symbol) (Nest (U Symbol '())) (Chain Integer) (Chain Any)
+         (Even Integer) (Odd Integer)
+         (Vectorof Integer) (Vectorof Real) (Vectorof Any) (Vectorof (U Integer Symbol))
+         point (slot Integer) (slot Real) (slot Any) slot (U slot '()) (Pairof slot Any)
+         (U point (slot Integer)))))
+
+;; ---- Every pair
+
+(define careful '())                    ; a "no" that no value of this world explains
+(define larger-meet 0)                  ; how often the answer is more than it has to be
+(define larger-minus 0)
+(define (inside? a b) (= 0 (bitwise-andc2 a b)))
+(define (mistakes a b)                  ; the questions about a and b with a wrong answer
+  (define-values (ta tb va vb) (values (cadr a) (cadr b) (cadr (cdr a)) (cadr (cdr b))))
+  (define (of what exact right? t)
+    (if (right? exact (values-in (show t))) '() (list (list what (car a) (car b) (show t)))))
+  (let ((yes (fits? ta tb)) (both (meet ta tb)) (left (minus ta tb)))
+    (if (and (inside? va vb) (not yes)) (set! careful (cons (list (car a) (car b)) careful)))
+    (if (not (= (bitwise-and va vb) (values-in (show both)))) (set! larger-meet (+ larger-meet 1)))
+    (if (not (= (bitwise-andc2 va vb) (values-in (show left))))
+        (set! larger-minus (+ larger-minus 1)))
+    (append (if (and yes (not (inside? va vb))) (list (list 'inside (car a) (car b))) '())
+            (of 'both (bitwise-and va vb) inside? both)
+            (of 'left (bitwise-andc2 va vb) inside? left)
+            (of 'either (bitwise-ior va vb) = (join ta tb)))))
+(define (text x) (let ((port (open-output-string))) (write x port) (get-output-string port)))
+(for-each
+ (lambda (a)
+   (test-equal (text (car a)) '() (apply append (map (lambda (b) (mistakes a b)) types))))
+ types)
+
+;; ---- Where the library is careful
+
+;; Every (vector 1 2) is a vector of reals.  But who has it as a vector of reals may write 1/2
+;; into it, and somebody else still takes it for a vector of integers.  That is the only reason
+;; for a "no" here.  (Nobody knows what may be written into a Vector: any vector at all.)
+(test-equal "can be written to, so more is not enough"
+  '((Vector (Vectorof Any))
+    ((Vectorof Integer) (Vectorof Real)) ((Vectorof Integer) (Vectorof Any))
+    ((Vectorof Integer) (Vectorof (U Integer Symbol))) ((Vectorof Real) (Vectorof Any))
+    ((Vectorof (U Integer Symbol)) (Vectorof Any))
+    ((slot Integer) (slot Real)) ((slot Integer) (slot Any)) ((slot Real) (slot Any))
+    (slot (slot Any)))
+  (reverse careful))
+(test-equal "larger" '() (list larger-meet larger-minus))
+(test-end)
