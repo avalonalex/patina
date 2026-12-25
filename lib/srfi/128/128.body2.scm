@@ -30,8 +30,9 @@
 ;; The unknown-object comparator, used as a fallback to everything else
 ;; PATINA LOCAL EDIT: #1206. Upstream takes all of these objects for equal and
 ;; hashes them to 0, so a table keeps one record out of many and answers for the
-;; others with its value. Here they compare with `equal?` and hash to match, as
-;; pairs and vectors do in `default-hash`.
+;; others with its value. Here they compare with `equal?` and hash with
+;; `equal-hash`, which agrees with it. So a table does not find a record again
+;; that was changed after it went in, as it does not find a list again.
 ;;
 ;; SRFI 128 wants all objects of one type before all objects of another, so the
 ;; types have an order. Two objects of one type have none: `<?` raises an error
@@ -52,15 +53,21 @@
            (error "the default comparator has no order for these objects" a b)))))
     (lambda (obj) ((make-hasher) (equal-hash obj)))))
 
-;; The type of an unknown object: a number for the types of R7RS and for all
-;; that it does not name, and the type itself for a record.
+;; The type of an unknown object: a number, or the type itself for a record. The
+;; last number is for an environment, which no predicate tells from the rest.
 (define (unknown-object-type obj)
   (cond
     ((procedure? obj) 0)
     ((port? obj) 1)
     ((eof-object? obj) 2)
+    ((promise? obj) 3)
+    ((error-object? obj) 4)
+    ((ephemeron? obj) 5)
+    ((continuation-prompt-tag? obj) 6)
+    ((%record-type? obj) 7)
+    ((eq? obj (if #f #f)) 8)
     ((%record? obj) (%record-type-of obj))
-    (else 3)))
+    (else 9)))
 
 ;; Record types come last, in the order of their names. The identity hash only
 ;; tells two types of one name apart, since it can differ from run to run.

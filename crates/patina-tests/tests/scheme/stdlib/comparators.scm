@@ -20,9 +20,11 @@
 ;; Gauche answers otherwise has a row of its own, so that all three still check
 ;; the rest.
 
-(import (scheme base) (scheme complex)
+(import (scheme base) (scheme complex) (scheme eval) (scheme lazy)
         (srfi 128) (prefix (scheme comparator) sc:)
         (only (srfi 113) set set-contains? set-size)
+        (only (srfi 116) ilist ilist-comparator ipair-comparator)
+        (only (srfi 124) make-ephemeron)
         (only (srfi 125) make-hash-table hash-table-ref/default hash-table-set!
               hash-table-size)
         (only (srfi 132) list-stable-sort)
@@ -173,11 +175,15 @@
        (list 1.0 (make-rectangular 1 0.0) 0.5 (make-rectangular 1.0 2.0))))
 
 ;; #1290. The procedure that stands in for the missing one took two arguments,
-;; so the error was about their number.
+;; so the error was about their number. SRFI 69 calls a hash function with two,
+;; of which the second is a bound.
 (test-equal "a comparator without a hash function says so"
-  "hashing not supported"
-  (guard (e ((error-object? e) (error-object-message e)))
-    (comparator-hash (make-comparator number? = < #f) 1)))
+  '("hashing not supported" "hashing not supported")
+  (map (lambda (arguments)
+         (guard (e ((error-object? e) (error-object-message e)))
+           (apply (comparator-hash-function (make-comparator number? = < #f))
+                  arguments)))
+       '((1) (1 100))))
 
 ;; #1206. SRFI 128 names no type for a record or a procedure, and its reference
 ;; implementation takes all such objects for equal: a table kept one record out
@@ -185,6 +191,10 @@
 (define-record-type point (make-point x) point? (x point-x set-point-x!))
 (define one (make-point 1))
 (define two (make-point 2))
+(define make-other-point                ; of another type that has the same name
+  (let ()
+    (define-record-type point (make-point x) point? (x point-x))
+    make-point))
 
 (test-equal "the default comparator tells records and procedures apart"
   '(#f #f #f #t #t)
@@ -238,14 +248,26 @@
 
 ;; But SRFI 128 wants all objects of one type before all objects of another,
 ;; whatever the types are. The answer is the pairs of types that are not so.
+(define (caught thunk) (guard (e (#t e)) (thunk)))
 (test-equal "objects of two types are in the order of the types" '()
-  (let ((types (list (cons 'point (list one two))
-                     (cons 'node (list (make-node 1 1 #f #f)
-                                       (make-node 2 2 #f #f)))
-                     (cons 'procedure (list car cdr))
-                     (cons 'port (list (current-input-port)
-                                       (current-output-port)))
-                     (cons 'eof-object (list (eof-object))))))
+  (let ((types `((point ,one ,two)
+                 (node ,(make-node 1 1 #f #f) ,(make-node 2 2 #f #f))
+                 (other-point ,(make-other-point 1) ,(make-other-point 2))
+                 (procedure ,car ,cdr)
+                 (port ,(current-input-port) ,(current-output-port))
+                 (eof-object ,(eof-object))
+                 (promise ,(delay 1) ,(make-promise 2))
+                 (error-object ,(caught (lambda () (error "one")))
+                               ,(caught (lambda () (error "two"))))
+                 (environment ,(environment '(scheme base))
+                              ,(environment '(scheme lazy)))
+                 (ephemeron ,(make-ephemeron one 1) ,(make-ephemeron two 2))
+                 (record-type ,point ,node)
+                 (unspecified ,(if #f #f))
+                 ,@(cond-expand
+                     (patina `((prompt-tag ,(make-continuation-prompt-tag 'a)
+                                           ,(make-continuation-prompt-tag 'b))))
+                     (else '())))))
     (define (places as bs)
       (apply append
              (map (lambda (a)
@@ -271,6 +293,17 @@
   (let ((a-node (make-node 1 1 #f #f)))
     (list (place default-comparator a-node one)
           (place default-comparator one a-node))))
+
+;; An immutable list is made of records in Patina, and SRFI 116's comparators
+;; leave the rest of one to the default comparator.
+(test-equal "immutable lists are in the order of lists"
+  '(before after same before before before)
+  (list (place ipair-comparator (ilist 1 2) (ilist 1 3))
+        (place ipair-comparator (ilist 1 3) (ilist 1 2))
+        (place ipair-comparator (ilist 1 2) (ilist 1 2))
+        (place ilist-comparator (ilist (ilist 1)) (ilist (ilist 2)))
+        (place default-comparator (ilist 1) (ilist 1 2))
+        (place default-comparator (list (ilist 1 2)) (list (ilist 1 3)))))
 
 ;; A comparator that a program registers takes over for its own type, also in
 ;; `default-comparator`, which was made before.
@@ -311,12 +344,14 @@
   '(#t #t #t #t #t)
   (found-after-change eqv-comparator))
 (test-equal "a table that compares with eqv? finds numbers by their value"
-  '(flonum bignum ratio)
+  '(flonum bignum ratio complex)
   (let ((table (make-hash-table eqv-comparator)))
     (hash-table-set! table 1.5 'flonum)
     (hash-table-set! table (expt 10 30) 'bignum)
     (hash-table-set! table 1/3 'ratio)
+    (hash-table-set! table (make-rectangular 1 2) 'complex)
     (map (lambda (key) (hash-table-ref/default table key 'lost))
-         (list (/ 3.0 2.0) (* 10 (expt 10 29)) (/ 2 6)))))
+         (list (/ 3.0 2.0) (* 10 (expt 10 29)) (/ 2 6)
+               (make-rectangular 1 2)))))
 
 (test-end)

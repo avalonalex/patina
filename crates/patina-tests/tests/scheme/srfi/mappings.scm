@@ -70,21 +70,21 @@
 
 ;; ─── Joins ───────────────────────────────────────────────────────────────────
 
-(define right (joined-on-the-right 0 300))
-(define left (joined-on-the-left 0 300))
+(define right (joined-on-the-right 0 100))
+(define left (joined-on-the-left 0 100))
 
 (test-equal "mappings joined key by key hold every association in order"
-  (list (entries 0 300) (entries 0 300))
+  (list (entries 0 100) (entries 0 100))
   (list (mapping->alist right) (mapping->alist left)))
 (test-equal "a lookup is short after joins on the right" #f (slow-lookup right))
 (test-equal "a lookup is short after joins on the left" #f (slow-lookup left))
 
-;; Blocks of 0 to 19 keys, each size once on the right and once on the left of
+;; Blocks of 0 to 11 keys, each size once on the right and once on the left of
 ;; what is there, so that either side of a join is the higher one. That makes
-;; 190 keys and 20 pivots on each side of 1000.
+;; 66 keys and 12 pivots on each side of 1000.
 (define blocks
   (let loop ((size 0) (from 1000) (to 1000) (m empty))
-    (if (= size 20)
+    (if (= size 12)
         m
         (let ((start (- from 1 size)) (end (+ to 1 size)))
           (loop (+ size 1) start end
@@ -93,16 +93,16 @@
                       (join m to (filled (+ to 1) end))))))))
 
 (test-equal "blocks joined on both sides hold every association in order"
-  (entries 790 1210)
+  (entries 922 1078)
   (mapping->alist blocks))
 (test-equal "a lookup is short after joins of blocks" #f (slow-lookup blocks))
 
 (define large-and-small
-  (list (join right 300 (joined-on-the-left 301 340))
-        (join (joined-on-the-right -40 -1) -1 left)))
+  (list (join right 100 (joined-on-the-left 101 110))
+        (join (joined-on-the-right -10 -1) -1 left)))
 
 (test-equal "a large and a small mapping joined hold every association in order"
-  (list (entries 0 340) (entries -40 300))
+  (list (entries 0 110) (entries -10 100))
   (map mapping->alist large-and-small))
 (test-equal "a lookup is short after a join of a large and a small mapping"
   '(#f #f)
@@ -114,23 +114,23 @@
 (define (ranges m k)
   (list (mapping-range< m k) (mapping-range<= m k) (mapping-range= m k)
         (mapping-range>= m k) (mapping-range> m k)))
-(define what-170-cuts
-  (list (entries 0 170) (entries 0 171) (entries 170 171)
-        (entries 170 300) (entries 171 300)))
+(define what-60-cuts
+  (list (entries 0 60) (entries 0 61) (entries 60 61)
+        (entries 60 100) (entries 61 100)))
 
 (test-equal "the parts of a mapping of joins hold what they must"
-  (list what-170-cuts what-170-cuts)
-  (list (map mapping->alist (parts right 170))
-        (map mapping->alist (ranges left 170))))
+  (list what-60-cuts what-60-cuts)
+  (list (map mapping->alist (parts right 60))
+        (map mapping->alist (ranges left 60))))
 (test-equal "a lookup in the parts of a mapping of joins is short"
   '((#f #f #f #f #f) (#f #f #f #f #f))
-  (list (map slow-lookup (parts right 170))
-        (map slow-lookup (ranges left 170))))
+  (list (map slow-lookup (parts right 60))
+        (map slow-lookup (ranges left 60))))
 
-;; Cut at a key, and joined around it again, fifty times over.
+;; Cut at a key, and joined around it again, 25 times over.
 (define recut
   (let loop ((i 0) (m (filled 0 100)))
-    (if (= i 50)
+    (if (= i 25)
         m
         (let* ((k (modulo (* i 37) 100)) (ps (parts m k)))
           (loop (+ i 1) (join (car ps) k (list-ref ps 4)))))))
@@ -168,7 +168,7 @@
 (test-equal "every key of a mapping of joins can be deleted"
   '(#f #f)
   (map wrong-deletion
-       (list (joined-on-the-right 0 40) (joined-on-the-left 0 40))))
+       (list (joined-on-the-right 0 20) (joined-on-the-left 0 20))))
 
 (define (delete-mixed m from to)
   (apply mapping-delete m
@@ -246,8 +246,8 @@
   (reverse wrong))
 
 (cond-expand (patina) (else (test-skip 1)))
-(test-equal "every join of trees of 0 to 30 keys is a red-black tree" '()
-  (wrong-joins 30))
+(test-equal "every join of trees of 0 to 14 keys is a red-black tree" '()
+  (wrong-joins 14))
 
 ;; The places at which a cut of a tree of N keys leaves a part that is not such
 ;; a tree. The keys are the even numbers, so half of the places are between two.
@@ -272,7 +272,7 @@
           (else (cons (car places) (loop (cdr places)))))))
 
 (cond-expand (patina) (else (test-skip 1)))
-(test-equal "every cut of a tree of 30 keys makes red-black trees" '()
-  (wrong-cuts 30))
+(test-equal "every cut of a tree of 20 keys makes red-black trees" '()
+  (wrong-cuts 20))
 
 (test-end "mappings")

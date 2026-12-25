@@ -56,14 +56,14 @@ const PINNED: &[(&str, u64)] = &[
     // SRFI 128's own reference implementation, pinned *post-edit*: six PATINA
     // LOCAL EDITs (#1290, #1206, #1321), marked in place and listed in 128.sld.
     ("lib/srfi/128/128.body1.scm", 0x17c82df11a160e28),
-    ("lib/srfi/128/128.body2.scm", 0x19204f485f19f746),
+    ("lib/srfi/128/128.body2.scm", 0x2b5c3124eb4c72b7),
     // SRFI 116's own reference implementation (John Cowan, MIT). The impl
-    // file is pinned *post-edit* — three PATINA LOCAL EDITs, marked in place
+    // file is pinned *post-edit* — four PATINA LOCAL EDITs, marked in place
     // and recorded in PROVENANCE.md — and the `.sld` is ours, as for 117 and
     // 127 below.
     ("lib/srfi/116.sld", 0xf2edca63f4ae1e92),
     ("lib/srfi/116/ilists-base.scm", 0xde2e997658b2dc5b),
-    ("lib/srfi/116/ilists-impl.scm", 0x745933629d7b4e17),
+    ("lib/srfi/116/ilists-impl.scm", 0x4e6d02f51619b445),
     // SRFI 117's and 127's own reference implementations (John Cowan, MIT).
     // 117's is pinned post-edit — PATINA LOCAL EDITs to list-queue-join! and
     // the list-copy shim, marked in place and recorded in PROVENANCE.md.
@@ -232,11 +232,11 @@ const PINNED: &[(&str, u64)] = &[
     ("lib/srfi/160/u8.sld", 0x0f3a12ffa6b8d63d),
     // SRFI 146, byte-identical but for one file to the tarball recorded in
     // lib/srfi/PROVENANCE.md, together with the supporting libraries it ships
-    // under their authors' namespaces. Those two trees are bundled verbatim
-    // rather than renamed, which is what makes pinning them meaningful — see
-    // that file's "SRFI 146 is byte-identical" section for why. The one file
-    // is rbtree.scm, pinned *post-edit*: three PATINA LOCAL EDITs (#1291),
-    // marked in place and recorded in the same section.
+    // under their authors' namespaces. Those two trees keep their names, which
+    // is what makes pinning them meaningful — see that file's "SRFI 146 is
+    // byte-identical" section for why. The one file is rbtree.scm, pinned
+    // *post-edit*: three PATINA LOCAL EDITs (#1291), marked in place and
+    // recorded in the same section.
     ("lib/srfi/146.sld", 0x8dca2df9ac8a48ed),
     ("lib/srfi/146.scm", 0xcc5511f53cb6a593),
     ("lib/srfi/146/hash.sld", 0x180632406d7db918),

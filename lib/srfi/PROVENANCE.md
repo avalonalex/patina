@@ -66,7 +66,7 @@ the same commit — a dead-code typo, not the fault, exactly as the corrected
 attribution above says). The refreshed suite is in
 `scheme_tests/upstream/srfi/41/test.sld`.
 
-**`(srfi 116)` carries three `PATINA LOCAL EDIT`s and eight recorded
+**`(srfi 116)` carries four `PATINA LOCAL EDIT`s and eight recorded
 failures, and the two are different things.**
 
 *Fixed, marked in place.* `ievery` built its argument list with `ipair` and
@@ -80,6 +80,16 @@ Neither suite catches it: the only n-ary `ievery` assertion in each expects
 "other" bucket and the type-ordering branch was dead; and the ordering
 predicate returned `0` — true in Scheme — for two empty ilists, making
 `x < x` hold.
+
+*Registered with the default comparator* (#1206). `ipair-comparator` leaves the
+rest of an ilist to SRFI 128's default comparator, as SRFI 116 says, and that
+rest is an ipair again. Patina's ipairs are records. The default comparator took
+all records for equal, so `(ilist 1 2)` and `(ilist 1 3)` were equal; since #1206
+it tells them apart, but has no order for them. With `ipair-comparator`
+registered it has one, that of lists, and Gauche 0.9.15 answers the same. SRFI
+128 recommends that libraries leave this to the program, but does not require
+it, and the reference implementations of `(srfi 113)` and `(srfi 146)` register
+theirs too.
 
 *Still failing, and left alone.* Larceny's suite reports 8 assertions in the
 comparator section, unchanged by those edits: five `comparator-test-type`
@@ -618,7 +628,7 @@ and put them outside the byte-identical rule that `bundled_provenance.rs`
 enforces, to hide two directories nobody imports: nothing outside `(srfi 146)`
 and `(srfi 146 hash)` refers to them, and `upstream_srfi_suites.rs`'s
 `NO_SUITE_TREES` records that they are covered by those two libraries' own
-suites. Keeping them verbatim is what lets the pin mean something.
+suites. Keeping their names is what lets the pin mean something.
 
 **`lib/nieper/rbtree.scm` carries three `PATINA LOCAL EDIT`s, for one fault**
 (#1291): the trees that `tree-catenate` put together were no red-black trees.
@@ -641,7 +651,7 @@ without it, since it deletes nothing from what it has joined or cut.
 `crates/patina-tests/tests/scheme/srfi/mappings.scm` covers the repair: it
 counts the questions that a lookup asks the comparator, deletes from what was
 joined and cut, and checks the rules of the tree itself for joins of all sizes
-from 0 to 30 keys. chibi ships the same implementation with the same fault
+from 0 to 14 keys. chibi ships the same implementation with the same fault
 (`DIVERGENCES.tsv`), and the SRFI's repository still had it on 2026-12-25; it
 has not been filed upstream.
 
@@ -789,10 +799,10 @@ text inline — the four `(srfi 146)` files and `(nieper rbtree)` under
 Marc Nieper-Wißkirchen's copyright (2016, 2018), and the four Gleckler
 libraries under Arthur A. Gleckler's (2004, 2015, 2021). MIT's condition is
 that the notice travel with the software, and since each file carries its own,
-bundling them verbatim satisfies it without anything being reproduced here; the
-edits to `rbtree.scm` leave its notice as it was. This is also the second
-reason not to rename those two namespaces: an edited file is one whose notice
-someone has to re-establish.
+bundling them satisfies it without anything being reproduced here. The edits to
+`rbtree.scm` leave its notice as it was, which someone had to check. That is
+also the second reason not to rename those two namespaces: it would make every
+file an edited one.
 
 `(srfi 159)` is covered by the same BSD-3-Clause text reproduced below for
 `(srfi 125)`, and the § above records how that was established: the URL its

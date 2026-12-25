@@ -14,7 +14,7 @@
 ;;     is asked for a hash.
 ;;   - #1206: objects of a type that SRFI 128 does not name, such as records and
 ;;     procedures, compare with `equal?` and hash to match, where they were all
-;;     the same key. Such types are ordered, two objects of one type are not:
+;;     the same key. All types are ordered, two objects of such a type are not:
 ;;     `<?` is an error if they differ.
 ;;   - #1321: the `eq?` comparator hashes by identity, and so does the `eqv?`
 ;;     comparator, except for numbers.
@@ -62,8 +62,11 @@
           (scheme inexact)
           (scheme complex)
           (only (patina internal predicates) equal-hash identity-hash)
+          (only (patina internal lazy) promise?)
+          (only (patina internal ephemeron) ephemeron?)
+          (only (patina internal control) continuation-prompt-tag?)
           (only (patina internal records)
-                %record? %record-type-of %record-type-name))
+                %record? %record-type? %record-type-of %record-type-name))
 
   (include "128/128.body1.scm")
   (include "128/128.body2.scm")
