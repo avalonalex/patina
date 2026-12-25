@@ -28,8 +28,6 @@
 //! backend's entry (#702): a run beneath the carrier's driver, held further
 //! out, is nested and never collects.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
 #![expect(
     clippy::disallowed_macros,
     reason = "OPENED: the heap and interrupt handle of the test's interpreter, for a host \
@@ -139,7 +137,7 @@ fn poll_inside_an_instruction() {
         )
         .expect("register");
     interp
-        .eval_program_owned("(import (scheme base) (test window))")
+        .eval_program("(import (scheme base) (test window))")
         .expect("import");
     let _let_go = LetGo;
     OPENED.set(Some(Opened {
@@ -147,7 +145,7 @@ fn poll_inside_an_instruction() {
         interrupt: interp.interrupt_handle(),
         window: None,
     }));
-    let _ = interp.eval_program_owned("(apply open-a-window! '())");
+    let _ = interp.eval_program("(apply open-a-window! '())");
 }
 
 control!(
@@ -171,9 +169,9 @@ control!(
 /// Here `execute`'s, over a program form's unit until its frame is pushed.
 fn poll_before_a_forms_frame_is_pushed() {
     let interp = vm_interpreter();
-    interp.eval_program_owned("(+ 1 2)").expect("evaluate");
+    interp.eval_program("(+ 1 2)").expect("evaluate");
     let _switch = PollInWindow::before_frame_push();
-    let _ = interp.eval_program_owned("(+ 1 2)");
+    let _ = interp.eval_program("(+ 1 2)");
 }
 
 /// `execute`'s, over a host namespace's form's unit until its frame is
@@ -246,10 +244,10 @@ fn poll_before_a_nested_forms_frame_is_pushed() {
         .backend()
         .add_library_search_path(root.path().to_path_buf());
     interp
-        .eval_program_owned("(import (scheme base) (scheme eval) (test switch))")
+        .eval_program("(import (scheme base) (scheme eval) (test switch))")
         .expect("import");
     let _off = SwitchOff;
-    let _ = interp.eval_program_owned("(begin (poll-in-window!) (environment '(s1nested lib)))");
+    let _ = interp.eval_program("(begin (poll-in-window!) (environment '(s1nested lib)))");
 }
 
 /// `eval`'s, over the closure `eval_closure` makes of its unit, until
@@ -258,12 +256,12 @@ fn poll_before_a_nested_forms_frame_is_pushed() {
 fn poll_before_an_evals_closure_is_written() {
     let interp = vm_interpreter();
     interp
-        .eval_program_owned("(import (scheme base) (scheme eval))")
+        .eval_program("(import (scheme base) (scheme eval))")
         .expect("import");
     let program = "(eval '(+ 1 2) (environment '(scheme base)))";
-    interp.eval_program_owned(program).expect("evaluate");
+    interp.eval_program(program).expect("evaluate");
     let _switch = PollInWindow::before_callee_write();
-    let _ = interp.eval_program_owned(program);
+    let _ = interp.eval_program(program);
 }
 
 control!(
@@ -294,7 +292,7 @@ fn a_poll_after_the_window_closes_passes() {
     fn run<B: Backend>(interp: Interpreter<B>) {
         drop(AssertNoGc::new(interp.backend().heap()));
         let value = interp.eval_program("(+ 1 2)").expect("evaluate");
-        assert_eq!(value, patina_core::TaggedValue::fixnum(3));
+        assert_eq!(interp.display_tagged(value), "3");
     }
     run(vm_interpreter());
     run(tree_walker_interpreter());
@@ -313,14 +311,14 @@ fn a_run_beneath_a_held_driver_never_collects() {
             (h.gc_collections(), h.gc_deferred_collections())
         };
         interp
-            .eval_program_owned("(import (scheme base) (patina debug))")
+            .eval_program("(import (scheme base) (patina debug))")
             .expect("import");
         let driver = GcDriver::acquire(&heap).expect("free between evaluations");
         let (collections, deferred) = counts();
-        interp.eval_program_owned("(gc)").expect("evaluate");
+        interp.eval_program("(gc)").expect("evaluate");
         assert_eq!(counts(), (collections, deferred + 1), "posted and counted");
         drop(driver);
-        interp.eval_program_owned("(gc)").expect("evaluate");
+        interp.eval_program("(gc)").expect("evaluate");
         let (after, deferred_after) = counts();
         assert!(after > collections, "collected once the driver went back");
         assert_eq!(deferred_after, deferred + 1, "nothing more deferred");

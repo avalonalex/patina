@@ -24,9 +24,6 @@
 //! no-collection reference, included — so what these test does not depend on
 //! the environment the suite is run in.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 mod common;
 
 use common::{vm_interpreter, vm_interpreter_adaptive};
@@ -71,7 +68,8 @@ fn fixnum(interp: &Interpreter<VmBackend>, program: &str) -> i64 {
     let value = interp
         .eval_program(program)
         .unwrap_or_else(|e| panic!("{program}: {e}"));
-    value
+    interp
+        .raw_value(&value)
         .as_fixnum()
         .unwrap_or_else(|| panic!("{program}: not a fixnum"))
 }

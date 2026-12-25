@@ -42,14 +42,14 @@ fn immortals<B: Backend>(interp: &Interpreter<B>) -> (usize, usize) {
 }
 
 fn repeats_make_no_more<B: Backend>(interp: Interpreter<B>) {
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let start = immortals(&interp);
     assert!(start.0 > 100, "the libraries' primitives: {start:?}");
     let mut grew = Vec::new();
     for (what, form) in REPEATED {
         let run = |times: usize| {
             let program = format!("(do ((i 0 (+ i 1))) ((= i {times})) {form})\n{form}\n(gc)");
-            interp.eval_program_owned(&program).unwrap();
+            interp.eval_program(&program).unwrap();
         };
         // The first use may make its one, and load a library of its own.
         run(1);

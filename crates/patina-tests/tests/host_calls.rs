@@ -27,7 +27,7 @@ const COLLECTING_CALLEE: &str = "(import (scheme base) (patina debug))
 /// The arguments are the host's, made in `with`: nothing but their handles
 /// holds them, and the callee collects before it reads them.
 fn a_call_that_collects<B: Backend>(mut interp: Interpreter<B>) -> String {
-    interp.eval_program_owned(COLLECTING_CALLEE).unwrap();
+    interp.eval_program(COLLECTING_CALLEE).unwrap();
     let callee = interp.lookup("churn-then-sum").unwrap();
     let (numbers, cell) = interp.with(|cx| {
         let numbers = cx.list_from_iter([Value::fixnum(1), Value::fixnum(2), Value::fixnum(3)]);
@@ -53,19 +53,19 @@ const CAPTURING_CALLEE: &str = "(import (scheme base))
 
 /// What the capture and a later `(k 10)` answer, the capture made by `call`.
 fn captured_by_call<B: Backend>(mut interp: Interpreter<B>) -> (String, String) {
-    interp.eval_program_owned(CAPTURING_CALLEE).unwrap();
+    interp.eval_program(CAPTURING_CALLEE).unwrap();
     let capture = interp.lookup("capture").unwrap();
     let one = interp.with(|cx| cx.hold(Value::fixnum(1)));
     let first = interp.call(&capture, &[one]).unwrap();
-    let again = interp.eval_str_owned("(k 10)").unwrap();
+    let again = interp.eval_str("(k 10)").unwrap();
     (interp.display_tagged(&first), interp.display_tagged(&again))
 }
 
 /// The same, the capture made by a form.
 fn captured_by_a_form<B: Backend>(interp: Interpreter<B>) -> (String, String) {
-    interp.eval_program_owned(CAPTURING_CALLEE).unwrap();
-    let first = interp.eval_str_owned("(capture 1)").unwrap();
-    let again = interp.eval_str_owned("(k 10)").unwrap();
+    interp.eval_program(CAPTURING_CALLEE).unwrap();
+    let first = interp.eval_str("(capture 1)").unwrap();
+    let again = interp.eval_str("(k 10)").unwrap();
     (interp.display_tagged(&first), interp.display_tagged(&again))
 }
 
@@ -91,9 +91,7 @@ fn a_continuation_captured_in_a_call_behaves_as_one_captured_in_a_form() {
 /// source text would quote its arguments with.
 fn a_call_with_quote_rebound<B: Backend>(mut interp: Interpreter<B>) -> String {
     interp
-        .eval_program_owned(
-            "(import (scheme base)) (define quote car) (define (pair a b) (list a b))",
-        )
+        .eval_program("(import (scheme base)) (define quote car) (define (pair a b) (list a b))")
         .unwrap();
     let pair = interp.lookup("pair").unwrap();
     let (symbol, list) = interp.with(|cx| {
@@ -120,7 +118,7 @@ fn a_call_consults_no_binding_of_the_program() {
 /// arguments, answers: the error each form would raise.
 fn calls_that_fail<B: Backend>(mut interp: Interpreter<B>) -> (bool, bool, String) {
     interp
-        .eval_program_owned("(import (scheme base)) (define (two a b) (+ a b))")
+        .eval_program("(import (scheme base)) (define (two a b) (+ a b))")
         .unwrap();
     let two = interp.lookup("two").unwrap();
     let five = interp.with(|cx| cx.hold(Value::fixnum(5)));

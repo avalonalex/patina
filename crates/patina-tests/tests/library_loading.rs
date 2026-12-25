@@ -3,9 +3,6 @@
 //! These tests verify that the library loading infrastructure works correctly
 //! for Rust libraries, Scheme libraries (.sld files), and mixed libraries.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 mod common;
 
 use patina_interpreter::TreeWalkInterpreter;
@@ -158,10 +155,10 @@ fn test_library_value_type() {
 
     // library? predicate should work
     let result = interp.eval_str("(library? 42)").unwrap();
-    assert_eq!(result, patina_core::TaggedValue::FALSE);
+    assert_eq!(interp.raw_value(&result), patina_core::TaggedValue::FALSE);
 
     let result = interp.eval_str("(library? \"hello\")").unwrap();
-    assert_eq!(result, patina_core::TaggedValue::FALSE);
+    assert_eq!(interp.raw_value(&result), patina_core::TaggedValue::FALSE);
 
     // Note: We can't easily create Library values from Scheme yet,
     // but the predicate is registered and works

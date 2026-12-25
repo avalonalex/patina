@@ -43,12 +43,10 @@ fn panic_message(f: impl FnOnce()) -> String {
 
 /// #605's first program: a value kept across a program that collects.
 fn kept_across_a_collection<B: Backend>(interp: Interpreter<B>) -> String {
-    interp.eval_program_owned(PRELUDE).unwrap();
-    let held = interp
-        .eval_str_owned("(list 'held (vector 1 2 3))")
-        .unwrap();
+    interp.eval_program(PRELUDE).unwrap();
+    let held = interp.eval_str("(list 'held (vector 1 2 3))").unwrap();
     let before = collections(&interp);
-    interp.eval_program_owned(CHURN).unwrap();
+    interp.eval_program(CHURN).unwrap();
     assert!(collections(&interp) > before, "the program did not collect");
     interp.display_tagged(&held)
 }
@@ -68,14 +66,14 @@ fn a_kept_value_survives_a_later_program_that_collects() {
 /// #605's second program: the last value of a program that carries on past
 /// an error, where the failing form collects.
 fn last_value_after_a_failing_form<B: Backend>(interp: Interpreter<B>) -> [String; 2] {
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let program = "(list 'first 1 2) (begin (churn 200000) (gc) (car 5))";
     let before = collections(&interp);
-    let owned = interp.eval_program_resilient_owned(program);
+    let owned = interp.eval_program_resilient(program);
     assert!(collections(&interp) > before, "the program did not collect");
     let owned = interp.display_tagged(&owned);
-    #[allow(deprecated)]
-    let bare = interp.eval_program_resilient(program);
+    // Read bare, once its handle has dropped: until the next evaluation.
+    let bare = interp.raw_value(&interp.eval_program_resilient(program));
     [owned, interp.display_tagged(bare)]
 }
 
@@ -92,14 +90,14 @@ fn a_program_that_carries_on_keeps_its_last_value() {
 /// A global read through `lookup`, kept after the program rebinds it.
 fn global_kept_after_rebinding<B: Backend>(interp: Interpreter<B>) -> String {
     interp
-        .eval_program_owned(&format!(
+        .eval_program(&format!(
             "{PRELUDE} (define global (list 'global (vector 4 5 6)))"
         ))
         .unwrap();
     assert!(interp.lookup("no-such-global").is_none());
     let held = interp.lookup("global").expect("`global` is bound");
     interp
-        .eval_program_owned(&format!("(set! global #f) {CHURN}"))
+        .eval_program(&format!("(set! global #f) {CHURN}"))
         .unwrap();
     interp.display_tagged(&held)
 }
@@ -117,11 +115,11 @@ fn a_global_read_by_lookup_survives_its_rebinding() {
 /// A clone is a handle of its own: it keeps the value after the original is
 /// dropped.
 fn kept_by_a_clone<B: Backend>(interp: Interpreter<B>) -> String {
-    interp.eval_program_owned(PRELUDE).unwrap();
-    let held = interp.eval_str_owned("(list 'cloned \"text\")").unwrap();
+    interp.eval_program(PRELUDE).unwrap();
+    let held = interp.eval_str("(list 'cloned \"text\")").unwrap();
     let copy = held.clone();
     drop(held);
-    interp.eval_program_owned(CHURN).unwrap();
+    interp.eval_program(CHURN).unwrap();
     interp.display_tagged(&copy)
 }
 
@@ -136,17 +134,16 @@ fn a_clone_keeps_the_value_after_the_original_is_dropped() {
 /// go of the one it held its running value in, whether the program finished,
 /// failed or carried on.
 fn handles_left_behind<B: Backend>(interp: Interpreter<B>) {
-    interp.eval_program_owned("(import (scheme base))").unwrap();
+    interp.eval_program("(import (scheme base))").unwrap();
     assert_eq!(handles(&interp), 0);
-    let held = interp.eval_program_owned("1 2 3").unwrap();
+    let held = interp.eval_program("1 2 3").unwrap();
     assert_eq!(handles(&interp), 1);
-    drop(interp.eval_program_resilient_owned("1 (car 5) 2"));
-    let (result, _) = interp.eval_program_with_source_name_owned("1 (car 5)", "stops.scm");
+    drop(interp.eval_program_resilient("1 (car 5) 2"));
+    let (result, _) = interp.eval_program_with_source_name("1 (car 5)", "stops.scm");
     assert!(result.is_err());
-    assert!(interp.eval_program_owned("1 (").is_err());
-    assert!(interp.eval_str_owned("(car 5)").is_err());
-    #[allow(deprecated)]
-    let bare = interp.eval_program("4 5").unwrap();
+    assert!(interp.eval_program("1 (").is_err());
+    assert!(interp.eval_str("(car 5)").is_err());
+    let bare = interp.raw_value(&interp.eval_program("4 5").unwrap());
     assert_eq!(bare.as_fixnum(), Some(5));
     assert_eq!(handles(&interp), 1);
     assert_eq!(interp.raw_value(&held).as_fixnum(), Some(3));
@@ -197,14 +194,12 @@ const DEFERS_OPENS_AND_COLLECTS: &str = "(import (only (patina internal lists) m
 /// call.
 fn read_as_gc_stats_does<B: Backend>(interp: Interpreter<B>) {
     interp.backend().heap().borrow().set_skip_safe_points(true);
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let before = interp.gc_stats();
-    interp
-        .eval_program_owned(DEFERS_OPENS_AND_COLLECTS)
-        .unwrap();
+    interp.eval_program(DEFERS_OPENS_AND_COLLECTS).unwrap();
     let mut charge = interp.external_bytes();
     charge.increase(1 << 20);
-    let keys = interp.eval_str_owned("(gc-stats)").unwrap();
+    let keys = interp.eval_str("(gc-stats)").unwrap();
     let stats = interp.gc_stats();
     assert_eq!(
         gc_stats_keys(&interp.display_tagged(&keys)),
@@ -231,8 +226,8 @@ fn read_as_gc_stats_does<B: Backend>(interp: Interpreter<B>) {
     assert!(stats.ports > before.ports, "the string port has an entry");
 
     let held = stats.handles;
-    let first = interp.eval_str_owned("1").unwrap();
-    let second = interp.eval_str_owned("2").unwrap();
+    let first = interp.eval_str("1").unwrap();
+    let second = interp.eval_str("2").unwrap();
     assert_eq!(interp.gc_stats().handles, held + 2);
     drop((first, second, keys));
     assert_eq!(interp.gc_stats().handles, held - 1);
@@ -253,7 +248,7 @@ fn gc_stats_reads_as_gc_stats_does() {
 fn a_handle_used_with_another_interpreter_is_refused() {
     let vm = vm_interpreter();
     let tree_walker = tree_walker_interpreter();
-    let held = vm.eval_str_owned("(list 1 2)").unwrap();
+    let held = vm.eval_str("(list 1 2)").unwrap();
     let message = panic_message(|| {
         tree_walker.display_tagged(&held);
     });
@@ -270,7 +265,7 @@ fn a_handle_used_with_another_interpreter_is_refused() {
 /// A handle kept past its interpreter keeps nothing alive, and dropping it,
 /// or a clone of it, does nothing.
 fn kept_past_its_interpreter<B: Backend>(interp: Interpreter<B>) {
-    let held = interp.eval_str_owned("(list 'held 1 2)").unwrap();
+    let held = interp.eval_str("(list 'held 1 2)").unwrap();
     let copy = held.clone();
     let heap = interp.heap_probe();
     assert!(
@@ -296,15 +291,13 @@ fn a_handle_kept_past_its_interpreter_holds_nothing() {
 /// first form.
 fn dropped_and_collected<B: Backend>(interp: Interpreter<B>) -> String {
     interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base) (scheme ephemeron) (patina debug))
              (define e #f)
              (let ((k (list 'key))) (set! e (make-ephemeron k 'datum)) k)",
         )
         .unwrap();
-    let broken = interp
-        .eval_program_owned("(gc) (ephemeron-broken? e)")
-        .unwrap();
+    let broken = interp.eval_program("(gc) (ephemeron-broken? e)").unwrap();
     interp.display_tagged(&broken)
 }
 

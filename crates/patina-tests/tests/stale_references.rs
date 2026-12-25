@@ -1,29 +1,26 @@
 //! A stale value held by an embedding host panics in a check build (#621).
 //!
-//! What `eval_program` returns is a bare `TaggedValue` that no root provider
-//! sees, so a later collecting evaluation frees it (#605). Before #621 the
+//! What `raw_value` reads out of a handle is a bare `TaggedValue` that no root
+//! provider sees, so once the handle is dropped a later collecting evaluation
+//! frees it (#605). Before #621 the
 //! host then read a swept vector as `#()`, a swept string as `""`, and a pair
 //! whose slot had been reused as part of the slot's new tenant, in debug and
 //! release alike; and a stale value it handed back to the interpreter was
-//! absorbed by the next collection without a report. Each test here holds
-//! such a value through today's bare-value API, on both backends, and expects
-//! the panic of the check that sees it.
+//! absorbed by the next collection without a report. Each test here keeps
+//! such a value past its handle, on both backends, and expects the panic of
+//! the check that sees it.
 //!
 //! These are positive controls for the checks, not tests of the behaviour a
-//! host should get. #605 is to root host values with handles while keeping
-//! the bare-value methods (deprecated), so these shapes stay valid after it.
+//! host should get, which is to keep the handle.
 //!
 //! They run in every check build: every debug `cargo test`, and a release
 //! one with this crate's `gc-check` feature, which the release GC lane
 //! enables. A build without the checks reports them ignored.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 mod common;
 
 use common::{tree_walker_interpreter, vm_interpreter};
-use patina_interpreter::Interpreter;
+use patina_interpreter::{Interpreter, TaggedValue};
 use patina_runtime::Backend;
 
 /// A collecting evaluation: `(gc)` collects at its call. In its first form,
@@ -32,9 +29,15 @@ use patina_runtime::Backend;
 /// transform made for it.
 const COLLECT: &str = "(gc) 0";
 
+/// What `make` evaluates to, bare: the handle that rooted it is dropped here,
+/// so nothing does.
+fn bare<B: Backend>(interp: &Interpreter<B>, make: &str) -> TaggedValue {
+    interp.raw_value(&interp.eval_program(make).expect("make the value"))
+}
+
 /// Hold what `make` evaluates to across a collecting evaluation, then read it.
 fn read_after_a_collection<B: Backend>(interp: Interpreter<B>, make: &str) {
-    let held = interp.eval_program(make).expect("make the value");
+    let held = bare(&interp, make);
     interp.eval_program(COLLECT).expect("collect");
     interp.display_tagged(held);
 }
@@ -52,7 +55,7 @@ const HELD_PAIR: &str = "(let ((held (cons 1 2))) (make-list 20000 0) held)";
 /// one of them takes the held pair's — then read it. Before #621 this read
 /// the new tenant, part of `keep`, in every build.
 fn read_after_its_slot_is_reused<B: Backend>(interp: Interpreter<B>) {
-    let held = interp.eval_program(HELD_PAIR).expect("make the pair");
+    let held = bare(&interp, HELD_PAIR);
     interp.eval_program(COLLECT).expect("collect");
     interp
         .eval_program("(define keep (make-list 300000 0)) 0")
@@ -64,11 +67,9 @@ fn read_after_its_slot_is_reused<B: Backend>(interp: Interpreter<B>) {
 /// in the global environment, and collect: marking reaches the free slot.
 /// Before #621 that collection absorbed it without a report.
 fn bind_and_collect<B: Backend>(interp: Interpreter<B>) {
-    let held = interp.eval_program(HELD_PAIR).expect("make the pair");
+    let held = bare(&interp, HELD_PAIR);
     interp.eval_program(COLLECT).expect("collect");
-    interp
-        .global_env()
-        .define(interp.backend().heap(), "stale", held);
+    common::global_env(&interp).define(interp.backend().heap(), "stale", held);
     let _ = interp.eval_program("(gc) 0");
 }
 

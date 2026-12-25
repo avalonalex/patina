@@ -37,7 +37,7 @@ fn report(case: &str, pair: &str, answer: &str) {
 
 /// `program`'s value on `interp`, displayed, or its error.
 fn run<B: Backend>(interp: &Interpreter<B>, program: &str) -> String {
-    match interp.eval_program_owned(program) {
+    match interp.eval_program(program) {
         Ok(value) => interp.display_tagged(&value),
         Err(error) => format!("error: {error}"),
     }
@@ -45,7 +45,7 @@ fn run<B: Backend>(interp: &Interpreter<B>, program: &str) -> String {
 
 /// A case's setup, which must not raise.
 fn must<B: Backend>(interp: &Interpreter<B>, program: &str) {
-    if let Err(error) = interp.eval_program_owned(program) {
+    if let Err(error) = interp.eval_program(program) {
         panic!("setup failed: {error}\n{program}");
     }
 }

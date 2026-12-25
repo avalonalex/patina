@@ -55,7 +55,7 @@ where
         }
     });
     let result = interp
-        .eval_program_owned(program)
+        .eval_program(program)
         .map(|value| interp.display_tagged(value));
     finished.send(()).expect("the poster waits");
     poster.join().expect("the poster");
@@ -196,7 +196,7 @@ fn a_post_between_evaluations_stops_the_next_only() {
         let run = |program: &str| {
             outcome(
                 interp
-                    .eval_program_owned(program)
+                    .eval_program(program)
                     .map(|value| interp.display_tagged(value)),
             )
         };
@@ -227,7 +227,7 @@ fn a_cleared_post_stops_nothing() {
         let run = |program: &str| {
             outcome(
                 interp
-                    .eval_program_owned(program)
+                    .eval_program(program)
                     .map(|value| interp.display_tagged(value)),
             )
         };

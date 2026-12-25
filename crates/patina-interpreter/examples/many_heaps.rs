@@ -38,7 +38,7 @@ fn main() {
             expected,
             "heap {i}: a reservation of {range:x?}, short of the budget's"
         );
-        let (result, sources) = interpreter.eval_program_with_source_name_owned(
+        let (result, sources) = interpreter.eval_program_with_source_name(
             "(import (scheme base)) \
              (define (build n acc) (if (= n 0) acc (build (- n 1) (cons n acc)))) \
              (length (build 10000 '()))",

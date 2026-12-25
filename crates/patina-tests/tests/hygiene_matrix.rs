@@ -161,9 +161,6 @@
 //! The definition-context defect has its own test; the matrix supplies a
 //! `(let () …)` so the axis moves one thing again.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 mod common;
 
 use common::{
@@ -1673,12 +1670,12 @@ fn a_program_identifier_spelled_as_a_relinked_literal_does_not_match() {
     ) -> [String; 2] {
         let show = |source: &str| {
             let value = interp
-                .eval_str_owned(source)
+                .eval_str(source)
                 .unwrap_or_else(|_| panic!("{source} failed"));
             interp.display_tagged(&value)
         };
         interp
-            .eval_program_owned(
+            .eval_program(
                 "(define-library (hm leaked-literal)
   (import (scheme base))
   (export def-matcher feed use-lit spell-lit)
@@ -1704,7 +1701,7 @@ fn a_program_identifier_spelled_as_a_relinked_literal_does_not_match() {
             "the spelling relinking gave `lit`, read from an expansion: {spelling}"
         );
         interp
-            .eval_program_owned(&format!(
+            .eval_program(&format!(
                 "(define-syntax k (syntax-rules ({spelling}) ((_ {spelling}) 'hit) ((_ x) 'miss)))"
             ))
             .expect("the program's macro");
@@ -1749,15 +1746,15 @@ fn an_import_installed_as_a_copy_still_matches_the_librarys_literal() {
         "#,
             )
             .unwrap();
-        let env = interp.global_env();
+        let env = common::global_env(&interp);
         let shared = env.binding_location(interp.backend().heap(), "kw");
         let value = env.get(interp.backend().heap(), "kw").unwrap();
         // The shape a copied import had: same value, its own location.
         env.define(interp.backend().heap(), "kw", value);
         assert_ne!(env.binding_location(interp.backend().heap(), "kw"), shared);
         assert_eq!(
-            interp.eval_program("(eq? (m kw) 'lit)").unwrap(),
-            patina_core::TaggedValue::TRUE,
+            interp.display_tagged(interp.eval_program("(eq? (m kw) 'lit)").unwrap()),
+            "#t",
             "a copied import must still match the library's literal"
         );
     }
@@ -2208,7 +2205,7 @@ fn a_relink_target_with_no_record() -> String {
         .unwrap();
     let eval = interp.lookup("eval").unwrap();
     let heap = interp.backend().heap().clone();
-    let outer = Rc::new(Environment::child_frame(interp.global_env()));
+    let outer = Rc::new(Environment::child_frame(common::global_env(&interp)));
     let inner = Rc::new(Environment::child_frame(Rc::clone(&outer)));
     let symbol = |name: &str| heap.borrow().intern_symbol(name);
     outer.define(&heap, "x", symbol("outer"));
@@ -2222,7 +2219,7 @@ fn a_relink_target_with_no_record() -> String {
         })
     });
     let mut eval_in = |spec: &Owned, datum: &str| {
-        let datum = interp.eval_str_owned(&format!("'{datum}")).unwrap();
+        let datum = interp.eval_str(&format!("'{datum}")).unwrap();
         let answer = interp.call(&eval, &[datum, spec.clone()]).unwrap();
         interp.display_tagged(&answer)
     };
@@ -2591,7 +2588,7 @@ fn run_owned<B: patina_interpreter::Backend>(
     program: &str,
 ) -> String {
     let answer = interp
-        .eval_program_owned(program)
+        .eval_program(program)
         .unwrap_or_else(|e| panic!("{e:?}\n{program}"));
     interp.display_tagged(&answer)
 }
@@ -3133,10 +3130,10 @@ fn read_introduced_records<B: patina_interpreter::Backend>(
     shape: &RecordShape,
 ) -> String {
     let answer = interp
-        .eval_program_owned(&format!("{}\n{}", shape.prelude, shape.program))
+        .eval_program(&format!("{}\n{}", shape.prelude, shape.program))
         .unwrap_or_else(|e| panic!("{}: {e:?}", shape.name));
     let mut out = format!("ANSWER {}\n", interp.display_tagged(&answer));
-    let global = interp.global_env();
+    let global = common::global_env(&interp);
     let heap = interp.backend().heap();
     for spelling in std::iter::once(&shape.spelling).chain(shape.unlisted) {
         for record in global.introduced_records(heap, spelling) {

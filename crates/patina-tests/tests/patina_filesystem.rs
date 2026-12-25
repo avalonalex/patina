@@ -1,11 +1,7 @@
 //! Public directory operations use the interpreter's VFS on both backends.
 //! No supplied libraries or real directory mutations are needed (#205).
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 use patina_core::{NativeFs, OverlayFs};
-use patina_interpreter::format_write_tagged;
 use patina_interpreter::{Backend, Interpreter, TreeWalkInterpreter};
 use patina_vm::VmBackend;
 use std::sync::Arc;
@@ -15,7 +11,7 @@ fn check<B: Backend>(interp: Interpreter<B>, code: &str, expected: &str) {
         .eval_program(code)
         .unwrap_or_else(|e| panic!("{} failed: {e}\n{code}", std::any::type_name::<B>()));
     assert_eq!(
-        format_write_tagged(value, interp.backend().heap()),
+        interp.display_tagged(value),
         expected,
         "{}",
         std::any::type_name::<B>()

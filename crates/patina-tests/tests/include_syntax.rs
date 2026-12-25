@@ -235,16 +235,16 @@ fn a_programs_relative_include_resolves_beside_the_program() {
     let form = "(begin (include \"helper.scm\") helper-value)";
 
     let vm = vm_interpreter();
-    let (value, _) = vm.eval_program_with_source_name_owned(program, &main);
+    let (value, _) = vm.eval_program_with_source_name(program, &main);
     assert_eq!(vm.display_tagged(value.expect("VM program")), "42");
     let vm = vm_interpreter();
-    let (value, _) = vm.eval_str_with_source_name_owned(form, &main);
+    let (value, _) = vm.eval_str_with_source_name(form, &main);
     assert_eq!(vm.display_tagged(value.expect("VM form")), "42");
 
     let tw = tree_walker_interpreter();
-    let (value, _) = tw.eval_program_with_source_name_owned(program, &main);
+    let (value, _) = tw.eval_program_with_source_name(program, &main);
     assert_eq!(tw.display_tagged(value.expect("tree-walker program")), "42");
     let tw = tree_walker_interpreter();
-    let (value, _) = tw.eval_str_with_source_name_owned(form, &main);
+    let (value, _) = tw.eval_str_with_source_name(form, &main);
     assert_eq!(tw.display_tagged(value.expect("tree-walker form")), "42");
 }

@@ -299,7 +299,7 @@ Use `VmInterpreter` for the same backend as the CLI, or select
 use patina_interpreter::VmInterpreter;
 
 let interpreter = VmInterpreter::new_vm();
-let value = interpreter.eval_program_owned(
+let value = interpreter.eval_program(
     "(import (scheme base)) (define answer 42) (list answer)"
 )?;
 assert_eq!(interpreter.display_tagged(&value), "(42)");
@@ -307,7 +307,7 @@ assert_eq!(interpreter.display_tagged(&value), "(42)");
 
 For the tree-walker, use `TreeWalkInterpreter::new_tree_walker()` instead.
 
-`eval_program_owned` answers an `Owned` handle, which keeps the value alive
+`eval_program` answers an `Owned` handle, which keeps the value alive
 until the handle is dropped. Read it with `display_tagged(&value)`, in
 `write`'s notation, or `display_notation(&value)`, in `display`'s
 ([#831](https://github.com/avalonalex/patina/issues/831)), or take its raw
@@ -317,13 +317,18 @@ binds a global as a program's `define` does, so code compiled before it calls
 the new value on either backend. The global environment's own `define` and
 `set` write the binding and nothing else, and the VM's code compiled while the
 name was a primitive's goes on calling the primitive
-([#673](https://github.com/avalonalex/patina/issues/673)). The `eval_*` methods
-that answer a bare `TaggedValue` are deprecated: nothing roots a bare value,
-so a later evaluation that collects can free it
-([#605](https://github.com/avalonalex/patina/issues/605)). The `_owned` suffix
-is temporary: from stage 5e of the collector's redesign (`PRD/GC_PRD.md`) the
-plain names answer handles, and the `_owned` names stay as deprecated aliases
-until stage 5g.
+([#673](https://github.com/avalonalex/patina/issues/673)).
+
+**Migration for a host that kept bare values:** until stage 5e of the
+collector's redesign ([#1057](https://github.com/avalonalex/patina/issues/1057))
+the `eval_*` methods answered a bare `TaggedValue`, which nothing roots, so a
+later evaluation that collects could free it
+([#605](https://github.com/avalonalex/patina/issues/605)), and methods with the
+suffix `_owned` answered handles. The plain names answer the handles now, and
+the `_owned` names are deprecated aliases of them until stage 5g. Keep the
+handle, and read it where the value was read: `value.as_fixnum()` becomes
+`interpreter.raw_value(&value).as_fixnum()`, while `display_tagged(value)`
+takes either. The `_tracked` names, which were the plain ones again, are gone.
 
 `new_environment()` answers an `OwnedEnvironment` holding a host namespace:
 an environment for the host to bind values in, rooted with everything bound
@@ -429,13 +434,14 @@ its answer held with `heap().borrow().hold(value)` before anything else is
 evaluated, and `global_namespace` answers
 `heap().borrow().hold_namespace(Rc::clone(&self.global))`. A `define` or
 `call` override moves to `define_in` or `call_owned` the same way.
-`Interpreter::global_env()` and `raw_environment()` are deprecated
-([#839](https://github.com/avalonalex/patina/issues/839)): `lookup`,
-`define`, the `_in` forms and `backend().global_namespace()` replace them,
-and `Heap::held_environment`, through `backend().heap()`, is the raw
-route. `Interpreter::heap()` is deprecated for the typed methods above
-([#831](https://github.com/avalonalex/patina/issues/831)); what they do not
-cover is the raw layer, which `backend().heap()` reaches.
+`Interpreter`'s `global_env()`, `raw_environment()` and `heap()` went with
+them: `lookup`, `define`, the `_in` forms and `backend().global_namespace()`
+replace the first two
+([#839](https://github.com/avalonalex/patina/issues/839)), and the typed
+methods above the third
+([#831](https://github.com/avalonalex/patina/issues/831)). What those do not
+cover is the raw layer, which `backend().heap()` reaches, an environment by
+`Heap::held_environment`.
 
 A value belongs to the interpreter that made it, and another interpreter
 refuses its handles. Dropping an interpreter frees its heap and flushes the
@@ -499,7 +505,7 @@ The `Pipeline` trait, `PipelineError` and the `patina_pipeline::{error,pipeline}
 paths remain, for a host that implements the trait itself; an
 `InterpreterError<EvalError>` converts to a `PipelineError`, whose string
 payloads lose detail. The interpreters return typed `InterpreterError<B::Error>`; use
-`eval_program_with_source_name_owned` and `format_interpreter_error` for caret context
+`eval_program_with_source_name` and `format_interpreter_error` for caret context
 and macro expansion details. Format returned values with `display_tagged`,
 since `TaggedValue::to_string()` cannot render heap objects fully.
 

@@ -65,8 +65,6 @@
 //! which Gauche's does not; the `eval` escape, for the same reason; and the
 //! port-open test, for the files.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
 #![expect(
     clippy::disallowed_macros,
     reason = "WATCHED: the heap the test's writers report on as they drop (#785)"
@@ -84,7 +82,7 @@ fn assert_library_program(root: &std::path::Path, program: &str, expected: &str)
         let value = interpreter
             .eval_program(program)
             .unwrap_or_else(|e| panic!("{program}: {e}"));
-        patina_interpreter::format_write_tagged(value, interpreter.backend().heap())
+        interpreter.display_tagged(value)
     }
     let vm = common::vm_interpreter();
     vm.backend().add_library_search_path(root.to_path_buf());
@@ -286,13 +284,18 @@ fn library_load_does_not_offer_an_unhandled_error_twice() {
             "{message}"
         );
         assert_eq!(
-            interpreter.eval_program("calls").unwrap().as_fixnum(),
+            interpreter
+                .raw_value(&interpreter.eval_program("calls").unwrap())
+                .as_fixnum(),
             Some(1)
         );
         assert_eq!(
             interpreter
-                .eval_program("(guard (e (else 42)) (car '()))")
-                .unwrap()
+                .raw_value(
+                    &interpreter
+                        .eval_program("(guard (e (else 42)) (car '()))")
+                        .unwrap()
+                )
                 .as_fixnum(),
             Some(42)
         );
@@ -331,8 +334,7 @@ fn library_load_does_not_offer_an_unhandled_error_twice() {
                 .is_err()
         );
         assert_eq!(
-            tw.eval_program("(guard (e (else 42)) (car '()))")
-                .unwrap()
+            tw.raw_value(&tw.eval_program("(guard (e (else 42)) (car '()))").unwrap())
                 .as_fixnum(),
             Some(42)
         );
@@ -1278,7 +1280,7 @@ fn reentering_an_environment_loaded_body_keeps_779_part_2_s_answers() {
         let value = interpreter
             .eval_program(program)
             .unwrap_or_else(|e| panic!("{program}: {e}"));
-        patina_interpreter::format_write_tagged(value, interpreter.backend().heap())
+        interpreter.display_tagged(value)
     }
 
     let root = TempDir::new().expect("temp dir");
@@ -1339,9 +1341,7 @@ fn on_both_with_libraries(root: &std::path::Path, program: &str) -> (String, Str
 
     fn run<B: Backend>(interpreter: &Interpreter<B>, program: &str) -> String {
         match interpreter.eval_program(program) {
-            Ok(value) => {
-                patina_interpreter::format_write_tagged(value, interpreter.backend().heap())
-            }
+            Ok(value) => interpreter.display_tagged(value),
             Err(e) => format!("error: {e}"),
         }
     }
@@ -1697,7 +1697,7 @@ fn test_escaping_out_of_a_library_body_an_eval_import_loads() {
         let value = interpreter
             .eval_program(program)
             .unwrap_or_else(|e| panic!("{program}: {e}"));
-        patina_interpreter::format_write_tagged(value, interpreter.backend().heap())
+        interpreter.display_tagged(value)
     }
 
     let root = TempDir::new().expect("temp dir");
@@ -1846,7 +1846,7 @@ fn test_reentering_around_an_open_that_collected_and_retried() {
         let value = interpreter
             .eval_program(program)
             .unwrap_or_else(|e| panic!("{program}: {e}"));
-        patina_interpreter::format_write_tagged(value, interpreter.backend().heap())
+        interpreter.display_tagged(value)
     }
 
     let vm = patina_interpreter::Interpreter::new(patina_vm::VmBackend::with_fs(ScarceFs::new()));

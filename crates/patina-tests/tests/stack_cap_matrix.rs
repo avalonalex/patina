@@ -304,7 +304,7 @@ fn answer<B: Backend>(interp: &Interpreter<B>, code: &str) -> String
 where
     B::Error: std::fmt::Display,
 {
-    match interp.eval_program_owned(&format!("{PRELUDE}{code}")) {
+    match interp.eval_program(&format!("{PRELUDE}{code}")) {
         Ok(value) => interp.display_tagged(&value),
         Err(e) => {
             let message = e.to_string();
@@ -443,13 +443,13 @@ fn the_interpreter_goes_on_after_the_hard_cap() {
     assert!(lost.contains("ran out of room"), "{lost}");
     for _ in 0..3 {
         let again = interp
-            .eval_program_owned("(guard (e ((stack-exhausted? e) 'again)) (deep 20000))")
+            .eval_program("(guard (e ((stack-exhausted? e) 'again)) (deep 20000))")
             .map(|value| interp.display_tagged(&value))
             .unwrap_or_else(|e| e.to_string());
         assert_eq!(again, "again");
     }
     let fits = interp
-        .eval_program_owned("(deep 5000)")
+        .eval_program("(deep 5000)")
         .map(|value| interp.display_tagged(&value))
         .unwrap_or_else(|e| e.to_string());
     assert_eq!(fits, "5000");
@@ -473,7 +473,7 @@ fn the_hard_cap_runs_no_after_thunk() {
     );
     assert!(lost.contains("ran out of room"), "{lost}");
     let log = interp
-        .eval_program_owned("log")
+        .eval_program("log")
         .map(|value| interp.display_tagged(&value))
         .unwrap_or_else(|e| e.to_string());
     assert_eq!(log, "(before)");
@@ -570,7 +570,7 @@ fn the_hard_cap_inside_a_nested_loop_is_not_caught() {
     assert!(lost.contains("ran out of room"), "{lost}");
     // And the next form starts afresh.
     let again = interp
-        .eval_program_owned("(guard (e ((stack-exhausted? e) 'again)) (deep 20000))")
+        .eval_program("(guard (e ((stack-exhausted? e) 'again)) (deep 20000))")
         .map(|value| interp.display_tagged(&value))
         .unwrap_or_else(|e| e.to_string());
     assert_eq!(again, "again");

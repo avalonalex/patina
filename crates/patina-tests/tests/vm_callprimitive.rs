@@ -5,9 +5,6 @@
 //! host's definitions (#673) run on both backends, since the tree-walker's
 //! answer is the one the VM's must match.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 mod common;
 use common::eval_program_vm as eval;
 use patina_interpreter::{Backend, Interpreter};
@@ -136,21 +133,21 @@ fn control_forms_set_after_use_deoptimize() {
 /// and nothing else, and left that code calling the primitive on the VM.
 fn host_definitions<B: Backend>(interp: Interpreter<B>) -> Vec<String> {
     interp
-        .eval_program_owned(
+        .eval_program(
             "(define (f x) (car x)) \
              (define (k) (call-with-values (lambda () (values 1 2)) list)) \
              (define (h) 'old) \
              (define (g) (h))",
         )
         .unwrap();
-    let replaced = interp.eval_str_owned("(lambda args 'replaced)").unwrap();
-    let new = interp.eval_str_owned("(lambda () 'new)").unwrap();
+    let replaced = interp.eval_str("(lambda args 'replaced)").unwrap();
+    let new = interp.eval_str("(lambda () 'new)").unwrap();
     interp.define("car", &replaced);
     interp.define("call-with-values", &replaced);
     interp.define("h", &new);
     ["(f '(1 2))", "(car '(1 2))", "(k)", "(g)"]
         .into_iter()
-        .map(|form| interp.display_tagged(interp.eval_str_owned(form).unwrap()))
+        .map(|form| interp.display_tagged(interp.eval_str(form).unwrap()))
         .collect()
 }
 
@@ -195,7 +192,7 @@ fn host_environment_definitions<B: Backend>(
         .unwrap();
     match definer {
         Definer::Host => {
-            let replaced = interp.eval_str_owned("(lambda (x) 'replaced)").unwrap();
+            let replaced = interp.eval_str("(lambda (x) 'replaced)").unwrap();
             interp.define_in(&env, "car", &replaced);
         }
         Definer::Compiled => {
@@ -207,7 +204,7 @@ fn host_environment_definitions<B: Backend>(
     vec![
         interp.display_tagged(interp.eval_str_in(&env, "(f '(1 2))").unwrap()),
         interp.display_tagged(interp.eval_str_in(&env, "(car '(1 2))").unwrap()),
-        interp.display_tagged(interp.eval_str_owned("(car '(1 2))").unwrap()),
+        interp.display_tagged(interp.eval_str("(car '(1 2))").unwrap()),
     ]
 }
 
@@ -237,20 +234,19 @@ fn a_host_definition_in_a_host_environment_deoptimizes() {
 /// linked store, through a read-through record, must keep this.
 fn host_namespace_set<B: Backend>(interp: Interpreter<B>) -> Vec<String> {
     let warm = interp
-        .eval_program_owned("(define first car) (define (g x) (first x)) (g '(1 2))")
+        .eval_program("(define first car) (define (g x) (first x)) (g '(1 2))")
         .unwrap();
     let env = interp.new_environment();
     interp
         .eval_program_in(&env, "(set! first (lambda (x) 'replaced))")
         .unwrap();
-    let binds = interp
-        .raw_environment(&env)
+    let binds = common::raw_environment(&interp, &env)
         .local_names(interp.backend().heap())
         .iter()
         .any(|name| name == "first");
     vec![
         interp.display_tagged(warm),
-        interp.display_tagged(interp.eval_str_owned("(g '(1 2))").unwrap()),
+        interp.display_tagged(interp.eval_str("(g '(1 2))").unwrap()),
         interp.display_tagged(interp.eval_str_in(&env, "(first '(1 2))").unwrap()),
         format!("host binds first: {binds}"),
     ]
@@ -299,7 +295,7 @@ fn a_re_pointed_private_binding_is_never_a_fast_path() {
 ";
     let interp = Interpreter::new(patina_vm::VmBackend::new());
     interp
-        .eval_program_owned(REPOINT)
+        .eval_program(REPOINT)
         .expect("the library and the program's own h and k");
     let g = operands(
         &interp
@@ -543,7 +539,7 @@ fn operands(inspected: &patina_vm::backend::Inspected) -> Operands {
 fn a_relinked_operand_is_printed_as_its_template_wrote_it() {
     let interp = Interpreter::new(patina_vm::VmBackend::new());
     interp
-        .eval_program_owned(&format!(
+        .eval_program(&format!(
             "{CARLIB}(define-library (t secretlib)
   (export set-secret! get-secret)
   (import (scheme base))
@@ -643,7 +639,7 @@ fn a_relinked_reference_takes_no_call_path_of_its_own() {
     // Bound early: the program shares the library's `apply` and
     // `call-with-values`.
     let early = Interpreter::new(patina_vm::VmBackend::new());
-    early.eval_program_owned(LIBRARIES).expect("the library");
+    early.eval_program(LIBRARIES).expect("the library");
     let applied = inspect(&early, apply_form);
     assert_eq!((applied.applies, applied.calls), (1, 0), "an early apply");
     assert!(
@@ -654,7 +650,7 @@ fn a_relinked_reference_takes_no_call_path_of_its_own() {
     // Relinked: the program has its own.
     let relinked = Interpreter::new(patina_vm::VmBackend::new());
     relinked
-        .eval_program_owned(&format!(
+        .eval_program(&format!(
             "{LIBRARIES}(define (apply f xs) 'program)
 (define (call-with-values p c) 'program)"
         ))
@@ -750,7 +746,7 @@ fn a_generated_macros_carried_reference_is_a_linked_operand() {
 ";
     let interp = Interpreter::new(patina_vm::VmBackend::new());
     interp
-        .eval_program_owned(library)
+        .eval_program(library)
         .expect("the library, the import and the generated macro");
     let later = operands(
         &interp
@@ -788,7 +784,7 @@ fn a_generated_macros_carried_reference_is_a_linked_operand() {
 fn a_linked_and_an_own_operand_of_one_spelling_stay_apart() {
     let interp = Interpreter::new(patina_vm::VmBackend::new());
     interp
-        .eval_program_owned(CARLIB)
+        .eval_program(CARLIB)
         .expect("the library and the import");
     let inspected = interp
         .backend()
@@ -823,7 +819,7 @@ fn a_linked_and_an_own_operand_of_one_spelling_stay_apart() {
 fn an_early_bound_primitive_keeps_its_fast_path() {
     let interp = Interpreter::new(patina_vm::VmBackend::new());
     interp
-        .eval_program_owned(CARLIB)
+        .eval_program(CARLIB)
         .expect("the library and the import");
     let inspected = interp
         .backend()

@@ -25,7 +25,7 @@
 //! let interp = VmInterpreter::new_vm();
 //! # // rustdoc runs in a temporary directory, outside the installed layout.
 //! # interp.backend().add_library_search_path(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"));
-//! let result = interp.eval_program_owned("(import (scheme base)) (define x 40) (list (+ x 2))").unwrap();
+//! let result = interp.eval_program("(import (scheme base)) (define x 40) (list (+ x 2))").unwrap();
 //! assert_eq!(interp.display_tagged(&result), "(42)");
 //! # }
 //! ```
@@ -46,7 +46,7 @@
 //! [`OwnedEnvironment`], the [`Backend`] trait's methods, and the other items
 //! `docs/README.md`'s "Changing the embedding API" lists as inside: each
 //! changes only by #601's convention, a replacement beside it and the old
-//! form deprecated until stage 5e (#831). It promises a signature, not a
+//! form deprecated until the stage that removes it (#831). It promises a signature, not a
 //! root. Outside it is the raw layer, which promises only the rules its
 //! documentation gives: the `Backend` trait's words, bare `TaggedValue`s and
 //! environments that nothing roots between calls (#605), and what these
@@ -57,9 +57,8 @@
 //!   (`new`, `with_fs`, `TreeWalker::from_evaluator`, `Default`, the search
 //!   paths and `bootstrap_error`), which is inside; and the evaluator's pub
 //!   fields;
-//! - [`Interpreter::global_env`] and [`Interpreter::raw_environment`],
-//!   deprecated (#839): an `Environment`, whose methods are raw;
-//!   `backend().heap()`'s `held_environment` reaches one from a handle;
+//! - an `Environment`, whose methods are raw: `backend().heap()`'s
+//!   `held_environment` reaches one from a handle;
 //! - [`Interpreter::raw_value`]: a bare `TaggedValue`, valid until the next
 //!   evaluation.
 //!
@@ -427,7 +426,7 @@ enum FormsEnd<E> {
 /// # {
 /// use patina_interpreter::{Interpreter, VmBackend};
 /// let interp = Interpreter::new(VmBackend::new());
-/// let result = interp.eval_str_owned("42").unwrap();
+/// let result = interp.eval_str("42").unwrap();
 /// assert_eq!(interp.display_tagged(&result), "42");
 /// # }
 /// ```
@@ -437,15 +436,14 @@ enum FormsEnd<E> {
 /// A [`TaggedValue`] names a slot in the interpreter's heap and roots
 /// nothing. Once the evaluation that answered it has returned, a later one
 /// that collects can free it, and a value kept across that evaluation reads
-/// whatever comes to occupy its slot (#605). The `eval_*_owned` methods
-/// answer a handle, [`Owned`], instead, which roots its value until the
+/// whatever comes to occupy its slot (#605). The `eval_*` methods
+/// answer a handle, [`Owned`], which roots its value until the
 /// handle is dropped; [`Interpreter::lookup`] answers one for a global, and
 /// [`Interpreter::define`] binds a global to one, through the backend's
 /// `define_in`, so that code compiled before the definition calls the new
 /// value (#673). The
 /// interpreter that made a handle reads it ([`Interpreter::display_tagged`],
-/// [`Interpreter::raw_value`]), and any other panics on it. The `eval_*`
-/// methods that answer a bare value are deprecated.
+/// [`Interpreter::raw_value`]), and any other panics on it.
 ///
 /// A host makes values in [`Interpreter::with`], whose context lets one
 /// leave only as a handle, and calls a procedure with
@@ -461,13 +459,12 @@ enum FormsEnd<E> {
 /// evaluate in it, on either backend. Every evaluation and binding entry
 /// reaches the backend through its handle methods (#839): the global namespace by a handle
 /// `global_namespace` answers for the call, and each form's datum held
-/// through its evaluation. `global_env` and `raw_environment`, which
-/// answered the environments raw, are deprecated.
+/// through its evaluation.
 ///
-/// The `_owned` suffix is temporary. At stage 5e of the collector's redesign
-/// (`PRD/GC_PRD.md`, decision 13) the bare methods go and the plain names
-/// answer handles; the `_owned` names stay as deprecated aliases of them
-/// until stage 5g.
+/// Until stage 5e of the collector's redesign (`PRD/GC_PRD.md`, decision 13)
+/// the plain `eval_*` names answered bare values, and names with the suffix
+/// `_owned` answered handles. Those stay as deprecated aliases of the plain
+/// ones until stage 5g (#1057).
 pub struct Interpreter<B: Backend> {
     backend: B,
 }
@@ -486,7 +483,7 @@ impl<B: Backend> Interpreter<B> {
     /// # {
     /// use patina_interpreter::{Interpreter, VmBackend};
     /// let interp = Interpreter::new(VmBackend::new());
-    /// let value = interp.eval_str_owned("42").unwrap();
+    /// let value = interp.eval_str("42").unwrap();
     /// assert_eq!(interp.raw_value(&value).as_fixnum(), Some(42));
     /// # }
     /// ```
@@ -531,10 +528,9 @@ impl<B: Backend> Interpreter<B> {
     /// Uses the backend's evaluation strategy. Text after that expression is
     /// not evaluated, but it must still read: a remainder that ends inside a
     /// datum is an error rather than something to drop silently. Use
-    /// `eval_program_owned` to evaluate every form in a string. Source
+    /// `eval_program` to evaluate every form in a string. Source
     /// positions are recorded under `<eval>`; use the named variant to retain
-    /// its source map. The `_owned` suffix is temporary (see
-    /// [handles](Interpreter#handles)).
+    /// its source map.
     ///
     /// # Example
     ///
@@ -543,22 +539,22 @@ impl<B: Backend> Interpreter<B> {
     /// # {
     /// # use patina_interpreter::VmInterpreter;
     /// # let interp = VmInterpreter::new_vm();
-    /// let value = interp.eval_str_owned("42").unwrap();
+    /// let value = interp.eval_str("42").unwrap();
     /// assert_eq!(interp.raw_value(&value).as_fixnum(), Some(42));
     /// # }
     /// ```
     #[expect(
         clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_str_with_source_name_owned`: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_str_with_source_name`: holds nothing"
     )]
-    pub fn eval_str_owned(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
-        self.eval_str_with_source_name_owned(input, "<eval>").0
+    pub fn eval_str(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
+        self.eval_str_with_source_name(input, "<eval>").0
     }
 
     /// Evaluate a string containing one expression with its source positions,
     /// naming the source `source_name`, and return the source map that placed
-    /// it for formatting an error. See [`Interpreter::eval_str_owned`].
-    pub fn eval_str_with_source_name_owned(
+    /// it for formatting an error. See [`Interpreter::eval_str`].
+    pub fn eval_str_with_source_name(
         &self,
         input: &str,
         source_name: &str,
@@ -572,46 +568,6 @@ impl<B: Backend> Interpreter<B> {
         let (result, source_map) =
             self.eval_str_in_env(input, source_name, &self.backend.global_namespace());
         (result, source_map)
-    }
-
-    /// Evaluate a string containing one Scheme expression, answering its
-    /// value bare. See [`Interpreter::eval_str_owned`].
-    #[deprecated(
-        note = "use `eval_str_owned`: nothing roots a bare value, so a later evaluation that \
-                collects can free it (#605)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[may-collect][rooted] a wrapper over `eval_str_in_env` in the global \
-                  environment: holds the global namespace's temporary handle, which roots it \
-                  through the call, and nothing else"
-    )]
-    pub fn eval_str(&self, input: &str) -> Result<TaggedValue, InterpreterError<B::Error>> {
-        self.eval_str_in_env(input, "<eval>", &self.backend.global_namespace())
-            .0
-            .map(|value| self.raw_value(&value))
-    }
-
-    /// [`Interpreter::eval_str_with_source_name_owned`], answering the value
-    /// bare.
-    #[deprecated(
-        note = "use `eval_str_with_source_name_owned`: nothing roots a bare value, so a later \
-                evaluation that collects can free it (#605)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[may-collect][rooted] a wrapper over `eval_str_in_env` in the global \
-                  environment: holds the global namespace's temporary handle, which roots it \
-                  through the call, and nothing else"
-    )]
-    pub fn eval_str_with_source_name(
-        &self,
-        input: &str,
-        source_name: &str,
-    ) -> WithSourceMap<Result<TaggedValue, InterpreterError<B::Error>>> {
-        let (result, source_map) =
-            self.eval_str_in_env(input, source_name, &self.backend.global_namespace());
-        (result.map(|value| self.raw_value(&value)), source_map)
     }
 
     fn eval_str_in_env(
@@ -655,36 +611,18 @@ impl<B: Backend> Interpreter<B> {
         (result, source_map)
     }
 
-    /// [`Interpreter::eval_str`] under another name.
-    #[deprecated(
-        note = "use `eval_str_owned`: nothing roots a bare value, so a later evaluation that \
-                collects can free it (#605)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[may-collect][rooted] a wrapper over `eval_str_in_env` in the global \
-                  environment: holds the global namespace's temporary handle, which roots it \
-                  through the call, and nothing else"
-    )]
-    pub fn eval_str_tracked(&self, input: &str) -> Result<TaggedValue, InterpreterError<B::Error>> {
-        self.eval_str_in_env(input, "<eval>", &self.backend.global_namespace())
-            .0
-            .map(|value| self.raw_value(&value))
-    }
-
     /// Evaluate multiple expressions from a string, and answer a handle on
     /// the last result.
     ///
     /// This is useful for evaluating entire programs or test files. Each
     /// expression is parsed and evaluated in sequence, with the result of the
-    /// last expression being returned. The `_owned` suffix is temporary (see
-    /// [handles](Interpreter#handles)).
+    /// last expression being returned.
     #[expect(
         clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_program_with_source_name_owned`: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_program_with_source_name`: holds nothing"
     )]
-    pub fn eval_program_owned(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
-        self.eval_program_with_source_name_owned(input, "<eval>").0
+    pub fn eval_program(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
+        self.eval_program_with_source_name(input, "<eval>").0
     }
 
     /// Evaluate a program (multiple expressions) with its source positions,
@@ -692,14 +630,14 @@ impl<B: Backend> Interpreter<B> {
     /// the source map for formatting it.
     #[expect(
         clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_program_with_fold_case_owned`: holds nothing"
+        reason = "[wrapper] a wrapper over `eval_program_with_fold_case`: holds nothing"
     )]
-    pub fn eval_program_with_source_name_owned(
+    pub fn eval_program_with_source_name(
         &self,
         input: &str,
         source_name: &str,
     ) -> WithSourceMap<Result<Owned, InterpreterError<B::Error>>> {
-        self.eval_program_with_fold_case_owned(input, source_name, &mut false)
+        self.eval_program_with_fold_case(input, source_name, &mut false)
     }
 
     /// Evaluate one interactive submission, retaining directives for the next.
@@ -710,7 +648,7 @@ impl<B: Backend> Interpreter<B> {
         reason = "[wrapper] a wrapper over `eval_program_in_env` in the global environment: holds \
                   nothing"
     )]
-    pub fn eval_program_with_fold_case_owned(
+    pub fn eval_program_with_fold_case(
         &self,
         input: &str,
         source_name: &str,
@@ -741,92 +679,17 @@ impl<B: Backend> Interpreter<B> {
         (result, source_map)
     }
 
-    /// Evaluate multiple expressions from a string, answering the last
-    /// result bare. See [`Interpreter::eval_program_owned`].
-    #[deprecated(
-        note = "use `eval_program_owned`: nothing roots a bare value, so a later evaluation that \
-                collects can free it (#605)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_program_owned`: holds nothing"
-    )]
-    pub fn eval_program(&self, input: &str) -> Result<TaggedValue, InterpreterError<B::Error>> {
-        self.eval_program_owned(input)
-            .map(|value| self.raw_value(&value))
-    }
-
-    /// [`Interpreter::eval_program_with_source_name_owned`], answering the
-    /// last result bare.
-    #[deprecated(
-        note = "use `eval_program_with_source_name_owned`: nothing roots a bare value, so a later \
-                evaluation that collects can free it (#605)"
-    )]
-    pub fn eval_program_with_source_name(
-        &self,
-        input: &str,
-        source_name: &str,
-    ) -> WithSourceMap<Result<TaggedValue, InterpreterError<B::Error>>> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "[may-collect][holds-nothing] `eval_program_with_source_name_owned`: holds \
-                      nothing across it"
-        )]
-        let (result, source_map) = self.eval_program_with_source_name_owned(input, source_name);
-        (result.map(|value| self.raw_value(&value)), source_map)
-    }
-
-    /// [`Interpreter::eval_program_with_fold_case_owned`], answering the last
-    /// result bare.
-    #[deprecated(
-        note = "use `eval_program_with_fold_case_owned`: nothing roots a bare value, so a later \
-                evaluation that collects can free it (#605)"
-    )]
-    pub fn eval_program_with_fold_case(
-        &self,
-        input: &str,
-        source_name: &str,
-        fold_case: &mut bool,
-    ) -> WithSourceMap<Result<TaggedValue, InterpreterError<B::Error>>> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "[may-collect][holds-nothing] `eval_program_with_fold_case_owned`: holds \
-                      nothing across it"
-        )]
-        let (result, source_map) =
-            self.eval_program_with_fold_case_owned(input, source_name, fold_case);
-        (result.map(|value| self.raw_value(&value)), source_map)
-    }
-
-    /// [`Interpreter::eval_program`] under another name.
-    #[deprecated(
-        note = "use `eval_program_owned`: nothing roots a bare value, so a later evaluation that \
-                collects can free it (#605)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_program_owned`: holds nothing"
-    )]
-    pub fn eval_program_tracked(
-        &self,
-        input: &str,
-    ) -> Result<TaggedValue, InterpreterError<B::Error>> {
-        self.eval_program_owned(input)
-            .map(|value| self.raw_value(&value))
-    }
-
     /// Evaluate multiple expressions from a string, continuing on errors, and
     /// answer a handle on the last result.
     ///
-    /// Unlike `eval_program_owned`, this method does not stop on the first
+    /// Unlike `eval_program`, this method does not stop on the first
     /// error. Instead, it prints errors to stderr and continues with the next
     /// expression. This is useful for test suites where you want to see all
     /// failures.
     ///
     /// Answers the last successfully evaluated result, or Unspecified if all
-    /// failed. The `_owned` suffix is temporary (see
-    /// [handles](Interpreter#handles)).
-    pub fn eval_program_resilient_owned(&self, input: &str) -> Owned {
+    /// failed.
+    pub fn eval_program_resilient(&self, input: &str) -> Owned {
         let (value, end, _) = self.run_forms(
             input,
             "<eval>",
@@ -844,38 +707,6 @@ impl<B: Backend> Interpreter<B> {
         value
     }
 
-    /// Evaluate multiple expressions from a string, continuing on errors,
-    /// answering the last result bare. See
-    /// [`Interpreter::eval_program_resilient_owned`].
-    #[deprecated(
-        note = "use `eval_program_resilient_owned`: nothing roots a bare value, so a later \
-                evaluation that collects can free it (#605)"
-    )]
-    pub fn eval_program_resilient(&self, input: &str) -> TaggedValue {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "[may-collect][holds-nothing] `eval_program_resilient_owned`: holds nothing \
-                      across it"
-        )]
-        let value = self.eval_program_resilient_owned(input);
-        self.raw_value(&value)
-    }
-
-    /// [`Interpreter::eval_program_resilient`] under another name.
-    #[deprecated(
-        note = "use `eval_program_resilient_owned`: nothing roots a bare value, so a later \
-                evaluation that collects can free it (#605)"
-    )]
-    pub fn eval_program_resilient_tracked(&self, input: &str) -> TaggedValue {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "[may-collect][holds-nothing] `eval_program_resilient_owned`: holds nothing \
-                      across it"
-        )]
-        let value = self.eval_program_resilient_owned(input);
-        self.raw_value(&value)
-    }
-
     /// Evaluate a program with a named source, reporting each error and
     /// carrying on to the next top-level form: the CLI's `-k`. Answers a
     /// handle on the last result.
@@ -890,9 +721,8 @@ impl<B: Backend> Interpreter<B> {
     ///
     /// An error that interrupted an `exit` stops the run instead of carrying
     /// on, and the caller ends the process with
-    /// [`patina_runtime::exit_status::exit_if_interrupted`]. The `_owned`
-    /// suffix is temporary (see [handles](Interpreter#handles)).
-    pub fn eval_program_resilient_with_source_name_owned(
+    /// [`patina_runtime::exit_status::exit_if_interrupted`].
+    pub fn eval_program_resilient_with_source_name(
         &self,
         input: &str,
         source_name: &str,
@@ -936,28 +766,104 @@ impl<B: Backend> Interpreter<B> {
         (value, outcome)
     }
 
-    /// [`Interpreter::eval_program_resilient_with_source_name_owned`],
-    /// answering the last result bare.
-    #[deprecated(
-        note = "use `eval_program_resilient_with_source_name_owned`: nothing roots a bare value, \
-                so a later evaluation that collects can free it (#605)"
+    /// [`Interpreter::eval_str`], under its name until stage 5e (#1057).
+    #[deprecated(note = "use `eval_str`, which answers a handle since stage 5e (#1057)")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[wrapper] a wrapper over `eval_str`: holds nothing"
     )]
-    pub fn eval_program_resilient_with_source_name(
+    pub fn eval_str_owned(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
+        self.eval_str(input)
+    }
+
+    /// [`Interpreter::eval_str_with_source_name`], under its name until stage 5e (#1057).
+    #[deprecated(
+        note = "use `eval_str_with_source_name`, which answers a handle since stage 5e (#1057)"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[wrapper] a wrapper over `eval_str_with_source_name`: holds nothing"
+    )]
+    pub fn eval_str_with_source_name_owned(
         &self,
         input: &str,
         source_name: &str,
-    ) -> (TaggedValue, ProgramOutcome)
+    ) -> WithSourceMap<Result<Owned, InterpreterError<B::Error>>> {
+        self.eval_str_with_source_name(input, source_name)
+    }
+
+    /// [`Interpreter::eval_program`], under its name until stage 5e (#1057).
+    #[deprecated(note = "use `eval_program`, which answers a handle since stage 5e (#1057)")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[wrapper] a wrapper over `eval_program`: holds nothing"
+    )]
+    pub fn eval_program_owned(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
+        self.eval_program(input)
+    }
+
+    /// [`Interpreter::eval_program_with_source_name`], under its name until stage 5e (#1057).
+    #[deprecated(
+        note = "use `eval_program_with_source_name`, which answers a handle since stage 5e (#1057)"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[wrapper] a wrapper over `eval_program_with_source_name`: holds nothing"
+    )]
+    pub fn eval_program_with_source_name_owned(
+        &self,
+        input: &str,
+        source_name: &str,
+    ) -> WithSourceMap<Result<Owned, InterpreterError<B::Error>>> {
+        self.eval_program_with_source_name(input, source_name)
+    }
+
+    /// [`Interpreter::eval_program_with_fold_case`], under its name until stage 5e (#1057).
+    #[deprecated(
+        note = "use `eval_program_with_fold_case`, which answers a handle since stage 5e (#1057)"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[wrapper] a wrapper over `eval_program_with_fold_case`: holds nothing"
+    )]
+    pub fn eval_program_with_fold_case_owned(
+        &self,
+        input: &str,
+        source_name: &str,
+        fold_case: &mut bool,
+    ) -> WithSourceMap<Result<Owned, InterpreterError<B::Error>>> {
+        self.eval_program_with_fold_case(input, source_name, fold_case)
+    }
+
+    /// [`Interpreter::eval_program_resilient`], under its name until stage 5e (#1057).
+    #[deprecated(
+        note = "use `eval_program_resilient`, which answers a handle since stage 5e (#1057)"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[wrapper] a wrapper over `eval_program_resilient`: holds nothing"
+    )]
+    pub fn eval_program_resilient_owned(&self, input: &str) -> Owned {
+        self.eval_program_resilient(input)
+    }
+
+    /// [`Interpreter::eval_program_resilient_with_source_name`], under its name until stage 5e (#1057).
+    #[deprecated(
+        note = "use `eval_program_resilient_with_source_name`, which answers a handle since stage 5e (#1057)"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[wrapper] a wrapper over `eval_program_resilient_with_source_name`: holds nothing"
+    )]
+    pub fn eval_program_resilient_with_source_name_owned(
+        &self,
+        input: &str,
+        source_name: &str,
+    ) -> (Owned, ProgramOutcome)
     where
         B::Error: HasSourceLocation,
     {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "[may-collect][holds-nothing] \
-                      `eval_program_resilient_with_source_name_owned`: holds nothing across it"
-        )]
-        let (value, outcome) =
-            self.eval_program_resilient_with_source_name_owned(input, source_name);
-        (self.raw_value(&value), outcome)
+        self.eval_program_resilient_with_source_name(input, source_name)
     }
 
     /// Read `input` a form at a time and evaluate each with its source
@@ -1042,9 +948,9 @@ impl<B: Backend> Interpreter<B> {
     /// # use patina_interpreter::VmInterpreter;
     /// # let interp = VmInterpreter::new_vm();
     /// # interp.backend().add_library_search_path(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"));
-    /// interp.eval_program_owned("(import (scheme base)) (define kept (list 1 2))").unwrap();
+    /// interp.eval_program("(import (scheme base)) (define kept (list 1 2))").unwrap();
     /// let kept = interp.lookup("kept").unwrap();
-    /// interp.eval_program_owned("(set! kept #f)").unwrap();
+    /// interp.eval_program("(set! kept #f)").unwrap();
     /// assert_eq!(interp.display_tagged(&kept), "(1 2)");
     /// # }
     /// ```
@@ -1066,10 +972,10 @@ impl<B: Backend> Interpreter<B> {
     /// # use patina_interpreter::VmInterpreter;
     /// # let interp = VmInterpreter::new_vm();
     /// # interp.backend().add_library_search_path(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"));
-    /// interp.eval_program_owned("(import (scheme base)) (define (head p) (car p))").unwrap();
-    /// let replacement = interp.eval_str_owned("(lambda (p) 'replaced)").unwrap();
+    /// interp.eval_program("(import (scheme base)) (define (head p) (car p))").unwrap();
+    /// let replacement = interp.eval_str("(lambda (p) 'replaced)").unwrap();
     /// interp.define("car", &replacement);
-    /// let answer = interp.eval_str_owned("(head '(1 2))").unwrap();
+    /// let answer = interp.eval_str("(head '(1 2))").unwrap();
     /// assert_eq!(interp.display_tagged(&answer), "replaced");
     /// # }
     /// ```
@@ -1145,7 +1051,7 @@ impl<B: Backend> Interpreter<B> {
     ///
     /// let mut interp = VmInterpreter::new_vm();
     /// # interp.backend().add_library_search_path(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"));
-    /// interp.eval_program_owned("(import (scheme base)) (define (twice x) (* 2 x))").unwrap();
+    /// interp.eval_program("(import (scheme base)) (define (twice x) (* 2 x))").unwrap();
     /// let twice = interp.lookup("twice").unwrap();
     /// let three = interp.with(|cx| cx.hold(Value::fixnum(3)));
     /// let six = interp.call(&twice, &[three]).unwrap();
@@ -1220,9 +1126,9 @@ impl<B: Backend> Interpreter<B> {
     /// # use patina_interpreter::VmInterpreter;
     /// # let interp = VmInterpreter::new_vm();
     /// # interp.backend().add_library_search_path(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"));
-    /// # interp.eval_program_owned("(import (scheme base))").unwrap();
+    /// # interp.eval_program("(import (scheme base))").unwrap();
     /// let env = interp.new_environment();
-    /// let value = interp.eval_str_owned("'(host 42)").unwrap();
+    /// let value = interp.eval_str("'(host 42)").unwrap();
     /// interp.define_in(&env, "held", &value);
     /// let held = interp.lookup_in(&env, "held").unwrap();
     /// assert_eq!(interp.display_tagged(&held), "(host 42)");
@@ -1259,49 +1165,8 @@ impl<B: Backend> Interpreter<B> {
         Some(self.hold(value))
     }
 
-    /// The environment `env` holds, raw (a host namespace when it came from
-    /// [`new_environment`](Self::new_environment)). The handle roots it, not
-    /// this `Rc`: keep the handle while the environment is in use, and read
-    /// a value from it, or write one, as raw. A frame built over it is refused by the
-    /// VM, as one over the global environment is (#835). Panics on a handle
-    /// another interpreter made.
-    ///
-    /// Deprecated (#839): the handle forms read, bind and evaluate in a host
-    /// environment, and `backend().eval_in` evaluates a datum there; what
-    /// none of them covers is the raw layer, which `Heap::held_environment`
-    /// reaches through `backend().heap()`.
-    ///
-    /// ```
-    /// #![deny(deprecated)]
-    /// use patina_interpreter::{Backend, Interpreter, Owned};
-    /// fn read<B: Backend>(interp: &Interpreter<B>) -> Option<Owned> {
-    ///     let env = interp.new_environment();
-    ///     interp.lookup_in(&env, "car")
-    /// }
-    /// ```
-    ///
-    /// Its own call:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use patina_interpreter::{Backend, Interpreter, Owned};
-    /// fn read<B: Backend>(interp: &Interpreter<B>) -> Option<Owned> {
-    ///     let env = interp.new_environment();
-    ///     let _ = interp.raw_environment(&env);
-    ///     None
-    /// }
-    /// ```
-    #[deprecated(
-        note = "use `lookup_in`, `define_in`, `eval_str_in` or `eval_program_in`, or \
-                `backend().eval_in`; `Heap::held_environment`, through `backend().heap()`, is the \
-                raw layer (#839)"
-    )]
-    pub fn raw_environment(&self, env: &OwnedEnvironment) -> Rc<Environment> {
-        self.backend.heap().borrow().held_environment(env)
-    }
-
     /// Evaluate a string containing one expression in the host environment
-    /// `env`, and answer a handle on its value: [`Interpreter::eval_str_owned`]
+    /// `env`, and answer a handle on its value: [`Interpreter::eval_str`]
     /// in `env` rather than the global environment (#620). What it defines
     /// stays in `env`, and what it imports is bound there. Panics on a handle
     /// another interpreter made.
@@ -1321,7 +1186,7 @@ impl<B: Backend> Interpreter<B> {
 
     /// Evaluate every form of a program in the host environment `env`, and
     /// answer a handle on the last result:
-    /// [`Interpreter::eval_program_owned`] in `env` rather than the global
+    /// [`Interpreter::eval_program`] in `env` rather than the global
     /// environment (#620). What the program defines stays in `env`, and what
     /// it imports is bound there. Panics on a handle another interpreter
     /// made.
@@ -1332,7 +1197,7 @@ impl<B: Backend> Interpreter<B> {
     /// # use patina_interpreter::VmInterpreter;
     /// # let interp = VmInterpreter::new_vm();
     /// # interp.backend().add_library_search_path(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"));
-    /// # interp.eval_program_owned("(import (scheme base))").unwrap();
+    /// # interp.eval_program("(import (scheme base))").unwrap();
     /// let env = interp.new_environment();
     /// let answer = interp.eval_program_in(&env, "(define y 40) (+ y 2)").unwrap();
     /// assert_eq!(interp.display_tagged(&answer), "42");
@@ -1352,100 +1217,6 @@ impl<B: Backend> Interpreter<B> {
         )]
         let (result, _) = self.eval_program_in_env(input, "<eval>", &mut false, env);
         result
-    }
-
-    /// The interpreter's global environment, shared with its backend.
-    ///
-    /// The raw layer (#605): what it holds and answers are bare
-    /// `TaggedValue`s. A value read from it is rooted only while the name
-    /// stays bound to it, so once the program rebinds the name a later
-    /// evaluation that collects can free it; [`Interpreter::lookup`] answers
-    /// a handle instead. A frame a host builds over it is not rooted between
-    /// calls (#620), and the VM refuses to evaluate in one, answering an
-    /// error naming its kind, where the tree-walker evaluates one by name;
-    /// [`Interpreter::new_environment`] answers a host namespace over it
-    /// that is rooted, which both evaluate in (#835).
-    ///
-    /// Its `define` and `set` are raw too: they write the binding and
-    /// nothing else. The VM compiles a call to a primitive's binding into a
-    /// fast path, which such a write does not turn off, so code compiled
-    /// before a host writes over a primitive's name goes on calling the
-    /// primitive (#673). [`Interpreter::define`] binds through the backend,
-    /// which turns it off.
-    ///
-    /// Deprecated (#839): [`Interpreter::lookup`] and [`Interpreter::define`]
-    /// read and bind globals, and `backend().global_namespace()` answers a
-    /// handle on the global namespace; `Heap::held_environment` on it,
-    /// through `backend().heap()`, is the raw layer.
-    ///
-    /// ```
-    /// #![deny(deprecated)]
-    /// use patina_interpreter::{Backend, Interpreter, Owned};
-    /// fn read<B: Backend>(interp: &Interpreter<B>) -> Option<Owned> {
-    ///     interp.lookup("car")
-    /// }
-    /// ```
-    ///
-    /// Its own call:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use patina_interpreter::{Backend, Interpreter, Owned};
-    /// fn read<B: Backend>(interp: &Interpreter<B>) -> Option<Owned> {
-    ///     let _ = interp.global_env();
-    ///     None
-    /// }
-    /// ```
-    #[deprecated(
-        note = "use `lookup` and `define` for globals, or `backend().global_namespace()` for a \
-                handle; `Heap::held_environment` on it, through `backend().heap()`, is the raw \
-                layer (#839)"
-    )]
-    pub fn global_env(&self) -> Rc<Environment> {
-        let global = self.backend.global_namespace();
-        self.backend.heap().borrow().held_environment(&global)
-    }
-
-    /// The heap the interpreter's values live on, raw: an environment keeps
-    /// no handle to its heap (#704), so a host that reads one raw, through
-    /// `backend().global_namespace()` and `Heap::held_environment`, reads
-    /// it here. Keep values across an
-    /// evaluation in handles ([`Owned`]), not in words read off it.
-    ///
-    /// Deprecated (#831). Its uses have typed replacements:
-    /// - [`Interpreter::gc_stats`] for the heap's counts;
-    /// - [`Interpreter::take_interrupt`] to clear a pending signal;
-    /// - [`Interpreter::interrupt_handle`], [`Interpreter::external_bytes`] and
-    ///   [`Interpreter::display_notation`];
-    /// - [`Interpreter::with`] for a context.
-    ///
-    /// What none of them covers is the raw layer, outside the embedding API's
-    /// promise: `backend().heap()` reaches it.
-    ///
-    /// ```
-    /// #![deny(deprecated)]
-    /// use patina_interpreter::{Backend, Interpreter};
-    /// fn collections<B: Backend>(interp: &Interpreter<B>) -> u64 {
-    ///     interp.gc_stats().collections
-    /// }
-    /// ```
-    ///
-    /// Its own call:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use patina_interpreter::{Backend, Interpreter};
-    /// fn collections<B: Backend>(interp: &Interpreter<B>) -> u64 {
-    ///     interp.heap().borrow().gc_collections()
-    /// }
-    /// ```
-    #[deprecated(
-        note = "use `gc_stats()` for the heap's counts, `take_interrupt()` to clear a pending \
-                signal, and `interrupt_handle()`, `external_bytes()`, `display_notation()` or \
-                `with()`; `backend().heap()` is the raw layer, outside the promise (#831)"
-    )]
-    pub fn heap(&self) -> &patina_core::SharedHeap {
-        self.backend.heap()
     }
 
     /// The heap's counts, read at once: what `(patina debug)`'s `(gc-stats)`
@@ -1477,7 +1248,7 @@ impl<B: Backend> Interpreter<B> {
 
     /// A weak observer of the interpreter's heap, which answers whether the
     /// heap is gone once the interpreter is dropped: for the teardown tests,
-    /// which `heap()`'s deprecation took their `Rc::downgrade` from (#831).
+    /// which take no `Rc::downgrade` of a heap (#831).
     #[doc(hidden)]
     pub fn heap_probe(&self) -> HeapProbe {
         HeapProbe(self.backend.heap().downgrade())
@@ -1542,7 +1313,7 @@ impl<B: Backend> Interpreter<B> {
     /// # {
     /// use patina_interpreter::VmInterpreter;
     /// let interp = VmInterpreter::new_vm();
-    /// let value = interp.eval_str_owned("\"held\"").unwrap();
+    /// let value = interp.eval_str("\"held\"").unwrap();
     /// assert_eq!(interp.display_notation(&value), "held");
     /// assert_eq!(interp.display_tagged(&value), "\"held\"");
     /// # }
@@ -1635,7 +1406,7 @@ impl<B: Backend> Interpreter<B> {
     /// let interp = Interpreter::new(Literals(Rc::new(Environment::with_heap(&heap)), heap));
     /// interp.define("answer", TaggedValue::fixnum(42));
     /// assert_eq!(interp.display_tagged(interp.lookup("answer").unwrap()), "42");
-    /// assert_eq!(interp.display_tagged(interp.eval_str_owned("(1 2)").unwrap()), "(1 2)");
+    /// assert_eq!(interp.display_tagged(interp.eval_str("(1 2)").unwrap()), "(1 2)");
     /// ```
     pub fn backend(&self) -> &B {
         &self.backend
@@ -1652,7 +1423,7 @@ impl<B: Backend> Interpreter<B> {
 /// ```
 /// use patina_interpreter::TreeWalkInterpreter;
 /// let interp = TreeWalkInterpreter::new_tree_walker();
-/// let value = interp.eval_str_owned("42").unwrap();
+/// let value = interp.eval_str("42").unwrap();
 /// assert_eq!(interp.display_tagged(&value), "42");
 /// ```
 #[cfg(feature = "tree-walker")]
@@ -1694,7 +1465,7 @@ impl<B: Backend + HostPrimitives> Interpreter<B> {
     /// # interp.backend().add_library_search_path(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"));
     /// let spec = PrimSpec { f: add, arity: Arity::Exact(2), class: PrimClass::Leaf };
     /// interp.register_primitive(&["host", "math"], "host-add", spec).unwrap();
-    /// let sum = interp.eval_program_owned("(import (host math)) (host-add 1 2)").unwrap();
+    /// let sum = interp.eval_program("(import (host math)) (host-add 1 2)").unwrap();
     /// assert_eq!(interp.display_tagged(&sum), "3");
     /// # }
     /// ```
@@ -1930,9 +1701,6 @@ impl<E: std::error::Error + patina_runtime::HasDiagnostic> patina_runtime::HasDi
               embedder does, and none reads a value from one evaluation after another that may \
               collect (#605's shape)"
 )]
-// The deprecated bare-value forms, which these tests still cover until stage
-// 5e removes them (#605).
-#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -1940,21 +1708,21 @@ mod tests {
     fn test_interpreter_with_tree_walker() {
         let interp = Interpreter::new(TreeWalker::new());
         let result = interp.eval_str("42").unwrap();
-        assert_eq!(result.as_fixnum(), Some(42));
+        assert_eq!(interp.raw_value(&result).as_fixnum(), Some(42));
     }
 
     #[test]
     fn test_tree_walk_interpreter_alias() {
         let interp = TreeWalkInterpreter::new_tree_walker();
         let result = interp.eval_str("42").unwrap();
-        assert_eq!(result.as_fixnum(), Some(42));
+        assert_eq!(interp.raw_value(&result).as_fixnum(), Some(42));
     }
 
     #[test]
     fn test_interpreter_default() {
         let interp = TreeWalkInterpreter::default();
         let result = interp.eval_str("(+ 1 2)").unwrap();
-        assert_eq!(result.as_fixnum(), Some(3));
+        assert_eq!(interp.raw_value(&result).as_fixnum(), Some(3));
     }
 
     #[test]
@@ -1963,7 +1731,7 @@ mod tests {
         let result = interp
             .eval_program("(define x 10) (define y 20) (+ x y)")
             .unwrap();
-        assert_eq!(result.as_fixnum(), Some(30));
+        assert_eq!(interp.raw_value(&result).as_fixnum(), Some(30));
     }
 
     #[test]
@@ -1977,10 +1745,10 @@ mod tests {
     fn test_eval_str_if() {
         let interp = TreeWalkInterpreter::new_tree_walker();
         let result = interp.eval_str("(if #t 1 2)").unwrap();
-        assert_eq!(result.as_fixnum(), Some(1));
+        assert_eq!(interp.raw_value(&result).as_fixnum(), Some(1));
 
         let result = interp.eval_str("(if #f 1 2)").unwrap();
-        assert_eq!(result.as_fixnum(), Some(2));
+        assert_eq!(interp.raw_value(&result).as_fixnum(), Some(2));
     }
 
     #[test]
@@ -1989,44 +1757,53 @@ mod tests {
         let result = interp
             .eval_program("(define f (lambda (x) (+ x 1))) (f 41)")
             .unwrap();
-        assert_eq!(result.as_fixnum(), Some(42));
+        assert_eq!(interp.raw_value(&result).as_fixnum(), Some(42));
     }
 
     #[test]
     fn test_eval_begin() {
         let interp = TreeWalkInterpreter::new_tree_walker();
         let result = interp.eval_str("(begin 1 2 3)").unwrap();
-        assert_eq!(result.as_fixnum(), Some(3));
+        assert_eq!(interp.raw_value(&result).as_fixnum(), Some(3));
     }
 
     #[test]
     fn test_eval_set() {
         let interp = TreeWalkInterpreter::new_tree_walker();
         let result = interp.eval_program("(define x 10) (set! x 42) x").unwrap();
-        assert_eq!(result.as_fixnum(), Some(42));
+        assert_eq!(interp.raw_value(&result).as_fixnum(), Some(42));
     }
 
+    /// The names the handle forms had until stage 5e answer what the plain
+    /// names do (#1057).
     #[test]
-    fn test_eval_str_tracked() {
+    #[allow(deprecated)]
+    fn the_owned_names_are_the_plain_ones() {
         let interp = TreeWalkInterpreter::new_tree_walker();
-        let result = interp.eval_str_tracked("(+ 1 2 3)").unwrap();
-        assert_eq!(result.as_fixnum(), Some(6));
-    }
-
-    #[test]
-    fn test_eval_program_tracked() {
-        let interp = TreeWalkInterpreter::new_tree_walker();
-        let result = interp
-            .eval_program_tracked("(define x 10) (define y 20) (+ x y)")
-            .unwrap();
-        assert_eq!(result.as_fixnum(), Some(30));
-    }
-
-    #[test]
-    fn test_eval_program_resilient_tracked() {
-        let interp = TreeWalkInterpreter::new_tree_walker();
-        let result = interp.eval_program_resilient_tracked("(+ 1 2)");
-        assert_eq!(result.as_fixnum(), Some(3));
+        let program = "(define x 10) (+ x 1)";
+        let mut answers = vec![
+            interp.eval_str_owned("(+ 1 2)").unwrap(),
+            interp
+                .eval_str_with_source_name_owned("(+ 1 3)", "a.scm")
+                .0
+                .unwrap(),
+            interp.eval_program_owned(program).unwrap(),
+            interp
+                .eval_program_with_source_name_owned("1 (+ 6 6)", "b.scm")
+                .0
+                .unwrap(),
+            interp
+                .eval_program_with_fold_case_owned("(define y 13) Y", "c.scm", &mut true)
+                .0
+                .unwrap(),
+            interp.eval_program_resilient_owned("14 (car 5)"),
+        ];
+        let (value, outcome) =
+            interp.eval_program_resilient_with_source_name_owned("(car 5) 15", "d.scm");
+        assert_eq!((outcome.eval_errors, outcome.read_to_end), (1, true));
+        answers.push(value);
+        let answers: Vec<String> = answers.iter().map(|v| interp.display_tagged(v)).collect();
+        assert_eq!(answers, ["3", "4", "11", "12", "13", "14", "15"]);
     }
 
     #[test]
@@ -2064,9 +1841,7 @@ mod tests {
         // The identifier span is preserved through the CPS trivial-value path.
         let interp = TreeWalkInterpreter::new_tree_walker();
         // The unbound identifier starts at column 7.
-        let err = interp
-            .eval_str_tracked("(list undefined-variable)")
-            .unwrap_err();
+        let err = interp.eval_str("(list undefined-variable)").unwrap_err();
         if let InterpreterError::Backend(eval_err) = &err {
             // The error should carry a source location from the identifier
             assert!(

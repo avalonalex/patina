@@ -9,9 +9,6 @@
 //! `assert_program_eval_to`, or the timing guard below silently measures the
 //! VM too. See `docs/GC_DESIGN.md` §5.1.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 #[macro_use]
 mod common;
 use common::*;
@@ -53,7 +50,7 @@ fn the_polls_finish_a_collection_s_sweep_before_the_next() {
     // would take the slow path.
     let interp = tree_walker_interpreter_gc_off();
     let answer = interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base) (patina debug))
              (define (spin n) (if (= n 0) 'done (spin (- n 1))))
              (define peak (make-list 400000 0))
@@ -103,7 +100,10 @@ fn collection_inside_higher_order_primitive_on_the_detached_context() {
         .list_from_iter((1..=4).map(TaggedValue::fixnum).collect::<Vec<_>>());
     let found = interp
         .evaluator()
-        .apply_proc(member, vec![TaggedValue::fixnum(3), list, compare])
+        .apply_proc(
+            interp.raw_value(&member),
+            vec![TaggedValue::fixnum(3), list, interp.raw_value(&compare)],
+        )
         .expect("member");
     assert_eq!(interp.display_tagged(found), "(3 4)");
 }

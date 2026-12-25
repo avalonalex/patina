@@ -1273,8 +1273,6 @@ cargo test --package patina-tests --test scheme_suite
 ### 3. Compile-time refusals (`compile_fail` doctests)
 
 **Location:** doc comments beside the API each refusal is about.
-`Interpreter::heap`, `global_env` and `raw_environment` each carry the pin of
-their own deprecation, beside a twin that calls a replacement.
 `Interpreter::backend` carries twins alone: the `Backend` trait's methods
 called through a generic bound and through `dyn Backend`, and a host's
 backend that implements the three required ones (#839, #1057).
@@ -1285,17 +1283,18 @@ backend that implements the three required ones (#839, #1057).
 visitor contract's unsafe impl and lent heap, the provider contract's
 unsafe impl, and the collector contract's unsafe impl, exclusive `collect`
 and unsafe registration (5a.3), the
-carrier's pin (#1096), the carrier's balance protocol (D8 (b), 5a.3)
-and the deprecations #831 and #839 made by #601's convention.
+carrier's pin (#1096), and the carrier's balance protocol (D8 (b), 5a.3).
 - **Each case** is a `compile_fail` doctest with its error code pinned,
   beside a positive twin: the same code with the violation removed, which
   compiles.
 - **An error with no code,** such as a lifetime error, is a plain
   `compile_fail`. Its twin is what shows that it fails for its reason.
-- **A deprecation** is refused under `#![deny(deprecated)]`, on the
-  doctest's first line, so that rustdoc moves it to the crate root: a call
-  of the deprecated item is then a lint error, with no code. Its twin
-  carries the same attribute.
+- **A deprecation** pinned so is refused under `#![deny(deprecated)]`, on
+  the doctest's first line, so that rustdoc moves it to the crate root: a
+  call of the deprecated item is then a lint error, with no code. Its twin
+  carries the same attribute. None is today: stage 5e took the items that
+  had such pins, and the `_owned` aliases it made are pinned by a call under
+  `#[expect(deprecated)]` in `reentry_lint_control.rs` (#1057).
 - **Doctests rather than trybuild,** which would be a new dependency
   (decision 1 on #697, 2026-10-13).
 
@@ -1337,11 +1336,8 @@ and the deprecations #831 and #839 made by #601's convention.
 | interpreter | `Interpreter::with` | a value leaving `with` (#710) | a lifetime error, no code |
 | interpreter | `Interpreter::call` | a call made inside `with`, so a value from `with` passed to `call` there (#710) | E0499 |
 | interpreter | `PrimSpec` | a host primitive keeping its argument in a `static` (#710) | E0277 |
-| interpreter | `Interpreter::heap` | a call of `Interpreter::heap` under `#![deny(deprecated)]` (#831) | a lint error, no code |
 | interpreter | `Interpreter::backend` | none: the trait's methods through a generic bound and through `&dyn Backend` compile, so one that is not dyn-compatible fails here (#839), and so does a host's backend that implements `heap`, `eval_in` and `global_namespace` alone (#1057) | — |
 | interpreter | `AsValue` | none: `&dyn AsValue` compiles, so a method added without `where Self: Sized` that is not dyn-compatible fails here (#839) | — |
-| interpreter | `Interpreter::global_env` | a call of `Interpreter::global_env` under `#![deny(deprecated)]` (#839) | a lint error, no code |
-| interpreter | `Interpreter::raw_environment` | a call of `Interpreter::raw_environment` under `#![deny(deprecated)]` (#839) | a lint error, no code |
 
 `patina-compat` has none of its own. It reads in words inside its own context
 (`sexp::parse_all`), and none of its API takes or answers a value.

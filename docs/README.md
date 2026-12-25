@@ -127,16 +127,14 @@ on its questions on 2026-11-05:
   without a deprecated twin.
 - A type a promised signature names that the tables leave out, as one an
   inside `Cx` method or `CoreExprKind` names, is inside.
-- Inside promises a signature, not a root. `Interpreter`'s `global_env()`,
-  `raw_environment()` and `raw_value()` answer bare words and environments,
-  which nothing roots between calls (#605). The first two are deprecated
-  since S1 (#839).
+- Inside promises a signature, not a root. `Interpreter`'s `raw_value()`
+  answers a bare word, which nothing roots between calls (#605).
 
 What `patina-interpreter` exports, at its root unless a module is named:
 
 | Item | Side | Note |
 |------|------|------|
-| `Interpreter<B>`; `VmInterpreter` (vm), `TreeWalkInterpreter` (tree-walker) | inside | the bare-value `eval_*` methods are deprecated (#605), and `heap()` (#831) for `gc_stats()`, `take_interrupt()`, `display_notation()` and the routes its note names; `global_env()` and `raw_environment()` are deprecated (#839) for `lookup`, `define`, the `_in` forms and `backend().global_namespace()`; the `#[doc(hidden)]` `heap_probe()` is raw |
+| `Interpreter<B>`; `VmInterpreter` (vm), `TreeWalkInterpreter` (tree-walker) | inside | the `eval_*` methods answer handles; their `_owned` names, which answered them until 5e, are deprecated aliases until 5g (#1057); the `#[doc(hidden)]` `heap_probe()` is raw |
 | `GcCounts` | inside | `gc_stats()`'s; `#[non_exhaustive]`, so a later field is additive |
 | `HeapProbe` | raw, `#[doc(hidden)]` | `heap_probe()`'s, for the teardown tests |
 | `InterpreterError<E>`, `ProgramOutcome`, `WithSourceMap<T>`, `PrimSpec` | inside | |
@@ -175,7 +173,7 @@ types promised signatures name, and the raw types a host reaches from them:
 | `patina_core::CoreExprKind` | inside | `CoreExpr`'s `kind` |
 | `patina_frontend::error::FrontendError`, `patina_macros::MacroError` | inside | through `PipelineError` (legacy-pipeline) |
 | `patina_core::Library` | type inside, members raw | `ApplyContext::load_scheme_library` answers one; its exports are cells (#834) |
-| `patina_core::Heap` | raw, but for four methods | `SharedHeap` stands for it, and `backend().heap()` reaches it; `held`, `hold`, `held_environment` and `hold_namespace` are inside since 5e (#1057), since an implementor of `Backend` reads its arguments and makes its answers with them; `hold_namespace` holds a namespace, and panics on a frame (`hold_environment` and `hold_global`, which held one, went at 5e, #1057); `new_host_namespace` makes the host namespace `new_environment()` answers, held (#835); `held_environment` is the raw route the notes of `Interpreter`'s `global_env()` and `raw_environment()` name; `scope_is_carried` is the live-scope report 5c reads, Rust only, with no Scheme surface (#789) |
+| `patina_core::Heap` | raw, but for four methods | `SharedHeap` stands for it, and `backend().heap()` reaches it; `held`, `hold`, `held_environment` and `hold_namespace` are inside since 5e (#1057), since an implementor of `Backend` reads its arguments and makes its answers with them; `hold_namespace` holds a namespace, and panics on a frame (`hold_environment` and `hold_global`, which held one, went at 5e, #1057); `new_host_namespace` makes the host namespace `new_environment()` answers, held (#835); `held_environment` is the raw route to an environment a handle holds; `scope_is_carried` is the live-scope report 5c reads, Rust only, with no Scheme surface (#789) |
 | `patina_core::NamespaceView` | raw | no promised signature names it; implemented over binding records (#834) |
 | `patina_core::{Link, LiteralPool}` | type inside, link members raw | `CoreExprKind`'s `link` fields name `Link`, and `Cx::literal_pool` answers a `LiteralPool`, so the two names are inside, as they were before either was listed; the members that make or read a link (`LiteralPool::add_link`, `LiteralPool::link`, `Link::kind`) are raw (#837) |
 | `patina_core::{Linkable, LinkKind, BindingLink, RelinkTarget, CarriedRelink, Carried}` | raw | the desugarer's and the backends' link plumbing (#837): a `Cx` method that names one (`early_link`, `relink_link`, `linkable`, `linked_value`, `linked_location`, `alloc_macro_with_relinks`, `macro_relinks`) is raw by the method rule, and says so |
@@ -194,10 +192,13 @@ A change to an inside item takes four steps:
 1. **Add the replacement beside the old API.**
 2. **Mark the old one deprecated:** `#[deprecated(note = "use …")]`, naming
    its replacement. Existing callers then compile, with a warning that says
-   what to do. Each is pinned by a `compile_fail` doctest under
+   what to do. Each is pinned: by a `compile_fail` doctest under
    `#![deny(deprecated)]`, beside a twin that compiles with the replacement,
-   as #831's `Interpreter::heap` is and S1's `global_env` and
-   `raw_environment` (#839), each on itself.
+   as #831's `Interpreter::heap` and S1's `global_env` and
+   `raw_environment` (#839) were until they went, or by a call under
+   `#[expect(deprecated)]`, which clippy refuses once the name is not
+   deprecated, as the `_owned` aliases are in `reentry_lint_control.rs`
+   (#1057).
    A required trait method deprecated for callers stays required of its
    implementors until it is removed. rustc does not warn an implementation
    of a deprecated method, but it warns a call of one, an implementation's
@@ -221,7 +222,10 @@ and `clear_locations`, `prune_freed_locations`, `inherit_source`,
 `Environment::with_parent`, `track_environment`, `SimpleInterpreter` and
 `StandardPipeline`. Its second took `Backend`'s bare-word methods, `eval`,
 `eval_global`, `eval_with_source_map`, `define`, `call` and `global_env`, with
-`hold_environment` and `hold_global`. An item's pin goes with it. A new driver entry also goes on
+`hold_environment` and `hold_global`. Its third took `Interpreter`'s: the
+`eval_*` methods that answered bare values, whose names the handle forms took
+back, their `_tracked` twins, `heap()`, `global_env()` and
+`raw_environment()`. An item's pin goes with it. A new driver entry also goes on
 #622's clippy list, with its control in `reentry_lint_control.rs` (AGENTS.md).
 
 ## Current Status

@@ -55,9 +55,6 @@
 //! operand control's `car` raises a type error, and the argument controls
 //! quietly answer with an unspecified value in the list.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 mod common;
 
 use common::vm_interpreter;
@@ -235,9 +232,13 @@ fn a_plain_release_build_keeps_every_register_of_a_frame_at_an_unmapped_pc() {
 fn the_programs_answer_without_the_switch() {
     let interp = interpreter();
     let car = interp.eval_program(OPERAND).expect("operand program");
-    assert_eq!(car, TaggedValue::fixnum(1));
+    assert_eq!(interp.raw_value(&car), TaggedValue::fixnum(1));
     for program in [VARIADIC_REST, VARIADIC_FIXED, FIXED] {
         let value = interp.eval_program(program).expect(program);
-        assert_eq!(value, TaggedValue::fixnum(1), "{program}");
+        assert_eq!(
+            interp.raw_value(&value),
+            TaggedValue::fixnum(1),
+            "{program}"
+        );
     }
 }
