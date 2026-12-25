@@ -175,6 +175,7 @@ const SUITE: &[(&str, i64)] = &[
     ("srfi/division.scm", 17),
     ("srfi/fixnums.scm", 54),
     ("srfi/homogeneous-vectors.scm", 111),
+    ("srfi/mappings.scm", 17),
     ("srfi/sets.scm", 22),
     ("srfi/sorting.scm", 5),
     ("srfi/string-cursors.scm", 15),

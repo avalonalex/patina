@@ -230,17 +230,19 @@ const PINNED: &[(&str, u64)] = &[
     ("lib/srfi/160/u64.sld", 0xb457b197757e74cf),
     ("lib/srfi/160/u8-impl.scm", 0x0de750213ecd7560),
     ("lib/srfi/160/u8.sld", 0x0f3a12ffa6b8d63d),
-    // SRFI 146, byte-identical to the tarball recorded in
+    // SRFI 146, byte-identical but for one file to the tarball recorded in
     // lib/srfi/PROVENANCE.md, together with the supporting libraries it ships
     // under their authors' namespaces. Those two trees are bundled verbatim
     // rather than renamed, which is what makes pinning them meaningful — see
-    // that file's "SRFI 146 is byte-identical" section for why.
+    // that file's "SRFI 146 is byte-identical" section for why. The one file
+    // is rbtree.scm, pinned *post-edit*: three PATINA LOCAL EDITs (#1291),
+    // marked in place and recorded in the same section.
     ("lib/srfi/146.sld", 0x8dca2df9ac8a48ed),
     ("lib/srfi/146.scm", 0xcc5511f53cb6a593),
     ("lib/srfi/146/hash.sld", 0x180632406d7db918),
     ("lib/srfi/146/hash.scm", 0x7001bc958ed65227),
     ("lib/nieper/rbtree.sld", 0x4592f90b650c5f68),
-    ("lib/nieper/rbtree.scm", 0x52e234d5e8937cd9),
+    ("lib/nieper/rbtree.scm", 0xe0f68042ec76b0bb),
     ("lib/gleckler/hamt.sld", 0xbe7042d760c5ba50),
     ("lib/gleckler/hamt.scm", 0x3411ac21a79786e9),
     ("lib/gleckler/hamt-map.sld", 0x01e5f57c38a482f2),
