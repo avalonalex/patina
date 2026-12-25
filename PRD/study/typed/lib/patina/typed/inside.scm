@@ -157,14 +157,23 @@
                                   (else (sub (fn-rest b) (fn-rest a) sc s #f))))
                          (s (and s (sub (substitute na (fn-result a)) (substitute nb (fn-result b))
                                         sc s #f))))
-                    (and s
-                         (or (not (fn-test b))
-                             (and (fn-test a)
-                                  (every? (lambda (p)
-                                            (prove (substitute-in-fact nb (cdr p))
-                                                   (assume (substitute-in-fact na (car p)) sc)))
-                                          (map cons (fn-test a) (fn-test b)))))
-                         s))))))))
+                    (define (named names test)
+                      (map (lambda (f) (substitute-in-fact names f)) test))
+                    (if (not (and s (fn-test b))) s
+                        (inside-tests (named na (or (fn-test a) (list yes yes)))
+                                      (named nb (fn-test b)) sc s)))))))))
+;; Does each answer of the test a say what this answer of b says?  If b says it with an open
+;; variable, as (-> A Any : B) does, then a yes of a tells what the variable has to hold.
+(define (inside-tests as bs sc s)
+  (define (one f sc s)
+    (or (and (eq? (car f) 'is) (open-in? (third f) s)
+             (sub (type-of (second f) sc) (third f) sc s (second f)))
+        (and (prove (substitute-in-fact (solution s sc) f) sc) s)))
+  (fold (lambda (a b s)
+          (let ((sc (assume a sc)))     ; #f: it never gives this answer
+            (if (not (and s sc)) s
+                (fold (lambda (f s) (and s (one f sc s))) s (parts-of 'and b)))))
+        s as bs))
 (define (instance f types)              ; a polymorphic procedure type, for these types
   (substitute (map cons (fn-vars f) types) (cons 'fn (cons '() (cddr f)))))
 (define (with-fixed-variables f)
@@ -181,6 +190,11 @@
          (append (type-variables (cons (fn-rest t) (map second (fn-params t))))
                  (given-in (fn-result t))))
         (else (append (given-in (car t)) (given-in (cdr t))))))
+(define (tested-in t)                   ; those in what the tests in it find out
+  (cond ((or (not (pair? t)) (memq (car t) '(sym text lam quote))) '())
+        ((and (eq? (car t) 'fn) (fn-test t))
+         (append (type-variables (fn-test t)) (tested-in (cddr t))))
+        (else (append (tested-in (car t)) (tested-in (cdr t))))))
 (define (written-in t)                  ; those that stand where the program can write later
   (define (walk t follow?)
     (cond ((or (not (pair? t)) (memq (car t) '(sym text lam quote fn both))) '())

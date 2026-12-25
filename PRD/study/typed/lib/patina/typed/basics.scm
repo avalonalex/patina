@@ -101,7 +101,8 @@
       ((exact-rational?) (-> Number Boolean : Rational))
       ((inexact?) (case-> (-> Real Boolean : Float) (-> Number Boolean)))
       ((not) (-> Any Boolean : #f))
-      ((finite? infinite? nan?) (-> Number Boolean)) ((even? odd?) (-> Integer Boolean))
+      ((finite? nan?) (-> Number Boolean)) ((even? odd?) (-> Integer Boolean))
+      ((infinite?) (-> (x : Number) (yes : Boolean where (or yes (nan? x) (finite? x)))))
       ((boolean=?) (-> Boolean Boolean Boolean * Boolean))
       ((symbol=?) (-> Symbol Symbol Symbol * Boolean))
       ;; lists
@@ -326,7 +327,7 @@
   (define type (make-fn '() (list (list (fresh 'x) number)) #f boolean #f))
   (cons name (cons 'procedure (cons type name))))
 (define types-only                      ; and the tests that the types below use
-  (with-names (append (map plain-test '(finite? integer?)) built-in-types) empty-scope))
+  (with-names (append (map plain-test '(finite? integer? nan?)) built-in-types) empty-scope))
 (define (type-of-row name) (second (find? (lambda (b) (memq name (first b))) basics)))
 (define (type-named name) (parse (type-of-row name) types-only))
 
@@ -353,7 +354,8 @@
     '(case-> (-> Natural * Natural) (-> Integer * Integer) (-> Rational * Rational)
       (-> Float Float * Float) (-> Real * Real) (-> Number * Number)))
   (define whole '(-> Integer (b : Integer where (not (= b 0))) Integer))
-  (define extreme '(case-> (-> Integer Integer * Integer) (-> Rational Rational * Rational)
+  (define extreme '(case-> (-> Natural Natural * Natural) (-> Integer Integer * Integer)
+                    (-> Rational Rational * Rational)
                     (-> Float Float * Float) (-> Real Real * Real)))
   (append
    built-in-types
@@ -413,7 +415,7 @@
      (rule 'zero? (compare-with '= 0 #f) '(-> Number Boolean))
      (rule 'positive? (compare-with '< 0 #t) '(-> Real Boolean))
      (rule 'negative? (compare-with '< 0 #f) '(-> Real Boolean))
-     (rule 'quotient (quotient-rule 'quotient #f) whole)
+     (rule 'expt power-rule (type-of-row 'expt)) (rule 'quotient (quotient-rule 'quotient #f) whole)
      (rule 'truncate-quotient (quotient-rule 'quotient #f) whole)
      (rule 'floor-quotient (quotient-rule 'quotient #t) whole)
      (rule 'apply apply-rule)

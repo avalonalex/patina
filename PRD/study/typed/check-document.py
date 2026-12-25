@@ -33,8 +33,9 @@ MARK = '=-=-= block '
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files forget-program! forget-files! type-rule! set-prover! theorem def inductive axiom
            example check print reduce display newline for-each set! vector-set! begin'''.split()
+PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (patina typed)'     # what the reader is told to import
 HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl) (scheme load))
-(define libraries '((scheme base) (scheme write) (scheme char) (scheme cxr) (scheme inexact) (scheme case-lambda) %s))
+(define libraries '((scheme base) %s))
 (define env
   (cond-expand (gauche (apply environment libraries)) (else (interaction-environment))))
 (cond-expand (gauche #f) (else (eval (cons 'import libraries) env)))
@@ -118,7 +119,7 @@ def has_value(form, head):
     return head not in QUIET
 
 def program(blocks):
-    libraries, body = ['(patina typed)'], []
+    libraries, body = forms(PROMPT), []
     for k, b in enumerate(blocks):
         body.append('(newline) (display "%s%d") (newline)' % (MARK, k))
         for f in forms('\n'.join(b.lines)):
@@ -164,6 +165,7 @@ def main():
     blocks, bad, updates = blocks_of(lines), 0, []
     if '--part' not in options and '--chapter' not in options:
         for line, to, why in bad_links(document, lines): print('line %d: %s: %s' % (line, to, why)); bad += 1
+        if '`(import %s)`' % PROMPT not in unbroken('\n'.join(lines)): print('the reader is told to import something else'); bad += 1
     if '--chapter' in options: blocks = [b for b in blocks if options['--chapter'].lower() in b.chapter.lower()]
     lib = HERE / 'lib'
     hosts = [('Patina', [PATINA, '-I', str(lib)])]

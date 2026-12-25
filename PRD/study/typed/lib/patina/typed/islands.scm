@@ -120,7 +120,7 @@
 (define (works? thunk)
   (call-with-current-continuation
     (lambda (k) (with-exception-handler (lambda (e) (k #f)) (lambda () (thunk) #t)))))
-(define (hint-in-a-form x)
+(define (hint-in-a-form x type?)
   (let ((home (and (memq x strangers) (home-of x))))
     (cond ((any? (lambda (k) (eq? x (second k))) known)
            (list "- to use what another typed form defines, begin with" (list 'use x)))
@@ -130,6 +130,7 @@
            '("- something here hides the one of standard Scheme"))
           ((assoc home standard-names)
            (list "-" home "is not imported here, or something else hides it"))
+          (type? '())
           (else '("- say with believe what type it has")))))
 (define (use-it u sc)                   ; u: (name . value)
   (define (simple? v)                   ; can other things have this value too?

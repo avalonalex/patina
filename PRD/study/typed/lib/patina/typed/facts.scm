@@ -85,6 +85,8 @@
 (define (meet a b) (meet-to 4 a b))
 (define (meet-to depth a b)
   (cond ((eq? a 'any) b) ((eq? b 'any) a) ((fits? a b) a) ((fits? b a) b) ((= depth 0) a)
+        ((and (list-type? a) (list-type? b))
+         (list-of (meet-to (- depth 1) (third a) (third b))))
         (else (join* (append-map (lambda (x)
                                    (map (lambda (y) (meet-members depth x y)) (members b)))
                                  (members a))))))

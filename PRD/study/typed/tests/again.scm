@@ -46,6 +46,14 @@
       (define (square s) (string-append s s))
       (display (square "ab")))
     (typed (use square) (display (string-length (square "ab"))))
+    ;; a type: nothing that was checked with the old one needs it any more
+    (typed (define-type Size (n : Integer where (< 0 n))) (: size (-> Size)) (define (size) 1))
+    (typed
+      (define-type Size (U 'small 'large))
+      (: letter (-> Size String))
+      (define (letter s) (if (eq? s 'small) "S" "L"))
+      (display (letter 'large)))
+    (typed (use letter size) (display (letter (size))))
    ;; A continuation comes back into a form that has been left.
    (typed (: again (U #f (-> Integer Nothing))) (define again #f)
           (define x (call-with-current-continuation (lambda (k) (set! again k) 1)))

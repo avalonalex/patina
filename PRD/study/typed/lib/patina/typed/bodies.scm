@@ -44,6 +44,10 @@
                 ((or (eq? form type-belief) (eq? form type-lemma))
                  (if (and (pair? (cdddr f)) (not (word? (fourth f) 'by)))
                      (wrong f "this form is not written as it has to be"))
+                 (let ((old (lookup (second f) sc)))       ; nobody can say that this is all right
+                   (if (and old (tagged? (second old) 'rule)
+                            (eq? (cadr (second old)) never-changes))
+                       (never-changes f sc #f)))
                  (item (cons (if (eq? form type-lemma) 'proved 'believed) (cdr f))))
                 ((eq? form type-record)
                  (item (cons 'record (list (second f) (third f) (fourth f) (cddr (cddr f))))))
@@ -554,10 +558,14 @@
                                    (list (list 'is (object i me) (substitute names (second p))))))
                              (fn-params arrow) places))))
       (define (type-of-field i)
+        (define change? (changes? (list-ref fields i)))
         (let ((ts (append-map (lambda (arrow)
-                                (append-map (lambda (p j)
-                                              (if (= i j) (list (plain (second p))) '()))
-                                            (fn-params arrow) places))
+                                (append-map
+                                  (lambda (p j)
+                                    (cond ((not (= i j)) '())
+                                          (change? (list (about-itself p (fn-params arrow))))
+                                          (else (list (plain (second p))))))
+                                  (fn-params arrow) places))
                               arrows)))
           (if (null? ts) 'any (join* ts))))
       (define types (map type-of-field numbers))
@@ -596,6 +604,18 @@
                              (fresh test) sc)
                    sc)))
         fields types numbers))))
+;; The type of a field that can change.  Every value of it keeps the conditions that are about this
+;; value alone; what a condition says about it and other fields need not stay true.
+(define (about-itself p params)
+  (let ((t (bare (second p))) (others (filter (lambda (id) (not (eqv? id (first p))))
+                                              (map first params))))
+    (if (not (tagged? t 'such)) t
+        (let* ((x (such-name t))
+               (facts (parts-of 'and (substitute-in-fact (list (cons (first p) x)) (such-fact t))))
+               (own (filter (lambda (f)
+                              (not (any? (lambda (v) (memv v others)) (variables-of-fact f))))
+                            facts)))
+          (if (null? own) (such-type t) (list 'such x (such-type t) (conj* own)))))))
 (define (make-rule f type i) (list 'rule f type i))
 (define (make-record made objects e sc want)    ; a new record; its fields are what it is given
   (let* ((rs (type-all (cdr e) sc)) (r (named (call-with (value made) rs e sc want))))

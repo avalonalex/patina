@@ -220,6 +220,8 @@
                  "give the value a name with let, and test that"))
           ((and (eq? want 'void) (not (fits? t 'void)))
            "if nobody needs the value, its type can be Any")
+          ((and (tagged? want 'var) (eq? '? (spelling (second want))))
+           "the ? stands for what this was made for, and nobody has said that here")
           ((and (pair? call) (list? call) (= 4 (length call)) (word? (car call) 'vector-set!)
                 (eq? e (fourth call)))
            "if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
@@ -304,9 +306,10 @@
       (else (wrong x (why-no-type x))))))
 ;; A test in a type is read and not run: then a variable may have its value later.
 (define nothing-runs? (make-parameter #f))
-;; Who knows more about a name says it with hint-for: (hint x) is the rest of a line, or ().
-(define hint-for (make-parameter (lambda (x) '())))
-(define (why-no-type x) (append (list "I know no type for" (vector x)) ((hint-for) (strip x))))
+;; Who knows more about a name says it with hint-for: (hint x type?) is the rest of a line, or ().
+(define hint-for (make-parameter (lambda (x type?) '())))
+(define (why-no-type x)
+  (append (list "I know no type for" (vector x)) ((hint-for) (strip x) #f)))
 (define (result-named o sc)
   (make-result (if (sum? o) 'int (type-of o sc)) (list 'isnt o 'false) (list 'is o 'false) o yes))
 (define (each-value r sc)      ; the results that r stands for: several, if it is made with `values`
@@ -369,8 +372,10 @@
     ((escape) (escape-with t rs e sc))
     ((or use)
      (let ((ms (members t)))
-       (if (null? ms) never
-           (value (join* (map (lambda (m) (result-type (apply-type m rs e sc want))) ms))))))
+       (cond ((null? ms) never)
+             ((null? (cdr ms)) (apply-type (car ms) rs e sc want))
+             (else (value (join* (map (lambda (m) (result-type (apply-type m rs e sc want)))
+                                      ms)))))))
     (else (wrong e (list "this is called, and it is" (vector (show t)))))))
 ;; the first that fits; if none does, the first with the right number of parameters
 (define (apply-one-of fs rs e sc want)
@@ -418,10 +423,13 @@
                         ((null? ps) (cons (fn-rest t) (loop ps (cdr rs))))
                         (else (cons (substitute names (second (car ps)))
                                     (loop (cdr ps) (cdr rs))))))))
-    (define hinted                 ; what is wanted of the result says something about the variables
-      (or (and want (pair? opened)
-               (sub (plain (substitute names (fn-result t))) (plain want) sc opened #f))
-          opened))
+    ;; What is wanted of the result says something about the variables, but not about those that a
+    ;; test finds out.
+    (define hinted
+      (let ((s (and want (pair? opened)
+                    (sub (plain (substitute names (fn-result t))) (plain want) sc opened #f)))
+            (tested (tested-in (fn-params t))))
+        (if s (map (lambda (b) (if (memv (car b) tested) (list (car b) '() '()) b)) s) opened)))
     (define kinds
       (map (lambda (r)
              (case (tag (type-now r sc))
@@ -455,8 +463,10 @@
     (define values-first (fit 'made (fit 'value lines-first)))
     (define given
       (filter (lambda (v) (assv v opened))
-              (append-map (lambda (want k) (if (memq k '(value made)) '() (given-in want))) wants
-                          kinds)))
+              (append-map (lambda (want k)
+                            (if (memq k '(value made)) '()
+                                (append (given-in want) (tested-in want))))
+                          wants kinds)))
     (define start values-first)
     (define rounds 0)
     (define (grown? s)
@@ -466,15 +476,23 @@
         (if more?
             (begin
               (set! rounds (+ rounds 1))
-              (if (> rounds 12) (wrong e no-end))
+              (if (> rounds 12) (wrong e grows))
               (set! start (fold (lambda (v s) (at-least v (cdr (assv v new)) rounds s sc e))
                                 values-first given))))
         more?))
     (define found (last-look (lambda () (fit 'text (fit 'procedure start))) grown?))
+    (define (anything? v) ; the result only takes it, and nothing says what it is: any value will do
+      (let ((b (assv v found)) (with (lambda (a) (substitute (list (cons v a)) (fn-result t)))))
+        (and (null? (second b)) (null? (third b)) (memv v (given-in (fn-result t)))
+             (not (any? (lambda (r want)
+                          (and (text-type? (type-now r sc)) (memv v (type-variables want))))
+                        rs wants))
+             (fits? (with 'any) (with none)))))
     (define guess
       (let ((old (solution start sc)) (written (written-in (fn-result t))))
         (map (lambda (b)
-               (cond ((memv (car b) given) (assv (car b) old))
+               (cond ((anything? (car b)) (cons (car b) 'any))
+                     ((memv (car b) given) (assv (car b) old))
                      ;; what the program can write to later may get other values
                      ((and (memv (car b) written) (null? (third (assv (car b) found))))
                       (cons (car b) (for-writing (cdr b))))
@@ -507,14 +525,14 @@
                (bound (list 'var v) (general-list (if (> rounds 2) (widened t) t)) #t sc s))
           (bound (list 'var v) t #t sc s) s)))
 (define round-limit 40)
-(define no-end "I find no type for this loop; say the types of its variables with (: x T)")
+(define grows
+  '("the type of this grows and grows; give it a name with define-type, and say it in a type line"))
 (define size-limit 1000)
 (define (small-enough! t e)             ; one that grows and grows would double each time
   (define (left n t)
     (if (pair? t) (let ((n (left (- n 1) (car t)))) (if (> n 0) (left n (cdr t)) n)) n))
   (if (<= (left size-limit t) 0)
-      (wrong e (list "the type of this grows and grows; give it a name with define-type, and say it"
-                     "in a type line"))))
+      (wrong e grows)))
 
 (define (result-of-type t)             ; if its condition says which value it is, that is the object
   (if (not (tagged? (bare t) 'such)) (value t)
@@ -540,7 +558,7 @@
   (cond ((or (never? r) (sub (type-now r sc) (cell-type c) sc '() (result-object r))) #t)
         ((cell-fixed? c) (mismatch e r (cell-type c) sc))
         ((cell-closed? c) (wrong e why))
-        (else (set-cell-type! c (widen (cell-type c) (type-now r sc) (cell-age c) e))
+        (else (set-cell-type! c (widen (cell-type c) (with-naturals r sc) (cell-age c) e))
               (set-cell-changed! c #t))))
 (define open-cells '())                 ; those whose change is seen, and leads to another look
 (define (settle cells look)             ; look again, until no look puts something new into a cell
@@ -637,7 +655,10 @@
                                  "say its type with ann"))))
          (t (join old new)))
     (small-enough! t e)
+    (if (and (pair? old) (> (depth t) (max 10 (depth old)))) (wrong e grows))
     (if (equal? t old) old (in-each general-list t))))
+(define (depth t)                       ; how many pairs are inside each other
+  (if (pair? t) (+ (if (eq? (car t) 'pair) 1 0) (max (depth (car t)) (depth (cdr t)))) 0))
 (define (in-each f t)                   ; f of the type t, or of each of several values
   (if (several? t) (join* (map (lambda (m) (cons 'many (map f (cdr m)))) (parts t))) (f t)))
 (define (widened t)

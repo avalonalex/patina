@@ -8,10 +8,10 @@
 (define (home-of x)                     ; of a standard name: the library that has it
   (let ((l (find? (lambda (l) (memq x (cdr l))) standard-libraries))) (and l (car l))))
 
-;; exports: ((name . entry) ...)
+;; exports: ((name . entry) ...); types too
 (define-record-type library
-  (make-library name exports scope) library?
-  (name library-name) (exports library-exports) (scope library-scope))
+  (make-library name exports types scope) library?
+  (name library-name) (exports library-exports) (types library-types) (scope library-scope))
 (define checked '())                    ; the libraries that have been checked
 (define (forget-files!) (set! checked '()))
 
@@ -58,13 +58,19 @@
                                         (cdr standard)))
                   (else (note set) #f)))))
     (define facts empty-scope)
-    (let ((names (append-map (lambda (set) (or (import set) '())) sets)))
+    (define (types set)                 ; a type is known wherever its library is imported
+      (let ((mine (find? (lambda (l) (equal? (library-in set) (library-name l))) checked)))
+        (if mine (library-types mine) '())))
+    (let ((names (append (append-map (lambda (set) (or (import set) '())) sets)
+                         (append-map types sets))))
       (with-names (append (filter (lambda (b) (pair? (cdr b))) names) built-in-types) facts))))
 
-(define (hint-in-a-file x)
+(define (hint-in-a-file x type?)
   (let ((home (home-of x)))
-    (if home (list "-" home "is not imported here")
-        '("- if it comes from a library that nobody has checked, say its type with believe"))))
+    (cond (home (list "-" home "is not imported here"))
+          (type? '())
+          (else
+           '("- if it comes from a library that nobody has checked, say its type with believe")))))
 
 ;;; Files.  A program is a file with imports and forms; a file may also have libraries, and nothing
 ;;; else.
@@ -133,8 +139,11 @@
                        '())
                       ((eq? (second b) 'later) '())
                       (else (list (cons outside (cdr b)))))))
-            (let ((exports (append-map export-of exports)))
-              (if name (set! checked (cons (make-library name exports sc) checked)))
+            (let ((exports (append-map export-of exports))
+                  (types (filter (lambda (b) (and (eq? (second b) 'type)
+                                                  (not (memq b (scope-names start)))))
+                                 (scope-names sc))))
+              (if name (set! checked (cons (make-library name exports types sc) checked)))
               (complain-about complaints)
               (for-each (lambda (m)
                           (display file)

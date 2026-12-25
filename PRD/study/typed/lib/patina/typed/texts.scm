@@ -49,12 +49,13 @@
          (type (make-fn (fn-vars b)
                  (map (lambda (p) (list (first p) (substitute known (second p)))) (fn-params b))
                  (and (fn-rest b) (substitute known (fn-rest b))) wanted (fn-test b)))
-         (claim (cons (second a) type)) (outer claims))
-    (cond ((or (none? wanted) (pair? (fn-vars b)) (open-in? type s))
-           (if (or (fn-rest b) (fn-test b) (pair? (fn-vars b)) (open-in? type s)
-                   (not (uses-itself? (text-of a))))
-               (read-as-type a b sc s)
-               (as-called a type out sc s)))
+         (claim (cons (second a) type)) (outer claims)
+         (unclear? (or (pair? (fn-vars b)) (open-in? type s))) (busy (assv (second a) active)))
+    (cond ((and (not (or unclear? (fn-rest b) (fn-test b)))
+                (if busy (not (procedure? (cdr busy)))
+                    (and (none? wanted) (uses-itself? (text-of a)))))
+           (as-called a type out sc s))
+          ((or (none? wanted) unclear?) (read-as-type a b sc s))
           ((member claim claims) (if (open? out s) (sub wanted out sc s #f) s))
           (else (set! claims (cons claim claims))
                 (let ((s (read-as-type a b sc s))) (set! claims outer) s)))))
@@ -66,8 +67,8 @@
                (t (and line (open? v s)
                        (attempt (lambda () (parse line (text-scope (text-of a))))))))
           (next (cdr xs) (cdr ps) (or (and t (sub v t sc s #f)) s))))))
-;; Nobody knows what a loop will give that is handed on.  Then this counts as a call of it, with
-;; arguments of the types that it will get.
+;; A loop that hands itself on, or one of which nobody knows what it will give.  Then this counts as
+;; a call of it, with arguments of the types that it will get.
 (define (as-called a b out sc s)
   (let next ((ps (fn-params b)) (names '()) (rs '()) (sc sc))
     (cond ((not sc) s)
@@ -79,7 +80,7 @@
            (let* ((text (text-of a)) (e (cons (text-name text) (flatten (text-formals text))))
                   (r (named (apply-text a (reverse rs) e sc #f))) (sc (learn r sc)))
              (cond ((not sc) s)
-                   ((sub (type-now r sc) (substitute names out) sc s (result-object r)))
+                   ((sub (with-naturals r sc) (substitute names out) sc s (result-object r)))
                    (else (mismatch e r (substitute (solution s sc) out) sc) s)))))))
 (define (uses-itself? text)
   (and (text-name text) (uses? (text-name text) (text-forms text) (text-scope text))))
@@ -117,13 +118,19 @@
                          ((and (tagged? out 'var) (pair? (third (assv (second out) s))))
                           (car (third (assv (second out) s))))
                          (else #f)))
-             (r ((text-run text) sc want)))
-        (if (fn-test b) (check-test (last (text-forms text)) r
-                                    (map (lambda (f) (substitute-in-fact names f)) (fn-test b)) sc))
+             (r ((text-run text) sc want))
+             (s (cond ((not (and (fn-test b) (learn r sc))) s)
+                      ((inside-tests (list (result-then r) (result-else r))
+                                     (map (lambda (f) (substitute-in-fact names f)) (fn-test b))
+                                     (learn r sc) s))
+                      (else (check-test (last (text-forms text)) r
+                                        (map (lambda (f) (substitute-in-fact names f)) (fn-test b))
+                                        sc)
+                            s))))
         (if (or (never? r) (not open?)) s
             (let* ((r (named r)) (sc (learn r sc)))
               (if (not sc) s
-                  (or (sub (type-now r sc) out sc s (result-object r))
+                  (or (sub (with-naturals r sc) out sc s (result-object r))
                       ;; it is as wanted, though its type alone does not say so
                       (and want (good? r want sc) (sub want out sc s #f))
                       (begin
@@ -217,14 +224,29 @@
                                  (list? formals) (length rs))))
           (else (list (list-of-results left sc))))))
 
+;; A loop often collects something and gives it back at the end, as it is or turned round.  If it is
+;; refused, it is read again as if the variables that start with a constant, such as (), had the
+;; type that is wanted of the loop in a type line.
 (define (in-rounds key text rs e sc want)
+  (define (look supposed) (lambda () (rounds key text rs e sc want supposed)))
+  (define wanted (if (and want (not (eq? 'any (plain want)))) (list want (plain want)) '()))
+  (define supposed
+    (map (lambda (r)
+           (let ((o (result-object r)))
+             (and (or (known-number o) (and (pair? o) (eq? 'quote (car o))))
+                  (find? (lambda (t) (good? r t sc)) wanted))))
+         rs))
+  (define as-they-are (map (lambda (r) #f) rs))
+  (if (not (any? (lambda (t) t) supposed)) ((look as-they-are))
+      (or (attempt (look as-they-are)) (attempt (look supposed)) ((look as-they-are)))))
+(define (rounds key text rs e sc want supposed)
   (let* ((limit counter) (forms (text-forms text)) (formals (flatten (text-formals text)))
          (ids (map fresh formals)) (out-id (fresh 'result))
          (here (inside text sc)) (at-start (map (lambda (id r) (cons id (result-object r))) ids rs))
          (outer active)
          (lines (let ((sc (with-parameters formals ids here)))
                   (parameterize ((types-known? #f))
-                    (map (lambda (x) (line-for x forms sc)) formals))))
+                    (map (lambda (x t) (or (line-for x forms sc) t)) formals supposed))))
          (types (map (lambda (line r i)
                        (cond ((not line) (widen none (with-naturals r sc) limit e))
                              (else (let ((t (substitute at-start line)))
@@ -279,7 +301,7 @@
     (last-look look
       (lambda (x)
         (set-round-number! round (+ 1 (round-number round)))
-        (if (> (round-number round) round-limit) (wrong e no-end))
+        (if (> (round-number round) round-limit) (wrong e grows))
         (round-changed? round)))
     (if (none? (round-out round)) never (result-of-rounds round at-start))))
 ;; names: what the variables are where the loop is called.  That the value is what is wanted is seen
@@ -326,7 +348,7 @@
 
 ;;; Guesses, for whole numbers and for the lengths of lists: that a variable never falls below, or
 ;;; rises above, what it starts with; the comparisons that stand in the text; that the sum or the
-;;; difference of two variables stays what it was.
+;;; difference of two variables stays what it was; that one of two is never larger than the other.
 (define (number-in o t)                 ; o, or its length, or #f
   (cond ((none? t) #f)
         ((fits? t 'int) o)
@@ -357,7 +379,8 @@
                                  (let ((a (->sum (caar ns))) (b (->sum (car m)))
                                        (a0 (->sum (cdar ns))) (b0 (->sum (cdr m))))
                                    (list (same (plus a b) (plus a0 b0))
-                                         (same (difference a b) (difference a0 b0)))))
+                                         (same (difference a b) (difference a0 b0))
+                                         (at-most a b) (at-most b a))))
                                (cdr ns))
                    (pairs (cdr ns))))))))
 (define (number-at-start n o) (if (integer? n) o (part-of 'length o)))

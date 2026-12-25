@@ -140,7 +140,7 @@
   (call-it! (result-object r) x)
   (if (not (or (not t) (equal? (result-type r) t) (good? r t sc))) (mismatch x r t sc))
   (cond (assigned? (cons 'assigned (if t (new-cell t #t)
-                                       (new-cell (widen none (type-now r sc) counter x) #f))))
+                                       (new-cell (widen none (with-naturals r sc) counter x) #f))))
         (else (cons 'result (if t (of-type t r) r)))))
 (define (start-values bs forms sc lines) ; of the bindings ((x e) ...); lines: scope for type lines
   (map (lambda (b)

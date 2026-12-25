@@ -65,7 +65,9 @@
     (cond ((one? tb) (is a tb)) ((one? ta) (is b ta))
           ((and (fits? ta 'int) (fits? tb 'int))
            (let ((f (same a b))) (if (eq? name 'eq?) (says-too f) (list f (opposite f)))))
-          ((known-number b) (says-too (conj (list 'is a 'int) (same a b))))
+          ((or (known-number b) (known-number a))
+           (let ((f (conj (list 'is (if (known-number b) a b) 'int) (same a b))))
+             (if (eq? name 'eq?) (says-too f) (list (conj f (first says)) (opposite f)))))
           (else says))))
 ;; That name says yes or no to these values, as two facts.  They have to have names, because what is
 ;; made twice, such as a pair, is not the same.  For eq? that is also true of numbers.
@@ -177,6 +179,11 @@
                                                     (conj (list 'ge q) (at-most q a)) yes))
                           (else (between (if (and (> k 0) (or floor? up?)) 0 least)
                                          (combine 1 a (- k) q) (- (abs k) 1))))))))))
+(define (power-rule e sc want)          ; of two numbers that stand there it is one, too
+  (let* ((rs (type-all (cdr e) sc)) (r (call-with (value (type-named 'expt)) rs e sc want))
+         (ns (map (lambda (r) (known-number (result-object r))) rs)))
+    (if (or (never? r) (not (every? (lambda (n) n) ns)) (not (<= 0 (last ns) 100))) r
+        (also (constant-result (apply expt ns)) (result-after r)))))
 (define (extreme-rule bound)
   (rule-of 1 #f
     (lambda (e rs sc want)
@@ -230,7 +237,7 @@
       (or (and (all-are? any-list rs sc) (onto rs))
           (apply-type (type-named 'append) rs e sc want)))))
 (define (known-elements r e sc)         ; of a list; #f if nobody knows how many there are
-  (let ((t (type-now r sc)))
+  (let* ((ms (members (plain (type-now r sc)))) (t (if (= 1 (length ms)) (plain (car ms)) none)))
     (cond ((eq? t 'null) '())
           ((tagged? t 'pair) (let ((more (known-elements (take-parts '(cdr) r e sc) e sc)))
                                (and more (cons (take-parts '(car) r e sc) more))))

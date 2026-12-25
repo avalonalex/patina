@@ -78,8 +78,12 @@
                        (if (= (length ks) (+ 1 (- high low))) yes
                            (disj* (map (lambda (k) (same n (constant k))) (reverse ks))))))))))
 (define (parse-name name arguments t sc)
+  (define (hint x)
+    (if (= 1 (string-length (symbol->string x)))
+        (list "- is an" (list 'All (list x) '...) "missing?")
+        ((hint-for) x #t)))
   (let* ((b (or (lookup name sc) (wrong t (append (list "there is no type" name)
-                                                  ((hint-for) (strip name))))))
+                                                  (hint (strip name))))))
          (b (if (eq? (car b) 'type) b (wrong t (list name "is not a type"))))
          ;; Box instead of (Box A): some box
          (some? (and (null? arguments) (pair? (second b)) (tagged? (third b) 'rec 'own)
@@ -119,7 +123,12 @@
     (cond ((null? (cdddr t)) (k id type (with id type)))
           ((word? (fourth t) 'where)
            (let* ((x (fresh (car t)))
-                  (such (make-such x type (parse-facts (cdr (cdddr t)) (with x type)))))
+                  (facts (parts-of 'and (parse-facts (cdr (cdddr t)) (with x type))))
+                  (own? (lambda (f) (and (eq? type 'any) (eq? (car f) 'is) (eqv? x (second f)))))
+                  ;; (x : Any where (string? x)) is just String
+                  (type (fold (lambda (f t) (if (own? f) (meet t (third f)) t)) type facts))
+                  (others (filter (lambda (f) (not (own? f))) facts))
+                  (such (if (null? others) type (make-such x type (conj* others)))))
              (k id such (with id such))))
           (else (wrong t "I want (name : type) or (name : type where test ...)")))))
 (define (parse-procedure items sc)

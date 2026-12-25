@@ -22,7 +22,7 @@
         ((boolean? e) (if e '(true) '(false)))
         ((symbol? e) (cdr (assq e known)))
         ((eq? (car e) 'if)
-         (type-of (cadr e) known)
+         (type-of (cadr e) known)       ; only for its complaints
          (either (type-of (caddr e) (learn (cadr e) #t known))
                  (type-of (cadddr e) (learn (cadr e) #f known))))
         ((assq (car e) tests) (type-of (cadr e) known) '(true false))
@@ -38,8 +38,8 @@
         (begin (write e) (display " can be ") (write unfit) (newline)))))
 
 (define (learn test yes? known)         ; what is known where the test said yes, or no
-  (define (now x kinds yes?)
-    (cons (cons x ((if yes? both without) (cdr (assq x known)) kinds)) known))
+  (define (now x kinds in?)
+    (cons (cons x ((if in? both without) (cdr (assq x known)) kinds)) known))
   (cond ((symbol? test) (now test '(false) (not yes?)))
         ((and (pair? test) (assq (car test) tests) (symbol? (cadr test)))
          (now (cadr test) (cdr (assq (car test) tests)) yes?))

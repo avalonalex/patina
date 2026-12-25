@@ -40,7 +40,8 @@
 ;; checked with the earlier one now sees the new value, so that needs to have the old type.
 (define (keep-old-value! k v entry)
   (define (type-in b) (and (eq? (car b) 'procedure) (not (text-type? (second b))) (second b)))
-  (if (and (list-ref k 5) (not (eqv? (first k) ((list-ref k 5)))))
+  (define (type? b) (and (eq? (car b) 'type) (not (tagged? (third b) 'rec))))    ; code has none
+  (if (and (list-ref k 5) (not (type? (third k))) (not (eqv? (first k) ((list-ref k 5)))))
       (if (and (type-in entry) (type-in (third k))
                (sub (type-in entry) (type-in (third k)) empty-scope '() #f))
           (set-car! k v)
