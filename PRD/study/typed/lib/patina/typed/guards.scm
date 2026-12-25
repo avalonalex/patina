@@ -122,7 +122,7 @@
                       (record-value (second t) (strip (record-test (second t))))
                       ;; parameters there are other types than this
                       (refuse "this record type has no test"))))
-         (if (null? (cddr t)) (test is?)
+         (if (or (null? (cddr t)) (member unknown (cddr t))) (test is?)
              (once t #f
                (lambda ()
                  (let ((fields (map (lambda (type here x) (field t type here x)) (field-types t)
@@ -140,6 +140,8 @@
          (for-each look-at-variables arrows)
          (cons (lambda (v env) (procedure? v)) (wrapper arrows))))
       ((procedure) (cons (lambda (v env) (procedure? v)) (and (not in?) sealed)))
+      ((own) (if (equal? t (list 'own 'Promiseof unknown)) (test promise?)
+                 (refuse "there is no test for it")))
       (else (let ((p (assq t atom-tests)))
               (if p (test (cdr p)) (refuse "there is no test for it"))))))
   ;; Outside nobody keeps the promise of a type variable.  A procedure from there can give anything

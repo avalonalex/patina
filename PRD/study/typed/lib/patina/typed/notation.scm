@@ -59,7 +59,7 @@
                              (second t) ids))
                    (body (parse (third t) sc)))
               (define (all f)
-                (if (tagged? f 'fn) (cons 'fn (cons ids (cddr f)))
+                (if (tagged? f 'fn) (cons 'fn (cons (append ids (fn-vars f)) (cddr f)))
                     (wrong t "All is for the type of a procedure")))
               (if (tagged? body 'both) (cons 'both (map all (cdr body))) (all body))))
            (else (wrong t (list "there is no type" (car t))))))))

@@ -31,7 +31,9 @@
                 (then (disj (conj fa (result-then a)) (conj fb (result-then b))))
                 (else (disj (conj fa (result-else a)) (conj fb (result-else b)))))
            (if (and oa (equal? oa ob)) (make-result t then else oa (disj fa fb))
-               (let ((x (fresh-for t)))
+               (let* ((x (fresh-for t))
+                      (then (if (integer? x) (conj (list 'isnt x 'false) then) then))
+                      (else (if (integer? x) (conj (list 'is x 'false) else) else)))
                  (make-result t then else x (conj (list 'is x t)
                                                   (disj (conj fa (linked x oa (result-type a)))
                                                     (conj fb (linked x ob (result-type b))))))))))))
@@ -228,15 +230,30 @@
   (let* ((name (second e)) (bs (third e)) (forms (cdddr e))
          ;; a type line can mention the other variables of the loop; out here they do not exist
          (outside (fold (lambda (b sc) (with-name (car b) '(broken) sc)) sc bs))
-         (rs (start-values bs forms sc outside))
-         (t (make-text name (map car bs) forms sc (lambda (sc want) (body forms sc want)))))
-    (set-text-scope! (text-of t) (with-name name (cons 'procedure (cons t (second t))) sc))
-    (accept e (call-with (value t) rs (cons name (map second bs)) sc want) sc want)))
+         (rs (start-values bs forms sc outside)) (inside (learn* rs sc))
+         (line (type-line name forms)))
+    (define (first-call f sc want) (call-with f rs (cons name (map second bs)) sc want))
+    (cond ((not inside) never)
+          (line                         ; one with a type line is a procedure that is defined here
+           (also (type-items
+                  (list (list 'line name line)
+                        (list 'procedure name (cons (map car bs) (without-line name forms)))
+                        (list 'expression (lambda (sc want)
+                                            (accept e (first-call (reference name sc) sc want) sc
+                                                    want))))
+                  forms inside want)
+                 (afters rs)))
+          (else
+           (let ((t (make-text name (map car bs) forms sc (lambda (sc want) (body forms sc want)))))
+             (set-text-scope! (text-of t) (with-name name (cons 'procedure (cons t (second t))) sc))
+             (accept e (first-call (value t) sc want) sc want))))))
+(define (without-line x forms)
+  (filter (lambda (f) (not (and (pair? f) (word? (car f) ':) (eq? x (second f))))) forms))
 (define (type-do e sc want)             ; (do ((x start step) ...) (test result ...) command ...)
   (let ((bs (second e)) (end (third e)) (t #f))
+    (define steps (map (lambda (b) (if (null? (cddr b)) (car b) (third b))) bs))
     (define (once-more sc want)
-      (call-with (value t)
-        (type-all (map (lambda (b) (if (null? (cddr b)) (car b) (third b))) bs) sc) e sc want))
+      (call-with (value t) (type-all steps sc) (cons 'do steps) sc want))
     (set! t (make-text 'do (map car bs) (cons 'do (cdr e)) sc
               (lambda (sc want)
                 (branch (type-it (car end) sc #f)
@@ -244,7 +261,8 @@
                     (if (null? (cdr end)) (void-result e sc want) (sequence (cdr end) sc want)))
                   (lambda (sc) (sequence (append (cdddr e) (list once-more)) sc want))
                   sc))))
-    (accept e (call-with (value t) (type-all (map second bs) sc) e sc want) sc want)))
+    (accept e (call-with (value t) (type-all (map second bs) sc) (cons 'do (map second bs)) sc want)
+            sc want)))
 
 ;;; The rest.
 (define (type-quote e sc want) (accept-constant e (strip (second e)) sc want))

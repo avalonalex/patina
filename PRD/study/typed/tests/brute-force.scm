@@ -61,10 +61,9 @@
     (surprise "the world is refused"))
 ;; now the checker knows the types of these, and a guard can find their values
 (set! running (list program))
-(remember!
- (list (cons 'point point) (cons 'point? point?) (cons 'point-x point-x) (cons 'point-y point-y)
-       (cons 'slot slot) (cons 'slot? slot?) (cons 'slot-content slot-content)
-       (cons 'small? small?) (cons 'small-ones? small-ones?)))
+(define-syntax remember-these!
+  (syntax-rules () ((_ x ...) (remember! (list (value-named x x) ...)))))
+(remember-these! point point? point-x point-y slot slot? slot-content small? small-ones?)
 (define world
   (append '(0 1 2 -1 5 1/2 0.5 1.0 +nan.0 #t #f a b "" "text" "12" #\a () (0) (1) (1 2) (2 1) (a)
             (a b) (a . 1) (b . 2) (b . "x")
@@ -100,7 +99,7 @@
     (x : Any where (symbol? x)) (x : Any where (or (symbol? x) (and (exact-integer? x) (< 0 x))))
     (x : (U Symbol Integer) where (not (eq? x 'a)))
     point (p : point where (= (point-x p) (point-y p))) (p : point where (< 0 (point-x p)))
-    (slot Integer) (slot Real) (slot Any)
+    (slot Integer) (slot Real) (slot Any) slot (U slot Null) (Pairof slot Any)
     (c : (slot Any) where (slot? c)) (U point (slot Integer)) (U point Integer)))
 ;; there is no procedure in R7RS that knows all records
 (set! atom-tests (append (list (cons 'record (lambda (v) (or (point? v) (slot? v))))
@@ -388,7 +387,8 @@
             #\space "" "a" "12" "abc" "1/2" "#t" a b () (0) (1) (2 1)
             (a) (a b) ((a . 1)) ((a . 1) (b . 2)) (#\a) (#\a #\b) (1 . 2) (a "b") #() #(1) #(1 2)
             #(3 1 2) #(#\a) #(a "b"))
-          (list (make-rectangular 0 1) (bytevector) (bytevector 1) (bytevector 65 66))))
+          (list (make-rectangular 0 1) (bytevector) (bytevector 1) (bytevector 65 66)
+                (bytevector 255))))
 (define (copy v)                        ; some of the procedures change what they get
   (cond ((string? v) (string-copy v)) ((vector? v) (vector-copy v))
         ((bytevector? v) (bytevector-copy v))

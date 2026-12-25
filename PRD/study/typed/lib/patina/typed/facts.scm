@@ -142,7 +142,8 @@
                  (if (null? (terms-of s)) (and (>= (constant-of s) 0) sc) (with-sum s sc))))
          ((zero) (assume (list 'ge (second f)) (assume (list 'ge (negative (second f))) sc)))
          ((holds fails)
-          (if (member f (scope-said sc)) sc
+          (define g (settled f sc))
+          (if (or (not (eq? f g)) (member f (scope-said sc))) (if (eq? f g) sc (assume g sc))
               (let ((sc (fold (lambda (f sc)
                                 (and sc (not (member (opposite f) (scope-said sc)))
                                      (with-said f sc)))
@@ -157,6 +158,27 @@
 (define look-ahead 1)
 (define (looking n thunk)
   (let ((outer look-ahead)) (set! look-ahead n) (let ((x (thunk))) (set! look-ahead outer) x)))
+;; `holds` and `fails`, said better: the answer of a standard test is computed if the values are
+;; known; and to compare whole numbers is a question about sums.
+(define (settled f sc)
+  (define (known? o)
+    (or (known-number o) (and (pair? o) (eq? (car o) 'quote))
+        (and (tagged? o 'cons) (every? known? (cdr o)))))
+  (define (value-of o)
+    (cond ((sum? o) (constant-of o)) ((eq? (car o) 'quote) (second o))
+          (else (cons (value-of (second o)) (value-of (third o))))))
+  (define (as-asked g) (if (eq? (car f) 'holds) g (opposite g)))
+  (if (not (memq (car f) '(holds fails))) f
+      (let* ((name (second f)) (os (cddr f)) (p (assq name steady-values))
+             (answer (and p (every? known? os)
+                          (not (memq name '(eq? eqv? memq memv assq assv)))    ; which copy?
+                          (attempt (lambda ()
+                                     (list (if (apply (cdr p) (map value-of os)) yes no)))))))
+        (cond (answer (as-asked (car answer)))
+              ((and (memq name '(< <= =))
+                    (every? (lambda (o) (fits? (type-of-object o sc) 'int)) os))
+               (as-asked (compare name os (lambda (o) #t))))
+              (else f)))))
 ;; Of numbers that need not be whole only this much is known.  From a no nothing follows, because of
 ;; NaN.
 (define (consequences f)
@@ -219,10 +241,17 @@
 (define (decide o sc)           ; an open choice may be decided now that something new is known of o
   (define (about? f)
     (case (car f) ((and or) (any? about? (cdr f))) ((is isnt) (equal? o (second f))) (else #f)))
-  (let ((near (filter about? (scope-choices sc))))
-    (if (null? near) sc
+  ;; what a comparison said, before o was known to be a whole number
+  (define (compared? f)
+    (and (memq (car f) '(holds fails)) (memq (second f) '(< <= =)) (member o (cddr f))))
+  (let ((near (filter about? (scope-choices sc)))
+        (sums (if (eq? 'int (type-of o sc))
+                  (filter (lambda (f) (memq (car f) '(ge zero or)))
+                          (map (lambda (f) (settled f sc)) (filter compared? (scope-said sc))))
+                  '())))
+    (if (null? near) (fold assume sc sums)
         (fold assume (with-choices (filter (lambda (c) (not (memq c near))) (scope-choices sc)) sc)
-              near))))
+              (append sums near)))))
 
 ;;; Can it be shown?  A fact is proved by showing that its opposite cannot be.  So there is one
 ;;; question: can all these facts not be true at once?  Types and answers that do not go together
@@ -234,6 +263,9 @@
         ((and) (every? (lambda (g) (prove g sc)) (cdr f)))
         ((is)
          (or (and (sub (type-of (second f) sc) (third f) sc '() (second f)) #t) (by-cases? f sc)))
+        ((holds fails)
+         (let ((g (settled f sc)))
+           (if (eq? f g) (opposite-impossible? f sc) (or (member f (scope-said sc)) (prove g sc)))))
         (else (opposite-impossible? f sc)))))
 (define (opposite-impossible? f sc)
   (impossible? (looking (if (= look-ahead 0) 0 3) (lambda () (assume (opposite f) sc))) sc 3 8))

@@ -25,33 +25,55 @@
        (if (and (word? (caar forms) ':) (eq? x (second (car forms)))) (third (car forms))
            (type-line x (cdr forms)))))
 ;; the type that a line says, if a value of type t has it; without a line, t
-(define (declared x text t o sc)
+(define (declared x text names t o sc) ; names: a scope to read the line in
   (let ((line (type-line x (text-forms text))))
     (if (not line) t
-        (let ((d (parse line (text-scope text))))
+        (let ((d (parse line names)))
           (if (not (sub t d sc '() o)) (mismatch x (value t o) d sc))
           d))))
 (define (with-parameter x id t forms sc)
   (if (assigned? x forms sc) (with-name x (cons 'assigned (new-cell t #t)) sc)
       (assume (list 'is id t) (with-name x (cons 'variable id) sc))))
 
-;;; Against a type: the question of `sub`, for a text a and a procedure type b.
+;;; Against a type: the question of `sub`, for a text a and a procedure type b.  A loop can hand
+;;; itself to another procedure, as in (for-each walk l).  Then the question comes back to itself
+;;; while it is being answered, and as with a type that mentions itself there was no reason to say
+;;; no.  `claims` has the questions that are being answered.
+(define claims '())                     ; ((key . type) ...)
 (define (text-has-type a b sc s)
-  (let* ((text (text-of a)) (b (if (pair? (fn-vars b)) (with-fixed-variables b) b))
-         (rest (fn-rest b)))
+  (let* ((known (solution (filter (lambda (o) (or (pair? (second o)) (pair? (third o)))) s) sc))
+         (out (fn-result b)) (limits (if (open? out s) (third (assv (second out) s)) '()))
+         (wanted (cond ((not (open-in? out s)) out) ((pair? limits) (car limits)) (else none)))
+         (type (make-fn (fn-vars b)
+                 (map (lambda (p) (list (first p) (substitute known (second p)))) (fn-params b))
+                 (and (fn-rest b) (substitute known (fn-rest b))) wanted (fn-test b)))
+         (claim (cons (second a) type)) (outer claims))
+    (cond ((or (none? wanted) (pair? (fn-vars b)) (open-in? type s)) (read-as-type a b sc s))
+          ((member claim claims) (if (open? out s) (sub wanted out sc s #f) s))
+          (else (set! claims (cons claim claims))
+                (let ((s (read-as-type a b sc s))) (set! claims outer) s)))))
+(define (read-as-type a b sc s)
+  (let* ((text (text-of a)) (vars (fn-vars b))
+         (fixed (map (lambda (v) (list 'var (fresh (spelling v)))) vars))
+         (b (if (pair? vars) (instance b fixed) b)) (rest (fn-rest b))
+         ;; the text can use the names of the type variables
+         (names (fold (lambda (v t sc)
+                        (if (eq? 'type (car (or (lookup (spelling v) sc) '(type))))
+                            (with-name (spelling v) (list 'type '() t) sc) sc))
+                      (text-scope text) vars fixed)))
     (define (known t s sc)
       (substitute (solution (filter (lambda (o) (or (pair? (second o)) (pair? (third o)))) s) sc)
                   t))
     (define (add x t sc s k)            ; one parameter: k gets its number, and the scope with it
       (let* ((line (type-line x (text-forms text)))
              (s (or (and line (open-in? (known t s sc) s)
-                         (sub (parse line (text-scope text)) t sc s #f))
+                         (sub (parse line names) t sc s #f))
                     s))
              (t (known t s sc)))
         (if (open-in? t s)
             (wrong x (list "I cannot tell what type this has; say it with" (list ': x 'T))))
         (let ((id (fresh x)) (o (fresh x)))
-          (k id (with-parameter x id (declared x text t o (assume (list 'is o t) sc))
+          (k id (with-parameter x id (declared x text names t o (assume (list 'is o t) sc))
                                 (text-forms text) sc)
              s))))
     (define (counts-differ)
@@ -75,8 +97,8 @@
                         (mismatch (last (text-forms text)) r (substitute (solution s sc) out) sc)
                         s)))))))
     (set-text-read?! text #t)
-    (let loop ((formals (text-formals text)) (ps (fn-params b)) (sc (inside text sc)) (names '())
-               (s s))
+    (let loop ((formals (text-formals text)) (ps (fn-params b))
+               (sc (both-scopes (scope-names names) sc (text-scope text))) (names '()) (s s))
       (cond ((not sc) s)
             ((and (pair? formals) (pair? ps))
              (add (car formals) (substitute names (second (car ps))) sc s
@@ -107,14 +129,16 @@
 (define active '())
 ;; the object that every round gives, if it is older than the loop; or #f
 (define-record-type one-round
-  (make-round* ids types facts out out-id out-facts changed? number same) one-round?
-  (ids round-ids) (types round-types set-round-types!) (facts round-facts set-round-facts!)
+  (make-round* ids lines types kept facts out out-id out-facts changed? number same) one-round?
+  (ids round-ids) (lines round-lines)   ; which variables have a type line
+  (types round-types set-round-types!) (facts round-facts set-round-facts!)
+  (kept round-kept set-round-kept!)     ; the values at the start that no call has changed yet
   (out round-out set-round-out!) (out-id round-out-id)
   (out-facts round-out-facts set-round-out-facts!)          ; the type of the result, facts about it
   (changed? round-changed? set-round-changed!) (number round-number set-round-number!)
   (same round-same set-round-same!))
-(define (make-round ids types facts out out-id out-facts changed?)
-  (make-round* ids types facts out out-id out-facts changed? 0 'unknown))
+(define (make-round ids lines types kept facts out-id)
+  (make-round* ids lines types kept facts none out-id '() #f 0 'unknown))
 (define (standard-call? e sc)           ; the text is an argument of call/cc, say, and stands there
   (let ((b (and (pair? e) (identifier? (car e)) (lookup (car e) sc))))
     (and b (eq? (car b) 'procedure) (symbol? (cddr b)))))
@@ -168,26 +192,34 @@
          (lines (let ((sc (with-parameters formals ids here)))
                   (parameterize ((types-known? #f))
                     (map (lambda (x) (line-for x forms sc)) formals))))
-         (types (map (lambda (line r)
+         (types (map (lambda (line r i)
                        (cond ((not line) (widen none (with-naturals r sc) limit e))
                              (else (let ((t (substitute at-start line)))
-                                     (if (not (good? r t sc)) (mismatch e r t sc)))
+                                     (if (not (good? r t sc)) (mismatch (argument e i) r t sc)))
                                    line)))
-                     lines rs))
+                     lines rs (count-from 0 rs)))
          (typed (fold (lambda (id t sc) (or (assume (list 'is id t) sc) sc))
                   (with-parameters formals ids here) ids types))
          (sizes (sizes-in forms typed))
-         (round (make-round ids types (filter (still-true at-start sc)
-                                              (guesses ids types rs forms typed sizes))
-                            none out-id '() #f)))
+         (round (make-round ids lines types
+                  (map (lambda (x line r)
+                         (and (not line) (not (assigned? x forms here)) (handed-on? x text) r))
+                       formals lines rs)
+                  (filter (still-true at-start sc) (guesses ids types rs forms typed sizes))
+                  out-id)))
     (define (look)                      ; one round
       (set-round-changed! round #f)
       (set! active (cons (cons key round) outer))
-      (let* ((inner (fold (lambda (x id t sc) (and sc (with-parameter x id t forms sc))) here
-                          formals ids (round-types round)))
+      (let* ((names (append-map (lambda (id r) (if r (list (cons id (result-object r))) '())) ids
+                                (round-kept round)))
+             (inner (fold (lambda (x id t r sc)
+                            (and sc (if r (with-name x (cons 'result r) sc)
+                                        (with-parameter x id (substitute names t) forms sc))))
+                          here formals ids (round-types round) (round-kept round)))
              (inner (begin (if watching? (show-round formals round inner))
                            (if inner (for-each (lambda (x) (line-for x forms inner)) formals))
-                           (fold assume inner (round-facts round))))
+                           (fold (lambda (f sc) (assume (substitute-in-fact names f) sc)) inner
+                                 (round-facts round))))
              (r (named ((text-run text) inner want))) (after (learn r inner)))
         (if after
             (let ((out (widen (round-out round) (with-naturals r after) limit e))
@@ -200,7 +232,7 @@
                   (begin (set-round-same! round same) (set-round-changed! round #t)))
               (if (not (equal? out (round-out round)))
                   (begin (set-round-out! round out) (set-round-changed! round #t)))
-              (let ((facts (filter (still-true (list (cons out-id (result-object r))) after)
+              (let ((facts (filter (still-true (cons (cons out-id (result-object r)) names) after)
                                    (if first? (guesses-about-result out out-id ids
                                                                     (round-types round) sizes)
                                        (round-out-facts round)))))
@@ -225,16 +257,32 @@
   (let ((names (map (lambda (id r) (cons id (result-object r))) (round-ids round) rs))
         (limit (- (apply min (round-out-id round) (round-ids round)) 1)))
     (set-round-types! round
-                      (map (lambda (t r)
-                             (let ((now (type-now r sc)))
-                               (if (sub now (substitute names t) sc '() (result-object r)) t
-                                   (begin (set-round-changed! round #t)
-                                          (widen t (with-naturals r sc) limit e)))))
-                           (round-types round) rs))
+      (map (lambda (t line r i)
+             (let ((now (type-now r sc)) (want (substitute names t)))
+               (cond ((sub now want sc '() (result-object r)) t)
+                     (line (if (not (good? r want sc)) (mismatch (argument e i) r want sc)) t)
+                     (else (set-round-changed! round #t) (widen t (with-naturals r sc) limit e)))))
+           (round-types round) (round-lines round) rs (count-from 0 rs)))
+    (set-round-kept! round
+      (map (lambda (old r)
+             (if (or (not old) (equal? (result-object old) (result-object r))) old
+                 (begin (set-round-changed! round #t) #f)))
+           (round-kept round) rs))
     (set-round-facts! round
       (filter (lambda (f) (or ((still-true names sc) f) (begin (set-round-changed! round #t) #f)))
               (round-facts round)))
     (if (none? (round-out round)) never (result-of-rounds round names))))
+
+;; Does every call inside hand x on as it is?  A first guess; `again` sees what is really given.
+(define (handed-on? x text)
+  (define name (text-name text))
+  (define place (length (memq x (reverse (flatten (text-formals text))))))
+  (define (changes? e)
+    (and (pair? e) (eq? (car e) name) (list? e) (> (length e) place)
+         (not (eq? x (list-ref e place)))))
+  (define forms (text-forms text))
+  (if (and (eq? name 'do) (eq? (car forms) 'do)) (null? (cddr (assq x (second forms))))
+      (not (somewhere? changes? forms (text-scope text)))))
 
 ;;; Guesses, for whole numbers and for the lengths of lists: that a variable never falls below, or
 ;;; rises above, what it starts with; the comparisons that stand in the text; that the sum or the

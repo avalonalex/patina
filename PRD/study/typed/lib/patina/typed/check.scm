@@ -28,12 +28,12 @@
       "this takes too long; type lines for the procedures and loops that are used here will help")))
 (define not-yet '())       ; the numbers of procedures that nobody can call yet: see `run-items`
 (define (state)
-  (list active places readings collected asked look-ahead complaints-before not-yet since))
+  (list active places readings collected asked look-ahead complaints-before not-yet since claims))
 (define (set-state! s)
   (set! active (first s)) (set! places (second s)) (set! readings (third s))
   (set! collected (fourth s)) (set! asked (list-ref s 4))
   (set! look-ahead (list-ref s 5)) (set! complaints-before (list-ref s 6))
-  (set! not-yet (list-ref s 7)) (set! since (list-ref s 8)))
+  (set! not-yet (list-ref s 7)) (set! since (list-ref s 8)) (set! claims (list-ref s 9)))
 (define (catch thunk k)                 ; k gets the complaint that ended the thunk, if one did
   (let* ((outer (state))
          (c (call-with-current-continuation
@@ -171,7 +171,7 @@
     (if (and (tagged? want 'such)
              (or (sub t (such-type want) sc '() o) (made-as? r (plain want) sc)))
         (let ((f (such-fact-of want o)))
-          (if (not (plainly-false? (first-gap f sc))) (unproved e f sc)
+          (if (not (plainly-false? (settled (first-gap f sc) sc))) (unproved e f sc)
               (complain e (append (list (vector e)) (if n (list "is" n "and") '())
                                   (list "has to be" (vector (show named)))))))
         (let* ((some (unfit-part t (lambda (m) (sub m want sc '() o))))
@@ -360,7 +360,8 @@
 (define (apply-procedure t rs e sc want)
   (if (not (takes? t (length rs)))
       (wrong e (wrong-count (length (fn-params t)) (not (fn-rest t)) (length rs))))
-  (let* ((opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars t)))
+  (let* ((types (map (lambda (r) (with-names-for-unknown (type-now r sc))) rs))
+         (opened (map (lambda (v) (list (fresh (spelling v)) '() '())) (fn-vars t)))
          (t (instance t (map (lambda (o) (list 'var (car o))) opened)))
          (names (let loop ((ps (fn-params t)) (rs rs))
                   (if (null? ps) '() (cons (cons (first (car ps)) (result-object (car rs)))
@@ -380,19 +381,17 @@
                ((lam both rule) 'text) ((fn param escape) 'procedure) (else 'value)))
            rs))
     (define (fit kind s)                ; all arguments of one kind
-      (fold (lambda (r want k i s)
+      (fold (lambda (r t want k i s)
               (cond ((not (eq? k kind)) s)
-                    ((sub (type-now r sc) want sc s (result-object r)))
-                    ((and (not (open-in? want s)) (good-by-cases? r want sc)) s)
-                    ((let ((t (plain (substitute (solution s sc) want))))
-                       (and (made-as? r t sc) (sub t want sc s (result-object r)))))
+                    ((sub t want sc s (result-object r)))
+                    ((good? r (substitute (solution s sc) want) sc) s)
                     (else (mismatch (argument e i) r
                                     (substitute (filter (lambda (b) (not (none? (cdr b))))
                                                         (solution s sc))
                                                 want)
                                     sc)
                           s)))
-            s rs wants kinds (count-from 0 rs)))
+            s rs types wants kinds (count-from 0 rs)))
     ;; What the type variables stand for is a guess.  The values come first; the texts come last,
     ;; because they are read with what is known by then.  A type can grow by what a procedure gives
     ;; back, and that may be what the procedure is given the next time: then all procedures are
@@ -415,15 +414,22 @@
               (set! start (fold (lambda (v s) (at-least v (cdr (assv v new)) rounds s sc e))
                                 values-first given))))
         more?))
-    (define found (solution (last-look (lambda () (fit 'text (fit 'procedure start))) grown?) sc))
+    (define found (last-look (lambda () (fit 'text (fit 'procedure start))) grown?))
     (define guess
-      (let ((old (solution start sc)))
-        (map (lambda (b) (if (memv (car b) given) (assv (car b) old) b)) found)))
+      (let ((old (solution start sc)) (written (written-in (fn-result t))))
+        (map (lambda (b)
+               (cond ((memv (car b) given) (assv (car b) old))
+                     ;; what the program can write to later may get other values
+                     ((and (memv (car b) written) (null? (third (assv (car b) found))))
+                      (cons (car b) (general (cdr b))))
+                     (else b)))
+             (solution found sc))))
     ;; and now each argument has to fit; a text has just been read with these types
     (if (= before (complaints-now))
         (for-each
          (lambda (r want i)
-           (if (and (open-in? want opened) (not (text-type? (type-now r sc))))
+           (if (and (open-in? want opened) (not (text-type? (type-now r sc)))
+                    (not (memv 0 (type-variables (type-now r sc)))))
                (let ((want (substitute guess want)))
                  (if (not (good? r want sc)) (mismatch (argument e i) r want sc)))))
          rs wants (count-from 0 rs)))

@@ -88,7 +88,8 @@
     ((vec) (if (eq? b 'vector) s (and (tagged? b 'vec) (both-ways (second a) (second b) s))))
     ((own) (and (tagged? b 'own) (eqv? (second a) (second b))
                 ;; a promise never changes
-                (if (eq? (second a) 'Promiseof) (sub (third a) (third b) sc s #f)
+                (if (eq? (second a) 'Promiseof)
+                    (sub (seen (third a) #t) (seen (third b) #t) sc s #f)
                     (all-ways (cddr a) (cddr b) s))))
     ((many) (and (tagged? b 'many) (= (length a) (length b))
                  (fold (lambda (x y o s) (and s (sub x y sc s o))) s (cdr a) (cdr b)
@@ -175,11 +176,20 @@
          (append (type-variables (cons (fn-rest t) (map second (fn-params t))))
                  (given-in (fn-result t))))
         (else (append (given-in (car t)) (given-in (cdr t))))))
+(define (written-in t)                  ; those that stand where the program can write later
+  (define (walk t follow?)
+    (cond ((or (not (pair? t)) (memq (car t) '(sym text lam quote fn both))) '())
+          ((or (tagged? t 'vec 'param) (and (tagged? t 'own) (not (eq? (second t) 'Promiseof)))
+               (and (tagged? t 'rec) (any? (lambda (c) c) (record-changes (second t)))))
+           (type-variables t))
+          ((and (tagged? t 'use) (not (list-type? t))) (if follow? (walk (unfold t) #f) '()))
+          (else (append (walk (car t) follow?) (walk (cdr t) follow?)))))
+  (walk t #t))
 (define (bound v t below? sc s)      ; one more type that must be inside v, or that v must be inside
   (let* ((b (assv (second v) s)) (lowers (second b)) (uppers (third b))
          (closed (and (not (several? t)) (close-in t (second v) (map car s))))
          (t (cond (below? closed) ((equal? t closed) t) (else #f))))
-    (cond ((not t) #f)
+    (cond ((or (not t) (equal? t unknown)) #f)
           ((member t (if below? lowers uppers)) s)
           (else
            (let ((s (cons (if below? (list (car b) (cons t lowers) uppers)

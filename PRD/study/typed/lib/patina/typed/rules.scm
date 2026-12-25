@@ -171,14 +171,19 @@
 ;;; Vectors, control, several values.
 (define vector-rule
   (rule-of 0 #f
-           (lambda (e rs sc want)
-             (let* ((x (fresh #f))
-                    (wanted (filter (lambda (m) (tagged? m 'vec))
-                                    (if want (members (plain want)) '())))
-                    (t (if (and (pair? wanted) (all-are? (second (car wanted)) rs sc)) (car wanted)
-                           (list 'vec (join* (map (lambda (r) (general (type-now r sc))) rs))))))
-               (value t x (conj (list 'is x t)
-                                (same (part-of 'vector-length x) (constant (length rs)))))))))
+    (lambda (e rs sc want)
+      (let* ((x (fresh #f))
+             (wanted (filter (lambda (m) (tagged? m 'vec))
+                             (if want (members (plain want)) '())))
+             (fitting (find? (lambda (t) (every? (lambda (r) (good? r (second t) sc)) rs))
+                             wanted))
+             (t (cond (fitting)
+                      ((and (pair? wanted) (null? (cdr wanted)))
+                       (need (second (car wanted)) e rs sc) (car wanted))
+                      (else
+                       (list 'vec (join* (map (lambda (r) (general (type-now r sc))) rs)))))))
+        (value t x (conj (list 'is x t)
+                         (same (part-of 'vector-length x) (constant (length rs)))))))))
 (define (each-rule name)                ; map and its relatives, for as many lists as there are
   (define types '())
   (define (type-for n)

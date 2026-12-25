@@ -113,9 +113,20 @@
                   (map (lambda (p) (list (first p) (seen (second p) (not larger?)))) (fn-params t))
                   (and (fn-rest t) (seen (fn-rest t) (not larger?))) (part (fn-result t)) #f))
         ((not larger?) none)
-        ((tagged? t 'rec 'own) (list (car t) (second t) unknown))
+        ((tagged? t 'rec 'own)
+         (cons (car t) (cons (second t) (map (lambda (a) unknown) (cddr t)))))
         ((tagged? t 'vec) 'vector)
         (else 'any)))
+;; One value of such a type has something in it.  Where it is given to a procedure that has a type
+;; variable for that, it gets a name.
+(define (with-names-for-unknown t)
+  (define (go t)
+    (case (tag t)
+      ((rec own) (if (equal? t '(own Promiseof (var 0))) t
+                     (map (lambda (a) (if (equal? a unknown) (list 'var (fresh '?)) a)) t)))
+      ((or) (join* (map go (cdr t)))) ((pair) (list 'pair (go (second t)) (go (third t))))
+      ((such) (list 'such (such-name t) (go (such-type t)) (such-fact t))) (else t)))
+  (if (memv 0 (type-variables t)) (go t) t))
 (define (type-variables t)              ; the numbers of those that stand in it
   (cond ((or (not (pair? t)) (memq (car t) '(sym text lam quote))) '())
         ((eq? (car t) 'var) (list (second t)))
