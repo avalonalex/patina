@@ -113,7 +113,9 @@ pub(super) fn exact_integer_sqrt<'gc>(
                 "exact-integer-sqrt expects a non-negative integer".to_string(),
             ));
         }
-        let s = (n as f64).sqrt().floor() as i64;
+        // Not through an `f64`: just below a large square its root rounds up
+        // to the next integer (#1317).
+        let s = n.isqrt();
         let r = n - s * s;
         let s_tv = Value::fixnum(s);
         let r_tv = Value::fixnum(r);

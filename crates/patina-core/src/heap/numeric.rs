@@ -131,24 +131,6 @@ fn floor_div_bigint(a: &BigInt, b: &BigInt) -> BigInt {
     }
 }
 
-/// Banker's rounding for f64 (ties to even)
-fn bankers_round(x: f64) -> f64 {
-    let rounded = x.round();
-    let frac = x - x.floor();
-    let is_midpoint = (frac - 0.5).abs() < 1e-10;
-    if is_midpoint {
-        let floor_val = x.floor();
-        let ceil_val = x.ceil();
-        if floor_val % 2.0 == 0.0 {
-            floor_val
-        } else {
-            ceil_val
-        }
-    } else {
-        rounded
-    }
-}
-
 /// Checked integer power for i64
 fn checked_pow_i64(base: i64, exp: u64) -> Option<i64> {
     if exp > 62 {
@@ -1709,7 +1691,7 @@ impl Heap {
 
     /// Round: rounds to nearest integer (banker's rounding for ties)
     pub fn numeric_round(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        self.rounded(a, round_rational, bankers_round)
+        self.rounded(a, round_rational, f64::round_ties_even)
     }
 
     /// Absolute value
