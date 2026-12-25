@@ -279,8 +279,9 @@ fn garbage_tree_walker_captures_collect_by_the_levels_they_hold() {
 /// Captures a program keeps are live bytes on the tree-walker too (#656),
 /// as `kept_vm_captures_raise_the_interval` holds for the VM: 100 kept
 /// captures, each at the bottom of its own 1,000-deep recursion and so
-/// about 98 MB in all, collect three times, where a trigger that left them
-/// out of L would collect at every 8 MiB of them, eleven times.
+/// about 98 MB in all, collect twice (three times until 5e.4's boost, #1057,
+/// put the third past the end), where a trigger that left them out of L
+/// would collect at every 8 MiB of them, eleven times.
 #[test]
 fn kept_tree_walker_captures_raise_the_interval() {
     const CAPTURES: u64 = 100;
@@ -294,10 +295,10 @@ fn kept_tree_walker_captures_raise_the_interval() {
   (when (< i 100) (deep 1000) (loop (+ i 1))))";
     let r = run(&["--tree-walker"], workload);
     assert!(r.allocated > CAPTURES * DEPTH * 900, "{r:?}");
-    assert!(r.collections >= 1, "{r:?}");
-    // L counted what the last collection kept: most of what was captured
-    // before it.
-    assert!(r.live > r.allocated / 2, "{r:?}");
+    assert!(r.collections >= 2, "{r:?}");
+    // L counted the captures: the first collection, at the floor, found
+    // them all live, and so did the second, after twice that.
+    assert!(r.live > 3 * FLOOR, "{r:?}");
     assert!(r.collections * 2 < r.allocated / FLOOR, "{r:?}");
 }
 

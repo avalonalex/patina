@@ -1063,10 +1063,13 @@ impl GcController {
             self.reason(heap)
         };
         let allocated = heap.bytes_since_gc() as u64;
+        let held = heap.live_bytes().saturating_add(allocated as usize);
         let reclaimed = heap.bytes_reclaimed();
         let (wait_bytes, wait) = heap.take_collection_wait(started);
         let (stats, external) = drive_collection(&mut self.collector, heap, roots, self.verify);
         count_log::note_collection();
+        self.collector
+            .judge_yield(held, reason == CollectReason::Bytes);
         // Sweep lowered the pending flag; re-arm the threshold that raises it.
         // This is what lets `note_alloc` compare against a stored number
         // instead of safe points re-deriving the policy per instruction.
@@ -1144,7 +1147,7 @@ impl GcController {
     /// heap in hand.
     fn finish(&mut self, heap: &Heap, after: std::time::Duration) {
         if heap.settle_live_bytes() {
-            self.collector.live_bytes_after_last = heap.live_bytes();
+            self.collector.settle(heap.live_bytes());
             heap.set_gc_threshold(self.current_threshold());
         }
         heap.finish_record(after);
@@ -2042,7 +2045,8 @@ pub const DEFAULT_MIN_BYTES: usize = 8 << 20;
 /// running counts of what they did. Collect on a `(gc)` request, or once the
 /// bytes allocated since the last collection reach `max(8 MiB, 2·L)`, L being
 /// the bytes the last one found live (GC_PRD §15; `heap/account.rs`): the
-/// peak heap then stays near three times what is live.
+/// peak heap then stays near three times what is live, and near four while
+/// the program only grows ([`Boost`]).
 ///
 /// Crate-private, with every other way to run a collection (#624): one
 /// outside [`GcController::safe_point`] and [`GcController::collect_at_call`]
@@ -2050,7 +2054,54 @@ pub const DEFAULT_MIN_BYTES: usize = 8 << 20;
 pub(crate) struct MajorGc {
     min_bytes: usize,
     live_bytes_after_last: usize,
+    /// Whether the target is raised ([`Boost`]).
+    boost: Boost,
     stats: GcStats,
+}
+
+/// The boost of a target that collections are not paying for (`PRD/GC_PRD.md`
+/// §15 and §17.1; 5e.4, #1057). Two paced majors in a row that each free
+/// under 1% of what the heap held raise the target by half, since the
+/// program is growing and the next major would find as little; the first
+/// major that frees over 10% ends it, and the target is 2·L again. The
+/// target is raised once, not again at each further pair, so it stays under
+/// 3·L whatever the program does.
+///
+/// Only a major the byte trigger brought counts toward the pair or breaks
+/// it: a `(gc)` right after a collection frees nothing, and says nothing of
+/// how the target paces. Any major may end the boost.
+#[derive(Debug, Default)]
+struct Boost {
+    now: BoostState,
+    /// The state before the last major, which its finish judges again from
+    /// when it settles L (`MajorGc::settle`).
+    before: BoostState,
+    /// The bytes the heap held as the last major began, and whether the
+    /// byte trigger brought it.
+    held: usize,
+    paced: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct BoostState {
+    /// The last paced major freed under 1%.
+    poor: bool,
+    on: bool,
+}
+
+impl Boost {
+    /// Set the state from the last major's L, `live`.
+    fn judge(&mut self, live: usize) {
+        let freed = self.held.saturating_sub(live);
+        self.now = self.before;
+        if freed > self.held / 10 {
+            self.now = BoostState::default();
+        } else if self.paced {
+            let poor = freed < self.held / 100;
+            self.now.on |= poor && self.before.poor;
+            self.now.poor = poor;
+        }
+    }
 }
 
 impl MajorGc {
@@ -2066,17 +2117,48 @@ impl MajorGc {
         Self {
             min_bytes,
             live_bytes_after_last: 0,
+            boost: Boost::default(),
             stats: GcStats::default(),
         }
     }
 
     /// The adaptive trigger: bytes of allocation since the last collection at
-    /// which the next one fires. Installed into the heap via
+    /// which the next one fires, half as many again while the boost is on
+    /// ([`Boost`]). Installed into the heap via
     /// `GcController::current_threshold` so `note_alloc` can raise the
     /// pending flag without consulting policy.
     pub fn auto_threshold(&self) -> usize {
-        self.min_bytes
-            .max(self.live_bytes_after_last.saturating_mul(2))
+        let target = self
+            .min_bytes
+            .max(self.live_bytes_after_last.saturating_mul(2));
+        if self.boost.now.on {
+            target.saturating_add(target / 2)
+        } else {
+            target
+        }
+    }
+
+    /// Judge what the collection just run freed of the `held` bytes there
+    /// were: L as it stood, and what was charged since. `paced`: the byte
+    /// trigger brought it.
+    ///
+    /// Out of line, as [`Self::settle`] is: inlined, the two moved code that
+    /// no collection runs, and the tree-walker ran 0.09% more instructions
+    /// (2026-12-24).
+    #[inline(never)]
+    fn judge_yield(&mut self, held: usize, paced: bool) {
+        self.boost.before = self.boost.now;
+        self.boost.held = held;
+        self.boost.paced = paced;
+        self.boost.judge(self.live_bytes_after_last);
+    }
+
+    /// Take the L the backend's finish settled, and judge the collection
+    /// again by it.
+    #[inline(never)]
+    fn settle(&mut self, live: usize) {
+        self.live_bytes_after_last = live;
+        self.boost.judge(live);
     }
 }
 
@@ -4645,6 +4727,95 @@ mod tests {
             );
             assert_eq!(heap.mutator().gc_posted(), posted, "{mode}");
         }
+    }
+
+    /// Two paced majors in a row that free under 1% raise the target by
+    /// half, once however many follow; the first that frees over 10%
+    /// computes it from 2·L again (5e.4, #1057).
+    #[test]
+    fn two_majors_that_free_nothing_raise_the_target_until_one_frees() {
+        const MIB: usize = 1 << 20;
+        let mut gc = MajorGc::new();
+        // A major that held `held` and found `live`.
+        let mut major = |held: usize, live: usize, paced: bool| {
+            gc.live_bytes_after_last = live;
+            gc.judge_yield(held, paced);
+            gc.auto_threshold()
+        };
+        // Under 1% freed: once, and the target is 2·L still.
+        assert_eq!(major(1000 * MIB, 991 * MIB, true), 2 * 991 * MIB);
+        // Twice running: half as much again.
+        assert_eq!(major(3000 * MIB, 2990 * MIB, true), 3 * 2990 * MIB);
+        // Not raised a second time.
+        assert_eq!(major(4000 * MIB, 4000 * MIB, true), 3 * 4000 * MIB);
+        // Between the two bounds, and at 10%: the boost stays.
+        assert_eq!(major(4000 * MIB, 3800 * MIB, true), 3 * 3800 * MIB);
+        assert_eq!(major(4000 * MIB, 3600 * MIB, true), 3 * 3600 * MIB);
+        // Over 10%: 2·L.
+        assert_eq!(major(4000 * MIB, 3599 * MIB, true), 2 * 3599 * MIB);
+        // And the count starts again: one poor major is not a pair.
+        assert_eq!(major(4000 * MIB, 4000 * MIB, true), 2 * 4000 * MIB);
+        // One that frees 1% is not poor, and breaks the pair.
+        assert_eq!(major(4000 * MIB, 3960 * MIB, true), 2 * 3960 * MIB);
+        assert_eq!(major(4000 * MIB, 4000 * MIB, true), 2 * 4000 * MIB);
+        // A `(gc)` that frees nothing neither makes the pair nor breaks it.
+        assert_eq!(major(4000 * MIB, 4000 * MIB, false), 2 * 4000 * MIB);
+        assert_eq!(major(4000 * MIB, 4000 * MIB, true), 3 * 4000 * MIB);
+        // One that frees over 10% ends the boost. A small heap has the
+        // floor, and its boost is the floor's.
+        assert_eq!(major(4000 * MIB, MIB, false), DEFAULT_MIN_BYTES);
+        assert_eq!(major(9 * MIB, 9 * MIB, true), 18 * MIB);
+        assert_eq!(major(2 * MIB, 2 * MIB, true), 3 * DEFAULT_MIN_BYTES / 2);
+    }
+
+    /// The finish judges the collection by the L it settles: external bytes
+    /// the backend's work gave back are freed too, so a major that looked
+    /// poor at its sweep does not raise the target (5e.4, #1057).
+    #[test]
+    fn the_boost_is_judged_by_the_settled_live_bytes() {
+        const MIB: usize = 1 << 20;
+        let mut gc = MajorGc::new();
+        for _ in 0..2 {
+            gc.live_bytes_after_last = 100 * MIB;
+            gc.judge_yield(100 * MIB, true);
+        }
+        assert_eq!(gc.auto_threshold(), 300 * MIB, "poor twice, as swept");
+        gc.settle(100 * MIB);
+        assert_eq!(gc.auto_threshold(), 300 * MIB, "judged again, the same");
+        gc.settle(95 * MIB);
+        assert_eq!(gc.auto_threshold(), 190 * MIB, "5% freed: no pair");
+        gc.live_bytes_after_last = 95 * MIB;
+        gc.judge_yield(95 * MIB, true);
+        assert_eq!(gc.auto_threshold(), 190 * MIB, "the first of a new pair");
+    }
+
+    /// The controller tells the policy which majors the byte trigger
+    /// brought, and what the heap held: a heap that only grows gets the
+    /// raised target at its second paced major, and `(gc)` calls beside them
+    /// change nothing (5e.4, #1057).
+    #[test]
+    fn a_heap_that_only_grows_gets_the_raised_target() {
+        let mut heap = Heap::new();
+        let mut gc = GcController {
+            collector: MajorGc::with_min_bytes(64 * 1024),
+            ..GcController::new(GcMode::On)
+        };
+        heap.set_gc_threshold(gc.current_threshold());
+        let mut roots = TestRoots::default();
+        for round in 1..=3 {
+            while heap.bytes_since_gc() < heap.gc_threshold().bytes {
+                let kept = heap.alloc_vector_fill(16, TaggedValue::NULL);
+                roots.values.push(kept);
+            }
+            gc.collect(&mut heap, &[&roots], false);
+            let factor = if round < 2 { 2 } else { 3 };
+            assert_eq!(heap.gc_threshold().bytes, factor * heap.live_bytes());
+            gc.collect(&mut heap, &[&roots], true);
+            assert_eq!(heap.gc_threshold().bytes, factor * heap.live_bytes());
+        }
+        roots.values.truncate(1000);
+        gc.collect(&mut heap, &[&roots], true);
+        assert_eq!(heap.gc_threshold().bytes, 2 * heap.live_bytes());
     }
 
     /// With the external bytes as the sweep read them, the finish writes
