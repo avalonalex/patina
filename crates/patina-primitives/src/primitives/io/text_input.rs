@@ -6,7 +6,7 @@
 //!
 //! Each takes the context (#706).
 
-use super::ports::{before_reading, get_input_port};
+use super::ports::{before_reading, get_input_port, make_room_to_read};
 use patina_core::{Cx, Value};
 use patina_runtime::EvalError;
 
@@ -180,6 +180,7 @@ pub(super) fn read_string<'gc>(
     }
 
     before_reading(cx, &port)?;
+    make_room_to_read(cx, &port, k, size_of::<char>())?;
     let mut result = String::new();
     for _ in 0..k {
         match port.read_char() {

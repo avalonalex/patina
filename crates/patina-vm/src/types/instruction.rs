@@ -632,7 +632,9 @@ pub enum Instruction {
     /// Or the idle collection of a read of standard input that is about to
     /// wait (`AtCall::Idle`; 5e.6, #1057), in a variant of `collect_stub`
     /// for it. Where it cannot run it is not posted, and `ResumePrimitive`
-    /// then calls the read again, which waits.
+    /// then calls the read again, which waits. Or a collection for the room
+    /// that a large object or a capture needs (`AtCall::Room`; 5e.8), after
+    /// which the call is made again too.
     CollectAtCall { at: AtCall },
 
     /// Load a library at a resumable primitive's call

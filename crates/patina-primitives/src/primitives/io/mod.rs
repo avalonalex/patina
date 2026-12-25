@@ -104,13 +104,16 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         ports::open_output_string,
     ));
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "get-output-string",
-        Arity::Exact(1),
-        "Get the accumulated string from an output string port.",
-        ports::get_output_string,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "get-output-string",
+            Arity::Exact(1),
+            "Get the accumulated string from an output string port.",
+            ports::get_output_string,
+        )
+        .sized(),
+    );
 
     // Bytevector ports
     registry.register(PrimitiveFn::new_cx(
@@ -129,13 +132,16 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         ports::open_output_bytevector,
     ));
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "get-output-bytevector",
-        Arity::Exact(1),
-        "Get the accumulated bytevector from an output bytevector port.",
-        ports::get_output_bytevector,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "get-output-bytevector",
+            Arity::Exact(1),
+            "Get the accumulated bytevector from an output bytevector port.",
+            ports::get_output_bytevector,
+        )
+        .sized(),
+    );
 
     // The current ports' converters. The ports are parameter objects, made
     // once per heap (`Heap::standard_port_parameters`, #608); the three
@@ -217,79 +223,106 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
     ));
 
     // Text output
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "display",
-        Arity::Range(1, 2),
-        "Writes obj to the textual output port in a human-readable format.",
-        text_output::display,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "display",
+            Arity::Range(1, 2),
+            "Writes obj to the textual output port in a human-readable format.",
+            text_output::display,
+        )
+        .sized(),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "write",
-        Arity::Range(1, 2),
-        "Writes obj to the textual output port in a machine-readable format.",
-        text_output::write,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "write",
+            Arity::Range(1, 2),
+            "Writes obj to the textual output port in a machine-readable format.",
+            text_output::write,
+        )
+        .sized(),
+    );
 
     // (scheme write) library procedures
     // display and write are also exported from (scheme write)
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.write",
-        "display",
-        Arity::Range(1, 2),
-        "Writes obj to the textual output port in a human-readable format.",
-        text_output::display,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.write",
+            "display",
+            Arity::Range(1, 2),
+            "Writes obj to the textual output port in a human-readable format.",
+            text_output::display,
+        )
+        .sized(),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.write",
-        "write",
-        Arity::Range(1, 2),
-        "Writes obj to the textual output port in a machine-readable format.",
-        text_output::write,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.write",
+            "write",
+            Arity::Range(1, 2),
+            "Writes obj to the textual output port in a machine-readable format.",
+            text_output::write,
+        )
+        .sized(),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.write",
-        "write-shared",
-        Arity::Range(1, 2),
-        "Writes obj with datum labels for all shared structures.",
-        text_output::write_shared,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.write",
+            "write-shared",
+            Arity::Range(1, 2),
+            "Writes obj with datum labels for all shared structures.",
+            text_output::write_shared,
+        )
+        .sized(),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.write",
-        "write-simple",
-        Arity::Range(1, 2),
-        "Writes obj without datum labels (may loop on circular structures).",
-        text_output::write_simple,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.write",
+            "write-simple",
+            Arity::Range(1, 2),
+            "Writes obj without datum labels (may loop on circular structures).",
+            text_output::write_simple,
+        )
+        .sized(),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "newline",
-        Arity::Range(0, 1),
-        "Writes a newline to the textual output port.",
-        text_output::newline,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "newline",
+            Arity::Range(0, 1),
+            "Writes a newline to the textual output port.",
+            text_output::newline,
+        )
+        .sized(),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "write-char",
-        Arity::Range(1, 2),
-        "Writes a character to the textual output port.",
-        text_output::write_char,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "write-char",
+            Arity::Range(1, 2),
+            "Writes a character to the textual output port.",
+            text_output::write_char,
+        )
+        .sized(),
+    );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "write-string",
-        Arity::Range(1, 4),
-        "Writes a string to the textual output port.",
-        text_output::write_string,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "write-string",
+            Arity::Range(1, 4),
+            "Writes a string to the textual output port.",
+            text_output::write_string,
+        )
+        .sized(),
+    );
 
     // Text input. A read may wait for its input, which `Transfer` says
     // (`ports::before_reading`); `char-ready?` and `u8-ready?` do not.
@@ -378,13 +411,16 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         binary::u8_ready_p,
     ));
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "write-u8",
-        Arity::Range(1, 2),
-        "Writes a byte to a binary output port.",
-        binary::write_u8,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "write-u8",
+            Arity::Range(1, 2),
+            "Writes a byte to a binary output port.",
+            binary::write_u8,
+        )
+        .sized(),
+    );
 
     registry.register(
         PrimitiveFn::new_cx(
@@ -408,13 +444,16 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         .with_class(PrimClass::Transfer),
     );
 
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "write-bytevector",
-        Arity::Range(1, 4),
-        "Writes a bytevector to a binary output port.",
-        binary::write_bytevector,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "write-bytevector",
+            Arity::Range(1, 4),
+            "Writes a bytevector to a binary output port.",
+            binary::write_bytevector,
+        )
+        .sized(),
+    );
 
     // Read (S-expression parsing) - in (scheme base)
     registry.register(

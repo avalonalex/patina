@@ -283,15 +283,18 @@ static NEXT_FILE_PORT: AtomicU64 = AtomicU64::new(0);
 /// or past its interpreter, is written out too, since the drain that let go
 /// of it noted it. A port a host opens and never gives an object belongs to
 /// no heap, and is the host's to write out.
+///
+/// The process may end in the middle of a call too, where the heap is full
+/// (`heap/limit.rs`): a port that call has in use is passed over.
 pub fn flush_open_output_files() -> Vec<(PathBuf, io::Error)> {
     let mut failures = Vec::new();
     for port in open_output_files_in_order() {
-        let mut data = port.data.borrow_mut();
-        if let PortData::File(FilePortData {
-            path,
-            handle: FileHandle::Output(writer),
-            ..
-        }) = &mut *data
+        if let Ok(mut data) = port.data.try_borrow_mut()
+            && let PortData::File(FilePortData {
+                path,
+                handle: FileHandle::Output(writer),
+                ..
+            }) = &mut *data
             && let Err(error) = writer.flush()
         {
             failures.push((path.clone(), error));
@@ -306,7 +309,7 @@ fn open_output_files_in_order() -> Vec<Rc<Port>> {
     let mut ports: Vec<(u64, Rc<Port>)> = crate::heap::open_output_files()
         .into_iter()
         .filter_map(|port| {
-            let opened = match &*port.data.borrow() {
+            let opened = match &*port.data.try_borrow().ok()? {
                 PortData::File(file) => file.opened,
                 _ => return None,
             };
@@ -1072,6 +1075,34 @@ impl Port {
             self.input.unread.borrow_mut().push_str(line);
         }
         Ok(line)
+    }
+
+    /// The bytes that a write of `bytes` more makes the buffer of a port in
+    /// memory grow by: it doubles, or grows to what the write needs. 0 for
+    /// any other port.
+    #[inline]
+    pub fn growth(&self, bytes: usize) -> usize {
+        let (len, capacity) = match &*self.data.borrow() {
+            PortData::String(s) => (s.content.len(), s.content.capacity()),
+            PortData::Bytevector(b) => (b.content.len(), b.content.capacity()),
+            _ => return 0,
+        };
+        if bytes <= capacity - len {
+            return 0;
+        }
+        len.saturating_add(bytes).max(capacity.saturating_mul(2)) - capacity
+    }
+
+    /// The bytes in the buffer of a port in memory that a read has not
+    /// taken, or for an output port all that were written; `None` for any
+    /// other port, which cannot say.
+    pub fn bytes_in_memory(&self) -> Option<usize> {
+        let left = match &*self.data.borrow() {
+            PortData::String(s) => s.content.len() - s.position,
+            PortData::Bytevector(b) => b.content.len() - b.position,
+            _ => return None,
+        };
+        Some(left + self.unread_len())
     }
 
     /// Charge a port in memory for its buffer from now on, to the account

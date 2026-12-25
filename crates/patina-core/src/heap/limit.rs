@@ -23,14 +23,19 @@
 //! memory has been given back, at a refill or a collection's end; and after
 //! a collection that leaves the program less than a 64th of the limit to
 //! allocate in, which would otherwise collect again and again for next to
-//! nothing. A request too large for the reserve is not yet retried after a
-//! collection (5e.8), and nothing is raised that a program could catch
-//! (5e.9).
+//! nothing. Nothing is raised yet that a program could catch (5e.9).
+//!
+//! **A large request** may not fit while the garbage of a call before it
+//! waits for its safe point, or for a trigger that is not near. So a call
+//! that is about to make something large asks first ([`Heap::room_first`];
+//! 5e.8), and where there is no room the machine collects at the call and
+//! makes it again.
 
 use super::Heap;
 use super::account::GcThreshold;
 use super::budget::MemoryLimits;
 use super::config::HeapConfig;
+use super::gc::AtCall;
 use patina_gc::space::blocks::{BLOCK, METADATA_PER_BLOCK};
 use patina_gc::space::sos::Spaces;
 
@@ -43,6 +48,9 @@ const RESERVE: usize = 64 << 20;
 /// build keeps what a collection freed out of reuse for two more (5b.1,
 /// #1054).
 const HELD_OVER: usize = if super::GC_CHECK { 3 } else { 1 };
+
+/// The largest request that no call asks room for: it is the reserve's.
+const TRUSTED: usize = 64 << 10;
 
 /// The data bytes a block's metadata takes one byte beside.
 const DATA_PER_METADATA: usize = BLOCK / METADATA_PER_BLOCK;
@@ -178,6 +186,77 @@ impl Heap {
         });
     }
 
+    /// Whether the call about to make `bytes` bytes, in the heap or outside
+    /// it, should have a collection first: the limit has no room for them,
+    /// and one may run here. Asked before the call has done anything, which
+    /// answers what has the machine collect ([`AtCall::Room`]) and call it
+    /// again. Said once, or a check build could not have the memory of what
+    /// the collection freed: [`HELD_OVER`] times there. The allocation then
+    /// stops the process where there is no room still.
+    ///
+    /// The zeal modes say yes to every request, so that their lanes try the
+    /// point; the ones that never collect unasked say no.
+    ///
+    /// [`AtCall::Room`]: crate::AtCall::Room
+    #[inline]
+    pub fn room_first(&self, bytes: usize) -> bool {
+        (super::GC_CHECK || bytes > TRUSTED) && self.ask_room(bytes)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ask_room(&self, bytes: usize) -> bool {
+        let asked = &self.account.shared.room_asked;
+        let threshold = self.gc_threshold();
+        let zeal = threshold.polls == 0;
+        let most = if zeal { 1 } else { HELD_OVER };
+        let ask = usize::from(asked.get()) < most
+            && self.mutator().driver_out()
+            && self.mutator().no_gc_depth() == 0
+            && (zeal || threshold != GcThreshold::NEVER && self.lacks_room(bytes));
+        asked.set(if ask { asked.get() + 1 } else { 0 });
+        ask
+    }
+
+    /// Whether a collection could make the room that `bytes` more need, and
+    /// the free blocks' memory does not. One larger than the limit has none
+    /// to wait for.
+    fn lacks_room(&self, bytes: usize) -> bool {
+        let limit = self.account.shared.limit.get().bytes;
+        if bytes <= TRUSTED || bytes >= limit {
+            return false;
+        }
+        let needed = bytes.div_ceil(BLOCK) * (BLOCK + METADATA_PER_BLOCK);
+        let over = || self.held_bytes().saturating_add(needed) > limit;
+        over() && {
+            self.sweep_timed(|region| {
+                region.sweep_now(0);
+                false
+            });
+            over()
+        }
+    }
+
+    /// What the call that was just told to have a collection first is to
+    /// have: room, or the idle collection of a wait (`heap/idle.rs`).
+    pub(super) fn asked_at_call(&self) -> AtCall {
+        match self.account.shared.room_asked.get() {
+            0 => AtCall::Idle,
+            _ => AtCall::Room,
+        }
+    }
+
+    /// Stops the process where one object of `bytes` bytes is more than the
+    /// limit by itself: the reservation, which may be smaller, would end it
+    /// without a word of the limit.
+    #[inline]
+    pub(super) fn check_large(&self, bytes: usize) {
+        let limit = self.account.shared.limit.get().bytes;
+        if bytes > limit {
+            stop(Full::Holds { held: bytes }, limit);
+        }
+    }
+
     /// Whether a collection is due for the limit's sake, for the reason the
     /// log gives.
     pub(super) fn near_limit(&self) -> bool {
@@ -206,8 +285,8 @@ enum Full {
 
 /// Stop the process with one line on stderr. An abort and not a panic, for
 /// the reasons `Reservation::ensure_within` gives, whose end of the heap this
-/// one comes before; it skips the exit flush of the open file ports, as that
-/// does (5e.8 writes them out).
+/// one comes before. What the program wrote to the file ports it has open is
+/// written out first, as at an exit.
 #[cold]
 #[inline(never)]
 fn stop(why: Full, limit: usize) -> ! {
@@ -216,11 +295,15 @@ fn stop(why: Full, limit: usize) -> ! {
         Full::Holds { held } => format!("it needs {held} bytes"),
         Full::Live { live } => format!("{live} bytes of it are in use after a collection"),
     };
+    let failures = crate::port::flush_open_output_files();
     let _ = writeln!(
         std::io::stderr(),
         "patina: the heap is full: {what}, and its limit is {limit} \
          (--heap-max or PATINA_HEAP_MAX sets another)"
     );
+    for (path, error) in failures {
+        let _ = writeln!(std::io::stderr(), "patina: {}: {error}", path.display());
+    }
     std::process::abort()
 }
 
@@ -233,6 +316,7 @@ mod tests {
     use crate::heap::gc::{GcController, GcMode};
     use crate::heap::telemetry::CollectReason;
     use crate::heap::{SharedHeap, new_shared_heap_with};
+    use crate::{GcDriver, NoGcScope};
     use std::cell::RefCell;
     use std::time::Duration;
 
@@ -329,6 +413,76 @@ mod tests {
             heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         }
         assert!(!heap.mutator().gc_posted());
+    }
+
+    /// A call is told to have a collection first where the limit has no room
+    /// for what it asks, and one could run: once, or until the memory is
+    /// free in a check build. A free block's memory is room (5e.8).
+    #[test]
+    fn a_call_asks_for_the_room_the_limit_does_not_have() {
+        let (shared, gc) = limited(32, GcMode::On);
+        shared
+            .borrow()
+            .set_gc_threshold(GcThreshold::bytes(60 * MIB));
+        let asked = |bytes| shared.borrow().room_first(bytes);
+        let times = |bytes| (0..5).take_while(|_| asked(bytes)).count();
+        let external = shared.borrow().external_bytes_handle();
+        external.charge(20 * MIB);
+        assert!(!asked(20 * MIB), "no machine holds the driver");
+
+        let mut driver = GcDriver::acquire(&shared).expect("the driver is free");
+        assert_eq!(times(8 * MIB), 0, "there is room");
+        assert_eq!(times(20 * MIB), HELD_OVER);
+        assert_eq!(times(20 * MIB), HELD_OVER, "of the next call");
+        assert_eq!(times(32 * MIB), 0, "no collection makes that much");
+        assert_eq!(shared.borrow().asked_at_call(), AtCall::Idle);
+        assert!(asked(20 * MIB));
+        assert_eq!(shared.borrow().asked_at_call(), AtCall::Room);
+        let nested = NoGcScope::enter(&shared);
+        assert!(!asked(20 * MIB), "nothing collects beneath a context");
+        drop(nested);
+
+        // The collection asked for is one like any other, but not posted
+        // where it cannot run.
+        let mut at_call = |roots: bool| {
+            GcController::collect_at_call(&gc, &mut driver, AtCall::Room, |collect| {
+                if roots {
+                    collect(&[]);
+                }
+            })
+        };
+        assert!(!at_call(false));
+        assert_eq!(shared.borrow().gc_deferred_collections(), 0);
+        assert!(at_call(true));
+        GcController::finish_collection(&gc, &shared, Duration::ZERO);
+        assert_eq!(shared.borrow().gc_collections(), 1);
+        external.release(20 * MIB);
+
+        // Blocks that hold nothing make the room themselves.
+        shared
+            .borrow()
+            .set_gc_threshold(GcThreshold::bytes(60 * MIB));
+        pairs_until_posted(&shared.borrow());
+        for _ in 0..3 {
+            collect(&shared, &gc);
+        }
+        assert!(shared.borrow().committed_bytes() > 24 * MIB);
+        assert_eq!(times(20 * MIB), 0);
+        assert!(shared.borrow().committed_bytes() < 2 * MIB);
+
+        // The zeal modes try every call, and what never collects unasked
+        // tries none.
+        for (mode, bytes, asks) in [
+            (GcMode::ZealMajor, MIB, 1),
+            (GcMode::Off, 20 * MIB, 0),
+            (GcMode::Null, 20 * MIB, 0),
+        ] {
+            let threshold = GcController::new(mode).current_threshold();
+            shared.borrow().set_gc_threshold(threshold);
+            external.charge(20 * MIB);
+            assert_eq!(times(bytes), asks, "{mode}");
+            external.release(20 * MIB);
+        }
     }
 
     /// Every charge of what is held outside the heap posts a collection

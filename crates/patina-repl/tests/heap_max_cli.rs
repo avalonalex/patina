@@ -171,6 +171,126 @@ fn a_long_list_made_in_one_call_does_not_reach_the_limit() {
     }
 }
 
+/// A table that was live at the last collection and was dropped since, and
+/// then `make`, whose answer is printed with whether anything was collected
+/// for it.
+const AFTER_GARBAGE: &str = "
+(define mib 1048576)
+(define table #f)
+(define (after-garbage make)
+  (set! table (make-vector (* 5 mib) 0))
+  (gc)
+  (set! table #f)
+  (let* ((before (stat 'collections)) (made (make)))
+    (write (if (< before (stat 'collections)) made (list made 'uncollected)))
+    (display \" \")))
+";
+
+/// A request that the limit has no room for while the garbage of the calls
+/// before it stands has a collection first, and then the room (5e.8): in
+/// each kind of primitive that may make something large, called by name and
+/// as a value. Each makes more than the table leaves of the limit, and less
+/// than the limit.
+#[test]
+fn a_large_request_has_the_room_that_garbage_held() {
+    let requests = "
+(define (of n x) (vector->list (make-vector n x)))
+(define text (make-string mib #\\a))
+(define vector-of (make-vector (quotient mib 2) 7))
+(define bytes (make-bytevector mib 97))
+(define chunk (make-string (quotient mib 4) #\\b))
+(define make make-vector)
+(after-garbage (lambda () (vector-length (make-vector (* 4 mib) 0))))
+(after-garbage (lambda () (vector-length (make (* 4 mib) 0))))
+(after-garbage (lambda () (string-length (make-string (* 8 mib) #\\x))))
+(after-garbage (lambda () (bytevector-length (make-bytevector (* 32 mib) 0))))
+(after-garbage (lambda () (string-length (apply string-append (of 7 text)))))
+(after-garbage (lambda () (vector-length (apply vector-append (of 7 vector-of)))))
+(after-garbage (lambda () (bytevector-length (apply bytevector-append (of 28 bytes)))))
+(after-garbage (lambda ()
+  (let ((port (open-output-string)))
+    (repeat 65 (lambda () (write-string chunk port)))
+    'written)))";
+    let expected = "4194304 4194304 8388608 33554432 7340032 3670016 29360128 written ";
+    let program = format!("{AFTER_GARBAGE}{requests}");
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        assert_eq!(printed(&args, &[], &program), expected);
+    }
+}
+
+/// A capture of a deep stack is such a request too, full or delimited, and
+/// what it captures is the program's own stack: `k` returns into it. The
+/// tree-walker's capture copies no stack.
+#[test]
+fn a_capture_has_the_room_that_garbage_held() {
+    let program = format!(
+        "{AFTER_GARBAGE}
+(define (deep n thunk) (if (= n 0) (thunk) (+ 1 (deep (- n 1) thunk))))
+(define kept #f)
+(define times 0)
+(after-garbage (lambda ()
+  (let ((n (deep 200000 (lambda () (call/cc (lambda (k) (set! kept k) 0))))))
+    (set! times (+ times 1))
+    (if (< times 3) (kept times))
+    n)))
+(set! kept #f)
+(after-garbage (lambda ()
+  (call-with-continuation-prompt (lambda ()
+    (deep 200000 (lambda ()
+      (call-with-composable-continuation (lambda (k) (set! kept k) 0))))))))"
+    );
+    let args = ["--heap-max", "64M"];
+    assert_eq!(printed(&args, &[], &program), "200002 200000 ");
+}
+
+/// Where nothing may collect, a request the limit has no room for stops the
+/// program at once: in a procedure that a primitive calls, and with no
+/// collector.
+#[test]
+fn a_large_request_that_nothing_may_collect_for_is_stopped() {
+    let request = "(make-vector (* 4 mib) 0)";
+    let nested = format!(
+        "(import (prefix (only (patina internal lists) member) in-rust:)){AFTER_GARBAGE}
+(after-garbage (lambda () (in-rust:member 1 '(1) (lambda (a b) {request} #t))))"
+    );
+    let alone =
+        format!("{AFTER_GARBAGE}(set! table (make-vector (* 5 mib) 0)) (set! table #f) {request}");
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        stopped(&args, &[], &nested);
+        stopped(&args, &[("PATINA_GC", "0")], &alone);
+    }
+}
+
+/// What a program wrote to a file it has open is in the file when its limit
+/// stops it, whatever finds the limit: an object larger than the limit, one
+/// larger than what is left of it, and a collection.
+#[test]
+fn a_program_that_is_stopped_has_its_files_written_out() {
+    for full in [
+        "(make-vector 100000000000 0)",
+        "(make-vector 10000000 0)",
+        "(let grow ((kept '())) (grow (cons 1 kept)))",
+    ] {
+        for backend in BACKENDS {
+            let dir = TempDir::new().unwrap();
+            let program = format!(
+                "(import (scheme base) (scheme file))
+(define port (open-output-file \"out.txt\"))
+(write-string \"written\" port)
+{full}"
+            );
+            std::fs::write(dir.path().join("program.scm"), program).unwrap();
+            let args = [backend, &["--heap-max", "32M", "program.scm"]].concat();
+            let output = patina_command(dir.path(), &args, &[]).output().unwrap();
+            assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{output:?}");
+            let written = std::fs::read_to_string(dir.path().join("out.txt")).unwrap();
+            assert_eq!(written, "written", "{full}");
+        }
+    }
+}
+
 /// What a program keeps past the limit stops it: many small objects, one
 /// large one, a port's text, and what the heap keeps with no collector.
 /// What it had printed is out.

@@ -15,6 +15,7 @@
 //! an append is written straight from its sources (`Cx::string_copy`,
 //! `Cx::string_append`), with no buffer between.
 
+use super::{PAIR_BYTES, make_room};
 use patina_core::{Chars, Cx, Value};
 use patina_runtime::EvalError;
 use std::cmp::Ordering;
@@ -195,6 +196,7 @@ pub(super) fn make_string<'gc>(
         ' ' // Default fill character
     };
 
+    make_room(cx, k as usize, size_of::<char>())?;
     Ok(cx.alloc_string_fill(k as usize, fill_char))
 }
 
@@ -364,9 +366,12 @@ pub(super) fn string_append<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
+    let mut len = 0;
     for &arg in args {
         expect_string(arg, "string-append")?;
+        len += cx.string_char_len(arg);
     }
+    make_room(cx, len, size_of::<char>())?;
 
     Ok(cx.string_append(args))
 }
@@ -408,6 +413,7 @@ pub(super) fn substring<'gc>(
         )));
     }
 
+    make_room(cx, end_idx - start_idx, size_of::<char>())?;
     Ok(cx.string_copy(args[0], start_idx..end_idx))
 }
 
@@ -447,6 +453,7 @@ pub(super) fn string_to_list<'gc>(
         chars.view().range(start..end).to_vec()
     };
 
+    make_room(cx, chars.len(), PAIR_BYTES)?;
     Ok(cx.list_from_iter(chars.into_iter().map(Value::character)))
 }
 
@@ -473,6 +480,7 @@ pub(super) fn list_to_string<'gc>(
         }
         chars.push(tv.as_char_unchecked());
     }
+    make_room(cx, chars.len(), size_of::<char>())?;
     Ok(cx.alloc_string_chars_from(&chars))
 }
 
@@ -492,6 +500,7 @@ pub(super) fn string_copy<'gc>(
 
     if args.len() == 1 {
         // Simple copy
+        make_room(cx, len, size_of::<char>())?;
         return Ok(cx.string_copy(args[0], 0..len));
     }
 
@@ -510,6 +519,7 @@ pub(super) fn string_copy<'gc>(
         ));
     }
 
+    make_room(cx, end - start, size_of::<char>())?;
     Ok(cx.string_copy(args[0], start..end))
 }
 
@@ -747,13 +757,16 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
     ));
 
     // Make-string
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "make-string",
-        Arity::Range(1, 2),
-        "Returns a newly allocated string of length k.",
-        make_string,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "make-string",
+            Arity::Range(1, 2),
+            "Returns a newly allocated string of length k.",
+            make_string,
+        )
+        .sized(),
+    );
 
     // String constructor
     registry.register(PrimitiveFn::new_cx(
@@ -861,7 +874,7 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
         Arity::Min(0),
         "Returns a newly allocated string whose characters are the concatenation of the given strings.",
         string_append,
-    ));
+    ).sized());
 
     // Substring
     registry.register(PrimitiveFn::new_cx(
@@ -870,34 +883,43 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
         Arity::Exact(3),
         "Returns a newly allocated string formed from the characters of string beginning with index start and ending with index end.",
         substring,
-    ));
+    ).sized());
 
     // String->list
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "string->list",
-        Arity::Range(1, 3),
-        "Returns a newly allocated list of the characters of string.",
-        string_to_list,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "string->list",
+            Arity::Range(1, 3),
+            "Returns a newly allocated list of the characters of string.",
+            string_to_list,
+        )
+        .sized(),
+    );
 
     // List->string
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "list->string",
-        Arity::Exact(1),
-        "Returns a newly allocated string formed from the characters in the list.",
-        list_to_string,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "list->string",
+            Arity::Exact(1),
+            "Returns a newly allocated string formed from the characters in the list.",
+            list_to_string,
+        )
+        .sized(),
+    );
 
     // String-copy
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "string-copy",
-        Arity::Range(1, 3),
-        "Returns a newly allocated copy of the part of the given string.",
-        string_copy,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "string-copy",
+            Arity::Range(1, 3),
+            "Returns a newly allocated copy of the part of the given string.",
+            string_copy,
+        )
+        .sized(),
+    );
 
     // String case conversion (scheme.char library)
     registry.register(PrimitiveFn::new_cx(

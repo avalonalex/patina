@@ -27,6 +27,26 @@ mod values;
 mod vectors;
 
 use crate::registry::PrimitiveRegistry;
+use patina_core::Cx;
+use patina_runtime::EvalError;
+
+/// The heap bytes of one element of a list.
+const PAIR_BYTES: usize = 2 * size_of::<u64>();
+
+/// What a primitive does before it makes something of `count` units of
+/// `unit` bytes, as many as the program asks for. If the heap has no room
+/// for them, the error asks the machine to collect and then make the call
+/// again (5e.8, #1057; [`Cx::room_first`]): so nothing has been changed yet,
+/// and a primitive that comes here is registered as [`sized`].
+///
+/// [`sized`]: crate::PrimitiveFn::sized
+#[inline]
+fn make_room(cx: &Cx<'_>, count: usize, unit: usize) -> Result<(), EvalError> {
+    if cx.room_first(count.saturating_mul(unit)) {
+        return Err(EvalError::ContinuationEscape);
+    }
+    Ok(())
+}
 
 pub fn register_all(registry: &mut PrimitiveRegistry) {
     bitwise::register(registry);

@@ -8,7 +8,9 @@
 //!
 //! Each takes the context (#706).
 
-use super::ports::{before_reading, get_input_port, get_output_port};
+use super::ports::{
+    before_reading, before_writing, get_input_port, get_output_port, make_room_to_read,
+};
 use patina_core::{Cx, Value};
 use patina_runtime::EvalError;
 use patina_runtime::Port;
@@ -124,6 +126,7 @@ pub(super) fn write_u8<'gc>(
     };
 
     let port = get_binary_output_port(cx, args, 1)?;
+    before_writing(cx, &port, 1)?;
     match port.write_u8(byte) {
         Ok(()) => Ok(Value::UNSPECIFIED),
         Err(e) => Err(EvalError::IOError(e.to_string())),
@@ -160,6 +163,7 @@ pub(super) fn read_bytevector<'gc>(
     let port = get_binary_input_port(cx, args, 1)?;
     if k != 0 {
         before_reading(cx, &port)?;
+        make_room_to_read(cx, &port, k, 1)?;
     }
     match port.read_bytevector(k) {
         Ok(Some(bytes)) => Ok(cx.alloc_bytevector(bytes)),
@@ -280,6 +284,7 @@ pub(super) fn write_bytevector<'gc>(
         bv_len
     };
 
+    before_writing(cx, &port, end - start)?;
     let bytes = cx.bytevector_range(args[0], start..end);
     match port.write_bytevector(&bytes.expect("a bytevector, by its length")) {
         Ok(()) => Ok(Value::UNSPECIFIED),

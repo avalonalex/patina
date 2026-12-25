@@ -489,6 +489,26 @@ impl<'gc> Cx<'gc> {
         self.heap().idle_first(|| true)
     }
 
+    /// Whether the machine should collect before the calling primitive makes
+    /// `bytes` bytes, in the heap or outside it, since the heap's limit has
+    /// no room for them (5e.8, #1057; `heap/limit.rs`). Told yes, the
+    /// primitive answers `EvalError::ContinuationEscape`, having changed
+    /// nothing, as for [`Cx::idle_first`]; it is registered as one that may
+    /// block. Told no, it goes ahead: there is room, or no collection can
+    /// make any.
+    #[doc(hidden)]
+    #[inline]
+    pub fn room_first(&self, bytes: usize) -> bool {
+        self.heap().room_first(bytes)
+    }
+
+    /// What the primitive that just answered `EvalError::ContinuationEscape`
+    /// was told to have the machine do first, for the registry.
+    #[doc(hidden)]
+    pub fn asked_at_call(&self) -> crate::AtCall {
+        self.heap().asked_at_call()
+    }
+
     /// [`Heap::gc_threshold`](crate::Heap::gc_threshold) on this context's heap.
     #[inline]
     pub fn gc_threshold(&self) -> GcThreshold {
