@@ -2379,10 +2379,11 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     before it reads a line at its prompt; where the program says so,
     `(patina debug)`'s `(notify-idle)`; and a read of standard input that has
     nothing to read. The last two ask for it and are called again (§7).
-    A read has something when bytes were read ahead for the program, when Rust's own buffer holds some, or when `poll` says
-    that bytes or the end have come (`Port::would_wait`). For `read`,
-    whitespace that was read ahead is nothing, or the newline after each
-    datum would hide every wait but the first
+    A read has something when bytes were read ahead for the program, when
+    Rust's own buffer holds some, or when `poll` says that bytes or the end
+    have come (`Port::would_wait`). For `read`, whitespace that was read
+    ahead is nothing, or the newline after each datum would hide every wait
+    but the first
     (`Port::would_wait_for_datum`). A pipe or a terminal opened by name is no
     wait: the file system answers a reader, and no descriptor to ask.
   - **How often** (`Backoff`). One paced major, one that the program's
