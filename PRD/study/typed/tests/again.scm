@@ -1,0 +1,65 @@
+;;; Several typed forms, one after the other, as at a prompt: a name that is defined again.  What
+;;; was checked before relies on what the name was then.
+(import (scheme base) (scheme write) (scheme eval) (scheme repl))
+(define here                            ; at the prompt of Gauche `use` is a word of Gauche
+  (cond-expand (gauche (eval '(find-module 'r7rs.user) (interaction-environment)))
+               (else (interaction-environment))))
+(define (starts? start text)
+  (let ((n (string-length start)))
+    (and (>= (string-length text) n) (string=? start (string-copy text 0 n)))))
+(define (show form)
+  (call-with-current-continuation
+   (lambda (k)
+     (with-exception-handler
+      (lambda (e)
+        (let ((m (if (error-object? e) (error-object-message e) "")))
+          (if (starts? "typed:" m)
+              (begin
+                (display m)
+                (for-each (lambda (x) (display " ") (write x)) (error-object-irritants e)))
+              (display "an error, and none of a guard"))
+          (newline) (k #f)))
+      (lambda () (eval form here) (newline))))))
+(for-each (lambda (form) (eval form here))
+          '((import (scheme base)) (import (scheme write)) (import (patina typed))))
+(for-each show
+  '((typed (define numbers '(1 2 3)) (: first-number (-> Integer))
+      (define (first-number) (car numbers))
+      (display (first-number)))
+    ;; another value, for which nothing was checked
+    (typed (define numbers 5))
+    ;; a procedure with a type line, and another one of that type
+    (typed (: next (-> Integer Integer)) (define (next n) (+ n 1)) (display (next 1)))
+    (typed
+      (use next)
+      (: later (-> Integer Integer))
+      (define (later n) (next (next n)))
+      (display (later 1)))
+    (typed (: next (-> Integer Natural)) (define (next n) (+ 10 (abs n))) (display (next 1)))
+    (typed (use later) (display (later 1)))
+    ;; and one of another type
+    (typed (: next (-> Integer String)) (define (next n) (number->string n)))
+    ;; a standard name that checked code has used, and one that it has not
+    (typed (: car (-> Integer Integer)) (define (car n) n))
+    (typed
+      (: square (-> String String))
+      (define (square s) (string-append s s))
+      (display (square "ab")))
+    (typed (use square) (display (string-length (square "ab"))))
+   ;; A continuation comes back into a form that has been left.
+   (typed (: again (U #f (-> Integer Nothing))) (define again #f)
+          (define x (call-with-current-continuation (lambda (k) (set! again k) 1)))
+          (display x)
+          (let ((k again)) (set! again #f) (if k (k 2))))
+   ;; What a guard could not see is not exported: whether a procedure from outside is good for all
+   ;; types; and whether somebody else writes into a box for numbers.
+   (typed (export use-it) (: use-it (-> (All (A) (-> A A)) Integer))
+          (define (use-it f) (string-length (f "abc"))))
+   (typed (export set-box-value!) (: make-box (All (A) (-> A (Box A))))
+          (define-record-type Box (make-box value) box? (value box-value set-box-value!)))
+   ;; Each line of a type that fits the arguments has to be kept.
+   (typed (export use-both)
+          (: use-both (-> (case-> (-> Integer String) (-> Real Integer)) Real Integer))
+          (define (use-both f x) (+ 1 (f x))))
+   (display (use-both (lambda (x) (if (exact-integer? x) "one" 1)) 1.5))
+   (display (use-both (lambda (x) "a") 1))))

@@ -85,6 +85,7 @@
 
 (define running '())                    ; the scopes of the forms that are being run, the last first
 (define strangers '())                  ; standard names that are something else in this form
+(define relied-on '())                  ; standard names that a checked form uses as such
 (define (accepted? forms names used)    ; if so, the form is run now, and `remember!` comes later
   (parameterize ((current-output-port (current-error-port)) (hint-for hint-in-a-form)
                  (hidden? (lambda (name) (memq name strangers))))
@@ -92,7 +93,13 @@
                            (fold use-it (with-names (names-here names) empty-scope) used))
                          (lambda (c) (print-complaint (cons #f c) "") #f)))
            (o (and start (check-in start (scope-names start) forms))) (fine? (and o (report o))))
-      (if fine? (set! running (cons (outcome-scope o) running)))
+      (define (as-ever? x)              ; is it a standard name, and not defined here?
+        (let ((b (assq x (scope-names start))))
+          (and b (not (memq x strangers)) (not (assq x used))
+               (eq? b (assq x (scope-names (outcome-scope o)))))))
+      (if fine?
+          (begin (set! running (cons (outcome-scope o) running))
+                 (set! relied-on (append (filter as-ever? (map car names)) relied-on))))
       fine?)))
 ;; names: what stands in the text, ((name standard . thunk) or (name standard) or (name) ...)
 (define (names-here names)
@@ -136,6 +143,11 @@
          ;; what has been checked is better than what somebody believes
          (k (or (find? (lambda (k) (not (belief-in? k))) ks) (and (pair? ks) (car ks)))))
     (cond ((not k)
+           (if (any? (lambda (k) (let ((b (lookup x (fourth k)))) (and b (eq? (car b) 'assigned))))
+                     known)
+               (wrong (list 'use x)
+                 '("this variable gets other values, which can be seen only where it is defined"
+                   "- define a procedure there that gives its value")))
            (wrong (list 'use x) (list "no typed form has defined" (vector x)
                                       "- say with believe what type it has")))
           ((and (belief-in? k)

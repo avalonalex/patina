@@ -1,0 +1,72 @@
+in (number->string n (radix))
+   I cannot see that (or (and (<= 2 (radix)) (<= (radix) 2)) (and (<= 8 (radix)) (<= (radix) 8)) (and (<= ...) ...) ...)
+   it is not so if (= (radix) 0)
+   this is what it does for (f 12)
+
+in (assq 'a condition)
+   condition is Any and has to be (Listof (Pairof A B))
+in (assq 'b condition)
+   condition is Any and has to be (Listof (Pairof A B))
+
+in (quasiquote ((foo (unquote (- 10 3))) (unquote-splicing (cdr '(c))) unquote ...))
+   (unquote (car '(cons))) is 'cons and has to be (Listof A)
+
+in (truncate/ -5.0 2)
+   -5.0 is Float and has to be Integer
+
+in (lcm 32.0 -36)
+   32.0 is Float and has to be Integer
+
+in (denominator (inexact (/ 6 4)))
+   I cannot see that (finite? (inexact (/ 6 4)))
+
+in (append '(a b) '(c . d))
+   '(c . d) is (Pairof 'c 'd) and has to be (Listof (U 'a 'b))
+
+in (append '() 'a)
+   'a has to be (Listof A)
+
+in (list-ref '(a b c d) (exact (round 1.8)))
+   I cannot see that (<= 0 (exact (round 1.8)))
+   it is not so if (= (exact (round 1.8)) -1)
+
+in (list-copy 5)
+   5 is Integer and has to be (Listof A)
+
+in (round (* 2 (acos -1)))
+   (* 2 (acos -1)) can be Complex and has to be Real
+in (exact (round (* 2 (acos -1))))
+   I cannot see that (finite? (round (* 2 (acos -1))))
+in (vector-ref '#(1 1 2 3 5 8 13 21) (exact (round (* 2 (acos -1)))))
+   I cannot see that (<= 0 (exact (round (* 2 (acos -1)))))
+   it is not so if (= (exact (round (* 2 (acos -1)))) -1)
+
+in (vector-set! vec 1 '("Sue" "Sue"))
+   '("Sue" "Sue") is (List "Sue" "Sue") and has to be (U Integer (List Integer Integer Integer Integer) String)
+   if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))
+
+in (vector-fill! a 'smash 2 4)
+   'smash has to be Integer
+
+in (expt n n)
+   I cannot see that (<= 0 n)
+   it is not so if (= n -1)
+
+in (integer->char (+ 1 (char->integer c)))
+   I cannot see that (<= (char->integer c) 1114110)
+   it is not so if (= (char->integer c) 1114111)
+
+in (expt n n)
+   n is Any and has to be (a : Number where (not (= a 0)))
+
+in (vector-set! v i (* i i))
+   I cannot see that (<= 0 i)
+   it is not so if (= i -1)
+
+in (+ (raise-continuable "should be a number") 23)
+   (raise-continuable "should be a number") is Any and has to be Number
+
+in (f + 10)
+   this is called, and it is Any
+
+288 examples, 19 refused

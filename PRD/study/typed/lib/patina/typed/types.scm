@@ -64,6 +64,9 @@
 
 (define none '(or))
 (define (none? t) (equal? t none))
+(define (no-value? t)                   ; is it in every value of t that there is none?
+  (every? (lambda (m) (and (tagged? m 'pair) (or (no-value? (second m)) (no-value? (third m)))))
+          (members t)))
 (define real '(or int frac float))
 (define number '(or int frac float complex))
 (define boolean '(or true false))

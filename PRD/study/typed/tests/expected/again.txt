@@ -1,0 +1,16 @@
+1
+typed: this was checked before, and other code relies on what it was numbers
+2
+3
+11
+21
+typed: this was checked before, and other code relies on what it was next
+typed: this was checked before, and other code relies on what it was car
+abab
+4
+12
+typed: (All (A) (-> A A)) cannot pass the border, because nobody can see that a procedure works for every type
+typed: (All (A) (-> (Box A) A Void)) cannot pass the border, because nobody can see that arguments go together: what A is
+
+2
+typed: the result of argument 1 of use-both has to be Integer, and it is "a"

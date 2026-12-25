@@ -21,7 +21,7 @@ not-typed-there: in (use two:total)
 typed: this program is refused, and was not run
 a-number: 11
 assigned: in (use counter)
-   no typed form has defined counter - say with believe what type it has
+   this variable gets other values, which can be seen only where it is defined - define a procedure there that gives its value
 typed: this program is refused, and was not run
 a-belief: 4
 a-belief-and-a-mistake: in (+ (half 6) 1)

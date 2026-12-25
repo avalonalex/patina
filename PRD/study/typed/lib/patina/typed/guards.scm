@@ -32,6 +32,7 @@
          ((type) (if (tagged? (fourth b) 'rec) (number! (second (fourth b)) names+values))))
        (if (memq kind '(procedure variable result type))
            (begin
+             (if (memq x relied-on) (error relied-on-message x))
              (for-each (lambda (k) (if (eq? x (second k)) (keep-old-value! k v (cdr b)))) known)
              (set! known (cons (list v x (cdr b) sc belief (and (not belief) (cddr n))) known))))))
    names+values))
@@ -43,8 +44,8 @@
       (if (and (type-in entry) (type-in (third k))
                (sub (type-in entry) (type-in (third k)) empty-scope '() #f))
           (set-car! k v)
-          (error "typed: this was checked before, and other code relies on what it was"
-                 (second k)))))
+          (error relied-on-message (second k)))))
+(define relied-on-message "typed: this was checked before, and other code relies on what it was")
 
 (define (guard-exports names vs names+values)      ; the values to export
   (let ((sc (car running)))

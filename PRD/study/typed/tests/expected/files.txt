@@ -14,7 +14,7 @@ files/use-shapes.scm: refused, 3 complaints; 1 read where it is called; 1 not re
 => accepted
 
 files/choices.scm:5:55: in (bitwise-and n 255)
-   n is "7" and has to be Natural
+   n is "7" and has to be Integer
    this is what it does for (even-bits? "7")
 files/choices.scm: refused, 1 complaint; 2 read where they are called; 1 believed
 => refused

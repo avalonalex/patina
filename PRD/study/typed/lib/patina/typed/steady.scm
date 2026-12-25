@@ -62,6 +62,7 @@
          (or (memq e locals)
              (let ((b (lookup e sc)))
                (and b (or (memq (car b) '(variable result))
+                          (and (eq? (car b) 'later) (cdr b))        ; it is never assigned
                           (and (eq? (car b) 'procedure) (call (cddr b) '() inner)))))))
         ((not (pair? e)) #t)
         ((not (identifier? (car e))) #f)
@@ -110,7 +111,6 @@
         (else
          (let* ((p (assv id predicates)) (type (and p (predicate-type p))) (waiting not-yet)
                 (m (and type (cdr (look-at id '())) (not (fn-rest type))
-                        ;; nothing runs
                         (begin (set! not-yet '()) (read-meaning (second p) type os)))))
            (set! not-yet waiting)
            (set! meanings (cons (cons (cons id os) m) meanings))
@@ -125,6 +125,7 @@
                        (text-scope text) (fn-params type) os))
              (sc (and sc (fold (lambda (x o sc) (with-name x (cons 'variable o) sc)) sc
                                (text-formals text) os)))
-             (r (and sc (attempt (lambda () ((text-run text) sc #f))))))
+             (r (and sc (parameterize ((nothing-runs? #t))
+                          (attempt (lambda () ((text-run text) sc #f)))))))
         (and r (cons (weaker (conj (result-after r) (result-then r)) limit)
                      (weaker (conj (result-after r) (result-else r)) limit)))))))

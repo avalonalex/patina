@@ -1,4 +1,4 @@
 85 types and 56 values, 0 surprises
 75 facts, 32 proofs, 0 surprises
 100 systems, 17 of them impossible, 0 surprises
-252 procedures, 3146 calls, 0 surprises
+252 procedures, 3138 calls, 0 surprises

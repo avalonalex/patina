@@ -1,8 +1,8 @@
 (import (scheme base) (scheme write) (scheme eval) (scheme process-context) (patina typed))
 (include "harness.scm")
 ;;; What is known to get through: each program is accepted, and goes wrong.  Chapter 17 of the
-;;; course has the reasons.  If one of them is refused one day, that is good news, and the table there
-;;; has to change.
+;;; course has the reasons.  If one of them is refused one day, that is good news, and the table
+;;; there has to change.
 ;;;   (hole name (untyped form ...) form ...)
 (define-syntax hole
   (syntax-rules () ((_ name (other ...) form ...) (gets-through 'name '(other ...) '(form ...)))))
@@ -31,6 +31,16 @@
   (believe change! (-> Void))
   (change!)
   (+ 1 (size "abc")))
+;; There is one type for all ports, and no type says that a port is still open.
+(hole a-port-of-the-other-kind () (read-char (open-output-string)))
+(hole a-port-that-is-closed ()
+      (let ((p (open-input-string "abc"))) (close-port p) (read-char p)))
+;; What goes out as Any has no guard, and here nobody has read the inner text, because nobody
+;; inside calls it.
+(hole a-text-that-nobody-has-read
+  ((define (call l) ((car l) 5)))
+  (believe call (-> Any Any))
+  (call (list (lambda (x) (car x)))))
 ;; An internal definition is one place.  If a continuation enters its right side again, the place
 ;; gets another value, and the procedures that were made before see that.  Standard Scheme forbids
 ;; it: "it is an error to invoke the continuation of an <init> more than once".

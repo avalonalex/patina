@@ -64,12 +64,12 @@
               (if (tagged? body 'both) (cons 'both (map all (cdr body))) (all body))))
            (else (wrong t (list "there is no type" (car t))))))))
 (define (parse-name name arguments t sc)
-  (let ((b (or (lookup name sc) (wrong t (append (list "there is no type" name)
-                                                 ((hint-for) (strip name)))))))
-    (if (not (eq? (car b) 'type)) (wrong t (list name "is not a type")))
-    (define some?                       ; Box instead of (Box A): some box
-      (and (null? arguments) (pair? (second b)) (tagged? (third b) 'rec 'own)
-           (every? (lambda (kind) (eq? kind 'type)) (second b))))
+  (let* ((b (or (lookup name sc) (wrong t (append (list "there is no type" name)
+                                                  ((hint-for) (strip name))))))
+         (b (if (eq? (car b) 'type) b (wrong t (list name "is not a type"))))
+         ;; Box instead of (Box A): some box
+         (some? (and (null? arguments) (pair? (second b)) (tagged? (third b) 'rec 'own)
+                     (every? (lambda (kind) (eq? kind 'type)) (second b)))))
     (if (not (or some? (= (length arguments) (length (second b)))))
         (wrong t (list "this type takes" (length (second b))
                        (if (= 1 (length (second b))) "argument, and gets" "arguments, and gets")
@@ -238,10 +238,12 @@
                   (wrong p (list "I do not see that" (car p)
                                  "always gives the same answer for the same arguments,"
                                  "so a type cannot speak of it")))
-                (cond ((tagged? type 'rule) (fact-by-rule p (second type) rs sc unclear))
+                (cond ((and (text-type? type) (not (types-known?))) says)
+                      ((tagged? type 'rule) (fact-by-rule p (second type) rs sc unclear))
                       ((not (or (says-all? type) (steady? (car p) sc))) (unclear))
                       (else
-                       (apply-type type rs p sc #f)     ; it has to take these values
+                       (parameterize ((nothing-runs? #t))         ; it has to take these values
+                         (apply-type type rs p sc #f))
                        (if (not (and (tagged? type 'fn) (fn-test type))) says
                            (conj (substitute-in-fact (map (lambda (p o) (cons (first p) o))
                                                           (fn-params type) os)

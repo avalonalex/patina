@@ -172,4 +172,55 @@
       . result))))
 (merging good two-vectors-in-order (: k (k : Integer where (= k (+ i j)))) ((1 2 3 4 6)))
 (merging strict two-vectors-without-help (begin) ())
+;;;; Constants are computed, and so are the standard tests of constants.
+(define-syntax part
+  (syntax-rules ()
+    ((_ kind name form ...)
+     (kind name
+       (: part (-> (x : Real where (<= 0 x) (<= x 1)) Real)) (define (part x) x) form ...))))
+(part good constants-that-are-no-whole-numbers (list (part 1) (part 1/2)) (1 1/2))
+(part refused a-constant-that-is-too-large (part 1.5))
+(good even-constant
+  (: half (-> (n : Integer where (even? n)) Integer)) (define (half n) (quotient n 2)) (half 4) 2)
+(refused odd-constant
+  (: half (-> (n : Integer where (even? n)) Integer)) (define (half n) (quotient n 2)) (half 5))
+(good a-letter
+  (: code (-> (c : Char where (char-alphabetic? c)) Integer)) (define (code c) 1) (code #\a) 1)
+(refused no-letter
+  (: code (-> (c : Char where (char-alphabetic? c)) Integer)) (define (code c) 1) (code #\1))
+(good logarithm-of-what-was-tested
+  (: ln (-> Integer Real)) (define (ln x) (if (< 0 x) (log x) 0)) (< 0.6 (ln 2) 0.7) #t)
+(strict a-square-is-never-negative      ; that is known of whole numbers only
+  (: distance (-> Real Real Real))
+  (define (distance x y) (sqrt (+ (* x x) (* y y))))
+  (distance 3 4))
+
+;;;; From a real number to a whole one.
+(good whole-part
+  (: whole (-> Real Integer))
+  (define (whole x) (if (finite? x) (exact (floor x)) 0))
+  (list (whole 2.5) (whole 7/2) (whole +inf.0))
+  (2 3 0))
+(bad whole-part-of-anything
+  (: whole (-> Real Integer)) (define (whole x) (exact (floor x))) (whole +inf.0))
+(bad whole-part-without-floor
+  (: whole (-> Real Integer))
+  (define (whole x) (if (finite? x) (exact x) 0))
+  (vector-ref (vector 1 2 3) (whole 0.5)))
+(good percent
+  (: percent (-> Natural (n : Natural where (< 0 n)) Integer))
+  (define (percent a n) (exact (round (* 100 (/ a n)))))
+  (percent 1 3)
+  33)
+
+;;;; What a length says about the list.
+(good length-is-three
+  (: middle (-> (Listof Integer) Integer))
+  (define (middle l) (if (= (length l) 3) (cadr l) 0))
+  (list (middle '(1 2 3)) (middle '(1 2)))
+  (2 0))
+(bad length-is-one
+  (: middle (-> (Listof Integer) Integer))
+  (define (middle l) (if (= (length l) 1) (cadr l) 0))
+  (middle '(1)))
 (finish)
