@@ -6,6 +6,7 @@
 (show (check-file "files/choices.scm"))
 (show (check-file "files/bad-import.sld"))
 (show (check-file "files/two-cars.scm"))
+(show (check-file "files/two-names.scm"))
 (show (check-file "files/two-literals.scm"))
 
 ;; Files that cannot be read, or that need others.

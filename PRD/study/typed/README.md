@@ -38,7 +38,58 @@ FOUR
 <a id="other-designs"></a>
 ## Other designs
 
-DESIGNS
+Before the plan was written, three more designs were made for the same task, by language models that did not see this
+one. Each had to be a library in plain Scheme, to run on the four systems, and to show what it says to the same 16
+programs that are right and 20 that are wrong. The ideas:
+
+* **Contracts first.** A type is a test that Scheme can run, such as `natural?`. A procedure with a contract gets a door
+  that tests what goes in and what comes out. Then a checker runs the procedure once on unknown values. Where it finds
+  a proof, the tests are taken away, and where it finds none, they stay.
+* **Kernel first.** The program is translated into a term of the kernel of `(patina proof)`, with a proof of every
+  condition in it. The kernel checks the term. Then all proofs are crossed out again, and what is left must be the
+  program as it was written.
+* **Running on descriptions.** The checker is an evaluator, and where an evaluator has values it has descriptions, such
+  as "an integer above 0". So it finds nearly all types by itself. It has a third answer: *that is not certain*.
+* **This one** goes through the text with a list of facts, and asks of each need whether it follows from them.
+
+| | contracts first | kernel first | on descriptions | this one |
+|---|---|---|---|---|
+| in doubt | the test stays, and the program runs | it is refused | it is refused, or *not certain* | it is refused |
+| the 16 that are right: accepted | 16, with 36 lines added | 16, with 35 | 16, with 5 | 16, with 6 |
+| the 20 that are wrong: refused | 20 | 19 | 20 | 18 without a line, 19 with |
+| lines of code | 3,700 | 2,800 long ones | 4,200 | 6,500 |
+| of these have to be right | 2,900 | 1,700, and the kernel | 3,500 | nearly all |
+| loading, on Patina's virtual machine | 0.3 s | 0.7 to 1 s | 0.3 s | 0.3 s |
+
+Each of them has something that the others do not have. The one with contracts says which call goes wrong:
+`(average '()) keeps the contract, and fails`. The one with the kernel proves laws about procedures that are typed
+Scheme, by an induction that it finds itself, and twelve mistakes that had been put into its search did no harm. The one
+with descriptions needs hardly any lines, and its idea fits into a program of 56 lines. For real Scheme it needed 75
+times as many.
+
+**The comparison.** Then three others got all four, with neutral names and the same tasks for each: ten small programs
+to write, ordinary programs, wrong ones, and attacks. Each had a question of its own.
+
+| who asked | what is best for it | and then |
+|---|---|---|
+| a teacher: what can one learn from it, and can one read it? | on descriptions | contracts, kernel, this one |
+| a user: what is it like to write programs with it? | this one | contracts, on descriptions, kernel |
+| somebody who wants to break it: what does it promise, and does it keep that? | BREAKER | BREAKER |
+
+The teacher put this one last because of its size: twice as much to read as the smallest, and no small model of it. The
+second point is not quite fair. The description that the judges got did not say that the course begins with a checker of
+forty lines, and that was a mistake of whoever wrote the description. The first point is right, and so it is now the
+first decision in the [plan](../../TYPED_PRD.md#d0). The user put it first. It reads files as they are, it needed one line
+for a program of 54 lines, found all twelve mistakes that were put into that, and said where they were.
+
+**What was taken over.** Products of unknowns, such as the index in a matrix: all three others could follow them, and
+this one could not. Small numbers in its examples. It proposes the type line that a record's constructor needs. And
+chapter 14 has the thought behind the design with the kernel: *a condition is one more argument, and the reason for it
+is what is handed over*.
+
+**What is left for later** stands in the [plan](../../TYPED_PRD.md#stages): a test that stays where the checker sees
+nothing (C1), a call that really fails in place of numbers with which it would (F1), proposals for all type lines (W1),
+laws about typed procedures (M1), and reasons that the kernel checks (K1).
 
 ## Beside Typed Racket and TypeScript
 

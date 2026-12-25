@@ -52,43 +52,39 @@
                         (else (raise-continuable c))))
                 (lambda () (let ((x (thunk))) (lambda () x))))))))
     (if (complaint? c) (begin (set-state! outer) (k c)) (c))))
-(define (attempt thunk)                 ; its value, or #f if something is wrong
-  (let ((outer collected) (open open-cells) (before mismatches))
-    (set! collected #f) (set! open-cells '())
+;; The value of the thunk, or #f if a complaint ends it.  Its complaints, and what is supposed after
+;; them, are forgotten; so nothing may be left of it.
+(define (apart complaints thunk)
+  (let ((outer collected) (open open-cells) (before mismatches) (supposed as-if))
+    (set! collected complaints) (set! open-cells '())
     (let ((x (catch thunk (lambda (c) #f))))
-      (set! collected outer) (set! open-cells open) (set! mismatches before)
+      (set! collected outer) (set! open-cells open) (set! mismatches before) (set! as-if supposed)
       x)))
+(define (attempt thunk) (apart #f thunk))       ; its value, or #f if something is wrong
 ;; the value of the first thunk in which nothing is wrong; if there is none, that of the one with
 ;; the fewest complaints, and its complaints count
 (define (best-of . thunks)
-  (define (tried thunk)                 ; its value in a list, or the number of complaints
-    (let ((outer collected) (open open-cells) (before mismatches))
-      (set! collected '()) (set! open-cells '())
-      (let* ((x (catch (lambda () (list (thunk))) (lambda (c) #f))) (n (length collected)))
-        (set! collected outer) (set! open-cells open) (set! mismatches before)
-        (cond ((not x) 1000) ((> n 0) n) (else x)))))
+  (define (tried thunk)                 ; its value in a list, or the number of complaints, or #f
+    (apart '() (lambda () (let ((x (list (thunk)))) (if (null? collected) x (length collected))))))
   (let next ((left thunks) (best (car thunks)) (fewest 1000))
     (if (null? left) (best)
         (let ((x (tried (car left))))
-          (cond ((pair? x) (car x)) ((< x fewest) (next (cdr left) (car left) x))
+          (cond ((pair? x) (car x))
+                ((and x (< x fewest)) (next (cdr left) (car left) x))
                 (else (next (cdr left) best fewest)))))))
 (define (at-once e thunk)               ; the thunk looks at e, and the first complaint ends it
   (let ((outer (state)))
     (set! collected #f) (set! places (cons e places)) (thunk) (set-state! outer)))
 (define mismatches 0)                   ; how often a type did not fit, and not only a condition
 (define (types-fit? thunk)
-  (let ((outer collected) (open open-cells) (before mismatches))
-    (set! collected '()) (set! open-cells '())
-    (let* ((x (catch (lambda () (thunk) #t) (lambda (c) #f))) (fit? (and x (= before mismatches))))
-      (set! collected outer) (set! open-cells open) (set! mismatches before)
-      fit?)))
+  (let ((before mismatches)) (apart '() (lambda () (thunk) (= before mismatches)))))
 ;; look, as long as it says that it has to be done again; only complaints of the last look count
 (define (last-look look again?)
-  (let ((outer collected))
+  (let ((outer collected) (supposed as-if))
     (set! collected '())
     (let* ((x (look)) (new collected))
       (set! collected outer)
-      (cond ((again? x) (last-look look again?))
+      (cond ((again? x) (set! as-if supposed) (last-look look again?))
             ((null? new) x)
             (outer (set! collected (append new outer)) x)
             (else (raise (last new)))))))
@@ -185,7 +181,7 @@
          (let ((outer places) (before as-if) (b (and (identifier? (car e)) (lookup (car e) sc))))
            (set! places (cons e outer))
            (set! as-if '())
-           (let ((r (case (and b (car b))
+           (let* ((r (case (and b (car b))
                       ((special) (well-formed! e (cdr b)) ((cdr b) e sc want))
                       ((syntax) (type-it (expand e (cdr b) sc) sc want))
                       (else (if (not (list? e))

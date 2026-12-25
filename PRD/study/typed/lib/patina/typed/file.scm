@@ -19,6 +19,7 @@
 ;; a scope with these names.  note is told of libraries that nobody has checked
 (define (library-in set)                ; the one that an import set is about
   (if (and (pair? (cdr set)) (pair? (second set))) (library-in (second set)) set))
+(define not-checked '())                ; names from libraries that nobody has checked
 (define (import-all sets note)
   (define basics (basic-names))
   (define facts empty-scope)
@@ -57,23 +58,24 @@
   (define (types set)                   ; a type is known wherever its library is imported
     (let ((mine (find? (lambda (l) (equal? (library-in set) (library-name l))) checked)))
       (if mine (library-types mine) '())))
-  (define (meaning entry) (lookup (car entry) (with-names (list entry) empty-scope)))
-  (let ((all (append (append-map (lambda (set) (cdr (import set))) sets) (append-map types sets)
-                     built-in-types)))
-    (let next ((names all))
-      (if (pair? names)
-          (let ((other (assq (caar names) (cdr names))))
-            (if (and other (not (same-meaning? (meaning (car names)) (meaning other))))
-                (wrong (cons 'import sets)
-                       (list "two of these have" (vector (caar names))
-                             "and it is not the same in both")))
-            (next (cdr names)))))
-    (with-names (filter (lambda (b) (not (eq? 'elsewhere (second b)))) all) facts)))
+  ;; If a name comes twice, the last one counts.  The report forbids that, and all systems do this.
+  ;; And what is exported counts more than a type, which comes along unasked.
+  (let* ((named (append-map (lambda (set) (cdr (import set))) sets))
+         (all (append built-in-types (append-map types sets) named))
+         (elsewhere? (lambda (b) (eq? 'elsewhere (second b)))))
+    (let next ((names all) (kept '()))
+      (cond ((pair? names)
+             (next (cdr names) (if (assq (caar names) (cdr names)) kept (cons (car names) kept))))
+            (else (set! not-checked (filter elsewhere? kept))
+                  (with-names (filter (lambda (b) (not (elsewhere? b))) kept) facts))))))
 
 
 (define (hint-in-a-file x type?)
-  (let ((home (home-of x)))
-    (cond (home (list "-" home "is not imported here"))
+  (let ((home (home-of x)) (from (assq x not-checked)))
+    (cond (from
+           (list "- it comes from" (cddr from)
+                 "and nobody has checked that: say its type with believe"))
+          (home (list "-" home "is not imported here"))
           (type? '())
           (else
            '("- if it comes from a library that nobody has checked, say its type with believe")))))

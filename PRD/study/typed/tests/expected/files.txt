@@ -30,10 +30,15 @@ files/bad-import.sld (bad import): refused, 1 complaint
 => refused
 
 files/two-cars.scm (two-cars): accepted; 1 procedure with a type line
-files/two-cars.scm: in (import (scheme base) (scheme write) (two-cars))
-   two of these have car and it is not the same in both
+files/two-cars.scm:9:15: in (+ 1 (car '(1)))
+   (car '(1)) is String and has to be Number
 files/two-cars.scm: refused, 1 complaint
 => refused
+
+files/two-names.scm (first-names): accepted; 1 procedure with a type line
+files/two-names.scm (second-names): accepted; 1 procedure with a type line
+files/two-names.scm: accepted; 1 procedure with a type line
+=> accepted
 
 files/two-literals.scm (kinds): accepted
 files/two-literals.scm:11:26: in (symbol->string (kind else))
@@ -69,8 +74,9 @@ files/other.scm: beside a program I read type lines, define-type and believe, no
 files/not-imported.scm: refused, 1 complaint
 => refused
 
-files/another-car.scm: in (import (scheme base) (scheme write) (only (nobody knows) car))
-   two of these have car and it is not the same in both
+files/another-car.scm:3:16: in (car '(1))
+   I know no type for car - it comes from (nobody knows) and nobody has checked that: say its type with believe
 files/another-car.scm: refused, 1 complaint
+  nobody has checked (nobody knows): say what you use of it with (believe name type)
 => refused
 

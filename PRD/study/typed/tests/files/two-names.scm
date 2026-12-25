@@ -1,0 +1,20 @@
+;; one name from two libraries: the last one counts, and that is another one in each place
+(define-library (first-names)
+  (export (rename first-of car))
+  (import (scheme base) (patina typed))
+  (begin
+    (define-type Thing String)
+    (: first-of (-> Any Thing))
+    (define (first-of x) "first")))
+(define-library (second-names)
+  (export number-of)
+  (import (first-names) (scheme base) (patina typed))
+  (begin
+    (define-type Thing Integer)
+    (: number-of (-> (Listof Thing) Thing))
+    (define (number-of l) (if (pair? l) (car l) 0))))
+(import (scheme base) (scheme write) (patina typed) (first-names) (second-names))
+(: both (-> (Listof Thing) String))
+(define (both l) (string-append (car l) (number->string (number-of l))))
+(display (both '(1 2)))
+(newline)
