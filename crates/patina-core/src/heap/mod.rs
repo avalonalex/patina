@@ -955,24 +955,6 @@ impl Heap {
         self.handles.placeholders()
     }
 
-    /// A handle on `env`, an environment of this heap, which roots it and
-    /// what is bound in it until the handle is dropped (#620).
-    ///
-    /// Deprecated (#831): it holds any environment of the heap, a frame
-    /// included, where a host's comes from `Interpreter::new_environment`.
-    /// The VM refuses to evaluate in a frame it holds, with an error naming
-    /// its kind, where the tree-walker evaluates in one (#835).
-    /// [`Heap::hold_namespace`] holds only a namespace (#835); this goes at
-    /// stage 5e.
-    #[deprecated(
-        note = "use `Interpreter::new_environment`, which answers an environment held; this \
-                holds any environment of the heap, a frame included, and goes at stage 5e (#831)"
-    )]
-    pub fn hold_environment(&self, env: Rc<crate::environment::Environment>) -> OwnedEnvironment {
-        self.assert_own(&env);
-        self.handles.hold_environment(env)
-    }
-
     /// A handle on `env`, a namespace of this heap — the global namespace, a
     /// library's, a specifier's, or a host namespace — which roots it and
     /// what is bound in it until the handle is dropped (#620). Panics on a
@@ -990,34 +972,6 @@ impl Heap {
             "a frame or a frame of temporaries: a handle holds only a namespace (#831)"
         );
         self.handles.hold_environment(env)
-    }
-
-    /// A handle on `global`, a backend's global environment, of this heap:
-    /// a namespace through [`Heap::hold_namespace`], and until stage 5e a
-    /// frame through the deprecated holder, so that a host backend, or a
-    /// tree-walker `Evaluator`, whose global is a frame keeps running
-    /// (#839; question 4 (b), ruled 2026-11-16). What
-    /// `Backend::global_namespace` answers. Not an interface: it loses its
-    /// frame branch, or goes, at 5e. Deprecated with the holder its frame
-    /// branch reaches, since it holds any environment of the heap as that
-    /// one does: a host holds a namespace with [`Heap::hold_namespace`].
-    #[doc(hidden)]
-    #[deprecated(
-        note = "workspace-internal: `Backend::global_namespace`'s route, which holds a frame global \
-                through the deprecated holder until stage 5e; hold a namespace with \
-                `hold_namespace` (#839)"
-    )]
-    #[allow(
-        deprecated,
-        reason = "a frame global is held through the deprecated holder until it goes at stage 5e \
-                  (#839, question 4 (b))"
-    )]
-    pub fn hold_global(&self, global: Rc<crate::environment::Environment>) -> OwnedEnvironment {
-        if global.is_namespace() {
-            self.hold_namespace(global)
-        } else {
-            self.hold_environment(global)
-        }
     }
 
     /// A new host namespace over `parent`, this heap's parentless namespace,

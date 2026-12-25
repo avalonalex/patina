@@ -2028,16 +2028,15 @@ pub(super) fn vm_eval_expr(
 /// nothing, so an `import` that `eval` or `load` evaluated imported nothing
 /// (#482).
 ///
-/// `env` must be a namespace, as for the backend's top level (`VmBackend`'s
-/// `eval_datum`, #835). A frame reaches here only from a host: through an
+/// `env` must be a namespace, as the one a handle holds is at the backend's
+/// top level (#831, #835). A frame reaches here only from a host: through an
 /// environment specifier it made over one, which Scheme `eval` and `load`
 /// hand on in their `Step::Eval`; in a `Step::Eval` its own resumable
 /// primitive answers ([`eval_closure`]); or through `ApplyContext::eval_expr`
 /// from its primitive ([`vm_eval_expr`]). Every specifier and `Step::Eval`
 /// the workspace makes holds a namespace. The kind is asked first, before
-/// the expander runs or any import binds, and a frame answers the message
-/// `eval_datum` answers ([`frame_refusal`], #853), as a `Runtime` error,
-/// which the dispatch loop hands to the program's handlers as it does this
+/// the expander runs or any import binds, and a frame answers a `Runtime`
+/// error naming it ([`frame_refusal`], #853), which the dispatch loop hands to the program's handlers as it does this
 /// function's other errors, so a `guard` around the call catches it. The
 /// tree-walker evaluates in such a frame by name.
 ///

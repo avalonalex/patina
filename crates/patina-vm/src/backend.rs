@@ -11,7 +11,7 @@
 //! thin wrapper that converts all variable names to `String` on construction.
 
 use crate::compiler::compile_with_qq_resolving;
-use crate::error::{VmError, frame_refusal};
+use crate::error::VmError;
 use crate::runtime::vm_state::{
     collect_for_loader, collect_if_pending, define_global, import_export,
 };
@@ -324,8 +324,7 @@ impl VmBackend {
         self.state.borrow_mut().set_tracer(tracer);
     }
 
-    /// Shared body of `eval` and `eval_with_source_map` — the two entries
-    /// differ only in desugarer construction.
+    /// `eval_in`'s work, over the words its handles hold.
     ///
     /// Evaluates in `env`, a namespace, as the tree-walker does: the datum is
     /// expanded and compiled there, its imports bind there, and its code is
@@ -333,33 +332,22 @@ impl VmBackend {
     /// (#836). Its code runs as a top-level frame with no closure, wherever
     /// it was compiled (`execute`, #620, #836).
     ///
-    /// A frame is refused with an error naming its kind
-    /// ([`Environment::frame_kind`], #835): a raw frame, or a frame under a
-    /// host namespace, handed to `Backend::eval` or `eval_with_source_map`,
-    /// or to a handle form (`eval_in` included, #839) through the deprecated
-    /// `Heap::hold_environment` or `Cx::hold_environment`.
-    /// The kind is asked first, so a refused frame neither loads a library
-    /// nor binds an import. The global namespace, a host namespace and a
-    /// parentless namespace (a library's, a specifier's) run as before. The
-    /// tree-walker still evaluates a frame by name. Scheme `eval` and `load`
-    /// do not come here, nor a primitive's `Step::Eval`: they compile through
-    /// `compile_for_eval`, which refuses the same frames with the same
-    /// message, first too ([`frame_refusal`], #853), so a specifier a host
-    /// makes over a frame, and a host primitive's `Step::Eval` in one, are
-    /// refused as well. The message is the same; the error around it is that
-    /// path's, a Scheme condition a `guard` catches.
+    /// A handle holds no frame (#831), so none reaches here. One reaches the
+    /// VM's compile through a specifier a host makes over it, by Scheme
+    /// `eval` and `load`, or in a host primitive's `Step::Eval`: those go
+    /// through `compile_for_eval`, which refuses it with an error naming its
+    /// kind (`frame_refusal`, #835, #853). The tree-walker evaluates in one
+    /// by name.
     fn eval_datum(
         &self,
         expr: TaggedValue,
         env: &Rc<Environment>,
         source_map: Option<&Rc<RefCell<patina_frontend::SourceMap>>>,
     ) -> Result<TaggedValue, VmBackendError> {
-        if let Some(kind) = env.frame_kind() {
-            return Err(VmBackendError::Runtime {
-                message: frame_refusal(kind),
-                location: None,
-            });
-        }
+        debug_assert!(
+            env.frame_kind().is_none(),
+            "a handle holds only a namespace"
+        );
         let heap = self.heap.clone();
 
         // An inline (define-library ...) is a library definition, not an
@@ -455,18 +443,17 @@ impl VmBackend {
                       (`eval_in`: a host namespace, or one `Heap::hold_namespace` held), and the \
                       records the code uses are held by its unit, which its frame, a marked \
                       closure or the running code reports, and which holds and traces the \
-                      namespace it was linked in. A namespace that nothing roots between calls (a \
+                      namespace it was linked in. A namespace that nothing rooted for a while (a \
                       `with_heap` namespace, or a host namespace whose handles were all dropped), \
-                      reached through the deprecated `eval` or `eval_with_source_map`, or through \
-                      `eval_in` over a handle taken again after a collection that ran while no \
-                      handle held it, is none of these (#857)"
+                      held again after a collection that ran while no handle held it, is none of \
+                      these (#857)"
         )]
         let result = execute(&mut state, unit);
         state.release_unit_if_unescaped(top_id);
         Ok(result?)
     }
 
-    /// [`Backend::call`]: the application of `f` to `args` as a form of the
+    /// [`Backend::call_owned`]'s work: the application of `f` to `args` as a form of the
     /// global environment, built as `CoreExpr` from literals, so no binding
     /// is consulted, and compiled and run as [`Self::eval_datum`] runs a form
     /// (#710).
@@ -481,10 +468,9 @@ impl VmBackend {
         // The application's literals, rooted until its code is loaded, as a
         // form's are (#705, #869).
         let literals = patina_core::LiteralPool::new(&heap.borrow());
-        // SAFETY: the words are live by `Backend`'s first rule, on this
-        // backend's heap: read from the caller's handles on `call_owned`,
-        // which root them through the call, or, on the deprecated `call`,
-        // the caller's obligation (`Backend`'s "# Words").
+        // SAFETY: the words are live, on this backend's heap: `call_owned`
+        // read them from the caller's handles, which root them through the
+        // call.
         let (callee, operands) = unsafe {
             let callee = literals.add_word(f);
             let operands: Vec<_> = args.iter().map(|&arg| literals.add_word(arg)).collect();
@@ -1148,14 +1134,6 @@ impl patina_primitives::HostPrimitives for VmBackend {
 impl Backend for VmBackend {
     type Error = VmBackendError;
 
-    fn eval(&self, expr: TaggedValue, env: &Rc<Environment>) -> Result<TaggedValue, Self::Error> {
-        self.eval_datum(expr, env, None)
-    }
-
-    fn global_env(&self) -> &Rc<Environment> {
-        &self.global_env
-    }
-
     fn heap(&self) -> &SharedHeap {
         &self.heap
     }
@@ -1163,31 +1141,6 @@ impl Backend for VmBackend {
     /// The source map's positions are attached to CoreExpr nodes during
     /// desugaring, then threaded through the compiler pipeline into
     /// CodeObject source maps.
-    fn eval_with_source_map(
-        &self,
-        expr: TaggedValue,
-        env: &Rc<Environment>,
-        source_map: &Rc<RefCell<patina_frontend::SourceMap>>,
-    ) -> Result<TaggedValue, Self::Error> {
-        self.eval_datum(expr, env, Some(source_map))
-    }
-
-    /// Marks the primitive the definition rebinds, as the `Define`
-    /// instruction does (`define_global`), so that code compiled before it
-    /// calls the new value (#673).
-    fn define(&self, env: &Rc<Environment>, name: &str, value: TaggedValue) {
-        define_global(&mut self.state.borrow_mut(), env, Rc::from(name), value);
-    }
-
-    /// Builds the application as `CoreExpr` and runs it as a form, consulting
-    /// no binding (`call_procedure`, #710).
-    fn call(&self, f: TaggedValue, args: &[TaggedValue]) -> Result<TaggedValue, Self::Error> {
-        self.call_procedure(f, args)
-    }
-
-    /// Evaluates through `eval_datum`, as `eval` does, so a frame a
-    /// deprecated holder held is refused first (#835), and holds the answer
-    /// (#839).
     fn eval_in(
         &self,
         env: &OwnedEnvironment,
@@ -1202,8 +1155,9 @@ impl Backend for VmBackend {
         Ok(self.heap.borrow().hold(value))
     }
 
-    /// Marks the primitive the definition rebinds, as `define` does
-    /// (`define_global`, #673).
+    /// Marks the primitive the definition rebinds, as the `Define`
+    /// instruction does (`define_global`), so that code compiled before it
+    /// calls the new value (#673).
     fn define_in(&self, env: &OwnedEnvironment, name: &str, value: &Owned) {
         let (env, value) = {
             let heap = self.heap.borrow();
@@ -1212,8 +1166,8 @@ impl Backend for VmBackend {
         define_global(&mut self.state.borrow_mut(), &env, Rc::from(name), value);
     }
 
-    /// Runs the application as `call` does (`call_procedure`, #710), with
-    /// the words read from the caller's handles, and holds the answer.
+    /// Builds the application as `CoreExpr` and runs it as a form, consulting
+    /// no binding (`call_procedure`, #710).
     fn call_owned(&self, f: &Owned, args: &[Owned]) -> Result<Owned, Self::Error> {
         let (callee, operands) = {
             let heap = self.heap.borrow();

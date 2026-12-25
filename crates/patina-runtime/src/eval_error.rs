@@ -46,14 +46,14 @@ pub enum EvalError {
 
     /// The desugarer rejected the form before evaluation began.
     ///
-    /// `Backend::eval` receives raw datums and desugars them inside the
+    /// `Backend::eval_in` receives data and desugars them inside the
     /// backend, so a desugar failure has to travel through `EvalError`. This
     /// variant keeps its identity as a before-run rejection — wrapping it in
     /// `InternalError` (as the backend once did) mis-states the stage and
     /// reads as an interpreter bug. It is non-catchable because no handler
     /// can be installed before the program runs.
     ///
-    /// **Produced only at the `Backend::eval` entry point.** A desugar
+    /// **Produced only at the `Backend::eval_in` entry point.** A desugar
     /// failure reached from *inside* a running program — the `eval`
     /// primitive — is a runtime failure: use the catchable `InvalidSyntax`
     /// there, as the VM's equivalent path does.

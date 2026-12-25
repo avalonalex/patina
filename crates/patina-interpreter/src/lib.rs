@@ -1230,61 +1230,10 @@ impl<B: Backend> Interpreter<B> {
     /// # }
     /// ```
     ///
-    /// It replaces the routes #831 deprecated, by which a host could hold
-    /// any environment of the heap, a frame included: `Heap`'s and `Cx`'s
-    /// `hold_environment`. Each is pinned
-    /// below under `#![deny(deprecated)]`, beside a twin that compiles with
-    /// this method. A pin and its twin share their scaffolding, which calls
-    /// nothing deprecated, so each pin fails for its own call alone.
-    ///
-    /// ```
-    /// #![deny(deprecated)]
-    /// use std::rc::Rc;
-    /// use patina_interpreter::{Backend, Environment, Interpreter, OwnedEnvironment};
-    /// fn host_environment<B: Backend>(interp: &mut Interpreter<B>) -> OwnedEnvironment {
-    ///     let parent = Rc::new(Environment::with_heap(interp.backend().heap()));
-    ///     drop(parent);
-    ///     interp.new_environment()
-    /// }
-    /// ```
-    ///
-    /// `Heap::hold_environment`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::rc::Rc;
-    /// use patina_interpreter::{Backend, Environment, Interpreter, OwnedEnvironment};
-    /// fn host_environment<B: Backend>(interp: &mut Interpreter<B>) -> OwnedEnvironment {
-    ///     let parent = Rc::new(Environment::with_heap(interp.backend().heap()));
-    ///     interp.backend().heap().borrow().hold_environment(parent)
-    /// }
-    /// ```
-    ///
-    /// `Cx::hold_environment`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::rc::Rc;
-    /// use patina_interpreter::{Backend, Environment, Interpreter, OwnedEnvironment};
-    /// fn host_environment<B: Backend>(interp: &mut Interpreter<B>) -> OwnedEnvironment {
-    ///     let parent = Rc::new(Environment::with_heap(interp.backend().heap()));
-    ///     interp.with(|cx| cx.hold_environment(parent))
-    /// }
-    /// ```
-    ///
-    /// And `Heap::hold_global`, `Backend::global_namespace`'s route, which
-    /// holds any environment of the heap as `hold_environment` does, a frame
-    /// through it until 5e (#839):
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::rc::Rc;
-    /// use patina_interpreter::{Backend, Environment, Interpreter, OwnedEnvironment};
-    /// fn host_environment<B: Backend>(interp: &mut Interpreter<B>) -> OwnedEnvironment {
-    ///     let parent = Rc::new(Environment::with_heap(interp.backend().heap()));
-    ///     interp.backend().heap().borrow().hold_global(parent)
-    /// }
-    /// ```
+    /// It is the one way a host gets an environment of its own: a handle
+    /// holds a namespace, never a frame. The holders that took any
+    /// environment of the heap, `hold_environment`, went at stage 5e (#831,
+    /// #1057).
     pub fn new_environment(&self) -> OwnedEnvironment {
         let global = self.backend.global_namespace();
         let heap = self.backend.heap().borrow();
@@ -1354,10 +1303,8 @@ impl<B: Backend> Interpreter<B> {
     /// Evaluate a string containing one expression in the host environment
     /// `env`, and answer a handle on its value: [`Interpreter::eval_str_owned`]
     /// in `env` rather than the global environment (#620). What it defines
-    /// stays in `env`, and what it imports is bound there. On the VM, a
-    /// handle that holds a frame (from the deprecated `hold_environment`)
-    /// answers an error naming its kind (#835). Panics on a handle another
-    /// interpreter made.
+    /// stays in `env`, and what it imports is bound there. Panics on a handle
+    /// another interpreter made.
     pub fn eval_str_in(
         &self,
         env: &OwnedEnvironment,
@@ -1376,9 +1323,8 @@ impl<B: Backend> Interpreter<B> {
     /// answer a handle on the last result:
     /// [`Interpreter::eval_program_owned`] in `env` rather than the global
     /// environment (#620). What the program defines stays in `env`, and what
-    /// it imports is bound there. On the VM, a handle that holds a frame
-    /// (from the deprecated `hold_environment`) answers an error naming its
-    /// kind (#835). Panics on a handle another interpreter made.
+    /// it imports is bound there. Panics on a handle another interpreter
+    /// made.
     ///
     /// ```
     /// # #[cfg(feature = "vm")]
@@ -1626,18 +1572,15 @@ impl<B: Backend> Interpreter<B> {
     /// This allows access to backend-specific functionality that's not
     /// part of the generic `Backend` trait. The `Backend` trait's methods are
     /// inside the embedding API's promise, changing only by #601's
-    /// convention. The old ones' words are the raw layer (#605): they take
-    /// and answer bare `TaggedValue`s and environments, which nothing roots
-    /// between calls. A backend's own inherent methods are raw, but for its
+    /// convention. A backend's own inherent methods are raw, but for its
     /// setup (`new`, `with_fs`, `Default`, the search paths and
     /// `bootstrap_error`), and `backend().heap()` reaches
     /// [`Heap`](patina_core::Heap)'s raw methods (#831).
     ///
-    /// Four of the trait's methods take and answer handles (S1, #839):
-    /// `eval_in`, `define_in`, `call_owned` and `global_namespace`, provided
-    /// over the old ones, which are deprecated for callers. They compile
-    /// under `#![deny(deprecated)]`, through a generic bound and through
-    /// `dyn Backend`, which keeps the trait dyn-compatible:
+    /// The trait's methods take and answer handles (S1, #839): `eval_in`,
+    /// `define_in`, `call_owned` and `global_namespace`. They compile through
+    /// a generic bound and through `dyn Backend`, which keeps the trait
+    /// dyn-compatible:
     ///
     /// ```
     /// #![deny(deprecated)]
@@ -1659,169 +1602,19 @@ impl<B: Backend> Interpreter<B> {
     /// }
     /// ```
     ///
-    /// Each deprecated method is pinned below under `#![deny(deprecated)]`,
-    /// beside a twin that compiles. A pin and its twin share their
-    /// scaffolding, which calls nothing deprecated: the raw environment
-    /// through `Heap::held_environment` of `global_namespace()`, the raw
-    /// layer, and a word and a source map. So each pin fails for its own
-    /// call alone.
-    ///
-    /// ```
-    /// #![deny(deprecated)]
-    /// use std::{cell::RefCell, rc::Rc};
-    /// use patina_interpreter::{Backend, Interpreter, SourceMap, TaggedValue};
-    /// fn new<B: Backend>(interp: &Interpreter<B>) {
-    ///     let backend = interp.backend();
-    ///     let global = backend.global_namespace();
-    ///     let env = backend.heap().borrow().held_environment(&global);
-    ///     let word = TaggedValue::fixnum(42);
-    ///     let map = Rc::new(RefCell::new(SourceMap::new()));
-    ///     let datum = backend.heap().borrow().hold(word);
-    ///     let _ = backend.eval_in(&global, &datum, None);
-    ///     let _ = backend.eval_in(&global, &datum, Some(&map));
-    ///     backend.define_in(&global, "answer", &datum);
-    ///     let _ = backend.call_owned(&datum, &[]);
-    ///     drop(env);
-    /// }
-    /// ```
-    ///
-    /// `Backend::eval`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::{cell::RefCell, rc::Rc};
-    /// use patina_interpreter::{Backend, Interpreter, SourceMap, TaggedValue};
-    /// fn old<B: Backend>(interp: &Interpreter<B>) {
-    ///     let backend = interp.backend();
-    ///     let global = backend.global_namespace();
-    ///     let env = backend.heap().borrow().held_environment(&global);
-    ///     let word = TaggedValue::fixnum(42);
-    ///     let map = Rc::new(RefCell::new(SourceMap::new()));
-    ///     let _ = backend.eval(word, &env);
-    ///     drop(map);
-    /// }
-    /// ```
-    ///
-    /// `Backend::eval_global`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::{cell::RefCell, rc::Rc};
-    /// use patina_interpreter::{Backend, Interpreter, SourceMap, TaggedValue};
-    /// fn old<B: Backend>(interp: &Interpreter<B>) {
-    ///     let backend = interp.backend();
-    ///     let global = backend.global_namespace();
-    ///     let env = backend.heap().borrow().held_environment(&global);
-    ///     let word = TaggedValue::fixnum(42);
-    ///     let map = Rc::new(RefCell::new(SourceMap::new()));
-    ///     let _ = backend.eval_global(word);
-    ///     drop((env, map));
-    /// }
-    /// ```
-    ///
-    /// `Backend::eval_with_source_map`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::{cell::RefCell, rc::Rc};
-    /// use patina_interpreter::{Backend, Interpreter, SourceMap, TaggedValue};
-    /// fn old<B: Backend>(interp: &Interpreter<B>) {
-    ///     let backend = interp.backend();
-    ///     let global = backend.global_namespace();
-    ///     let env = backend.heap().borrow().held_environment(&global);
-    ///     let word = TaggedValue::fixnum(42);
-    ///     let map = Rc::new(RefCell::new(SourceMap::new()));
-    ///     let _ = backend.eval_with_source_map(word, &env, &map);
-    /// }
-    /// ```
-    ///
-    /// `Backend::define`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::{cell::RefCell, rc::Rc};
-    /// use patina_interpreter::{Backend, Interpreter, SourceMap, TaggedValue};
-    /// fn old<B: Backend>(interp: &Interpreter<B>) {
-    ///     let backend = interp.backend();
-    ///     let global = backend.global_namespace();
-    ///     let env = backend.heap().borrow().held_environment(&global);
-    ///     let word = TaggedValue::fixnum(42);
-    ///     let map = Rc::new(RefCell::new(SourceMap::new()));
-    ///     backend.define(&env, "answer", word);
-    ///     drop(map);
-    /// }
-    /// ```
-    ///
-    /// `Backend::call`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::{cell::RefCell, rc::Rc};
-    /// use patina_interpreter::{Backend, Interpreter, SourceMap, TaggedValue};
-    /// fn old<B: Backend>(interp: &Interpreter<B>) {
-    ///     let backend = interp.backend();
-    ///     let global = backend.global_namespace();
-    ///     let env = backend.heap().borrow().held_environment(&global);
-    ///     let word = TaggedValue::fixnum(42);
-    ///     let map = Rc::new(RefCell::new(SourceMap::new()));
-    ///     let _ = backend.call(word, &[]);
-    ///     drop((env, map));
-    /// }
-    /// ```
-    ///
-    /// `Backend::global_env`:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::{cell::RefCell, rc::Rc};
-    /// use patina_interpreter::{Backend, Interpreter, SourceMap, TaggedValue};
-    /// fn old<B: Backend>(interp: &Interpreter<B>) {
-    ///     let backend = interp.backend();
-    ///     let global = backend.global_namespace();
-    ///     let env = backend.heap().borrow().held_environment(&global);
-    ///     let word = TaggedValue::fixnum(42);
-    ///     let map = Rc::new(RefCell::new(SourceMap::new()));
-    ///     let _ = backend.global_env();
-    ///     drop((env, word, map));
-    /// }
-    /// ```
-    ///
-    /// An implementor sees none of this: rustc does not warn an
-    /// implementation of a deprecated method, so a backend that implements
-    /// the methods the trait requires (`eval`, `global_env` and `heap`, the
-    /// first two until stage 5e) compiles under `#![deny(deprecated)]`, and so
-    /// does one that also overrides the four handle methods from its own
-    /// state:
+    /// A backend a host supplies implements `heap`, `eval_in` and
+    /// `global_namespace` from its own state, and may override the other two:
     ///
     /// ```
     /// #![deny(deprecated)]
     /// use std::{cell::RefCell, rc::Rc};
     /// use patina_interpreter::{
-    ///     Backend, Environment, EvalError, Owned, OwnedEnvironment, SharedHeap, SourceMap,
-    ///     TaggedValue,
+    ///     Backend, Environment, EvalError, Interpreter, Owned, OwnedEnvironment, SharedHeap,
+    ///     SourceMap, TaggedValue, new_shared_heap,
     /// };
-    /// struct Required(Rc<Environment>, SharedHeap);
-    /// impl Backend for Required {
+    /// struct Literals(Rc<Environment>, SharedHeap);
+    /// impl Backend for Literals {
     ///     type Error = EvalError;
-    ///     fn eval(&self, datum: TaggedValue, _: &Rc<Environment>) -> Result<TaggedValue, EvalError> {
-    ///         Ok(datum)
-    ///     }
-    ///     fn global_env(&self) -> &Rc<Environment> {
-    ///         &self.0
-    ///     }
-    ///     fn heap(&self) -> &SharedHeap {
-    ///         &self.1
-    ///     }
-    /// }
-    /// struct Overriding(Rc<Environment>, SharedHeap);
-    /// impl Backend for Overriding {
-    ///     type Error = EvalError;
-    ///     fn eval(&self, datum: TaggedValue, _: &Rc<Environment>) -> Result<TaggedValue, EvalError> {
-    ///         Ok(datum)
-    ///     }
-    ///     fn global_env(&self) -> &Rc<Environment> {
-    ///         &self.0
-    ///     }
     ///     fn heap(&self) -> &SharedHeap {
     ///         &self.1
     ///     }
@@ -1834,46 +1627,15 @@ impl<B: Backend> Interpreter<B> {
     ///         let heap = self.1.borrow();
     ///         Ok(heap.hold(heap.held(expr)))
     ///     }
-    ///     fn define_in(&self, env: &OwnedEnvironment, name: &str, value: &Owned) {
-    ///         let (env, value) = {
-    ///             let heap = self.1.borrow();
-    ///             (heap.held_environment(env), heap.held(value))
-    ///         };
-    ///         env.define(&self.1, name.to_string(), value);
-    ///     }
-    ///     fn call_owned(&self, f: &Owned, _: &[Owned]) -> Result<Owned, EvalError> {
-    ///         let heap = self.1.borrow();
-    ///         Ok(heap.hold(heap.held(f)))
-    ///     }
     ///     fn global_namespace(&self) -> OwnedEnvironment {
     ///         self.1.borrow().hold_namespace(Rc::clone(&self.0))
     ///     }
     /// }
-    /// ```
-    ///
-    /// It warns a call of one, in an implementation too: a handle method
-    /// written over `self.global_env()` fails under `#![deny(deprecated)]`.
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// use std::rc::Rc;
-    /// use patina_interpreter::{Backend, Environment, EvalError, OwnedEnvironment, SharedHeap, TaggedValue};
-    /// struct OverGlobalEnv(Rc<Environment>, SharedHeap);
-    /// impl Backend for OverGlobalEnv {
-    ///     type Error = EvalError;
-    ///     fn eval(&self, datum: TaggedValue, _: &Rc<Environment>) -> Result<TaggedValue, EvalError> {
-    ///         Ok(datum)
-    ///     }
-    ///     fn global_env(&self) -> &Rc<Environment> {
-    ///         &self.0
-    ///     }
-    ///     fn heap(&self) -> &SharedHeap {
-    ///         &self.1
-    ///     }
-    ///     fn global_namespace(&self) -> OwnedEnvironment {
-    ///         self.1.borrow().hold_namespace(Rc::clone(self.global_env()))
-    ///     }
-    /// }
+    /// let heap = new_shared_heap();
+    /// let interp = Interpreter::new(Literals(Rc::new(Environment::with_heap(&heap)), heap));
+    /// interp.define("answer", TaggedValue::fixnum(42));
+    /// assert_eq!(interp.display_tagged(interp.lookup("answer").unwrap()), "42");
+    /// assert_eq!(interp.display_tagged(interp.eval_str_owned("(1 2)").unwrap()), "(1 2)");
     /// ```
     pub fn backend(&self) -> &B {
         &self.backend
@@ -2275,7 +2037,7 @@ mod tests {
         let sm = std::rc::Rc::new(std::cell::RefCell::new(SourceMap::new()));
         let source_name: std::rc::Rc<str> = std::rc::Rc::from("test.scm");
         let mut parser = Parser::new_with_source_map("(+ 1 2)", source_name, sm.clone()).unwrap();
-        let env = backend.global_env().clone();
+        let env = Rc::clone(&backend.evaluator().global_env);
         let desugarer = Desugarer::with_env_and_source_map(env, sm);
 
         // Read, and desugar with source map
@@ -2320,6 +2082,24 @@ mod tests {
         }
     }
 
+    /// The next datum `parser` reads, held.
+    fn read_held(heap: &SharedHeap, parser: &mut Parser) -> Owned {
+        patina_core::NoGcScope::with_cx(heap, |cx| {
+            let datum = parser.parse(cx).unwrap();
+            cx.hold(datum)
+        })
+    }
+
+    /// `expr` evaluated in the global namespace, with the positions of `sm`.
+    fn eval_mapped(
+        interp: &TreeWalkInterpreter,
+        expr: Owned,
+        sm: &Rc<RefCell<SourceMap>>,
+    ) -> Result<Owned, EvalError> {
+        let backend = interp.backend();
+        backend.eval_in(&backend.global_namespace(), &expr, Some(sm))
+    }
+
     #[test]
     fn test_format_error_with_source() {
         let interp = TreeWalkInterpreter::new_tree_walker();
@@ -2328,10 +2108,9 @@ mod tests {
         let source_name: std::rc::Rc<str> = std::rc::Rc::from("<eval>");
         let input = "(+ 1 bad-var)";
         let mut parser = Parser::new_with_source_map(input, source_name, sm.clone()).unwrap();
-        let expr = patina_core::NoGcScope::with_cx(heap, |cx| parser.parse(cx).unwrap().tagged());
+        let expr = read_held(heap, &mut parser);
         drop(parser);
-        let global = interp.evaluator().global_env.clone();
-        let result = interp.backend().eval_with_source_map(expr, &global, &sm);
+        let result = eval_mapped(&interp, expr, &sm);
         if let Err(eval_err) = result {
             let formatted = format_error_with_source(&eval_err, &sm.borrow());
             // Should include the caret context since source text was stored
@@ -2365,10 +2144,9 @@ mod tests {
         let source_name: std::rc::Rc<str> = std::rc::Rc::from("test.scm");
         let input = "(let ((x 1)) (+ x y))";
         let mut parser = Parser::new_with_source_map(input, source_name, sm.clone()).unwrap();
-        let expr = patina_core::NoGcScope::with_cx(heap, |cx| parser.parse(cx).unwrap().tagged());
+        let expr = read_held(heap, &mut parser);
         drop(parser);
-        let global = interp.backend().global_env().clone();
-        let result = interp.backend().eval_with_source_map(expr, &global, &sm);
+        let result = eval_mapped(&interp, expr, &sm);
         assert!(result.is_err(), "expected error for undefined y");
         let eval_err = result.unwrap_err();
         let formatted = format_error_with_source(&eval_err, &sm.borrow());
@@ -2388,10 +2166,9 @@ mod tests {
         let source_name: std::rc::Rc<str> = std::rc::Rc::from("test.scm");
         let input = "(cond (#t (+ 0 y)))";
         let mut parser = Parser::new_with_source_map(input, source_name, sm.clone()).unwrap();
-        let expr = patina_core::NoGcScope::with_cx(heap, |cx| parser.parse(cx).unwrap().tagged());
+        let expr = read_held(heap, &mut parser);
         drop(parser);
-        let global = interp.backend().global_env().clone();
-        let result = interp.backend().eval_with_source_map(expr, &global, &sm);
+        let result = eval_mapped(&interp, expr, &sm);
         assert!(result.is_err(), "expected error for undefined y");
         let eval_err = result.unwrap_err();
         let formatted = format_error_with_source(&eval_err, &sm.borrow());
@@ -2415,10 +2192,9 @@ mod tests {
         let source_name: std::rc::Rc<str> = std::rc::Rc::from("test.scm");
         let input = "(+ 1 undefined-var)";
         let mut parser = Parser::new_with_source_map(input, source_name, sm.clone()).unwrap();
-        let expr = patina_core::NoGcScope::with_cx(heap, |cx| parser.parse(cx).unwrap().tagged());
+        let expr = read_held(heap, &mut parser);
         drop(parser);
-        let global = interp.backend().global_env().clone();
-        let result = interp.backend().eval_with_source_map(expr, &global, &sm);
+        let result = eval_mapped(&interp, expr, &sm);
         assert!(result.is_err());
         let eval_err = result.unwrap_err();
         let formatted = format_error_with_source(&eval_err, &sm.borrow());

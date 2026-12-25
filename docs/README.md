@@ -127,12 +127,10 @@ on its questions on 2026-11-05:
   without a deprecated twin.
 - A type a promised signature names that the tables leave out, as one an
   inside `Cx` method or `CoreExprKind` names, is inside.
-- Inside promises a signature, not a root. `Backend`'s old methods and
-  `Interpreter`'s `global_env()`, `raw_environment()` and `raw_value()` take
-  or answer bare words and environments, which nothing roots between calls
-  (#605); `Backend`'s keep the rules its "# Words" section gives. The first
-  two of `Interpreter`'s, and `Backend`'s old methods, are deprecated since
-  S1 (#839), which gave `Backend` four handle methods.
+- Inside promises a signature, not a root. `Interpreter`'s `global_env()`,
+  `raw_environment()` and `raw_value()` answer bare words and environments,
+  which nothing roots between calls (#605). The first two are deprecated
+  since S1 (#839).
 
 What `patina-interpreter` exports, at its root unless a module is named:
 
@@ -152,7 +150,7 @@ What `patina-interpreter` exports, at its root unless a module is named:
 | `ExternalAccounter` | inside, `new` raw | `new` takes the raw `ExternalBytes`; a host's accounter comes from `external_bytes()` |
 | `LexError`, `ParseError`, `DesugarError`, `Lexer`, `Parser` | inside | |
 | `Desugarer` | raw | |
-| `Backend` | inside | its methods change by the convention, and its words keep the "# Words" rules; `eval_in`, `define_in`, `call_owned` and `global_namespace` take and answer handles, provided over the old methods, which are deprecated for callers, `eval` and `global_env` staying required of implementors until 5e; `heap` is required and not deprecated (S1, #839) |
+| `Backend` | inside | its methods change by the convention; `heap`, `eval_in` and `global_namespace` are required, and `define_in` and `call_owned` provided over them; all but `heap` take and answer handles (S1, #839). The bare-word methods went at 5e (#1057) |
 | `Environment` | type inside, members raw | `with_parent`, deprecated by #831, went at 5e (#1057); the workspace builds its frames with the `#[doc(hidden)]` `child_frame`, on #622's list; `for_temporaries` is hidden too; `namespace_root`, the nearest namespace, is raw as `root` is (#835); `frame_kind`, which names a frame's kind for the VM's refusal and answers `None` for a namespace, is hidden and raw (#835) |
 | `RecordTypeDescriptor` and `next_record_type_id` until 4g.5; `PromptTag` until 4g.2 | raw | classified raw by the owner's ruling of 2026-12-04 (Q3 of 4g's plan on #782), with the `Cx` and `Heap` methods whose signatures name them, which change without a deprecated twin. `PromptTag` went in 4g.2 (#1020): a prompt tag is a heap object of plain fields, made by `Cx::alloc_prompt_tag(&str)` and compared by its word. In 4g.4 (#1022) a record holds its type's word: `Cx::alloc_record` and `Heap::alloc_record` take it, and `Cx::record_type_of` answers it. In 4g.5 (#1023) the descriptor and its process-global id went: a record type is a heap object of plain fields, its name and fields' names symbols, made by `Cx::alloc_record_type(&str, &[&str])` and read through `Heap::record_type_parts` and `Cx`'s `record_type_name`, `record_type_spelling`, `record_type_fields`, `record_type_field_count` and `record_type_field_index`. These `Cx` and `Heap` record methods stay raw after their signatures stop naming the descriptor, since the ruling classified them: in 4g.6 (#1024) `Cx::alloc_record` and `Heap::alloc_record` take their fields as a slice, which the record copies into a plain `Box<[TaggedValue]>`, with no twin |
 | `Procedure` | raw | a heap payload no promised signature names; it holds only primitives since #990, when tree-walker closures became host payloads, read through `Heap::closure_parts` |
@@ -166,7 +164,7 @@ types promised signatures name, and the raw types a host reaches from them:
 
 | Item | Side | Note |
 |------|------|------|
-| `patina_core::Cx` | inside, by its method rule | a method is inside unless its signature names a raw type (`object_type`'s `HeapObjectType`, `register_root`'s `RootProvider<CoreModel>` (an unsafe trait since 5a.3; a crate that forbids unsafe code registers core's `WeakRoots`), `get_procedure`'s `Procedure`, a primitive, …), which makes it raw; an `Environment` or a `Library` keeps it inside. `hold_environment` is deprecated (#831), until 5e, where `track_environment` and the no-op `inherit_source` went (#1057). `vector_slice`, `get_string_chars` and `get_values`, deprecated at 5d (#1056) for `vector_elements`, `string_chars` and `values_elements`, went at 5e.2 (#1057), whose stores through `&Cx` a slice could not stand beside. A method that took `&mut Cx` until then takes `&Cx`, which its callers still satisfy |
+| `patina_core::Cx` | inside, by its method rule | a method is inside unless its signature names a raw type (`object_type`'s `HeapObjectType`, `register_root`'s `RootProvider<CoreModel>` (an unsafe trait since 5a.3; a crate that forbids unsafe code registers core's `WeakRoots`), `get_procedure`'s `Procedure`, a primitive, …), which makes it raw; an `Environment` or a `Library` keeps it inside. `hold_environment`, `track_environment` and the no-op `inherit_source` went at 5e (#1057). `vector_slice`, `get_string_chars` and `get_values`, deprecated at 5d (#1056) for `vector_elements`, `string_chars` and `values_elements`, went at 5e.2 (#1057), whose stores through `&Cx` a slice could not stand beside. A method that took `&mut Cx` until then takes `&Cx`, which its callers still satisfy |
 | `patina_core::Value` | inside | through `with`, `Prim` and `ApplyContext` |
 | `patina_core::FileSystem` | inside | through the `with_fs` constructors |
 | `patina_runtime::{HasDiagnostic, Diagnostic, DiagnosticKind}` | inside | through `Backend::Error`'s bound |
@@ -177,7 +175,7 @@ types promised signatures name, and the raw types a host reaches from them:
 | `patina_core::CoreExprKind` | inside | `CoreExpr`'s `kind` |
 | `patina_frontend::error::FrontendError`, `patina_macros::MacroError` | inside | through `PipelineError` (legacy-pipeline) |
 | `patina_core::Library` | type inside, members raw | `ApplyContext::load_scheme_library` answers one; its exports are cells (#834) |
-| `patina_core::Heap` | raw | `SharedHeap` stands for it, and `backend().heap()` reaches it; `hold_environment` is deprecated (#831), until 5e, for `hold_namespace`, which takes only a namespace; `new_host_namespace` makes the host namespace `new_environment()` answers, held (#835); the `#[doc(hidden)]` `hold_global` holds a backend's global, a frame through the deprecated holder until 5e, and is deprecated with that holder, since it holds any environment of the heap as that one does (#839); `held_environment` is the raw route the notes of `Backend::global_env` and `Interpreter`'s `global_env()` and `raw_environment()` name; `scope_is_carried` is the live-scope report 5c reads, Rust only, with no Scheme surface (#789) |
+| `patina_core::Heap` | raw, but for four methods | `SharedHeap` stands for it, and `backend().heap()` reaches it; `held`, `hold`, `held_environment` and `hold_namespace` are inside since 5e (#1057), since an implementor of `Backend` reads its arguments and makes its answers with them; `hold_namespace` holds a namespace, and panics on a frame (`hold_environment` and `hold_global`, which held one, went at 5e, #1057); `new_host_namespace` makes the host namespace `new_environment()` answers, held (#835); `held_environment` is the raw route the notes of `Interpreter`'s `global_env()` and `raw_environment()` name; `scope_is_carried` is the live-scope report 5c reads, Rust only, with no Scheme surface (#789) |
 | `patina_core::NamespaceView` | raw | no promised signature names it; implemented over binding records (#834) |
 | `patina_core::{Link, LiteralPool}` | type inside, link members raw | `CoreExprKind`'s `link` fields name `Link`, and `Cx::literal_pool` answers a `LiteralPool`, so the two names are inside, as they were before either was listed; the members that make or read a link (`LiteralPool::add_link`, `LiteralPool::link`, `Link::kind`) are raw (#837) |
 | `patina_core::{Linkable, LinkKind, BindingLink, RelinkTarget, CarriedRelink, Carried}` | raw | the desugarer's and the backends' link plumbing (#837): a `Cx` method that names one (`early_link`, `relink_link`, `linkable`, `linked_value`, `linked_location`, `alloc_macro_with_relinks`, `macro_relinks`) is raw by the method rule, and says so |
@@ -196,27 +194,20 @@ A change to an inside item takes four steps:
 1. **Add the replacement beside the old API.**
 2. **Mark the old one deprecated:** `#[deprecated(note = "use …")]`, naming
    its replacement. Existing callers then compile, with a warning that says
-   what to do. #831's are each pinned by a `compile_fail` doctest under
-   `#![deny(deprecated)]`, beside a twin that compiles with the replacement
-   (on `Interpreter::new_environment` and `Interpreter::heap`), and so are
-   S1's nine (#839): `Backend`'s six on `Interpreter::backend`, with the
-   handle methods through a generic bound and `dyn Backend`,
-   `Interpreter`'s `global_env` and `raw_environment` on themselves, and
-   `Heap::hold_global` on `Interpreter::new_environment`.
+   what to do. Each is pinned by a `compile_fail` doctest under
+   `#![deny(deprecated)]`, beside a twin that compiles with the replacement,
+   as #831's `Interpreter::heap` is and S1's `global_env` and
+   `raw_environment` (#839), each on itself.
    A required trait method deprecated for callers stays required of its
    implementors until it is removed. rustc does not warn an implementation
    of a deprecated method, but it warns a call of one, an implementation's
    own included; an implementor that only implements sees nothing until the
-   removal, which the deprecation note announces. `Interpreter::backend`
-   pins both: an implementor compiles under `deny`, and one whose new
-   method calls `self.global_env()` does not.
+   removal, which the deprecation note announces.
 3. **Move the internal callers, and allow the rest:** an internal caller with
    an undeprecated route moves to it rather than taking an allow, as #831's
    callers of `heap()` moved to its replacements or to `backend().heap()`,
    and those of `with_parent` to `child_frame`. A caller with none takes
-   `#[allow(deprecated)]`, so `clippy -D warnings` stays green, as
-   `new_environment` did for `Heap::hold_environment` until 4b.8's holder
-   (#835).
+   `#[allow(deprecated)]`, so `clippy -D warnings` stays green.
    A test file that still calls the old API carries `#![allow(deprecated)]`.
 4. **Keep `scripts/check_embedding_features.sh` green at each step.** A host
    built against each feature set, and an external `Backend`, still compile.
@@ -228,7 +219,9 @@ had stopped doing anything, or had no caller left: `SourceMap`'s `record`,
 and `clear_locations`, `prune_freed_locations`, `inherit_source`,
 `default_features`, `ParsedLibrary::into_declarations`,
 `Environment::with_parent`, `track_environment`, `SimpleInterpreter` and
-`StandardPipeline`. An item's pin goes with it. A new driver entry also goes on
+`StandardPipeline`. Its second took `Backend`'s bare-word methods, `eval`,
+`eval_global`, `eval_with_source_map`, `define`, `call` and `global_env`, with
+`hold_environment` and `hold_global`. An item's pin goes with it. A new driver entry also goes on
 #622's clippy list, with its control in `reentry_lint_control.rs` (AGENTS.md).
 
 ## Current Status

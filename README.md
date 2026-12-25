@@ -71,18 +71,15 @@ without adding another parser or evaluation loop.
 **Backend** - Handles evaluation of parsed expressions:
 ```rust
 trait Backend {
-    // Required until stage 5e, and deprecated for callers:
-    fn eval(&self, expr: TaggedValue, env: &Rc<Environment>)
-        -> Result<TaggedValue, Self::Error>;
-    fn global_env(&self) -> &Rc<Environment>;
-    // Required:
+    // Required: the heap, a held datum evaluated in a held namespace, and
+    // a handle on the backend's own namespace (#839).
     fn heap(&self) -> &SharedHeap;
-    // Provided, over handles (#839):
     fn eval_in(&self, env: &OwnedEnvironment, expr: &Owned,
         source_map: Option<&Rc<RefCell<SourceMap>>>) -> Result<Owned, Self::Error>;
+    fn global_namespace(&self) -> OwnedEnvironment;
+    // Provided over those:
     fn define_in(&self, env: &OwnedEnvironment, name: &str, value: &Owned);
     fn call_owned(&self, f: &Owned, args: &[Owned]) -> Result<Owned, Self::Error>;
-    fn global_namespace(&self) -> OwnedEnvironment;
 }
 ```
 
@@ -343,39 +340,35 @@ backend: what the code defines or imports stays in it.
 [#831](https://github.com/avalonalex/patina/issues/831) deprecated, for
 `new_environment()`, the routes by which a host could build an environment
 nothing roots between calls, or hold any environment of the heap.
-`Environment::with_parent` and the two `track_environment`s went at stage 5e
-([#1057](https://github.com/avalonalex/patina/issues/1057)); `Heap`'s and
-`Cx`'s `hold_environment` go there too. `Heap::hold_namespace`, the raw
+They went at stage 5e
+([#1057](https://github.com/avalonalex/patina/issues/1057)):
+`Environment::with_parent`, and `Heap`'s and `Cx`'s `track_environment` and
+`hold_environment`. `Heap::hold_namespace`, the raw
 holder, takes only a namespace, and `Heap::new_host_namespace` makes the host
 namespace `new_environment()` answers, held. `Environment`'s
 constructors are raw, outside the promise
 ([Changing the embedding API](docs/README.md#changing-the-embedding-api)).
 
-**Migration for a host that evaluates in a frame:** the VM now refuses one
-([#835](https://github.com/avalonalex/patina/issues/835)). A raw frame, or a
-frame under a host namespace, handed to `Backend::eval` or
-`eval_with_source_map`, or to `eval_str_in`, `eval_program_in` or
-`Backend::eval_in` through the deprecated `Heap::hold_environment` or
-`Cx::hold_environment`, answers an
-error naming its kind, and loads and binds nothing; the VM used to evaluate
-in it by name. The tree-walker still evaluates in one by name, and
-`Backend::define` and `define_in`, so `Interpreter::define_in` on a held
-frame, still write one on either backend. Evaluate in the host namespace `new_environment()` answers instead.
+**Migration for a host that evaluates in a frame:** no entry of the API takes
+one since stage 5e, and `Heap::hold_namespace` panics on one. A frame still
+reaches a machine through an environment specifier a host makes over it, which
+Scheme `eval` and `load` evaluate in, or in a host primitive's `Step::Eval`:
+the VM answers an error naming its kind, and loads and binds nothing
+([#835](https://github.com/avalonalex/patina/issues/835),
+[#853](https://github.com/avalonalex/patina/issues/853)), where the
+tree-walker evaluates in it by name.
+Evaluate in the host namespace `new_environment()` answers instead.
 For a frame of the global namespace that means what the frame meant: what is
 defined in it stays in it, and every other name resolves in the global
 namespace. A frame under a host namespace has no equivalent on the VM, since
 a host namespace's parent must be a parentless namespace (the global
 namespace, for `new_environment()`), so no namespace sits under one: define
 the frame's names in the host namespace itself, where all of its code sees
-them, or evaluate on the tree-walker. The VM also refuses a frame that
-reaches its compile by another route, with the same message, as a Scheme
-condition a program's `guard` can catch
-([#853](https://github.com/avalonalex/patina/issues/853)): Scheme `eval` and
-`load` through an environment specifier a host makes over a frame (with
-`Cx::alloc_environment_specifier` or its siblings), and a host's resumable
-primitive's `Step::Eval` that names a frame, or its call of
-`ApplyContext::eval_expr` in one, where the message arrives wrapped in the
-primitive's error. Each form is refused where the machine would compile it,
+them, or evaluate on the tree-walker. The VM's
+refusal is a Scheme condition a program's `guard` can catch where `eval` or
+`load` meets it, or a host's resumable primitive's `Step::Eval`; from a
+primitive's call of `ApplyContext::eval_expr` the message arrives wrapped in
+the primitive's error. Each form is refused where the machine would compile it,
 so what comes before that is not covered: `eval`'s check of a definition
 through an immutable specifier answers an error of its own, and expands the
 form in the frame first, where a `define-syntax` inside a `begin` passes
@@ -421,26 +414,22 @@ evaluating, where a call of `(gc-stats)` may itself collect, and each but
 The `Backend` trait under the interpreter is inside the embedding API's
 promise ([Changing the embedding API](docs/README.md#changing-the-embedding-api)):
 its methods change only by deprecation, with a replacement beside the old
-form. Since stage 4b of the collector's redesign (S1,
-[#839](https://github.com/avalonalex/patina/issues/839)) it has four handle
-methods, provided as defaults over the old ones: `eval_in`, `define_in`,
-`call_owned` and `global_namespace`, which take and answer `Owned` and
-`OwnedEnvironment`. The bare-word methods (`eval`, `eval_global`,
-`eval_with_source_map`, `define`, `call` and `global_env`) are deprecated for
-callers, and `eval` and `global_env` stay required of implementors until
-stage 5e (`PRD/GC_PRD.md` §11.5); `heap()` stays required and undeprecated,
-the raw route. rustc does not warn an implementation of a deprecated method,
-so an implementor that only implements sees nothing until the removal,
-which the notes announce. It warns a call of one, in an implementation too:
-a wrapper that delegates `eval` or `global_env` to another backend, or a new
-method written over `self.global_env()`. An implementor writes the new
-methods from its own state, through `heap()`, the raw layer, which changes
-at 5e (one that wants nothing raw keeps the defaults), and a wrapper allows
-`deprecated` on its delegating bodies until 5e. Adding provided methods can
-still touch an implementor: an inherent method of one of the four names
-shadows the trait's on its concrete type, and another trait in scope with
-a method of the same name makes a call ambiguous.
-`Interpreter::global_env()` and `raw_environment()` are deprecated too
+form. They take and answer handles (S1,
+[#839](https://github.com/avalonalex/patina/issues/839)): an implementor
+provides `heap()`, the raw route, `eval_in`, which evaluates a held datum in a
+held namespace, and `global_namespace`, a handle on its own, and may override
+`define_in` and `call_owned`, whose defaults are written over those. The
+methods that took and answered bare words (`eval`, `eval_global`,
+`eval_with_source_map`, `define`, `call` and `global_env`), deprecated since
+S1, went at stage 5e
+([#1057](https://github.com/avalonalex/patina/issues/1057)).
+**Migration for an implementor:** `eval`'s body, over
+`heap().borrow().held(expr)` and `held_environment(env)`, becomes `eval_in`'s,
+its answer held with `heap().borrow().hold(value)` before anything else is
+evaluated, and `global_namespace` answers
+`heap().borrow().hold_namespace(Rc::clone(&self.global))`. A `define` or
+`call` override moves to `define_in` or `call_owned` the same way.
+`Interpreter::global_env()` and `raw_environment()` are deprecated
 ([#839](https://github.com/avalonalex/patina/issues/839)): `lookup`,
 `define`, the `_in` forms and `backend().global_namespace()` replace them,
 and `Heap::held_environment`, through `backend().heap()`, is the raw

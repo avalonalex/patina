@@ -550,25 +550,6 @@ impl<'gc> Cx<'gc> {
         self.heap().hold(value.tagged())
     }
 
-    /// [`Heap::hold_environment`](crate::Heap::hold_environment) on this context's heap.
-    ///
-    /// Deprecated with it (#831): it holds any environment of the heap, a
-    /// frame included, on a type inside the embedding API's promise. The VM
-    /// refuses to evaluate in a frame it holds, as `Heap::hold_environment`
-    /// says (#835).
-    #[deprecated(
-        note = "use `Interpreter::new_environment`, which answers an environment held; this \
-                holds any environment of the heap, a frame included, and goes at stage 5e (#831)"
-    )]
-    #[inline]
-    #[allow(
-        deprecated,
-        reason = "the deprecated twin of a deprecated method, until 5e (#831)"
-    )]
-    pub fn hold_environment(&self, env: Rc<crate::environment::Environment>) -> OwnedEnvironment {
-        self.heap().hold_environment(env)
-    }
-
     /// [`Heap::imag_part`](crate::Heap::imag_part) on this context's heap.
     #[inline]
     pub fn imag_part(&self, a: Value<'gc>) -> Result<Value<'gc>, NumericError> {

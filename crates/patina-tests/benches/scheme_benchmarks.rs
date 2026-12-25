@@ -52,10 +52,10 @@ impl BenchInterp {
         }
     }
 
-    fn env(&self) -> &Rc<Environment> {
+    fn env(&self) -> Rc<Environment> {
         match self {
-            Self::Vm(i) => i.backend().global_env(),
-            Self::TreeWalker(i) => i.backend().global_env(),
+            Self::Vm(i) => i.global_env(),
+            Self::TreeWalker(i) => i.global_env(),
         }
     }
 
@@ -146,7 +146,7 @@ const ALLOC: &str =
 fn expand(interp: &BenchInterp) -> (CoreExpr, patina_core::LiteralPool) {
     let heap = interp.heap();
     let mut parser = Parser::new(black_box(SUM)).unwrap();
-    let desugarer = Desugarer::with_env(interp.env().clone());
+    let desugarer = Desugarer::with_env(interp.env());
     let literals = patina_core::LiteralPool::new(&heap.borrow());
     let expr = patina_core::NoGcScope::with_cx(heap, |cx| {
         let datum = parser.parse(cx).unwrap();
@@ -223,7 +223,7 @@ fn phases(c: &mut Criterion) {
                         &expr,
                         &literals,
                         interp.heap(),
-                        interp.env(),
+                        &interp.env(),
                         &registry,
                     )
                     .unwrap()

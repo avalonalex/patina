@@ -47,7 +47,6 @@ use crate::{Backend, Environment, Evaluator, Interpreter, TaggedValue, VmBackend
 use patina_primitives::ApplyContext;
 use patina_tree_walker::CpsEvaluator;
 use patina_vm::runtime::{LoadedUnit, VmState};
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -92,21 +91,6 @@ fn every_nameable_entry_is_matched() {
     };
 
     // patina-runtime
-    #[allow(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |b: &VmBackend, env: &Rc<Environment>| b.eval(TaggedValue::NULL, env);
-    #[allow(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |b: &VmBackend| b.eval_global(TaggedValue::NULL);
-    #[allow(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |b: &VmBackend, env: &Rc<Environment>, map: &Rc<RefCell<crate::SourceMap>>| {
-        b.eval_with_source_map(TaggedValue::NULL, env, map)
-    };
-    #[allow(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |b: &VmBackend| b.call(TaggedValue::NULL, &[]);
-    // the handle methods (#839)
     #[expect(clippy::disallowed_methods, reason = "positive control")]
     let _ = |b: &VmBackend, e: &crate::OwnedEnvironment, d: &crate::Owned| b.eval_in(e, d, None);
     #[expect(clippy::disallowed_methods, reason = "positive control")]
@@ -352,10 +336,10 @@ pub struct After { objects: Vec<u8> }
 ///   and never beside a deferral (`guarded`, `cx`, `no-driver`).
 /// - `test`: a test's call, on state the test owns.
 const REENTRY_TAGS: &[(&str, usize)] = &[
-    ("may-collect", 52),
+    ("may-collect", 48),
     ("wrapper", 12),
-    ("holds-nothing", 35),
-    ("rooted", 28),
+    ("holds-nothing", 34),
+    ("rooted", 25),
     ("machine", 8),
     ("guarded", 11),
     ("cx", 21),
@@ -463,8 +447,9 @@ fn every_reentry_reason_opens_with_its_tags() {
         "the tags the re-entry reasons carry (left) and the counts `REENTRY_TAGS` pins (right) \
          differ: a site added, removed or re-argued updates its tag's count there (#948)"
     );
-    // The scan itself is under test: it must find the sites that exist.
-    assert!(sites >= 120, "found {sites} sites");
+    // The scan itself is under test: it must find sites. The counts above say
+    // how many there are, so this is a floor well below them.
+    assert!(sites >= 90, "found {sites} sites");
 }
 
 /// Positive control: the reason scan reads a reason split over lines with a

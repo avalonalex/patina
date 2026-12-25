@@ -1069,7 +1069,7 @@
 ;; to wrap it in a non-catchable `InternalError` (so this program died) while
 ;; the VM caught it; converged when the D3 error-class work relabeled the
 ;; eval-primitive path as `InvalidSyntax`. `EvalError::DesugarError` stays
-;; reserved for the `Backend::eval` entry, where nothing is running yet.
+;; reserved for the `Backend::eval_in` entry, where nothing is running yet.
 (test-equal "bad syntax handed to eval is catchable" 'caught
   (guard (e (#t 'caught)) (eval '(if) (interaction-environment))))
 

@@ -1749,7 +1749,7 @@ fn an_import_installed_as_a_copy_still_matches_the_librarys_literal() {
         "#,
             )
             .unwrap();
-        let env = interp.backend().global_env();
+        let env = interp.global_env();
         let shared = env.binding_location(interp.backend().heap(), "kw");
         let value = env.get(interp.backend().heap(), "kw").unwrap();
         // The shape a copied import had: same value, its own location.
@@ -2199,32 +2199,38 @@ const RELINK_RECORD_PROGRAMS: &[(&str, &str, &str, &str, &str)] = &[
 /// (`Environment::child_frame`, outside the API's promise): no program
 /// makes a relink target with no record, and every lane traced for one
 /// reads none (#837's D61).
-#[allow(
-    deprecated,
-    reason = "holds the raw frames that make a relink target with no record through \
-              `hold_environment`, which goes at stage 5e (#831)"
-)]
 fn a_relink_target_with_no_record() -> String {
-    use patina_interpreter::{Backend, Environment};
+    use patina_interpreter::{Backend, Environment, Owned};
     use std::rc::Rc;
-    let interp = common::tree_walker_interpreter();
-    interp.eval_program("(import (scheme base))").unwrap();
+    let mut interp = common::tree_walker_interpreter();
+    interp
+        .eval_program("(import (scheme base) (scheme eval))")
+        .unwrap();
+    let eval = interp.lookup("eval").unwrap();
     let heap = interp.backend().heap().clone();
     let outer = Rc::new(Environment::child_frame(interp.global_env()));
     let inner = Rc::new(Environment::child_frame(Rc::clone(&outer)));
     let symbol = |name: &str| heap.borrow().intern_symbol(name);
     outer.define(&heap, "x", symbol("outer"));
     inner.define(&heap, "x", symbol("inner"));
-    let held_outer = heap.borrow().hold_environment(Rc::clone(&outer));
-    let held_inner = heap.borrow().hold_environment(Rc::clone(&inner));
-    interp
-        .eval_str_in(
-            &held_outer,
-            "(define-syntax read-x (syntax-rules () ((_) x)))",
-        )
-        .unwrap();
-    let read = interp.eval_str_in(&held_inner, "(read-x)").unwrap();
-    interp.display_tagged(&read)
+    // Scheme `eval` evaluates in a frame through a specifier over it: a handle
+    // holds no frame. Held to the end, the specifiers root both frames.
+    let specs = interp.with(|cx| {
+        [outer, inner].map(|frame| {
+            let spec = cx.alloc_environment_specifier(frame, true);
+            cx.hold(spec)
+        })
+    });
+    let mut eval_in = |spec: &Owned, datum: &str| {
+        let datum = interp.eval_str_owned(&format!("'{datum}")).unwrap();
+        let answer = interp.call(&eval, &[datum, spec.clone()]).unwrap();
+        interp.display_tagged(&answer)
+    };
+    eval_in(
+        &specs[0],
+        "(define-syntax read-x (syntax-rules () ((_) x)))",
+    );
+    eval_in(&specs[1], "(read-x)")
 }
 
 /// Every relinking writes a `RELINK` record to the scope trace (#837): the
