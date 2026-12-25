@@ -806,9 +806,14 @@ fn pair_locations(heap: &patina_core::SharedHeap, value: TaggedValue) -> Vec<Opt
 /// on a pair was extended, which made memory and time grow with every
 /// `eval` (#612). Since a list is located by its head (#792), a quoted
 /// datum, whose identifiers quote stripping turns into symbols, carries no
-/// location at all, and the heap holds no more location entries after 100
-/// `eval`s than after one, each counted after a collection. #612's memory
-/// bound is #793's.
+/// location at all, and the heap keeps no location entry of an `eval` once a
+/// collection has run. #612's memory bound is #793's.
+///
+/// The bytes are those of tables' capacities, and a hash table's capacity
+/// falls and rises again with the slots it deleted, by its random seed, with
+/// nothing more in it: by some 400 bytes here. So the bound is not equality
+/// but half of what one entry, of 56 bytes, for each of the 99 further
+/// `eval`s would add.
 #[test]
 fn eval_of_one_datum_does_not_extend_its_earlier_chains() {
     fn check<B: Backend>(interp: &Interpreter<B>, backend: &str) {
@@ -837,7 +842,7 @@ fn eval_of_one_datum_does_not_extend_its_earlier_chains() {
         interp.eval_str("(gc)").unwrap();
         let after = heap.borrow().document_bytes();
         assert!(
-            after <= once,
+            after < once + 99 * 56 / 2,
             "{backend}: {once} bytes of entries after 1 eval, {after} after 100"
         );
     }
