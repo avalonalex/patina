@@ -10,6 +10,7 @@ use common::{BOTH_BACKENDS, DEADLINE, patina_command};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -34,20 +35,48 @@ fn collections(log: &Path) -> (usize, usize) {
     (idle, others)
 }
 
+/// Held while a pipe is made or a child started: a child started between a
+/// pipe's making and its being marked close-on-exec inherits its writing end
+/// (macOS has no `pipe2`), and then closing ours does not end the input.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A pipe that holds `input` and has no writer.
+fn full_pipe(input: &[u8]) -> Stdio {
+    let (reader, mut writer) = {
+        let _alone = alone();
+        std::io::pipe().unwrap()
+    };
+    writer.write_all(input).unwrap();
+    Stdio::from(reader)
+}
+
 /// The binary running `args` in `dir` with the GC's variables cleared but
 /// for `env`, its log at `gc.csv`, and its input a pipe.
 fn start(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Child {
+    start_reading(dir, args, env, Stdio::piped())
+}
+
+/// [`start`], with another input.
+fn start_reading(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Stdio) -> Child {
     let mut command = patina_command(dir, args, &[]);
     for var in ["PATINA_GC", "PATINA_GC_STRESS", "PATINA_GC_ZEAL"] {
         command.env_remove(var);
     }
+    if cfg!(debug_assertions) {
+        // The verifier walks the heap around each collection, and needs a
+        // check build.
+        command.env("PATINA_GC_VERIFY", "1");
+    }
     command
         .envs(env.iter().copied())
         .env("PATINA_GC_LOG", dir.join("gc.csv"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("failed to spawn patina binary")
+        .stdin(stdin)
+        .stdout(Stdio::piped());
+    let _alone = alone();
+    command.spawn().expect("failed to spawn patina binary")
 }
 
 /// What `child` wrote, its input closed: it has the deadline to end.
@@ -159,13 +188,57 @@ fn a_read_that_does_not_wait_collects_nothing() {
         (write (list line all))";
     let expected = "(\"first\" (#\\a (b) 10 \"\" #u8(99 100) #\\s \"\" #<eof>))";
     for backend in BOTH_BACKENDS {
-        // The whole input is there before the program can ask for it, as a
-        // pipe that is closed behind it and as a file.
-        let (dir, mut child) = run(backend, program, &[EVERY_WAIT]);
+        // The whole input is there before the program can ask for it, in a
+        // pipe closed behind it and in a file.
         let input = b"first\na(b)\ncd\n";
-        child.stdin.take().unwrap().write_all(input).unwrap();
-        assert_eq!(finish(child), expected, "{backend:?}");
-        assert_eq!(collections(&dir.path().join("gc.csv")), (0, 0));
+        let dir = TempDir::new().unwrap();
+        let path = |name| dir.path().join(name);
+        std::fs::write(path("program.scm"), program).unwrap();
+        std::fs::write(path("input"), input).unwrap();
+        let file = std::fs::File::open(path("input")).unwrap();
+        let args: Vec<&str> = backend.iter().copied().chain(["program.scm"]).collect();
+        for (what, stdin) in [("a pipe", full_pipe(input)), ("a file", file.into())] {
+            let child = start_reading(dir.path(), &args, &[EVERY_WAIT], stdin);
+            assert_eq!(finish(child), expected, "{backend:?}: {what}");
+            assert_eq!(collections(&path("gc.csv")), (0, 0), "{backend:?}: {what}");
+        }
+    }
+}
+
+/// A read finds what has arrived though nothing more has: in Rust's buffer,
+/// after a character put together from two writes, and on the line that the
+/// reader took whole. So one wait brings it all, and has the one collection.
+/// Nor does a read of a closed port wait, which is an error.
+#[test]
+fn a_read_of_what_has_arrived_collects_nothing() {
+    let program = "(import (scheme base) (scheme read) (scheme write))
+        (define (rest n) (if (= n 0) '() (let ((c (read-char))) (cons c (rest (- n 1))))))
+        (define first (peek-char))
+        (define all (list first (read-char) (read-u8) (peek-u8) (rest 2) (read) (rest 3)))
+        (close-port (current-input-port))
+        (write (list all (guard (e (#t 'closed)) (read-char))))
+        (newline)
+        (flush-output-port)
+        (let loop () (loop))";
+    let expected = "((#\\λ #\\λ 97 98 (#\\b #\\c) (d) (#\\space #\\e #\\newline)) closed)\n";
+    for backend in BOTH_BACKENDS {
+        let (dir, mut child) = run(backend, program, &[EVERY_WAIT]);
+        let log = dir.path().join("gc.csv");
+        assert!(idle_reaches(&log, 1), "{backend:?}");
+        let pipe = child.stdin.as_mut().unwrap();
+        pipe.write_all(b"\xce").unwrap();
+        // Long enough for the read to take the half that has come.
+        std::thread::sleep(Duration::from_millis(100));
+        pipe.write_all(b"\xbbabc(d) e\n").unwrap();
+        // It writes with the pipe still open, and then runs until killed.
+        let mut answer = vec![0; expected.len()];
+        let mut out = child.stdout.take().unwrap();
+        let read = out.read_exact(&mut answer);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        read.unwrap();
+        assert_eq!(String::from_utf8_lossy(&answer), expected, "{backend:?}");
+        assert_eq!(collections(&log), (1, 0), "{backend:?}");
     }
 }
 

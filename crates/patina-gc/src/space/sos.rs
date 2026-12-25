@@ -3370,12 +3370,16 @@ mod tests {
         assert_eq!([idle(5), idle(0), idle(ALL as usize)], [5, 0, ALL]);
 
         // The blocks a paced return gave back, wanted again at once, twice:
-        // the next would wait four majors.
-        for _ in 0..2 {
+        // the second waits two majors more than the first, for which the
+        // idle ones, wanted again at once too, do not count, and the next
+        // would wait four.
+        let majors = [(); 2].map(|()| {
             spaces.retire(&BumpBuffer::default(), &l);
-            while major_keeping(&mut spaces, 0, |_| ()) == 0 {}
+            let majors = (1..).find(|_| major_keeping(&mut spaces, 0, |_| ()) > 0);
             fill_blocks(&spaces, &l, ALL as usize);
-        }
+            majors
+        });
+        assert_eq!(majors, [Some(2), Some(3)]);
         spaces.retire(&BumpBuffer::default(), &l);
         spaces.begin_major(&[]);
         spaces.end_major();

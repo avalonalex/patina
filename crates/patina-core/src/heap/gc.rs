@@ -5086,7 +5086,8 @@ mod tests {
             (h.gc_collections(), h.gc_deferred_collections())
         };
         let mut driver = GcDriver::acquire(&shared).expect("the carrier's driver is free");
-        assert!(!asked(), "a heap of a few blocks");
+        shared.borrow().alloc_bytevector_fill(100, 0);
+        assert!(shared.borrow().footprint() > 0 && !asked(), "a small heap");
         let external = shared.borrow().external_bytes_handle();
         external.charge(65 * MIB);
         assert!(!shared.borrow().idle_first(|| false), "the read has input");
@@ -5116,15 +5117,20 @@ mod tests {
         assert_eq!(counts(), (1, 0));
         assert!(!mutator.gc_posted());
 
-        for (mode, due) in [
-            (GcMode::Off, false),
-            (GcMode::Null, false),
-            (GcMode::Stress(1000), true),
-            (GcMode::ZealMajor, true),
+        // A mode that never collects unasked has none, however large the
+        // heap, and one that counts polls always, however small.
+        for (mode, held, due) in [
+            (GcMode::Off, 65 * MIB, false),
+            (GcMode::Null, 65 * MIB, false),
+            (GcMode::Stress(1000), 0, true),
+            (GcMode::ZealMajor, 0, true),
         ] {
             let heap = Heap::new();
             heap.set_gc_threshold(GcController::new(mode).current_threshold());
-            assert_eq!(heap.idle_due(), due, "{mode}, a small heap");
+            let external = heap.external_bytes_handle();
+            external.charge(held);
+            assert_eq!(heap.idle_due(), due, "{mode}");
+            external.release(held);
         }
         external.release(65 * MIB);
     }
