@@ -20,6 +20,7 @@
 (define (library-in set)                ; the one that an import set is about
   (if (and (pair? (cdr set)) (pair? (second set))) (library-in (second set)) set))
 (define (import-all sets note)
+  (define (meaning entry) (lookup (car entry) (with-names (list entry) empty-scope)))
   (let ((basics (basic-names)))
     (define (import set)                ; ((name . entry) ...)
       (define (inner) (import (second set)))
@@ -70,17 +71,13 @@
       (let next ((names (scope-names sc)))
         (if (pair? names)
             (let ((other (assq (caar names) (cdr names))))
-              (if (and other (not (same-meaning? (car names) other)))
+              (if (and other (not (same-meaning? (meaning (car names)) (meaning other))))
                   (wrong (cons 'import sets)
                          (list "two of these have" (vector (caar names))
                                "and it is not the same in both")))
               (next (cdr names)))))
       sc)))
-(define (same-meaning? a b)             ; two entries (name kind . more)
-  (define (meaning b)                 ; of a procedure, only the number; a standard one gets one now
-    (let ((m (lookup (car b) (with-names (list b) empty-scope))))
-      (if (eq? (car m) 'procedure) (cddr m) m)))
-  (or (eq? (cdr a) (cdr b)) (equal? (meaning a) (meaning b))))
+
 
 (define (hint-in-a-file x type?)
   (let ((home (home-of x)))

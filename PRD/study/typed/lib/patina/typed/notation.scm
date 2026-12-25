@@ -20,6 +20,12 @@
           ((eq? (second b) 'basic) (set-cdr! b ((third b))) (cdr b))
           ((and (eq? (second b) 'later) (assq (cdr b) since)) => cdr)
           (else (cdr b)))))
+;; Do two names mean the same?  a and b come from `lookup`.  Two files that import a standard name
+;; have an entry each.
+(define (same-meaning? a b)
+  (or (eq? a b)
+      (and (eq? (car a) (car b))
+           (if (eq? (car a) 'procedure) (eqv? (cddr a) (cddr b)) (equal? (cdr a) (cdr b))))))
 
 ;; (x : A), (x : A where test ...)
 (define (named-item? t) (and (pair? t) (pair? (cdr t)) (word? (second t) ':)))
@@ -141,7 +147,9 @@
              (define (known t)          ; a test, or a type that the first argument has
                (if (and (pair? t) (memq (strip (car t)) '(: and or not < <= = > >=)))
                    (parse-fact t sc)
-                   (list 'is about (parse t sc))))
+                   (list 'is
+                         (or about (wrong ': "this is about the first argument, and there is none"))
+                         (parse t sc))))
              (make-fn '() params rest (parse (car items) sc)
                (and (pair? (cdr items))
                     (let ((yes (known (if (pair? (cddr items)) (third items)

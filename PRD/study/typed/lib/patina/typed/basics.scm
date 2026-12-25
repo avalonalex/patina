@@ -98,7 +98,7 @@
       ((rational?) (-> Any Boolean : Real / Rational))
       ((integer?) (-> Any Boolean : (U Integer Float) / Integer))
       ((exact?) (case-> (-> Real Boolean : Rational) (-> Number Boolean)))
-      ((exact-rational?) (-> Number Boolean : Rational))
+
       ((inexact?) (case-> (-> Real Boolean : Float) (-> Number Boolean)))
       ((not) (-> Any Boolean : #f))
       ((finite? nan?) (-> Number Boolean)) ((even? odd?) (-> Integer Boolean))

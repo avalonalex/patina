@@ -21,7 +21,7 @@
 ;; (syntax-rules (literal ...) (pattern template) ...), maybe with another name for ...
 (define (make-macro spec sc)
   (define (rule? r) (and (list? r) (= 2 (length r)) (pair? (car r)) (identifier? (caar r))))
-  (define (twice? l) (and (pair? l) (or (memq (car l) (cdr l)) (twice? (cdr l)))))
+
   (if (not (and (pair? spec) (eq? (strip (car spec)) 'syntax-rules)))
       (wrong spec "of macros I only know those made with syntax-rules"))
   (let* ((own? (and (list? spec) (pair? (cdr spec)) (identifier? (second spec))))
@@ -32,11 +32,28 @@
     (let* ((dots (if own? (second spec) '...))      ; a literal is no longer what it was
            (literal? (any? (lambda (x) (same-name? x dots)) (car rest)))
            (m (make-macro-record (car rest) (cdr rest) (and (not literal?) dots) sc)))
-      (for-each (lambda (r)
-                  (if (twice? (map car (variables-in (cdar r) m)))
-                      (wrong r "a name stands twice in this pattern")))
-                (cdr rest))
+      (for-each (lambda (r) (check-rule r m)) (cdr rest))
       m)))
+(define (check-rule r m)
+  (define dots (macro-dots m))
+  (define (dots? x) (same-name? x dots))
+  (define (check-dots p)                ; one ... in a list, and not at its start
+    (cond ((vector? p) (check-dots (vector->list p)))
+          ((pair? p)
+           (let loop ((l p) (n 0))
+             (cond ((pair? l) (if (not (dots? (car l))) (check-dots (car l)))
+                              (loop (cdr l) (if (dots? (car l)) (+ n 1) n)))
+                   ((or (> n 1) (dots? (car p)) (dots? l))
+                    (wrong p "the dots of a pattern stand once in a list, after a pattern")))))))
+  (define (nested n x) (if (= n 0) x (nested (- n 1) (list x))))
+  (let ((vars (variables-in (cdar r) m)))
+    (check-dots (cdar r))
+    (let twice ((l (map car vars)))
+      (if (pair? l) (if (memq (car l) (cdr l)) (wrong r "a name stands twice in this pattern")
+                        (twice (cdr l)))))
+    ;; whether the template fits the pattern, one can see by filling it once
+    (fill (second r) (map (lambda (v) (cons (car v) (cons (cdr v) (nested (cdr v) 'x)))) vars)
+          (lambda (x) x) dots)))
 (define expansions '())                 ; ((name (form macro compared . expansion) ...) ...)
 (define compared '())     ; ((literal name . same?) ...): what decided which rule fits the last use
 (define expanded 0)                     ; how many uses were expanded for this definition
@@ -60,7 +77,12 @@
           new))))
 (define (literal? p x m sc)      ; does the name x mean here what the literal p means for the macro?
   (let ((a (lookup p (macro-scope m))) (b (lookup x sc)))
-    (if (or a b) (eq? a b) (same-name? p x))))
+    (cond ((and a b) (same-meaning? a b)) ((not (same-name? p x)) #f)
+          ((or a (and b (memq (strip x) names-of-program)))
+           (wrong x '("a macro looks for this name, which is defined only here or only there:"
+                      "the systems do not agree whether it is the same then")))
+          (else (not b)))))             ; b would be the variable of a text
+(define names-of-program '())           ; those that are defined outside of all texts
 (define (expand-now e m sc)
   (set! expanded (+ expanded 1))
   (if (> expanded expansion-limit)
@@ -144,7 +166,9 @@
          (others (filter (lambda (b) (not (memq b driving))) found)))
     (if (null? driving) (wrong t "nothing here says how often to repeat this"))
     (let next ((lists (map cddr driving)))
-      (if (any? null? lists) '()
+      (if (any? null? lists)
+          (if (every? null? lists) '()
+              (wrong t "what the dots stand for does not have the same number of parts everywhere"))
           (begin
             (work!)
             (cons (f (append (map (lambda (b l) (cons (car b) (cons (- (second b) 1) (car l))))

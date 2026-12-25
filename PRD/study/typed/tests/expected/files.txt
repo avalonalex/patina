@@ -35,3 +35,11 @@ files/two-cars.scm: in (import (scheme base) (scheme write) (two-cars))
 files/two-cars.scm: refused, 1 complaint
 => refused
 
+files/two-literals.scm (kinds): accepted
+files/two-literals.scm:11:26: in (symbol->string (kind else))
+   (kind else) is "else" and has to be Symbol
+files/two-literals.scm:12:22: in (other-kind stop)
+   a macro looks for this name, which is defined only here or only there: the systems do not agree whether it is the same then
+files/two-literals.scm: refused, 2 complaints
+=> refused
+

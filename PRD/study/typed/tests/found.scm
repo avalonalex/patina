@@ -359,4 +359,58 @@
   (define (g a) (f a))
   (g (make-p 1))
   1)
+
+;;; Macros of a body: they know each other, and those that come later.
+(good a-macro-that-uses-a-later-one
+  (define-syntax n (syntax-rules () ((_ x) (+ 1 x))))
+  (define (f)
+    (define-syntax m (syntax-rules () ((_ x) (n x))))
+    (define-syntax n (syntax-rules () ((_ x) (car x))))
+    (m '(5)))
+  (f)
+  5)
+(bad a-macro-that-uses-a-later-one-wrongly
+  (define-syntax n (syntax-rules () ((_ x) (+ 1 x))))
+  (define (f)
+    (define-syntax m (syntax-rules () ((_ x) (n x))))
+    (define-syntax n (syntax-rules () ((_ x) (car x))))
+    (m 5))
+  (f))
+(good a-macro-of-a-body-that-calls-itself
+  (define (f)
+    (define-syntax ones
+      (syntax-rules () ((_) (begin)) ((_ x more ...) (begin (define x 1) (ones more ...)))))
+    (ones a b)
+    (+ a b))
+  (f)
+  2)
+
+;;; What the systems do with a macro that is written badly, or used so, differs.
+(good two-lists-of-one-length
+  (define-syntax pairs (syntax-rules () ((_ (x ...) (y ...)) '((x y) ...))))
+  (pairs (1 2) (a b))
+  ((1 a) (2 b)))
+(refused two-lists-of-different-lengths
+  (define-syntax pairs (syntax-rules () ((_ (x ...) (y ...)) '((x y) ...))))
+  (pairs (1 2) (a b c)))
+(refused a-template-without-the-dots-of-its-pattern
+  (define-syntax first (syntax-rules () ((_ x ...) x)))
+  1)
+(refused dots-that-repeat-nothing (define-syntax m (syntax-rules () ((_ x) '(1 ...)))) 1)
+(refused dots-twice-in-one-list (define-syntax m (syntax-rules () ((_ x ... y ...) 1))) 1)
+(refused dots-at-the-start (define-syntax m (syntax-rules () ((_ (... x)) 1))) 1)
+(refused no-clause-applies (cond-expand (no-system-has-this 1)))
+
+;;; A continuation as an argument, and constants that hold themselves.
+(good a-continuation-for-a-procedure
+  (: give (-> (-> Natural Nothing) Natural)) (define (give k) (k 1))
+  (: x Natural) (define x (call/cc (lambda (k) (give k))))
+  x
+  1)
+(strict a-continuation-that-takes-less
+  (: give (-> (-> Integer Nothing) Natural)) (define (give k) (k 1))
+  (: x Natural) (define x (call/cc (lambda (k) (give k))))
+  x)
+(strict a-constant-with-a-ring-in-it (car '#0=(1 . #0#)))
+(says "about the first argument, and there is none" (: yes? (-> Boolean : #t)) (define (yes?) #t) 1)
 (finish)

@@ -21,10 +21,10 @@
         (set! tests-used outer)
         r))
     (set-state! (list '() '() '() #f '() 1 0 '() '() '() '() #f)) (set! trusted '())
-    (set! originals '()) (set! tests-used '())
+    (set! originals '()) (set! tests-used '()) (set! names-of-program (map car (scope-names start)))
     (try #f
       (lambda ()
-        (define all (without-hidden forms start))
+        (define all (begin (not-endless! forms) (without-hidden forms start)))
         (items all start
           (lambda (items sc)
             (for-each
@@ -36,7 +36,8 @@
              (kind-of-items 'macro items))
             (note-assignments! all sc)
             (let ((names (append-map defined-names items)))
-              (for-each
+                 (set! names-of-program (append names names-of-program))
+                 (for-each
                (lambda (i)
                  (if (and (eq? (car i) 'value) (assigned? (second i) all sc)
                           (not (type-line-of (second i) items)))
@@ -59,6 +60,17 @@
     (make-outcome (without-repetition (filter (lambda (c) (pair? (complaint-lines (cdr c))))
                                               (reverse complaints)))
                   end before-end procedures believed trusted tests)))
+(define (not-endless! forms)            ; data can hold itself: '#0=(1 . #0#)
+  (let loop ((todo (list forms)) (left 1000000))
+    (cond ((null? todo))
+          ((< left 0)
+           (wrong 'program "this text is endless, or far too long: is there a ring in it?"))
+          ((pair? (car todo))
+           (loop (cons (caar todo) (cons (cdar todo) (cdr todo))) (- left 1)))
+          ((vector? (car todo))
+           (loop (append (vector->list (car todo)) (cdr todo))
+                 (- left 1 (vector-length (car todo)))))
+          (else (loop (cdr todo) left)))))
 (define (from-template? x)              ; the name x
   (and (alias? x) (or (pair? (macro-rules (alias-macro x))) (from-template? (alias-name x)))))
 ;; procedures that have no type line, and that nobody calls: nothing is known of them

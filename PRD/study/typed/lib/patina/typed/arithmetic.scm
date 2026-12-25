@@ -74,7 +74,8 @@
           ((> (length rows) row-limit) '(unknown))
           (else
            (let* ((o (cheapest rows)) (parts (parts-for o rows))
-                  (answer (solve-rows (sums-of-pairs o (second parts) (third parts)) (first parts))))
+                  (answer (solve-rows (sums-of-pairs o (second parts) (third parts))
+                                      (first parts))))
              (if (eq? (car answer) 'yes)
                  (cons 'yes (lambda () (with-value-for o parts ((cdr answer))))) answer))))))
 (define (rounded r)
