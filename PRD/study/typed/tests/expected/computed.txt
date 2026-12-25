@@ -1,0 +1,42 @@
+"Tom is 9 years old, ~100%"
+in (format "~a is ~d years old" "Tom" "nine")
+   "nine" has to be Integer
+refused
+
+in (format "~a is ~d years old" "Tom")
+   this takes 3 arguments and gets 2
+refused
+
+in (format "nothing" 1)
+   this takes 1 argument and gets 2
+refused
+
+in (format "Hello ~s" name)
+   name is 'tom and has to be String
+   this is what it does for (greet 'tom)
+refused
+
+accepted
+
+line: in (format text n)
+   this takes 1 argument and gets 2
+refused
+
+
+"ab"
+
+in (pick 0 (make-tree "a"))
+   this name means one type here and another one there
+"typed: this program is refused, and was not run"
+
+in (string-append (size "abc") "!")
+   (size "abc") is Integer and has to be String
+"typed: this program is refused, and was not run"
+
+in (+ 1 (size "abc"))
+   (size "abc") is Any and has to be Number
+"typed: this program is refused, and was not run"
+
+in a-rule-that-is-not-there
+   there is no type rule with this name
+"typed: this program is refused, and was not run"

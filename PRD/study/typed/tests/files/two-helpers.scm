@@ -1,0 +1,22 @@
+;; two libraries and a program, and each has a procedure "helper" of its own
+(define-library (one)
+  (export double)
+  (import (scheme base) (patina typed))
+  (begin
+    (: helper (-> Integer Integer))
+    (define (helper x) (+ x x))
+    (: double (-> Integer Integer))
+    (define (double x) (helper x))))
+(define-library (two)
+  (export greet)
+  (import (scheme base) (patina typed))
+  (begin
+    (: helper (-> String String))
+    (define (helper x) (string-append "hello " x))
+    (: greet (-> String String))
+    (define (greet x) (helper x))))
+(import (scheme base) (scheme write) (patina typed) (one) (two))
+(: helper (-> Boolean Boolean))
+(define (helper x) (not x))
+(display (list (double 2) (greet "you") (helper #t)))
+(newline)

@@ -1,0 +1,50 @@
+5
+5050
+
+sum-to: in (quotient (* n (+ n 1)) 2)
+   I cannot see that (= (+ n (* n n)) (* 2 (quotient (* n (+ n 1)) 2)))
+   I do see that (<= (+ n (* n n)) (+ (* 2 (quotient (* n (+ n 1)) 2)) 1)) and (<= (* 2 (quotient (* n (+ n 1)) 2)) (+ n (* n n))) and (<= 0 n)
+refused
+
+in never-odd
+   the theorem never_odd_proof has to prove (forall ((n : Nat) (q : Nat)) (not (= (* n (+ n 2)) (+ (* 2 q) 1))))
+   type mismatch never_odd_proof has type (forall ((n q : Nat)) (not (= (* n (+ n 1)) (+ (* 2 q) 1)))) but is expected to have type (forall ((n q : Nat)) (not (= (* n (+ n 2)) (+ (* 2 q) 1))))
+refused
+
+in index-in-matrix
+   the theorem index_in_matrix has to prove (forall ((r : Nat) (c : Nat) (w : Nat) (h : Nat)) (-> (exists ((k : Nat)) (= (+ r (Nat.succ k)) h)) (exists ((k : Nat)) (= (+ (+ (* r w) c) (Nat.succ k)) (* h w)))))
+   type mismatch index_in_matrix has type (forall ((r c w h : Nat)) (-> (exists ((k : Nat)) (= (+ r (Nat.succ k)) h)) (exists ((j : Nat)) (= (+ c (Nat.succ j)) w)) (exists ((i : Nat)) (= (+ (+ (* r w) c) (Nat.succ i)) (* h w))))) but is expected to have type (forall ((r c w h : Nat)) (-> (exists ((k : Nat)) (= (+ r (Nat.succ k)) h)) (exists ((k : Nat)) (= (+ (+ (* r w) c) (Nat.succ k)) (* h w)))))
+refused
+
+in everything-is-small
+   the proof of wrong has a hole: sorry
+refused
+
+in of-integers
+   the theorem wrong has to prove (-> (a : Integer) (p : Void where (<= a (* a a))))
+   typed: this cannot be said in (patina proof), where every argument is (x : Natural) or (x : Natural where test ...): (a : Integer)
+refused
+
+in limit
+   nothing with this name is known here; a type can mention the parameters that come before it
+refused
+
+f: in (not-negative n)
+   I cannot see that (<= 0 n)
+   it is not so if (= n -1)
+refused
+
+in small
+   the theorem itself has to prove (-> (a : Natural where (<= a 2)) (a : Natural) (p : Void where (<= a 2)))
+   typed: this cannot be said in (patina proof), two arguments have one name: a
+refused
+
+in one
+   the theorem zero_le has to prove (-> (a : Natural) (r : Integer where (<= 0 a)))
+   typed: this cannot be said in (patina proof), a lemma ends with (y : Void where test ...): (r : Integer where (<= 0 a))
+refused
+
+in equal
+   the theorem all_equal rests on the axiom all_equal
+   - if you believe it, say so with believe
+refused

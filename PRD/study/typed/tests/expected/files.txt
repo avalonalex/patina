@@ -1,0 +1,108 @@
+files/shapes.sld (shapes): accepted; 2 procedures with type lines
+files/use-shapes.scm:5:25: in (* 2 x)
+   x is "three" and has to be Number
+   this is what it does for (double "three")
+files/use-shapes.scm:9:11: in (sqrt 2)
+   I know no type for sqrt - (scheme inexact) is not imported here
+files/use-shapes.scm:10:16: in (area '(circle 1))
+   '(circle 1) is (List 'circle Natural) and has to be Shape
+files/use-shapes.scm: refused, 3 complaints; 1 read where it is called; 1 not read
+  not read, because nothing here calls it and it has no type line: unused
+=> refused
+
+files/circles.scm:6:18: in (bigger (make-box 1 1) (make-box 2 3))
+   (make-box 1 1) is box and has to be circle
+files/circles.scm: refused, 1 complaint; 1 procedure with a type line
+=> refused
+
+../../../../lib/patina/bitvector.sld (patina bitvector): accepted; 7 procedures with type lines; 3 read where they are called
+=> accepted
+
+files/choices.scm:5:55: in (bitwise-and n 255)
+   n is "7" and has to be Integer
+   this is what it does for (even-bits? "7")
+files/choices.scm: refused, 1 complaint; 2 read where they are called; 1 believed
+=> refused
+
+files/bad-import.sld:3:11: in (only (scheme base) define stirng-append)
+   stirng-append is not exported there
+files/bad-import.sld (bad import): refused, 1 complaint
+=> refused
+
+files/two-cars.scm (two-cars): accepted; 1 procedure with a type line
+files/two-cars.scm:9:15: in (+ 1 (car '(1)))
+   (car '(1)) is String and has to be Number
+files/two-cars.scm: refused, 1 complaint
+=> refused
+
+files/two-names.scm (first-names): accepted; 1 procedure with a type line
+files/two-names.scm (second-names): accepted; 1 procedure with a type line
+files/two-names.scm: accepted; 1 procedure with a type line
+=> accepted
+
+files/two-literals.scm (kinds): accepted
+files/two-literals.scm:11:26: in (symbol->string (kind else))
+   (kind else) is "else" and has to be Symbol
+files/two-literals.scm:12:22: in (other-kind stop)
+   a macro looks for this name, which is defined only here or only there: the systems do not agree whether it is the same then
+files/two-literals.scm: refused, 2 complaints
+=> refused
+
+files/open.scm: line 3, column 1: this list does not end
+files/open.scm: refused, 1 complaint
+=> refused
+
+files/no-such-file.scm: there is no such file
+files/no-such-file.scm: refused, 1 complaint
+=> refused
+
+files/nested.scm:4:13: in (+ 1 what)
+   what is "beside part.scm" and has to be Number
+files/nested.scm: refused, 1 complaint
+=> refused
+
+files/ring.scm: these files include each other
+files/ring.scm: refused, 1 complaint
+=> refused
+
+files/not-imported.scm:3:19: half: in (assert (even? n))
+   I know no type for assert - (patina typed) is not imported here
+files/not-imported.scm: refused, 1 complaint; 1 procedure with a type line
+=> refused
+
+files/other.scm: beside a program I read type lines, define-type and believe, not (define what 5)
+files/not-imported.scm: refused, 1 complaint
+=> refused
+
+files/another-car.scm:3:16: in (car '(1))
+   I know no type for car - it comes from (nobody knows) and has no type there that I know: say its type with believe
+files/another-car.scm: refused, 1 complaint
+  nobody has checked (nobody knows): say what you use of it with (believe name type)
+=> refused
+
+files/no-type-there.scm: car is exported, so it needs a type line
+files/no-type-there.scm (no type there): refused, 1 complaint; 1 procedure with a type line; 1 not read
+  not read, because nothing here calls it and it has no type line: car
+files/no-type-there.scm:10:42: in (car l)
+   I know no type for car - it comes from (no type there) and has no type there that I know: say its type with believe
+   this is what it does for (sum '(1 2))
+files/no-type-there.scm: refused, 1 complaint; 1 read where it is called
+=> refused
+
+files/own-include.scm: (include "nested/other.scm") reads a file only if include is the one of (scheme base): give the other one another name
+files/own-include.scm: refused, 1 complaint; 1 not read
+  not read, because nothing here calls it and it has no type line: include
+=> refused
+
+files/renamed.scm:2:9: in (rename (scheme base) (car cdr))
+   two things get the name cdr
+files/renamed.scm: refused, 1 complaint
+=> refused
+
+files/only-macros.scm: accepted; 1 read where it is called
+=> accepted
+
+files/two-helpers.scm (one): accepted; 2 procedures with type lines
+files/two-helpers.scm (two): accepted; 2 procedures with type lines
+files/two-helpers.scm: accepted; 1 procedure with a type line
+=> accepted

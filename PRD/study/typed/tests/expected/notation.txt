@@ -1,0 +1,9 @@
+12
+4
+42
+another-one
+15
+1
+(2 1 0)
+3
+"assertion failed"

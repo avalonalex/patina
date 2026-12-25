@@ -1,0 +1,4586 @@
+# How types work, and a type checker for Scheme that is a library
+
+| | |
+|---|---|
+| Date | 2026-12-25 |
+| The library | [`PRD/study/typed/`](../study/typed/), a prototype. Everything shown here runs on it. It is not part of Patina yet |
+| Plan | [`PRD/TYPED_PRD.md`](../TYPED_PRD.md): what it is for, what there is to decide, and in which order it could be built |
+| Written for | somebody who knows Scheme and how languages are implemented, and knows no type theory |
+| Where it runs | on both backends of Patina, on chibi and on Gauche. It asks for nothing that is not in R7RS-small |
+
+Two things in one document. It is a course in how type checkers work, from the first idea to types that mention
+numbers and types that rest on theorems. And it is the design of a library that gives Scheme programs such types
+without changing Scheme. The second is the example for the first: each chapter explains one idea, shows it at work on
+a program, and says how other languages do the same. Some show the lines of the checker that do it.
+
+**In one page.**
+
+| Question | Answer | Where |
+|---|---|---|
+| What is a type? | A set of values. A type checker runs a program with sets in the place of values, and so it sees all runs at once | [1](#1-a-mistake-that-waits), [2](#2-a-type-is-a-set-of-values) |
+| How large is a type checker? | The idea fits into forty lines | [3](#3-a-checker-in-forty-lines) |
+| Can Scheme programs have types as they are? | Yes, if the checker learns from tests as a reader does: after `(string? x)` it knows what `x` is | [4](#4-what-a-test-tells)–[8](#8-loops) |
+| What is a dependent type? | A type that mentions a value, such as "an index below the length of `v`". `vector-ref` needs one, and a machine can check it by adding up inequalities | [9](#9-sizes)–[12](#12-your-own-tests-in-types) |
+| And the types of Lean? | There a type can be computed by any program, and be true only by a proof. That is [`(patina proof)`](../../docs/PROOF_LIBRARY.md). The two libraries meet where adding up is not enough | [13](#13-types-that-are-computed)–[15](#15-a-proof-where-the-machine-gives-up) |
+| What do I have to write? | One line above each procedure that others may call. Inside, almost nothing | [5](#5-procedures), [8](#8-loops) |
+| What does "accepted" promise? | No call of something that is no procedure, no argument of a wrong kind, no index out of range, no division by zero. Not that the program ends, and not that it does what you meant | [17](#17-how-a-checker-goes-wrong) |
+| What does it cost? | Nothing inside of checked code: types are gone when it runs. Where other code calls it, a guard looks at what comes in | [16](#16-typed-code-meets-other-code), [21](#21-how-fast-it-is) |
+| Does Patina have to change? | No. It is a library in portable Scheme | [18](#18-decisions-and-their-reasons) |
+
+**Ways to read.** *To learn how types work:* in order, with a prompt open. Chapters 1 to 8 are about everyday types
+and are worth reading alone. Chapters 9 to 12 add numbers, 13 to 15 go to the end of the road. Words that you do not
+know are in [appendix E](#e-words). *To use the library:* chapters 1 and 4, then [chapter
+19](#19-the-library-from-outside). *To judge the design:* chapters 16 to 21, and the [plan](../TYPED_PRD.md).
+
+**Contents.** Types: [1. A mistake that waits](#1-a-mistake-that-waits) · [2. A type is a set of
+values](#2-a-type-is-a-set-of-values) · [3. A checker in forty lines](#3-a-checker-in-forty-lines) · [4. What a test
+tells](#4-what-a-test-tells) · [5. Procedures](#5-procedures) · [6. For every A](#6-for-every-a) · [7. Things that
+change](#7-things-that-change) · [8. Loops](#8-loops). Numbers: [9. Sizes](#9-sizes) · [10. How a machine does
+sums](#10-how-a-machine-does-sums) · [11. What stays true in every round](#11-what-stays-true-in-every-round) · [12.
+Your own tests in types](#12-your-own-tests-in-types). To the end of the road: [13. Types that are
+computed](#13-types-that-are-computed) · [14. When types are programs](#14-when-types-are-programs) · [15. A proof
+where the machine gives up](#15-a-proof-where-the-machine-gives-up). The library: [16. Typed code meets other
+code](#16-typed-code-meets-other-code) · [17. How a checker goes wrong](#17-how-a-checker-goes-wrong) · [18. Decisions
+and their reasons](#18-decisions-and-their-reasons) · [19. The library from outside](#19-the-library-from-outside) ·
+[20. How it is built, and how it is tested](#20-how-it-is-built-and-how-it-is-tested) · [21. How fast it
+is](#21-how-fast-it-is). Appendices: [A. Side by side with Typed Racket and
+TypeScript](#a-side-by-side-with-typed-racket-and-typescript) · [B. Often said, and not so](#b-often-said-and-not-so)
+· [C. What is left out](#c-what-is-left-out) · [D. Where to read on](#d-where-to-read-on) · [E. Words](#e-words).
+
+### Running the examples
+
+From the root of the repository:
+
+```bash
+cargo build --release
+```
+
+```bash
+cd PRD/study/typed && ../../../target/release/patina -I lib
+```
+
+Then `(import (scheme write) (scheme cxr) (scheme case-lambda) (scheme load) (patina typed))`, and type what you read.
+(`-I lib` tells Patina where the prototype is, and some examples open files that are under `PRD/study/typed`.) The
+Scheme blocks of one chapter belong together, in order. Start Patina again for the next chapter: some use a name that
+an earlier one has used. And if you change an example, give the procedure another name, or start again. What was
+accepted under a name keeps its type for the whole session.
+
+What a program prints, and what its expressions give, stands below it. Some things are left out: the error "this
+program is refused, and was not run", which follows when a `(typed ...)` is refused; the `#t` or `#f` that
+`check-file` gives after its messages; the place that Patina shows with an error, and the lines around it; and in
+chapters 14 and 15 the names that `def` and `theorem` print. Long lines may be broken. The exercises, **Try it**, have
+[answers](../study/typed/tests/exercises.scm).
+
+Some blocks are excerpts from the library, and those are for reading. The text says so.
+
+None of this was typed from memory. A [script](../study/typed/check-document.py) runs every example on both backends
+of Patina, on chibi and on Gauche, and compares what they print with what stands here. It also looks whether the
+excerpts stand in their files, word for word. What is said about other languages was tried there or read in their
+documents, and the links lead to those.
+
+## 1. A mistake that waits
+
+Here are three procedures. Each contains a mistake.
+
+```scheme three-mistakes.scm
+(define (largest l)
+  (let loop ((l l) (best #f))
+    (if (null? l)
+        best
+        (loop (cdr l) (max best (car l))))))
+
+(define (sum v)
+  (let loop ((i 0) (total 0))
+    (if (> i (vector-length v))
+        total
+        (loop (+ i 1) (+ total (vector-ref v i))))))
+
+(define (average l) (quotient (apply + l) (length l)))
+```
+
+The first two fail as soon as anybody uses them. `(max #f 3)` is an error, so `largest` works only for the empty list,
+and `sum` always reads one element too many. The third is different. It works for every list that one thinks of
+trying, and it fails for the empty list. A mistake like that waits, sometimes for years, until the day when a list is
+empty that was never empty before.
+
+How did you find it? Not by trying lists. You thought something like: "`l` is a list of numbers. It may be empty. Then
+its length is 0, and `quotient` does not like that." You ran the procedure in your head, but not with a value. You ran
+it with *all lists of numbers at once*:
+
+| | with one value | with all of them |
+|---|---|---|
+| `l` | `(1 2 4)` | a list of integers |
+| `(apply + l)` | `7` | an integer |
+| `(length l)` | `3` | an integer, 0 or more |
+| `(quotient (apply + l) (length l))` | `2` | wants a second number that is not 0. Can it be 0? Yes |
+
+The middle column is a test, and the last one is a type check. That is the whole idea. **A type is a set of values,
+and a type checker runs a program with types in the place of values.** A test shows what happens in one run. A checker
+makes one pass and has seen all of them.
+
+Here is the checker of this library, at the same work. The line with the colon is a *type line*. It says that
+`average` takes a list of integers and gives an integer:
+
+```scheme
+(typed
+  (: average (-> (Listof Integer) Integer))
+  (define (average l) (quotient (apply + l) (length l))))
+```
+```text
+average: in (quotient (apply + l) (length l))
+   I cannot see that (not (= 0 (length l)))
+   it is not so if (= (length l) 0)
+```
+
+`(typed form ...)` looks at the forms first. If something is wrong it says so, and nothing is run. If nothing is wrong
+the forms are run as if there were no `typed` around them, and the type lines are gone.
+
+It can also look at a whole file, and then it knows where in the file it is. The three procedures from above stand in
+a file, and at the end of it each is called once: `(largest '(3 1 2))`, `(sum (vector 1 2 3))` and `(average '())`.
+They have no type lines, so the checker reads them where they are called:
+
+```scheme
+(check-file "tests/files/three-mistakes.scm")
+```
+```text
+tests/files/three-mistakes.scm:7:28: in (max best (car l))
+   best can be #f and has to be Real
+   this is what it does for (largest '(3 1 2))
+tests/files/three-mistakes.scm:13:46: in (vector-ref v i)
+   I cannot see that (< i (vector-length (vector 1 2 3)))
+   it is not so if (= i 3) and (= (vector-length (vector 1 2 3)) 3)
+   this is what it does for (sum (vector 1 2 3))
+tests/files/three-mistakes.scm:15:43: in (quotient (apply + l) (length l))
+   (length l) is 0 and has to be (b : Integer where (not (= 0 b)))
+   this is what it does for (average '())
+tests/files/three-mistakes.scm: refused, 3 complaints; 3 read where they are called
+```
+
+What does `average` have to say so that its complaint goes away? What you would tell a colleague: *the list is not
+empty.* A type can say that. Or it can be tested, and then something has to happen when it is empty:
+
+```scheme
+(typed
+  (: average (-> (l : (Listof Integer) where (pair? l)) Integer))
+  (define (average l) (quotient (apply + l) (length l)))
+  (average '(1 2 4)))
+(typed (use average)
+  (: average-or-0 (-> (Listof Integer) Integer))
+  (define (average-or-0 l) (if (pair? l) (average l) 0)))
+(typed (use average) (average '()))
+```
+```text
+2
+in (average '())
+   I cannot see that (pair? '())
+```
+
+The first `average` moves the question to its callers, and there it is asked again, each time somebody writes
+`(average ...)`. The second answers it. Which of the two is better is not a question for a checker. That one of them
+is needed is.
+
+(What does `(use average)` do? Each `(typed ...)` is an island. It knows Scheme and what stands in it, and what it
+takes from another `typed` it has to name. [Chapter 16](#16-typed-code-meets-other-code) says why.)
+
+### What it costs
+
+No program can tell, for every program, whether it will fail. (This follows from [Rice's
+theorem](https://en.wikipedia.org/wiki/Rice%27s_theorem), of 1953, which says the same of every question about what
+programs compute.) So a checker that always answers has to be wrong sometimes, and all that its author can choose is
+in which direction:
+
+```scheme
+(typed (+ 1 (string->number "42")))
+```
+```text
+in (+ 1 (string->number "42"))
+   (string->number "42") can be #f and has to be Number
+```
+
+This is refused, and it would never fail. What the checker knows about `string->number` is that it gives a number or
+`#f`. To know that it gives a number for *this* string, it would have to run it.
+
+| | the program works | the program fails |
+|---|---|---|
+| **accepted** | what one wants | a hole in the checker, or something that it does not promise ([chapter 17](#17-how-a-checker-goes-wrong)) |
+| **refused** | the price | what one pays it for |
+
+This checker keeps the upper right corner empty, as far as it promises something, and it accepts that the lower left
+one is not empty. So a refusal does not say "this program is wrong". It says "I cannot see that it is right", and
+those are the words in its messages. When you know better you can show it, with a test or with a proof ([chapter
+4](#4-what-a-test-tells)).
+
+How much does a type checker find? For two languages somebody has counted. Gao, Bird and Barr took 400 bugs that had
+been fixed in public JavaScript projects. With the repair in front of them they wrote type annotations around each
+bug, and asked TypeScript and Flow. [Each of the two would have found 60 of
+them](https://earlbarr.com/publications/typestudy.pdf), and that is 15 percent. A [study of Python
+programs](https://swag.uwaterloo.ca/publications/an-empirical-study-of-type-related-defects-in-python-projects.html)
+found about the same. Those were bugs that had been checked in, where others could see them, and such bugs have
+usually been tested and reviewed before. And the types were the simple ones, without anything from chapters 9 to 15.
+
+**Try it.**
+
+1. `(define (middle v) (vector-ref v (quotient (vector-length v) 2)))` fails for some vectors. Which? Write a type
+   line that keeps them out, after the pattern of `average`. A vector of integers is a `(Vectorof Integer)`, and
+   `(vector-length v)` can stand after `where`.
+2. Write a procedure, with a type line, that is refused although it never fails. Then run it all the same: write
+   `begin` instead of `typed`.
+
+## 2. A type is a set of values
+
+These are the most important types of this library. The notation is that of [Typed
+Racket](https://docs.racket-lang.org/ts-guide/), its nearest relative:
+
+| Written | The set |
+|---|---|
+| `Integer` `Real` `Number` `String` `Symbol` `Char` `Boolean` | what the name says |
+| `Natural` | the whole numbers from 0 on |
+| `'tea` `#f` `'()` `7` | one value |
+| `(U A B)` | everything that is in A or in B: a *union* |
+| `(Pairof A D)` | pairs with a car in A and a cdr in D |
+| `(Listof A)` | lists of any length with elements in A, the empty one too |
+| `(List A B C)` | lists of three elements, the first in A, the second in B, the third in C |
+| `(Vectorof A)` | vectors of any length with elements in A |
+| `Any` and `Nothing` | every value, and no value |
+| `Void` | what `set!` and `display` give: nothing that a program should look at |
+
+Symbols, booleans, whole numbers and `'()` can be written as types. A string cannot, but the checker thinks of `"tea"`
+as a set too, and its messages say so.
+
+`(ann e T)` asks the checker whether the value of `e` is in the set `T`. When the program runs it is `e`.
+
+```scheme
+(typed (ann 'tea Symbol))
+(typed (ann "tea" Symbol))
+(typed (ann '(1 2 "x") (Listof Integer)))
+(typed (ann 5 (U String Integer #f)))
+(typed (ann 3.0 Integer))
+```
+```text
+tea
+in (ann "tea" Symbol)
+   "tea" has to be Symbol
+in '(1 2 "x")
+   this is (List Natural Natural "x") and has to be (Listof Integer)
+5
+in (ann 3.0 Integer)
+   3.0 is Float and has to be Integer
+```
+
+The question is the same each time: **is this set inside that one?** If it is, a value from the first can stand
+wherever one from the second is wanted. Textbooks call the first a *subtype* of the second. `'tea` is a subtype of
+`Symbol`, because one symbol is a symbol. `(List Integer Integer)` is a subtype of `(Listof Integer)`. And `Nothing`
+is a subtype of everything, since no value is in it that could be in the wrong place.
+
+The last line shows a trap of Scheme. `(integer? 3.0)` is `#t`, but `(vector-ref v 3.0)` is an error, and so are other
+places that want a whole number. So `Integer` is what `exact-integer?` says yes to, and `3.0` is a `Float`. An exact
+number that is not whole, such as `1/2`, is a `Fraction`.
+
+### Your data, as they are
+
+The data of Scheme programs are often lists with a symbol in front. Here is a type for the expressions of a very small
+language, and an evaluator for them:
+
+```scheme
+(typed
+  (define-type Exp (U Integer (List 'add Exp Exp) (List 'if0 Exp Exp Exp)))
+  (: evaluate (-> Exp Integer))
+  (define (evaluate e)
+    (cond ((exact-integer? e) e)
+          ((eq? (car e) 'add) (+ (evaluate (cadr e)) (evaluate (caddr e))))
+          (else (if (= 0 (evaluate (cadr e)))
+                    (evaluate (caddr e))
+                    (evaluate (cadddr e)))))))
+(evaluate '(if0 (add 1 -1) (add 2 3) 9))
+(typed (use evaluate) (evaluate '(add 1 (mul 2 3))))
+```
+```text
+5
+in (evaluate '(add 1 (mul 2 3)))
+   '(add 1 (mul 2 3)) is (List 'add Natural (List 'mul Natural Natural)) and has to be Exp
+```
+
+The definition of `Exp` reads like a grammar, and it is one: the set of all S-expressions that belong to this
+language. No new data type has come into being. An `Exp` is still a list that you can quote and print.
+
+What is it good for? Add negation to the language and forget it in the evaluator. Whoever has added a node to the
+syntax tree of a compiler knows the search for all the places that must learn about it. Here the checker does the
+search:
+
+```scheme
+(typed
+  (define-type Exp2 (U Integer (List 'add Exp2 Exp2) (List 'if0 Exp2 Exp2 Exp2) (List 'neg Exp2)))
+  (: evaluate2 (-> Exp2 Integer))
+  (define (evaluate2 e)
+    (cond ((exact-integer? e) e)
+          ((eq? (car e) 'add) (+ (evaluate2 (cadr e)) (evaluate2 (caddr e))))
+          (else (if (= 0 (evaluate2 (cadr e)))
+                    (evaluate2 (caddr e))
+                    (evaluate2 (cadddr e)))))))
+```
+```text
+evaluate2: in (caddr e)
+   (cdr (cdr e)) can be '() and has to be (Pairof Any Any)
+evaluate2: in (cadddr e)
+   (cdr (cdr e)) can be '() and has to be (Pairof Any Any)
+```
+
+After the two tests the checker knows that `e` is `(if0 x y z)` or `(neg x)`. In the second case `(caddr e)` takes the
+car of an empty list. How it can know so much is the subject of chapter 4.
+
+There was some luck in it. `(neg x)` was found because it is shorter than what the `else` expects. A new node with
+three parts would have been taken for an `if0`. So write a clause for each node, and no `else`. Then the checker names
+the one that is missing:
+
+```scheme
+(typed
+  (define-type Exp3 (U Integer (List 'add Exp3 Exp3) (List 'mul Exp3 Exp3)))
+  (: evaluate3 (-> Exp3 Integer))
+  (define (evaluate3 e)
+    (cond ((exact-integer? e) e)
+          ((eq? (car e) 'add) (+ (evaluate3 (cadr e)) (evaluate3 (caddr e)))))))
+```
+```text
+evaluate3: in (cond ((exact-integer? e) e) ((eq? (car e) 'add) (+ (evaluate3 (cadr e)) (evaluate3 ...))))
+   no clause may apply, and the value has to be Integer
+   e : (List 'mul Exp3 Exp3)
+```
+
+And where do such data come from? Often from `read`. What `read` gives can be everything, so its type is `Any`, and a
+program has to look before it can say `Exp`:
+
+```scheme
+(typed (use Exp)
+  (: parse (-> Any Exp))
+  (define (parse x)
+    (cond ((exact-integer? x) x)
+          ((and (list? x) (= (length x) 3) (eq? (car x) 'add))
+           (list 'add (parse (cadr x)) (parse (caddr x))))
+          ((and (list? x) (= (length x) 4) (eq? (car x) 'if0))
+           (list 'if0 (parse (cadr x)) (parse (caddr x)) (parse (cadddr x))))
+          (else (error "not an expression:" x)))))
+(parse '(add 1 (mul 2 3)))
+```
+```text
+error: not an expression: (mul 2 3)
+```
+
+### Types that contain themselves
+
+`Exp` contains itself, and so does `(Listof Integer)`: the cdr of such a list is one again. How does one find out
+whether one such set is inside another? Here is a type that somebody has defined for themselves, and that is the same
+set as `Listof`:
+
+```scheme
+(typed
+  (define-type (Chain A) (U '() (Pairof A (Chain A))))
+  (: from-list (-> (Listof Integer) (Chain Integer)))
+  (define (from-list l) l)
+  (: to-list (-> (Chain Integer) (Listof Integer)))
+  (define (to-list c) c))
+```
+
+It is accepted, both ways. The checker asks: is `(Listof Integer)` inside `(Chain Integer)`? The empty list is. And a
+pair is, if its car is an `Integer` and its cdr, a `(Listof Integer)`, is in `(Chain Integer)`. But that is the
+question we came from. A naive checker would go round for ever. This one remembers which questions it is working on,
+and when one of them comes back it says yes. This is the line that does it:
+
+```scheme inside.scm
+  (cond ((assoc (list a b o) asked) s)
+```
+
+The question is whether `a` is inside `b`. `asked` has the questions that are open, and `s` stands for yes. (`o` is
+the value that is asked about, if it has a name. That becomes important in chapter 9.)
+
+Why is that right? Suppose the answer were no. Then there is a value in the first set and not in the second, and some
+steps inside of it stands the thing that does not fit. Take a value where it is nearest. It is not at the front, for
+there the checker has looked. So it is in the cdr, and there it is one step nearer. But the cdr is such a value too.
+So there is no nearest one, and none at all. Going round once without finding a reason for "no" is enough.
+
+### How others do it
+
+| | |
+|---|---|
+| TypeScript, Flow | As here: [unions](https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#union-types) of values that exist anyway, and types with one value such as `"add"` |
+| ML, Haskell, Rust | A data type *makes new values*, each with a constructor in front, in Haskell for example `Add (Num 1) (Num 2)`. A quoted list is not one of them. In exchange it is always clear which data type a value belongs to, and most types can be left out, because the checker finds them (in Rust only [inside a procedure](https://doc.rust-lang.org/book/ch03-03-how-functions-work.html)) |
+| Java, C# | A class is a subtype of [what it says it extends or implements](https://docs.oracle.com/javase/specs/jls/se25/html/jls-4.html#jls-4.10.2), whatever its objects contain |
+
+In the first group a type is a description that you put on your data. In the others the data are made for the type.
+For a language whose programs are full of quoted lists, only the first is possible without rewriting them.
+
+**Try it.**
+
+1. What is in `(Listof Nothing)`? In `(Pairof Integer Nothing)`? In `(U Integer Any)`?
+2. Give `Exp` variables: add `Symbol` to the union, and look at the complaints before you change `evaluate`.
+3. Write a type for JSON as your favourite library represents it, and `ann` a quoted value with it that has a mistake
+   deep inside.
+
+## 3. A checker in forty lines
+
+This chapter builds the smallest checker that can do something useful for Scheme. Type it in, or read it: it is small
+enough for that. (It is also in `tests/files/forty-lines.scm`, and [chapter 17](#17-how-a-checker-goes-wrong) comes
+back to it.) In it a type is a list of *kinds*, and there are seven of them:
+
+```scheme + forty-lines.scm
+(define everything '(integer string symbol false true null pair))
+```
+
+A set needs three operations. What is in both? What is in the first and not in the second? What is in one or the
+other?
+
+```scheme + forty-lines.scm
+(define (both t u)
+  (cond ((null? t) '())
+        ((memq (car t) u) (cons (car t) (both (cdr t) u)))
+        (else (both (cdr t) u))))
+(define (without t u)
+  (cond ((null? t) '())
+        ((memq (car t) u) (without (cdr t) u))
+        (else (cons (car t) (without (cdr t) u)))))
+(define (either t u) (append t (without u t)))
+```
+
+The checker knows a few procedures. Some are tests, and for them it knows which kinds they say yes to. For the others
+it knows what they need and what they give:
+
+```scheme + forty-lines.scm
+(define tests '((integer? integer) (string? string) (symbol? symbol) (null? null) (pair? pair) (not false)))
+(define procedures
+  '((string-length (string) -> (integer)) (symbol->string (symbol) -> (string))
+    (+ (integer) (integer) -> (integer))))
+```
+
+And here it is. Put it beside the evaluator that you once wrote for `if`, constants, variables and calls. It has the
+same shape: a `cond` with a clause for each kind of expression, and an environment. Only what it returns is a set.
+
+```scheme + forty-lines.scm
+(define (type-of e known)               ; known: ((name kind ...) ...)
+  (cond ((exact-integer? e) '(integer))
+        ((string? e) '(string))
+        ((boolean? e) (if e '(true) '(false)))
+        ((symbol? e) (cdr (assq e known)))
+        ((eq? (car e) 'if)
+         (type-of (cadr e) known)       ; only for its complaints
+         (either (type-of (caddr e) (learn (cadr e) #t known))
+                 (type-of (cadddr e) (learn (cadr e) #f known))))
+        ((assq (car e) tests) (type-of (cadr e) known) '(true false))
+        (else
+         (let next ((needs (cdr (assq (car e) procedures))) (es (cdr e)))
+           (if (eq? (car needs) '->)
+               (cadr needs)
+               (begin (need (car es) (car needs) known) (next (cdr needs) (cdr es))))))))
+
+(define (need e t known)                ; the value of e has to be in t
+  (let ((unfit (without (type-of e known) t)))
+    (if (pair? unfit)
+        (begin (write e) (display " can be ") (write unfit) (newline)))))
+
+(define (learn test yes? known)         ; what is known where the test said yes, or no
+  (define (now x kinds in?)
+    (cons (cons x ((if in? both without) (cdr (assq x known)) kinds)) known))
+  (cond ((symbol? test) (now test '(false) (not yes?)))
+        ((and (pair? test) (assq (car test) tests) (symbol? (cadr test)))
+         (now (cadr test) (cdr (assq (car test) tests)) yes?))
+        (else known)))
+```
+
+Three places are worth a second look.
+
+**The clause for `if` takes both branches.** An evaluator looks at the value of the test and goes one way. A checker
+does not have the value, so it goes both ways, and what comes out can be what comes out of either.
+
+**Each branch has its own `known`.** Where `(string? x)` said yes, `x` is what it was before and a string. Where it
+said no, `x` is what it was before, without the strings. This is what makes it a checker for *Scheme*. In Java or C
+the type of a variable is the same everywhere. (Java can [name the value anew](https://openjdk.org/jeps/394) where a
+test said yes.) Scheme programs are full of variables that can be several things, and of tests that tell which.
+
+**`need` is the only place that complains.** It does not ask whether two types are equal. It asks what is left over:
+which of the values that may come are not among those that can be used?
+
+Now let `x` be anything at all:
+
+```scheme
+(define (check e) (write (type-of e (list (cons 'x everything)))) (newline))
+(check '(if (string? x) (string-length x) (if (symbol? x) (string-length (symbol->string x)) 0)))
+(check '(if (string? x) (string-length x) (string-length (symbol->string x))))
+(check '(if x (if (integer? x) (+ x 1) "?") "nothing"))
+(check '(if (not x) x 5))
+```
+```text
+(integer)
+x can be (integer false true null pair)
+(integer)
+(integer string)
+(false integer)
+```
+
+The second program forgot that something can be neither a string nor a symbol, and the message names what was
+forgotten. The last line shows how exact this is. Where `(not x)` said yes, `x` can only be `#f`.
+
+The library of this document is more than a hundred and fifty times as large. It is the same checker. Its types can
+say what is *in* a pair or a vector (chapters 2 and 7), it knows procedures (5 and 6), loops (8) and numbers (9 to
+12), and it has a rule for every form of R7RS, except for two that hardly anybody uses ([appendix
+C](#c-what-is-left-out)). But at its centre there is a procedure that takes an expression and what is known and
+returns a set, and a clause for `if` that learns something for each branch.
+
+### When is a clause right?
+
+There is one sentence that tells, and every clause has to keep it:
+
+> If the checker does not complain, and the value of each variable is in the set that the checker has for it, then the
+> value of the expression, if there is one, is in the set that the checker gives, and on the way no procedure gets a
+> value that it does not take.
+
+Put a clause beside the same clause of an evaluator, and look. Take `(if a b c)`, and suppose that the three parts
+keep the sentence. The value is that of `b` or that of `c`. The set is the union of the two, so the value is in it.
+And nothing is called here that is not called in one of the parts. So `if` keeps the sentence too.
+
+If every clause does, then so does every program: it is made of parts, and the parts are made of smaller ones, down to
+constants and variables. (This is an induction, along the text of the program. For loops, and for procedures that call
+themselves, it goes along the steps of the run: that is in chapters 5 and 8.) Such a checker is called **sound**.
+Nearly each time that this library accepted a wrong program, one clause did not keep the sentence, and you can use it
+to look for more. The third exercise has a clause that does not keep it.
+
+**Try it.**
+
+1. Add `car` and `cdr`. What do they need? What do they give? You will find that `(+ 1 (car x))` is refused even where
+   it should not be, and see why a type for pairs has two parts.
+2. Add `(let ((y e)) body)`. Then check `(let ((y x)) (if (string? y) (string-length x) 0))`. It is refused, and it
+   cannot fail. What would the checker have to know?
+3. Add `(begin (set! x e) body)`, in the obvious way: `x` now has the type of `e`. Then find a program with a
+   procedure that is accepted and fails. (You can do this one in your head. Chapter 4 has an answer.)
+
+## 4. What a test tells
+
+A type line is a statement about *needs*: this procedure needs a string there. A test produces *facts*: here `x` is a
+string. Checking a program means going through it with a list of facts and settling each need from it.
+
+The small checker of chapter 3 learned from a test only if it was exactly `(string? x)`. The real one finds out what
+*any* expression tells. For each expression it computes not one thing but these:
+
+| | for `(string? x)` | for `x` | for `(car p)` |
+|---|---|---|---|
+| the type of its value | `Boolean` | what is known of `x` | what is known of the car of `p` |
+| the facts if the value counts as true | `x` is a `String` | `x` is not `#f` | the car of `p` is not `#f` |
+| the facts if it is `#f` | `x` is not a `String` | `x` is `#f` | the car of `p` is `#f` |
+| a name for the value | none | `x` | `(car p)` |
+
+And here is the rule for everything that decides: `if`, `cond`, `and`, `or`, `when`, `case`. The two sides are looked
+at one after the other, the first with the facts of a yes and the second with those of a no. (In this excerpt `sc` has
+all that is known, and `then` and `else` are procedures that check the two sides when they are given such a list.
+`never` is the type of what does not return.)
+
+```scheme forms.scm
+(define (branch test then else sc)
+  (let* ((sc (learn test sc)) (yes-scope (assume-if-possible (result-then test) sc))
+         (no-scope (assume-if-possible (result-else test) sc))
+         (a (if yes-scope (then yes-scope) never)) (b (if no-scope (else no-scope) never)))
+```
+
+If the facts of one side cannot be true together with what is known, there is no such run, and that side is not looked
+at.
+
+Everything else follows from asking what a form *says*. When `(and a b)` is true, the facts of `a` hold and those of
+`b`. When `(or a b)` is true, one of the two holds, and nobody knows which. So these two programs, which differ in one
+word, get different answers, and rightly:
+
+```scheme
+(typed
+  (: second-or-0 (-> (Listof Integer) Integer))
+  (define (second-or-0 l) (if (and (pair? l) (pair? (cdr l))) (cadr l) 0)))
+(typed
+  (: second-or-1 (-> (Listof Integer) Integer))
+  (define (second-or-1 l) (if (or (pair? l) (pair? (cdr l))) (cadr l) 0)))
+```
+```text
+second-or-1: in (cdr l)
+   l is '() and has to be (Pairof Any Any)
+second-or-1: in (cadr l)
+   (cdr l) can be '() and has to be (Pairof Any Any)
+```
+
+In the second one `(cdr l)` is looked at only if `l` is no pair. And if the test said yes because `l` is a pair,
+`(cdr l)` can still be empty.
+
+Simple sums and sizes of constants are computed: `(ann (string-length "abc") 3)` is accepted. And a test of a size
+tells something too. After `(if (= (length l) 2)` the checker knows that `l` has two elements.
+
+A test need not stand next to its use, and it need not look like a test:
+
+```scheme
+(typed
+  (: first-of (-> (Listof Integer) Integer))
+  (define (first-of l)
+    (if (null? l) (error "nothing in it" l))
+    (car l))
+  (: price (-> Symbol Integer))
+  (define (price what)
+    (let ((entry (assq what '((tea . 3) (cake . 5)))))
+      (if entry (cdr entry) 0)))
+  (list (first-of '(7 8)) (price 'cake) (price 'ink)))
+```
+```text
+(7 5 0)
+```
+
+`error` does not return, so whoever gets to `(car l)` has a list that is not empty. And `assq` gives a pair or `#f`;
+after `(if entry` it is a pair. This is how Scheme programmers write, and none of it had to be written differently.
+
+### Your own tests
+
+A procedure that says something about its argument can say so in its type. After the second colon stands what a yes
+means:
+
+```scheme
+(typed
+  (: text? (-> Any Boolean : (U String Symbol)))
+  (define (text? x) (or (string? x) (symbol? x)))
+  (: size (-> Any Integer))
+  (define (size x)
+    (cond ((not (text? x)) 0)
+          ((string? x) (string-length x))
+          (else (string-length (symbol->string x)))))
+  (list (size "four") (size 'five!) (size 6)))
+(typed
+  (: string-like? (-> Any Boolean : String))
+  (define (string-like? x) (or (string? x) (symbol? x))))
+(typed
+  (: string-like? (-> Any Boolean : (U String Symbol)))
+  (define (string-like? x) (string? x)))
+```
+```text
+(4 5 0)
+string-like?: in (or (string? x) (symbol? x))
+   this can say yes, and I cannot see that then (string? x)
+string-like?: in (string? x)
+   this can say no, and I cannot see that then (not (: x (U String Symbol)))
+```
+
+(In a condition `(: x T)` means that `x` is in the set `T`.) The promise is checked in both directions. A yes has to
+mean what the line says, and a no has to mean the opposite. If a no says nothing, write `Nothing` for it: with
+`(-> Any Boolean : String / Nothing)` a yes means a string, and after a no nothing is known.
+
+This works for whole grammars. The test for the expressions of chapter 2 is what anybody would write:
+
+```scheme
+(typed
+  (define-type Exp (U Integer (List 'add Exp Exp)))
+  (: exp? (-> Any Boolean : Exp))
+  (define (exp? x)
+    (or (exact-integer? x)
+        (and (list? x) (= (length x) 3) (eq? (car x) 'add) (exp? (cadr x)) (exp? (caddr x)))))
+  (list (exp? '(add 1 (add 2 3))) (exp? '(add 1))))
+```
+```text
+(#t #f)
+```
+
+TypeScript has the same declaration,
+[`x is string`](https://www.typescriptlang.org/docs/handbook/2/narrowing.html#using-type-predicates), and believes it,
+so a predicate that lies makes everything wrong that is built on it. Flow, another checker for JavaScript, [looks into
+the body](https://flow.org/en/docs/types/type-guards/) as this one does.
+
+### What a test does not tell
+
+A test tells something about a value *at that moment*. This is worth nothing if the value can be another one a moment
+later:
+
+```scheme
+(typed
+  (: forgets (-> (U Integer #f) Integer))
+  (define (forgets x)
+    (define (clear!) (set! x #f))
+    (if x (begin (clear!) (+ x 1)) 0)))
+(typed
+  (: first-up (-> (Vectorof (U Integer #f)) Integer))
+  (define (first-up v)
+    (if (and (< 0 (vector-length v)) (vector-ref v 0)) (+ 1 (vector-ref v 0)) 0)))
+```
+```text
+forgets: in (+ x 1)
+   x can be #f and has to be Number
+   x is assigned somewhere, so a test does not tell what it is later: give the value a name with let, and test that
+first-up: in (+ 1 (vector-ref v 0))
+   (vector-ref v 0) can be #f and has to be Number
+   each reading can give another value: give this one a name with let, and test that
+```
+
+`(forgets 1)` really fails. `first-up` would not, as it stands. But between the two readings there could be a call of
+somebody who also has the vector, and the checker does not try to find out. So there is a simple rule. Tests teach
+something about *names whose value never changes*: variables that nobody assigns, parts of lists, fields of records
+that have no modifier, sizes. They teach nothing about variables that are assigned somewhere, about elements of
+vectors, and about fields that can be modified. The cure stands in the message. A new name for the value is a name
+that nobody assigns:
+
+```scheme
+(typed
+  (: first-up (-> (Vectorof (U Integer #f)) Integer))
+  (define (first-up v)
+    (if (= 0 (vector-length v)) 0
+        (let ((x (vector-ref v 0))) (if x (+ 1 x) 0)))))
+```
+
+Often this makes a better program too, since the vector is now read once.
+
+### Three ways to settle a need
+
+What if the checker cannot see something that you know?
+
+```scheme
+(typed
+  (: port-number (-> String Integer))
+  (define (port-number s)
+    (let ((n (string->number s)))
+      (assert (exact-integer? n))
+      n)))
+(port-number "8080")
+(port-number "eighty")
+```
+```text
+8080
+error: assertion failed
+```
+
+`(assert test)` stops the program if the test says no. So what comes after it can rely on the test, and the checker
+needs no special rule for that. It is an `if` with an `error`. There are three ways in all, and the rest of this
+document is about them:
+
+1. **The checker sees it.** Nothing has to be written.
+2. **The program tests it**, with `if`, `cond` or `assert`. That costs a moment of its running time, and one has to
+   think about what happens otherwise.
+3. **Somebody gives a reason**, that is, a proof. This is for what no test can decide in reasonable time, or what one
+   would rather know before. [Chapter 15](#15-a-proof-where-the-machine-gives-up) has an example.
+
+The second way is easy, and that is its danger. An `assert` says where the program stops, and not that it will not
+stop. If you put one wherever the checker complains, the complaints are gone and the mistakes are still there. They
+only come up later. So first ask whether the checker is right.
+
+Most typed languages also have a fourth way, a word that means "believe me". Here it is `(trust e T)`. It is checked
+by nobody, and the summary of `check-file` counts how often it is used. In C it is a pointer cast, in TypeScript
+[`as`](https://www.typescriptlang.org/docs/handbook/2/everyday-types.html#type-assertions), in Haskell
+[`unsafeCoerce`](https://hackage.haskell.org/package/base/docs/Unsafe-Coerce.html), in Rust some of what
+[`unsafe`](https://doc.rust-lang.org/book/ch20-01-unsafe-rust.html) is for. When you compare type systems, look for
+that word first, and at how often people need it.
+
+(If you know TypeScript: its `any` is such a word too, and it is not our `Any`. A value of type `any` may be used for
+everything, and nobody looks. Our `Any` is what TypeScript calls `unknown`. Everything fits into it, and one can do
+little with it before a test.)
+
+Learning from tests is called *occurrence typing*, because each occurrence of a variable can have a type of its own.
+Sam Tobin-Hochstadt and Matthias Felleisen worked it out [for Typed
+Racket](https://www2.ccs.neu.edu/racket/pubs/icfp10-thf.pdf), after looking at how Scheme programmers argue that their
+programs are right. Today TypeScript, Flow, [Kotlin](https://kotlinlang.org/docs/typecasts.html) and the checkers for
+[Python](https://typing.python.org/en/latest/spec/narrowing.html) have it too, mostly under the names *narrowing* and
+*smart cast*.
+
+**Try it.**
+
+1. Accepted or refused? Decide first, then ask. `x` and `y` are `Any`.
+   `(if (or (string? x) (string? y)) (if (string? x) (string-length x) (string-length y)) 0)`
+2. The third exercise of chapter 3 asked for a program that a naive `set!` lets through. Is `forgets` one?
+3. The standard procedure `integer?` has the type `(-> Any Boolean : (U Integer Float) / Integer)`. With a `/` there
+   are two sets: a yes means that the value is in the first, and a no means that it is not in the second. Why does
+   `integer?` need two?
+
+## 5. Procedures
+
+A type line says two things about a procedure: what it *needs* and what it *promises*. `(-> String Integer String)`
+needs a string and an integer, and promises a string.
+
+```scheme
+(typed
+  (: repeat (-> String Integer String))
+  (define (repeat s n)
+    (if (<= n 0) "" (string-append s (repeat s (- n 1))))))
+(typed (use repeat) (repeat 3 "ab"))
+(typed
+  (: repeat2 (-> String Integer String))
+  (define (repeat2 s n)
+    (if (<= n 0) #f (string-append s (repeat2 s (- n 1))))))
+```
+```text
+in (repeat 3 "ab")
+   3 is Integer and has to be String
+in (repeat 3 "ab")
+   "ab" has to be Integer
+repeat2: in (if (<= n 0) #f (string-append s (repeat2 s (- n 1))))
+   #f has to be String
+```
+
+The needs and the promise are looked at in two different places:
+
+| | at the definition | at a call |
+|---|---|---|
+| the needs | are taken as given | have to be shown |
+| the promise | has to be shown | is taken as given |
+
+Each side works for the other. So the body is read once, however often the procedure is called, and a caller need not
+know the body at all. **A type line is a border: on each side of it, one can forget what is on the other.**
+Programmers know this from good documentation. The difference is that here somebody looks whether it is true.
+
+`repeat` calls itself, and the call inside is treated like any other: `(repeat s (- n 1))` is a string because the
+line says so, although we are just finding out whether the line is true. Is that not circular? It is, and that does no
+harm, but one has to know what it shows. Look at this one:
+
+```scheme
+(typed
+  (: anything (-> Integer String))
+  (define (anything n) (anything n)))
+```
+
+It is accepted. Everything that `anything` ever gives is a string. It gives none, because it never ends. What a type
+line promises is always: *if there is an answer, it is one of these.* A checker that also wants to promise an answer
+has to look for something that gets smaller with each call, and must refuse every procedure where it does not find it.
+Lean does that, and so does this library in the one place where it matters ([chapter
+12](#12-your-own-tests-in-types)).
+
+### Without a type line
+
+Inside a program most small procedures need no type line. A procedure that has none has no type either. **Its text is
+read again at each call, as if it stood there.** (And if it calls itself? Then it is read in rounds, as a loop is.
+That is [chapter 8](#8-loops).)
+
+```scheme
+(typed
+  (define (twice f x) (f (f x)))
+  (list (twice (lambda (n) (* n n)) 3)
+        (twice (lambda (s) (string-append s "!")) "hey")))
+(typed (use twice)
+  (twice (lambda (s) (string-length s)) "hey"))
+```
+```text
+(81 "hey!!")
+in (string-length s)
+   s is Integer and has to be String
+   this is what it does for (f (f x))
+   this is what it does for (twice (lambda (s) (string-length s)) "hey")
+```
+
+`twice` works for whatever it works for, and nobody had to say what that is. The price can be seen in the last answer.
+The complaint is about a line inside a procedure that perhaps somebody else has written. For this reason it also lists
+the calls that lead there, the innermost first.
+
+| | with a type line | without |
+|---|---|---|
+| the body is read | once, at the definition | at each call |
+| a complaint is about | the call, or the body | something in the body, and the calls on the way there |
+| it can be used for | what the line says | everything for which it works |
+| if nobody calls it | it is checked all the same | nothing is known of it |
+
+So a type line is for what others use, and a library must have one for each procedure that it exports. For the rest
+one can leave it to taste. The templates of C++ are read in nearly this second way, once more for each new combination
+of types. That is why a mistake in the use of `std::sort` is reported somewhere inside of it. (Since 2020 a template
+can say what it needs, with *concepts*. That is [half a type line](https://www.stroustrup.com/good_concepts.pdf): each
+call is checked against it, but the body is not.)
+
+### Procedures as arguments
+
+`at-half` wants a procedure. Which ones are good enough?
+
+```scheme
+(typed
+  (: at-half (-> (-> Real Real) Real))
+  (define (at-half f) (f 1/2)))
+(typed (use at-half) (at-half (lambda (n) (if (even? n) 0 1))))
+(typed (use at-half) (at-half (lambda (z) (if (string? z) 0 1))))
+```
+```text
+in (even? n)
+   n can be (U Fraction Float) and has to be Integer
+1
+```
+
+The first `lambda` takes only integers, and `at-half` calls it with 1/2. (Scheme has `(even? 4.0)` too. This library
+does not allow it: whoever asks whether 4.0 is even has rarely meant to.) The second one is prepared for things that
+will never come. That does no harm. And both give integers, where any real number would have been fine.
+
+| Wanted: `(-> Real Real)`. Offered: | |
+|---|---|
+| `(-> Real Integer)` | good enough: it promises more than was asked for |
+| `(-> Any Real)` | good enough: it needs less than it will get |
+| `(-> Integer Real)` | not good enough: it needs more than it may get |
+| `(-> Real (U Real #f))` | not good enough: it promises less |
+
+So when we ask whether one procedure type is inside another, the results are compared as usual, and the arguments *the
+other way round*. In the checker `a` is what is offered and `b` what is wanted. Here it compares one argument, `ta` of
+`a` with `tb` of `b`, and the question is whether `tb` is inside `ta`:
+
+```scheme inside.scm
+;;; Procedures.  What b's callers give must be good enough for a, and what a gives must be good
+;;; enough for them: so the parameters are compared the other way round.
+...
+                   (let ((s (sub (substitute nb (second tb)) (substitute na (second ta)) sc s x)))
+```
+
+Textbooks say that procedure types are *contravariant* in their arguments. Many find this rule hard to believe, and
+not every language keeps it. TypeScript [compares the parameters of methods in both
+directions](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-2-6.html) and is content if one of
+them fits. Its handbook [says itself that this is
+unsound](https://www.typescriptlang.org/docs/handbook/type-compatibility.html#function-parameter-bivariance). The
+reason is arrays: one of dogs should pass where one of animals is wanted, although somebody may put a cat into it.
+([Chapter 7](#7-things-that-change) is about that.) When you are unsure, do not think about sets. Think of somebody
+who asks you for a procedure, and will then call it with whatever they announced.
+
+### Types also go in
+
+In `(at-half (lambda (n) ...))` nobody said what `n` is, and the checker knew it all the same. How?
+
+A type does not only come out of an expression. One also goes in, namely *what is wanted*. The first argument of
+`at-half` is looked at with the words "wanted is a `(-> Real Real)`", and so the `lambda` learns that its `n` is a
+`Real` and that its body has to give one. An `if` hands the wish on to both sides, a `let` to its body, a procedure
+with a type line takes it from there. What has no use for a wish gives the type that it has, and the two are compared.
+
+Textbooks call this *bidirectional* checking. It is why one type line at the top of a procedure saves so many inside
+of it.
+
+### More than one way to call
+
+Some procedures take one or two arguments, and some take any number:
+
+```scheme
+(typed
+  (: greet (case-> (-> String) (-> String String)))
+  (define greet
+    (case-lambda
+      (() "hello")
+      ((name) (string-append "hello " name))))
+  (greet "you"))
+(typed
+  (: note (-> String Any * Void))
+  (define (note text . values) (display text) (for-each display values) (newline))
+  (note "pages " 12 #\- 15))
+```
+```text
+"hello you"
+pages 12-15
+```
+
+`(case-> A B)` promises both. `Any *` stands for any number of arguments, each of any kind. And `(Values A B)` is the
+type of an expression with two values:
+
+```scheme
+(typed
+  (: smallest+largest (-> Real Real * (Values Real Real)))
+  (define (smallest+largest x . more)
+    (values (apply min x more) (apply max x more)))
+  (let-values (((low high) (smallest+largest 3 1 2)))
+    (- high low)))
+```
+```text
+2
+```
+
+### What never returns
+
+`Nothing` is the set without values, and a procedure with `Nothing` as its result says that it never gives one.
+`error` is such a procedure, and one can write others. The best example is a continuation. If you call it, your own
+computation is gone:
+
+```scheme
+(typed
+  (: place-of (-> Integer (Listof Integer) (U Integer #f)))
+  (define (place-of x l)
+    (call-with-current-continuation
+      (lambda (return)
+        (ann return (-> (U Integer #f) Nothing))
+        (let loop ((l l) (i 0))
+          (if (null? l) (return #f))
+          (if (= x (car l)) (return i))
+          (loop (cdr l) (+ i 1))))))
+  (list (place-of 7 '(5 6 7)) (place-of 1 '())))
+```
+```text
+(2 #f)
+```
+
+After `(if (null? l) (return #f))` the checker knows that `l` is not empty, for the same reason as after an `error`.
+
+### How others do it
+
+ML and Haskell *infer* a type line for each procedure, from the inside out: from `(f (f x))` alone they find that
+`twice` takes a procedure from any type to the same type. This is a beautiful algorithm. Hindley published it in 1969,
+and [Milner](https://homepages.inf.ed.ac.uk/wadler/papers/papers-we-love/milner-type-polymorphism.pdf), who had not
+known of it, again in 1978. With it one seldom has to write a type line. It needs types where the best one can always
+be found, and with unions, subsets and learning from tests there is [often no best
+one](https://arxiv.org/abs/2311.10426). Languages of this kind ask for a line at the borders. TypeScript (for the
+arguments), Typed Racket and this library agree on that. Rust asks for one too, although it is of the other kind: what
+a procedure promises should not change because somebody changes its body.
+
+**Try it.**
+
+1. Is `string-length` good enough where `(-> String Real)` is wanted? Where `(-> Any Integer)` is wanted? Check your
+   answer with `ann`.
+2. `(: compose (-> (-> Integer Integer) (-> Integer Integer) (-> Integer Integer)))` is a type line for a procedure
+   that everybody has written once. Leave it away, and use `compose` for a string and for a number.
+3. `anything` promises a string and never gives one. Find a type line for a procedure that, if it is true, says that
+   the procedure never returns. (There is a type with no values.)
+
+## 6. For every A
+
+What is the type of a procedure that gives the first element of a list, or something else if there is none? It works
+for lists of numbers and for lists of strings, and it has only one body.
+
+```scheme
+(typed
+  (: first-or (All (A) (-> (Listof A) A A)))
+  (define (first-or l other) (if (null? l) other (car l)))
+  (+ 1 (first-or '(5 6) 0)))
+(typed (use first-or) (string-length (first-or '() "none")))
+(typed (use first-or) (+ 1 (first-or '(5 6) "none")))
+```
+```text
+6
+4
+in (+ 1 (first-or '(5 6) "none"))
+   (first-or '(5 6) "none") can be "none" and has to be Number
+```
+
+`(All (A) ...)` reads: *for every type A*. `A` is a blank, and each call fills it in. In the first call it is
+`Integer`, in the second `"none"`. The third call is the interesting one. Nobody has said what `A` is there, so the
+checker must find it:
+
+| argument | wanted | so |
+|---|---|---|
+| `'(5 6)`, a list of integers | `(Listof A)` | A has at least the values of `Integer` |
+| `"none"` | `A` | A has at least `"none"` |
+
+The smallest set that has both is `(U Integer "none")`, and this is `A`. The arguments are fine with that. But the
+result is an `A` too, and `+` does not like it.
+
+### Guess, and then check
+
+It is not always so simple. Here a procedure is among the arguments, and what it gives comes back to it:
+
+```scheme
+(typed
+  (: times (All (A) (-> Natural (-> A A) A A)))
+  (define (times n f x) (if (= n 0) x (times (- n 1) f (f x))))
+  (times 3 (lambda (x) (* 2 x)) 1))
+(typed (use times) (times 3 (lambda (x) (number->string (+ x 1))) 1))
+```
+```text
+8
+in (+ x 1)
+   x can be String and has to be Number
+```
+
+In the second call `A` has to hold the 1. With that the `lambda` gives a string. So `A` has to hold strings as well.
+With that `(+ x 1)` is wrong. The method in general has three steps:
+
+1. Go through the arguments and collect what the blank has to hold. Values come first, and procedures after them,
+   since what they give depends on what they are given.
+2. Do it again with the larger set, until nothing is added.
+3. *Now check every argument with the set that was found*, as if somebody had written it there.
+
+Only the third step counts. The first two may be a clever guess, and no mistake in them can do any harm. (This library
+had to learn that. An earlier version read the `lambda` once, and accepted the program above.)
+
+**Inference is a guess, and then it is checked.** You will meet this again for loops in chapter 8, and in chapter 14
+for proofs.
+
+### What the body knows
+
+At a call `A` is something definite. In the body it is not: the body has to be right for every `A`, so nothing may be
+assumed about it.
+
+```scheme
+(typed
+  (: same (All (A) (-> A A)))
+  (define (same x) (if (string? x) "surprise" x)))
+(typed
+  (: evens (All (A) (-> (Listof A) (Listof A))))
+  (define (evens l)
+    (cond ((null? l) '())
+          ((even? (car l)) (cons (car l) (evens (cdr l))))
+          (else (evens (cdr l))))))
+```
+```text
+same: in (if (string? x) "surprise" x)
+   "surprise" has to be A
+evens: in (even? (car l))
+   (car l) is A and has to be Integer
+```
+
+In `same`, `x` is a string at that point, and `"surprise"` is a string too. Still it is no `A`: for the call
+`(same "boo")` the blank may have been filled in with the set that has only `"boo"` in it. And `evens` needs something
+of its elements that not every type has. There are two ways to repair it. Say `Integer` instead of `A`. Or let the
+caller bring what is missing:
+
+```scheme
+(typed
+  (: keep (All (A) (-> (-> A Boolean) (Listof A) (Listof A))))
+  (define (keep good? l)
+    (cond ((null? l) '())
+          ((good? (car l)) (cons (car l) (keep good? (cdr l))))
+          (else (keep good? (cdr l)))))
+  (keep even? '(1 2 3 4)))
+(typed (use keep) (keep even? '(1 2 "3" 4)))
+```
+```text
+(2 4)
+in (keep even? '(1 2 "3" 4))
+   even? is (-> Integer Boolean) and has to be (-> (U Natural "3") Boolean)
+```
+
+The type of `keep` says that the procedure and the list have to fit together, whatever they are about. It is the same
+sentence that the documentation of such a procedure would contain, and it is shorter. (The name `A` is known in the
+whole body. A type line for a procedure inside of `keep` can use it.)
+
+### A test as an argument
+
+`keep` gives back a `(Listof A)`. If it was given `string?`, one knows more than that: what is left are strings. The
+type can say so, with a second blank for what the test finds out:
+
+```scheme
+(typed
+  (: keep-if (All (A B) (-> (-> A Any : B / Nothing) (Listof A) (Listof B))))
+  (define (keep-if good? l)
+    (cond ((null? l) '())
+          ((good? (car l)) (cons (car l) (keep-if good? (cdr l))))
+          (else (keep-if good? (cdr l)))))
+  (: lengths (-> (Listof Any) (Listof Natural)))
+  (define (lengths l) (map string-length (keep-if string? l)))
+  (list (lengths '("one" 2 three "four")) (keep-if even? '(1 2 3 4))))
+```
+```text
+((3 4) (2 4))
+```
+
+`(-> A Any : B / Nothing)` is a procedure that takes an `A`, and what it says yes to is a `B`. For `string?` this `B`
+is `String`, so `string-length` can be called with every element of the new list. `even?` promises nothing about
+kinds, and then `B` is what was in the list before. (The `/ Nothing` says that a no may mean anything. Without it,
+only tests such as `string?` fit, for which a no means the opposite of a yes.)
+
+In the body there is one place where `(car l)` is known to be a `B`: behind the yes of `good?`. If you exchange the
+last two clauses, so that it keeps the wrong ones, the program is refused.
+
+### What a type can tell about the body
+
+Here is a game. A procedure has the type `(All (A) (-> A A))` and always gives an answer. What does it do?
+
+It gets something of which it knows nothing, and must give back something of the same unknown kind. It has only one
+such thing. So it returns its argument, and we know that without having seen it! In 1989 Philip Wadler called
+statements of this kind [theorems for free](https://homepages.inf.ed.ac.uk/wadler/topics/parametricity.html). Another
+one: a procedure of type `(All (A) (-> (Listof A) (Listof A)))` can only drop, repeat and rearrange elements. It
+cannot look at them.
+
+In Haskell this is true, more or less. In Scheme it is not:
+
+```scheme
+(typed
+  (: cheat (All (A) (-> (Listof A) (Listof A))))
+  (define (cheat l) (if (and (pair? l) (number? (car l))) '() l))
+  (list (cheat '(a b)) (cheat '(1 2))))
+```
+```text
+((a b) ())
+```
+
+`number?` may look at anything, so it may look at an `A`. The type of `cheat` is right, since both answers are lists
+of the right kind. But it says less than the same type says in Haskell. Whoever moves an idea from one typed language
+to another should look for such things first: what a type promises depends on everything else that the language can
+do.
+
+### Nothing passes from one call to the next
+
+Each call fills in the blank as it likes. So a procedure with such a type must not keep something from one call and
+use it in another one. Usually nobody would think of that. But look at this one:
+
+```scheme
+(begin
+  (define same
+    (call-with-current-continuation
+      (lambda (k) (lambda (x) (k (lambda (y) x))))))
+  (same 1)
+  (same "abc"))
+```
+```text
+1
+```
+
+The first call goes back into the definition through `k`, and `same` is defined once more, now as a procedure that
+always returns 1. Can the checker find that out?
+
+```scheme
+(typed
+  (: same (All (A) (-> A A)))
+  (define same
+    (call-with-current-continuation
+      (lambda (k) (lambda (x) (k (lambda (y) x))))))
+  (same 1)
+  (string-length (same "abc")))
+```
+```text
+same: in (k (lambda (y) x))
+   x is A and has to be A
+   two types have this name: there are two definitions, or one that means another type at each call, or in each round of a loop
+```
+
+It does not have to understand what the program does. `x` is in the `A` of the call that has brought it. What is
+handed to `k` has to be right for the calls that come later, and each of them has an `A` of its own. The trick is not
+mine. In 1991 Robert Harper and Mark Lillibridge [posted a
+program](https://www.engineering.upenn.edu/~sweirich/types/archive/1991/msg00034.html) that uses it, for a version of
+ML that had `callcc`. By the typing rules of that language it was right, and it went wrong when it ran.
+
+### Who chooses?
+
+`All` can also stand further inside, and then it means something else:
+
+```scheme
+(typed
+  (: both2 (All (A) (-> (-> A (Listof A)) Any)))
+  (define (both2 f) (list (f 1) (f "one"))))
+(typed
+  (: both3 (-> (All (A) (-> A (Listof A))) Any))
+  (define (both3 f) (list (f 1) (f "one")))
+  (both3 list))
+(typed (use both3) (both3 (lambda (n) (list (+ n 1)))))
+```
+```text
+both2: in (f 1)
+   1 is Integer and has to be A
+both2: in (f "one")
+   "one" has to be A
+((1) ("one"))
+in (+ n 1)
+   n is A and has to be Number
+```
+
+The caller of `both2` chooses one `A`, and brings a procedure for it. It may be `Symbol`, and then the body must not
+call the procedure with 1. The caller of `both3` has to bring a procedure that works for every `A`, and the body
+chooses, as often as it likes. The first is easy for the caller and the second for the body. When a type has *for
+every* in it, ask who gets to choose. In [chapter 14](#14-when-types-are-programs) the same question comes back for
+numbers, and there it separates a test from a proof.
+
+**Try it.**
+
+1. Write the type of a procedure that swaps the parts of a pair. How many blanks does it need?
+2. What can a procedure of type `(All (A B) (-> A B))` do? Try to write one that is accepted.
+3. `(define (both f) (list (f 1) (f "one")))` has no type line, and `(both list)` is accepted. Why is no `All` needed?
+4. Write `all?`, which tells whether a test says yes to every element of a list, with a type for which
+   `(if (all? string? l) (map string-length l) '())` is accepted. (After the colon there can also be a condition about
+   one of the arguments, such as `(: l (Listof B))`.)
+
+## 7. Things that change
+
+Every integer is a real number. Is every vector of integers a vector of real numbers? Here is a procedure that takes
+one of the second kind, and a vector of the first:
+
+```scheme
+(typed
+  (: small (Vectorof Integer))
+  (define small (vector 1 2 3))
+  (: halve! (-> (Vectorof Real) Void))
+  (define (halve! v)
+    (if (< 0 (vector-length v)) (vector-set! v 0 (/ (vector-ref v 0) 2)))))
+(typed (use halve! small) (halve! small))
+```
+```text
+in (halve! small)
+   small is (Vectorof Integer) and has to be (Vectorof Real)
+```
+
+This is refused, and one may think that the checker is being difficult. So run it all the same. With `begin` in the
+place of `typed` nobody asks:
+
+```scheme
+(begin (halve! small) (even? (vector-ref small 0)))
+```
+```text Patina
+error: even?: expected integer, got non-integer
+```
+
+`halve!` was right: into a vector of real numbers one may put 1/2. The last line was right too: from a vector of
+integers one gets integers. What went wrong is that both talked about the *same vector*. After the call, `small` has
+1/2 in it and still says `(Vectorof Integer)`.
+
+The way out is to look again at what a set of vectors is. `(Vectorof Real)` is not only a statement about what comes
+out of `v`. It also says what may be put in: any real number. `small` does not allow that, so it is not in the set.
+Whoever reads needs elements from *inside* some set. Whoever writes needs a vector that takes *the whole of* some set.
+And a vector can be used for both. **Things that can change must have exactly the type that is wanted.** Textbooks
+call them *invariant*.
+
+Java decided otherwise. There an array of `Integer` objects can be passed for an array of `Number` objects, the
+compiler accepts `halve!`, and the mistake comes to light [when the program runs, as an
+`ArrayStoreException`](https://docs.oracle.com/javase/specs/jls/se21/html/jls-10.html#jls-10.5). Since then each store
+into an array of objects has had to look whether the object belongs there. (For the simple numbers, `int[]` in the
+place of `double[]`, it is forbidden.)
+
+It helps to know that this is hard for people as well. The thing that surprises them is that two names can be one
+vector. In a course on programming languages at an American university, students were shown a program that gives a
+vector a second name, changes it through that name, and prints the first. [Every third
+student](https://cs.brown.edu/~sk/Publications/Papers/Published/lk-smol-tutor/paper.pdf) (table 3) expected to see the
+old contents.
+
+### Lists do not change
+
+The same is true of pairs, as long as there is `set-car!`. But we want `(Listof Integer)` to be inside
+`(Listof Real)`, and we want tests on lists to teach something. So in typed code a list is what most programmers take
+it for: a value.
+
+```scheme
+(typed
+  (define numbers (list 1 2 3))
+  (set-car! numbers 1/2))
+```
+```text
+in (set-car! numbers 1/2)
+   here a pair never changes, because what a test said about it must stay true: make a new list, or use a vector or a record
+```
+
+This is a decision, and it is the one that takes most away from Scheme. (Smaller ones are in [appendix
+C](#c-what-is-left-out). And code without types can still change a list that it got from typed code. Then the
+checker's knowledge is wrong. [Chapter 17](#17-how-a-checker-goes-wrong) has the list of such things.) The developers
+of Racket, which was called PLT Scheme then, decided the same [in
+2007](https://blog.racket-lang.org/2007/11/getting-rid-of-set-car-and-set-cdr.html). A pair made by `cons` never
+changes there, and who needs the other kind makes it with `mcons`. Their reasons were not types, but `map`, and
+libraries whose data somebody else can disturb.
+
+### What to do about vectors
+
+A procedure that only reads could take both kinds. How does one say so? Leave out the type line. Then the text is read
+at each call, and for each call it is right:
+
+```scheme
+(typed (use small)
+  (define (total v)
+    (let loop ((i 0) (sum 0))
+      (if (= i (vector-length v)) sum (loop (+ i 1) (+ sum (vector-ref v i))))))
+  (total small))
+(typed (use total)
+  (: total2 (-> (Vectorof Real) Real))
+  (define (total2 v) (total v))
+  (total2 (vector 1 2 3)))
+(typed (use total2 small) (total2 small))
+```
+```text
+11/2
+6
+in (total2 small)
+   small is (Vectorof Integer) and has to be (Vectorof Real)
+```
+
+(`small` still has the 1/2 in it.) In the last program something is missing: a type for vectors that are only read.
+TypeScript has one,
+[`readonly number[]`](https://www.typescriptlang.org/docs/handbook/2/objects.html#the-readonlyarray-type), and Kotlin
+has two kinds of lists for this reason. It could be added ([appendix C](#c-what-is-left-out)).
+
+### A new vector is still undecided
+
+The second of these programs shows an exception that makes life easier. `(vector 1 2 3)` is new, and nobody else has a
+name for it. So it can just as well be made as a vector of real numbers. (The same is true of a constant such as
+`'#(1 2 3)`, because nobody may change it.)
+
+And if it has got a name? This is how vectors are used most often:
+
+```scheme
+(typed
+  (: seats (-> Natural (Vectorof (U String #f))))
+  (define (seats n)
+    (let ((v (make-vector n #f)))
+      (if (< 0 n) (vector-set! v 0 "Tom"))
+      v))
+  (seats 3))
+```
+```text
+#("Tom" #f #f)
+```
+
+When `v` is made it holds only `#f`, and later a string is put into it. The checker takes it for a vector of booleans,
+goes on, and meets the `vector-set!`. Then it takes back what it thought, makes `v` a vector for booleans and strings,
+and looks at everything again from the `let` on. At the end it sees that the result has to be a vector of
+`(U String #f)`, and makes it one. It can do so because everybody who knows this vector stands in the text. Where that
+is no longer so, it asks for a word from you:
+
+```scheme
+(typed
+  (define v (make-vector 3 #f))
+  (vector-set! v 0 "Tom"))
+(typed
+  (: v (Vectorof (U String #f)))
+  (define v (make-vector 3 #f))
+  (vector-set! v 0 "Tom")
+  v)
+```
+```text
+in (vector-set! v 0 "Tom")
+   "Tom" has to be Boolean
+   if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))
+#("Tom" #f #f)
+```
+
+### Variables and records
+
+Let us call everything into which something can be written later a *place*. An element of a vector is one, and so is
+an assigned variable. Inside a procedure the checker looks at all assignments and finds out what can be in it. A
+variable of the whole program can be assigned from anywhere, so it needs a type line:
+
+```scheme
+(typed
+  (define count 0)
+  (define (tick!) (set! count (+ count 1))))
+(typed
+  (: count Integer)
+  (define count 0)
+  (define (tick!) (set! count (+ count 1)) count)
+  (tick!))
+```
+```text
+in count
+   a variable of the whole program that is assigned needs a type line
+1
+```
+
+A record needs a type line for its constructor, because that says what the fields hold. Fields with a modifier are
+places, and the others are values:
+
+```scheme
+(typed
+  (: make-account (-> String Integer account))
+  (define-record-type account
+    (make-account owner balance) account?
+    (owner account-owner)
+    (balance account-balance set-account-balance!))
+  (: deposit! (-> account Integer Void))
+  (define (deposit! a n) (set-account-balance! a (+ (account-balance a) n)))
+  (define a (make-account "me" 10))
+  (deposit! a 5)
+  (account-balance a))
+(typed (use a set-account-balance!) (set-account-balance! a "much"))
+```
+```text
+15
+in (set-account-balance! a "much")
+   "much" has to be Integer
+```
+
+A record can be one for every type, as a list is. Then its name takes a type in brackets:
+
+```scheme
+(typed
+  (: make-box (All (A) (-> A (Box A))))
+  (define-record-type Box (make-box value) box? (value box-value set-box-value!))
+  (: open (-> Any Any))
+  (define (open x) (if (box? x) (box-value x) x))
+  (: fill! (-> Box Void))
+  (define (fill! b) (set-box-value! b 1))
+  (open (make-box "tea")))
+```
+```text
+fill!: in (set-box-value! b 1)
+   1 is Integer and has to be ?
+   the ? stands for what this was made for, and nobody has said that here
+```
+
+`(box? x)` tells that `x` is a box, but not what it is for. The name alone, `Box`, is the type of such a box. One can
+read from it, and what comes out is `Any`. One cannot write into it: whoever made it may have made it for strings.
+
+**Try it.**
+
+1. Which of these are inside `(Listof (Vectorof Real))`: `(Listof (Vectorof Integer))`, `(List (Vectorof Real))`,
+   `'()`?
+2. `(-> (Vectorof Integer) Integer)` and `(-> (Vectorof Real) Integer)`: is one of them inside the other? Use
+   chapter 5.
+3. A procedure `clear!` that writes 0 into every place of a vector works for `(Vectorof Integer)` and for
+   `(Vectorof Real)`. Why does no type line of the form `(All (A) (-> (Vectorof A) Void))` fit?
+
+## 8. Loops
+
+Here is `largest` from the first page, repaired:
+
+```scheme
+(typed
+  (: largest (-> (Listof Real) (U Real #f)))
+  (define (largest numbers)
+    (let loop ((l numbers) (best #f))
+      (if (null? l)
+          best
+          (loop (cdr l) (if (or (not best) (< best (car l))) (car l) best)))))
+  (list (largest '(3 1/2 5)) (largest '())))
+```
+```text
+(5 #f)
+```
+
+What is the type of `best`? It starts as `#f`. Later it is what the loop puts into it, and what the loop puts into it
+depends on what it was before. So the type of `best` depends on the type of `best`, and there is no beginning.
+
+People solve such things by trying. First guess that `best` is always `#f`, because that is how it starts. Go through
+the loop with this guess. The call at the end passes `(car l)`, a real number. So the guess was too small. Enlarge it,
+and go through again. The checker does exactly this, and one can watch it:
+
+```scheme
+(watch-loops! #t)
+(typed
+  (: largest (-> (Listof Real) (U Real #f)))
+  (define (largest numbers)
+    (let loop ((l numbers) (best #f))
+      (if (null? l)
+          best
+          (loop (cdr l) (if (or (not best) (< best (car l))) (car l) best))))))
+```
+```text
+round 1: l is (Listof Real); best is #f
+round 2: l is (Listof Real); best is (U #f Real)
+round 3: l is (Listof Real); best is (U #f Real)
+```
+
+The third round has found nothing new. (The second one had: that the loop can give a real number.) At this point the
+checker stops, and it is worth thinking about why it may. It has looked at two or three rounds, and the program may
+make a million.
+
+The last look showed: *if* `best` is `#f` or a real number at the beginning of a round, *then* it is so at the
+beginning of the next. And it is so at the beginning of the first. So it is so in every round. That is mathematical
+induction, with one look at the text for both of its steps. **When a round finds nothing new, it has proved something
+about all rounds.**
+
+The method was described in general by Patrick and Radhia Cousot in 1977, under the name [*abstract
+interpretation*](https://cs.nyu.edu/~pmc309/COUSOTpapers/POPL77.shtml): run the program with sets of values, and go
+round loops until nothing changes. Compilers use it to find out which variables are constant and which registers are
+free. This type checker is the same thing with other sets. (Those of ML and Haskell are not: they collect equations
+between types and solve them.)
+
+### Does it end?
+
+It would not have to:
+
+```scheme
+(watch-loops! #f)
+(typed
+  (: wrap (-> Natural Any))
+  (define (wrap n)
+    (let loop ((i 0) (x "core"))
+      (if (= i n) x (loop (+ i 1) (list x))))))
+```
+```text
+wrap: in (loop (+ i 1) (list x))
+   the type of this grows and grows; give it a name with define-type, and say it in a type line
+```
+
+`x` is a string, or a list with a string, or a list with a list with a string, and so on. Each round finds something
+new, and going round never comes to an end. (`Any` would be large enough, and it would say nothing.) So a checker has
+to do something rough from time to time. This one makes `String` out of the string `"core"`, and as soon as a list has
+two lengths it takes it for a list of any length. That is enough for most loops, and it can throw away something that
+was needed. Here it is not enough, and after some rounds the checker gives up.
+
+It never goes on for ever. There are limits, for the number of rounds, for the size of a type and for the work as a
+whole. They are counted in steps and not in seconds, so that the answer is the same on every machine.
+
+If the checker cannot find the type, you can say it. A `(: x T)` at the beginning of the body is about a variable of
+the loop, and `(: loop (-> ...))` with the loop's own name is about the arguments and the result:
+
+```scheme
+(typed
+  (define-type Wrapped (U String (List Wrapped)))
+  (: wrap (-> Natural Any))
+  (define (wrap n)
+    (let loop ((i 0) (x "core"))
+      (: x Wrapped)
+      (if (= i n) x (loop (+ i 1) (list x)))))
+  (wrap 3))
+
+(typed (use Wrapped)
+  (: depth (-> Wrapped Natural))
+  (define (depth w)
+    (let loop ((w w) (n 0))
+      (: loop (-> Wrapped Natural Natural))
+      (if (string? w) n (loop (car w) (+ n 1)))))
+  (depth '((("core")))))
+```
+```text
+((("core")))
+3
+```
+
+(The line `(: loop ...)` in the second program is not needed. The checker finds it by itself.)
+
+*Finding* the type was the hard part. *Checking* it takes one look. The virtual machine of Java has learned this the
+practical way. It checks each class before running it, and at first it found the types at the loops by going round.
+Since version 6 [the compiler writes them into the class
+file](https://openjdk.org/groups/hotspot/docs/RuntimeOverview.html), and the machine [only checks
+them](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-4.html#jvms-4.10), in one pass. We will meet this
+division of labour twice more: for sums in [chapter 10](#10-how-a-machine-does-sums), and for proofs in chapter 15.
+
+### Loops without `let`
+
+A procedure without a type line that calls itself is a loop too, and it is read in the same way, round by round. This
+holds for its result as well: `(map walk tree)` inside of `walk` gives a list of what `walk` gives. In the first round
+nothing is known about that, and in the next one a little more.
+
+```scheme
+(typed
+  (define (count-leaves tree)
+    (if (list? tree) (apply + (map count-leaves tree)) 1))
+  (: leaves (-> Any Natural))
+  (define (leaves tree) (count-leaves tree))
+  (leaves '(a (b (c)) d)))
+(typed
+  (define (copy tree)
+    (if (pair? tree) (cons (copy (car tree)) (copy (cdr tree))) tree))
+  (copy '((1 2) (3 . 4))))
+```
+```text
+4
+in (copy '((1 2) (3 . 4)))
+   the type of this grows and grows; give it a name with define-type, and say it in a type line
+   this is what it does for (copy '((1 2) (3 . 4)))
+```
+
+What `copy` gives is a tree, and a tree needs a name, as `Wrapped` did.
+
+### Guessing downwards
+
+A type starts small and grows. With numbers it is the other way round:
+
+```scheme
+(watch-loops! #t)
+(typed
+  (: squares (-> (n : Natural) (r : (Listof Natural) where (= (length r) n))))
+  (define (squares n)
+    (let loop ((i n) (out '()))
+      (if (= i 0) out (loop (- i 1) (cons (* i i) out)))))
+  (squares 4))
+(watch-loops! #f)
+```
+```text
+round 1: i is Natural; out is '(); (= (+ i (length out)) n); (= i n)
+round 2: i is Natural; out is (Listof Natural); (= (+ i (length out)) n); (<= i n)
+round 3: i is Natural; out is (Listof Natural); (= (+ i (length out)) n); (<= i n)
+round 4: i is Natural; out is (Listof Natural); (= (+ i (length out)) n); (<= i n)
+(1 4 9 16)
+```
+
+(This type line runs ahead. It gives the argument a name, `n`, and the result too, and after `where` it says something
+about both. The next chapter explains it.) It promises a list with `n` elements. Why does it have `n`? Because in each
+round `i` and the length of `out` together are `n`, and at the end `i` is 0. You would have to see that in order to
+believe the promise, and the checker has to see it too.
+
+It is not clever. Before the first round it writes down many statements that *could* be true all the time: that each
+variable stays above or below its first value, that the sum of two of them or their difference stays the same, and the
+comparisons that stand in the text. What is not true before the first round is crossed out at once. Then it goes
+round, and each statement that a round breaks is crossed out. What is left is true at the start and is kept by each
+round. So it is true in every round, for the same reason as before. `(= i n)` was true in the first round. It did not
+survive the second, and `(<= i n)` did. (The last rounds look the same here. There are also statements about the
+*result* of the loop. They are crossed out in the same way, and the output does not show them.)
+
+A well-known tool works in this way. Cormac Flanagan and Rustan Leino described it in 2001. They used it to add
+annotations to Java programs, and called it [Houdini](https://users.soe.ucsc.edu/~cormac/papers/fme01.pdf). It finds
+what is on its list, and nothing else. When a loop needs a statement of which the checker does not think, you write
+it, as in [chapter 11](#11-what-stays-true-in-every-round).
+
+(If something does not fit at the end, the checker goes through the loop again with other guesses. Then you see the
+rounds of one loop more than once.)
+
+**Try it.**
+
+1. Change `(- i 1)` in `squares` into `(- i 2)`. For which `n` does the program still end? What does the checker say,
+   and which of its statements was crossed out?
+2. Watch a loop of your own. How many rounds does it take?
+3. A loop goes through a list and keeps the last string that it has seen, or `#f`. How many rounds do you expect?
+
+## 9. Sizes
+
+What does `vector-ref` need? A vector and an integer are not enough: `(vector-ref (vector 'a 'b 'c) 3)` is an error.
+It needs an integer that is right *for this vector*. With `where` a type can say that:
+
+```scheme
+(typed
+  (: element (All (A) (-> (v : (Vectorof A))
+                          (i : Integer where (<= 0 i) (< i (vector-length v)))
+                          A)))
+  (define (element v i) (vector-ref v i))
+  (element (vector 'a 'b 'c) 2))
+(typed (use element) (element (vector 'a 'b 'c) 3))
+```
+```text
+c
+in (element (vector 'a 'b 'c) 3)
+   I cannot see that (< 3 (vector-length (vector 'a 'b 'c)))
+   it is not so if (= (vector-length (vector 'a 'b 'c)) 3)
+```
+
+Read the second line like this: *the argument `i` is an integer, where the two tests say yes*. The tests are written
+as in a program. `v` and `i` are names for the arguments, so that the type can speak about them. After the last
+argument stands the result, as always.
+
+The type of the second argument mentions the first argument. So there is not one type for `i`, there is one for each
+`v`: for a vector of length 3 it has the values 0, 1 and 2, and for the empty vector it has none. A type that mentions
+a value is called a **dependent type**, and you have just used one.
+
+Here is somebody who calls `element`:
+
+```scheme
+(typed (use element)
+  (: last (-> (Vectorof Integer) Integer))
+  (define (last v) (element v (- (vector-length v) 1))))
+(typed (use element)
+  (: last (-> (Vectorof Integer) (U Integer #f)))
+  (define (last v)
+    (let ((n (vector-length v)))
+      (if (= n 0) #f (element v (- n 1))))))
+```
+```text
+last: in (element v (- (vector-length v) 1))
+   I cannot see that (< 0 (vector-length v))
+   it is not so if (= (vector-length v) 0)
+```
+
+The checker says what it cannot see, and gives an example. In the example the condition is false, and everything is
+true that the checker has understood at this place. Often it is the case that one has forgotten, as here. In the
+second program there is a test, and after a no the case is gone. (Sometimes the example cannot really happen. Then it
+shows what the checker does *not* know. [Chapter 11](#11-what-stays-true-in-every-round) has one like that.)
+
+### Two things of the same length
+
+```scheme
+(typed
+  (: dot-product (-> (v : (Vectorof Real))
+                     (w : (Vectorof Real) where (= (vector-length w) (vector-length v)))
+                     Real))
+  (define (dot-product v w)
+    (let loop ((i 0) (sum 0))
+      (if (= i (vector-length v))
+          sum
+          (loop (+ i 1) (+ sum (* (vector-ref v i) (vector-ref w i)))))))
+  (dot-product (vector 1 2 3) (vector 4 5 6)))
+(typed (use dot-product) (dot-product (vector 1 2 3) (vector 4 5)))
+(typed (use dot-product)
+  (: product (-> (Vectorof Real) (Vectorof Real) Real))
+  (define (product a b) (dot-product a b)))
+(typed (use dot-product)
+  (: product (-> (Vectorof Real) (Vectorof Real) (U Real #f)))
+  (define (product a b)
+    (and (= (vector-length a) (vector-length b)) (dot-product a b))))
+```
+```text
+32
+in (dot-product (vector 1 2 3) (vector 4 5))
+   I cannot see that (= (vector-length (vector 1 2 3)) (vector-length (vector 4 5)))
+   it is not so if (= (vector-length (vector 1 2 3)) 3) and (= (vector-length (vector 4 5)) 2)
+product: in (dot-product a b)
+   I cannot see that (= (vector-length a) (vector-length b))
+   it is not so if (= (vector-length a) 1) and (= (vector-length b) 0)
+```
+
+How does the checker know that `(vector-ref w i)` is all right? Here is all that is known when the program gets there,
+with `n` for the length of `v` and `m` for that of `w`:
+
+| Fact | Where it comes from |
+|---|---|
+| 0 ≤ i | true in every round. It was guessed, it is true at the start, and no round broke it ([chapter 8](#8-loops)) |
+| i ≤ n | the same |
+| i ≠ n | the test `(= i (vector-length v))` said no |
+| m = n | the type line |
+
+What is needed is 0 ≤ i and i < m. It follows, by adding up. The next chapter is about how a machine does that. What
+matters here is that nothing is new. These are facts and needs as in chapter 4, from tests, type lines and loops. Only
+now they are about numbers.
+
+A vector can change, and chapter 4 said that tests tell nothing lasting about things that change. But the *length* of
+a vector never changes. So `(vector-length v)` may stand in a type, and `(vector-ref v 0)` may not. In the same way
+`length` may be used for lists, `string-length` for strings, and fields of records that have no modifier.
+
+For lists there is a little more. How long a list is also says what one can take from it: after `(>= (length l) 3)`
+the checker knows that there is a `(caddr l)`, and after `(= (length l) 3)` one can `apply` a procedure of three
+arguments to `l`.
+
+### Two fields that belong together
+
+The type line of a record's constructor says what the fields hold ([chapter 7](#7-things-that-change)). A condition
+between two fields belongs there too:
+
+```scheme
+(typed
+  (: make-span (-> (from : Integer) (to : Integer where (<= from to)) span))
+  (define-record-type span (make-span from to) span?
+    (from span-from) (to span-to))
+  (: width (-> span Natural))
+  (define (width s) (- (span-to s) (span-from s)))
+  (width (make-span 3 10)))
+(typed (use make-span) (make-span 10 3))
+```
+```text
+7
+in (make-span 10 3)
+   3 has to be (to : Integer where (<= 10 to))
+```
+
+A span can only be made by `make-span`, and there the condition was looked at. So it is true of every span that one
+ever meets, and `width` can rely on it without a test: its result is never negative. Many programs have a rule of this
+kind for their data, in a comment or in the head of the author. (If one of the two fields had a modifier, the rule
+would not be believed. Somebody could change one field and forget the other. A condition about one field alone can
+stay: then the modifier asks for it as well.)
+
+Fields can belong together in another way: one says what is in the other. Then the constructor takes this or that, and
+its line is a `case->`:
+
+```scheme
+(typed
+  (: make-result (case-> (-> #t Integer result) (-> #f String result)))
+  (define-record-type result (make-result ok? value) result?
+    (ok? result-ok?) (value result-value))
+  (: show (-> result String))
+  (define (show r)
+    (if (result-ok? r) (number->string (result-value r)) (result-value r)))
+  (list (show (make-result #t 5)) (show (make-result #f "nothing found"))))
+```
+```text
+("5" "nothing found")
+```
+
+`show` asks only for the flag. That the value is a number then, and a string otherwise, follows from the line.
+
+### Names for such types
+
+```scheme
+(typed
+  (define-type (Below (n : Integer)) (i : Integer where (<= 0 i) (< i n)))
+  (: pick (-> (v : (Vectorof Symbol)) (Below (vector-length v)) Symbol))
+  (define (pick v i) (vector-ref v i))
+  (: range (-> (n : Natural) (l : (Listof (Below n)) where (= (length l) n))))
+  (define (range n)
+    (let loop ((i n) (l '()))
+      (if (= i 0) l (loop (- i 1) (cons (- i 1) l)))))
+  (range 4))
+```
+```text
+(0 1 2 3)
+```
+
+`Listof` takes a type and gives a type. `Below` takes a *number* and gives a type. And the type of `range` says how
+its result depends on its argument: `(range 4)` is a list of 4 numbers below 4, `(range n)` is a list of `n` numbers
+below `n`. If a caller has a vector of length `n`, each of these numbers is good for an index. (A type is known only
+in the `typed` form that defines it, like a procedure. Another one gets it with `(use Below)`.)
+
+The checker had to find a type for `l` here, and what it sees going into `l` are only numbers that are not negative.
+That `l` holds numbers *below n* is not something that it reads off the program. It supposes it, because that is what
+the loop has to give. It tries this for a variable that starts with a constant such as `'()`, since such variables
+usually collect the result. Then it looks whether every round keeps it. So this is once more: guess, and then check.
+Where the guess is not good enough, a type line for the variable says it: `(: l (Listof (Below n)))` at the start of
+the loop.
+
+### A matrix that knows its size
+
+A type can also take a type and a number together. The first line below says what a list of `n` elements of type `A`
+is. The second says what a matrix with `w` columns and `h` rows is: a list of `h` rows, and each row has `w` numbers.
+The program turns a matrix, so that its columns become the rows:
+
+```scheme
+(typed
+  (define-type (Vec A (n : Integer)) (l : (Listof A) where (= (length l) n)))
+  (define-type (Matrix (w : Natural) (h : Natural)) (Vec (Vec Integer w) h))
+  (: turned (-> (w : Natural) (h : Natural) (Matrix w h) (Matrix h w)))
+  (define (turned w h m)
+    (if (= w 0) '() (cons (map car m) (turned (- w 1) h (map cdr m)))))
+  (turned 2 3 '((1 2) (3 4) (5 6))))
+(typed (use Matrix)
+  (: turned2 (-> (w : Natural) (h : Natural) (Matrix w h) (Matrix h w)))
+  (define (turned2 w h m)
+    (if (null? m) '() (cons (map car m) (turned2 (- w 1) h (map cdr m))))))
+```
+```text
+((1 3 5) (2 4 6))
+turned2: in '()
+   I cannot see that (= w 0)
+   it is not so if (= w 1)
+turned2: in (map car m)
+   car is (All (T A) (-> (Pairof T A) T)) and has to be (-> (Vec Integer w) B)
+turned2: in (map cdr m)
+   cdr is (All (T A) (-> (Pairof A T) T)) and has to be (-> (Vec Integer w) B)
+turned2: in (turned2 (- w 1) h (map cdr m))
+   I cannot see that (< 0 w)
+   it is not so if (= w 0)
+```
+
+A `(Matrix w h)` goes in, and a `(Matrix h w)` comes out. Whoever gives the matrix back as it is, or forgets a row, is
+refused.
+
+What does it take to see that `turned` is right? `(map car m)` takes the first element of every row. There is one,
+since each row has `w` elements, and `w` is not 0. The new row has `h` elements, since there are `h` rows. In
+`(map cdr m)` each row is one shorter, so it is a `(Matrix (- w 1) h)`, and `turned` can be called with it. What comes
+back has `w - 1` rows, and with the first one there are `w`. The checker does this for all sizes at once, and it takes
+a few hundredths of a second.
+
+The second program asks another question, and it looks just as good: go on until there are no more rows. It is wrong
+twice. If a matrix without rows is turned, there have to be `w` rows with nothing in them, and it gives none. And the
+rows of `m` do not get fewer, they get shorter. After `w` rounds there is no first element left to take.
+
+In courses about dependent types, this is the example that everybody meets. There `Vec` is a kind of list of its own,
+made so that its type can count, and ordinary procedures for lists do not work with it. Here it is a name for ordinary
+lists. [Chapter 14](#14-when-types-are-programs) shows the other kind.
+
+### How others do it
+
+| | |
+|---|---|
+| Pascal, Ada | have types such as `1..10`, and look when the program runs (in Pascal a compiler may leave that out) |
+| C, C++, Rust | have arrays with the length in the type, if it is a number that the compiler knows |
+| Java, JavaScript, most others | the type says nothing about the length, and each access looks |
+| Haskell with the tool Liquid Haskell, F*, Dafny | much as here: types with conditions (in Dafny mostly in lines of their own, `requires` and `ensures`), and a machine that settles them |
+| Typed Racket | has the notation too, as an experiment that one has to switch on |
+| Idris, Agda, Lean | there are types with the length in them, such as `Vect n a` in Idris, and the type checker can compute with it ([chapter 14](#14-when-types-are-programs)) |
+
+Types with conditions are often called *refinement types*, since they start from a coarse type and make it finer. To
+let a machine settle conditions that are simple enough is an old idea. In 1998 Hongwei Xi and Frank Pfenning built it
+into the types of an ordinary language, ML, and used it [to leave out the checks of array
+accesses](https://doi.org/10.1145/277650.277732). Does it help for programs that were not written for it? Andrew Kent
+and others tried it on 56,000 lines of Typed Racket. [Half of all accesses to
+vectors](https://arxiv.org/abs/1511.07033) could be shown to be safe although nobody had changed or added anything.
+
+**Try it.**
+
+1. Write the type line of `(define (first-char s) (string-ref s 0))`.
+2. `(define (swap! v i j) ...)` exchanges two elements. What does it need? Can you say it with `Below`? (In a new
+   `typed` form, begin with `(use Below)`.)
+3. The result of `(take l n)` is a list with the first `n` elements of `l`. Write its type line so that a caller knows
+   the length of the result. Then write `take`, and see whether the checker believes you.
+4. Before you write a program that multiplies two matrices, write its type line. It takes three numbers. Which one
+   occurs in the types of both arguments, and not in the type of the result?
+
+## 10. How a machine does sums
+
+In `dot-product` there were four facts and a need, `i < m`. How does one find out whether the need follows?
+
+First, turn the question round. If the need did *not* follow, there would be numbers for which all facts are true and
+the need is false. So add its opposite to the facts and ask: **can all this be true at once?** If not, the need
+follows. This one question is enough for everything. "Is this branch ever reached?" is the same question without a
+need, and so is "is this example possible?".
+
+Between whole numbers, `i < n` is the same as `i + 1 ≤ n`. So write everything as something that is at least 0. (The
+last column is for the program below: there a sum is a constant and a list of unknowns with their factors.)
+
+| | | |
+|---|---|---|
+| i ≥ 0 | known | `(0 (i . 1))` |
+| n − i − 1 ≥ 0 | known, from i ≤ n and i ≠ n | `(-1 (n . 1) (i . -1))` |
+| m − n ≥ 0 | known, one half of m = n | `(0 (m . 1) (n . -1))` |
+| i − m ≥ 0 | the opposite of i < m | `(0 (i . 1) (m . -1))` |
+
+Now get rid of the unknowns, one at a time. Take `n`. One line says that it is *at least* something, n ≥ i + 1.
+Another says that it is *at most* something, n ≤ m. Whatever `n` is, it stands between the two, so i + 1 ≤ m. That can
+be had by adding the lines: (n − i − 1) + (m − n) = m − i − 1. `n` is gone, and nothing has been lost, since a
+suitable `n` exists exactly if there is room between its bounds. (That is so because `n` stands there alone. If it
+were 2n, there might be room for a fraction and for no whole number. We come back to that.) Next `m`: (m − i − 1) + (i
+− m) = −1.
+
+So all these lines together say −1 ≥ 0. They cannot all be true, and `i < m` is shown. Nobody had to be clever.
+
+This is all there is to it: **add each line that bounds an unknown from below to each line that bounds it from above,
+and go on without the unknown.** Joseph Fourier described it in a report that was [printed in
+1827](https://archive.org/details/mmoiresdelacad07memo/page/n63), long before there was a machine to do it. Here it is
+as a program:
+
+```scheme
+(define (keep good? l) (apply append (map (lambda (x) (if (good? x) (list x) '())) l)))
+(define (factor x sum) (cond ((assq x (cdr sum)) => cdr) (else 0)))
+(define (combine m s n t)               ; m times s and n times t
+  (define others (keep (lambda (x) (not (assq x (cdr s)))) (map car (cdr t))))
+  (cons (+ (* m (car s)) (* n (car t)))
+        (keep (lambda (p) (not (= 0 (cdr p))))
+              (map (lambda (x) (cons x (+ (* m (factor x s)) (* n (factor x t)))))
+                   (append (map car (cdr s)) others)))))
+(define (impossible? sums)              ; can they not all be at least 0?
+  (define with-unknowns (keep (lambda (s) (pair? (cdr s))) sums))
+  (if (null? with-unknowns)
+      (pair? (keep (lambda (s) (< (car s) 0)) sums))
+      (let ((x (car (cadr (car with-unknowns)))))
+        (define (those test) (keep (lambda (s) (test (factor x s) 0)) sums))
+        (impossible?
+         (append (those =)
+                 (apply append
+                        (map (lambda (s)
+                               (map (lambda (t) (combine (- (factor x t)) s (factor x s) t))
+                                    (those <)))
+                             (those >))))))))
+```
+
+The last nine lines are Fourier's method, and the rest is adding up. Let us ask it about the four lines of the table,
+then about a loop that goes one too far (known: 0 ≤ i and i ≤ n, needed: i < n), and about the middle of a binary
+search (known: lo < hi, and q is at most half of hi − lo; needed: lo + q < hi):
+
+```scheme
+(impossible? '((0 (i . 1)) (-1 (n . 1) (i . -1)) (0 (m . 1) (n . -1)) (0 (i . 1) (m . -1))))
+(impossible? '((0 (i . 1)) (0 (n . 1) (i . -1)) (0 (i . 1) (n . -1))))
+(impossible? '((-1 (hi . 1) (lo . -1)) (0 (hi . 1) (lo . -1) (q . -2)) (0 (lo . 1) (q . 1) (hi . -1))))
+```
+```text
+#t
+#f
+#t
+```
+
+### Whole numbers
+
+One thing is missing. Can 2x be 1?
+
+```scheme
+(impossible? '((-1 (x . 2)) (1 (x . -2))))
+```
+```text
+#f
+```
+
+The program sees nothing wrong with it, because it does not know that `x` has to be whole. The cure is simple. In 2x −
+1 ≥ 0 all factors can be divided by 2, and what is left is x − 1/2 ≥ 0. A whole number that is at least 1/2 is at
+least 1. So divide, and round the constant *down*: x − 1 ≥ 0. The other line gives −x ≥ 0, and now they contradict
+each other. The real checker does this with every line that it makes.
+
+There are still questions about whole numbers for which the method finds no contradiction although there is one. It
+helps to choose the unknowns in the right order. If an unknown stands everywhere with a factor, like `x` in 2x, then
+with it goes the knowledge that it is whole, so the library lets it go last. (William Pugh found this in 1991, for a
+program that he called the *Omega test*.) What is left is rare in programs, and the mistake is in the harmless
+direction: the checker says that it cannot see it.
+
+### Whom do we have to trust?
+
+The version in the library is longer than the one above. It chooses the unknown that makes the least work, throws away
+lines that say nothing, and gives up when there are too many. Any of this could have a mistake, and a mistake here
+would make the checker accept what is wrong.
+
+So it is not believed. When `solve` says "impossible", it has to say why: which lines are to be added, and how often.
+This is a list, and anybody can follow it with a few additions. The library does so each time:
+
+```scheme facts.scm
+        (let ((answer (solve sums)))
+          (if (and (eq? (car answer) 'no) (not (absurd? (conclusion (cdr answer) sums))))
+              (error "the arithmetic gave a wrong proof" answer))
+          ...
+          answer))))
+```
+
+`conclusion` knows five steps, and takes some twenty lines. A line is one of the given ones, or some were added, or
+one was divided and rounded. (The other two steps come in a moment.) This is the pattern of [chapter 8](#8-loops) once
+more: **finding may be hard and clever, as long as checking is easy**.
+
+The other answer is useful too. When the lines can all be true, one can go back the way one came and choose a number
+for each unknown between its bounds. That is where "it is not so if (= i 3)" in the messages comes from.
+
+### Products
+
+All this is about sums. What is `(* w y)` for the checker? One more unknown, with a name of its own. It could be
+anything, whatever `w` and `y` are. But two things can be said about it, and they are enough for a good many programs:
+
+- If two things are at least 0, then their product is, too. So **the product of two facts is a fact.**
+- A number times itself is never negative.
+
+Here is a program that needs it. A table with `w` columns and `h` rows is kept in one vector, row by row. The element
+in column `x` and row `y` is at `w y + x`:
+
+```scheme
+(typed
+  (: at (All (A) (-> (cells : (Vectorof A)) (w : Natural)
+                     (h : Natural where (= (vector-length cells) (* w h)))
+                     (x : Natural where (< x w)) (y : Natural where (< y h))
+                     A)))
+  (define (at cells w h x y) (vector-ref cells (+ (* w y) x)))
+  (at (vector 'a 'b 'c 'd 'e 'f) 3 2 1 1))
+(typed
+  (: at2 (All (A) (-> (cells : (Vectorof A)) (w : Natural)
+                      (h : Natural where (= (vector-length cells) (* w h)))
+                      (x : Natural where (< x w)) (y : Natural where (< y h))
+                      A)))
+  (define (at2 cells w h x y) (vector-ref cells (+ (* w x) y))))
+```
+```text
+e
+at2: in (vector-ref cells (+ (* w x) y))
+   I cannot see that (< (+ y (* w x)) (vector-length cells))
+   it is not so if (= y 0) and (= w 2) and (= x 1) and (= (vector-length cells) 2)
+```
+
+Why is w y + x less than w h? Two of the facts are w ≥ 0 and h − y − 1 ≥ 0. Their product is w h − w y − w ≥ 0. In
+words: if there is one more row, then there is room for `w` more elements. The rest is adding up.
+
+The second program has mixed up rows and columns. The example that the checker gives is a table with one row and two
+elements. Somebody asks for the element in column 1, and the program looks for it at place 2, behind the end.
+
+Which facts should be multiplied? The library first tries without. If it finds no contradiction, it looks for the
+products that occur, takes for each of them all facts about the one factor and all facts about the other, multiplies
+them, and tries again.
+
+### Where it ends
+
+This cannot go on until everything is covered. In 1929 Mojżesz Presburger showed that a machine can decide every
+statement about whole numbers that uses only addition and comparison. Take multiplication of two unknowns as well, and
+it is over: in 1970 Yuri Matiyasevich completed the proof that no program can decide whether an equation with
+unknowns, sums and products has a solution in whole numbers.
+
+So somewhere this checker stops as well. It multiplies what is there, and has no ideas of its own. That a² + b² is
+never less than 2ab can be seen from (a − b)² ≥ 0, but then somebody has to think of a − b. And some truths about
+whole numbers are not about more or less at all: of two neighbours one is always even. [Chapter
+15](#15-a-proof-where-the-machine-gives-up) says where help comes from.
+
+Some other checkers do their own sums too. Xi and Pfenning used this very method, with the same rounding, and Typed
+Racket has a small solver of its own. Most hand such questions to a large program, usually
+[Z3](https://github.com/Z3Prover/z3), that also knows about bits, arrays and much else. That is stronger. But it
+cannot be part of a library for Scheme, and its answers are harder to check.
+
+**Try it.**
+
+1. Do it by hand: known are 0 ≤ i, i < n and n ≤ 10. Is i < 10?
+2. `impossible?` multiplies when it combines two lines. By what, and why may it, although multiplying an inequality by
+   a negative number turns it round?
+3. Write `(rounded s)`: it divides the factors of a line by their greatest common divisor and rounds the constant
+   down. Where must `impossible?` use it, so that it answers `#t` for 2x = 1? And where else, so that it also sees
+   that x = 2y and x = 2z + 1 cannot both be true?
+4. If the table is kept column by column, where is the element in column `x` and row `y`? Write the program. Which two
+   facts does the checker multiply now?
+5. Ten lines bound an unknown from below, and ten from above. How many lines are there without it? And after two more
+   steps, if each time half of the lines bound the next unknown from below and half from above? This is why the real
+   one has a limit.
+
+## 11. What stays true in every round
+
+Binary search is ten lines long, and most people get it wrong the first time. Even the one in Java's library had a
+mistake [for nine
+years](https://research.google/blog/extra-extra-read-all-about-it-nearly-all-binary-searches-and-mergesorts-are-broken/):
+`lo + hi` could become larger than the largest `int`. (In Patina there is no largest integer, so that cannot happen
+here. The standard of Scheme recommends this and does not demand it. A checker for Java would have to count as Java
+does.) Here it is. The type of the result says what a caller needs: if there is an answer, it is a good index.
+
+```scheme
+(watch-loops! #t)
+(typed
+  (define-type (Below (n : Integer)) (i : Integer where (<= 0 i) (< i n)))
+  (: search (-> (v : (Vectorof Integer)) Integer (U (Below (vector-length v)) #f)))
+  (define (search v x)
+    (let loop ((lo 0) (hi (vector-length v)))
+      (if (>= lo hi)
+          #f
+          (let* ((mid (quotient (+ lo hi) 2)) (y (vector-ref v mid)))
+            (cond ((= x y) mid)
+                  ((< x y) (loop lo mid))
+                  (else (loop (+ mid 1) hi)))))))
+  (list (search (vector 1 3 5 7) 5) (search (vector 1 3 5 7) 4)))
+(watch-loops! #f)
+```
+```text
+round 1: lo is Natural; hi is Natural; (= hi (vector-length v)); (<= lo 0)
+round 2: lo is Natural; hi is Natural; (<= hi (vector-length v)); (<= lo hi)
+(2 #f)
+```
+
+`(vector-ref v mid)` needs `mid` to be below the length of `v`. Nothing in the text says so. To see it, one has to
+know what is true at the beginning of *every* round, and the line for round 2 has it:
+
+> 0 ≤ lo ≤ hi ≤ (vector-length v)
+
+With this and the test `lo < hi`, the middle is at least `lo` and less than `hi`, so it is a good index. And if it was
+true before a round, it is true before the next, whichever way the search goes on.
+
+Such a statement is called a **loop invariant**, and it is the most useful idea in the whole art of being sure about
+programs. A loop does different things in each round, and there are too many rounds to think about each. So think
+about what is the same in all of them. Robert Floyd and Tony Hoare made this into a method in the late sixties. People
+who write loops well do it without words, and when a loop is wrong it is nearly always because the invariant does not
+hold at the edges:
+
+```scheme
+(typed
+  (: search2 (-> (Vectorof Integer) Integer (U Natural #f)))
+  (define (search2 v x)
+    (let loop ((lo 0) (hi (vector-length v)))
+      (if (> lo hi)
+          #f
+          (let* ((mid (quotient (+ lo hi) 2)) (y (vector-ref v mid)))
+            (cond ((= x y) mid)
+                  ((< x y) (loop lo mid))
+                  (else (loop (+ mid 1) hi))))))))
+(typed
+  (: sum-by-pairs (-> (Vectorof Real) Real))
+  (define (sum-by-pairs v)
+    (let loop ((i 0) (sum 0))
+      (if (< i (vector-length v))
+          (loop (+ i 2) (+ sum (vector-ref v i) (vector-ref v (+ i 1))))
+          sum))))
+```
+```text
+search2: in (vector-ref v mid)
+   I cannot see that (< mid (vector-length v))
+   it is not so if (= mid 0) and (= (vector-length v) 0)
+sum-by-pairs: in (vector-ref v (+ i 1))
+   I cannot see that (< (+ i 1) (vector-length v))
+   it is not so if (= i 0) and (= (vector-length v) 1)
+```
+
+One `=` is missing in the first, and the example says for which vector it matters: the empty one. (It is not the only
+one. `lo = hi` can also happen at the right end.) The second is fine for vectors of even length, and the smallest odd
+one is the example.
+
+### When the checker does not see it
+
+The checker guesses an invariant as chapter 8 described: from a list of simple statements it crosses out what is not
+true. Sometimes the right one is not on the list. Here two vectors, each in order, become one:
+
+```scheme
+(typed
+  (: merge (-> (a : (Vectorof Real)) (b : (Vectorof Real))
+               (r : (Vectorof Real) where (= (vector-length r) (+ (vector-length a) (vector-length b))))))
+  (define (merge a b)
+    (let ((r (make-vector (+ (vector-length a) (vector-length b)) 0)))
+      (: r (Vectorof Real))
+      (let loop ((i 0) (j 0) (k 0))
+        (cond ((= k (vector-length r)) r)
+              ((or (= j (vector-length b))
+                   (and (< i (vector-length a)) (< (vector-ref a i) (vector-ref b j))))
+               (vector-set! r k (vector-ref a i))
+               (loop (+ i 1) j (+ k 1)))
+              (else
+               (vector-set! r k (vector-ref b j))
+               (loop i (+ j 1) (+ k 1))))))))
+```
+```text
+merge: in (vector-ref a i)
+   I cannot see that (< i (vector-length a))
+   it is not so if (= i 1) and (= (vector-length a) 1)
+```
+
+Is `(vector-ref a i)` right? If `b` is used up and there is still room in `r`, then something must be left of `a`.
+That is true, because `k` counts all elements that were taken, from `a` and from `b`: `k` is always `i + j`. This is
+what the author of the loop had in mind, and the checker does not see it, since it does not try statements about three
+variables. So say it:
+
+```scheme
+(typed
+  (: merge (-> (a : (Vectorof Real)) (b : (Vectorof Real))
+               (r : (Vectorof Real) where (= (vector-length r) (+ (vector-length a) (vector-length b))))))
+  (define (merge a b)
+    (let ((r (make-vector (+ (vector-length a) (vector-length b)) 0)))
+      (: r (Vectorof Real))
+      (let loop ((i 0) (j 0) (k 0))
+        (: k (k : Integer where (= k (+ i j))))
+        (cond ((= k (vector-length r)) r)
+              ((or (= j (vector-length b))
+                   (and (< i (vector-length a)) (< (vector-ref a i) (vector-ref b j))))
+               (vector-set! r k (vector-ref a i))
+               (loop (+ i 1) j (+ k 1)))
+              (else
+               (vector-set! r k (vector-ref b j))
+               (loop i (+ j 1) (+ k 1)))))))
+  (vector->list (merge (vector 1 4 6) (vector 2 3))))
+```
+```text
+(1 2 3 4 6)
+```
+
+**The type line of a loop variable is the invariant.** It is not believed, it is checked: before the first round 0 is
+0 + 0, and at each call of `loop` the third argument is the sum of the first two again. If a call does not keep it,
+the complaint is about that call. The rest the checker does alone. It adds up five or six facts, and none of them
+would be hard for you. But you would have to do it each time that you change the loop.
+
+### A type line that says everything about the result
+
+In binary search the type of the result left something out. (Is `x` really at that index? The type does not say.) Here
+is a procedure whose type line leaves nothing out of what the result is. It computes the whole part of a square root:
+
+```scheme
+(typed
+  (: root (-> (n : Natural) (r : Natural where (<= (* r r) n) (< n (* (+ r 1) (+ r 1))))))
+  (define (root n)
+    (let loop ((r 0))
+      (: r (r : Natural where (<= (* r r) n)))
+      (if (< n (* (+ r 1) (+ r 1)))
+          r
+          (loop (+ r 1)))))
+  (root 2026))
+```
+```text
+45
+```
+
+The square of `r` is not more than `n`, and the square of the next number is. For each `n` there is only one such `r`.
+So whoever has read the type line knows what `root` gives, if it gives something, and need not read on.
+
+Now compare the promise with the text. The promise has two halves. The first, *r is not too large*, is the invariant.
+The second, *the next one would be*, is the test that ends the loop. That is no accident, it is a method: **cut the
+promise in two, keep one half true in every round, and go on until the other half is true.** It is one of several ways
+that lead from what a loop is for to its invariant. A textbook of 1981, by David Gries, has [a chapter about
+them](https://link.springer.com/chapter/10.1007/978-1-4612-5983-1_17).
+
+This loop takes as many rounds as `r` is large. There is a way that needs only a few steps, and it is the fourth
+exercise. Its type line is the same. So one can be put in the place of the other, and no caller has to think about it.
+
+### A program from 1998
+
+Olin Shivers wrote a library of sorting procedures that many Scheme systems use, Patina among them. In its heap sort
+the indices of the two children are computed from that of their parent. They are `(+ 1 k*2-start)` and
+`(+ 2 k*2-start)`, where `k*2-start` is `(+ k (- k start))`, and the vector is read there. The procedures inside do
+not look whether the index is good. A comment says that one may even switch off the look that `vector-ref` itself
+takes, because the checks in the exported procedures "guarantee that there will be no type errors or array-indexing
+errors".
+
+Is it true? The library is as it was. The type lines are in a file of their own, one for each of four procedures. It
+has the name of the library's file and ends with `.types`, and `check-file` looks for it:
+
+```scheme sorts.types
+(: really-vector-heap-sort!
+   (All (A) (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length v)))
+                Void)))
+```
+```scheme
+(check-file "tests/files/sorts.sld")
+```
+```text
+tests/files/sorts.sld (sorts): accepted; 4 procedures with type lines; 9 not read
+  not read, because nothing here calls it and it has no type line: vector-copy has-element list-ref-or-default vector-start+end vectors-start+end-2 vector-insert-sort vector-insert-sort! vector-heap-sort! vector-heap-sort
+```
+
+Half of it is true. If `start` and `end` are good, the procedures inside stay within the vector. Nothing had to be
+changed or added for that: the five loops of the heap sort and the insertion sort have been given their invariants by
+the list of simple statements.
+
+The other half is about the exported procedures, and the output says that nobody has looked at them. So give one of
+them a type line too. `vector-heap-sort!` takes the two indices as arguments that one can leave out:
+
+```scheme sorts-outside.types
+(: vector-heap-sort! (All (A) (-> (-> A A Any) (Vectorof A) Natural * Void)))
+```
+```scheme
+(check-file "tests/files/sorts.sld" "tests/files/sorts-outside.types")
+```
+```text
+tests/files/../../../../../lib/srfi/132/vhsort.scm:71:45: vector-heap-sort!: in (really-vector-heap-sort! elt< v start end)
+   I cannot see that (<= start end)
+   it is not so if (= start 1) and (= end 0)
+tests/files/sorts.sld (sorts): refused, 1 complaint; 5 procedures with type lines; 3 read where they are called; 5 not read
+  not read, because nothing here calls it and it has no type line: vector-copy vectors-start+end-2 vector-insert-sort vector-insert-sort! vector-heap-sort
+```
+
+This is where `vector-heap-sort!` hands the two indices on. The comment says that it looks at them before, and in the
+version that Patina has it does not: `(vector-heap-sort! < (vector 3 1 2) 0 10)` fails inside. That is an error and
+nothing worse, because `vector-ref` looks. Whoever had believed the comment and switched that off would now read what
+stands behind the vector.
+
+**Try it.**
+
+1. In `search`, replace `(loop (+ mid 1) hi)` by `(loop mid hi)`. The checker does not complain, and it is right not
+   to. What goes wrong? Which promise would you need that this checker does not give?
+2. In `merge`, change the type line of `k` into `(k : Integer where (<= k (+ i j)))`. Is it still an invariant? Is it
+   still enough to know that `i` is a good index? The checker accepts the program. Watch the loop to see why.
+3. Write a procedure that reverses a vector in place, with one variable that goes up and one that goes down. Does it
+   need help?
+4. If you know the root of a quarter of `n`, then the root of `n` is twice that number, or one more. Write `root` in
+   this way, as a procedure that calls itself. What do you need `(* r r)` for?
+
+## 12. Your own tests in types
+
+Sizes are not the only thing that one wants to say. Here is a test that any program could contain, and a procedure
+that needs a list for which it says yes:
+
+```scheme
+(typed
+  (: sorted? (-> (Listof Integer) Boolean))
+  (define (sorted? l)
+    (or (null? l) (null? (cdr l))
+        (and (<= (car l) (cadr l)) (sorted? (cdr l)))))
+  (: least (-> (l : (Listof Integer) where (sorted? l) (pair? l)) Integer))
+  (define (least l) (car l))
+  (least '(1 2 3)))
+(typed (use least) (least '(3 1 2)))
+(typed (use least sorted?)
+  (: least-of (-> (Listof Integer) (U Integer #f)))
+  (define (least-of l) (if (and (pair? l) (sorted? l)) (least l) #f)))
+```
+```text
+1
+in (least '(3 1 2))
+   I cannot see that (sorted? '(3 1 2))
+```
+
+The checker knows nothing about order. `sorted?` is a procedure like any other, and its answer is a fact like any
+other: in `least-of` a test has said yes, so it may be used. One can go a long way with this alone. Let some procedure
+be the only one that makes a kind of value and tests it, and let all others ask for it in their types. Then it is
+clear at every place of the program whether the test has been made, and it is made once.
+
+### What a yes means
+
+But the checker can also read. For `(least '(1 2 3))` it had to find out whether `(sorted? '(1 2 3))` is true. It
+looked at the text of `sorted?`, and followed it to the end of the list. For that a test needs a type line, as here.
+Without one it is only a name with an answer.
+
+A constant has an end. For a list that the checker does not know, one look at the text has to do. It says what a yes
+means for `l`, and what it means for `(cdr l)` is another fact with the name `sorted?`:
+
+```scheme
+(typed (use sorted?)
+  (: insert (-> (x : Integer) (l : (Listof Integer) where (sorted? l))
+                (r : (Listof Integer) where (sorted? r))))
+  (define (insert x l)
+    (cond ((null? l) (list x))
+          ((<= x (car l)) (cons x l))
+          (else (cons (car l) (insert x (cdr l)))))))
+```
+```text
+insert: in (cons (car l) (insert x (cdr l)))
+   I cannot see that (sorted? (cons (car l) (insert x (cdr l))))
+```
+
+The first two cases are settled. `(cons x l)` is sorted if `x` is at most the car of `l` and `l` is sorted, says the
+text, and both are known. In the last case the checker is stuck, and for a good reason. The result is sorted if
+`(car l)` is at most the first element of `(insert x (cdr l))`. What do we know of that? Only what the type line says:
+it is a sorted list. Its first element could be anything.
+
+You know that it is `x` or an element of `l`. So the type has said too little:
+
+```scheme
+(typed (use sorted?)
+  (: insert (-> (x : Integer) (l : (Listof Integer) where (sorted? l))
+                (r : (Pairof Integer (Listof Integer))
+                   where (sorted? r)
+                         (or (= (car r) x) (and (pair? l) (= (car r) (car l)))))))
+  (define (insert x l)
+    (cond ((null? l) (list x))
+          ((<= x (car l)) (cons x l))
+          (else (cons (car l) (insert x (cdr l))))))
+  (: sort (-> (Listof Integer) (r : (Listof Integer) where (sorted? r))))
+  (define (sort l)
+    (if (null? l) '() (insert (car l) (sort (cdr l)))))
+  (sort '(3 1 2)))
+```
+```text
+(1 2 3)
+```
+
+This happens all the time when one proves something about a program, and it is the same as with loops. The statement
+has to be strong enough to be used one step further down. **To show something about each step, one often has to
+promise more than one wants to know in the end.** Mathematicians call it strengthening the induction hypothesis.
+
+So `sort` gives a sorted list, whatever its argument. This was not tested, it was shown. It does not matter how `sort`
+goes through the list. With a loop that has a variable `(out '())` and goes on with
+`(loop (cdr l) (insert (car l) out))` it is accepted too. And who needs such a type often gives it a name:
+`(define-type Sorted (l : (Listof Integer) where (sorted? l)))`.
+
+### It has the type, and it is wrong
+
+```scheme
+(typed (use sorted?)
+  (: sort2 (-> (Listof Integer) (r : (Listof Integer) where (sorted? r))))
+  (define (sort2 l) '())
+  (: sort3 (-> (l : (Listof Integer))
+               (r : (Listof Integer) where (sorted? r) (= (length r) (length l)))))
+  (define (sort3 l)
+    (if (null? l) '() (let ((r (sort3 (cdr l)))) (if (null? r) '(0) (cons (car r) r)))))
+  (list (sort2 '(3 1 2)) (sort3 '(3 1 2))))
+```
+```text
+(() (0 0 0))
+```
+
+Both are accepted, and rightly: the lists are sorted, and the second one even has the right length. They are not what
+anybody means by sorting. A checker compares two things that you have written, the program and the type. If both are
+wrong in the same way, or if the type leaves something out, it cannot know. What is missing here is that the result
+has the same elements as the argument. You can say it, with a test of your own that counts, `(same-elements? l r)`,
+and then both are refused. But the right `sort` is refused as well. To see that inserting keeps the elements, one has
+to think about every number *x* and how often it occurs, and this checker does not find such a proof. An `assert` can
+test it for each result. And in `(patina proof)` one can prove it: [chapter
+14](../../docs/PROOF_LIBRARY.md#14-a-program-that-is-proved-right) of that course has a sort with both theorems.
+
+### Which tests may stand in a type?
+
+A test means the same in a type as in a program. So there is nothing new to learn for them. One can write
+`where (positive? n)`, `where (memq side '(left right))` and, for something that can be `#f`, just `where x`. `and`,
+`or`, `not` and `if` can stand there too. A program that has made the same test, with `if` or with `assert`, has
+settled the condition. And the conditions of a type are read from left to right, like the parts of an `and`.
+`(x : Any where (real? x) (< x 5))` is all right. Without `(real? x)` it is refused, because `<` cannot be asked about
+everything.
+
+```scheme
+(typed
+  (: turn (-> (side : Symbol where (memq side '(left right))) Symbol))
+  (define (turn side) (if (eq? side 'left) 'right 'left))
+  (: turn-if-possible (-> Symbol Symbol))
+  (define (turn-if-possible s) (if (memq s '(left right)) (turn s) s))
+  (list (turn 'left) (turn-if-possible 'up)))
+```
+```text
+(right up)
+```
+
+But two things can go wrong. The first is a test that does not always give the same answer:
+
+```scheme
+(typed
+  (: full? (-> (Vectorof Boolean) Boolean))
+  (define (full? v) (and (< 0 (vector-length v)) (vector-ref v 0)))
+  (: start (-> (v : (Vectorof Boolean) where (full? v)) Integer))
+  (define (start v) 1))
+```
+```text
+in (full? v)
+   I do not see that full? always gives the same answer for the same arguments, so a type cannot speak of it
+```
+
+Somebody can write into `v` after the test. So a test in a type has to be *steady*: it only looks at what never
+changes, and it calls only procedures that are steady too. The checker finds this out by reading.
+
+The second is stranger. Here is a test that is steady, since it looks at nothing at all:
+
+```scheme
+(typed
+  (: liar? (-> Integer Boolean))
+  (define (liar? n) (not (liar? n)))
+  (: nonsense (-> (n : Integer where (liar? n)) Integer))
+  (define (nonsense n) (car '())))
+```
+```text
+nonsense: in (car '())
+   '() has to be (Pairof Any Any)
+```
+
+Suppose the checker had read the text of `liar?` and believed it. Then `(liar? n)` is true exactly if it is false.
+This cannot be, so `nonsense` would never be called, and what stands in it would not matter. `(car '())` would be
+fine. *From one contradiction everything follows*, and with it a checker accepts every program. (With a plain
+contradiction, such as `where (< 5 n) (< n 3)`, the checker says that nothing fits the type line. But it cannot find
+every one.)
+
+Is the text of `liar?` wrong? No. It calls itself for ever, so `(liar? n)` is neither true nor false. It just never
+comes to an answer, and the mistake would be to speak about its answer as if there were one. That is why the library
+reads the text of a test only if it can see that the test always ends. There has to be one argument that is, at every
+call to itself, a part of what it was, or a smaller natural number. It must be the same one at all the calls.
+`sorted?` is called with `(cdr l)`, and lists do not go on for ever. For the same reason Lean lets types and proofs
+look into a definition only if it has seen that it ends. There a program that never ends would be a proof of
+everything. (One may write `partial` in front. Then the program runs, and for proofs it is a closed box.)
+
+The idea is old. The prover of Robert Boyer and J Moore, for a kind of Lisp, has used the definitions of programs like
+this since the 1970s, and asks of each that it ends. For types with conditions it is quite young. Niki Vazou and
+Ranjit Jhala described it for Haskell [in 2016](https://arxiv.org/abs/1610.04641), and called it *refinement
+reflection*.
+
+**Try it.**
+
+1. Give `least` a wrong text, `(define (least l) (apply max l))`. What is missing in its type line?
+2. Write `(: member? ...)`, a test whether a number is in a list. Then give `insert` a type line that says that `x` is
+   in the result. Do you need to promise more?
+3. A binary search needs a sorted *vector*. Why can no type here say that? What would have to be different?
+
+## 13. Types that are computed
+
+What is the type of a procedure like this one? It fills a text: `~a` stands for anything, and `~d` for a whole number.
+
+```scheme
+(define (format text . arguments)
+  (define out (open-output-string))
+  (let next ((cs (string->list text)) (as arguments))
+    (cond ((null? cs) (get-output-string out))
+          ((and (char=? (car cs) #\~) (pair? (cdr cs)))
+           (display (car as) out)
+           (next (cddr cs) (cdr as)))
+          (else (write-char (car cs) out) (next (cdr cs) as)))))
+(format "~a is ~d years old" "Tom" 9)
+```
+```text
+"Tom is 9 years old"
+```
+
+`(-> String Any * String)` promises too much: `(format "~a")` fits it, and fails. And it says nothing about what is
+needed. How many arguments, and of which kind, is in the text. After `"~a is ~d years old"` two are needed, and the
+second must be an integer. So the type of the other arguments depends on the *value* of the first, and no sum or
+comparison expresses how. One has to go through the text and look.
+
+But that is what programs are for. Here is one that reads a text and gives the types:
+
+```scheme
+(define (types-in cs)
+  (cond ((or (null? cs) (null? (cdr cs))) '())
+        ((not (char=? (car cs) #\~)) (types-in (cdr cs)))
+        (else (cons (if (char=? (cadr cs) #\d) 'Integer 'Any)
+                    (types-in (cddr cs))))))
+(types-in (string->list "~a is ~d years old"))
+```
+```text
+(Any Integer)
+```
+
+`type-rule!` gives such a program to the checker, under a name. The line `(believe format … by format-type)` says that
+it knows the type of `format`. At each call of `format` the checker calls it with the types of the arguments, and it
+answers with the type that `format` has *for this call*:
+
+```scheme
+(type-rule! 'format-type
+  (lambda (arguments)
+    (if (and (pair? arguments) (string? (car arguments)))
+        `(-> String ,@(types-in (string->list (car arguments))) String)
+        '(-> Nothing Any * String))))
+(typed
+  (believe format (-> Nothing Any * String) by format-type)
+  (format "~a is ~d years old" "Tom" 9))
+(typed (use format) (format "~a is ~d years old" "Tom" "nine"))
+(typed (use format) (format "~a is ~d years old" "Tom"))
+(typed (use format)
+  (: line (-> String Integer String))
+  (define (line text n) (format text n)))
+```
+```text
+"Tom is 9 years old"
+in (format "~a is ~d years old" "Tom" "nine")
+   "nine" has to be Integer
+in (format "~a is ~d years old" "Tom")
+   this takes 3 arguments and gets 2
+line: in (format text n)
+   text is String and has to be Nothing
+```
+
+In Scheme this is little work, because types are lists and symbols, like everything else. The rule can read
+`"~a is ~d years old"` because it gets a constant string, or a constant number, as it is and not as `String` or
+`Integer`. What a rule answers is read at the place where `believe` stands, so `Integer` in it means what it means
+there.
+
+In the last program the text is not known. The rule gets `String`, and there is nothing to read in that. What should
+it answer? Each type that allows the call would be a guess, since the text could contain anything. So it gives a type
+that allows no call, because there is no value of type `Nothing`. The type in the line with `believe` is the same, for
+the same reason. It counts where nobody asks the rule, as in `(map format l)`. **What one cannot read, one must not
+accept.**
+
+(`believe` gives the type of something that is defined elsewhere, and nobody checks it. The rule is believed as well:
+if it says something wrong about `format`, the checker is wrong.)
+
+How is this elsewhere? A C compiler knows `printf`, and warns when the arguments do not fit. That knowledge is built
+in. One can tell the compiler that a function of one's own takes the same kind of text, but one cannot teach it a new
+kind. In Zig such a check is an ordinary part of the library, because functions can be run by the compiler. TypeScript
+has a small language of its own for computing with types, and people have written an interpreter for a programming
+language in it. And in 1998 Lennart Augustsson used exactly this example, `printf`, to show what one can do in a
+language where types and programs are [the same thing](https://dl.acm.org/doi/10.1145/289423.289451). That is the next
+chapter.
+
+**Try it.**
+
+1. Give `format` a third letter: `~s` for a symbol. What has to be changed, and where would you notice if you forgot
+   one of the places?
+2. `(pick n x ...)` gives the argument number `n`, counted from 0, of those that come after `n`. Write a rule for it.
+   The rule gets a constant `n` as a number. What does it say if `n` is not a constant? And what has to stand in the
+   line with `believe`?
+3. Put the definition of `format` into a `typed` form, with the type line `(: format (-> String Any * String))`. Does
+   the checker see that this promises too much?
+
+## 14. When types are programs
+
+In the last chapter a program computed a type, and the checker believed it. Can one also *check* the procedure against
+such a type, for all arguments at once? Then the checker has to know what the program that computes the type does, for
+a text that nobody knows yet.
+
+There are languages for that. The best known today are Lean, Rocq, Agda and Idris, and `(patina proof)` is a small one
+of the same family, as a library for Scheme. [Its course](../../docs/PROOF_LIBRARY.md) explains it from the beginning.
+This chapter shows only what is different from everything so far, and it is a look over the fence: you can use the
+types of this library without it. Its notation will look familiar:
+
+| `(patina proof)` | Read it as |
+|---|---|
+| `(def (f (n : Nat)) T body)` | `(define (f n) body)` and its type line in one: `f` takes a `Nat` and gives a `T` |
+| `Nat` | the numbers 0, 1, 2 and so on. Each of them is `zero`, or `(succ k)`, which is k + 1 |
+| `(match n (zero a) ((succ k) b))` | `(if (= n 0) a (let ((k (- n 1))) b))` |
+| `(fun (x) e)` | `(lambda (x) e)` |
+| `(forall ((n : Nat)) T)` | `(-> (n : Nat) T)`, where `T` can mention `n` |
+| `(check e)` and `(reduce e)` | show the type of `e`; run `e` and show what comes out |
+| `(example T e)` | look whether `e` has the type `T`. It gets no name |
+| `(theorem (t (n : Nat)) S p)` | like `def`, for a statement `S` and its proof `p` |
+| `(by step ...)` | a value or a proof, given in steps. `(exact e)` says: it is `e` |
+| `Type` | the type of a type |
+
+The last line is the new thing. So far a type was something that one writes behind a colon. Here `Nat` is a value like
+3, one can ask for its type, and a procedure can have it as its result.
+
+The first example is a relative of `format`, with a number in the place of the text:
+
+```scheme
+(import (patina proof))
+(def (Args (n : Nat)) Type
+  (match n
+    (zero Nat)
+    ((succ k) (-> Nat (Args k)))))
+(def (add-up (n : Nat)) (-> Nat (Args n))
+  (match n
+    (zero (fun (sum) sum))
+    ((succ k) (fun (sum x) (add-up k (+ sum x))))))
+(check (add-up 3))
+(reduce (add-up 3 0 10 20 12))
+```
+```text
+(add-up 3) : (-> Nat (Args 3))
+42
+```
+
+`Args` is an ordinary recursive definition, and what it gives are types: `(Args 0)` is `Nat`, `(Args 1)` is
+`(-> Nat Nat)`, `(Args 2)` is `(-> Nat (-> Nat Nat))`. `add-up` takes a number `n`, then something to start from, and
+then `n` more numbers. Its type line says so *for every n*, and `add-up` was checked once. (Procedures take their
+arguments one by one here, so `(add-up 3 0 10 20 12)` is short for five calls. If you ask for `(reduce (Args 2))`, the
+answer has a `Nat.rec` in it. It is what the library makes of a definition that calls itself: *go down from this
+number*.) If one of the cases is wrong, this is seen before `add-up` is ever used:
+
+```scheme
+(def (add-up2 (n : Nat)) (-> Nat (Args n))
+  (match n
+    (zero (fun (sum) sum))
+    ((succ k) (fun (sum) sum))))
+```
+```text Patina
+error: def add-up2 is refused
+  type mismatch sum has type Nat but is expected to have type (Args (Nat.succ k))
+```
+
+**Here a type may contain any program, and the checker runs it.** In the case of `succ k`, the type that is wanted is
+`(Args (Nat.succ k))`. The checker computes one step, finds `(-> Nat (Args k))`, and sees that a number is no
+procedure.
+
+### Equal by computing
+
+Here are lists again that know their length. In [chapter 9](#a-matrix-that-knows-its-size) `(Vec A n)` was a name for
+ordinary lists that fulfil a condition. This time it is a kind of list of its own, and the length is a part of the
+type: `(Vec Nat 0)`, `(Vec Nat 1)` and `(Vec Nat 2)` are three different types. `inductive` says which ways there are
+to make a value. `Vec.nil` is a `(Vec A 0)`. And if you have a number `n`, an element and a `(Vec A n)`, then
+`Vec.cons` makes a `(Vec A (+ n 1))` of them. (The machine finds out by itself what `A` is.)
+
+```scheme
+(inductive (Vec (A : Type)) (-> Nat Type)
+  (Vec.nil (Vec A 0))
+  (Vec.cons (forall ((n : Nat)) (-> A (Vec A n) (Vec A (+ n 1))))))
+(check (Vec.cons 0 7 Vec.nil))
+(example (Vec Nat 1) (Vec.cons 0 7 Vec.nil))
+(example (Vec Nat 2) (Vec.cons 0 7 Vec.nil))
+```
+```text Patina
+(Vec.cons 0 7 Vec.nil) : (Vec Nat (+ 0 1))
+error: example is refused
+  argument mismatch 0 expected 1
+```
+
+The checker says that the list with the 7 in it has the type `(Vec Nat (+ 0 1))`. We say that it has the type
+`(Vec Nat 1)`, and it agrees. Nobody has added up inequalities: `(+ 0 1)` is a program, the checker ran it, and it
+gave 1. For `(Vec Nat 2)` the 0 would have to be a 1, says the refusal.
+
+What if there is something unknown in it?
+
+```scheme
+(example (forall ((A : Type) (n : Nat) (v : (Vec A (+ n 0)))) (Vec A n))
+  (fun (A n v) v))
+(example (forall ((A : Type) (n : Nat) (v : (Vec A (+ 0 n)))) (Vec A n))
+  (fun (A n v) v))
+```
+```text Patina
+error: example is refused
+  type mismatch v has type (Vec A (+ 0 n)) but is expected to have type (Vec A n)
+```
+
+The first is accepted, and the second is not! Addition is defined by going down the second number: *n + 0 is n, and
+n + (k + 1) is (n + k) + 1*. So the machine can compute `(+ n 0)` without knowing `n`. For `(+ 0 n)` it would have to
+know whether `n` is zero. That 0 + n is n for every `n` is true all the same, but it is a theorem, and somebody has to
+prove it. With the proof one can go on. You need not read the proof here. What counts is the first line, which says
+what was proved, and the last one, which uses it to write `(+ 0 n)` for `n`. Then the type is that of `v`:
+
+```scheme
+(theorem (zero_add (n : Nat)) (= (+ 0 n) n)
+  (by (induction n
+        (zero (rfl))
+        ((succ k ih) (exact (congrArg Nat.succ ih))))))
+(example (forall ((A : Type) (n : Nat) (v : (Vec A (+ 0 n)))) (Vec A n))
+  (by (intro A n v) (rw (<- (zero_add n))) (exact v)))
+```
+
+With the `Vec` of chapter 9 there is no such question. To the checker of chapter 10, `(+ n 0)` and `(+ 0 n)` are the
+same sum, and so are `(+ m n)` and `(+ n m)`. That is what one gets for a checker that knows about numbers. What one
+gives up for it is the first example of this chapter: a checker that runs programs, whatever they are about.
+
+### A proof is a program
+
+What was that, a theorem? If types can say anything, one of them can say *if p then q*. In this family of languages it
+is written like the type of a procedure:
+
+```scheme
+(theorem (use-it (p : Prop) (q : Prop)) (-> (-> p q) p q)
+  (fun (f x) (f x)))
+```
+
+`Prop` is the type of statements. Suppose that `f` is a proof of *if p then q*, and `x` is a proof of p. What is a
+proof of q? `(f x)`. So a proof of *if p then q* is a procedure that makes a proof of q out of a proof of p, and to
+use it is to call it. **A statement is a type, and a proof of it is a program of this type.** Who checks types has
+checked proofs.
+
+A statement about *every* number, `(forall ((n : Nat)) ...)`, is the type of a procedure too. A proof of it takes a
+number and gives a proof for this number. Here is the promised answer to *who chooses?* A test is one `n`, chosen by
+you. A theorem has to be ready for whatever `n` somebody else may choose. It may look at `n`: one answer for zero,
+another one for k + 1. But it must have an answer for each, and that is why it says more than any number of tests.
+
+### A condition asks for one more argument
+
+Now the two kinds of dependent types can be put side by side. The first element of a list exists only if the list is
+not empty. In the chapters before, that was a condition, and the checker looked for a reason why it is true. Here the
+procedure takes one more argument. The condition is its type, and the reason is what the caller hands over:
+
+```scheme
+(def (Full (A : Type) (xs : (List A))) Prop
+  (match xs (nil False) ((cons x rest) True)))
+(def (first-of (A : Type) (xs : (List A))) (-> (Full A xs) A)
+  (match xs
+    (nil (fun (reason) (False.elim reason)))
+    ((cons x rest) (fun (reason) x))))
+(reduce (first-of Nat (List.cons 7 List.nil) True.intro))
+(example Nat (first-of Nat List.nil True.intro))
+```
+```text Patina
+7
+error: example is refused
+  type mismatch True.intro has type True but is expected to have type (Full Nat List.nil)
+```
+
+`Full` computes a statement. For the empty list it is `False`, for every other list it is `True`. There is a proof of
+`True`, with the name `True.intro`, and there is none of `False`. So `first-of` takes a list and a proof that the list
+is not empty. For the empty list nobody can have one. That is why the first case need not give an element:
+`False.elim` makes anything at all out of a proof of `False`. When the program is translated into Scheme, the reasons
+are left out. They have done their work.
+
+**A condition asks for one more argument, a reason, and the checker of the chapters before is a machine that finds it
+for you.** You never write it, and you never see it. What the machine cannot find, you can hand over yourself.
+`assert` makes a reason out of a test. The next chapter has two other ways.
+
+### Two ways
+
+| | types with conditions (chapters 9 to 12) | types that are programs |
+|---|---|---|
+| a type can say | what tests, sums and comparisons say | everything that mathematics can say |
+| the reason for a condition | is found, and nobody sees it | is an argument like the others |
+| who shows it | a machine, or it is refused | a machine as far as computing goes, then you, often with programs that search for a proof |
+| what has to be trusted | a list of rules, and some arithmetic | a small kernel, in Lean, Rocq and `(patina proof)` |
+| the data | are those of Scheme: a list with a known length is a list | can be made for the type, as `Vec` here, or be a list together with a proof about it |
+| programs | may run for ever | must end, if a type or a proof looks into them |
+
+(The *kernel* is the small part of such a system that looks at each step of a proof. The rest may have mistakes, since
+what it finds is looked at there.)
+
+The last line is the one that costs most. The checker runs programs in order to compare types. If they need not end,
+it need not end either. And a procedure that calls itself for ever fits every type, so it would be a proof of
+everything, as `liar?` was in chapter 12. One can take that into the bargain: Cayenne, the language of Augustsson,
+did, and its checker gave up after a number of steps. Lean did not. There one can still write a program that may run
+for ever, but no type and no proof can look into it.
+
+### Which of the two for Scheme?
+
+One would like to have the right column, since it can say everything. But look at the line about the data. A program
+in `(patina proof)` is not a Scheme program. It is translated into one after it has been checked, and it can only do
+what its language has: no `set!`, no `call/cc`, no input, no vectors that change. For a type checker that is to be
+used on programs *as they are*, the left column is the only choice. This is why this library is built on it. And where
+the left column ends, one can walk over to the right one, for a single fact, and come back. The next chapter does
+that.
+
+**Try it.**
+
+1. What is the type of `(add-up 2 0)`, and what does this type stand for? Ask with `check`, then give `(add-up 2 0)`
+   two more arguments, one, and three.
+2. Put two such lists together. `Vec.append` takes `A`, `m`, `n`, a `(Vec A m)` with the name `v` and a `(Vec A n)`,
+   and gives a `(Vec A (+ n m))`. Write it with
+   `(by (induction v (nil (exact ...)) ((cons k x rest ih) (exact ...))))`, where `ih` is what comes out for `rest`.
+   (`match` will not do here, since the type changes from case to case.) Why does the result say `(+ n m)`? Try
+   `(+ m n)`. Then do the same with the `Vec` of chapter 9. Which of the two does the checker want there?
+3. Read chapters 1 and 2 of [the other course](../../docs/PROOF_LIBRARY.md). They fit in here.
+
+## 15. A proof where the machine gives up
+
+The young Gauss, so the story goes, was told by his teacher to add up the numbers from 1 to 100. The others in the
+class began to add. He wrote down 5050, because twice the sum of the numbers from 1 to `n` is `n (n + 1)`. Here are
+the two ways as programs. They have the same type line, and it says that the result is right:
+
+```scheme
+(typed
+  (: slow (-> (n : Natural) (r : Natural where (= (* 2 r) (* n (+ n 1))))))
+  (define (slow n)
+    (if (= n 0) 0 (+ n (slow (- n 1)))))
+  (slow 100))
+(typed
+  (: fast (-> (n : Natural) (r : Natural where (= (* 2 r) (* n (+ n 1))))))
+  (define (fast n)
+    (quotient (* n (+ n 1)) 2)))
+```
+```text
+5050
+fast: in (quotient (* n (+ n 1)) 2)
+   I cannot see that (= (+ n (* n n)) (* 2 (quotient (* n (+ n 1)) 2)))
+   I do see that (<= (+ n (* n n)) (+ (* 2 (quotient (* n (+ n 1)) 2)) 1)) and (<= (* 2 (quotient (* n (+ n 1)) 2)) (+ n (* n n))) and (<= 0 n)
+```
+
+The slow one is accepted. The type line says what Gauss found, and nobody told the checker why it is true. For 0 the
+promise is true. For any other `n`, the call `(slow (- n 1))` promises that twice its result is `(n - 1) n`, and if
+`n` is added to that result, twice the sum is `(n - 1) n + 2n`, which is `n (n + 1)`. That is adding up, and the
+checker is good at it.
+
+The fast one is refused, although it is right as well. `quotient` rounds down. If `n (n + 1)` were odd, the result
+would be too small by a half. It is never odd, because of two neighbours one is always even. But this is no question
+of more or less, and the checker does not think of it. (There is no example in the message this time, because the
+checker found no numbers for which the promise is false. Then it says what it knows about the same things: twice the
+quotient is at most `n (n + 1)`, and at most 1 less.)
+
+So what is missing? Only this: *n (n + 1) is never 2 q + 1*. The rest are sums, and the machine can do those. This is
+the first thing to learn about working with such a machine: **cut out the smallest piece that it cannot do, and deal
+with that.**
+
+[Chapter 4](#4-what-a-test-tells) said that there are three ways to settle a need. The checker sees it, or the program
+tests it, or a theorem says it. The checker does not see it here. A test would be
+`(assert (= (* 2 q) (* n (+ n 1))))`, and nothing is wrong with that: it costs very little. But then the question is
+only put off until the program runs. If you want to know the answer *now*, somebody has to give a reason. There are
+two ways to write one down.
+
+### A reason that is a program
+
+```scheme
+(typed
+  (: never-odd (-> (n : Natural) (q : Natural)
+                   (a : Any where (not (= (* n (+ n 1)) (+ (* 2 q) 1))))))
+  (define (never-odd n q)
+    (let ((h (quotient n 2)))
+      (if (= n (* 2 h)) 'n-is-even 'n-is-odd)))
+  (: fast (-> (n : Natural) (r : Natural where (= (* 2 r) (* n (+ n 1))))))
+  (define (fast n)
+    (let ((q (quotient (* n (+ n 1)) 2)))
+      (never-odd n q)
+      q))
+  (fast 100))
+```
+```text
+5050
+```
+
+`never-odd` gives a symbol that nobody looks at. What counts is its type line. The condition there does not speak
+about the result `a`. It speaks about the *arguments*, and it promises something about them, whatever they are.
+
+And why does the checker believe it? It does not, it checks it, as it does with every type line. Wherever a procedure
+returns, the promise has to be true. In the first branch `n` is `2 h`, so `n (n + 1)` is twice some number. In the
+second it is `2 h + 1`, then `n + 1` is twice some number, and so is the product. The test does what somebody does who
+explains it to you: *suppose that n is even … and now suppose that it is odd.*
+
+In `fast` the call `(never-odd n q)` says: *here I use this, for these two numbers.* For that, too, the checker needs
+no new rule. It takes the promise of a procedure as given, as for every other call.
+
+So a program can be a proof, and each part of one has its part in the other:
+
+| In a proof | In a program |
+|---|---|
+| a statement about all `n` and `q` | a type line, with a condition about the arguments |
+| to use it for two certain numbers | a call |
+| *suppose that n is even … and now suppose that it is odd* | `if` |
+| induction: it is true for 0, and it is true for `n` if it is true for `n - 1` | a procedure that calls itself with `(- n 1)` |
+
+For the last line look at `slow` again. It is a proof by induction, and nobody had to say so. You can even use it as
+the reason why `fast` is right. Put `(slow n)` in the place of `(never-odd n q)`, and the checker accepts that as
+well. (It is no good idea. Then `fast` is no longer fast.)
+
+There is a catch, and we have seen it before. This is accepted too:
+
+```scheme
+(typed
+  (: anything (-> (n : Natural) (a : Any where (= 1 2))))
+  (define (anything n) (anything n)))
+```
+
+A procedure that calls itself for ever fits every type, so here is a "proof" of 1 = 2. It does no harm: who calls
+`anything` will never use what it says, since the call does not return. But this holds only because **the proof is
+run**, each time, together with the program. If one wants a proof that costs nothing when the program runs, one has to
+be sure that it would come to an end.
+
+### A reason that is a theorem
+
+The kernel of `(patina proof)` is sure of that. In chapter 14's language the reason looks like this. (The usual laws,
+such as a + b = b + a, come from a file. `sum` is our slow program once more.)
+
+```scheme
+(import (patina proof) (patina typed proof))
+(load "./tests/files/laws.scm")
+(def (sum (n : Nat)) Nat
+  (match n (zero 0) ((succ k) (+ (sum k) (+ k 1)))))
+(theorem (gauss (n : Nat)) (= (* 2 (sum n)) (* n (+ n 1)))
+  (by (induction n
+        (zero (rfl))
+        ((succ k ih) (rw sum mul_add ih (<- add_mul) mul_comm)))))
+(def (Odd (n : Nat)) Prop
+  (match n (zero False) ((succ k) (not (Odd k)))))
+(theorem (twice_is_not_odd (k : Nat)) (not (Odd (* 2 k)))
+  (by (induction k
+        (zero (intro h) (exact h))
+        ((succ k ih) (intro h) (exact (h ih))))))
+(theorem (never_odd_proof (n q : Nat)) (not (= (* n (+ n 1)) (+ (* 2 q) 1)))
+  (by (intro e)
+      (apply (twice_is_not_odd (sum n)))
+      (rw gauss e)
+      (exact (twice_is_not_odd q))))
+```
+
+The *statements* are what you should read here. The proofs are for the machine, and if you want to understand them,
+the other course is the place. The first theorem is what Gauss wrote down. `Odd` is a statement that is computed: 0 is
+not odd, and `k + 1` is odd if `k` is not. The second theorem says that twice a number is never odd. The last one puts
+the two together. `n (n + 1)` is twice a number, so it is not odd, and `2 q + 1` is.
+
+Twice *which* number? Twice `(sum n)`. The slow program is still there. But now it stands only in the proof, and
+nobody runs it.
+
+```scheme
+(typed
+  (define-lemma never-odd
+    (-> (n : Natural) (q : Natural)
+        (p : Void where (not (= (* n (+ n 1)) (+ (* 2 q) 1)))))
+    by never_odd_proof)
+  (: fast (-> (n : Natural) (r : Natural where (= (* 2 r) (* n (+ n 1))))))
+  (define (fast n)
+    (let ((q (quotient (* n (+ n 1)) 2)))
+      (never-odd n q)
+      q))
+  (fast 100))
+```
+```text
+5050
+```
+
+`define-lemma` makes a procedure that does nothing at all. It has a type line like the one before, and in the place of
+its text there is the name of a theorem.
+
+### Who guarantees that the lemma is true?
+
+The promise of the other `never-odd` was checked against its text. A lemma has no text. Instead its type line is
+translated into a statement of `(patina proof)`, and the kernel is asked whether the theorem proves exactly this
+statement. One can look at the translation. (*a < b* becomes "there is a k with a + (k + 1) = b", and `Nat.succ k` is
+k + 1.)
+
+```scheme
+(statement-of '(-> (n : Natural) (q : Natural)
+                   (p : Void where (not (= (* n (+ n 1)) (+ (* 2 q) 1))))))
+(statement-of '(-> (r : Natural) (h : Natural where (< r h)) (p : Void where (<= (+ r 1) h))))
+```
+```text
+(forall ((n : Nat) (q : Nat)) (not (= (* n (+ n 1)) (+ (* 2 q) 1))))
+(forall ((r : Nat) (h : Nat)) (-> (exists ((k : Nat)) (= (+ r (Nat.succ k)) h)) (exists ((k : Nat)) (= (+ (+ r 1) k) h))))
+```
+
+If you promise more than was proved, or something else, the two do not fit together:
+
+```scheme
+(typed
+  (define-lemma never-odd
+    (-> (n : Natural) (q : Natural)
+        (p : Void where (not (= (* n (+ n 2)) (+ (* 2 q) 1)))))
+    by never_odd_proof))
+```
+```text Patina
+in never-odd
+   the theorem never_odd_proof has to prove (forall ((n : Nat) (q : Nat)) (not (= (* n (+ n 2)) (+ (* 2 q) 1))))
+   type mismatch never_odd_proof has type (forall ((n q : Nat)) (not (= (* n (+ n 1)) (+ (* 2 q) 1)))) but is expected to have type (forall ((n q : Nat)) (not (= (* n (+ n 2)) (+ (* 2 q) 1))))
+```
+
+So who believes whom? The checker believes the kernel, and the kernel checks each step of the proof. In between stands
+the translation, about sixty lines, and nobody checks it. It is small because it knows only natural numbers, `+`, `*`
+and comparisons. It refuses everything else, also a lemma that gives a value, and one that uses a name twice. Most of
+its care goes into names. If a program has a constant `limit` and the proof library has another one, a lemma about
+`limit` could be proved for the one and used for the other. So a lemma can only speak of its own arguments. And a
+theorem that rests on `sorry`, which is how one leaves a gap in a proof, or on an axiom of your own, does not count.
+There somebody believes something, and the word for that is `believe`.
+
+### Which of the three?
+
+| | when the program runs | if you are wrong, you hear of it |
+|---|---|---|
+| `assert` | a test, each time | some day, when it happens |
+| a program as a reason | the reason runs as well | now |
+| a theorem | nothing | now |
+
+The first takes a minute to write, the second an hour, and the third perhaps an afternoon. In most programs an
+`assert` in the right place is the right answer. It is good to know that there is more.
+
+### How others do it
+
+Dafny, F* and Liquid Haskell have lemmas of the second kind: procedures that are proved by their own text and are
+called where the solver needs a hint. Their checkers also want to see that a lemma comes to an end, and refuse one
+like `anything`. So it need not be run, and in Dafny and F* it is not. In Lean everything is one language, and the
+machine for sums is a *tactic* called `omega`, a program that searches for a proof, which the kernel then reads. There
+a program can carry its proofs with it: `xs[i]` is accepted if a proof that `i` is in range can be found or is given.
+Here the two halves are separate, and that has a reason. The typed half can deal with Scheme as it is, and the proving
+half has a kernel that is small enough to read.
+
+**Try it.**
+
+1. Compare the theorem `gauss` with the program `slow`. What stands in the place of the type line? What is
+   `(zero (rfl))` in the program, and what is `ih`?
+2. a² + b² is never less than 2ab. Write a program as a reason for it, with an `if` in it. What do you have to ask?
+3. Write a program as a reason why `(* n n)` is never 4q + 2 or 4q + 3. How many cases are there?
+
+## 16. Typed code meets other code
+
+Nobody adds types to a whole program in one day. So there is always a border: on this side code that has been checked,
+on the other side code that nobody has looked at. What happens when a value crosses it?
+
+```scheme
+(typed
+  (: average (-> (l : (Listof Real) where (pair? l)) Real))
+  (define (average l) (/ (apply + l) (length l)))
+  (: label (-> (U 'small 'large) String))
+  (define (label size) (if (eq? size 'small) "S" "L")))
+(average '())
+(label 'medium)
+```
+```text Patina
+error: Division by zero
+"L"
+```
+
+The last two lines stand outside of `(typed ...)`, so nobody checked them. They are calls that the type lines do not
+allow, and they happen all the same: **the types are gone.** They were read by the checker, and what runs is the
+program without them. That is why types cost nothing here when the program runs, and it is also why they protect
+nothing. The first call at least fails, though the message comes from the inside of a procedure that is right. The
+second one does not even fail. It says that medium is large.
+
+### Guards
+
+There is a second form. It names what the outside may use:
+
+```scheme
+(typed (export average label)
+  (: average (-> (l : (Listof Real) where (pair? l)) Real))
+  (define (average l) (/ (apply + l) (length l)))
+  (: label (-> (U 'small 'large) String))
+  (define (label size) (if (eq? size 'small) "S" "L")))
+(average '(1 2 6))
+(average '())
+(average '(1 "2"))
+(label 'medium)
+```
+```text
+3
+error: typed: argument 1 of average has to be (l : (Listof Real) where (pair? l)), and it is ()
+error: typed: argument 1 of average has to be (l : (Listof Real) where (pair? l)), and it is (1 "2")
+error: typed: argument 1 of label has to be (U 'small 'large), and it is medium
+```
+
+Now `average` is known to the outside only in a wrapper, a *guard*, and the guard was made from the type line. It
+looks at the arguments before the procedure sees them. What about the result? Nobody has to look at that: the checker
+has seen already that it is a number. So a guard has work to do in one direction only, and **what it finds is always a
+mistake of the outside.**
+
+A list is easy to look at. A procedure is not. Is `(lambda (n) (/ n 2))` a procedure that gives integers? One cannot
+find that out by looking at it, and one cannot try all numbers. But one can wait:
+
+```scheme
+(typed (export tabulate)
+  (: tabulate (-> (-> Integer Integer) Natural (Listof Integer)))
+  (define (tabulate f n)
+        (if (= n 0) '() (let ((x (f n))) (cons x (tabulate f (- n 1)))))))
+(tabulate (lambda (n) (* n n)) 3)
+(tabulate (lambda (n) (/ n 2)) 3)
+```
+```text
+(9 4 1)
+error: typed: the result of argument 1 of tabulate has to be Integer, and it is 3/2
+```
+
+A procedure that comes in gets a wrapper of its own, and each result is looked at when it arrives. For 3 the answer
+was 3/2, and that is the first moment at which anybody could know. Look at who is named in the message: *the result of
+argument 1*. It was not `tabulate` that made the mistake, but the procedure that somebody gave it. For a procedure
+that takes procedures that take procedures the roles change with each level, just as in [chapter 5](#5-procedures) the
+direction of *fits* did.
+
+And a condition? It is a test, and so the guard runs it. It has the other arguments at hand, also the numbers in types
+such as the `(Matrix w h)` of [chapter 9](#9-sizes):
+
+```scheme
+(typed (export element)
+  (: element (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any))
+  (define (element v i) (vector-ref v i)))
+(element (vector 'a 'b) 2)
+```
+```text
+error: typed: argument 2 of element has to be (i : Integer where (<= 0 i) (< i (vector-length v))), and it is 2
+```
+
+### The other way round
+
+Typed code also calls code without types. There `believe` says what is to be expected, and the word is meant as it is
+written: nobody checks it.
+
+```scheme
+(define (read-price text) (string->number text))
+(typed
+  (believe read-price (-> String Real))
+  (: with-tax (-> String Real))
+  (define (with-tax text) (* 6/5 (read-price text)))
+  (with-tax "10"))
+(with-tax "ten")
+```
+```text Patina
+12
+error: *: expected number, got non-numeric
+```
+
+`string->number` gives `#f` when the text is no number, and whoever wrote the line with `believe` forgot it. The
+mistake is in that line, and the error comes up in the multiplication, in code that has been checked. If you are not
+sure about the outside, believe less and test what you get. The checker understands tests:
+
+```scheme
+(define (read-price* text) (string->number text))
+(typed
+  (believe read-price* (-> String Any))
+  (: with-tax* (-> String (U Real #f)))
+  (define (with-tax* text)
+    (let ((price (read-price* text)))
+      (if (real? price) (* 6/5 price) #f)))
+  (with-tax* "ten"))
+```
+```text
+#f
+```
+
+### From one `typed` to another
+
+Typed code meets typed code as well. A library was checked in one `(typed ...)`, and a program in another one calls
+it. How does the second one know what the first one has found out?
+
+The first version of this library did what seems obvious. It kept a table of names and types, one for everything. Then
+there were two libraries. One had a procedure `size` with the type `(-> String Integer)`. The other one had a `size`
+without a type line, which returned a string, and called it. The checker looked for `size` in its table, found the one
+from the other library, and accepted a program that failed. **A name is not a thing.** What it stands for depends on
+the place where it stands.
+
+So each `(typed ...)` is an island. It knows standard Scheme and what stands in it. What it takes from another one it
+has to name:
+
+```scheme
+(typed
+  (: size (-> String Integer))
+  (define (size s) (string-length s)))
+(define how-long size)
+(define (size s) "three")
+(typed (use how-long) (+ 1 (how-long "abc")))
+(typed (use size) (+ 1 (size "abc")))
+```
+```text
+4
+in (use size)
+   I see no typed form that has defined size - say with believe what type it has
+```
+
+`(use size)` does not look for the name. It takes the *value* that the name has at this place, and looks for the typed
+form that has defined this very object. So `how-long` is known, although no type line mentions it, and the new `size`
+is not. The same holds between libraries: **`import` brings the value, and `use` brings its type.** What another typed
+form believes can be used in this way too. So the type lines for a library that has none can stand in one place. (Two
+things cannot be found by their value alone. A number, a symbol, a character, `#t`, `#f` or `'()` can stand in many
+places, so there the name has to be the same too. And a variable that is assigned somewhere has another value
+tomorrow: `use` refuses it.)
+
+Can a later form define `how-long` again? The code that was checked with the old one would call the new one. So it is
+looked at before the form runs, and it is refused, unless the new one is a procedure of the same type, or of a smaller
+one. That goes for the names of standard Scheme, too. Once checked code has used `car`, no later typed form may define
+a `car`, not even in a program that has left the old one out of its imports.
+
+The names of standard Scheme are a question of their own. Is `string-upcase` in this program the one of the standard?
+The program may have defined another one, or it may have forgotten the import. A checker that sees nothing but the
+text cannot know. But a macro can find out. A word in the list behind `syntax-rules` fits only if it *means* the same
+at both places:
+
+```scheme
+(define-syntax standard-upcase?
+  (syntax-rules (string-upcase)
+    ((_ string-upcase) #t)
+    ((_ other) #f)))
+(standard-upcase? string-upcase)
+(let ((string-upcase string-length)) (standard-upcase? string-upcase))
+```
+```text
+#t
+#f
+```
+
+`typed` is such a macro, with a list of all names of standard Scheme (`standard.scm`). It sends the checker the text
+and, with it, what the names in the text mean:
+
+```scheme
+(define (exact-integer-sqrt n) "a root")
+(typed (exact-integer-sqrt 17))
+```
+```text
+in (exact-integer-sqrt 17)
+   I know no type for exact-integer-sqrt - something here hides the one of standard Scheme
+```
+
+### What a guard costs, and what it cannot do
+
+A guard walks through the whole list, at each call. That is nothing for `average`, which walks through it anyway. It
+is much for a procedure that only looks at the first element, and if a loop outside calls it for the rest of a list
+again and again, then a program that took *n* steps takes *n*² steps. Inside of `(typed ...)` this never happens. The
+procedures there call each other directly.
+
+And some things cannot be guarded, at least not in a library for standard Scheme:
+
+```scheme
+(typed (export call-all)
+  (: call-all (-> (v : (Vectorof (-> Integer Integer))) Void))
+  (define (call-all v) (vector-for-each (lambda (f) (f 1)) v)))
+```
+```text
+error: typed: (Vectorof (-> Integer Integer)) cannot pass the border, because a vector cannot be shared and have its elements wrapped
+```
+
+The procedures in the vector would have to be wrapped. If the guard changes the vector, the outside sees that. If it
+makes a new one, then typed code changes a vector that nobody else has. Racket has a special kind of vector for this,
+which looks like the old one and does something when it is touched. That needs help from the language. So here such a
+type is refused at the border, with this message.
+
+Some other types are refused there. The first is a procedure *from outside* that is said to work for every type:
+
+```scheme
+(typed (export pair-up)
+  (: pair-up (-> (All (A) (-> A A)) (Pairof Integer String)))
+  (define (pair-up f) (cons (f 1) (f "a"))))
+```
+```text
+error: typed: (All (A) (-> A A)) cannot pass the border, because nobody can see that a procedure works for every type
+```
+
+Is it `(lambda (x) x)`, or does it look at `x`? Its answers do not tell. (Racket puts everything that has the type `A`
+into a closed box until it comes back.) The second is a procedure that puts something into a record of ours, such as
+`(All (A) (-> (Box A) A Void))`. The outside could give it a box for numbers and a string, and a guard for *every*
+type `A` finds nothing wrong with either. And the third is a choice between procedures, such as
+`(U (-> Integer Integer) (-> String Integer))`. A procedure that comes in does not say which of them it is. And for
+some things standard Scheme has no test that a guard could use: a parameter object, what a promise will give, any
+record at all, an environment, and a type of which only the name is known.
+
+And there are things that a guard does not notice. A vector of numbers is looked at when it crosses, and only then. If
+the outside keeps it and later writes a string into it, nobody sees that. The outside can even have it written by
+typed code: it gives the vector to one exported procedure that wants numbers, and then to another one that fills
+vectors of anything.
+
+A guard goes by the type that stands in the type line. If a procedure returns `Any`, the guard sees whether that is a
+procedure, and then lets nobody call it. But it does not look for procedures that lie in a list or a vector, and what
+is thrown with `raise` goes past it. It calls a procedure from outside with as many arguments as the type says, and
+whether that one takes so many, it cannot ask. Then an error can come out of checked code, although the outside is to
+blame. These are gaps in the promise of the [next chapter](#17-how-a-checker-goes-wrong).
+
+A procedure that crosses the border gets a wrapper, a new one each time. So it is another object afterwards. If
+`add-hook!` and `remove-hook!` are both exported and compare with `eq?`, the second never finds what the first has
+kept. Let the first return a key, and the second take that. And if a type contains itself, like the trees of [chapter
+2](#2-a-type-is-a-set-of-values), its guard walks through the whole value. If that one has a ring in it, the guard
+never comes back.
+
+### How others do it
+
+| | what happens at the border | what it costs |
+|---|---|---|
+| TypeScript, Python with `mypy` | nothing: in TypeScript the types are [gone when the program runs](https://www.typescriptlang.org/docs/handbook/2/basic-types.html#erased-types), and Python [does not look at them](https://docs.python.org/3/library/typing.html) | nothing |
+| Typed Racket | a wrapper made from the type, as above, and also for vectors and objects | little, or very much |
+| "shallow" Typed Racket | typed code tests only the outermost layer: a list, but not of what; and it does so again and again | a little everywhere |
+
+The wrappers come from a paper of 2002 by [Findler and
+Felleisen](https://www2.ccs.neu.edu/racket/pubs/icfp2002-ff.pdf). That only the untyped side can be blamed was shown
+in 2006 by [Tobin-Hochstadt and Felleisen](https://www2.ccs.neu.edu/racket/pubs/dls06-tf.pdf) for programs with typed
+and untyped modules, and in 2009 by [Wadler and
+Findler](https://homepages.inf.ed.ac.uk/wadler/papers/blame/blame-tr.pdf) for any mixture. How much is "very much"? In
+2022 a set of 21 programs was measured in many mixtures of typed and untyped parts. In the worst mixture of the worst
+program, the wrappers made it [15,000 times slower](https://par.nsf.gov/servlets/purl/10331159), and the shallow tests
+at most about thirty times.
+
+What follows for you? Put the border where few calls cross it. Check whole libraries, not single procedures out of the
+middle of a loop. And do not use `export` at all where both sides are checked: there is no border there.
+
+**Try it.**
+
+1. Export the identity: `(: same (All (A) (-> A A)))`. What does its guard have to look at? Then let the outside give
+   a wrong `f` to `(: twice (-> (-> Integer Integer) (-> Integer Integer)))`, and to the procedure that comes out a
+   wrong argument. Who is named in the messages?
+2. `(: first (-> (l : (Listof Integer) where (pair? l)) Integer))` is exported. A loop outside calls it for a list of
+   1,000 numbers, then for the cdr of this list, and so on to the end. How many numbers does the guard look at? What
+   would you export instead?
+3. Why does the guard for `(-> Integer Integer)` not call the procedure once with 0, to see at once whether an integer
+   comes out? Find two reasons.
+
+## 17. How a checker goes wrong
+
+A checker is a program, and programs have mistakes. There are two kinds of them.
+
+It can *refuse a program that is right*. Everybody notices that, and it is a nuisance. No checker is free of it, as
+you saw in the second exercise of chapter 3.
+
+Or it can *accept a program that goes wrong*. Nobody notices that. The program runs, and one day it fails in a place
+about which the checker had said that it cannot. This chapter is about the second kind, because it takes away the one
+thing that a checker is for.
+
+### One wrong line
+
+Take the checker of forty lines again, and teach it a new test. `short?` says yes to strings with less than five
+characters. The table of tests has a line for each test, with the kinds that it says yes to. So:
+
+```scheme
+(load "./tests/files/forty-lines.scm")
+(define (short? x) (and (string? x) (< (string-length x) 5)))
+(set! tests (cons '(short? string) tests))
+(define (check e) (write (type-of e (list (cons 'x everything)))) (newline))
+(check '(if (short? x) (string-length x) 0))
+(check '(if (short? x) 0 (if (string? x) (+ x 1) 0)))
+```
+```text
+(integer)
+(integer)
+```
+
+The first answer is right. The second is not: if `x` is `"a long string"`, then `short?` says no, `string?` says yes,
+and the program adds 1 to a string. Why did the checker not see that? Ask it what `x` is at that place:
+
+```scheme
+(check '(if (short? x) 0 (if (string? x) x 0)))
+(check '(if (short? x) 0 (if (string? x) (string-length (symbol->string x)) 0)))
+```
+```text
+(integer)
+(integer)
+```
+
+For `x` it has nothing: the empty set. It learned from the no of `short?` that `x` is not a string, and from the yes
+of `string?` that it is one. Then no value is left, so nobody will ever get there, and in a place where nobody gets,
+everything is all right. **A mistake does not stay where it was made. Behind it, everything is accepted.** Those who
+have read the course about proofs know this from there: [from something false, everything
+follows](../../docs/PROOF_LIBRARY.md#9-how-a-kernel-goes-wrong).
+
+The line in the table was not a lie. Everything that `short?` says yes to *is* a string. But `string?` says yes to
+*every* string, and `short?` does not, and the checker needs that to learn from a no. That is why a type in [chapter
+4](#4-what-a-test-tells) has two parts for that, what a yes says and what a no says.
+
+### A flaw that was sixteen years old
+
+Does this happen to people who know what they are doing? In 2010 a paper explained how a checker for Scheme can learn
+from tests, [with a proof](https://www2.ccs.neu.edu/racket/pubs/icfp10-thf.pdf) that it is right. Typed Racket has
+worked in this way since then, and so does the checker of this course. In September 2026 one of its authors and two
+others published [a new proof](https://arxiv.org/abs/2609.16299), this time checked by a machine, because the old one
+was wrong. So were some of the definitions, and Typed Racket has the most important of these mistakes too. It accepts
+a program like this one (tried on 24 December 2026, with the version of that day):
+
+```scheme
+(typed
+  (: later (-> (x : Any) (-> (sure? : (-> Any Boolean : (: x Number))) Number)))
+  (define (later x)
+    (lambda (sure?) (if (sure? x) (+ x 1) 0)))
+  ((later "text") (lambda (y) #t)))
+```
+```text
+in ((later "text") (lambda (y) #t))
+   this can say yes, and I cannot see that then (number? "text")
+```
+
+`later` takes something, and returns a procedure. That one wants a test which says yes only if *`x`* is a number. So
+the inner type mentions `x`. Now somebody calls `(later "text")`. There is no `x` any more. What becomes of the type
+that mentioned it?
+
+The old answer was: what one cannot say any more is left out. For a *result* this is right. If I promise less than I
+could, nobody is hurt. But here the condition is about an *argument*, and there, leaving it out means to ask for less
+than one needs. Then any test will do, and `(lambda (y) #t)` is accepted. It is the direction that turns round, once
+more, from [chapter 5](#5-procedures). Our checker puts what is known of the argument in the place of `x`, and leaves
+something out only where the type gets larger by that.
+
+So a proof on paper did not find it, and neither did sixteen years of use. That does not make either worthless. It
+shows what to expect from a checker that has had neither, such as this one.
+
+### Some that were in this one
+
+While the prototype was built, well over a hundred mistakes of the second kind were found in it. For most of them
+there was a program that it accepted and that failed. Each was a place where [the one sentence of chapter
+3](#when-is-a-clause-right) did not hold: a value was not in the set that the checker had for it. And they have fewer
+causes than one would think.
+
+**A name is taken for a thing.** This was the most frequent one. A program could define `:` itself, and the lines that
+looked like types to the checker were calls for the program. There was one table of names for the whole program, so a
+type could be found for a name that meant something else ([chapter 16](#16-typed-code-meets-other-code)). A lemma said
+something about a `limit`, and the theorem behind it spoke of another `limit`. And what a macro use stands for was
+worked out once, and then taken for every place, though at one of them `else` was the name of a variable. A later
+piece of code could give `car` another value, and what had been checked before relied on the old one.
+
+The cure for this was to look at the *value* that a name has at this place. That was better, and it had the same
+disease from the other side: **a thing is taken for a name.** After `(define a b)` two variables have one value, so
+the checker took them for one. But `a` was assigned later, and `b` was not. And a macro can look for a certain word,
+as `cond` looks for `else`. The checker took every variable with the same value for that word.
+
+**A word means more in the checker than in the program.** From a no of `eq?` it followed that two whole numbers are
+different. But `eq?` asks whether something is the same *object*, and a large number can be there twice: if `n` is
+large, `(eq? (* n n) (* n n))` is `#f`. In a type, `(< (* 2 x) 5)` was taken to mean that `(* 2 x)` is at most 4. That
+is right if `x` is a whole number, and `x` was a `Real`. And `Any` was the type of everything that an expression can
+give, also of `(values 1 2)`. But that is not a value, it is two.
+
+**A question answers itself.** A question about a type that contains itself can come back while it is being answered,
+and then the answer is yes ([chapter 2](#2-a-type-is-a-set-of-values)). But it was compared too loosely: a question
+about *the first element* of a list, about which a test had said something, came back as a question about *the next
+one*, about which nothing was known. And a type could speak of itself in its own condition. Is 1 in
+`(define-type T (x : Integer where (not (: x T))))`? It is, exactly if it is not. With such a type everything can be
+shown. Later there was the opposite. For a list whose length stands in its type, a question about `n` elements led to
+one about `n - 1`, and that to one about `n - 2`. No question ever came back, and the checker did not either.
+
+**Something is known too early.** Every procedure of a program was taken as there from the start. But if
+`(define n (size))` stands above the definition of `size`, there is nothing to call yet. It was the same with records
+and with macros. And `let-values` was treated as `let*-values`: in the second binding, `a` was already the new one.
+
+**A guess is taken for knowledge.** What a type variable stands for is found by looking at the arguments ([chapter
+6](#6-for-every-a)). Somebody writes `(both string-length vector-length)`, for a procedure that calls the two with the
+same thing. The first argument says that an `A` has to be a string. The second says that it has to be a vector. The
+checker kept what it had heard last, and `string-length` got a vector.
+
+**A rule stands in two places, and in one of them something is missing.** `(max)` was refused, since `max` needs a
+number. `(apply max l)` was accepted, also if `l` can be empty. A direct call was looked at by a rule of its own, and
+`apply` went by the type in the table, which said less. And before the checker reads a loop, it has to know which
+variables will be assigned further down. For that a small procedure ran ahead and looked for `set!`. What macros do
+with names it knew less exactly than the checker itself. There was a program for which it never came back.
+
+Little of this has to do with deep theory. It is what one expects in a program of more than six thousand lines.
+
+### A program for every rule
+
+How does one find such mistakes before somebody else does? Programs that are accepted are poor tests. A checker that
+accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
+program that is refused only because of this rule*.
+
+`gallery.txt` has sixty-one of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
+its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These are
+some, and you know most of the reasons:
+
+| entry | the weakened checker believes that ... | then this is accepted, and fails |
+|---|---|---|
+| `a-variable-that-is-assigned` | what a test said of a variable stays true, although it is assigned | the assignment comes after the test (chapter 4) |
+| `vectors-can-be-shared` | a vector of integers is a vector of integers and strings | somebody writes a string into it (chapter 7) |
+| `the-first-round` | a loop does in every round what it does in the first | a variable gets another type in the second round (chapter 8) |
+| `the-first-guess` | what is guessed about a loop holds in every round, because it holds in the first | the index goes down below 0 (chapter 8) |
+| `one-too-many` | the last index of a vector is its length | the index is one too large (chapter 9) |
+| `a-test-that-never-ends` | the meaning of a test may be used, although the test may never end | it says yes exactly if it says no (chapter 12) |
+| `not-a-number` | of two numbers, one is less than the other, or they are equal | one of them is `+nan.0`, which is neither |
+
+If you write a checker, this is the best advice in this chapter: do not only test that a rule says no. Take the rule
+away, and see that something breaks. A rule for which nothing breaks is either not needed, or you have not understood
+it.
+
+### Every rule, asked about everything
+
+A rule can be wrong for years if no program comes to the place where it matters. So one can also turn to the rules
+themselves. `brute-force.scm` builds a small world of 57 values: some numbers, among them `+nan.0`, some symbols,
+strings, lists, vectors and records. In a world of this size one can look at everything. Is the type
+`(Listof Integer)` in `(U Null (Pairof Real Any))`, as the checker says? Then each of the 57 values that is in the
+first must be in the second. Does a fact follow from two others? Then it must be true wherever they are. What does a
+test in a type mean? The same as when Scheme runs it, for all these values. The arithmetic gets hundreds of random
+systems of facts, and where it says that they cannot all be true, no small numbers may be found for which they are.
+And 255 standard procedures are really called with what their types allow, three and a half thousand times: directly,
+through `apply`, and under another type. They have to give what their types promise. (The others stop the program,
+wait, touch files, or take procedures.)
+
+The mistakes with `eq?` and with `(* 2 x)` came to light in this way, and also that `error-object-message` does not
+accept everything, as the table of types had said.
+
+It found one more when this chapter had long been written. `file-error?` was to get a better type: a yes means that
+the argument is an `Error`, and a no means nothing. That is `(-> Any Boolean : Error / Nothing)`. The author wrote
+`/ Any`. Now a no says that the argument is not in `Any`. So after a no there is no value left, and behind it
+everything is accepted. It is the mistake with `short?` from the beginning of this chapter, made by the one who had
+put it there as a warning. The program that was written by hand to test the new line had nothing to say. The small
+world said it 68 times.
+
+And is the small world itself a good test? Somebody else put five mistakes into the table of types, to find that out,
+and it noticed one of them. It had chosen its arguments with a die, eight times for each procedure, and the die had
+never come to the place where the line was wrong: an index that is as large as the list, a string that is no number, a
+negative number to divide, or one of the numbers from 55296 to 57343, which belong to no character. So now each line
+of the table is also asked with all the values at such edges, each one together with all others. These are nineteen
+thousand calls, and all five mistakes are found. **Tests are programs too. If you want to know what yours are worth,
+put mistakes in.**
+
+Such a test cannot show that a rule is right, since the world is larger than 57 values. But most wrong rules are wrong
+in a small world already.
+
+### Programs that nobody wrote
+
+Authors test for the mistakes that they can think of. So there is also a program that makes programs. It takes one of
+the programs of the tests, a good one or one that has to be refused, and changes it in one to three places, chosen by
+a die: `<` becomes `<=`, two arguments change places, a part is left out or put somewhere else, a variable is assigned
+that was not. Most of what comes out is nonsense, and the checker refuses it. What it accepts is run. Each procedure
+gets arguments that fit its type line, made up at random, and what it returns has to be what the type line promises.
+
+<!-- numbers of the last run: PRD/study/typed/README.md -->
+In the last run 546,000 programs were checked. 49,000 of them were accepted, and none of these failed in a way that
+the checker had excluded. What does that say? One can ask the weakened checkers of the gallery. Each of them got
+changed test programs for one minute, about three thousand. 32 of the 61 accepted one that failed. But there is some
+cheating in this number, since some of the test programs had been written for just these mistakes. When only programs
+that are right were changed, it was 16. The others need something that the changed programs hardly ever do, such as
+untyped code beside the typed one, or a test that never ends. The checker itself got more than a hundred times as many
+programs as each of these, so its result is worth something. But it is no proof.
+
+### Somebody who wants to break it
+
+Whoever has written a checker wants it to be right. That is a bad state of mind for testing it. So near the end three
+others got the checker and this course, with one task: find a program that is accepted, and then does what the checker
+had excluded. (They were language models, which can write programs and run them.) In half a day they tried half a
+million programs, most of them made by generators, and a few thousand written by hand. Their lists had about 150
+entries, many of them the same mistake seen from different sides. Much of the list above is theirs.
+
+When all of that was repaired, three others came, who knew nothing of the first ones, and had an hour each. They tried
+81,000 programs. 22,000 of these were accepted, and they found fifteen new holes. Half of them had to do with a name
+that means something else later: a macro defines it again, or an import gives it to a second thing. The others were of
+a kind of their own each, such as a guess about a type variable at which nobody had looked again in the end. The one
+who had asked only about numbers, conditions and loops found none. Fourteen of the fifteen are closed, and the last
+one stands in the table below. So the second round found less than the first, and it did find something. Nobody should
+expect that a third one would find nothing.
+
+What they did can be learned.
+
+* **Ask for the other half.** If there is a rule for `if`, where is the one for `cond`, for `guard`, for a macro that
+  turns into an `if`? If a test of a record teaches something, what does it teach when the record has a type as
+  parameter?
+* **Look at values, not at failures.** A program in which the checker has a wrong type often runs to its end all the
+  same. So they had the checker write down the type of every part, ran the program, and looked whether each value was
+  in its type.
+* **Ask for what is false.** Take some facts, such as `(<= 0 i)` and `(< i n)`, and numbers for which they are true.
+  Then ask the checker whether it can derive this or that which is *not* true for these numbers. It has to say no each
+  time. They asked three hundred thousand times, and that part of the checker passed.
+* **Change the type lines, not the program.** People make their mistakes there too, and a checker that looks at both
+  sides has to notice each.
+
+### And then the machine once more
+
+Both rounds were over, and all that they had found was repaired. More than a thousand test programs were accepted or
+refused as they should be. Only some numbers for this chapter were missing. So the program that makes programs ran
+once more, as a formality. After a few minutes it had found a hole. When that one was closed it found another one, and
+then a third. This is the first:
+
+```scheme
+(typed
+  (: f (-> Integer))
+  (define (f)
+    (define w (car 5))
+    w)
+  (f))
+```
+```text
+f: in (car 5)
+   5 is Integer and has to be (Pairof Any Any)
+```
+
+One can hardly write a simpler mistake, and at midnight the checker accepted this program. It had seen the mistake and
+made a note that `w` is broken, so that it would not complain again wherever `w` is used. But the use of `w` ended the
+look at `f`, and then only what had ended it counted. That was the note, and a note without words was not shown to
+anybody.
+
+The second one gives a standard procedure to somebody who wants another one, and the third one gives a new vector a
+second name:
+
+```scheme
+(typed
+  (: f (-> (-> Integer String) Integer))
+  (define (f g) (string-length (g 1)))
+  (f -))
+```
+```text
+in (f -)
+   - is (case-> (-> Integer Integer * Integer) (-> Float Float * Float) (-> Real Real * Real) (-> Number Number * Number)) and has to be (-> Integer String)
+```
+
+```scheme
+(typed
+  (let ((v (vector 1 2 3)))
+    (let ((w v))
+      (vector-set! w 0 "a"))
+    (even? (vector-ref v 0))))
+```
+```text
+in (even? (vector-ref v 0))
+   (vector-ref v 0) can be String and has to be Integer
+   each reading can give another value: give this one a name with let, and test that
+```
+
+`-` has a rule of its own, and what this rule gave was compared with nothing. And in the vector there was a string
+now, and the checker knew it. But only the inner `let` was looked at once more, and not the line that reads from `v`.
+
+The third hole was as old as the rule for new vectors. All the attackers had walked past it. The second one was three
+hours old, and the first one two. **They had been made by repairs.** The first one came in with a change that was to
+bring *one* complaint for one mistake, where there had been two. A repair is a change like any other. It comes late,
+it is made for one program, and when that one works everybody is content. And the tests had nothing to say about any
+of the three, since each of them had been written for a mistake that somebody had thought of.
+
+What was done about it, besides three repairs?
+
+* There is a program now that takes the good programs of the tests and puts a mistake into them, such as `(car 5)`:
+  before each expression, one after the other. These are 39,000 programs, and each of them has to be refused, or to
+  give the same value as before, because nobody ever gets to that place. Of the 630 for a single file of tests, the
+  checker of that evening accepted 46.
+* The small world gives each standard procedure a type that the die has chosen, too, and calls it under that type.
+  With the checker of that evening this went wrong 131 times.
+* All of this does not run once, at the end. It runs again after each repair. That is boring, it takes an hour, and it
+  belongs to the work.
+
+### The other direction
+
+All these tests ask whether something wrong is accepted. A checker that refuses everything passes them all. So there
+has to be one that looks the other way. [The report on Scheme](https://small.r7rs.org/) explains its procedures with
+small examples. `report.scm` has 288 of that kind. Each of them has to be accepted, or stand on a list, with the
+reason why not. There are 17 on the list. This is one of them:
+
+```text
+in (integer->char (+ 1 (char->integer c)))
+   I cannot see that (<= (char->integer c) 1114110)
+   it is not so if (= (char->integer c) 1114111)
+```
+
+In the report this turns `"HAL"` into `"IBM"`, by taking the next character for each. That is right for all characters
+but a few, and the checker does not know which ones are in the text. When all these examples were tried for the first
+time, 33 of them were refused, and about half of those for no good reason. Nobody had noticed. Whoever writes tests
+for a checker thinks of programs that are wrong.
+
+### What has to be right
+
+[`(patina proof)`](../../docs/PROOF_LIBRARY.md) has a small kernel. Everything else in it may be wrong, because each
+proof is checked in the end by the kernel. This is not so here. When this checker accepts a program, it has nothing to
+show for it. It just says yes. So nearly all of its lines have to be right: the rules for each form of Scheme, the
+table with the types of 292 standard procedures, the reader, and the macro expander.
+
+In one place it is built like the other library, in the arithmetic. `solve` searches, and it is complicated. What it
+finds is a list of numbers by which to multiply the facts, and `conclusion` multiplies, adds up, and looks whether
+nonsense comes out ([chapter 10](#10-how-a-machine-does-sums)). If `solve` has a mistake, then something is not found,
+but nothing wrong is accepted.
+
+So "accepted" should be read as the word of a very patient reader who has never been proved right, and who has been
+tested in all the ways above. For most programs this is a great deal more than they had before.
+
+### The promise, exactly
+
+If a program is accepted, then, as far as it consists of checked code, it does not
+
+* call something that is no procedure, or call a procedure with a wrong number of arguments,
+* give a procedure an argument that it does not accept: of a wrong kind, an index out of range, a zero to divide by,
+* use a variable before it is defined.
+
+It can still run for ever, run out of memory, find that a file or a library does not exist, find a text that `read`
+cannot read, or stop because it says so itself, with `error`, `raise`, `assert` or `exit`. And it can be accepted and
+be nonsense: the checker knows nothing about what you wanted, except what stands in the types.
+
+The last line holds for variables, and also for procedures, record types and macros. In Scheme all of these are there
+only from their definition on.
+
+There are holes, and it is better to know them. [`tests/holes.scm`](../study/typed/tests/holes.scm) has a program for
+most of them, which is accepted and fails:
+
+| what | an example |
+|---|---|
+| Untyped code changes something that typed code relies on | below. Or it calls a typed procedure too early, before a definition that this one needs has run |
+| Untyped code calls what no guard protects | what a plain `(typed ...)` defines can be called from outside with anything. So can the maker of its records: `(make-span 10 3)` gives a span that typed code could not make ([chapter 9](#two-fields-that-belong-together)), and then the guard of an exported `width` only asks `span?`. If the maker is exported too, its arguments are looked at |
+| Untyped code gives one vector to typed code twice, as two things | one exported procedure keeps a vector of integers for later, and another one, with the type `(-> (Vectorof Any) Void)`, fills any vector with `'()`. Typed code cannot give the same vector to both ([chapter 7](#7-things-that-change)). The outside can, and no guard finds anything wrong |
+| A procedure gets out where no guard looks | it is thrown with `raise`, lies in a list that goes out as `Any`, or is given to a procedure from outside that `believe` names. Then the outside can call it with anything. And with how many arguments a procedure from outside may be called, no guard can see |
+| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true |
+| A program changes a constant, such as a string that stands in it, or one that `symbol->string` has returned | standard Scheme does not allow it, and not every system notices |
+| Untyped code gives a name another value | with `set!`, or by defining it again. What came through `use` keeps its type, and what was checked in a plain `(typed ...)` calls the new one. (A typed form that does this is refused, and what stands in a `(typed (export ...) ...)` cannot be reached from outside) |
+| A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
+| `eval` | nobody looks at what it runs |
+| A continuation goes back into the right side of a definition | the variable gets another value then, and the procedures that were made before see it. Standard Scheme forbids this inside of a body |
+| Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
+| A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two |
+| The maker of a record leaves out a field | `(define-record-type p (make-p) p? (x p-x set-p-x!))`: what is in `x` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read |
+| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` was a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289) when this was written. Elsewhere both are `+nan.0`, and that is a `Real` |
+
+The first one looks like this:
+
+```scheme
+(define (spoil! l) (set-car! l "two"))
+(typed
+  (believe spoil! (-> (Listof Integer) Void))
+  (: first+1 (-> (Listof Integer) Integer))
+  (define (first+1 l)
+    (if (pair? l)
+        (begin (spoil! l) (+ 1 (car l)))
+        0)))
+(first+1 (list 1 2 3))
+```
+```text Patina
+error: +: expected number, got non-numeric
+```
+
+The type of `spoil!` says nothing wrong. It takes a list and returns nothing. It only says nothing about what it does
+to the list, and no type here can say that. Typed code cannot do it, because it has no `set-car!` ([chapter
+7](#7-things-that-change)). In Racket this hole does not exist, since its ordinary pairs cannot be changed. (Only
+procedures with *unsafe* in their names still do it.)
+
+**Try it.**
+
+1. In the forty lines, add `(or a b)` to `learn` like this: if it says yes, learn from the yes of `a` and then from
+   the yes of `b`. Which program is accepted and fails? What is right?
+2. Take the entry `one-too-many` in the table above. Write its program before you look it up in `gallery.txt`.
+3. Choose a rule in `lib/patina/typed/basics.scm`, spoil it, and run the tests with `./run-all.sh`. Does any of them
+   notice? If not, you have found a test that is missing.
+
+## 18. Decisions and their reasons
+
+A design is what remains when one has said no to the other possibilities. These are the decisions that shape the
+library, and what spoke against the alternatives. What is still open, and for the owner of Patina to decide, is in the
+[plan](../TYPED_PRD.md).
+
+### A library, and Scheme stays as it is
+
+The trick is small. A macro can use its text twice, once quoted and once as it stands:
+
+```scheme -
+(define-syntax typed
+  (syntax-rules ()
+    ((_ form ...) (begin (check-or-stop '(form ...)) form ...))))
+(define-syntax : (syntax-rules () ((_ name type) (begin))))
+```
+
+The first copy is data, and the checker reads it. The second is the program. A type line is itself a macro, and it
+stands for nothing. (The real `typed` also tells the checker what the names in the text mean, [chapter
+16](#16-typed-code-meets-other-code).) So the evaluator, the expander and the compiler never hear of types, and this
+runs wherever `syntax-rules` runs.
+
+The older plans for Patina said that types would have to wait for `syntax-case`, a stronger kind of macro. They do
+not. What such macros would bring is the position of each form in the file, and a view into the macros of other
+libraries. The checker for files has both already, because it reads the files itself. `(typed ...)` has neither, and
+that is the price of this door ([chapter 19](#19-the-library-from-outside)).
+
+### A typed form says what it takes from others
+
+`(use name ...)` could be left out if the checker looked at every name by itself. Then the macro would have to ask for
+the value of each word in the text, and for a word that is a macro this is an error, before anything has been checked.
+It could also go by the names alone, and [chapter 16](#16-typed-code-meets-other-code) tells what comes of that. And
+there is something to be said for the line: it tells a reader on which types of others this code relies.
+
+### Types for Scheme as it is written
+
+The famous way to do without type lines is that of ML and Haskell. There the types of all variables are found by
+solving equations, and most programs need no annotations. But this rests on a rule: *an expression has one type*. A
+list that holds a symbol and a number, a variable that is `#f` or a string, `(if (pair? x) ...)`: none of this exists
+there. One would have to write another language with parentheses, and
+[Coalton](https://coalton-lang.github.io/20211010-introducing-coalton/) is exactly that, for Common Lisp. It is good,
+and it is used for real work. But the programs that exist already, in Scheme or in Common Lisp, are not written in it.
+
+Here the wish was to check Scheme. So there are unions, and tests that teach. The price is that types cannot be found
+by equations, and that the checker needs a type line now and then.
+
+### A type line is a border, and there is no type line inside
+
+Every system has to say where annotations are needed. Typed Racket [wants
+them](https://docs.racket-lang.org/ts-guide/more.html) at the definitions of procedures, and often at `lambda` as
+well. Here: where others call it, and for records and assigned variables of the whole program. Inside, procedures
+without a type line are read at each call, and loops are guessed.
+
+That was not the first idea. It came from looking at real files. A library of 300 lines has a handful of procedures
+that it exports, and dozens of small ones that nobody outside knows. Their types are often hard to say and would help
+nobody. *What it costs:* a procedure that is called a hundred times is read a hundred times, and a mistake in it is
+found only when it is called. The summary of the file checker says which procedures of the whole program were never
+read. One that stands inside of another one, or a `lambda` that nobody calls, it does not mention.
+
+### Numbers belong to it
+
+In most languages with types, an index out of range is something for the running program. That is a pity. Once `car`
+of something that is no pair is excluded, `vector-ref` is where an accepted program would still fail. And the
+difficulty is not large. Most conditions about whole numbers that programs need can be settled with a method from 1827
+([chapter 10](#10-how-a-machine-does-sums)). All the arithmetic of this checker, with what it does for products and
+for its examples, has 240 lines. Where it fails, the checker says that it cannot see it.
+
+Many other systems hand such questions to a large program, usually [Z3](https://github.com/Z3Prover/z3). That can do
+much more, and one would have to install it, call it from Scheme, and believe it.
+
+### What it does not see is an error
+
+If the checker cannot see that a condition holds, it could also warn and go on. Or it could put in a test by itself,
+and say nothing. Both have been done. (The compiler of [CHICKEN](http://wiki.call-cc.org/man/5/Types), another Scheme,
+knows lines of the form `(: name type)` too, and it warns.) But warnings that are often wrong are soon not read any
+more. And a test that nobody sees has two surprises in it: the program may stop at a place where nothing stands, and
+it may be slow.
+
+So it refuses, and you write `(assert ...)`. That is one line, it is a test like the one that would have been put in,
+and the next reader sees that something is not obvious here.
+
+### The language of conditions is Scheme
+
+What stands behind `where` could have been a logic of its own, with *for all* and *implies*. It is a list of tests
+instead, and may use the tests of your program ([chapter 12](#12-your-own-tests-in-types)). So there is nothing new to
+learn, and a condition can be tried out at the prompt. It also means that a guard can run it. What cannot be said,
+such as "for every index", is said in `(patina proof)`.
+
+### Proofs are asked for, not found
+
+One could have built all of this on the kernel of `(patina proof)`: programs of its language, checked once and for
+all, and then translated to Scheme. That is the most trustworthy way, and it was tried (the [README of the
+prototype](../study/typed/README.md#other-designs) tells what came of it). But then one does not write Scheme any
+more. The bridge of [chapter 15](#15-a-proof-where-the-machine-gives-up) takes one fact from there, when it is needed.
+
+### Lists do not change
+
+In Scheme a pair can be changed. So a checker can treat lists as Racket does, as things that never change. Or it can
+forget what a test on a part of a list has shown as soon as another procedure is called, because that one may have
+changed the list. [Flow does this](https://flow.org/en/docs/lang/refinements/) for the fields of JavaScript's objects.
+Then `(if (null? (cdr l)) (car l) (loop (cdr l)))` would do, and most longer procedures would not. Few programs change
+pairs: `set-car!` or `set-cdr!` stands in 25 of the 313 library files that come with Patina. So the choice was easy.
+Vectors, strings and records are for what changes ([chapter 7](#7-things-that-change)).
+
+### Types are gone when the program runs
+
+And guards appear only where `export` asks for them. The other way, guards everywhere, has been measured by others,
+and the result is in [chapter 16](#16-typed-code-meets-other-code).
+
+May the virtual machine leave out its own tests, once a program has been checked? No. `vector-ref` in Patina looks at
+the index itself, and it should go on doing so. If the checker has a mistake, then a checked program stops with an
+error message. If the machine relied on the checker, it would read somebody else's memory. A checker that has been
+proved right could change this. This one has not.
+
+### The notation is that of Typed Racket
+
+`(: name type)`, `->`, `U`, `Listof`, `All`: there is a book's worth of explanations for them already, and many
+Schemers have seen them. Names for arguments, `(x : A)`, are the binders of `(patina proof)`. Only `where` is new, and
+`/ B` for what a no says.
+
+### Three other answers
+
+The same task was given to others who did not know this design, and three more libraries came out of it. All of them
+have a macro that uses its text twice, and all settle conditions about whole numbers by adding up. In the rest they
+differ, and it begins with the first question of all:
+
+| a type is ... | so the checker ... | and in doubt |
+|---|---|---|
+| a test that Scheme can run | runs a procedure once, on unknown values | the test stays in the program |
+| a statement for the kernel of `(patina proof)` | translates the program, with a proof for each condition. The kernel looks at it, and then the proofs are crossed out | it is refused |
+| a description of some values | runs the program, on descriptions in the place of values | it says "that is not certain" |
+| a set of values, with a notation of its own | reads the text, with a list of facts. This is the one of this course | it is refused |
+
+None of them is the best in everything. With the first, one can say whatever can be tested, and a program runs also
+where the checker sees nothing. But then one has to ask what was proved and what was not. With the second there is
+least to believe, and most to write: a type line for everything. The third hardly wants any lines, and one understands
+less well why it refuses something. All of them became much longer than their makers had wanted, from 2,800 lines to
+6,750, and this one is the longest. The [README of the prototype](../study/typed/README.md#other-designs) has the
+numbers, and what others said who tried all four.
+
+### What others learned the hard way
+
+A type checker for a dynamic language has been built many times, and given up a few times. The reasons were not about
+theory:
+
+* CircleCI, a company, had a part of its Clojure programs checked for two years by `core.typed`, a library that adds
+  types, and then
+  [stopped](http://web.archive.org/web/20150924184526/http://blog.circleci.com/why-were-no-longer-using-core-typed/).
+  Checking one file took two minutes. The messages did not tell whether the program was wrong or the checker too weak.
+  And the libraries that they used had no types.
+* Two systems that came before Typed Racket, both from the nineties, found all types by themselves, and a small change
+  of a program could turn [a type of two lines into one of
+  ten](https://drops.dagstuhl.de/storage/00lipics/lipics-vol071-snapl2017/LIPIcs.SNAPL.2017.17/LIPIcs.SNAPL.2017.17.pdf).
+
+So: it has to be fast enough to run after each change; "I cannot see" has to sound different from "this is wrong";
+nearly everything in standard Scheme has a type from the first day; type lines for other people's libraries can stand
+in a file of their own; and types stand where people can read them.
+
+## 19. The library from outside
+
+This chapter is for looking things up. It has the words, the types, the two ways to have a program checked, and what
+to do when the checker complains.
+
+### The words
+
+`(import (patina typed))` gives them.
+
+| a program writes | and it means |
+|---|---|
+| `(typed form ...)` | check these forms, and then run them as if `typed` were not there. If something is wrong, it is printed, and nothing runs |
+| `(typed (use name ...) form ...)` | the same. These names come from other typed forms, in this program or in a library, with the types that they have there ([chapter 16](#16-typed-code-meets-other-code)) |
+| `(typed (export name ...) form ...)` | the same, but only these names are defined, and what comes in through them is looked at. `use` can stand before or after it |
+| `(: name type)` | the type of `name`. It stands before or after the definition. At the start of a body it can also be about a parameter, or a variable of the loop or the `let` that the body belongs to |
+| `(define-type name type)` | a name for a type. With `(define-type (name A (n : Integer)) type)` it takes types and numbers. Without a `type`, nothing but the name is known of it |
+| `(ann e type)` | the value of `e`. *The checker* has to see that it is in this type. What it knows of the value already it does not forget. If a new vector is to hold more later, the type goes around the whole: `(ann (make-vector 2 #f) (Vectorof (U #f Integer)))` |
+| `(trust e type)` | the value of `e`. *You* say that it is in this type. The file checker counts it in its summary |
+| `(assert test)` | *the program* looks, when it runs, and stops with an error if it is not so. After it the checker knows the test. It costs what the test costs, each time |
+| `(believe name type)` | the type of something that is defined elsewhere, in code that nobody has checked. The file checker counts it too. With `by rule` at its end, the type is computed for each call ([chapter 13](#13-types-that-are-computed)) |
+| `(define-lemma name type by theorem)` | [chapter 15](#15-a-proof-where-the-machine-gives-up). It needs `(patina typed proof)` as well |
+
+And these are procedures, for those who work on a program:
+
+| | |
+|---|---|
+| `(check-file file type-file ...)` | checks a file, a program or libraries, without running it. The other files hold type lines for it. If the file is `area.sld` and there is an `area.types` next to it, that one is found by itself |
+| `(check-files file ...)` | several files. Give first what the others import |
+| `(check-forms '(form ...))` | checks a list of forms, and answers `#t` or `#f`. Nothing is run. What it has accepted it knows the next time |
+| `(watch-loops! #t)` | prints what is guessed about the variables of each loop, round by round |
+| `(type-rule! 'rule procedure)` | gives a name to a procedure that computes types |
+| `(forget-program!)`, `(forget-files!)` | begin again: forget what `check-forms` has accepted, or `check-file` |
+
+Three things need a type line: what a library exports, the constructor of a record that takes a field, and a variable
+of the whole program that is assigned. For everything else a type line is up to you.
+
+A program that is refused does not run. If you want to run it all the same, to see what happens, import
+`(patina typed notation)` in the place of `(patina typed)`. It has the same words, and they check nothing. (Only
+`assert` still looks.) That is also the way for a program that is to run where there is no checker.
+
+### The types
+
+| type | its values |
+|---|---|
+| `Any`, `Nothing` | all values; no value |
+| `Integer`, `Natural`, `Byte` | exact integers; those from 0 on; those from 0 to 255 |
+| `Fraction`, `Rational` | exact numbers that are no integers; all exact numbers that have no imaginary part |
+| `Float`, `Real` | inexact numbers without an imaginary part, and `+inf.0`, `-inf.0`, `+nan.0`; these and the exact ones |
+| `Complex`, `Number` | numbers with an imaginary part; all numbers |
+| `Boolean`, `Char`, `String`, `Symbol`, `Bytevector`, `Port`, `Eof` | what the names say |
+| `Environment` | what `environment` returns, and what `eval` takes |
+| `Error` | what `error` makes and `error-object?` says yes to |
+| `Void` | what expressions give that have nothing to say, such as `(newline)` |
+| `Procedure`, `Vector`, `Record` | all procedures, all vectors, all records |
+| `#t`, `#f`, `'()`, `'tea`, `0` | just this value. `(U 0 1)` is one of the two numbers. `Null` is another name for `'()` |
+| `(U A B ...)` | what is in one of them |
+| `(Pairof A B)`, `(Listof A)`, `(List A B ...)` | pairs; lists of any length; lists with exactly these elements |
+| `(Vectorof A)`, `(Parameterof A)`, `(Promiseof A)` | vectors, parameter objects, promises |
+| `(-> A B C)` | procedures that take an `A` and a `B` and give a `C` |
+| `(-> A B * C)` | after the first argument come any number of `B` |
+| `(case-> (-> A B) (-> A A C))` | procedures that have both types |
+| `(All (A B) (-> A B A))` | for every `A` and `B` ([chapter 6](#6-for-every-a)) |
+| `(-> A (Values B C))` | two results |
+| `(-> Any Boolean : A)` | a test: yes means that the first argument is in `A`, and no that it is not |
+| `(-> Any Boolean : A / B)` | yes means `A`. No means only that it is not in `B`. With `/ Nothing`, a no means nothing. After a condition, as in `: (: l (Listof B))`, it is `/ #f` for that |
+| `(x : A)`, `(x : A where test ...)` | an `A` for which the tests hold. What comes later in the same type can mention `x` |
+| `point`, `(tree A)` | the records of `(define-record-type point ...)`; records that have types as parameters |
+
+The constructor of a record needs a type line as soon as it takes a field, because that says what the fields hold:
+
+```scheme
+(typed
+  (: make-span (-> (low : Integer) (high : Integer where (<= low high)) span))
+  (define-record-type span (make-span low high) span? (low span-low) (high span-high))
+  (: size (-> span Natural))
+  (define (size s) (- (span-high s) (span-low s)))
+  (size (make-span 3 10)))
+```
+```text
+7
+```
+
+That `high` is not below `low` was demanded when the record was made. So it is known wherever such a record turns up,
+if typed code has made it, or if `make-span` was exported.
+
+**Tests in types** are written as in a program, and mean what they mean there. These are possible:
+
+* `and`, `or`, `not`, and `(if test this that)`,
+* `(: x A)`, which says that `x` is in the type `A`,
+* `<`, `<=`, `=`, `>`, `>=`, and all tests of standard Scheme that ask what kind of thing something is, or say
+  something about a number: `pair?`, `string?`, `zero?`, `even?`, ... (Those that ask what kind of port or of error it
+  is are not among them.)
+* `eq?`, `memq` and their relatives, with a symbol, `#t`, `#f` or `'()`, or a list of these, that stands there. With
+  whole numbers it has to be `eqv?`, `equal?`, `memv` or `member`,
+* the name of something that may be `#f`, just by itself,
+* your own tests, if they always give the same answer for the same arguments ([chapter
+  12](#12-your-own-tests-in-types)).
+
+They can be about names that are never assigned, constants, `car` and `cdr`, fields of records that cannot be changed,
+`length`, `vector-length`, `string-length` and `bytevector-length`. `+`, `-` and `*` are for whole numbers only, and
+`*` may stand between two unknowns, as in `(* w h)`. As in a program, a test may need the ones before it:
+`(x : Any where (pair? x) (number? (car x)))`. The names in a type are those of the standard, also where a program
+imports them under other names. (Only the file checker wants a test such as `pair?` under the name that the file has
+for it.)
+
+### Two ways in
+
+**A form in a program.** `(typed form ...)` checks when it is evaluated, at the prompt too, form by form. It sees only
+the forms that stand in it, and knows the names of standard Scheme, if they mean what they should mean at this place.
+What other typed forms have defined it takes with `use`, and everything else needs `believe`. That goes for a typed
+form inside of another one as well. Macros can be defined in it, and they can also make type lines and types. But it
+cannot see the macros of other forms or libraries. If there are definitions in it, it has to stand where definitions
+may stand, and not in the middle of an expression.
+
+When a form is refused, nothing in it runs. The form raises an error, so a program stops there, and at the prompt one
+can go on. Only its macros are there afterwards, because Scheme defines macros before anything runs.
+
+A name that was accepted keeps its type for the whole session, since other code may rely on it. A procedure with a
+type line can be defined again, with the same type or a smaller one. (A test on whose answer something relies cannot.)
+For everything else take another name, or start again.
+
+**A checker for files.** `(check-file "area.sld")` reads a file and does not run it. It sees the imports, follows them
+to files that have been checked before, finds macros and types there, and it can say the line and the column of a
+mistake. The file does not have to know anything about types. (Type lines can stand in the file itself, too. Then it
+has to import `(patina typed notation)`.)
+
+```scheme
+(check-file "tests/files/sorts.sld")
+```
+```text
+tests/files/sorts.sld (sorts): accepted; 4 procedures with type lines; 9 not read
+  not read, because nothing here calls it and it has no type line: vector-copy has-element list-ref-or-default vector-start+end vectors-start+end-2 vector-insert-sort vector-insert-sort! vector-heap-sort! vector-heap-sort
+```
+
+`sorts.sld` has code from [SRFI 132](https://srfi.schemers.org/srfi-132/srfi-132.html), as it is, without a change.
+The type lines are in `sorts.types`. Such a file can hold type lines, `define-type` and `believe`, and nothing else,
+because the program never sees it. The summary says what "accepted" covers. Four procedures have type lines, and were
+checked. Nine were not, because nobody calls them here and nobody said what they take. A summary that did not say so
+would be a trap. (It counts the procedures of the whole program. One inside of another one that nobody calls was not
+read either.)
+
+Which is better? The file checker, wherever it can be used. It knows more, and it costs nothing at all when the
+program runs, because the program does not even import the library. (It has two limits. If a file has a `cond-expand`,
+it takes the branch for the system on which the checker runs. And a library with a macro that is not written with
+`syntax-rules` is refused.) The form is for trying things out, for teaching, and for programs in one piece. If a file
+has `(typed ...)` in it, the file checker reads that together with the rest. When the program runs, each of these
+forms is alone again, and needs its `use`.
+
+### A whole program
+
+[`examples/sudoku.scm`](../../examples/sudoku.scm) solves sudokus, in 245 lines of plain Scheme, and it was written
+before there was a checker. This is what the checker says about it:
+
+```scheme
+(check-file "../../../examples/sudoku.scm")
+```
+```text
+../../../examples/sudoku.scm: in make-sudoku
+   a type line has to say what the fields hold, perhaps (: make-sudoku (-> Any Any Any Any <sudoku>))
+../../../examples/sudoku.scm: refused, 1 complaint
+```
+
+So one begins there. What do the four fields hold? A board has 81 digits, and three tables say for each of the nine
+rows, columns and boxes which of the ten digits it has already. That is worth four names, and three more procedures
+get a line:
+
+```scheme -
+(define-type Digit (d : Integer where (<= 0 d) (<= d 9)))
+(define-type Place (p : Integer where (<= 0 p) (<= p 8)))
+(define-type Table (t : (Vectorof Boolean) where (= 90 (vector-length t))))
+(define-type Board (b : (Vectorof Digit) where (= 81 (vector-length b))))
+
+(: make-sudoku (-> Board Table Table Table <sudoku>))
+(: candidates (-> <sudoku> Place Place (Listof Digit)))
+(: best-empty-cell (-> <sudoku> (U (Pairof Place Place) #f)))
+(: read-grids (-> Port (Listof (Pairof String Board))))
+```
+
+Three more changes stand in the program itself. It imports `(patina typed notation)`, which has the words and no
+checker. A loop that reads the grids gets the line `(: board Board)`. And one thing the checker cannot know: that a
+line of the file which begins with nine digits does so. There stands `(assert digit)`. That is all:
+
+```scheme
+(check-file "tests/files/sudoku.scm")
+```
+```text
+tests/files/sudoku.scm: accepted; 3 procedures with type lines; 18 read where they are called
+```
+
+No index in this program can be out of range now, for any puzzle. And if somebody makes a mistake? Ten were put into
+it, one at a time (they are in `mutants.txt`). Nine are refused, each with a complaint at the right place. Here are
+four of them:
+
+| what the program says | in place of | and what the checker says |
+|---|---|---|
+| `(+ (* row 10) col)` | `(+ (* row 9) col)` | `it is not so if (= row 8) and (= col 1) and (= (vector-length board) 81)` |
+| `(let loop ((digit 10) ...` | `(let loop ((digit 9) ...` | `it is not so if (= row 8) and (= digit 10) and (= (vector-length (sudoku-rows s)) 90)` |
+| `(>= (string-length line) 8)` | `(>= (string-length line) 9)` | `it is not so if (= i 8) and (= (string-length line) 8)` |
+| `(if (eq? cell 'none) ...` | `(if (not cell) ...` | `cell can be #f and has to be (Pairof Any Any)` |
+
+The tenth is accepted. At one place row and column are exchanged, and then the program finds no solution for any
+puzzle. To the checker a row and a column are the same: a number from 0 to 8. *A type is a set, and what is in the set
+fits.* Languages in which a type is more of a name than a set can tell the two apart, if somebody gives them two
+names. Here one would need two kinds of records, and they would be there when the program runs.
+
+### Mistakes that nobody had planted
+
+Type lines were also written for some libraries that come with Patina: lists, comparators, trees. They are copies of
+code that is in use in many places. They have tests, and they pass them. Five mistakes came to light. Here are two.
+Both were still there when this was written.
+
+`(srfi 128)` compares things of every kind. One of its procedures says whether `a` is smaller than `b`, for two things
+of the same kind. The kinds have numbers, and the empty list has the number 0:
+
+```scheme -
+(define (dispatch-ordering type a b)
+  (case type
+    ((0) 0) ; All empty lists are equal
+    ((1) ((make-pair<? (make-default-comparator) (make-default-comparator)) a b))
+    ((2) (boolean<? a b))
+    ...
+```
+
+`0 is Integer and has to be Boolean`, says the checker. The 0 must have come from a time when the answer was −1, 0
+or 1. Now it is yes or no, and in Scheme everything but `#f` means yes, 0 too. So the empty list is [smaller than
+itself](https://github.com/avalonalex/patina/issues/1290), and whoever sorts with such an answer can get anything.
+
+The other one is in the trees behind `(srfi 146)`. To join two trees, one goes down in the higher one until what is
+left is as high as the other, and joins them there. At this place the checker says:
+`tree can be #f and has to be Tree`. How can there be no tree? Only if one goes down too far, and that cannot happen,
+since the two heights were computed before. So somebody looked at how they are computed. The answer is always 0. (A
+pattern asks for the colour `red`, and what stands there is a variable with this name, which fits every colour.) So no
+tree is ever higher than another one, nobody ever goes down, and joined trees become [as deep as a
+list](https://github.com/avalonalex/patina/issues/1291). Everything in them is still found, so no test noticed. It
+only takes hundreds of times longer, and now and then taking something out of such a tree stops with an error. (Behind
+this mistake there is another one. The loop also counts the red nodes, and as long as the height is always 0, nobody
+can see that.)
+
+Look at the second case again. The complaint was not about the mistake. It was about a place where the program relied
+on something and did not say so. **If a checker complains about something that cannot happen, ask why it cannot.**
+Most of the time there is a good reason. Then write it down, in a type or with `assert`. And now and then there is
+none.
+
+### If it complains
+
+One mistake should give one complaint. If there are several about the same line, begin with the first one. Each has
+the expression, then what is wrong with it, and sometimes a hint. These are the most frequent ones.
+(`tests/messages.scm` and `tests/again.scm` have a small program for every one.)
+
+**About values:**
+
+| it says | it means | what helps |
+|---|---|---|
+| `x can be String and has to be Number` | one of the values that can come does not fit | test it before, or correct the type |
+| `I cannot see that (< i (vector-length v))` | a condition that is needed does not follow from what is known. Below it stands a case that would be a counterexample, as far as the checker knows. Or `I do see that ...`: then it found no such case, and says what it knows about the same things | is the case possible? Then there is a mistake. If not: a test, a condition in the type line, `assert`, or a lemma |
+| `this can say no, and I cannot see that then (not (string? x))` | the type line of a test promises more than the test does | correct it. With `/ Nothing` at its end, a no means nothing |
+| `no clause may apply, and the value has to be Integer` | a `cond` without `else`, and a case that no clause takes. The line below it says which | a clause for this case. An `else` only if all the others are treated alike |
+| `nothing fits its type line, so nobody could ever call this` | the conditions in the line exclude each other | correct the line |
+| `what comes after this is never reached` | the expression before it never returns | take the rest away |
+
+**About things that change:**
+
+| it says | it means | what helps |
+|---|---|---|
+| `x is assigned somewhere, so a test does not tell what it is later` | between the test and the use somebody may write into `x` | `(let ((y x)) ...)`, and test `y` |
+| `each reading can give another value` | the same, for a field that can be changed or an element of a vector | the same |
+| `if the vector is to hold this too, say so where it is made` | a vector holds what it was made with | `(ann (vector 1 2) (Vectorof (U Integer String)))` |
+| `here a pair never changes` | typed code has no `set-car!` | a new list. Or a vector, or a record with a modifier |
+
+**What it wants to know:**
+
+| it says | it means | what helps |
+|---|---|---|
+| `inc is exported, so it needs a type line` | what a library gives to others needs one | `(: inc ...)`. If it is for nobody, take it out of the exports |
+| `a type line has to say what the fields hold` | the constructor of a record needs one | the message proposes it, with `Any` for each field |
+| `a variable of the whole program that is assigned needs a type line` | anybody can write into it, so somebody has to say what may be in it | `(: count Integer)` |
+| `I cannot tell what type this has; say it with (: x T)` | here stands a procedure without a type line, and nothing tells what it will be given | a type line for it. For a `lambda`: lines for its parameters, at the start of its body |
+| `the type of this grows and grows` | a loop puts things into things, and each round has a new type | give the type a name with `define-type`, and say it in a type line |
+| `this takes too long` | a limit was reached | type lines for the procedures and loops that are used there |
+| `big? has no type line, so I do not read what its answer means` | a type uses your test, and the checker goes by its name alone | a type line for `big?` |
+| `I do not see that f? always ends, so I do not read what its answer means` | the same. The meaning of a test that may never end is not used ([chapter 12](#12-your-own-tests-in-types)) | let one argument get smaller at each call. Or settle it with `assert` or a lemma |
+
+**About names, and what comes first:**
+
+| it says | it means | what helps |
+|---|---|---|
+| `I know no type for add-one` | the name is not from standard Scheme, and not from here. Or a library that nobody has checked gives another meaning to it. If two libraries that have been checked have a name, the one that is imported last counts | the message says it: `(use add-one)`, `(believe add-one type)`, or a missing import |
+| `there is no type Below` | the same for the name of a type | `(use Below)`, or a `define-type` |
+| `this may be used before its definition` | when this runs, a definition further down has not run yet. The same is said of macros | put the definition first. That is needed as well before a `lambda` whose type is known, and before a `delay`: they are read where they stand |
+| `this has a type line and no definition` | often a name with a typing error | correct it. For something that is defined elsewhere it is `believe` |
+| `this was checked before, and other code may rely on what it was` | an earlier form has defined this name, and now it is to be something of another type | a type line with the old type, or another name |
+| `... cannot pass the border` | nothing can look at values of this type from outside | [chapter 16](#16-typed-code-meets-other-code). Let another type stand in the type line of what is exported |
+
+## 20. How it is built, and how it is tested
+
+### The parts
+
+All of it is in `PRD/study/typed/lib/patina/typed/`. The files stand here in the order in which they are easiest to
+read, with their lines of code, without comments:
+
+| file | lines | what it does | chapter |
+|---|---|---|---|
+| `types.scm` | 422 | types as sets: what is in both, in one or the other, in the first and not in the second | 2, 3 |
+| `arithmetic.scm` | 245 | sums, and whether some of them can all be true | 10 |
+| `facts.scm` | 429 | what is known at a place, and whether something follows from it | 4, 10 |
+| `inside.scm` | 290 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
+| `check.scm` | 763 | an expression, and what comes out of it; calls; complaints | 3, 5 |
+| `forms.scm` | 386 | `if`, `cond`, `let`, `lambda` and the other forms | 4 |
+| `bodies.scm` | 728 | definitions, type lines, records | 5 |
+| `texts.scm` | 421 | procedures without a type line, and loops | 5, 8, 11 |
+| `rules.scm` | 343 | procedures for which a type says too little: `list`, `append`, `+`, `apply`, `map` | 9 |
+| `steady.scm` | 160 | which procedures of a program may stand in types | 12 |
+| `macros.scm` | 175 | `syntax-rules` | |
+| `notation.scm` | 417 | types as people write them, and back | 19 |
+| `basics.scm` | 434 | the types of the standard procedures | 9 |
+| `shapes.scm`, `lists.scm` | 181 | how each form is written; small things | |
+| `front.scm` | 236 | `check-forms`, and how complaints are printed | 19 |
+| `words.scm`, `standard.scm`, `islands.scm` | 337 | `:` and the other words, what the names of standard Scheme mean at a place, `typed` and `use` | 16 |
+| `reader.scm`, `file.scm` | 395 | files, places in files, imports | 19 |
+| `guards.scm` | 286 | the border | 16 |
+| `proof.sld` | 72 | lemmas | 15 |
+
+Most of this is not deep, and it adds up: Scheme has some forty forms and 294 standard procedures, and each needs its
+few lines. A checker for a language with fewer forms would be much smaller. The core, without which nothing works, is
+`types.scm`, `facts.scm`, `inside.scm`, `check.scm`, `forms.scm` and `bodies.scm`.
+
+### What happens to a program
+
+1. All definitions are collected first, because procedures may call others that come later. It is noted which
+   variables are assigned anywhere.
+2. The type lines are read, and turned into sets.
+3. A procedure with a type line is checked once, for all calls: its arguments are what the type line says, and what
+   comes out has to be in the type of the result.
+4. The other expressions are checked in the order in which they run. Where a procedure without a type line is called,
+   its text is read there.
+5. What has been defined is remembered with its type, so that other typed forms can `use` it. If there was a
+   complaint, nothing is remembered, and nothing runs.
+
+### The tests
+
+| what | how many | |
+|---|---|---|
+| programs that must be accepted, and run | 465 | `(good name form ... value)`: the last expression gives this value |
+| programs that must be refused, and fail when they run | 356 | `(bad name form ...)` |
+| the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 124 | `(refused name form ...)` |
+| programs that are refused although they run | 91 | `(strict name form ...)`: what one would like to have, and what is wrong without failing |
+| complaints, and which words have to be in them | 154 | `(says "words" form ...)` |
+| programs with one mistake, about which there must be one complaint | 8 | `(only "words" form ...)` |
+| the accepted programs again, with a mistake put before one expression after the other | 39,000, and 132 of them each time the tests run | [chapter 17](#and-then-the-machine-once-more) |
+| known holes | 10 | [chapter 17](#the-promise-exactly) |
+| ordinary programs that somebody else wrote for another checker | 68 | 63 are accepted with nothing changed but the notation of their types, four more with a line of help |
+| the examples of the report on Scheme | 288 | 271 are accepted; the others are printed, each with the reason |
+| what the checker believes, held against a world of 57 values | 95 types, 75 facts, 300 systems of facts about numbers, 22,800 calls | [chapter 17](#every-rule-asked-about-everything) |
+| real programs, to which type lines were added | 5 | a heap sort, a vector editor, a bit vector, the list library of R6RS, and [a sudoku solver](#a-whole-program) |
+| wrong versions of four of these | 50 | 44 are refused; the other six do nothing that their types forbid |
+| weakened checkers | 61 | [chapter 17](#a-program-for-every-rule) |
+| programs changed at random | thousands | [chapter 17](#programs-that-nobody-wrote) |
+| the answers to the exercises | all | `tests/exercises.scm` |
+| the examples of this document | all | each is run, and has to print what stands here |
+
+A `bad` program is run as well, and has to fail. Without that one collects programs that the checker *should* accept,
+and is proud of refusing them. For the same reason each `good` program is checked a second time with `(car 5)` at its
+end. If that is accepted too, then the checker believes that the end is never reached, and its yes was worth nothing.
+
+Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
+they do not, then the checker relies on something that the standard leaves open, or one of the systems has a mistake.
+Both have happened. (Gauche 0.9.15 translates a certain kind of small loop wrongly, and so one procedure of the
+checker gave another answer there. Now it is written in another way.)
+
+```bash
+PRD/study/typed/run-all.sh              # the tests, on every system that is there
+PRD/study/typed/gallery.py              # the weakened checkers
+PRD/study/typed/mutants.py              # wrong versions of real libraries
+PRD/study/typed/random-programs.py 60   # changed programs, for 60 seconds
+PRD/study/typed/gallery.py --random=60  # the same for each weakened checker
+PRD/study/typed/check-document.py       # this document; --hosts for all systems
+```
+
+## 21. How fast it is
+
+When a program runs, types cost nothing, since there are none. What costs time is the check. These are seconds of
+computing time on a laptop (an Apple M4 Pro), from a cold start:
+
+| | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
+|---|---|---|---|---|---|
+| loading `(patina typed)` | 6,750 | 0.4 | 0.4 | 1.1 | 0.3 |
+| and a bit vector | 60 | 0.5 | 1.6 | 1.3 | 0.4 |
+| and 16 small programs, with six lines of types beside them | 117 | 1.0 | 8.4 | 2.4 | 1.1 |
+| and a heap sort with its helpers | 128 | 1.8 | 21 | 5.5 | 1.8 |
+| and a sudoku solver with 5 type lines | 169 | 3.9 | 48 | 9.0 | 4.2 |
+| and the same solver with 22 type lines | 186 | 1.0 | 7.4 | 2.2 | 1.1 |
+| `(patina typed notation)`, which has the words and no checker | 26 | 0.01 | 0.01 | 0.1 | 0.1 |
+
+The 0.4 seconds for loading are the price that one pays most often. With a faster start, for example by keeping the
+library in a compiled form, they would go away. Most of the rest goes into keeping what is known at each place, and
+asking what follows from it.
+
+### What can take long
+
+Reading a procedure at each call has a danger. Here each procedure calls the one before it twice:
+
+```scheme
+(define (doubled n)
+  (define (name i) (string->symbol (string-append "f" (number->string i))))
+  (let next ((i n) (forms (list (list (name n) 0))))
+    (if (= i 0)
+        (cons '(define (f0 x) (+ x 1)) forms)
+        (next (- i 1)
+              (cons `(define (,(name i) x) (,(name (- i 1)) (,(name (- i 1)) x)))
+                    forms)))))
+(doubled 2)
+(check-forms (doubled 6))
+```
+```text
+((define (f0 x) (+ x 1)) (define (f1 x) (f0 (f0 x))) (define (f2 x) (f1 (f1 x))) (f2 0))
+#t
+```
+
+With each further procedure the text of `f0` is read twice as often: 64 times for six, a million times for twenty. For
+twelve the checker needs one second. What does it do for twenty?
+
+```scheme
+(forget-program!)
+(check-forms (doubled 20))
+```
+```text Patina
+in (f1 (f1 x))
+   this takes too long; type lines for the procedures and loops that are used here will help
+   this is what it does for (f2 x)
+   this is what it does for (f3 (f3 x))
+   this is what it does for (f4 (f4 x))
+   this is what it does for (f5 x)
+   ...
+   this is what it does for (f20 0)
+#f
+```
+
+It stops after little more than a second, and says what to do. **The checker always answers.** There is a limit for
+everything that could go on for ever:
+
+| what | how much of it | what the checker says then |
+|---|---|---|
+| steps for one definition | 200,000 | `this takes too long` |
+| procedures without a type line that are read inside one another | 100 | the same |
+| rounds for a loop, or for a procedure that calls itself | 40 | `the type of this grows and grows` |
+| parts of the type of a loop variable; of any other value | 1,000; 10,000 | the same |
+| uses of macros in one definition | 1,000 | it says after how many it stopped |
+| types that lie in one another, when two are compared | 60 | that the one has to be the other |
+| cases within cases, when it looks for a reason | 3 | `I cannot see that` |
+| facts about numbers in one question | 600 | the same |
+| the same question, with other numbers each time | 3 | that the one has to be the other |
+| files that include one another | 40 | `these files include each other` |
+
+If one of these is reached, the program is refused, never accepted. In a few other places the checker does not stop,
+but knows less from there on. If a written list has more than 30 elements, it knows one type for all of them, and how
+many there are. A whole number with more than 300 digits is just some integer. And of a `cond` with very many clauses
+it forgets what each of them has shown.
+
+With a type line each procedure is read once, and the twenty take no time at all:
+
+```scheme
+(define (with-lines forms)
+  (append (map (lambda (form) (list ': (car (cadr form)) '(-> Integer Integer)))
+               (reverse (cdr (reverse forms))))
+          forms))
+(forget-program!)
+(check-forms (with-lines (doubled 20)))
+```
+```text
+#t
+```
+
+This is the rule for large programs: a type line is a wall, and what is behind it is read once. The table shows it for
+the sudoku solver. It is accepted with five type lines. But then the other 18 procedures are read where they are
+called, again for each call, and in each round of a loop. With a line for nearly all of them, which are [17 more
+lines](../study/typed/tests/files/sudoku-all.types), it takes a quarter of the time. And with type lines at the
+borders of files, a change in one file has effects in this file only.
+
+### Measure first
+
+One of the tests of this library turns a vector of vectors over, so that rows become columns. It has ten lines, with
+two loops, and the checker needed 2.5 seconds for it. Where did they go? A count said: into sums. The method of
+[chapter 10](#10-how-a-machine-does-sums) was asked 6,882 times.
+
+So the method was made faster. In place of names such as `(vector-length v)`, which are long to compare, it worked
+with numbers. It was a nice idea, and it gained nothing: to replace the names took as long as had been saved. A second
+count helped. Of the 6,882 questions, 5,765 had been among the last forty. A loop is read in several rounds, and in
+each round most of its lines ask what they have asked before. Now the last forty answers are kept, which takes eight
+lines, and 0.6 seconds were left.
+
+Since then the checker has learned to multiply, and other things, and for the same program it asks 15,000 questions.
+With the memory this takes a little more than two seconds. Without it, it would take five, and then the checker would
+give up.
+
+There are two things in this for any program. Before you make something faster, count how often it is done, and how
+often in vain. And the memory for old answers was easy to add, because the answer to a question about sums depends on
+the question and on nothing else. A procedure that is *steady* ([chapter 12](#12-your-own-tests-in-types)) can be
+given a memory at any time.
+
+# Appendices
+
+## A. Side by side with Typed Racket and TypeScript
+
+The same small programs, written in the way of each language, and checked on 24 December 2026: this library, Typed
+Racket (the nightly version), and TypeScript 6.0.3 with its option `strict` (version 7 is newer, and is meant to check
+in the same way). "Fails" means that the program was accepted and goes wrong when it runs. The programs are in
+[`compared.txt`](../study/typed/compared.txt) and [`tests/compared.scm`](../study/typed/tests/compared.scm).
+
+| a program that ... | here | Typed Racket | TypeScript |
+|---|---|---|---|
+| forgets one case of something that can be anything | refused | refused | refused |
+| takes an element at an index that may be out of range | refused | accepted, fails | accepted, fails [1] |
+| takes the first element of a list that may be empty | refused | accepted, fails | accepted, fails [1] |
+| goes one step too far in a loop over a vector | refused | accepted, fails | accepted, and gives not a number [1] |
+| divides by a number that may be zero | refused | accepted, fails | accepted, fails [3] |
+| lets somebody write a string into a vector of numbers | refused | refused | accepted, fails |
+| relies on a test of a variable that another procedure assigns | refused | refused | accepted, fails |
+| calls a procedure that has no type line | accepted | refused [2] | refused [2] |
+| has a small procedure without a type line inside of another one | accepted | refused [2] | refused [2] |
+| tests with a procedure of its own, without a type line | accepted | accepted | accepted |
+| collects a list in a loop that starts with `'()` | accepted | refused [2] | accepted [4] |
+| is `(map cons '(a b c d) '(1 2 3 4))` | accepted | refused | - |
+
+[1] TypeScript has an option for this, `noUncheckedIndexedAccess`. With it every element that is taken by an index may
+be `undefined`, also where the index was compared with the length. Only a test of the element itself helps. [2]
+Accepted if the types of the arguments, or of the loop variable, are written down. [3] With whole numbers of any size,
+`bigint`, as in the program that was tried. With `number` nothing fails, and the result is `Infinity`. [4] If the list
+is changed in each round. If it is made anew each time, as in Scheme, its type has to be written down.
+
+That does not make this library better than the other two. Both have been used for years on large programs, which this
+one has not, and both check a larger language, with classes, which Scheme does not have. Typed Racket has [refinements
+with numbers](https://docs.racket-lang.org/ts-reference/Experimental_Features.html) too, as an experiment that one has
+to switch on. What the table shows is where the border was drawn. TypeScript says openly that to accept no wrong
+program is [not one of its goals](https://github.com/microsoft/TypeScript/wiki/TypeScript-Design-Goals).
+
+The notation differs little from Typed Racket's:
+
+| here | Typed Racket | TypeScript |
+|---|---|---|
+| `(: f (-> Integer String))` | the same | `function f(n: number): string` |
+| `(U Integer #f)` | the same | `number \| undefined` |
+| `(Listof A)`, `(Vectorof A)`, `(All (A) ...)` | the same | `A[]`, `A[]`, `<A>` |
+| `(-> Any Boolean : String)` | the same | `(x: unknown) => x is string` |
+| `(i : Integer where (< i n))` | `(Refine [i : Integer] (< i n))` | - |
+| `(assert (string? x))` | the same, or `(assert x string?)` | `if (typeof x !== "string") throw ...` |
+| `(trust e T)` | - (`cast` looks when the program runs) | `e as T`, or `e as unknown as T` |
+| `(believe f T)` | `(unsafe-require/typed ...)` | `declare function f...` |
+| `(typed (export f) ...)` | what a module in `typed/racket` does by itself | - |
+
+## B. Often said, and not so
+
+| often said | and what is true |
+|---|---|
+| Languages without type lines have no types | In Scheme each value carries a mark of its kind, and `string?` looks at it. What is missing is somebody who looks at the program before it runs. And in Haskell most programs need no type lines: the types are found and checked all the same |
+| Well-typed programs do not go wrong | [Milner's](https://homepages.inf.ed.ac.uk/wadler/papers/papers-we-love/milner-type-polymorphism.pdf) sentence is about a small language and about two kinds of "wrong". A division by zero, an empty list and an endless loop were not meant |
+| Types prove that a program is right | They prove what they say, and that is usually little. `(-> (Listof Integer) (Listof Integer))` fits a sort, and also a procedure that always returns `'()` |
+| Types replace tests | A type speaks about all inputs, and about few properties. A test can ask about any property, and does it for one input |
+| Experiments have shown that types help | [Most studies find very small effects, if any](https://danluu.com/empirical-pl/), and the few that find larger ones have faults. Of 400 public JavaScript mistakes, [15 percent](https://blog.acolyer.org/2017/09/19/to-type-or-not-to-type-quantifying-detectable-bugs-in-javascript/) would have been found by types |
+| A checker needs a compiler | This one is a library |
+| Types make programs fast | They can, if the compiler relies on them. Here nothing does ([chapter 18](#types-are-gone-when-the-program-runs)) |
+| Dependent types need proofs | Not if they are conditions with sums, as in chapter 9: there a machine finds the reasons. If types are computed by running programs, even `0 + n = n` needs a proof ([chapter 14](#14-when-types-are-programs)) |
+| If the checker refuses a program, the program is wrong | Or the checker does not see why it is right. The message tries to say which |
+
+## C. What is left out
+
+| what | why, and what one can do |
+|---|---|
+| **A vector that is only read.** `(Vectorof Integer)` does not fit `(Vectorof Real)`, although reading would be harmless | a type `(Reading A)` would do it, and every procedure that only reads would have to say so. Now: write `(All (A) ...)`, or make a copy with `vector-map`, as in `(vector-map (lambda (x) x) v)`. (What `vector-copy` returns has the type of the old one) |
+| **"For all" about elements**: a vector is sorted, all elements are different | a condition speaks about whole numbers and about a list as a whole. For lists: a test of your own ([chapter 12](#12-your-own-tests-in-types)). For more: `(patina proof)` |
+| **What a procedure changes** | nothing here says "this writes into its first argument". So nothing is ever learned about what is *in* a vector |
+| **That a program ends** | it is looked at only for tests that stand in types |
+| **Ports** | one type for reading and writing, for characters and bytes, open and closed |
+| **Exceptions** | a type does not say what may be raised. What a handler gets is `Any` |
+| **What needs an induction** | the checker multiplies facts with one another ([chapter 10](#10-how-a-machine-does-sums)), and finds no induction but that of a loop, or of a procedure that calls itself. For others there are lemmas ([chapter 15](#15-a-proof-where-the-machine-gives-up)) |
+| **Fractions and floats in conditions** | a test on them is remembered, and constants are compared. Nothing is calculated |
+| **Optional arguments that are taken out of a rest list by an index** | `case-lambda` is understood, and so is `(if (pair? rest) (car rest) ...)` |
+| **Several procedures of the same name for different types** | Scheme does not have them |
+| **Macros of other libraries in a `(typed ...)`** | only a checker that reads files finds them. Or put the macro into the form |
+| **`let-syntax`, `letrec-syntax`** | few programs use them. `define-syntax` at the start of a body does the same |
+| **Two types with the same values**, such as rows and columns | a type is a set, so the two are one ([chapter 19](#a-whole-program)). Records can tell them apart |
+| **`load` and `interaction-environment`** | what they do depends on a file, or on the prompt. `believe` |
+| **Other implementations' extensions** | `believe` |
+
+## D. Where to read on
+
+* [Typed Racket's guide](https://docs.racket-lang.org/ts-guide/): short, and most of it is true here as well. The best
+  next step.
+* Shriram Krishnamurthi, [Programming Languages: Application and Interpretation](https://www.plai.org/): a free book
+  that makes a type checker out of an evaluator, and then says where the two part. Chapter 3 of this course begins
+  with the same idea.
+* Benjamin Pierce, [Types and Programming Languages](https://www.cis.upenn.edu/~bcpierce/tapl/): *the* textbook. Each
+  feature with its rules and its proof, and most of them with a small checker.
+* Ranjit Jhala and Niki Vazou, [Refinement Types: A Tutorial](https://arxiv.org/abs/2010.07763): conditions with
+  numbers, in eight small languages, each with something more than the one before. Chapters 9 to 12, done thoroughly.
+* Daniel Friedman and David Christiansen, [The Little Typer](https://thelittletyper.com/): types that are programs, in
+  questions and answers, in the syntax of Scheme.
+* [The course about `(patina proof)`](../../docs/PROOF_LIBRARY.md): how to prove, and how a prover works.
+* Sam Tobin-Hochstadt and others, [Migratory Typing: Ten Years
+  Later](https://drops.dagstuhl.de/storage/00lipics/lipics-vol071-snapl2017/LIPIcs.SNAPL.2017.17/LIPIcs.SNAPL.2017.17.pdf):
+  what one learns when one adds types to a language that has none.
+* Alexis King, [Parse, don't validate](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/): how to
+  use types well, in one blog post.
+
+## E. Words
+
+Some of these words do not stand in the course. One meets them elsewhere, and the chapter is the one that explains the
+thing.
+
+| word | meaning | chapter |
+|---|---|---|
+| **annotation** | a type that a programmer writes into a program; here a *type line* | 1 |
+| **blame** | who is at fault when a guard finds something | 16 |
+| **certificate** | something that comes with an answer and makes it easy to check | 10 |
+| **contract** | a condition that is tested when the program runs; here a *guard* | 16 |
+| **contravariant** | what the arguments of a procedure are: the direction of *fits* turns round | 5 |
+| **dependent type** | a type that mentions a value | 9 |
+| **erasure** | leaving out the types before the program runs | 16 |
+| **exhaustive** | with a clause for every case | 2 |
+| **gradual typing** | letting some parts of a program have types, and others not | 16 |
+| **inference** | finding types that nobody wrote | 5, 8 |
+| **invariant** (of a loop) | what is true in every round | 11 |
+| **invariant** (of a container) | `(Vectorof A)` fits `(Vectorof B)` only if `A` and `B` are the same | 7 |
+| **kernel** | the small part of a prover that looks at each step of a proof | 14 |
+| **narrowing** | the type of a variable gets smaller by a test; also *occurrence typing* | 4 |
+| **parametric** | working the same for every type, without looking | 6 |
+| **polymorphic** | having many types, such as `(All (A) ...)` | 6 |
+| **refinement type** | a type with a condition, such as `(x : Integer where (< 0 x))` | 9 |
+| **SMT solver** | a program that looks whether formulas about numbers, arrays, bits and the like can be true, such as Z3. It may also answer that it does not know | 10 |
+| **sound** | a checker that accepts no program that goes wrong. What counts as wrong has to be said | 3, 17 |
+| **subtype** | a type that fits another one; a subset | 2 |
+| **total** | giving an answer for every argument, and always coming to an end | 12, 14 |
+| **tagged union**, **sum type** | "one of these", where each value says which. Scheme's values do | 2 |
+| **union** | "one of these" | 2 |
+| **widening** | giving up detail in order to come to an end | 8 |

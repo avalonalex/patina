@@ -1,0 +1,9 @@
+(: vector-without
+   (-> (v : Vector) (start : Natural)
+       (end : Natural where (<= start end) (<= end (vector-length v)))
+       (r : Vector where (= (vector-length r) (- (vector-length v) (- end start))))))
+(: vector-replace-one
+   (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) A (Vectorof A))))
+(: swapped
+   (-> (v : Vector) (i : Natural) (j : Natural where (<= i j) (<= (+ j 2) (vector-length v)))
+       (r : Vector where (= (vector-length r) (vector-length v)))))

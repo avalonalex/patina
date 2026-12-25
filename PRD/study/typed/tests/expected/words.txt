@@ -1,0 +1,73 @@
+42
+(2 . 1)
+4
+accepted
+
+in (double "x")
+   "x" has to be Integer
+refused
+
+in double
+   this was checked before with another type, and other code may rely on that
+not read, because nothing here calls it and it has no type line: double
+refused
+
+in double
+   this was checked before with another type, and other code may rely on that
+refused
+
+accepted
+
+accepted
+
+in small?
+   this was checked before, and other code relies on what it answers; give the new one another name
+refused
+
+accepted
+
+in double
+   this was checked before, and other code may rely on what it was; only a procedure with a type line can be defined again
+refused
+
+accepted
+
+in car
+   this was checked before with another type, and other code may rely on that
+refused
+
+accepted
+
+in pi
+   this is defined twice
+refused
+
+not read, because nothing here calls it and it has no type line: unused
+accepted
+
+in (never-ends 1)
+   what comes after this is never reached
+refused
+
+in (car '())
+   '() has to be (Pairof Any Any)
+refused
+
+in (ann 5 String)
+   5 is Integer and has to be String
+refused
+
+nothing: in (quote)
+   this form is not written as it has to be
+refused
+
+in (-> . Integer)
+   a type is a list, and this ends with a dot and something else
+refused
+
+typed: this program is refused, and was not run
+#t
+round 1: l is (Listof String); n is Natural; (<= n (length l)); (= (+ n (length l)) (length l)); (<= n 0)
+round 2: l is (Listof String); n is Natural
+round 3: l is (Listof String); n is Natural
+round 4: l is (Listof String); n is Natural

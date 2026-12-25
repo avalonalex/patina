@@ -1,0 +1,258 @@
+Wrong versions of the three real libraries and the program of tests/real.scm.  Each changes one place of a
+copy; then the checker has to refuse it, but for the few that no type line speaks against.  mutants.py reads
+this: "in LIBRARY FILE", the old text after "- ", the new one after "+ ", and what the checker has to say, after
+"= ".
+
+in sorts srfi/132/vhsort.scm
+- (>= k first-leaf)
++ (> k first-leaf)
+= refused
+
+in sorts srfi/132/vhsort.scm
+- (first-leaf (quotient (+ start end) 2)) ; Can
++ (first-leaf (+ 1 (quotient (+ start end) 2))) ; Can
+= refused
+
+in sorts srfi/132/vhsort.scm
+- (if (< child2 end)
++ (if (<= child2 end)
+= refused
+
+in sorts srfi/132/vhsort.scm
+- (child2 (+ 2 k*2-start))
++ (child2 (+ 3 k*2-start))
+= accepted: it does not sort any more, but no index leaves the vector, and that is all that its type says
+
+in sorts srfi/132/vhsort.scm
+- (k*2-start (+ k (- k start)))
++ (k*2-start (+ k k))
+= refused
+
+in sorts srfi/132/vhsort.scm
+- (do ((i (- first-leaf 1) (- i 1)))
++ (do ((i first-leaf (- i 1)))
+= refused
+
+in sorts srfi/132/vhsort.scm
+- ((< i start))
++ ((<= i start))
+= accepted: the first element stays where it is, so this does not sort either
+
+in sorts srfi/132/vhsort.scm
+- (do ((i (- end 1) (- i 1)))
++ (do ((i end (- i 1)))
+= refused
+
+in sorts srfi/132/visort.scm
+- ((>= i end))
++ ((> i end))
+= refused
+
+in sorts srfi/132/visort.scm
+- (if (<= j start)
++ (if (< j start)
+= refused
+
+in sorts srfi/132/visort.scm
+- (j-1 (- j 1))
++ (j-1 (- j 2))
+= refused
+
+in sorts srfi/132/visort.scm
+- (do ((i (+ 1 start) (+ i 1)))
++ (do ((i start (+ i 1)))
+= accepted: one round more than needed, and it still sorts
+
+in sorts srfi/132/visort.scm
+- (vector-ref v j-1)
++ (vector-ref v (+ j 1))
+= refused
+
+in sorts srfi/132/vector-util.scm
+- (i (- len 1) (- i 1))
++ (i len (- i 1))
+= refused
+
+in lists r6rs/lists.body.scm
+- (cons car positives)
++ (cons rest positives)
+= refused
+
+in lists r6rs/lists.body.scm
+- (values (reverse positives) (reverse negatives))
++ (values (reverse positives) (length negatives))
+= refused
+
+in lists r6rs/lists.body.scm
+- (loop (apply combine acc (car list1) (map car lists))
++ (loop (apply combine (car list1) acc (map car lists))
+= refused
+
+in lists r6rs/lists.body.scm
+- (append (map car lists) (list acc))
++ (cons acc (map car lists))
+= accepted: for one list this is the same, and the type line speaks about one list
+
+in lists r6rs/lists.body.scm
+- (append (map car lists) (list acc))
++ (append (map car lists) acc)
+= refused
+
+in lists r6rs/lists.body.scm
+- (loop (car cdr1) (map car cdrs)
++ (loop (cdr cdr1) (map car cdrs)
+= refused
+
+in lists r6rs/lists.body.scm
+- (if (null? cdr1)
++ (if (pair? cdr1)
+= refused
+
+in lists r6rs/lists.body.scm
+- (if (pred (car rest))
+-             rest
++ (if (pred (car rest))
++             (car rest)
+= refused
+
+in lists r6rs/lists.body.scm
+- (if (pred (car entry))
++ (if (pred entry)
+= refused
+
+in lists r6rs/lists.body.scm
+- (cons (car objs) (apply cons* (cdr objs)))
++ (cons (cdr objs) (apply cons* (cdr objs)))
+= refused
+
+in lists r6rs/lists.body.scm
+-     ((obj)
+-      obj)
+-
++
+= refused
+
+in lists r6rs/lists.body.scm
+- (define-remover remv eqv?)
++ (define-remover remv zero?)
+= refused
+
+in lists lists.types
+- (: find (All (A) (-> (-> A Any) (Listof A) (U A #f))))
++ (: find (All (A) (-> (-> A Any) (Listof A) A)))
+= refused
+
+in lists lists.types
+- (U (Pairof A (Listof A)) #f)
++ (Pairof A (Listof A))
+= refused
+
+in vector-edit gleckler/vector-edit.scm
+- (vector-edit-total-skew (+ s 1) . rest)
++ (vector-edit-total-skew s . rest)
+= refused
+
+in vector-edit gleckler/vector-edit.scm
+- (vector-edit-total-skew (- s c) . rest)
++ (vector-edit-total-skew (- s c 1) . rest)
+= refused
+
+in vector-edit gleckler/vector-edit.scm
+- (vector-set! r (+ s index) e)
++ (vector-set! r (+ s index 1) e)
+= refused
+
+in vector-edit gleckler/vector-edit.scm
+- (let ((skew (+ s 1)))
++ (let ((skew (+ s 2)))
+= refused
+
+in vector-edit gleckler/vector-edit.scm
+- (offset (+ index dropped))
++ (offset (+ index dropped 1))
+= refused
+
+in vector-edit gleckler/vector-edit.scm
+- (new-size (- size gap-size))
++ (new-size (- size gap-size 1))
+= refused
+
+in vector-edit gleckler/vector-edit.scm
+- (vector-copy! result start v end size)
++ (vector-copy! result end v end size)
+= refused
+
+in vector-edit gleckler/vector-edit.scm
+- (vector-copy! result start v end size)
++ (vector-copy! result start v start (- size gap-size))
+= accepted: the wrong elements, but as many as there is room for
+
+in vector-edit vector-edit.types
+- (<= start end) (<= end (vector-length v))
++ (<= end (vector-length v))
+= refused
+
+in vector-edit vector-edit.types
+- (<= i j) (<= (+ j 2) (vector-length v))
++ (<= (+ j 2) (vector-length v))
+= refused
+
+in vector-edit vector-edit.types
+- (<= i j) (<= (+ j 2) (vector-length v))
++ (<= i j) (<= (+ j 1) (vector-length v))
+= refused
+
+in vector-edit vector-edit.types
+- (= (vector-length r) (vector-length v))
++ (= (vector-length r) (+ 1 (vector-length v)))
+= refused
+
+in sudoku sudoku.scm
+- (* 3 (quotient row 3))
++ (* 3 row)
+= refused
+
+in sudoku sudoku.scm
+- (vector-ref table (+ (* unit 10) digit))
++ (vector-ref table (+ (* digit 10) unit))
+= refused
+
+in sudoku sudoku.scm
+- (let loop ((digit 9) (acc
++ (let loop ((digit 10) (acc
+= refused
+
+in sudoku sudoku.scm
+- (cond ((= idx 81) best)
++ (cond ((> idx 81) best)
+= refused
+
+in sudoku sudoku.scm
+- (if (not cell)
++ (if (eq? cell 'none)
+= refused
+
+in sudoku sudoku.scm
+- (place! s row col (car digits))
++ (place! s row (car digits) col)
+= refused
+
+in sudoku sudoku.scm
+- (board-ref s 0 2)))
++ (board-ref 0 2)))
+= refused
+
+in sudoku sudoku.scm
+- (+ (* row 9) col)
++ (+ (* row 10) col)
+= refused
+
+in sudoku sudoku.scm
+- (>= (string-length line) 9)
++ (>= (string-length line) 8)
+= refused
+
+in sudoku sudoku.scm
+- (mark! s (quotient idx 9) (remainder idx 9) digit
++ (mark! s (remainder idx 9) (quotient idx 9) digit
+= accepted: row and column are exchanged, and both are places

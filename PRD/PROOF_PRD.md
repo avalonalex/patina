@@ -49,7 +49,8 @@ manual.
 - A tool for real mathematics. For that there is Lean.
 - A way to prove things about Patina, or about Scheme programs that exist already. It goes the other way: from a
   function that is proved right to Scheme code. Proving Patina's macro hygiene is [another
-  plan](macro/SYNTAX_CASE_DESIGN.md#deferred-mechanization-at-the-syntax-case-boundary-h5), and stays there.
+  plan](macro/SYNTAX_CASE_DESIGN.md#deferred-mechanization-at-the-syntax-case-boundary-h5), and stays there. Types for
+  Scheme programs as they are written are [a third one](TYPED_PRD.md). It can use a theorem from here as a fact.
 - A guard against a program that wants to cheat in the same process ([D4](#d4)).
 
 [Appendix D](../docs/PROOF_LIBRARY.md#d-what-is-left-out) lists what is missing compared with Lean.
