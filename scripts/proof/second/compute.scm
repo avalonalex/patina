@@ -186,13 +186,17 @@
                                -1 (lambda (args) (stuck h args)) #f s)))
           (stuck h '())))))
 (define proof-of-nothing (mk-bvar 0))   ; a place in the term that nobody looks at
+;; The same, but it waits like any other value.
+(define (field-later name i s)
+  (make-later (mk-proj name i (mk-bvar 0)) (list s)
+              (delay (lambda (vals args) (apply-value (field name i s) args))) #f))
 ;; The constructor of this type, applied to the first n fields of s.
 (define (constructed type s n)
   (let* ((t (head-normal type)) (name (const-name (head-term (vapp-head t)))))
     (stuck (force (head-part (vapp-head t)))
            (append (vapp-args t)
                    (let fields ((i 0))
-                     (if (= i n) '() (cons (delay (field name i s)) (fields (+ i 1)))))))))
+                     (if (= i n) '() (cons (field-later name i s) (fields (+ i 1)))))))))
 ;; What the constructor wants after them.
 (define (field-type type s i)
   (let ((c (constructed type s i)))
