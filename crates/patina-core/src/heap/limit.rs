@@ -162,27 +162,39 @@ impl Heap {
     /// free blocks, and stop the process if it still holds more.
     fn keep_to_limit(&self) {
         let shared = &self.account.shared;
-        let limits = shared.limit.get();
-        let limit = limits.bytes;
+        let limit = shared.limit.get().bytes;
         if shared.external_over.take() || self.held_bytes() > limit {
-            self.sweep_timed(|region| {
-                region.sweep_now(0);
-                false
-            });
+            self.give_free_blocks_back();
         }
         let held = self.held_bytes();
         if held > limit {
             stop(Full::Holds { held }, limit);
         }
+        self.set_external_room(held);
+    }
+
+    /// Give the memory of every free block back to the system.
+    fn give_free_blocks_back(&self) {
+        self.sweep_timed(|region| {
+            region.sweep_now(0);
+            false
+        });
+    }
+
+    /// What may be charged outside a heap that holds `held` before it posts
+    /// a collection.
+    fn set_external_room(&self, held: usize) {
+        let shared = &self.account.shared;
+        let limits = shared.limit.get();
         // Up to where a collection is posted, or to the limit for a heap so
         // scattered that it is past that: not one for every charge.
         let up_to = match limits.posted_at() {
             posted_at if held <= posted_at => posted_at,
-            _ => limit,
+            _ => limits.bytes,
         };
         shared.external_room.set(match self.gc_threshold() {
             GcThreshold::NEVER => isize::MAX,
-            _ => (up_to - held) as isize,
+            _ => up_to as isize - held as isize,
         });
     }
 
@@ -210,10 +222,12 @@ impl Heap {
         let threshold = self.gc_threshold();
         let zeal = threshold.polls == 0;
         let most = if zeal { 1 } else { HELD_OVER };
-        let ask = usize::from(asked.get()) < most
-            && self.mutator().driver_out()
+        // The room last, and of a call made again too: what the collection
+        // it had freed is the system's again before the call takes more.
+        let ask = self.mutator().driver_out()
             && self.mutator().no_gc_depth() == 0
-            && (zeal || threshold != GcThreshold::NEVER && self.lacks_room(bytes));
+            && (zeal || threshold != GcThreshold::NEVER && self.lacks_room(bytes))
+            && usize::from(asked.get()) < most;
         asked.set(if ask { asked.get() + 1 } else { 0 });
         ask
     }
@@ -229,10 +243,8 @@ impl Heap {
         let needed = bytes.div_ceil(BLOCK) * (BLOCK + METADATA_PER_BLOCK);
         let over = || self.held_bytes().saturating_add(needed) > limit;
         over() && {
-            self.sweep_timed(|region| {
-                region.sweep_now(0);
-                false
-            });
+            self.give_free_blocks_back();
+            self.set_external_room(self.held_bytes());
             over()
         }
     }

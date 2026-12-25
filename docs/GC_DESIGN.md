@@ -3738,18 +3738,50 @@ been reached too. A check build keeps what a collection freed out of reuse
 for two more, so there the trigger is a third of what the limit leaves.
 
 **Where it cannot,** the process stops, by an abort after one line on stderr
-that names the limit and the two settings: when what is held is past the
-limit after every free block's memory was given back, at a refill or a
-collection's end, and when a collection leaves under a 64th of the limit to
+that names the limit and the two settings, and after what the program wrote
+to the file ports it has open is written out, as at an exit: when what is
+held is past the limit after every free block's memory was given back, at a
+refill or a collection's end; when one object is larger than the limit by
+itself; and when a collection leaves under a 64th of the limit to
 allocate in, which would otherwise collect again and again for next to
 nothing. No object's memory is written before the refill's check, so a vector
 too large for the limit takes no memory. With no collector (`PATINA_GC=0`,
 `null`) only the first of these binds: nothing is posted and the heap grows
 to its limit.
 
-What is still to come: a large request that garbage alone keeps from fitting
-is refused without a collection until 5e.8, which also writes out the open
-file ports before an abort; `&heap-exhausted`, which a program can catch, is
+**A large request has a collection first (5e.8, #1057).** One call may ask
+for more than the reserve, while a table the program has just dropped is still
+counted. So a call that may make something as large as the program asks, and
+that is more than 64 KiB, first asks whether the limit has room for it
+(`Heap::room_first`). If it has not, once the free blocks' memory is given
+back, the machine collects at the call and makes it again (§7, "Collections
+at a call"), once: what fits then goes ahead, and what does not stops the
+process as above. A check build has the memory of what a collection freed two
+collections later, so there the call is made again up to three times. Nothing
+is collected for a request larger than the limit, nor where nothing may
+collect at the call, beneath a `NoGcScope` or with no collector. Three kinds
+of call ask:
+
+- *The primitives that make something of a size they are told or can read*:
+  `make-vector`, `make-string` and `make-bytevector`; the copies, the appends
+  and the conversions among lists, vectors, strings and bytevectors, a list
+  counted by its pairs; and `get-output-string` and `get-output-bytevector`.
+  Each is registered as `PrimitiveFn::sized`.
+- *A write to a port in memory and a read of a given length.* A write asks
+  for what the port's buffer grows by, which is charged outside the heap, so
+  that the buffer never takes the process past the limit. `read-string` and
+  `read-bytevector` ask before they take anything from the port, for no more
+  than a port in memory has left; of a file, whose length they do not know,
+  they ask for all they were told to read.
+- *The VM's captures*, `call/cc` and `call-with-composable-continuation`,
+  which copy the stack. The tree-walker's copy none: what a capture there
+  charges is frames that exist already.
+
+What is asked for may take the reserve: the call's return is near a safe
+point. What makes many small objects without saying so first, `append` or a
+`read` of a long datum, still has only the reserve.
+
+What is still to come: `&heap-exhausted`, which a program can catch, is
 5e.9's; the soft limit, the progress guard over several collections and a
 host's callback that raises the limit are 5g's. `HeapConfig::heap_ceiling`,
 which would reserve more than the limit for such a callback, waits for it.
@@ -4031,7 +4063,7 @@ read is no resumable primitive: it is a plain one that takes the context, on
 which every read's speed rests. Before it reads anything it asks
 `Cx::idle_first` whether an idle collection is due and it would wait (§6). If
 so it answers `EvalError::ContinuationEscape`, and the machine makes
-`patina_primitives::idle_step` of that: the same `Collect` step, its argument
+`patina_primitives::call_again_step` of that: the same `Collect` step, its argument
 list as the state, with `AtCall::Idle` for the kind. Resumed, the registry
 calls the primitive again on that list, and `idle_first`, which has said yes
 once, says no. `(notify-idle)` takes it too, by `Cx::idle_first_as_told`,
@@ -4045,6 +4077,18 @@ call may have to be suspended, as a resumable's may. The VM's
 its failing path alone. Where no machine runs the call (`apply_by_index`,
 beneath a context), the read is called again at once, with no collection:
 `idle_first` says yes only while a driver is out and no `NoGcScope` is open.
+
+**A collection for room (5e.8, #1057)** takes that way too, for a call that
+is about to make more than the heap's limit has room for (§6.5): the
+primitive asks `Cx::room_first`, having changed nothing, and the step's kind
+is `AtCall::Room`, never posted. A call may be put off for one reason and then
+the other, a read that would wait and then has no room: each question says no
+once it has had its collection. These primitives keep `PrimClass::Leaf`, since
+JIT code can leave such a call for the machine to make again
+(`PRD/GC_PRD.md` §8, step 6); `may_suspend` reads the mark `sized` leaves.
+The VM's captures are no registry primitives, and have a stub of their own
+(`capture_stub`): it collects, and then calls the capturing procedure again by
+a tail call, so that what is captured is the program's own stack.
 
 **Loads at a call (#947).** The environment procedures (`environment`,
 `null-environment`, `scheme-report-environment`) load their libraries the

@@ -1204,7 +1204,10 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   refused before anything runs, garbage many times a limit of 32 MiB that
   stays within it, a program that keeps most of its limit, what stops one
   that keeps more (a list, one large vector, a port's text, and a list with
-  the collector off), and, on Linux, the default under `ulimit -v`. The
+  the collector off), and, on Linux, the default under `ulimit -v`; and
+  5e.8's: that a large request, a port's growth and a capture have the room a
+  dropped table held, that where nothing may collect they stop the program,
+  and that a program stopped has its files written out. The
   limit's own rules are unit tests of `patina-core`'s `heap/limit.rs`, and
   its sizes on any machine `patina-gc`'s `budget.rs`'s
 

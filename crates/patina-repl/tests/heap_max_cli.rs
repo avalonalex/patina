@@ -190,15 +190,21 @@ const AFTER_GARBAGE: &str = "
 /// before it stands has a collection first, and then the room (5e.8): in
 /// each kind of primitive that may make something large, called by name and
 /// as a value. Each makes more than the table leaves of the limit, and less
-/// than the limit.
+/// than the limit. A write to a port in memory has it before the port's
+/// buffer grows past the limit, which the next safe point would find only
+/// afterwards.
 #[test]
 fn a_large_request_has_the_room_that_garbage_held() {
     let requests = "
+(define big (make-bytevector (* 12 mib) 97))
+(after-garbage (lambda ()
+  (write-bytevector big (open-output-bytevector))
+  (if (> (stat 'bytes-since-gc) mib) 'written 'collected-after)))
+(set! big #f)
 (define (of n x) (vector->list (make-vector n x)))
 (define text (make-string mib #\\a))
 (define vector-of (make-vector (quotient mib 2) 7))
 (define bytes (make-bytevector mib 97))
-(define chunk (make-string (quotient mib 4) #\\b))
 (define make make-vector)
 (after-garbage (lambda () (vector-length (make-vector (* 4 mib) 0))))
 (after-garbage (lambda () (vector-length (make (* 4 mib) 0))))
@@ -206,12 +212,8 @@ fn a_large_request_has_the_room_that_garbage_held() {
 (after-garbage (lambda () (bytevector-length (make-bytevector (* 32 mib) 0))))
 (after-garbage (lambda () (string-length (apply string-append (of 7 text)))))
 (after-garbage (lambda () (vector-length (apply vector-append (of 7 vector-of)))))
-(after-garbage (lambda () (bytevector-length (apply bytevector-append (of 28 bytes)))))
-(after-garbage (lambda ()
-  (let ((port (open-output-string)))
-    (repeat 65 (lambda () (write-string chunk port)))
-    'written)))";
-    let expected = "4194304 4194304 8388608 33554432 7340032 3670016 29360128 written ";
+(after-garbage (lambda () (bytevector-length (apply bytevector-append (of 28 bytes)))))";
+    let expected = "written 4194304 4194304 8388608 33554432 7340032 3670016 29360128 ";
     let program = format!("{AFTER_GARBAGE}{requests}");
     for backend in BACKENDS {
         let args = [backend, &["--heap-max", "64M"]].concat();

@@ -871,7 +871,10 @@ There are **two** probe sets, one per call shape, and they differ in order:
   collection. A read of standard input that would wait has its idle
   collection the same way (5e.6, #1057; `docs/GC_DESIGN.md` §7): it answers
   `EvalError::ContinuationEscape`, of which the call paths, `CallPrimitive`'s
-  failing one among them (`cx_call_failed`), make the step
+  failing one among them (`cx_call_failed`), make the step. So has a primitive
+  about to make something the heap's limit has no room for (5e.8;
+  `docs/GC_DESIGN.md` §6.5), and a capture, whose stub `capture_stub` makes
+  the capturing call again by a `TailApply`
 - A built-in primitive that asks for a library to be loaded at its call
   (`patina_primitives::BuiltinStep::LoadLibrary`, #947: `environment`,
   `null-environment` and `scheme-report-environment`) runs the load in
