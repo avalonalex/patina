@@ -4293,7 +4293,7 @@ few lines. A checker for a language with fewer forms would be much smaller. The 
 |---|---|---|
 | programs that must be accepted, and run | 465 | `(good name form ... value)`: the last expression gives this value |
 | programs that must be refused, and fail when they run | 356 | `(bad name form ...)` |
-| the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 143 | `(refused name form ...)` |
+| the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 124 | `(refused name form ...)` |
 | programs that are refused although they run | 91 | `(strict name form ...)`: what one would like to have, and what is wrong without failing |
 | complaints, and which words have to be in them | 154 | `(says "words" form ...)` |
 | programs with one mistake, about which there must be one complaint | 8 | `(only "words" form ...)` |

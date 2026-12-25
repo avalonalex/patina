@@ -33,7 +33,7 @@ All of this was done with the library as it lies here.
 
 | what was done | how much | what came out |
 |---|---|---|
-| the programs in `tests/`, on Patina's two backends, chibi and Gauche | 43 files, 1,390 programs | all four print what is expected |
+| the programs in `tests/`, on Patina's two backends, chibi and Gauche | 42 files, 1,390 programs | all four print what is expected |
 | checkers with one rule weakened ([`gallery.txt`](gallery.txt)) | 61 | each accepts a program that fails, and the library as it is refuses it |
 | five mistakes, such as `(car 5)`, each put before every expression of 457 accepted test programs ([`planted.scm`](tests/planted.scm), which takes a few of them at each run) | 39,455 programs | each is refused, or nobody gets to the mistake |
 | wrong versions of real code ([`mutants.txt`](mutants.txt)) | 50 | 44 are refused. The other six do something else than they should, and nothing that their types forbid |
