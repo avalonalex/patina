@@ -130,7 +130,6 @@ pub use pvref::{MatchEnv, MatchValue, PVRef};
 pub use scope::{ScopeId, ScopeSet};
 pub use source_map::SourceMap;
 pub use value_slot::ValueSlot;
-// Deprecated no-op, kept until stage 5e (#643).
 
 // TaggedValue and heap types for compact value representation
 pub use debug_format::{
