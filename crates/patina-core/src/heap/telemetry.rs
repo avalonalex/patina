@@ -62,6 +62,12 @@ impl CollectReason {
 // #1053); its path here is kept.
 pub use patina_gc::stats::PhaseTimes;
 
+/// The most a posted collection may wait, in bytes allocated since the post,
+/// before a return on the VM runs it, which is otherwise no poll site
+/// (#1205, `docs/GC_DESIGN.md` §7): K16's line for a small heap. Collecting
+/// on every return would trace a deep stack again at each threshold.
+pub const WAIT_BOUND: usize = 64 << 20;
+
 /// One collection, as the log writes it.
 #[derive(Debug, Clone)]
 pub(crate) struct CollectionRecord {
@@ -428,6 +434,16 @@ impl super::Heap {
         let allocated = self.bytes_allocated();
         (self.telemetry).with_mut(|telemetry| telemetry.close_window(allocated));
         self.account.shared.open_window.set(None);
+    }
+
+    /// Whether the collection posted has waited past [`WAIT_BOUND`], so that
+    /// a VM return runs it (#1205). Read from what the refills have charged,
+    /// which runs ahead of the bytes allocated by the room the buffers have:
+    /// true that much early, never late.
+    pub fn collection_overdue(&self) -> bool {
+        let counts = &self.account.shared;
+        (counts.posted.get())
+            .is_some_and(|(at, _)| counts.since_gc.get().saturating_sub(at) >= WAIT_BOUND)
     }
 
     /// A collection starts at `now`: how long it waited since it was
