@@ -897,17 +897,19 @@ fn a_collection_at_every_return_finds_what_the_program_holds() {
     // The detector of a return that collects (#1205): with every return in
     // the outermost loop collecting, a value the return left where no root
     // sees it, or a register the caller's map calls dead and the caller
-    // reads, is refused by a check build, and an answer goes wrong. The
+    // reads, is refused by a check build, or an answer goes wrong. The
     // programs return through each kind of frame: a closure's, with other
-    // operands pending, and the stubs of winds, handlers, prompts,
+    // operands pending, and the stubs of winds, handlers, `call/cc`,
     // `call-with-values`, `parameterize`, `force`, `eval` and a resumable
-    // primitive.
+    // primitive. With each, the fewest collections its returns make: a tail
+    // call makes none.
     let programs = [
         (
             "(define (build n) (if (= n 0) '() (cons (list n) (build (- n 1)))))
              (define (add t) (if (pair? t) (+ (add (car t)) (add (cdr t))) (if (null? t) 0 t)))
              (add (build 60))",
             "1830",
+            300,
         ),
         (
             "(define log '())
@@ -918,22 +920,25 @@ fn a_collection_at_every_return_finds_what_the_program_holds() {
                                      (lambda () (note 'out))))
              (list r log)",
             "((#(1) \"ab\" #(2)) ((out) (2) (1) (in)))",
+            5,
         ),
         (
-            "(define k #f)
-             (define n 0)
-             (define (id x) (list x))
-             (define r (cons (id 'a) (call/cc (lambda (c) (set! k c) (id 0)))))
-             (set! n (+ n 1))
-             (if (< n 4) (k (id n)))
-             (list r n)",
-            "(((a) 3) 4)",
+            "(define (id x) (list x))
+             (define (run)
+               (let* ((k #f) (n 0) (r (cons (id 'a) (call/cc (lambda (c) (set! k c) (id 0))))))
+                 (set! n (+ n 1))
+                 (if (< n 4) (k (id n)))
+                 (list r n)))
+             (list (run) (run))",
+            "((((a) 3) 4) (((a) 3) 4))",
+            12,
         ),
         (
             "(define (two x) (values (list x) (vector x)))
              (define (three) (call-with-values (lambda () (two 1.5)) (lambda (a b) (list a b (car a)))))
              (let-values (((a b) (two 2)) ((c) (three))) (list a b c))",
             "((2) #(2) ((1.5) #(1.5) 1.5))",
+            2,
         ),
         (
             "(define (boom x) (raise (list 'boom x)))
@@ -942,6 +947,7 @@ fn a_collection_at_every_return_finds_what_the_program_holds() {
                                 (lambda () (cons x (raise-continuable (list x))))))
              (list (safe 1) (cont 2))",
             "((caught boom #(1)) (2 (2) resumed))",
+            4,
         ),
         (
             "(define p (make-parameter (list 1) (lambda (x) (vector x))))
@@ -949,6 +955,7 @@ fn a_collection_at_every_return_finds_what_the_program_holds() {
              (define s (delay (get)))
              (list (parameterize ((p (list 2))) (list (get) (get))) (force s) (get))",
             "(((#((2))) (#((2)))) (#((1))) (#((1))))",
+            20,
         ),
         (
             "(define env (environment '(scheme base)))
@@ -958,17 +965,18 @@ fn a_collection_at_every_return_finds_what_the_program_holds() {
              (list (eval '(let ((f (lambda (x) (cons x (list x))))) (f (f 1))) env)
                    (map sq '(a b)) (assoc 2.0 '((1 one) (2 two)) (lambda (a b) (car (list (= a b))))))",
             "(((1 1) (1 1)) ((a a) (b b)) (2 two))",
+            20,
         ),
     ];
     let prelude = "(import (scheme base) (scheme eval) (scheme lazy) (scheme write) (patina debug))
         (define collections (cdr (assq 'collections (gc-stats))))\n";
-    for (code, expected) in programs {
+    for (code, expected, returns) in programs {
         let code = format!("{prelude}{code}");
         assert_eq!(eval_program_vm(&code), expected, "{code}");
         let _switch = patina_vm::test_support::CollectAtReturns::new();
         assert_eq!(eval_program_vm(&code), expected, "at every return: {code}");
         let count = format!("{code}\n(- (cdr (assq 'collections (gc-stats))) collections)");
         let ran: i64 = eval_program_vm(&count).parse().expect("a count");
-        assert!(ran >= 8, "{ran} collections at returns: {code}");
+        assert!(ran >= returns, "{ran} collections at returns: {code}");
     }
 }
