@@ -3,9 +3,10 @@
 //!
 //! A program that drops its data and then waits allocates nothing, so no
 //! trigger comes to find the drop, and the memory stays its for as long as
-//! the wait lasts. So where one is about to wait, at the REPL's prompt or in
-//! a read of standard input that has nothing to read, the heap runs one
-//! collection first, an **idle** one, if its footprint is over
+//! the wait lasts. So where one is about to wait, at the REPL's prompt, in a
+//! read of standard input that has nothing to read, or where the program or
+//! its host says so (`(notify-idle)`, `Backend::notify_idle`), the heap runs
+//! one collection first, an **idle** one, if its footprint is over
 //! [`WORTH`] and the back-off lets it ([`Backoff`]).
 //!
 //! It is a major like any other, but that all of its sweep runs before the
@@ -105,7 +106,9 @@ impl Heap {
                 && self.footprint() > WORTH
     }
 
-    /// [`Cx::idle_first`](crate::Cx::idle_first).
+    /// Whether a primitive's call should have an idle collection first, if
+    /// `waits` says that a wait begins there. Said once: the call the machine
+    /// makes again after the collection is told no.
     pub(super) fn idle_first(&self, waits: impl FnOnce() -> bool) -> bool {
         let shared = &self.account.shared;
         let mut idle = shared.idle.get();
@@ -113,7 +116,6 @@ impl Heap {
             && self.mutator().driver_out()
             && self.mutator().no_gc_depth() == 0
             && self.idle_due()
-            && !deterministic()
             && waits();
         shared.idle.set(idle);
         idle.asked
@@ -124,9 +126,14 @@ impl Heap {
     /// but for what the program may allocate before the next collection
     /// ([`Heap::empty_bytes_kept`]), and what came of it noted for the
     /// back-off.
-    pub(super) fn finish_idle(&self, before: usize) {
+    ///
+    /// `target` is that allocation, without the pacing's boost: the trigger
+    /// keeps it, since an idle collection says nothing of how it paces, but
+    /// a program that grew to its peak and dropped it would hold half as
+    /// much memory again for as long as it waits.
+    pub(super) fn finish_idle(&self, before: usize, target: usize) {
         self.sweep_timed(|region| {
-            region.sweep_now(self.empty_bytes_kept());
+            region.sweep_now(self.empty_bytes_kept(target));
             false
         });
         let mut idle = self.account.shared.idle.get();

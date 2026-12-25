@@ -272,7 +272,7 @@ fn was_interrupted(err: &ReadlineError) -> bool {
 ///
 /// `prompt` — the prompt string (e.g. `"patina> "` or `"patina/vm> "`).
 /// `idle`   — called before each prompt, where the session starts to wait:
-///            the backend's `collect_idle`.
+///            `Interpreter::notify_idle`.
 /// `eval`   — called with each non-empty, non-comment line and the session's
 ///            folding mode, which evaluation updates; returns:
 ///            - `None` to print nothing (e.g. for `#<unspecified>`)
@@ -401,7 +401,7 @@ impl Repl {
         let interp = &self.interpreter;
         let counter = &mut self.expr_counter;
 
-        let idle = || interp.backend().collect_idle();
+        let idle = || interp.notify_idle();
         run_repl_loop(&mut self.lines, "patina> ", idle, |line, fold_case| {
             *counter += 1;
             let source_name = format!("<repl-{}>", counter);

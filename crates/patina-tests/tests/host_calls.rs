@@ -10,7 +10,7 @@
 mod common;
 use common::{tree_walker_interpreter, vm_interpreter};
 use patina_core::Value;
-use patina_interpreter::{Backend, Interpreter};
+use patina_interpreter::{Arity, Backend, HostPrimitives, Interpreter, PrimClass, PrimSpec};
 
 fn collections<B: Backend>(interp: &Interpreter<B>) -> u64 {
     interp.gc_stats().collections
@@ -44,6 +44,61 @@ fn a_call_that_collects<B: Backend>(mut interp: Interpreter<B>) -> String {
 fn a_call_collects_with_its_arguments_held_by_their_handles() {
     assert_eq!(a_call_that_collects(vm_interpreter()), "16");
     assert_eq!(a_call_that_collects(tree_walker_interpreter()), "16");
+}
+
+std::thread_local! {
+    /// What `(host-waits)` calls: a primitive is a plain function, with no
+    /// interpreter of its own to ask.
+    static WAITS: std::cell::RefCell<Box<dyn Fn() -> bool>> =
+        std::cell::RefCell::new(Box::new(|| unreachable!("no test set it")));
+}
+
+/// A host that says it is about to wait has one collection over 64 MiB, and
+/// not again until the program has allocated enough for one of its own
+/// (5e.6, #1057). It keeps what a handle holds, and comes with nothing
+/// running: said from beneath a run, it does nothing.
+fn a_host_that_waits<B: Backend + HostPrimitives + 'static>(mut interp: Interpreter<B>) {
+    let waits: patina_interpreter::Prim =
+        |_, _| Ok(Value::boolean(WAITS.with(|waits| waits.borrow()())));
+    let spec = PrimSpec {
+        f: waits,
+        arity: Arity::Exact(0),
+        class: PrimClass::Transfer,
+    };
+    interp
+        .register_primitive(&["host"], "host-waits", spec)
+        .unwrap();
+    interp
+        .eval_program("(import (scheme base) (host))")
+        .unwrap();
+    let kept = interp.eval_str("(list 1 (vector 2 \"three\"))").unwrap();
+    assert!(!interp.notify_idle(), "a small heap");
+    let mut held = interp.external_bytes();
+    held.increase(65 << 20);
+
+    let interp = std::rc::Rc::new(interp);
+    let inside = std::rc::Rc::downgrade(&interp);
+    WAITS.with(|waits| {
+        *waits.borrow_mut() = Box::new(move || inside.upgrade().unwrap().notify_idle());
+    });
+    // The charge brings a collection of the program's own.
+    interp.eval_str("1").unwrap();
+    let before = interp.gc_stats();
+    let beneath = interp.eval_str("(host-waits)").unwrap();
+    assert_eq!(interp.display_tagged(&beneath), "#f");
+    assert_eq!(collections(&interp), before.collections, "beneath a run");
+    assert!(interp.notify_idle());
+    assert!(!interp.notify_idle(), "nothing since");
+    let after = interp.gc_stats();
+    assert_eq!(after.collections, before.collections + 1);
+    assert_eq!(after.deferred_collections, before.deferred_collections);
+    assert_eq!(interp.display_tagged(&kept), "(1 #(2 \"three\"))");
+}
+
+#[test]
+fn a_host_that_waits_collects_first() {
+    a_host_that_waits(vm_interpreter());
+    a_host_that_waits(tree_walker_interpreter());
 }
 
 /// Captures a continuation in its argument's computation and keeps it in `k`.

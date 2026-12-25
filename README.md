@@ -155,7 +155,9 @@ The architecture is designed to support future exploration:
   collected once before a program waits, at the session's prompt or in a read
   of standard input that has nothing to read yet, so that a peak it dropped
   goes back to the system; `PATINA_DETERMINISTIC=1` leaves the reads without
-  one. Pauses are not yet bounded;
+  one. A program that is about to wait in some other way says so with
+  `(notify-idle)`, in `(patina debug)` too, and a host with
+  `Interpreter::notify_idle`. Pauses are not yet bounded;
   `PRD/GC_PRD.md` plans a mark-region collector with budgeted
   stop-the-world pauses.
 - Performance is that of a young interpreter: far beyond a naive
@@ -419,6 +421,10 @@ external bytes, deferred collections and ports. It reads them without
 evaluating, where a call of `(gc-stats)` may itself collect, and each but
 `handles` equals the key of the same name in `(patina debug)`'s `(gc-stats)`
 ([#831](https://github.com/avalonalex/patina/issues/831)).
+`notify_idle()` says that the host is about to wait, as an event loop does
+with nothing to do: over 64 MiB, and not too soon after the last time, it
+collects once and gives the memory back to the system, and answers whether it
+did ([#1057](https://github.com/avalonalex/patina/issues/1057)).
 
 The `Backend` trait under the interpreter is inside the embedding API's
 promise ([Changing the embedding API](docs/README.md#changing-the-embedding-api)):
@@ -427,7 +433,8 @@ form. They take and answer handles (S1,
 [#839](https://github.com/avalonalex/patina/issues/839)): an implementor
 provides `heap()`, the raw route, `eval_in`, which evaluates a held datum in a
 held namespace, and `global_namespace`, a handle on its own, and may override
-`define_in` and `call_owned`, whose defaults are written over those. The
+`define_in` and `call_owned`, whose defaults are written over those, and
+`notify_idle`, whose default does nothing. The
 methods that took and answered bare words (`eval`, `eval_global`,
 `eval_with_source_map`, `define`, `call` and `global_env`), deprecated since
 S1, went at stage 5e

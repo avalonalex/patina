@@ -1189,7 +1189,10 @@ committed for good (#616).
 - **An idle collection's goes at once** (5e.6; §6): the whole sweep runs
   before the wait it came for, no part of it left to a poll, and a block goes
   though that major alone found it empty, and so do the large-object space's
-  free pages (`Spaces::sweep_now`). What stays is the same. It counts neither
+  free pages (`Spaces::sweep_now`). What stays is the same, but that no
+  block stays for the boost (§6): a program that grew to its peak and
+  dropped it would hold half as much again for as long as it waits, 13.5 MiB
+  where the bound is 9.7 (`peak-then-idle`). It counts neither
   as a return that went too soon nor as one that stood, and the paced return
   before it is judged no more, since what is taken again may be either's.
 - **What it shows.** `committed-bytes` falls, `metadata-bytes` with it for a
@@ -2371,16 +2374,17 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   comes to find the drop, and the memory stayed its for as long as it waited
   (#616). So a wait has an **idle collection** first, where the heap's
   footprint, its committed and external bytes, is over 64 MiB:
-  - **Two waits.** A session's prompt (`TreeWalker::collect_idle`,
-    `VmBackend::collect_idle`, which the REPL calls before it reads a line),
-    and a read of standard input that has nothing to read, which asks for it
-    and is called again (§7). A read has something when bytes were read ahead
-    for the program, when Rust's own buffer holds some, or when `poll` says
+  - **Three waits.** Where the host says so (`Interpreter::notify_idle`, over
+    `Backend::notify_idle`; the owner's Q4 (a) on #1057), as the REPL does
+    before it reads a line at its prompt; where the program says so,
+    `(patina debug)`'s `(notify-idle)`; and a read of standard input that has
+    nothing to read. The last two ask for it and are called again (§7).
+    A read has something when bytes were read ahead for the program, when Rust's own buffer holds some, or when `poll` says
     that bytes or the end have come (`Port::would_wait`). For `read`,
     whitespace that was read ahead is nothing, or the newline after each
     datum would hide every wait but the first
-    (`Port::would_wait_for_datum`). A pipe or a terminal opened by name is no wait: the file system answers a reader, and
-    no descriptor to ask.
+    (`Port::would_wait_for_datum`). A pipe or a terminal opened by name is no
+    wait: the file system answers a reader, and no descriptor to ask.
   - **How often** (`Backoff`). One paced major, one that the program's
     allocation brought, comes between an idle collection and the next. One
     that gives back less than 64 MiB, or than a quarter of the footprint,
@@ -2390,15 +2394,15 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     large live heap pays for at most log₂ P + 1 of them in P paced majors.
   - **It is a major** like any other, its reason `idle` in the log, but that
     its sweep ends before the wait (§4.5), and that it neither makes nor ends
-    the boost.
+    the boost, for which it keeps no blocks.
   - **Where collection is deferred there is none,** nor is one posted for
     later (`GcController::collect_at_call` with `AtCall::Idle`).
   - **By mode.** Off and Null have none. Stress and zeal have one at every
     wait, whatever the footprint, so that their lanes try the point.
   - **`PATINA_DETERMINISTIC=1`** leaves reads without one, since whether a
-    pipe has anything yet depends on its writer. The prompt keeps its own,
-    which asks nothing of its input. Unset, empty and `0` are the default,
-    and any other value ends the process, as `PATINA_GC`'s do.
+    pipe has anything yet depends on its writer. The prompt, the host and
+    `(notify-idle)` keep theirs, which ask nothing of any input. Unset, empty
+    and `0` are the default, and any other value ends the process, as `PATINA_GC`'s do.
 - **The carrier, the `Mutator` (#699; `PRD/GC_PRD.md` §12 and §14).** A post
   goes to the heap's `Mutator`: a `#[repr(C)]`, 128-byte-aligned block of
   words, at the offsets a JIT will read. Its offsets, size and alignment
@@ -3967,10 +3971,12 @@ so it answers `EvalError::ContinuationEscape`, and the machine makes
 `patina_primitives::idle_step` of that: the same `Collect` step, its argument
 list as the state, with `AtCall::Idle` for the kind. Resumed, the registry
 calls the primitive again on that list, and `idle_first`, which has said yes
-once, says no.
+once, says no. `(notify-idle)` takes it too, by `Cx::idle_first_as_told`,
+with no wait to ask about; its value is unspecified, whether or not one ran,
+so that no program's answers depend on the GC's mode.
 
-The ten reads are registered with `PrimClass::Transfer`, §12's class for what
-may block, and `PrimitiveRegistry::may_suspend` tells a machine that such a
+The ten reads and `notify-idle` are registered with `PrimClass::Transfer`,
+§12's class for what may block, and `PrimitiveRegistry::may_suspend` tells a machine that such a
 call may have to be suspended, as a resumable's may. The VM's
 `CallPrimitive`, which goes to the handler directly, tests for the error on
 its failing path alone. Where no machine runs the call (`apply_by_index`,

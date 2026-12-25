@@ -459,9 +459,21 @@ impl<'gc> Cx<'gc> {
     /// changed nothing. The machine suspends its call, collects, and calls it
     /// again on the same arguments; asked again there, this says no, whatever
     /// the mode and whether or not the collection could run.
+    ///
+    /// Under `PATINA_DETERMINISTIC=1` this always says no: `waits` may depend
+    /// on when a writer's bytes arrive.
     #[doc(hidden)]
     pub fn idle_first(&self, waits: impl FnOnce() -> bool) -> bool {
-        self.heap().idle_first(waits)
+        self.heap()
+            .idle_first(|| !crate::heap::idle::deterministic() && waits())
+    }
+
+    /// [`Cx::idle_first`] for a primitive whose call is the program's word
+    /// that it is about to wait, `(notify-idle)`'s: it depends on nothing
+    /// outside the program, so `PATINA_DETERMINISTIC=1` leaves it.
+    #[doc(hidden)]
+    pub fn idle_first_as_told(&self) -> bool {
+        self.heap().idle_first(|| true)
     }
 
     /// [`Heap::gc_threshold`](crate::Heap::gc_threshold) on this context's heap.

@@ -3059,7 +3059,9 @@ the sites.
 where standard input is a pipe or a terminal with nothing to read, or at a
 session's prompt, so `crates/patina-repl/tests/idle_collection.rs` and
 `terminal_session.rs` run the binary and write a read's input once the log
-shows an `idle` line. `PATINA_DETERMINISTIC=1` turns the reads' off, for a
+shows an `idle` line. Or it comes where the program or its host says that it
+waits: `(notify-idle)`, in the same file, and `Interpreter::notify_idle`, in
+`crates/patina-tests/tests/host_calls.rs`. `PATINA_DETERMINISTIC=1` turns the reads' off, for a
 run whose collections must not depend on when its input arrives. The lanes
 need none: they give a program a file or nothing for its input, neither of
 which waits. The scripts that sort collections by reason count `idle` as
@@ -3139,6 +3141,11 @@ tree-walker. Its SS2 was red on the VM for #616, as `deep-then-steady`'s
 was, at the same reading, until 5c.4 promoted both (below). Three runs take
 1.8 s on the VM and 6.2 s on the tree-walker here (2026-11-25, before the
 VM's N rose), at 1,308 and 924 MiB of peak resident size.
+`peak-then-idle` (5e.6, #1057) drops its peak and says that it waits, and
+declares `idle`: in every run one `(notify-idle)`, with no `(gc)` before the
+reading, takes a footprint that was over F(L) + `sparse-bytes` to within it,
+by one collection. It is a gate as a bound is, and a run that was within it
+before shows nothing and fails.
 A row runs on both backends unless its `backends` says otherwise: the one
 that does is `nested-churn` (#948, row 4e's gate), the driver run in the
 body of a library a program loads through `environment`, one 16-element

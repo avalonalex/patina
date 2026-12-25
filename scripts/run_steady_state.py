@@ -31,13 +31,16 @@ the clauses it declares:
        (gc-stats) between two values, in every run, where the row's program
        reads it: after two (gc)s at the point it calls the driver's
        `steady-bound-reading`
+  idle  on a row that drops a peak and then waits (`Row.idle`): in every run,
+       one (notify-idle) takes a footprint that was over F(L) + sparse-bytes
+       to within it, L what it found live, by one collection (SD7; §17.1)
 
 A clause a row fails today is marked red with the issue or stage that fixes
 it, by its name (`SS5:<key>` for one per-owner key, never a bare SS5) or its
 name on one backend (`SS1/vm`); it is reported, and a red clause that passes
 is called out for promotion, but neither fails the lane. No mark may name a
-pin: a cost past it fails the lane until the owner re-pins it. Nor a bound,
-which is a gate. Every other failure does, whatever the row's marks: a clause,
+pin: a cost past it fails the lane until the owner re-pins it. Nor a bound
+or `idle`, which are gates. Every other failure does, whatever the row's marks: a clause,
 a run that exits non-zero, a missing reading (a reading the driver did not
 print, or `none` in a key a declared clause or bound reads, a per-owner key
 among them) or a timeout. The
@@ -84,6 +87,9 @@ PAUSE_WORK = {'marked_bytes': 64 * KIB, 'root_words': 1024, 'pause_blocks': 64}
 # heap's document tables, with 4c.5 (#791).
 PER_OWNER_KEYS = ('symbols', 'ports', 'namespaces', 'cells', 'binding-records', 'code-units',
                   'scope-sets', 'documents')
+# What `idle` reads before and after a `(notify-idle)`; driver.scm's
+# `steady-idle-reading` prints them.
+IDLE_KEYS = ('live-bytes', 'committed-bytes', 'external-bytes', 'sparse-bytes', 'collections')
 # What a pin allows above the cost it pins: the owner's ruling R9 on #782.
 PIN_TOLERANCE = 1.05
 
@@ -129,6 +135,11 @@ class Row:
     # raised by `sparse-bytes`, the phase-change rule's allowance until
     # objects move (PRD/GC_PRD.md §17.1; 5e.5, #1057).
     sparse: bool = False
+    # A row that says it waits after it drops its peak (5e.6, #1057): its
+    # program reads the footprint before and after one `(notify-idle)` with
+    # the driver's `steady-idle-reading`, held as the result `idle`. A gate,
+    # as a bound is.
+    idle: bool = False
     # The backends the row runs on, both unless it says otherwise. A row on
     # one backend measures what only that backend does, where the other's
     # answer is no defect a red mark could name a fixer for: nested-churn's
@@ -147,8 +158,8 @@ class Row:
     def checks(self):
         """The results the row is held to, in `evaluate`'s order and by the
         names marks use: each declared clause, SS1's pin beside it, SS5 one
-        per per-owner key, `D` and `peak`, and one `bound:<key>` per bound.
-        No mark may name the pin or a bound."""
+        per per-owner key, `D` and `peak`, one `bound:<key>` per bound, and
+        `idle`. No mark may name the pin, a bound or `idle`."""
         names = []
         for clause in (c for c in CLAUSES if c in self.clauses):
             if clause != 'SS5':
@@ -158,7 +169,7 @@ class Row:
         if 'SS5' in self.clauses:
             names += [f'SS5:{key}' for key in PER_OWNER_KEYS]
         names += ['D'] * bool(self.per_cycle) + ['peak'] * bool(self.live_max)
-        return names + [f'bound:{key}' for key in self.bounds or {}]
+        return names + [f'bound:{key}' for key in self.bounds or {}] + ['idle'] * self.idle
 
 
 STREAM_FORMS = {
@@ -264,6 +275,11 @@ ROWS = [
     # second reading holds that they went back.
     Row('pause-after-peak', 'server', 'pause-after-peak.scm', {'vm': 800000, 'tree-walker': 100000},
         ('2000000',), live_max=4 * MIB),
+    # A peak dropped by a program that then waits, and allocates nothing that
+    # would bring a collection (SD7; 5e.6, #1057): one `(notify-idle)` gives
+    # it back, where peak-then-drop's readings follow two majors.
+    Row('peak-then-idle', 'server', 'peak-then-idle.scm', {'vm': 800000, 'tree-walker': 100000},
+        ('2000000',), live_max=4 * MIB, idle=True),
     Row('deep-then-steady', 'server', 'deep-then-steady.scm', {'vm': 800000, 'tree-walker': 100000},
         ('200000',)),
     # The 10 M-deep recursion of row 4d's gate (§19) and of §17.4's limits
@@ -328,17 +344,19 @@ ROWS = [
     Row('nested-churn', 'churn', 'nested-churn.scm', {'vm': 200000}, pr=True, backends=('vm',)),
 ]
 
-READING = re.compile(r'(STEADY(?:-AFTER|-BOUND)?) at=(\d+)((?: [a-z-]+=\S+)*)')
-KINDS = {'STEADY': 'pre', 'STEADY-AFTER': 'after', 'STEADY-BOUND': 'bound'}
+READING = re.compile(r'(STEADY(?:-AFTER|-BOUND|-IDLE)?) at=(\d+)((?: [a-z-]+=\S+)*)')
+KINDS = {'STEADY': 'pre', 'STEADY-AFTER': 'after', 'STEADY-BOUND': 'bound',
+         'STEADY-IDLE': 'idle'}
 
 
 def parse(stdout):
     """{'pre': {at: {key: value}}, 'after': {at: {key: value}}, 'bound':
     {at: {key: value}}} from a run's output: the readings before and after
-    the forced collections, and the one a row with bounds makes (at 0). A
+    the forced collections, the one a row with bounds makes (at 0), and,
+    under 'idle', the two of a row that waits (at 0 and 1). A
     REPL may print a prompt before a reading, so a reading is found
     anywhere in its line."""
-    readings = {'pre': {}, 'after': {}, 'bound': {}}
+    readings = {'pre': {}, 'after': {}, 'bound': {}, 'idle': {}}
     for line in stdout.splitlines():
         m = READING.search(line)
         if not m:
@@ -356,6 +374,25 @@ def footprint_bound(live):
     """F(L), with the free reserve (§17.1)."""
     target = live + max(8 * MIB, 2 * live)
     return 1.1 * target + max(8 * 32 * KIB, 0.05 * target)
+
+
+def idle_result(runs):
+    """The result `idle`, of the run farthest from it: what one
+    `(notify-idle)` left of the footprint against F(L) + sparse-bytes. A run
+    whose footprint was within that before it, or that collected otherwise
+    than once, shows nothing."""
+    worst = 0.0
+    for run in runs:
+        before, after = run['idle'][0], run['idle'][1]
+        ran = after['collections'] - before['collections']
+        if ran != 1:
+            return f'{ran} collections', 1.0, False
+        bound = footprint_bound(after['live-bytes']) + after['sparse-bytes']
+        held = lambda r: (r['committed-bytes'] + r['external-bytes']) / bound
+        if held(before) <= 1.0:
+            return f'vacuous ({held(before):.2f} before)', 1.0, False
+        worst = max(worst, held(after))
+    return worst, 1.0, worst <= 1.0
 
 
 def leak_floor(n):
@@ -466,6 +503,8 @@ def evaluate(row, backend, runs, n):
         worst = max(values, key=lambda v: (max(low - v, v - high, 0), v))
         results[f'bound:{key}'] = (f'{worst} in [{low}, {high}]', high,
                                    all(low <= v <= high for v in values))
+    if row.idle:
+        results['idle'] = idle_result(runs)
     return results
 
 
@@ -474,7 +513,8 @@ def mark_errors(row):
     arguments: each mark names one of its checks (`Row.checks`), optionally
     on one backend, so a mark silences nothing it does not name; a bare SS5,
     which would silence every per-owner key, is refused, and so is a mark on
-    the pin, which only the owner raises, or on a bound, which is a gate. A
+    the pin, which only the owner raises, or on a bound or `idle`, which are
+    gates. A
     pin is held beside SS1, so a row with one declares SS1, and pins both
     backends. A bound gives both backends a range, and arguments given per
     backend give both."""
@@ -499,6 +539,8 @@ def mark_errors(row):
             errors.append(f'{row.name}: {mark!r} marks a pin, which only the owner raises')
         elif check.startswith('bound:'):
             errors.append(f'{row.name}: {mark!r} marks a bound, which is a gate')
+        elif check == 'idle' and row.idle:
+            errors.append(f'{row.name}: {mark!r} marks a gate')
         elif check not in row.checks():
             errors.append(f'{row.name}: {mark!r} names no check of the row')
         if backend not in ('', *backends):
@@ -547,6 +589,12 @@ def reading_failure(row, readings, n):
         for key in sorted(row.bounds):
             if bound.get(key) is None:
                 return f'no reading of `{key}` for its bound'
+    if row.idle:
+        idle = readings.get('idle', {})
+        for at in (0, 1):
+            for key in IDLE_KEYS:
+                if idle.get(at, {}).get(key) is None:
+                    return f'no reading of `{key}` {"after" if at else "before"} (notify-idle)'
     if 'SS3' in row.clauses:
         log = readings.get('log') or []
         if not log:
@@ -575,7 +623,7 @@ def problem_verdict(row, backend, problem, n):
     which no mark silences."""
     if row.pin and n == row.n[backend]:
         return 'FAIL', []
-    clauses = [c for c in row.checks() if c not in ('D', 'peak') and not c.startswith('bound:')]
+    clauses = [c for c in row.checks() if c not in ('D', 'peak', 'idle') and not c.startswith('bound:')]
     reasons = sorted({row.red_reason(c, backend) for c in clauses} - {None})
     if reasons and 'resident size' in problem:
         return 'RED', reasons

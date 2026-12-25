@@ -247,6 +247,7 @@
 //! it after `(gc) (gc)` as well.
 
 use crate::apply_context::ApplyContext;
+use crate::registry::PrimClass;
 use crate::registry::PrimitiveFn;
 use crate::registry::PrimitiveRegistry;
 use crate::registry::Step;
@@ -277,6 +278,34 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         "Return an alist of GC counters, counts per owner, byte totals, pause and MMU figures, K16's high-water marks, and the process's resident size and CPU time.",
         gc_stats,
     ));
+}
+
+/// Register `notify-idle`, after every primitive registered before it
+/// (`register_all`), so that no other primitive's index moves (#608).
+pub(super) fn register_last(registry: &mut PrimitiveRegistry) {
+    // `Transfer`, as a read is that may wait: its call may be suspended.
+    registry.register(
+        PrimitiveFn::new_cx(
+            "patina.debug",
+            "notify-idle",
+            Arity::Exact(0),
+            "Say that the program is about to wait: over 64 MiB, and not too soon after the last \
+             time, its garbage is collected and the memory given back to the system first.",
+            notify_idle,
+        )
+        .with_class(PrimClass::Transfer),
+    );
+}
+
+/// The program is about to wait where the heap cannot see it (5e.6, #1057):
+/// have the idle collection a read of standard input has when it would wait,
+/// by the same route ([`Cx::idle_first`]). Its value is unspecified, whether
+/// or not one ran, as `(gc)`'s is.
+fn notify_idle<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
+    if cx.idle_first_as_told() {
+        return Err(EvalError::ContinuationEscape);
+    }
+    Ok(Value::UNSPECIFIED)
 }
 
 /// Ask the machine for a full collection at this call. Nothing to keep
