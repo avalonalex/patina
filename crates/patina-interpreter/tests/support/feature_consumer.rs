@@ -154,14 +154,14 @@ fn scheme_handle_methods<B: Backend>(interpreter: &mut Interpreter<B>) {
     assert_eq!(interpreter.display_tagged(&six), "6");
 }
 
+/// The stack's cap and the heap's limit, as `interpreter`'s programs read
+/// them.
 #[cfg(any(
     feature = "vm",
     feature = "tree-walker",
     feature = "legacy-pipeline",
     feature = "defaults"
 ))]
-/// The stack's cap and the heap's limit, as `interpreter`'s programs read
-/// them.
 fn limits<B: Backend>(interpreter: &Interpreter<B>) -> String
 where
     B::Error: patina_interpreter::HasSourceLocation,
@@ -171,6 +171,12 @@ where
     interpreter.display_tagged(&interpreter.eval_program(read).unwrap())
 }
 
+#[cfg(any(
+    feature = "vm",
+    feature = "tree-walker",
+    feature = "legacy-pipeline",
+    feature = "defaults"
+))]
 fn check<B: Backend>(mut interpreter: Interpreter<B>)
 where
     B::Error: patina_interpreter::HasSourceLocation,
