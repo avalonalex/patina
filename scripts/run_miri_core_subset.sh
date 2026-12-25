@@ -187,7 +187,18 @@ if ! cargo "+$TOOLCHAIN" miri --version >/dev/null 2>&1; then
 fi
 
 logs="$(mktemp -d -t patina-miri.XXXXXX)"
-trap 'rm -rf "$logs"' EXIT
+# The process group of each run going, for an interrupt to stop: a script's
+# background jobs ignore the terminal's.
+running=()
+stop_runs() {
+    local group
+    for group in ${running[@]+"${running[@]}"}; do
+        kill -TERM -- "-$group" 2>/dev/null || true
+    done
+}
+trap 'stop_runs; rm -rf "$logs"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # run_part NAME EXPECTED_PASSED EXPECTED_IGNORED CRATE TEST_ARGS...
 # Runs a crate's unit tests under Miri, a process for each TEST_ARGS, a
@@ -197,23 +208,26 @@ summary=()
 run_part() {
     local name=$1 want_passed=$2 want_ignored=$3 crate=$4
     shift 4
-    local start=$SECONDS status=0 process=0 args pid
-    local pids=() run=(cargo "+$TOOLCHAIN" miri test -p "$crate" --lib)
+    local start=$SECONDS status=0 process=0 args group
+    local run=(cargo "+$TOOLCHAIN" miri test -p "$crate" --lib)
     rm -f "$logs"/*
     # Built once, before the processes that would each wait to build it.
     MIRIFLAGS="$flags" "${run[@]}" --no-run || exit
+    set -m # a process group for each
     for args in "$@"; do
         # Whole lines, since the processes share the output. A subshell, whose
         # status is the tests' under `pipefail`.
         # shellcheck disable=SC2086 # the filters are words
         (MIRIFLAGS="$flags" "${run[@]}" -- $args 2>&1 |
             grep --line-buffered '' | tee "$logs/$process") &
-        pids+=($!)
+        running+=($!)
         process=$((process + 1))
     done
-    for pid in "${pids[@]}"; do
-        wait "$pid" || status=$?
+    set +m
+    for group in "${running[@]}"; do
+        wait "$group" || status=$?
     done
+    running=()
     if [[ $status -ne 0 ]]; then
         echo "Miri FAILED on $name (exit $status) after $((SECONDS - start)) s:" >&2
         grep -hE '^test .* FAILED|^error|panicked at' "$logs"/* >&2 || true
