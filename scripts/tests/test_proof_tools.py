@@ -49,7 +49,7 @@ def changes_of_weaken():
 class ProofTools(unittest.TestCase):
     def test_every_planted_mistake_is_in_the_kernel_once(self):
         kernel, planted = mutate.kernel(), changes_of_weaken()
-        self.assertEqual(len(planted), 116)
+        self.assertEqual(len(planted), 157)
         for name, changes in planted.items():
             text = kernel
             self.assertTrue(changes, name)
@@ -102,7 +102,7 @@ class ProofTools(unittest.TestCase):
             threading.stack_size(size)
             sys.setrecursionlimit(limit)
         self.assertEqual(failures, [])
-        self.assertEqual(len(judged), 164 + 116 + 15)
+        self.assertEqual(len(judged), 178 + 112 + 19)
 
 
 if __name__ == "__main__":

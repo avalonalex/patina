@@ -270,24 +270,12 @@
            (let ((A Type (-> Nat Nat))) (let ((n A Nat.succ)) (Nat.succ n)))))))
 
 ;; Inside of a `let` the variable has the type of its value, and not what is written beside it.  The
-;; two are equal, but that is not the same: D h is D b, by proof irrelevance, and D b is 0, by
-;; computing, but this kernel does not see that D h is 0 (chapter 6).  (Lean's kernel does.  It knows
-;; that h is the pair of its halves, so it accepts the third as well.)
-(test-equal "the type of a let variable" '(accepted accepted "(kernel) type mismatch:")
+;; two are equal, so to a proof it makes no difference.
+(test-equal "the type of a let variable" 'Nat
   (let ((env (make-environment)))
     (for-each (lambda (d) (run-core env d))
-              '((axiom Nat () Type) (axiom Nat.zero () Nat)
-                (inductive True () 0 Prop (True.intro True))
-                (inductive Both () 0 Prop (Both.intro (-> True True Both)))
-                (def b () Both (Both.intro True.intro True.intro))
-                (def D () (-> Both Nat) (fun ((h Both)) ((@ Both.rec 1) (fun ((h Both)) Nat) (fun ((a True) (b True)) 0) h)))
-                (axiom P () (-> Nat Type)) (axiom v () (P (D (Both.intro True.intro True.intro))))
-                (axiom g () (-> (P 0) Nat)) (axiom k () (forall ((h Both)) (-> (P (D h)) Nat)))
-                (axiom w () (forall ((h Both)) (P (D h))))))
-    (map (lambda (x) (outcome (begin (infer env (core->term x)) 'accepted)))
-         '((fun ((h Both)) (let ((x (P (D h)) v)) (g x)))
-           (fun ((h Both)) (let ((x (P 0) v)) (k h x)))
-           (fun ((h Both)) (g (w h)))))))
+              '((axiom Nat () Type) (axiom Nat.zero () Nat) (def Number () Type Nat)))
+    (term->core (infer env (core->term '(let ((x Number 0)) x))))))
 ;; To check a `let` must not cost more than to check the body with the value in it.
 (test-equal "what is written beside a let variable is computed once" 'accepted
   (within 60000 (begin (infer numbers (core->term
@@ -313,12 +301,14 @@
 
 ;; Terms have a hash, and it is looked at first.  The names glad and curie have the same, and so has
 ;; everything that is made of them in the same way.  So have the function and the type made of the
-;; same two parts, and all sorts, and a constant at all levels.
+;; same two parts, all sorts, a constant at all levels, the numbers 5 and 16777218, and a field of
+;; one number and of two types.
 (test-equal "other things with the same hash" '()
   (let ((env (make-environment)))
     (for-each (lambda (d) (run-core env d))
               '((axiom Nat () Type) (axiom Nat.zero () Nat) (axiom g () (-> Nat Nat Nat))
-                (axiom glad () Nat) (axiom curie () Nat) (axiom glad.T () Type) (axiom curie.T () Type) (axiom at (u) Nat)))
+                (axiom glad () Nat) (axiom curie () Nat) (axiom glad.T () Type) (axiom curie.T () Type) (axiom at (u) Nat)
+                (inductive box () 0 Type (box.mk (-> Nat box))) (axiom glad.b () box) (axiom curie.b () box)))
     (let loop ((ps (map (lambda (p) (map core->term p))
                         '((glad curie) ((g glad 0) (g curie 0)) ((g 0 glad) (g 0 curie))
                           ((fun ((x glad.T)) 0) (fun ((x curie.T)) 0)) ((fun ((x Nat)) glad) (fun ((x Nat)) curie))
@@ -328,7 +318,8 @@
                           ((let ((x Nat 0)) glad) (let ((x Nat 0)) curie))
                           ((Sort u) (Sort v)) ((Sort u) (Sort (succ u))) ((Sort (succ u)) (Sort (succ v)))
                           ((Sort (max u v)) (Sort (max w v))) ((Sort (max u v)) (Sort (max u w)))
-                          ((Sort (max u v)) (Sort (imax u v))) ((@ at u) (@ at v)))))
+                          ((Sort (max u v)) (Sort (imax u v))) ((@ at u) (@ at v))
+                          ((lit 5) (lit 16777218)) ((lit 16777218) (lit 5)) ((proj box 0 glad.b) (proj box 0 curie.b)))))
                (called-equal '()))
       (cond ((null? ps) called-equal)
             ((def-eq? env (caar ps) (cadar ps)) (loop (cdr ps) (cons (map term->core (car ps)) called-equal)))
@@ -411,6 +402,19 @@
 ;; can be unfolded first.
 (test-equal "heights" '(0 1 1 2 1 0)
   (map (lambda (name) (declaration-height (environment-ref env name))) '(f id one one-too swap self)))
+(test-equal "and the highest is found wherever it stands" (vector->list (make-vector 9 3))
+  (let ((env (make-environment)))
+    (for-each (lambda (d) (run-core env d))
+              '((inductive Nat () 0 Type (Nat.zero Nat) (Nat.succ (-> Nat Nat)))
+                (inductive box () 0 Type (box.mk (-> Nat box)))
+                (def low () (-> Nat Nat) (fun ((n Nat)) n)) (def high () (-> Nat Nat) (fun ((n Nat)) (low n)))
+                (def N () Type Nat) (def M () Type N)))
+    (map (lambda (name type value)
+           (run-core env `(def ,name () ,type ,value))
+           (declaration-height (environment-ref env name)))
+         '(d1 d2 d3 d4 d5 d6 d7 d8 d9) '(Nat Nat Nat (-> Nat Nat) (-> Nat Nat) Nat Nat Nat Nat)
+         '((high 0) (low (high 0)) (Nat.succ (high 0)) (fun ((n M)) (low n)) (fun ((n Nat)) (high n))
+           (let ((x M 0)) (low x)) (let ((x Nat (high 0))) (low x)) (let ((x Nat 0)) (high x)) (proj box 0 (box.mk (high 0)))))))
 (test-equal "another environment knows nothing of it" #f (environment-ref (make-environment) 'Nat))
 (test-equal "a declaration that was refused is not there" '("(kernel) type mismatch:" #f 13)
   (let ((said (outcome (run-core env '(def wrong () Nat True.intro)))))

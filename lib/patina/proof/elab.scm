@@ -115,6 +115,7 @@
         ((pi? t) (binder mk-pi))
         ((let? t) (mk-let (let-name t) (f (let-type t) depth) (f (let-value t) depth)
                           (f (let-body t) (+ depth 1))))
+        ((proj? t) (mk-proj (proj-of t) (proj-index t) (f (proj-struct t) depth)))
         (else t)))
 (define (instantiate-open body v)
   (if (= 0 (term-range v))
@@ -156,7 +157,8 @@
                            (set! found (cons t found))))
             ((app? t) (walk (app-fn t)) (walk (app-arg t)))
             ((or (lam? t) (pi? t)) (walk (binder-type t)) (walk (binder-body t)))
-            ((let? t) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))))
+            ((let? t) (walk (let-type t)) (walk (let-value t)) (walk (let-body t)))
+            ((proj? t) (walk (proj-struct t)))))
     (reverse found)))
 
 ;; Ask the kernel for a type or a normal form.  It knows nothing of holes, and a variable keeps
@@ -252,6 +254,7 @@
           ((const? t) (all? settled? (const-levels t)))
           ((app? t) (and (walk (app-arg t)) (walk (app-fn t))))
           ((let? t) (and (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
+          ((proj? t) (walk (proj-struct t)))
           (else (and (walk (binder-type t)) (walk (binder-body t)))))))
 (define (equal-now? a b)
   (ask (lambda (env pair) (def-eq? env (app-fn pair) (app-arg pair))) (mk-app a b)))
@@ -260,7 +263,9 @@
   (let ((f (term-head a)) (g (term-head b)))
     (and (or (and (const? f) (const? g) (eq? (const-name f) (const-name g))
                   (unify-levels (const-levels f) (const-levels g)))
-             (and (fvar? f) (fvar? g) (eqv? (fvar-id f) (fvar-id g))))
+             (and (fvar? f) (fvar? g) (eqv? (fvar-id f) (fvar-id g)))
+             (and (proj? f) (proj? g) (eq? (proj-of f) (proj-of g)) (= (proj-index f) (proj-index g))
+                  (unify* (proj-struct f) (proj-struct g))))
          (unify-lists (term-args a) (term-args b)))))
 (define (unify-lists xs ys)
   (cond ((null? xs) (null? ys)) ((null? ys) #f)
@@ -367,6 +372,7 @@
        ((app? t) (and (walk (app-fn t)) (walk (app-arg t))))
        ((or (lam? t) (pi? t)) (and (walk (binder-type t)) (walk (binder-body t))))
        ((let? t) (and (walk (let-type t)) (walk (let-value t)) (walk (let-body t))))
+       ((proj? t) (walk (proj-struct t)))
        (else #t)))))
 (define (filter-context c ok?)
   (cond ((null? c) '())
@@ -473,7 +479,7 @@
 ;; A declaration must not take a name that already means something else: nobody
 ;; could ever mention what was declared.
 (define words
-  '(Prop Type Sort @ _ : -> → forall ∀ fun λ exists ∃ let the have by match implicit))
+  '(Prop Type Sort @ _ : -> → forall ∀ fun λ exists ∃ let the have by match implicit proj))
 (define (taken? x) (or (memq x words) (assq x notations)))
 (define (numeral-name? x) (and (symbol? x) (string->number (symbol->string x)) #t))     ; |1|
 (define (free-name x)
@@ -512,7 +518,7 @@
 ;; Forms of the language with a fixed number of parts, their name included.
 (define shapes
   '((Type 2) (Sort 2) (forall 3) (∀ 3) (fun 3) (λ 3) (exists 3) (∃ 3) (let 3) (the 3)
-    (have 4)))
+    (have 4) (proj 4)))
 
 (define (read-level x)
   (cond ((and (exact-integer? x) (>= x 0))
@@ -582,6 +588,7 @@
              (let ((b (parts (car bs) 2)))
                (loop (cdr bs) (cons (cons (a-variable (car b)) (elab (cadr b) context #f)) context))))))
       ((the) (elaborate-in (caddr x) context (elab-type (cadr x) context)))
+      ((proj) (mk-proj (cadr x) (caddr x) (elab (cadddr x) context #f)))    ; Lean's x.1, but from 0
       ;; (have (h : p) proof body): like let, but body may not look at proof
       ((have)
        (let* ((b (one-binder (cadr x))) (type (elab-type (cadr b) context))

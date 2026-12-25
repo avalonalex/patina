@@ -20,7 +20,8 @@
      ("(refuse \"constructor field is in too large a universe\" cname (binder-name t))" "#f"))
     (positivity
      ("(refuse \"the type occurs to the left of an arrow\" cname (fvar-name x))" "#f"))
-    (large-elimination ("(large? (large-elimination? level nindices cs))" "(large? #t)"))
+    (large-elimination
+     ("(large? (and small? (or (level-never-zero? level) (null? cs) (memq 'K fs) (memq 'eta fs))))" "(large? #t)"))
     (proof-irrelevance ("(and (prop? env type)" "(and #t"))
     (own-index ("(and (pair? is) (or (mentions? (car is) name) (any (cdr is))))" "#f"))
     (parameters
@@ -33,6 +34,11 @@
     (undeclared-universe ("(refuse \"undeclared universe parameter\" name p)" "#f"))
     (declared-twice ("(if (environment-ref env name) (refuse \"already declared\" name))" "#f"))
     (standard-equality ("(if (not (standard-equality? env))" "(if #f"))
+    (standard-numbers ("(if (and check? (not (standard-numbers? env)))" "(if #f"))
+    (projection ("(projections? (and only small? (= nindices 0)))" "(projections? (and only (= nindices 0)))"))
+    (one-element ("(or (prop? env (binder-type t)) (one-element? env (binder-type t)))" "#t"))
+    (claimed-features
+     ("(and right? (if claims (memq feature claims) wanted?))" "(if claims (memq feature claims) (and right? wanted?))"))
     ;; rules
     (beta ("((lam) (whnf-core env (beta head (term-args t))))" "((lam) t)")
           ("(and v (beta v (term-args t)))" "(and v (apply-term v (term-args t)))")
@@ -47,6 +53,12 @@
     (proofs-are-equal ("((proof-eq env a b) => (lambda (r) (eq? r 'yes)))" "(#f #f)"))
     (K ("(and (recursor-k? r) (nullary-constructor env r major))" "#f"))
     (eta ("(and (lam? a) (not (lam? b))" "(and #f"))
+    (numbers-have-constructors ("(cond ((not (lit? t)) t)" "(cond (#t t)"))
+    (projections-compute ("(let ((r (reduce-proj env head)))" "(let ((r #f))"))
+    (records-compute ("(if (recursor-eta r) (as-record env major) (open-number major))" "(open-number major)"))
+    (record-eta ("((or (made? x) (made? y))\n" "((or (made? x) (made? y)) #f)\n (#f\n"))
+    (one-element-types ("(else (and (one-element? env type) (types-eq?)))" "(else #f)"))
+    (recursor-that-waits ("(and (types-eq?) (def-eq-again env x1 y1))" "#f"))
     (level-laws ("(or (level-same? a b) (and (level<=? a b) (level<=? b a)))" "(level-same? a b)"))))
 ;; Mistakes one could make while editing the kernel.  mutate.py makes all the simple
 ;; ones, thousands; these are the ones that somebody thought of, or that a test had
@@ -171,10 +183,17 @@
     (levels-lent-out ("(list-copy (const-levels t))" "(const-levels t)"))
     (parameters-lent-out ("(list-copy (declaration-params d))" "(declaration-params d)"))
     ;; Inductive types and their recursors.
-    (data-from-one-of-two ("(and (null? (cdr cs))" "(and #t"))
-    (data-from-a-witness ("(or more? (not fits?) (mentions? s name))" "(or more? (mentions? s name))"))
-    (data-from-itself ("(or more? (not fits?) (mentions? s name))" "(or more? (not fits?))"))
-    (data-in-spite-of-an-index ("(and (= nindices 0) (not more?))" "(not more?)"))
+    (data-from-one-of-two ("(and (pair? cs) (null? (cdr cs)) (car cs))" "(and (pair? cs) (car cs))"))
+    (data-from-a-witness ("(small? (not (memq 'impredicative fs)))" "(small? #t)"))
+    (data-from-itself ("(and (memq 'projections fs) (not (itself? only)))" "(memq 'projections fs)"))
+    (data-in-spite-of-an-index ("(and only small? (= nindices 0))" "(and only small?)"))
+    (second-larger-field-overlooked ("(or exceeds? (not fits?))" "(not fits?)"))
+    (second-field-with-itself-overlooked ("(or itself? (mentions? s name))" "(mentions? s name)"))
+    (claims-forgotten ("(or claims '())" "'()"))
+    (known-before-it-is-checked
+     ("(with-pending env (list (declare #f)))"
+      "(with-pending env (list (declare (make-inductive-info nparams nindices (map car constructors) (recursor-name name) '(projections eta) #f #f))))"))
+    (features-lent-out ("(list-copy (inductive-features i))" "(inductive-features i)"))
     (own-levels-not-compared
      ("(begins? level-same? (const-levels head) (const-levels self))" "#t"))
     (mention-in-a-parameter ("(not (mentions? (binder-type t) name))" "#t"))
@@ -189,13 +208,15 @@
     (rules-lent-out ("(copy-pairs (recursor-rules r))" "(recursor-rules r)"))
     (constructors-lent-out ("(list-copy (inductive-constructors i))" "(inductive-constructors i)"))
     (type-keeps-the-list-it-got
-     ("(add-inductive! env name (copy params) nparams type"
-      "(add-inductive! env name params nparams type"))
+     ("(apply add-inductive! env name (copy params) nparams"
+      "(apply add-inductive! env name params nparams"))
+    (type-keeps-the-claims-it-got ("(map copy claims)" "claims"))
     (type-not-checked
-     ("(define (add-inductive! env name params nparams type constructors)\n  (check-header env name params type)"
-      "(define (add-inductive! env name params nparams type constructors)"))
+     ("(define (add-inductive! env name params nparams type constructors . claimed)\n  (check-header env name params type)"
+      "(define (add-inductive! env name params nparams type constructors . claimed)"))
     (K-not-checked ("(and (def-eq? env (infer env c #f) type) c)" "c"))
-    (K-for-data ("(k? (and (level=? level level-zero) (= 1 (length cs))" "(k? (and (= 1 (length cs))"))
+    (K-for-data ("(k? (and only prop? (null? (cadr only))))" "(k? (and only (null? (cadr only))))"))
+    (K-with-fields ("(k? (and only prop? (null? (cadr only))))" "(k? (and only prop?))"))
     (K-only-at-first-sight
      ("(type (whnf env (infer env major #f)))" "(type (infer env major #f))"))
     (rule-keeps-its-levels
@@ -203,6 +224,38 @@
     (arguments-after-the-major-lost ("(list-tail args (+ at 1))" "'()"))
     (fields-with-parameters
      ("(list-tail (term-args major) (recursor-nparams r))" "(term-args major)"))
+    ;; Numbers, records and types of one element.
+    (numbers-of-any-constructors
+     ("(equal? (inductive-constructors (declaration-data d)) '(Nat.zero Nat.succ))" "#t"))
+    (numbers-of-any-size ("(is? 'Nat (mk-sort (level-succ level-zero)))" "#t"))
+    (first-number-of-another-type ("(is? 'Nat.zero nat)" "#t"))
+    (next-number-of-another-type ("(is? 'Nat.succ (mk-pi '_ nat nat 'explicit))" "#t"))
+    (number-before-itself ("(mk-lit (- (lit-value t) 1))" "(mk-lit (lit-value t))"))
+    (numbers-all-equal ("((lit) (= (lit-value a) (lit-value b)))\n           (else 'unknown)" "((lit) #t)\n           (else 'unknown)"))
+    (numbers-written-alike ("((lit) (= (lit-value a) (lit-value b)))\n             ((proj)" "((lit) #t)\n             ((proj)"))
+    (any-number-for-a-number ("(and (exact-integer? n) (>= n 0))" "#t"))
+    (field-of-another-type ("(eq? (const-name (term-head type)) (proj-of t))" "#t"))
+    (field-without-permission ("(can? 'projections info)" "(inductive-info? info)"))
+    (field-that-is-not-there ("(< (proj-index t) (field-count env info))" "#t"))
+    (record-not-checked ("(infer env (proj-struct t) check?)" "(infer env (proj-struct t) #f)"))
+    (parameter-for-a-field ("(+ (constructor-nparams c) (proj-index t))" "(proj-index t)"))
+    (arguments-after-the-field-lost ("(apply-term r (term-args t))" "r"))
+    (fields-all-equal ("(and (same-field? f g) (def-eq?" "(and #t (def-eq?"))
+    (records-of-fields-ignored ("(def-eq? env (proj-struct f) (proj-struct g))" "#t"))
+    (mention-in-a-record-overlooked ("((proj) (walk (proj-struct t)))   ; not of this type" "((proj) #f)   ; not of this type"))
+    (two-written-records-are-equal ("((and (made? x) (made? y)) #f)" "((and (made? x) (made? y)) #t)"))
+    ;; The constructor and its parameters say the type as well, if as-record makes one only for a record.
+    (record-of-another-type
+     ("(and (types-eq?) (same-spine? env (as-record env x) (as-record env y)))"
+      "(same-spine? env (as-record env x) (as-record env y))")
+     ("(if (can? 'eta info) (constructed env type t (field-count env info)) t)"
+      "(constructed env type t (field-count env info))"))
+    (one-element-of-another-type ("(and (one-element? env type) (types-eq?))" "(one-element? env type)"))
+    (function-of-another-type ("(and (types-eq?) (def-eq-again env x1 y1))" "(def-eq-again env x1 y1)"))
+    (axiom-in-a-record-overlooked ("((proj) (visit (proj-of t)) (walk (proj-struct t)))" "((proj) #t)"))
+    ;; Constants that never unfold.
+    (opaque-is-seen-through ("(add! env 'opaque name" "(add! env 'definition name"))
+    (opaque-not-checked ("(check env value type)\n  (add! env 'opaque" "(add! env 'opaque"))
     ;; Quotients.
     (lift-of-anything
      ("(and (const? c) (eq? (const-name c) 'Quot.mk) (= 3 (length (term-args q)))"
