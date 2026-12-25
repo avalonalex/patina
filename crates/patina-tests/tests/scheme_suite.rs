@@ -107,7 +107,7 @@ const SUITE: &[(&str, i64)] = &[
     ("data/external-representation.scm", 12),
     ("data/list-copy.scm", 43),
     ("data/lists.scm", 77),
-    ("data/numeric-operations.scm", 136),
+    ("data/numeric-operations.scm", 150),
     ("data/numeric-predicates.scm", 93),
     ("data/predicates.scm", 62),
     ("data/rationals.scm", 38),

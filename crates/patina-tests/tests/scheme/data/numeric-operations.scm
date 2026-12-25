@@ -152,6 +152,16 @@
   (map nan? (list (min +nan.0 5) (min 1 +nan.0 3) (min 5 +nan.0)
                   (min 1 2 3 +nan.0) (min +nan.0))))
 
+;; A NaN is a real number (§6.2.4), and so is what these four make of one,
+;; though they answer a complex number for some other reals (#1289). Gauche's
+;; `log` raises instead (registered as spec-silent), so it has its own row.
+(define (nan-and-real x) (list (nan? x) (real? x)))
+(test-equal "sqrt, asin and acos of a NaN are real NaNs"
+  '((#t #t) (#t #t) (#t #t))
+  (map nan-and-real (list (sqrt +nan.0) (asin +nan.0) (acos +nan.0))))
+(test-equal "log of a NaN is a real NaN" '((#t #t) (#t #t) (#t #t))
+  (map nan-and-real (list (log +nan.0) (log +nan.0 2) (log 8 +nan.0))))
+
 ;; ── Predicates ─────────────────────────────────────────────────────────────
 
 (test-equal "number? and integer?" '(#t #f #t #f)
@@ -409,6 +419,12 @@
 ;; An argument equal to the last one is not the last one (#1197).
 (test-equal "lcm of repeated arguments" '(60 210 12 60.0)
   (list (lcm 3 4 5 4) (lcm 2 3 5 7 3) (lcm 4 6 4) (lcm 3. 4 5 4)))
+
+;; §6.2.6: the result is never negative, and that holds of one argument too,
+;; a bignum or a flonum as well as a fixnum (#1297). chibi answers one
+;; argument as it is (registered as oracle-defect).
+(test-equal "gcd of one argument is not negative" '(4 4611686018427387904 5.0)
+  (list (gcd -4) (gcd (- (expt 2 62))) (gcd -5.0)))
 
 ;; What an operation on small integers answers need not be one: on Patina
 ;; `(- (expt 2 60))` is the smallest fixnum and its negation is none (#1197).

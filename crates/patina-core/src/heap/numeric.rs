@@ -1625,6 +1625,11 @@ impl Heap {
 
         let inexact = args.iter().any(|a| self.is_inexact_number(*a));
         let mut result = self.extract_bigint(args[0])?;
+        // `gcd_bigint` drops the signs, but one argument never reaches it
+        // (#1297). Negating copies no digits, as `abs` would.
+        if result.is_negative() {
+            result = -result;
+        }
         for arg in &args[1..] {
             let bi = self.extract_bigint(*arg)?;
             result = gcd_bigint(&result, &bi);
@@ -1817,18 +1822,15 @@ impl Heap {
         let x = self.numeric_to_f64(a)?;
         if x >= 0.0 {
             Ok(self.alloc_real(x.sqrt()))
-        } else {
-            let abs_sqrt = (-x).sqrt();
+        } else if x < 0.0 {
             // A negative real's principal root has a known exact zero real
             // component, as Chibi returns and imaginary literals read (#418).
-            // NaN also reaches this arm, but has no known exact component.
-            let rv = if x < 0.0 {
-                TaggedValue::fixnum(0)
-            } else {
-                self.alloc_real(0.0)
-            };
-            let iv = self.alloc_real(abs_sqrt);
-            Ok(self.alloc_complex(rv, iv))
+            let iv = self.alloc_real((-x).sqrt());
+            Ok(self.alloc_complex(TaggedValue::fixnum(0), iv))
+        } else {
+            // A NaN, which is in neither range. It is a real number (R7RS
+            // §6.2.4), and so is its root (#1289).
+            Ok(a)
         }
     }
 
@@ -2013,9 +2015,12 @@ impl Heap {
         let x = self.numeric_to_f64(a)?;
         if x.abs() <= 1.0 {
             Ok(self.alloc_real(x.asin()))
-        } else {
+        } else if x.abs() > 1.0 {
             let c = Complex64::new(x, 0.0);
             Ok(self.complex64_to_tagged(c.asin()))
+        } else {
+            // A NaN, as in `numeric_sqrt`.
+            Ok(a)
         }
     }
 
@@ -2028,9 +2033,12 @@ impl Heap {
         let x = self.numeric_to_f64(a)?;
         if x.abs() <= 1.0 {
             Ok(self.alloc_real(x.acos()))
-        } else {
+        } else if x.abs() > 1.0 {
             let c = Complex64::new(x, 0.0);
             Ok(self.complex64_to_tagged(c.acos()))
+        } else {
+            // A NaN, as in `numeric_sqrt`.
+            Ok(a)
         }
     }
 
@@ -2076,10 +2084,13 @@ impl Heap {
             Ok(self.alloc_real(x.ln()))
         } else if x == 0.0 {
             Ok(self.alloc_real(f64::NEG_INFINITY))
-        } else {
+        } else if x < 0.0 {
             // Negative: log(x) = log(|x|) + πi
             let c = Complex64::new(x, 0.0);
             Ok(self.complex64_to_tagged(c.ln()))
+        } else {
+            // A NaN, as in `numeric_sqrt`.
+            Ok(a)
         }
     }
 
@@ -2287,6 +2298,25 @@ mod tests {
             let args: Vec<_> = args.iter().map(|&n| TaggedValue::fixnum(n)).collect();
             assert_eq!(heap.lcm_many(&args).unwrap(), TaggedValue::fixnum(lcm));
             assert_eq!(heap.gcd_many(&args).unwrap(), TaggedValue::fixnum(gcd));
+        }
+    }
+
+    /// `gcd` and `lcm` of one argument are its magnitude, a bignum's and a
+    /// flonum's as a fixnum's (#1297).
+    #[test]
+    fn gcd_and_lcm_of_one_argument_are_not_negative() {
+        type Op = fn(&Heap, &[TaggedValue]) -> Result<TaggedValue, NumericError>;
+        let heap = Heap::new();
+        for n in edges() {
+            let exact = heap.bigint_to_tagged(n.clone());
+            let f = n.to_f64().expect("a flonum");
+            let flonum = heap.alloc_real(f);
+            for (name, op) in [("gcd", Heap::gcd_many as Op), ("lcm", Heap::lcm_many)] {
+                let answer = op(&heap, &[exact]).expect("an answer");
+                assert_eq!(integer(&heap, answer), n.abs(), "({name} {n})");
+                let answer = op(&heap, &[flonum]).expect("an answer");
+                assert_eq!(heap.get_real(answer), Some(f.abs()), "({name} {f:?})");
+            }
         }
     }
 
