@@ -7,15 +7,13 @@
 //! which means numbers larger than FIXNUM_MAX (~10^18) are automatically
 //! promoted to BigInt even before arithmetic operations.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 use patina_core::TaggedValue;
 use patina_interpreter::TreeWalkInterpreter;
 
-/// Evaluate code and return the TaggedValue result
+/// Evaluate code and return its value bare: each test reads it before it
+/// evaluates anything else.
 fn eval(interp: &TreeWalkInterpreter, code: &str) -> TaggedValue {
-    interp.eval_str(code).unwrap()
+    interp.raw_value(&interp.eval_str(code).unwrap())
 }
 
 /// Check if a TaggedValue is a BigInt using the heap

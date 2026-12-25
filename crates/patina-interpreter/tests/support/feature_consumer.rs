@@ -1,6 +1,6 @@
 //! Compiled as an independent host by scripts/check_embedding_features.sh.
 //! Its cfgs are host features, deliberately separate from workspace unification.
-#![allow(deprecated)] // Exercise the compatibility APIs as an external caller.
+#![deny(deprecated)] // but in `owned_aliases`, which calls the deprecated names
 
 use patina_interpreter::{
     Backend, Environment, EvalError, Interpreter, Owned, OwnedEnvironment, SharedHeap, SourceMap,
@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// calls them: the counts, a pending signal cleared, and display notation.
 fn replacements<B: Backend>(interpreter: &Interpreter<B>) {
     let before = interpreter.gc_stats();
-    let held = interpreter.eval_str_owned("\"held\"").unwrap();
+    let held = interpreter.eval_str("\"held\"").unwrap();
     assert_eq!(interpreter.gc_stats().handles, before.handles + 1);
     let mut charge = interpreter.external_bytes();
     charge.increase(4096);
@@ -30,6 +30,38 @@ fn replacements<B: Backend>(interpreter: &Interpreter<B>) {
     assert!(!probe.is_gone());
 }
 
+/// The `_owned` names, deprecated aliases of the plain ones until stage 5g
+/// (#1057), as a host that has not moved off them calls them.
+#[allow(deprecated)]
+fn owned_aliases<B: Backend>(interpreter: &Interpreter<B>)
+where
+    B::Error: patina_interpreter::HasSourceLocation,
+{
+    let answers = [
+        interpreter.eval_str_owned("1").unwrap(),
+        interpreter
+            .eval_str_with_source_name_owned("2", "host.scm")
+            .0
+            .unwrap(),
+        interpreter.eval_program_owned("0 3").unwrap(),
+        interpreter
+            .eval_program_with_source_name_owned("0 4", "host.scm")
+            .0
+            .unwrap(),
+        interpreter
+            .eval_program_with_fold_case_owned("0 5", "host.scm", &mut false)
+            .0
+            .unwrap(),
+        interpreter.eval_program_resilient_owned("0 6"),
+        interpreter
+            .eval_program_resilient_with_source_name_owned("0 7", "host.scm")
+            .0,
+    ];
+    for (answer, expected) in answers.iter().zip(1..) {
+        assert_eq!(interpreter.raw_value(answer).as_fixnum(), Some(expected));
+    }
+}
+
 // A host-supplied backend needs neither of Patina's concrete backends: a
 // global environment, and the heap its values live on. It implements only
 // the methods the trait requires and takes both defaults, `define_in`'s and
@@ -41,7 +73,6 @@ impl LiteralBackend {
         Self(Rc::new(Environment::with_heap(&heap)), heap)
     }
 }
-#[deny(deprecated)]
 impl Backend for LiteralBackend {
     type Error = EvalError;
     fn heap(&self) -> &SharedHeap {
@@ -62,9 +93,8 @@ impl Backend for LiteralBackend {
 }
 
 /// `Backend`'s handle methods (#839), as a host outside the workspace calls
-/// them on an identity backend, with nothing deprecated: each answer is the
+/// them on an identity backend: each answer is the
 /// datum or the form the default builds.
-#[deny(deprecated)]
 fn handle_methods<B: Backend>(interpreter: &Interpreter<B>) {
     let backend = interpreter.backend();
     let before = interpreter.gc_stats().handles;
@@ -97,7 +127,6 @@ fn handle_methods<B: Backend>(interpreter: &Interpreter<B>) {
     feature = "legacy-pipeline",
     feature = "defaults"
 ))]
-#[deny(deprecated)]
 fn scheme_handle_methods<B: Backend>(interpreter: &mut Interpreter<B>) {
     use patina_interpreter::Parser;
     let read = |interpreter: &mut Interpreter<B>, source: &str| {
@@ -147,7 +176,7 @@ where
     }
     for input in ["", "; comment\n", "#;(ignored)"] {
         assert_eq!(
-            interpreter.eval_program(input).unwrap(),
+            interpreter.raw_value(&interpreter.eval_program(input).unwrap()),
             TaggedValue::UNSPECIFIED
         );
     }
@@ -164,9 +193,9 @@ where
         .eval_program("(define cycle (cons 1 '())) (set-cdr! cycle cycle) cycle")
         .unwrap();
     assert_eq!(interpreter.display_tagged(value), "#0=(1 . #0#)");
-    // The handle forms (#605), as a host outside the workspace calls them.
+    // A value held across an evaluation, and a global read (#605).
     let held = interpreter
-        .eval_program_owned("(define kept (list 'kept 1)) kept")
+        .eval_program("(define kept (list 'kept 1)) kept")
         .unwrap();
     let kept = interpreter.lookup("kept").expect("`kept` is bound");
     assert_eq!(interpreter.display_tagged(&held), "(kept 1)");
@@ -191,13 +220,13 @@ where
     assert_eq!(interpreter.display_tagged(value), "(\"host\" \"argument\")");
     // A host's definition, which code compiled before it calls (#673).
     interpreter
-        .eval_program_owned("(define (head p) (car p))")
+        .eval_program("(define (head p) (car p))")
         .unwrap();
     let replacement = interpreter
-        .eval_str_owned("(lambda (p) 'replaced)")
+        .eval_str("(lambda (p) 'replaced)")
         .unwrap();
     interpreter.define("car", &replacement);
-    let head = interpreter.eval_str_owned("(head '(1 2))").unwrap();
+    let head = interpreter.eval_str("(head '(1 2))").unwrap();
     assert_eq!(interpreter.display_tagged(&head), "replaced");
     replacements(&interpreter);
     scheme_handle_methods(&mut interpreter);
@@ -208,8 +237,7 @@ where
 
 fn main() {
     let host = Interpreter::new(LiteralBackend::new());
-    assert_eq!(host.eval_program("40 42").unwrap().as_fixnum(), Some(42));
-    assert!(host.eval_program("42 (").is_err());
+    owned_aliases(&host);
     // `Backend::define_in`'s default, which a host-supplied backend takes.
     host.define("answer", TaggedValue::fixnum(42));
     let answer = host.lookup("answer").expect("`answer` is bound");
@@ -228,11 +256,11 @@ fn main() {
     // The rest of the interpreter's entries, on the methods the trait
     // requires and the two defaults.
     let mut handles = Interpreter::new(LiteralBackend::new());
-    let value = handles.eval_program_owned("40 42").unwrap();
+    let value = handles.eval_program("40 42").unwrap();
     assert_eq!(handles.raw_value(&value).as_fixnum(), Some(42));
-    let value = handles.eval_str_owned("7").unwrap();
+    let value = handles.eval_str("7").unwrap();
     assert_eq!(handles.raw_value(&value).as_fixnum(), Some(7));
-    assert!(handles.eval_program_owned("42 (").is_err());
+    assert!(handles.eval_program("42 (").is_err());
     handles.define("answer", TaggedValue::fixnum(42));
     let answer = handles.lookup("answer").expect("`answer` is bound");
     assert_eq!(handles.raw_value(&answer).as_fixnum(), Some(42));
@@ -259,7 +287,7 @@ fn main() {
         config.max_stack(64 << 20);
         let capped = VmInterpreter::new_vm_with_config(&config);
         let limit = capped
-            .eval_program_owned(
+            .eval_program(
                 "(import (scheme base) (patina debug)) (cdr (assq 'stack-limit (gc-stats)))",
             )
             .unwrap();
@@ -305,7 +333,7 @@ fn main() {
                 code: &str,
                 _: &Rc<Environment>,
             ) -> Result<TaggedValue, PipelineError> {
-                let value = self.0.eval_program_owned(code)?;
+                let value = self.0.eval_program(code)?;
                 Ok(self.0.raw_value(&value))
             }
             fn strategy(&self) -> patina_pipeline::pipeline::EvaluationStrategy {

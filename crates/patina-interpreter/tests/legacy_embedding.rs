@@ -12,12 +12,12 @@
 use patina_interpreter::{Backend, Interpreter, PipelineError, TreeWalkInterpreter};
 
 fn answer<B: Backend>(interp: &Interpreter<B>, program: &str) -> String {
-    interp.display_tagged(interp.eval_program_owned(program).unwrap())
+    interp.display_tagged(interp.eval_program(program).unwrap())
 }
 
 fn corrected<B: Backend>(interp: Interpreter<B>) {
     for input in ["42 (+ 1", "42 #(1", "42 #u8(1", "42 '", "42 #;"] {
-        assert!(interp.eval_str_owned(input).is_err(), "{input}");
+        assert!(interp.eval_str(input).is_err(), "{input}");
     }
     let unspecified = answer(&interp, "(if #f #f)");
     for input in ["", "; comment\n", "#;(ignored)"] {
@@ -31,15 +31,11 @@ fn corrected<B: Backend>(interp: Interpreter<B>) {
     // expression is read whole before it runs.
     assert!(
         interp
-            .eval_program_owned("(define ran-before-error 42) (")
+            .eval_program("(define ran-before-error 42) (")
             .is_err()
     );
     assert_eq!(answer(&interp, "ran-before-error"), "42");
-    assert!(
-        interp
-            .eval_str_owned("(define should-not-run 42) (")
-            .is_err()
-    );
+    assert!(interp.eval_str("(define should-not-run 42) (").is_err());
     assert!(interp.lookup("should-not-run").is_none());
 }
 
@@ -53,8 +49,7 @@ fn the_convenience_api_s_three_defects_stay_corrected() {
 #[test]
 fn an_interpreter_s_error_converts_to_its_historical_category() {
     let interp = TreeWalkInterpreter::new_tree_walker();
-    let error =
-        |program: &str| PipelineError::from(interp.eval_program_owned(program).unwrap_err());
+    let error = |program: &str| PipelineError::from(interp.eval_program(program).unwrap_err());
     let malformed_macro = "(define-syntax one (syntax-rules () ((_ x) x))) (one 1 2)";
     assert!(matches!(
         error(malformed_macro),

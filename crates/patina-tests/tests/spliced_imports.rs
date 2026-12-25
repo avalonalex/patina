@@ -2,8 +2,6 @@
 //! Each program needs a fresh environment so a prior import cannot hide a
 //! missing import. The shared helpers run every case on both backends.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
 mod common;
 
 use common::{assert_program_eval_error, assert_program_eval_to};
@@ -314,11 +312,17 @@ fn library_body_imports_work_through_both_loading_paths() {
     let vm = common::vm_interpreter();
     vm.backend()
         .add_library_search_path(dir.path().to_path_buf());
-    assert_eq!(vm.eval_program(source).unwrap().as_fixnum(), Some(3));
+    assert_eq!(
+        vm.raw_value(&vm.eval_program(source).unwrap()).as_fixnum(),
+        Some(3)
+    );
     let tw = common::tree_walker_interpreter();
     tw.backend()
         .add_library_search_path(dir.path().to_path_buf());
-    assert_eq!(tw.eval_program(source).unwrap().as_fixnum(), Some(3));
+    assert_eq!(
+        tw.raw_value(&tw.eval_program(source).unwrap()).as_fixnum(),
+        Some(3)
+    );
 }
 
 #[test]
@@ -349,11 +353,17 @@ fn spliced_eval_import_preserves_initializer_exception_context() {
         let vm = common::vm_interpreter();
         vm.backend()
             .add_library_search_path(dir.path().to_path_buf());
-        assert_eq!(vm.eval_program(program).unwrap().as_fixnum(), Some(42));
+        assert_eq!(
+            vm.raw_value(&vm.eval_program(program).unwrap()).as_fixnum(),
+            Some(42)
+        );
         let tw = common::tree_walker_interpreter();
         tw.backend()
             .add_library_search_path(dir.path().to_path_buf());
-        assert_eq!(tw.eval_program(program).unwrap().as_fixnum(), Some(42));
+        assert_eq!(
+            tw.raw_value(&tw.eval_program(program).unwrap()).as_fixnum(),
+            Some(42)
+        );
     }
 }
 

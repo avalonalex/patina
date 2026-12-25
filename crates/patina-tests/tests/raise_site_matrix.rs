@@ -518,7 +518,7 @@ fn answer<B: Backend>(interp: Interpreter<B>, code: &str) -> String
 where
     B::Error: std::fmt::Display,
 {
-    match interp.eval_program_owned(&format!("{PATINA_PRELUDE}{code}")) {
+    match interp.eval_program(&format!("{PATINA_PRELUDE}{code}")) {
         Ok(value) => interp.display_tagged(&value),
         Err(e) => {
             let message = e.to_string();
@@ -808,7 +808,7 @@ fn the_rebinding_order_leaves_patinas_answer() {
 /// call, ordinary or of a primitive by its id.
 fn compiled(setup: &str, site: Site) -> Vec<String> {
     let interp = common::vm_interpreter();
-    interp.eval_program_owned(setup).expect("the setup runs");
+    interp.eval_program(setup).expect("the setup runs");
     let inspected = interp
         .backend()
         .compile_for_inspection(site.definition())
@@ -935,7 +935,7 @@ fn site_call_kinds(vm: &Interpreter<patina_vm::VmBackend>, row: &Row) -> Vec<&'s
 fn each_row_calls_its_site_from_the_position_it_names() {
     for site in SITES {
         let vm = common::vm_interpreter();
-        vm.eval_program_owned(&format!("(import (scheme base)) {}", site.definition()))
+        vm.eval_program(&format!("(import (scheme base)) {}", site.definition()))
             .expect("the site's definition runs");
         for row in ROWS.iter().filter(|row| row.site == site) {
             let expected = match row.position {

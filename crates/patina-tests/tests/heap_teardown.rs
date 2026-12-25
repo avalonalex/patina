@@ -52,9 +52,7 @@ const HOLDERS: &str = "
 /// Whether `interp`'s heap is gone once `interp` is dropped, after
 /// running [`HOLDERS`].
 fn freed_on_drop<B: Backend>(interp: Interpreter<B>) -> bool {
-    let value = interp
-        .eval_program_owned(HOLDERS)
-        .expect("the program runs");
+    let value = interp.eval_program(HOLDERS).expect("the program runs");
     assert_eq!(interp.display_tagged(value), "(2 kept 2 1)");
     let heap = interp.heap_probe();
     assert!(
@@ -97,10 +95,10 @@ fn a_dropped_interpreter_writes_out_the_file_ports_it_left_open() {
     if let Some(dir) = std::env::var_os(EMBEDDER) {
         let dir = Path::new(&dir);
         vm_interpreter()
-            .eval_program_owned(&program(&dir.join("vm")))
+            .eval_program(&program(&dir.join("vm")))
             .expect("the VM's program runs");
         tree_walker_interpreter()
-            .eval_program_owned(&program(&dir.join("tree-walker")))
+            .eval_program(&program(&dir.join("tree-walker")))
             .expect("the tree-walker's program runs");
         return;
     }
@@ -161,9 +159,7 @@ fn exit_flushes_every_interpreter() {
              (write-string \"written\" port)
              {ending}"
         );
-        interp
-            .eval_program_owned(&program)
-            .expect("the program runs");
+        interp.eval_program(&program).expect("the program runs");
     }
     fn embed<A: Backend, B: Backend>(
         a: fn() -> Interpreter<A>,
@@ -259,7 +255,7 @@ fn an_interpreter_dropped_after_a_caught_panic_is_torn_down() {
              (host-panics)"
         );
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = interp.eval_program_owned(&program);
+            let _ = interp.eval_program(&program);
         }))
         .expect_err("the primitive panics");
         let heap = interp.backend().heap().clone();
@@ -286,7 +282,7 @@ fn the_registry_of_port_tables_prunes_dropped_interpreters() {
             let interp = make();
             let path = dir.join(format!("{backend}-{cycle}"));
             interp
-                .eval_program_owned(&format!(
+                .eval_program(&format!(
                     "(import (scheme base) (scheme file))
                      (define port (open-output-file {path:?}))
                      (write-string \"written\" port)"
@@ -371,7 +367,7 @@ fn a_closure_kept_past_its_interpreter_is_refused() {
         return;
     }
     let interp = tree_walker_interpreter();
-    let held = interp.eval_str_owned("(lambda (x) x)").expect("a closure");
+    let held = interp.eval_str("(lambda (x) x)").expect("a closure");
     let value = interp.raw_value(&held);
     let heap = interp.backend().heap().clone();
     drop(interp);
@@ -401,7 +397,7 @@ fn interpreters_are_torn_down_safely_while_a_thread_posts_to_them() {
     type Posted = (InterruptHandle, Arc<AtomicBool>);
 
     fn round<B: Backend>(interp: Interpreter<B>, send: &mpsc::Sender<Posted>) {
-        let value = interp.eval_str_owned("(+ 1 2)").expect("the form runs");
+        let value = interp.eval_str("(+ 1 2)").expect("the form runs");
         assert_eq!(interp.display_tagged(value), "3");
         let dropped = Arc::new(AtomicBool::new(false));
         let handle = interp.interrupt_handle();

@@ -241,7 +241,7 @@ where
     prepare_backend(interp.backend(), opts, None);
     let _ctrl_c = CtrlC::for_program(interp);
     for expr in &opts.eval_exprs {
-        match interp.eval_program_owned(expr) {
+        match interp.eval_program(expr) {
             Ok(value) => {
                 let v = interp.raw_value(&value);
                 if v != patina_core::TaggedValue::UNSPECIFIED {
@@ -424,11 +424,11 @@ where
 {
     match *program {
         Program::Script { code, filename } if keep_going => interp
-            .eval_program_resilient_with_source_name_owned(code, filename)
+            .eval_program_resilient_with_source_name(code, filename)
             .1
             .clean(),
         Program::Script { code, filename } => {
-            let (result, source_map) = interp.eval_program_with_source_name_owned(code, filename);
+            let (result, source_map) = interp.eval_program_with_source_name(code, filename);
             match result {
                 Ok(_) => true,
                 Err(e) => {
@@ -706,7 +706,7 @@ fn run_repl_vm(opts: &CliOptions) {
         }
 
         let (result, source_map) = CtrlC::during(&interp, || {
-            interp.eval_program_with_fold_case_owned(line, "<repl>", fold_case)
+            interp.eval_program_with_fold_case(line, "<repl>", fold_case)
         });
         match result {
             Ok(value) => {

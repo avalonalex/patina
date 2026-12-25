@@ -3,9 +3,6 @@
 //! These tests verify that the Library value type is properly integrated
 //! and that the library? predicate works correctly.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 mod common;
 
 use patina_interpreter::TreeWalkInterpreter;
@@ -62,16 +59,16 @@ fn test_library_predicate() {
 
     // Non-library values should return #f
     let result = interp.eval_str("(library? 42)").unwrap();
-    assert_eq!(result, patina_core::TaggedValue::FALSE);
+    assert_eq!(interp.raw_value(&result), patina_core::TaggedValue::FALSE);
 
     let result = interp.eval_str("(library? \"hello\")").unwrap();
-    assert_eq!(result, patina_core::TaggedValue::FALSE);
+    assert_eq!(interp.raw_value(&result), patina_core::TaggedValue::FALSE);
 
     let result = interp.eval_str("(library? '(1 2 3))").unwrap();
-    assert_eq!(result, patina_core::TaggedValue::FALSE);
+    assert_eq!(interp.raw_value(&result), patina_core::TaggedValue::FALSE);
 
     let result = interp.eval_str("(library? +)").unwrap();
-    assert_eq!(result, patina_core::TaggedValue::FALSE);
+    assert_eq!(interp.raw_value(&result), patina_core::TaggedValue::FALSE);
 }
 
 #[test]

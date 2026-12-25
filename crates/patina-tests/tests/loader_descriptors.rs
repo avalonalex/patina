@@ -187,12 +187,12 @@ fn load<B: Backend + SearchPath>(
 ) -> (Result<String, String>, u64) {
     interp.backend().add_search_path(dir.to_path_buf());
     interp
-        .eval_program_owned("(import (scheme base))")
+        .eval_program("(import (scheme base))")
         .expect("(scheme base) loads");
     let collections = || interp.gc_stats().collections;
     let before = collections();
     let answer = interp
-        .eval_program_owned(program)
+        .eval_program(program)
         .map(|value| interp.display_tagged(&value))
         .map_err(|e| e.to_string());
     (answer, collections() - before)
@@ -331,7 +331,7 @@ fn the_loader_s_collection_leaves_the_namespaces_its_code_release_drops_out_of_l
     fn readings<B: Backend + SearchPath>(interp: Interpreter<B>, dir: &Path) -> [usize; 3] {
         interp.backend().add_search_path(dir.to_path_buf());
         let eval = |code: &str| {
-            if let Err(e) = interp.eval_program_owned(code) {
+            if let Err(e) = interp.eval_program(code) {
                 panic!("{code}: {e}");
             }
         };

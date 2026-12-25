@@ -31,7 +31,7 @@ fn collections<B: Backend>(interp: &Interpreter<B>) -> u64 {
 /// Collections while `program` is evaluated.
 fn collected_during<B: Backend>(interp: &Interpreter<B>, program: &str) -> u64 {
     let before = collections(interp);
-    interp.eval_program_owned(program).unwrap();
+    interp.eval_program(program).unwrap();
     collections(interp) - before
 }
 
@@ -67,11 +67,11 @@ const COLLECTING_LIBRARY: &str = "(define-library (rooted collecting)
 /// machine's `globals` while the body runs, on the VM as after it (#823).
 fn collecting_body<B: Backend>(interp: Interpreter<B>) -> (u64, String) {
     interp
-        .eval_program_owned("(define kept-global (list 'global (vector 7) \"global\"))")
+        .eval_program("(define kept-global (list 'global (vector 7) \"global\"))")
         .unwrap();
     let during = collected_during(&interp, COLLECTING_LIBRARY);
     let value = interp
-        .eval_program_owned("(import (rooted collecting)) (list early later kept-global)")
+        .eval_program("(import (rooted collecting)) (list early later kept-global)")
         .unwrap();
     (during, interp.display_tagged(&value))
 }
@@ -118,7 +118,7 @@ fn collecting_dependency<B: Backend + SearchPath>(interp: Interpreter<B>) -> (u6
     interp.backend().add_search_path(dir.path().to_path_buf());
     let during = collected_during(&interp, IMPORTER);
     let value = interp
-        .eval_program_owned("(import (rooted importer)) both")
+        .eval_program("(import (rooted importer)) both")
         .unwrap();
     (during, interp.display_tagged(&value))
 }
@@ -177,8 +177,8 @@ fn observed_after<B: Backend + SearchPath>(interp: Interpreter<B>, program: &str
     std::fs::create_dir(dir.path().join("rooted")).unwrap();
     std::fs::write(dir.path().join("rooted/observing.sld"), OBSERVING_LIBRARY).unwrap();
     interp.backend().add_search_path(dir.path().to_path_buf());
-    interp.eval_program_owned(program).unwrap();
-    let value = interp.eval_program_owned("(list observed kept)").unwrap();
+    interp.eval_program(program).unwrap();
+    let value = interp.eval_program("(list observed kept)").unwrap();
     interp.display_tagged(&value)
 }
 
@@ -224,9 +224,9 @@ fn observed_through<B: Backend + SearchPath>(interp: Interpreter<B>, program: &s
     std::fs::write(dir.path().join("rooted/observing.sld"), OBSERVING_LIBRARY).unwrap();
     std::fs::write(dir.path().join("rooted/wrapping.sld"), WRAPPING_LIBRARY).unwrap();
     interp.backend().add_search_path(dir.path().to_path_buf());
-    interp.eval_program_owned(program).unwrap();
+    interp.eval_program(program).unwrap();
     let value = interp
-        .eval_program_owned("(import (scheme eval)) (list (eval 'observed e) (eval 'kept e))")
+        .eval_program("(import (scheme eval)) (list (eval 'observed e) (eval 'kept e))")
         .unwrap();
     interp.display_tagged(&value)
 }
@@ -326,6 +326,6 @@ fn a_programs_own_import_is_not_hoisted() {
 }
 
 fn answer<B: Backend>(interp: Interpreter<B>, program: &str) -> String {
-    let value = interp.eval_program_owned(program).unwrap();
+    let value = interp.eval_program(program).unwrap();
     interp.display_tagged(&value)
 }

@@ -487,7 +487,7 @@ fn an_uncaught_failed_install_puts_back_the_earlier_bindings() {
         let setters = "(import (scheme base))
             (define held1 'old1) (define (p1 . v) (if (null? v) held1 (set! held1 (car v))))
             (define held2 'old2) (define (p2 . v) (if (null? v) held2 (raise 'rejected)))";
-        interp.eval_program_owned(setters).unwrap();
+        interp.eval_program(setters).unwrap();
         let mut answers = Vec::new();
         for program in [
             "(parameterize ((p1 'new1) (p2 'new2)) 'body) (list held1 held2)",
@@ -496,7 +496,7 @@ fn an_uncaught_failed_install_puts_back_the_earlier_bindings() {
                (lambda () (parameterize ((p1 'new1) (p2 'new2)) 'body)))
              (list held1 held2 calls)",
         ] {
-            let owned = interp.eval_program_resilient_owned(program);
+            let owned = interp.eval_program_resilient(program);
             answers.push(interp.display_tagged(&owned));
         }
         answers.try_into().unwrap()
@@ -533,7 +533,7 @@ fn an_uncaught_failed_install_puts_back_every_earlier_binding_once() {
             (define q1 (setter 'q1 (lambda v (if (null? v) h1 (set! h1 (car v))))))
             (define q2 (setter 'q2 (lambda v (if (null? v) h2 (set! h2 (car v))))))
             (define qbad (setter 'qbad (lambda v (if (null? v) 'old3 (raise 'rejected)))))";
-        interp.eval_program_owned(setters).unwrap();
+        interp.eval_program(setters).unwrap();
         let mut answers = Vec::new();
         for program in [
             "(parameterize ((p1 'new1) (d 'newd) (p2 'new2) (bad 'new3)) 'body)
@@ -541,7 +541,7 @@ fn an_uncaught_failed_install_puts_back_every_earlier_binding_once() {
             "(parameterize ((q1 'new1) (d 'newd) (q2 'new2) (qbad 'new3)) 'body)
              (list h1 (d) h2 (reverse calls))",
         ] {
-            let owned = interp.eval_program_resilient_owned(program);
+            let owned = interp.eval_program_resilient(program);
             answers.push(interp.display_tagged(&owned));
         }
         answers.try_into().unwrap()

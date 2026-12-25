@@ -90,7 +90,7 @@ fn a_host_primitive<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) -> 
         )
         .unwrap();
     let sum = interp
-        .eval_program_owned("(import (scheme base) (host math)) (host-add 40 2)")
+        .eval_program("(import (scheme base) (host math)) (host-add 40 2)")
         .unwrap();
     interp.display_tagged(&sum)
 }
@@ -111,7 +111,7 @@ fn an_allocating_leaf<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) -
         .unwrap();
     let before = collections(&interp);
     let total = interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base) (host lists))
              (define (go i acc)
                (if (= i 20000) acc (go (+ i 1) (+ acc (length (host-make-list 100 i))))))
@@ -151,7 +151,7 @@ fn a_resumable_reentered<B: Backend + HostPrimitives>(mut interp: Interpreter<B>
             call_twice_resume,
         )
         .unwrap();
-    let answer = interp.eval_program_owned(REENTRY).unwrap();
+    let answer = interp.eval_program(REENTRY).unwrap();
     interp.display_tagged(&answer)
 }
 
@@ -178,7 +178,7 @@ fn a_host_force<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) -> Stri
         )
         .unwrap();
     let answer = interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base) (host lazy) (prefix (scheme lazy) s:))
              (list (force 21) (s:force (s:delay 5)))",
         )
@@ -218,7 +218,7 @@ fn refusals<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) {
         })
     );
     interp
-        .eval_program_owned(
+        .eval_program(
             "(define-library (host made) (export y) (import (scheme base)) (begin (define y 1)))",
         )
         .unwrap();
@@ -243,7 +243,7 @@ fn a_later_registration<B: Backend + HostPrimitives>(mut interp: Interpreter<B>)
         )
         .unwrap();
     interp
-        .eval_program_owned("(import (scheme base) (host late)) (host-add 1 2)")
+        .eval_program("(import (scheme base) (host late)) (host-add 1 2)")
         .unwrap();
     interp
         .register_primitive(
@@ -253,7 +253,7 @@ fn a_later_registration<B: Backend + HostPrimitives>(mut interp: Interpreter<B>)
         )
         .unwrap();
     let answer = interp
-        .eval_program_owned("(import (host late)) (host-make-list (host-add 1 1) 'x)")
+        .eval_program("(import (host late)) (host-make-list (host-add 1 1) 'x)")
         .unwrap();
     interp.display_tagged(&answer)
 }
@@ -271,9 +271,9 @@ const SMALL: &str = "(import (scheme base))
     (go 1000)";
 
 fn a_host_charge<B: Backend>(interp: Interpreter<B>) -> (bool, usize) {
-    interp.eval_program_owned(SMALL).unwrap();
+    interp.eval_program(SMALL).unwrap();
     let before = collections(&interp);
-    interp.eval_program_owned(SMALL).unwrap();
+    interp.eval_program(SMALL).unwrap();
     assert_eq!(
         collections(&interp),
         before,
@@ -281,7 +281,7 @@ fn a_host_charge<B: Backend>(interp: Interpreter<B>) -> (bool, usize) {
     );
     let mut buffers = interp.external_bytes();
     buffers.increase(64 << 20);
-    interp.eval_program_owned(SMALL).unwrap();
+    interp.eval_program(SMALL).unwrap();
     let collected = collections(&interp) > before;
     // The heap's namespaces charge their tables too, so what the drop gives
     // back is measured, not the total.

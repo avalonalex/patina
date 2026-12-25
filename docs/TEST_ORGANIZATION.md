@@ -1276,8 +1276,7 @@ cargo test --package patina-tests --test scheme_suite
 the four routes to a host's environment that #831 deprecated are the
 exception: they sit on their replacement, `Interpreter::new_environment`,
 which core's doctests cannot reach, beside one twin that calls it.
-`Interpreter::heap`'s pin sits on `heap`, beside a twin that calls
-`gc_stats()`. S1's pins of `Backend`'s six deprecated methods (#839) sit on
+S1's pins of `Backend`'s six deprecated methods (#839) sit on
 `Interpreter::backend`, beside one twin that calls the four handle methods
 over the same scaffolding, a twin through a generic bound and
 `dyn Backend`, and the implementor's pins; those of `Interpreter::global_env`
@@ -1343,11 +1342,8 @@ implementor of `Backend` sees of the latter.
 | interpreter | `Interpreter::with` | a value leaving `with` (#710) | a lifetime error, no code |
 | interpreter | `Interpreter::call` | a call made inside `with`, so a value from `with` passed to `call` there (#710) | E0499 |
 | interpreter | `PrimSpec` | a host primitive keeping its argument in a `static` (#710) | E0277 |
-| interpreter | `Interpreter::heap` | a call of `Interpreter::heap` under `#![deny(deprecated)]` (#831) | a lint error, no code |
 | interpreter | `Interpreter::backend` | none: the trait's methods through a generic bound and through `&dyn Backend` compile, so one that is not dyn-compatible fails here (#839), and so does a host's backend that implements `heap`, `eval_in` and `global_namespace` alone (#1057) | — |
 | interpreter | `AsValue` | none: `&dyn AsValue` compiles, so a method added without `where Self: Sized` that is not dyn-compatible fails here (#839) | — |
-| interpreter | `Interpreter::global_env` | a call of `Interpreter::global_env` under `#![deny(deprecated)]` (#839) | a lint error, no code |
-| interpreter | `Interpreter::raw_environment` | a call of `Interpreter::raw_environment` under `#![deny(deprecated)]` (#839) | a lint error, no code |
 
 `patina-compat` has none of its own. It reads in words inside its own context
 (`sexp::parse_all`), and none of its API takes or answers a value.

@@ -45,7 +45,7 @@ fn main() -> ExitCode {
     let interpreter = VmInterpreter::new_vm();
     interpreter.set_command_line(probe.clone(), [n.clone()]);
     let (prelude, sources) =
-        interpreter.eval_program_with_source_name_owned(PRELUDE, "host-global-read-prelude");
+        interpreter.eval_program_with_source_name(PRELUDE, "host-global-read-prelude");
     if let Err(error) = prelude {
         eprintln!("{}", format_interpreter_error(&error, &sources.borrow()));
         return ExitCode::FAILURE;

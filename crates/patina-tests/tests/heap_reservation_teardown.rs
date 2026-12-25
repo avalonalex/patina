@@ -63,9 +63,9 @@ fn a_dropped_interpreter_unmaps_its_heap_s_reservation() {
     for _ in 0..EACH {
         let vm = vm_interpreter();
         let walker = tree_walker_interpreter();
-        let (value, _) = vm.eval_program_with_source_name_owned(PROGRAM, "teardown.scm");
+        let (value, _) = vm.eval_program_with_source_name(PROGRAM, "teardown.scm");
         assert_eq!(vm.display_tagged(value.unwrap()), "1000", "vm");
-        let (value, _) = walker.eval_program_with_source_name_owned(PROGRAM, "teardown.scm");
+        let (value, _) = walker.eval_program_with_source_name(PROGRAM, "teardown.scm");
         assert_eq!(walker.display_tagged(value.unwrap()), "1000", "tree-walker");
         vms.push(vm);
         walkers.push(walker);

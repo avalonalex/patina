@@ -19,9 +19,6 @@
 //! imports at the top level, none of which a shared suite file can do without
 //! changing every row after it.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 mod common;
 use common::{assert_program_eval_error, assert_program_eval_to};
 
@@ -335,7 +332,7 @@ fn failed_expansion_does_not_leave_variable_declarations_behind() {
             "(begin (define x 99) (define (if a b c) 'mine) (syntax-error \"stop\"))",
         ).is_err());
         let value = interpreter.eval_str("(if #t x 0)").unwrap();
-        assert_eq!(value, patina_core::TaggedValue::fixnum(10));
+        assert_eq!(interpreter.display_tagged(value), "10");
     }
     check(common::tree_walker_interpreter());
     check(common::vm_interpreter());
@@ -368,11 +365,17 @@ fn import_initializers_cannot_observe_expansion_placeholders() {
     let vm = common::vm_interpreter();
     vm.backend()
         .add_library_search_path(dir.path().to_path_buf());
-    assert_eq!(vm.eval_program(program).unwrap().as_fixnum(), Some(21));
+    assert_eq!(
+        vm.raw_value(&vm.eval_program(program).unwrap()).as_fixnum(),
+        Some(21)
+    );
     let tw = common::tree_walker_interpreter();
     tw.backend()
         .add_library_search_path(dir.path().to_path_buf());
-    assert_eq!(tw.eval_program(program).unwrap().as_fixnum(), Some(21));
+    assert_eq!(
+        tw.raw_value(&tw.eval_program(program).unwrap()).as_fixnum(),
+        Some(21)
+    );
 }
 
 // ============================================================================

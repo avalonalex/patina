@@ -823,7 +823,7 @@ fn a_chain_of_ephemerons_is_resolved_in_linear_work_in_either_order() {
         let checks = [
             (
                 "VM",
-                vm.eval_program_owned(&program)
+                vm.eval_program(&program)
                     .map(|v| vm.display_tagged(&v))
                     .map_err(|e| e.to_string()),
                 vm.backend().heap().borrow().gc_last_ephemeron_checks(),
@@ -831,7 +831,7 @@ fn a_chain_of_ephemerons_is_resolved_in_linear_work_in_either_order() {
             (
                 "tree-walker",
                 tree_walker
-                    .eval_program_owned(&program)
+                    .eval_program(&program)
                     .map(|v| tree_walker.display_tagged(&v))
                     .map_err(|e| e.to_string()),
                 tree_walker

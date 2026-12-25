@@ -19,11 +19,6 @@
 //! `ApplyContext::eval_expr`, and the VM refuses it with an error naming its
 //! kind, where the tree-walker evaluates in one by name (#835, #853).
 
-#![allow(
-    deprecated,
-    reason = "the tests introspect, and build raw frames, through `Interpreter::global_env` and \
-              `raw_environment`, until stage 5e (#839)"
-)]
 #![expect(
     clippy::disallowed_macros,
     reason = "HOST_FRAME: the raw frame or host namespace a host primitive of the test evaluates \
@@ -77,14 +72,12 @@ fn panic_message(f: impl FnOnce()) -> String {
 /// #620's first program: a value the host binds in its environment, which
 /// nothing else holds, across a program that collects.
 fn bound_across_a_collection<B: Backend>(interp: Interpreter<B>) -> String {
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let env = interp.new_environment();
-    let value = interp
-        .eval_str_owned("(list 'held (vector 1 2 3))")
-        .unwrap();
+    let value = interp.eval_str("(list 'held (vector 1 2 3))").unwrap();
     interp.define_in(&env, "held", value);
     let before = collections(&interp);
-    interp.eval_program_owned(CHURN).unwrap();
+    interp.eval_program(CHURN).unwrap();
     assert!(collections(&interp) > before, "the program did not collect");
     interp.display_tagged(interp.lookup_in(&env, "held").unwrap())
 }
@@ -103,7 +96,7 @@ fn a_value_bound_in_a_host_environment_survives_a_program_that_collects() {
 /// environment through `Backend::eval_in` (#839), across a program that
 /// collects outside it.
 fn defined_across_a_collection<B: Backend>(interp: Interpreter<B>) {
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let env = interp.new_environment();
     let datum = read(
         "(define kept (list 'kept (vector 4 5 6)))",
@@ -116,7 +109,7 @@ fn defined_across_a_collection<B: Backend>(interp: Interpreter<B>) {
         "defined in the global environment"
     );
     let before = collections(&interp);
-    interp.eval_program_owned(CHURN).unwrap();
+    interp.eval_program(CHURN).unwrap();
     assert!(collections(&interp) > before, "the program did not collect");
     assert_eq!(
         interp.display_tagged(interp.lookup_in(&env, "kept").unwrap()),
@@ -136,7 +129,7 @@ fn a_definition_made_in_a_host_environment_survives_a_program_that_collects() {
 fn evaluated_in_the_environment<B: Backend>(interp: Interpreter<B>, mapped: bool) -> [String; 4] {
     let env = interp.new_environment();
     interp.define_in(&env, "x", TaggedValue::fixnum(99));
-    interp.eval_program_owned("(define x 1)").unwrap();
+    interp.eval_program("(define x 1)").unwrap();
     let heap = interp.backend().heap().clone();
     let source_map = Rc::new(RefCell::new(SourceMap::new()));
     let eval = |source: &str| -> Owned {
@@ -147,7 +140,7 @@ fn evaluated_in_the_environment<B: Backend>(interp: Interpreter<B>, mapped: bool
     let x = interp.display_tagged(eval("x"));
     let closure = eval("(lambda () x)");
     interp.define("f", &closure);
-    let called = interp.display_tagged(interp.eval_str_owned("(f)").unwrap());
+    let called = interp.display_tagged(interp.eval_str("(f)").unwrap());
     eval("(define y 42)");
     let in_env = interp.display_tagged(interp.lookup_in(&env, "y").unwrap());
     let global = format!("{:?}", interp.lookup("y").map(|y| interp.display_tagged(y)));
@@ -180,18 +173,16 @@ fn backend_eval_evaluates_in_the_environment_it_is_given() {
 /// freed slots (`with_heap`'s documentation; question 3 (a) on #839, ruled
 /// 2026-11-16).
 fn held_raw_namespace<B: Backend>(interp: Interpreter<B>) -> String {
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let heap = interp.backend().heap().clone();
     let raw = Rc::new(Environment::with_heap(&heap));
     let ns = heap.borrow().hold_namespace(Rc::clone(&raw));
-    let value = interp
-        .eval_str_owned("(list 'kept (vector 4 5 6))")
-        .unwrap();
+    let value = interp.eval_str("(list 'kept (vector 4 5 6))").unwrap();
     interp.backend().define_in(&ns, "kept", &value);
     drop(value);
     let before = collections(&interp);
-    interp.eval_program_owned(CHURN).unwrap();
-    interp.eval_program_owned("(gc) (gc)").unwrap();
+    interp.eval_program(CHURN).unwrap();
+    interp.eval_program("(gc) (gc)").unwrap();
     assert!(collections(&interp) > before, "the program did not collect");
     let datum = read("kept", &heap);
     let datum = heap.borrow().hold(datum);
@@ -219,14 +210,14 @@ fn a_tree_walker_whose_global_is_a_frame_is_refused() {
     let frame = Environment::child_frame(Rc::clone(&evaluator.global_env));
     evaluator.global_env = Rc::new(frame);
     let interp = patina_interpreter::TreeWalkInterpreter::from_evaluator(evaluator);
-    let _ = interp.eval_str_owned("42");
+    let _ = interp.eval_str("42");
 }
 
 /// The handle forms evaluate in a host environment: its definitions and
 /// imports stay in it, a collection while its code runs keeps what it
 /// defines, an error leaves it usable, and a continuation escapes from it.
 fn evaluated_by_the_handle_forms<B: Backend>(interp: Interpreter<B>) -> Vec<String> {
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let env = interp.new_environment();
     let show = |value| interp.display_tagged(value);
     let before = collections(&interp);
@@ -284,7 +275,7 @@ fn primitive_redefined_in_the_environment<B: Backend>(interp: Interpreter<B>) ->
             "(define (f x) (car x)) (define car (lambda (x) 'replaced)) (f '(1 2))",
         )
         .unwrap();
-    let global = interp.eval_str_owned("(car '(1 2))").unwrap();
+    let global = interp.eval_str("(car '(1 2))").unwrap();
     [interp.display_tagged(local), interp.display_tagged(global)]
 }
 
@@ -307,11 +298,11 @@ fn a_primitive_redefined_in_a_host_environment_stays_in_it() {
 /// namespace included.
 fn a_child_of_the_global_environment<B: Backend>(interp: Interpreter<B>) {
     let env = interp.new_environment();
-    interp.eval_program_owned("(define later 'global)").unwrap();
+    interp.eval_program("(define later 'global)").unwrap();
     let later =
         |interp: &Interpreter<B>| interp.display_tagged(interp.lookup_in(&env, "later").unwrap());
     assert_eq!(later(&interp), "global");
-    let local = interp.eval_str_owned("'local").unwrap();
+    let local = interp.eval_str("'local").unwrap();
     interp.define_in(&env, "later", &local);
     assert_eq!(later(&interp), "local");
     assert_eq!(
@@ -334,15 +325,15 @@ fn a_host_environment_is_a_child_of_the_global_environment() {
 /// closure was made in it, so nothing but the handle holds it.
 fn charged_as_a_namespace<B: Backend>(interp: Interpreter<B>) {
     interp
-        .eval_program_owned("(import (scheme base) (patina debug)) (gc)")
+        .eval_program("(import (scheme base) (patina debug)) (gc)")
         .unwrap();
     let heap = interp.backend().heap().clone();
     let namespaces = heap.borrow().namespaces();
     let env = interp.new_environment();
     assert_eq!(heap.borrow().namespaces(), namespaces + 1);
-    let raw = interp.raw_environment(&env);
+    let raw = common::raw_environment(&interp, &env);
     let made = raw.charged_bytes().expect("a host namespace charges");
-    let value = interp.eval_str_owned("'bound").unwrap();
+    let value = interp.eval_str("'bound").unwrap();
     for i in 0..100 {
         interp.define_in(&env, &format!("name-{i}"), &value);
     }
@@ -361,7 +352,7 @@ fn charged_as_a_namespace<B: Backend>(interp: Interpreter<B>) {
         "its charge given back when its handle dropped"
     );
     assert_eq!(heap.borrow().namespaces(), namespaces);
-    interp.eval_program_owned("(gc)").unwrap();
+    interp.eval_program("(gc)").unwrap();
     assert_eq!(heap.borrow().namespaces(), namespaces);
 }
 
@@ -376,16 +367,16 @@ fn a_host_namespace_is_charged_as_a_namespace() {
 /// use after free, the stale word of a pair whose granule moved a
 /// generation when it died (5b.5, #1054).
 fn reclaimed_once_dropped<B: Backend>(interp: Interpreter<B>) {
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let env = interp.new_environment();
-    let value = interp.eval_str_owned("(list 'only-here 1 2)").unwrap();
+    let value = interp.eval_str("(list 'only-here 1 2)").unwrap();
     let raw = interp.raw_value(&value);
     interp.define_in(&env, "only", value);
-    interp.eval_program_owned("(gc)").unwrap();
+    interp.eval_program("(gc)").unwrap();
     assert_eq!(interp.display_tagged(raw), "(only-here 1 2)");
     let heap = interp.backend().heap().clone();
     drop(env);
-    interp.eval_program_owned("(gc)").unwrap();
+    interp.eval_program("(gc)").unwrap();
     let message = panic_message(|| {
         heap.borrow().get_pair(raw);
     });
@@ -410,7 +401,7 @@ fn an_environment_handle_used_with_another_interpreter_is_refused() {
         tree_walker.lookup_in(&env, "car");
     });
     assert!(message.contains("used with heap"), "{message}");
-    let foreign = tree_walker.eval_str_owned("'foreign").unwrap();
+    let foreign = tree_walker.eval_str("'foreign").unwrap();
     let message = panic_message(|| vm.define_in(&env, "foreign", &foreign));
     assert!(message.contains("used with heap"), "{message}");
     // Refused, not spoiled: the interpreter that made it still uses it.
@@ -423,7 +414,7 @@ fn an_environment_handle_used_with_another_interpreter_is_refused() {
 /// (#704).
 fn kept_past_its_interpreter<B: Backend>(interp: Interpreter<B>) {
     let env = interp.new_environment();
-    let value = interp.eval_str_owned("(list 'held 1 2)").unwrap();
+    let value = interp.eval_str("(list 'held 1 2)").unwrap();
     interp.define_in(&env, "held", value);
     let copy = env.clone();
     let heap = interp.heap_probe();
@@ -454,7 +445,7 @@ fn introduced_global_reached_from_the_environment<B: Backend>(
     interp: Interpreter<B>,
 ) -> [String; 4] {
     interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base))
              (define-syntax def-counter
                (syntax-rules ()
@@ -471,7 +462,7 @@ fn introduced_global_reached_from_the_environment<B: Backend>(
     let first = interp.eval_str_in(&env, "(next!)").unwrap();
     interp.eval_program_in(&env, "(define count 100)").unwrap();
     let second = interp.eval_str_in(&env, "(next!)").unwrap();
-    let global = interp.eval_str_owned("(next!)").unwrap();
+    let global = interp.eval_str("(next!)").unwrap();
     let host_count = interp.lookup_in(&env, "count").unwrap();
     [first, second, global, host_count].map(|value| interp.display_tagged(value))
 }
@@ -500,15 +491,13 @@ fn a_host_environment_reaches_what_a_global_expansion_introduced() {
 /// the global binding, and binds nothing in the host environment; a `set!` of
 /// a name neither binds is an error.
 fn set_writes_the_global_binding<B: Backend>(interp: Interpreter<B>) {
-    interp.eval_program_owned("(define g 1)").unwrap();
+    interp.eval_program("(define g 1)").unwrap();
     let env = interp.new_environment();
     interp
         .eval_program_in(&env, "(define (bump!) (set! g (+ g 1))) (bump!) (bump!)")
         .unwrap();
     assert_eq!(interp.display_tagged(interp.lookup("g").unwrap()), "3");
-    let own = interp
-        .raw_environment(&env)
-        .local_names(interp.backend().heap());
+    let own = common::raw_environment(&interp, &env).local_names(interp.backend().heap());
     assert!(
         !own.iter().any(|name| &**name == "g"),
         "the host environment bound `g` of its own: {own:?}"
@@ -537,17 +526,15 @@ const SHARED_LIBRARY: &str = "(import (scheme base) (scheme eval))
 /// global definition that later replaces the import; the library's own
 /// binding keeps its value.
 fn global_definition_over_an_import<B: Backend>(interp: Interpreter<B>) -> [String; 3] {
-    interp.eval_program_owned(SHARED_LIBRARY).unwrap();
+    interp.eval_program(SHARED_LIBRARY).unwrap();
     let env = interp.new_environment();
     let before = interp
         .eval_program_in(&env, "(define (f) shared) (f)")
         .unwrap();
-    interp
-        .eval_program_owned("(define shared 'global)")
-        .unwrap();
+    interp.eval_program("(define shared 'global)").unwrap();
     let after = interp.eval_str_in(&env, "(f)").unwrap();
     let library = interp
-        .eval_str_owned("(eval 'shared (environment '(host4b lib)))")
+        .eval_str("(eval 'shared (environment '(host4b lib)))")
         .unwrap();
     [before, after, library].map(|value| interp.display_tagged(value))
 }
@@ -578,7 +565,7 @@ const LATE_LIBRARIES: &str = "(import (scheme base))
 /// sees it once the global environment imports it; and host code that read a
 /// global definition sees the import that later replaces it.
 fn global_import<B: Backend>(interp: Interpreter<B>) -> [String; 4] {
-    interp.eval_program_owned(LATE_LIBRARIES).unwrap();
+    interp.eval_program(LATE_LIBRARIES).unwrap();
     let env = interp.new_environment();
     let unbound = interp
         .eval_program_in(
@@ -590,7 +577,7 @@ fn global_import<B: Backend>(interp: Interpreter<B>) -> [String; 4] {
         .unwrap();
     let defined = interp.eval_str_in(&env, "(read-over)").unwrap();
     interp
-        .eval_program_owned("(import (host4b late) (host4b over))")
+        .eval_program("(import (host4b late) (host4b over))")
         .unwrap();
     let late = interp.eval_str_in(&env, "(read-late)").unwrap();
     let over = interp.eval_str_in(&env, "(read-over)").unwrap();
@@ -620,7 +607,7 @@ fn host_definition_after_it_ran<B: Backend>(
     interp: Interpreter<B>,
     how: HostDefinition,
 ) -> [String; 3] {
-    interp.eval_program_owned("(define later 'global)").unwrap();
+    interp.eval_program("(define later 'global)").unwrap();
     let env = interp.new_environment();
     let before = interp
         .eval_program_in(&env, "(define (read-later) later) (read-later)")
@@ -632,7 +619,7 @@ fn host_definition_after_it_ran<B: Backend>(
                 .unwrap();
         }
         HostDefinition::Host => {
-            let local = interp.eval_str_owned("'local").unwrap();
+            let local = interp.eval_str("'local").unwrap();
             interp.define_in(&env, "later", &local);
         }
     }
@@ -665,14 +652,14 @@ fn host_code_sees_a_host_definition_made_after_it_ran() {
 /// A closure host code made, held by the host, outlives the environment's
 /// handle and a collection, and still reads what the environment bound.
 fn closure_survives_its_handle<B: Backend>(mut interp: Interpreter<B>) -> String {
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let env = interp.new_environment();
     let closure = interp
         .eval_program_in(&env, "(define x (list 'kept 1)) (lambda () x)")
         .unwrap();
     drop(env);
     let before = collections(&interp);
-    interp.eval_program_owned(CHURN).unwrap();
+    interp.eval_program(CHURN).unwrap();
     assert!(collections(&interp) > before, "the program did not collect");
     let value = interp.call(&closure, &[]).unwrap();
     interp.display_tagged(&value)
@@ -691,19 +678,19 @@ fn a_closure_made_in_a_host_namespace_survives_its_handle_and_a_collection() {
 /// freed by the collection after the handle is dropped: a check build reports
 /// a read of its word as a use after free.
 fn procedure_freed_with_its_environment<B: Backend>(interp: Interpreter<B>) {
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let env = interp.new_environment();
     interp.eval_program_in(&env, "(define (f) f)").unwrap();
     let f = interp.lookup_in(&env, "f").unwrap();
     let raw = interp.raw_value(&f);
     drop(f);
-    interp.eval_program_owned("(gc)").unwrap();
+    interp.eval_program("(gc)").unwrap();
     assert!(
         interp.backend().heap().borrow().is_procedure(raw),
         "`f` is not a procedure while its environment is held"
     );
     drop(env);
-    interp.eval_program_owned("(gc)").unwrap();
+    interp.eval_program("(gc)").unwrap();
     let heap = interp.backend().heap().clone();
     let message = panic_message(|| {
         // Any reader of the object reaches the check. Both backends'
@@ -736,7 +723,7 @@ fn code_let_go_with_its_environments(
         let env = interp.new_environment();
         interp.eval_program_in(&env, "(define (f) f) (f)").unwrap();
         drop(env);
-        interp.eval_program_owned("(gc)").unwrap();
+        interp.eval_program("(gc)").unwrap();
     }
     interp.backend().loaded_code_objects()
 }
@@ -748,7 +735,7 @@ fn a_procedure_defined_in_a_dropped_host_namespace_is_freed_with_its_unit() {
         procedure_freed_with_its_environment(tree_walker_interpreter());
     }
     let interp = vm_interpreter();
-    interp.eval_program_owned(PRELUDE).unwrap();
+    interp.eval_program(PRELUDE).unwrap();
     let after_ten = code_let_go_with_its_environments(&interp, 10);
     let after_hundred = code_let_go_with_its_environments(&interp, 90);
     assert_eq!(
@@ -768,7 +755,7 @@ fn a_procedure_defined_in_a_dropped_host_namespace_is_freed_with_its_unit() {
 /// `next!` by name, no introduced `count` (the VM's identity, the
 /// tree-walker's scoped binding), and no renamed `count` global.
 fn macro_introduced_in_the_environment<B: Backend>(interp: Interpreter<B>) -> Vec<String> {
-    interp.eval_program_owned("(import (scheme base))").unwrap();
+    interp.eval_program("(import (scheme base))").unwrap();
     let env = interp.new_environment();
     interp
         .eval_program_in(
@@ -794,7 +781,7 @@ fn macro_introduced_in_the_environment<B: Backend>(interp: Interpreter<B>) -> Ve
     for name in ["count", "next!"] {
         answers.push(format!("global {name}: {}", interp.lookup(name).is_some()));
     }
-    let global = interp.global_env();
+    let global = common::global_env(&interp);
     answers.push(format!(
         "global introduced count: {}",
         global.has_introduced_definition("count")
@@ -853,7 +840,7 @@ const SUM_PROGRAM: &str = "(define (f) (sum-list '(1 2 3))) (define fold 'captur
 /// 2026-11-07 on #835's question 3). The host's own `fold` is its
 /// definition all the same.
 fn library_macro_keeps_its_import<B: Backend>(interp: Interpreter<B>) -> [String; 3] {
-    interp.eval_program_owned(SUM_LIBRARY).unwrap();
+    interp.eval_program(SUM_LIBRARY).unwrap();
     let shown = |result: Result<_, _>| match result {
         Ok(value) => interp.display_tagged(&value),
         Err(e) => format!("error: {e}"),
@@ -865,7 +852,7 @@ fn library_macro_keeps_its_import<B: Backend>(interp: Interpreter<B>) -> [String
     ));
     let host_fold = shown(interp.eval_str_in(&env, "fold"));
     let global =
-        shown(interp.eval_program_owned(&format!("(import (srfi 1) (host4b sum)) {SUM_PROGRAM}")));
+        shown(interp.eval_program(&format!("(import (srfi 1) (host4b sum)) {SUM_PROGRAM}")));
     [host, host_fold, global]
 }
 
@@ -887,9 +874,9 @@ fn a_library_macro_in_a_host_namespace_keeps_its_import() {
 /// (c) of 2026-11-07 on #835's question 3). The host's `fold` is its own
 /// definition, and the global's is still `(srfi 1)`'s.
 fn library_macro_keeps_the_global_import<B: Backend>(interp: Interpreter<B>) -> [String; 3] {
-    interp.eval_program_owned(SUM_LIBRARY).unwrap();
+    interp.eval_program(SUM_LIBRARY).unwrap();
     interp
-        .eval_program_owned("(import (srfi 1) (host4b sum))")
+        .eval_program("(import (srfi 1) (host4b sum))")
         .unwrap();
     let shown = |result: Result<_, _>| match result {
         Ok(value) => interp.display_tagged(&value),
@@ -898,7 +885,7 @@ fn library_macro_keeps_the_global_import<B: Backend>(interp: Interpreter<B>) -> 
     let env = interp.new_environment();
     let host = shown(interp.eval_program_in(&env, SUM_PROGRAM));
     let host_fold = shown(interp.eval_str_in(&env, "fold"));
-    let global_fold = shown(interp.eval_str_owned("(procedure? fold)"));
+    let global_fold = shown(interp.eval_str("(procedure? fold)"));
     [host, host_fold, global_fold]
 }
 
@@ -927,7 +914,7 @@ const CELL_LIBRARY: &str = "(import (scheme base) (scheme eval))
 /// the library's later assignment is seen there, and a definition there
 /// gives the environment a binding of its own, leaving the library's alone.
 fn import_shares_the_location<B: Backend>(interp: Interpreter<B>) -> [String; 5] {
-    interp.eval_program_owned(CELL_LIBRARY).unwrap();
+    interp.eval_program(CELL_LIBRARY).unwrap();
     let env = interp.new_environment();
     let first = interp
         .eval_program_in(&env, "(import (host4b cell)) value")
@@ -939,7 +926,7 @@ fn import_shares_the_location<B: Backend>(interp: Interpreter<B>) -> [String; 5]
         .eval_program_in(&env, "(define value 'host) (set-value! 'third) value")
         .unwrap();
     let library = interp
-        .eval_str_owned("(eval 'value (environment '(host4b cell)))")
+        .eval_str("(eval 'value (environment '(host4b cell)))")
         .unwrap();
     let global = format!("global value: {}", interp.lookup("value").is_some());
     let [first, assigned, own, library] =
@@ -971,7 +958,7 @@ const READS_LIBRARY: &str = "(import (scheme base))
 /// host namespace (#834, critique D2): the value each binding's record leads
 /// to, never the record or the cell itself.
 fn host_reads<B: Backend>(interp: Interpreter<B>) -> Vec<String> {
-    interp.eval_program_owned(READS_LIBRARY).unwrap();
+    interp.eval_program(READS_LIBRARY).unwrap();
     let env = interp.new_environment();
     interp
         .eval_program_in(
@@ -1025,7 +1012,7 @@ const RECORDS: &str = "(cdr (assq 'binding-records (gc-stats)))";
 /// once that was defined.
 fn linked_before_a_nearer_definition<B: Backend>(interp: Interpreter<B>) -> [String; 3] {
     interp
-        .eval_program_owned("(import (scheme base)) (define x 'global)")
+        .eval_program("(import (scheme base)) (define x 'global)")
         .unwrap();
     let first = interp.new_environment();
     interp
@@ -1044,7 +1031,7 @@ fn linked_before_a_nearer_definition<B: Backend>(interp: Interpreter<B>) -> [Str
     let before = shown("(list (early) (read-x) x)");
     interp.eval_program_in(&first, "(define x 'first)").unwrap();
     let after = shown("(list (early) (read-x) x)");
-    interp.eval_program_owned("(set! x 'global-again)").unwrap();
+    interp.eval_program("(set! x 'global-again)").unwrap();
     let assigned = shown("(list (early) (read-x) x)");
     [before, after, assigned]
 }
@@ -1087,7 +1074,7 @@ fn code_compiled_before_a_hosts_nearer_definition_keeps_the_record_it_linked() {
 /// link's half).
 fn carried_before_a_nearer_definition<B: Backend>(interp: Interpreter<B>) -> [String; 2] {
     interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base))
              (define-syntax kw (syntax-rules () ((_ x) (list 'global x))))",
         )
@@ -1166,7 +1153,7 @@ fn a_relinked_expansion_in_a_host_namespace<B: Backend>(
     interp: Interpreter<B>,
 ) -> (String, [GlobalNames; 2], bool) {
     interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base) (patina debug))
              (define-library (host4b leak)
                (export get-secret use-priv spell-secret)
@@ -1186,8 +1173,8 @@ fn a_relinked_expansion_in_a_host_namespace<B: Backend>(
         .unwrap();
     let heap = interp.backend().heap();
     let global = || {
-        interp.eval_str_owned("(gc)").unwrap();
-        let global = interp.global_env();
+        interp.eval_str("(gc)").unwrap();
+        let global = common::global_env(&interp);
         (
             global.local_names(heap),
             global.get_all_names(heap),
@@ -1210,10 +1197,14 @@ fn a_relinked_expansion_in_a_host_namespace<B: Backend>(
         spelling.starts_with("secret") && spelling != "secret",
         "the spelling relinking gave `secret`, read from an expansion: {spelling}"
     );
-    let named = interp.global_env().get(heap, &spelling).is_some()
-        || interp.global_env().local_slot(&spelling).is_some()
-        || interp.raw_environment(&env).get(heap, &spelling).is_some()
-        || interp.raw_environment(&env).local_slot(&spelling).is_some();
+    let named = common::global_env(&interp).get(heap, &spelling).is_some()
+        || common::global_env(&interp).local_slot(&spelling).is_some()
+        || common::raw_environment(&interp, &env)
+            .get(heap, &spelling)
+            .is_some()
+        || common::raw_environment(&interp, &env)
+            .local_slot(&spelling)
+            .is_some();
     (answer, [before, after], named)
 }
 
@@ -1263,7 +1254,7 @@ fn a_relinked_expansion_in_a_host_namespace_leaves_the_global_names_alone() {
 /// collections, which this baseline waited for.)
 fn read_makes_no_record<B: Backend>(interp: Interpreter<B>, backend: &str) {
     interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base) (patina debug))
              (define keep #f)
              (guard (e (#t 'raised)) (keep))",
@@ -1273,27 +1264,27 @@ fn read_makes_no_record<B: Backend>(interp: Interpreter<B>, backend: &str) {
     let heap = interp.backend().heap();
     let names = || {
         (
-            interp.raw_environment(&env).local_names(heap),
-            interp.global_env().local_names(heap),
+            common::raw_environment(&interp, &env).local_names(heap),
+            common::global_env(&interp).local_names(heap),
         )
     };
     let records = || {
-        let value = interp.eval_str_owned(RECORDS).unwrap();
+        let value = interp.eval_str(RECORDS).unwrap();
         interp.display_tagged(&value)
     };
     // The reading form, read once before the baseline.
     records();
-    interp.eval_str_owned("(gc)").unwrap();
+    interp.eval_str("(gc)").unwrap();
     let before = records();
     let listed = names();
 
     assert!(
-        interp.eval_str_owned("never-bound-name-834").is_err(),
+        interp.eval_str("never-bound-name-834").is_err(),
         "{backend}: a bare unbound reference answered"
     );
     assert!(
         interp
-            .eval_str_owned("((lambda () never-bound-name-834b))")
+            .eval_str("((lambda () never-bound-name-834b))")
             .is_err(),
         "{backend}: an unbound reference from compiled code answered"
     );
@@ -1306,14 +1297,14 @@ fn read_makes_no_record<B: Backend>(interp: Interpreter<B>, backend: &str) {
         "{backend}: a host's lookup of a name only the global binds missed"
     );
 
-    interp.eval_str_owned("(gc)").unwrap();
+    interp.eval_str("(gc)").unwrap();
     assert_eq!(records(), before, "{backend}: a read made a binding record");
     assert_eq!(names(), listed, "{backend}: a miss bound a name");
 
     let count = |records: String| -> i64 { records.parse().expect("a count") };
     let base = count(records());
     interp
-        .eval_str_owned("(set! keep (lambda () never-bound-name-836d))")
+        .eval_str("(set! keep (lambda () never-bound-name-836d))")
         .unwrap();
     let linked = i64::from(backend == "vm");
     assert_eq!(
@@ -1321,17 +1312,15 @@ fn read_makes_no_record<B: Backend>(interp: Interpreter<B>, backend: &str) {
         linked,
         "{backend}: a held procedure's unbound name"
     );
-    let raised = interp
-        .eval_str_owned("(guard (e (#t 'raised)) (keep))")
-        .unwrap();
+    let raised = interp.eval_str("(guard (e (#t 'raised)) (keep))").unwrap();
     assert_eq!(interp.display_tagged(raised), "raised", "{backend}");
     assert_eq!(
         count(records()) - base,
         linked,
         "{backend}: a call that missed made a record"
     );
-    interp.eval_str_owned("(set! keep #f)").unwrap();
-    interp.eval_program_owned("(gc) (gc)").unwrap();
+    interp.eval_str("(set! keep #f)").unwrap();
+    interp.eval_program("(gc) (gc)").unwrap();
     assert_eq!(
         count(records()),
         base,
@@ -1350,7 +1339,7 @@ fn a_read_makes_no_record() {
 fn records_and_namespaces<B: Backend>(interp: &Interpreter<B>) -> (i64, i64) {
     let read = |key: &str| -> i64 {
         let value = interp
-            .eval_str_owned(&format!("(cdr (assq '{key} (gc-stats)))"))
+            .eval_str(&format!("(cdr (assq '{key} (gc-stats)))"))
             .unwrap();
         interp.display_tagged(value).parse().expect("a count")
     };
@@ -1379,16 +1368,16 @@ fn records_and_namespaces<B: Backend>(interp: &Interpreter<B>) -> (i64, i64) {
 /// the host's store before it drops.)
 fn host_placeholders_dropped<B: Backend>(interp: Interpreter<B>, backend: &str) {
     interp
-        .eval_program_owned("(import (scheme base) (patina debug))")
+        .eval_program("(import (scheme base) (patina debug))")
         .unwrap();
     records_and_namespaces(&interp);
-    interp.eval_program_owned("(gc) (gc)").unwrap();
+    interp.eval_program("(gc) (gc)").unwrap();
     let (records, namespaces) = records_and_namespaces(&interp);
     let env = interp.new_environment();
     let held = interp
         .eval_str_in(&env, "(lambda () host-unbound-836-held)")
         .unwrap();
-    interp.eval_program_owned("(gc) (gc)").unwrap();
+    interp.eval_program("(gc) (gc)").unwrap();
     let linked = if backend == "vm" { 2 } else { 0 };
     assert_eq!(
         records_and_namespaces(&interp),
@@ -1403,13 +1392,13 @@ fn host_placeholders_dropped<B: Backend>(interp: Interpreter<B>, backend: &str) 
     }
     drop(held);
     drop(env);
-    interp.eval_program_owned("(gc)").unwrap();
+    interp.eval_program("(gc)").unwrap();
     assert_eq!(
         records_and_namespaces(&interp),
         (records, namespaces),
         "{backend}: what the host namespace's code linked outlived it by a collection"
     );
-    interp.eval_program_owned("(gc)").unwrap();
+    interp.eval_program("(gc)").unwrap();
     assert_eq!(
         records_and_namespaces(&interp),
         (records, namespaces),
@@ -1426,18 +1415,16 @@ fn a_host_namespace_s_placeholders_are_dropped_with_their_code() {
 /// The three raw frames the refusal tests give each backend: a frame of the
 /// global namespace, a frame of the host namespace `host`, and a frame of
 /// temporaries over the global namespace.
-#[allow(
-    deprecated,
-    reason = "reads the environments the raw frames are built over (#839)"
-)]
 fn three_raw_frames<B: Backend>(
     interp: &Interpreter<B>,
     host: &OwnedEnvironment,
 ) -> [Rc<Environment>; 3] {
     [
-        Rc::new(Environment::child_frame(interp.global_env())),
-        Rc::new(Environment::child_frame(interp.raw_environment(host))),
-        Rc::new(Environment::for_temporaries(interp.global_env())),
+        Rc::new(Environment::child_frame(common::global_env(interp))),
+        Rc::new(Environment::child_frame(common::raw_environment(
+            interp, host,
+        ))),
+        Rc::new(Environment::for_temporaries(common::global_env(interp))),
     ]
 }
 
@@ -1475,7 +1462,7 @@ struct SpecifierCalls {
 impl SpecifierCalls {
     fn new<B: Backend>(interp: &mut Interpreter<B>) -> Self {
         interp
-            .eval_program_owned(
+            .eval_program(
                 "(import (scheme base) (scheme eval) (scheme load))
                  (define (guarded spec) (guard (e (#t 'caught)) (eval '(+ 1 2) spec)))
                  (define (message-of spec)
@@ -1502,7 +1489,7 @@ impl SpecifierCalls {
 
     /// What Scheme `eval` answers for `datum` through `spec`.
     fn eval<B: Backend>(&self, interp: &mut Interpreter<B>, datum: &str, spec: &Owned) -> String {
-        let datum = interp.eval_str_owned(&format!("'{datum}")).unwrap();
+        let datum = interp.eval_str(&format!("'{datum}")).unwrap();
         let answer = interp.call(&self.eval, &[datum, spec.clone()]);
         answer_of(interp, answer)
     }
@@ -1542,7 +1529,7 @@ fn answer_of<B: Backend>(
 
 /// A global form, evaluated after an entry to show the interpreter goes on.
 fn next_global<B: Backend>(interp: &Interpreter<B>) -> String {
-    interp.display_tagged(interp.eval_str_owned("(+ 40 2)").unwrap())
+    interp.display_tagged(interp.eval_str("(+ 40 2)").unwrap())
 }
 
 /// Whether `env` binds `name` itself, and whether the global namespace
@@ -1612,8 +1599,8 @@ fn specifiers_over_raw_frames<B: Backend>(mut interp: Interpreter<B>) -> Vec<Str
 fn specifiers_over_namespaces<B: Backend>(mut interp: Interpreter<B>) -> Vec<String> {
     let calls = SpecifierCalls::new(&mut interp);
     let host = interp.new_environment();
-    let global = interp.global_env();
-    let host_namespace = interp.raw_environment(&host);
+    let global = common::global_env(&interp);
+    let host_namespace = common::raw_environment(&interp, &host);
     let specs = interp.with(|cx| {
         let host_spec = cx.alloc_environment_specifier(Rc::clone(&host_namespace), true);
         let global_spec = cx.mutable_specifier(&global);
@@ -1861,7 +1848,7 @@ fn host_primitives_over_raw_frames<B: Backend + HostPrimitives>(
         )
         .unwrap();
     interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base) (host frames))
              (define (guarded-step) (guard (e (#t 'caught)) (host-step-in-frame '(+ 1 2))))
              (define (guarded-eval) (guard (e (#t 'caught)) (host-eval-in-frame '(+ 1 2))))",
@@ -1879,12 +1866,12 @@ fn host_primitives_over_raw_frames<B: Backend + HostPrimitives>(
                 format!("({primitive} '(let ((x 7)) x))"),
                 format!("({primitive} '(define {defined} 5))"),
             ] {
-                let answer = interp.eval_str_owned(&form);
+                let answer = interp.eval_str(&form);
                 out.push(answer_of(&interp, answer));
                 out.push(next_global(&interp));
             }
             out.extend(bound_where(&interp, &frame, defined));
-            let answer = interp.eval_str_owned(guarded);
+            let answer = interp.eval_str(guarded);
             out.push(answer_of(&interp, answer));
             out.push(next_global(&interp));
         }
@@ -1980,11 +1967,11 @@ fn host_primitives_in_a_host_namespace<B: Backend + HostPrimitives>(
         )
         .unwrap();
     interp
-        .eval_program_owned("(import (scheme base) (host frames)) (define where 1)")
+        .eval_program("(import (scheme base) (host frames)) (define where 1)")
         .unwrap();
     let host = interp.new_environment();
     interp.eval_str_in(&host, "(define where 2)").unwrap();
-    let namespace = interp.raw_environment(&host);
+    let namespace = common::raw_environment(&interp, &host);
     HOST_FRAME.with(|held| *held.borrow_mut() = Rc::downgrade(&namespace));
     let mut out = Vec::new();
     for (primitive, defined) in [
@@ -1996,11 +1983,11 @@ fn host_primitives_in_a_host_namespace<B: Backend + HostPrimitives>(
             format!("({primitive} '(define ({defined}) where))"),
             format!("({primitive} '({defined}))"),
         ] {
-            let answer = interp.eval_str_owned(&form);
+            let answer = interp.eval_str(&form);
             out.push(answer_of(&interp, answer));
         }
         out.extend(bound_where(&interp, &namespace, defined));
-        let global = interp.eval_str_owned("where");
+        let global = interp.eval_str("where");
         out.push(answer_of(&interp, global));
     }
     HOST_FRAME.with(|held| *held.borrow_mut() = Weak::new());
@@ -2069,7 +2056,7 @@ const FORWARD_LIBRARY: &str = "(import (scheme base) (patina debug))
 fn forward_references_across_a_collection<B: Backend>(
     interp: Interpreter<B>,
 ) -> ([String; 3], u64) {
-    interp.eval_program_owned(FORWARD_LIBRARY).unwrap();
+    interp.eval_program(FORWARD_LIBRARY).unwrap();
     let env = interp.new_environment();
     interp
         .eval_program_in(
@@ -2086,10 +2073,10 @@ fn forward_references_across_a_collection<B: Backend>(
         );
     }
     let before = collections(&interp);
-    interp.eval_program_owned("(gc) (gc)").unwrap();
+    interp.eval_program("(gc) (gc)").unwrap();
     assert!(collections(&interp) > before, "the program did not collect");
     interp
-        .eval_program_owned("(define (h) 9) (import (host4b forward))")
+        .eval_program("(define (h) 9) (import (host4b forward))")
         .unwrap();
     interp.eval_program_in(&env, "(define x 'local)").unwrap();
     assert!(
@@ -2168,7 +2155,7 @@ fn a_host_forward_reference_reads_the_global_definition_made_after_a_collection(
 /// the program asks for.
 fn host_read_that_missed<B: Backend>(interp: Interpreter<B>) -> (String, u64) {
     interp
-        .eval_program_owned("(import (scheme base) (patina debug))")
+        .eval_program("(import (scheme base) (patina debug))")
         .unwrap();
     let env = interp.new_environment();
     interp
@@ -2179,7 +2166,7 @@ fn host_read_that_missed<B: Backend>(interp: Interpreter<B>) -> (String, u64) {
         )
         .unwrap();
     interp
-        .eval_program_owned("(gc) (gc) (define host-later-836m 5)")
+        .eval_program("(gc) (gc) (define host-later-836m 5)")
         .unwrap();
     let value = interp.eval_str_in(&env, "(list r (g))").unwrap();
     (interp.display_tagged(value), collections(&interp))

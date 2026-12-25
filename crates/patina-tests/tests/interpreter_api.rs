@@ -2,9 +2,6 @@
 //!
 //! These tests verify the public API provided by the main `patina` crate
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 use patina_interpreter::{Interpreter, TaggedValue, TreeWalkInterpreter};
 use patina_runtime::Backend;
 use patina_vm::VmBackend;
@@ -13,7 +10,7 @@ fn command_line<B: Backend>(interp: &Interpreter<B>) -> String {
     let value = interp
         .eval_program("(import (scheme process-context)) (command-line)")
         .unwrap();
-    patina_interpreter::format_write_tagged(value, interp.backend().heap())
+    interp.display_tagged(value)
 }
 
 /// Same-backend instances must be independent too: a per-backend or
@@ -89,7 +86,7 @@ fn configured_command_line_reaches_library_bodies_eval_and_load() {
                 file.display()
             ))
             .unwrap();
-        let result = patina_interpreter::format_write_tagged(value, interp.backend().heap());
+        let result = interp.display_tagged(value);
         assert_eq!(
             result,
             r#"(("outer.scm" "argument") ("outer.scm" "argument") ("outer.scm" "argument"))"#
@@ -110,7 +107,7 @@ fn configured_command_line_reaches_library_bodies_eval_and_load() {
 fn test_interpreter_basic_arithmetic() {
     let interp = TreeWalkInterpreter::new_tree_walker();
     let result = interp.eval_str("(+ 1 2 3)").unwrap();
-    assert_eq!(result.as_fixnum(), Some(6));
+    assert_eq!(interp.raw_value(&result).as_fixnum(), Some(6));
 }
 
 #[test]
@@ -118,7 +115,7 @@ fn test_interpreter_define_and_use() {
     let interp = TreeWalkInterpreter::new_tree_walker();
     interp.eval_str("(define x 42)").unwrap();
     let result = interp.eval_str("x").unwrap();
-    assert_eq!(result.as_fixnum(), Some(42));
+    assert_eq!(interp.raw_value(&result).as_fixnum(), Some(42));
 }
 
 #[test]
@@ -133,7 +130,7 @@ fn test_eval_program() {
         "#,
         )
         .unwrap();
-    assert_eq!(result.as_fixnum(), Some(30));
+    assert_eq!(interp.raw_value(&result).as_fixnum(), Some(30));
 }
 
 #[test]
@@ -157,19 +154,19 @@ fn test_macro_when() {
     // Test single body
     let result = interp.eval_str("(test-when #t 42)");
     match &result {
-        Ok(val) => println!("when macro result: {}", interp.display_tagged(*val)),
+        Ok(val) => println!("when macro result: {}", interp.display_tagged(val)),
         Err(e) => panic!("when macro expansion error: {}", e),
     }
     let result = result.unwrap();
-    assert_eq!(result.as_fixnum(), Some(42));
+    assert_eq!(interp.raw_value(&result).as_fixnum(), Some(42));
 
     // Test multiple body forms
     let result = interp.eval_str("(test-when #t 1 2 3)").unwrap();
-    assert_eq!(result.as_fixnum(), Some(3));
+    assert_eq!(interp.raw_value(&result).as_fixnum(), Some(3));
 
     // Test false condition
     let result = interp.eval_str("(test-when #f 42)").unwrap();
-    assert_eq!(result, TaggedValue::UNSPECIFIED);
+    assert_eq!(interp.raw_value(&result), TaggedValue::UNSPECIFIED);
 }
 
 #[test]
@@ -190,11 +187,11 @@ fn test_macro_unless() {
 
     // Test with false condition (should execute)
     let result = interp.eval_str("(test-unless #f 42)").unwrap();
-    assert_eq!(result.as_fixnum(), Some(42));
+    assert_eq!(interp.raw_value(&result).as_fixnum(), Some(42));
 
     // Test with true condition (should not execute)
     let result = interp.eval_str("(test-unless #t 42)").unwrap();
-    assert_eq!(result, TaggedValue::UNSPECIFIED);
+    assert_eq!(interp.raw_value(&result), TaggedValue::UNSPECIFIED);
 }
 
 #[test]
@@ -217,7 +214,7 @@ fn test_gcd_with_let_values() {
         )
         .unwrap();
 
-    assert_eq!(result.as_fixnum(), Some(6));
+    assert_eq!(interp.raw_value(&result).as_fixnum(), Some(6));
 }
 
 /// A form that fails must not leave the interpreter in the middle of it. The
@@ -256,7 +253,11 @@ fn an_error_leaves_the_interpreter_ready_for_the_next_form() {
             let result = interp
                 .eval_str("(+ 1 2)")
                 .unwrap_or_else(|e| panic!("{name}: after `{failing}`, `(+ 1 2)` failed: {e}"));
-            assert_eq!(result.as_fixnum(), Some(3), "{name}: after `{failing}`");
+            assert_eq!(
+                interp.raw_value(&result).as_fixnum(),
+                Some(3),
+                "{name}: after `{failing}`"
+            );
         }
     }
     check(TreeWalkInterpreter::new_tree_walker(), "tree-walker");
@@ -270,7 +271,7 @@ fn an_error_leaves_the_interpreter_ready_for_the_next_form() {
 fn display_notation_writes_as_display_does() {
     fn check<B: Backend>(interp: Interpreter<B>, name: &str) {
         let value = interp
-            .eval_str_owned("(values \"text\" #\\c '(\"in\" #\\a list))")
+            .eval_str("(values \"text\" #\\c '(\"in\" #\\a list))")
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(
             interp.display_notation(&value),
@@ -344,13 +345,21 @@ fn eval_program_ends_cleanly_after_trailing_whitespace_and_comments() {
         let results = [
             (
                 "tree-walker",
-                tree_walker.eval_program(input).map_err(|e| e.to_string()),
+                tree_walker
+                    .eval_program(input)
+                    .map(|value| tree_walker.display_tagged(value))
+                    .map_err(|e| e.to_string()),
             ),
-            ("vm", vm.eval_program(input).map_err(|e| e.to_string())),
+            (
+                "vm",
+                vm.eval_program(input)
+                    .map(|value| vm.display_tagged(value))
+                    .map_err(|e| e.to_string()),
+            ),
         ];
         for (backend, result) in results {
             let value = result.unwrap_or_else(|e| panic!("{backend} {input:?}: {e}"));
-            assert_eq!(value.as_fixnum(), Some(42), "{backend} {input:?}");
+            assert_eq!(value, "42", "{backend} {input:?}");
         }
     }
 }
@@ -403,13 +412,11 @@ fn eval_str_rejects_a_malformed_suffix_after_the_expression() {
     }
     // A complete trailing form is still not evaluated, and still not an error.
     assert_eq!(
-        tree_walker.eval_str("42 (+ 1 2)").unwrap().as_fixnum(),
+        tree_walker
+            .raw_value(&tree_walker.eval_str("42 (+ 1 2)").unwrap())
+            .as_fixnum(),
         Some(42)
     );
-    let err = tree_walker
-        .eval_str_tracked("42 (+ 1")
-        .expect_err("tracked");
-    assert!(is_cut_short(&err), "{err}");
     let (result, _map) = tree_walker.eval_str_with_source_name("42 (+ 1", "<test>");
     assert!(is_cut_short(&result.expect_err("with source name")));
 }
@@ -689,10 +696,15 @@ fn a_program_defined_else_before_conds_last_clause_is_its_variable() {
     let tree_walker = TreeWalkInterpreter::new_tree_walker();
     let vm = Interpreter::new(VmBackend::new());
     assert_eq!(
-        tree_walker.eval_program(program).unwrap().as_fixnum(),
+        tree_walker
+            .raw_value(&tree_walker.eval_program(program).unwrap())
+            .as_fixnum(),
         Some(1)
     );
-    assert_eq!(vm.eval_program(program).unwrap().as_fixnum(), Some(1));
+    assert_eq!(
+        vm.raw_value(&vm.eval_program(program).unwrap()).as_fixnum(),
+        Some(1)
+    );
 }
 
 /// A use that no rule of a macro accepts says so once, naming the macro. It
@@ -720,10 +732,8 @@ fn a_use_no_rule_accepts_names_the_macro_once() {
 }
 
 #[test]
-fn tracked_eval_program_variants_reject_input_cut_short_inside_a_datum() {
+fn a_program_with_a_source_name_is_rejected_where_it_is_cut_short() {
     let interp = TreeWalkInterpreter::new_tree_walker();
-    let err = interp.eval_program_tracked("42 (+ 1").expect_err("tracked");
-    assert!(is_cut_short(&err), "{err}");
     let (result, _source_map) = interp.eval_program_with_source_name("42 (+ 1", "<test>");
     let err = result.expect_err("with source name");
     assert!(is_cut_short(&err), "{err}");
@@ -732,7 +742,9 @@ fn tracked_eval_program_variants_reject_input_cut_short_inside_a_datum() {
         interp.eval_program_with_source_name("(define ran-before-cut 7)\n(define y (+", "<test>");
     assert!(is_cut_short(&result.expect_err("with source name")));
     assert_eq!(
-        interp.eval_str("ran-before-cut").unwrap().as_fixnum(),
+        interp
+            .raw_value(&interp.eval_str("ran-before-cut").unwrap())
+            .as_fixnum(),
         Some(7)
     );
 }
@@ -811,8 +823,9 @@ fn eval_of_one_datum_does_not_extend_its_earlier_chains() {
         );
         result.unwrap();
         let answer = interp.eval_str("(run 0)").unwrap();
-        assert_eq!(answer, interp.eval_str("'b").unwrap(), "{backend}");
-        let located = pair_locations(&heap, interp.eval_str("form").unwrap());
+        assert_eq!(interp.display_tagged(answer), "b", "{backend}");
+        let form = interp.eval_str("form").unwrap();
+        let located = pair_locations(&heap, interp.raw_value(&form));
         assert!(
             !located.is_empty() && located.iter().all(Option::is_none),
             "{backend}: the quoted datum carries no location: {located:?}"

@@ -2,9 +2,6 @@
 //!
 //! This test explores why enabling CoreExpr in backend.rs breaks chibi tests.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 use patina_interpreter::{Backend, Interpreter};
 use patina_tree_walker::TreeWalker;
 
@@ -18,7 +15,7 @@ fn test_simple_expression_flow() {
     println!("\n=== Evaluating: {} ===", test_code);
 
     let result = interp.eval_str(test_code).unwrap();
-    assert_eq!(result.as_fixnum(), Some(3));
+    assert_eq!(interp.raw_value(&result).as_fixnum(), Some(3));
 }
 
 #[test]
@@ -31,7 +28,7 @@ fn test_macro_expression_flow() {
     println!("\n=== Evaluating macro: {} ===", test_code);
 
     let result = interp.eval_str(test_code).unwrap();
-    assert_eq!(result, patina_core::TaggedValue::TRUE);
+    assert_eq!(interp.raw_value(&result), patina_core::TaggedValue::TRUE);
 }
 
 #[test]
@@ -49,7 +46,10 @@ fn test_define_with_macro_body() {
     let call_code = "(test-or 1)";
     println!("\n=== Calling function: {} ===", call_code);
     let call_result = interp.eval_str(call_code).unwrap();
-    assert_eq!(call_result, patina_core::TaggedValue::TRUE);
+    assert_eq!(
+        interp.raw_value(&call_result),
+        patina_core::TaggedValue::TRUE
+    );
 }
 
 #[test]
@@ -71,6 +71,6 @@ fn test_interpreter_api_with_macros() {
     let result = interp.eval_program(code).unwrap();
     let heap = interp.backend().heap();
     let heap_ref = heap.borrow();
-    let name = heap_ref.get_symbol_name(result);
+    let name = heap_ref.get_symbol_name(heap_ref.held(&result));
     assert_eq!(name, Some("one"));
 }

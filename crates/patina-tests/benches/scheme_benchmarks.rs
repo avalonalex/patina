@@ -1,9 +1,6 @@
 //! Correctness-checked, backend-qualified measurements. See docs/VM_TESTING.md
 //! for timing boundaries and scripts/run_benchmarks.sh for reproducible reports.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use patina_core::{CoreExpr, Environment, TaggedValue};
 use patina_frontend::{Desugarer, Parser};
@@ -40,22 +37,33 @@ enum BenchInterp {
     TreeWalker(TreeWalkInterpreter),
 }
 
+/// The global namespace, raw (`common::global_env` in the tests).
+fn global_env<B: Backend>(interp: &Interpreter<B>) -> Rc<Environment> {
+    let backend = interp.backend();
+    let global = backend.global_namespace();
+    backend.heap().borrow().held_environment(&global)
+}
+
 impl BenchInterp {
+    /// The answer, bare: each caller reads it before the next evaluation, or
+    /// drops it.
     fn eval(&self, code: &str) -> TaggedValue {
+        fn run<B: Backend>(interp: &Interpreter<B>, code: &str) -> TaggedValue {
+            let value = interp
+                .eval_program(code)
+                .unwrap_or_else(|e| panic!("{code}: {e}"));
+            interp.raw_value(&value)
+        }
         match self {
-            Self::Vm(i) => i
-                .eval_program(code)
-                .unwrap_or_else(|e| panic!("{code}: {e}")),
-            Self::TreeWalker(i) => i
-                .eval_program(code)
-                .unwrap_or_else(|e| panic!("{code}: {e}")),
+            Self::Vm(i) => run(i, code),
+            Self::TreeWalker(i) => run(i, code),
         }
     }
 
     fn env(&self) -> Rc<Environment> {
         match self {
-            Self::Vm(i) => i.global_env(),
-            Self::TreeWalker(i) => i.global_env(),
+            Self::Vm(i) => global_env(i),
+            Self::TreeWalker(i) => global_env(i),
         }
     }
 

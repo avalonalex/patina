@@ -497,7 +497,7 @@ fn a_collection_where_a_load_ends_leaves_a_replaced_library_s_namespace_out_of_l
     // fails the first assertion, and wants more redefinitions.
     let interp = vm_interpreter_adaptive();
     let eval = |code: &str| {
-        if let Err(e) = interp.eval_program_owned(code) {
+        if let Err(e) = interp.eval_program(code) {
             panic!("{code}: {e}");
         }
     };
@@ -710,12 +710,10 @@ fn a_bound_placeholder_is_never_dropped() {
 fn a_check_build_refuses_a_placeholder_the_pass_dropped_while_linked() {
     let interp = vm_interpreter();
     interp
-        .eval_program_owned(
-            "(import (scheme base) (patina debug)) (define (g) unbound-836-control)",
-        )
+        .eval_program("(import (scheme base) (patina debug)) (define (g) unbound-836-control)")
         .expect("import and define");
     let unbound = interp
-        .eval_str_owned("(g)")
+        .eval_str("(g)")
         .expect_err("`unbound-836-control` is unbound");
     assert!(
         format!("{unbound}").contains("unbound-836-control"),
@@ -723,7 +721,7 @@ fn a_check_build_refuses_a_placeholder_the_pass_dropped_while_linked() {
     );
     let _skip = patina_vm::test_support::SkipLinkEntries::new();
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = interp.eval_str_owned("(begin (gc) (g))");
+        let _ = interp.eval_str("(begin (gc) (g))");
     }));
     let payload = caught.expect_err("a read through a placeholder the sweep freed");
     let message = payload
@@ -790,7 +788,7 @@ fn a_displaced_load_keeps_its_state_across_a_collecting_load() {
     interp
         .backend()
         .prepend_library_search_path(root.path().to_path_buf());
-    let value = interp.eval_program_owned(&program).expect("the program");
+    let value = interp.eval_program(&program).expect("the program");
     assert_eq!(interp.display_tagged(&value), "(b0 no-e2)");
 }
 
@@ -820,7 +818,7 @@ fn a_check_build_refuses_an_unrooted_load_copy_across_a_collecting_load() {
         .prepend_library_search_path(root.path().to_path_buf());
     let _unrooted = patina_vm::test_support::UnrootedLoadCopy::new();
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = interp.eval_program_owned(&program);
+        let _ = interp.eval_program(&program);
     }));
     let payload = caught.expect_err("a read of a state the lent load's collection freed");
     let message = payload
@@ -875,7 +873,7 @@ fn the_polls_finish_a_collection_s_sweep_before_the_next() {
     use patina_interpreter::Backend;
     let interp = vm_interpreter_gc_off();
     let answer = interp
-        .eval_program_owned(
+        .eval_program(
             "(import (scheme base) (patina debug))
              (define (spin n) (if (= n 0) 'done (spin (- n 1))))
              (define peak (make-list 400000 0))

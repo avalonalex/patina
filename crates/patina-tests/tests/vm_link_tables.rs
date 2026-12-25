@@ -196,7 +196,7 @@ fn a_host_form_s_closures_read_the_host_namespace() {
     // so in a release build too.
     let mut interp = common::vm_interpreter();
     interp
-        .eval_program_owned("(import (scheme base) (patina debug)) (define who 'global)")
+        .eval_program("(import (scheme base) (patina debug)) (define who 'global)")
         .unwrap();
     let env = interp.new_environment();
     interp.eval_str_in(&env, "(define who 'host)").unwrap();
@@ -204,11 +204,11 @@ fn a_host_form_s_closures_read_the_host_namespace() {
         .into_iter()
         .map(|form| (form, interp.eval_str_in(&env, form).unwrap()))
         .collect();
-    interp.eval_str_owned("(gc)").unwrap();
+    interp.eval_str("(gc)").unwrap();
     for (form, procedure) in &procedures {
         let who = interp.call(procedure, &[]).unwrap();
         assert_eq!(interp.display_tagged(&who), "host", "{form}");
     }
-    let who = interp.eval_str_owned("who").unwrap();
+    let who = interp.eval_str("who").unwrap();
     assert_eq!(interp.display_tagged(&who), "global");
 }

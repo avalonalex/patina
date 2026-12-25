@@ -46,7 +46,9 @@
 // file that includes this module compiles it unused.
 #![allow(unused_macros)]
 
-use patina_core::GcMode;
+use std::rc::Rc;
+
+use patina_core::{Environment, GcMode, OwnedEnvironment};
 use patina_interpreter::{Interpreter, InterpreterError, TreeWalkInterpreter, TreeWalker};
 use patina_runtime::Backend;
 use patina_vm::VmBackend;
@@ -84,6 +86,23 @@ pub fn repo_root() -> std::path::PathBuf {
 /// See `test-lib/README.md`.
 pub fn test_lib_root() -> std::path::PathBuf {
     repo_root().join("test-lib")
+}
+
+/// The namespace `env` holds, raw, for a test that reads or writes beneath
+/// the interpreter: the raw layer the embedding API's promise leaves out,
+/// which `backend().heap()` reaches (#839). The handle roots it, not this
+/// `Rc`.
+pub fn raw_environment<B: Backend>(
+    interp: &Interpreter<B>,
+    env: &OwnedEnvironment,
+) -> Rc<Environment> {
+    interp.backend().heap().borrow().held_environment(env)
+}
+
+/// The global namespace, raw: [`raw_environment`] of the handle the backend
+/// answers. The backend roots it.
+pub fn global_env<B: Backend>(interp: &Interpreter<B>) -> Rc<Environment> {
+    raw_environment(interp, &interp.backend().global_namespace())
 }
 
 /// A tree-walker with [`test_lib_root`] on its search path — this lane's
@@ -411,8 +430,8 @@ where
     B::Error: ClassifyError,
 {
     let result = match mode {
-        Mode::Expr => interp.eval_str_owned(code),
-        Mode::Program => interp.eval_program_owned(code),
+        Mode::Expr => interp.eval_str(code),
+        Mode::Program => interp.eval_program(code),
         Mode::HostProgram => {
             let env = interp.new_environment();
             interp.eval_program_in(&env, code)

@@ -26,9 +26,6 @@
 //! Found via `(chibi test)`, whose `test` macro expands into an internal
 //! `test-vars` macro — the most-depended library in the ecosystem.
 
-// The bare-value `eval_*` forms (#605), deprecated until stage 5e removes them.
-#![allow(deprecated)]
-
 mod common;
 
 use patina_tree_walker::Evaluator;
@@ -689,7 +686,7 @@ fn answer_or_error<B: patina_runtime::Backend>(
 where
     B::Error: std::fmt::Display,
 {
-    match interp.eval_str_owned(source) {
+    match interp.eval_str(source) {
         Ok(value) => Ok(interp.display_tagged(&value)),
         Err(e) => Err(e.to_string()),
     }
@@ -713,7 +710,7 @@ where
     B::Error: std::fmt::Display,
 {
     interp
-        .eval_program_owned(&format!("{NO_NAME}{NO_NAME_EXPANSIONS}"))
+        .eval_program(&format!("{NO_NAME}{NO_NAME_EXPANSIONS}"))
         .expect("the library and the expansions");
     let spelling_of = |speller: &str, written: &str| {
         let spelling = answer_or_error(&interp, speller).expect("spells");
@@ -773,7 +770,7 @@ where
     B::Error: std::fmt::Display,
 {
     interp
-        .eval_program_owned(&format!("{NO_NAME}{NO_NAME_EXPANSIONS}"))
+        .eval_program(&format!("{NO_NAME}{NO_NAME_EXPANSIONS}"))
         .expect("the library and the expansions");
     let secret = answer_or_error(&interp, "(spell-secret)").expect("spells");
     let keyword = answer_or_error(&interp, "(spell-priv)").expect("spells");
@@ -785,7 +782,7 @@ where
         keyword.starts_with("priv") && keyword != "priv",
         "{keyword}"
     );
-    let env = interp.global_env();
+    let env = common::global_env(&interp);
     let heap = interp.backend().heap();
     let mut listed: Vec<String> = env
         .local_names(heap)
@@ -830,21 +827,21 @@ fn a_relinked_reference_mints_no_spelling() {
 fn a_relinked_expansion_leaves<B: patina_runtime::Backend>(
     interp: patina_interpreter::Interpreter<B>,
 ) -> [(NamesAndRecords, Option<usize>); 2] {
-    interp.eval_program_owned(NO_NAME).expect("the library");
+    interp.eval_program(NO_NAME).expect("the library");
     let read = |interp: &patina_interpreter::Interpreter<B>| {
-        interp.eval_program_owned("(gc)").expect("collects");
+        interp.eval_program("(gc)").expect("collects");
         (
             names_and_records(interp),
-            interp.global_env().charged_bytes(),
+            common::global_env(interp).charged_bytes(),
         )
     };
     // `(patina debug)`'s import is part of the baseline.
     interp
-        .eval_program_owned("(import (patina debug))")
+        .eval_program("(import (patina debug))")
         .expect("the import");
     let before = read(&interp);
     interp
-        .eval_program_owned(
+        .eval_program(
             "(get-secret) (list (use-priv 1)) ((lambda () (list (get-secret) (use-priv 2))))",
         )
         .expect("the expansions");
@@ -879,12 +876,12 @@ where
     B::Error: std::fmt::Display,
 {
     interp
-        .eval_program_owned(&format!("{NO_NAME}{NO_NAME_EXPANSIONS}"))
+        .eval_program(&format!("{NO_NAME}{NO_NAME_EXPANSIONS}"))
         .expect("the library and the expansions");
     let spelling = answer_or_error(&interp, "(spell-secret)").expect("spells");
     assert!(spelling.starts_with("secret") && spelling != "secret");
     interp
-        .eval_program_owned(&format!(
+        .eval_program(&format!(
             "(define-syntax mine (syntax-rules () ((_) {spelling})))"
         ))
         .expect("the program's macro");
@@ -894,7 +891,7 @@ where
     )
     .expect("one form");
     interp
-        .eval_program_owned(&format!("(define {spelling} 'own)"))
+        .eval_program(&format!("(define {spelling} 'own)"))
         .expect("the program's definition");
     let own =
         answer_or_error(&interp, "(list (get-secret) (mine) (get-secret) (h))").expect("one form");
@@ -997,7 +994,7 @@ where
     B::Error: std::fmt::Display,
 {
     interp
-        .eval_program_owned(
+        .eval_program(
             "(define-library (t first)
   (export spell-first)
   (import (scheme base))
@@ -1035,7 +1032,7 @@ where
         .collect::<Vec<_>>()
         .join(" ");
     interp
-        .eval_program_owned(&format!(
+        .eval_program(&format!(
             "(define-library (t collide)
   (export both spell-second {exports})
   (import (scheme base))
@@ -1186,7 +1183,7 @@ where
     B::Error: std::fmt::Display,
 {
     interp
-        .eval_program_owned(
+        .eval_program(
             "(define-library (t gen-first)
   (export spell-gen-first)
   (import (scheme base))
@@ -1207,7 +1204,7 @@ where
         .collect::<Vec<_>>()
         .join(" ");
     interp
-        .eval_program_owned(&format!(
+        .eval_program(&format!(
             "(define-library (t gen-writes)
   (export gen)
   (import (scheme base))
@@ -1446,7 +1443,7 @@ fn three_carried_relinks<B: patina_runtime::Backend>(
         )
         .unwrap();
     let answer = interp.display_tagged(answer);
-    let global = interp.global_env();
+    let global = common::global_env(&interp);
     let mut written = patina_core::NoGcScope::with_cx(interp.backend().heap(), |cx| {
         let read = cx.lookup(&global, "read").expect("the generated macro");
         cx.macro_relinks(read)
@@ -1592,7 +1589,7 @@ fn an_ambiguous_relinked_reference_is_named_as_written() {
         B::Error: std::fmt::Display,
     {
         interp
-            .eval_program_owned(
+            .eval_program(
                 "(define-library (t amb)
   (export gen spell-x)
   (import (scheme base))
@@ -1806,7 +1803,7 @@ where
     B::Error: std::fmt::Display,
 {
     interp
-        .eval_program_owned(
+        .eval_program(
             "(define-library (t gena2)
   (export mk spell)
   (import (scheme base))
@@ -1823,7 +1820,7 @@ where
     let spelling = answer_or_error(&interp, "(spell)").expect("spells");
     assert!(spelling.starts_with("secret") && spelling != "secret");
     interp
-        .eval_program_owned(&format!(
+        .eval_program(&format!(
             "(define-library (t genb2)
   (export get-b get-own)
   (import (scheme base) (t gena2))
@@ -2585,7 +2582,7 @@ fn a_body_scan_leaves_no_relinked_name_behind() {
     where
         B::Error: std::fmt::Display,
     {
-        interp.eval_program_owned(SCAN).expect("the library");
+        interp.eval_program(SCAN).expect("the library");
         let before = names_and_records(&interp);
         let answer = answer_or_error(
             &interp,
@@ -2618,7 +2615,7 @@ fn a_body_scan_leaves_no_relinked_name_behind() {
 /// `call-f`, each binding its `f` early.
 fn expand_call_f<B: patina_runtime::Backend>(interp: &patina_interpreter::Interpreter<B>) {
     interp
-        .eval_program_owned(&format!(
+        .eval_program(&format!(
             "{CALL_F}(import (scheme base) (t lib-f))\n(define (h) (call-f))\n(call-f)\n(h)"
         ))
         .expect("the library, the import and the expansions");
@@ -2629,7 +2626,7 @@ fn expand_call_f<B: patina_runtime::Backend>(interp: &patina_interpreter::Interp
 fn spellings_of_f<B: patina_runtime::Backend>(
     interp: &patina_interpreter::Interpreter<B>,
 ) -> Vec<String> {
-    let env = interp.global_env();
+    let env = common::global_env(interp);
     let heap = interp.backend().heap();
     (0..100_000)
         .map(|k| format!("f.{k}"))
@@ -2668,7 +2665,7 @@ type NamesAndRecords = (
 fn names_and_records<B: patina_runtime::Backend>(
     interp: &patina_interpreter::Interpreter<B>,
 ) -> NamesAndRecords {
-    let env = interp.global_env();
+    let env = common::global_env(interp);
     let heap = interp.backend().heap();
     (
         env.local_names(heap),
@@ -2689,11 +2686,11 @@ fn an_expansion_leaves<B: patina_runtime::Backend>(
     interp: patina_interpreter::Interpreter<B>,
 ) -> (NamesAndRecords, NamesAndRecords) {
     interp
-        .eval_program_owned(&format!("{CALL_F}(import (scheme base) (t lib-f))"))
+        .eval_program(&format!("{CALL_F}(import (scheme base) (t lib-f))"))
         .expect("the library and the import");
     let before = names_and_records(&interp);
     interp
-        .eval_program_owned("(call-f) (list (call-f))")
+        .eval_program("(call-f) (list (call-f))")
         .expect("the expansions");
     (before, names_and_records(&interp))
 }
@@ -2727,10 +2724,10 @@ fn defining_a_minted_spelling<B: patina_runtime::Backend>(
         .collect();
     for spelling in &spellings {
         interp
-            .eval_program_owned(&format!("(define ({spelling}) 'mine)"))
+            .eval_program(&format!("(define ({spelling}) 'mine)"))
             .expect("a definition");
     }
-    let answer = interp.eval_str_owned("(h)").expect("calls h");
+    let answer = interp.eval_str("(h)").expect("calls h");
     interp.display_tagged(&answer)
 }
 
@@ -2774,7 +2771,7 @@ fn is_a_name<B: patina_runtime::Backend>(
     interp: &patina_interpreter::Interpreter<B>,
     spelling: &str,
 ) -> bool {
-    let env = interp.global_env();
+    let env = common::global_env(interp);
     env.get(interp.backend().heap(), spelling).is_some() || env.local_slot(spelling).is_some()
 }
 
@@ -2782,7 +2779,7 @@ fn is_a_name<B: patina_runtime::Backend>(
 fn spelling_of_priv<B: patina_runtime::Backend>(
     interp: &patina_interpreter::Interpreter<B>,
 ) -> String {
-    let spelling = interp.display_tagged(interp.eval_str_owned("(spell-priv)").expect("spells"));
+    let spelling = interp.display_tagged(interp.eval_str("(spell-priv)").expect("spells"));
     assert!(
         spelling.starts_with("priv") && spelling != "priv",
         "the spelling relinking gave `priv`, read from an expansion: {spelling}"
@@ -2797,10 +2794,10 @@ fn a_relinked_keyword_after_an_expansion<B: patina_runtime::Backend>(
     interp: patina_interpreter::Interpreter<B>,
 ) -> (String, bool, NamesAndRecords, NamesAndRecords) {
     interp
-        .eval_program_owned(&format!("{KEYWORD_LIB}(import (scheme base) (t kw))"))
+        .eval_program(&format!("{KEYWORD_LIB}(import (scheme base) (t kw))"))
         .expect("the library and the import");
     let before = names_and_records(&interp);
-    let answer = interp.eval_program_owned("(m 1)").expect("the expansion");
+    let answer = interp.eval_program("(m 1)").expect("the expansion");
     let answer = interp.display_tagged(&answer);
     let after = names_and_records(&interp);
     let spelling = spelling_of_priv(&interp);
@@ -2851,14 +2848,14 @@ fn the_old_library_namespace_after_a_redefinition<B: patina_runtime::Backend>(
     expand: bool,
 ) -> (bool, bool) {
     interp
-        .eval_program_owned(&format!(
+        .eval_program(&format!(
             "{setup}{lib}(import (scheme base) (patina debug) (t kw))\n{}",
             if expand { "(m 1)" } else { "" }
         ))
         .expect("the library and the import");
     let spelling = expand.then(|| spelling_of_priv(&interp));
     let old = {
-        let env = interp.global_env();
+        let env = common::global_env(&interp);
         let heap = interp.backend().heap();
         let m = env.get(heap, "m").expect("the program imports m");
         let heap = heap.borrow();
@@ -2871,7 +2868,7 @@ fn the_old_library_namespace_after_a_redefinition<B: patina_runtime::Backend>(
         )
     };
     interp
-        .eval_program_owned(&format!("{lib}(import (t kw))\n(gc) (gc)"))
+        .eval_program(&format!("{lib}(import (t kw))\n(gc) (gc)"))
         .expect("the redefinition, the import and the collections");
     let named = spelling.is_some_and(|spelling| is_a_name(&interp, &spelling));
     (old.upgrade().is_some(), named)
