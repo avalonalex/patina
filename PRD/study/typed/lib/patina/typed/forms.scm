@@ -34,9 +34,11 @@
                (let* ((x (fresh-for t))
                       (then (if (integer? x) (conj (list 'isnt x 'false) then) then))
                       (else (if (integer? x) (conj (list 'is x 'false) else) else)))
-                 (make-result t then else x (conj (list 'is x t)
-                                                  (disj (conj fa (linked x oa (result-type a)))
-                                                    (conj fb (linked x ob (result-type b))))))))))))
+                 (make-result t then else x
+                   (conj (list 'is x t)
+                         (if (fits? t boolean) yes      ; then and else say it all
+                             (disj (conj fa (linked x oa (result-type a)))
+                                   (conj fb (linked x ob (result-type b)))))))))))))
 (define (void-result e sc want) (accept e (value 'void) sc want))
 (define (type-if e sc want)
   (branch (type-it (second e) sc #f)
@@ -216,7 +218,9 @@
         (wrong e (if b "until here this variable was one that is never assigned"
                      "I do not know this variable")))
     (let* ((c (cdr b)) (r (type-it (third e) sc (and (cell-fixed? c) (cell-type c)))))
-      (if (not (cell-fixed? c)) (put-in-cell! c e r (learn r sc)))
+      (if (not (cell-fixed? c))
+          (put-in-cell! c e r (learn r sc)
+            "this is assigned where I can no longer follow it; say the type of the variable"))
       (if (never? r) never (accept e (value 'void #f (result-after r)) sc want)))))
 
 ;;; Procedures and loops.

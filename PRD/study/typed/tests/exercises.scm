@@ -235,7 +235,7 @@
 ;;;; 8. Loops
 ;; 1. For even n.  Two statements were crossed out: i is not Natural any more, since 1 - 2 is less
 ;; than 0; and the sum of i and the length of `out` is not always n.
-(says "I cannot see that (= n (length"
+(says "out is (Listof Integer) and has to be (r : (Listof Natural) where (= n (length r)))"
   (: squares (-> (n : Natural) (r : (Listof Natural) where (= (length r) n))))
   (define (squares n)
     (let loop ((i n) (out '()))

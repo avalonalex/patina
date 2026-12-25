@@ -20,6 +20,16 @@
                (list 'cons (result-object a) (result-object b)) yes))
 (define (list-of-results rs sc)
   (fold (lambda (r d) (made-pair r d (learn d sc))) (constant-result '()) (reverse rs)))
+;; rs and then end, a new list, for what is wanted.  Its type is another one than r says only if
+;; there are vectors in it, which have just been made.
+(define (made-for want rs end r sc)
+  (define (can-be? rs t)
+    (if (null? rs) (good? end t sc)
+        (any? (lambda (m) (and (tagged? m 'pair) (good? (car rs) (second m) sc)
+                               (can-be? (cdr rs) (third m))))
+              (members t))))
+  (if (and want (holds-vectors? want) (not (good? r want sc)) (can-be? rs (plain want)))
+      (value (plain want)) r))
 (define (path-rule . steps)             ; (cadr x) is (car (cdr x))
   (rule-of 1 1 (lambda (e rs sc want) (take-parts (reverse steps) (car rs) (argument e 0) sc))))
 (define (take-parts steps r e sc)       ; e: the expression whose value is r
@@ -291,7 +301,9 @@
         (let ((t (join (if (never? r) none (type-now r (learn r sc))) (cell-type c)))) (value t)))))
 (define (escape-with t rs e sc)
   (put-in-cell! (second t) e
-    (if (= 1 (length rs)) (car rs) (named (value (cons 'many (map result-type rs))))) sc)
+    (if (= 1 (length rs)) (car rs) (named (value (cons 'many (map result-type rs))))) sc
+    (list "this goes back into an expression that has given its value;"
+          "say with ann what (call/cc ...) can give"))
   never)
 (define values-rule
   (rule-of 0 #f (lambda (e rs sc want)

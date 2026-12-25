@@ -129,16 +129,17 @@
 (define active '())
 ;; the object that every round gives, if it is older than the loop; or #f
 (define-record-type one-round
-  (make-round* ids lines types kept facts out out-id out-facts changed? number same) one-round?
+  (make-round* ids lines want types kept facts out out-id out-facts changed? number same) one-round?
   (ids round-ids) (lines round-lines)   ; which variables have a type line
+  (want round-want)                     ; what the value of the loop has to be, or #f
   (types round-types set-round-types!) (facts round-facts set-round-facts!)
   (kept round-kept set-round-kept!)     ; the values at the start that no call has changed yet
   (out round-out set-round-out!) (out-id round-out-id)
   (out-facts round-out-facts set-round-out-facts!)          ; the type of the result, facts about it
   (changed? round-changed? set-round-changed!) (number round-number set-round-number!)
   (same round-same set-round-same!))
-(define (make-round ids lines types kept facts out-id)
-  (make-round* ids lines types kept facts none out-id '() #f 0 'unknown))
+(define (make-round ids lines want types kept facts out-id)
+  (make-round* ids lines want types kept facts none out-id '() #f 0 'unknown))
 (define (standard-call? e sc)           ; the text is an argument of call/cc, say, and stands there
   (let ((b (and (pair? e) (identifier? (car e)) (lookup (car e) sc))))
     (and b (eq? (car b) 'procedure) (symbol? (cddr b)))))
@@ -201,7 +202,7 @@
          (typed (fold (lambda (id t sc) (or (assume (list 'is id t) sc) sc))
                   (with-parameters formals ids here) ids types))
          (sizes (sizes-in forms typed))
-         (round (make-round ids lines types
+         (round (make-round ids lines want types
                   (map (lambda (x line r)
                          (and (not line) (not (assigned? x forms here)) (handed-on? x text) r))
                        formals lines rs)
@@ -246,12 +247,16 @@
         (if (> (round-number round) round-limit) (wrong e no-end))
         (round-changed? round)))
     (if (none? (round-out round)) never (result-of-rounds round at-start))))
-(define (result-of-rounds round names)  ; names: what the variables are where the loop is called
-  (let* ((out (round-out round)) (same (round-same round))
+;; names: what the variables are where the loop is called.  That the value is what is wanted is seen
+;; to wherever a round ends without calling the loop again; so it is true of every call.
+(define (result-of-rounds round names)
+  (let* ((out (round-out round)) (same (round-same round)) (want (round-want round))
          (r (if (and same (not (eq? same 'unknown))) (value out same) (named (value out)))))
-    (and-then r (conj (list 'is (result-object r) out)
-                      (substitute-in-fact (cons (cons (round-out-id round) (result-object r)) names)
-                                          (conj* (round-out-facts round)))))))
+    (and-then r (conj* (list (list 'is (result-object r) out)
+                             (if want (list 'is (result-object r) want) yes)
+                             (substitute-in-fact
+                               (cons (cons (round-out-id round) (result-object r)) names)
+                               (conj* (round-out-facts round))))))))
 (define (still-true names sc) (lambda (f) (prove (substitute-in-fact names f) sc)))
 (define (again round rs e sc)           ; the text calls itself
   (let ((names (map (lambda (id r) (cons id (result-object r))) (round-ids round) rs))

@@ -21,6 +21,7 @@ files/bad-programs.scm:25:87: in (+ x 1)
    this is what it does for (b06)
 files/bad-programs.scm:27:34: in (vector-set! v 0 "text")
    "text" has to be Integer
+   if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))
    this is what it does for (b07 b07-ints)
 files/bad-programs.scm:30:41: in (string-length (f "one"))
    (f "one") is Integer and has to be String

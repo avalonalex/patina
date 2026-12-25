@@ -355,6 +355,7 @@
   (define (one-of? names) (memq (car call) names))
   (or (and (one-of? '(gcd lcm)) (= 2 (length call)))              ; chibi: (gcd -1) is -1
       (and (one-of? '(log)) (nan? (last call)))                   ; Gauche: (log +nan.0) is an error
+      (and (one-of? '(utf8->string)) (equal? (last call) (bytevector 255)))        ; no type says it
       (and (one-of? '(make-list make-vector make-string make-bytevector read-string expt))
            (member large call))))                                                 ; there is no room
 (define argument-types
@@ -386,7 +387,8 @@
           '(0 1 2 3 10 -1 -2 255 256 1/2 -1/2 5/2 0.5 0.0 1.0 -1.5 +nan.0 +inf.0 #t #f #\a #\A #\1
             #\space "" "a" "12" "abc" "1/2" "#t" a b () (0) (1) (2 1)
             (a) (a b) ((a . 1)) ((a . 1) (b . 2)) (#\a) (#\a #\b) (1 . 2) (a "b") #() #(1) #(1 2)
-            #(3 1 2) #(#\a) #(a "b"))
+            #(3 1 2) #(#\a) #(a "b") (1 2 3) (2 3) (0.5) ("a") ("abc" 1) ("abc" 1 2) (() 0)
+            ((1 2) 1) (#(1 2) 1) (3 #\a) (a ((a . 1))))
           (list (make-rectangular 0 1) (bytevector) (bytevector 1) (bytevector 65 66)
                 (bytevector 255))))
 (define (copy v)                        ; some of the procedures change what they get
@@ -426,11 +428,19 @@
           (and (pair? vs)
                (next (cdr ids) (cdr ts) (cons (cons (car ids) (copy (pick vs))) env)))))))
 (define failed (list 'failed))
-(define (check-call name f asked)
+(define (check-call name f asked) (check-text (list name) f asked))
+(define (check-apply name f asked)      ; (apply name x1)
+  (define (lists ts)
+    (append (list '(Null) '((Listof Any)) (list (cons 'List ts)))
+            (map (lambda (t) (list (list 'Listof t))) ts)))
+  (check-text (list 'apply name) (lambda (l) (apply f l))
+              (append-map (lambda (ts) (lists (map unnamed ts))) asked)))
+(define (unnamed t) (if (and (pair? t) (list? t) (> (length t) 2) (eq? ': (cadr t))) (caddr t) t))
+(define (check-text start f asked)
   (define a (some-arguments (pick asked)))
   (define-values (ids ts texts sc) (apply values a))
   (define names (map (lambda (x i) x) names-of-arguments ids))
-  (define call (cons name names))
+  (define call (append start names))
   (start-work!)
   (let ((r (attempt (lambda () (type-it call sc #f)))))
     (if r
@@ -439,7 +449,7 @@
           (for-each
            (lambda (i)
              (let ((env (some-values ids ts)))
-               (if (and env (not (peculiar? (cons name (map cdr env)))))
+               (if (and env (not (peculiar? (append start (map cdr env)))))
                    (let* ((vs (map (lambda (id) (cdr (assv id env))) ids)) (before (map copy vs))
                           (out (guard (e (#t failed))
                                  (parameterize ((current-output-port (open-output-string))
@@ -447,7 +457,7 @@
                                                                      "a (b) c\nd")))
                                    (call-with-values (lambda () (apply f vs)) list)))))
                      (set! calls (+ calls 1))
-                     (check-answer r out env (cons name before) (cons name texts))))))
+                     (check-answer r out env (append start before) (append start texts))))))
            (make-list 4 0))))))
 (define (check-answer r out env call texts)
   (define t (result-type r))
@@ -457,9 +467,13 @@
   (define env*
     (if (and (integer? o) (not (assv o env)) (pair? out) (null? (cdr out)))
         (cons (cons o (car out)) env) env))
+  (define (about-known? f) (every? (lambda (v) (assv v env*)) (variables-of-fact f)))
   (define (holds? f)
-    (guard (e (#t (surprise "a fact without an answer:" (show-fact f) "for" call "with" texts) #t))
-      (true? f env*)))
+    (let ((f (if (eq? (car call) 'apply)          ; there the procedure is a value too
+                 (conj* (filter about-known? (parts-of 'and f))) f)))
+      (guard (e (#t (surprise "a fact without an answer:" (show-fact f) "for" call "with" texts)
+                    #t))
+        (true? f env*))))
   (cond ((eq? out failed) (wrong-if #f "it fails:"))
         ((none? t) (wrong-if #f "it should not return:"))
         ((eq? t 'void) (wrong-if (car out) "it gives #f:"))
@@ -487,7 +501,7 @@
            (if (not f) (surprise "this procedure does not exist:" name)
                (begin (set! count-of-names (+ count-of-names 1))
                  (let ((asked (asked-for (second (lookup name program)))))
-                   (for-each (lambda (i) (check-call name f asked))
+                   (for-each (lambda (i) (check-call name f asked) (check-apply name f asked))
                              (make-list (* 8 effort) 0)))))))))
  (basic-names))
 (report count-of-names " procedures, " calls " calls")

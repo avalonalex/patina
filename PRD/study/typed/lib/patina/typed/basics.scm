@@ -347,6 +347,7 @@
   (define numeric                       ; the sum of nothing is the exact 0
     '(case-> (-> Integer * Integer) (-> Rational * Rational) (-> Float Float * Float)
       (-> Real * Real) (-> Number * Number)))
+  (define whole '(-> Integer (b : Integer where (not (= b 0))) Integer))
   (define extreme '(case-> (-> Integer Integer * Integer) (-> Rational Rational * Rational)
                     (-> Float Float * Float) (-> Real Real * Real)))
   (append
@@ -368,10 +369,18 @@
      (form 'let-syntax type-unknown) (form 'letrec-syntax type-unknown)
      (form 'cond-expand type-cond-expand) (form 'typed type-form) (form ': type-line-form)
      (form 'define-type type-type) (form 'believe type-belief) (form 'define-lemma type-lemma))
-   (list (rule 'cons (rule-of 2 2 (lambda (e rs sc want) (made-pair (first rs) (second rs) sc)))
+   (list (rule 'cons
+               (rule-of 2 2
+                 (lambda (e rs sc want)
+                   (made-for want (list (first rs)) (second rs)
+                             (made-pair (first rs) (second rs) sc) sc)))
                '(All (A D) (-> A D (Pairof A D))))
-     (rule 'list (rule-of 0 #f (lambda (e rs sc want) (list-of-results rs sc)))
-           '(All (A) (-> A * (Listof A))))
+     (rule 'list
+           (rule-of 0 #f
+             (lambda (e rs sc want)
+               (made-for want rs (constant-result '()) (list-of-results rs sc) sc)))
+           '(case-> (-> '()) (All (A) (-> A (List A))) (All (A B) (-> A B (List A B)))
+             (All (A B C) (-> A B C (List A B C))) (All (A) (-> A * (Listof A)))))
      (rule 'set-car! never-changes) (rule 'set-cdr! never-changes) (rule 'list-set! never-changes)
      (rule 'vector vector-rule '(All (A) (-> A * (Vectorof A))))
      (rule 'string (sized-rule 'string 'string-length 'Char) '(-> Char * String))
@@ -399,11 +408,13 @@
      (rule 'zero? (compare-with '= 0 #f) '(-> Number Boolean))
      (rule 'positive? (compare-with '< 0 #t) '(-> Real Boolean))
      (rule 'negative? (compare-with '< 0 #f) '(-> Real Boolean))
-     (rule 'quotient (quotient-rule 'quotient #f)
-           '(-> Integer (b : Integer where (not (= b 0))) Integer))
-     (rule 'truncate-quotient (quotient-rule 'quotient #f))
-     (rule 'floor-quotient (quotient-rule 'quotient #t))
-     (rule 'apply apply-rule) (rule 'values values-rule)
+     (rule 'quotient (quotient-rule 'quotient #f) whole)
+     (rule 'truncate-quotient (quotient-rule 'quotient #f) whole)
+     (rule 'floor-quotient (quotient-rule 'quotient #t) whole)
+     (rule 'apply apply-rule)
+     (rule 'values values-rule '(case-> (-> (Values)) (All (A) (-> A A))
+                                 (All (A B) (-> A B (Values A B)))
+                                 (All (A B C) (-> A B C (Values A B C)))))
      (rule 'call-with-values (with-count 2 receive-rule))
      (rule 'call-with-current-continuation (with-count 1 escape-rule))
      (rule 'call/cc (with-count 1 escape-rule)))

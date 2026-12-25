@@ -111,11 +111,18 @@
     (if (not (every? expression? rest)) (wrong forms "in a body the definitions come first")))
   ;; the lines are those of parameters
   (if (every? (lambda (i) (memq (car i) '(expression line))) items)
-      (sequence (map first (kind-of-items 'expression items)) sc want)
+      (begin
+        (for-each (lambda (l) (if (not (variable? (first l) sc)) (wrong (first l) no-definition)))
+                  (kind-of-items 'line items))
+        (sequence (map first (kind-of-items 'expression items)) sc want))
       (declare items forms sc
                (lambda (sc ps)
                  (run-items items forms ps sc want (lambda (x thunk otherwise) (thunk))
                             (lambda (sc r) r))))))
+
+(define no-definition "this has a type line and no definition")
+(define (variable? x sc)
+  (let ((b (lookup x sc))) (and b (memq (car b) '(variable result assigned)) #t)))
 
 ;;; First everything whose value does not have to be computed.
 (define-record-type definition-of-a-procedure
@@ -173,9 +180,7 @@
                            sc))
                      sc procedures))
            (sc* (named sc ps text-type)))
-      (define (parameter? x)
-        (let ((b (assq x (scope-names sc*))))
-          (and b (memq (second b) '(variable result assigned)))))
+
       (for-each (lambda (r)
                   (for-each (lambda (x)
                               (if (assq x lines)
@@ -188,8 +193,8 @@
                       (wrong (first l) "this has two type lines")))
                 lines)
       (for-each (lambda (l)
-                  (if (not (or (memq (first l) defined) (parameter? (first l))))
-                      (wrong (first l) "this has a type line and no definition")))
+                  (if (not (or (memq (first l) defined) (variable? (first l) sc*)))
+                      (wrong (first l) no-definition)))
                 lines)
       (for-each (lambda (p)
                   (for-each (lambda (t) (set-text-scope! (text-of t) sc*)) (procedure-texts p))

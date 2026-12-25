@@ -94,11 +94,19 @@
   (or (never? r) (not sc) (sub (type-now r sc) t sc '() (result-object r)) (good-by-cases? r t sc)
       (and (made-as? r (plain t) sc) (sub (plain t) t sc '() (result-object r)))))
 ;; Nobody else knows the vector that an argument has just made.  So it can be made for what is
-;; wanted.  And the vectors in a constant never change.
+;; wanted, also if it is an element of a new list.  And the vectors in a constant never change.
 (define (made-as? r t sc)
   (let ((e (result-source r)))
-    (and (or (vector? e) (and (pair? e) (or (tagged? t 'vec) (eq? (strip (car e)) 'quote))))
+    (and (or (vector? e) (and (pair? e) (or (holds-vectors? t) (eq? (strip (car e)) 'quote))))
          (attempt (lambda () (type-it e sc t))))))
+(define (holds-vectors? t)
+  (let in? ((t t) (seen '()))
+    (case (tag t)
+      ((vec) #t) ((or pair many) (any? (lambda (t) (in? t seen)) (cdr t)))
+      ((such) (in? (such-type t) seen))
+      ((use) (cond ((list-type? t) (in? (third t) seen)) ((member t seen) #f)
+                   (else (in? (unfold t) (cons t seen)))))
+      (else #f))))
 (define (good-by-cases? r t sc)
   (let ((o (result-object r))) (and o (not (sum? o)) (by-cases? (list 'is o t) sc))))
 (define (also r f)                      ; f was known before
@@ -182,18 +190,23 @@
             (if (equal? (show unfit) (show want))
                 (list "two types have this name here: it stands for another one at each call,"
                       "or in each round of a loop")
-                (why-unknown e t sc)))))))
+                (why-unknown e t want sc)))))))
 (define (unfit-part t fits?)
   (cond ((fits? t) none)
         ((tagged? t 'or) (join* (map (lambda (m) (unfit-part m fits?)) (cdr t))))
         ((and (tagged? t 'use) (any? fits? (members t)))
          (join* (filter (lambda (m) (not (fits? m))) (members t))))
         (else t)))
-(define (why-unknown e t sc)            ; a hint, for what a test cannot tell
-  (let ((b (and (identifier? e) (lookup e sc))))
-    (cond ((and b (eq? (car b) 'assigned))
+(define (why-unknown e t want sc)       ; a hint, for what a test cannot tell
+  (let ((b (and (identifier? e) (lookup e sc))) (call (and (pair? places) (car places))))
+    (cond ((and b (eq? (car b) 'assigned) (not (none? (meet t want))))
            (list e "is assigned somewhere, so a test does not tell what it is later:"
                  "give the value a name with let, and test that"))
+          ((and (eq? want 'void) (not (fits? t 'void)))
+           "if nobody needs the value, its type can be Any")
+          ((and (pair? call) (list? call) (= 4 (length call)) (word? (car call) 'vector-set!)
+                (eq? e (fourth call)))
+           "if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
           ((and (pair? e) (memq (car e) '(vector-ref hash-table-ref/default)))
            (list
             "each reading can give another value: give this one a name with let, and test that"))
@@ -378,7 +391,8 @@
     (define kinds
       (map (lambda (r)
              (case (tag (type-now r sc))
-               ((lam both rule) 'text) ((fn param escape) 'procedure) (else 'value)))
+               ((lam both rule) 'text) ((fn param escape) 'procedure)
+               ((vec) (if (pair? (result-source r)) 'made 'value)) (else 'value)))
            rs))
     (define (fit kind s)                ; all arguments of one kind
       (fold (lambda (r t want k i s)
@@ -392,15 +406,16 @@
                                     sc)
                           s)))
             s rs types wants kinds (count-from 0 rs)))
-    ;; What the type variables stand for is a guess.  The values come first; the texts come last,
-    ;; because they are read with what is known by then.  A type can grow by what a procedure gives
-    ;; back, and that may be what the procedure is given the next time: then all procedures are
-    ;; looked at again.
+    ;; What the type variables stand for is a guess.  The values come first, and then new vectors,
+    ;; because those can be made for what is wanted; the texts come last, because they are read with
+    ;; what is known by then.  A type can grow by what a procedure gives back, and that may be what
+    ;; the procedure is given the next time: then all procedures are looked at again.
     (define before (complaints-now))
-    (define values-first (fit 'value hinted))
+    (define values-first (fit 'made (fit 'value hinted)))
     (define given
       (filter (lambda (v) (assv v opened))
-              (append-map (lambda (want k) (if (eq? k 'value) '() (given-in want))) wants kinds)))
+              (append-map (lambda (want k) (if (memq k '(value made)) '() (given-in want))) wants
+                          kinds)))
     (define start values-first)
     (define rounds 0)
     (define (grown? s)
@@ -480,11 +495,10 @@
   (fixed? cell-fixed?) (age cell-age) (changed? cell-changed? set-cell-changed!)
   (closed? cell-closed? set-cell-closed!))
 (define (new-cell type fixed?) (make-cell type fixed? counter #f #f))
-(define (put-in-cell! c e r sc)
+(define (put-in-cell! c e r sc why)
   (cond ((or (never? r) (sub (type-now r sc) (cell-type c) sc '() (result-object r))) #t)
         ((cell-fixed? c) (mismatch e r (cell-type c) sc))
-        ((cell-closed? c)
-         (wrong e "this is assigned where I can no longer follow it; say the type of the variable"))
+        ((cell-closed? c) (wrong e why))
         (else (set-cell-type! c (widen (cell-type c) (type-now r sc) (cell-age c) e))
               (set-cell-changed! c #t))))
 (define (settle cells look)             ; look again, until no look puts something new into a cell
