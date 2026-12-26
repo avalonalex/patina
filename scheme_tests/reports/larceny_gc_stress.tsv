@@ -19,10 +19,10 @@
 #
 # Measured against larcenists/larceny at fef550c7d392 on the nightly's ubuntu
 # x86_64 runner, 2026-12-24, when stress left counting allocations for
-# counting polls (5e.4, #1057); no tally moved. The rows are the runner's: on x86_64,
-# flonum fails one more assertion than on arm64 (flonum.sld:693, #634), with
-# or without stress, so on macOS arm64 the lane reports flonum as "not the
-# collector". The counts read on both that day were the same.
+# counting polls (5e.4, #1057); no tally moved. The rows are the runner's.
+# flonum failed one more assertion there than on arm64 (flonum.sld:693) until
+# #634, when an operation's NaN became one NaN on every processor. The counts
+# read on both that day were the same.
 r7rs-vm	base	fail	1086	1094	2197
 r7rs-vm	box	pass	10	10	32
 r7rs-vm	case-lambda	pass	5	5	24
@@ -34,7 +34,7 @@ r7rs-vm	cxr	pass	28	28	58
 r7rs-vm	ephemeron	pass	6	6	199
 r7rs-vm	eval	pass	5	5	44
 r7rs-vm	file	fail	70	75	209
-r7rs-vm	flonum	fail	1278	1280	2981
+r7rs-vm	flonum	fail	1279	1280	2981
 r7rs-vm	generator	pass	49	49	479
 r7rs-vm	hash-table	pass	82	82	6837
 r7rs-vm	ideque	pass	114	114	14199
@@ -67,7 +67,7 @@ r7rs-tree-walker	cxr	pass	28	28	36
 r7rs-tree-walker	ephemeron	pass	6	6	700
 r7rs-tree-walker	eval	pass	5	5	43
 r7rs-tree-walker	file	fail	70	75	155
-r7rs-tree-walker	flonum	fail	1278	1280	2233
+r7rs-tree-walker	flonum	fail	1279	1280	2233
 r7rs-tree-walker	generator	pass	49	49	384
 r7rs-tree-walker	hash-table	pass	82	82	6893
 r7rs-tree-walker	ideque	pass	114	114	10445

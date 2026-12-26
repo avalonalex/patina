@@ -57,10 +57,10 @@
 # tree-walker, with stream (363 s), ephemeron (305 s), text (287 s) and char
 # (260 s); the (r6rs ...) lane took 91 s and 144 s.
 #
-# The baseline holds the nightly runner's tallies: flonum fails one more
-# assertion on x86_64 than on arm64 (#634). A row that differs on a platform
-# and is not the collector's doing (the plain re-run above says which) is
-# re-pinned from the runner, with nightly.yml's update-baseline input.
+# The baseline holds the nightly runner's tallies, which arm64's match since
+# #634. A row that differs on a platform and is not the collector's doing (the
+# plain re-run above says which) is re-pinned from the runner, with
+# nightly.yml's update-baseline input.
 #
 # Run it against a check build, where a stale reference panics at its first
 # use instead of reading whatever reused the slot: release built with
