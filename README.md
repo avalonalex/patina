@@ -634,6 +634,9 @@ size: in (if (string? x) (string-length x) x)
    x is #f and has to be Integer
 ```
 
+A program that has such lines runs with `(import (patina typed words))`, where they stand
+for nothing.
+
 It is an experiment: until [it is finished](https://github.com/avalonalex/patina/issues/1315)
 its names may change without notice. [Its design](PRD/typed/TYPED_DESIGN.md) is also a
 course on type checkers, from their beginnings up to dependent types, and
