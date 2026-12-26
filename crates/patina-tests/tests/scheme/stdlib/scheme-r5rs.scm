@@ -3,10 +3,10 @@
 ;; Migrated from `crates/patina-tests/tests/scheme_r5rs.rs` (#193 Phase 1).
 ;; 20 rows there; 19 are here, one stayed in Rust (see the note at the end), and
 ;; one was added — `(scheme file)`, which the library re-exports and nothing
-;; tested. So 20 rows.
+;; tested. So 20 rows, and a twenty-first since, for #1285.
 ;;
-;; Both oracles run it with one failure apiece, each their own and both recorded
-;; below: chibi 19/20, Gauche 19/20, both Patina backends 20/20.
+;; chibi runs it with no failure and Gauche with two, both registered in
+;; `DIVERGENCES.tsv`; both Patina backends pass 21/21.
 ;;
 ;; The library is a re-export surface, so what these rows mean to check is
 ;; *reachability*: that each name R5RS defines arrives through this one import,
@@ -35,12 +35,11 @@
 ;; and `lib/srfi/113.sld` reach them, the last by importing this library). On chibi and Gauche, where no such baseline exists, every
 ;; row tests reachability, which is one reason to keep running it there.
 ;;
-;; **Two rows fail on an oracle, both theirs rather than ours.** chibi's
-;; `(exact->inexact 1/3)` is not `equal?` to the literal `0.3333333333333333`
-;; even though both print that way; Gauche's `(scheme r5rs)` `dynamic-wind`
-;; returns the before-thunk instead of the body's value. Measured 2026-09-07.
+;; **Two rows fail on Gauche.** Its `(scheme r5rs)` `dynamic-wind` returns the
+;; before-thunk instead of the body's value (measured 2026-09-07), and its R5RS
+;; names are bindings of their own (2026-12-25).
 
-(import (scheme r5rs) (srfi 64))
+(import (scheme r5rs) (only (scheme base) inexact exact) (srfi 64))
 
 (test-begin "scheme-r5rs")
 
@@ -57,6 +56,14 @@
 ;; registered against chibi as needs-investigation until the oracle lane ran
 ;; on an x86-64 CI runner and stopped reproducing it.
 (test-equal "exact->inexact on a ratnum" (/ 1.0 3.0) (exact->inexact 1/3))
+;; R7RS has `exact` and `inexact` "appear under their R5RS names" here, so each
+;; pair is one binding, which is what a macro's literal asks (#1285).
+(define-syntax which-exactness
+  (syntax-rules (inexact exact)
+    ((_ inexact) 'inexact) ((_ exact) 'exact) ((_ x) 'neither)))
+(test-equal "the R5RS names are the bindings of inexact and exact"
+  '(inexact exact)
+  (list (which-exactness exact->inexact) (which-exactness inexact->exact)))
 
 ;; ── Names re-exported from the R7RS libraries that now hold them ────────────
 

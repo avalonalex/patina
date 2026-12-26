@@ -609,13 +609,7 @@ binder a use passes in captures the template's own reference to that name
 body does not shadow the library's private keyword of its name (#889); and
 a top-level `define-syntax` of a name that was *not* relinked is bound by
 name, so two uses of one definer share one keyword (#890, #269's remaining
-half). Also unchanged, and in no issue yet: the
-literal matcher's rule that a relinked literal matches an input spelled
-otherwise whose binding holds the same heap object ("Literal Matching"
-below), so a generated matcher whose literal is its library's private
-binding of `car` matches the program's own `(define plit car)` and `car`
-itself, where chibi and Gauche match neither (measured 2026-11-20; the
-rule predates that PR, which kept it).
+half).
 
 **A template's reference to a name the use site imported is bound when it is
 expanded** (#438). Where the use site and the definition site reach one
@@ -736,8 +730,30 @@ Two cases compare by something other than which local binding is reached:
   import's value makes, matching the library's literal, as such a copy did
   when it was an import's representation. A name bound on one side and
   unbound on the other still matches.
-- **Globals spelled differently match by value** (`denotes_same_binding`),
-  which is what lets `(rename (scheme base) (else alt))` match `else`.
+- **Globals spelled differently match where they are one binding**
+  (`denotes_same_binding`, #1285): a keyword is its object, and a variable is
+  its location. The two names match where both hold one and the same keyword,
+  a core-syntax marker or a macro object, or where their locations are the
+  same (`Environment::binding_location`). An import under another name is the
+  exporter's cell, so `(rename (scheme base) (else alt))` matches `else`, and
+  a procedure, a number or a string matches its own name under a prefix.
+  Holding one value makes no two variables one: after `(define head car)`,
+  `head` does not match a literal `car`, nor does SRFI 1's `first`. A library
+  that means one binding by two names exports it by `rename`, as
+  `(scheme r5rs)` does `inexact` under the name `exact->inexact`.
+
+The literal of a *generated* macro is looked up by its name where that macro
+was defined, unless relinking renamed it. So where a program runs a library's
+generator and then gives the literal's name, which was one binding for both
+until then, a new binding, the literal follows the program's; chibi and Gauche
+keep it the library's (an expected failure in `expansion/relinked-names.scm`).
+And where the library does not bind the name, the literal also matches the
+other names of the binding it finds, which chibi and Gauche do not. Both are
+true as well of a name that a template hands to another macro.
+
+A program's namespace holds every name of `(scheme base)`, imported or not,
+and a program's own literal finds those too. With `map` imported only as
+`b:map`, the literal `map` matches `b:map`, where chibi and Gauche say no.
 
 **A relinked identifier is compared by its record** (#837). After the local
 bindings, which come first as above (a template's own binder of a relinked
@@ -747,14 +763,17 @@ over the table and the form's pool), and where either side is answered the
 rules above are not used:
 
 - both relinked: they match where the two records' cells are one location,
-  or hold one heap object (two libraries' imports of one binding are one
-  cell; so `cond`'s `else` and a relinked `else` handed to it match);
+  or hold one keyword. Two libraries' imports of one binding are one cell,
+  so `cond`'s `else` and a relinked `else` handed to it match. A frame's
+  keyword, a `let-syntax`'s, has no cell: each expansion that relinks it
+  makes a record over a fresh one, so mentions of it from two expansions are
+  two locations, and it is the macro both hold that makes them one;
 - one relinked, the other of the same spelling: they match only where the
   other's by-name location in its own site is the record's. A program's own
   binding of the spelling, and no binding at all, do not match: the
   spelling is no name;
 - one relinked, the other spelled otherwise: the same, or both hold one
-  heap object.
+  keyword.
 
 A site whose form has relinked nothing passes no table, and pays nothing.
 

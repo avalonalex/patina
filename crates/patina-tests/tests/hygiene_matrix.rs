@@ -1762,6 +1762,34 @@ fn an_import_installed_as_a_copy_still_matches_the_librarys_literal() {
     check(common::tree_walker_interpreter());
 }
 
+/// A second name that a host gives a value: the same keyword where the value
+/// is a keyword's, and another variable where it is a procedure (#1285). So
+/// `otherwise`, defined as `else`'s value, still ends a `cond`, and `kar`,
+/// defined as `car`'s, is not the literal `car`. The first half needs a
+/// host: a program cannot define a name as a keyword's value.
+#[test]
+fn a_hosts_second_name_is_the_same_keyword_but_another_variable() {
+    fn check<B: patina_runtime::Backend>(interp: patina_interpreter::Interpreter<B>) {
+        interp
+            .eval_program(
+                "(import (scheme base))
+                 (define-syntax is-car
+                   (syntax-rules (car) ((_ car) 'yes) ((_ x) 'no)))",
+            )
+            .unwrap();
+        for (second, first) in [("otherwise", "else"), ("kar", "car")] {
+            let value = interp.lookup(first).expect("an import of (scheme base)");
+            interp.define(second, &value);
+        }
+        let answers = interp
+            .eval_program("(list (cond (#f 1) (otherwise 2)) (is-car kar) (is-car car))")
+            .expect("`otherwise` is `cond`'s `else`");
+        assert_eq!(interp.display_tagged(answers), "(2 no yes)");
+    }
+    check(common::vm_interpreter());
+    check(common::tree_walker_interpreter());
+}
+
 /// Two libraries' bindings of one spelling are two literals, not one: under
 /// SRFI 101's `quote` a library macro's `quote` literal takes its other rule.
 /// chibi 0.12 and Gauche 0.9.15 answer `other`, and `quoted` for the control,
@@ -1786,6 +1814,39 @@ fn a_literal_is_not_another_librarys_binding_of_its_spelling() {
             "`quoted` is SRFI 101's `quote` taken for `(scheme base)`'s"
         );
         assert_eq!(answer(&scheme_base, vm), "quoted");
+    }
+}
+
+/// Nor is it another global that holds its value (#1285): after the program's
+/// `(define cdr car)`, a literal `cdr` of its own macro still matches `cdr`,
+/// and a library macro's literals, `(scheme base)`'s two, match it in
+/// neither rule. chibi 0.12 and Gauche 0.9.15 answer so, measured
+/// 2026-12-25; both backends answered `is-car` for `cdr` in both programs,
+/// comparing the values of two names spelled differently.
+///
+/// The rows of `expansion/syntax-rules-literals.scm` ask the same of names
+/// of their own, since a file's `(define cdr car)` holds for its later rows.
+#[test]
+fn a_literal_is_not_another_global_that_holds_its_value() {
+    let which = "(define-syntax which\n  (syntax-rules (car cdr)\n    \
+                 ((_ car) 'is-car) ((_ cdr) 'is-cdr) ((_ x) 'neither)))\n";
+    let uses = "(define before (list (which car) (which cdr) (which list)))\n\
+                (define cdr car)\n\
+                (list before (list (which car) (which cdr) (which list)))";
+    let in_the_program = format!("(import (scheme base))\n{which}{uses}");
+    let in_a_library = format!(
+        "(define-library (hm which)\n  (import (scheme base))\n  (export which)\n  \
+         (begin {which}))\n(import (scheme base) (hm which))\n{uses}"
+    );
+    for vm in [true, false] {
+        assert_eq!(
+            answer(&in_the_program, vm),
+            "((is-car is-cdr neither) (is-car is-cdr neither))"
+        );
+        assert_eq!(
+            answer(&in_a_library, vm),
+            "((is-car is-cdr neither) (is-car neither neither))"
+        );
     }
 }
 
