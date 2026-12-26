@@ -224,7 +224,10 @@
   (refused (quasiquote (1 (unquote-splicing 5))))
   (refused (quasiquote (unquote-splicing (list 1))))
   (refused (quasiquote #(1 unquote 5)))
-  (refused (quasiquote (1 . (quasiquote (2 . (unquote (+ 1 1)))))))
+  ;; after a dot: Patina and Gauche do not know the first one, and Patina not the others (#1364)
+  (refused `(1 . `(2 ,(3 ,(+ 1 1)))))
+  (refused `(1 `(2 . ,(3 ,(+ 1 1)))))
+  (refused `(1 `(2 . ,@(3 ,(+ 1 1)))))
   ;; what an expression in there has shown is known afterwards
   (good ((ann (lambda (x) `(,(assert (string? x))) (string-length x)) (-> Any Integer)) "ab") 2)
   (good ((ann (lambda (x y)

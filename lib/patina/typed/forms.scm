@@ -214,8 +214,11 @@
                 (any? (lambda (x) (memq x '(unquote unquote-splicing quasiquote)))
                       (vector->list d)))
            (wrong "the systems do not agree what such a word does as an element of a vector"))
-          ((and (pair? d) (is? (cdr d) 'quasiquote))
-           (wrong "the systems do not agree what a template says that ends a list in another one"))
+          ((and (pair? d) (or (is? (cdr d) 'quasiquote)
+                              (and (> depth 1) (or (is? (cdr d) 'unquote)
+                                                   (is? (cdr d) 'unquote-splicing)))))
+           (wrong (list "if one template is in another one, the systems do not agree what ` , and"
+                        ",@ mean after a dot")))
           ((vector? d) (list 'vec (general-type (elements-of (go (vector->list d) depth)))))
           ((not (pair? d)) (type-of-datum d))
           ((is? d 'quasiquote) (as-data 1))
