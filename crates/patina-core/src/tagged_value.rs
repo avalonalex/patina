@@ -452,6 +452,9 @@ impl TaggedValue {
     /// three; the sign follows into bit 3, and nothing is lost.
     const FLONUM_BIAS: u64 = 1 << 60;
 
+    /// The low seven bits of a zero's word in K6's arm Z.
+    const ZERO_BYTE: u64 = 0x28 | Self::TAG_SPECIAL;
+
     /// The word of the flonum `f` with no box, where its magnitude is in
     /// `[2⁻²⁵⁵, 2²⁵⁷)`; `None` for any other, a zero, an infinity and a NaN
     /// among them. Only the heap mints one, so that no value is both an
@@ -460,22 +463,30 @@ impl TaggedValue {
     pub(crate) fn immediate_flonum(f: f64) -> Option<Self> {
         let bits = f.to_bits().wrapping_sub(Self::FLONUM_BIAS);
         let word = Self(bits.rotate_left(4));
-        word.is_immediate_flonum().then_some(word)
+        if word.0 & 0b110 == 0b010 {
+            return Some(word);
+        }
+        // K6's arm Z: a zero is an immediate of `001`, its sign in bit 7.
+        let bits = f.to_bits();
+        (bits << 1 == 0).then_some(Self(Self::ZERO_BYTE | bits >> 56))
     }
 
     /// Whether this word is a flonum with no box: the low three bits are
     /// `010` or `011`.
     #[inline(always)]
     pub fn is_immediate_flonum(self) -> bool {
-        self.0 & 0b110 == 0b010
+        self.0 & 0b110 == 0b010 || self.0 & 0x7F == Self::ZERO_BYTE
     }
 
     /// The flonum this word is, if it is one with no box. A flonum's reader
     /// is `Heap::get_real`, which knows a box too.
     #[inline(always)]
     pub fn as_immediate_flonum(self) -> Option<f64> {
-        let bits = self.0.rotate_right(4).wrapping_add(Self::FLONUM_BIAS);
-        self.is_immediate_flonum().then(|| f64::from_bits(bits))
+        if self.0 & 0b110 == 0b010 {
+            let bits = self.0.rotate_right(4).wrapping_add(Self::FLONUM_BIAS);
+            return Some(f64::from_bits(bits));
+        }
+        (self.0 & 0x7F == Self::ZERO_BYTE).then(|| f64::from_bits((self.0 & 0x80) << 56))
     }
 
     // =========================================================================
