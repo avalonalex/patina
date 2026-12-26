@@ -73,7 +73,10 @@ mod common;
 use common::{files_under, repo_root};
 use patina_interpreter::Interpreter;
 use patina_runtime::Backend;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 /// Every `.scm` file the driver runs, with the **minimum** number of
 /// assertions it must report.
@@ -196,7 +199,7 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/check-decisions.scm", 143),
     ("typed/check-definitions.scm", 247),
     ("typed/check-forms.scm", 257),
-    ("typed/check-messages.scm", 129),
+    ("typed/check-messages.scm", 133),
     ("typed/check-programs.scm", 196),
     ("typed/check-records.scm", 77),
     ("typed/constants.scm", 57),
@@ -459,97 +462,137 @@ fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
+/// Run `check` on every file of [`SUITE`], and return what it finds wrong, in
+/// the table's order.
+///
+/// Up to four files run at once, each on a thread with interpreters of its
+/// own. One after the other they took 460 s of the Test Suite job on ubuntu and
+/// 1005 s of the GC stress job, whose limit is 25 minutes (#1359), and CI's
+/// machines have three or four cores.
+///
+/// A file that panics costs its own row, as one that fails to run does. The
+/// row names it, which the panic's message does not.
+fn in_every_file(check: impl Fn(&str, i64) -> Vec<String> + Sync) -> Vec<String> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut found = Vec::new();
+        loop {
+            let row = next.fetch_add(1, Ordering::Relaxed);
+            let Some((name, floor)) = SUITE.get(row) else {
+                return found;
+            };
+            let problems = catch_unwind(AssertUnwindSafe(|| check(name, *floor)))
+                .unwrap_or_else(|_| vec![format!("[{name}] panicked; its message is above")]);
+            found.push((row, problems));
+        }
+    };
+    let workers = thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let mut found: Vec<(usize, Vec<String>)> = thread::scope(|scope| {
+        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .expect("a worker catches what a file panics with")
+            })
+            .collect()
+    });
+    found.sort_by_key(|(row, _)| *row);
+    found
+        .into_iter()
+        .flat_map(|(_, problems)| problems)
+        .collect()
+}
+
 #[test]
 fn every_scheme_file_passes_on_both_backends() {
-    // Collected, not asserted in the loop: a panic on the first file would hide
+    // Collected, not asserted for each file: a panic on the first would hide
     // every later one, and the point of a suite is to learn what *all* of it
     // says in one run. Same reason `cargo test` needs `--no-fail-fast`.
+    let problems = in_every_file(problems_of);
+    assert!(problems.is_empty(), "\n{}", problems.join("\n\n"));
+}
+
+/// What is wrong with one file, which has to run at least `floor` assertions
+/// on each backend.
+fn problems_of(name: &str, floor: i64) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
+    let text = match read(&scheme_dir().join(name)) {
+        Ok(text) => text,
+        Err(problem) => return vec![problem],
+    };
+    let (tw, vm) = match run_on_both_backends(name, &text) {
+        Ok(counts) => counts,
+        Err(problem) => return vec![problem],
+    };
+    // SRFI 64 names its log after the *suite*, not the path, and writes it
+    // to the cwd — so the repro below says `<basename>.log`, not
+    // `control/<name>.log`, which would not exist.
+    let stem = std::path::Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name);
 
-    for (name, floor) in SUITE {
-        let text = match read(&scheme_dir().join(name)) {
-            Ok(text) => text,
-            Err(problem) => {
-                problems.push(problem);
-                continue;
-            }
-        };
-        let (tw, vm) = match run_on_both_backends(name, &text) {
-            Ok(counts) => counts,
-            Err(problem) => {
-                problems.push(problem);
-                continue;
-            }
-        };
-        // SRFI 64 names its log after the *suite*, not the path, and writes it
-        // to the cwd — so the repro below says `<basename>.log`, not
-        // `control/<name>.log`, which would not exist.
-        let stem = std::path::Path::new(name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(name);
-
-        // Each backend is held to the file on its own, before the two are
-        // held to each other: an `xpass` on one backend is a quarantine
-        // retiring, and that message — not "the backends disagree" — is the
-        // one the person deleting the line needs to see.
-        // The reproduction flag travels with the counts rather than being read
-        // back off the label, so rewording a label cannot send someone to
-        // reproduce a tree-walker failure on the VM.
-        let per_backend: Vec<(&str, &str, &Counts)> = if tw == vm {
-            vec![("both backends", "", &vm)]
-        } else {
-            vec![
-                ("the tree-walker", "--tree-walker", &tw),
-                ("the vm", "", &vm),
-            ]
-        };
-        for (backend, flag, counts) in per_backend {
-            if counts.fail != 0 {
-                problems.push(format!(
-                    "[{name}] {} assertion(s) failed on {backend}. To see which, run it \
-                     from a scratch directory — SRFI 64 puts per-assertion detail in a \
-                     log beside the cwd, not on stdout:\n  \
-                     (cd $(mktemp -d) && $OLDPWD/target/release/patina {flag} -A $OLDPWD/test-lib \
-                     $OLDPWD/crates/patina-tests/tests/scheme/{name}; cat {stem}.log)",
-                    counts.fail
-                ));
-            }
-            if counts.xpass != 0 {
-                problems.push(format!(
-                    "[{name}] {} test(s) marked `test-expect-fail` now pass on {backend}. \
-                     That is the quarantine doing its job: delete the expectation — for a \
-                     backend-scoped one, the `(cond-expand (patina-… (test-expect-fail …` \
-                     line above the row — and the row it guarded becomes an ordinary \
-                     assertion. Then update the tracking document the row's comment names.",
-                    counts.xpass
-                ));
-            }
-            if counts.skip != 0 {
-                problems.push(format!(
-                    "[{name}] {} test(s) skipped on {backend}. Nothing here should skip: a \
-                     skipped row asserts nothing while still looking like a row. If a row \
-                     genuinely cannot run on a backend, mark it `test-expect-fail` \
-                     so it is visible and retires itself.",
-                    counts.skip
-                ));
-            }
-            if counts.ran() < *floor {
-                problems.push(format!(
-                    "[{name}] ran {} assertions on {backend}, expected at least {floor} — a \
-                     file that stops running reports no failures, so the floor is what \
-                     tells the difference between passing and not happening. \
-                     Counts: {counts:?}",
-                    counts.ran()
-                ));
-            }
+    // Each backend is held to the file on its own, before the two are
+    // held to each other: an `xpass` on one backend is a quarantine
+    // retiring, and that message — not "the backends disagree" — is the
+    // one the person deleting the line needs to see.
+    // The reproduction flag travels with the counts rather than being read
+    // back off the label, so rewording a label cannot send someone to
+    // reproduce a tree-walker failure on the VM.
+    let per_backend: Vec<(&str, &str, &Counts)> = if tw == vm {
+        vec![("both backends", "", &vm)]
+    } else {
+        vec![
+            ("the tree-walker", "--tree-walker", &tw),
+            ("the vm", "", &vm),
+        ]
+    };
+    for (backend, flag, counts) in per_backend {
+        if counts.fail != 0 {
+            problems.push(format!(
+                "[{name}] {} assertion(s) failed on {backend}. To see which, run it \
+                 from a scratch directory — SRFI 64 puts per-assertion detail in a \
+                 log beside the cwd, not on stdout:\n  \
+                 (cd $(mktemp -d) && $OLDPWD/target/release/patina {flag} -A $OLDPWD/test-lib \
+                 $OLDPWD/crates/patina-tests/tests/scheme/{name}; cat {stem}.log)",
+                counts.fail
+            ));
         }
-        if let Err(problem) = backends_ran_the_same_rows(name, &text, &tw, &vm) {
-            problems.push(problem);
+        if counts.xpass != 0 {
+            problems.push(format!(
+                "[{name}] {} test(s) marked `test-expect-fail` now pass on {backend}. \
+                 That is the quarantine doing its job: delete the expectation — for a \
+                 backend-scoped one, the `(cond-expand (patina-… (test-expect-fail …` \
+                 line above the row — and the row it guarded becomes an ordinary \
+                 assertion. Then update the tracking document the row's comment names.",
+                counts.xpass
+            ));
+        }
+        if counts.skip != 0 {
+            problems.push(format!(
+                "[{name}] {} test(s) skipped on {backend}. Nothing here should skip: a \
+                 skipped row asserts nothing while still looking like a row. If a row \
+                 genuinely cannot run on a backend, mark it `test-expect-fail` \
+                 so it is visible and retires itself.",
+                counts.skip
+            ));
+        }
+        if counts.ran() < floor {
+            problems.push(format!(
+                "[{name}] ran {} assertions on {backend}, expected at least {floor} — a \
+                 file that stops running reports no failures, so the floor is what \
+                 tells the difference between passing and not happening. \
+                 Counts: {counts:?}",
+                counts.ran()
+            ));
         }
     }
-
-    assert!(problems.is_empty(), "\n{}", problems.join("\n\n"));
+    if let Err(problem) = backends_ran_the_same_rows(name, &text, &tw, &vm) {
+        problems.push(problem);
+    }
+    problems
 }
 
 /// Every file declares its own imports, sufficient to reach its first
