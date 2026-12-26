@@ -230,6 +230,12 @@
   (says ("in (: x Integer)"
          "   x has a type line and no definition here")
     (: x Integer))
+  (says ("in (define-type (List A) (Listof A))"
+         "   this word has a meaning in types already, and cannot be a name: List")
+    (define-type (List A) (Listof A)))
+  (says ("in (define-record-type U (make-u) u?)"
+         "   this word has a meaning in types already, and cannot be a name: U")
+    (define-record-type U (make-u) u?))
   (says ("in (: size Integer)"          ; there is no value with this name
          "   size has a type line and no definition here")
     (: size Integer)
@@ -427,6 +433,11 @@
          "   (: make-box (All (A) (-> A (Box A))))")
     (: make-box (All (A) (-> A Box)))
     (define-record-type Box (make-box it) box? (it box-it)))
+  (says ("in (: make-box (-> Integer (Box 5)))"
+         "   the last type has to be that of the record itself:"
+         "   (: make-box (-> Integer Box))")
+    (: make-box (-> Integer (Box 5)))
+    (define-record-type Box (make-box v) box? (v box-v)))
   (says ("in (: make-box (-> Integer (Box Integer)))"
          "   the last type has to be that of the record itself:"
          "   (: make-box (-> Integer Box))")
@@ -579,17 +590,25 @@
 
 ;; Many procedures without type lines, and each calls the next one.  Then the looks at them are
 ;; inside one another, and this has to end somewhere.  A type line ends it too.
-(test-group "a long chain"
+(test-group "long programs"
   (define (name n) (string->symbol (string-append "f" (number->string n))))
   (define (chain n)                     ; (define (f1) (f2)) (define (f2) (f3)) ... (f1)
     (let next ((n n) (forms (list (list 'define (list (name (+ n 1))) 1) '(f1))))
       (if (= n 0) forms
           (next (- n 1) (cons (list 'define (list (name n)) (list (name (+ n 1)))) forms)))))
+  (define (types n)
+    (let next ((n n) (forms '()))
+      (if (= n 0) forms (next (- n 1) (cons (list 'define-type (name n) 'Integer) forms)))))
   (define (said forms) (lines (output-of (lambda () (check-forms forms)))))
   (test-equal "250" '() (said (chain 250)))
   (test-equal "400"
     '("f301: in (define (f301) (f302))"
       "   this takes too long: type lines for the procedures that it uses will help, or ann around a lambda")
     (said (chain 400)))
-  (test-equal "400, and one type line" '() (said (cons '(: f200 (-> Integer)) (chain 400)))))
+  (test-equal "400, and one type line" '() (said (cons '(: f200 (-> Integer)) (chain 400))))
+  (test-equal "200 types" '() (said (types 200)))
+  (test-equal "1001 types"
+    '("in ((define-type f1 Integer) (define-type f2 Integer) (define-type ...) ...)"
+      "   one program can have up to 1000 types")
+    (said (types 1001))))
 (test-end)

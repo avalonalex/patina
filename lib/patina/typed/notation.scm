@@ -138,8 +138,9 @@
     (let ((head (and (list? form) (<= 2 (length form))
                      (or (record? form) (and (eq? (car form) 'define-type) (<= (length form) 3)))
                      (if (pair? (second form)) (second form) (list (second form))))))
-      (if (names? head) head
-          (wrong form "I want (define-type name type) or (define-type (name A ...) type):"))))
+      (parameterize ((definition-read form))
+        (if (names? head) head
+            (wrong form "I want (define-type name type) or (define-type (name A ...) type):")))))
   (if (list? forms) (for-each look-through forms) (wrong forms "I want a list of definitions:"))
   (let* ((heads (map-in-order head-of forms))
          (ids (map (lambda (head) (map fresh head)) heads))     ; for the name, and for each A

@@ -69,6 +69,11 @@
          "   it can be that no clause applies, and the value has to be Integer"
          "   then x is 'c")
     (ann (lambda (x) (case x ((a) 1) ((b) 2))) (-> (U 'a 'b 'c) Integer)))
+  (says ("in (cond ((eq? x 'b) \"c\"))"  ; and it is not 5, but nobody would think so
+         "   it can be that no clause applies, and the value has to be String"
+         "   then x is Symbol and not 'b")
+    (ann (lambda (x) (if (eqv? x 5) "a" (if (symbol? x) (cond ((eq? x 'b) "c")) "d")))
+         (-> Any String)))
   (says ("in (cond ((eq? x 5) 1))"      ; x is assigned, and there is nothing to say about it
          "   it can be that no clause applies, and the value has to be Integer")
     (let ((x 1)) (set! x 2) (ann (cond ((eq? x 5) 1)) Integer)))

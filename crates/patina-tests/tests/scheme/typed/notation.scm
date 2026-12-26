@@ -178,9 +178,11 @@
     "I want (define-type name type) or (define-type (name A ...) type):"
     (define-type T Integer String))
    (((define-type (List A) (Vectorof A)))
-    "this word has a meaning in types already, and cannot be a name:" List)
+    "this word has a meaning in types already, and cannot be a name:"
+    List (define-type (List A) (Vectorof A)))
    (((define-type (T *) (Vectorof *)))
-    "this word has a meaning in types already, and cannot be a name:" *)
+    "this word has a meaning in types already, and cannot be a name:"
+    * (define-type (T *) (Vectorof *)))
    (((define-type (T Integer) (Listof Integer)))
     "this is a type already, so the variable needs another name:"
     Integer (define-type (T Integer) (Listof Integer)))
