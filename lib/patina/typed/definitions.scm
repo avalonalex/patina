@@ -45,13 +45,19 @@
 (define (body forms sc want)
   (if (not sc) never                    ; the program does not get there
       (let ((items (items-of forms sc)))
+        (if (or (ends-empty? forms sc) (not ((kind? 'expression) (last items))))
+            (wrong "a body ends with an expression"))
         (check-order! items)
         (if (every? (kind? 'expression) items)  ; as for most, and this is faster
             (sequence (map item-expression items) sc want)
             (begin (check-names! items sc) (look-at-block items sc want #f))))))
+;; Is there a (begin) at the end, with nothing in it?  Gauche passes over it, so that the value is
+;; that of the expression before it.  In Patina and chibi nobody knows what comes out then.
+(define (ends-empty? forms sc)
+  (let ((f (last forms)))
+    (and (list? f) (pair? f) (word? (car f) 'begin sc)
+         (or (null? (cdr f)) (ends-empty? (cdr f) sc)))))
 (define (check-order! items)
-  (if (not (and (pair? items) ((kind? 'expression) (last items))))
-      (wrong "a body ends with an expression"))
   (let next ((l items) (before 'line))
     (if (pair? l)
         (let ((kind (item-kind (car l))))

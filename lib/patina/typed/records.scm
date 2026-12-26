@@ -69,7 +69,8 @@
 (define (check-line-of-maker! maker name given vars arrow)
   (let* ((ts (if (and (list? arrow) (pair? arrow) (eq? '-> (car arrow))) (cdr arrow) '()))
          (n (length given)) (end (if (pair? ts) (last ts) name))
-         (letters (if (and (null? vars) (pair? end) (eq? name (car end)) (every? letter? (cdr end)))
+         (letters (if (and (null? vars) (pair? end) (list? end) (eq? name (car end))
+                           (every? letter? (cdr end)))
                       (cdr end) vars))  ; those of (-> A (Box A)), where the All is missing
          (new (if (null? letters) name (cons name letters))))
     (define (with types)

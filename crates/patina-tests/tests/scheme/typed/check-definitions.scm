@@ -295,6 +295,11 @@
   (refused (define (f) (when #t (define x 1) x)))
   (refused (guard (e (#t (define x 5) 0)) 1))
   (refused (define (f) (begin)))
+  ;; the systems do not agree what comes out of the first three of these
+  (refused (define (f) 5 (begin)) (+ 1 (f)))
+  (refused (define (f) (begin 5 (begin))) (+ 1 (f)))
+  (refused (+ 1 (let () 5 (begin (begin)))))
+  (good (define (f) (begin) (define x 5) (begin) x) (+ 1 (f)) 6)
   (refused (define (f) (define y (define x 1)) 5))
   (refused (define (f) (: x Integer) 5))
   ;; a name stands for the same thing in the whole body

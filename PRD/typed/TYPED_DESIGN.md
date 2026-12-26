@@ -4414,7 +4414,7 @@ has neither yet. There, say what you know with `(trust e type)`.
 | `nobody has said what x is` | `x` is an argument, and nothing tells what it will be. So it can be anything, and only what a test shows about it is known | the type of the procedure: a type line, or for a `lambda` `(ann (lambda (x) ...) (-> Integer Integer))` |
 | `f can call itself, so it needs a type line`, or `I cannot tell what type this has; say it with (: x T)` | here stands a procedure without a type line, and nothing tells what it gives, or what it will be given | a type line for it |
 | `nobody has said what this can give` | the value of a `call/cc` can come from anywhere: whoever has `k` can give one | say it with `(ann (call/cc (lambda (k) ...)) Integer)` |
-| `the type of this grows and grows` | a loop or an assignment puts things into things, and each round has a new type | give the type a name with `define-type`, and say it in a type line |
+| `the type of this grows and grows` | a loop, an assignment or a procedure that gets back what it gave puts things into things, and each round has a new type | give the type a name with `define-type`, and say it in a type line |
 | `this takes too long` | a limit was reached | type lines for the procedures and loops that are used there, or `ann` around a `lambda` |
 
 **About names, and what comes first:**
@@ -4427,6 +4427,7 @@ has neither yet. There, say what you know with `(trust e type)`.
 | `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet`, or `this may be used before its definition` | a definition further down has not run at this moment. The same is said of macros | put the definition first |
 | `if the lambda around this is for later ...` | the same in a `lambda` that stands in the middle of a definition. It is looked at where it stands, and that is too early | `(define (show-help) ...)` with a type line, and put the name where the `lambda` was |
 | `x has a type line and no definition here` | often a name with a typing error, or a type line for an argument | correct it. An argument gets its type in the type line of the procedure. For something that is defined elsewhere it is `believe` |
+| `a body ends with an expression` | the last thing in it is a definition, a type line or an empty `(begin)`. What comes out then is nothing, or not the same on all systems | an expression at the end |
 | `in a body the definitions come first` | the standard wants it so, and not every system takes anything else | `(let () ...)` around the definition and all that follows |
 | `the systems do not agree what cdr is here` | the program defines `cdr` for itself, further down. After that, what stands above it has the new one on some systems, and keeps the standard one on others | give yours another name |
 | `two types have this name` | `x is A and has to be A`, and these are two different ones | another letter in one of the two `All` |
@@ -4497,10 +4498,10 @@ later. In this order its files are easiest to read:
 | `forms.scm` | 244 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 82 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
 | `lambdas.scm` | 72 | procedures, held against their type lines | 5 |
-| `calls.scm` | 203 | calls, and what `A` is at each of them | 5, 6 |
+| `calls.scm` | 204 | calls, and what `A` is at each of them | 5, 6 |
 | `cells.scm` | 121 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 316 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
-| `records.scm` | 108 | what a `define-record-type` defines | 7 |
+| `definitions.scm` | 320 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `records.scm` | 109 | what a `define-record-type` defines | 7 |
 | `shapes.scm`, `table.scm`, `front.scm` | 240 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 
 ### What happens to a program

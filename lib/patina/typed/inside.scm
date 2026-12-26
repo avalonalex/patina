@@ -206,7 +206,8 @@
 ;;; a call begins with (list (list id '() '()) ...), and asks for one argument after the other:
 ;;; (fit a b s) is s with what has to be so in order that a is in b, or #f if that cannot be.
 (define (fit a b s) (question-that-keeps (lambda () (sub a b s))))
-(define (solution t s) (question (lambda () (solved t s))))
+(define (solution t s)                  ; `solved`, or #f: it is so large that nobody would wait
+  (question (lambda () (let ((t (solved t s))) (and (<= steps step-limit) t)))))
 (define (uppers-of id s) (third (assv id s)))
 (define (open? t s) (and (tagged? t 'var) (assv (second t) s) #t))
 (define (lowers v s) (cons 'or (second (assv (second v) s))))
@@ -223,7 +224,9 @@
 (define (solved t s)
   (let next ((t t) (path '()))          ; path: the variables on the way here
     (define (solve v)
-      (cons v (if (or (memv v path) (not (step!))) none
-                  (join* (map-in-order (lambda (t) (next t (cons v path)))
-                                       (reverse (second (assv v s))))))))
+      (let ((t (if (or (memv v path) (not (step!))) none
+                   (join* (map-in-order (lambda (t) (next t (cons v path)))
+                                        (reverse (second (assv v s))))))))
+        (weigh t)                       ; what is large takes long to put together
+        (cons v t)))
     (substitute (map-in-order solve (filter (lambda (v) (assv v s)) (type-variables t))) t)))

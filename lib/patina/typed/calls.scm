@@ -178,11 +178,11 @@
                       (asked all nothing #t)))
                (rounds 0))
       (let* ((new (fold read (asked procedures s #t) lambdas))
-             (more (filter (lambda (id) (not (fits? (solution (list 'var id) new)
-                                                    (solution (list 'var id) s))))
+             (more (filter (lambda (id) (not (fits? (solution-now (list 'var id) new)
+                                                    (solution-now (list 'var id) s))))
                            given))
              (larger (fold (lambda (id s)
-                             (let ((t (solution (list 'var id) new)))
+                             (let ((t (solution-now (list 'var id) new)))
                                (or (fit (general-list (widened t)) (list 'var id) s)
                                    (fit t (list 'var id) s) s)))
                            s more)))
@@ -198,10 +198,11 @@
   (if (and (tagged? p 'fn) (tagged? t 'fn) (null? (fn-vars t)))
       (make-fn '() (fn-params p) (fn-rest p) (fn-result t) (fn-test t))
       t))
+(define (solution-now t s) (or (solution t s) (wrong it-grows)))
 ;; What is wanted of an expression that makes a procedure, if the parameter is a p?  Of its own
 ;; parameters that is what has come up for them until now, and its result may be anything.
 (define (wanted-so-far p s open?)
-  (define (now t) (solution t s))
+  (define (now t) (solution-now t s))
   (cond ((and (tagged? p 'var) (open? p))
          (let ((uppers (uppers-of (second p) s)))
            (and (pair? uppers) (not (open? (car uppers))) (car uppers))))
@@ -213,8 +214,8 @@
 ;; such values, and the largest one, if it only takes them.  If it does both, as a vector does, then
 ;; it may be given other values soon.  And if nothing is known, what is wanted may say more.
 (define (best id result s)
-  (let* ((least (solution (list 'var id) s)) (signs (signs id result)) (uppers (uppers-of id s))
-         (most (fold (lambda (u t) (meet (solution u s) t)) 'any uppers)))
+  (let* ((least (solution-now (list 'var id) s)) (signs (signs id result)) (uppers (uppers-of id s))
+         (most (fold (lambda (u t) (meet (solution-now u s) t)) 'any uppers)))
     (cond ((and (none? least) (pair? uppers)) most)
           ((not (memq '- signs)) least)
           ((not (memq '+ signs)) most)

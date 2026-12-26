@@ -437,6 +437,11 @@
          "   the type of this grows and grows: give it a name with define-type, and say it with ann or a type line")
     (let ((twice (ann (lambda (f x) (f (f x))) (All (A) (-> (-> A A) A A)))))
       (twice (lambda (x) (vector x)) 1)))
+  ;; the same with vector itself, twice.  To find that out has once taken 100 seconds
+  (says ("in (both vector vector 1)"
+         "   the type of this grows and grows: give it a name with define-type, and say it with ann or a type line")
+    (let ((both (ann (lambda (f g x) (f (g x))) (All (A) (-> (-> A A) (-> A A) A A)))))
+      (both vector vector 1)))
   (says ("in (call/cc (lambda (k) (k 5)))"
          "   nobody has said what this can give, and so not what its continuation may be given: say it with (ann (call/cc ...) type)")
     (+ 1 (call/cc (lambda (k) (k 5)))))

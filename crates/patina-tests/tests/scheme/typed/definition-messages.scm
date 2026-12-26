@@ -433,6 +433,11 @@
          "   (: make-box (All (A) (-> A (Box A))))")
     (: make-box (All (A) (-> A Box)))
     (define-record-type Box (make-box it) box? (it box-it)))
+  (says ("in (: make-box (-> A (Box . A)))"
+         "   the last type has to be that of the record itself:"
+         "   (: make-box (-> A Box))")
+    (: make-box (-> A (Box . A)))
+    (define-record-type Box (make-box v) box? (v box-v)))
   (says ("in (: make-box (-> Integer (Box 5)))"
          "   the last type has to be that of the record itself:"
          "   (: make-box (-> Integer Box))")
