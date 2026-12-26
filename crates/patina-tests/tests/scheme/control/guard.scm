@@ -374,6 +374,16 @@
   (guard (exn (else 'caught))
     (+ 1 2)))
 
+;; A guard whose last clause is `else` or tests `#t` has an expansion of its
+;; own, since it never raises again (#1346).
+(test-equal "a last clause that tests #t, in each of its shapes"
+  '((#t) #t (seen x) (2 x) (#t))
+  (list (guard (e (#t => list)) (raise 'x))
+        (guard (e (#t)) (raise 'x))
+        (guard (e (#t (list 'seen e))) (raise 'x))
+        (guard (e ((string? e) 1) (#t (list 2 e))) (raise 'x))
+        (guard (e ((string? e) 1) (#t => list)) (raise 'x))))
+
 (test-equal "a guard body may begin with definitions" 15
   (guard (exn (else 'caught))
     (define x 10)

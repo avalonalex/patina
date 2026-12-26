@@ -89,12 +89,14 @@
 ;; nothing, so the depth of the stack costs it nothing, and it catches however
 ;; deep that is (#1346).
 (define-syntax %guard-caught
-  (syntax-rules (else)
+  (syntax-rules (else =>)
     ((%guard-caught guard-k condition var clause ... (else result1 result2 ...))
      (guard-k
       (lambda ()
         (let ((var condition))
           (%guard-aux #f clause ... (else result1 result2 ...))))))
+    ((%guard-caught guard-k condition var clause ... (#t => result))
+     (%guard-caught guard-k condition var clause ... (else (result #t))))
     ((%guard-caught guard-k condition var clause ... (#t result1 result2 ...))
      (%guard-caught guard-k condition var clause ... (else result1 result2 ...)))
     ((%guard-caught guard-k condition var clause ...)
