@@ -188,7 +188,21 @@
          "   5 has to be String"
          "in (+ 1 (string-append \"a\" 5))"
          "   (string-append \"a\" 5) is String and has to be Number")
-    (+ 1 (string-append "a" 5))))
+    (+ 1 (string-append "a" 5)))
+  ;; that comes with #1311
+  (says ("in (if (< n 256) n 255)"
+         "   n is Natural and has to be Byte"
+         "   I cannot see yet how large a number is: write Natural in the type line, or (trust n Byte) if you know it")
+    (ann (lambda (n) (if (< n 256) n 255)) (-> Natural Byte)))
+  (says ("in (lambda (x) x)"
+         "   x can be Integer and has to be (U Natural #f)"
+         "   I cannot see yet how large a number is: write (U Integer #f) in the type line, or (trust x (U Natural #f)) if you know it")
+    (ann (lambda (x) x) (-> (U Integer #f) (U Natural #f))))
+  ;; no test helps here
+  (says ("in (lambda (v) (vector-ref v 0))"
+         "   (vector-ref v 0) is Integer and has to be Natural"
+         "   I cannot see yet how large a number is: write Integer in the type line, or (trust (vector-ref v 0) Natural) if you know it")
+    (ann (lambda (v) (vector-ref v 0)) (-> (Vectorof Integer) Natural))))
 
 (test-group "what changes"
   (says ("in (string-length x)"

@@ -83,6 +83,13 @@
     (+ "a" 1)
     (h)))
 
+(test-group "the type that everybody tries first"
+  (says ("fact: in (fact (- n 1))"
+         "   (- n 1) is Integer and has to be Natural"
+         "   I cannot see yet how large a number is: write Integer in the type line, or (trust (- n 1) Natural) if you know it")
+    (: fact (-> Natural Natural))
+    (define (fact n) (if (= n 0) 1 (* n (fact (- n 1)))))))
+
 (test-group "nothing gets lost"
   ;; a form that makes no sense ends the look at this definition, and not at the others
   (says ("in (+ 1 'a)"

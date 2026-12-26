@@ -8,6 +8,9 @@
     (define (in-form? word) (and (pair? form) (word? (car form) word sc)))
     (cond
      ((and some-fit? (nobody-has-said e sc)))
+     ((and (memq rest '(int nat)) (fits? 'byte want))
+      (list "I cannot see yet how large a number is: write" (code (show t)) "in the type line, or"
+            (code (list 'trust e (show want))) "if you know it"))
      ((and (eq? t 'any) (pair? e) (says-any? (car e) sc))
       => (lambda (maker)
            (list "the type line of" (code maker)

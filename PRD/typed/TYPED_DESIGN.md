@@ -4378,6 +4378,7 @@ has neither yet. There, say what you know with `(trust e type)`.
 | it says | it means | what helps |
 |---|---|---|
 | `x can be String and has to be Number` | one of the values that can come does not fit | test it before, or correct the type |
+| `(- n 1) is Integer and has to be Natural`, and `I cannot see yet how large a number is` | the checker in Patina does not understand yet what `(= n 0)` or `(<= 0 x)` say about a number. The prototype does | `Integer` in the type line. Or `(trust (- n 1) Natural)`, if it is true |
 | `this can say no, and I cannot see that ...` | the type line of a test promises more than the test does | correct it. With `/ Nothing` at its end, a no means nothing |
 | `it can be that no clause applies`, or `no clause may apply, and the value has to be Integer` | a `cond` without `else`, and a case that no clause takes. The line below it says which | a clause for this case. An `else` only if all the others are treated alike |
 | `what comes after this is never reached` | the expression before it never returns | take the rest away |
