@@ -833,6 +833,35 @@ mod tests {
         assert_eq!(stops_at(), 32 * MIB);
     }
 
+    /// One that goes on to hold more outside than that room is stopped by the
+    /// collection that finds it so, though it takes no block: in a process of
+    /// its own, this test's again.
+    #[test]
+    fn a_heap_charged_past_its_limit_again_and_again_stops() {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "PATINA_TEST_CHARGED_AGAIN";
+        if std::env::var_os(CHILD).is_some() {
+            let (shared, gc) = limited(32, GcMode::On);
+            let external = shared.borrow().external_bytes_handle();
+            for _ in 0..3 {
+                external.charge(40 * MIB);
+                collect(&shared, &gc);
+                eprintln!("told");
+            }
+            return;
+        }
+        let name = "heap::limit::tests::a_heap_charged_past_its_limit_again_and_again_stops";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.matches("told").count(), 1, "{stderr}");
+        assert!(stderr.contains("the heap is full: it needs 83"), "{stderr}");
+    }
+
     /// What is held outside the heap can bring the two to the limit while
     /// the heap keeps blocks that a collection emptied: the collection it
     /// posts gives them back, though what brought it was dead by then. A

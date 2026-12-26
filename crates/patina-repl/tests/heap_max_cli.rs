@@ -404,8 +404,8 @@ fn a_program_that_catches_on_and_on_is_raised_a_few_conditions() {
     let program = "(define kept '())
 (define (grow) (set! kept (cons 1 kept)) (grow))
 (let again () (guard (e (#t (display \".\"))) (grow)) (again))";
-    // Most of what this one keeps is outside the heap, whose blocks have
-    // room for the rest: no refill finds it past the limit.
+    // Most of what this one keeps is outside the heap, and takes it past its
+    // limit with no block taken.
     let outside = "(define kept '())
 (define text (make-string 10000 #\\a))
 (define (grow) (set! kept (cons (open-input-string text) kept)) (grow))
