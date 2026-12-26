@@ -55,6 +55,21 @@ From the root of the repository:
 cargo build --release
 ```
 
+The checker that is in Patina already needs no more than this. Start `target/release/patina`, and type:
+
+```scheme
+(import (patina typed check))
+(check-forms '((string-append "a" (string-length "b"))))
+```
+```text
+in (string-append "a" (string-length "b"))
+   (string-length "b") is Natural and has to be String
+#f
+```
+
+It gives `#t` or `#f`, and says what is wrong. But it knows expressions only: no definitions, no type lines. So nearly
+all that is shown here is for the prototype, which is started in another way:
+
 ```bash
 cd PRD/study/typed && ../../../target/release/patina -I lib
 ```
@@ -628,7 +643,7 @@ A type line is a statement about *needs*: this procedure needs a string there. A
 string. Checking a program means going through it with a list of facts and settling each need from it.
 
 The small checker of chapter 3 learned from a test only if it was exactly `(string? x)`. The real one finds out what
-*any* expression tells. For each expression it computes not one thing but these:
+*any* expression tells. For each expression it computes not one thing but five:
 
 | | for `(string? x)` | for `x` | for `(car p)` |
 |---|---|---|---|
@@ -636,11 +651,16 @@ The small checker of chapter 3 learned from a test only if it was exactly `(stri
 | the facts if the value counts as true | `x` is a `String` | `x` is not `#f` | the car of `p` is not `#f` |
 | the facts if it is `#f` | `x` is not a `String` | `x` is `#f` | the car of `p` is `#f` |
 | a name for the value | none | `x` | `(car p)` |
+| what is so as soon as there is a value | nothing new | nothing new | nothing new |
+
+The last one looks useless in these three. But `(assert (pair? l))` has a value only if `l` is a pair. So whatever comes
+after it in the program can rely on that.
 
 And here is the rule for everything that decides: `if`, `cond`, `and`, `or`, `when`, `case`. The two sides are looked
 at one after the other, the first with the facts of a yes and the second with those of a no. (In this excerpt `sc` has
 all that is known, and `then` and `else` are procedures that check the two sides when they are given such a list.
-`never` is the type of what does not return.)
+`learn` adds the last of the five to it, and is another one than in chapter 3. `never` is what comes out of an
+expression that does not return.)
 
 ```scheme lib/patina/typed/forms.scm
 (define (branch test then else sc)
@@ -1463,7 +1483,7 @@ And if it has got a name? This is how vectors are used most often:
 ```
 
 When `v` is made it holds only `#f`, and later a string is put into it. The checker takes it for a vector of booleans,
-goes on, and meets the `vector-set!`. Then it takes back what it thought, makes `v` a vector for booleans and strings,
+goes on, and meets the `vector-set!`. Then it takes back what it thought, makes `v` a vector that holds strings too,
 and looks at everything again from the `let` on. At the end it sees that the result has to be a vector of
 `(U String #f)`, and makes it one. It can do so because everybody who knows this vector stands in the text. Where that
 is no longer so, it asks for a word from you:
@@ -4294,11 +4314,14 @@ none.
 
 ### If it complains
 
-One mistake should give one complaint. If there are several about the same line, begin with the first one. Each has
-the expression, then what is wrong with it, and sometimes a hint. These are the most frequent ones.
-(`tests/messages.scm` and `tests/again.scm` have a small program for every one. Those of the checker that is in Patina
-already are in [`check-messages.scm`](../../crates/patina-tests/tests/scheme/typed/check-messages.scm). Its words are
-almost the same.)
+One mistake should give one complaint. Now and then there are two, so begin with the first one. Each has the expression,
+then what is wrong with it, and sometimes a hint. These are the most frequent ones. (`tests/messages.scm` and
+`tests/again.scm` have a small program for every one.)
+
+The checker that is in Patina already says nearly the same, in words that are a little different here and there.
+[`check-messages.scm`](../../crates/patina-tests/tests/scheme/typed/check-messages.scm) has them all. It has no
+`define-type`, `use` and `believe` yet. Where the tables advise one of these, write the whole type, or say what you know
+with `(trust e type)`.
 
 **About values:**
 
@@ -4306,10 +4329,19 @@ almost the same.)
 |---|---|---|
 | `x can be String and has to be Number` | one of the values that can come does not fit | test it before, or correct the type |
 | `I cannot see that (< i (vector-length v))` | a condition that is needed does not follow from what is known. Below it stands a case that would be a counterexample, as far as the checker knows. Or `I do see that ...`: then it found no such case, and says what it knows about the same things | is the case possible? Then there is a mistake. If not: a test, a condition in the type line, `assert`, or a lemma |
-| `this can say no, and I cannot see that then (not (string? x))` | the type line of a test promises more than the test does | correct it. With `/ Nothing` at its end, a no means nothing |
+| `this can say no, and I cannot see that ...` | the type line of a test promises more than the test does | correct it. With `/ Nothing` at its end, a no means nothing |
 | `no clause may apply, and the value has to be Integer`, or `it can be that no clause applies` | a `cond` without `else`, and a case that no clause takes. The line below it says which | a clause for this case. An `else` only if all the others are treated alike |
 | `nothing fits its type line, so nobody could ever call this` | the conditions in the line exclude each other | correct the line |
 | `what comes after this is never reached` | the expression before it never returns | take the rest away |
+
+**About calls:**
+
+| it says | it means | what helps |
+|---|---|---|
+| `this takes 1 argument and gets 2` | the number is wrong. With `by its type` before it: the procedure could take two, and its type line does not say so | correct the call, or the type line |
+| `what is called here is Any and nobody knows what it takes` | it may be no procedure. And if it is one, nobody has said what one may give it | say it where it comes from: `(-> Integer Integer)` in the place of `Any` or `Procedure` |
+| `car is (All (A B) (-> (Pairof A B) A)) and has to be (-> Integer B)` | a procedure is given to somebody who will call it with something that it does not take. A letter such as `A` stands for a type that is chosen at each call ([chapter 6](#6-for-every-a)) | is it the right procedure? Is what it will be called with right, for example the list in a `map`? |
+| `no value fits here` | the checker had to find out what an `A` stands for, from a procedure of which nobody has said what it takes. And it found nothing that fits | say it: `(ann (lambda (n) ...) (-> Integer Integer))` |
 
 **About things that change:**
 
@@ -4387,20 +4419,21 @@ types together and in none of them alone, they get further than the prototype. (
 in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
 they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 1,150 more. It looks at expressions, and at each for itself: definitions, records, loops, macros
+The checker has about 1,220 more. It looks at expressions, and at each for itself: definitions, records, loops, macros
 and sizes come later. In this order its files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `complain.scm` | 52 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 112 | what is known at a place, and what a new fact adds to it | 4 |
-| `look.scm` | 137 | an expression, and what comes out of it | 3 |
-| `forms.scm` | 215 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 79 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
-| `lambdas.scm` | 69 | procedures, held against their type lines | 5 |
+| `complain.scm` | 51 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `facts.scm` | 106 | what is known at a place, and what a new fact adds to it | 4 |
+| `look.scm` | 127 | an expression, and what comes out of it | 3 |
+| `hints.scm` | 68 | what helps, for a complaint that does not say it itself | 19 |
+| `forms.scm` | 230 | `if`, `cond`, `let` and the other forms | 4 |
+| `rules.scm` | 80 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
+| `lambdas.scm` | 71 | procedures, held against their type lines | 5 |
 | `calls.scm` | 183 | calls, and what `A` is at each of them | 5, 6 |
-| `cells.scm` | 110 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `shapes.scm`, `table.scm`, `front.scm` | 195 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `cells.scm` | 109 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `shapes.scm`, `table.scm`, `front.scm` | 196 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 
 ### What happens to a program
 
@@ -4443,7 +4476,7 @@ end. If that is accepted too, then the checker believes that the end is never re
 What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
 others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Five
-are about the checker, with some seven hundred small programs: `good`, `bad`, `strict` and `refused` ones, and what it
+are about the checker, with some eight hundred small programs: `good`, `bad`, `strict` and `refused` ones, and what it
 says about them. And one is the checker of [chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
@@ -4535,8 +4568,10 @@ everything that could go on for ever:
 | the same question, with other numbers each time | 3 | that the one has to be the other |
 | files that include one another | 40 | `these files include each other` |
 
-(The checker that is in Patina already has fewer of them, since it looks at expressions only: 100,000 steps for one
-expression, 20 rounds for a variable that is assigned, 1,000 parts for its type, and 5,000 for that of any other value.)
+(The checker that is in Patina already looks at expressions only, so it has other ones: 100,000 steps for one expression.
+20 rounds for a variable that is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000 parts
+for the type of a variable that is assigned, and 5,000 for that of any other value. And if a test with very many parts
+says more than 300 small things, they are forgotten.)
 
 If one of these is reached, the program is refused, never accepted. In a few other places the checker does not stop,
 but knows less from there on. If a written list has more than 30 elements, it knows one type for all of them, and how
