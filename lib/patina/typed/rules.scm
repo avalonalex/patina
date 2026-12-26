@@ -30,9 +30,7 @@
                    "make a new list, or use a vector or a record")))))
 
 ;;; What tests say.
-(define (answer then else)              ; the result of a test
-  (make-result (cond ((equal? else no) 'true) ((equal? then no) 'false) (else '(or true false)))
-               then else yes #f))
+(define (answer then else) (make-result '(or true false) then else yes #f))
 (define not-rule
   (rule 1 1 (lambda (es rs sc) (answer (result-else (car rs)) (result-then (car rs))))))
 (define assert-rule (rule 1 1 (lambda (es rs sc) (also (result-then (car rs)) (value 'void)))))

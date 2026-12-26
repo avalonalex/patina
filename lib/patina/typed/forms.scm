@@ -49,10 +49,10 @@
                  (branch r (lambda (sc) (send (when-true r sc) (car c) c sc want)) more sc)))
               (else (branch (test (car c) sc) (lambda (sc) (sequence (cdr c) sc want)) more sc))))))
 (define (last-clause! cs)
-  (if (or (pair? (cdr cs)) (null? (cdar cs)) (not (list? (car cs))))
+  (if (or (pair? (cdr cs)) (null? (cdar cs)))
       (wrong "else needs something to do, and it comes last")))
 (define (send r e c sc want)            ; c: (... => procedure), which gets the value r of e
-  (if (not (and (list? c) (= 3 (length c)))) (wrong "after => comes one procedure"))
+  (if (not (= 3 (length c))) (wrong "after => comes one procedure"))
   (apply-to (look (third c) sc (make-fn '() (list (result-type r)) #f (or want 'any) #f))
             (list (make-argument e sc r)) sc want))
 (define (left-over tests sc want)       ; no clause applies, and then the value can be anything

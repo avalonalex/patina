@@ -81,10 +81,10 @@
       ((word) (wrong (list (code x) "is a word of the language, and not a value")))
       ((type) (wrong (list (code x) "is a type, and not a value")))
       (else (wrong (list "I know no type for" (code x)))))))
-(define (word? x word sc) (and (eq? x word) (eq? 'word (car (or (lookup x sc) '(#f))))))
+(define (word? x word sc) (and (eq? x word) (eq? 'word (car (lookup x sc)))))
 (define (type-names sc)                 ; for `parse`; a variable can hide a type
   (let next ((names (scope-names sc)) (seen '()) (out '()))
-    (if (null? names) (reverse out)
+    (if (null? names) out
         (let* ((b (car names)) (type? (and (not (memq (car b) seen)) (eq? 'type (second b)))))
           (next (cdr names) (cons (car b) seen)
                 (if type? (cons (cons (car b) (cddr b)) out) out))))))
@@ -117,7 +117,7 @@
 ;;; The value of e does not have to be in want.  After the complaint we go on as if it was.  shown
 ;;; is want too, but with the names of the type variables that are not known.
 (define (mismatch e r sc want shown)
-  (let* ((sc (learn r sc)) (o (result-object r)) (t (if o (type-of o sc) (result-type r)))
+  (let* ((sc (learn r sc)) (o (result-object r)) (t (type-now r sc))
          (rest (unfit t want)) (fact (list 'is o want)))
     (make-again e r sc want)            ; if it can be made for this, the look ends here
     (complain
@@ -152,6 +152,5 @@
            '("two types have this name: there are two definitions, or one that means another type"
              "at each call"))
           (else #f))))
-(define (standard? x name sc)
-  (and (eq? x name) (eq? 'standard (car (or (lookup x sc) '(#f))))))
+(define (standard? x name sc) (and (eq? x name) (eq? 'standard (car (lookup x sc)))))
 (define (last l) (if (null? (cdr l)) (car l) (last (cdr l))))

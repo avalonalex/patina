@@ -56,7 +56,10 @@
   (says ("in (case x ((a) 1) ((b) 2))"
          "   it can be that no clause applies, and the value has to be Integer"
          "   then x is 'c")
-    (ann (lambda (x) (case x ((a) 1) ((b) 2))) (-> (U 'a 'b 'c) Integer))))
+    (ann (lambda (x) (case x ((a) 1) ((b) 2))) (-> (U 'a 'b 'c) Integer)))
+  (says ("in (cond ((eq? x 5) 1))"      ; x is assigned, and there is nothing to say about it
+         "   it can be that no clause applies, and the value has to be Integer")
+    (let ((x 1)) (set! x 2) (ann (cond ((eq? x 5) 1)) Integer))))
 
 (test-group "several complaints about one program"
   (says ("in (+ x 1)"
@@ -69,6 +72,23 @@
          "in (+ 1 \"a\" \"b\")"
          "   \"b\" has to be Number")
     (+ 1 "a" "b"))
+  ;; the same mistake in two places
+  (says ("in (+ 1 \"a\")"
+         "   \"a\" has to be Number"
+         "in (+ 1 \"a\")"
+         "   \"a\" has to be Number")
+    (begin (+ 1 "a") (+ 1 "a")))
+  ;; and here it is one place, although it is read for each of the two types
+  (says ("in (string-length x)"
+         "   x is Integer and has to be String")
+    (ann (case-lambda ((x . l) (string-length x)))
+         (case-> (-> Integer Integer) (-> Integer Integer Integer))))
+  ;; after a complaint about x the look goes on as if x was right
+  (says ("in (string-length x)"
+         "   x is Any and has to be String"
+         "in (car x)"
+         "   x is String and has to be (Pairof Any Any)")
+    (ann (lambda (x) (string-length x) (string-append x "!") (car x)) (-> Any Any)))
   ;; what nobody knows after a complaint can be anything, and the look goes on
   (says ("in (list-ref 5 0)"
          "   5 has to be (Listof A)"
@@ -104,6 +124,19 @@
          "   if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
     (let ((v (ann (vector 1 2) (Vectorof Integer))))
       (vector-set! v 0 "one")))
+  ;; no such advice where it would not help
+  (says ("in (string-length x)"
+         "   x is Natural and has to be String")
+    (let ((x 1)) (set! x 2) (string-length x)))
+  (says ("in (string-length (vector-ref v 0))"
+         "   (vector-ref v 0) is Integer and has to be String")
+    (ann (lambda (v) (string-length (vector-ref v 0))) (-> (Vectorof Integer) Integer)))
+  (says ("in (vector-set! v \"0\" 1)"
+         "   \"0\" has to be Integer")
+    (let ((v (ann (vector 1 2) (Vectorof Integer)))) (vector-set! v "0" 1)))
+  (says ("in (lambda (n) (display n))"
+         "   (display n) is Void and has to be Integer")
+    (ann (lambda (n) (display n)) (-> Integer Integer)))
   (says ("in (spoil! v)"
          "   v is (Vectorof Integer) and has to be (Vectorof (U Integer String))")
     (let ((spoil! (ann (lambda (v) (vector-set! v 0 "s")) (-> (Vectorof (U Integer String)) Void)))
@@ -112,6 +145,9 @@
   (says ("in (set-car! l 5)"
          "   here a pair never changes, because what a test said about it must stay true: make a new list, or use a vector or a record")
     (let ((l (list 1 2))) (set-car! l 5)))
+  (says ("in (set! x (floor/ 7 2))"
+         "   (floor/ 7 2) is (Values Integer Integer) and has to be one value")
+    (let ((x 1)) (set! x (floor/ 7 2)) x))
   (says ("in (set! x (list x))"
          "   the type of this grows and grows: give it a name with define-type, and say it with ann")
     (let ((x 1)) (set! x (list x)) x))
@@ -151,6 +187,9 @@
   (says ("in (let-values (((a b) (values 1 2 3))) a)"
          "   the number of values of (values 1 2 3) is not right here")
     (let-values (((a b) (values 1 2 3))) a))
+  (says ("in (let-values (((a b c) (values 1 2))) a)"
+         "   the number of values of (values 1 2) is not right here")
+    (let-values (((a b c) (values 1 2))) a))
   (says ("in (let-values (((a b) (if x (values 1 2) 3))) a)"
          "   (if x (values 1 2) 3) does not always give the same number of values")
     (ann (lambda (x) (let-values (((a b) (if x (values 1 2) 3))) a)) (-> Any Any))))
@@ -230,6 +269,13 @@
          "   this form is not written as it has to be.  It looks like this:"
          "     (let ((name _) ...) _ _ ...) or (let name ((name _) ...) _ _ ...)")
     (let ((x)) x))
+  (says ("in (lambda (x . 5) x)"
+         "   this form is not written as it has to be.  It looks like this:"
+         "     (lambda formals _ _ ...)")
+    (lambda (x . 5) x))
+  (says ("in (cond (else))"
+         "   else needs something to do, and it comes last")
+    (cond (else)))
   (says ("in (cond (else 1) (#t 2))"
          "   else needs something to do, and it comes last")
     (cond (else 1) (#t 2)))
@@ -268,7 +314,9 @@
     (ann 5 (Listof)))
   (says ("in (ann 5 (-> . Integer))"
          "   a type is a list, and this ends with a dot and something else: (-> . Integer)")
-    (ann 5 (-> . Integer))))
+    (ann 5 (-> . Integer)))
+  (test-equal "the program is no list" '("in 5" "   I want a list of expressions")
+    (lines (output-of (lambda () (check-forms 5))))))
 
 (test-group "what has to wait"
   (says ("in (let loop ((i 0)) (loop i))"

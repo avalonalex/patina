@@ -642,10 +642,10 @@ at one after the other, the first with the facts of a yes and the second with th
 all that is known, and `then` and `else` are procedures that check the two sides when they are given such a list.
 `never` is the type of what does not return.)
 
-```scheme forms.scm
+```scheme lib/patina/typed/forms.scm
 (define (branch test then else sc)
-  (let* ((sc (learn test sc)) (yes-scope (assume-if-possible (result-then test) sc))
-         (no-scope (assume-if-possible (result-else test) sc))
+  (let* ((sc (learn test sc)) (yes-scope (assume (result-then test) sc))
+         (no-scope (assume (result-else test) sc))
          (a (if yes-scope (then yes-scope) never)) (b (if no-scope (else no-scope) never)))
 ```
 
@@ -974,15 +974,17 @@ will never come. That does no harm. And both give integers, where any real numbe
 | `(-> Real (U Real #f))` | not good enough: it promises less |
 
 So when we ask whether one procedure type is inside another, the results are compared as usual, and the arguments *the
-other way round*. In the checker `a` is what is offered and `b` what is wanted. Here it compares one argument, `ta` of
-`a` with `tb` of `b`, and the question is whether `tb` is inside `ta`:
+other way round*. In the checker `as` are the arguments that the offered procedure takes, and `bs` are those that it
+will be given. They are compared one by one, and the question is whether the one of `bs` is inside the one of `as`:
 
-```scheme PRD/study/typed/lib/patina/typed/inside.scm
-;;; Procedures.  What b's callers give must be good enough for a, and what a gives must be good
-;;; enough for them: so the parameters are compared the other way round.
-...
-                   (let ((s (sub (substitute nb (second tb)) (substitute na (second ta)) sc s x)))
+```scheme lib/patina/typed/inside.scm
+(define (sub-of-parameters as bs rest-a rest-b s)
+  (cond ((and (pair? as) (pair? bs))
+         (sub-of-parameters (cdr as) (cdr bs) rest-a rest-b (sub (car bs) (car as) s)))
 ```
+
+(`sub` asks this, `s` is what is known about type variables, and `rest-a` and `rest-b` are for procedures that take any
+number of arguments.)
 
 Textbooks say that procedure types are *contravariant* in their arguments. Many find this rule hard to believe, and
 not every language keeps it. TypeScript [compares the parameters of methods in both
@@ -2114,7 +2116,7 @@ would make the checker accept what is wrong.
 So it is not believed. When `solve` says "impossible", it has to say why: which lines are to be added, and how often.
 This is a list, and anybody can follow it with a few additions. The library does so each time:
 
-```scheme facts.scm
+```scheme PRD/study/typed/lib/patina/typed/facts.scm
         (let ((answer (solve sums)))
           (if (and (eq? (car answer) 'no) (not (absurd? (conclusion (cdr answer) sums))))
               (error "the arithmetic gave a wrong proof" answer))

@@ -38,7 +38,6 @@
 (define (types-of o sc)
   (cond ((tagged? o 'car 'cdr)
          (map (lambda (t) (part-type (car o) t)) (types-of (second o) sc)))
-        ((tagged? o 'values) (list (cons 'many (map (lambda (o) (type-of o sc)) (cdr o)))))
         ((assv o (scope-types sc)) => cdr)
         (else '(any))))
 (define (type-of o sc) (car (types-of o sc)))

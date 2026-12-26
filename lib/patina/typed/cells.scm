@@ -47,11 +47,9 @@
     (let* ((r (one-value-of (third e) (look (third e) sc #f))) (sc (learn r sc)))
       (if (not (good? r (variable-holds v) sc))
           (begin
-            (set-variable-holds! v (grown v (variable-holds v)
-                                     (if (result-object r) (type-of (result-object r) sc)
-                                         (result-type r))))
+            (set-variable-holds! v (grown v (variable-holds v) (type-now r sc)))
             (once-more v)))
-      (also (result-after r) (if (never? r) never (value 'void))))))
+      (also (result-after r) (value 'void)))))
 
 ;;; A type for what v holds: for all that is in old, and in t.  That this is a 0 says nothing, as it
 ;;; will be another number soon.  And of what v holds from one call to the next, nobody may say that
