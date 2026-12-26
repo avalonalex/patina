@@ -327,9 +327,10 @@ impl Trace for RunningCode {
 }
 
 /// The dispatch loop's cache of the code it runs (#942): the descriptor,
-/// which [`RunningCode`] roots, its body and its constants' buffer, both
-/// outside the blocks, and their number; and its unit's link table,
-/// which the descriptor holds by `Rc` and the body does not (#946). The
+/// which [`RunningCode`] roots, its body, which is outside the blocks, its
+/// constants, the descriptor's own words in the non-moving space (or outside
+/// the blocks, of one too large for it), and their number; and its unit's
+/// link table, which the descriptor holds by `Rc` and the body does not (#946). The
 /// loop compares the descriptor with the top frame's code word before each
 /// instruction and refreshes the cache where they differ
 /// ([`ExecutionState::refresh_code`]), and each instruction reads it by

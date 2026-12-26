@@ -137,8 +137,8 @@ outstanding borrow, since a collection takes the heap whole and panics on one.
 
 `TaggedValue` (`crates/patina-core/src/tagged_value.rs`) is a 64-bit word:
 a tag in its low bits (the table below) and a payload over it. An immediate
-is its own value, a flonum among them since 5f (#1058), and a heap reference
-is the address of its object. In a check build (debug, or release with
+is its own value, as is a flonum of most magnitudes since 5f (#1058; §3.0
+says which have a box), and a heap reference is the address of its object. In a check build (debug, or release with
 `patina-core`'s `gc-check` feature; #621) bits 48–63 of a reference also
 carry the generation of the object's granule. Every copy of a value carries
 the same stamp, so `eq?` and the other raw-bit consumers see one key per

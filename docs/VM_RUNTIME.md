@@ -628,7 +628,7 @@ row.
 struct CurCode {
     desc:   TaggedValue,          // the running descriptor, which `running` roots
     body:   *const CodeBody,      // its body, in the heap's code store
-    consts: *const TaggedValue,   // its constants, the descriptor's own buffer
+    consts: *const TaggedValue,   // its constants, the descriptor's own words
     nconst: u32,
     links:  *const LinkTable,     // its unit's link table (#946)
 }
@@ -643,8 +643,11 @@ fn dispatch_one_instruction(
 Returns `Ok(Some(val))` to exit the loop, `Ok(None)` to continue.
 
 `cur_code` is the loop's cache of the top frame's code (#942): its
-descriptor, its body, its constants' buffer and its link table, all outside
-the blocks. Three rules for this path come from 4e.2's spike (`PRD/GC_PRD.md`
+descriptor, its body, its constants and its link table. The body and the
+table are outside the blocks. The constants are the descriptor's own words,
+in the non-moving space, or, of a descriptor too large for that, outside the
+blocks too; either way they stay where they are while the descriptor lives.
+Three rules for this path come from 4e.2's spike (`PRD/GC_PRD.md`
 §9.7):
 
 - **The cache is read by reference.** Each instruction's function takes
@@ -666,8 +669,9 @@ The refresh reads the descriptor unchecked, and the cache's pointers are
 read without a heap borrow: each such read keeps a `debug_assert` and a
 `SAFETY` comment naming its invariant (the top frame's word is a live
 descriptor whose unit the frame keeps in use). `LoadConst` and
-`MakeClosure` read the cached buffer, bounds-checked against the cached
-length, never through a pointer into the blocks (decision D3 on #782).
+`MakeClosure` read the cached constants, bounds-checked against the cached
+length. (Decision D3 on #782 had them outside the heap; since 5c.3 what makes
+the pointer safe is that a descriptor never moves.)
 
 The prologue reads `pc` (folding in its advance) and the top frame's
 `base`, fields of the register stack (§2.1), with no frame to find; until
