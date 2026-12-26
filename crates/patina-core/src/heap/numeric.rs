@@ -430,6 +430,45 @@ impl Heap {
         self.alloc_real(result)
     }
 
+    // The operations on two flonums, and `None` for any other operands: the
+    // general operations below answer by them, and so does the VM's dispatch
+    // loop, with no call (5f.2, #1058). So the two answer alike.
+
+    /// `a + b` of two flonums.
+    #[inline]
+    pub fn flonum_add(&self, a: TaggedValue, b: TaggedValue) -> Option<TaggedValue> {
+        let (x, y) = self.two_flonums(a, b)?;
+        Some(self.alloc_flonum_result(x, y, x + y))
+    }
+
+    /// `a - b` of two flonums.
+    #[inline]
+    pub fn flonum_sub(&self, a: TaggedValue, b: TaggedValue) -> Option<TaggedValue> {
+        let (x, y) = self.two_flonums(a, b)?;
+        Some(self.alloc_flonum_result(x, y, x - y))
+    }
+
+    /// `a * b` of two flonums.
+    #[inline]
+    pub fn flonum_mul(&self, a: TaggedValue, b: TaggedValue) -> Option<TaggedValue> {
+        let (x, y) = self.two_flonums(a, b)?;
+        Some(self.alloc_flonum_result(x, y, x * y))
+    }
+
+    /// Whether `a < b`, of two flonums; no for a NaN.
+    #[inline]
+    pub fn flonum_lt(&self, a: TaggedValue, b: TaggedValue) -> Option<bool> {
+        let (x, y) = self.two_flonums(a, b)?;
+        Some(x < y)
+    }
+
+    /// Whether `a = b`, of two flonums; no for a NaN.
+    #[inline]
+    pub fn flonum_eq(&self, a: TaggedValue, b: TaggedValue) -> Option<bool> {
+        let (x, y) = self.two_flonums(a, b)?;
+        Some(x == y)
+    }
+
     // =========================================================================
     // Data Extraction Helpers
     // =========================================================================
@@ -533,8 +572,8 @@ impl Heap {
             return Ok(a.as_fixnum_unchecked() == b.as_fixnum_unchecked());
         }
 
-        if let Some((x, y)) = self.two_flonums(a, b) {
-            return Ok(x == y);
+        if let Some(equal) = self.flonum_eq(a, b) {
+            return Ok(equal);
         }
 
         // NaN is never equal to anything
@@ -707,8 +746,8 @@ impl Heap {
             return Ok(self.alloc_bigint(big));
         }
 
-        if let Some((x, y)) = self.two_flonums(a, b) {
-            return Ok(self.alloc_flonum_result(x, y, x + y));
+        if let Some(real) = self.flonum_add(a, b) {
+            return Ok(real);
         }
         if let Some(integer) = self.integer_sum(a, b, false) {
             return Ok(integer);
@@ -802,8 +841,8 @@ impl Heap {
             return Ok(self.alloc_bigint(big));
         }
 
-        if let Some((x, y)) = self.two_flonums(a, b) {
-            return Ok(self.alloc_flonum_result(x, y, x - y));
+        if let Some(real) = self.flonum_sub(a, b) {
+            return Ok(real);
         }
         if let Some(integer) = self.integer_sum(a, b, true) {
             return Ok(integer);
@@ -907,8 +946,8 @@ impl Heap {
             return Ok(self.alloc_bigint(big));
         }
 
-        if let Some((x, y)) = self.two_flonums(a, b) {
-            return Ok(self.alloc_flonum_result(x, y, x * y));
+        if let Some(real) = self.flonum_mul(a, b) {
+            return Ok(real);
         }
         if let Some(integer) = self.integer_product_by_a_limb(a, b) {
             return Ok(integer);
