@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25, repository `main` at `5c51ed36` |
-| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). [T0](#t0) is in `lib/`: [`(patina typed types)`](../lib/patina/typed/types.sld). For the others there is a design, and a prototype that runs. Next comes decision [D3](#d3), and then [T1](#t1) |
+| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). [T0](#t0) is in `lib/`: [`(patina typed types)`](../lib/patina/typed/types.sld). [T1](#t1) is being built. For the others there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -29,7 +29,7 @@ design.
 | Does it work? | Yes. The prototype runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) after five type lines, names for four types and one `assert`, and of ten mistakes put into that program it finds nine. Code from four existing libraries is accepted as it is: the inner procedures of a heap sort and of an insertion sort, a list library, a vector editor and a bit vector, 300 lines with 29 type lines in files beside them. In other libraries that Patina ships it found five mistakes that no test had noticed: three in SRFI 128 ([#1290](https://github.com/avalonalex/patina/issues/1290)), one behind SRFI 146 ([#1291](https://github.com/avalonalex/patina/issues/1291)) and one in SRFI 101, which does no harm on Patina. On seven harder pieces of code it refused between 4 and 38 percent of the definitions. Most of these are right, and to find out why they were refused was most of the work | chapters 17, 19, 20, [README](study/typed/README.md#on-code-that-exists) |
 | What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](typed/TYPED_DESIGN.md#c-what-is-left-out) |
 | What does it cost? | Nothing once the program runs. But a program with `(typed ...)` in it is checked at each start: 0.4 seconds to load the checker, and one to four seconds for 120 to 170 lines of code, on the virtual machine. The tree-walker takes about ten times as long. The kernel of `(patina proof)`, 850 lines, takes half a minute. If the file checker looks at a program instead, the program itself pays nothing. And there are 6,750 lines of Scheme that somebody has to look after. That was the first decision | chapter 21, [D0](#d0) |
-| What is there to decide? | Decided are how much of it is built, which programs get types, where the library lives, and how one writes a type. Open are how far the types go, what happens in doubt, and what is promised at the border with other code | [§3](#decisions) |
+| What is there to decide? | Decided are how much of it is built, which programs get types, what happens in doubt, where the library lives, and how one writes a type. Open are how far the types go, and what is promised at the border with other code | [§3](#decisions) |
 
 ## 2. Goals and limits
 
@@ -80,15 +80,15 @@ Only what is hard to change later. Everything else is decided in [chapter
 18](typed/TYPED_DESIGN.md#18-decisions-and-their-reasons), with reasons, and may be changed by whoever builds a stage.
 To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
-On 2026-12-25 the owner decided [D0](#d0), [D1](#d1), [D5](#d5) and [D6](#d6), each as it was recommended. That is all
-that [T0](#t0) needs. [D3](#d3) is next, before [T1](#t1).
+On 2026-12-25 the owner decided [D0](#d0), [D1](#d1), [D3](#d3), [D5](#d5) and [D6](#d6), each as it was recommended.
+That is all that the stages up to [T5](#t5) need. [D2](#d2) is next, and belongs to the look back after T5.
 
 | # | Question | Recommended or decided | Needed by |
 |---|---|---|---|
 | [D0](#d0) | How much of it? | Decided: all stages, one at a time, and a look back after [T5](#t5) | [T0](#t0) |
 | [D1](#d1) | Which programs get types? | Decided: Scheme programs as they are | [T0](#t0) |
 | [D2](#d2) | How far do the types go? | Conditions about values, with lemmas for the rest | [T6](#t6) |
-| [D3](#d3) | What happens in doubt? | The program is refused, and one writes a test | [T1](#t1) |
+| [D3](#d3) | What happens in doubt? | Decided: the program is refused, and one writes a test | [T1](#t1) |
 | [D4](#d4) | What is promised where other code begins? | Nothing, except where one asks for a guard | [T7](#t7) |
 | [D5](#d5) | Where does it live, and under what name? | Decided: `(patina typed)`, bundled, marked as an experiment | [T0](#t0) |
 | [D6](#d6) | How does one write a type? | Decided: as a set with a name, and conditions as Scheme tests | [T0](#t0) |
@@ -188,7 +188,7 @@ be right all the same.
   fails. *For:* nearly no right program is refused. *Against:* nothing is promised for a program that runs, unless one
   reads the report, and then it is (b).
 
-**Recommended: (a).** To see what a refused program does, one imports `(patina typed notation)` in place of
+**Decided 2026-12-25: (a).** To see what a refused program does, one imports `(patina typed notation)` in place of
 `(patina typed)`: the same words, and no checker. For single places (c) can come later, where one asks for it: that is
 [C1](#c1).
 

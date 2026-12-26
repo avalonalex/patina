@@ -86,6 +86,7 @@
     ((any) everything)
     (else #f)))
 (define (members t) (let ((ts (opened t))) (if ts (append-map members ts) (list t))))
+(define (kinds-in t) (question (lambda () (members t))))        ; for who is not in a question
 (define (changed f t)
   (let* ((ts (opened t)) (new (and ts (map-in-order (lambda (t) (changed f t)) ts))))
     (define (stays? new t) (or (none? new) (equal? new t)))

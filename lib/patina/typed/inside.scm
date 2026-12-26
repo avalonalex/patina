@@ -16,14 +16,18 @@
 ;; does not count for it.  If somebody stops the program in the middle of a question, the next one
 ;; must begin from nothing all the same: that is what `dynamic-wind` is for.
 (define (question ask)
-  (let ((outer asked) (first? (not steps))
-        (number counter) (names spellings))     ; the variables that it makes end with it
+  (let ((number counter) (names spellings) (first? (not steps)))
+    (dynamic-wind
+     (lambda () #f)
+     (lambda () (question-that-keeps ask))
+     (lambda ()                         ; the variables that it makes end with it
+       (if first? (begin (set! counter number) (set! spellings names)))))))
+(define (question-that-keeps ask)       ; if the answer can mention variables that it makes
+  (let ((outer asked) (first? (not steps)))
     (dynamic-wind
      (lambda () (set! asked '()) (if first? (begin (set! steps 0) (set! refused '()))))
      ask
-     (lambda ()
-       (set! asked outer)
-       (if first? (begin (set! steps #f) (set! counter number) (set! spellings names)))))))
+     (lambda () (set! asked outer) (if first? (set! steps #f))))))
 
 ;;; A named type can contain itself, so a question can come back to itself.  Then there was no
 ;;; reason to say no, and there will be none: the answer is yes.  `asked` has the questions that are
@@ -194,7 +198,12 @@
   (let ((a (or a (list 'any none))) (b2 (solved (second b) s)))
     (both-in t (first a) (first b) (both-in t b2 (second a) s))))
 
-;;; Open variables.  They are found from what is asked of them.
+;;; Open variables.  They are found from what is asked of them.  Whoever is looking for the types of
+;;; a call begins with (list (list id '() '()) ...), and asks for one argument after the other:
+;;; (fit a b s) is s with what has to be so in order that a is in b, or #f if that cannot be.
+(define (fit a b s) (question-that-keeps (lambda () (sub a b s))))
+(define (solution t s) (question (lambda () (solved t s))))
+(define (uppers-of id s) (third (assv id s)))
 (define (open? t s) (and (tagged? t 'var) (assv (second t) s) #t))
 (define (lowers v s) (cons 'or (second (assv (second v) s))))
 (define (bound v t below? s)            ; t has to be inside v, or v inside t
