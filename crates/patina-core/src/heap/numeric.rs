@@ -425,7 +425,10 @@ impl Heap {
     /// `(/ 0. 0. 0.)` were not `eqv?` there, as they are on arm64 (#634).
     #[inline(always)]
     fn alloc_result(&self, result: f64) -> TaggedValue {
-        self.alloc_real(if result.is_nan() { f64::NAN } else { result })
+        if result.is_nan() {
+            return self.alloc_real(f64::NAN);
+        }
+        self.alloc_real(result)
     }
 
     // The operations on two flonums, and `None` for any other operands: the
