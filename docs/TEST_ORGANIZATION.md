@@ -514,7 +514,13 @@ spaces), core's subset took 127 s and `patina-gc` 29 s; on 2026-12-11, with
 cut (#1116), 184 s and 251 s under Stacked Borrows. The job's limit is 45
 minutes. On 2026-12-23 the two parts in one job took 20 to 43 minutes, by
 the runner it drew, so each runs in a job of its own since 5d.1 (#1056),
-`--part core` and `--part gc`, which also run one part alone locally. The
+`--part core` and `--part gc`, which also run one part alone locally. By
+5e.6 (#1057, 2026-12-25) `patina-gc`'s part took 30 to 45 minutes alone and
+passed the limit three times in a day. It runs as four processes at once
+since (`GC_SPLIT` in the script), whose counts are added up and held to the
+pinned ones, so that a test the split leaves out or runs twice fails it; and a
+run of blocks, which several of its tests fill, is 16 blocks under
+`cfg(miri)` where it is 128 (`RUN_BLOCKS`). The
 large objects' conformance entry walks fewer and smaller objects under
 `cfg(miri)`, and in one placement. Two of
 `patina-gc`'s tests write and read back every byte of up to sixteen pages,

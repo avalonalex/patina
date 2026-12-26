@@ -1060,7 +1060,7 @@ pub(crate) fn canonical_keys<C: UnderTest>(placement: Placement) {
 /// round-based one's count passes n²/8 in one of the orders, so the count
 /// tells the two apart.
 pub(crate) fn ephemeron_chain<C: UnderTest>(placement: Placement) {
-    let n = if cfg!(miri) { 200 } else { 16 * 1024 };
+    let n = if cfg!(miri) { 100 } else { 16 * 1024 };
     let mut worst = 0;
     for reverse in [false, true] {
         let mut heap = Heap::<C>::of(8 << 20, placement);
