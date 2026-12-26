@@ -1,6 +1,7 @@
 ;; What the checker of `(patina typed)` says (#1306): each complaint once, with all its words, in a
-;; program that is as small as it can be.  (says (line ...) form ...) compares them.  Chapter 19
-;; of PRD/typed/TYPED_DESIGN.md is about what helps.
+;; program that is as small as it can be.  (says (line ...) form ...) compares them.  Those
+;; about definitions are in definition-messages.scm.  Chapter 19 of PRD/typed/TYPED_DESIGN.md is
+;; about what helps.
 (import (scheme base) (scheme write) (srfi 64) (patina typed check) (patina typed core))
 
 (define (output-of thunk)
@@ -303,6 +304,13 @@
   (says ("in (+ 1 'a)"
          "   'a has to be Number")
     (list `(1 ,(+ 1 'a) ,@(list 2)) 5))
+  ;; what makes no sense ends the look at this expression, but what was wrong before it is said too
+  (says ("in (+ 1 'a)"
+         "   'a has to be Number"
+         "in (if)"
+         "   this form is not written as it has to be.  It looks like this:"
+         "     (if _ _) or (if _ _ _)")
+    (let ((x (+ 1 'a))) (if) (+ 1 'b)))
   (says ("in ,5"
          "   this word belongs into another form")
     ,5)
@@ -315,16 +323,13 @@
   (says ("in (ann 5 (-> . Integer))"
          "   a type is a list, and this ends with a dot and something else: (-> . Integer)")
     (ann 5 (-> . Integer)))
-  (test-equal "the program is no list" '("in 5" "   I want a list of expressions")
+  (test-equal "the program is no list" '("in 5" "   I want a list of definitions and expressions")
     (lines (output-of (lambda () (check-forms 5))))))
 
 (test-group "what has to wait"
   (says ("in (let loop ((i 0)) (loop i))"
          "   this is a loop, and I do not know loops yet")
     (let loop ((i 0)) (loop i)))
-  (says ("in (define x 5)"
-         "   define is a word of the language that I do not know yet")
-    (define x 5))
   (says ("in (do ((i 0 (+ i 1))) ((= i 5) i))"
          "   do is a word of the language that I do not know yet")
     (do ((i 0 (+ i 1))) ((= i 5) i))))

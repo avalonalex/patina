@@ -3,9 +3,9 @@
 ;;; Everything runs from top to bottom.  A name is known in the whole program or body, but it has no
 ;;; value before its definition has run.  And when the definition of a procedure runs, nothing of
 ;;; what is inside does.  So a procedure is looked at when it can be called for the first time, with
-;;; what is known then: when something runs that mentions it, or that can call another one that does.
-;;; All that it mentions has to have a value by then.  Only putting it into a list that gets a name
-;;; is no call.  Then it can be called when something runs that mentions this name.
+;;; what is known then: when something runs that mentions it, or that can call another one that
+;;; does.  All that it mentions has to have a value by then.  To put it into a list that gets a
+;;; name is no call yet.  Then it can be called when something runs that mentions this name.
 
 ;;; An item is a form of a program or a body, and it knows its number.  The kinds are `expression`,
 ;;; `value`, `procedure`, `values` (of define-values), `record`, `type` and `line`, a type line.
@@ -153,7 +153,8 @@
           (lambda (i names)
             (let ((x (car (item-names i))))
               (check x names "has a type line already")
-              (if (not (memq x defined)) (wrong (list (code x) "has a type line and no definition")))
+              (if (not (memq x defined))
+                  (wrong (list (code x) "has a type line and no definition")))
               (cons x names))))))
 
 ;;; From top to bottom.  The answer is the result of the last item.
@@ -241,7 +242,8 @@
                (if (inside? running) "runs" "runs, and that can get here"))
          (cond ((only-kept) (list "with a type line for" (code (only-kept)) "this is looked at"
                                   "later, when it can be called"))
-               ((in-a-lambda? running) "if this is for later, define it as a procedure, with a type line")
+               ((in-a-lambda? running)
+                "if this is for later, define it as a procedure, with a type line")
                (else #f))))
 (define (keep! d in) (set-definition-inside! in (cons d (definition-inside in))))
 (define (called! d)                     ; it can be called now, and so can all that is in its value
@@ -276,8 +278,8 @@
   (look-at-called! b))
 
 ;; For complaints, it is called by its name, and not (lambda ...).
-(define (called c)                      ; the name of the procedure with the clause (formals form ...),
-  (any? (lambda (d)                     ; if it needs a type line
+(define (called c)                      ; the name of the procedure with this clause, (formals form
+  (any? (lambda (d)                     ; ...), if it has one and no type line
           (let* ((i (definition-item d)) (e (item-expression i)))
             (and (or (eq? c (cdr e)) (memq c (cdr e))) (car (item-names i)))))
         (looking-at)))

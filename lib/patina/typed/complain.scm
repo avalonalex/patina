@@ -1,11 +1,11 @@
-;;; What the checker says when something is wrong.  A complaint has the form of the program where it
-;;; is, the expression that was being looked at, and lines of text.  In a line the strings are words,
-;;; and (code x) is x as a program would write it.
+;;; What the checker says when something is wrong.  A complaint knows in which form of the program
+;;; it is, it has the expression that was being looked at, and lines of text.  In a line the strings
+;;; are words, and (code x) is x as a program would write it.
 (define-record-type complaint
   (make-complaint whose place lines) complaint?
   (whose complaint-whose) (place complaint-place) (lines complaint-lines))
 (define (code x) (vector x))
-(define whose (make-parameter '(0 . #f)))       ; the number of the form, and the name that it defines
+(define whose (make-parameter '(0 . #f)))       ; the number of the form, and what it defines
 (define place (make-parameter #f))      ; the expression that is being looked at
 
 ;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
@@ -23,20 +23,19 @@
 ;; The value of the thunk, or what k makes of the complaint that has ended it.  A mistake in the
 ;; checker itself is a complaint too: a program is never accepted because of one.
 (define (catch thunk k)
-  (let* ((outer complaints)
-         (x (call-with-current-continuation
-             (lambda (out)
-               (with-exception-handler
-                (lambda (x)
-                  (cond ((complaint? x) (out x))
-                        ((variable? x) (raise-continuable x))   ; see `settled`
-                        (else
-                         (out (new-complaint
-                               (list (list "I stumble over this:"
-                                           (if (error-object? x) (error-object-message x)
-                                               (code x)))))))))
-                (lambda () (list (thunk))))))))
-    (if (complaint? x) (begin (set! complaints outer) (k x)) (car x))))
+  (let ((x (call-with-current-continuation
+            (lambda (out)
+              (with-exception-handler
+               (lambda (x)
+                 (cond ((complaint? x) (out x))
+                       ((variable? x) (raise-continuable x))    ; see `settled`
+                       (else
+                        (out (new-complaint
+                              (list (list "I stumble over this:"
+                                          (if (error-object? x) (error-object-message x)
+                                              (code x)))))))))
+               (lambda () (list (thunk))))))))
+    (if (complaint? x) (k x) (car x))))
 (define (with-complaints start thunk)
   (let ((outer complaints))
     (set! complaints start)

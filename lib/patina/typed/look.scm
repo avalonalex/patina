@@ -93,17 +93,15 @@
     (map (lambda (b) (cons (car b) (cddr b)))
          (filter (lambda (b) (and (eq? 'type (second b)) (eq? b (assq (car b) names)))) names))))
 (define (type-written t names)          ; t: as a program writes it
-  (with-types-from (lambda () (parse t names)) (lambda (x) (place))))
-(define (with-types-from read place-of) ; place-of: from what makes no sense in a type, to its place
-  (let ((new (call-with-current-continuation
-              (lambda (out)
-                (with-exception-handler
-                 (lambda (x)
-                   (let ((part (car (error-object-irritants x))))
-                     (out (parameterize ((place (place-of part)))
-                            (new-complaint (list (list (error-object-message x) (code part))))))))
-                 read)))))
-    (if (complaint? new) (raise new) new)))
+  (reading-types (lambda () (parse t names)) wrong-in-type))
+(define (wrong-in-type message part) (wrong (list message (code part))))
+(define (reading-types read k)          ; k gets the message and the part that makes no sense
+  (let ((x (call-with-current-continuation
+            (lambda (out)
+              (with-exception-handler (lambda (x) (out (vector x))) (lambda () (list (read))))))))
+    (if (vector? x)
+        (k (error-object-message (vector-ref x 0)) (car (error-object-irritants (vector-ref x 0))))
+        (car x))))
 
 ;;; What is written in a program never changes.  So a vector there is good for every type that its
 ;;; elements have, as a list is.
@@ -158,7 +156,12 @@
                 (not (none? (meet t want))))
            "each reading can give another value: give this one a name with let, and test that")
           ((and (pair? call) (standard? (car call) 'vector-set! sc) (eq? e (last call)))
-           "if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
+           (let ((v (second call)))
+             (if (defined-in-program v sc)
+                 (list "if it is to hold this too, say so with a type line:"
+                       (code (list ': v '(Vectorof ...))))
+                 (string-append "if the vector is to hold this too, say so where it is made: "
+                                "(ann ... (Vectorof T))"))))
           ((and (eq? want 'void) (not (fits? t 'void)))
            "if nobody needs the value, its type can be Any")
           ((and (tagged? t 'rec 'own) (null? (cddr t)) (tagged? want (car t)))

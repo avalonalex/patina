@@ -101,8 +101,6 @@
   (refused (let loop ((i 0)) (if (< i 5) (loop (+ i 1)) i)))
   (refused (do ((i 0 (+ i 1))) ((= i 5) i)))
   (refused (letrec ((f (lambda () 1))) (f)))
-  (refused (define x 5))
-  (refused (let () (define x 5) x))
   (refused (define-record-type point (make-point x) point? (x point-x)))
   (refused (define-syntax five (syntax-rules () ((_) 5))))
   (refused (cond-expand (r7rs 1) (else 2)))

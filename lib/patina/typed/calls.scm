@@ -11,9 +11,9 @@
         (let ((f (look (car e) sc #f)))
           (apply-to f (map-in-order (lambda (e) (read-argument e sc)) (cdr e)) sc want)))))
 (define (rule-of x sc)                  ; if there is more to say of a call than the type of x says
-  (let* ((b (lookup x sc)) (d (and b (eq? 'variable (car b)) (variable-definition (second b)))))
-    (cond ((and b (eq? 'standard (car b))) (third b))
-          (d (use! x d) (definition-rule d))
+  (let ((b (lookup x sc)) (d (defined-in-program x sc)))
+    (cond (d (use! x d) (definition-rule d))
+          ((and b (eq? 'standard (car b))) (third b))
           (else #f))))
 (define (read-argument e sc)
   (define (read) (one-value-of e (look e sc #f)))

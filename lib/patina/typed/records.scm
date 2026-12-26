@@ -10,18 +10,26 @@
 ;; For the scope: the types and record types of a program, which can mention each other.
 (define (types-of-program items)
   (define lines (filter (kind? 'line) items))
+  (define types (filter (kind? 'type 'record) items))
   (define new
     (map-in-order (lambda (i)
                     (parameterize ((place (item-form i)))
                       (if ((kind? 'type) i) (item-form i) (as-a-type (item-form i) lines))))
-                  (filter (kind? 'type 'record) items)))
-  (define (inside? x form)
-    (or (eq? x form) (and (pair? form) (or (inside? x (car form)) (inside? x (cdr form))))))
-  (define (place-of part)               ; the form where it stands
-    (any? (lambda (i) (and (inside? part (item-form i)) (item-form i)))
-          (filter (kind? 'type 'record 'line) items)))
+                  types))
+  (define (inside? part form)
+    (or (eq? part form)
+        (and (pair? form) (or (inside? part (car form)) (inside? part (cdr form))))))
+  (define (complain-about message part) ; with the form where it stands
+    (let ((whole (any? (lambda (p) (and (eq? part (car p)) (item-form (cdr p))))
+                       (map cons new types))))
+      (if whole                         ; then there is no need to show it twice
+          (parameterize ((place whole))
+            (wrong (string-copy message 0 (- (string-length message) 1))))  ; without the colon
+          (parameterize ((place (any? (lambda (i) (and (inside? part (item-form i)) (item-form i)))
+                                      (append types lines))))
+            (wrong-in-type message part)))))
   (map (lambda (l) (cons (car l) (cons 'type (cdr l))))
-       (first-ones (with-types-from (lambda () (define-types new standard-types)) place-of)
+       (first-ones (reading-types (lambda () (define-types new standard-types)) complain-about)
                    (length new))))
 (define (as-a-type f lines)             ; (record (Box A) (A #t)), as `define-types` wants it
   (let* ((name (second f)) (maker (maker-of f)) (given (given-to f)) (fields (fields-of f))
@@ -38,12 +46,13 @@
               ((eq? x (car given)) (car ts))
               (else (next (cdr given) (cdr ts))))))
     (different! given) (different! (map car fields))
-    (for-each (lambda (x) (if (not (assq x fields)) (wrong (list (code x) "is not a field"))))
+    (for-each (lambda (x) (if (not (assq x fields))
+                              (wrong (list (code x) "is no field, and" (code maker) "gets it"))))
               given)
     (for-each (lambda (field)
                 (if (not (memv (length field) '(2 3)))
-                    (wrong (list (code field) "has to be a field: its name, what reads it, and"
-                                 "perhaps what changes it"))))
+                    (wrong (list (code field) "is no field: that has a name, a reader and perhaps a"
+                                 "modifier"))))
               fields)
     (if (not (and (list? arrow) (= (length arrow) (+ 2 (length given))) (eq? '-> (car arrow))
                   (equal? (if (null? vars) name (cons name vars)) (last arrow))))
@@ -78,9 +87,10 @@
     (cons (list maker #f)
           (cons (list (make-fn '() '(any) #f '(or true false) (list some some)) #f)
                 (append-map of-field fields)))))
-(define (record-definition x sc)        ; of x, if it belongs to a record type
-  (let* ((b (lookup x sc)) (d (and b (eq? 'variable (car b)) (variable-definition (second b)))))
-    (and d ((kind? 'record) (definition-item d)) d)))
+(define (defined-in-program x sc)       ; the definition of x, if it has one
+  (let ((b (lookup x sc))) (and b (eq? 'variable (car b)) (variable-definition (second b)))))
+(define (record-definition x sc)        ; if it belongs to a record type
+  (let ((d (defined-in-program x sc))) (and d ((kind? 'record) (definition-item d)) d)))
 (define (reads-a-place? x sc)           ; a field that can be changed?
   (let ((d (record-definition x sc))) (and d (definition-rule d) #t)))
 (define (makes-record? x sc)
