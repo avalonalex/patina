@@ -2312,23 +2312,19 @@ mod tests {
         assert_eq!(heap.get(old, 1), tail);
     }
 
-    /// 5c.3 (#1055): a headered kind reached through the transitional
-    /// `111` word, whose low four bits are `0111`, is the kind its header
-    /// names on `1111` (`LayoutTable::with_tag_map`): an old code
-    /// descriptor a root reaches by that word is marked and its constants
-    /// traced, and one nothing reaches is freed, as through its `1111`
-    /// word.
+    /// 5c.3 (#1055): an old object with a header, a code descriptor, is of
+    /// the kind its header names: one a root reaches is marked and its
+    /// constants traced, and one nothing reaches is freed.
     #[test]
-    fn a_mapped_word_names_the_object_its_header_says() {
+    fn an_old_headered_object_is_traced_and_freed() {
         use crate::test_model::CodeDesc;
-        const MAPPED: u64 = 0b0111;
         let mut heap = Heap::new();
         let code = |constant: Word| {
             let bytes = CodeDesc::LAYOUT.size_for(1).unwrap();
             let p = heap.gc.alloc_old(heap.mutator.get(), bytes);
             // SAFETY: `bytes` new bytes of the spaces' data, unread.
             unsafe { init_headered(p, CodeDesc::LAYOUT.id, 1) };
-            let desc = heap.word(p, MAPPED);
+            let desc = heap.word(p, u64::from(CodeDesc::LAYOUT.tag.bits()));
             heap.set(desc, 6, constant);
             desc
         };

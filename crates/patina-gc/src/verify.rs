@@ -512,63 +512,6 @@ mod tests {
         }
     }
 
-    /// `TestModel`'s kinds with tag `011` naming its pair too
-    /// (`LayoutTable::with_tag_map`, 5b.5).
-    enum MappedPairs {}
-
-    const MAPPED: crate::layout::LayoutTable =
-        crate::layout::LayoutTable::new("MappedPairs", crate::test_model::TABLE.kinds())
-            .with_tag_map(&[(0b011, 0b0100), (0b0111, 0b1111)]);
-
-    // SAFETY: test-only; `TestModel`'s kinds in a checked table, no walk
-    // state.
-    unsafe impl ObjectModel for MappedPairs {
-        const LAYOUT: &'static crate::layout::LayoutTable = &MAPPED;
-        type Walks = ();
-        type Heap = ();
-        type Hosts = ();
-    }
-
-    // SAFETY: test-only; `TestModel`'s kinds, whose promise holds.
-    unsafe impl crate::LayoutPromise for MappedPairs {}
-
-    /// The verifier follows a mapped word as its kind's object: clean
-    /// where it names a pair, and a stale one, or one into free space,
-    /// reported as the kind's own tag would be.
-    #[test]
-    fn the_verifier_checks_a_mapped_word_as_its_kind() {
-        let mut heap = Heap::new();
-        let alias = |w: Word| Word::from_raw((w.raw() & !0xF) | 0b011);
-        let live = heap.alloc(&Pair::LAYOUT, 0);
-        let held = heap.alloc(&Pair::LAYOUT, 0);
-        heap.set(live, 1, alias(held));
-        heap.major(&[live, held]);
-        let verify = |roots: &[Word]| {
-            let provider = Words(roots.to_vec());
-            let lent: [&dyn RootProvider<MappedPairs>; 1] = [&provider];
-            let set = RootSet::default();
-            verify_with_hosts::<MappedPairs>(
-                heap.gc.spaces(),
-                &Roots::new(&lent, &set),
-                VerifyPhase::BeforeMajor,
-                None,
-            )
-            .violations
-        };
-        assert_eq!(verify(&[alias(live)]), []);
-        // A word past the pair, poisoned by a check build's sweep: the
-        // verdicts the pair's own tag gets, from the same object.
-        let past = Heap::start(held).get() as u64 + 32;
-        let verdicts = verify(&[Word::from_raw(past | 0b011)]);
-        #[cfg(any(debug_assertions, feature = "gc-check"))]
-        assert!(!verdicts.is_empty());
-        assert_eq!(
-            verdicts,
-            heap.verify(&[Word::from_raw(past | 0b0100)], VerifyPhase::BeforeMajor)
-                .violations
-        );
-    }
-
     /// A collector over 2 MiB, one carrier bound to it and registered
     /// with the set a major is lent (declared first, so it goes first),
     /// and a payload table.

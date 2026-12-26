@@ -209,11 +209,13 @@ stale stamp and a `GC_POISON` word.
 **A primitive and a parameter are addresses under `1111`** since 5c.5
 (#1055; `heap/block_objects.rs`): a header, whose type code says the kind,
 then fixed words. They are the first of the small headered kinds, and
-5c.10's, below, follow their form. §6 lays the procedure kinds out on `0101` with a
+5c.10's, below, follow their form. §6 first laid the procedure kinds out on `0101` with a
 descriptor's reference first; they keep a header under `1111` (engineering
 call E5 on #1055), since under `0101` every call
 through a closure would first have to tell a closure's descriptor from a
-parameter's. An accessor (`Heap::headered`) checks, in every build, that the
+parameter's. That is final since 5f.3 (#1058), a continuation's header too: a
+wrapper that made invoking one an ordinary call was measured to save the call
+nothing. An accessor (`Heap::headered`) checks, in every build, that the
 word's granule is in the data, once for the header and the word after it,
 and answers a kind's object only where the header's type code is the
 kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
@@ -475,9 +477,7 @@ not the tag, and still visits it.
 
 From 5b.5 to 5f.3 a word kept the three-bit tag it had before stage 5 (a pair's
 `011`, a vector's `100`, a string's `101`, a closure's `110`, any other's
-`111`), which the table read through a map to the final ones
-(`LayoutTable::with_tag_map`). Core declares no map now; the collector's own
-tests still use one, until it goes in its own change.
+`111`), which the table read through a map to the final ones. The map is gone.
 
 **A length in the referent** (5c.4, #1055). §6's VM closure has no
 header: word 0 references its code descriptor, which counts its free
@@ -3400,7 +3400,7 @@ field last in `Heap`. Every heap object is allocated from it.
   marking a pair 297 instructions against the arena's 102, and the twins
   with the scan, the mark and the push inlined into the drain bring it to
   122). A word whose tag names a kind of a pair's shape (headerless, 16
-  bytes, two values: `LayoutTable::names_pair`, a mapped tag among them)
+  bytes, two values: `LayoutTable::names_pair`)
   takes a path of its own (5b.7, #1054): `Marker::pair_at` checks the
   block and its space and reads the metadata byte, with no dispatch through
   the table, and the scan reads the two words with no walk of the kind's

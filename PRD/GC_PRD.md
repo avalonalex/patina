@@ -360,7 +360,7 @@ flonums under [K6](#k6)).*
 | `w & 15` | Kind | Word 0 of the object | Field *i* load |
 |---|---|---|---|
 | `0100` | pair (headerless) | car | car `[w−4]`, cdr `[w+4]` |
-| `0101` | procedure (headerless) | code-descriptor reference (a `1111` value) | free variable *i* at `[w+3+8i]` |
+| `0101` | VM closure (headerless) | code-descriptor reference (a `1111` value) | free variable *i* at `[w+3+8i]` |
 | `0110` | vector | header | element *i* at `[w+2+8i]` |
 | `0111` | record (headerless) | record-type reference | field *i* at `[w+1+8i]` |
 | `1100` | string (pointer-free) | header | UTF-32 unit *i* at `[w−4+4i]` |
@@ -430,10 +430,10 @@ are declared raw in the layout specification, never scanned, and never a barrier
 |---|---|---|---|
 | pair | `0100` | car, cdr | 16 |
 | procedure: VM closure | `0101` | descriptor ref, fv₀…fvₙ₋₁ | 8+8n |
-| procedure: primitive | `0101` | descriptor ref (its primitive descriptor), pad | 16; immortal, with its descriptor |
-| procedure: parameter | `0101` | descriptor ref (PARAM), converter, value (transitional shallow binding by swap); from stage 9: descriptor ref, converter, global-value cell | 32 |
-| procedure: continuation | `0101` | descriptor ref (CONT_INVOKE), `CONT` object | 16 |
-| procedure: tree-walker lambda | `0101` | descriptor ref (TW_LAMBDA), host id (fixnum) | 16 |
+| procedure: primitive | `1111` | header, index of its `Procedure` (fixnum) | 16; immortal |
+| procedure: parameter | `1111` | header, value (transitional shallow binding by swap), converter; from stage 9: header, global-value cell, converter | 32 |
+| procedure: continuation | `1111` | the captured object itself: "continuation (design A)" below | |
+| procedure: tree-walker lambda | `1111` | header, host id (fixnum) | 16 |
 | vector | `0110` | header(len), e₀… | 8+8n |
 | record | `0111` | record-type reference, f₀…fₙ₋₁ | 8+8n |
 | string | `1100` | header(len), UTF-32 units | 8+4n, pf |
@@ -1287,8 +1287,10 @@ parser holds a half-built datum). The restructuring is required only before N > 
 
 **Representation: design A.** A continuation is **one immutable, variable-size heap object** (`T_CONT`): meta words as
 fixnums (kind, `deliver_reg`, the depth-at-capture byte offsets, `exit_status`, re-entry boundary ids), references to
-the captured winds, handlers, prompts and parameterization, and the captured frame words. The continuation procedure
-is a `0101` object whose descriptor is `CONT_INVOKE`, so invoking one is an ordinary call (a `Transfer`).
+the captured winds, handlers, prompts and parameterization, and the captured frame words. The object is the
+continuation procedure itself, which the call path tells by its header; invoking one is a `Transfer`. (A wrapper on
+`0101` whose descriptor is `CONT_INVOKE`, so that invoking one is an ordinary call, was planned here. Measured at 5f.3,
+it could save a call nothing, and it costs an allocation at each capture: [#1058].)
 
 **Capture** is a `memcpy` of `[base, top]` into an object allocated through `try_alloc` (collect-and-retry on `Oom`,
 §8), then a pass over the copy that clears dead slots through the maps plus the `call/cc` `dst` hole (clearing that
@@ -1299,8 +1301,8 @@ stay private to the VM, and code references in captured frames keep their units 
 over 8 KiB go to the LOS, where minors release the dead ones (§9.2).
 
 **Before stage 5.** This section describes the final form, and what it needs from the new heap arrives with stage 5: the
-LOS at 5d, collect-and-retry (`try_alloc`) at 5e, and the `0101` procedure and `CONT_INVOKE` at 5c and 5f; until then
-invocation stays the VM's control intercept. What a continuation is between 4e and stage 5 was settled with decision 18
+LOS at 5d, and collect-and-retry (`try_alloc`) at 5e. Invocation stays the VM's
+control intercept. What a continuation is between 4e and stage 5 was settled with decision 18
 on 2026-11-28: design A's interim shape (§2, row 18).
 
 **The extents, as built at 4e.4 ([#944]).** A snapshot's winds, prompts and handlers are each one immutable heap vector

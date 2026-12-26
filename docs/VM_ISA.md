@@ -388,11 +388,15 @@ revisiting (immutable library bindings, optimize levels, n-ary
 canonicalization).
 
 **Call dispatch order** (for `Call`/`TailCall`):
-1. Check for VM control primitive intercept (continuations, exceptions, values)
-2. Try `try_call_primitive()` — immediate return
-3. Try `try_call_parameter()` — parameter object
-4. Try `try_invoke_continuation()` — continuation object
-5. Fall through to `call_closure()` — push frame
+1. A closure: push its frame, or reuse this one's in tail position
+2. A control primitive (`vm_control_primitive`): the machine runs it
+3. Any other primitive: a value, or a stub frame for one that suspends
+4. A parameter object: its value, or `%parameter-set!`
+5. A continuation, full or delimited
+
+Each question of a callee that is no closure is a tag test and a compare of its
+header's kind. Asking them in another order, or once for all kinds, was
+measured to save nothing (#1058, 5f.3).
 
 **TailCall codegen**: passes `arg_tmps` directly to TailCall instruction (NOT
 pre-moved to r0..rn). The VM's TailCall dispatch reads all arg values first,
