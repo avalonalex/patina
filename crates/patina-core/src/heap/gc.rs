@@ -6495,7 +6495,7 @@ mod tests {
     // As a pair's: every other kind's too since 5d.6 (#1056).
     #[should_panic(expected = "a stale reference to granules the poisoning sweep freed")]
     fn marking_a_free_object_panics() {
-        collect_with_a_root_naming_a_freed_object(|heap| heap.alloc_real(1.5));
+        collect_with_a_root_naming_a_freed_object(|heap| heap.alloc_real(1e300));
     }
 
     #[test]

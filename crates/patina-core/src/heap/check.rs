@@ -645,7 +645,7 @@ mod tests {
         get_real_of_a_freed_flonum,
         "its stamp 1 is not its granule's 2, so the object it was made for has been freed",
         {
-            let (heap, dead) = freed(|heap| heap.alloc_real(1.5));
+            let (heap, dead) = freed(|heap| heap.alloc_real(1e300));
             heap.get_real(dead);
         }
     );
@@ -970,7 +970,7 @@ mod tests {
         let mut heap = Heap::new();
         let _ = vm_closure(&mut heap);
         for other in [
-            heap.alloc_real(1.5),
+            heap.alloc_real(1e300),
             bytevector(&mut heap),
             string(&mut heap),
         ] {
