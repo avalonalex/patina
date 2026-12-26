@@ -115,6 +115,9 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # The suite files' driver takes about as long as the other seventeen
+        # targets (#1359).
+        part: [targets, suite]
 
     steps:
     - uses: actions/checkout@v4
@@ -133,12 +136,12 @@ jobs:
     # panic. Each target must pass and report at least its pinned number of
     # collections. The limit stops a target that a collector regression makes
     # crawl, and the targets that finished are in the log above the one that
-    # did not. It was 15 minutes until 2026-12-24, when a slow ubuntu runner
-    # reached it with every finished target passing; the jobs of the 14 runs
-    # before that took 9 to 18 minutes, the build included.
-    - name: GC stress lane (debug, collector and control-flow targets)
+    # did not. One job ran both parts until 2026-12-26, when a slow ubuntu
+    # runner reached 25 minutes in the suite with every finished target
+    # passing, as another had reached 15 two days before (#1359).
+    - name: GC stress lane (debug, ${{ matrix.part }})
       timeout-minutes: 25
-      run: ./scripts/run_gc_stress_tests.sh
+      run: ./scripts/run_gc_stress_tests.sh --part ${{ matrix.part }}
 
   chibi:
     name: R7RS Compliance (chibi suite)

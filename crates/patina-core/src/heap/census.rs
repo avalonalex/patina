@@ -10,12 +10,53 @@ use crate::census::imp::{self, Group, Scan, Variant, string_bytes, vector_bytes}
 use crate::tagged_value::TaggedValue;
 use std::time::Instant;
 
+/// The name of the kind a header test asked for by `code`
+/// (`crate::census::header_test`).
+pub(crate) fn header_name(code: u64) -> &'static str {
+    use super::block_objects as k;
+    match code {
+        k::PRIMITIVE => "Primitive",
+        k::PARAMETER => "Parameter",
+        k::CODE => "Code",
+        k::TW_CLOSURE => "TwClosure",
+        k::TW_CONTINUATION => "TwContinuation",
+        k::SPECIFIER => "Specifier",
+        k::SYMBOL => "Symbol",
+        k::GLOBAL_CELL => "GlobalCell",
+        k::BINDING_RECORD => "BindingRecord",
+        k::MUTABLE_CELL => "MutableCell",
+        k::PROMISE => "Promise",
+        k::PROMISE_BOX => "PromiseBox",
+        k::PROMPT_TAG => "PromptTag",
+        k::LABEL_PLACEHOLDER => "LabelPlaceholder",
+        k::CORE_SYNTAX => "CoreSyntax",
+        k::FLONUM => "Flonum",
+        k::COMPLEX => "Complex",
+        k::EPHEMERON => "Ephemeron",
+        k::CONDITION => "Condition",
+        k::RECORD_TYPE => "RecordType",
+        k::IDENTIFIER => "Identifier",
+        k::PORT => "Port",
+        k::MACRO => "Macro",
+        k::BYTEVECTOR => "Bytevector",
+        k::BIGNUM => "Bignum",
+        k::RATNUM => "Ratnum",
+        k::VALUES => "Values",
+        k::VM_CONTINUATION => "VmContinuation",
+        k::VM_DELIMITED_CONTINUATION => "VmDelimitedContinuation",
+        crate::census::ANY_NUMBER => "AnyNumber",
+        crate::census::ANY_OBJECT => "AnyObject",
+        _ => "Unnamed",
+    }
+}
+
 impl Heap {
     /// Record a pair, vector or string just allocated as `value`.
     pub(super) fn census_alloc(&self, value: TaggedValue) {
         if !self.census.on {
             return;
         }
+        let _own = imp::Uncounted::open();
         if value.is_pair() {
             imp::set_pair_base(self.regions().data_base().get() as u64);
             imp::alloc(
@@ -88,6 +129,15 @@ impl Heap {
             bytes as u64,
             8 + 8 * n as u64,
         );
+    }
+
+    /// Record the flonum `real` just allocated, of the value `f`.
+    pub(super) fn census_alloc_flonum(&self, real: TaggedValue, f: f64) {
+        let bytes = super::block_numbers::FLONUM_BYTES;
+        self.census_alloc_block(real, imp::V_REAL, bytes, bytes);
+        if self.census.on {
+            imp::flonum(f);
+        }
     }
 
     /// Record the block object `object` just allocated, charged `bytes`

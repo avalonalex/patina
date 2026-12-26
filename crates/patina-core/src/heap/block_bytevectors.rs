@@ -15,6 +15,7 @@ use super::block_units::{
     Extent, copy_units, start_of, unit_array_bytes, unit_array_header, units_equal, write_run,
 };
 use super::layouts::Bytevector;
+use crate::census::header_test;
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, UnitSlot};
 use std::ops::Range;
@@ -113,9 +114,11 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     fn bytevector_extent(&self, tv: TaggedValue) -> Option<Extent> {
-        let (header, _) = self.headered(tv)?;
-        (header & super::block_objects::HEADER_CODE == BYTEVECTOR)
-            .then(|| Self::extent(Address::of_word(tv.to_word()), header))
+        let headered = self.headered(tv).map(|(header, _)| header);
+        let bytes =
+            headered.filter(|header| header & super::block_objects::HEADER_CODE == BYTEVECTOR);
+        header_test(BYTEVECTOR, headered.is_some(), bytes.is_some());
+        bytes.map(|header| Self::extent(Address::of_word(tv.to_word()), header))
     }
 
     /// The bytevector `tv`'s bytes, read in place, or `None` for any other
