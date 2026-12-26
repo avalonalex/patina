@@ -384,7 +384,7 @@ pub(crate) mod imp {
         }
         for (byte, counts) in headers.iter().enumerate() {
             line(
-                &crate::heap::census::header_name((byte as u64) << 8 | 0x81),
+                crate::heap::census::header_name((byte as u64) << 8 | 0x81),
                 counts,
             );
         }
