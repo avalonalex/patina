@@ -1023,6 +1023,12 @@ impl<'gc> Cx<'gc> {
         self.heap().host_payload_bytes()
     }
 
+    /// [`Heap::code_bytes`]: `(gc-stats)`'s `code-bytes` (#1354).
+    #[inline]
+    pub fn code_bytes(&self) -> usize {
+        self.heap().code_bytes()
+    }
+
     /// [`Heap::metadata_bytes`]: `(gc-stats)`'s `metadata-bytes` (#1053).
     #[inline]
     pub fn metadata_bytes(&self) -> usize {

@@ -605,14 +605,15 @@ fn a_frame_ten_closures_share_is_charged_once() {
 
 /// The byte trigger beside its count (#663), right after a collection, in each
 /// GC mode. The default counts bytes and collects again after max(8 MiB,
-/// 2 × `live-bytes`): the floor with a small heap, twice L with a kept
-/// vector of 2 M elements. `PATINA_GC_STRESS=N` counts polls instead,
+/// 2 × `live-bytes`, less the compiled code in it): the floor with a small
+/// heap, twice that with a kept vector of 2 M elements. `PATINA_GC_STRESS=N` counts polls instead,
 /// and `PATINA_GC=0` neither, so there it reads `#f`. Every collection is a
 /// major.
 #[test]
 fn each_trigger_shows_beside_its_count() {
     const KEYS: &str = "(write (map (lambda (key) (cdr (assq key (gc-stats))))
-            '(live-bytes bytes-since-gc bytes-trigger collections minors majors)))
+            '(live-bytes bytes-since-gc bytes-trigger collections minors majors
+              code-bytes)))
 (newline)
 ";
     let modes: [(&str, &[(&str, &str)]); 3] = [
@@ -649,13 +650,20 @@ fn each_trigger_shows_beside_its_count() {
                         .parse()
                         .unwrap_or_else(|_| panic!("{backend:?} {mode}: {stdout}"))
                 };
+                // Code compiled since the collection is no part of its L, and
+                // the form that reads this is all there is.
+                const FORM: u64 = 16 << 10;
                 let (live, since, bytes_trigger) = (count(0), count(1), values[2]);
+                let code = count(6);
                 let (collections, minors, majors) = (count(3), count(4), count(5));
                 let context = format!("{backend:?} {mode} {kept:?}: {stdout}");
                 match mode {
                     "default" => {
-                        assert_eq!(bytes_trigger, FLOOR.max(2 * live).to_string(), "{context}");
-                        assert!(since < FLOOR.max(2 * live), "{context}");
+                        assert!(code > 0, "{context}: the libraries' code");
+                        let paced = |code: u64| FLOOR.max(2 * (live - code));
+                        let either = paced(code)..=paced(code.saturating_sub(FORM));
+                        assert!(either.contains(&count(2)), "{context}");
+                        assert!(since < count(2), "{context}");
                     }
                     _ => assert_eq!(bytes_trigger, "#f", "{context}"),
                 }

@@ -2486,6 +2486,54 @@ macro_rules! gc_shared_tests {
             )
         }
 
+        /// What compiled code holds is charged while a procedure of it lives,
+        /// and given back once (#1354): by the collection that finds the last
+        /// one dead, by a redefinition the same way, and for a form no
+        /// procedure of which was kept. A procedure made inside another
+        /// keeps its own code and not the other's.
+        #[test]
+        fn compiled_code_is_charged_while_a_procedure_of_it_lives() {
+            let readings = integers(
+                $eval,
+                r#"(import (scheme base) (scheme eval) (patina debug))
+                   (define env (environment '(scheme base)))
+                   (define kept #f)
+                   (define (calls i)
+                     (if (= i 0) '() (cons (list 'vector-ref 'x i) (calls (- i 1)))))
+                   (define (compile body) (eval body env))
+                   (define r (make-vector 8 0))
+                   (define (read! at)
+                     (gc)
+                     (vector-set! r at (cdr (assq 'code-bytes (gc-stats)))))
+                   (define big (cons 'list (calls 200)))
+                   (compile (list 'let '((x (make-vector 201 1))) big 1))
+                   (read! 0)
+                   (set! kept (compile (list 'lambda '(x) big)))
+                   (read! 1)
+                   (set! kept (compile (list 'lambda '(x) big)))
+                   (read! 2)
+                   (set! kept #f)
+                   (read! 3)
+                   (set! kept (compile (list 'lambda '(x) big '(lambda (y) (+ x y)))))
+                   (read! 4)
+                   (set! kept (kept (make-vector 201 1)))
+                   (read! 5)
+                   (set! kept #f)
+                   (read! 6)
+                   (vector->list r)"#,
+            );
+            let [none, one, again, dropped, both, inner, end, _] = readings[..] else {
+                panic!("{readings:?}")
+            };
+            assert!(one - none > 10_000, "a procedure of 200 calls: {readings:?}");
+            assert_eq!(again, one, "{readings:?}");
+            assert_eq!((dropped, end), (none, none), "{readings:?}");
+            assert!(both > one, "{readings:?}");
+            // What a unit's bodies share, on the VM, is the inner one's too.
+            assert!(0 < inner - none, "{readings:?}");
+            assert!(one - inner > 10_000, "{readings:?}");
+        }
+
         #[test]
         fn a_parameter_s_converter_reads_its_namespace_after_a_collection() {
             // The converter is a closure compiled in the specifier's

@@ -41,6 +41,7 @@ fn every_slot_kind_stores_through_the_funnel() {
         let heap = heap.borrow_mut();
         let code = heap.alloc_vm_code(
             Box::new(()),
+            0,
             Box::new([]),
             1,
             crate::link_table::LinkTable::empty(),

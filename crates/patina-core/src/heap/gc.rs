@@ -1217,7 +1217,7 @@ impl GcController {
     /// heap in hand.
     fn finish(&mut self, heap: &Heap, after: std::time::Duration) {
         if heap.settle_live_bytes() {
-            self.collector.settle(heap.live_bytes());
+            self.collector.settle(heap.live_bytes(), heap.code_bytes());
             heap.set_gc_threshold(heap.within_limit(self.current_threshold()));
         }
         heap.finish_record(after);
@@ -2176,8 +2176,8 @@ pub const DEFAULT_MIN_BYTES: usize = 8 << 20;
 /// The majors of one heap's collector, paced: the adaptive trigger, and the
 /// running counts of what they did. Collect on a `(gc)` request, or once the
 /// bytes allocated since the last collection reach `max(8 MiB, 2·L)`, L being
-/// the bytes the last one found live (GC_PRD §15; `heap/account.rs`): the
-/// peak heap then stays near three times what is live, and near four while
+/// the bytes the last one found live but for compiled code (GC_PRD §15;
+/// `heap/account.rs`; [`MajorGc::target`]): the peak heap then stays near three times what is live, and near four while
 /// the program only grows ([`Boost`]).
 ///
 /// Crate-private, with every other way to run a collection (#624): one
@@ -2186,6 +2186,8 @@ pub const DEFAULT_MIN_BYTES: usize = 8 << 20;
 pub(crate) struct MajorGc {
     min_bytes: usize,
     live_bytes_after_last: usize,
+    /// The part of it that is compiled code (`Heap::code_bytes`).
+    code_bytes_after_last: usize,
     /// Whether the target is raised ([`Boost`]).
     boost: Boost,
     stats: GcStats,
@@ -2249,6 +2251,7 @@ impl MajorGc {
         Self {
             min_bytes,
             live_bytes_after_last: 0,
+            code_bytes_after_last: 0,
             boost: Boost::default(),
             stats: GcStats::default(),
         }
@@ -2268,10 +2271,15 @@ impl MajorGc {
         }
     }
 
-    /// [`Self::auto_threshold`] without the boost.
+    /// [`Self::auto_threshold`] without the boost: 2·L, L without compiled
+    /// code. A VM body holds no heap value, so a major's cost does not follow
+    /// it, and room for twice as much garbage as there is code would buy
+    /// nothing: with it a load of 25 libraries peaked a quarter higher on the
+    /// VM, and half as high again on the tree-walker (#1354), whose majors do
+    /// walk a lambda, for its literals.
     fn target(&self) -> usize {
-        self.min_bytes
-            .max(self.live_bytes_after_last.saturating_mul(2))
+        let paced = (self.live_bytes_after_last).saturating_sub(self.code_bytes_after_last);
+        self.min_bytes.max(paced.saturating_mul(2))
     }
 
     /// Judge what the collection just run freed of the `held` bytes there
@@ -2292,8 +2300,9 @@ impl MajorGc {
     /// Take the L the backend's finish settled, and judge the collection
     /// again by it.
     #[inline(never)]
-    fn settle(&mut self, live: usize) {
+    fn settle(&mut self, live: usize, code: usize) {
         self.live_bytes_after_last = live;
+        self.code_bytes_after_last = code;
         self.boost.judge(live);
     }
 }
@@ -2347,6 +2356,7 @@ impl MajorGc {
         phases.sweep += around + released + sweep.elapsed();
 
         self.live_bytes_after_last = heap.live_bytes();
+        self.code_bytes_after_last = heap.code_bytes();
         self.stats.collections += 1;
         self.stats.last_marked = marks.objects;
         self.stats.last_swept = swept;
@@ -2467,6 +2477,7 @@ mod tests {
     fn h_code(heap: &mut Heap, nfree: u16) -> TaggedValue {
         heap.alloc_vm_code(
             Box::new(()),
+            0,
             Box::new([]),
             1,
             crate::link_table::LinkTable::empty(),
@@ -2876,6 +2887,7 @@ mod tests {
             cont_param: Rc::from("k"),
             body: CpsExpr::rc(CpsExprKind::Literal(literal)),
             binding_scopes: Rc::new(crate::ScopeSet::new()),
+            charge: Default::default(),
         });
         let proc_tv = shared.borrow_mut().alloc_closure(shape, env);
 
@@ -3140,6 +3152,7 @@ mod tests {
             cont_param: Rc::from("k"),
             body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
             binding_scopes: Rc::new(crate::ScopeSet::new()),
+            charge: Default::default(),
         })
     }
 
@@ -3150,7 +3163,8 @@ mod tests {
 
     /// Closures of one lambda share its shape, and each is charged the same
     /// bytes whatever its lambda's parameters: making one allocates nothing
-    /// for them (#989). The three close over one frame, a call's binding one
+    /// for them (#989), and the first charges the lambda's own code, once
+    /// (#1354). The three close over one frame, a call's binding one
     /// parameter under its scopes, which the first is charged for and the
     /// others not (#991). The figures are pinned in numbers, not only in
     /// `size_of` expressions: a closure's slot is 72 B, and with that frame
@@ -3174,12 +3188,16 @@ mod tests {
         // are the closures' own.
         closure_over(heap, &other, Rc::clone(&global));
         let mut charges = Vec::new();
+        let mut code = Vec::new();
         let mut closures = Vec::new();
         for shape in [&shape, &shape, &other] {
-            let before = heap.bytes_since_gc();
+            let before = (heap.bytes_since_gc(), heap.code_bytes());
             closures.push(closure_over(heap, shape, Rc::clone(&env)));
-            charges.push(heap.bytes_since_gc() - before);
+            code.push(heap.code_bytes() - before.1);
+            charges.push(heap.bytes_since_gc() - before.0 - (heap.code_bytes() - before.1));
         }
+        assert!(code[0] > size_of::<LambdaShape>(), "{code:?}");
+        assert_eq!(code[1..], [0, 0], "`other`'s was charged above");
         assert_eq!(Rc::strong_count(&shape), before + 2);
         let shape_of = |v: TaggedValue| heap.closure_parts(v).unwrap().0;
         assert!(Rc::ptr_eq(&shape_of(closures[0]), &shape_of(closures[1])));
@@ -3461,7 +3479,9 @@ mod tests {
         let heap = &mut *shared.borrow_mut();
         let over_frame = macro_over(heap, Some(Rc::clone(&frame)), &[]);
         assert_eq!(heap.frame_account(), (0, fb), "the definition frame");
-        closure_over(heap, &lambda_shape(&["a"], None), Rc::clone(&frame));
+        // The test holds its shape, whose code stays charged throughout.
+        let shape = lambda_shape(&["a"], None);
+        closure_over(heap, &shape, Rc::clone(&frame));
         macro_over(heap, Some(Rc::clone(&frame)), &[]);
         macro_over(heap, Some(Rc::clone(&global)), &[Rc::clone(&global)]);
         assert_eq!(
@@ -4395,14 +4415,19 @@ mod tests {
         // name it: in the bytes allocated and in L, and never reclaimed
         // while it lives. Beside it, the scope-set table's charge for the
         // identifiers' one set, spilled, which both identifiers share
-        // (#788), and the host payload table's for its slab, which holds
-        // the closures' entries (#990).
+        // (#788), the host payload table's for its slab, which holds the
+        // closures' entries (#990), and the closures' code (#1354).
         let external = (heap.external_bytes() - frames(&heap)) as u64;
         let sets = heap.scope_sets.with(|table| table.charged()) as u64;
         let slab = heap.handles.payloads().capacity_bytes() as u64;
         assert!(sets > 0, "the table charges the identifiers' set");
         assert!(slab > 0, "the host payload table charges its slab");
-        assert_eq!(Some((external - sets - slab) as usize), env.charged_bytes());
+        let code = heap.code_bytes() as u64;
+        assert!(code > 0, "the closures' lambdas are charged");
+        assert_eq!(
+            Some((external - sets - slab - code) as usize),
+            env.charged_bytes()
+        );
         assert_eq!(heap.bytes_allocated(), occupied(&heap) + external);
         assert_eq!(heap.bytes_reclaimed(), 0);
         assert_eq!(heap.committed_bytes(), committed(&heap));
@@ -4953,9 +4978,9 @@ mod tests {
             gc.judge_yield(100 * MIB, true);
         }
         assert_eq!(gc.auto_threshold(), 300 * MIB, "poor twice, as swept");
-        gc.settle(100 * MIB);
+        gc.settle(100 * MIB, 0);
         assert_eq!(gc.auto_threshold(), 300 * MIB, "judged again, the same");
-        gc.settle(95 * MIB);
+        gc.settle(95 * MIB, 0);
         assert_eq!(gc.auto_threshold(), 190 * MIB, "5% freed: no pair");
         gc.live_bytes_after_last = 95 * MIB;
         gc.judge_yield(95 * MIB, true);
@@ -5019,11 +5044,23 @@ mod tests {
         roots.values.truncate(50);
         assert_eq!(idle(&mut heap, &mut gc, &roots), 3, "freed half");
         // What the finish settles is judged no other way.
-        gc.collector.settle(MIB);
+        gc.collector.settle(MIB, 0);
         assert_eq!(gc.collector.auto_threshold(), 3 * MIB);
         gc.collect(&mut heap, &[&roots], Some(CollectReason::Call));
-        gc.collector.settle(0);
+        gc.collector.settle(0, 0);
         assert!(!gc.collector.boost.now.on, "a `(gc)` that frees it ends it");
+    }
+
+    /// The target doubles what is live without the compiled code in it
+    /// (#1354), which still counts in what a collection is judged to free.
+    #[test]
+    fn the_target_leaves_compiled_code_out() {
+        const MIB: usize = 1 << 20;
+        let mut gc = MajorGc::new();
+        gc.settle(100 * MIB, 60 * MIB);
+        assert_eq!(gc.auto_threshold(), 80 * MIB);
+        gc.settle(61 * MIB, 60 * MIB);
+        assert_eq!(gc.auto_threshold(), DEFAULT_MIN_BYTES, "the floor");
     }
 
     /// Run an idle collection as a machine does, if one is due.

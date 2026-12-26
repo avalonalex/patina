@@ -1541,6 +1541,11 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
             lam.captures.len()
         ))
     })?;
+    // Kept while a closure of it lives, so at its own size, without the
+    // slack its growth left (#1354). The unit's top-level code, which its
+    // form's end lets go, is not worth the copy.
+    child_cg.instructions.shrink_to_fit();
+    child_cg.source_map.shrink_to_fit();
     let child_code = Member {
         id: child_id,
         name: None,
@@ -1723,6 +1728,25 @@ mod tests {
             ),
             call("f", vec![lit(1), lit(2)]),
         ])
+    }
+
+    /// A lambda's code has no room to spare (#1354): it is kept while a
+    /// closure of it lives. Each here grew its vectors past their length.
+    #[test]
+    fn a_lambdas_code_is_kept_at_its_size() {
+        let call_at = |line| {
+            let mut call = call("g", vec![var("y")]);
+            call.source = Some(SourceLocation::new("t", line, 1));
+            call
+        };
+        let calls = |n| (1..=n).map(call_at).collect();
+        for n in [3, 5, 9, 17] {
+            let (_, nested) = compile(&lambda(&["y"], calls(n)));
+            let code = &nested[0];
+            assert!(code.instructions.len().min(code.source_map.len()) >= n as usize);
+            assert_eq!(code.instructions.capacity(), code.instructions.len());
+            assert_eq!(code.source_map.capacity(), code.source_map.len());
+        }
     }
 
     #[test]

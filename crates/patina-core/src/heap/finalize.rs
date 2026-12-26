@@ -811,6 +811,7 @@ mod tests {
             cont_param: Rc::from("k"),
             body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
             binding_scopes: Rc::new(crate::ScopeSet::new()),
+            charge: Default::default(),
         })
     }
 
@@ -906,10 +907,10 @@ mod tests {
     }
 
     /// The heap's external bytes less the slab's own charge, which the
-    /// specifiers' entries grow (#990).
+    /// specifiers' entries grow (#990), and the closures' code (#1354).
     fn external_less_slab(shared: &SharedHeap) -> usize {
         let heap = shared.borrow();
-        heap.external_bytes() - heap.host_payload_bytes()
+        heap.external_bytes() - heap.host_payload_bytes() - heap.code_bytes()
     }
 
     /// The specifier twin of the capture's rare-tables test (#992, D4): a
@@ -1250,11 +1251,12 @@ mod tests {
     fn a_churn_of_dead_payloads_charges_the_slabs_growth_once() {
         let shared: SharedHeap = crate::new_shared_heap();
         let env = Rc::new(Environment::with_heap(&shared));
+        let shape = empty_shape();
         let interval = |shared: &SharedHeap| {
             {
                 let heap = shared.borrow_mut();
                 for _ in 0..10_000 {
-                    heap.alloc_closure(empty_shape(), Rc::clone(&env));
+                    heap.alloc_closure(Rc::clone(&shape), Rc::clone(&env));
                 }
             }
             collect(&mut shared.borrow_mut(), &[]);

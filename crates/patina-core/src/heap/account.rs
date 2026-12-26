@@ -119,9 +119,9 @@
 //! 5a.3, Q1 (A) on #1053): what it held and charged against what marking
 //! counted, the excess given back, and no shortfall, which a check build
 //! asserts at every collection beside a per-frame recount
-//! ([`FrameLedger`]). The code is not charged, nor a chain of wrappers with
-//! no frame. Until #991 a closure
-//! was charged an estimate of one frame, `CAPTURED_FRAME_BYTES` (#637),
+//! ([`FrameLedger`]). A chain of wrappers with no frame is not charged, and
+//! its code is on an account of its own ([`CodeCharge`], #1354). Until #991
+//! a closure was charged an estimate of one frame, `CAPTURED_FRAME_BYTES` (#637),
 //! and a capture an estimate of each level, `CAPTURED_LEVEL_BYTES` (#656),
 //! under a latch that never cleared; before
 //! those, charged their objects alone, closure-heavy programs peaked at
@@ -136,7 +136,7 @@
 //! The policy that reads the account lives in the collector
 //! (`MajorGc::auto_threshold` in `gc.rs`): the next collection
 //! after `max(8 MiB, 2·L)` bytes, L being the bytes the last collection
-//! found live, half as many again while the boost is on (`Boost` there,
+//! found live, here without compiled code (#1354), half as many again while the boost is on (`Boost` there,
 //! 5e.4, #1057). An object over 8 KiB counts toward it by the 16 KiB pages it
 //! takes, though its charge is its own bytes: what it leaves of its last
 //! page comes off the threshold (`Heap::pace_by_pages`, 5d.6). L is the
@@ -392,6 +392,7 @@ impl ByteAccount {
                 binding_records: Cell::new(0),
                 cells: Cell::new(0),
                 code_units: Cell::new(0),
+                code: Cell::new(0),
                 introduced: Cell::new(false),
                 idle: Cell::new(super::idle::Backoff::START),
                 limit: Cell::new(super::limit::Limit::NONE),
@@ -492,6 +493,8 @@ pub(super) struct SharedCounts {
     /// allocator's hot fields (`HandleTable`'s `root_set` has the
     /// measurement).
     pub(super) code_units: Cell<usize>,
+    /// The part of `external` that is compiled code's ([`CodeCharge`]).
+    pub(super) code: Cell<usize>,
     /// Whether a namespace of the heap ever held a definition weakly, one a
     /// macro introduced at top level (5c.9, #1055): whether a marking keeps
     /// a watch on scopes. It latches on. Here for the reason `code_units` is.
@@ -831,6 +834,37 @@ impl Drop for FilePortCharge {
                 .descriptors
                 .set(counts.descriptors.get().saturating_sub(1));
         }
+    }
+}
+
+/// What compiled code holds in Rust, charged as external bytes for as long as
+/// this is held (#1354): made with the charge, and given back by its drop
+/// alone, so once, wherever that is. The entry of a VM body in the code
+/// store, a VM unit's link table and a tree-walker lambda's shape hold one
+/// each. Its drop borrows nothing.
+///
+/// Counted apart too ([`Heap::code_bytes`]), since the pacing leaves it out
+/// of the L it doubles (`MajorGc::target`).
+#[derive(Debug)]
+pub(crate) struct CodeCharge {
+    counts: Rc<SharedCounts>,
+    bytes: usize,
+}
+
+impl CodeCharge {
+    /// Charge `bytes` to `heap` ([`Heap::charge_external_bytes`]).
+    pub(crate) fn new(heap: &Heap, bytes: usize) -> Self {
+        let counts = Rc::clone(&heap.account.shared);
+        counts.charge_external(bytes);
+        counts.code.set(counts.code.get() + bytes);
+        CodeCharge { counts, bytes }
+    }
+}
+
+impl Drop for CodeCharge {
+    fn drop(&mut self) {
+        self.counts.release_external(self.bytes);
+        lower(&self.counts.code, self.bytes, "bytes of code");
     }
 }
 
@@ -1340,6 +1374,13 @@ impl Heap {
     /// caller that holds the heap.
     pub fn release_external_bytes(&self, bytes: usize) {
         self.external_bytes_handle().release(bytes);
+    }
+
+    /// `(gc-stats)`'s `code-bytes` (#1354): the part of
+    /// [`Heap::external_bytes`] that compiled code holds, the VM's bodies and
+    /// link tables or the tree-walker's lambdas.
+    pub fn code_bytes(&self) -> usize {
+        self.account.shared.code.get()
     }
 
     /// Charge a file port that has just opened (#607): [`FILE_PORT_BYTES`]

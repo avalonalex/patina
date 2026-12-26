@@ -721,6 +721,7 @@ mod tests {
                 cont_param: Rc::from("k"),
                 body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
                 binding_scopes: Rc::new(crate::ScopeSet::new()),
+                charge: Default::default(),
             });
             let mut heap = shared.borrow_mut();
             let closure = heap.alloc_closure(shape, frame);

@@ -79,6 +79,7 @@ impl<'a> CpsEvaluator<'a> {
                 cont_param,
                 body,
                 binding_scopes,
+                charge: _,
             } = &*shape;
             // Create new environment for the lambda
             #[expect(

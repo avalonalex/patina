@@ -453,6 +453,51 @@ fn a_program_that_uses_its_reserve_up_is_stopped() {
     }
 }
 
+/// Compiled code counts (#1354), though it is not in the heap's blocks: a
+/// program that keeps every procedure it compiles is raised the condition,
+/// and one that keeps none, or the last few, runs on. What it compiles, 100
+/// calls a procedure, comes to several times the limit.
+#[test]
+fn compiled_code_counts_against_the_limit() {
+    let program = |keep: &str, count: usize| {
+        format!(
+            "
+(import (scheme eval) (patina limits))
+(define env (environment '(scheme base)))
+(define (calls i n)
+  (if (= i 0) '() (cons (list 'vector-ref 'x (list '+ i n)) (calls (- i 1) n))))
+(define kept '())
+(define (keep p) {keep})
+(define (compile n)
+  (if (= n {count})
+      'done
+      (begin (keep (eval (list 'lambda '(x) (cons 'list (calls 100 n))) env))
+             (compile (+ n 1)))))
+(define result
+  (call/cc (lambda (k)
+    (with-exception-handler
+      (lambda (e) (k (if (heap-exhausted? e) 'full e)))
+      (lambda () (compile 0))))))
+(set! kept '())
+(write result)"
+        )
+    };
+    for (backend, count) in BACKENDS.into_iter().zip([3000, 300]) {
+        for (keep, expected) in [
+            ("(set! kept (cons p kept))", "full"),
+            ("p", "done"),
+            (
+                "(set! kept (list p (if (pair? kept) (car kept) #f)))",
+                "done",
+            ),
+        ] {
+            let args = [backend, &["--heap-max", "16M"]].concat();
+            let printed = printed(&args, &[], &program(keep, count));
+            assert_eq!(printed, expected, "{backend:?} {keep}");
+        }
+    }
+}
+
 /// A program that keeps 24 MiB runs under 32, and under 30.
 #[test]
 fn a_program_that_keeps_most_of_its_limit_still_runs() {

@@ -126,6 +126,7 @@ impl<'a> CpsTransformer<'a> {
             body: Rc::new(cps_body),
             // Preserve binding_scopes for hygiene
             binding_scopes: binding_scopes.clone(),
+            charge: Default::default(),
         }))
     }
 
