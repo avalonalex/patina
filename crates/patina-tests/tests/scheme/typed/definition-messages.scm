@@ -230,6 +230,10 @@
   (says ("in (: x Integer)"
          "   x has a type line and no definition here")
     (: x Integer))
+  (says ("in (: size Integer)"          ; there is no value with this name
+         "   size has a type line and no definition here")
+    (: size Integer)
+    (define-type size Integer))
   (says ("f: in (: x Integer)"
          "   x has a type line and no definition here"
          "   a parameter gets its type in the type line of the procedure, and a variable of a let with ann: (let ((x (ann ... type))) ...)")
@@ -572,4 +576,20 @@
     (define-record-type a (make-a it) a? (it a-it))
     (define-record-type b (make-b) b?)
     (a-it (make-b))))
+
+;; Many procedures without type lines, and each calls the next one.  Then the looks at them are
+;; inside one another, and this has to end somewhere.  A type line ends it too.
+(test-group "a long chain"
+  (define (name n) (string->symbol (string-append "f" (number->string n))))
+  (define (chain n)                     ; (define (f1) (f2)) (define (f2) (f3)) ... (f1)
+    (let next ((n n) (forms (list (list 'define (list (name (+ n 1))) 1) '(f1))))
+      (if (= n 0) forms
+          (next (- n 1) (cons (list 'define (list (name n)) (list (name (+ n 1)))) forms)))))
+  (define (said forms) (lines (output-of (lambda () (check-forms forms)))))
+  (test-equal "250" '() (said (chain 250)))
+  (test-equal "400"
+    '("f301: in (define (f301) (f302))"
+      "   this takes too long: type lines for the procedures that it uses will help, or ann around a lambda")
+    (said (chain 400)))
+  (test-equal "400, and one type line" '() (said (cons '(: f200 (-> Integer)) (chain 400)))))
 (test-end)

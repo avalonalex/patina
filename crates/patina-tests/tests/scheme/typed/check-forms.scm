@@ -290,4 +290,20 @@
     (test-equal "a deep one" #t (accepted? (list deep)))
     (test-equal "a deep one that is wrong" #f
       (accepted? (list deep (list '+ 1 (list 'car deep)))))))
+
+;; What a program has written can be long, and still nobody wants to wait.  Each of these took ten
+;; seconds or more at first, or was refused.
+(test-group "long programs"
+  (define (each f n) (let next ((n n) (l '())) (if (= n 0) l (next (- n 1) (cons (f n) l)))))
+  (define (name n) (string->symbol (string-append "x" (number->string n))))
+  (test-equal "many clauses" #t
+    (accepted? `((lambda (x) (case x ,@(each (lambda (n) `((,(name n)) ,n)) 200))))))
+  (test-equal "many tests" #t
+    (accepted? `((lambda (x) (cond ,@(each (lambda (n) `((eq? x ',(name n)) ,n)) 200))))))
+  (test-equal "a vector in a template" #t
+    (accepted? (list (list 'quasiquote (list->vector (each (lambda (n) n) 1000))))))
+  (test-equal "a list" #t (accepted? `((+ 1 (length (list ,@(each (lambda (n) n) 600)))))))
+  ;; of these, one would be inside of the other
+  (test-equal "names for values" #t (accepted? `((let* ,(each (lambda (n) (list (name n) n)) 250) 1))))
+  (test-equal "too many" #f (accepted? `((let* ,(each (lambda (n) (list (name n) n)) 3000) 1)))))
 (test-end)

@@ -69,8 +69,7 @@
                      (names-in tests '())))))
   (value 'void))
 (define (but-not o sc)                  ; what is known of o, and is in no type
-  (let* ((here? (lambda (n) (and (equal? o (car n)) (not (none? (meet (type-of o sc) (cdr n)))))))
-         (nots (map cdr (filter here? (scope-nots sc)))))
+  (let ((nots (filter (lambda (t) (not (none? (meet (type-of o sc) t)))) (nots-of o sc))))
     (if (null? nots) '() (list "and not" (code (show (join* (reverse nots))))))))
 (define (names-in x names)              ; each once
   (cond ((pair? x) (if (eq? (car x) 'quote) names (names-in (cdr x) (names-in (car x) names))))
@@ -198,9 +197,9 @@
                     (if want (kinds-in want) '()))))
     (and (pair? ms) (null? (cdr ms)) (pair? (cddr (car ms))) (third (car ms)))))
 (define (look-at-ann e sc want)         ; (ann e type)
-  (let ((t (type-written (third e) (type-names sc)))) (as-a t (look (second e) sc t))))
+  (let ((t (type-written (third e) sc))) (as-a t (look (second e) sc t))))
 (define (look-at-trust e sc want)       ; (trust e type): nobody looks whether it is so
-  (let ((x (second e)) (t (type-written (third e) (type-names sc))))
+  (let ((x (second e)) (t (type-written (third e) sc)))
     (if (and (symbol? x) (not (lookup x sc))) (value t)         ; of what is not in the table
         (also (result-after (look x sc #f)) (value t)))))
 ;; A template: `(a ,b ,@c) has the symbol a, the value of b, and the elements of c.
@@ -229,7 +228,10 @@
                                                    (is? (cdr d) 'unquote-splicing)))))
            (wrong (list "if one template is in another one, the systems do not agree what ` , and"
                         ",@ mean after a dot")))
-          ((vector? d) (list 'vec (general-type (elements-of (go (vector->list d) depth)))))
+          ((vector? d)
+           (let next ((t (go (vector->list d) depth)) (found none))
+             (if (a-pair? t) (next (third t) (join found (general-type (second t))))
+                 (list 'vec (join found (general-type (elements-of t)))))))
           ((not (pair? d)) (type-of-datum d))
           ((is? d 'quasiquote) (as-data 1))
           ((and (is? d 'unquote) (= depth 1)) (read (one d)))

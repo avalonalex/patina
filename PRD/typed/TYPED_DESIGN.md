@@ -3900,7 +3900,7 @@ most of them, which is accepted and fails:
 | Untyped code gives a name another value | with `set!`, or by defining it again. What came through `use` keeps its type, and what was checked in a plain `(typed ...)` calls the new one. (A typed form that does this is refused, and what stands in a `(typed (export ...) ...)` cannot be reached from outside) |
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
-| A continuation goes back into the right side of a definition | the variable gets another value then, and the procedures that were made before see it. Standard Scheme forbids this inside of a body |
+| A continuation goes back to a definition, or to a form of the program, that has finished | the variable gets another value then, and so do those that are defined after it. The procedures that were made before see it. Inside of a body standard Scheme forbids this. And at the top of a program all four systems go on with the next form that they have not read yet. So the form that has called the continuation `k` is never finished, and `(define x (k 1))` leaves `x` without a value |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two |
 | The maker of a record leaves out a field | `(define-record-type p (make-p) p? (x p-x set-p-x!))`: what is in `x` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read. (The checker that is in Patina already refuses this) |
@@ -4422,6 +4422,7 @@ has neither yet. There, say what you know with `(trust e type)`.
 | it says | it means | what helps |
 |---|---|---|
 | `I do not know add-one - it is no variable here`, or `I know no type for add-one` | the name is not from standard Scheme, and not from here. Or a library that nobody has checked gives another meaning to it. If two libraries that have been checked have a name, the one that is imported last counts | a typing error? If not, the message says it: `(trust add-one (-> ...))`, or for the prototype `(use add-one)`, `(believe add-one type)`, or a missing import |
+| `I do not know string-copy yet` | this is a standard procedure, and the checker that is in Patina has no type for it yet | say what it takes and gives, where you use it: `((trust string-copy (-> String String)) name)` |
 | `there is no type with this name: Below`, or `there is no type Below` | the same for the name of a type | a `define-type`, or `(use Below)`. For a letter: `(All (A) ...)` around the type |
 | `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet`, or `this may be used before its definition` | a definition further down has not run at this moment. The same is said of macros | put the definition first |
 | `if the lambda around this is for later ...` | the same in a `lambda` that stands in the middle of a definition. It is looked at where it stands, and that is too early | `(define (show-help) ...)` with a type line, and put the name where the `lambda` was |
@@ -4429,6 +4430,7 @@ has neither yet. There, say what you know with `(trust e type)`.
 | `in a body the definitions come first` | the standard wants it so, and not every system takes anything else | `(let () ...)` around the definition and all that follows |
 | `the systems do not agree what cdr is here` | the program defines `cdr` for itself, further down. After that, what stands above it has the new one on some systems, and keeps the standard one on others | give yours another name |
 | `two types have this name` | `x is A and has to be A`, and these are two different ones | another letter in one of the two `All` |
+| `this is a type already, so the variable needs another name: Item` | the program has a type `Item`, and an `(All (Item) ...)` too. In a procedure with this type nobody could say which of them `Item` is | another letter in the `All` |
 
 **Only the prototype says these**, because they are about something that Patina does not have yet:
 
@@ -4675,9 +4677,11 @@ everything that could go on for ever:
 | files that include one another | 40 | `these files include each other` |
 
 (The checker that is in Patina already has other ones. 100,000 steps for one form of the program, and after that it goes
-on with the next form. 20 rounds for a variable that is assigned, 8 for a new vector, and 6 for finding out what an `A`
-stands for. 1,000 parts for the type of a variable that is assigned, and 5,000 for that of any other value. And if a test
-with very many parts says more than 300 small things, they are forgotten.)
+on with the next form. 300 looks inside one another, as when 300 procedures without a type line call each other in a
+chain. 20 rounds for a variable that is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000
+parts for the type of a variable that is assigned, and 5,000 for that of any other value. A type can have about
+1,000 words, and a program 1,000 types. And if a test with very many parts says more than 300 small things, they are
+forgotten.)
 
 If one of these is reached, the program is refused, never accepted. In a few other places the checker does not stop,
 but knows less from there on. If a written list has more than 30 elements, it knows one type for all of them, and how

@@ -27,8 +27,8 @@
   (names scope-names)                   ; what the names stand for: ((name kind . more) ...)
   (types scope-types)                   ; ((o type ...) ...): the variable or field o has all these
                                         ; types, and the first of them says most
-  (nots scope-nots)                     ; ((o . type) ...): it is none of these, and there
-                                        ; is no type that says so
+  (nots scope-nots)                     ; ((o type ...) ...): o is none of these, and there is no
+                                        ; type that says so.  The first entry for o counts
   (choices scope-choices))              ; the facts (or f ...) of which nobody knows which f is so
 (define (with-names names sc)
   (make-scope names (scope-types sc) (scope-nots sc) (scope-choices sc)))
@@ -48,6 +48,7 @@
         ((pair? o) (map (lambda (t) (part-type (car o) t)) (types-of (second o) sc)))
         (else '(any))))
 (define (type-of o sc) (car (types-of o sc)))
+(define (nots-of o sc) (cond ((assoc o (scope-nots sc)) => cdr) (else '())))
 (define (has-type? o t sc) (any? (lambda (u) (fits? u t)) (types-of o sc)))
 ;; A step is car, cdr or #(record field changes?).  If nobody knows what a record was made for, its
 ;; parts can be anything.
@@ -90,22 +91,24 @@
                             (pair-type (second p) (change (third p)))))
                       (pairs-in t))))
         sc)
-      (let* ((ts (types-of o sc))
-             (t (fold (lambda (n t) (if (equal? o (car n)) (minus t (cdr n)) t)) (change (car ts))
-                      (scope-nots sc))))
-        (cond ((none? t) #f)
-              ((equal? t (car ts)) sc)
-              (else (decide o (with-types o (cons t (filter (lambda (u) (not (fits? t u))) ts))
-                                          sc)))))))
+      (let* ((ts (types-of o sc)) (t (change (car ts))))
+        (if (equal? t (car ts)) sc
+            ;; the type says more now, and so may what is known not to be
+            (let ((t (minus t (cons 'or (append-map parts (nots-of o sc))))))
+              (if (none? t) #f
+                  (decide o (with-types o (cons t (filter (lambda (u) (not (fits? t u))) ts))
+                                        sc))))))))
 (define (assume-not o t sc)
   (define (for-the-variable o t)        ; what this says about the variable that o is a part of
     (case (tag o)
       ((car) (for-the-variable (second o) (list 'pair t 'any)))
       ((cdr) (for-the-variable (second o) (list 'pair 'any t)))
       (else (cons o t))))
-  (let ((new (narrow o (lambda (u) (minus u t)) sc)) (n (for-the-variable o t)))
-    (if (or (not new) (none? (meet (type-of o new) t)) (member n (scope-nots new))) new
-        (decide (car n) (with-nots (cons n (scope-nots new)) new)))))
+  (let* ((new (narrow o (lambda (u) (minus u t)) sc)) (n (for-the-variable o t))
+         (nots (if new (nots-of (car n) new) '())))
+    (if (or (not new) (none? (meet (type-of o new) t)) (member (cdr n) nots)) new
+        (decide (car n) (with-nots (cons (cons (car n) (cons (cdr n) nots)) (scope-nots new))
+                                   new)))))
 
 ;;; One of these is so.  What they all say about a variable is known at once.  The rest is kept,
 ;;; and is looked at again as soon as more is known about one of its variables.  How one choice goes

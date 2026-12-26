@@ -115,13 +115,12 @@
         (wrong (list (code x) "is assigned somewhere, and so it needs a type line here:"
                      (code (list ': x '...)))))))
 (define (types-of-lines lines sc top?)  ; ((name . type) ...), and #f for a type that is wrong
-  (let ((names (type-names sc)))
-    (map-in-order
-     (lambda (i)
-       (parameterize ((place (item-form i)) (whose (if top? (whose-item i) (whose))))
-         (define (type) (type-written (item-expression i) names))
-         (cons (car (item-names i)) (if top? (catch type (lambda (c) (report c) #f)) (type)))))
-     lines)))
+  (map-in-order
+   (lambda (i)
+     (parameterize ((place (item-form i)) (whose (if top? (whose-item i) (whose))))
+       (define (type) (type-written (item-expression i) sc))
+       (cons (car (item-names i)) (if top? (catch type (lambda (c) (report c) #f)) (type)))))
+   lines))
 (define (definitions-of i b types)
   (define (wrong-line? x) (let ((line (assq x types))) (and line (not (cdr line)))))
   (if (and ((kind? 'record) i) (not (wrong-line? (car (item-names i)))))
@@ -151,27 +150,27 @@
   (define (each kinds f)                ; what f gives for one is there for the next
     (fold (lambda (i names) (parameterize ((place (item-form i))) (f i names))) '()
           (filter (apply kind? kinds) items)))
-  (let ((defined
-          (each '(value procedure values record type)
-                (lambda (i names)
-                  (let ((new (append (types i) (item-names i))))
-                    (different! new)
-                    (for-each (lambda (x)
-                                (check x names "is defined twice")
-                                (check x words "is a word of the language, and cannot be defined"))
-                              new)
-                    (append new names))))))
-    (each '(line)
-          (lambda (i names)
-            (let ((x (car (item-names i))))
-              (check x names "has a type line already")
-              (if (not (memq x defined))
-                  (wrong (list (code x) "has a type line and no definition here")
-                         (and (eq? 'variable (car (or (lookup x sc) '(#f))))
-                              (list "a parameter gets its type in the type line of the procedure,"
-                                    "and a variable of a let with ann:"
-                                    (code (list 'let (list (list x '(ann ... type))) '...))))))
-              (cons x names))))))
+  (define defined (append-map item-names (filter (lambda (i) (not ((kind? 'line) i))) items)))
+  (each '(value procedure values record type)
+        (lambda (i names)
+          (let ((new (append (types i) (item-names i))))
+            (different! new)
+            (for-each (lambda (x)
+                        (check x names "is defined twice")
+                        (check x words "is a word of the language, and cannot be defined"))
+                      new)
+            (append new names))))
+  (each '(line)
+        (lambda (i names)
+          (let ((x (car (item-names i))))
+            (check x names "has a type line already")
+            (if (not (memq x defined))
+                (wrong (list (code x) "has a type line and no definition here")
+                       (and (eq? 'variable (car (or (lookup x sc) '(#f))))
+                            (list "a parameter gets its type in the type line of the procedure,"
+                                  "and a variable of a let with ann:"
+                                  (code (list 'let (list (list x '(ann ... type))) '...))))))
+            (cons x names)))))
 
 ;;; From top to bottom.  The answer is the result of the last item.
 (define (run-items items b want)
@@ -240,7 +239,8 @@
 (define (use! x d)
   (let* ((b (definition-block d)) (now (block-now b)) (n (item-number (definition-item d))))
     (cond ((and now (>= n (item-number now))) (too-early x (item-form now)))
-          ((and (block-top? b) (assq x standard-procedures) (< (car (whose)) n))
+          ((and (block-top? b) (< (car (whose)) n)
+                (or (assq x standard-procedures) (memq x standard-procedures-for-later)))
            (wrong (list "the systems do not agree what" (code x) "is here, because it is defined"
                         "further down: give that another name"))))
     (if (and now (memq (place) (block-keeps b)))

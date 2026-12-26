@@ -1,18 +1,22 @@
 ;;; From the types that a person writes to those of this library, and back.
 ;;;
-;;; What the names mean is a list of (name n type), or (name n make): how many types follow the name
-;;; in (name A ...), and the type to whose end they go, or a procedure that makes a type of them.
+;;; What the names mean is a list of (name type n meaning): how many types follow the name in
+;;; (name A ...), and the type to whose end they go, or a procedure that makes a type of them.  In
+;;; the checker the same list has the variables too, with another word than `type`.
 (define standard-types
   (append
-   (map (lambda (l) (list (first l) 0 (second l)))
+   (map (lambda (l) (list (first l) 'type 0 (second l)))
         '((Any any) (Nothing (or)) (Integer int) (Natural nat) (Byte byte) (Fraction frac)
           (Rational (or int frac)) (Float float) (Real (or int frac float)) (Complex complex)
           (Number (or int frac float complex)) (Boolean (or true false)) (Null null) (Char char)
           (String string) (Symbol symbol) (Bytevector bytes) (Eof eof) (Void void) (Port port)
           (Error error) (Procedure procedure) (Vector vector) (Record record) (Other other)
           (Environment (own Environment))))
-   (list '(Vectorof 1 (vec)) '(Parameterof 1 (param)) '(Promiseof 1 (own Promiseof))
-         (list 'Listof 1 list-of) (list 'Pairof 2 pair-type))))
+   (list '(Vectorof type 1 (vec)) '(Parameterof type 1 (param))
+         '(Promiseof type 1 (own Promiseof)) (list 'Listof 'type 1 list-of)
+         (list 'Pairof 'type 2 pair-type))))
+(define (type-named x names)            ; (n meaning), or #f
+  (let ((b (assq x names))) (and b (eq? 'type (second b)) (cddr b))))
 
 ;; These have a meaning of their own in types.
 (define words '(U List Values -> case-> All quote * : /))
@@ -66,21 +70,29 @@
             (if (not (and (= 3 (length t)) (names? (second t))))
                 (wrong t "I want (All (A ...) type), with different names:"))
             (let* ((ids (map fresh (second t)))
-                   (f (parse-any (third t) (append (map variable-named (second t) ids) names))))
+                   (f (parse-any (third t) (with-variables (second t) ids names))))
               (define (all f)
                 (if (tagged? f 'fn) (cons 'fn (cons (append ids (fn-vars f)) (cddr f)))
                     (wrong t "All is for the type of a procedure:")))
               (if (tagged? f 'both) (cons 'both (map all (cdr f))) (all f))))
            (else (if (symbol? (car t)) (parse-name (car t) (cdr t) t names)
                      (wrong t "this is not a type:")))))))
-(define (variable-named name id) (list name 0 (list 'var id)))
+;; What is inside of a procedure can mention the variables of its type.  So they cannot have the
+;; name of a type: nobody could say which of the two is meant there.
+(define (with-variables xs ids names)
+  (define (check x)
+    (let ((known (type-named x names)))
+      (if (and known (not (tagged? (second known) 'var)))
+          (wrong x "this is a type already, so the variable needs another name:"))))
+  (for-each check xs)
+  (append (map (lambda (x id) (list x 'type 0 (list 'var id))) xs ids) names))
 (define (letter? x) (and (symbol? x) (= 1 (string-length (symbol->string x)))))
 (define (parse-one t names)             ; where one value is, and not several at once
   (let ((new (parse-any t names)))
     (if (one-value? new) new (wrong t "here is a place for exactly one value:"))))
 (define (parse-name name arguments t names)
   (let* ((meaning
-          (cond ((assq name names))
+          (cond ((type-named name names))
                 ((eq? name 'List)
                  (wrong name "a list of any length is a (Listof A), and one with two elements is a"
                              " (List A B), but this is no type by itself:"))
@@ -89,7 +101,7 @@
                  (wrong name "there is no type with this name (for any type, write (All (" name
                              ") (-> ...)) or (define-type (name " name ") ...)):"))
                 (else (wrong name "there is no type with this name:"))))
-         (n (second meaning)) (type (third meaning)))
+         (n (first meaning)) (type (second meaning)))
     (cond ((and (null? arguments) (tagged? type 'rec 'own)) type)       ; Box: some box
           ((not (= n (length arguments)))
            (wrong t "this name takes " n (if (= n 1) " type" " types") ", and gets "
@@ -132,7 +144,7 @@
   (let* ((heads (map-in-order head-of forms))
          (ids (map (lambda (head) (map fresh head)) heads))     ; for the name, and for each A
          (names (append (map (lambda (form head ids)
-                               (list (car head) (length (cdr head))
+                               (list (car head) 'type (length (cdr head))
                                      (list (cond ((record? form) 'rec) ((null? (cddr form)) 'own)
                                                  (else 'use))
                                            (car ids))))
@@ -146,7 +158,7 @@
     (if (twice? (map car heads)) (wrong (map car heads) "one of these names is defined twice:"))
     (each-type
      (lambda (form head ids)
-       (define (type t) (parse-one t (append (map variable-named (cdr head) (cdr ids)) names)))
+       (define (type t) (parse-one t (with-variables (cdr head) (cdr ids) names)))
        (if (record? form)
            (define-name! (car ids) (cdr ids) (map-in-order type (map first (cddr form)))
              (map second (cddr form)))
@@ -221,7 +233,7 @@
 ;;; given to something else.  (Only a string that stands for itself, "tea", has no notation.)
 (define shown                           ; the types with a name, or a value, of their own
   (append '((true . #t) (false . #f) (null . '()))
-          (map (lambda (l) (cons (third l) (first l))) standard-types)))
+          (map (lambda (l) (cons (list-ref l 3) (first l))) standard-types)))
 (define (show t) (question (lambda () (written t))))    ; it can need new variables, see below
 (define (written t)
   (cond ((assoc t shown) => cdr)

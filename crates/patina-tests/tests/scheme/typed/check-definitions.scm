@@ -420,6 +420,11 @@
   (refused (define (f) (cdr '(1))) (define (cdr x) 5) (f))
   (refused (define (f) (cdr '(1))) (: cdr (-> Any Integer)) (define (cdr x) 5) (f))
   (good (define (cdr x) 5) (define (f) (cdr '(1))) (+ 1 (f)) 6)
+  ;; also of those that have no type yet
+  (refused (define (f) (square "abc")) (define (square s) (string-length s)) (f))
+  (refused (define (size) (string-length string)) (define string "abc") (size))
+  (good (: square (-> String Integer)) (define (square s) (string-length s))
+        (define (f) (square "abc")) (f) 3)
   (good (: list (-> Integer Integer)) (define (list n) (+ n 1)) (list 5) 6)
   (bad (: list (-> Integer Integer)) (define (list n) (+ n 1)) (list 5 6))
   (good (define (f) (define (g) (car '(1))) (define (car x) 5) (g)) (f) 5)
@@ -427,7 +432,19 @@
   ;; the names of the types
   (good (define-type String Integer) (: x String) (define x 5) (+ x 1) 6)
   (good (define-type vector (Listof Integer)) (: x vector) (define x '(1)) (length x) 1)
-  (refused (define-type vector (Listof Integer)) (vector 1)))
+  (refused (define-type vector (Listof Integer)) (vector 1))
+  ;; a type line is for what has a value
+  (refused (: size Integer) (define-type size Integer) 5)
+  (refused (: point Integer) (define-record-type point (make-point) point?) 5)
+  ;; Inside of a procedure one can say the type variables of its type line, and that can come from a
+  ;; definition.  If they had the name of a type, this would promise that "abc" is an Integer.
+  (refused (define-type A Integer) (define-type Id (All (A) (-> A A)))
+           (: f Id) (define (f x) (ann x A)) (f "abc"))
+  (refused (define-type A Integer) (: f (-> (All (A) (-> A A)) String))
+           (define (f g) (g "abc")) (f (lambda (x) (ann x A))))
+  (good (define-type B Integer) (: f (All (A) (-> A A))) (define (f x) (ann x A)) (f "abc") "abc")
+  (good (: f (All (A) (-> A A)))        ; an A inside of an A is another one, and hides it
+        (define (f x) (: g (All (A) (-> A A))) (define (g y) (ann y A)) (g x)) (f 5) 5))
 
 (test-group "named types"
   (good (define-type Text (U String Symbol))

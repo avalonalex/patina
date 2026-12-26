@@ -441,9 +441,13 @@
 
 (test-group "names"
   (says ("in (list size)"
-         "   I do not know size - it is no variable here, and of the standard procedures I know only some"
-         "   if it is one of them, say what it takes and gives: (trust size (-> ...))")
+         "   I do not know size - it is no variable here"
+         "   if it comes from a library, say what it takes and gives: (trust size (-> ...))")
     (list size))
+  (says ("in (string-copy \"tea\")"
+         "   I do not know string-copy yet"
+         "   say what it takes and gives: (trust string-copy (-> ...))")
+    (string-copy "tea"))
   (says ("in (set! size 5)"
          "   I know no variable size")
     (set! size 5))
@@ -620,7 +624,7 @@
   (let ((right steps-so-far) (steps 0))
     (set! steps-so-far (lambda () (set! steps (+ steps 30000)) steps))
     (says ("in (+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)"
-           "   this takes too long: say with ann what the procedures in it take and give"
+           "   this takes too long: type lines for the procedures that it uses will help, or ann around a lambda"
            "in (car 5)"                 ; and the look goes on with what comes after it
            "   5 has to be (Pairof Any Any)")
       (+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)

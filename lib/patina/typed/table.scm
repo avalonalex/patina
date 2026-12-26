@@ -123,8 +123,34 @@
           (list name 'standard (type-of-path (path-of name)) (apply path (path-of name))))
         '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr cadddr
           cddddr))))
+;; The others.  Nothing is known of them yet, except that they are there (#1307).
+(define standard-procedures-for-later
+  '(acos angle apply asin atan binary-port? boolean=? bytevector bytevector-append
+    bytevector-copy bytevector-copy! bytevector-length bytevector-u8-ref bytevector-u8-set!
+    caaaar caaadr caadar caaddr cadaar cadadr caddar call-with-input-file call-with-output-file
+    call-with-port call-with-values cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar ceiling
+    char->integer char-alphabetic? char-ci<=? char-ci<? char-ci=? char-ci>=? char-ci>?
+    char-foldcase char-lower-case? char-numeric? char-ready? char-upper-case? char-whitespace?
+    char<=? char>=? char>? close-input-port close-output-port close-port command-line cos
+    current-error-port current-input-port current-jiffy current-output-port current-second
+    delete-file denominator digit-value dynamic-wind emergency-exit environment eof-object eval
+    exact exact? exp expt features file-error? file-exists? finite? floor floor-quotient
+    floor-remainder flush-output-port gcd get-environment-variable get-environment-variables
+    get-output-bytevector get-output-string imag-part inexact inexact? infinite?
+    input-port-open? input-port? integer->char interaction-environment jiffies-per-second lcm
+    list-set! load log magnitude make-bytevector make-list make-polar make-promise
+    make-rectangular make-string nan? numerator open-binary-input-file open-binary-output-file
+    open-input-bytevector open-input-file open-input-string open-output-bytevector
+    open-output-file open-output-string output-port-open? output-port? peek-char peek-u8
+    promise? raise-continuable rationalize read read-bytevector read-bytevector! read-char
+    read-error? read-line read-string read-u8 real-part round sin sqrt square string
+    string->utf8 string->vector string-ci<=? string-ci<? string-ci=? string-ci>=? string-ci>?
+    string-copy string-copy! string-downcase string-fill! string-foldcase string-for-each
+    string-map string-set! string-upcase string<=? string>=? string>? symbol=? tan textual-port?
+    truncate truncate-quotient truncate-remainder truncate/ u8-ready? utf8->string
+    vector->string vector-append vector-copy vector-copy! vector-for-each vector-map
+    with-exception-handler with-input-from-file with-output-to-file write-bytevector write-char
+    write-shared write-simple write-string write-u8))
 (define (standard-type name) (third (assq name standard-procedures)))
 (define start                           ; the scope in which a program begins
-  (make-scope (append words words-for-later standard-procedures
-                      (map (lambda (l) (cons (car l) (cons 'type (cdr l)))) standard-types))
-              '() '() '()))
+  (make-scope (append words words-for-later standard-procedures standard-types) '() '() '()))

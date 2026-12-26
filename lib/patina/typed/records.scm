@@ -14,6 +14,7 @@
   (define new
     (map-in-order (lambda (i)
                     (parameterize ((place (item-form i)))
+                      (not-too-large! (item-form i))
                       (if ((kind? 'type) i) (item-form i) (as-a-type (item-form i) lines))))
                   types))
   (define (complain-about message parts)        ; the last one is one of the new forms
@@ -25,9 +26,9 @@
         (if whole?                      ; then there is no need to show it twice
             (wrong (string-copy message 0 (- (string-length message) 1)))     ; without the colon
             (wrong-in-type message parts)))))
-  (map (lambda (l) (cons (car l) (cons 'type (cdr l))))
-       (first-ones (reading-types (lambda () (define-types new standard-types)) complain-about)
-                   (length new))))
+  (if (> (length types) 1000) (wrong "one program can have up to 1000 types"))
+  (first-ones (reading-types (lambda () (define-types new standard-types)) complain-about)
+              (length new)))
 (define (line-of x lines) (any? (lambda (l) (and (eq? x (car (item-names l))) l)) lines))
 (define (as-a-type f lines)             ; (record (Box A) (A #t)), as `define-types` wants it
   (let* ((name (second f)) (maker (maker-of f)) (given (given-to f)) (fields (fields-of f))

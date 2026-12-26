@@ -87,7 +87,7 @@
       (wrong (append (told e (result-type r) (result-type r)) '("has to be one value")))))
 
 ;;; Names.  An entry is (variable v form), see cells.scm; (standard type rule), a standard
-;;; procedure; (word look), a word of the language; or (type n meaning), as `parse` wants it.
+;;; procedure; (word look), a word of the language; or (type n meaning), see notation.scm.
 (define (lookup x sc) (cond ((assq x (scope-names sc)) => cdr) (else #f)))
 (define (reference x sc)
   (let ((b (lookup x sc)))
@@ -102,18 +102,16 @@
       ((standard) (value (second b)))
       ((word) (wrong (list (code x) "is a word of the language, and not a value")))
       ((type) (wrong (list (code x) "is a type, and not a value")))
-      (else (wrong (list "I do not know" (code x) "- it is no variable here, and of the standard"
-                         "procedures I know only some")
-                   (list "if it is one of them, say what it takes and gives:"
-                         (code (list 'trust x '(-> ...)))))))))
+      (else
+       (let ((later? (memq x standard-procedures-for-later)))
+         (wrong (list "I do not know" (code x) (if later? "yet" "- it is no variable here"))
+                (list (if later? "say" "if it comes from a library, say") "what it takes and gives:"
+                      (code (list 'trust x '(-> ...))))))))))
 (define (word? x word sc) (and (eq? x word) (eq? 'word (car (lookup x sc)))))
-(define (type-names sc)                 ; for `parse`; a variable can hide a type
-  (let ((names (scope-names sc)))
-    (map (lambda (b) (cons (car b) (cddr b)))
-         (filter (lambda (b) (and (eq? 'type (second b)) (eq? b (assq (car b) names)))) names))))
-(define (type-written t names)          ; t: as a program writes it
-  (if (larger-than? 2000 t) (wrong "this type is too large"))
-  (reading-types (lambda () (parse t names)) wrong-in-type))
+(define (type-written t sc)             ; t: as a program writes it
+  (not-too-large! t)
+  (reading-types (lambda () (parse t (scope-names sc))) wrong-in-type))
+(define (not-too-large! t) (if (larger-than? 1000 t) (wrong "this type is too large")))
 (define (wrong-in-type message parts) (wrong (list message (code (car parts)))))
 (define (reading-types read k)          ; k gets the message and a list: the part that makes no
                                         ; sense, and the definition in which it stands, if it does

@@ -100,11 +100,14 @@
 ;;; What is in one or the other.  Only what is plainly inside another member is left out.
 (define (join a b) (join* (list a b)))
 (define (join* ts)
-  (define (add t out)                   ; out: none of them is inside another one
-    (if steps (set! steps (+ steps (quotient (length out) 4))))         ; in a question they count
-    (if (any? (lambda (u) (plainly-inside? t u)) out) out
-        (cons t (filter (lambda (u) (not (plainly-inside? u t))) out))))
-  (let ((ts (reverse (fold add '() (append-map parts ts)))))
+  (define (outside us ts)               ; those of ts that are in none of us
+    (filter (lambda (t) (not (any? (lambda (u) (plainly-inside? t u)) us))) ts))
+  (define (add t out)                   ; two parts of one type are never inside one another
+    (let* ((ts (parts t)) (new (outside out ts)))
+      (if steps                         ; in a question they count
+          (set! steps (+ steps (quotient (* (length out) (length ts)) 4))))
+      (append (outside new out) new)))
+  (let ((ts (fold add '() ts)))
     (if (and (not (memq 'any ts))
              (every? (lambda (kind) (any? (lambda (t) (plainly-inside? kind t)) ts)) everything))
         (join* (cons 'any ts))          ; only several values at once are something else

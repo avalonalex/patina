@@ -28,7 +28,7 @@
      (define-type Atom (U Number Boolean Char String Symbol Vector Bytevector Procedure Record Eof
                           Void Port Error Other))
      (define-type (Stack A)))           ; nothing but the name is known
-   (cons (list 'V 0 (list 'var (fresh 'V)))     ; a type variable: some type, nobody says which
+   (cons (list 'V 'type 0 (list 'var (fresh 'V)))     ; a type variable: some type, nobody says which
          standard-types)))
 (define (type t) (parse t names))
 

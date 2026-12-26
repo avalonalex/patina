@@ -70,7 +70,7 @@
    ((All (A A2) (All (A) (-> A A A2))) (All (A A2 A3) (-> A3 A3 A2)))))
 
 ;; (K B) begins with an All (B), and this is another B.  They are told apart when both can be seen.
-(let ((names (append (map (lambda (B) (list B 0 (list 'var (fresh B)))) '(B B3))
+(let ((names (append (map (lambda (B) (list B 'type 0 (list 'var (fresh B)))) '(B B3))
                      (define-types '((define-type (K A) (U #f (All (B) (-> A B))))
                                      (define-type B2 (U Integer (List B2))))
                                    names))))
@@ -80,7 +80,7 @@
   (test-equal "B, B2 and B3 are taken" '(All (B4) (-> (List B B2 B3) B4))
     (behind '(K (List B B2 B3))))
   (test-equal "and it is still one type" #t
-    (let ((names (cons (list 'Found 0 (minus (parse '(K B) names) (parse #f names))) names)))
+    (let ((names (cons (list 'Found 'type 0 (minus (parse '(K B) names) (parse #f names))) names)))
       (fits? (parse '(U #f Found) names) (parse '(K B) names)))))
 
 ;; ---- What makes no sense
@@ -143,6 +143,8 @@
    ((case->) "case-> takes types that begin with ->, one or more:" (case->))
    ((case-> Integer) "case-> takes types that begin with ->, one or more:" (case-> Integer))
    ((All (A U) (-> A U)) "this word has a meaning in types already, and cannot be a name:" U)
+   ((All (A Exp) (-> A Exp)) "this is a type already, so the variable needs another name:" Exp)
+   ((All (Integer) Integer) "this is a type already, so the variable needs another name:" Integer)
    ((Listof (Values Integer Integer)) "here is a place for exactly one value:"
                                       (Values Integer Integer))
    ((-> (Values Integer Integer) Integer) "here is a place for exactly one value:"
@@ -179,6 +181,12 @@
     "this word has a meaning in types already, and cannot be a name:" List)
    (((define-type (T *) (Vectorof *)))
     "this word has a meaning in types already, and cannot be a name:" *)
+   (((define-type (T Integer) (Listof Integer)))
+    "this is a type already, so the variable needs another name:"
+    Integer (define-type (T Integer) (Listof Integer)))
+   (((define-type (T T2) (Listof T2)) (define-type T2 String))
+    "this is a type already, so the variable needs another name:"
+    T2 (define-type (T T2) (Listof T2)))
    (T "I want a list of definitions:" T)
    ((define-type T Integer)
     "I want (define-type name type) or (define-type (name A ...) type):" define-type)

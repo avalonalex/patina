@@ -78,7 +78,7 @@
   (lambda (e sc want)
     (let* ((ids (map (lambda (e) (fresh 'A)) (cdr e)))
            (types (map (lambda (id) (list 'var id)) ids)))
-      (apply-to (value (make-fn ids types #f (result types) #f))
+      (apply-to (as-a (make-fn ids types #f (result types) #f) (value 'procedure))
                 (read-arguments (cdr e) sc) sc want))))
 (define list-rule (for-each-argument (lambda (ts) (fold pair-type 'null (reverse ts)))))
 (define values-rule

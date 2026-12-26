@@ -56,15 +56,21 @@
 
 ;;; There always is an answer, and nobody has to wait long for it.  So the work is counted, for one
 ;;; expression of the program: 1 for each look at a part of it and for each fact that is learned,
-;;; and 1 for 10 steps of the questions about types.
+;;; and 1 for 10 steps of the questions about types.  And `depth` says how many of the looks at new
+;;; variables, see `settled`, are inside one another.  In a chain of procedures without type lines,
+;;; where each calls the next one, all of them can be, and they would need too much memory.
 (define work 0)
 (define steps-before 0)
 (define work-limit 100000)
+(define depth (make-parameter 0))
+(define depth-limit 300)
 (define (begin-work!) (set! work 0) (set! steps-before (steps-so-far)))
 (define (work!)
   (set! work (+ work 1))
-  (if (> (+ work (quotient (- (steps-so-far) steps-before) 10)) work-limit)
-      (wrong "this takes too long: say with ann what the procedures in it take and give")))
+  (if (> (+ work (quotient (- (steps-so-far) steps-before) 10)) work-limit) (too-long)))
+(define (too-long)
+  (wrong (list "this takes too long: type lines for the procedures that it uses will help, or"
+               (code 'ann) "around a" (code 'lambda))))
 (define (larger-than? n x)              ; does it have more than n pairs?  It can be a circle
   (let next ((todo (list x)) (n n))
     (cond ((null? todo) #f) ((< n 0) #t)
