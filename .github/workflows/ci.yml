@@ -171,6 +171,31 @@ jobs:
       run: ./scripts/run_chibi_tests.sh
     - name: Run chibi r7rs-tests, tree-walker backend
       run: ./scripts/run_chibi_tests_tree_walker.sh
+    # The limits lane's part of this job (5g.8, #1059;
+    # docs/TEST_ORGANIZATION.md, "The limits lane"). The suite passes in full
+    # under the least limit that can be set, so 16 MiB is each backend's
+    # floor, and the scripts hold it there.
+    - name: chibi r7rs-tests under the least heap limit, both backends
+      if: ${{ !cancelled() }}
+      env:
+        PATINA_HEAP_MAX: 16M
+      run: |
+        ./scripts/run_chibi_tests.sh
+        ./scripts/run_chibi_tests_tree_walker.sh
+    # A real cgroup limit, which the unit tests' files stand in for: the
+    # memory budget is the limit, and the heap's is three quarters of it.
+    - name: The memory budget under a cgroup limit
+      if: ${{ !cancelled() }}
+      run: |
+        cat > "$RUNNER_TEMP/budget.scm" <<'EOF'
+        (import (scheme base) (scheme write) (patina debug))
+        (define (stat name) (cdr (assq name (gc-stats))))
+        (display (list (stat 'memory-budget) (stat 'heap-limit)))
+        EOF
+        got=$(sudo systemd-run --quiet --scope -p MemoryMax=2G \
+          "$PWD/target/release/patina" "$RUNNER_TEMP/budget.scm")
+        echo "$got"
+        test "$got" = "(2147483648 1610612736)"
     # Discover the smoke manifest on every run so new drivers join the gate.
     # Unlike corpus measurement, check-smoke exits nonzero for any failure.
     - name: Check corpus smoke drivers, VM backend
