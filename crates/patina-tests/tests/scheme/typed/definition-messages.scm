@@ -43,7 +43,7 @@
     (: f (-> Integer String))
     (define (f x) x))
   (says ("f: in (define (f x y) \"a\")"
-         "   this does not take as many arguments as it will be given: it has to be (-> Integer String)")
+         "   this will be given 1 argument, and does not take that many: it has to be (-> Integer String)")
     (: f (-> Integer String))
     (define (f x y) "a"))
   (says ("f: in (define (f) 1)"
@@ -176,7 +176,7 @@
          "   x has a type line and no definition")
     (: x Integer))
   (says ("f: in (define (f x x) x)"
-         "   a name begins here twice")
+         "   the same name is bound here twice")
     (define (f x x) x)))
 
 (test-group "what has no type line"

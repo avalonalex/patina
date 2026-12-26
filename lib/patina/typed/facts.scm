@@ -42,16 +42,20 @@
         (else '(any))))
 (define (type-of o sc) (car (types-of o sc)))
 (define (has-type? o t sc) (any? (lambda (u) (fits? u t)) (types-of o sc)))
+;; A step is car, cdr or #(record field changes?).  If nobody knows what a record was made for, its
+;; parts can be anything.
 (define (part-type step t)
-  (define (field m)                     ; what is in it; of a record of which nobody knows what it
-    (if (tagged? m 'rec) (seen (list-ref (field-types m) (vector-ref step 1)) #t) 'any)) ; is for,
-  (join* (if (vector? step) (map field (kinds-in (meet t (owner step))))        ; that is anything
+  (define (field m)
+    (if (tagged? m 'rec) (seen (list-ref (field-types m) (vector-ref step 1)) #t) 'any))
+  (join* (if (vector? step) (map field (kinds-in (meet t (owner step))))
              (map (if (eq? step 'car) second third) (pairs-in t)))))
 (define (owner step)                    ; what has such a part
   (if (vector? step) (list 'rec (vector-ref step 0)) '(pair any any)))
-(define (pairs-in t)                    ; t, as far as the values are pairs.  In some systems a
-  (map (lambda (m) (if (tagged? m 'pair) m '(pair any any)))    ; promise is one, and nobody knows
-       (kinds-in (meet t '(pair any any)))))                    ; what is in it
+;; t, as far as the values are pairs.  In some systems a promise is one, and nobody knows what is
+;; in it.
+(define (pairs-in t)
+  (map (lambda (m) (if (tagged? m 'pair) m '(pair any any)))
+       (kinds-in (meet t '(pair any any)))))
 
 ;;; Learning: (assume f sc) is the scope where f is so as well.  Or it is #f, if that cannot be with
 ;;; all that is known: then the program never gets there.
@@ -64,8 +68,8 @@
          (if (eq? (car f) 'is) (assume (for-each-value (cdr (second f)) (third f)) sc) sc))
         ((eq? (car f) 'is) (narrow (second f) (lambda (t) (meet t (third f))) sc))
         (else (assume-not (second f) (third f) sc))))
-(define (for-each-value os t)           ; the values os together are a t: so some go with others
-  (apply disj (map (lambda (m)
+(define (for-each-value os t)           ; the values os are a t.  A (many A ...) in it says which
+  (apply disj (map (lambda (m)          ; types come together
                      (if (and (tagged? m 'many) (= (length (cdr m)) (length os)))
                          (apply conj (map (lambda (o t) (list 'is o t)) os (cdr m)))
                          yes))
@@ -96,12 +100,13 @@
     (if (or (not new) (none? (meet (type-of o new) t)) (member n (scope-nots new))) new
         (decide (car n) (with-nots (cons n (scope-nots new)) new)))))
 
-;;; One of these is so.  What they all say about a variable is known at once.  The rest is kept, and
-;;; is looked at again as soon as more is known about one of its variables.
+;;; One of these is so.  What they all say about a variable is known at once.  The rest is kept,
+;;; and is looked at again as soon as more is known about one of its variables.  How one choice goes
+;;; with another is not looked at: there are too many ways to choose.
 (define (assume-one fs sc)
-  (let* ((alone (with-choices '() sc))  ; the other choices are not looked at: there are too many
-         (tried (filter cdr (map-in-order (lambda (f) (cons f (assume f alone))) fs)))  ; ways to
-         (choice (cons 'or (map car tried))) (scopes (map cdr tried)))                  ; choose
+  (let* ((alone (with-choices '() sc))
+         (tried (filter cdr (map-in-order (lambda (f) (cons f (assume f alone))) fs)))
+         (choice (cons 'or (map car tried))) (scopes (map cdr tried)))
     (cond ((null? tried) #f)
           ((null? (cdr tried)) (assume (caar tried) sc))
           ((or (memq alone scopes) (member choice (scope-choices sc))) sc)      ; nothing new
@@ -110,12 +115,6 @@
                   (all (car about))     ; if another one says nothing of o, `in-one-of` sees that
                   (new (fold (lambda (o sc) (and sc (narrow o (in-one-of o scopes) sc))) sc all)))
              (cond ((not new) #f)
-                   ((every? (lambda (os+s)
-                              (and (= 1 (length (car os+s))) (member (caar os+s) all)
-                                   (eq? (scope-nots (cdr os+s)) (scope-nots sc))
-                                   (null? (scope-choices (cdr os+s)))))
-                            (map cons about scopes))
-                    new)                ; this was all that it says
                    (else (with-choices (cons choice (scope-choices new)) new))))))))
 (define (learned-about new old)         ; the variables that have better types in the scope new
   (let next ((l (scope-types new)) (os '()))
@@ -125,6 +124,7 @@
 (define (in-one-of o scopes)
   (lambda (t)
     (let ((u (join* (map (lambda (sc) (type-of o sc)) scopes)))) (if (fits? t u) t u))))
+;; More is known about the variable o.  So the choices that mention it are looked at again.
 (define (decide o sc)
   (define (about? f)
     (if (memq (car f) '(and or)) (any? about? (cdr f)) (mentions-o? (second f))))

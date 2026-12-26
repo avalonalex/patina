@@ -15,8 +15,8 @@
     (make-fn '() (if rest? (cdr params) params) (and rest? 'any) #f
              (and (pair? formals) (list 'any none)))))
 
-;; The type of the procedure, when it is used as an f.  One can write down a type A of an
-;; (All (A) ...) inside of it.
+;; The type of the procedure, when it is used as an f.  If f is an (All (A) ...), then A is the name
+;; of a type inside of the procedure.
 (define (look-as f cs sc)
   (let* ((names (map spelling (fn-vars f))) (ids (map fresh names)) (f (instance f ids))
          (params (fn-params f)) (rest (fn-rest f))
@@ -25,8 +25,9 @@
     (let next ((left cs) (found '()))   ; found: what each of these gives, and what its test says
       (cond ((null? left)
              (complain
-              (list "this does not take as many arguments as it will be given: it has to be"
-                    (code (show f))))
+              (list (string-append "this will be given " (counted (length params) "argument")
+                                   (if rest " or more" "") ", and does not take that many:")
+                    "it has to be" (code (show f))))
              f)
             ((types-for (caar left) params rest)
              => (lambda (ts)
@@ -64,7 +65,7 @@
     (list (result-type r) (and (fn-test f) (says)))))
 ;; The body has the result r.  Does it say of the first argument, that is o, that it is an A after a
 ;; true value, and no B after #f?  The answer says as much as is known.
-(define (tested r o x test sc)
+(define (tested r o x test sc)          ; or it is #f, if the answer says nothing
   (let* ((a (first test)) (b (second test))
          (yes-scope (assume (result-then r) sc)) (no-scope (assume (result-else r) sc))
          (t (if yes-scope (type-of o yes-scope) none))
@@ -74,5 +75,6 @@
                         "then")))
     (if (assume (list 'is o b) no-scope)
         (complain (list "this can say no, and I cannot see that" (code x) "is not" (code (show b))
-                        "then")))
+                        "then")
+                  "if a no is to say nothing, write / Nothing at the end of the type"))
     (and sc (not (and (none? b2) (equal? t (type-of o sc)))) (list t b2))))

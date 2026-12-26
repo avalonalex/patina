@@ -307,7 +307,7 @@
              (set-definition-type! d (result-type r))
              (set-definition-state! d (if (and top? (pair? said)) 'broken #f)))
             (top? (say-later (cons r said)) (set-definition-state! d 'broken))
-            (else (for-each report (reverse said)) (raise r))))))     ; the look at the body ends too
+            (else (for-each report (reverse said)) (raise r))))))     ; and the body ends too
 
 ;; At the top each item is looked at for itself.  If something is wrong, then what has no type line
 ;; is broken, and the program goes on.

@@ -20,7 +20,9 @@
     '(define-syntax define-library letrec letrec* do let-syntax letrec-syntax syntax-rules
       syntax-error cond-expand include include-ci import begin-for-syntax)))
 
-(define standard-types-of-procedures    ; ((name ...) type rule), and most need no rule
+;; ((name ...) type rule), and most need no rule.  Some of these types say less than the standard:
+;; that `member` takes a procedure, `map` several lists, or `vector->list` and others a start.
+(define standard-types-of-procedures
   (list
     ;; pairs and lists
     '((cons) (All (A B) (-> A B (Pairof A B))))

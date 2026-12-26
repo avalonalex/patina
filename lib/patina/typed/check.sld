@@ -15,5 +15,6 @@
 (define-library (patina typed check)
   (import (scheme base) (scheme write) (patina typed core))
   (export check-forms)
-  (include "complain.scm" "facts.scm" "look.scm" "cells.scm" "calls.scm" "shapes.scm" "forms.scm"
-           "definitions.scm" "lambdas.scm" "rules.scm" "records.scm" "table.scm" "front.scm"))
+  (include "complain.scm" "facts.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "shapes.scm"
+           "forms.scm" "definitions.scm" "lambdas.scm" "rules.scm" "records.scm" "table.scm"
+           "front.scm"))

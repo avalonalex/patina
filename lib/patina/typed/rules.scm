@@ -69,7 +69,7 @@
   (define (same-number m)
     (if (tagged? m 'num 'nat 'byte 'int 'frac) (list 'or m 'float 'complex) number))
   (case name
-    ((equal?) (roughly t))              ; it looks only at how things are now
+    ((equal?) (roughly t))              ; what is in them can change later
     ((=) (join* (map same-number (kinds-in t))))
     (else t)))
 
@@ -87,10 +87,11 @@
 ;; (call/cc f): f gets a procedure that never comes back.  What it is given becomes the value of
 ;; this expression, and that is all it may be given.
 (define (escape-rule e sc want)
-  (if (not (= 2 (length e))) (wrong "this takes 1 argument"))
+  (if (not (= 2 (length e)))
+      (wrong (string-append "this takes 1 argument and gets " (number->string (- (length e) 1)))))
   (if (not want)
-      (wrong (list "nobody has said what this can give, and so not what its procedure may be given:"
-                   "say it with (ann (call/cc ...) type)")))
+      (wrong (list "nobody has said what this can give, and so not what its continuation may be"
+                   "given: say it with (ann (call/cc ...) type)")))
   (let ((escape (make-fn '() (if (tagged? want 'many) (cdr want) (list want)) #f none #f)))
     (also (result-after (look (second e) sc (make-fn '() (list escape) #f want #f)))
       (value want))))

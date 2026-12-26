@@ -243,6 +243,10 @@
   (good (let ((x (vector-ref (ann (vector 5) (Vectorof Any)) 0))) (+ (trust x Integer) 1)) 6)
   (good (string-length (trust (car '("a")) String)) 1)
   (bad (string-length (trust (car 5) String)))
+  ;; this is how to use a procedure that the checker does not know
+  (good (+ 1 ((trust expt (-> Integer Integer Integer)) 2 10)) 1025)
+  (bad ((trust expt (-> Integer Integer Integer)) 2 "10"))
+  (refused (trust (expt 2 10) Integer))
   (refused (ann 5 "Integer"))
   (refused (ann 5 (Integer Integer)))
   (refused (ann 5 (Listof)))
