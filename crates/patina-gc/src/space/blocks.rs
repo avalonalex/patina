@@ -80,8 +80,9 @@ pub const GENERATIONS_PER_BLOCK: usize = if cfg!(any(debug_assertions, feature =
 pub const CARVE_PER_BLOCK: usize = METADATA_PER_BLOCK + GENERATIONS_PER_BLOCK;
 /// The blocks of a run, 4 MiB of data counted from `data_base`: what is
 /// decommitted whole, its metadata with it (5e.5, #1057), and what the check
-/// builds protect whole (5b.1, #1054), once every block of it is free.
-pub const RUN_BLOCKS: u32 = 128;
+/// builds protect whole (5b.1, #1054), once every block of it is free. An
+/// eighth of that under Miri, which takes minutes over a run's 4 MiB.
+pub const RUN_BLOCKS: u32 = if cfg!(miri) { 16 } else { 128 };
 /// The consecutive majors that find a block empty before its memory goes back
 /// to the system: the owner's ruling of 2026-12-25 (Q5 (a) on #1057), so that
 /// a heap whose size swings from one major to the next gives nothing back
