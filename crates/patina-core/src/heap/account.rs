@@ -398,6 +398,7 @@ impl ByteAccount {
                 blocks_seen: Cell::new(0),
                 external_room: Cell::new(isize::MAX),
                 external_over: Cell::new(false),
+                overdue_at: Cell::new(usize::MAX),
                 room_asked: Cell::new(0),
                 frame_epoch: Cell::new(1),
                 frames_grown: Cell::new(0),
@@ -511,6 +512,11 @@ pub(super) struct SharedCounts {
     /// Whether it was since then, so that the collection it posted gives the
     /// free blocks' memory back.
     pub(super) external_over: Cell<bool>,
+    /// What [`Self::since_gc`] reads where the collection posted is overdue
+    /// (`Heap::collection_overdue`): [`WAIT_BOUND`](super::telemetry::WAIT_BOUND)
+    /// after its post, or at once in the reserve of the heap's limit. A word
+    /// of its own, since a VM return asks while one waits.
+    pub(super) overdue_at: Cell<usize>,
     /// The collections the call in hand has had for want of room
     /// (`Heap::room_for`; 5e.8, #1057).
     pub(super) room_asked: Cell<u8>,
@@ -554,6 +560,10 @@ impl SharedCounts {
     #[inline(never)]
     fn note_posted(&self, since_gc: usize) {
         self.posted.set(Some((since_gc, std::time::Instant::now())));
+        if self.overdue_at.get() != 0 {
+            self.overdue_at
+                .set(since_gc.saturating_add(super::telemetry::WAIT_BOUND));
+        }
         if self.wait_site.get().is_none() {
             self.wait_site.set(self.open_window.get());
         }
@@ -605,6 +615,7 @@ impl SharedCounts {
         self.external_room.set(room);
         if room < 0 {
             self.external_over.set(true);
+            self.overdue_at.set(0);
         }
         room < 0
     }

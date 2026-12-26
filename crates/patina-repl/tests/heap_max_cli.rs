@@ -283,14 +283,21 @@ fn a_read_of_a_whole_file_has_the_room_that_garbage_held() {
 /// for elsewhere (#1205).
 #[test]
 fn garbage_made_at_returns_stays_within_the_limit() {
-    let program = "
+    let in_the_heap = "
 (define (f n)
   (if (= n 0) 0 (+ (f (- n 1)) (vector-length (make-vector 100 0)))))
 (display (f 300000))";
+    // A port on a string holds a copy of its text outside the heap.
+    let outside = "
+(define text (make-string 10000 #\\a))
+(define (f n)
+  (if (= n 0) 0 (+ (f (- n 1)) (if (open-input-string text) 1 0))))
+(display (f 20000))";
     for backend in BACKENDS {
         for max in ["32M", "128M"] {
             let args = [backend, &["--heap-max", max]].concat();
-            assert_eq!(printed(&args, &[], program), "30000000", "{max}");
+            assert_eq!(printed(&args, &[], in_the_heap), "30000000", "{max}");
+            assert_eq!(printed(&args, &[], outside), "20000", "{max}");
         }
     }
 }

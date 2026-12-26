@@ -235,6 +235,7 @@ impl Heap {
         // heap grows to its limit.
         if self.near_limit() && self.gc_threshold() != GcThreshold::NEVER {
             self.raise_pending();
+            self.account.shared.overdue_at.set(0);
         }
     }
 
@@ -792,9 +793,17 @@ mod tests {
     fn a_heap_charged_past_its_limit_is_full() {
         let (shared, gc) = limited(32, GcMode::On);
         let external = shared.borrow().external_bytes_handle();
+        // The first block a heap takes has it look at what it may be charged.
+        shared
+            .borrow()
+            .alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+        assert!(!shared.borrow().collection_overdue());
         external.charge(40 * MIB);
         assert!(shared.borrow().mutator().gc_posted());
+        // The next return runs it, where another may wait 64 MiB more.
+        assert!(shared.borrow().collection_overdue());
         collect(&shared, &gc);
+        assert!(!shared.borrow().collection_overdue());
         assert_eq!(shared.borrow().exhausted(), Some(32 * MIB));
         let blocks = shared.borrow().blocks_held().unwrap();
         while shared.borrow().blocks_held().unwrap() < blocks + 6 {
