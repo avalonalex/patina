@@ -228,6 +228,24 @@ fn rebinding_deoptimizes_inline_arithmetic() {
 }
 
 #[test]
+fn rebinding_deoptimizes_inline_arithmetic_on_flonums() {
+    // Two flonums are answered on the opcode's slow path (5f.2, #1058),
+    // which asks for the rebinding itself.
+    for (op, body, before, after) in [
+        ("+", "(+ a b)", "4.0", "(3.0 1.0)"),
+        ("<", "(if (< a b) 'yes 'no)", "no", "yes"),
+    ] {
+        let program = format!(
+            "(define (f a b) {body})
+             (define before (f 3.0 1.0))
+             (set! {op} list)
+             (list before (f 3.0 1.0))"
+        );
+        assert_eq!(eval(&program), format!("({before} {after})"), "{op}");
+    }
+}
+
+#[test]
 fn rebinding_deoptimizes_inline_pair_ops() {
     assert_eq!(
         eval("(define (f p) (car p)) (define car (lambda (p) 'mine)) (f '(1 2))"),

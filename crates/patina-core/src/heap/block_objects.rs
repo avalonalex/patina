@@ -68,6 +68,7 @@ use super::layouts::{
     Specifier, Symbol, TwClosure, TwContinuation, Values, VmContinuation, VmDelimitedContinuation,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
+use crate::census::{ANY_OBJECT, header_test};
 use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, HostId, Word};
@@ -86,12 +87,12 @@ const fn header_code(layout: &patina_gc::layout::KindLayout) -> u64 {
 }
 
 pub(super) const HEADER_CODE: u64 = 0xFFFF;
-const PRIMITIVE: u64 = header_code(&Primitive::LAYOUT);
-const PARAMETER: u64 = header_code(&Parameter::LAYOUT);
-const CODE: u64 = header_code(&Code::LAYOUT);
-const TW_CLOSURE: u64 = header_code(&TwClosure::LAYOUT);
-const TW_CONTINUATION: u64 = header_code(&TwContinuation::LAYOUT);
-const SPECIFIER: u64 = header_code(&Specifier::LAYOUT);
+pub(super) const PRIMITIVE: u64 = header_code(&Primitive::LAYOUT);
+pub(super) const PARAMETER: u64 = header_code(&Parameter::LAYOUT);
+pub(super) const CODE: u64 = header_code(&Code::LAYOUT);
+pub(super) const TW_CLOSURE: u64 = header_code(&TwClosure::LAYOUT);
+pub(super) const TW_CONTINUATION: u64 = header_code(&TwContinuation::LAYOUT);
+pub(super) const SPECIFIER: u64 = header_code(&Specifier::LAYOUT);
 pub(super) const SYMBOL: u64 = header_code(&Symbol::LAYOUT);
 pub(super) const LONG_SYMBOL: u64 = header_code(&LongSymbol::LAYOUT);
 pub(super) const LONE_SYMBOL: u64 = header_code(&LoneSymbol::LAYOUT);
@@ -268,8 +269,12 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     pub(super) fn headered_as(&self, tv: TaggedValue, code: u64) -> Option<(u64, &HeapSlot)> {
-        let (header, first) = self.headered(tv)?;
-        (header & HEADER_CODE == code).then_some((header >> 16, first))
+        let headered = self.headered(tv);
+        let object = headered
+            .filter(|(header, _)| header & HEADER_CODE == code)
+            .map(|(header, first)| (header >> 16, first));
+        header_test(code, headered.is_some(), object.is_some());
+        object
     }
 
     /// The value `slot`, a word of the object `tv`, holds.
@@ -368,7 +373,9 @@ impl Heap {
     /// them.
     #[track_caller]
     pub(super) fn block_object(&self, tv: TaggedValue) -> Option<BlockObject> {
-        match self.headered(tv)?.0 & HEADER_CODE {
+        let headered = self.headered(tv);
+        header_test(ANY_OBJECT, headered.is_some(), headered.is_some());
+        match headered?.0 & HEADER_CODE {
             PRIMITIVE => Some(BlockObject::Primitive),
             PARAMETER => Some(BlockObject::Parameter),
             CODE => Some(BlockObject::Code),

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25 |
-| The library | [`PRD/study/typed/`](../study/typed/), a prototype. Everything shown here runs on it. It is not part of Patina yet |
+| The library | It moves into Patina one part after the other. So far that is [`(patina typed types)`](../../lib/patina/typed/types.sld): types as sets, which is chapter 2. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
 | Plan | [`PRD/TYPED_PRD.md`](../TYPED_PRD.md): what it is for, what there is to decide, and in which order it could be built |
 | Written for | somebody who knows Scheme and how languages are implemented, and knows no type theory |
 | Where it runs | on both backends of Patina, on chibi and on Gauche. It asks for nothing that is not in R7RS-small |
@@ -276,6 +276,56 @@ The last line shows a trap of Scheme. `(integer? 3.0)` is `#t`, but `(vector-ref
 places that want a whole number. So `Integer` is what `exact-integer?` says yes to, and `3.0` is a `Float`. An exact
 number that is not whole, such as `1/2`, is a `Fraction`.
 
+### Four questions
+
+"Is this set inside that one?" is one question about two sets. A checker needs three more. Suppose the value of `x` is
+an `Integer`, a `String` or `#f`:
+
+| where in the program | the checker asks | here | its name |
+|---|---|---|---|
+| `x` stands where a number is wanted | is every value of the first also in the second? | no | `fits?` |
+| `(string? x)` has said yes | what is in both? | `String` | `meet` |
+| `(string? x)` has said no | what is in the first and not in the second? | `(U Integer #f)` | `minus` |
+| `(if test x 0.5)` is over | what is in the one or in the other? | `(U Integer String #f Float)` | `join` |
+
+One can ask them at the prompt, without a checker. `parse` reads a type, and `show` writes one:
+
+```scheme
+(import (patina typed types))
+(define (type t) (parse t standard-types))
+(define T (type '(U Integer String #f)))
+(fits? T (type 'Number))
+(show (meet T (type 'String)))
+(show (minus T (type 'String)))
+(show (join T (type 'Float)))
+(fits? (type '(Pairof Boolean Integer))
+       (type '(U (Pairof #t Integer) (Pairof #f Integer))))
+```
+```text
+#f
+String
+(U Integer #f)
+(U Integer String #f Float)
+#t
+```
+
+Look at the last question. `(Pairof Boolean Integer)` is not inside the first of the two types, nor inside the second.
+But each single pair is in one of them, and that is what counts. A type is the values that are in it, and not the way
+it is written.
+
+`x` needs no mark that says which of the three it is. An integer in `(U Integer String #f)` is the same integer as
+everywhere else, and `string?` can ask it, because in Scheme every value knows what kind of thing it is. Unions cost
+nothing, and they need nothing that is not there already.
+
+Some of these sets cannot be written as a type. What is an `Integer` and not 7? The library says: an `Integer`. That is
+too much. And sometimes there is an exact answer, and the library does not look for it. What is in `(Pairof Boolean
+Boolean)` and not in `(Pairof #t #t)`? It says `(Pairof Boolean Boolean)`. (The exact answer is a union. Can you find
+it? With `(Pairof #t #t)` it has nothing in common, so `meet` gives `Nothing`, and the two together are the whole.)
+
+But these answers are wrong in the right direction. **`meet` and `minus` may answer with too much, and never with too
+little. `fits?` may say no where a yes would be right, and never the other way round.** A checker that relies on such
+answers refuses a right program now and then. It never accepts a wrong one because of them.
+
 ### Your data, as they are
 
 The data of Scheme programs are often lists with a symbol in front. Here is a type for the expressions of a very small
@@ -351,15 +401,15 @@ program has to look before it can say `Exp`:
 
 ```scheme
 (typed (use Exp)
-  (: parse (-> Any Exp))
-  (define (parse x)
+  (: to-exp (-> Any Exp))
+  (define (to-exp x)
     (cond ((exact-integer? x) x)
           ((and (list? x) (= (length x) 3) (eq? (car x) 'add))
-           (list 'add (parse (cadr x)) (parse (caddr x))))
+           (list 'add (to-exp (cadr x)) (to-exp (caddr x))))
           ((and (list? x) (= (length x) 4) (eq? (car x) 'if0))
-           (list 'if0 (parse (cadr x)) (parse (caddr x)) (parse (cadddr x))))
+           (list 'if0 (to-exp (cadr x)) (to-exp (caddr x)) (to-exp (cadddr x))))
           (else (error "not an expression:" x)))))
-(parse '(add 1 (mul 2 3)))
+(to-exp '(add 1 (mul 2 3)))
 ```
 ```text
 error: not an expression: (mul 2 3)
@@ -385,17 +435,39 @@ pair is, if its car is an `Integer` and its cdr, a `(Listof Integer)`, is in `(C
 question we came from. A naive checker would go round for ever. This one remembers which questions it is working on,
 and when one of them comes back it says yes. This is the line that does it:
 
-```scheme inside.scm
-  (cond ((assoc (list a b o) asked) s)
+```scheme lib/patina/typed/inside.scm
+    (cond ((or (in? asked '()) (in? asked s)) s)
 ```
 
-The question is whether `a` is inside `b`. `asked` has the questions that are open, and `s` stands for yes. (`o` is
-the value that is asked about, if it has a name. That becomes important in chapter 9.)
+`asked` has the questions that it is working on, and those to which it has said yes. If this one is among them, the
+answer is `s`, which stands for yes here. (In `s` is what the checker has found out about type variables. They come in
+[chapter 6](#6-for-every-a), and there a yes can hold only for what is known at that moment. Here nothing of this is
+needed, and `s` is empty.)
 
 Why is that right? Suppose the answer were no. Then there is a value in the first set and not in the second, and some
 steps inside of it stands the thing that does not fit. Take a value where it is nearest. It is not at the front, for
 there the checker has looked. So it is in the cdr, and there it is one step nearer. But the cdr is such a value too.
 So there is no nearest one, and none at all. Going round once without finding a reason for "no" is enough.
+
+And if no question ever comes back? A type can grow while one looks into it:
+
+```scheme
+(define names
+  (define-types '((define-type (Grow A) (U '() (Pairof A (Grow (Listof A)))))
+                  (define-type (Grow2 A) (U '() (Pairof A (Grow2 (Listof A))))))
+                standard-types))
+(fits? (parse '(Grow Integer) names) (parse '(Grow2 Integer) names))
+```
+```text
+#f
+```
+
+`(1 (2 3) ((4) ()))` is a `(Grow Integer)`: first an integer, then a list of integers, then a list of such lists. The
+second type says the same with another name, so yes would be right. But to find that out this library would have to
+compare `(Grow (Listof Integer))` with its counterpart, then `(Grow (Listof (Listof Integer)))`, and so on. So it counts
+its steps, and after 30,000 of them it says no. Other questions come to an end, but nobody would live to see it. They get
+the same answer. **Every question about types is answered.** Such a no is wrong in the right direction again: a right
+program may be refused because of it, and no wrong one is accepted.
 
 ### How others do it
 
@@ -905,7 +977,7 @@ So when we ask whether one procedure type is inside another, the results are com
 other way round*. In the checker `a` is what is offered and `b` what is wanted. Here it compares one argument, `ta` of
 `a` with `tb` of `b`, and the question is whether `tb` is inside `ta`:
 
-```scheme inside.scm
+```scheme PRD/study/typed/lib/patina/typed/inside.scm
 ;;; Procedures.  What b's callers give must be good enough for a, and what a gives must be good
 ;;; enough for them: so the parameters are compared the other way round.
 ...
@@ -1073,7 +1145,9 @@ With that `(+ x 1)` is wrong. The method in general has three steps:
 3. *Now check every argument with the set that was found*, as if somebody had written it there.
 
 Only the third step counts. The first two may be a clever guess, and no mistake in them can do any harm. (This library
-had to learn that. An earlier version read the `lambda` once, and accepted the program above.)
+had to learn that. An earlier version read the `lambda` once, and accepted the program above.) But then the third step
+may not believe anything just because it was found out during the first two. That is easily said, and [chapter
+17](#17-how-a-checker-goes-wrong) has a mistake of this kind.
 
 **Inference is a guess, and then it is checked.** You will meet this again for loops in chapter 8, and in chapter 14
 for proofs.
@@ -3575,6 +3649,22 @@ put mistakes in.**
 Such a test cannot show that a rule is right, since the world is larger than 57 values. But most wrong rules are wrong
 in a small world already.
 
+But it finds only what has a place in it. When the types were written again for Patina, each pair of some sixty types
+was held against a small world from the first day. One line of the code looked after a procedure for every `A` with
+another procedure for every `A` inside it: if the outer one is used for integers, the inner `A` has to stay what it
+is. Another program then took out one part of the code after the other, and ran the tests each time. They did not miss
+this line. So the author took it for needless and left it out. An hour later a reader had a question to which the
+answer was now a wrong yes. No type of the small world had the one inside the other. **If a rule can go and nothing
+breaks, look for the missing test first.**
+
+The next mistake was in what the code remembers. It keeps the answers that it has given, so that it need not find them
+again ([chapter 2](#2-a-type-is-a-set-of-values)). In one place it also kept a yes that rested on a guess about a type
+variable ([chapter 6](#6-for-every-a)), and still believed it when the guess had long been given up. More than two
+hundred thousand questions, made up with a die, had not shown this. Then a reader went through the code and asked what
+would have to come together here so that it goes wrong: a type that contains itself, inside it a procedure for every `A`
+where the guess is wrong, and the same question twice. Now the die made up nothing but questions of this kind, and about
+one answer in twenty-five was a wrong yes. **A machine can ask more than you, and you know better where to ask.**
+
 ### Programs that nobody wrote
 
 Authors test for the mistakes that they can think of. So there is also a program that makes programs. It takes one of
@@ -3789,8 +3879,8 @@ procedures with *unsafe* in their names still do it.)
 1. In the forty lines, add `(or a b)` to `learn` like this: if it says yes, learn from the yes of `a` and then from
    the yes of `b`. Which program is accepted and fails? What is right?
 2. Take the entry `one-too-many` in the table above. Write its program before you look it up in `gallery.txt`.
-3. Choose a rule in `lib/patina/typed/basics.scm`, spoil it, and run the tests with `./run-all.sh`. Does any of them
-   notice? If not, you have found a test that is missing.
+3. Choose a rule in `lib/patina/typed/basics.scm` of the prototype, spoil it, and run the tests with `./run-all.sh`. Does
+   any of them notice? If not, you have found a test that is missing.
 
 ## 18. Decisions and their reasons
 
@@ -4004,6 +4094,7 @@ A program that is refused does not run. If you want to run it all the same, to s
 | `Error` | what `error` makes and `error-object?` says yes to |
 | `Void` | what expressions give that have nothing to say, such as `(newline)` |
 | `Procedure`, `Vector`, `Record` | all procedures, all vectors, all records |
+| `Other` | everything of a kind that is not in this table, and also promises and environments. It turns up in messages about `Any`, after tests have taken the others away |
 | `#t`, `#f`, `'()`, `'tea`, `0` | just this value. `(U 0 1)` is one of the two numbers. `Null` is another name for `'()` |
 | `(U A B ...)` | what is in one of them |
 | `(Pairof A B)`, `(Listof A)`, `(List A B ...)` | pairs; lists of any length; lists with exactly these elements |
@@ -4017,6 +4108,12 @@ A program that is refused does not run. If you want to run it all the same, to s
 | `(-> Any Boolean : A / B)` | yes means `A`. No means only that it is not in `B`. With `/ Nothing`, a no means nothing. After a condition, as in `: (: l (Listof B))`, it is `/ #f` for that |
 | `(x : A)`, `(x : A where test ...)` | an `A` for which the tests hold. What comes later in the same type can mention `x` |
 | `point`, `(tree A)` | the records of `(define-record-type point ...)`; records that have types as parameters |
+
+A type with a name can contain itself ([chapter 2](#types-that-contain-themselves)), but not in every place.
+`(define-type A (U A Integer))` is refused, because it does not say what else is in `A`. And no type may stand in a test
+or a condition of its own, as in `(define-type P (-> Any Boolean : P))`. Take a procedure that says no to itself, and is
+right about everything else. If it is a `P`, its no is wrong, and so it is none. If it is none, its no is right, and so
+it is one. The words of the notation, such as `U`, `List` and `->`, cannot be names of types.
 
 The constructor of a record needs a type line as soon as it takes a field, because that says what the fields hold:
 
@@ -4247,8 +4344,8 @@ the expression, then what is wrong with it, and sometimes a hint. These are the 
 
 ### The parts
 
-All of it is in `PRD/study/typed/lib/patina/typed/`. The files stand here in the order in which they are easiest to
-read, with their lines of code, without comments:
+This is about the prototype. It is in `PRD/study/typed/lib/patina/typed/`. The files stand here in the order in which
+they are easiest to read, with their lines of code, without comments:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
@@ -4275,6 +4372,13 @@ read, with their lines of code, without comments:
 Most of this is not deep, and it adds up: Scheme has some forty forms and 294 standard procedures, and each needs its
 few lines. A checker for a language with fewer forms would be much smaller. The core, without which nothing works, is
 `types.scm`, `facts.scm`, `inside.scm`, `check.scm`, `forms.scm` and `bodies.scm`.
+
+**What is in Patina already** is in [`lib/patina/typed/`](../../lib/patina/typed/): `types.scm`, `inside.scm`,
+`notation.scm` and some small things, about 630 lines. They have been written again, and know nothing of conditions yet.
+If a list is in several types together and in none of them alone, they get further than the prototype. (Can three
+pigeons sit in two holes, one in each?
+[`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and they
+know the answer. With four pigeons and three holes they give up, and say no.)
 
 ### What happens to a program
 
@@ -4313,6 +4417,10 @@ few lines. A checker for a language with fewer forms would be much smaller. The 
 A `bad` program is run as well, and has to fail. Without that one collects programs that the checker *should* accept,
 and is proud of refusing them. For the same reason each `good` program is checked a second time with `(car 5)` at its
 end. If that is accepted too, then the checker believes that the end is never reached, and its yes was worth nothing.
+
+What is in Patina already has its tests in
+[`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
+others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
 they do not, then the checker relies on something that the standard leaves open, or one of the systems has a mistake.

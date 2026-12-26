@@ -16,8 +16,8 @@ pub(super) use lent::{lend_for_load, would_lend};
 use super::control::{
     Reentry, WindStub, abort_to_prompt, across_reentry, call_any, call_closure_from_regs,
     call_value, call_value_with_probe, capture_delimited, captured_handlers, classify_error,
-    deliver_before_collecting, exec_call_primitive, exec_call_primitive_direct, find_prompt,
-    finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
+    deliver_before_collecting, exec_call_primitive, exec_call_primitive_direct, exec_flonum_op,
+    find_prompt, finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
     pop_resolved_extents, push_invoke_step, raise_step, resume_step, self_tail_call,
     spread_apply_args, step_wind_jump, step_wind_jump_with, tail_call_closure_resolved,
     tail_call_other_closure, tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
@@ -34,7 +34,7 @@ use crate::types::frame_stack::{NoRoom, make_bottom_frame, starts_at_a_bottom_fr
 use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
 use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
 use patina_core::environment::Environment;
-use patina_core::heap::SharedHeap;
+use patina_core::heap::{Heap, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{
@@ -3081,10 +3081,16 @@ fn store_global_cold(
 /// path uses — and propagate a continuation escape out of
 /// `dispatch_one_instruction`. Keeping the guard/fallback/escape plumbing
 /// here means an opcode arm contains only its genuinely opcode-specific
-/// fast path.
+/// fast path. An arithmetic arm's `else exec_flonum_op(op)` puts `op`, its
+/// answer for two flonums, between the two (5f.2, #1058).
 macro_rules! inline_primitive {
     ($state:ident, $base:ident, $exit_depth:ident, $func_id:ident, $link:ident, $dst:ident,
      [$($arg:expr),+], $fast:block) => {
+        inline_primitive!($state, $base, $exit_depth, $func_id, $link, $dst, [$($arg),+],
+                          $fast else exec_call_primitive())
+    };
+    ($state:ident, $base:ident, $exit_depth:ident, $func_id:ident, $link:ident, $dst:ident,
+     [$($arg:expr),+], $fast:block else $slow:ident($($op:expr)?)) => {
         let fast = if !$state.is_primitive_shadowed($func_id.0 as usize) {
             $fast
         } else {
@@ -3093,8 +3099,8 @@ macro_rules! inline_primitive {
         match fast {
             Some(val) => $state.execution.set_top($base, $dst, val),
             None => {
-                if let Some(escaped) = exec_call_primitive(
-                    $state, $base, $func_id, $link, &[$($arg),+], $dst, $exit_depth,
+                if let Some(escaped) = $slow(
+                    $state, $base, $func_id, $link, &[$($arg),+], $dst, $exit_depth, $($op)?
                 )? {
                     return Ok(Some(escaped));
                 }
@@ -3790,7 +3796,7 @@ fn dispatch_one_instruction(
                 (x.is_fixnum() && y.is_fixnum())
                     .then(|| x.fixnum_add(y))
                     .flatten()
-            });
+            } else exec_flonum_op(|heap, x, y| heap.flonum_add(x, y)));
         }
 
         Instruction::Sub {
@@ -3805,7 +3811,7 @@ fn dispatch_one_instruction(
                 (x.is_fixnum() && y.is_fixnum())
                     .then(|| x.fixnum_sub(y))
                     .flatten()
-            });
+            } else exec_flonum_op(|heap, x, y| heap.flonum_sub(x, y)));
         }
 
         Instruction::Mul {
@@ -3820,7 +3826,7 @@ fn dispatch_one_instruction(
                 (x.is_fixnum() && y.is_fixnum())
                     .then(|| x.fixnum_mul(y))
                     .flatten()
-            });
+            } else exec_flonum_op(|heap, x, y| heap.flonum_mul(x, y)));
         }
 
         Instruction::Lt {
@@ -3833,7 +3839,7 @@ fn dispatch_one_instruction(
             let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
             inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
                 (x.is_fixnum() && y.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_lt(y)))
-            });
+            } else exec_flonum_op(|heap, x, y| heap.flonum_lt(x, y).map(TaggedValue::boolean)));
         }
 
         Instruction::NumEq {
@@ -3846,7 +3852,7 @@ fn dispatch_one_instruction(
             let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
             inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
                 (x.is_fixnum() && y.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_eq(y)))
-            });
+            } else exec_flonum_op(|heap, x, y| heap.flonum_eq(x, y).map(TaggedValue::boolean)));
         }
 
         Instruction::Eq {
@@ -3931,7 +3937,7 @@ fn dispatch_one_instruction(
                 Some(Instruction::JumpUnless { cond, .. }) if *cond == dst
             ));
             let x = state.reg_at(base, a);
-            // `None` = this test can't answer here (non-fixnum comparison);
+            // `None` = this test can't answer here (a comparison not of fixnums);
             // fall through to the shared slow path below, exactly like the
             // unfused opcodes' `inline_primitive!` fallback.
             // `not` gets a compare-and-branch ahead of the jump table the
@@ -3984,14 +3990,19 @@ fn dispatch_one_instruction(
                 }
                 None => {
                     // Slow path — rebound predicate, or operands the fast
-                    // path can't judge. The registry handler writes dst
-                    // (identical result and error message to the unfused
-                    // opcode), then control falls through to the kept
+                    // path can't judge. `exec_flonum_op` or the registry
+                    // handler writes dst (identical result and error message
+                    // to the unfused opcode), then control falls through to the kept
                     // `JumpUnless dst`, which branches.
                     let operands = [x, state.reg_at(base, b)];
                     let args = &operands[..test.arity()];
+                    let flonums = move |heap: &Heap, x, y| match test {
+                        TestOp::Lt => heap.flonum_lt(x, y).map(TaggedValue::boolean),
+                        TestOp::NumEq => heap.flonum_eq(x, y).map(TaggedValue::boolean),
+                        _ => None,
+                    };
                     if let Some(escaped) =
-                        exec_call_primitive(state, base, func_id, link, args, dst, exit_depth)?
+                        exec_flonum_op(state, base, func_id, link, args, dst, exit_depth, flonums)?
                     {
                         return Ok(Some(escaped));
                     }

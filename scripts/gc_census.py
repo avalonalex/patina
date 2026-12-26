@@ -69,7 +69,7 @@ def build(env):
 def parse_summary(text):
     """A census summary: `key [list]` lines, `key value ...` pairs, and the
     per-site lines."""
-    d = {'sites': {}}
+    d = {'sites': {}, 'type_tests': {}}
     for line in text.splitlines():
         if line.startswith('site '):
             f = line.split(' ', 2)
@@ -80,6 +80,10 @@ def parse_summary(text):
             d['sites'][name] = entry
             continue
         key, _, rest = line.partition(' ')
+        if key == 'type_test':
+            kind, _, counts = rest.partition(' ')
+            d['type_tests'][kind] = {k: int(v) for k, v in re.findall(r'(\w+) (\d+)', counts)}
+            continue
         if key in ('rs_sum', 'idhash', 'cap_full'):
             # Lines of several figures; the hashing and continuation lines
             # reuse names (`regs`, `max_regs`), so they keep their own.
@@ -175,6 +179,19 @@ def rows_by_backend(results):
             if backend in split and any(r.get('default') for r in split[backend].values())}
 
 
+def type_tests(default):
+    """The program's type tests over {workload: summary}, for the kinds' tags
+    (5f.1, #1058): {kind: {'asked', 'headers', 'yes'}}, most header reads
+    first, then most asked."""
+    out = {}
+    for d in default.values():
+        for kind, counts in d.get('type_tests', {}).items():
+            row = out.setdefault(kind, {'asked': 0, 'headers': 0, 'yes': 0})
+            for key in row:
+                row[key] += counts[key]
+    return dict(sorted(out.items(), key=lambda kv: (-kv[1]['headers'], -kv[1]['asked'], kv[0])))
+
+
 def rows(results, backend='vm'):
     """#647's census rows from one backend's {workload: {config:
     {'summary', 'log', 'gclog'}}}."""
@@ -205,6 +222,11 @@ def rows(results, backend='vm'):
                               for d in default.values()) / allocations
     out['mix_pairs'] = sum(d['alloc_by_arena'][0] for d in default.values()) / allocations
     out['mix_flonums'] = sum(d['obj_variant'][V_REAL] for d in default.values()) / allocations
+    # What each workload's flonums would be under PRD/GC_PRD.md §5's encoding,
+    # for K6 (#1058): those of the workloads they are at least 1% of.
+    out['flonums'] = {n: d['flonum_class'] for n, d in default.items()
+                      if sum(d.get('flonum_class', ())) >= 0.01 * d['alloc_total']}
+    out['type_tests'] = type_tests(default)
     out['mix_vectors'] = sum(d['alloc_by_arena'][1] for d in default.values()) / allocations
     out['mix_cells'] = sum(d['obj_variant'][V_CELL] for d in default.values()) / allocations
     # Survival per nursery size, by count.
@@ -298,6 +320,20 @@ def report_lines(r):
         lines.append(f'deep stacks: deeprec {deep[0]:,} frames and {deep[1]:,} registers at most'
                      + (f'; mean mark phase (roots to pruning) {mean / 1000:.1f} ms over its deep collections'
                         if mean else ''))
+    for n, (band, zero, special, other) in r['flonums'].items():
+        made = band + zero + special + other
+        lines.append(f'flonums of {n}, {made / 1e6:.1f} M: {pct((band + zero + special) / made, 2)} would allocate '
+                     f'nothing ({pct(band / made, 2)} in a word, {pct(zero / made, 2)} zeros, '
+                     f'{pct(special / made, 2)} infinities and NaNs)')
+    tests = r['type_tests']
+    for what, key, kinds in (
+            ('told by the word', 'asked', [k for k in tests if not tests[k]['headers']]),
+            ('that read a header', 'headers', [k for k in tests if tests[k]['headers']])):
+        total = sum(tests[k][key] for k in kinds)
+        if total:
+            top = sorted(kinds, key=lambda k: -tests[k][key])[:8]
+            lines.append(f'type tests {what}, {total / 1e6:.1f} M: '
+                         + ', '.join(f'{k} {pct(tests[k][key] / total)}' for k in top))
     sweeps = [v['sweep_ns_per_slot'] for v in r['rates'].values() if v.get('sweep_ns_per_slot')]
     marks = [v['mark_ns_per_live'] for v in r['rates'].values() if v.get('mark_ns_per_live')]
     if sweeps:
