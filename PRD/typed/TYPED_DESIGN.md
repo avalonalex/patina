@@ -4332,10 +4332,11 @@ One mistake should give one complaint. Now and then there are two, so begin with
 then what is wrong with it, and sometimes a hint. These are the most frequent ones. (`tests/messages.scm` and
 `tests/again.scm` have a small program for every one.)
 
-The checker that is in Patina already says nearly the same, in words that are a little different here and there.
-[`check-messages.scm`](../../crates/patina-tests/tests/scheme/typed/check-messages.scm) has them all. It has no
-`define-type`, `use` and `believe` yet. Where the tables advise one of these, write the whole type, or say what you know
-with `(trust e type)`.
+The checker that is in Patina already says nearly the same, in words that are a little different here and there. Where
+they are quite different, the tables have both. Two of its tests have them all:
+[`check-messages.scm`](../../crates/patina-tests/tests/scheme/typed/check-messages.scm) for expressions, and
+[`definition-messages.scm`](../../crates/patina-tests/tests/scheme/typed/definition-messages.scm) for definitions. It has
+no `use` and `believe` yet. Where the tables advise one of these, say what you know with `(trust e type)`.
 
 **About values:**
 
@@ -4371,11 +4372,11 @@ with `(trust e type)`.
 | it says | it means | what helps |
 |---|---|---|
 | `inc is exported, so it needs a type line` | what a library gives to others needs one | `(: inc ...)`. If it is for nobody, take it out of the exports |
-| `a type line has to say what the fields hold` | the constructor of a record needs one | the message proposes it, with `Any` for each field |
-| `a variable of the whole program that is assigned needs a type line` | anybody can write into it, so somebody has to say what may be in it | `(: count Integer)` |
+| `a type line has to say what the fields hold`, or `the type line of the maker says what is in the fields` | the constructor of a record needs one | the message proposes it, with `Any` for each field |
+| `a variable of the whole program that is assigned needs a type line`, or `count is assigned somewhere, and so it needs a type line here` | anybody can write into it, so somebody has to say what may be in it | `(: count Integer)` |
 | `nobody has said what x is` | `x` belongs to a `lambda`, and nothing tells what it will be given. So it can be anything, and only what a test shows about it is known | the type of the procedure, `(ann (lambda (x) ...) (-> Integer Integer))` |
 | `nobody has said what this can give` | the value of a `call/cc` can come from anywhere: whoever has `k` can give one | say it with `(ann (call/cc (lambda (k) ...)) Integer)` |
-| `I cannot tell what type this has; say it with (: x T)` | here stands a procedure without a type line, and nothing tells what it will be given | a type line for it. For a `lambda`: lines for its parameters, at the start of its body |
+| `I cannot tell what type this has; say it with (: x T)`, or `f can call itself, so it needs a type line` | here stands a procedure without a type line, and nothing tells what it will be given | a type line for it. For a `lambda`: lines for its parameters, at the start of its body |
 | `the type of this grows and grows` | a loop puts things into things, and each round has a new type | give the type a name with `define-type`, and say it in a type line |
 | `this takes too long` | a limit was reached | type lines for the procedures and loops that are used there |
 | `big? has no type line, so I do not read what its answer means` | a type uses your test, and the checker goes by its name alone | a type line for `big?` |
@@ -4385,9 +4386,9 @@ with `(trust e type)`.
 
 | it says | it means | what helps |
 |---|---|---|
-| `I know no type for add-one` | the name is not from standard Scheme, and not from here. Or a library that nobody has checked gives another meaning to it. If two libraries that have been checked have a name, the one that is imported last counts | the message says it: `(use add-one)`, `(believe add-one type)`, or a missing import |
+| `I know no type for add-one`, or `I do not know add-one - it is no variable here` | the name is not from standard Scheme, and not from here. Or a library that nobody has checked gives another meaning to it. If two libraries that have been checked have a name, the one that is imported last counts | the message says it: `(use add-one)`, `(believe add-one type)`, or a missing import |
 | `there is no type Below` | the same for the name of a type | `(use Below)`, or a `define-type` |
-| `this may be used before its definition` | when this runs, a definition further down has not run yet. The same is said of macros | put the definition first. That is needed as well before a `lambda` whose type is known, and before a `delay`: they are read where they stand |
+| `this may be used before its definition`, or `x has no value yet when (f 5) runs, and that can get here` | when this runs, a definition further down has not run yet. The same is said of macros | put the definition first. That is needed as well before a `lambda` whose type is known, and before a `delay`: they are read where they stand |
 | `this has a type line and no definition` | often a name with a typing error | correct it. For something that is defined elsewhere it is `believe` |
 | `this was checked before, and other code may rely on what it was` | an earlier form has defined this name, and now it is to be something of another type | a type line with the old type, or another name |
 | `... cannot pass the border` | nothing can look at values of this type from outside | [chapter 16](#16-typed-code-meets-other-code). Let another type stand in the type line of what is exported |
