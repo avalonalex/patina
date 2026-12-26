@@ -27,7 +27,8 @@
 //! **Allocations** are counted by kind and by length, and sized twice:
 //! today, as `heap/account.rs` charges them (a slot plus its payload), and
 //! in the headered layout of §6 (a header word plus the fields, a pair two
-//! words with no header). **Survival** is the share of the objects allocated
+//! words with no header). A flonum is counted by the form §5's encoding would
+//! give it too (`flonum_class`; K6, #1058). **Survival** is the share of the objects allocated
 //! since the previous collection that this one marks: run under
 //! `PATINA_GC_CENSUS_NURSERY=N` it is the survival of an N-allocation nursery.
 //! **Stores** are counted per site; each records whether the value is an
@@ -641,6 +642,8 @@ pub(crate) mod imp {
         closure_free_vars: [u64; NLEN],
         record_fields: [u64; NLEN],
         values_len: [u64; NLEN],
+        /// The flonums, by [`flonum_class`].
+        flonum_classes: [u64; 4],
         size_hist: [u64; 16],
         size_hist_bytes: [u64; 16],
         // Per granule, for the object last allocated there: the allocation
@@ -749,6 +752,25 @@ pub(crate) mod imp {
     /// One allocation of `group` at the granule numbered `index`: `today`
     /// the bytes the byte account charged, `headered` the bytes in §6's
     /// layout.
+    /// Which of the forms of `PRD/GC_PRD.md` §5 `f` would have, for K6
+    /// (#1058): a word with no box, from 2⁻²⁵⁵ up to 2²⁵⁷ of either sign (0);
+    /// the box every zero of its sign shares (1), or every infinity of its
+    /// sign or every NaN (2); or a box of its own (3).
+    fn flonum_class(f: f64) -> usize {
+        let exponent = f.to_bits() >> 52 & 0x7FF;
+        match exponent {
+            _ if exponent >> 8 == 0b011 || exponent >> 8 == 0b100 => 0,
+            _ if f == 0.0 => 1,
+            0x7FF => 2,
+            _ => 3,
+        }
+    }
+
+    /// Count the flonum `f` by its class, beside its allocation.
+    pub(crate) fn flonum(f: f64) {
+        with_state(|s| s.flonum_classes[flonum_class(f)] += 1);
+    }
+
     pub(crate) fn alloc(
         group: Group,
         index: u32,
@@ -1110,6 +1132,7 @@ pub(crate) mod imp {
         let _ = writeln!(w, "closure_fv {:?}", s.closure_free_vars);
         let _ = writeln!(w, "record_fields {:?}", s.record_fields);
         let _ = writeln!(w, "values_len {:?}", s.values_len);
+        let _ = writeln!(w, "flonum_class {:?}", s.flonum_classes);
         let _ = writeln!(w, "size_hist {:?}", s.size_hist);
         let _ = writeln!(w, "size_hist_bytes {:?}", s.size_hist_bytes);
         for k in 0..2 {
