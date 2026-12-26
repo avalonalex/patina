@@ -2678,7 +2678,10 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   Code counts toward the trigger and the heap's limit, but the target
   doubles L without it (`MajorGc::target`): a VM body holds no heap value, so
   what a major costs does not follow it. With it in, that load's peak rose
-  by a quarter on the VM and by half on the tree-walker.
+  by a quarter on the VM and by half on the tree-walker. The target is half
+  the code at least: a program that keeps what it compiles would otherwise
+  have a major for every 8 MiB of it, and the tree-walker's majors walk each
+  lambda for its literals.
 
   **Namespaces were the first holders to charge (#615).** An environment
   of either namespace kind (the kind is set at construction, #830) — one
@@ -3781,8 +3784,11 @@ limit would only take it again. It is full in two cases
 
 - *What is live leaves less than a 64th of the limit before the reserve.* It
   would otherwise collect again and again for next to nothing.
-- *It has less than half of the reserve left, and has taken of it since the
-  last collection:* blocks, or bytes outside them. Much less may be live: an object over 256 B needs an empty block until
+- *It has less than half of the reserve left, and has taken of it:* a block
+  since the last collection, or a block's worth outside them over the least
+  held there since that last counted. Less is no sign that it fills up: a
+  file it has open, or the code of the form that runs. Much less than the
+  limit may be live: an object over 256 B needs an empty block until
   stage 8, so a heap whose every block holds something has no room for one,
   and had a collection for each block it took of the reserve (#1345). What is
   held outside grows with no block taken where a program keeps compiling, and

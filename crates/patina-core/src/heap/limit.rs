@@ -25,8 +25,8 @@
 //! 64th of the limit before the reserve, which would have it collect again
 //! and again for next to nothing; and where it has less than half of the
 //! reserve left and takes of it, though what is live is less: new blocks,
-//! since an object over 256 B needs an empty one until stage 8, or bytes
-//! outside the heap, as compiled code is (#1354). The
+//! since an object over 256 B needs an empty one until stage 8, or a block's
+//! worth outside the heap, where compiled code is (#1354). The
 //! handler runs in what is left of the reserve: the next collection is
 //! posted halfway from there to the limit, and raises again if it finds no
 //! more. The process stops, with a message that names the limit, where a
@@ -81,9 +81,10 @@ pub(super) struct Limit {
     /// What it holds where the process stops: the limit, or a little more
     /// than the first collection to find it past the limit left it with.
     stops_at: usize,
-    /// The blocks that held memory when the last collection was over, and
-    /// what was held outside the heap.
+    /// The blocks that held memory when the last collection was over.
     blocks: u32,
+    /// The least held outside the heap at the end of a collection, since the
+    /// last one that found a block's worth more there than this was.
     outside: usize,
     /// The collections, since the heap last had room, that found it crowded:
     /// it had taken more blocks or held more outside, and has less than half
@@ -418,7 +419,10 @@ impl Heap {
         let shared = &self.account.shared;
         let mut limits = shared.limit.get();
         let outside = self.external_bytes();
-        let grew = self.blocks_held() > Some(limits.blocks) || outside > limits.outside;
+        // By a block's worth outside too, since the code of the form that
+        // runs, or a file it has open, is no sign that the heap fills up.
+        let more_outside = outside >= limits.outside.saturating_add(BLOCK);
+        let grew = self.blocks_held() > Some(limits.blocks) || more_outside;
         let reserve_from = Limit::reserve_under(limits.bytes);
         let mut held = self.keep_to_limit();
         if held > reserve_from {
@@ -431,7 +435,10 @@ impl Heap {
         let left = limits.bytes.saturating_sub(held);
         let crowded = left < (limits.bytes - reserve_from) / 2;
         limits.blocks = self.blocks_held().unwrap_or(0);
-        limits.outside = outside;
+        // The least and not the last, so that slow growth adds up.
+        if more_outside || outside < limits.outside {
+            limits.outside = outside;
+        }
         limits.crowded = match (crowded, grew) {
             (true, true) => limits.crowded + 1,
             (true, false) => limits.crowded,
@@ -830,6 +837,41 @@ mod tests {
         // Not again while it holds no more.
         collect(&shared, &gc);
         assert_eq!(shared.borrow().exhausted(), None);
+        drop(kept);
+        let held = shared.borrow().external_bytes();
+        external.release(held);
+    }
+
+    /// Less than a block's worth more outside is no sign that a crowded heap
+    /// fills up, as an open file's buffer is not, however often it comes and
+    /// goes (#1354). Growth as slow as that adds up, though.
+    #[test]
+    fn a_crowded_heap_is_not_full_for_a_little_held_outside() {
+        let (shared, gc) = limited(32, GcMode::On);
+        let external = shared.borrow().external_bytes_handle();
+        let kept = scattered(&shared, &gc);
+        external.charge(31 * MIB + 2 * BLOCK - shared.borrow().held_bytes());
+        // This counts as growth, being more than there was.
+        collect(&shared, &gc);
+        assert_eq!(shared.borrow().account.shared.limit.get().crowded, 1);
+        assert_eq!(shared.borrow().exhausted().is_some(), HELD_OVER == 1);
+        const LITTLE: usize = 8 << 10;
+        for _ in 0..3 * HELD_OVER {
+            external.charge(LITTLE);
+            collect(&shared, &gc);
+            assert_eq!(shared.borrow().exhausted(), None);
+            external.release(LITTLE);
+            collect(&shared, &gc);
+            assert_eq!(shared.borrow().exhausted(), None);
+        }
+        let mut charged = 0;
+        while shared.borrow().exhausted().is_none() {
+            assert!(charged <= HELD_OVER * BLOCK, "slow growth is seen");
+            external.charge(LITTLE);
+            charged += LITTLE;
+            collect(&shared, &gc);
+        }
+        assert!(charged >= BLOCK);
         drop(kept);
         let held = shared.borrow().external_bytes();
         external.release(held);

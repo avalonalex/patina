@@ -2176,9 +2176,10 @@ pub const DEFAULT_MIN_BYTES: usize = 8 << 20;
 /// The majors of one heap's collector, paced: the adaptive trigger, and the
 /// running counts of what they did. Collect on a `(gc)` request, or once the
 /// bytes allocated since the last collection reach `max(8 MiB, 2·L)`, L being
-/// the bytes the last one found live but for compiled code (GC_PRD §15;
-/// `heap/account.rs`; [`MajorGc::target`]): the peak heap then stays near three times what is live, and near four while
-/// the program only grows ([`Boost`]).
+/// the bytes the last one found live but for compiled code, half of which is
+/// the least it waits for (GC_PRD §15; `heap/account.rs`;
+/// [`MajorGc::target`]): the peak heap then stays near three times what is
+/// live, and near four while the program only grows ([`Boost`]).
 ///
 /// Crate-private, with every other way to run a collection (#624): one
 /// outside [`GcController::safe_point`] and [`GcController::collect_at_call`]
@@ -2274,12 +2275,18 @@ impl MajorGc {
     /// [`Self::auto_threshold`] without the boost: 2·L, L without compiled
     /// code. A VM body holds no heap value, so a major's cost does not follow
     /// it, and room for twice as much garbage as there is code would buy
-    /// nothing: with it a load of 25 libraries peaked a quarter higher on the
-    /// VM, and half as high again on the tree-walker (#1354), whose majors do
-    /// walk a lambda, for its literals.
+    /// little: with it a load of 25 libraries peaked a quarter higher on the
+    /// VM, and half as high again on the tree-walker (#1354).
+    ///
+    /// But no sooner than after half as much as there is code. Code counts
+    /// toward the trigger, so a program that keeps what it compiles would
+    /// have a major for every 8 MiB of it, and the tree-walker's majors do
+    /// walk a lambda, for its literals: 65 of them, where 4 did, in keeping
+    /// 1 GiB.
     fn target(&self) -> usize {
-        let paced = (self.live_bytes_after_last).saturating_sub(self.code_bytes_after_last);
-        self.min_bytes.max(paced.saturating_mul(2))
+        let code = self.code_bytes_after_last;
+        let rest = self.live_bytes_after_last.saturating_sub(code);
+        self.min_bytes.max(rest.saturating_mul(2)).max(code / 2)
     }
 
     /// Judge what the collection just run freed of the `held` bytes there
@@ -5052,15 +5059,18 @@ mod tests {
     }
 
     /// The target doubles what is live without the compiled code in it
-    /// (#1354), which still counts in what a collection is judged to free.
+    /// (#1354), which still counts in what a collection is judged to free,
+    /// and is half the code at least.
     #[test]
     fn the_target_leaves_compiled_code_out() {
         const MIB: usize = 1 << 20;
         let mut gc = MajorGc::new();
         gc.settle(100 * MIB, 60 * MIB);
         assert_eq!(gc.auto_threshold(), 80 * MIB);
-        gc.settle(61 * MIB, 60 * MIB);
+        gc.settle(11 * MIB, 10 * MIB);
         assert_eq!(gc.auto_threshold(), DEFAULT_MIN_BYTES, "the floor");
+        gc.settle(61 * MIB, 60 * MIB);
+        assert_eq!(gc.auto_threshold(), 30 * MIB, "half the code");
     }
 
     /// Run an idle collection as a machine does, if one is due.

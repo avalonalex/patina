@@ -136,8 +136,9 @@
 //! The policy that reads the account lives in the collector
 //! (`MajorGc::auto_threshold` in `gc.rs`): the next collection
 //! after `max(8 MiB, 2·L)` bytes, L being the bytes the last collection
-//! found live, here without compiled code (#1354), half as many again while the boost is on (`Boost` there,
-//! 5e.4, #1057). An object over 8 KiB counts toward it by the 16 KiB pages it
+//! found live, here without compiled code, half of which is the least it
+//! waits for (#1354), half as many again while the boost is on (`Boost`
+//! there, 5e.4, #1057). An object over 8 KiB counts toward it by the 16 KiB pages it
 //! takes, though its charge is its own bytes: what it leaves of its last
 //! page comes off the threshold (`Heap::pace_by_pages`, 5d.6). L is the
 //! sweep's until the backend finishes the collection

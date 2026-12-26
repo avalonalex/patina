@@ -1825,8 +1825,9 @@ code; tree-walker environments held by registered host payloads (`host-frame-byt
 string-port buffers; what an embedder
 reports through the accounter. Inputs are bytes and counts, never time, so pacing is deterministic. L is the live bytes
 after the last major plus LOS and external bytes (M3). Compiled code counts toward the trigger and the limit, and is left
-out of the L the target doubles ([#1354]): a major's cost does not follow it, and a load of 25 libraries peaked a quarter
-higher on the VM with it in.
+out of the L the target doubles ([#1354]): a VM major's cost does not follow it, and a load of 25 libraries peaked a
+quarter higher on the VM with it in. The target is half the code at least, or a tree-walker program that keeps what it
+compiles would have a major for every 8 MiB of it, each walking all of it.
 
 | Case | Pacing |
 |---|---|

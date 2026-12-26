@@ -22,8 +22,9 @@
 //!   them) and the external bytes held once the collection was finished,
 //!   after the VM's code release (#836). 0 before the first collection.
 //!   The adaptive trigger collects again after `max(8 MiB, 2 × live-bytes)`,
-//!   less the compiled code among them (#1354), half as much again once two of its collections in a row freed under 1%
-//!   and until one frees over 10%.
+//!   less the compiled code among them and no less than half of that code
+//!   (#1354), half as much again once two of its collections in a row freed
+//!   under 1% and until one frees over 10%.
 //! - `live-objects`: the objects the last collection found live, of every
 //!   kind, symbols and code included: `live-bytes`' count, which moves only
 //!   at a collection, and 0 before the first (5a.0.8b, #1053). An exact leak
@@ -127,7 +128,8 @@
 //!
 //! - `bytes-since-gc` and `bytes-trigger`: bytes charged since the last
 //!   collection, and the count that posts one, `max(8 MiB, 2 × live-bytes)`
-//!   less code, or half as much again (above), as the last collection set it.
+//!   less code, or half the code where that is more, or half as much again
+//!   (above), as the last collection set it.
 //!   Near the heap's limit it is less: what the limit leaves.
 //! - `heap-limit`: the most `committed-bytes`, `metadata-bytes` and
 //!   `external-bytes` may come to together (5e.7, #1057): what `--heap-max`,
@@ -243,7 +245,7 @@
 //!   code. On the VM each loaded body, with its instructions and source map,
 //!   and each unit's link table and register maps; on the tree-walker each
 //!   lambda of which, or of one around it, a closure has been made. The
-//!   pacing leaves it out of the live bytes it doubles.
+//!   pacing leaves it out of the live bytes it doubles (`live-bytes`).
 //!
 //! `binding-records` and `cells` are running sums: raised as a namespace
 //! makes a record or a cell, `cells` lowered as a record is re-pointed away
