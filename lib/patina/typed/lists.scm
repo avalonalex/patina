@@ -2,6 +2,7 @@
 (define (first l) (car l))
 (define (second l) (cadr l))
 (define (third l) (list-ref l 2))
+(define (fourth l) (list-ref l 3))
 (define (filter keep? l)
   (cond ((null? l) '())
         ((keep? (car l)) (cons (car l) (filter keep? (cdr l))))

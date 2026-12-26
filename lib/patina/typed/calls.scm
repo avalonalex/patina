@@ -24,10 +24,9 @@
           (else (it))))
   (map (lambda (e r) (make-argument e sc r)) es (side-by-side read es sc)))
 (define (makes-procedure? e sc)
-  (define (one-of? . words) (any? (lambda (word) (word? (car e) word sc)) words))
   (and (pair? e) (list? e)
-       (or (one-of? 'lambda 'case-lambda)
-           (and (or (one-of? 'if 'begin 'let 'let* 'and 'or 'when 'unless)
+       (or (form-of? e 'lambda 'case-lambda)
+           (and (or (form-of? e 'if 'begin 'let 'let* 'and 'or 'when 'unless)
                     (any? (lambda (name) (standard? (car e) name sc))
                           '(list cons vector values)))
                 (any? (lambda (e) (makes-procedure? e sc)) (cdr e))))))
@@ -42,7 +41,7 @@
 ;; (list (begin (car 5) (lambda () 5)) (raise 1)).  Only a lambda itself does nothing.
 (define (look-at-it-too a)
   (let ((e (argument-expression a)) (sc (argument-scope a)))
-    (if (not (or (argument-result a) (word? (car e) 'lambda sc) (word? (car e) 'case-lambda sc)))
+    (if (not (or (argument-result a) (form-of? e 'lambda 'case-lambda)))
         (look e sc #f))))
 
 ;; From here on sc knows all that is known when the arguments are there.
@@ -113,7 +112,7 @@
            (let* ((sc (argument-scope arg)) (before complaints)         ; if nobody knows what is
                   (r (and (none? want) (look e sc #f))))        ; wanted, a mistake in e comes first
              (if (eq? before complaints) (look e sc want) r)))
-          ((good? r want sc) r)
+          ((or (good? r want sc) (not (learn r sc))) r)       ; or it never gets here
           ((and (holds-places? want)
                 (attempt (lambda () (look e (argument-scope arg) want))))
            => (lambda (r) r))

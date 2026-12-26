@@ -1,0 +1,400 @@
+;;; A program without its macros.
+;;;
+;;; Before anything else happens to a program, this puts in the place of each use of a macro what it
+;;; stands for.  What comes out is an ordinary program that does the same.  And each variable that
+;;; is not known in the whole program gets a name that nobody else has, as |x 12|.  So for the rest
+;;; of the checker a name means the same wherever it stands, and `if` is always the word.
+;;; Complaints leave the number out.
+;;;
+;;; What a name means is a macro, or how it is called in the new program.  This stands in frames:
+;;; one for each form that binds names, one for each body, and one for the program.  An env is a
+;;; list of them, and the first counts.
+(define-record-type frame
+  (new-frame number names asked now last) frame?
+  (number frame-number)                 ; see `names-made`
+  (names frame-names set-frame-names!)  ; ((name meaning number made?) ...); has a macro made this
+                                        ; definition?
+  (asked frame-asked set-frame-asked!)  ; the names that somebody has asked for, and that were not
+                                        ; there yet; or #f, if no more names will come
+  (now frame-now set-frame-now!)        ; the number of the form that we are in
+  (last frame-last set-frame-last!))    ; in a body: `expression`, if that was the last thing,
+                                        ; `nothing` for a (begin) after it, and #f before both
+(define (make-frame names asked now last) (new-frame names-made names asked now last))
+(define forms-seen 0)
+(define (own-name x)
+  (string->symbol (string-append (symbol->string (spelled x)) " " (number->string (next-number!)))))
+(define (without-number x)              ; the name x, as it was written
+  (let next ((l (reverse (string->list (symbol->string x)))))
+    (cond ((null? l) x) ((char<=? #\0 (car l) #\9) (next (cdr l)))
+          ((char=? #\space (car l)) (string->symbol (list->string (reverse (cdr l)))))
+          (else x))))
+(define (meaning x env)
+  (cond ((null? env) (if (alias? x) (meaning (alias-name x) (alias-env x)) x))
+        ((assq x (frame-names (car env)))
+         => (lambda (b)
+              (if (and (> (third b) (frame-now (car env)))
+                       (or (macro? (second b)) (names-macro? x (cdr env))))
+                  (wrong (list "the systems do not agree what" (code x)
+                               "is before its definition")))
+              (second b)))
+        (else (ask! x (car env)) (not-in-patina! x (car env)) (meaning x (cdr env)))))
+;; (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) y)))) with (m y): the last y is not the one
+;; that is bound here, but Patina takes it.
+(define (not-in-patina! x f)
+  (define (uses-of x) (if (alias? x) (cons (alias-number x) (uses-of (alias-name x))) '()))
+  (define (taken-for? y)                ; it asks whether x went through the same uses, or more
+    (and (eq? (spelled y) (spelled x))
+         (let ((l (uses-of x))) (every? (lambda (n) (memv n l)) (uses-of y)))))
+  (if (and (alias? x) (<= (alias-number x) (frame-number f))
+           (any? (lambda (b) (taken-for? (car b))) (frame-names f)))
+      (wrong (list "a macro mentions" (code x) "in its template and also binds a" (code x)
+                   "that it has got: Patina does not see that these are two"))))
+(define (names-macro? x env)            ; this does not count as asking
+  (cond ((null? env) (and (alias? x) (names-macro? (alias-name x) (alias-env x))))
+        ((assq x (frame-names (car env))) => (lambda (b) (macro? (second b))))
+        (else (names-macro? x (cdr env)))))
+(define (ask! x f)
+  (if (and (frame-asked f) (not (memq x (frame-asked f))))
+      (begin
+        (if (not (eq? (spelled x) (without-number (spelled x))))
+            (wrong "a name that ends in a space and a number is for the checker itself"))
+        (set-frame-asked! f (cons x (frame-asked f))))))
+;; Something is defined here: x is the macro m, or if that is #f a variable.
+(define (define! x m env)
+  (let* ((f (car env)) (global? (and (null? (cdr env)) (symbol? x))))
+    (if (assq x (frame-names f)) (wrong (list (code x) "is defined twice")))
+    (if (memq (spelled x) all-words)
+        (wrong (list (code x) "is a word of the language, and cannot be defined")))
+    ;; If a template defines it, chibi changes the other one too.  And in Patina it can happen that
+    ;; the other one is asked what the body defines (#1380), or that a variable is taken for it.
+    (if (and (or m (alias? x)) (pair? (cdr env)) (names-macro? x env))
+        (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
+                     "not agree: give this one another name")))
+    (if (and (memq x (frame-asked f)) (or m (not global?)))
+        (wrong (list (code x) "is used before this, and there it is something else")))
+    (if (and global? (not m)) (ask! x f))
+    (set-frame-names! f (cons (list x (or m (if global? x (own-name x))) forms-seen (pair? (uses)))
+                              (frame-names f)))))
+(define (mixed-up? xs)                  ; are two of these names written alike, but not the same?
+  (and (any? alias? xs)
+       (any? (lambda (x)
+               (any? (lambda (y) (and (eq? (spelled x) (spelled y)) (not (eq? x y)))) xs))
+             xs)))
+(define (bind xs env)                   ; new variables, for what is inside of a form
+  (different! xs)
+  (if (mixed-up? xs)                    ; #771
+      (wrong "a macro makes two variables here that have one name: Patina can mix them up"))
+  (cons (make-frame (map-in-order (lambda (x) (list x (own-name x) 0 #f)) xs) #f 0 #f) env))
+(define (as-variable x env)            ; how the variable x is called in the new program
+  (let ((m (meaning x env)))
+    (cond ((macro? m) (wrong (list (code x) "is a macro, and not a value")))
+          ((memq m all-words) (wrong (list (code x) "is a word of the language, and not a value")))
+          (else m))))
+(define (new-names formals env)
+  (cond ((null? formals) '())
+        ((pair? formals) (cons (new-names (car formals) env) (new-names (cdr formals) env)))
+        (else (as-variable formals env))))
+(define (means? x word env) (and (identifier? x) (eq? word (meaning x env))))
+(define (head e env) (and (pair? e) (identifier? (car e)) (meaning (car e) env)))
+
+;;; Complaints show what somebody has written.  So for all that comes out of a macro it is known
+;;; from what form it comes, and by which uses of macros: ((new form use ...) ...), the last use
+;;; first.
+(define origins '())
+(define (noted form new)
+  (if (pair? (uses)) (set! origins (cons (cons new (cons form (uses))) origins)))
+  new)
+
+;;; (expand e env) is the expression e without macros.
+(define (expand e env)
+  (cond ((identifier? e) (as-variable e env))
+        ((null? e) (wrong "() is no expression; the empty list is written '()"))
+        ((not (pair? e))
+         (if (and (vector? e) (not (equal? e (as-data e))))
+             (wrong (list "a macro makes this vector.  Then it needs a ' before it:" (code e))))
+         e)
+        (else
+         (parameterize ((place e))
+           (let ((m (head e env)))
+             (cond ((macro? m)
+                    (parameterize ((uses (cons e (uses)))) (expand (expansion e m env) env)))
+                   ((and m (assq m expanders))
+                    => (lambda (l)
+                         (well-formed! m e) (noted e (cons m ((second l) (cdr e) env)))))
+                   ((and (eq? m 'syntax-error) (list? e) (pair? (cdr e)))
+                    (wrong (map (lambda (x) (if (string? x) x (code x))) (cdr e))))
+                   ((and m (assq m definers))
+                    (well-formed! m e)
+                    (wrong (list "definitions and type lines stand at the start of a body, or at"
+                                 "the top of a program")))
+                   ((memq m parts-of-forms) (wrong (list (code m) "belongs into another form")))
+                   ((memq m words-for-later)
+                    (wrong (list (code m) "is a word of the language that I do not know yet")))
+                   ((not (list? e))
+                    (wrong "a call is a list, and this ends with a dot and something else"))
+                   (else (noted e (each e env)))))))))
+(define (each es env) (map-in-order (lambda (e) (expand e env)) es))
+;; What comes after the word.  Each of these gets the rest of the form, and gives the new one.
+(define expanders
+  (append
+   (map (lambda (word) (list word each))
+        '(if begin and or when unless delay delay-force))
+   (list
+    (list 'quote (lambda (l env) (quoted l env)))
+    (list 'quasiquote (lambda (l env) (list (expand-template (first l) 1 env))))
+    (list 'set! (lambda (l env) (cons (as-variable (first l) env) (each (cdr l) env))))
+    (list 'lambda (lambda (l env) (expand-clause l env)))
+    (list 'case-lambda
+          (lambda (l env) (map-in-order (lambda (c) (expand-clause c env)) l)))
+    (list 'let (lambda (l env)
+                 (if (identifier? (first l)) (wrong "this is a loop, and I do not know loops yet"))
+                 (expand-together l env)))
+    (list 'let-values (lambda (l env) (expand-together l env)))
+    (list 'let* (lambda (l env) (expand-one-by-one l env)))
+    (list 'let*-values (lambda (l env) (expand-one-by-one l env)))
+    (list 'cond (lambda (l env) (expand-clauses l expand env)))
+    (list 'case
+          (lambda (l env)
+            (define (data d env)
+              (if (list? d) (quoted d env) (wrong "a clause of case begins with a list of data")))
+            (cons (expand (first l) env) (expand-clauses (cdr l) data env))))
+    (list 'guard                        ; (guard (x clause ...) form ...)
+          (lambda (l env)
+            (let ((inside (bind (list (car (first l))) env)))
+              (cons (cons (as-variable (car (first l)) inside)
+                          (expand-clauses (cdr (first l)) expand inside))
+                    (expand-body (cdr l) env)))))
+    (list 'parameterize
+          (lambda (l env)
+            (cons (map-in-order (lambda (b) (each b env)) (first l)) (expand-body (cdr l) env))))
+    (list 'ann (lambda (l env) (list (expand (first l) env) (as-type (second l) env))))
+    (list 'trust (lambda (l env) (list (expand (first l) env) (as-type (second l) env)))))))
+(define (quoted x env)                  ; the datum x
+  (define (check! x)
+    (cond ((pair? x) (check! (car x)) (check! (cdr x)))
+          ((vector? x) (check! (vector->list x)))
+          ((made-for-all x env)
+           (wrong (list "a macro makes a variable" (code x) "at the top of the program: in Gauche"
+                        "this symbol is not" (code x) "then")))))
+  (check! x) (as-data x))
+;; If a macro defines the name x for the whole program: ((name meaning ...).  The x here can come
+;; from another macro, that this one has made.
+(define (made-for-all x env)
+  (and (alias? x)
+       (or (assq x (frame-names (last env))) (made-for-all (alias-name x) env))))
+(define (expand-clause c env)           ; of a lambda: (formals form ...)
+  (let ((inside (bind (names-of (car c)) env)))
+    (cons (new-names (car c) inside) (expand-body (cdr c) inside))))
+(define (expand-together l env)         ; ((names e) ...) form ..., and in no e they are known
+  (let* ((bs (first l)) (es (each (map second bs) env))
+         (inside (bind (append-map (lambda (b) (names-of (first b))) bs) env)))
+    (cons (map (lambda (b e) (list (new-names (first b) inside) e)) bs es)
+          (expand-body (cdr l) inside))))
+(define (expand-one-by-one l env)       ; each e knows the names before it
+  (let next ((bs (first l)) (env env) (done '()))
+    (if (null? bs) (cons (reverse done) (expand-body (cdr l) env))
+        (let* ((b (car bs)) (e (expand (second b) env)) (inside (bind (names-of (first b)) env)))
+          (next (cdr bs) inside (cons (list (new-names (first b) inside) e) done))))))
+(define (expand-clauses cs test env)    ; of a cond, a case or a guard; test is for how they begin
+  (let next ((cs cs) (done '()))
+    (if (null? cs) (reverse done)
+        (let* ((c (car cs)) (else? (means? (car c) 'else env))
+               (start (if else? 'else (test (car c) env)))
+               (arrow? (and (pair? (cdr c)) (means? (second c) '=> env))))
+          (if (and else? (or (pair? (cdr cs)) (null? (cdr c))))
+              (wrong "else needs something to do, and it comes last"))
+          (if (and arrow? (not (= 3 (length c)))) (wrong "after => comes one procedure"))
+          (next (cdr cs)
+                (cons (cons start (if arrow? (list '=> (expand (third c) env)) (each (cdr c) env)))
+                      done))))))
+(define words-of-templates '(unquote unquote-splicing quasiquote))
+(define (expand-template d depth env)   ; the text after a `
+  (define (word-of x)                   ; does a form begin with x, that has a word here?
+    (let ((word (and (identifier? x) (memq (spelled x) words-of-templates) (spelled x))))
+      (if (and word (not (means? x word env)))
+          (wrong (list "the systems do not agree what" (code word)
+                       "does in a template when it is a variable")))
+      word))
+  (define (go d depth in-list?)         ; in-list?: is d an element of a list?
+    (let ((word (and (pair? d) (word-of (car d)))))
+      (cond ((vector? d)
+             (if (any? (lambda (x) (memq (spelled x) words-of-templates)) (vector->list d))
+                 (wrong (list "the systems do not agree what such a word does as an element of a"
+                              "vector")))
+             (list->vector (go (vector->list d) depth #f)))
+            ((not (pair? d)) (quoted d env))
+            ((not word)
+             (let ((next-word (and (pair? (cdr d)) (word-of (cadr d)))))
+               (if (or (eq? next-word 'quasiquote) (and next-word (> depth 1)))
+                   (wrong (list "if one template is in another one, the systems do not agree what"
+                                "` , and ,@ mean after a dot")))
+               (let ((first-one (go (car d) depth #t))) (cons first-one (go (cdr d) depth #f)))))
+            ((not (and (list? d) (= 2 (length d))))
+             (wrong (list (code d) "is not right: it takes one expression")))
+            ((and (alias? (car d)) (or (eq? word 'quasiquote) (> depth 1)))
+             (wrong (list "if a macro makes one template in another one, the systems do not agree"
+                          "what comes out")))
+            ((eq? word 'quasiquote) (list word (go (second d) (+ depth 1) #f)))
+            ((> depth 1) (list word (go (second d) (- depth 1) #f)))
+            ((or in-list? (eq? word 'unquote)) (list word (expand (second d) env)))
+            (else (wrong ",@ belongs into a list")))))
+  (go d depth #f))
+;; Types are no code.  But a template can bring in the name of a record type.
+(define (as-type t env)
+  (cond ((and (pair? t) (eq? 'quote (spelled (car t)))) (as-data t))
+        ((pair? t)
+         (if (and (eq? 'All (spelled (car t))) (pair? (cdr t))) (own-letters! (second t) (cddr t)))
+         (cons (as-type (car t) env) (as-type (cdr t) env)))
+        ((made-for-all t env)
+         => (lambda (b)
+              (if (macro? (second b)) (wrong (list (code t) "is a macro, and not a type")))
+              (second b)))
+        (else (as-data t))))
+(define (own-letters! letters t)        ; the A of a template is not the A that somebody gives it
+  (for-each (lambda (x)
+              (if (mixed-up? (cons x (written-names t)))
+                  (wrong (list "a macro has a" (code x) "of its own in this type, and gets another"
+                               "one: call it something else"))))
+            (names-of letters)))
+(define (written-names t)
+  (cond ((pair? t) (append (written-names (car t)) (written-names (cdr t))))
+        ((identifier? t) (list t)) (else '())))
+
+;;; A body, or a program.  First `prepare` finds out what a form defines.  It gives a thunk that
+;;; makes the new form: in a body, this happens when the names of the whole body are known.
+(define (expand-body forms env)
+  (let* ((f (make-frame '() '() 0 #f)) (env (cons f env))
+         (thunks (map-in-order (lambda (form) (prepare form env)) forms)))
+    ;; Gauche passes over a (begin) at the end, so that the value is that of the expression before
+    ;; it.  In Patina and chibi nobody knows what comes out then.
+    (if (not (eq? 'expression (frame-last f))) (wrong "a body ends with an expression"))
+    (set-frame-asked! f #f)
+    (map-in-order (lambda (thunk) (thunk)) thunks)))
+(define (prepare form env)
+  (set! forms-seen (+ forms-seen 1))
+  (let ((f (car env)) (n forms-seen) (from (uses)) (in-body? (pair? (cdr env))))
+    (define (later thunk)
+      (lambda () (set-frame-now! f n) (parameterize ((place form) (uses from)) (thunk))))
+    (set-frame-now! f n)
+    (parameterize ((place form))
+      (let ((m (head form env)))
+        (cond ((macro? m)
+               (parameterize ((uses (cons form from))) (prepare (expansion form m env) env)))
+              ((and (eq? m 'begin) (list? form))
+               (if (and (null? (cdr form)) (frame-last f)) (set-frame-last! f 'nothing))
+               (let ((thunks (map-in-order (lambda (form) (prepare form env)) (cdr form))))
+                 (later (lambda ()
+                          (noted form (cons m (map-in-order (lambda (thunk) (thunk)) thunks)))))))
+              ((and m (assq m definers))
+               => (lambda (l)
+                    (well-formed! m form)
+                    (if (and in-body? (memq m '(define-type define-record-type)))
+                        (wrong "this stands at the top of a program, and not in a body"))
+                    (if (and in-body? (frame-last f))
+                        (wrong (list "in a body the definitions come first: put this and what comes"
+                                     "after it into (let () ...)")))
+                    (let ((thunk ((second l) (cdr form) env)))
+                      (later (lambda () (noted form (thunk)))))))
+              (else (set-frame-last! f 'expression) (later (lambda () (expand form env)))))))))
+;; What comes after the word, again.  Each of these defines its names, and gives a thunk.
+(define definers
+  (list
+   (list 'define
+         (lambda (l env)
+           (let* ((procedure? (pair? (first l))) (x (if procedure? (car (first l)) (first l))))
+             (define! x #f env)
+             (for-name x env
+               (lambda ()
+                 (if (not procedure?) (list 'define (as-variable x env) (expand (second l) env))
+                     (let ((c (expand-clause (cons (cdr (first l)) (cdr l)) env)))
+                       (cons 'define (cons (cons (as-variable x env) (car c)) (cdr c))))))))))
+   (list 'define-values
+         (lambda (l env)
+           (define-all! (names-of (first l)) env)
+           (lambda () (list 'define-values (new-names (first l) env) (expand (second l) env)))))
+   (list ': (lambda (l env)
+              (lambda () (list ': (as-variable (first l) env) (as-type (second l) env)))))
+   (list 'define-type
+         (lambda (l env)
+           (let* ((head (first l)) (x (if (pair? head) (car head) head)))
+             (define! x #f env)
+             (if (pair? head) (own-letters! (cdr head) (cdr l)))
+             (lambda ()
+               (let ((x (as-variable x env)))
+                 (cons 'define-type (cons (if (pair? head) (cons x (as-type (cdr head) env)) x)
+                                          (as-type (cdr l) env))))))))
+   (list 'define-record-type            ; name (maker field ...) test (field reader modifier) ...
+         (lambda (l env)
+           (let ((maker (second l)) (fields (list-tail l 3)))
+             (if (mixed-up? (append (cdr maker) (map car fields)))
+                 (wrong "a macro makes two fields here that have one name: chibi mixes them up"))
+             (define-all! (append (list (first l) (car maker) (third l)) (append-map cdr fields))
+                          env)
+             (lambda ()
+               (append (list 'define-record-type (as-variable (first l) env)
+                             (cons (as-variable (car maker) env) (as-data (cdr maker)))
+                             (as-variable (third l) env))
+                       (map (lambda (f) (cons (as-data (car f)) (new-names (cdr f) env)))
+                            fields))))))
+   (list 'define-syntax
+         (lambda (l env)
+           (define! (first l) (macro-from (second l) env) env)
+           (if (and (pair? (uses)) (pair? (cdr env))) (names-are-used! (second l) (car env)))
+           (lambda () (list 'begin))))))
+;; A macro has made this macro in a body.  In Gauche it does not see what the body defines later.
+(define (names-are-used! rules f)
+  (define (all-of x) (if (alias? x) (cons x (all-of (alias-name x))) (list x)))
+  (set-frame-asked! f (append (append-map all-of (written-names rules)) (frame-asked f))))
+(define parts-of-forms '(else => unquote unquote-splicing ... _ syntax-rules))
+(define words-for-later
+  '(define-library letrec letrec* do let-syntax letrec-syntax syntax-error cond-expand include
+    include-ci import begin-for-syntax))
+(define all-words
+  (append (map first expanders) (map first definers) parts-of-forms words-for-later))
+(define (define-all! xs env) (for-each (lambda (x) (define! x #f env)) xs))
+(define (for-name x env thunk)          ; complaints begin with the name, if x is known everywhere
+  (if (pair? (cdr env)) thunk
+      (lambda ()
+        (parameterize ((whose (cons (car (whose)) (as-variable x env)))) (thunk)))))
+(define (macro-from e env)              ; e: what comes after the name of a macro
+  (if (not (eq? 'syntax-rules (head e env)))
+      (wrong "I know only macros that are made with syntax-rules"))
+  (catch (lambda () (macro-of e env))
+         (lambda (c) (report c) (make-macro '() #f #f env))))
+
+;;; What may the input be for a literal of a macro?  The same name, and this is the only thing that
+;;; counts: it has to mean here what the literal means where the macro stands.
+(define (literal? p m x env)
+  (define (macro-defines-it? env)       ; in a body
+    (and (pair? (cdr env))
+         (let ((b (assq x (frame-names (car env)))))
+           (if b (fourth b) (macro-defines-it? (cdr env))))))
+  (let ((a (meaning p (macro-env m))) (b (meaning x env)))
+    (cond ((and (macro? a) (pair? (cdr (macro-env a))))
+           (wrong (list "a macro looks for" (code p) "here, and that is a macro of a body: the"
+                        "systems do not agree whether it finds it")))
+          ((and (not (eq? a b)) (eq? (spelled p) (spelled x))
+                (or (alias? p) (macro-defines-it? env)))
+           (wrong (list "a macro looks for" (code p) "here, and finds another" (code x)
+                        "that comes from a macro: Patina does not see that these are two")))
+          (else (eq? a b)))))
+
+;;; (expand-forms '(form ...)) is the program without macros, or #f if something is wrong in the
+;;; way it is written.  Then it says what.
+(define (expand-program forms)
+  (set! forms-seen 0) (set! names-made 0) (set! macro-steps-of-all 0) (set! origins '())
+  (let* ((f (make-frame '() '() 0 #f)) (env (list f)) (before complaints)
+         (new (map-in-order
+               (lambda (form)
+                 (set! macro-steps 0)
+                 (parameterize ((whose (cons forms-seen #f)) (place form))
+                   (let ((new (catch (lambda ()
+                                       (let ((new ((prepare form env))))
+                                         (if (or (larger-than? 100000 new) (deeper-than? 1000 new))
+                                             (too-many-macros))
+                                         new))
+                                     (lambda (c) (report c) '(begin)))))
+                     (set-frame-asked! f (filter symbol? (frame-asked f)))
+                     new)))
+               forms)))
+    (and (eq? before complaints) new)))

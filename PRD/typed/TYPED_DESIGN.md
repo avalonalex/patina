@@ -3861,7 +3861,7 @@ for a checker thinks of programs that are wrong.
 [`(patina proof)`](../../docs/PROOF_LIBRARY.md) has a small kernel. Everything else in it may be wrong, because each
 proof is checked in the end by the kernel. This is not so here. When this checker accepts a program, it has nothing to
 show for it. It just says yes. So nearly all of its lines have to be right: the rules for each form of Scheme, the
-table with the types of 292 standard procedures, the reader, and the macro expander.
+table with the types of the standard procedures, the reader, and the macro expander.
 
 In one place it is built like the other library, in the arithmetic. `solve` searches, and it is complicated. What it
 finds is a list of numbers by which to multiply the facts, and `conclusion` multiplies, adds up, and looks whether
@@ -3901,14 +3901,33 @@ most of them, which is accepted and fails:
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
 | A continuation goes back to a definition, or to a form of the program, that has finished | the variable gets another value then, and so do those that are defined after it. The procedures that were made before see it. Inside of a body standard Scheme forbids this. And at the top of a program all four systems go on with the next form that they have not read yet. So the form that has called the continuation `k` is never finished, and `(define x (k 1))` leaves `x` without a value |
+| A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. Patina also takes [another variable of the program with the same value](https://github.com/avalonalex/patina/issues/1285) for it, and then another rule is used than the one that was checked |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two |
 | The maker of a record leaves out a field | `(define-record-type p (make-p) p? (x p-x set-p-x!))`: what is in `x` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read. (The checker that is in Patina already refuses this) |
-| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` was a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289) when this was written. Elsewhere both are `+nan.0`, and that is a `Real`. And in Patina `real?` says yes to `1+0i`, while `<` [refuses it](https://github.com/avalonalex/patina/issues/1365) |
+| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and a number elsewhere. The ones that are known stand below |
 | A promise is a pair | in chibi, and `force` writes into it. So a program that looks into a promise as if it was a pair can find something else there after `force` |
-| Nobody looks at what is never reached | `(if #t 5 (if))` is accepted. But it is no program, and a Scheme system refuses it before it runs. Gauche also refuses `(if #t 5 (cons 5))` |
+| Nobody looks at what is never reached | `(if #t 5 (if))` is accepted. But it is no program, and a Scheme system refuses it before it runs. (The checker that is in Patina already refuses it too.) |
 
-The first one looks like this:
+The types say what standard Scheme says. Where one of the four systems does something else, the type is wrong there.
+These places were found by running many thousand calls on all of them:
+
+| where | what | what it does |
+|---|---|---|
+| Patina | `real?` of `1+0i` | says yes, while `<` [refuses it](https://github.com/avalonalex/patina/issues/1365) |
+| Patina | `(sqrt +nan.0)` | was a [complex number](https://github.com/avalonalex/patina/issues/1289) when this was written; elsewhere it is `+nan.0`, and that is a `Real` |
+| Gauche | `(log +nan.0)`, and `acos` and `asin` of a complex number that has `+nan.0` or `+inf.0` in it | an error |
+| Gauche | `(expt 2 (/ 1 (expt 10 400)))` | an error, "exponent too big" |
+| Gauche | `(quotient (expt 2 70) 0)`, and the others that divide a large number by zero | 0 on Apple's processors. On Intel's it is stopped, and nobody can catch that. The other systems raise an error |
+| Gauche | a `guard` without a clause that fits, after `(raise 5)`, inside of a handler that returns | the value of the handler becomes the value of the `guard`, and can be of any type. The other systems say that a handler has returned |
+| Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2, because the first and the last `lambda` do nothing |
+| Gauche | code that is never reached | wrong numbers of arguments in it are a mistake, as in `(if #t 5 (cons 5))`, and `(let () (define a b) (define b a) a)` too. With `(let () (define x ((lambda (t) x) x)) x)` its compiler does not come to an end |
+| chibi | `floor-remainder` of numbers near 2 to the power of 62 | can be negative: `(floor-remainder -4611686018427387904 536870911)`. `modulo` is right |
+| chibi | `(- 1/2 +i)`, `(atan +i)`, `(expt +i 0)` | chibi itself crashes |
+| chibi | a continuation goes back into a `string-map` that has finished | an error: "port is closed" |
+| chibi | the last procedure of a `dynamic-wind` calls a continuation from outside of it | "out of stack space" |
+
+The first line of the longer table looks like this:
 
 ```scheme
 (define (spoil! l) (set-car! l "two"))
@@ -4111,10 +4130,12 @@ A part of this. The rest of the chapter is about all of it, as the prototype has
   they check nothing. (Only `assert` looks, when the program runs.)
 * Three things need a type line: each procedure that does something with its arguments, the constructor of a record that
   takes a field, and a variable that is defined at the top of the program and assigned somewhere.
-* It knows no loops, no macros and no `apply`. And it does not know how large a number is: for it `(- n 1)` is an
-  `Integer`, never a `Natural`, whatever has been tested before.
-* Of the standard procedures it knows a hundred. For another one, say what it is where you call it:
-  `((trust string-copy (-> String String)) s)`.
+* It knows all standard procedures but `load` and `interaction-environment`
+  ([below](#what-the-types-of-standard-scheme-leave-open)), and macros made with `define-syntax` and `syntax-rules`, if
+  they are defined in the program itself ([chapter 20](#what-a-macro-stands-for)).
+* It knows no loops: no `do`, and no `let` with a name. A loop is a procedure with a type line. And it does not know how
+  large a number is: for it `(- n 1)` is an `Integer`, never a `Natural`, whatever has been tested before.
+* If two of the four systems on which it is tested do not agree what a form means, it refuses the form.
 * The types are those [below](#the-types), but none with names or conditions in them, such as `(n : Integer where (<= 0 n))`.
 
 ### The words
@@ -4223,6 +4244,47 @@ They can be about names that are never assigned, constants, `car` and `cdr`, fie
 `(x : Any where (pair? x) (number? (car x)))`. The names in a type are those of the standard, also where a program
 imports them under other names. (Only the file checker wants a test such as `pair?` under the name that the file has
 for it.)
+
+### What the types of standard Scheme leave open
+
+Every standard procedure has a type, but for the two above. For most of them the type is all that there is to say: if
+the arguments are in it, the call goes well. For these it is not. The checker in Patina accepts such a call, and it can
+fail. (The prototype asks for the first two rows. That will come with the numbers.)
+
+| what | for example | in which procedures |
+|---|---|---|
+| an index, or a length | `(vector-ref v 9)`, `(make-list -1)`, `(substring s 3 2)` | all that take one; also `vector-map` with vectors that are not equally long, in Gauche |
+| a zero | `(/ 1 0)`, `(modulo n 0)`, `(expt 0 -1)` | those that divide; `(lcm 0 0)` in chibi |
+| a number that has no exact one | `(exact +inf.0)` | `exact`, `inexact->exact`, `numerator`, `denominator` |
+| `+nan.0` | `(log +nan.0)` | `log`, in Gauche |
+| a number that is below zero | `(rationalize 1 -1)` | `rationalize`, in chibi |
+| a number that belongs to no character | `(integer->char 55296)` | `integer->char` |
+| bytes that are no text | `(utf8->string (bytevector 255))` | `utf8->string` |
+| what a port is for, and whether it is open | `(read-char (open-output-string))` | all that read or write |
+| code | `(eval '(car 5) env)` | `eval`, `environment` |
+| that somebody answers | `(raise-continuable 1)` | `raise-continuable` |
+| files | `(open-input-file "none")` | all that take the name of a file |
+
+This is a list that a test keeps, in
+[`standard-procedures.scm`](../../crates/patina-tests/tests/scheme/typed/standard-procedures.scm). It calls each
+procedure with values from the borders of its types, on every system: with 0 and with a very large number, the empty
+list, the last character, a port that is closed. What comes out has to be in the type of the result. If a call fails,
+there has to be a row for it in this list, and the row says for exactly which arguments. And if a row is never needed,
+that is an error too. If you give a type to a procedure of your own, with `trust`, the same question helps: which values
+of this type does it *not* take?
+
+What the types say depends on the procedure:
+
+* **One type says it all** for most of them, such as `(string-upcase s)`.
+* **Several arrows** are needed where the result depends on the kind of the arguments. `(+ 1 2)` is an `Integer`, and
+  `(+ 1 2.5)` is a `Real`. So `+` has one arrow for each.
+* **A rule** is needed where no arrow can say it. `(cadr l)` is a way into a pair. `(append l m)` ends with `m`
+  itself. `(map f l m)` calls `f` with two arguments because there are two lists. `(equal? x "a")` tells something about
+  `x`. A rule is a procedure of the checker, in [`rules.scm`](../../lib/patina/typed/rules.scm). If you give
+  such a procedure to somebody, as in `(map cadr l)`, only its type is left, and that says less.
+
+`set-car!`, `set-cdr!` and `list-set!` have a type that nothing fits, because [lists do not
+change](#lists-do-not-change).
 
 ### Two ways in
 
@@ -4417,12 +4479,35 @@ has neither yet. There, say what you know with `(trust e type)`.
 | `the type of this grows and grows` | a loop, an assignment or a procedure that gets back what it gave puts things into things, and each round has a new type | give the type a name with `define-type`, and say it in a type line |
 | `this takes too long` | a limit was reached | type lines for the procedures and loops that are used there, or `ann` around a `lambda` |
 
+**About macros:**
+
+If something is wrong inside of what a macro has made, the complaint has two lines before it says what:
+
+```text
+f: in (add1 s)
+   this stands for (+ s 1)
+   s is String and has to be Number
+```
+
+The first is what the program says, and the second what the macro has made of it. The mistake can be in either.
+
+| it says | it means | what helps |
+|---|---|---|
+| `no rule of this macro fits here.  It has rules for: ...` | the use does not have the form of any of its patterns | the line shows the patterns |
+| `outside there is a macro m too, and with both of them the systems do not agree` | a macro in a body has the name of one outside | another name |
+| `a macro mentions y in its template and also binds a y that it has got` | in `(let ((w 2)) y)` the `w` is what the user has given, and it is called `y`. The two are different variables, but [not in Patina](https://github.com/avalonalex/patina/issues/1381) | another name for the variable of the program |
+| `a macro makes two variables here that have one name` | `(let ((p 1) (x "a")) x)` in the template, and somebody gives `x` for `p`. Again these are two, and [Patina says that this is ambiguous](https://github.com/avalonalex/patina/issues/771) | another name for the variable of the program, or two `let` in the template, one in the other |
+| `a macro looks for x here, and finds another x that comes from a macro` | `x` is a literal of the one macro, and another macro has made a variable `x`. They are two, but [not always in Patina](https://github.com/avalonalex/patina/issues/1389) | another name for that variable |
+| `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
+| `a macro has a A of its own in this type, and gets another one` | the template has `(All (A) (-> A t))`, and `A` comes in for `t`. In `syntax-rules` nobody knows that types have letters. So the two would become one | another letter in the macro |
+| `macros make more and more of this, and it does not seem to come to an end` | what the macro makes has a use of the same macro in it, and so on. Or it doubles its argument each time | is there a rule in which it stops? |
+
 **About names, and what comes first:**
 
 | it says | it means | what helps |
 |---|---|---|
 | `I do not know add-one - it is no variable here`, or `I know no type for add-one` | the name is not from standard Scheme, and not from here. Or a library that nobody has checked gives another meaning to it. If two libraries that have been checked have a name, the one that is imported last counts | a typing error? If not, the message says it: `(trust add-one (-> ...))`, or for the prototype `(use add-one)`, `(believe add-one type)`, or a missing import |
-| `I do not know string-copy yet` | this is a standard procedure, and the checker that is in Patina has no type for it yet | say what it takes and gives, where you use it: `((trust string-copy (-> String String)) name)` |
+| `I do not know load yet` | what it does depends on a file, or on the prompt. The same goes for `interaction-environment` | say what it gives, where you use it: `((trust load (-> String Any)) name)` |
 | `there is no type with this name: Below`, or `there is no type Below` | the same for the name of a type | a `define-type`, or `(use Below)`. For a letter: `(All (A) ...)` around the type |
 | `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet`, or `this may be used before its definition` | a definition further down has not run at this moment. The same is said of macros | put the definition first |
 | `if the lambda around this is for later ...` | the same in a `lambda` that stands in the middle of a definition. It is looked at where it stands, and that is too early | `(define (show-help) ...)` with a type line, and put the name where the `lambda` was |
@@ -4486,23 +4571,24 @@ types together and in none of them alone, they get further than the prototype. (
 in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
 they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 1,820 more. It takes whole programs. Loops, procedures without a type line, macros and sizes come
-later. In this order its files are easiest to read:
+The checker has about 2,600 more. It takes whole programs. Loops, procedures without a type line and sizes come later.
+In this order its files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `complain.scm` | 59 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `complain.scm` | 67 | complaints; and it counts the work, so that there always is an answer | 19 |
 | `facts.scm` | 118 | what is known at a place, and what a new fact adds to it | 4 |
-| `look.scm` | 148 | an expression, and what comes out of it | 3 |
-| `hints.scm` | 108 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 244 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 82 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
-| `lambdas.scm` | 72 | procedures, held against their type lines | 5 |
-| `calls.scm` | 204 | calls, and what `A` is at each of them | 5, 6 |
+| `look.scm` | 147 | an expression, and what comes out of it | 3 |
+| `hints.scm` | 109 | what helps, for a complaint that does not say it itself | 19 |
+| `forms.scm` | 215 | `if`, `cond`, `let` and the other forms | 4 |
+| `rules.scm` | 204 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
+| `lambdas.scm` | 75 | procedures, held against their type lines | 5 |
+| `calls.scm` | 203 | calls, and what `A` is at each of them | 5, 6 |
 | `cells.scm` | 121 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 320 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 279 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 109 | what a `define-record-type` defines | 7 |
-| `shapes.scm`, `table.scm`, `front.scm` | 240 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `macros.scm`, `expand.scm` | 543 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 366 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 
 ### What happens to a program
 
@@ -4521,20 +4607,22 @@ In the prototype:
 The checker that is in Patina already follows the program as it runs, from top to bottom. The names in brackets are
 those of the procedures that do it, in [`definitions.scm`](../../lib/patina/typed/definitions.scm):
 
-1. The program is split into its *items*: definitions, type lines, types and expressions (`items-of`). Each gets a
+1. In the place of each use of a macro comes what it stands for (`expand-program`, in `expand.scm`). If something is
+   not written as it has to be, it ends here.
+2. The program is split into its *items*: definitions, type lines, types and expressions (`items-of`). Each gets a
    number. Every complaint belongs to an item.
-2. Is a name defined twice? Has one a type line and no definition? (`check-names!`) Then all types are read at once,
+3. Is a name defined twice? Has one a type line and no definition? (`check-names!`) Then all types are read at once,
    because they can mention each other, and after them the type lines.
-3. The items are looked at in their order. What one of them has shown is known in the next (`run-items`).
-4. When a procedure is defined, nothing happens yet. Its turn comes when its name is mentioned for the first time,
+4. The items are looked at in their order. What one of them has shown is known in the next (`run-items`).
+5. When a procedure is defined, nothing happens yet. Its turn comes when its name is mentioned for the first time,
    because from then on somebody can call it (`use!`). If it has a type line, it is looked at right after the item that
    mentions it, and its arguments are what the line says. If it has none, it is looked at on the spot, because now one
    has to know what it gives. Then its arguments can be anything.
-5. Procedures that nobody has mentioned are looked at in the end (`look-at-the-rest!`).
-6. If it turns out on the way that a variable is assigned, or that a vector gets something new, the checker goes back to
+6. Procedures that nobody has mentioned are looked at in the end (`look-at-the-rest!`).
+7. If it turns out on the way that a variable is assigned, or that a vector gets something new, the checker goes back to
    the place where the variable begins, and this time it knows (`settled`, in `cells.scm`). What it has said since then
    is forgotten.
-7. The complaints are printed, in the order of the items.
+8. The complaints are printed, in the order of the items.
 
 Nothing is remembered. What `check-forms` gets the next time is another program.
 
@@ -4554,6 +4642,48 @@ one of the tests:
 is defined, nothing is wrong either. Only the order shows it. A procedure can also be put somewhere and wait there, as
 in `(define commands (list (cons "help" help)))`. Then it counts as mentioned when somebody mentions `commands`. The
 beginning of `definitions.scm` has the whole rule.
+
+### What a macro stands for
+
+A Scheme system replaces each use of a macro by what the macro makes of it, and only then the program runs. The checker
+has to see the same program. It cannot ask the system for it, since standard Scheme has no way to do that. So it has an
+expander of its own. `(expand-forms '(form ...))` shows what comes out:
+
+```scheme crates/patina-tests/tests/scheme/typed/check-macros.scm
+  (test-equal "each variable gets a name that nobody else has"
+    '((define (f |tmp 1| |other 2|)
+        (let ((|tmp 4| |tmp 1|)) (set! |tmp 1| |other 2|) (set! |other 2| |tmp 4|))
+        (list |tmp 1| |other 2|)))
+    (expand-forms
+      '((define-syntax swap!
+          (syntax-rules () ((_ a b) (let ((tmp a)) (set! a b) (set! b tmp)))))
+        (define (f tmp other) (swap! tmp other) (list tmp other)))))
+```
+
+Written out by hand, `(swap! tmp other)` would be `(let ((tmp tmp)) (set! tmp other) (set! other tmp))`, and that
+exchanges nothing. The macro has a `tmp` of its own, and the procedure has one too. Scheme promises that they stay two.
+(One says that its macros are *hygienic*.) Here they do, because every variable that is not one of the whole program
+gets a name with a number in it. After that a name means the same wherever it stands. So the rest of the checker does
+not have to know that there are macros.
+
+How does it do that? A template can bring in a name, as `swap!` does with `tmp`. Such a name is wrapped up at each use,
+with a note where the macro was defined. When a form binds the wrapped name, it becomes a new variable, and the
+program's own `tmp` is still the old one. When nobody binds it, as with `let` and `set!` here, the wrapping comes off,
+and the name means what it means *where the macro was defined*. That is the whole trick, and it is short. What is long
+is everything else: patterns with `...`, macros that define macros or procedures, and the question from which place on a
+macro is there.
+
+A mistake here would be a hole in everything, because then the checker looks at another program than the one that runs.
+The tests run each program twice, as it is and as the expander has made it, and both have to give the same. And there
+is a program that writes small programs with macros, in which nearly all variables are called `a`, `b`, `x`, `y` or `t`.
+Of the last 12,000 of them, the checker had an answer to 5,525, and none was wrong. The others it refuses. Many of these
+have a mistake, and with the rest the systems do not agree, or might not.
+
+Some of what it found was not about the checker, because the systems often disagree about macros. Patina takes two
+variables for one, if their names are the same and a macro binds only one of them. In chibi, a body that a macro has
+made can change a macro of the whole program, when it defines one with the same name. In Gauche, a symbol quoted by a
+macro can be different from the same symbol written by hand. Each time the standard says what is right. But the promise
+of the checker is about programs that run, on systems as they are. So it refuses these programs, and says why.
 
 ### The tests
 
@@ -4583,9 +4713,9 @@ end. If that is accepted too, then the checker believes that the end is never re
 
 What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
-others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Nine
-are about the checker: about a thousand small programs, `good`, `bad`, `strict` and `refused` ones; what it says about
-230 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
+others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Eleven
+are about the checker: about 1,400 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about
+260 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
 [chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
@@ -4627,7 +4757,7 @@ grows as the program does:
 
 | | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
 |---|---|---|---|---|---|
-| loading `(patina typed check)` | 2,500 | 0.2 | 0.2 | 0.1 | 0.2 |
+| loading `(patina typed check)` | 3,200 | 0.2 | 0.2 | 0.3 | 0.2 |
 | and the thirty whole programs of its tests | 409 | 0.3 | 1.7 | 0.3 | 0.3 |
 | and nine times as much of the same kind | 3,681 | 1.5 | 14 | 2.4 | 1.5 |
 
@@ -4688,11 +4818,12 @@ everything that could go on for ever:
 | files that include one another | 40 | `these files include each other` |
 
 (The checker that is in Patina already has other ones. 100,000 steps for one form of the program, and after that it goes
-on with the next form. 300 looks inside one another, as when 300 procedures without a type line call each other in a
-chain. 20 rounds for a variable that is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000
-parts for the type of a variable that is assigned, and 5,000 for that of any other value. A type can have about
-1,000 words, and a program 1,000 types. And if a test with very many parts says more than 300 small things, they are
-forgotten.)
+on with the next form. 400 uses of macros inside one another, 200,000 steps for the macros of one form, and 5,000,000
+for all forms together. And no form may have more than 100,000 parts when its macros are gone. 50 lists for one `map`.
+300 looks inside one another, as when 300 procedures without a type line call each other in a chain. 20 rounds for a
+variable that is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000 parts for the type of
+a variable that is assigned, and 5,000 for that of any other value. A type can have about 1,000 words, and a program
+1,000 types. And if a test with very many parts says more than 300 small things, they are forgotten.)
 
 If one of these is reached, the program is refused, never accepted. In a few other places the checker does not stop,
 but knows less from there on. If a written list has more than 30 elements, it knows one type for all of them, and how

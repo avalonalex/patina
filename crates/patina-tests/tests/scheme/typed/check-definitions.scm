@@ -102,7 +102,8 @@
         (length (f "a"))
         2)
   (refused (define (f x) x) (: g (-> A A)) (define (g x) x))
-  (refused (define (f String) (: s String) (define s "a") s))
+  (good (define (f String) (: s String) (define s "a") s) (f 1) "a")     ; hides no type
+  (good (define (f lambda if) (define (g) (or lambda if)) (g)) (f #f 1) 1)   ; and no word
   ;; a procedure is looked at, although nobody calls it
   (refused (: f (-> Integer)) (define (f) (car 5)))
   (refused (define (f) (car 5)))

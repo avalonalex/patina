@@ -91,32 +91,26 @@
     (define (fact n) (if (= n 0) 1 (* n (fact (- n 1)))))))
 
 (test-group "nothing gets lost"
-  ;; a form that makes no sense ends the look at this definition, and not at the others
   (says ("in (+ 1 'a)"
          "   'a has to be Number"
          "f: in (+ 1 'b)"
          "   'b has to be Number"
-         "f: in (if)"
-         "   this form is not written as it has to be.  It looks like this:"
-         "     (if _ _) or (if _ _ _)"
          "in (+ 1 'd)"
          "   'd has to be Number")
     (+ 1 'a)
-    (define (f) (define (g) (+ 1 'b) (if) (+ 1 'c)) (g))
+    (define (f) (define (g) (+ 1 'b)) (g))
     (f)
     (+ 1 'd))
-  (says ("in (+ 1 'a)"
-         "   'a has to be Number"
-         "f: in (+ 1 'b)"
-         "   'b has to be Number"
-         "f: in (if)"
+  ;; before that, each definition has to be written as it has to be
+  (says ("f: in (if)"
          "   this form is not written as it has to be.  It looks like this:"
          "     (if _ _) or (if _ _ _)"
-         "in (+ 1 'd)"
-         "   'd has to be Number")
+         "in (g if)"
+         "   if is a word of the language, and not a value")
     (+ 1 'a)
-    (define (f) (+ 1 'b) (if) (+ 1 'c))
-    (f)
+    (define (f) (define (g) (+ 1 'b) (if) (+ 1 'c)) (g))
+    (define (g x) (f))
+    (g if)
     (+ 1 'd)))
 
 (test-group "one mistake is one complaint"
@@ -328,9 +322,6 @@
   (says ("in (define x 1)"
          "   definitions and type lines stand at the start of a body, or at the top of a program")
     (when #t (define x 1) x))
-  (says ("f: in (define (g) 1)"
-         "   this stands for a lambda, and lambda is something else here")
-    (define (f lambda) (define (g) 1) (g)))
   (says ("in (define)"
          "   this form is not written as it has to be.  It looks like this:"
          "     (define name _) or (define (name . formals) _ _ ...)")

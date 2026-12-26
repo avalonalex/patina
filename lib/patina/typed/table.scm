@@ -1,4 +1,5 @@
-;;; What a program can use without defining it: words, types, and standard procedures.
+;;; What a program can use without defining it: words, types, and standard procedures.  expand.scm
+;;; has some more words, that are not there any more when the checker looks.
 (define words
   (map (lambda (l) (list (first l) 'word (second l)))
     (list (list 'quote look-at-quote) (list 'if look-at-if) (list 'lambda look-at-lambda)
@@ -9,35 +10,53 @@
           (list 'unless look-at-unless) (list 'cond look-at-cond) (list 'case look-at-case)
           (list 'guard look-at-guard) (list 'parameterize look-at-parameterize)
           (list 'delay look-at-delay) (list 'delay-force look-at-delay-force)
-          (list 'quasiquote look-at-quasiquote) (list 'ann look-at-ann) (list 'trust look-at-trust)
-          (list 'else look-at-nothing) (list '=> look-at-nothing) (list 'unquote look-at-nothing)
-          (list 'unquote-splicing look-at-nothing) (list '... look-at-nothing)
-          (list '_ look-at-nothing) (list 'define look-at-definition)
-          (list 'define-values look-at-definition) (list 'define-record-type look-at-definition)
-          (list 'define-type look-at-definition) (list ': look-at-definition))))
-(define words-for-later
-  (map (lambda (x) (list x 'word look-at-later))
-    '(define-syntax define-library letrec letrec* do let-syntax letrec-syntax syntax-rules
-      syntax-error cond-expand include include-ci import begin-for-syntax)))
+          (list 'quasiquote look-at-quasiquote) (list 'ann look-at-ann)
+          (list 'trust look-at-trust))))
 
-;; ((name ...) type rule), and most need no rule.  Some of these types say less than the standard:
-;; that `member` takes a procedure, `map` several lists, or `vector->list` and others a start.
+;;; The standard procedures: ((name ...) type rule), and most need no rule.  In these rows, what
+;;; comes after a ? can be left out: (-> Any ? Port Void) is for (write x) and for (write x port).
+;;; Chapter 17 of the course says what these types leave open: how large an index may be, for one.
 (define standard-types-of-procedures
   (list
     ;; pairs and lists
     '((cons) (All (A B) (-> A B (Pairof A B))))
-    (list '(list) '(All (A) (-> A * (Listof A))) list-rule)
-    (list '(set-car! set-cdr!) '(-> Nothing Nothing Nothing) pairs-never-change)
+    (list '(list) '(case-> (-> Null) (All (A) (-> A (List A))) (All (A B) (-> A B (List A B)))
+                           (All (A B C) (-> A B C (List A B C))) (All (A) (-> A * (Listof A))))
+          list-rule)
+    (list '(set-car! set-cdr!) '(-> Nothing Nothing Nothing) (pairs-never-change 2))
+    (list '(list-set!) '(-> Nothing Nothing Nothing Nothing) (pairs-never-change 3))
+    '((make-list) (case-> (-> Integer (Listof Any)) (All (A) (-> Integer A (Listof A)))))
     '((length) (-> (Listof Any) Natural))
-    '((append) (All (A) (-> (Listof A) * (Listof A))))
+    (list '(append) '(All (A) (-> (Listof A) * (Listof A))) append-rule)
     '((reverse list-copy) (All (A) (-> (Listof A) (Listof A))))
     '((list-tail) (All (A) (-> (Listof A) Integer (Listof A))))
     '((list-ref) (All (A) (-> (Listof A) Integer A)))
     '((memq memv) (All (A) (-> Any (Listof A) (U #f (Pairof A (Listof A))) : A / Nothing)))
-    '((member) (All (A) (-> Any (Listof A) (U #f (Pairof A (Listof A))))))
-    '((assq assv assoc) (All (A B) (-> Any (Listof (Pairof A B)) (U #f (Pairof A B)))))
-    '((map) (All (A B) (-> (-> A B) (Listof A) (Listof B))))
-    '((for-each) (All (A) (-> (-> A Any) (Listof A) Void)))
+    '((member) (case-> (All (A) (-> Any (Listof A) (U #f (Pairof A (Listof A)))))
+                       (All (A B) (-> B (Listof A) (-> B A Any) (U #f (Pairof A (Listof A)))))))
+    '((assq assv) (All (A B) (-> Any (Listof (Pairof A B)) (U #f (Pairof A B)))))
+    '((assoc) (case-> (All (A B) (-> Any (Listof (Pairof A B)) (U #f (Pairof A B))))
+                      (All (A B C) (-> C (Listof (Pairof A B)) (-> C A Any) (U #f (Pairof A B))))))
+    ;; for each element of one list or more: `each-rule` knows how many there are
+    (list '(map) '(case-> (All (A B) (-> (-> A B) (Listof A) (Listof B)))
+                          (All (A B) (-> (-> A * B) (Listof A) (Listof A) * (Listof B))))
+          (each-rule elements-of-list #f list-of))
+    (list '(for-each) '(case-> (All (A) (-> (-> A Any) (Listof A) Void))
+                               (All (A) (-> (-> A * Any) (Listof A) (Listof A) * Void)))
+          (each-rule elements-of-list 'any (lambda (t) 'void)))
+    (list '(vector-map) '(case-> (All (A B) (-> (-> A B) (Vectorof A) (Vectorof B)))
+                                 (All (A B) (-> (-> A * B) (Vectorof A) (Vectorof A) *
+                                                (Vectorof B))))
+          (each-rule elements-of-vector #f (lambda (t) (list 'vec t))))
+    (list '(vector-for-each) '(case-> (All (A) (-> (-> A Any) (Vectorof A) Void))
+                                      (All (A) (-> (-> A * Any) (Vectorof A) (Vectorof A) * Void)))
+          (each-rule elements-of-vector 'any (lambda (t) 'void)))
+    (list '(string-map) '(case-> (-> (-> Char Char) String String)
+                                 (-> (-> Char * Char) String String * String))
+          (each-rule elements-of-string 'char (lambda (t) 'string)))
+    (list '(string-for-each) '(case-> (-> (-> Char Any) String Void)
+                                      (-> (-> Char * Any) String String * Void))
+          (each-rule elements-of-string 'any (lambda (t) 'void)))
     ;; tests
     (list '(not) '(-> Any Boolean : #f) not-rule)
     (list '(eq?) '(-> Any Any Boolean) (same-rule 'eq?))
@@ -49,11 +68,19 @@
     '((boolean?) (-> Any Boolean : Boolean)) '((vector?) (-> Any Boolean : Vector))
     '((procedure?) (-> Any Boolean : Procedure)) '((bytevector?) (-> Any Boolean : Bytevector))
     '((eof-object?) (-> Any Boolean : Eof)) '((port?) (-> Any Boolean : Port))
+    '((input-port? output-port? textual-port? binary-port?) (-> Any Boolean : Port / Nothing))
+    '((promise?) (-> Any Boolean : Promiseof))
     '((error-object?) (-> Any Boolean : Error))
+    '((file-error? read-error?) (-> Any Boolean : Error / Nothing))
     '((number? complex?) (-> Any Boolean : Number)) '((real?) (-> Any Boolean : Real))
     '((rational?) (-> Any Boolean : Real / Rational))
     '((integer?) (-> Any Boolean : (U Integer Float) / Integer))
     '((exact-integer?) (-> Any Boolean : Integer))
+    '((exact?) (-> Number Boolean : (U Rational Complex) / Rational))
+    '((inexact?) (-> Number Boolean : (U Float Complex) / Float))
+    '((finite? infinite? nan?) (-> Number Boolean))
+    '((boolean=?) (-> Boolean Boolean Boolean * Boolean))
+    '((symbol=?) (-> Symbol Symbol Symbol * Boolean))
     ;; numbers
     (list '(=) '(-> Number Number Number * Boolean) (same-rule '=))
     '((< > <= >=) (-> Real Real Real * Boolean))
@@ -65,42 +92,143 @@
                   (-> Real Real * Real) (-> Number Number * Number)))
     '((/) (case-> (-> Rational Rational * Rational) (-> Real Real * Real)
                   (-> Number Number * Number)))
-    '((quotient) (case-> (-> Natural Natural Natural) (-> Integer Integer Integer)))
-    '((remainder) (case-> (-> Natural Integer Natural) (-> Integer Integer Integer)))
-    '((modulo) (case-> (-> Integer Natural Natural) (-> Integer Integer Integer)))
+    '((quotient truncate-quotient floor-quotient)
+      (case-> (-> Natural Natural Natural) (-> Integer Integer Integer)))
+    '((remainder truncate-remainder)
+      (case-> (-> Natural Integer Natural) (-> Integer Integer Integer)))
+    '((modulo floor-remainder) (case-> (-> Integer Natural Natural) (-> Integer Integer Integer)))
+    '((floor/ truncate/) (-> Integer Integer (Values Integer Integer)))
+    '((gcd lcm) (case-> (-> Natural * Natural) (-> Integer Integer Integer * Natural)
+                        (-> Integer * Integer)))       ; chibi: (gcd -4) is -4
     '((abs) (case-> (-> Integer Natural) (-> Rational Rational) (-> Real Real)))
+    '((magnitude) (case-> (-> Integer Natural) (-> Rational Rational) (-> Number Real)))
+    '((square) (case-> (-> Integer Natural) (-> Rational Rational) (-> Real Real)
+                       (-> Number Number)))
     '((max min) (case-> (-> Natural Natural * Natural) (-> Integer Integer * Integer)
                         (-> Rational Rational * Rational) (-> Real Real * Real)))
     '((exact-integer-sqrt) (-> Natural (Values Natural Natural)))
-    '((floor/) (-> Integer Integer (Values Integer Integer)))
-    '((number->string) (-> Number String)) '((string->number) (-> String (U #f Number)))
-    ;; characters, strings, symbols
-    '((char=? char<?) (-> Char Char Char * Boolean)) '((char-upcase char-downcase) (-> Char Char))
+    '((floor ceiling truncate round)
+      (case-> (-> Rational Integer) (-> Float Float) (-> Real (U Integer Float))))
+    '((numerator denominator) (case-> (-> Rational Integer) (-> Real Real)))
+    '((rationalize) (case-> (-> Rational Rational Rational) (-> Real Real Real)))
+    (list '(exact inexact->exact)
+          '(case-> (-> Natural Natural) (-> Integer Integer) (-> Real Rational)) exact-rule)
+    '((inexact exact->inexact) (case-> (-> Real Float) (-> Number Number)))
+    '((exp sin cos tan) (case-> (-> Real Real) (-> Number Number)))
+    '((atan) (case-> (-> Real Real) (-> Number Number) (-> Real Real Real)))
+    '((asin acos) (-> Number Number))
+    '((sqrt) (case-> (-> Natural Real) (-> Number Number)))
+    '((log) (case-> (-> Natural Real) (-> Number Number) (-> Natural Natural Real)
+                    (-> Number Number Number)))
+    '((expt) (case-> (-> Natural Natural Natural) (-> Integer Natural Integer)
+                     (-> Rational Integer Rational) (-> Real Integer Real)
+                     (-> Number Real Number)))            ; Gauche: (expt -1 +i) is an error
+    '((make-rectangular make-polar) (-> Real Real Number))
+    '((real-part imag-part angle) (-> Number Real))
+    '((number->string) (case-> (-> Number String) (-> Number 10 String)
+                               (-> Rational (U 2 8 10 16) String)))
+    '((string->number) (-> String ? (U 2 8 10 16) (U #f Number)))
+    ;; characters
+    '((char=? char<? char>? char<=? char>=?
+       char-ci=? char-ci<? char-ci>? char-ci<=? char-ci>=?) (-> Char Char Char * Boolean))
+    '((char-alphabetic? char-numeric? char-whitespace? char-upper-case? char-lower-case?)
+      (-> Char Boolean))
+    '((char-upcase char-downcase char-foldcase) (-> Char Char))
+    '((digit-value) (-> Char (U #f Natural)))
+    '((char->integer) (-> Char Natural)) '((integer->char) (-> Integer Char))
+    ;; strings and symbols
+    '((string=? string<? string>? string<=? string>=?
+       string-ci=? string-ci<? string-ci>? string-ci<=? string-ci>=?)
+      (-> String String String * Boolean))
+    '((string) (-> Char * String)) '((make-string) (-> Integer ? Char String))
     '((string-length) (-> String Natural)) '((string-ref) (-> String Integer Char))
-    '((string=? string<?) (-> String String String * Boolean))
-    '((string-append) (-> String * String)) '((substring) (-> String Integer Integer String))
-    '((string->list) (-> String (Listof Char))) '((list->string) (-> (Listof Char) String))
+    '((string-set!) (-> String Integer Char Void)) '((string-append) (-> String * String))
+    '((substring) (-> String Integer Integer String))
+    '((string-copy) (-> String ? Integer Integer String))
+    '((string-copy!) (-> String Integer String ? Integer Integer Void))
+    '((string-fill!) (-> String Char ? Integer Integer Void))
+    '((string-upcase string-downcase string-foldcase) (-> String String))
+    '((string->list) (-> String ? Integer Integer (Listof Char)))
+    '((list->string) (-> (Listof Char) String))
+    '((string->vector) (-> String ? Integer Integer (Vectorof Char)))
+    '((vector->string) (-> (Vectorof Char) ? Integer Integer String))
+    '((string->utf8) (-> String ? Integer Integer Bytevector))
+    '((utf8->string) (-> Bytevector ? Integer Integer String))
     '((string->symbol) (-> String Symbol)) '((symbol->string) (-> Symbol String))
-    ;; vectors
+    ;; vectors.  Of a Vector nobody knows what is in it, and so it can only be read
     '((vector) (All (A) (-> A * (Vectorof A)))) '((vector-length) (-> Vector Natural))
     '((make-vector) (case-> (-> Integer (Vectorof Any)) (All (A) (-> Integer A (Vectorof A)))))
     '((vector-ref) (case-> (All (A) (-> (Vectorof A) Integer A)) (-> Vector Integer Any)))
     '((vector-set!) (All (A) (-> (Vectorof A) Integer A Void)))
-    '((vector-fill!) (All (A) (-> (Vectorof A) A Void)))
-    '((vector->list) (case-> (All (A) (-> (Vectorof A) (Listof A))) (-> Vector (Listof Any))))
+    '((vector-fill!) (All (A) (-> (Vectorof A) A ? Integer Integer Void)))
+    '((vector-copy) (case-> (All (A) (-> (Vectorof A) ? Integer Integer (Vectorof A)))
+                            (-> Vector ? Integer Integer (Vectorof Any))))
+    '((vector-copy!) (All (A) (-> (Vectorof A) Integer (Vectorof A) ? Integer Integer Void)))
+    '((vector-append) (case-> (All (A) (-> (Vectorof A) * (Vectorof A)))
+                              (-> Vector * (Vectorof Any))))
+    '((vector->list) (case-> (All (A) (-> (Vectorof A) ? Integer Integer (Listof A)))
+                             (-> Vector ? Integer Integer (Listof Any))))
     '((list->vector) (All (A) (-> (Listof A) (Vectorof A))))
+    ;; bytes
+    '((bytevector) (-> Byte * Bytevector)) '((make-bytevector) (-> Integer ? Byte Bytevector))
+    '((bytevector-length) (-> Bytevector Natural))
+    '((bytevector-u8-ref) (-> Bytevector Integer Byte))
+    '((bytevector-u8-set!) (-> Bytevector Integer Byte Void))
+    '((bytevector-append) (-> Bytevector * Bytevector))
+    '((bytevector-copy) (-> Bytevector ? Integer Integer Bytevector))
+    '((bytevector-copy!) (-> Bytevector Integer Bytevector ? Integer Integer Void))
     ;; what happens next
-    (list '(values) '(All (A) (-> A A)) values-rule)
+    (list '(values) '(case-> (-> (Values)) (All (A) (-> A A)) (All (A B) (-> A B (Values A B)))
+                             (All (A B C) (-> A B C (Values A B C))))
+          values-rule)
+    (list '(call-with-values) '(All (A B) (-> (-> A) (-> A B) B)) receive-rule)
+    (list '(apply) '(All (A B) (-> (-> A * B) (Listof A) B)) apply-rule)
     (list '(call/cc call-with-current-continuation)
           '(All (A) (-> (-> (-> A Nothing) A) A)) escape-rule)
+    '((dynamic-wind) (All (A) (-> (-> Any) (-> A) (-> Any) A)))
+    '((with-exception-handler) (All (A) (-> (-> Any Any) (-> A) A)))
     (list '(assert) '(-> Any Void) assert-rule)
     '((error) (-> Any Any * Nothing)) '((raise) (-> Any Nothing))
-    '((exit) (case-> (-> Nothing) (-> (U Boolean Integer) Nothing)))
+    '((raise-continuable) (-> Any Any))
+    '((exit emergency-exit) (-> ? (U Boolean Integer) Nothing))
     '((error-object-message) (-> Error Any)) '((error-object-irritants) (-> Error (Listof Any)))
-    '((make-parameter) (All (A) (-> A (Parameterof A))))
+    '((make-parameter) (case-> (All (A) (-> A (Parameterof A)))
+                               (All (A B) (-> A (-> (U A B) B) (Parameterof B)))
+                               (All (A) (-> Any (-> Any A) (Parameterof A)))))
+    (list '(make-promise) '(-> Any (Promiseof Any)) make-promise-rule)
     '((force) (All (A) (-> (Promiseof A) A)))
-    '((display write) (case-> (-> Any Void) (-> Any Port Void)))
-    '((newline) (case-> (-> Void) (-> Port Void)))))
+    '((eval) (-> Any Environment Any)) '((environment) (-> (Listof Any) * Environment))
+    '((scheme-report-environment null-environment) (-> 5 Environment))
+    ;; ports
+    '((current-input-port current-output-port current-error-port) (Parameterof Port))
+    '((open-input-string open-input-file open-output-file open-binary-input-file
+       open-binary-output-file) (-> String Port))
+    '((open-output-string open-output-bytevector) (-> Port))
+    '((open-input-bytevector) (-> Bytevector Port))
+    '((get-output-string) (-> Port String)) '((get-output-bytevector) (-> Port Bytevector))
+    '((call-with-port) (All (A) (-> Port (-> Port A) A)))
+    '((call-with-input-file call-with-output-file) (All (A) (-> String (-> Port A) A)))
+    '((with-input-from-file with-output-to-file) (All (A) (-> String (-> A) A)))
+    '((close-port close-input-port close-output-port) (-> Port Void))
+    '((input-port-open? output-port-open?) (-> Port Boolean))
+    '((read) (-> ? Port Any)) '((read-char peek-char) (-> ? Port (U Eof Char)))
+    '((read-line) (-> ? Port (U Eof String))) '((read-string) (-> Integer ? Port (U Eof String)))
+    '((read-u8 peek-u8) (-> ? Port (U Eof Byte))) '((char-ready? u8-ready?) (-> ? Port Boolean))
+    '((read-bytevector) (-> Integer ? Port (U Eof Bytevector)))
+    '((read-bytevector!) (-> Bytevector ? Port Integer Integer (U Eof Natural)))
+    '((display write write-shared write-simple) (-> Any ? Port Void))
+    '((newline flush-output-port) (-> ? Port Void))
+    '((write-char) (-> Char ? Port Void)) '((write-u8) (-> Byte ? Port Void))
+    '((write-string) (-> String ? Port Integer Integer Void))
+    '((write-bytevector) (-> Bytevector ? Port Integer Integer Void))
+    ;; the world
+    '((file-exists?) (-> String Boolean)) '((delete-file) (-> String Void))
+    '((command-line) (-> (Listof String)))
+    '((get-environment-variable) (-> String (U #f String)))
+    '((get-environment-variables) (-> (Listof (Pairof String String))))
+    '((features) (-> (Listof Symbol))) '((current-second) (-> Float))
+    '((current-jiffy) (-> Integer)) '((jiffies-per-second) (-> Natural))
+    '((eof-object) (-> Eof))))
 ;; car, cadr and all the others: the letters between c and r say what to take, the last one first.
 (define (path-of name)
   (define (step c) (if (char=? c #\a) 'car 'cdr))
@@ -112,45 +240,38 @@
           (next (cdr steps) ids
                 (lambda (t)
                   (wrap (if (eq? (car steps) 'car) (list 'pair t v) (list 'pair v t)))))))))
+;; What comes after a ? can be left out, the last ones first.  So (-> Any ? Port Void) is
+;; (case-> (-> Any Void) (-> Any Port Void)).
+(define (spelled-out t)
+  (let ((ts (arrows-in t))) (if (null? (cdr ts)) (car ts) (cons 'case-> ts))))
+(define (arrows-in t)
+  (case (car t)
+    ((case->) (append-map arrows-in (cdr t)))
+    ((All) (map (lambda (arrow) (list 'All (second t) arrow)) (arrows-in (third t))))
+    (else
+     (let ((after (memq '? t)))
+       (if (not after) (list t)
+           (let ((before (first-ones t (- (length t) (length after))))
+                 (others (cdr after)))
+             (map (lambda (n) (append before (first-ones others n) (list (last others))))
+                  (numbers-below (length others)))))))))
 (define standard-procedures             ; ((name standard type rule) ...)
   (append
    (append-map (lambda (l)
-                 (let ((type (parse (second l) standard-types))
+                 (let ((type (parse (spelled-out (second l)) standard-types))
                        (rule (and (pair? (cddr l)) (third l))))
                    (map (lambda (name) (list name 'standard type rule)) (first l))))
                standard-types-of-procedures)
    (map (lambda (name)
           (list name 'standard (type-of-path (path-of name)) (apply path (path-of name))))
-        '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr cadddr
-          cddddr))))
-;; The others.  Nothing is known of them yet, except that they are there (#1307).
-(define standard-procedures-for-later
-  '(acos angle apply asin atan binary-port? boolean=? bytevector bytevector-append
-    bytevector-copy bytevector-copy! bytevector-length bytevector-u8-ref bytevector-u8-set!
-    caaaar caaadr caadar caaddr cadaar cadadr caddar call-with-input-file call-with-output-file
-    call-with-port call-with-values cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar ceiling
-    char->integer char-alphabetic? char-ci<=? char-ci<? char-ci=? char-ci>=? char-ci>?
-    char-foldcase char-lower-case? char-numeric? char-ready? char-upper-case? char-whitespace?
-    char<=? char>=? char>? close-input-port close-output-port close-port command-line cos
-    current-error-port current-input-port current-jiffy current-output-port current-second
-    delete-file denominator digit-value dynamic-wind emergency-exit environment eof-object eval
-    exact exact? exp expt features file-error? file-exists? finite? floor floor-quotient
-    floor-remainder flush-output-port gcd get-environment-variable get-environment-variables
-    get-output-bytevector get-output-string imag-part inexact inexact? infinite?
-    input-port-open? input-port? integer->char interaction-environment jiffies-per-second lcm
-    list-set! load log magnitude make-bytevector make-list make-polar make-promise
-    make-rectangular make-string nan? numerator open-binary-input-file open-binary-output-file
-    open-input-bytevector open-input-file open-input-string open-output-bytevector
-    open-output-file open-output-string output-port-open? output-port? peek-char peek-u8
-    promise? raise-continuable rationalize read read-bytevector read-bytevector! read-char
-    read-error? read-line read-string read-u8 real-part round sin sqrt square string
-    string->utf8 string->vector string-ci<=? string-ci<? string-ci=? string-ci>=? string-ci>?
-    string-copy string-copy! string-downcase string-fill! string-foldcase string-for-each
-    string-map string-set! string-upcase string<=? string>=? string>? symbol=? tan textual-port?
-    truncate truncate-quotient truncate-remainder truncate/ u8-ready? utf8->string
-    vector->string vector-append vector-copy vector-copy! vector-for-each vector-map
-    with-exception-handler with-input-from-file with-output-to-file write-bytevector write-char
-    write-shared write-simple write-string write-u8))
-(define (standard-type name) (third (assq name standard-procedures)))
+        '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
+          caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
+          cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))))
+(define standard-procedures-for-later '(interaction-environment load))
+;; (standard-type 'string-ref) is (-> String Integer Char).  It is #f for what is no procedure of
+;; the standard, and for the two of which nobody can say a type.
+(define (standard-type name)
+  (let ((b (assq name standard-procedures))) (and b (show (third b)))))
+(define (type-in-table name) (third (assq name standard-procedures)))
 (define start                           ; the scope in which a program begins
-  (make-scope (append words words-for-later standard-procedures standard-types) '() '() '()))
+  (make-scope (append words standard-procedures standard-types) '() '() '()))

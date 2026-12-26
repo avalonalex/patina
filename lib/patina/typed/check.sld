@@ -14,14 +14,16 @@
 ;; To run a program that has type lines, import `(patina typed words)` in it.  There they stand for
 ;; nothing.  This one gets the program without its imports.
 ;;
-;; A procedure that does something with its arguments needs a type line, there are no loops yet, and
-;; it knows a hundred of the standard procedures (#1306).  An experiment: until #1315 is finished,
-;; names here may change without notice.  PRD/typed/TYPED_DESIGN.md explains the code: tests are in
-;; chapter 4 (facts.scm and rules.scm), calls in chapters 5 and 6 (calls.scm), what can change in
-;; chapter 7 (cells.scm), and what happens to a program in chapter 20 (definitions.scm).
+;; A procedure that does something with its arguments needs a type line, and there are no loops yet
+;; (#1309).  (expand-forms '(form ...)) is the program without its macros.
+;;
+;; An experiment: until #1315 is finished, names here may change without notice.
+;; PRD/typed/TYPED_DESIGN.md explains the code: tests are in chapter 4 (facts.scm and rules.scm),
+;; calls in chapters 5 and 6 (calls.scm), what can change in chapter 7 (cells.scm), and what happens
+;; to a program in chapter 20 (definitions.scm), and to its macros (expand.scm).
 (define-library (patina typed check)
   (import (scheme base) (scheme write) (patina typed core))
-  (export check-forms)
+  (export check-forms expand-forms standard-type)
   (include "complain.scm" "facts.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "shapes.scm"
-           "forms.scm" "definitions.scm" "lambdas.scm" "rules.scm" "records.scm" "table.scm"
-           "front.scm"))
+           "macros.scm" "expand.scm" "forms.scm" "definitions.scm" "lambdas.scm" "rules.scm"
+           "records.scm" "table.scm" "front.scm"))

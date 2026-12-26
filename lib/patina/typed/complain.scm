@@ -2,11 +2,12 @@
 ;;; it is, it has the expression that was being looked at, and lines of text.  In a line the strings
 ;;; are words, and (code x) is x as a program would write it.
 (define-record-type complaint
-  (make-complaint whose place lines) complaint?
-  (whose complaint-whose) (place complaint-place) (lines complaint-lines))
-(define (code x) (vector x))
+  (make-complaint whose place uses lines) complaint?
+  (whose complaint-whose) (place complaint-place) (uses complaint-uses) (lines complaint-lines))
+(define (code x) (vector x 400))         ; and how much of it is printed
 (define whose (make-parameter '(0 . #f)))       ; the number of the form, and what it defines
 (define place (make-parameter #f))      ; the expression that is being looked at
+(define uses (make-parameter '()))      ; and the uses of macros that it comes from, the last first
 
 ;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
 ;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
@@ -23,7 +24,8 @@
         ((list? complaints) (set! complaints (cons c complaints)))
         (else (set! complaints 'wrong))))
 (define (wrong . lines) (raise (new-complaint lines)))
-(define (new-complaint lines) (make-complaint (whose) (place) (filter (lambda (l) l) lines)))
+(define (new-complaint lines)
+  (make-complaint (whose) (place) (uses) (filter (lambda (l) l) lines)))
 
 ;; The value of the thunk, or what k makes of the complaint that has ended it.  A mistake in the
 ;; checker itself is a complaint too: a program is never accepted because of one.
@@ -67,16 +69,22 @@
 (define (begin-work!) (set! work 0) (set! steps-before (steps-so-far)))
 (define (work!)
   (set! work (+ work 1))
-  (if (> (+ work (quotient (- (steps-so-far) steps-before) 10)) work-limit) (too-long)))
+  (if (> (work-so-far) work-limit) (too-long)))
+(define (work-so-far) (+ work (quotient (- (steps-so-far) steps-before) 10)))
+(define (separately thunk)              ; its work is not counted for what we are in the middle of
+  (let ((before (work-so-far)))
+    (begin-work!)
+    (let ((x (thunk))) (begin-work!) (set! work before) x)))
 (define (too-long)
   (wrong (list "this takes too long: type lines for the procedures that it uses will help, or"
                (code 'ann) "around a" (code 'lambda))))
-(define (larger-than? n x)              ; does it have more than n pairs?  It can be a circle
-  (let next ((todo (list x)) (n n))
-    (cond ((null? todo) #f) ((< n 0) #t)
-          ((pair? (car todo)) (next (cons (caar todo) (cons (cdar todo) (cdr todo))) (- n 1)))
+(define (larger-than? n x) (> (size x n) n))
+(define (size x limit)                  ; how many pairs does it have?  It can be a circle, and
+  (let next ((todo (list x)) (n 0))     ; nobody counts far beyond the limit
+    (cond ((or (null? todo) (> n limit)) n)
+          ((pair? (car todo)) (next (cons (caar todo) (cons (cdar todo) (cdr todo))) (+ n 1)))
           ((vector? (car todo)) (next (append (vector->list (car todo)) (cdr todo))
-                                      (- n 1 (vector-length (car todo)))))
+                                      (+ n 1 (vector-length (car todo)))))
           (else (next (cdr todo) n)))))
 (define (deeper-than? n x)              ; are there lists in lists in lists, more than n of them?
   (let next ((l (if (vector? x) (vector->list x) x)))

@@ -259,7 +259,7 @@ is built, there is also what it has in `lib/`.
 |---|---|---|---|---|---|
 | [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 670 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305); [#1350](https://github.com/avalonalex/patina/pull/1350) |
 | [T1](#t1), built | The checker for everyday types | 2,370, built with 1,820 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306); [#1369](https://github.com/avalonalex/patina/pull/1369), [#1373](https://github.com/avalonalex/patina/pull/1373) |
-| [T2](#t2) | A type for everything in standard Scheme; macros | 610 | T1 | 19 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
+| [T2](#t2), built | A type for everything in standard Scheme; macros | 610, built with 740 | T1 | 19, part of 20 | [#1307](https://github.com/avalonalex/patina/issues/1307); [#1390](https://github.com/avalonalex/patina/pull/1390) |
 | [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
 | [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
 | [T5](#t5) | Files and libraries. Then the look back: [D2](#d2) | 400 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310) |
@@ -308,7 +308,9 @@ loop and no missing type line. It knows a hundred standard procedures, and in do
 
 <a id="t2"></a>**T2. All of standard Scheme.** A type for 292 of its 294 procedures, and an expander for `syntax-rules`.
 (What `load` and `interaction-environment` do depends on a file, or on the prompt.) A wrong entry in this table is a
-hole in everything, so each is compared with what the real procedures do.
+hole in everything, so each is compared with what the real procedures do. And a wrong expansion would be one too. So
+random programs with macros are run as they are and as the expander makes them, on four systems. It is in `lib/` since
+2026-12-26. It refuses a macro about which the systems do not agree.
 
 <a id="t3"></a>**T3. `typed`.** The macro, and what makes it safe: a name in the text means what the program means by
 it, not what the checker thinks. From here on a program can use the library, with a type line for each procedure and
@@ -421,7 +423,7 @@ build moves to a job with a release build, as the manual of `(patina proof)` has
 the system asked for its expansion.
 
 **What this one gives back.** A program that calls, compares and allocates, and does little else. And mistakes that it
-finds on the way. The prototype found eight. Four are about macros, and still there:
+finds on the way. The prototype found eight. Four are about macros, and still there (the first of them can lead the checker of T2 to a wrong yes):
 [#1285](https://github.com/avalonalex/patina/issues/1285), [#1286](https://github.com/avalonalex/patina/issues/1286),
 [#1295](https://github.com/avalonalex/patina/issues/1295) and [#1296](https://github.com/avalonalex/patina/issues/1296).
 The others are repaired. Two were about numbers: [#1289](https://github.com/avalonalex/patina/issues/1289) and
@@ -431,7 +433,11 @@ T1 has found three more so far: `-I` does not always come first
 ([#1358](https://github.com/avalonalex/patina/issues/1358)); in a template that is in another one, Patina does not
 evaluate what follows a dot and a comma ([#1364](https://github.com/avalonalex/patina/issues/1364)); and `1+0i` stays
 complex when it is read, so that `real?` and `<` do not agree about it
-([#1365](https://github.com/avalonalex/patina/issues/1365)).
+([#1365](https://github.com/avalonalex/patina/issues/1365)). T2 has found three: `(scheme r5rs)` does not export
+`eq?`, `eqv?` and `equal?` ([#1375](https://github.com/avalonalex/patina/issues/1375)); a macro in a body can lose the
+words of the language, if there is one with its name outside
+([#1380](https://github.com/avalonalex/patina/issues/1380)); and a template's reference is captured by a variable whose
+name comes from the use ([#1381](https://github.com/avalonalex/patina/issues/1381)).
 One more thing is no mistake, and may be worth a look: bytes that are no text are an error for `utf8->string` in Patina,
 and chibi and Gauche put in a replacement character.
 

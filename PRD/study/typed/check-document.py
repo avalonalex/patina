@@ -39,10 +39,10 @@ PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load)' # what
 OURS, PATINAS = '(patina typed)', '(patina typed check)'                    # and one of these two checkers
 # Chapters 3 to 7 are about what the checker of lib/ can do.  So there (typed ...) asks this one, and prints what it says.
 # The prototype, which also runs the program, has to say yes and no in the same places.  But where one of these names is
-# mentioned, something is needed that a later stage brings, and only the prototype is asked: `apply` (T2), loops and
-# procedures without a type line (T4), conditions (T6).
+# mentioned, something is needed that a later stage brings, and only the prototype is asked: loops and procedures
+# without a type line (T4), conditions (T6).
 BUILT = ('3.', '4.', '5.', '6.', '7.')
-LATER = 'smallest+largest twice place-of total total2 exp?'
+LATER = 'twice place-of total total2 exp?'
 BOTH = r'''
 (define accepted '())                   ; the definitions that it has accepted, with their type lines
 (define (filtered ok? l) (cond ((null? l) '()) ((ok? (car l)) (cons (car l) (filtered ok? (cdr l)))) (else (filtered ok? (cdr l)))))
