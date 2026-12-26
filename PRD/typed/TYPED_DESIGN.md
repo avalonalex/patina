@@ -4111,8 +4111,10 @@ A part of this. The rest of the chapter is about all of it, as the prototype has
   they check nothing. (Only `assert` looks, when the program runs.)
 * Three things need a type line: each procedure that does something with its arguments, the constructor of a record that
   takes a field, and a variable that is defined at the top of the program and assigned somewhere.
-* It knows no loops, no macros and no `apply`, and nothing about sizes. Of the standard procedures it knows a hundred.
-  For another one, say what it is where you call it: `((trust string-copy (-> String String)) s)`.
+* It knows no loops, no macros and no `apply`. And it does not know how large a number is: for it `(- n 1)` is an
+  `Integer`, never a `Natural`, whatever has been tested before.
+* Of the standard procedures it knows a hundred. For another one, say what it is where you call it:
+  `((trust string-copy (-> String String)) s)`.
 * The types are those [below](#the-types), but none with names or conditions in them, such as `(n : Integer where (<= 0 n))`.
 
 ### The words

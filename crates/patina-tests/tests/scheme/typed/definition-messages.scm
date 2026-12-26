@@ -252,6 +252,16 @@
          "   x is Any and has to be Number"
          "   nobody has said what x is: say what the procedure takes and gives, with (ann (lambda ...) (-> ...))")
     (define (f) (let ((g (lambda (x) (+ x 1)))) (g 1))))
+  ;; the first thing to do.  Of the rest nobody knows whether it is a mistake
+  (says ("f: in (+ x 1)"
+         "   x is Any and has to be Number"
+         "   nobody has said what x is: f needs a type line, such as (: f (-> ...))")
+    (define (f x y) (vector-ref '#(1) "a") (+ x 1) (string-length y)))
+  (says ("f: in (define (f) 5)"
+         "   this is a procedure, and its type line says Void"
+         "   say there what it takes and gives: (: f (-> ... Void))")
+    (: f Void)
+    (define (f) 5))
   (says ("count: in (define count 0)"
          "   count is assigned somewhere, and so it needs a type line here: (: count ...)")
     (define count 0)
@@ -280,6 +290,9 @@
   (says ("f: in (: x Intger)"
          "   there is no type with this name: Intger")
     (define (f) (: x Intger) (define x 5) x))
+  (says ("f: in (define x 5)"
+         "   5 has to be String")
+    (define (f) (: x String) (define x 5) x))
   ;; what is called first comes first
   (says ("f: in (cdr 6)"
          "   6 has to be (Pairof Any Any)"
@@ -380,6 +393,11 @@
          "   (: make-point (-> Any point))")
     (: make-point (All A (-> A (point . A))))
     (define-record-type point (make-point x) point? (x point-x)))
+  (says ("in (: make-point ())"
+         "   make-point needs a type line like this, with the types of (x) in the place of Any:"
+         "   (: make-point (-> Any point))")
+    (: make-point ())
+    (define-record-type point (make-point x) point? (x point-x)))
   (says ("in (: make-point (-> Integer point))"
          "   make-point gets 2 values and this has types for 1 of them.  It has to look like this:"
          "   (: make-point (-> Any Any point))")
@@ -410,6 +428,16 @@
          "   (: make-box (-> Integer Box))")
     (: make-box (-> Integer (Box Integer)))
     (define-record-type Box (make-box it) box? (it box-it)))
+  (says ("in (: make-box (-> A (Listof A)))"
+         "   the last type has to be that of the record itself:"
+         "   (: make-box (-> A Box))")
+    (: make-box (-> A (Listof A)))
+    (define-record-type Box (make-box it) box? (it box-it)))
+  (says ("in (: make-two (-> A Integer (Two A Integer)))"
+         "   the last type has to be that of the record itself:"
+         "   (: make-two (-> A Integer Two))")
+    (: make-two (-> A Integer (Two A Integer)))
+    (define-record-type Two (make-two x y) two? (x two-x) (y two-y)))
   (says ("in (: make-pont (-> Integer point))"
          "   make-pont has a type line and no definition here")
     (: make-pont (-> Integer point))
@@ -480,6 +508,19 @@
     (: make-cell (-> Any cell))
     (define-record-type cell (make-cell v) cell? (v cell-v))
     (+ 1 (cell-v (make-cell 1))))
+  ;; but not if a test has found out what it is, or if it says A
+  (says ("f: in (+ 1 (cell-v c))"
+         "   (cell-v c) is String and has to be Number")
+    (: make-cell (-> Any cell))
+    (define-record-type cell (make-cell v) cell? (v cell-v))
+    (: f (-> cell Integer))
+    (define (f c) (if (string? (cell-v c)) (+ 1 (cell-v c)) 0)))
+  (says ("f: in (+ 1 (cell-v c))"
+         "   (cell-v c) is Any and has to be Number")
+    (: make-cell (All (A) (-> A (cell A))))
+    (define-record-type cell (make-cell v) cell? (v cell-v))
+    (: f (-> Any Integer))
+    (define (f c) (if (cell? c) (+ 1 (cell-v c)) 0)))
   ;; what can be written into has to be the same, and not only good enough for reading
   (says ("in (add! c)"
          "   c is (Cell Integer) and has to be (Cell Real)"
@@ -508,6 +549,15 @@
     (: add! (-> (Cell Real) Void))
     (define (add! c) (set-cell-v! c 1/2))
     (: again! (-> (Cell 1) Void))
+    (define (again! c) (add! c)))
+  ;; this one would not even do for reading
+  (says ("again!: in (add! c)"
+         "   c is (Two 1 String) and has to be (Two Real Symbol)")
+    (: make-two (All (A B) (-> A B (Two A B))))
+    (define-record-type Two (make-two x y) two? (x two-x set-two-x!) (y two-y))
+    (: add! (-> (Two Real Symbol) Void))
+    (define (add! c) (set-two-x! c 1/2))
+    (: again! (-> (Two 1 String) Void))
     (define (again! c) (add! c)))
   (says ("fill!: in (set-box-value! b 1)"
          "   b is Box and has to be (Box 1)"

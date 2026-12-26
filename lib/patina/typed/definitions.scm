@@ -327,8 +327,6 @@
         (wrong (list (code (car (item-names i))) "can call itself, so it" needs-a-line
                      (code (list ': (car (item-names i)) '(-> ...))))))
     (let ((r (with-complaints '() look-at-it)))
-      (if (not (or r top?))             ; then the body ends too
-          (begin (for-each report (reverse said)) (wrong)))
       (if r (set-definition-type! d (result-type r)))
       (set-block-said! b (append said (block-said b)))
       (set-definition-state! d (if (and top? (pair? said)) 'broken #f)))))
