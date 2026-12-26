@@ -2017,8 +2017,8 @@ impl Heap {
         self.handles.payloads().counts()
     }
 
-    /// The kind of the object `ptr` names, a `111` word of this heap, by its
-    /// layout.
+    /// The kind of the object `ptr` names ([`TaggedValue::is_object`]), by
+    /// its layout.
     #[inline]
     pub fn get_object_type(&self, ptr: TaggedValue) -> HeapObjectType {
         debug_assert!(ptr.is_object());

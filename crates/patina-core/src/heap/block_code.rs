@@ -58,7 +58,7 @@ use patina_gc::space::blocks::SMALL_MAX;
 use patina_gc::{Address, HeapSlot, HostId, Word};
 
 /// A descriptor's tag, a headered object's.
-const CODE_TAG: u64 = super::block_objects::OBJECT_TAG;
+const CODE_TAG: u64 = TaggedValue::TAG_HEADERED;
 
 /// The byte offsets of [`Code`]'s words, and of its tail.
 const BODY: usize = std::mem::offset_of!(Code, body);
@@ -210,7 +210,7 @@ impl Heap {
     /// store instead ([`Self::code_start_in_collection`]).
     #[inline(always)]
     fn code_start(&self, desc: TaggedValue) -> Option<NonNull<u8>> {
-        if !desc.is_object() {
+        if !desc.is_headered() {
             return None;
         }
         let Some(region) = self.region.as_ref() else {

@@ -21,7 +21,6 @@ pub(crate) fn header_name(code: u64) -> &'static str {
         k::TW_CLOSURE => "TwClosure",
         k::TW_CONTINUATION => "TwContinuation",
         k::SPECIFIER => "Specifier",
-        k::SYMBOL => "Symbol",
         k::GLOBAL_CELL => "GlobalCell",
         k::BINDING_RECORD => "BindingRecord",
         k::MUTABLE_CELL => "MutableCell",
@@ -38,7 +37,6 @@ pub(crate) fn header_name(code: u64) -> &'static str {
         k::IDENTIFIER => "Identifier",
         k::PORT => "Port",
         k::MACRO => "Macro",
-        k::BYTEVECTOR => "Bytevector",
         k::BIGNUM => "Bignum",
         k::RATNUM => "Ratnum",
         k::VALUES => "Values",
@@ -208,18 +206,24 @@ impl Heap {
         });
         imp::scan(&mut scan, granules, |i| {
             let at = data + 16 * i as u64;
-            // A large object is a vector (5d.2, #1056), a string (5d.3),
-            // a record (5d.5) or an object with a header (5d.3), whose
-            // run only a word of its own tag names.
+            // A large object is a vector (5d.2, #1056), a string or a
+            // bytevector (5d.3), a record (5d.5) or an object its header
+            // names (5d.4), whose run only a word of its own tag names.
             let regions = self.regions();
             let block = regions.block_of(patina_gc::Address::new(at as usize));
             let large = block.is_some_and(|block| {
                 regions.entry(block).space() == patina_gc::space::blocks::space_id::LOS
             });
             let tags: &[u64] = if large {
-                &[0b100, 0b101, 0b0111, 0b1111]
+                &[
+                    TaggedValue::TAG_VECTOR,
+                    TaggedValue::TAG_STRING,
+                    TaggedValue::TAG_RECORD,
+                    TaggedValue::TAG_BYTEVECTOR,
+                    TaggedValue::TAG_HEADERED,
+                ]
             } else {
-                &[0b011]
+                &[TaggedValue::TAG_PAIR]
             };
             tags.iter().any(|tag| {
                 let word = patina_gc::Word::from_raw(at | tag);

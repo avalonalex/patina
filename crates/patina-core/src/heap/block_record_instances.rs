@@ -33,8 +33,7 @@ use super::{GC_CHECK, Heap, VectorElements, check_storable};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, Word};
 
-/// A record's tag: `111`, with bit 3 clear.
-const RECORD_TAG: u64 = 0b0111;
+const RECORD_TAG: u64 = TaggedValue::TAG_RECORD;
 
 /// The offset of a record's first field.
 const FIELDS: usize = 8;

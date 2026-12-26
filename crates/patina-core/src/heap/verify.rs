@@ -598,11 +598,14 @@ mod tests {
         let heap = Heap::new();
         let below = heap.regions().data_base().get() as u64 - 64;
         for (tag, kind) in [
-            (0b011, "pair"),
-            (0b100, "vector"),
-            (0b101, "string"),
-            (0b110, "closure"),
-            (0b1111, "object"),
+            (TaggedValue::TAG_PAIR, "pair"),
+            (TaggedValue::TAG_CLOSURE, "closure"),
+            (TaggedValue::TAG_VECTOR, "vector"),
+            (TaggedValue::TAG_RECORD, "object"),
+            (TaggedValue::TAG_STRING, "string"),
+            (TaggedValue::TAG_SYMBOL, "object"),
+            (TaggedValue::TAG_BYTEVECTOR, "object"),
+            (TaggedValue::TAG_HEADERED, "object"),
         ] {
             // SAFETY: the value goes only to the verifier, which holds its
             // address to the data before it reads anything: the case under

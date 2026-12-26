@@ -17,8 +17,10 @@
 //! - a raw word, a field's or a tail's, only in a kind the barrier never
 //!   logs: one with no value in it, or one marked never barriered (§6,
 //!   Invariant W);
-//! - a pointer-free kind on each pointer-free tag: string, symbol and
-//!   bytevector (§5, §6);
+//! - on each pointer-free tag, string, symbol and bytevector (§5, §6), a
+//!   kind that holds no value, and is never barriered where it holds a host
+//!   id or a table's entry, as a symbol whose name is a host payload does
+//!   (5f.3, #1058): a barrier skips a store by such a tag alone;
 //! - an ephemeron has exactly one key, one datum and one link;
 //! - a tail's length is in its header, or, in a headerless kind, in its
 //!   word 0's referent ([`TailLength::Referent`], 5c.4): bits of a fixed
@@ -87,9 +89,10 @@ impl Tag {
         self.0 == 0b0110 || self.0 & 0b1100 == 0b1100
     }
 
-    /// Whether every object with this tag is pointer-free: the string's,
-    /// symbol's and bytevector's (`1100`, `1101`, `1110`), which the barrier
-    /// may skip by tag alone (§10).
+    /// Whether no object with this tag holds a value: the string's, symbol's
+    /// and bytevector's (`1100`, `1101`, `1110`), which the barrier may skip
+    /// by tag alone (§10). Of the marker it says nothing, which asks the
+    /// kind ([`KindLayout::is_pointer_free`]).
     pub const fn is_pointer_free(self) -> bool {
         matches!(self.0, 0b1100..=0b1110)
     }
@@ -952,8 +955,10 @@ const fn check_kind(kind: &KindLayout) {
         "layout: an ephemeron has exactly one key, one datum and one link"
     );
     assert!(
-        !kind.tag.is_pointer_free() || kind.is_pointer_free(),
-        "layout: a kind on a pointer-free tag is pointer-free (PRD/GC_PRD.md sections 5 and 6)"
+        !kind.tag.is_pointer_free()
+            || !kind.holds_values() && (kind.is_pointer_free() || kind.never_barrier),
+        "layout: a kind on a pointer-free tag holds no value, nor a payload it may write later \
+         (PRD/GC_PRD.md sections 5 and 6)"
     );
     // The tags whose loads §5 gives without a header load: element i of a
     // `0110` object at `w + 2 + 8i`, unit i of a `1100` one at
@@ -2710,7 +2715,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a kind on a pointer-free tag is pointer-free")]
+    #[should_panic(expected = "a kind on a pointer-free tag holds no value")]
     fn a_value_on_a_pointer_free_tag_is_refused() {
         let _ = with_pair!(KindLayout {
             tail: Some(Tail {
@@ -2721,6 +2726,27 @@ mod tests {
             }),
             ..STRING
         });
+    }
+
+    /// A host payload's id on a pointer-free tag, as a long symbol's: only
+    /// where nothing writes it after the object is made, since the barrier
+    /// skips the tag.
+    #[test]
+    fn a_payload_on_a_pointer_free_tag_is_never_written_again() {
+        const NAMED: KindLayout = KindLayout {
+            tag: Tag::new(0b1101),
+            never_barrier: true,
+            ..HOST
+        };
+        let table = with_pair!(NAMED);
+        assert!(table.is_traced(KindId(1)), "the marker still visits it");
+        let written = std::panic::catch_unwind(|| {
+            with_pair!(KindLayout {
+                never_barrier: false,
+                ..NAMED
+            })
+        });
+        assert!(written.is_err());
     }
 
     #[test]

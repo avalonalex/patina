@@ -258,15 +258,19 @@ fn the_census_counts_type_tests_by_kind() {
     let tests = [
         (
             "(symbol? 'a) (symbol? 5) (symbol? bytes) (symbol? list)",
-            [("Symbol", [4, 2, 1])],
+            [("Symbol", [4, 0, 1])],
         ),
         (
             "(bytevector? bytes) (bytevector? 'a) (bytevector? list)",
-            [("Bytevector", [3, 2, 1])],
+            [("Bytevector", [3, 0, 1])],
         ),
         ("(vector? vec) (vector? bytes)", [("Vector", [2, 0, 1])]),
         ("(string? \"a\") (string? 'a)", [("String", [2, 0, 1])]),
         ("(char? #\\a) (char? list)", [("Char", [2, 0, 1])]),
+        (
+            "(textual-port? port) (textual-port? 1/2) (textual-port? 'a)",
+            [("Port", [3, 2, 1])],
+        ),
         // The census's own, of what was allocated, are not the program's.
         ("(cons n n)", [("Pair", [0, 0, 0])]),
     ];
@@ -274,6 +278,7 @@ fn the_census_counts_type_tests_by_kind() {
         format!(
             "(import (scheme base) (scheme write))
              (define bytes (bytevector 1)) (define list '(1)) (define vec (vector 1))
+             (define port (current-output-port))
              (define (loop n) (if (> n 0) (begin {body} #f (loop (- n 1)))))
              (loop {TURNS})
              (display \"done\")"

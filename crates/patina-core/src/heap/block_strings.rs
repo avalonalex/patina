@@ -36,8 +36,7 @@ use patina_gc::{Address, UnitSlot, Word};
 use std::cmp::Ordering;
 use std::ops::Range;
 
-/// A string's tag: `101`, the transitional tag map's (`PRD/GC_PRD.md` §5).
-const STRING_TAG: u64 = 0b101;
+const STRING_TAG: u64 = TaggedValue::TAG_STRING;
 
 /// What a panic calls one.
 const WHAT: &str = "string";

@@ -49,8 +49,7 @@ use patina_gc::{Address, GC_POISON, HeapSlot, Word};
 use std::marker::PhantomData;
 use std::ops::Range;
 
-/// A vector's tag: `100`, the transitional tag map's (`PRD/GC_PRD.md` §5).
-const VECTOR_TAG: u64 = 0b100;
+const VECTOR_TAG: u64 = TaggedValue::TAG_VECTOR;
 
 /// The bytes a vector of `len` elements takes: §6's `8 + 8n`, rounded up to
 /// a granule. What it is charged at its allocation, and what L counts it by.

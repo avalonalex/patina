@@ -44,10 +44,7 @@ use crate::census::Site;
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, Word};
 
-/// A closure's tag: `110`, the transitional tag map's (`PRD/GC_PRD.md` §5),
-/// whose low four bits at a granule read `0110`, mapped to the closure
-/// kind in core's layout table.
-const CLOSURE_TAG: u64 = 0b110;
+const CLOSURE_TAG: u64 = TaggedValue::TAG_CLOSURE;
 
 /// The bytes a closure of `words` words after its descriptor's takes: §6's
 /// `8 + 8n`, rounded up to a granule.
@@ -418,7 +415,7 @@ mod tests {
             let free: Vec<TaggedValue> = (0..n).map(|k| TaggedValue::fixnum(k as i64)).collect();
             let closure = heap.alloc_vm_closure(desc, &free);
             assert!(closure.is_closure() && heap.is_vm_closure(closure));
-            assert_eq!(closure.raw() & 0xF, 0b0110, "{n}");
+            assert_eq!(closure.raw() & 0xF, 0b0101, "{n}");
             assert_eq!(heap.get_vm_closure_code(closure), Some(desc));
             for (k, &v) in free.iter().enumerate() {
                 assert_eq!(heap.get_vm_closure_free_var(closure, k), Some(v));

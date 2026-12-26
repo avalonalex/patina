@@ -108,8 +108,7 @@ impl Heap {
     /// the model as the collector's marker does.
     #[cfg(test)]
     pub(super) fn is_strong_key(&self, key: TaggedValue) -> bool {
-        self.headered(key)
-            .is_some_and(|(header, _)| holds_key(Word::from_raw(header)))
+        key.is_symbol_word() && holds_key(Word::from_raw(self.word_0(key).0))
     }
 
     /// Break the ephemeron `tv`, as the collector's marker breaks one: for

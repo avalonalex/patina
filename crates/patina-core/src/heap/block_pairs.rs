@@ -38,9 +38,7 @@ use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::Regions;
 use patina_gc::{GC_POISON, HeapSlot, Word};
 
-/// A pair's tag: `011`, the transitional tag map's (`PRD/GC_PRD.md` §5),
-/// whose bit 2 is clear, mapped to the pair kind in core's layout table.
-const PAIR_TAG: u64 = 0b011;
+const PAIR_TAG: u64 = TaggedValue::TAG_PAIR;
 
 /// The panic of an accessor that read `GC_POISON`.
 #[cold]

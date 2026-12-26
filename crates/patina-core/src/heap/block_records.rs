@@ -123,7 +123,7 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     fn record_slot(&self, word: TaggedValue, code: u64, kind: &'static str) -> &HeapSlot {
-        debug_assert!(word.is_object());
+        debug_assert!(word.is_headered());
         let regions = self.regions();
         regions.check_stamp(word.to_word());
         let (header, first) = regions.granule_slots_of(word.to_word());
@@ -187,7 +187,7 @@ impl Heap {
         // SAFETY: a record's parent, a record of this heap or fixnum 0,
         // which only `alloc_binding_record` and `adopt_record` write.
         let parent = unsafe { TaggedValue::from_word(parent.load()) };
-        parent.is_object().then_some(parent)
+        parent.is_headered().then_some(parent)
     }
 
     /// The flags of the record `record`: a fixnum.

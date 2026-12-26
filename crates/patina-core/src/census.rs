@@ -149,6 +149,8 @@ pub(crate) enum TagTest {
     String,
     Closure,
     Record,
+    Symbol,
+    Bytevector,
 }
 
 /// The program's test whether a value is of `kind`, which its word answers
@@ -318,7 +320,7 @@ pub(crate) mod imp {
     /// the state's lock, which would cost each test more than it does.
     static TYPE_TESTS: [[AtomicU64; 3]; TAG_TESTS + 256] =
         [const { [const { AtomicU64::new(0) }; 3] }; TAG_TESTS + 256];
-    const TAG_TESTS: usize = TagTest::Record as usize + 1;
+    const TAG_TESTS: usize = TagTest::Bytevector as usize + 1;
 
     fn type_test(kind: usize, headered: bool, yes: bool) {
         if UNCOUNTED.with(Cell::get) != 0 {
@@ -378,6 +380,8 @@ pub(crate) mod imp {
             TagTest::String,
             TagTest::Closure,
             TagTest::Record,
+            TagTest::Symbol,
+            TagTest::Bytevector,
         ];
         for (kind, counts) in names.into_iter().zip(tags) {
             line(&format!("{kind:?}"), counts);
