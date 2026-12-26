@@ -160,10 +160,12 @@
                       (type-variables (list (fn-params (cdr p)) (fn-rest (cdr p))))
                       '()))
                 (append procedures lambdas)))
-  (define (new? a)
+  (define (new? a)                      ; is it a vector that has just been made and has no name?
     (and (not (symbol? (argument-expression a))) (not (result-object (argument-result a)))
          (holds-places? (result-type (argument-result a)))))
-  (define (asked ps s careless?)        ; s and what is known of ps; or #f, if one does not fit
+  ;; s, and what is known of the arguments ps.  If one of them does not fit, the answer is #f.  But
+  ;; if careless? is true, it only says nothing then: the complaint comes in `held-against`.
+  (define (asked ps s careless?)
     (define (ask p s)
       (define (each fit) (any? (lambda (t) (fit t (cdr p) s)) (types (car p))))
       (and s (or (and (not (new? (car p))) (each fit))

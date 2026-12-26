@@ -137,7 +137,7 @@ use crate::types::frame_stack::{Frames, HEADER_WORDS, WORD_BYTES};
 use crate::types::instruction::{ControlForm, Instruction, PrimitiveFnId};
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack};
 use patina_core::continuation::{WindStep, next_wind_step_by_id};
-use patina_core::heap::{PromiseState, SharedHeap};
+use patina_core::heap::{Heap, PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, ValueSlot};
@@ -5109,6 +5109,41 @@ pub(super) fn exec_call_primitive(
         return Ok(None);
     }
     exec_call_primitive_direct(state, base, func_id, arg_vals, dst)
+}
+
+/// The slow path of an arithmetic opcode, whose operands are not both
+/// fixnums: `op`'s answer for two flonums, and [`exec_call_primitive`]'s for
+/// any others, `op` answering `None`, and where the name is rebound (5f.2,
+/// #1058). `op` is what the registry's handler answers two flonums by
+/// (`Heap::flonum_add` and the rest), so the two answer alike. It is a
+/// function of its own because the dispatch loop holds no more than fixnums
+/// need: with the flonums' code in it, `tak` took 3% more instructions.
+///
+/// # State contract
+///
+/// [`exec_call_primitive`]'s.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn exec_flonum_op(
+    state: &mut VmState,
+    base: usize,
+    func_id: PrimitiveFnId,
+    link: LinkIdx,
+    arg_vals: &[TaggedValue],
+    dst: u16,
+    exit_depth: Depth,
+    op: impl FnOnce(&Heap, TaggedValue, TaggedValue) -> Option<TaggedValue>,
+) -> Result<Option<TaggedValue>, VmError> {
+    if let &[x, y] = arg_vals
+        && !state.is_primitive_shadowed(func_id.0 as usize)
+    {
+        let result = op(&state.heap().borrow(), x, y);
+        if let Some(result) = result {
+            state.execution.set_top(base, dst, result);
+            return Ok(None);
+        }
+    }
+    exec_call_primitive(state, base, func_id, link, arg_vals, dst, exit_depth)
 }
 
 /// Dispatch to the registry primitive at `func_id` by index, with no

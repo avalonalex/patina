@@ -28,7 +28,9 @@
 //! today, as `heap/account.rs` charges them (a slot plus its payload), and
 //! in the headered layout of §6 (a header word plus the fields, a pair two
 //! words with no header). A flonum is counted by the form §5's encoding would
-//! give it too (`flonum_class`; K6, #1058). **Survival** is the share of the objects allocated
+//! give it too (`flonum_class`; K6, #1058). **Type tests** are counted by the
+//! kind asked for, with those that read a header to answer: what a tag of its
+//! own would save the kind (5f.1, #1058). **Survival** is the share of the objects allocated
 //! since the previous collection that this one marks: run under
 //! `PATINA_GC_CENSUS_NURSERY=N` it is the survival of an N-allocation nursery.
 //! **Stores** are counted per site; each records whether the value is an
@@ -137,6 +139,47 @@ impl Site {
     }
 }
 
+/// The kinds a word's tag tells, each one test of the word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagTest {
+    Fixnum,
+    Char,
+    Pair,
+    Vector,
+    String,
+    Closure,
+    Record,
+}
+
+/// The program's test whether a value is of `kind`, which its word answers
+/// with `yes`; `yes` again, so that a predicate is this call.
+#[inline(always)]
+pub(crate) fn tag_test(kind: TagTest, yes: bool) -> bool {
+    #[cfg(feature = "gc-census")]
+    imp::tag_test(kind, yes);
+    #[cfg(not(feature = "gc-census"))]
+    let _ = kind;
+    yes
+}
+
+/// The program's test whether a value is of the kind whose header ends in
+/// `code`: whether the word's tag left the answer to a header, which was
+/// read, and the answer. A kind of several codes is counted under one, and a
+/// test for several kinds at once under one of [`ANY_NUMBER`] and
+/// [`ANY_OBJECT`], with whether it found any.
+#[inline(always)]
+pub(crate) fn header_test(code: u64, headered: bool, yes: bool) {
+    #[cfg(feature = "gc-census")]
+    imp::header_test(code, headered, yes);
+    #[cfg(not(feature = "gc-census"))]
+    let _ = (code, headered, yes);
+}
+
+/// The codes, no kind's, of the tests that ask for every kind of heap number
+/// and for every kind with a header.
+pub(crate) const ANY_NUMBER: u64 = 0xFE81;
+pub(crate) const ANY_OBJECT: u64 = 0xFF81;
+
 /// How `eq?`-hashing found a value's identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdentityHash {
@@ -238,12 +281,12 @@ pub fn stack_shape(frames: usize, registers: usize) {
 /// the survival scan), which `heap/census.rs` calls.
 #[cfg(feature = "gc-census")]
 pub(crate) mod imp {
-    use super::{IdentityHash, Site};
+    use super::{IdentityHash, Site, TagTest};
     use crate::tagged_value::TaggedValue;
     use std::cell::Cell;
     use std::fmt::Write as _;
     use std::io::Write as _;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
     // -----------------------------------------------------------------
@@ -260,6 +303,91 @@ pub(crate) mod imp {
         /// heap at hand (stores into environments and through primitives)
         /// count only on it.
         static ON_PRIMARY_THREAD: Cell<bool> = const { Cell::new(false) };
+        /// 0 while this thread's type tests are the program's: 1 from the
+        /// start on any other thread than the primary heap's, and 1 more
+        /// inside each [`Uncounted`].
+        static UNCOUNTED: Cell<u32> = const { Cell::new(1) };
+    }
+
+    // -----------------------------------------------------------------
+    // Type tests
+    // -----------------------------------------------------------------
+
+    /// The tests by kind, `[asked, read a header, yes]`: a tag's at its
+    /// [`TagTest`], a header's past them at its code's type byte. Outside
+    /// the state's lock, which would cost each test more than it does.
+    static TYPE_TESTS: [[AtomicU64; 3]; TAG_TESTS + 256] =
+        [const { [const { AtomicU64::new(0) }; 3] }; TAG_TESTS + 256];
+    const TAG_TESTS: usize = TagTest::Record as usize + 1;
+
+    fn type_test(kind: usize, headered: bool, yes: bool) {
+        if UNCOUNTED.with(Cell::get) != 0 {
+            return;
+        }
+        // One thread writes: no read-modify-write is needed.
+        for (count, one) in TYPE_TESTS[kind].iter().zip([true, headered, yes]) {
+            count.store(count.load(Relaxed) + u64::from(one), Relaxed);
+        }
+    }
+
+    #[inline]
+    pub(super) fn tag_test(kind: TagTest, yes: bool) {
+        type_test(kind as usize, false, yes);
+    }
+
+    #[inline]
+    pub(super) fn header_test(code: u64, headered: bool, yes: bool) {
+        type_test(TAG_TESTS + (code >> 8 & 0xFF) as usize, headered, yes);
+    }
+
+    /// While one is open, this thread's type tests are the census's own, and
+    /// are not counted. The collector needs none: it reads tags and headers
+    /// by its layout table, and asks no predicate.
+    pub(crate) struct Uncounted;
+
+    impl Uncounted {
+        pub fn open() -> Self {
+            UNCOUNTED.with(|depth| depth.set(depth.get() + 1));
+            Uncounted
+        }
+    }
+
+    impl Drop for Uncounted {
+        fn drop(&mut self) {
+            UNCOUNTED.with(|depth| depth.set(depth.get() - 1));
+        }
+    }
+
+    /// The summary's `type_test` lines.
+    fn type_tests(w: &mut String) {
+        let mut line = |name: &str, counts: &[AtomicU64; 3]| {
+            let [asked, headers, yes] = counts.each_ref().map(|count| count.load(Relaxed));
+            if asked != 0 {
+                let _ = writeln!(
+                    w,
+                    "type_test {name} asked {asked} headers {headers} yes {yes}"
+                );
+            }
+        };
+        let (tags, headers) = TYPE_TESTS.split_at(TAG_TESTS);
+        let names = [
+            TagTest::Fixnum,
+            TagTest::Char,
+            TagTest::Pair,
+            TagTest::Vector,
+            TagTest::String,
+            TagTest::Closure,
+            TagTest::Record,
+        ];
+        for (kind, counts) in names.into_iter().zip(tags) {
+            line(&format!("{kind:?}"), counts);
+        }
+        for (byte, counts) in headers.iter().enumerate() {
+            line(
+                crate::heap::census::header_name((byte as u64) << 8 | 0x81),
+                counts,
+            );
+        }
     }
 
     static PRIMARY_TAKEN: AtomicBool = AtomicBool::new(false);
@@ -338,6 +466,7 @@ pub(crate) mod imp {
             let on = enabled() && !PRIMARY_TAKEN.swap(true, Relaxed);
             if on {
                 ON_PRIMARY_THREAD.with(|primary| primary.set(true));
+                UNCOUNTED.with(|depth| depth.set(depth.get() - 1));
                 *STATE
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::default());
@@ -1133,6 +1262,7 @@ pub(crate) mod imp {
         let _ = writeln!(w, "record_fields {:?}", s.record_fields);
         let _ = writeln!(w, "values_len {:?}", s.values_len);
         let _ = writeln!(w, "flonum_class {:?}", s.flonum_classes);
+        type_tests(&mut w);
         let _ = writeln!(w, "size_hist {:?}", s.size_hist);
         let _ = writeln!(w, "size_hist_bytes {:?}", s.size_hist_bytes);
         for k in 0..2 {

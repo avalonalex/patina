@@ -322,8 +322,8 @@ arity; all other shapes use `CallPrimitive`. Every opcode carries the same
 
 | Instruction | Fast path | Falls back when |
 |---|---|---|
-| `Add` / `Sub` / `Mul` | both fixnums, no overflow → machine op | non-fixnum, overflow (handler promotes to bignum), type error |
-| `Lt` / `NumEq` | both fixnums → machine compare | non-fixnum operand |
+| `Add` / `Sub` / `Mul` | both fixnums, no overflow → machine op; both flonums, out of the loop (below) | any other pair of operands, overflow (handler promotes to bignum), type error |
+| `Lt` / `NumEq` | both fixnums → machine compare; both flonums, out of the loop (below) | any other pair of operands |
 | `Eq` | always (the words compared, no heap read, #1025) | rebound name only |
 | `Cons` | always (`alloc_pair`) | rebound name only |
 | `Car` / `Cdr` | native pair | non-pair (handler raises the type error) |
@@ -335,6 +335,15 @@ arity; all other shapes use `CallPrimitive`. Every opcode carries the same
 The fallback for every opcode is `exec_call_primitive` — the same registry
 handler the generic path calls — so results, numeric promotion, and error
 messages are identical by construction, not by parallel implementation.
+
+Two flonums are answered between the two, by `exec_flonum_op` (5f.2, #1058):
+the call the fallback makes, with no handler, context or arity check behind
+it. It runs `Heap::flonum_add` and its fellows, which the handler's own
+arithmetic answers two flonums by, so the two cannot differ. `TestJumpUnless`
+takes the same way for `<` and `=`. The flonums' code is a function of its own
+because in the dispatch loop it cost programs that use no flonum: `tak` took
+3.3% more instructions, against 0.1%. A flonum with a fixnum is the
+handler's.
 
 **Operand placement and fused forms** (Track P P5). Resolved-primitive call
 sites whose arguments are all atoms read local-variable operands *in place*

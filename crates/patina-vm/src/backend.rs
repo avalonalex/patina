@@ -1383,4 +1383,152 @@ mod tests {
                     (fib-iter 10 0 1)";
         assert_eq!(eval(code).as_fixnum(), Some(55));
     }
+
+    /// The five operations the machine runs inline on two flonums (5f.2,
+    /// #1058), each as a value and as a test, where it is fused with its
+    /// branch.
+    const FLONUM_OPS: &str = "
+        (define (add a b) (+ a b))
+        (define (sub a b) (- a b))
+        (define (mul a b) (* a b))
+        (define (lt a b) (< a b))
+        (define (eq a b) (= a b))
+        (define (if-lt a b) (if (< a b) #t #f))
+        (define (if-eq a b) (if (= a b) #t #f))";
+
+    /// Every operation answers what the registry's handler does, bit for
+    /// bit, over each pair of operands of these: flonums of every class,
+    /// two NaNs among them, and every other kind of number, and what is no
+    /// number, whose error is the handler's.
+    #[test]
+    fn inline_arithmetic_answers_as_the_handler_does_for_every_kind_of_operand() {
+        const OPERANDS: [&str; 24] = [
+            "0.0",
+            "-0.0",
+            "1.0",
+            "-1.5",
+            "0.1",
+            "1e308",
+            "-1e308",
+            "5e-324",
+            "4503599627370497.5",
+            "1152921504606846976.0",
+            "+inf.0",
+            "-inf.0",
+            "+nan.0",
+            "odd-nan",
+            "0",
+            "1",
+            "-7",
+            "1152921504606846975",
+            "(expt 2 80)",
+            "1/3",
+            "(make-rectangular 1 2)",
+            "(make-rectangular 1.5 -0.0)",
+            "'a",
+            "\"1.0\"",
+        ];
+        let mut interp = Interpreter::new(VmBackend::new());
+        let odd_nan = f64::from_bits(0xFFF8_0000_0000_0001);
+        let odd_nan = interp.with(|cx| {
+            let nan = cx.alloc_real(odd_nan);
+            cx.hold(nan)
+        });
+        interp
+            .eval_program("(import (scheme base) (scheme complex))")
+            .unwrap();
+        interp.define("odd-nan", &odd_nan);
+        interp.eval_program(FLONUM_OPS).unwrap();
+        // The handler, called through a variable that holds it.
+        interp
+            .eval_program(&format!(
+                "(define operands (list {}))
+                 (define (answer f a b)
+                   (guard (e (#t (error-object-message e))) (f a b)))
+                 (define (answers f)
+                   (map (lambda (a) (map (lambda (b) (answer f a b)) operands)) operands))",
+                OPERANDS.join(" ")
+            ))
+            .unwrap();
+        let answers = |f: &str| {
+            let rows = interp.eval_program(&format!("(answers {f})")).unwrap();
+            let heap = interp.backend().heap().borrow();
+            let list = |mut tv: TaggedValue| {
+                let mut items = Vec::new();
+                while tv.is_pair() {
+                    items.push(heap.car(tv));
+                    tv = heap.cdr(tv);
+                }
+                items
+            };
+            list(interp.raw_value(&rows))
+                .into_iter()
+                .flat_map(list)
+                .map(|answer| match heap.get_real(answer) {
+                    Some(real) => format!("flonum {:#x}", real.to_bits()),
+                    None => patina_core::debug_format::format_tagged(answer, &heap),
+                })
+                .collect::<Vec<_>>()
+        };
+        for (inline, handler) in [
+            ("add", "+"),
+            ("sub", "-"),
+            ("mul", "*"),
+            ("lt", "<"),
+            ("eq", "="),
+            ("if-lt", "<"),
+            ("if-eq", "="),
+        ] {
+            let (inlined, handled) = (answers(inline), answers(handler));
+            assert_eq!(inlined.len(), OPERANDS.len() * OPERANDS.len());
+            for (i, (inlined, handled)) in inlined.iter().zip(&handled).enumerate() {
+                let (a, b) = (OPERANDS[i / OPERANDS.len()], OPERANDS[i % OPERANDS.len()]);
+                assert_eq!(inlined, handled, "({inline} {a} {b})");
+            }
+        }
+    }
+
+    /// Two flonums never reach the handler: with one in its place that
+    /// refuses every call, a loop of each operation runs, and a flonum with
+    /// a fixnum does not.
+    #[test]
+    fn arithmetic_on_two_flonums_calls_no_handler() {
+        fn refuse<'gc>(
+            _: &mut patina_core::Cx<'gc>,
+            _: &[patina_core::Value<'gc>],
+        ) -> Result<patina_core::Value<'gc>, patina_primitives::EvalError> {
+            Err(patina_primitives::EvalError::TypeError(
+                "the handler".to_string(),
+            ))
+        }
+        let interp = Interpreter::new(VmBackend::new());
+        interp
+            .eval_program(&format!(
+                "(import (scheme base))
+                 {FLONUM_OPS}
+                 (define (loop f i)
+                   (if (if-lt i 100.0) (begin (f i 2.0) (loop f (add i 1.0))) i))"
+            ))
+            .unwrap();
+        for op in ["+", "-", "*", "<", "="] {
+            let replaced = interp.backend().state.borrow_mut().register_primitive(
+                patina_primitives::PrimitiveFn::new_cx(
+                    "scheme.base",
+                    op,
+                    patina_core::procedure::Arity::Min(0),
+                    "",
+                    refuse,
+                ),
+            );
+            assert!(replaced.is_some(), "{op}");
+        }
+        for op in ["add", "sub", "mul", "lt", "eq", "if-lt", "if-eq"] {
+            let answer = interp.eval_program(&format!("(loop {op} 0.0)"));
+            let answer = answer.unwrap_or_else(|e| panic!("{op} called its handler: {e}"));
+            assert_eq!(interp.display_tagged(&answer), "100.0", "{op}");
+            let error = interp.eval_program(&format!("({op} 1.0 2)"));
+            let error = error.expect_err("a fixnum operand is the handler's");
+            assert!(error.to_string().contains("the handler"), "{op}: {error}");
+        }
+    }
 }
