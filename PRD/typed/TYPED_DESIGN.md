@@ -436,11 +436,13 @@ question we came from. A naive checker would go round for ever. This one remembe
 and when one of them comes back it says yes. This is the line that does it:
 
 ```scheme lib/patina/typed/inside.scm
-    (cond ((in? asked) s)
+    (cond ((or (in? asked '()) (in? asked s)) s)
 ```
 
-`asked` has the questions that it is working on, and those to which it has said yes. `(in? asked)` is true if this one is
-among them, and `s` stands for yes.
+`asked` has the questions that it is working on, and those to which it has said yes. If this one is among them, the
+answer is `s`, which stands for yes here. (In `s` is what the checker has found out about type variables. They come in
+[chapter 6](#6-for-every-a), and there a yes can hold only for what is known at that moment. Here nothing of this is
+needed, and `s` is empty.)
 
 Why is that right? Suppose the answer were no. Then there is a value in the first set and not in the second, and some
 steps inside of it stands the thing that does not fit. Take a value where it is nearest. It is not at the front, for
@@ -4362,9 +4364,9 @@ few lines. A checker for a language with fewer forms would be much smaller. The 
 `types.scm`, `facts.scm`, `inside.scm`, `check.scm`, `forms.scm` and `bodies.scm`.
 
 **What is in Patina already** is in [`lib/patina/typed/`](../../lib/patina/typed/): `types.scm`, `inside.scm`,
-`notation.scm` and some small things, 619 lines. They have been written again, and know nothing of conditions yet. If a
-list is in several types together and in none of them alone, they get further than the prototype. (Can three pigeons sit
-in two holes, one in each?
+`notation.scm` and some small things, about 620 lines. They have been written again, and know nothing of conditions yet.
+If a list is in several types together and in none of them alone, they get further than the prototype. (Can three
+pigeons sit in two holes, one in each?
 [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and they
 know the answer. With four pigeons and three holes they give up, and say no.)
 

@@ -257,7 +257,7 @@ is built, there is also what it has in `lib/`.
 
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
-| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 619 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
+| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 620 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
 | [T1](#t1) | The checker for everyday types, in two parts | 2,370 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
 | [T2](#t2) | A type for everything in standard Scheme; macros | 610 | T1 | 19 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
 | [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |

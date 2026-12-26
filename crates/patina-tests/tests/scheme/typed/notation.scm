@@ -230,11 +230,14 @@
   (let ((l (list 'U 'Integer 'Integer))) (set-car! (cddr l) l) l))
 (define (ring)                          ; #0=(U Integer . #0#)
   (let ((l (list 'U 'Integer))) (set-cdr! (cdr l) l) l))
+(define a-circle "this is a circle, or much too large:")
 (for-each
  (lambda (t)
-   (test-equal "a circle" "this is a circle, or much too large:" (car (refused (parse t names))))
-   (test-equal "in a definition" "I want a list of definitions:"
+   (test-equal "a circle" a-circle (car (refused (parse t names))))
+   (test-equal "in a definition" a-circle
      (car (refused (define-types (list (list 'define-type 'T t)) names)))))
  (list (circle) (ring)))
+(test-equal "a circle of definitions" "I want a list of definitions:"
+  (car (refused (define-types (let ((l (list '(define-type T Integer)))) (set-cdr! l l) l) names))))
 
 (test-end)

@@ -56,7 +56,7 @@
     (define (in? questions s)
       (let ((q (cons a (cons b s))))
         (if pair-type? (equal? (assq a questions) q) (member q questions))))
-    (cond ((or (in? asked '()) (and (pair? s) (in? asked s))) s)
+    (cond ((or (in? asked '()) (in? asked s)) s)
           ((or (in? refused s) (not (weigh (if pair-type? b (cons a b))))) #f)
           (else
            (set! asked (cons now asked))        ; until there is an answer it is so with any s

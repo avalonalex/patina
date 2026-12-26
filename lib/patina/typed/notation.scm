@@ -25,15 +25,14 @@
     (if (memq x '(U List Values -> case-> All quote * : /))
         (wrong x "this word has a meaning in types already, and cannot be a name:")))
   (and (list? l) (every? symbol? l) (not (twice? l)) (begin (for-each check l) #t)))
-(define (tree? x)                       ; no circle, and not larger than anybody would write
-  (define left 100000)
-  (define (walk x)
+(define (look-through x)                ; is it a circle, or too large for any question about it?
+  (define left step-limit)
+  (define (tree? x)
     (or (not (pair? x))
-        (and (> left 0) (begin (set! left (- left 1)) (walk (car x))) (walk (cdr x)))))
-  (walk x))
+        (and (> left 0) (begin (set! left (- left 1)) (tree? (car x))) (tree? (cdr x)))))
+  (if (not (tree? x)) (wrong x "this is a circle, or much too large:")))
 
-(define (parse t names)
-  (if (tree? t) (parse-any t names) (wrong t "this is a circle, or much too large:")))
+(define (parse t names) (look-through t) (parse-any t names))
 (define (parse-any t names)
   (define (one t) (parse-one t names))
   (cond ((symbol? t) (parse-name t '() t names))
@@ -115,7 +114,7 @@
                      (if (pair? (second form)) (second form) (list (second form))))))
       (if (names? head) head
           (wrong form "I want (define-type name type) or (define-type (name A ...) type):"))))
-  (if (not (and (tree? forms) (list? forms))) (wrong forms "I want a list of definitions:"))
+  (if (list? forms) (for-each look-through forms) (wrong forms "I want a list of definitions:"))
   (let* ((heads (map-in-order head-of forms))
          (ids (map (lambda (head) (map fresh head)) heads))     ; for the name, and for each A
          (names (append (map (lambda (form head ids)
@@ -139,6 +138,7 @@
          (if (comes-back? tops tops) (wrong form "this type is defined by nothing but itself:"))
          (if (comes-back? tests steps) (wrong form "this type stands in a test of its own:")))))
     names))
+
 ;;; Two kinds of definitions make no sense, because a name in them comes back to itself.  Only the
 ;;; names and variables are followed here, as the types behind them can grow for ever.  A table has
 ;;; (name number ...) for each of them: the numbers that one gets to from it in one step.

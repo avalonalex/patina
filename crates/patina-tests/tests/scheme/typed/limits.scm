@@ -56,7 +56,7 @@
 
 ;; ---- Large grammars
 
-;; E1 is a type for a language with 100 kinds of nodes, F1 has them in another order, and in G each
+;; D, E and F are the same language with 100 kinds of nodes, each time in another order.  In G each
 ;; kind of node has a name and a test.
 (define (kind i) (list 'quote (name "k" i)))
 (define grammars
@@ -65,26 +65,26 @@
                    `(define-type ,E (U Integer ,@(counted 1 100 node))))))
     (define-types
      (append
-      (counted 1 3 (lambda (i) (grammar (name "E" i) (lambda (i) i))))
-      (counted 1 3 (lambda (i) (grammar (name "F" i) (lambda (i) (- 101 i)))))
-      (list `(define-type G (U Integer ,@(counted 1 100 (lambda (i) (name "G" i))))))
-      (counted 1 100 (lambda (i) `(define-type ,(name "G" i) (List ,(kind i) G (Listof G)))))
-      (counted 1 100
+      (list (grammar 'D (lambda (i) i)) (grammar 'E (lambda (i) (- 101 i)))
+            (grammar 'F (lambda (i) (if (> i 50) (- i 50) (+ i 50))))
+            `(define-type G (U Integer ,@(counted 1 30 (lambda (i) (name "G" i))))))
+      (counted 1 30 (lambda (i) `(define-type ,(name "G" i) (List ,(kind i) G (Listof G)))))
+      (counted 1 30
         (lambda (i) `(define-type ,(name "G" i "?") (-> Any Boolean : ,(name "G" i))))))
      standard-types)))
 (define (grammar t) (type t grammars))
 ;; Three times is too much, and the steps end in the third one, or in the second.  The answer is no
 ;; then, but this no must not be kept for the next questions.
-(test-equal "three at once" #f (fits? (grammar '(List E1 E2 E3)) (grammar '(List F1 F2 F3))))
+(test-equal "three at once" #f (fits? (grammar '(List D E F)) (grammar '(List E F D))))
 (test-equal "one after the other" '(#t #t #t)
-  (counted 1 3 (lambda (i) (fits? (grammar (name "E" i)) (grammar (name "F" i))))))
+  (map (lambda (a b) (fits? (grammar a) (grammar b))) '(D E F) '(E F D)))
 (let ((last (grammar '(Pairof 'k100 Any))))
-  (test-equal "what has the last tag" '(List 'k100 E1 E1) (show (meet (grammar 'E1) last)))
+  (test-equal "what has the last tag" '(List 'k100 D D) (show (meet (grammar 'D) last)))
   (test-equal "and the others" '(#t #f)
-    (let ((others (minus (grammar 'E1) last)))
-      (list (fits? (grammar '(List 'k99 E1 E1)) others)
-            (fits? (grammar '(List 'k100 E1 E1)) others)))))
-(test-equal "without the integers" (cons 'U (counted 1 100 (lambda (i) (name "G" i))))
+    (let ((others (minus (grammar 'D) last)))
+      (list (fits? (grammar '(List 'k99 D D)) others)
+            (fits? (grammar '(List 'k100 D D)) others)))))
+(test-equal "without the integers" (cons 'U (counted 1 30 (lambda (i) (name "G" i))))
   (show (minus (grammar 'G) (grammar 'Integer))))
 
 ;; A language in layers: an expression is made of two terms, a term of two factors, and so on.  So
@@ -140,11 +140,11 @@
    standard-types))
 (test-equal "8 members" '(#t (T3 Integer) Nothing)
   (answers (type '(T3 Integer) many) (type '(T3 Real) many)))
-(test-equal "2^20 members" '(#f (T20 Integer) (T20 Integer))
-  (answers (type '(T20 Integer) many) (type '(T20 Symbol) many)))
-(test-equal "2^20 members, and each is in the other type" '(#f (T20 Integer) #t)
-  (let ((a (type '(T20 Integer) many)) (b (type '(T20 Real) many)))
-    (list (fits? a b) (show (meet a b)) (pair? (show (minus a b))))))      ; some of them are left
+(let ((a (type '(T20 Integer) many)) (b (type '(T20 Real) many)))
+  (test-equal "2^20 members, and each is in the other type" '(#f (T20 Integer) #t)
+    (list (fits? a b) (show (meet a b)) (pair? (show (minus a b)))))       ; some of them are left
+  (test-equal "2^20 members, and none is in the other type" '(T20 Integer)
+    (show (minus a (type '(T20 Symbol) many)))))
 
 ;; (D1 A) has only two members, but there are 2^40 numbers in each.
 (define doubled

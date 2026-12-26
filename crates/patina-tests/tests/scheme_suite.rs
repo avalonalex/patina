@@ -195,7 +195,7 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/generic.scm", 143),
     ("typed/limits.scm", 38),
     ("typed/names.scm", 126),
-    ("typed/notation.scm", 235),
+    ("typed/notation.scm", 236),
     ("typed/procedures.scm", 57),
     ("typed/records.scm", 239),
     ("typed/sets.scm", 64),
