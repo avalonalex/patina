@@ -254,8 +254,11 @@ The heap has a limit too: 4 GiB, or three quarters of the machine's memory
 program's objects and what is held outside the heap for them, a string
 port's text among it, on either backend. Near the limit garbage is collected
 more often. A program that still needs more is raised an error it can catch.
-Its message is `heap exhausted`, its one irritant is the limit in bytes, and
-`heap-exhausted?` from `(patina limits)` tells it from other errors. A call
+Its message is `heap exhausted`, and `heap-exhausted?` from `(patina limits)`
+tells it from other errors. Its irritants are the limit in bytes, what the
+heap holds, and what grew most, by its name in `(gc-stats)`: `symbols` or
+`code-bytes`, say, or `live-bytes` for the program's own data, or `#f` where
+nothing did and one request was too large. A call
 that asks for a large object raises it before anything has changed, so a
 program can ask for less; a program that let too much pile up can let go of
 it and carry on. Uncaught, it ends a script with status 1. A sixteenth of the

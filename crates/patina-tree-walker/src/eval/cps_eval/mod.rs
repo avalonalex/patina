@@ -522,9 +522,12 @@ impl<'a> CpsEvaluator<'a> {
                     .is_some_and(|driver| self.maybe_collect(driver, &current_step, expr));
                 if collected {
                     // Found too much live for the heap's limit (5e.9, #1057).
-                    let full = heap.borrow().exhausted();
-                    if let Some(limit) = full {
-                        let error = EvalError::heap_exhausted(limit);
+                    let full = {
+                        let heap = heap.borrow();
+                        heap.exhausted().map(|_| heap.heap_full())
+                    };
+                    if let Some(full) = full {
+                        let error = EvalError::heap_exhausted(full);
                         current_step = self.raise_at_poll(error, current_step)?;
                     }
                 } else if self.evaluator.mutator.sweep_posted() {

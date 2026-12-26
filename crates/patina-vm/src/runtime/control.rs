@@ -1212,23 +1212,23 @@ pub(super) fn classify_error(err: &VmError) -> (patina_core::ExceptionKind, Stri
 }
 
 /// The irritants of the condition a `VmError` raises: the cap in bytes for
-/// `&stack-exhausted` (#907), the limit for `&heap-exhausted` (5e.9), and
-/// none for the rest, whose message says everything they have.
+/// `&stack-exhausted` (#907), what `&heap-exhausted` says of the heap (5e.9,
+/// 5g.3), and none for the rest, whose message says everything they have.
 ///
 /// # State contract
 ///
-/// Pure error conversion, as [`classify_error`] is.
-pub(super) fn exception_irritants(err: &VmError) -> Vec<TaggedValue> {
+/// Error conversion, as [`classify_error`] is, which allocates what it
+/// answers: nothing may collect before the condition holds it.
+pub(super) fn exception_irritants(heap: &patina_core::Heap, err: &VmError) -> Vec<TaggedValue> {
     match err {
         VmError::StackExhausted { cap } => {
             vec![TaggedValue::fixnum(i64::try_from(*cap).unwrap_or(i64::MAX))]
         }
         VmError::Primitive(error) => {
-            let irritant = error.irritant().map(TaggedValue::fixnum);
-            irritant.into_iter().collect()
+            (error.heap_full()).map_or_else(Vec::new, |full| full.irritants(heap))
         }
         VmError::WithLocation { error, .. } | VmError::WithDiagnostic { error, .. } => {
-            exception_irritants(error)
+            exception_irritants(heap, error)
         }
         _ => vec![],
     }

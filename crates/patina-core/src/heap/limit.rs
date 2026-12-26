@@ -46,6 +46,7 @@ use super::account::GcThreshold;
 use super::budget::MemoryLimits;
 use super::config::HeapConfig;
 use super::gc::AtCall;
+use crate::TaggedValue;
 use patina_gc::space::blocks::{BLOCK, METADATA_PER_BLOCK};
 use patina_gc::space::sos::Spaces;
 
@@ -144,7 +145,148 @@ pub enum Room {
     None,
 }
 
+/// The counts of what has an owner of its own, which a program can keep too
+/// many of and not see it: keys of `(gc-stats)`. Of two that grew alike, the
+/// first is named.
+const COUNTS: [&str; 5] = [
+    "symbols",
+    "ports",
+    "binding-records",
+    "namespaces",
+    "scope-sets",
+];
+
+/// The growth of the heap, in bytes, that one more of a count accounts for:
+/// a symbol, or a definition, with its name, its cell and what lists it.
+const BYTES_FOR_ONE: usize = 256;
+
+/// The other names [`HeapFull::grew`] may have, `(gc-stats)`'s too.
+const CODE: &str = "code-bytes";
+const DOCUMENTS: &str = "document-bytes";
+const EXTERNAL: &str = "external-bytes";
+const LIVE: &str = "live-bytes";
+
+/// What a collection found the heap to keep (5g.3, #1059), for
+/// [`Heap::what_grew`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Kept {
+    live: usize,
+    code: usize,
+    documents: usize,
+    external: usize,
+    counts: [usize; COUNTS.len()],
+}
+
+/// What a `&heap-exhausted` says of its heap (5g.3, #1059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeapFull {
+    /// The heap's limit in bytes.
+    pub limit: usize,
+    /// What it holds of that: as the limit counts it, so with its free
+    /// blocks and what is held outside it for its objects.
+    pub held: usize,
+    /// What grew most, by its name in `(gc-stats)`, since the last
+    /// collection that found less than half of the limit live; none where
+    /// nothing did, and the program asked for too much at once.
+    pub grew: Option<&'static str>,
+}
+
+impl HeapFull {
+    /// The condition's irritants: the limit, what is held, and what grew
+    /// most as a symbol, or `#f`.
+    pub fn irritants(self, heap: &Heap) -> Vec<TaggedValue> {
+        let bytes = |n: usize| TaggedValue::fixnum(i64::try_from(n).unwrap_or(i64::MAX));
+        let grew = self
+            .grew
+            .map_or(TaggedValue::FALSE, |name| heap.intern_symbol(name));
+        vec![bytes(self.limit), bytes(self.held), grew]
+    }
+
+    /// What [`Display`](std::fmt::Display) wrote, for an error that carries
+    /// it as text.
+    pub fn read(text: &str) -> Option<Self> {
+        let mut words = text.split(' ');
+        let limit = words.next()?.parse().ok()?;
+        let held = words.next()?.parse().ok()?;
+        let grew = words.next()?;
+        let mut names = COUNTS.into_iter().chain([CODE, DOCUMENTS, EXTERNAL, LIVE]);
+        let grew = match grew {
+            "#f" => None,
+            _ => Some(names.find(|name| *name == grew)?),
+        };
+        words.next().is_none().then_some(Self { limit, held, grew })
+    }
+}
+
+impl std::fmt::Display for HeapFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let grew = self.grew.unwrap_or("#f");
+        write!(f, "{} {} {grew}", self.limit, self.held)
+    }
+}
+
 impl Heap {
+    /// What a `&heap-exhausted` raised now says of the heap.
+    #[cold]
+    pub fn heap_full(&self) -> HeapFull {
+        HeapFull {
+            limit: self.heap_limit(),
+            held: self.held_bytes(),
+            grew: self.what_grew(),
+        }
+    }
+
+    /// What the last collection kept.
+    fn kept(&self) -> Kept {
+        Kept {
+            live: self.live_bytes(),
+            code: self.code_bytes(),
+            documents: self.document_bytes(),
+            external: self.external_bytes(),
+            counts: [
+                self.intern_table.with(|table| table.len()),
+                self.port_entries(),
+                self.binding_records(),
+                self.namespaces(),
+                self.scope_sets(),
+            ],
+        }
+    }
+
+    /// [`HeapFull::grew`]. A name has to account for its part of the growth:
+    /// compiled code or source text for half of the bytes, and a count for
+    /// one in every [`BYTES_FOR_ONE`], since what it counts brings others
+    /// along. What is left is the program's own: outside the heap, a port's
+    /// text, or its objects.
+    ///
+    /// Since the heap was half full, and not since the collection before:
+    /// near the limit those are so close that what grew between two is
+    /// chance.
+    fn what_grew(&self) -> Option<&'static str> {
+        let (from, now) = (self.account.shared.kept.get(), self.kept());
+        let live = now.live.saturating_sub(from.live);
+        if live < self.heap_limit() / 64 {
+            return None;
+        }
+        let most_of = |now: usize, from: usize| now.saturating_sub(from) >= live / 2;
+        if most_of(now.code, from.code) {
+            return Some(CODE);
+        }
+        if most_of(now.documents, from.documents) {
+            return Some(DOCUMENTS);
+        }
+        let grown = |i: usize| now.counts[i].saturating_sub(from.counts[i]);
+        // `max_by_key` answers the last of equals.
+        let most = (0..COUNTS.len()).rev().max_by_key(|i| grown(*i))?;
+        if grown(most) >= live.div_ceil(BYTES_FOR_ONE) {
+            return Some(COUNTS[most]);
+        }
+        Some(match most_of(now.external, from.external) {
+            true => EXTERNAL,
+            false => LIVE,
+        })
+    }
+
     /// The heap's limit in bytes: `(gc-stats)`'s `heap-limit`.
     pub fn heap_limit(&self) -> usize {
         self.account.shared.limit.get().bytes
@@ -461,6 +603,9 @@ impl Heap {
         }
         shared.limit.set(limits);
         self.set_external_room(held);
+        if self.live_bytes() < limits.bytes / 2 {
+            shared.kept.set(self.kept());
+        }
     }
 }
 
@@ -543,6 +688,56 @@ mod tests {
         let default = limits.default_heap_limit();
         if limits.heap_reservation_bytes() >= limits.heap_reservation_for(default) {
             assert_eq!(heap.heap_limit() as u64, limits.default_heap_limit());
+        }
+    }
+
+    /// What grew is told since the heap was half full, however many
+    /// collections it has had since, and not from its start.
+    #[test]
+    fn what_grew_is_told_from_the_last_collection_with_room() {
+        let (shared, gc) = limited(64, GcMode::On);
+        let outside = shared.borrow().external_bytes_handle();
+        let grew = || {
+            collect(&shared, &gc);
+            shared.borrow().heap_full().grew
+        };
+        outside.charge(30 * MIB);
+        assert_eq!(grew(), None);
+        let kept: Vec<_> = (0..50_000)
+            .map(|i| {
+                let heap = shared.borrow();
+                heap.hold(heap.intern_symbol(&format!("{i:0100}")))
+            })
+            .collect();
+        for _ in 0..3 {
+            assert_eq!(grew(), Some("symbols"));
+        }
+        outside.charge(20 * MIB);
+        assert_eq!(grew(), Some(EXTERNAL));
+        outside.release(45 * MIB);
+        drop(kept);
+        assert_eq!(grew(), None);
+    }
+
+    /// An error carries what the condition says as text.
+    #[test]
+    fn what_a_full_heap_says_is_read_back_from_its_text() {
+        for grew in [
+            None,
+            Some("symbols"),
+            Some("scope-sets"),
+            Some(CODE),
+            Some(LIVE),
+        ] {
+            let full = HeapFull {
+                limit: 32 * MIB,
+                held: 31,
+                grew,
+            };
+            assert_eq!(HeapFull::read(&full.to_string()), Some(full));
+        }
+        for other in ["", "33554432", "33554432 31", "1 2 other", "1 2 #f 3"] {
+            assert_eq!(HeapFull::read(other), None, "{other}");
         }
     }
 

@@ -19,7 +19,7 @@
 //!   - `DesugarError`: The program was rejected before it ran
 
 use patina_core::error::SourceLocation;
-use patina_core::{ErrorDetail, ErrorKind, ExceptionKind};
+use patina_core::{ErrorDetail, ErrorKind, ExceptionKind, HeapFull};
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone)]
@@ -114,21 +114,26 @@ pub enum EvalError {
 const HEAP_EXHAUSTED: &str = "heap exhausted";
 
 impl EvalError {
-    /// The heap has no room under its limit of `limit` bytes (5e.9, #1057):
-    /// raised as a non-continuable `&heap-exhausted`, an error object. A
+    /// The heap has no room under its limit (5e.9, #1057), and is as `full`
+    /// says: raised as a non-continuable `&heap-exhausted`, an error object. A
     /// primitive answers it before it has changed anything. No variant of
     /// its own, which a host's exhaustive match would not have: where
     /// nothing handles it, the message says what a user can do, and
-    /// [`Self::to_exception`] and [`Self::irritant`] have the condition's.
+    /// [`Self::to_exception`] and [`Self::heap_full`] have the condition's.
     #[cold]
-    pub fn heap_exhausted(limit: usize) -> Self {
+    pub fn heap_exhausted(full: HeapFull) -> Self {
+        let HeapFull { limit, held, grew } = full;
+        let grew = grew.map_or(String::new(), |name| {
+            format!(", and what grew most is `{name}`, as (gc-stats) counts it")
+        });
         Self::SchemeException {
             kind: ExceptionKind::HeapExhausted,
             message: format!(
                 "{HEAP_EXHAUSTED}: what the program holds and asks for does not fit in the \
-                 heap's limit of {limit} bytes (--heap-max or PATINA_HEAP_MAX sets another)"
+                 heap's limit of {limit} bytes (--heap-max or PATINA_HEAP_MAX sets another). \
+                 It holds {held} bytes{grew}"
             ),
-            irritants_display: limit.to_string(),
+            irritants_display: full.to_string(),
         }
     }
 
@@ -312,7 +317,8 @@ impl EvalError {
             EvalError::Interrupt => (ExceptionKind::Interrupt, "interrupted".to_string()),
 
             // A full heap (5e.9): the message is the condition's name, and
-            // the limit its irritant, as the VM's stack has it (#907)
+            // what it has to say its irritants, as the VM's stack's cap is
+            // (#907)
             error if error.to_error_kind() == ErrorKind::HeapExhausted => {
                 (ExceptionKind::HeapExhausted, HEAP_EXHAUSTED.to_string())
             }
@@ -340,17 +346,18 @@ impl EvalError {
         }
     }
 
-    /// The irritant of the condition this error raises, where its message
-    /// does not say everything it has: a full heap's limit in bytes.
-    pub fn irritant(&self) -> Option<i64> {
+    /// What a `&heap-exhausted` says of its heap, the irritants of the
+    /// condition it raises ([`HeapFull::irritants`]); none for another error,
+    /// whose message says everything it has.
+    pub fn heap_full(&self) -> Option<HeapFull> {
         match self {
             EvalError::SchemeException {
                 kind: ExceptionKind::HeapExhausted,
                 irritants_display,
                 ..
-            } => irritants_display.parse().ok(),
+            } => HeapFull::read(irritants_display),
             EvalError::WithLocation { error, .. } | EvalError::WithDiagnostic { error, .. } => {
-                error.irritant()
+                error.heap_full()
             }
             _ => None,
         }

@@ -1228,12 +1228,14 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   `heap/limit.rs`, and its sizes on any machine `patina-gc`'s `budget.rs`'s
 - `heap_exhausted.rs` — `&heap-exhausted` (5e.9, #1057), in rows run on both
   backends under a limit of 32 MiB: the condition at a call and at a safe
-  point, its message and irritant, every kind of large object refused, that a
-  refused call has changed nothing, a program that lets go and carries on, the
+  point, its message and irritants, what it says grew most (5g.3), every kind
+  of large object refused, that a refused call has changed nothing, a program that lets go and carries on, the
   handler's room, a handler that is raised another, a `guard` that declines,
   after thunks, a port's text, a procedure Rust calls, what is not the
   condition, and a heap whose room is in pieces (#1345); then an interpreter
-  that outlives a form that filled its heap, and the VM's captures refused. No
+  that outlives a form that filled its heap, a form abandoned where its
+  handler fills it too (#776's after-thunks as they are), and the VM's
+  captures refused. No
   oracle: chibi and Gauche raise nothing at their limits
 
 #### **Library Tests**
