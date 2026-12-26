@@ -35,7 +35,8 @@ MARK = '=-=-= block '
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files forget-program! forget-files! watch-loops! type-rule! set-prover! theorem def
            inductive axiom example check print reduce display newline for-each set! vector-set! begin'''.split()
-PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load) (patina typed)' # what the reader is told to import
+PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load)' # what the reader is told to import,
+OURS, PATINAS = '(patina typed)', '(patina typed check)'                    # and one of these two checkers
 HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
 (define libraries '((scheme base) %s))
 (define env
@@ -122,6 +123,7 @@ def has_value(form, head):
 
 def program(blocks):
     libraries, body = forms(PROMPT), []
+    if not any(PATINAS in line for b in blocks for line in b.lines): libraries.append(OURS)
     for k, b in enumerate(blocks):
         body.append('(newline) (display "%s%d") (newline)' % (MARK, k))
         for f in forms('\n'.join(b.lines)):
@@ -134,7 +136,8 @@ def program(blocks):
 def run(command, source):
     with tempfile.NamedTemporaryFile('w', suffix='.scm', delete=False, encoding='utf-8') as f: f.write(source)
     try:
-        env = dict(os.environ, PATINA_LIBRARY_PATH=str(ROOT / 'lib'))
+        # The prototype comes first.  An -I would not do that here, because it is ./lib too (#1358).
+        env = dict(os.environ, PATINA_LIBRARY_PATH='%s:%s' % (HERE / 'lib', ROOT / 'lib'))
         r = subprocess.run(command + [f.name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=HERE, env=env, timeout=120)
     finally: os.unlink(f.name)
     text = r.stdout.decode('utf-8').replace('(quote ())', "'()")
@@ -174,19 +177,20 @@ def main():
     blocks, bad, updates = blocks_of(lines), 0, []
     if '--part' not in options and '--chapter' not in options:
         for line, to, why in bad_links(document, lines): print('line %d: %s: %s' % (line, to, why)); bad += 1
-        if '`(import %s)`' % PROMPT not in unbroken('\n'.join(lines)): print('the reader is told to import something else'); bad += 1
+        if '`(import %s %s)`' % (PROMPT, OURS) not in unbroken('\n'.join(lines)): print('the reader is told to import something else'); bad += 1
     if '--chapter' in options: blocks = [b for b in blocks if options['--chapter'].lower() in b.chapter.lower()]
     lib = HERE / 'lib'
-    hosts = [('Patina', [PATINA, '-I', str(lib)])]
+    hosts = [('Patina', [PATINA])]
     with tempfile.TemporaryDirectory() as only:         # what chibi and Gauche find of lib/, and nothing else
         os.makedirs(only + '/patina/typed'); os.symlink(ROOT / 'lib/patina', only + '/there')
         for name in ('proof.sld', 'proof'): os.symlink(ROOT / 'lib/patina' / name, only + '/patina/' + name)
         # chibi looks for "types.scm" in every place, and would take the one of the prototype
         for library in (ROOT / 'lib/patina/typed').glob('*.sld'):
+            if (lib / 'patina/typed' / library.name).exists(): continue     # (patina typed words) is that of the prototype
             text = re.sub(r'"([\w-]+\.scm)"', r'"../../there/typed/\1"', library.read_text(encoding='utf-8'))
             pathlib.Path(only, 'patina/typed', library.name).write_text(text, encoding='utf-8')
         if '--hosts' in options:
-            hosts.append(('Patina --tree-walker', [PATINA, '--tree-walker', '-I', str(lib)]))
+            hosts.append(('Patina --tree-walker', [PATINA, '--tree-walker']))
             for name, command in (('chibi', ['chibi-scheme']), ('Gauche', ['gosh', '-r7'])):
                 if shutil.which(command[0]): hosts.append((name, command + ['-I', str(lib), '-I', only]))
                 else: print('no %s here: skipped' % name)

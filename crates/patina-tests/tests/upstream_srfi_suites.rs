@@ -583,8 +583,20 @@ const NO_SUITE: &[(&str, &str)] = &[
         "a reader of what Lean 4.38 exports, for (patina proof kernel); tests/scheme/proof/lean.scm has its tests, and patina-repl's proof_file.rs checks theorems that Lean proved",
     ),
     (
+        "patina typed check",
+        "Patina's own type checker for Scheme (#1304), which so far looks at expressions; tests/scheme/typed/check-*.scm are its tests, which chibi and Gauche run too",
+    ),
+    (
+        "patina typed core",
+        "the inside of (patina typed types), for the checker alone; the tests of both cover it",
+    ),
+    (
         "patina typed types",
-        "types as sets of values, the first part of Patina's own type checker for Scheme (#1304); tests/scheme/typed/ holds its tests, which chibi and Gauche run too",
+        "types as sets of values, on which the checker stands; the other files of tests/scheme/typed/ hold its tests",
+    ),
+    (
+        "patina typed words",
+        "the few words that a program writes for the checker; tests/scheme/typed/check-*.scm run their programs with them",
     ),
     // The four re-export shims of #390. Each names functionality R7RS-small
     // already provides, so what there is to test is that the shim loads and

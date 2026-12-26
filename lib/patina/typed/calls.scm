@@ -1,0 +1,224 @@
+;;; Calls.  An argument whose expression makes a procedure has no result at first.  What the
+;;; parameters of a lambda are, nobody can say before it is known what is wanted there.  `guessed`
+;;; is what came out when it was last read for a guess, if nothing was wrong.
+(define-record-type argument
+  (new-argument expression scope result guessed) argument?
+  (expression argument-expression) (scope argument-scope) (result argument-result)
+  (guessed argument-guessed set-argument-guessed!))
+(define (make-argument e sc r) (new-argument e sc r #f))
+(define (call e sc want)
+  (let ((b (lookup (car e) sc)))
+    (if (and b (eq? 'standard (car b)) (third b)) ((third b) e sc want)
+        (let ((f (look (car e) sc #f)))
+          (apply-to f (map-in-order (lambda (e) (read-argument e sc)) (cdr e)) sc want)))))
+(define (read-argument e sc)
+  (define (read) (one-value-of e (look e sc #f)))
+  (make-argument e sc
+    (cond ((makes-procedure? e sc) #f)
+          ((exactly?) (parameterize ((exactly? #f)) (read)))    ; see `best`: it is for the call
+          (else (read)))))
+(define (makes-procedure? e sc)
+  (define (one-of? . words) (any? (lambda (word) (word? (car e) word sc)) words))
+  (and (pair? e) (list? e)
+       (or (one-of? 'lambda 'case-lambda)
+           (and (or (one-of? 'if 'begin 'let 'let* 'and 'or 'when 'unless)
+                    (any? (lambda (name) (standard? (car e) name sc))
+                          '(list cons vector values)))
+                (any? (lambda (e) (makes-procedure? e sc)) (cdr e))))))
+(define (apply-to f args sc want)       ; f: the result for the procedure
+  (let* ((known (cons f (filter (lambda (r) r) (map argument-result args))))
+         (inside (fold learn sc known)))
+    (if inside
+        (also (apply conj (map result-after known)) (apply-type (result-type f) args inside want))
+        (begin (for-each look-at-it-too args) never))))
+;; One of them never comes back, so nothing is called.  But nobody knows which one is computed
+;; first.  So those that have no result yet need a look too, as here:
+;; (list (begin (car 5) (lambda () 5)) (raise 1)).  Only a lambda itself does nothing.
+(define (look-at-it-too a)
+  (let ((e (argument-expression a)) (sc (argument-scope a)))
+    (if (not (or (argument-result a) (word? (car e) 'lambda sc) (word? (car e) 'case-lambda sc)))
+        (look e sc #f))))
+
+;; From here on sc knows all that is known when the arguments are there.
+(define (apply-type t args sc want)
+  (let* ((ms (kinds-in t)) (callable (filter (lambda (m) (tagged? m 'fn 'both 'param)) ms)))
+    (define (apply-one m)
+      (case (tag m)
+        ((fn) (apply-procedure m args sc want))
+        ((both) (apply-first (cdr m) args sc want))
+        (else (if (pair? args) (wrong "a parameter object takes no arguments"))
+              (value (second m)))))
+    (cond ((null? ms) never)
+          ((< (length callable) (length ms))
+           (let ((others (filter (lambda (m) (not (memq m callable))) ms)))
+             (complain (list "what is called here" (if (null? callable) "is" "can be")
+                             (code (show (if (null? callable) t (join* others))))
+                             (if (memq 'procedure ms) "and nobody knows what it takes"
+                                 "and has to be a procedure"))
+                       (and (pair? (place)) (nobody-has-said (car (place)) sc))))
+           never)
+          ((null? (cdr ms)) (apply-one (car ms)))
+          (else (value (join* (map-in-order (lambda (m) (result-type (apply-one m))) ms)))))))
+;; The first that takes these.  If there is none, the complaint is about the last one.
+(define (apply-first fs args sc want)
+  (let* ((n (length args)) (fs (filter (lambda (f) (parameters-for f n)) fs)))
+    (if (null? fs) (wrong (list "by its type this does not take" (counted n "argument"))))
+    (let next ((fs fs))
+      (define (try) (apply-procedure (car fs) args sc want))
+      (if (null? (cdr fs)) (try) (or (attempt try) (next (cdr fs)))))))
+(define (parameters-for f n)            ; the types of n arguments, or #f: it does not take so many
+  (let* ((ps (fn-params f)) (more (- n (length ps))))
+    (cond ((< more 0) #f)
+          ((fn-rest f) (append ps (make-list more (fn-rest f))))
+          (else (and (= more 0) ps)))))
+(define (counted n thing)
+  (string-append (number->string n) " " thing (if (= n 1) "" "s")))
+
+(define (apply-procedure f args sc want)
+  (let* ((ids (map (lambda (v) (fresh (spelling v))) (fn-vars f))) (f (instance f ids))
+         (params (parameters-for f (length args))))
+    (if (not params)
+        (wrong (string-append "by its type this takes " (counted (length (fn-params f)) "argument")
+                              (if (fn-rest f) " or more" "") " and gets "
+                              (number->string (length args)))))
+    (let* ((guess (if (null? ids) '() (guessed-types ids f params args sc want)))
+           (before complaints)
+           (rs (map-in-order (lambda (a) (held-against (cdr a) (car a) guess sc))
+                             (map cons args params)))
+           ;; after a complaint, what is not known is anything, so that the look can go on
+           (guess (if (eq? before complaints) guess
+                      (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
+           (r (value (substitute guess (fn-result f)))))
+      (also (apply conj (map result-after rs))
+        (if (fn-test f)
+            (answer-about r (car rs) (map (lambda (t) (substitute guess t)) (fn-test f)))
+            r)))))
+(define (answer-about r x test)         ; r: of a test of the value that x is the result for
+  (let* ((x (with-object 'it x)) (o (result-object x)))
+    (make-result (result-type r) (list 'is o (first test)) (list 'isnt o (second test))
+                 (result-after x) #f)))
+;; The argument, held against its parameter.  A new vector that has no name is made for it.
+(define (held-against p arg guess sc)
+  (let ((want (substitute guess p)) (e (argument-expression arg)) (r (argument-result arg)))
+    (cond ((and (argument-guessed arg) (fits? (result-type (argument-guessed arg)) want))
+           (argument-guessed arg))      ; the guess was right.  Without this, twelve calls of map in
+                                        ; each other take too long
+          ((not r)
+           (let* ((sc (argument-scope arg)) (before complaints)         ; if nobody knows what is
+                  (r (and (none? want) (look e sc #f))))        ; wanted, a mistake in e comes first
+             (if (eq? before complaints) (look e sc want) r)))
+          ((good? r want sc) r)
+          ((and (holds-places? want)
+                (attempt (lambda () (look e (argument-scope arg) want))))
+           => (lambda (r) r))
+          (else (mismatch e r sc want
+                          (substitute (filter (lambda (b) (not (none? (cdr b)))) guess) p))))))
+(define (holds-places? t)               ; something that can be written to
+  (and (pair? t) (or (memq (car t) '(vec param rec own)) (holds-places? (car t))
+                     (holds-places? (cdr t)))))
+
+;;; What do the type variables ids of the procedure f stand for in this call?  The answer is a list
+;;; of (id . type), and a guess: only then each argument is held against its parameter.
+;;;
+;;; First come the values, and then the procedures that have a type.  A lambda is read with what is
+;;; known by then.  What a procedure gives can come back to it, as the second argument of f does in
+;;; (fold f x l).  So all of them are asked once more, until they get nothing new; but not more than
+;;; six times.
+(define (guessed-types ids f params args sc want)
+  (define (open? t) (any? (lambda (id) (memv id ids)) (type-variables t)))
+  (define (types arg)
+    (let* ((r (argument-result arg)) (o (result-object r)))
+      (if o (types-of o sc) (list (result-type r)))))
+  (define (procedure? t) (tagged? t 'fn 'both 'param))
+  (define pairs (map cons args params))
+  (define known (filter (lambda (p) (argument-result (car p))) pairs))
+  (define lambdas (filter (lambda (p) (and (not (argument-result (car p))) (open? (cdr p)))) pairs))
+  (define (read p s)
+    (let* ((a (car p)) (p (cdr p)) (wanted (wanted-so-far p s open?)))
+      (set-argument-guessed! a #f)
+      (or (quietly
+           (lambda () (look (argument-expression a) (argument-scope a) wanted))
+           (lambda (r fine?)
+             (if fine? (set-argument-guessed! a r))
+             (and (or fine? wanted)     ; if not, its own complaint says best what is missing
+                  (fit (join* (map (lambda (t) (with-parameters-of p t)) (parts (result-type r))))
+                       p s))))
+          s)))
+  (define-values (procedures others)
+    (separated (lambda (p) (procedure? (car (types (car p))))) known))
+  (define given                         ; the variables that say what a procedure gets
+    (append-map (lambda (p)
+                  (if (tagged? (cdr p) 'fn)
+                      (type-variables (list (fn-params (cdr p)) (fn-rest (cdr p))))
+                      '()))
+                (append procedures lambdas)))
+  (define (new? a)                      ; is it a vector that has just been made and has no name?
+    (and (not (symbol? (argument-expression a))) (not (result-object (argument-result a)))
+         (holds-places? (result-type (argument-result a)))))
+  ;; s, and what is known of the arguments ps.  If one of them does not fit, the answer is #f.  But
+  ;; if careless? is true, it only says nothing then: the complaint comes in `held-against`.
+  (define (asked ps s careless?)
+    (define (ask p s)
+      (define (each fit) (any? (lambda (t) (fit t (cdr p) s)) (types (car p))))
+      (and s (or (and (not (new? (car p))) (each fit))
+                 (and (or careless? (new? (car p))) (or (each fit-elements) s)))))
+    (fold ask s ps))
+  (define all (append others procedures))
+  (let ((nothing (map (lambda (id) (list id '() '())) ids)))
+    (let next ((s (or (and want (asked all (fit (fn-result f) want nothing) #f))
+                      (asked all nothing #t)))
+               (rounds 0))
+      (let* ((new (fold read (asked procedures s #t) lambdas))
+             (more (filter (lambda (id) (not (fits? (solution (list 'var id) new)
+                                                    (solution (list 'var id) s))))
+                           given))
+             (larger (fold (lambda (id s)
+                             (let ((t (solution (list 'var id) new)))
+                               (or (fit (general-list (widened t)) (list 'var id) s)
+                                   (fit t (list 'var id) s) s)))
+                           s more)))
+        (cond ((equal? larger s)
+               (map (lambda (id) (cons id (best id (fn-result f) new))) ids))
+              ((> rounds 6) (wrong it-grows))
+              (else (next larger (+ rounds 1))))))))
+;; A new vector can be made for more than what is in it, and only that has to go into p.
+(define (fit-elements t p s)
+  (if (and (tagged? t 'vec) (tagged? p 'vec)) (fit-elements (second t) (second p) s) (fit t p s)))
+;; What a lambda takes was a guess too, and does not have to stay.  What it gives is what counts.
+(define (with-parameters-of p t)
+  (if (and (tagged? p 'fn) (tagged? t 'fn) (null? (fn-vars t)))
+      (make-fn '() (fn-params p) (fn-rest p) (fn-result t) (fn-test t))
+      t))
+;; What is wanted of an expression that makes a procedure, if the parameter is a p?  Of its own
+;; parameters that is what has come up for them until now, and its result may be anything.
+(define (wanted-so-far p s open?)
+  (define (now t) (solution t s))
+  (cond ((and (tagged? p 'var) (open? p))
+         (let ((uppers (uppers-of (second p) s)))
+           (and (pair? uppers) (not (open? (car uppers))) (car uppers))))
+        ((and (tagged? p 'fn) (null? (fn-vars p)))
+         (make-fn '() (map now (fn-params p)) (and (fn-rest p) (now (fn-rest p)))
+                  (if (open? (fn-result p)) 'any (fn-result p)) (and (fn-test p) (list 'any none))))
+        (else #f)))
+;; The type that says most about the result.  That is the smallest one, if the result only gives
+;; such values, and the largest one, if it only takes them.  If it does both, as a vector does, then
+;; it may be given other values soon.  And if nothing is known, what is wanted may say more.
+(define (best id result s)
+  (let* ((least (solution (list 'var id) s)) (signs (signs id result)) (uppers (uppers-of id s))
+         (most (fold (lambda (u t) (meet (solution u s) t)) 'any uppers)))
+    (cond ((and (none? least) (pair? uppers)) most)
+          ((not (memq '- signs)) least)
+          ((not (memq '+ signs)) most)
+          ((or (pair? uppers) (exactly?)) least)
+          (else (general-type least)))))
+(define (signs id t)                    ; does t give the variable id (+), or take it (-)?
+  (define (all ts) (append-map (lambda (t) (signs id t)) ts))
+  (define (turned signs) (map (lambda (s) (if (eq? s '+) '- '+)) signs))
+  (case (tag t)
+    ((var) (if (eqv? id (second t)) '(+) '()))
+    ((or pair many both) (all (cdr t)))
+    ((fn) (append (turned (all (fn-params t))) (if (fn-rest t) (turned (signs id (fn-rest t))) '())
+                  (signs id (fn-result t)) (if (memv id (type-variables (fn-test t))) '(+ -) '())))
+    ((use own) (if (memq (second t) '(Listof Promiseof)) (all (cddr t))
+                   (if (memv id (type-variables t)) '(+ -) '())))
+    (else (if (memv id (type-variables t)) '(+ -) '()))))

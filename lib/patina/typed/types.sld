@@ -1,5 +1,5 @@
-;; Types as sets of values: the first part of `(patina typed)` (#1304), which will check Scheme
-;; programs before they run.  Nothing is checked yet.
+;; Types as sets of values: the first part of `(patina typed)` (#1304), which checks Scheme programs
+;; before they run.  The checker itself is `(patina typed check)`.
 ;;
 ;;   (define names (define-types '((define-type (Chain A) (U '() (Pairof A (Chain A)))))
 ;;                               standard-types))
@@ -13,8 +13,7 @@
 ;; Portable on purpose: R7RS-small, and nothing of Patina's own, so that chibi and Gauche run the
 ;; same tests.
 (define-library (patina typed types)
-  (import (scheme base) (scheme write))
+  (import (patina typed core))
   (export standard-types define-types parse show        ; how a person writes them
           fits? join meet minus type-of-datum           ; what one can ask
-          fresh define-name!)                           ; for a record type
-  (include "lists.scm" "types.scm" "inside.scm" "notation.scm"))
+          fresh define-name!))                          ; for a record type

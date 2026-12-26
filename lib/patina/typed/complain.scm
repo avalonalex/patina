@@ -1,0 +1,75 @@
+;;; What the checker says when something is wrong.  A complaint has the expression that was being
+;;; looked at, and lines of text.  In a line the strings are words, and (code x) is x as a program
+;;; would write it.
+(define-record-type complaint
+  (make-complaint place lines) complaint?
+  (place complaint-place) (lines complaint-lines))
+(define (code x) (vector x))
+(define place (make-parameter #f))      ; the expression that is being looked at
+
+;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
+;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
+;;; that is #f is left out.
+;;;
+;;; `complaints` says who listens.  For the reader of the program it is a list, the newest one
+;;; first.  In an `attempt` it is #f, and the first complaint ends the attempt.  And in a look that
+;;; is only there to find out something, see `quietly`, it is 'fine, and 'wrong after a complaint.
+(define complaints '())
+(define (complain . lines)
+  (let ((c (new-complaint lines)))
+    (cond ((not complaints) (raise c))
+          ((list? complaints) (set! complaints (cons c complaints)))
+          (else (set! complaints 'wrong)))))
+(define (wrong . lines) (raise (new-complaint lines)))
+(define (new-complaint lines) (make-complaint (place) (filter (lambda (l) l) lines)))
+
+;; The value of the thunk, or what k makes of the complaint that has ended it.  A mistake in the
+;; checker itself is a complaint too: a program is never accepted because of one.
+(define (catch thunk k)
+  (let ((x (call-with-current-continuation
+            (lambda (out)
+              (with-exception-handler
+               (lambda (x)
+                 (cond ((complaint? x) (out x))
+                       ((variable? x) (raise-continuable x))    ; see `settled`
+                       (else
+                        (out (new-complaint
+                              (list (list "this is a mistake of the checker, not of the program:"
+                                          (if (error-object? x) (error-object-message x)
+                                              (code x)))))))))
+               (lambda () (list (thunk))))))))
+    (if (complaint? x) (k x) (car x))))
+(define (with-complaints start thunk)
+  (let ((outer complaints))
+    (set! complaints start)
+    (let ((x (thunk))) (set! complaints outer) x)))
+;; Is anything wrong in there?  Then #f, and nothing else is left of it.
+(define (attempt thunk) (with-complaints #f (lambda () (catch thunk (lambda (c) #f)))))
+;; For a look that is there to find out something for the next one.  k gets its value, and #t if
+;; nothing is wrong.  If something makes no sense, the answer is #f, and k gets nothing.
+(define (quietly thunk k)
+  (with-complaints 'fine
+    (lambda ()
+      (catch (lambda () (let ((x (thunk))) (k x (eq? complaints 'fine)))) (lambda (c) #f)))))
+
+;;; There always is an answer, and nobody has to wait long for it.  So the work is counted, for one
+;;; expression of the program: 1 for each look at a part of it and for each fact that is learned,
+;;; and 1 for 10 steps of the questions about types.
+(define work 0)
+(define steps-before 0)
+(define work-limit 100000)
+(define (begin-work!) (set! work 0) (set! steps-before (steps-so-far)))
+(define (work!)
+  (set! work (+ work 1))
+  (if (> (+ work (quotient (- (steps-so-far) steps-before) 10)) work-limit)
+      (wrong "this takes too long: say with ann what the procedures in it take and give")))
+(define (larger-than? n x)              ; does it have more than n pairs?  It can be a circle
+  (let next ((todo (list x)) (n n))
+    (cond ((null? todo) #f) ((< n 0) #t)
+          ((pair? (car todo)) (next (cons (caar todo) (cons (cdar todo) (cdr todo))) (- n 1)))
+          ((vector? (car todo)) (next (append (vector->list (car todo)) (cdr todo))
+                                      (- n 1 (vector-length (car todo)))))
+          (else (next (cdr todo) n)))))
+(define (deeper-than? n x)              ; are there lists in lists in lists, more than n of them?
+  (let next ((l (if (vector? x) (vector->list x) x)))
+    (and (pair? l) (or (= n 0) (deeper-than? (- n 1) (car l)) (next (cdr l))))))

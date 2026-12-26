@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25, repository `main` at `5c51ed36` |
-| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). [T0](#t0) is in `lib/`: [`(patina typed types)`](../lib/patina/typed/types.sld). For the others there is a design, and a prototype that runs. Next comes decision [D3](#d3), and then [T1](#t1) |
+| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). [T0](#t0) is in `lib/`: [`(patina typed types)`](../lib/patina/typed/types.sld). So is the first half of [T1](#t1), the checker for expressions: [`(patina typed check)`](../lib/patina/typed/check.sld). For the others there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -29,7 +29,7 @@ design.
 | Does it work? | Yes. The prototype runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) after five type lines, names for four types and one `assert`, and of ten mistakes put into that program it finds nine. Code from four existing libraries is accepted as it is: the inner procedures of a heap sort and of an insertion sort, a list library, a vector editor and a bit vector, 300 lines with 29 type lines in files beside them. In other libraries that Patina ships it found five mistakes that no test had noticed: three in SRFI 128 ([#1290](https://github.com/avalonalex/patina/issues/1290)), one behind SRFI 146 ([#1291](https://github.com/avalonalex/patina/issues/1291)) and one in SRFI 101, which does no harm on Patina. On seven harder pieces of code it refused between 4 and 38 percent of the definitions. Most of these are right, and to find out why they were refused was most of the work | chapters 17, 19, 20, [README](study/typed/README.md#on-code-that-exists) |
 | What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](typed/TYPED_DESIGN.md#c-what-is-left-out) |
 | What does it cost? | Nothing once the program runs. But a program with `(typed ...)` in it is checked at each start: 0.4 seconds to load the checker, and one to four seconds for 120 to 170 lines of code, on the virtual machine. The tree-walker takes about ten times as long. The kernel of `(patina proof)`, 850 lines, takes half a minute. If the file checker looks at a program instead, the program itself pays nothing. And there are 6,750 lines of Scheme that somebody has to look after. That was the first decision | chapter 21, [D0](#d0) |
-| What is there to decide? | Decided are how much of it is built, which programs get types, where the library lives, and how one writes a type. Open are how far the types go, what happens in doubt, and what is promised at the border with other code | [§3](#decisions) |
+| What is there to decide? | Decided are how much of it is built, which programs get types, what happens in doubt, where the library lives, and how one writes a type. Open are how far the types go, and what is promised at the border with other code | [§3](#decisions) |
 
 ## 2. Goals and limits
 
@@ -80,15 +80,15 @@ Only what is hard to change later. Everything else is decided in [chapter
 18](typed/TYPED_DESIGN.md#18-decisions-and-their-reasons), with reasons, and may be changed by whoever builds a stage.
 To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
-On 2026-12-25 the owner decided [D0](#d0), [D1](#d1), [D5](#d5) and [D6](#d6), each as it was recommended. That is all
-that [T0](#t0) needs. [D3](#d3) is next, before [T1](#t1).
+On 2026-12-25 the owner decided [D0](#d0), [D1](#d1), [D3](#d3), [D5](#d5) and [D6](#d6), each as it was recommended.
+That is all that the stages up to [T5](#t5) need. [D2](#d2) is next, and belongs to the look back after T5.
 
 | # | Question | Recommended or decided | Needed by |
 |---|---|---|---|
 | [D0](#d0) | How much of it? | Decided: all stages, one at a time, and a look back after [T5](#t5) | [T0](#t0) |
 | [D1](#d1) | Which programs get types? | Decided: Scheme programs as they are | [T0](#t0) |
 | [D2](#d2) | How far do the types go? | Conditions about values, with lemmas for the rest | [T6](#t6) |
-| [D3](#d3) | What happens in doubt? | The program is refused, and one writes a test | [T1](#t1) |
+| [D3](#d3) | What happens in doubt? | Decided: the program is refused, and one writes a test | [T1](#t1) |
 | [D4](#d4) | What is promised where other code begins? | Nothing, except where one asks for a guard | [T7](#t7) |
 | [D5](#d5) | Where does it live, and under what name? | Decided: `(patina typed)`, bundled, marked as an experiment | [T0](#t0) |
 | [D6](#d6) | How does one write a type? | Decided: as a set with a name, and conditions as Scheme tests | [T0](#t0) |
@@ -188,7 +188,7 @@ be right all the same.
   fails. *For:* nearly no right program is refused. *Against:* nothing is promised for a program that runs, unless one
   reads the report, and then it is (b).
 
-**Recommended: (a).** To see what a refused program does, one imports `(patina typed notation)` in place of
+**Decided 2026-12-25: (a).** To see what a refused program does, one imports `(patina typed notation)` in place of
 `(patina typed)`: the same words, and no checker. For single places (c) can come later, where one asks for it: that is
 [C1](#c1).
 
@@ -257,8 +257,8 @@ is built, there is also what it has in `lib/`.
 
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
-| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 630 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
-| [T1](#t1) | The checker for everyday types, in two parts | 2,370 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
+| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 640 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
+| [T1](#t1), half built | The checker for everyday types, in two parts | 2,370, of which 1,250 are built, with 1,260 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
 | [T2](#t2) | A type for everything in standard Scheme; macros | 610 | T1 | 19 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
 | [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
 | [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
@@ -303,8 +303,9 @@ answer now, also where the prototype would have searched for ever: the steps are
 
 <a id="t1"></a>**T1. The checker.** The heart of it: what comes out of an expression, and what a test tells. Records,
 unions, `(All (A) ...)`. After this stage `check-forms` finds the mistakes of chapters 2 to 7 that need no number, no
-loop and no missing type line. The first part is about expressions, and the second about definitions: in which order
-they run, which names they make, and what a record type says.
+loop and no missing type line. The first part is about expressions, and it is in `lib/`. `check-forms` looks at each
+for itself, knows a hundred standard procedures, and in doubt says no. The second part is about definitions: in which
+order they run, which names they make, and what a record type says.
 
 <a id="t2"></a>**T2. All of standard Scheme.** A type for 292 of its 294 procedures, and an expander for `syntax-rules`.
 (What `load` and `interaction-environment` do depends on a file, or on the prompt.) A wrong entry in this table is a
@@ -385,7 +386,9 @@ Until then a program says with `believe` what it uses of them.
 8. **It does not grow beyond 7,000 lines.** It has 6,750 now. What makes it longer replaces something, or becomes a
    library of its own.
 9. **Somebody who has not written it tries to break each stage** before it lands, and reads the code to see where. In T0
-   that found three serious mistakes which the tests and hundreds of thousands of random questions had not found.
+   that found three serious mistakes which the tests and hundreds of thousands of random questions had not found. In the
+   first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some
+   that killed the checker itself.
 
 ## 6. Beside the collector and the JIT
 
@@ -404,10 +407,11 @@ Until then a program says with `believe` what it uses of them.
 | `docs/` | L1: the course, as a document of its own | nobody |
 | `.github/workflows/ci.yml` | in B1 one job for its tools, in L1 a step in the job of `(patina proof)` | collector, often: do it last |
 
-**What the tests cost.** Each stage measures it. Those of T0 take 40 seconds in the build that CI uses, on an Apple M4
-Pro, and 47 under GC stress. Four fifths of that is the tree-walker. The machines of CI need about twice as long. So all
-jobs together get about six minutes longer, and none of them more than two. What is slow and needs no debug build moves
-to a job with a release build, as the manual of `(patina proof)` has one.
+**What the tests cost.** Each stage measures it, on an Apple M4 Pro, in the build that CI uses. Those of T0 take 40
+seconds, one file after the other, and those of the first half of T1 take 52. Four fifths of that is the tree-walker.
+The machines of CI need about twice as long, and there are four such jobs. So with T1 the program that runs these files
+takes up to four of them at once. All the files that Patina has take 140 seconds now, where it was 310. What is slow
+and needs no debug build moves to a job with a release build, as the manual of `(patina proof)` has one.
 
 **What the other work means for this one.** Nothing here depends on how the collector works. A faster interpreter
 ([plan](JIT_PRD.md)) would shorten the start, which is what one notices most.
@@ -417,12 +421,17 @@ to a job with a release build, as the manual of `(patina proof)` has one.
 the system asked for its expansion.
 
 **What this one gives back.** A program that calls, compares and allocates, and does little else. And mistakes that it
-finds on the way, in eight issues so far. Four are about macros:
+finds on the way. The prototype found eight. Four are about macros, and still there:
 [#1285](https://github.com/avalonalex/patina/issues/1285), [#1286](https://github.com/avalonalex/patina/issues/1286),
 [#1295](https://github.com/avalonalex/patina/issues/1295) and [#1296](https://github.com/avalonalex/patina/issues/1296).
-Two are about numbers: [#1289](https://github.com/avalonalex/patina/issues/1289) and
-[#1297](https://github.com/avalonalex/patina/issues/1297). And two are in bundled libraries:
+The others are repaired. Two were about numbers: [#1289](https://github.com/avalonalex/patina/issues/1289) and
+[#1297](https://github.com/avalonalex/patina/issues/1297). And two were in bundled libraries:
 [#1290](https://github.com/avalonalex/patina/issues/1290) and [#1291](https://github.com/avalonalex/patina/issues/1291).
+T1 has found three more so far: `-I` does not always come first
+([#1358](https://github.com/avalonalex/patina/issues/1358)); in a template that is in another one, Patina does not
+evaluate what follows a dot and a comma ([#1364](https://github.com/avalonalex/patina/issues/1364)); and `1+0i` stays
+complex when it is read, so that `real?` and `<` do not agree about it
+([#1365](https://github.com/avalonalex/patina/issues/1365)).
 One more thing is no mistake, and may be worth a look: bytes that are no text are an error for `utf8->string` in Patina,
 and chibi and Gauche put in a replacement character.
 
@@ -448,7 +457,8 @@ and chibi and Gauche put in a replacement character.
   three designs, and those who compared the four.
 - Nobody has written a program with it for longer than an hour. What annoys on the third day is not known.
 - Typed Racket was asked through a web service that checks and does not run. TypeScript was run in its playground.
-- Of the stages, only T0 was built alone ([§4](#stages)). What the tests of the others cost in CI is not known.
+- Of the stages, only T0 and the first part of T1 were built alone ([§4](#stages)). What the tests of the others cost
+  in CI is not known.
 - The code of the other three designs was not kept. What is said about them here was measured while it was there.
 - All times are from one machine, an Apple M4 Pro.
 

@@ -546,6 +546,10 @@ SRFI 64 programs — `(import (scheme base) (srfi 64))`, `test-begin`,
 backend. Adding a backend touches the driver, not the files; adding a row
 touches neither, and adding a file adds one line to the driver's `SUITE`.
 
+The driver runs up to four files at once, each with interpreters of its own. So
+a file must not count on being alone in the process: one that writes a file
+gives it a name that no other uses.
+
 **`scheme_suite.rs`'s `SUITE` table is the enumeration of these files** — the
 list below covers `tests/*.rs` only, and does not carry notes about files that
 have migrated out of it. `the_suite_table_and_the_directory_agree` keeps `SUITE`

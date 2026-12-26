@@ -11,7 +11,7 @@ patina=${PATINA:-$root/target/release/patina}
 export PATINA_LIBRARY_PATH=$root/lib
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 # the other systems find (patina proof) here, and nothing else of lib/
-mkdir -p "$out/hosts" && ln -s "$root/lib/patina" "$out/hosts/patina"
+mkdir -p "$out/hosts/patina" && ln -s "$root"/lib/patina/proof{,.sld} "$out/hosts/patina/"
 if [ "$1" = --record ]; then record=1; shift; fi
 names=("$@")
 [ $# = 0 ] && names=($(cd "$here/tests" && ls *.scm | grep -v '^harness' | sed 's/\.scm$//'))

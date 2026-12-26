@@ -8,6 +8,8 @@
 ;;; `minus` what is left of the first type stays as it is.
 (define step-limit 30000)               ; two grammars with 100 kinds of nodes need 11000
 (define steps #f)                       ; since the question began, or #f between two questions
+(define all-steps 0)                    ; of all questions until now
+(define (steps-so-far) (+ all-steps (or steps 0)))
 (define (step!) (set! steps (+ steps 1)) (<= steps step-limit))
 (define (weigh x)                       ; one step for each word in x, or #f if that is too much
   (if (pair? x) (and (weigh (car x)) (weigh (cdr x))) (step!)))
@@ -16,14 +18,20 @@
 ;; does not count for it.  If somebody stops the program in the middle of a question, the next one
 ;; must begin from nothing all the same: that is what `dynamic-wind` is for.
 (define (question ask)
-  (let ((outer asked) (first? (not steps))
-        (number counter) (names spellings))     ; the variables that it makes end with it
+  (let ((number counter) (names spellings) (first? (not steps)))
+    (dynamic-wind
+     (lambda () #f)
+     (lambda () (question-that-keeps ask))
+     (lambda ()                         ; the variables that it makes end with it
+       (if first? (begin (set! counter number) (set! spellings names)))))))
+(define (question-that-keeps ask)       ; if the answer can mention variables that it makes
+  (let ((outer asked) (first? (not steps)))
     (dynamic-wind
      (lambda () (set! asked '()) (if first? (begin (set! steps 0) (set! refused '()))))
      ask
      (lambda ()
        (set! asked outer)
-       (if first? (begin (set! steps #f) (set! counter number) (set! spellings names)))))))
+       (if first? (begin (set! all-steps (steps-so-far)) (set! steps #f)))))))
 
 ;;; A named type can contain itself, so a question can come back to itself.  Then there was no
 ;;; reason to say no, and there will be none: the answer is yes.  `asked` has the questions that are
@@ -194,7 +202,12 @@
   (let ((a (or a (list 'any none))) (b2 (solved (second b) s)))
     (both-in t (first a) (first b) (both-in t b2 (second a) s))))
 
-;;; Open variables.  They are found from what is asked of them.
+;;; Open variables.  They are found from what is asked of them.  Whoever is looking for the types of
+;;; a call begins with (list (list id '() '()) ...), and asks for one argument after the other:
+;;; (fit a b s) is s with what has to be so in order that a is in b, or #f if that cannot be.
+(define (fit a b s) (question-that-keeps (lambda () (sub a b s))))
+(define (solution t s) (question (lambda () (solved t s))))
+(define (uppers-of id s) (third (assv id s)))
 (define (open? t s) (and (tagged? t 'var) (assv (second t) s) #t))
 (define (lowers v s) (cons 'or (second (assv (second v) s))))
 (define (bound v t below? s)            ; t has to be inside v, or v inside t
@@ -212,5 +225,5 @@
     (define (solve v)
       (cons v (if (or (memv v path) (not (step!))) none
                   (join* (map-in-order (lambda (t) (next t (cons v path)))
-                                       (second (assv v s)))))))
+                                       (reverse (second (assv v s))))))))
     (substitute (map-in-order solve (filter (lambda (v) (assv v s)) (type-variables t))) t)))
