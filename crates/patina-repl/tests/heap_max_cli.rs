@@ -277,6 +277,24 @@ fn a_read_of_a_whole_file_has_the_room_that_garbage_held() {
     }
 }
 
+/// Garbage that a deep recursion makes as it returns stays within the limit
+/// too, though no return of the VM's is a poll: one collects where the heap
+/// is near its limit, before the 64 MiB that a posted collection may wait
+/// for elsewhere (#1205).
+#[test]
+fn garbage_made_at_returns_stays_within_the_limit() {
+    let program = "
+(define (f n)
+  (if (= n 0) 0 (+ (f (- n 1)) (vector-length (make-vector 100 0)))))
+(display (f 300000))";
+    for backend in BACKENDS {
+        for max in ["32M", "128M"] {
+            let args = [backend, &["--heap-max", max]].concat();
+            assert_eq!(printed(&args, &[], program), "30000000", "{max}");
+        }
+    }
+}
+
 /// A capture of a deep stack is such a request too, full or delimited, and
 /// what it captures is the program's own stack: `k` returns into it. The
 /// tree-walker's capture copies no stack.

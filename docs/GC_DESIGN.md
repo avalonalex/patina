@@ -3747,13 +3747,15 @@ found the heap full (`Heap::exhausted`, read by both machines right after the
 collection they ran), which abandons what the program was doing there, as an
 interrupt does. A collection at a call, `(gc)`'s or a wait's, raises nothing.
 
-A heap is full in two cases (`Heap::check_limit`):
+After a collection the heap gives back the memory of its empty blocks as far
+as it is in the reserve, and keeps the rest: a program that lives near its
+limit would only take it again. It is full in two cases
+(`Heap::check_limit`):
 
 - *What is live leaves less than a 64th of the limit before the reserve.* It
   would otherwise collect again and again for next to nothing.
-- *It is in the reserve, has taken blocks since the last collection, and has
-  less than half of the reserve left for others*, its empty ones counted as
-  left. Much less may be live: an object over 256 B needs an empty block until
+- *It has less than half of the reserve left, and has taken blocks since the
+  last collection.* Much less may be live: an object over 256 B needs an empty block until
   stage 8, so a heap whose every block holds something has no room for one,
   and had a collection for each block it took of the reserve (#1345). A check
   build waits for the third collection that finds this, since it holds what
@@ -3766,24 +3768,23 @@ still, in the handler's dynamic environment. Each has half the room of the one
 before, down to 256 KiB: a refill is charged for the whole block it takes, so
 less than a few of them would bring a collection every few hundred bytes. A
 program that lets go of what it held carries on. A `guard` captures a
-continuation where the condition is raised, as for any error, and on the VM
-that copies the stack: one so deep that the limit has no room for the copy
-raises again there, in the next handler out. `with-exception-handler` with an
-escape made outside copies nothing.
+continuation where the condition is raised, as for any error. On the VM that
+copies the stack, and on the tree-walker it charges the frames: from a
+recursion so deep that the limit has no room for them, the condition is raised
+again there, in the next handler out. `with-exception-handler` with an escape
+made outside captures nothing at the raise.
 
 **Where the reserve runs out before a safe point can raise, the process
 stops**, by an abort after one line on stderr that names the limit and the two
 settings, and after what the program wrote to the file ports it has open is
-written out, as at an exit: when what is held is past the limit after every
-free block's memory was given back, at a refill or a collection's end; and
-when one object that no call asked room for is larger than the limit by
-itself. No object's memory is written before the refill's check, so it takes
+written out, as at an exit: when a refill takes a block and what is held is
+past the limit after every free block's memory was given back; and when one
+object that no call asked room for is larger than the limit by itself. What
+is charged outside the heap with no room asked for, the frames a capture holds
+or a host's bytes, may have taken it past its limit by then: a collection that
+finds it so leaves it 256 KiB more for a handler. No object's memory is written before the refill's check, so it takes
 none. With no collector (`PATINA_GC=0`, `null`) nothing is posted, the heap
 grows to its limit, and only a large request raises.
-
-A collection gives free blocks back only where the heap is past its limit
-with them, so that a program that lives near its limit does not return and
-take the same memory at each.
 
 **A large request has a collection first (5e.8, #1057).** One call may ask
 for more than the reserve, while a table the program has just dropped is still
@@ -3903,8 +3904,11 @@ placement + deferral:
        allocation since the post (`Heap::collection_overdue`), and if so
        runs it, as a poll would (`collect_if_overdue`, #1205). Its frame is
        then at the pc it resumes from with the result written, as after a
-       generic call that answered at once. It services nothing else: an
-       interrupt waits for a poll. A return that polled outright would
+       generic call that answered at once. A heap in the reserve of its
+       limit (§6.5) has it collect at once, since the reserve may be less
+       than that bound, and there it raises `&heap-exhausted` where a poll
+       would (5e.9, #1057). It services nothing else: an interrupt waits for
+       a poll. A return that polled outright would
        trace the deep stack at every threshold, which is what #700 took
        away. `test_support::CollectAtReturns` collects at every return, for
        the detector in `gc_vm.rs`. The tree-walker's trampoline polls at

@@ -29,9 +29,9 @@
 //! handler runs in what is left of the reserve: the next collection is
 //! posted halfway from there to the limit, and raises again if it finds no
 //! more. The process stops, with a message that names the limit, only where
-//! what it holds is past the limit once every free block's memory has been
-//! given back, at a refill or a collection's end: the reserve ran out with no
-//! safe point to raise from.
+//! a refill takes a block that brings the heap past its limit once every free
+//! block's memory has been given back: the reserve ran out with no safe point
+//! to raise from.
 //!
 //! **A large request** may not fit while the garbage of a call before it
 //! waits for its safe point, or for a trigger that is not near. So a call
@@ -76,6 +76,9 @@ pub(super) struct Limit {
     /// the limit, or halfway to the limit from where a collection left a
     /// heap that is past that.
     posted_at: usize,
+    /// What it holds where the process stops: the limit, or a little more
+    /// than a collection left it with, where that was past the limit.
+    stops_at: usize,
     /// The blocks that held memory when the last collection was over.
     blocks: u32,
     /// The collections, since the heap last had room, that found it crowded:
@@ -93,6 +96,7 @@ impl Limit {
     pub(super) const NONE: Self = Self {
         bytes: usize::MAX,
         posted_at: usize::MAX,
+        stops_at: usize::MAX,
         blocks: 0,
         crowded: 0,
         full: false,
@@ -109,6 +113,7 @@ impl Limit {
         Self {
             bytes: limit,
             posted_at: Self::reserve_under(limit),
+            stops_at: limit,
             budget: limits.memory_budget().map(bytes),
             ..Self::NONE
         }
@@ -221,7 +226,11 @@ impl Heap {
     #[cold]
     #[inline(never)]
     fn grew(&self) {
-        self.keep_to_limit();
+        let held = self.keep_to_limit();
+        let limits = self.account.shared.limit.get();
+        if held > limits.stops_at {
+            stop(held, limits.bytes);
+        }
         // Not where nothing collects unasked, as under `PATINA_GC=0`: such a
         // heap grows to its limit.
         if self.near_limit() && self.gc_threshold() != GcThreshold::NEVER {
@@ -231,18 +240,16 @@ impl Heap {
 
     /// Where the heap holds more than its limit, or what is held outside it
     /// posted a collection since the last look, give back the memory of its
-    /// free blocks, and stop the process if it still holds more.
-    fn keep_to_limit(&self) {
+    /// free blocks. Answers what it holds then.
+    fn keep_to_limit(&self) -> usize {
         let shared = &self.account.shared;
         let limit = shared.limit.get().bytes;
         if shared.external_over.take() || self.held_bytes() > limit {
-            self.give_free_blocks_back();
+            self.give_blocks_back(0);
         }
         let held = self.held_bytes();
-        if held > limit {
-            stop(held, limit);
-        }
         self.set_external_room(held);
+        held
     }
 
     /// The memory of the blocks with nothing in them, which the heap fills
@@ -256,10 +263,11 @@ impl Heap {
         blocks * BLOCK
     }
 
-    /// Give the memory of every free block back to the system.
-    fn give_free_blocks_back(&self) {
+    /// Give the memory of free blocks back to the system, but for `keep`
+    /// bytes of them.
+    fn give_blocks_back(&self, keep: usize) {
         self.sweep_timed(|region| {
-            region.sweep_now(0);
+            region.sweep_now(keep);
             false
         });
     }
@@ -350,7 +358,7 @@ impl Heap {
             .saturating_mul(BLOCK + METADATA_PER_BLOCK);
         let over = || self.held_bytes().saturating_add(needed) > limit;
         over() && {
-            self.give_free_blocks_back();
+            self.give_blocks_back(0);
             self.set_external_room(self.held_bytes());
             over()
         }
@@ -390,24 +398,26 @@ impl Heap {
     }
 
     /// The end of a collection: keep to the limit, and see whether the heap
-    /// is full and where the next collection is posted. A heap that is past
-    /// where the reserve starts, and whose blocks no collection empties,
-    /// would otherwise have one for each block it takes (#1345). At the end
-    /// of the reserve that may be past the limit, which stops the process:
-    /// a collection for every few bytes would only put it off.
+    /// is full and where the next collection is posted. A heap still in the
+    /// reserve, whose blocks no collection empties, would otherwise have one
+    /// for each block it takes (#1345). At the end of the reserve that may be
+    /// past the limit, which stops the process: a collection for every few
+    /// bytes would only put it off.
     pub(super) fn check_limit(&self) {
         let shared = &self.account.shared;
         let mut limits = shared.limit.get();
         let grew = self.blocks_held() > Some(limits.blocks);
-        self.keep_to_limit();
-        let held = self.held_bytes();
-        let left = limits.bytes.saturating_sub(held);
         let reserve_from = Limit::reserve_under(limits.bytes);
-        let in_reserve = held > reserve_from;
-        let half = (limits.bytes - reserve_from) / 2;
-        // Counting the empty blocks finishes the sweep, which any other
-        // heap leaves to the program's own slices.
-        let crowded = left < half && left + self.empty_bytes() < half;
+        let mut held = self.keep_to_limit();
+        if held > reserve_from {
+            // What is empty of the reserve goes back. Moving the post for
+            // blocks the heap is to fill again would use the reserve up.
+            let over = (held - reserve_from).next_multiple_of(BLOCK);
+            self.give_blocks_back(self.empty_bytes().saturating_sub(over));
+            held = self.held_bytes();
+        }
+        let left = limits.bytes.saturating_sub(held);
+        let crowded = left < (limits.bytes - reserve_from) / 2;
         limits.blocks = self.blocks_held().unwrap_or(0);
         limits.crowded = match (crowded, grew) {
             (true, true) => limits.crowded + 1,
@@ -417,9 +427,15 @@ impl Heap {
         // Not at once in a check build, where the garbage of the last two
         // collections is held as if it were live.
         limits.full = self.room_to_next().is_none() || grew && limits.crowded >= HELD_OVER;
-        limits.posted_at = match in_reserve || limits.full {
+        limits.posted_at = match held > reserve_from || limits.full {
             true => held + (left / 2).max(LEAST_FOR_HANDLER),
             false => reserve_from,
+        };
+        // Only what is charged outside the heap with no room asked for, as
+        // the frames a capture holds are, takes it past its limit.
+        limits.stops_at = match left {
+            0 => held + LEAST_FOR_HANDLER,
+            _ => limits.bytes,
         };
         shared.limit.set(limits);
         self.set_external_room(held);
@@ -694,8 +710,9 @@ mod tests {
     }
 
     /// A heap that has filled most of its reserve with blocks that a
-    /// collection empties is not full, and keeps them: a program that lives
-    /// near its limit would only take their memory again.
+    /// collection empties is not full. It has its reserve back, and keeps the
+    /// others: a program that lives near its limit would only take their
+    /// memory again.
     #[test]
     fn a_heap_of_empty_blocks_is_not_full() {
         let (shared, gc) = limited(32, GcMode::On);
@@ -714,8 +731,11 @@ mod tests {
             drop(heap);
             collect(&shared, &gc);
             assert_eq!(shared.borrow().exhausted(), None, "{held}");
-            assert!(shared.borrow().held_bytes() >= held);
         }
+        let held = shared.borrow().held_bytes();
+        assert!((30 * MIB - 2 * BLOCK..=30 * MIB).contains(&held), "{held}");
+        let posted_at = shared.borrow().account.shared.limit.get().posted_at;
+        assert_eq!(posted_at, 30 * MIB);
         external.release(20 * MIB);
     }
 
@@ -763,6 +783,32 @@ mod tests {
         assert_eq!(full, Some(32 * MIB));
         assert_eq!(shared.borrow().exhausted(), None);
         external.release(outside);
+    }
+
+    /// What is charged outside the heap with no room asked for may take it
+    /// past its limit. The collection that finds it so does not stop the
+    /// process: the heap is full, and its handler has a few blocks still.
+    #[test]
+    fn a_heap_charged_past_its_limit_is_full() {
+        let (shared, gc) = limited(32, GcMode::On);
+        let external = shared.borrow().external_bytes_handle();
+        external.charge(40 * MIB);
+        assert!(shared.borrow().mutator().gc_posted());
+        collect(&shared, &gc);
+        assert_eq!(shared.borrow().exhausted(), Some(32 * MIB));
+        let blocks = shared.borrow().blocks_held().unwrap();
+        while shared.borrow().blocks_held().unwrap() < blocks + 6 {
+            shared
+                .borrow()
+                .alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+        }
+        external.release(40 * MIB);
+        collect(&shared, &gc);
+        assert_eq!(shared.borrow().exhausted(), None);
+        assert_eq!(
+            shared.borrow().account.shared.limit.get().stops_at,
+            32 * MIB
+        );
     }
 
     /// What is held outside the heap can bring the two to the limit while

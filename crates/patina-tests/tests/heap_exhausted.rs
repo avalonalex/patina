@@ -130,6 +130,18 @@ const ROWS: &[Row] = &[
   (let loop ((l '())) (loop (cons 1 l))))",
         answer: "#t",
     },
+    // On the VM the returns of a recursion are no polls, and collect and
+    // raise only near the limit (#1205).
+    Row {
+        name: "a recursion that keeps an object at each return",
+        program: "(define (keep-back n)
+  (if (= n 0) '() (cons (keep-back (- n 1)) (make-vector 100 0))))
+(call/cc (lambda (k)
+  (with-exception-handler
+    (lambda (e) (k (heap-exhausted? e)))
+    (lambda () (keep-back 100000) 'made))))",
+        answer: "#t",
+    },
     Row {
         name: "text kept in a port, outside the heap",
         program: "(define port (open-output-string))
@@ -230,6 +242,23 @@ fn an_interpreter_outlives_a_form_that_filled_its_heap() {
     }
     outlives(&Interpreter::new_vm_with_config(&config()));
     outlives(&Interpreter::new_tree_walker_with_config(&config()));
+}
+
+/// A `guard` captures where the condition is raised. In a recursion so deep
+/// that the capture has no room, on the VM the copy of the stack and on the
+/// tree-walker the frames it charges, the condition goes to the next handler
+/// out: here, none.
+#[test]
+fn a_guard_whose_capture_has_no_room_does_not_catch() {
+    let program = format!(
+        "{PRELUDE}
+(define (keep-in n) (if (= n 0) '() (cons (make-vector 10 0) (keep-in (- n 1)))))
+(guard (e (#t 'caught)) (keep-in 1000000))"
+    );
+    for (backend, answer) in on_both(&program) {
+        assert!(answer.starts_with(ERROR), "{backend}: {answer}");
+        assert!(answer.contains("heap exhausted: "), "{backend}: {answer}");
+    }
 }
 
 /// The VM's captures copy the stack into the heap, and are refused as any
