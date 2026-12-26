@@ -145,12 +145,11 @@
                (each (apply append (map (lambda (b r) (taken-apart (car b) r (second b))) bs rs))))
           (with-variables all vs forms each (map result-after (append rs each)) sc run))))))
 (define (taken-apart formals r e)       ; a result for each name; r, the value of e, has an object
-  (let* ((rows (map (lambda (m) (if (tagged? m 'many) (cdr m) (list m))) (parts (result-type r))))
-         (o (result-object r)))
+  (let ((rs (if (never? r) '() (each-value r e))))
     (define (different)
       (let ((n (length (names-of formals))))
         (wrong (cons (code e)
-                     (list "gives" (counted (length (car rows)) "value") "and has to give"
+                     (list "gives" (counted (length rs) "value") "and has to give"
                            (if (list? formals) (number->string n)
                                (string-append (number->string (- n 1)) " or more")))))))
     (define (give formals rs)
@@ -159,12 +158,15 @@
             ((null? formals) (if (pair? rs) (different)) '())
             (else (list (with-object formals
                           (value (fold pair-type 'null (reverse (map result-type rs)))))))))
-    (cond ((never? r) (map (lambda (x) never) (names-of formals)))
-          ((not (every? (lambda (row) (= (length row) (length (car rows)))) rows))
-           (wrong (list (code e) "does not always give the same number of values")))
-          (else (give formals (map (lambda (o ts) (make-result (join* ts) yes yes yes o))
-                                   (if (tagged? o 'values) (cdr o) (list o))
-                                   (apply map list rows)))))))
+    (if (never? r) (map (lambda (x) never) (names-of formals)) (give formals rs))))
+(define (each-value r e)                ; a result for each of the values that e gives
+  (let* ((rows (map (lambda (m) (if (tagged? m 'many) (cdr m) (list m))) (parts (result-type r))))
+         (o (result-object r)))
+    (if (not (every? (lambda (row) (= (length row) (length (car rows)))) rows))
+        (wrong (list (code e) "does not always give the same number of values")))
+    (map (lambda (o ts) (make-result (join* ts) yes yes yes o))
+         (if (tagged? o 'values) (cdr o) (list o))
+         (apply map list rows))))
 
 ;;; The rest.
 (define (look-at-quote e sc want) (constant (second e) want))
@@ -239,10 +241,9 @@
           ((and (is? (car d) 'unquote-splicing) (= depth 1))
            (let ((l (one (car d))))
              (result-type
-              (apply-type (standard-type 'append)
-                          (list (make-argument l sc (value (read l)))
-                                (make-argument (cdr d) sc (value (go (cdr d) depth))))
-                          sc #f))))
+              (appended (list (make-argument l sc (value (read l)))
+                              (make-argument (cdr d) sc (value (go (cdr d) depth))))
+                        sc #f))))
           ((is? d 'unquote-splicing)
            (if (= depth 1) (wrong ",@ belongs into a list") (as-data -1)))
           (else (let ((t (go (car d) depth))) (pair-type t (go (cdr d) depth))))))

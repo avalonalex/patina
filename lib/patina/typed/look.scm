@@ -151,7 +151,7 @@
                       (list (code e) "is a procedure and")      ; which one says nothing here
                       (told e rest t))
                   (list "has to be" (code (show shown))))
-          (hint e r t rest want sc)))
+          (hint e r t rest (if (none? want) shown want) sc)))
     (cond ((and o (assume fact sc)) (make-result want yes yes (conj (result-after r) fact) o))
           ((or o (none? (meet t want))) (also failed (as-a want (value 'any))))
           (else (as-a want (value 'any))))))

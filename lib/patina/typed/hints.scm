@@ -23,7 +23,7 @@
      ((and (eq? rest 'void) (else-missing? e sc))
       "it does not always give a value: an else is missing")
      ((none? want) no-value-fits)
-     ((and (tagged? t 'fn) (tagged? want 'fn)) (where-they-differ t want))
+     ((and (tagged? t 'fn 'both) (tagged? want 'fn)) (where-they-differ t want))
      ((and (tagged? want 'pair) (exact-length want) (fits? t '(use Listof any))
            (not (eqv? (exact-length t) (exact-length want))))
       (list (code (show want)) "is for lists with exactly" (counted (exact-length want) "element")
@@ -95,8 +95,11 @@
         ((tagged? t 'pair) (let ((n (exact-length (third t)))) (and n (+ n 1))))
         (else #f)))
 (define (where-they-differ t want)      ; a procedure takes something else than it will be given
-  (let* ((ids (map (lambda (v) (fresh (spelling v))) (fn-vars t))) (given (fn-params want))
-         (params (parameters-for (instance t ids) (length given))))
+  (let* ((given (fn-params want)) (n (length given))
+         (f (if (tagged? t 'fn) t       ; or the first that takes so many arguments
+                (or (any? (lambda (f) (and (parameters-for f n) f)) (cdr t)) (second t))))
+         (ids (map (lambda (v) (fresh (spelling v))) (fn-vars f)))
+         (params (parameters-for (instance f ids) n)))
     (define (says-too-much? p)          ; if anything stands for its type variables
       (any? (lambda (id) (memq '- (signs id p))) ids))
     (define (differ given p)
@@ -106,6 +109,6 @@
               (else (list "it takes" (code (show p)) "and may be given"
                           (code (show (unfit given p))))))))
     (if (not params)
-        (list "it has to take" (counted (length given) "argument") "and does not")
+        (list "it has to take" (counted n "argument") "and does not")
         (any? (lambda (g+p) (and (not (says-too-much? (cdr g+p))) (differ (car g+p) (cdr g+p))))
               (map cons given params)))))

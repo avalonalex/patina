@@ -1,14 +1,16 @@
 ;;; Standard procedures for which a type alone would say too little.
 (define (rule least most f)             ; (f es rs sc): the arguments, and a scope that knows them
   (lambda (e sc want)
-    (let ((n (length (cdr e))))
-      (if (or (< n least) (and most (> n most)))
-          (wrong (string-append "this takes " (counted least "argument")
-                                (if (eqv? least most) "" " or more") " and gets "
-                                (number->string n))))
-      (let* ((rs (side-by-side (lambda (e sc) (one-value-of e (look e sc #f))) (cdr e) sc))
-             (inside (fold learn sc rs)))
-        (if inside (also (apply conj (map result-after rs)) (f (cdr e) rs inside)) never)))))
+    (count-arguments! e least most)
+    (let* ((rs (side-by-side (lambda (e sc) (one-value-of e (look e sc #f))) (cdr e) sc))
+           (inside (fold learn sc rs)))
+      (if inside (also (apply conj (map result-after rs)) (f (cdr e) rs inside)) never))))
+(define (count-arguments! e least most) ; most: or #f, if it takes any number
+  (let ((n (length (cdr e))))
+    (if (or (< n least) (and most (> n most)))
+        (wrong (string-append "this takes " (counted least "argument")
+                              (if (eqv? least most) "" " or more") " and gets "
+                              (number->string n))))))
 
 ;; (path 'cdr 'car) is for cadr, as (cadr x) is (car (cdr x)).  Reading a field of a record is a
 ;; path with one step.  If the field can be changed, the next reading can give something else, and
@@ -27,8 +29,8 @@
                           (if (and (vector? step) (vector-ref step 2)) (value (type-of part sc))
                               (value-of part sc))
                           sc)))))))))
-(define pairs-never-change
-  (rule 2 2
+(define (pairs-never-change n)
+  (rule n n
     (lambda (es rs sc)
       (wrong (list "here a pair never changes, because what a test said about it must stay true:"
                    "make a new list, or use a vector or a record")))))
@@ -73,16 +75,46 @@
     ((=) (join* (map same-number (kinds-in t))))
     (else t)))
 
-;;; Procedures that take any number of arguments, and give something of each of them.
-(define (for-each-argument result)      ; result: from the types of the arguments
+;;; Procedures whose type depends on the arguments: on their number, or on what they are.
+(define (type-rule least most type-for) ; type-for: from the arguments to the type
   (lambda (e sc want)
-    (let* ((ids (map (lambda (e) (fresh 'A)) (cdr e)))
-           (types (map (lambda (id) (list 'var id)) ids)))
-      (apply-to (as-a (make-fn ids types #f (result types) #f) (value 'procedure))
-                (read-arguments (cdr e) sc) sc want))))
+    (count-arguments! e least most)
+    (let ((args (read-arguments (cdr e) sc)))
+      (apply-to (as-a (type-for args) (value 'procedure)) args sc want))))
+(define (for-each-argument result)      ; something of each of them.  result: from their types
+  (type-rule 0 #f
+    (lambda (args)
+      (let* ((ids (map (lambda (a) (fresh 'A)) args)) (ts (map (lambda (id) (list 'var id)) ids)))
+        (make-fn ids ts #f (result ts) #f)))))
 (define list-rule (for-each-argument (lambda (ts) (fold pair-type 'null (reverse ts)))))
 (define values-rule
   (for-each-argument (lambda (ts) (if (= 1 (length ts)) (car ts) (cons 'many ts)))))
+;; (map f l ...) and its relatives: f gets one element of each l.  read gives for an argument the
+;; type of its elements, and that of the argument itself.  given is what f has to give, or #f if
+;; that can be anything; and result is a procedure from this to the type of the result.
+(define (each-rule read given result)
+  (type-rule 2 #f
+    (lambda (args)
+      (let* ((ls (map read (cdr args))) (b (or given (list 'var (fresh 'B))))
+             (f (make-fn '() (map first ls) #f b #f)))
+        (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f (result b) #f)))))
+(define (elements-of-list a) (let ((v (list 'var (fresh 'A)))) (list v (list-of v))))
+(define (elements-of-string a) '(char string))
+(define (elements-of-vector a)          ; it is only read, so it can be any vector
+  (let ((ms (if (argument-result a) (kinds-in (result-type (argument-result a))) '())))
+    (if (and (pair? ms) (every? (lambda (m) (tagged? m 'vec 'vector)) ms))
+        (list (join* (map (lambda (m) (if (eq? m 'vector) 'any (second m))) ms)) 'vector)
+        (let ((v (list 'var (fresh 'A)))) (list v (list 'vec v))))))
+;; A promise is given back as it is.
+(define make-promise-rule
+  (type-rule 1 1
+    (lambda (args)
+      (let* ((r (argument-result (car args))) (ms (if r (kinds-in (result-type r)) '()))
+             (id (fresh 'A)) (a (list 'var id)))
+        (define (gives p a) (make-fn (list id) (list p) #f (list 'own 'Promiseof a) #f))
+        (cond ((every? (lambda (m) (apart? m '(own Promiseof))) ms) (gives a a))
+              ((every? promise-type? ms) (gives (list 'own 'Promiseof a) a))
+              (else (gives 'any 'any)))))))
 
 ;; (call/cc f): f gets a procedure that never comes back.  What it is given becomes the value of
 ;; this expression, and that is all it may be given.
@@ -95,3 +127,98 @@
   (let ((escape (make-fn '() (if (tagged? want 'many) (cdr want) (list want)) #f none #f)))
     (also (result-after (look (second e) sc (make-fn '() (list escape) #f want #f)))
       (value want))))
+;; (append l ...).  What is known of the lists stays known: how they begin, and that one of them is
+;; not empty.
+(define (append-rule e sc want) (appended (read-arguments (cdr e) sc) sc want))
+(define (appended args sc want)
+  (define (onto t rest)                 ; the type of a list of type t, and then one of type rest
+    (let* ((l (beginning t)) (more (second l)) (all (join more (elements rest))))
+      (fold pair-type
+            (cond ((none? more) rest)
+                  ((none? (meet rest 'null)) (pair-type all (list-of all)))
+                  (else (list-of all)))
+            (reverse (first l)))))
+  (define (list? r) (and r (fits? (result-type r) any-list)))
+  (let ((r (apply-to (value (type-in-table 'append)) args sc want))
+        (rs (reverse (map argument-result args))))
+    (if (or (never? r) (null? rs) (not (every? list? rs))) r
+        (let ((t (fold onto (result-type (car rs)) (map result-type (cdr rs)))))
+          (if (fits? t (result-type r)) (as-a t r) r)))))
+(define any-list (list-of 'any))
+;; What is known of a list of type t: (types more).  It begins with elements of these types, and all
+;; others are of the type more, which is none if there are no others.
+(define (beginning t)
+  (let next ((t t) (front '()))
+    (let ((ms (kinds-in t)))
+      (if (and (= 1 (length ms)) (tagged? (car ms) 'pair) (< (length front) 100))
+          (next (third (car ms)) (cons (second (car ms)) front))
+          (list (reverse front) (elements t))))))
+(define (elements t)                    ; of any list of the type t
+  (define a (fresh 'A))
+  (result-type (apply-type (make-fn (list a) (list (list-of (list 'var a))) #f (list 'var a) #f)
+                           (list (make-argument 'list start (value t))) start #f)))
+;; (apply f x ... l) calls f with each x and with each element of l.  If nobody knows how many that
+;; are, f has to take any number of them.
+(define (apply-rule e sc want)
+  (count-arguments! e 2 #f)
+  (let* ((args (read-arguments (cdr e) sc)) (before complaints)
+         (l (held-against any-list (last args) '() sc)) (sc (learn l sc))
+         (b (beginning (result-type l))) (more (second b)) (n (length (first b)))
+         (element (lambda (i t)
+                    (make-argument (let ((x (last e)))
+                                     (cond ((= i 0) (list 'car x)) ((= i 1) (list 'cadr x))
+                                           (else (list 'list-ref x i))))
+                                   sc (value t)))))
+    (define known
+      (append (first-ones (cdr args) (- (length args) 2))
+              (map element (numbers-below n) (first b))))
+    (cond ((not (eq? before complaints)) (value (or want 'any)))
+          ((not sc) never)
+          (else
+           (let ((f (made-for-arguments (car args) known (if (none? more) #f more) want)))
+             (also (result-after l)
+               (if (none? more) (apply-to f known sc want)
+                   (apply-to (as-a (open-ended (result-type f) (length known) (last e) more) f)
+                             (append known (list (element n more))) sc want))))))))
+(define (numbers-below n) (if (= n 0) '() (append (numbers-below (- n 1)) (list (- n 1)))))
+;; The result for a procedure that gets these arguments, and maybe more of a type.  If a lambda
+;; makes it, that learns from them what its parameters are.
+(define (made-for-arguments f args more want)
+  (define (type a)
+    (result-type (or (argument-result a) (look (argument-expression a) (argument-scope a) #f))))
+  (or (argument-result f)
+      (look (argument-expression f) (argument-scope f)
+            (make-fn '() (map type args) more (or want 'any) #f))))
+;; What of the procedure type t takes n arguments and then any number more.
+(define (open-ended t n l more)
+  (define (open? f) (and (fn-rest f) (<= (length (fn-params f)) n)))
+  (join* (map (lambda (m)
+                (let ((fs (filter open? (case (tag m) ((fn) (list m)) ((both) (cdr m))
+                                          (else '())))))
+                  (cond ((not (tagged? m 'fn 'both)) m)
+                        ((null? fs)
+                         (wrong (list "nobody knows how many elements" (code l) "has, and this does"
+                                      "not take any number of" (code (show more)))))
+                        ((null? (cdr fs)) (car fs))
+                        (else (cons 'both fs)))))
+              (kinds-in t))))
+(define (receive-rule e sc want)        ; (call-with-values giver taker)
+  (count-arguments! e 2 2)
+  (let* ((args (read-arguments (cdr e) sc)) (giver (first args)) (taker (second args))
+         (g (or (argument-result giver) (look (second e) (argument-scope giver) #f)))
+         (inside (learn g sc))
+         (r (if inside (with-object 'value (apply-type (result-type g) '() inside #f)) never)))
+    (if (never? r) (begin (look-at-it-too taker) never)
+        (let ((given (map (lambda (v) (make-argument (list (second e)) inside v))
+                          (each-value r (second e)))))
+          (also (conj (result-after g) (result-after r))
+            (apply-to (made-for-arguments taker given #f want) given (learn r inside) want))))))
+;; (exact (round x)) is a whole number, but the type of (round x) does not say so.
+(define (exact-rule e sc want)
+  (count-arguments! e 1 1)
+  (let ((x (second e)))
+    (apply-to (value (if (and (pair? x) (any? (lambda (name) (standard? (car x) name sc))
+                                              '(floor ceiling truncate round)))
+                         '(fn () ((or int frac float)) #f int #f)
+                         (type-in-table 'exact)))
+              (read-arguments (cdr e) sc) sc want)))
