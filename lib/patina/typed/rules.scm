@@ -6,7 +6,7 @@
           (wrong (string-append "this takes " (counted least "argument")
                                 (if (eqv? least most) "" " or more") " and gets "
                                 (number->string n))))
-      (let* ((rs (map-in-order (lambda (e) (one-value-of e (look e sc #f))) (cdr e)))
+      (let* ((rs (side-by-side (lambda (e sc) (one-value-of e (look e sc #f))) (cdr e) sc))
              (inside (fold learn sc rs)))
         (if inside (also (apply conj (map result-after rs)) (f (cdr e) rs inside)) never)))))
 
@@ -79,7 +79,7 @@
     (let* ((ids (map (lambda (e) (fresh 'A)) (cdr e)))
            (types (map (lambda (id) (list 'var id)) ids)))
       (apply-to (value (make-fn ids types #f (result types) #f))
-                (map-in-order (lambda (e) (read-argument e sc)) (cdr e)) sc want))))
+                (read-arguments (cdr e) sc) sc want))))
 (define list-rule (for-each-argument (lambda (ts) (fold pair-type 'null (reverse ts)))))
 (define values-rule
   (for-each-argument (lambda (ts) (if (= 1 (length ts)) (car ts) (cons 'many ts)))))

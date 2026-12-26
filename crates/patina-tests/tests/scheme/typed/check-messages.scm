@@ -517,6 +517,35 @@
   (test-equal "the program is no list" '("in 5" "   I want a list of definitions and expressions")
     (lines (output-of (lambda () (check-forms 5))))))
 
+;; One test is missing in each of these, so there is one complaint.  What stands side by side cannot
+;; rely on each other, but after a mistake the rest is looked at as if it was right.
+(test-group "one mistake"
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (append (car l) (cdr l))) (-> (Listof (Listof Integer)) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (list (car l) (cdr l))) (-> (Listof Integer) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (eq? (car l) (cdr l))) (-> (Listof Integer) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (let ((a (car l)) (b (cdr l))) (cons a b))) (-> (Listof Integer) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (let-values (((a b) (values 1 (car l))) ((c) (cdr l))) (list a b c)))
+         (-> (Listof Integer) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) `(,(car l) and ,(cdr l))) (-> (Listof Integer) Any)))
+  ;; these are two.  That the first one never comes back is no reason to stop here
+  (says ("in (car 5)"
+         "   5 has to be (Pairof Any Any)"
+         "in (car 6)"
+         "   6 has to be (Pairof Any Any)")
+    (list (raise (car 5)) (car 6))))
+
 (test-group "what has to wait"
   (says ("in (let loop ((i 0)) (loop i))"
          "   this is a loop, and I do not know loops yet")

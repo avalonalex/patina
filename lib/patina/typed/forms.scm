@@ -111,14 +111,15 @@
         (with-values-named (list (car bs)) sc (lambda (sc) (next (cdr bs) sc))))))
 (define (with-values-named bs sc run)
   (let ((vs (map (lambda (b) (new-variable (car b) b #f)) bs)))
-    (define (first-value v b)
-      (let ((r (one-value-of (second b) (look (second b) sc (contents-wanted v)))))
+    (define (first-value vb sc)
+      (let* ((v (car vb)) (b (cdr vb))
+             (r (one-value-of (second b) (look (second b) sc (contents-wanted v)))))
         (note-new-vector! v (second b) r sc)
         (with-object (car b) r)))
     (different! (map car bs))
     (settled vs
       (lambda ()
-        (let ((rs (map (lambda (v b) (first-value v b)) vs bs)))
+        (let ((rs (side-by-side first-value (map cons vs bs) sc)))
           (with-variables (map car bs) vs bs rs (map result-after rs) sc run))))))
 (define (with-variables xs vs forms rs facts sc run)    ; forms: where they begin
   (let ((inside (fold assume sc facts)))
@@ -140,7 +141,8 @@
     (different! all)
     (settled vs
       (lambda ()
-        (let* ((rs (map (lambda (b) (with-object 'value (look (second b) sc #f))) bs))
+        (let* ((rs (side-by-side (lambda (b sc) (with-object 'value (look (second b) sc #f)))
+                                 bs sc))
                (each (apply append (map (lambda (b r) (taken-apart (car b) r (second b))) bs rs))))
           (with-variables all vs forms each (map result-after (append rs each)) sc run))))))
 (define (taken-apart formals r e)       ; a result for each name; r, the value of e, has an object
@@ -205,8 +207,9 @@
 (define (look-at-quasiquote e sc want)
   (define facts yes)
   (define (read e)                      ; an expression in the template
-    (let ((r (one-value-of e (look e sc #f))))
+    (let* ((before complaints) (r (one-value-of e (look e sc #f))))
       (set! facts (conj (result-after r) facts))
+      (set! sc (after-mistake before r sc))
       (type-now r (learn r sc))))
   (define (is? d word) (and (pair? d) (word? (car d) word sc)))
   (define (one d)
@@ -240,7 +243,7 @@
                           sc #f))))
           ((is? d 'unquote-splicing)
            (if (= depth 1) (wrong ",@ belongs into a list") (as-data -1)))
-          (else (pair-type (go (car d) depth) (go (cdr d) depth)))))
+          (else (let ((t (go (car d) depth))) (pair-type t (go (cdr d) depth))))))
   (let ((t (go (second e) 1))) (also facts (value t))))
 (define (type-now r sc)                 ; the type of r, where all is known that is in sc
   (if (and sc (result-object r)) (type-of (result-object r) sc) (result-type r)))

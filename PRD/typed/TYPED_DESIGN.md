@@ -4464,6 +4464,14 @@ later. In this order its files are easiest to read:
 5. What has been defined is remembered with its type, so that other typed forms can `use` it. If there was a
    complaint, nothing is remembered, and nothing runs.
 
+The checker that is in Patina already does it in another order. It goes through the program as it runs, from top to
+bottom. A procedure is looked at when it can be called for the first time, because then it is known which variables
+have a value. One that nobody calls has its turn at the end. If a variable turns out to be assigned, the look begins
+once more where the variable is defined, and this time that is known. A procedure without a type line is looked at one
+time only, with parameters that can be anything. And nothing is remembered: what `check-forms` gets is a program of its
+own. The rule behind all this stands at the start of
+[`definitions.scm`](../../lib/patina/typed/definitions.scm).
+
 ### The tests
 
 | what | how many | |

@@ -71,6 +71,17 @@
 (define (good? r want sc)               ; sc: with all that is known once there is a value
   (or (not sc) (fits? (result-type r) want)
       (and (result-object r) (has-type? (result-object r) want sc))))
+;; For what runs in an order that nobody knows, as the arguments of a call: (look e sc) for each e.
+;; None of them can rely on what another one shows.  But after a complaint the next ones are looked
+;; at as if it was right, because one mistake should give one complaint: in (cons (car l) (cdr l))
+;; one test is missing, and not two.
+(define (side-by-side look es sc)
+  (let next ((es es) (sc sc))
+    (if (null? es) '()
+        (let* ((before complaints) (r (look (car es) sc)))
+          (cons r (next (cdr es) (if r (after-mistake before r sc) sc)))))))
+(define (after-mistake before r sc)     ; before: the complaints before the look that gave r
+  (if (eq? before complaints) sc (or (learn r sc) sc)))
 (define (one-value-of e r)              ; the systems do not agree what several values do in a
   (if (one-value? (result-type r)) r    ; variable, an argument or a test
       (wrong (append (told e (result-type r) (result-type r)) '("has to be one value")))))
