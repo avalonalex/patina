@@ -252,7 +252,7 @@ mod tests {
             collect_from(&mut heap, &[mac, plain]);
         }
         let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-        for other in [pair, TaggedValue::FALSE, heap.alloc_real(0.5)] {
+        for other in [pair, TaggedValue::FALSE, heap.alloc_real(1e300)] {
             assert!(!heap.is_macro(other) && heap.get_macro(other).is_none());
             assert_eq!(heap.macro_literal(other, LiteralId::new(0)), None);
         }
