@@ -1333,8 +1333,8 @@ carrier's pin (#1096), and the carrier's balance protocol (D8 (b), 5a.3).
   the doctest's first line, so that rustdoc moves it to the crate root: a
   call of the deprecated item is then a lint error, with no code. Its twin
   carries the same attribute. None is today: stage 5e took the items that
-  had such pins, and the `_owned` aliases it made are pinned by a call under
-  `#[expect(deprecated)]` in `reentry_lint_control.rs` (#1057).
+  had such pins (#1057), and 5g the `_owned` aliases, which were pinned by a
+  call under `#[expect(deprecated)]` in `reentry_lint_control.rs` (#1059).
 - **Doctests rather than trybuild,** which would be a new dependency
   (decision 1 on #697, 2026-10-13).
 

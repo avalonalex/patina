@@ -134,7 +134,7 @@ What `patina-interpreter` exports, at its root unless a module is named:
 
 | Item | Side | Note |
 |------|------|------|
-| `Interpreter<B>`; `VmInterpreter` (vm), `TreeWalkInterpreter` (tree-walker) | inside | the `eval_*` methods answer handles; their `_owned` names, which answered them until 5e, are deprecated aliases until 5g (#1057); the `#[doc(hidden)]` `heap_probe()` is raw |
+| `Interpreter<B>`; `VmInterpreter` (vm), `TreeWalkInterpreter` (tree-walker) | inside | the `eval_*` methods answer handles; the `#[doc(hidden)]` `heap_probe()` is raw |
 | `GcCounts` | inside | `gc_stats()`'s; `#[non_exhaustive]`, so a later field is additive |
 | `HeapProbe` | raw, `#[doc(hidden)]` | `heap_probe()`'s, for the teardown tests |
 | `InterpreterError<E>`, `ProgramOutcome`, `WithSourceMap<T>`, `PrimSpec` | inside | |
@@ -197,8 +197,8 @@ A change to an inside item takes four steps:
    as #831's `Interpreter::heap` and S1's `global_env` and
    `raw_environment` (#839) were until they went, or by a call under
    `#[expect(deprecated)]`, which clippy refuses once the name is not
-   deprecated, as the `_owned` aliases are in `reentry_lint_control.rs`
-   (#1057).
+   deprecated, as the `_owned` aliases of the `eval_*` methods were in
+   `reentry_lint_control.rs` until 5g took them (#1059).
    A required trait method deprecated for callers stays required of its
    implementors until it is removed. rustc does not warn an implementation
    of a deprecated method, but it warns a call of one, an implementation's

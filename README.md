@@ -352,10 +352,11 @@ the `eval_*` methods answered a bare `TaggedValue`, which nothing roots, so a
 later evaluation that collects could free it
 ([#605](https://github.com/avalonalex/patina/issues/605)), and methods with the
 suffix `_owned` answered handles. The plain names answer the handles now, and
-the `_owned` names are deprecated aliases of them until stage 5g. Keep the
+the `_owned` names went at stage 5g, as the `_tracked` ones, which were the
+plain ones again, did at 5e: call `eval_str` for `eval_str_owned`. Keep the
 handle, and read it where the value was read: `value.as_fixnum()` becomes
 `interpreter.raw_value(&value).as_fixnum()`, while `display_tagged(value)`
-takes either. The `_tracked` names, which were the plain ones again, are gone.
+takes either.
 
 `new_environment()` answers an `OwnedEnvironment` holding a host namespace:
 an environment for the host to bind values in, rooted with everything bound
