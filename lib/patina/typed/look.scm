@@ -19,7 +19,9 @@
                   ((many) (cons 'many (map (lambda (t) 'any) (cdr m))))
                   ((var own use void other any) 'any) (else m)))
               (kinds-in t))))
-(define never (value none))             ; of what does not return
+;; Of what does not return, and of what the program never gets to.  Careful: of several arguments
+;; the one that never returns may be the last, and then the others have been computed.
+(define never (value none))
 (define (never? r) (none? (result-type r)))
 (define (value-of o sc)                 ; of what has a name
   (make-result (type-of o sc) (list 'isnt o 'false) (list 'is o 'false) yes o))

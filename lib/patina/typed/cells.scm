@@ -114,7 +114,7 @@
                (r (parameterize ((exactly? #t)) (look (car made) (cdr made) #f))))
           (join* (map (lambda (m) (if (tagged? m 'true 'false) m (general m)))
                       (append-map (lambda (m) (parts (second m))) (kinds-in (result-type r))))))))
-  (if (list? complaints)                ; so this is not only tried
+  (if (list? complaints)                ; in an attempt, or in a quiet look, nothing is made again
       (let ((v (new-vector (result-object r) sc)) (call (place))
             (ts (filter (lambda (m) (tagged? m 'vec)) (kinds-in want))))
         (cond ((and v (pair? ts) (null? (cdr ts))) (make-for v (second (car ts))))

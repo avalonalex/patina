@@ -10,8 +10,12 @@
 ;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
 ;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
 ;;; that is #f is left out.
-(define complaints '())                 ; a list; or #f, where the first one ends everything
-(define (complain . lines)              ; or, where nobody listens, only 'fine or 'wrong
+;;;
+;;; `complaints` says who listens.  For the reader of the program it is a list, the newest one
+;;; first.  In an `attempt` it is #f, and the first complaint ends the attempt.  And in a look that
+;;; is only there to find out something, see `quietly`, it is 'fine, and 'wrong after a complaint.
+(define complaints '())
+(define (complain . lines)
   (let ((c (new-complaint lines)))
     (cond ((not complaints) (raise c))
           ((list? complaints) (set! complaints (cons c complaints)))
