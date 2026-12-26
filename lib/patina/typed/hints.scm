@@ -20,8 +20,11 @@
       (list (code (show want)) "is for lists with exactly" (counted (exact-length want) "element")
             "and (Listof ...) for those of any length"))
      ((and (tagged? t 'vec) (tagged? want 'vec) (fits? (second t) (second want)))
-      '("who gets it can write into it, so say where it is made what it may hold:"
-        "(ann ... (Vectorof T))"))
+      (if (defined-in-program e sc)
+          (list "who gets it can write into it, so its type line has to say what it may hold:"
+                (code (list ': e (show want))))
+          '("who gets it can write into it, so say where it is made what it may hold:"
+            "(ann ... (Vectorof T))")))
      ((and some-fit? (pair? e) (or (standard? (car e) 'vector-ref sc) (reads-a-place? (car e) sc)))
       "each reading can give another value: give this one a name with let, and test that")
      ((and some-fit? (eq? rest 'false) (call? e sc)

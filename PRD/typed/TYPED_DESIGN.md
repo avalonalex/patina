@@ -743,14 +743,15 @@ means:
 ```text
 (4 5 0)
 string-like?: in (or (string? x) (symbol? x))
-   this can say yes, and I cannot see that then (string? x)
+   this can say yes, and I cannot see that x is String then
 string-like?: in (string? x)
-   this can say no, and I cannot see that then (not (: x (U String Symbol)))
+   this can say no, and I cannot see that x is not (U String Symbol) then
+   if a no is to say nothing, write / Nothing at the end of the type
 ```
 
-(In a condition `(: x T)` means that `x` is in the set `T`.) The promise is checked in both directions. A yes has to
-mean what the line says, and a no has to mean the opposite. If a no says nothing, write `Nothing` for it: with
-`(-> Any Boolean : String / Nothing)` a yes means a string, and after a no nothing is known.
+The promise is checked in both directions. A yes has to mean what the line says, and a no has to mean the opposite. If
+a no says nothing, write `Nothing` for it: with `(-> Any Boolean : String / Nothing)` a yes means a string, and after a
+no nothing is known.
 
 This works for whole grammars. The test for the expressions of chapter 2 is what anybody would write:
 
@@ -892,7 +893,7 @@ needs a string and an integer, and promises a string.
 ```
 ```text
 in (repeat 3 "ab")
-   3 is Integer and has to be String
+   3 has to be String
 in (repeat 3 "ab")
    "ab" has to be Integer
 repeat2: in (if (<= n 0) #f (string-append s (repeat2 s (- n 1))))
@@ -1147,7 +1148,7 @@ It is not always so simple. Here a procedure is among the arguments, and what it
 
 ```scheme
 (typed
-  (: times (All (A) (-> Natural (-> A A) A A)))
+  (: times (All (A) (-> Integer (-> A A) A A)))
   (define (times n f x) (if (= n 0) x (times (- n 1) f (f x))))
   (times 3 (lambda (x) (* 2 x)) 1))
 (typed (use times) (times 3 (lambda (x) (number->string (+ x 1))) 1))
@@ -1215,7 +1216,8 @@ caller bring what is missing:
 ```text
 (2 4)
 in (keep even? '(1 2 "3" 4))
-   even? is (-> Integer Boolean) and has to be (-> (U Natural "3") Boolean)
+   even? is (-> Integer Boolean) and has to be (-> (U 1 2 "3" 4) Boolean)
+   it takes Integer and may be given "3"
 ```
 
 The type of `keep` says that the procedure and the list have to fit together, whatever they are about. It is the same
@@ -1307,9 +1309,9 @@ always returns 1. Can the checker find that out?
   (string-length (same "abc")))
 ```
 ```text
-same: in (k (lambda (y) x))
+same: in (lambda (y) x)
    x is A and has to be A
-   two types have this name: there are two definitions, or one that means another type at each call, or in each round of a loop
+   two types have this name: there are two definitions, or one that means another type at each call
 ```
 
 It does not have to understand what the program does. `x` is in the `A` of the call that has brought it. What is
@@ -1334,7 +1336,7 @@ ML that had `callcc`. By the typing rules of that language it was right, and it 
 ```
 ```text
 both2: in (f 1)
-   1 is Integer and has to be A
+   1 has to be A
 both2: in (f "one")
    "one" has to be A
 ((1) ("one"))
@@ -1374,6 +1376,7 @@ one of the second kind, and a vector of the first:
 ```text
 in (halve! small)
    small is (Vectorof Integer) and has to be (Vectorof Real)
+   who gets it can write into it, so its type line has to say what it may hold: (: small (Vectorof Real))
 ```
 
 This is refused, and one may think that the checker is being difficult. So run it all the same. With `begin` in the
@@ -1501,7 +1504,7 @@ is no longer so, it asks for a word from you:
 ```text
 in (vector-set! v 0 "Tom")
    "Tom" has to be Boolean
-   if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))
+   if it is to hold this too, say so with a type line: (: v (Vectorof ...))
 #("Tom" #f #f)
 ```
 
@@ -1522,8 +1525,8 @@ variable of the whole program can be assigned from anywhere, so it needs a type 
   (tick!))
 ```
 ```text
-in count
-   a variable of the whole program that is assigned needs a type line
+count: in (define count 0)
+   count is assigned somewhere, and so it needs a type line here: (: count ...)
 1
 ```
 
@@ -1564,8 +1567,8 @@ A record can be one for every type, as a list is. Then its name takes a type in 
 ```
 ```text
 fill!: in (set-box-value! b 1)
-   1 is Integer and has to be ?
-   the ? stands for what this was made for, and nobody has said that here
+   b is Box and has to be (Box 1)
+   nobody has said what this Box was made for, so nothing can be written into it
 ```
 
 `(box? x)` tells that `x` is a box, but not what it is for. The name alone, `Box`, is the type of such a box. One can

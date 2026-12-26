@@ -223,7 +223,15 @@
          "   \"Tom\" has to be Boolean"
          "   if it is to hold this too, say so with a type line: (: v (Vectorof ...))")
     (define v (make-vector 2 #f))
-    (vector-set! v 0 "Tom")))
+    (vector-set! v 0 "Tom"))
+  ;; with a type line or without one, this is where it can be said
+  (says ("in (halve! v)"
+         "   v is (Vectorof Integer) and has to be (Vectorof Real)"
+         "   who gets it can write into it, so its type line has to say what it may hold: (: v (Vectorof Real))")
+    (: halve! (-> (Vectorof Real) Any))
+    (define (halve! v) (vector-set! v 0 1/2))
+    (define v (vector 1 2))
+    (halve! v)))
 
 (test-group "bodies"
   (says ("f: in (define (f) (define x 1))"
