@@ -433,6 +433,7 @@ fn expression_literals_under_every_node() {
             cont_param: name(),
             body: shared(lambda_body),
             binding_scopes: Rc::new(ScopeSet::new()),
+            charge: Default::default(),
         }))),
         node(CpsExprKind::LetVal {
             name: name(),
@@ -981,6 +982,7 @@ fn closure_shape_and_environment() {
         cont_param: Rc::from("k"),
         body: literal(body),
         binding_scopes: Rc::new(ScopeSet::new()),
+        charge: Default::default(),
     });
     let env = env_holding_on(&mut heap, env);
     let closure = heap.alloc_closure(shape, env);
@@ -1008,6 +1010,7 @@ fn a_shared_shape_keeps_its_body_for_each_closure() {
         cont_param: Rc::from("k"),
         body: literal(held),
         binding_scopes: Rc::new(ScopeSet::new()),
+        charge: Default::default(),
     });
     let first = heap.alloc_closure(Rc::clone(&shape), env.clone());
     let second = heap.alloc_closure(Rc::clone(&shape), env.clone());
@@ -1019,6 +1022,53 @@ fn a_shared_shape_keeps_its_body_for_each_closure() {
     s.assert_survived(&heap);
     collect_from(&mut heap, &[]);
     super::sentinels::assert_freed(&heap, held, "a shape no closure reaches");
+}
+
+/// A shape is charged once, at its first closure, and each lambda inside it
+/// on its own account (#1354): one that outlives the lambda around it stays
+/// charged for itself alone.
+#[test]
+fn a_shape_and_the_lambdas_inside_it_are_charged_apart() {
+    let shape = |body| {
+        Rc::new(LambdaShape {
+            params: vec![CpsParam::simple("x")],
+            variadic: None,
+            cont_param: Rc::from("k"),
+            body,
+            binding_scopes: Rc::new(ScopeSet::new()),
+            charge: Default::default(),
+        })
+    };
+    let shared = new_shared_heap();
+    let mut heap = shared.borrow_mut();
+    let env = Rc::new(Environment::namespace(&heap));
+    let inner = shape(literal(TaggedValue::NULL));
+    let outer = shape(CpsExpr::rc(CpsExprKind::Lambda(Rc::clone(&inner))));
+    let weak = Rc::downgrade(&outer);
+    assert_eq!(heap.code_bytes(), 0, "no closure yet");
+    let first = heap.alloc_closure(Rc::clone(&outer), env.clone());
+    let both = heap.code_bytes();
+    let second = heap.alloc_closure(Rc::clone(&outer), env.clone());
+    let within = heap.alloc_closure(inner, env);
+    assert_eq!(heap.code_bytes(), both, "each once");
+    drop(outer);
+    collect_from(&mut heap, &[first, within]);
+    super::sentinels::assert_freed(&heap, second, "the second closure");
+    assert_eq!(heap.code_bytes(), both, "a closure of it is left");
+    collect_from(&mut heap, &[within]);
+    drop(heap);
+    super::finalize::finalize_after_collection(&shared);
+    assert!(weak.upgrade().is_none(), "the outer shape has gone");
+    let mut heap = shared.borrow_mut();
+    let alone = heap.code_bytes();
+    assert!(
+        size_of::<LambdaShape>() < alone && alone < both,
+        "{alone} of {both}"
+    );
+    collect_from(&mut heap, &[]);
+    drop(heap);
+    super::finalize::finalize_after_collection(&shared);
+    assert_eq!(shared.borrow().code_bytes(), 0);
 }
 
 /// A record type's name and its fields' names (4g.5, #1023; 5c.10), a
@@ -1299,6 +1349,7 @@ fn vm_code_constants_and_link_table() {
     let nested = vm_code(&mut heap, 8, Vec::new());
     let code = heap.alloc_vm_code(
         Box::new(TestBody),
+        0,
         vec![constant, nested].into_boxed_slice(),
         7,
         links,
@@ -1351,12 +1402,15 @@ fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
     let table = Rc::downgrade(&links);
     let code = heap.alloc_vm_code(
         Box::new(DropFlag(Rc::clone(&dropped))),
+        1000,
         Vec::new().into_boxed_slice(),
         3,
         links,
         0,
     );
+    let external = heap.external_bytes();
     MajorGc::new().collect(&mut heap, &[&Rooting(vec![code])]);
+    assert_eq!((heap.code_bytes(), heap.external_bytes()), (1000, external));
     assert!(
         heap.vm_code_is_stored::<DropFlag>(code),
         "a live descriptor keeps its entry"
@@ -1379,6 +1433,9 @@ fn a_code_body_drops_after_its_descriptor_and_outside_the_sweep() {
         (0, 1),
         "the body waits for a drain"
     );
+    // Its bytes do not (#1354): they are out of the L the sweep set.
+    assert_eq!(heap.code_bytes(), 0);
+    assert_eq!(heap.external_bytes(), external - 1000);
     let dead = heap.take_dead_vm_code();
     drop(heap);
     assert_eq!(dead.bodies.len(), 1);
@@ -1408,7 +1465,9 @@ fn a_released_descriptor_owns_nothing_and_its_sweep_takes_nothing() {
     let links = LinkTable::empty();
     let table = Rc::downgrade(&links);
     let constant = heap.alloc_bytevector(vec![1]);
-    let code = heap.alloc_vm_code(body, vec![constant].into_boxed_slice(), 3, links, 0);
+    let external = heap.external_bytes();
+    let code = heap.alloc_vm_code(body, 1000, vec![constant].into_boxed_slice(), 3, links, 0);
+    assert_eq!(heap.external_bytes(), external + 1000);
     // The body's address as the store took it, read back from the
     // descriptor, as `store_loaded` reads it (#943).
     let at = heap.vm_code_parts(code).expect("stored").body;
@@ -1418,8 +1477,10 @@ fn a_released_descriptor_owns_nothing_and_its_sweep_takes_nothing() {
             .is_none(),
         "a release names the body it lets go"
     );
+    assert_eq!(heap.code_bytes(), 1000, "a refused one gives nothing back");
     let released = heap.release_vm_code(code, at).expect("released");
     assert!(heap.release_vm_code(code, at).is_none(), "released once");
+    assert_eq!((heap.code_bytes(), heap.external_bytes()), (0, external));
     assert!(heap.is_vm_code(code), "a descriptor still");
     assert!(heap.is_released_vm_code(code), "and released");
     assert!(heap.vm_code_parts(code).is_none());
@@ -1432,6 +1493,7 @@ fn a_released_descriptor_owns_nothing_and_its_sweep_takes_nothing() {
         heap.take_dead_vm_code().is_empty(),
         "its sweep took nothing"
     );
+    assert_eq!((heap.code_bytes(), heap.external_bytes()), (0, external));
     drop(heap);
     assert!(!dropped.get(), "the release's caller holds the body");
     assert!(table.upgrade().is_some(), "and the table");
@@ -1456,7 +1518,7 @@ fn a_check_build_refuses_a_released_descriptor_marking_reaches() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let body: Box<dyn std::any::Any> = Box::new(TestBody);
-    let code = heap.alloc_vm_code(body, Box::new([]), 3, LinkTable::empty(), 0);
+    let code = heap.alloc_vm_code(body, 0, Box::new([]), 3, LinkTable::empty(), 0);
     let at = heap.vm_code_parts(code).expect("stored").body;
     let released = heap.release_vm_code(code, at).expect("released");
     drop(released);
@@ -1552,6 +1614,7 @@ fn vm_code_linking(
 ) -> TaggedValue {
     heap.alloc_vm_code(
         Box::new(TestBody),
+        0,
         constants.into_boxed_slice(),
         unit,
         links,
@@ -1567,7 +1630,7 @@ fn vm_code_linking_capturing(
     links: Rc<LinkTable>,
     nfree: u16,
 ) -> TaggedValue {
-    heap.alloc_vm_code(Box::new(TestBody), Box::new([]), unit, links, nfree)
+    heap.alloc_vm_code(Box::new(TestBody), 0, Box::new([]), unit, links, nfree)
 }
 
 /// A provider that roots its values, standing in for the VM.

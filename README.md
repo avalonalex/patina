@@ -118,7 +118,7 @@ The architecture is designed to support future exploration:
   [#1054](https://github.com/avalonalex/patina/issues/1054)).
 - **Garbage collection is stop-the-world.** A non-moving mark-and-sweep
   collector runs on both backends, after `max(8 MiB, 2 × live)` bytes of
-  allocation, half as many again while the program only grows, or once `min(128, ulimit -n / 4)` file ports opened since the
+  allocation (compiled code not counted as live), half as many again while the program only grows, or once `min(128, ulimit -n / 4)` file ports opened since the
   last collection are still open; an open, `load` and the library
   loader, where a library loads outside a form, collect and try again when
   they run out of descriptors (an `include` form, read as it expands, does

@@ -1018,6 +1018,7 @@ mod tests {
                 value: CpsExpr::rc(CpsExprKind::var(Rc::from("x"), ScopeSet::new())),
             }),
             binding_scopes: Rc::new(ScopeSet::new()),
+            charge: Default::default(),
         });
         let node = CpsExpr::rc(CpsExprKind::Lambda(Rc::clone(&shape)));
         let tree = CpsExpr::new(CpsExprKind::Halt(Rc::clone(&node)));

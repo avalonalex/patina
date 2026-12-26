@@ -25,7 +25,7 @@ use super::control::{
 };
 use super::execution_state::{CurCode, ReturnFrame};
 use crate::error::{VmError, frame_refusal};
-use crate::types::code_object::{CodeBody, CodeObject, CodeRef, RegisterMapCensus};
+use crate::types::code_object::{CodeBody, CodeObject, CodeRef, RegisterMapCensus, RegisterMaps};
 use crate::types::continuation::{
     DynamicWindRecord, ExceptionHandler, HEAD_WORDS, VmContinuation, VmDelimitedContinuation,
     count_word,
@@ -1026,10 +1026,12 @@ impl VmState {
         // What its closures capture, which the descriptor counts for the
         // collector and the heap's closure accessors (5c.4, #1055).
         let num_free = code.num_free;
+        let bytes = code.heap_bytes();
         let (desc, body) = {
             let heap = self.heap.borrow();
             let desc = heap.alloc_vm_code(
                 Box::new(code),
+                bytes,
                 constants.into_boxed_slice(),
                 id.0,
                 links,
@@ -1111,6 +1113,7 @@ impl VmState {
             .chain(nested.iter().map(|code| ids[&code.id]))
             .collect();
         let links = Rc::clone(&top.links);
+        let maps_bytes = (top.register_roots.as_ref()).map_or(0, RegisterMaps::table_bytes);
         // The unit's escaped bit, which every member shares (#943).
         let escaped = crate::types::code_object::Escaped::default();
         // The descriptors, each made after the code it makes closures of
@@ -1189,6 +1192,7 @@ impl VmState {
         // Each name takes the heap's write step, which no caller holds
         // across this call.
         links.link_in(&self.heap, namespace);
+        links.charge_unit(&self.heap.borrow(), maps_bytes);
         self.code_units.insert(
             top_id,
             CodeUnit {

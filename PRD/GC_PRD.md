@@ -1829,7 +1829,10 @@ OCaml's `caml_alloc_custom_mem`): 8 KiB per open, unclosed file port; the Rust s
 code; tree-walker environments held by registered host payloads (`host-frame-bytes`, 5c.11) and namespaces;
 string-port buffers; what an embedder
 reports through the accounter. Inputs are bytes and counts, never time, so pacing is deterministic. L is the live bytes
-after the last major plus LOS and external bytes (M3).
+after the last major plus LOS and external bytes (M3). Compiled code counts toward the trigger and the limit, and is left
+out of the L the target doubles ([#1354]): a VM major's cost does not follow it, and a load of 25 libraries peaked a
+quarter higher on the VM with it in. The target is half the code at least, or a tree-walker program that keeps what it
+compiles would have a major for every 8 MiB of it, each walking all of it.
 
 | Case | Pacing |
 |---|---|
@@ -2977,6 +2980,7 @@ from them on these known points before filing it:
 [#1059]: https://github.com/avalonalex/patina/issues/1059
 [#1056]: https://github.com/avalonalex/patina/issues/1056
 [#1057]: https://github.com/avalonalex/patina/issues/1057
+[#1354]: https://github.com/avalonalex/patina/issues/1354
 [#1134]: https://github.com/avalonalex/patina/pull/1134
 [#1143]: https://github.com/avalonalex/patina/pull/1143
 [#1205]: https://github.com/avalonalex/patina/issues/1205

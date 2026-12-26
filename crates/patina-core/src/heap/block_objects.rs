@@ -673,6 +673,7 @@ impl Heap {
     ) -> TaggedValue {
         let frames = env.charge_captured(self.account.frame_epoch);
         self.note_frames(frames);
+        shape.charge_code(self);
         let id = (self.handles.payloads()).register(HostPayload::Closure { shape, env });
         let object = self.alloc_handle(TW_CLOSURE, id, true);
         self.handles.payloads().set_owner(id, object);

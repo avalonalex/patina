@@ -61,6 +61,7 @@ use std::any::Any;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
+use super::account::CodeCharge;
 use super::table::HeapTable;
 use crate::link_table::LinkTable;
 use crate::tagged_value::TaggedValue;
@@ -155,6 +156,10 @@ struct Entries {
     /// the constants the entry holds for it, which marking counts live
     /// for each descriptor it reaches, and a sweep frees for each it freed.
     bytes: Vec<usize>,
+    /// What each entry's body is charged as external bytes (#1354), given
+    /// back as the entry is freed: at step 8 for a dead descriptor's, so
+    /// before the sweep settles L; `None` for a free entry.
+    charges: Vec<Option<CodeCharge>>,
     /// The bytes of the descriptors freed since the last sweep read them:
     /// those step 8 found dead, and those the VM released, whose
     /// granules the non-moving space's sweep frees
@@ -199,6 +204,7 @@ impl Entries {
     fn free_entry(&mut self, index: usize) -> Option<FreedEntry> {
         let body = self.bodies[index].take()?;
         self.swept += self.bytes[index];
+        self.charges[index] = None;
         if let Some(constants) = self.spilled[index].take() {
             // SAFETY: the pointer came from `Box::into_raw`, and the entry,
             // its one owner, gives it up here: no other box of it exists.
@@ -242,7 +248,8 @@ impl CodeStore {
     /// An entry for `body`, of the unit `unit`, with its unit's link table
     /// `links` and, for a descriptor too large to hold them, its
     /// `constants`, which the descriptor about to be allocated names; its
-    /// owner is recorded by [`Self::set_owner`] once it is.
+    /// owner is recorded by [`Self::set_owner`] once it is. `bytes` is the
+    /// descriptor's, and `charge` the body's.
     pub(crate) fn insert(
         &self,
         body: Box<dyn Any>,
@@ -250,6 +257,7 @@ impl CodeStore {
         links: Rc<LinkTable>,
         constants: Option<Box<[TaggedValue]>>,
         bytes: usize,
+        charge: CodeCharge,
     ) -> Inserted {
         // SAFETY: `Box::into_raw` never answers null.
         let body = unsafe { NonNull::new_unchecked(Box::into_raw(body)) };
@@ -267,6 +275,7 @@ impl CodeStore {
                     entries.links[i] = Some(links);
                     entries.spilled[i] = constants;
                     entries.bytes[i] = bytes;
+                    entries.charges[i] = Some(charge);
                     entries.generations[i] = generation;
                     index
                 }
@@ -279,6 +288,7 @@ impl CodeStore {
                     entries.links.push(Some(links));
                     entries.spilled.push(constants);
                     entries.bytes.push(bytes);
+                    entries.charges.push(Some(charge));
                     entries.generations.push(generation);
                     index
                 }
@@ -480,7 +490,12 @@ mod tests {
     /// An entry for `body` of `unit`, with an empty link table, holding no
     /// constants, charged 64 bytes.
     fn insert(store: &CodeStore, body: Box<dyn Any>, unit: u64) -> Inserted {
-        store.insert(body, unit, LinkTable::empty(), None, 64)
+        store.insert(body, unit, LinkTable::empty(), None, 64, charge())
+    }
+
+    /// A body's charge, to a heap of its own: these tests have none.
+    fn charge() -> CodeCharge {
+        CodeCharge::new(&crate::heap::new_shared_heap().borrow(), 8)
     }
 
     #[test]
@@ -488,7 +503,7 @@ mod tests {
         let store = CodeStore::new();
         let (body, alive) = body(1);
         let links = LinkTable::empty();
-        let entry = store.insert(body, 41, Rc::clone(&links), None, 64);
+        let entry = store.insert(body, 41, Rc::clone(&links), None, 64, charge());
         let owner = TaggedValue::test_object(5);
         store.set_owner(entry.index, owner);
         assert!(
@@ -617,6 +632,7 @@ mod tests {
             LinkTable::empty(),
             Some(constants),
             88,
+            charge(),
         );
         store.set_owner(entry.index, TaggedValue::test_object(5));
         let traced = store.traced(entry.id);

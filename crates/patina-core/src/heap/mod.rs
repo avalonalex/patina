@@ -21,7 +21,7 @@
 //!   `major.rs` drives it (`docs/GC_DESIGN.md`).
 //! - `numeric.rs`: the numeric operations.
 
-mod account;
+pub(crate) mod account;
 pub mod attrs;
 mod block_bignums;
 mod block_boxes;
@@ -3166,7 +3166,7 @@ mod tests {
     fn equals_hash_tells_objects_without_contents_apart() {
         let heap = Heap::new();
         let links = crate::link_table::LinkTable::empty();
-        let code = heap.alloc_vm_code(Box::new(()), Box::new([]), 1, links, 1);
+        let code = heap.alloc_vm_code(Box::new(()), 0, Box::new([]), 1, links, 1);
         let mut objects = Vec::new();
         for i in 0..8 {
             let value = TaggedValue::fixnum(i);

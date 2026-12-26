@@ -24,8 +24,9 @@
 //! ([`Heap::exhausted`]). It is full where what is live leaves less than a
 //! 64th of the limit before the reserve, which would have it collect again
 //! and again for next to nothing; and where it has less than half of the
-//! reserve left for new blocks and takes them, though what is live is less,
-//! since an object over 256 B needs an empty block until stage 8. The
+//! reserve left and takes of it, though what is live is less: new blocks,
+//! since an object over 256 B needs an empty one until stage 8, or a block's
+//! worth outside the heap, where compiled code is (#1354). The
 //! handler runs in what is left of the reserve: the next collection is
 //! posted halfway from there to the limit, and raises again if it finds no
 //! more. The process stops, with a message that names the limit, where a
@@ -82,9 +83,12 @@ pub(super) struct Limit {
     stops_at: usize,
     /// The blocks that held memory when the last collection was over.
     blocks: u32,
+    /// The least held outside the heap at the end of a collection, since the
+    /// last one that found a block's worth more there than this was.
+    outside: usize,
     /// The collections, since the heap last had room, that found it crowded:
-    /// it had taken more blocks, and has less than half of the reserve left
-    /// for others.
+    /// it had taken more blocks or held more outside, and has less than half
+    /// of the reserve left for more.
     crowded: usize,
     /// Whether the last collection found the heap full.
     full: bool,
@@ -99,6 +103,7 @@ impl Limit {
         posted_at: usize::MAX,
         stops_at: usize::MAX,
         blocks: 0,
+        outside: 0,
         crowded: 0,
         full: false,
         budget: None,
@@ -413,7 +418,11 @@ impl Heap {
     pub(super) fn check_limit(&self) {
         let shared = &self.account.shared;
         let mut limits = shared.limit.get();
-        let grew = self.blocks_held() > Some(limits.blocks);
+        let outside = self.external_bytes();
+        // By a block's worth outside too, since the code of the form that
+        // runs, or a file it has open, is no sign that the heap fills up.
+        let more_outside = outside >= limits.outside.saturating_add(BLOCK);
+        let grew = self.blocks_held() > Some(limits.blocks) || more_outside;
         let reserve_from = Limit::reserve_under(limits.bytes);
         let mut held = self.keep_to_limit();
         if held > reserve_from {
@@ -426,6 +435,10 @@ impl Heap {
         let left = limits.bytes.saturating_sub(held);
         let crowded = left < (limits.bytes - reserve_from) / 2;
         limits.blocks = self.blocks_held().unwrap_or(0);
+        // The least and not the last, so that slow growth adds up.
+        if more_outside || outside < limits.outside {
+            limits.outside = outside;
+        }
         limits.crowded = match (crowded, grew) {
             (true, true) => limits.crowded + 1,
             (true, false) => limits.crowded,
@@ -479,7 +492,7 @@ mod tests {
     use crate::TaggedValue;
     use crate::heap::gc::{GcController, GcMode};
     use crate::heap::telemetry::CollectReason;
-    use crate::heap::{SharedHeap, new_shared_heap_with};
+    use crate::heap::{Owned, SharedHeap, new_shared_heap_with};
     use crate::{GcDriver, NoGcScope};
     use std::cell::RefCell;
     use std::time::Duration;
@@ -748,6 +761,28 @@ mod tests {
         external.release(20 * MIB);
     }
 
+    /// A vector that a full block has one hole for.
+    fn vector(shared: &SharedHeap) -> TaggedValue {
+        let heap = shared.borrow();
+        heap.set_gc_threshold(GcThreshold::NEVER);
+        heap.alloc_vector_fill(100, TaggedValue::NULL)
+    }
+
+    /// 14 MiB of blocks with every other vector in them dead, collected:
+    /// the handles that keep the rest.
+    fn scattered(shared: &SharedHeap, gc: &RefCell<GcController>) -> Vec<Owned> {
+        let mut kept = Vec::new();
+        while shared.borrow().held_bytes() < 14 * MIB {
+            vector(shared);
+            let every_other = vector(shared);
+            kept.push(shared.borrow().hold(every_other));
+        }
+        for _ in 0..3 {
+            collect(shared, gc);
+        }
+        kept
+    }
+
     /// A heap whose every block holds something live, and which has filled
     /// most of its reserve, is full once it takes other blocks (#1345), and
     /// not while it makes do with the room in those it has.
@@ -755,22 +790,10 @@ mod tests {
     fn a_scattered_heap_is_full_when_it_takes_blocks() {
         let (shared, gc) = limited(32, GcMode::On);
         let external = shared.borrow().external_bytes_handle();
-        let vector = || {
-            let heap = shared.borrow();
-            heap.set_gc_threshold(GcThreshold::NEVER);
-            heap.alloc_vector_fill(100, TaggedValue::NULL)
-        };
-        let mut kept = Vec::new();
-        while shared.borrow().held_bytes() < 14 * MIB {
-            vector();
-            let every_other = vector();
-            kept.push(shared.borrow().hold(every_other));
-        }
-        for _ in 0..3 {
-            collect(&shared, &gc);
-        }
+        let mut kept = scattered(&shared, &gc);
         let outside = 31 * MIB + MIB / 4 - shared.borrow().held_bytes();
         external.charge(outside);
+        collect(&shared, &gc);
         for _ in 0..3 {
             collect(&shared, &gc);
             assert_eq!(shared.borrow().exhausted(), None);
@@ -780,7 +803,7 @@ mod tests {
         for _ in 0..HELD_OVER {
             let blocks = shared.borrow().blocks_held();
             while shared.borrow().blocks_held() == blocks {
-                let more = vector();
+                let more = vector(&shared);
                 kept.push(shared.borrow().hold(more));
             }
             assert_eq!(shared.borrow().exhausted(), None);
@@ -792,6 +815,66 @@ mod tests {
         assert_eq!(full, Some(32 * MIB));
         assert_eq!(shared.borrow().exhausted(), None);
         external.release(outside);
+    }
+
+    /// So is one that holds more outside with every collection and takes no
+    /// block, as a program that keeps compiling does (#1354): told of it
+    /// while it has room left, and not stopped at its limit untold.
+    #[test]
+    fn a_crowded_heap_is_full_when_it_holds_more_outside() {
+        let (shared, gc) = limited(32, GcMode::On);
+        let external = shared.borrow().external_bytes_handle();
+        let kept = scattered(&shared, &gc);
+        external.charge(31 * MIB - shared.borrow().held_bytes());
+        while shared.borrow().exhausted().is_none() {
+            let blocks = shared.borrow().blocks_held();
+            external.charge(64 << 10);
+            collect(&shared, &gc);
+            assert_eq!(shared.borrow().blocks_held(), blocks);
+            assert!(shared.borrow().held_bytes() < 32 * MIB);
+        }
+        assert!(shared.borrow().live_bytes() < 26 * MIB);
+        // Not again while it holds no more.
+        collect(&shared, &gc);
+        assert_eq!(shared.borrow().exhausted(), None);
+        drop(kept);
+        let held = shared.borrow().external_bytes();
+        external.release(held);
+    }
+
+    /// Less than a block's worth more outside is no sign that a crowded heap
+    /// fills up, as an open file's buffer is not, however often it comes and
+    /// goes (#1354). Growth as slow as that adds up, though.
+    #[test]
+    fn a_crowded_heap_is_not_full_for_a_little_held_outside() {
+        let (shared, gc) = limited(32, GcMode::On);
+        let external = shared.borrow().external_bytes_handle();
+        let kept = scattered(&shared, &gc);
+        external.charge(31 * MIB + 2 * BLOCK - shared.borrow().held_bytes());
+        // This counts as growth, being more than there was.
+        collect(&shared, &gc);
+        assert_eq!(shared.borrow().account.shared.limit.get().crowded, 1);
+        assert_eq!(shared.borrow().exhausted().is_some(), HELD_OVER == 1);
+        const LITTLE: usize = 8 << 10;
+        for _ in 0..3 * HELD_OVER {
+            external.charge(LITTLE);
+            collect(&shared, &gc);
+            assert_eq!(shared.borrow().exhausted(), None);
+            external.release(LITTLE);
+            collect(&shared, &gc);
+            assert_eq!(shared.borrow().exhausted(), None);
+        }
+        let mut charged = 0;
+        while shared.borrow().exhausted().is_none() {
+            assert!(charged <= HELD_OVER * BLOCK, "slow growth is seen");
+            external.charge(LITTLE);
+            charged += LITTLE;
+            collect(&shared, &gc);
+        }
+        assert!(charged >= BLOCK);
+        drop(kept);
+        let held = shared.borrow().external_bytes();
+        external.release(held);
     }
 
     /// What is charged outside the heap with no room asked for may take it

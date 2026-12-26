@@ -2351,7 +2351,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   open file ports (below), compared where a file port opens. The backend
   installs it when heap and controller are paired (a bare heap defaults to
   the inert `GcThreshold::NEVER` — policy stays in the controller, mechanism
-  in the heap), and `GcController::collect` re-installs it after each
+  in the heap; its L is without compiled code, #1354, below), and
+  `GcController::collect` re-installs it after each
   collection, as `GcController::finish_collection` does once more when the
   backend's work after the collection moved L (§6.2) — the only points the
   adaptive term changes. `request_gc` posts
@@ -2613,9 +2614,10 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   frame once. The frames are reported as `host-frame-bytes`, a component
   of `external-bytes` since 5c.11 (#1055; of `committed-bytes` until then),
   between collections an upper figure; those a settlement lets go are
-  external bytes given back, and in no reclaimed total. Code and a chain of wrappers with no frame
-  are not charged; a closure over a namespace charges no frame, the
-  namespace's tables being external bytes already (below).
+  external bytes given back, and in no reclaimed total. A chain of wrappers
+  with no frame is not charged; a closure over a namespace charges no frame,
+  the namespace's tables being external bytes already (below), and its code
+  is charged apart from both (**Compiled code**, below).
   *Superseded by #991, kept as history:* a closure was charged
   `CAPTURED_FRAME_BYTES` (#637), an estimate of one frame binding one
   parameter, 572 bytes (612 until #837's second PR), for each closure,
@@ -2653,7 +2655,35 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   threshold and the carrier, so a holder can also *charge* without the heap
   and post a collection the moment it crosses.
 
-  **Namespaces are the holders that charge today (#615).** An environment
+  **Compiled code (#1354).** What code holds in Rust is charged as external
+  bytes, reported alone as `(gc-stats)`'s `code-bytes`, by a `CodeCharge`
+  that gives it back once, as it drops:
+  - on the VM each loaded body, its instructions and source map at capacity,
+    held by its entry in the code store, so given back by the release of a
+    finished form or at step 8, before the sweep sets L; and what a unit's
+    bodies share, its link table and its register maps, held by the link
+    table, which goes at code release. Pass 5 trims a lambda's vectors before
+    it is loaded: their slack was 30% of what they held after a load of
+    25 libraries;
+  - on the tree-walker each lambda's shape, its nodes and the names the CPS
+    transform made for them, charged at the first closure made of it. A
+    lambda inside it is charged with it, on its own account, so one whose
+    procedure outlives the other's stays charged for itself alone. It is
+    given back as the shape's last `Rc` drops, in the drain. A form of which
+    no closure is made is gone when it ends, and charges nothing.
+
+  What a source location names, its document and its expansion chain, is
+  shared with the syntax tables and other code, and is not counted.
+
+  Code counts toward the trigger and the heap's limit, but the target
+  doubles L without it (`MajorGc::target`): a VM body holds no heap value, so
+  what a major costs does not follow it. With it in, that load's peak rose
+  by a quarter on the VM and by half on the tree-walker. The target is half
+  the code at least: a program that keeps what it compiles would otherwise
+  have a major for every 8 MiB of it, and the tree-walker's majors walk each
+  lambda for its literals.
+
+  **Namespaces were the first holders to charge (#615).** An environment
   of either namespace kind (the kind is set at construction, #830) — one
   made without a parent (`Environment::with_heap`): the global environment,
   a library's, and the ones `environment`, `scheme-report-environment` and
@@ -2905,11 +2935,11 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   namespaces' tables, #615, the open file ports' buffers, #607, and the
   syntax tables', the scope-set table's beyond the empty set, #788, the
   document tables', #791, the host payload table's slab, #990, reported
-  as `host-payload-bytes`, the live macros' bodies, #1026, and the frames
-  of `host-frame-bytes`).
+  as `host-payload-bytes`, the live macros' bodies, #1026, compiled code,
+  #1354, reported as `code-bytes`, and the frames of `host-frame-bytes`).
   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
-  `host-frame-bytes` and `host-payload-bytes` are parts of the second that
-  never overlap. `metadata-bytes`, the seventh, after
+  `host-frame-bytes`, `host-payload-bytes` and `code-bytes` are parts of the
+  second that never overlap. `metadata-bytes`, the seventh, after
   `external-bytes`, is the metadata and block table of the blocks the
   spaces have claimed, 2,064 B a block, or 16 for one whose metadata went
   back with its run's (§6.4; GC_PRD §17.1): outside the
@@ -3754,10 +3784,15 @@ limit would only take it again. It is full in two cases
 
 - *What is live leaves less than a 64th of the limit before the reserve.* It
   would otherwise collect again and again for next to nothing.
-- *It has less than half of the reserve left, and has taken blocks since the
-  last collection.* Much less may be live: an object over 256 B needs an empty block until
+- *It has less than half of the reserve left, and has taken of it:* a block
+  since the last collection, or a block's worth outside them over the least
+  held there since that last counted. Less is no sign that it fills up: a
+  file it has open, or the code of the form that runs. Much less than the
+  limit may be live: an object over 256 B needs an empty block until
   stage 8, so a heap whose every block holds something has no room for one,
-  and had a collection for each block it took of the reserve (#1345). A check
+  and had a collection for each block it took of the reserve (#1345). What is
+  held outside grows with no block taken where a program keeps compiling, and
+  brought such a heap to its limit untold (#1354). A check
   build waits for the third collection that finds this, since it holds what
   the last two freed.
 

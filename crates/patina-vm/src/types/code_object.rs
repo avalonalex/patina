@@ -546,6 +546,12 @@ impl RegisterMaps {
         self.maps.get(start..start + self.width)
     }
 
+    /// The bytes of the unit's table, which every member's maps share: its
+    /// `Arc` allocation.
+    pub(crate) fn table_bytes(&self) -> usize {
+        2 * size_of::<usize>() + size_of_val(&*self.maps)
+    }
+
     /// The unit's table, which every member's maps share.
     #[cfg(test)]
     pub(crate) fn table(&self) -> &Arc<[u64]> {
@@ -602,6 +608,32 @@ pub struct RegisterMapCensus {
 }
 
 impl CodeBody {
+    /// The bytes the body keeps in Rust, its box included, which its
+    /// descriptor's entry charges as external bytes (#1354): its
+    /// instructions, its source map and its name, and its index into the
+    /// unit's register maps. Not the maps, which the unit's members share and
+    /// its link table charges once ([`RegisterMaps::table_bytes`]); nor what
+    /// the source map's locations name, the documents and expansion chains
+    /// that other code and the syntax tables share.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let CodeBody {
+            id: _,
+            name,
+            instructions,
+            num_regs: _,
+            arity: _,
+            num_free: _,
+            source_map,
+            register_roots,
+            escaped: _,
+        } = self;
+        size_of::<CodeBody>()
+            + instructions.capacity() * size_of::<Instruction>()
+            + source_map.capacity() * size_of::<(usize, Option<SourceLocation>)>()
+            + (name.as_ref()).map_or(0, |name| 2 * size_of::<usize>() + name.len())
+            + (register_roots.as_ref()).map_or(0, |maps| size_of_val(&*maps.index))
+    }
+
     /// Look up the source location for a given program counter: the last
     /// entry's at or before it, which may be none (#792).
     pub fn source_location(&self, pc: usize) -> Option<&SourceLocation> {

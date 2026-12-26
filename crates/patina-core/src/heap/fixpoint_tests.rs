@@ -176,6 +176,7 @@ pub(super) fn shape(literal: TaggedValue) -> Rc<LambdaShape> {
         cont_param: Rc::from("k"),
         body: Rc::new(CpsExpr::new(CpsExprKind::Literal(literal))),
         binding_scopes: Rc::new(ScopeSet::new()),
+        charge: Default::default(),
     })
 }
 
@@ -213,7 +214,14 @@ fn chain(heap: &mut Heap, n: usize, forward: bool, from: usize) -> Shape {
 fn vm_closures_mark_the_same() {
     let code = |heap: &mut Heap, unit: u64, nfree: usize| {
         let nfree = u16::try_from(nfree).unwrap();
-        heap.alloc_vm_code(Box::new(()), Box::new([]), unit, LinkTable::empty(), nfree)
+        heap.alloc_vm_code(
+            Box::new(()),
+            0,
+            Box::new([]),
+            unit,
+            LinkTable::empty(),
+            nfree,
+        )
     };
     compare(|heap| {
         let mut made = Vec::new();
@@ -371,7 +379,7 @@ fn handles_over_host_payloads_mark_the_same() {
             // A code entry at each index a payload has.
             let nfree = 1;
             let links = LinkTable::empty();
-            let code = heap.alloc_vm_code(Box::new(()), Box::new([]), i as u64, links, nfree);
+            let code = heap.alloc_vm_code(Box::new(()), 0, Box::new([]), i as u64, links, nfree);
             let vm = heap.alloc_vm_closure(code, &[closed]);
             if keep {
                 roots.extend([k, specifier, vm]);
@@ -589,7 +597,7 @@ fn the_heaps_own_roots_and_tables_mark_the_same() {
         namespace.define(shared, "x", linked);
         table.link_in(shared, &namespace);
         let mut heap = shared.borrow_mut();
-        let code = heap.alloc_vm_code(Box::new(()), Box::new([]), 7, table, 0);
+        let code = heap.alloc_vm_code(Box::new(()), 0, Box::new([]), 7, table, 0);
         let plain = heap.alloc_identifier(Rc::from("plain"), scopes(&[921, 922]));
         let at = SourceLocation::new("fixpoint.scm", 3, 5);
         let sourced = heap
@@ -1009,8 +1017,8 @@ fn the_epilogues_tables_finish_the_same() {
         let kept_closure = closure(heap, TaggedValue::NULL, TaggedValue::fixnum(1));
         let dead_closure = closure(heap, TaggedValue::NULL, TaggedValue::fixnum(2));
         let links = || Rc::new(LinkTable::new(Box::new([])));
-        let kept_code = heap.alloc_vm_code(Box::new(()), Box::new([]), 1, links(), 0);
-        let dead_code = heap.alloc_vm_code(Box::new(()), Box::new([]), 2, links(), 0);
+        let kept_code = heap.alloc_vm_code(Box::new(()), 0, Box::new([]), 1, links(), 0);
+        let dead_code = heap.alloc_vm_code(Box::new(()), 0, Box::new([]), 2, links(), 0);
         Shape {
             roots: vec![kept_file, kept_plain, kept_closure, kept_code],
             made: vec![

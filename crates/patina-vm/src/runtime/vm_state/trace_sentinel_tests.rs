@@ -90,6 +90,7 @@ fn describe(heap: &Heap, code: &Rc<CodeObject>) -> TaggedValue {
     let body: Box<dyn std::any::Any> = Box::new(code.body.clone());
     heap.alloc_vm_code(
         body,
+        0,
         constants,
         code.id.0,
         Rc::clone(&code.links),

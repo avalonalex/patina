@@ -65,7 +65,8 @@ use crate::Trace;
 use crate::ValueSlot;
 use crate::binding_record::{BindingCell, BindingLink, Record};
 use crate::census::Site;
-use crate::environment::Environment;
+use crate::environment::{Environment, RC_COUNTS};
+use crate::heap::account::CodeCharge;
 use crate::heap::{Heap, HeapCell};
 use crate::tagged_value::TaggedValue;
 
@@ -125,6 +126,11 @@ pub struct LinkTable {
     /// table holds no namespace before it is linked.
     #[trace(skip, reason = "an environment id, for a debug check")]
     compiled_in: Cell<u64>,
+    /// What the unit's members share, charged as external bytes from the
+    /// unit's load ([`LinkTable::charge_unit`]) until its last descriptor's
+    /// entry lets the table go (#1354).
+    #[trace(skip, reason = "a byte count")]
+    charge: OnceCell<CodeCharge>,
 }
 
 impl LinkTable {
@@ -141,7 +147,22 @@ impl LinkTable {
             pinned: Box::default(),
             namespace: OnceCell::new(),
             compiled_in: Cell::new(0),
+            charge: OnceCell::new(),
         }
+    }
+
+    /// Charge what the members of the unit share as external bytes, once a
+    /// unit, as it is loaded: this table, and `beside`, what the VM's bodies
+    /// share of their own (#1354). The spellings are not counted, which the
+    /// symbol table and the source share, as a frame's are not.
+    pub fn charge_unit(&self, heap: &Heap, beside: usize) {
+        let own = RC_COUNTS
+            + size_of::<LinkTable>()
+            + size_of_val(&*self.entries)
+            + size_of_val(&*self.names)
+            + size_of_val(&*self.pinned);
+        let charged = self.charge.set(CodeCharge::new(heap, own + beside));
+        debug_assert!(charged.is_ok(), "a unit loaded twice");
     }
 
     /// The table of a unit whose operand `k` names `names[k]`, where
@@ -929,6 +950,7 @@ mod tests {
             pinned: Box::default(),
             namespace: OnceCell::from(namespace),
             compiled_in: Cell::new(0),
+            charge: OnceCell::new(),
         };
         collect_only(&mut heap.borrow_mut(), |visitor| linked.trace(visitor));
         s.assert_survived(&heap.borrow());
@@ -1059,6 +1081,7 @@ mod tests {
             pinned: pinned.into(),
             namespace: OnceCell::from(Rc::clone(&host)),
             compiled_in: Cell::new(0),
+            charge: OnceCell::new(),
         };
         let unpinned = made(&[]);
         let (_, old) = unpinned
