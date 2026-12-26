@@ -21,7 +21,8 @@
 ;;
 ;;   `handler-k` jumps *back in* to the raise point, so a clause that
 ;;               declines re-raises inside the extent it came from. The
-;;               before-thunks run again on the way in.
+;;               before-thunks run again on the way in. Only a guard whose
+;;               clauses can all decline has one (`%guard-caught`).
 ;;
 ;; An earlier expansion ran the clauses inside the handler and called
 ;; `guard-k` with their result. That reads as simpler, but it puts the
@@ -82,6 +83,59 @@
          (begin result1 result2 ...)
          (%guard-aux reraise clause1 clause2 ...)))))
 
+;; What a guard's handler does with a condition: jump out through `guard-k`,
+;; and evaluate the clauses there. A guard whose last clause is `else`, or
+;; tests `#t`, never raises again. It needs no way back in and captures
+;; nothing, so the depth of the stack costs it nothing, and it catches however
+;; deep that is (#1346).
+(define-syntax %guard-caught
+  (syntax-rules (else)
+    ((%guard-caught guard-k condition var clause ... (else result1 result2 ...))
+     (guard-k
+      (lambda ()
+        (let ((var condition))
+          (%guard-aux #f clause ... (else result1 result2 ...))))))
+    ((%guard-caught guard-k condition var clause ... (#t result1 result2 ...))
+     (%guard-caught guard-k condition var clause ... (else result1 result2 ...)))
+    ((%guard-caught guard-k condition var clause ...)
+     (%guard-with-way-back
+      guard-k
+      condition
+      (lambda (reraise)
+        (let ((var condition))
+          (%guard-aux (reraise) clause ...)))))))
+
+;; For the other guards. `clauses` takes what to do where none matches: go
+;; back in through `handler-k` and raise the condition again from there.
+;;
+;; The capture holds the whole stack, and the heap's limit may have no room
+;; for it, most likely where the condition is one of the two that say so,
+;; `&stack-exhausted` or `&heap-exhausted` (#1346). The clauses are then
+;; evaluated without it, and where none matches the condition is raised again
+;; from the guard itself: the next handler out sees the same condition, no
+;; before-thunk runs again, and the handler may not return, by `raise`, since
+;; what it would return to is gone.
+;;
+;; Any other condition raised meanwhile, an interrupt above all, goes on to
+;; the next handler out.
+(define (%guard-with-way-back guard-k condition clauses)
+  ((with-exception-handler
+    (lambda (refused)
+      (if (heap-exhausted? refused)
+          (guard-k
+           (lambda ()
+             (clauses (lambda () (raise condition)))))
+          (raise-continuable refused)))
+    (lambda ()
+      (call-with-current-continuation
+       (lambda (handler-k)
+         (guard-k
+          (lambda ()
+            (clauses
+             (lambda ()
+               (handler-k
+                (lambda () (raise-continuable condition)))))))))))))
+
 (define-syntax guard
   (syntax-rules ()
     ((guard (var clause ...) e1 e2 ...)
@@ -93,16 +147,7 @@
        (lambda (guard-k)
          (with-exception-handler
           (lambda (condition)
-            ((call-with-current-continuation
-              (lambda (handler-k)
-                (guard-k
-                 (lambda ()
-                   (let ((var condition))
-                     (%guard-aux
-                      (handler-k
-                       (lambda ()
-                         (raise-continuable condition)))
-                      clause ...))))))))
+            (%guard-caught guard-k condition var clause ...))
           (lambda ()
             ;; The body may return any number of values, so they travel out
             ;; packed in a list and are unpacked by the outer application.

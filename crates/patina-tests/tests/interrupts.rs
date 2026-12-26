@@ -139,6 +139,33 @@ fn a_guard_on_errors_lets_it_through() {
     );
 }
 
+/// A `guard` whose clauses decline handles a refused capture of the raise's
+/// continuation while it makes one (#1346), and that handler is for nothing
+/// else: an interrupt that lands there reaches the program too. The program
+/// spends its time on such raises, and is interrupted again and again.
+#[test]
+fn a_guard_lets_it_through_while_it_captures() {
+    fn check<B: Backend>(backend: &str, interp: &Interpreter<B>)
+    where
+        B::Error: HasDiagnostic,
+    {
+        for round in 0..40 {
+            let outcome = run_interrupted(
+                interp,
+                "(define (spin)
+                   (guard (outer ((number? outer) outer))
+                     (guard (inner ((string? inner) inner))
+                       (raise 1)))
+                   (spin))
+                 (spin)",
+            );
+            assert_eq!(outcome, Interrupted, "{backend}, round {round}");
+        }
+    }
+    check("vm", &vm_interpreter());
+    check("tree-walker", &tree_walker_interpreter());
+}
+
 /// It is raised non-continuably: a handler that returns raises a secondary
 /// exception, as for any `raise`.
 #[test]

@@ -244,26 +244,107 @@ fn an_interpreter_outlives_a_form_that_filled_its_heap() {
     outlives(&Interpreter::new_tree_walker_with_config(&config()));
 }
 
-/// A `guard` captures where the condition is raised. In a recursion so deep
-/// that the capture has no room, on the VM the copy of the stack and on the
-/// tree-walker the frames it charges, the condition goes to the next handler
-/// out: here, none.
+/// A `guard` catches from a recursion so deep that the heap has no room to
+/// capture it (#1346), on the VM the copy of the stack and on the tree-walker
+/// the frames that it charges. One whose clauses all decline raises the
+/// condition again from the guard, so that no before-thunk runs again.
 #[test]
-fn a_guard_whose_capture_has_no_room_does_not_catch() {
-    let program = format!(
-        "{PRELUDE}
+fn a_guard_catches_where_its_capture_has_no_room() {
+    let deep = "
 (define (keep-in n) (if (= n 0) '() (cons (make-vector 10 0) (keep-in (- n 1)))))
-(guard (e (#t 'caught)) (keep-in 1000000))"
-    );
-    for (backend, answer) in on_both(&program) {
-        assert!(answer.starts_with(ERROR), "{backend}: {answer}");
-        assert!(answer.contains("heap exhausted: "), "{backend}: {answer}");
+(define trace '())
+(define (note x) (set! trace (cons x trace)))
+(define (noted thunk)
+  (dynamic-wind (lambda () (note 'in)) thunk (lambda () (note 'out))))";
+    for (guarded, expected) in [
+        ("(guard (e (else (what e))) (keep-in 1000000))", CONDITION),
+        ("(guard (e (#t (what e))) (keep-in 1000000))", CONDITION),
+        (
+            "(guard (e ((heap-exhausted? e) (what e))) (keep-in 1000000))",
+            CONDITION,
+        ),
+        (
+            "(guard (e ((heap-exhausted? e) => list)) (keep-in 1000000))",
+            "(#t)",
+        ),
+        (
+            "(guard (outer ((heap-exhausted? outer) (reverse trace)))
+  (guard (inner ((string? inner) 'never))
+    (noted (lambda () (keep-in 1000000)))))",
+            "(in out)",
+        ),
+        // There is nothing for a handler to return to.
+        (
+            "(guard (outer ((heap-exhausted? outer) 'same) (#t 'secondary))
+  (with-exception-handler
+    (lambda (condition) 'returned)
+    (lambda () (guard (inner ((string? inner) 'never)) (keep-in 1000000)))))",
+            "secondary",
+        ),
+    ] {
+        for (backend, answer) in on_both(&format!("{PRELUDE}{deep}{guarded}")) {
+            assert_eq!(answer, expected, "{backend}: {guarded}");
+        }
     }
 }
 
+/// So it does for a condition of another kind, whose raise finds no room for
+/// the capture: the stack's own, where the cap is more than the heap may
+/// hold, as it is by default on a machine of more than 16 GiB, and an error.
+#[test]
+fn a_guard_catches_another_condition_where_its_capture_has_no_room() {
+    let mut config = config();
+    config.max_stack(64 << 20);
+    for (program, expected) in [
+        (
+            "(define (deep n) (+ 1 (deep (+ n 1))))
+(guard (e ((stack-exhausted? e) 'caught)) (deep 0))",
+            "caught",
+        ),
+        (
+            "(define (deep n) (+ 1 (deep (+ n 1))))
+(guard (e ((stack-exhausted? e) 'outer)) (guard (e ((string? e) 'inner)) (deep 0)))",
+            "outer",
+        ),
+        (
+            "(define table (make-vector (* 3 mib) 0))
+(define (deep n) (if (= n 0) (error \"deep\" n) (+ 1 (deep (- n 1)))))
+(guard (e ((heap-exhausted? e) 'full) ((error-object? e) (error-object-message e)))
+  (deep 200000))",
+            "\"deep\"",
+        ),
+    ] {
+        let vm = Interpreter::new_vm_with_config(&config);
+        assert_eq!(answer(&vm, &format!("{PRELUDE}{program}")), expected);
+    }
+}
+
+/// A `guard` whose last clause is `else` or tests `#t` has no use for the
+/// raise's continuation, and does not capture it: on the VM, what a raise
+/// allocates then does not grow with the depth of the stack.
+#[test]
+fn a_guard_that_never_declines_captures_nothing() {
+    let vm = Interpreter::new_vm_with_config(&config());
+    let program = |last: &str| {
+        format!(
+            "{PRELUDE}
+(define (allocated) (cdr (assq 'bytes-allocated (gc-stats))))
+(define (deep n) (if (= n 0) (raise 'x) (+ 1 (deep (- n 1)))))
+(define (spent n)
+  (let ((before (allocated)))
+    (guard (e {last}) (deep n))
+    (- (allocated) before)))
+(spent 10)
+(> (- (spent 10000) (spent 10)) 100000)"
+        )
+    };
+    assert_eq!(answer(&vm, &program("(else e)")), "#f");
+    assert_eq!(answer(&vm, &program("(#t e)")), "#f");
+    assert_eq!(answer(&vm, &program("((symbol? e) e)")), "#t");
+}
+
 /// The VM's captures copy the stack into the heap, and are refused as any
-/// large object is, full or delimited. The handler only escapes: a `guard`
-/// captures where the condition is raised, which is refused there too.
+/// large object is, full or delimited.
 #[test]
 fn a_capture_that_does_not_fit_is_refused() {
     let vm = Interpreter::new_vm_with_config(&config());
