@@ -69,6 +69,7 @@
 //!
 //! [`MarkBits`]: super::gc::MarkBits
 
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::sync::Arc;
@@ -342,8 +343,10 @@ pub(crate) struct DocumentTable {
     /// Each slot. Slot 0 is no slot, and free; so is a dropped one.
     slots: Vec<Slot>,
     /// The slots of each document, by its address: one, but for a document
-    /// whose locations report more than one name.
-    by_document: FxHashMap<usize, Vec<u32>>,
+    /// whose locations report more than one name. No hash table: where an
+    /// address hashes to differs from run to run, and with it the room that
+    /// a removal leaves, which a hash table's charge is read from (#1382).
+    by_document: BTreeMap<usize, Vec<u32>>,
     /// The slot of each name that has locations with no document.
     by_name: FxHashMap<Arc<str>, u32>,
     free_slots: Vec<u32>,
@@ -366,7 +369,7 @@ impl DocumentTable {
             entries: vec![Entry::FREE],
             index: Index::default(),
             slots: vec![Slot::free()],
-            by_document: FxHashMap::default(),
+            by_document: BTreeMap::new(),
             by_name: FxHashMap::default(),
             free_slots: Vec::new(),
             last_slot: 0,
@@ -741,15 +744,15 @@ impl DocumentTable {
     /// the next forms read would grow the buffer again after every
     /// collection, and each growth is charged as bytes allocated, which no
     /// collection reclaims, since giving back external bytes is not a
-    /// reclamation (`ExternalBytes::release`). Each map is cut to twice what
-    /// it uses once it holds four times that.
+    /// reclamation (`ExternalBytes::release`). The names' map is cut to twice
+    /// what it uses once it holds four times that.
     fn shrink(&mut self) {
         if self.entries.len() == 1 {
             debug_assert_eq!(self.held_slots, 0, "a slot with no entry");
             self.entries.shrink_to_fit();
             self.slots.truncate(1);
             self.slots.shrink_to_fit();
-            self.by_document = FxHashMap::default();
+            self.by_document = BTreeMap::new();
             self.by_name = FxHashMap::default();
             self.free_slots = Vec::new();
             self.last_slot = 0;
@@ -762,9 +765,6 @@ impl DocumentTable {
             self.entries.reserve_exact(room - self.entries.len());
         }
         let roomy = |capacity: usize, len: usize| capacity > (len * 4).max(64);
-        if roomy(self.by_document.capacity(), self.by_document.len()) {
-            self.by_document.shrink_to(self.by_document.len() * 2);
-        }
         if roomy(self.by_name.capacity(), self.by_name.len()) {
             self.by_name.shrink_to(self.by_name.len() * 2);
         }
@@ -776,9 +776,10 @@ impl DocumentTable {
         self.entries.capacity().saturating_sub(1) * size_of::<Entry>()
             + self.index.bytes()
             + self.slots.capacity().saturating_sub(1) * size_of::<Slot>()
-            + hash_table_bytes::<usize, Vec<u32>>(self.by_document.capacity())
-            // Each document's list of slots: one slot, in a buffer of four.
-            + self.by_document.len() * 4 * size_of::<u32>()
+            // Each document's place in the map, whose nodes are half full at
+            // least, and its list of slots: one slot, in a buffer of four.
+            + self.by_document.len()
+                * (2 * size_of::<(usize, Vec<u32>)>() + 4 * size_of::<u32>())
             + hash_table_bytes::<Arc<str>, u32>(self.by_name.capacity())
             + self.free_slots.capacity() * size_of::<u32>()
     }

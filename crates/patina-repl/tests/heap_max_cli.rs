@@ -513,6 +513,205 @@ fn a_program_that_keeps_most_of_its_limit_still_runs() {
     }
 }
 
+/// What the limits lane's programs share (5g.8, #1059): what the limit
+/// counts, and the most of it seen; lists of a size in MiB, of vectors of
+/// `n` elements; garbage, made apart from them, since what is made between
+/// objects that live splits their blocks until stage 8; and whether a heap
+/// comes back to what it keeps (`docs/GC_DESIGN.md` §4.5: what lives, room
+/// for what it may allocate before the next collection, a twentieth of the
+/// two, and the blocks a few objects hold) and a MiB, in as many collections
+/// as that may take. Memory goes back at polls between them.
+const LANE: &str = "
+(define mib 1048576)
+(define limit (stat 'heap-limit))
+(define (held) (+ (stat 'committed-bytes) (stat 'metadata-bytes) (stat 'external-bytes)))
+(define peak 0)
+(define (note) (if (> (held) peak) (set! peak (held))))
+(define (objects n size)
+  (let loop ((left (* size (quotient mib (* 8 (+ n 3))))) (made '()))
+    (if (= left 0) made (loop (- left 1) (cons (make-vector n left) made)))))
+(define (churn size)
+  (repeat size (lambda () (repeat 1000 (lambda () (make-vector 128 0))) (note))))
+(define (keeps)
+  (let ((target (+ (stat 'live-bytes) (stat 'bytes-trigger))))
+    (+ target (quotient target 20) (stat 'sparse-bytes) mib)))
+(define (back?)
+  (let loop ((left 72))
+    (gc) (repeat 200 (lambda () #f))
+    (cond ((<= (stat 'committed-bytes) (keeps)) #t)
+          ((= left 0) #f)
+          (else (loop (- left 1))))))
+";
+
+/// Live data at each tenth of the limit from one to eight and back, with
+/// more garbage at each than the limit: nothing is raised, what the limit
+/// counts is within it all along, and what the program let go of goes back
+/// to the system (Go's `TestMemoryLimit`; PRD §17.4). A check build, which
+/// has the garbage of three collections at once, goes to six.
+#[test]
+fn live_data_steps_up_to_its_limit_and_back() {
+    let most = if cfg!(debug_assertions) { 6 } else { 8 };
+    let program = format!(
+        "{LANE}
+(define kept '())
+(define tenth (quotient limit (* 10 mib)))
+(define (up n)
+  (if (<= n {most})
+      (begin (set! kept (cons (objects 100 tenth) kept)) (churn (* 11 tenth)) (up (+ n 1)))))
+(define (down)
+  (set! kept (cdr kept)) (churn (* 11 tenth)) (if (pair? (cdr kept)) (down)))
+(up 1)
+(define top (held))
+(down)
+(display (list (<= peak limit) (>= top (* tenth mib {most})) (back?)))"
+    );
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "80M"]].concat();
+        assert_eq!(printed(&args, &[], &program), "(#t #t #t)", "{backend:?}");
+    }
+}
+
+/// A spike of small, of medium and of large objects, twice, gives back what
+/// it took (ZGC's `TestUncommit`; PRD §17.4): the first within a few
+/// collections, and one that takes again what went within 66, as long as a
+/// heap waits before it returns such blocks.
+#[test]
+fn a_spike_gives_back_what_it_took() {
+    let program = format!(
+        "{LANE}
+(define (spike n) (objects n 32) (back?))
+(display (map spike '(2 100 5000 2 100 5000)))"
+    );
+    for backend in BACKENDS {
+        assert_eq!(printed(backend, &[], &program), "(#t #t #t #t #t #t)");
+    }
+}
+
+/// A spike of which an object in every MiB is kept gives back all but the
+/// blocks those are in, until stage 8 moves objects; and those once they
+/// are dropped.
+#[test]
+fn a_spike_gives_back_all_but_the_blocks_of_what_is_kept() {
+    let program = format!(
+        "{LANE}
+(define (every n list)
+  (let loop ((list list) (i 0) (kept '()))
+    (cond ((null? list) kept)
+          ((= (modulo i n) 0) (loop (cdr list) (+ i 1) (cons (car list) kept)))
+          (else (loop (cdr list) (+ i 1) kept)))))
+(define kept '())
+(define (spike n)
+  (set! kept (every (quotient mib (* 8 (+ n 3))) (objects n 32)))
+  (let ((back (back?))) (set! kept '()) (and back (back?))))
+(display (map spike '(2 100 5000 2 100 5000)))"
+    );
+    for backend in BACKENDS {
+        assert_eq!(printed(backend, &[], &program), "(#t #t #t #t #t #t)");
+    }
+}
+
+/// The largest case of a request that needs the room of garbage: a table of
+/// 700 MiB, dropped after a collection found it live, and then one of 458
+/// under a limit of 1 GiB (PRD §17.4).
+#[test]
+fn a_table_of_most_of_a_gibibyte_makes_room_for_another() {
+    let program = format!(
+        "{AFTER_GARBAGE}(set! table-length (* 700 (quotient mib 8)))
+(after-garbage (lambda () (vector-length (make-vector 60000000 0))))"
+    );
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "1G"]].concat();
+        assert_eq!(printed(&args, &[], &program), "60000000 ");
+    }
+}
+
+/// Collections that free nothing say nothing of a heap with room: ten in a
+/// row at two fifths of the limit raise nothing. And a program that only
+/// grows is told after a bounded number of collections, and never hangs
+/// (HotSpot's overhead limit, by what is live and not by a count, #1059).
+#[test]
+fn a_full_heap_is_told_from_one_that_collects_for_nothing() {
+    let program = format!(
+        "(import (patina limits)){LANE}
+(define kept (make-vector (* 2 (quotient (quotient limit 5) 8)) 0))
+(define (gcs n) (if (> n 0) (begin (gc) (gcs (- n 1)))))
+(gcs 10)
+(define before (stat 'collections))
+(define (grow) (set! kept (cons (make-vector 10 0) kept)) (grow))
+(define told (guard (e ((heap-exhausted? e) (stat 'collections))) (grow)))
+(display (list before (- told before)))"
+    );
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        let text = printed(&args, &[], &program);
+        let mut counts = (text.trim_matches(['(', ')']).split(' ')).map(|n| n.parse().unwrap());
+        let (before, growing): (u32, u32) = (counts.next().unwrap(), counts.next().unwrap());
+        assert!(before >= 10, "{text}");
+        assert!((1..=100).contains(&growing), "{backend:?}: {text}");
+    }
+}
+
+/// Two runs of a program have the same collections, for the same reasons,
+/// and each finds as much live: nothing about them depends on a clock or on
+/// an address (PRD §17.4). With `PATINA_DETERMINISTIC=1`, under which none
+/// depends on what a wait finds either.
+#[test]
+fn two_runs_have_the_same_collections() {
+    let program = "(import (scheme eval) (srfi 69))
+(define table (make-hash-table))
+(define (fill n)
+  (hash-table-set! table (list n) (make-string 40 #\\a))
+  (hash-table-set! table (string->symbol (number->string n)) (vector n)))
+(define here (environment '(scheme base) '(srfi 1)))
+(define n 0)
+(define (next) (set! n (+ n 1)) n)
+(repeat 10000 (lambda () (fill (next))))
+(repeat 100 (lambda () (eval `(map (lambda (y) (* y ,(next))) '(1 2 3)) here)))
+(repeat 10000 (lambda () (make-vector 1000 (list (next)))))
+(display (hash-table-size table))";
+    // Of a collection: its number, its reason, and what was allocated before
+    // it, found live, freed and counted live.
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("program.scm"),
+        format!("{HEADER}{program}\n"),
+    )
+    .unwrap();
+    let log = dir.path().join("gc.csv");
+    let collections = |backend: &[&str]| {
+        let _ = std::fs::remove_file(&log);
+        let envs = [
+            ("PATINA_GC_LOG", log.to_str().unwrap()),
+            ("PATINA_DETERMINISTIC", "1"),
+        ];
+        let args = [backend, &["--heap-max", "128M", "program.scm"]].concat();
+        let output = patina_command(dir.path(), &args, &envs).output().unwrap();
+        assert_eq!(output.stdout, b"20000", "{output:?}");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let mut lines = text.lines();
+        let names: Vec<_> = lines.next().unwrap().split(',').collect();
+        let columns = [
+            "number",
+            "reason",
+            "allocated_bytes",
+            "live_bytes",
+            "freed_bytes",
+            "live_objects",
+        ]
+        .map(|name| names.iter().position(|n| *n == name).expect(name));
+        let row = |line: &str| {
+            let fields: Vec<_> = line.split(',').collect();
+            columns.map(|column| fields[column].to_string())
+        };
+        lines.map(row).collect::<Vec<_>>()
+    };
+    for backend in BACKENDS {
+        let first = collections(backend);
+        assert!(first.len() > 5, "{first:?}");
+        assert_eq!(first, collections(backend), "{backend:?}");
+    }
+}
+
 /// Under a real address-space limit startup succeeds, with a smaller
 /// reservation, and the limit and the budget are what that leaves (5e.7's
 /// acceptance). macOS refuses to set `RLIMIT_AS`, so this runs on the Linux

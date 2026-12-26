@@ -8,7 +8,7 @@ use crate::binding_record::BindingCell;
 use crate::environment::Environment;
 use crate::heap::{Heap, HeapCell};
 use crate::tagged_value::TaggedValue;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -46,8 +46,9 @@ pub struct Library {
 
     /// Exported bindings: identifier name → the cell it is. Only these
     /// bindings are visible when the library is imported, and an import is
-    /// the cell, not a copy of what it holds (#406).
-    pub exports: HashMap<String, BindingCell>,
+    /// the cell, not a copy of what it holds (#406). In the same order in
+    /// every run, since an import installs them in it (#1382).
+    pub exports: FxHashMap<String, BindingCell>,
 
     /// Library's internal environment
     /// Contains both exported and private bindings
@@ -63,7 +64,7 @@ impl Library {
     pub fn with_env(name: Vec<String>, env: Rc<Environment>) -> Self {
         Self {
             name,
-            exports: HashMap::new(),
+            exports: FxHashMap::default(),
             env,
             source: None,
         }
@@ -289,7 +290,7 @@ mod gc_edge_tests {
         let exported = BindingCell::free(&heap.borrow_mut(), exported);
         let library = Library {
             name: vec!["sentinel".to_string()],
-            exports: HashMap::from([("exported".to_string(), exported)]),
+            exports: FxHashMap::from_iter([("exported".to_string(), exported)]),
             env: env_holding(&heap, private),
             source: None,
         };

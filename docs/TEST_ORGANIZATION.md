@@ -1224,7 +1224,7 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   nothing may collect for it, that a program that catches on and on is raised
   a few conditions and then stopped, and what else is stopped (one call that
   makes too many small objects, and a list with the collector off), its files
-  written out. The limit's own rules are unit tests of `patina-core`'s
+  written out; and most rows of the limits lane (5g.8). The limit's own rules are unit tests of `patina-core`'s
   `heap/limit.rs`, and its sizes on any machine `patina-gc`'s `budget.rs`'s
 - `heap_exhausted.rs` — `&heap-exhausted` (5e.9, #1057), in rows run on both
   backends under a limit of 32 MiB: the condition at a call and at a safe
@@ -3881,6 +3881,30 @@ PATINA_GC_STRESS_INTERVAL=1 ./scripts/run_gc_differential.sh target/release/pati
 cargo build && ./scripts/run_gc_differential.sh target/debug/patina
 cargo test --all --lib --tests && ./scripts/run_gc_stress_tests.sh
 ```
+
+### The limits lane (`docs/GC_DESIGN.md` §6.5)
+
+What a heap does near its limit (5g.8, #1059; `PRD/GC_PRD.md` §17.4). It is
+no script of its own: its rows are tests of the Test Suite, on both systems,
+and two steps of the R7RS Compliance job.
+
+| Row | Where |
+|---|---|
+| Live data at each tenth of the limit up to eight and back: nothing raised, never over the limit, and what is let go of goes back | `heap_max_cli.rs`, `live_data_steps_up_to_its_limit_and_back` |
+| Spikes of small, medium and large objects, twice, go back; a spike of which an object in every MiB is kept, but for the blocks those are in | `heap_max_cli.rs`, `a_spike_gives_back_what_it_took` and `…_all_but_the_blocks_of_what_is_kept` |
+| A dropped peak goes back during a blocking read | `idle_collection.rs`, `a_dropped_peak_goes_back_at_a_wait` |
+| A full heap is told in a few collections, and one that collects by hand is not | `heap_max_cli.rs`, `a_full_heap_is_told_from_one_that_collects_for_nothing` |
+| A table of most of a GiB is dropped and another made | `heap_max_cli.rs`, `a_table_of_most_of_a_gibibyte_makes_room_for_another` |
+| The chibi suite under a limit of 16 MiB | `ci.yml`, R7RS Compliance: both backends pass it in full under every limit from 1 GiB down to 16 MiB (2026-12-26), so the floor is the least limit that can be set; a run takes half a second here |
+| A handler's room | `heap_exhausted.rs` |
+| Dropped ports do not use up the descriptors | `file_descriptors.rs` |
+| Deep recursion at the default cap | `stack_cap_matrix.rs`, 1 M frames, and 10 M in the nightly steady-state lane |
+| The memory budget: `ulimit -v` and a cgroup's `memory.max` | `heap_max_cli.rs` on Linux; `ci.yml`, R7RS Compliance, under `systemd-run -p MemoryMax=2G`; `patina-gc`'s and `patina-core`'s `budget.rs` with limits of their own |
+| Two runs of a program collect alike: the same reasons, and the same bytes live after each | `heap_max_cli.rs`, `two_runs_have_the_same_collections` (#1382) |
+
+The spikes' tests wait for as many as 72 collections: memory that a program
+took again soon after it went back is kept for up to 64 more
+(`docs/GC_DESIGN.md` §4.5).
 
 ### Development Workflow
 ```bash
