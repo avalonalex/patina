@@ -3630,6 +3630,13 @@ and it records:
   infinity and NaN shares, or a box of its own. The first three are K6's
   allocation-free share, which the report gives for each workload whose
   flonums are at least 1% of what it allocates.
+- **Type tests**, by the kind asked for: how many the program makes, how many
+  of them a header had to answer, and how many answered yes (5f.1, #1058).
+  A test is a call of a predicate or a typed accessor, so an operation that
+  checks its operand twice counts twice. The kinds are those a word's tag
+  tells (`census::tag_test`), those a header does (`header_test`), and
+  `AnyNumber` and `AnyObject` for a test of several kinds at once. The
+  collector asks by its layout table, and is not counted.
 - **Other counts:** identity- and `equal-hash`, continuation copies, and
   the VM's stack at each safe point.
 - **The payloads' `Drop` and sharing, until 5e.1 (#1057).** The census told
@@ -3677,6 +3684,7 @@ answer, as the `gc` mode's sides must, unless its output holds timings
 - the store mix;
 - the payload shares (#931);
 - each float workload's allocation-free share (K6, #1058);
+- the kinds most tested for, by tag and by header (5f.1, #1058);
 - live peaks, and the VM's deepest stack (the tree-walker gives the census
   no stack shape);
 - the collector's rates.

@@ -181,25 +181,14 @@ def rows_by_backend(results):
 
 def type_tests(default):
     """The program's type tests over {workload: summary}, for the kinds' tags
-    (5f.1, #1058): {kind: {'asked', 'headers', 'yes', 'share'}}, most header
-    reads first, then most asked. `share` is the kind's share of a workload's
-    header reads, or for a kind its tag tells of its tests, averaged over the
-    workloads, so that a long one counts as much as a short one."""
+    (5f.1, #1058): {kind: {'asked', 'headers', 'yes'}}, most header reads
+    first, then most asked."""
     out = {}
     for d in default.values():
-        tests = d.get('type_tests', {})
-        for key in ('headers', 'asked'):
-            kinds = {k: t[key] for k, t in tests.items() if key == 'headers' or not t['headers']}
-            total = sum(kinds.values())
-            for kind, n in kinds.items():
-                if key == 'headers' and not tests[kind]['headers']:
-                    continue
-                row = out.setdefault(kind, {'asked': 0, 'headers': 0, 'yes': 0, 'share': 0.0})
-                row['share'] += n / total / len(default)
-        for kind, t in tests.items():
-            row = out.setdefault(kind, {'asked': 0, 'headers': 0, 'yes': 0, 'share': 0.0})
-            for key in ('asked', 'headers', 'yes'):
-                row[key] += t[key]
+        for kind, counts in d.get('type_tests', {}).items():
+            row = out.setdefault(kind, {'asked': 0, 'headers': 0, 'yes': 0})
+            for key in row:
+                row[key] += counts[key]
     return dict(sorted(out.items(), key=lambda kv: (-kv[1]['headers'], -kv[1]['asked'], kv[0])))
 
 
@@ -336,6 +325,15 @@ def report_lines(r):
         lines.append(f'flonums of {n}, {made / 1e6:.1f} M: {pct((band + zero + special) / made, 2)} would allocate '
                      f'nothing ({pct(band / made, 2)} in a word, {pct(zero / made, 2)} zeros, '
                      f'{pct(special / made, 2)} infinities and NaNs)')
+    tests = r['type_tests']
+    for what, key, kinds in (
+            ('told by the word', 'asked', [k for k in tests if not tests[k]['headers']]),
+            ('that read a header', 'headers', [k for k in tests if tests[k]['headers']])):
+        total = sum(tests[k][key] for k in kinds)
+        if total:
+            top = sorted(kinds, key=lambda k: -tests[k][key])[:8]
+            lines.append(f'type tests {what}, {total / 1e6:.1f} M: '
+                         + ', '.join(f'{k} {pct(tests[k][key] / total)}' for k in top))
     sweeps = [v['sweep_ns_per_slot'] for v in r['rates'].values() if v.get('sweep_ns_per_slot')]
     marks = [v['mark_ns_per_live'] for v in r['rates'].values() if v.get('mark_ns_per_live')]
     if sweeps:
