@@ -812,6 +812,10 @@ pub enum AtCall {
     /// is due (5e.6, #1057; [`Cx::idle_due`](crate::Cx::idle_due)). Where it
     /// cannot run, nothing is posted: a later point is no wait.
     Idle,
+    /// The primitive is about to make something large, and the heap's limit
+    /// has no room for it (5e.8, #1057; [`Cx::room_first`](crate::Cx::room_first)).
+    /// Asked for only where it can run, so nothing is posted either.
+    Room,
 }
 
 /// When automatic collection fires. Shared by both backends: `PATINA_GC` and
@@ -1381,7 +1385,8 @@ impl GcController {
     /// library read ran out of descriptors (`collect_for_loader`, #783).
     /// And an idle collection (5e.6, #1057), at the call of a read that is
     /// about to wait, or outside any run before the REPL's prompt: it runs
-    /// only if it is due, and is never posted ([`AtCall::Idle`]).
+    /// only if it is due, and is never posted ([`AtCall::Idle`]). Nor is one
+    /// for the room a large request needs ([`AtCall::Room`]; 5e.8).
     /// Returns whether a collection ran.
     ///
     /// It collects where a safe point may: with the driver, which only the
@@ -1411,6 +1416,7 @@ impl GcController {
             AtCall::Asked(CollectKind::Major) => CollectReason::Call,
             AtCall::Idle if driver.heap.borrow().idle_due() => CollectReason::Idle,
             AtCall::Idle => return false,
+            AtCall::Room => CollectReason::Limit,
         };
         // `PATINA_GC=null`: declined, and posted for nothing.
         if matches!(gc.borrow().mode, GcMode::Null) {
@@ -1431,7 +1437,7 @@ impl GcController {
             // Before the call that asked for the collection runs again: an
             // open retried finds the dead ports' descriptors closed (#785).
             super::finalize::finalize_after_collection(&driver.heap);
-        } else if at != AtCall::Idle {
+        } else if matches!(at, AtCall::Asked(_)) {
             driver.heap.borrow().defer_collection();
         }
         collected
@@ -1441,12 +1447,13 @@ impl GcController {
     /// entry's, which cannot collect. Posted for the outermost loop's next
     /// safe point, and counted, as [`GcController::collect_at_call`] posts
     /// one beneath a [`NoGcScope`]; checked for an open [`AssertNoGc`]
-    /// scope, as every poll site is. An idle collection is not posted.
+    /// scope, as every poll site is. An idle collection is not posted, nor
+    /// one for room.
     pub fn post_at_call(heap: &SharedHeap, at: AtCall) {
         AssertNoGcCount::of(heap).assert_none_open();
         match at {
             AtCall::Asked(CollectKind::Major) => heap.borrow().defer_collection(),
-            AtCall::Idle => {}
+            AtCall::Idle | AtCall::Room => {}
         }
     }
 }

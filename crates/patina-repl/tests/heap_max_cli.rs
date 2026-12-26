@@ -171,6 +171,189 @@ fn a_long_list_made_in_one_call_does_not_reach_the_limit() {
     }
 }
 
+/// A table that was live at the last collection and was dropped since, and
+/// then `make`, whose answer is printed with whether anything was collected
+/// for it.
+const AFTER_GARBAGE: &str = "
+(define mib 1048576)
+(define table #f)
+(define table-length (* 5 mib))
+(define (after-garbage make)
+  (set! table (make-vector table-length 0))
+  (gc)
+  (set! table #f)
+  (let* ((before (stat 'collections)) (made (make)))
+    (write (if (< before (stat 'collections)) made (list made 'uncollected)))
+    (display \" \")))
+";
+
+/// A request that the limit has no room for while the garbage of the calls
+/// before it stands has a collection first, and then the room (5e.8): in
+/// each kind of primitive that may make something large, called by name and
+/// as a value. Each makes more than the table leaves of the limit, and less
+/// than the limit. A write to a port in memory has it before the port's
+/// buffer grows past the limit, which the next safe point would find only
+/// afterwards.
+#[test]
+fn a_large_request_has_the_room_that_garbage_held() {
+    let requests = "
+(define big (make-bytevector (* 12 mib) 97))
+(after-garbage (lambda ()
+  (write-bytevector big (open-output-bytevector))
+  (if (> (stat 'bytes-since-gc) mib) 'written 'collected-after)))
+(set! big #f)
+(define (of n x) (vector->list (make-vector n x)))
+(define text (make-string mib #\\a))
+(define vector-of (make-vector (quotient mib 2) 7))
+(define bytes (make-bytevector mib 97))
+(define make make-vector)
+(after-garbage (lambda () (vector-length (make-vector (* 4 mib) 0))))
+(after-garbage (lambda () (vector-length (make (* 4 mib) 0))))
+(after-garbage (lambda () (string-length (make-string (* 8 mib) #\\x))))
+(after-garbage (lambda () (bytevector-length (make-bytevector (* 32 mib) 0))))
+(after-garbage (lambda () (string-length (apply string-append (of 7 text)))))
+(after-garbage (lambda () (vector-length (apply vector-append (of 7 vector-of)))))
+(after-garbage (lambda () (bytevector-length (apply bytevector-append (of 28 bytes)))))";
+    let expected = "written 4194304 4194304 8388608 33554432 7340032 3670016 29360128 ";
+    let program = format!("{AFTER_GARBAGE}{requests}");
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        assert_eq!(printed(&args, &[], &program), expected);
+    }
+}
+
+/// So do the primitives that make a list of a length they are told or can
+/// count, and the ones that map a string's case. A text's characters are
+/// counted, not its bytes, which would be more than the limit here.
+#[test]
+fn a_long_list_and_a_long_string_have_the_room_that_garbage_held() {
+    let requests = "
+(import (scheme char))
+(define long (make-list (* 3 (quotient mib 4)) 0))
+(after-garbage (lambda () (length (list-copy long))))
+(set! long #f)
+(define text (make-string (quotient (* 11 mib) 4) #\\a))
+(after-garbage (lambda () (length (make-list (* 2 mib) 0))))
+(after-garbage (lambda () (string-length (string-upcase text))))
+(after-garbage (lambda () (string-length (string-downcase text))))
+(after-garbage (lambda () (string-length (string-foldcase text))))
+(set! table-length (* 4 mib))
+(set! text (string->utf8 (make-string (quotient (* 17 mib) 4) #\\x1f600)))
+(after-garbage (lambda () (string-length (utf8->string text))))";
+    let expected = "786432 2097152 2883584 2883584 2883584 4456448 ";
+    let program = format!("{AFTER_GARBAGE}{requests}");
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        assert_eq!(printed(&args, &[], &program), expected);
+    }
+}
+
+/// A read of a whole file asks for more than there is, often for more than
+/// the limit: it has the collection that what there is needs, whose
+/// characters are fewer than its bytes. What it
+/// looked ahead at is read, once, and by any later read of the port.
+#[test]
+fn a_read_of_a_whole_file_has_the_room_that_garbage_held() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("long.txt");
+    std::fs::write(&path, "x\u{1f600}".repeat(5 << 20)).unwrap();
+    let program = format!(
+        "(import (scheme file)){AFTER_GARBAGE}
+(define (whole open read size)
+  (after-garbage (lambda ()
+    (let* ((port (open {path:?})) (made (read port)) (rest (read port)))
+      (close-port port)
+      (list (size made) (eof-object? rest))))))
+(whole open-input-file (lambda (port) (read-string 1000000000 port)) string-length)
+(whole open-binary-input-file
+  (lambda (port) (read-bytevector 1000000000 port)) (lambda (made)
+    (list (bytevector-length made) (bytevector-u8-ref made 26214399))))
+(define port (open-input-file {path:?}))
+(define first (read-string (* 3 mib) port))
+(display (list (string-length first) (string-ref first 1) (read-char port)))"
+    );
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        let text = printed(&args, &[], &program);
+        assert_eq!(
+            text,
+            "(10485760 #t) ((26214400 128) #t) (3145728 \u{1f600} x)"
+        );
+    }
+}
+
+/// A capture of a deep stack is such a request too, full or delimited, and
+/// what it captures is the program's own stack: `k` returns into it. The
+/// tree-walker's capture copies no stack.
+#[test]
+fn a_capture_has_the_room_that_garbage_held() {
+    let program = format!(
+        "{AFTER_GARBAGE}
+(define (deep n thunk) (if (= n 0) (thunk) (+ 1 (deep (- n 1) thunk))))
+(define kept #f)
+(define times 0)
+(after-garbage (lambda ()
+  (let ((n (deep 200000 (lambda () (call/cc (lambda (k) (set! kept k) 0))))))
+    (set! times (+ times 1))
+    (if (< times 3) (kept times))
+    n)))
+(set! kept #f)
+(after-garbage (lambda ()
+  (call-with-continuation-prompt (lambda ()
+    (deep 200000 (lambda ()
+      (call-with-composable-continuation (lambda (k) (set! kept k) 0))))))))"
+    );
+    let args = ["--heap-max", "64M"];
+    assert_eq!(printed(&args, &[], &program), "200002 200000 ");
+}
+
+/// Where nothing may collect, a request the limit has no room for stops the
+/// program at once: in a procedure that a primitive calls, and with no
+/// collector.
+#[test]
+fn a_large_request_that_nothing_may_collect_for_is_stopped() {
+    let request = "(make-vector (* 4 mib) 0)";
+    let nested = format!(
+        "(import (prefix (only (patina internal lists) member) in-rust:)){AFTER_GARBAGE}
+(after-garbage (lambda () (in-rust:member 1 '(1) (lambda (a b) {request} #t))))"
+    );
+    let alone =
+        format!("{AFTER_GARBAGE}(set! table (make-vector (* 5 mib) 0)) (set! table #f) {request}");
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        stopped(&args, &[], &nested);
+        stopped(&args, &[("PATINA_GC", "0")], &alone);
+    }
+}
+
+/// What a program wrote to a file it has open is in the file when its limit
+/// stops it, whatever finds the limit: an object larger than the limit, one
+/// larger than what is left of it, and a collection.
+#[test]
+fn a_program_that_is_stopped_has_its_files_written_out() {
+    for full in [
+        "(make-vector 100000000000 0)",
+        "(make-vector 10000000 0)",
+        "(let grow ((kept '())) (grow (cons 1 kept)))",
+    ] {
+        for backend in BACKENDS {
+            let dir = TempDir::new().unwrap();
+            let program = format!(
+                "(import (scheme base) (scheme file))
+(define port (open-output-file \"out.txt\"))
+(write-string \"written\" port)
+{full}"
+            );
+            std::fs::write(dir.path().join("program.scm"), program).unwrap();
+            let args = [backend, &["--heap-max", "32M", "program.scm"]].concat();
+            let output = patina_command(dir.path(), &args, &[]).output().unwrap();
+            assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{output:?}");
+            let written = std::fs::read_to_string(dir.path().join("out.txt")).unwrap();
+            assert_eq!(written, "written", "{full}");
+        }
+    }
+}
+
 /// What a program keeps past the limit stops it: many small objects, one
 /// large one, a port's text, and what the heap keeps with no collector.
 /// What it had printed is out.

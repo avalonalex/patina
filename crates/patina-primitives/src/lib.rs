@@ -13,7 +13,7 @@ pub mod registry;
 pub use apply_context::ApplyContext;
 #[doc(hidden)]
 pub use registry::{
-    BuiltinStart, BuiltinStep, LoadOutcome, LoadedResume, TaggedBuiltinStep, idle_step,
+    BuiltinStart, BuiltinStep, LoadOutcome, LoadedResume, TaggedBuiltinStep, call_again_step,
     library_name_of, library_name_value,
 };
 pub use registry::{
