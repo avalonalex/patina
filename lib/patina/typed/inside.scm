@@ -65,8 +65,9 @@
                  (begin (set! asked outer) (set! refused (cons (cons a (cons b s)) refused))))
              answer)))))
 ;; Is a in one of the bs?  Open variables come last: they get only what has no other place, and
-;; first comes one that has it already.  And a type of pairs can be in several of them together, as
-;; (Pairof Boolean Any) is in one with #t and one with #f.
+;; first comes one that has it already.  (They can stand behind a name, so all names are opened
+;; before.)  And a type of pairs can be in several of the bs together, as (Pairof Boolean Any) is in
+;; one with #t and one with #f.
 (define (sub-of-union a bs s)
   (define (one-of bs) (any? (lambda (b) (sub a b s)) bs))
   (define (one-that-has-it bs) (any? (lambda (b) (sub a (lowers b s) s)) bs))
