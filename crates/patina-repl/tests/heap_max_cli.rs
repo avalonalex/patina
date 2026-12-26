@@ -371,6 +371,23 @@ fn a_large_request_that_nothing_may_collect_for_is_refused() {
     }
 }
 
+/// A program that catches every condition and keeps what it held uses the
+/// reserve up in a few: each handler has half of what is left, and no less
+/// than a few refills.
+#[test]
+fn a_program_that_catches_on_and_on_is_raised_a_few_conditions() {
+    let program = "(define kept '())
+(define (grow) (set! kept (cons 1 kept)) (grow))
+(let again () (guard (e (#t (display \".\"))) (grow)) (again))";
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "32M"]].concat();
+        let output = run(&args, &[], program);
+        stopped_with(&output);
+        let caught = output.stdout.len();
+        assert!((3..30).contains(&caught), "{backend:?}: {caught}");
+    }
+}
+
 /// Where the reserve runs out before there is a safe point to raise from,
 /// the process stops, with what the program had printed out and its files
 /// written: in one call that makes many small objects, which `append` does

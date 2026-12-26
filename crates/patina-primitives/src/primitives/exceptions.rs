@@ -142,8 +142,9 @@ pub(super) fn heap_exhausted_p<'gc>(
     Ok(Value::boolean(is_heap_exhausted))
 }
 
-/// Register the limit conditions' predicates, after every primitive registered before it
-/// (`register_all`), so that no other primitive's index moves (#608).
+/// Register the predicates of the limits' conditions, after every primitive
+/// registered before them (`register_all`), so that no other primitive's
+/// index moves (#608).
 pub(super) fn register_last(registry: &mut super::PrimitiveRegistry) {
     use crate::registry::PrimitiveFn;
     use patina_runtime::Arity;

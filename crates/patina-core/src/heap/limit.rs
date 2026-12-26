@@ -25,12 +25,13 @@
 //! 64th of the limit before the reserve, which would have it collect again
 //! and again for next to nothing; and where it has less than half of the
 //! reserve left for new blocks and takes them, though what is live is less,
-//! since an object over 256 B needs an empty block until stage 8. The handler runs in what
-//! is left of the reserve: the next collection is posted halfway from there
-//! to the limit, and raises again if it finds no more. The process stops, with a message that names the limit, only
-//! where what it holds is past the limit once every free block's memory has
-//! been given back, at a refill or a collection's end: the reserve ran out
-//! with no safe point to raise from.
+//! since an object over 256 B needs an empty block until stage 8. The
+//! handler runs in what is left of the reserve: the next collection is
+//! posted halfway from there to the limit, and raises again if it finds no
+//! more. The process stops, with a message that names the limit, only where
+//! what it holds is past the limit once every free block's memory has been
+//! given back, at a refill or a collection's end: the reserve ran out with no
+//! safe point to raise from.
 //!
 //! **A large request** may not fit while the garbage of a call before it
 //! waits for its safe point, or for a trigger that is not near. So a call
@@ -58,6 +59,11 @@ const HELD_OVER: usize = if super::GC_CHECK { 3 } else { 1 };
 
 /// The largest request that no call asks room for: it is the reserve's.
 const TRUSTED: usize = 64 << 10;
+
+/// The least that is left to allocate between one `&heap-exhausted` and the
+/// next, so that its handler can do something. A refill is charged for all
+/// the room it takes, a block at most, and each of the lanes has its own.
+const LEAST_FOR_HANDLER: usize = 8 * BLOCK;
 
 /// The data bytes a block's metadata takes one byte beside.
 const DATA_PER_METADATA: usize = BLOCK / METADATA_PER_BLOCK;
@@ -177,11 +183,11 @@ impl Heap {
         if threshold.bytes == usize::MAX {
             return threshold;
         }
-        // A full heap has half of what is left of the reserve, and enough
-        // for a handler to do something in while there is anything left.
+        // A full heap has half of what is left of the reserve, and no less
+        // than a handler can do something in ([`Heap::check_limit`]).
         let left = || self.room_above_live(self.heap_limit()) / 2;
         let room = self.room_to_next();
-        let room = room.unwrap_or_else(|| left().max(TRUSTED * HELD_OVER));
+        let room = room.unwrap_or_else(|| left().max(LEAST_FOR_HANDLER * HELD_OVER));
         GcThreshold {
             bytes: threshold.bytes.min(room / HELD_OVER),
             ..threshold
@@ -385,7 +391,9 @@ impl Heap {
     /// The end of a collection: keep to the limit, and see whether the heap
     /// is full and where the next collection is posted. A heap that is past
     /// where the reserve starts, and whose blocks no collection empties,
-    /// would otherwise have one for each block it takes (#1345).
+    /// would otherwise have one for each block it takes (#1345). At the end
+    /// of the reserve that may be past the limit, which stops the process:
+    /// a collection for every few bytes would only put it off.
     pub(super) fn check_limit(&self) {
         let shared = &self.account.shared;
         let mut limits = shared.limit.get();
@@ -403,7 +411,7 @@ impl Heap {
         // collections is held as if it were live.
         limits.full = self.room_to_next().is_none() || limits.crowded >= HELD_OVER;
         limits.posted_at = match in_reserve || limits.full {
-            true => held + left / 2,
+            true => held + (left / 2).max(LEAST_FOR_HANDLER),
             false => reserve_from,
         };
         shared.limit.set(limits);
@@ -641,6 +649,67 @@ mod tests {
             charge(&heap, 1);
             assert!(heap.mutator().gc_posted(), "{name}");
         }
+    }
+
+    /// A heap whose live objects come within a 64th of the limit of the
+    /// reserve is full, and its next collection is posted halfway from what
+    /// it holds to the limit. It is not once they have gone.
+    #[test]
+    fn a_heap_with_no_room_above_what_is_live_is_full() {
+        let (shared, gc) = limited(32, GcMode::On);
+        let external = shared.borrow().external_bytes_handle();
+        for (kept, full) in [(29 * MIB, false), (MIB, true), (0, true)] {
+            external.charge(kept);
+            collect(&shared, &gc);
+            let heap = shared.borrow();
+            assert_eq!(heap.exhausted(), full.then_some(32 * MIB), "{kept}");
+            let posted_at = heap.account.shared.limit.get().posted_at;
+            let halfway = (heap.held_bytes() + 32 * MIB) / 2;
+            assert_eq!(posted_at, if full { halfway } else { 30 * MIB });
+        }
+        // What a handler may allocate, by the trigger too.
+        let trigger = shared.borrow().gc_threshold().bytes * HELD_OVER;
+        assert!((900 << 10..=MIB).contains(&trigger), "{trigger}");
+        // As the reserve fills, there is still some: a collection for each
+        // object that a handler makes would get nowhere.
+        external.charge(2 * MIB - (100 << 10));
+        collect(&shared, &gc);
+        let trigger = shared.borrow().gc_threshold().bytes;
+        assert_eq!(trigger, LEAST_FOR_HANDLER);
+        let posted_at = shared.borrow().account.shared.limit.get().posted_at;
+        assert_eq!(posted_at - shared.borrow().held_bytes(), LEAST_FOR_HANDLER);
+        external.release(20 * MIB);
+        collect(&shared, &gc);
+        assert_eq!(shared.borrow().exhausted(), None);
+        let posted_at = shared.borrow().account.shared.limit.get().posted_at;
+        assert_eq!(posted_at, 30 * MIB);
+        external.release(12 * MIB - (100 << 10));
+    }
+
+    /// A heap that has filled most of its reserve with blocks that a
+    /// collection empties is not full, and keeps them: a program that lives
+    /// near its limit would only take their memory again.
+    #[test]
+    fn a_heap_of_empty_blocks_is_not_full() {
+        let (shared, gc) = limited(32, GcMode::On);
+        let external = shared.borrow().external_bytes_handle();
+        external.charge(20 * MIB);
+        for held in [
+            31 * MIB + MIB / 4,
+            31 * MIB + MIB / 2,
+            31 * MIB + 3 * MIB / 4,
+        ] {
+            let heap = shared.borrow();
+            heap.set_gc_threshold(GcThreshold::NEVER);
+            while heap.held_bytes() < held {
+                heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+            }
+            drop(heap);
+            collect(&shared, &gc);
+            assert_eq!(shared.borrow().exhausted(), None, "{held}");
+            assert!(shared.borrow().held_bytes() >= held);
+        }
+        external.release(20 * MIB);
     }
 
     /// What is held outside the heap can bring the two to the limit while
