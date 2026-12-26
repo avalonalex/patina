@@ -42,7 +42,8 @@
       (cons (car cs) (once-each (filter (lambda (c) (not (same? (car cs) c))) (cdr cs))))))
 
 (define (print-complaint c)
-  (define (print-part part) (if (string? part) (display part) (print (vector-ref part 0) 400)))
+  (define (print-part part) (if (string? part) (display part) 
+                                 (print (vector-ref part 0) (vector-ref part 1))))
   (let* ((place (complaint-place c)) (name (cdr (complaint-whose c)))
          (from (or (assq place origins) (cons place (cons place (complaint-uses c)))))
          (form (second from)) (place (as-written form (cddr from))))
@@ -54,7 +55,7 @@
                           (if (pair? line) line (list line)))
                 (newline))
               (if (eq? form place) (complaint-lines c)
-                  (cons (list "this stands for" (code form)) (complaint-lines c))))))
+                  (cons (list "this stands for" (vector form 60)) (complaint-lines c))))))
 ;; Of a form that comes out of these uses of macros: what of it somebody has written in the program.
 (define (as-written form uses)
   (if (null? uses) form

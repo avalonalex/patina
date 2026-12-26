@@ -4,7 +4,7 @@
 (define-record-type complaint
   (make-complaint whose place uses lines) complaint?
   (whose complaint-whose) (place complaint-place) (uses complaint-uses) (lines complaint-lines))
-(define (code x) (vector x))
+(define (code x) (vector x 400))         ; and how much of it is printed
 (define whose (make-parameter '(0 . #f)))       ; the number of the form, and what it defines
 (define place (make-parameter #f))      ; the expression that is being looked at
 (define uses (make-parameter '()))      ; and the uses of macros that it comes from, the last first

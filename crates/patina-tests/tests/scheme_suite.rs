@@ -197,13 +197,15 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/check-calls.scm", 185),
     ("typed/check-changes.scm", 136),
     ("typed/check-decisions.scm", 154),
-    ("typed/check-definitions.scm", 268),
-    ("typed/check-forms.scm", 267),
-    ("typed/check-messages.scm", 153),
+    ("typed/check-definitions.scm", 269),
+    ("typed/check-forms.scm", 270),
+    ("typed/check-macros.scm", 171),
+    ("typed/check-messages.scm", 163),
     ("typed/check-programs.scm", 196),
     ("typed/check-records.scm", 85),
+    ("typed/check-rules.scm", 151),
     ("typed/constants.scm", 58),
-    ("typed/definition-messages.scm", 112),
+    ("typed/definition-messages.scm", 111),
     ("typed/forty-lines.scm", 9),
     ("typed/generic.scm", 148),
     ("typed/limits.scm", 42),
@@ -212,6 +214,7 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/procedures.scm", 57),
     ("typed/records.scm", 239),
     ("typed/sets.scm", 64),
+    ("typed/standard-procedures.scm", 296),
 ];
 
 fn scheme_dir() -> PathBuf {

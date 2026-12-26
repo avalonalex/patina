@@ -314,7 +314,7 @@
     include-ci import begin-for-syntax))
 (define all-words
   (append (map first expanders) (map first definers) parts-of-forms words-for-later))
-(define (define-all! xs env) (different! xs) (for-each (lambda (x) (define! x #f env)) xs))
+(define (define-all! xs env) (for-each (lambda (x) (define! x #f env)) xs))
 (define (for-name x env thunk)          ; complaints begin with the name, if x is known everywhere
   (if (pair? (cdr env)) thunk
       (lambda ()

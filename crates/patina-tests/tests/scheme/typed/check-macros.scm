@@ -1,4 +1,4 @@
-;; Programs that define macros, chapter 21 of PRD/typed/TYPED_DESIGN.md (#1307).  The checker puts
+;; Programs that define macros, chapter 20 of PRD/typed/TYPED_DESIGN.md (#1307).  The checker puts
 ;; in the place of each use what it stands for, and looks at the program that comes out.
 ;;
 ;; (good form ... value)     is accepted, and gives the value.  So does the program without macros
@@ -44,6 +44,16 @@
        (list (accepted? '(form ...)) (run-expanded '(form ...)))))))
 
 (test-begin "typed-check-macros")
+
+(test-group "what comes out"
+  (test-equal "each variable gets a name that nobody else has"
+    '((define (f |tmp 1| |other 2|)
+        (let ((|tmp 4| |tmp 1|)) (set! |tmp 1| |other 2|) (set! |other 2| |tmp 4|))
+        (list |tmp 1| |other 2|)))
+    (expand-forms
+      '((define-syntax swap!
+          (syntax-rules () ((_ a b) (let ((tmp a)) (set! a b) (set! b tmp)))))
+        (define (f tmp other) (swap! tmp other) (list tmp other))))))
 
 (test-group "macros as people write them"
   (good (define-syntax add (syntax-rules () ((_ a b) (+ a b)))) (add 1 (add 2 3)) 6)
@@ -330,7 +340,16 @@
   (refused (define-syntax m (syntax-rules () ((_ x) `(1 `(x ,(2 ,x)))))) (m (+ 1 2)))
   (good (define-syntax tag-of (syntax-rules () ((_ 'x) 'x) ((_ x) 'none)))
         (list (tag-of 'a) (tag-of 5)) (a none))
+  (refused (define-syntax m (syntax-rules () ((_ x) `(1 `(2 ,(3 ,x)))))) (m 5))
   ;; in Gauche these symbols are not x, because the same macro defines an x for the whole program
+  (refused (define-syntax m
+             (syntax-rules () ((_ f) (begin (define x 1) (define (f) (memq 'x '(y x)))))))
+           (m g)
+           (g))
+  (refused (define-syntax m
+             (syntax-rules () ((_ f) (begin (define x 1) (define (f) (vector-ref '#(x) 0))))))
+           (m g)
+           (g))
   (refused (define-syntax m (syntax-rules () ((_ f) (begin (define x 1) (define (f) 'x)))))
            (m g)
            (eq? (g) 'x))
@@ -364,11 +383,22 @@
         (1 2 3))
   (good (define-syntax m (syntax-rules () ((_ (x . y) ...) '((y . x) ...)))) (m (1 . 2) (3 4))
         ((2 . 1) ((4) . 3)))
-  (good (define-syntax m (syntax-rules ::: () ((_ x :::) '(x ::: ...)))) (m 1 2) (1 2 ...))
+  (good (define-syntax m (syntax-rules ::: () ((_ x :::) '(x ::: ...)))) (m 1 2 3)
+        (1 2 3 ...))
   (good (define-syntax m (syntax-rules () ((_ x) '(x (... ...))))) (m 1) (1 ...))
   (good (define-syntax m (syntax-rules () ((_ x) '(... (x ...))))) (m 1) (1 ...))
   (good (define-syntax m (syntax-rules (...) ((_ x ...) 'dots) ((_ . r) 'other)))
         (list (m 1 ...) (m 1 2)) (dots other))
+  ;; the first rule that fits
+  (good (define-syntax m (syntax-rules () ((_ a ... b c) 'two) ((_ a) 'one) ((_) 'none)))
+        (list (m 1 2) (m 1) (m)) (two one none))
+  (good (define-syntax m (syntax-rules () ((_ x ... 5) '(five x ...)) ((_ x ...) '(x ...))))
+        (list (m 1 5) (m 1 2)) ((five 1) (1 2)))
+  (good (define-syntax m (syntax-rules () ((_ (x y) ...) '((y x) ...)) ((_ x ...) 'other)))
+        (list (m (1 2) (3 4)) (m (1 2) 3)) (((2 1) (4 3)) other))
+  (good (define-syntax m (syntax-rules () ((_ #(x)) x) ((_ x) 'other)))
+        (list (m #(1)) (m 5) (m #(1 2))) (1 other other))
+  (good (define-syntax m (syntax-rules () ((_ x ...) '(#(x) ...)))) (m 1 2) (#(1) #(2)))
   (refused (define-syntax m (syntax-rules () ((_ x) x))) (m))
   (refused (define-syntax m (syntax-rules () ((_ x) x))) (m 1 2))
   (refused (define-syntax m (syntax-rules () ((_ x y ...) x))) (m 1 . 2))
@@ -377,6 +407,11 @@
   (refused (define-syntax m (syntax-rules () ((_ x x) x))) 1)
   (refused (define-syntax m (syntax-rules () ((_ x ... y ...) 1))) 1)
   (refused (define-syntax m (syntax-rules () ((_ ... x) x))) 1)
+  (refused (define-syntax m (syntax-rules () ((_ #(x ... y ...)) 1))) 1)
+  (refused (define-syntax m (syntax-rules () ((_ x . ...) 1))) 1)
+  (refused (define-syntax m (syntax-rules () ((_ x) '#(x ...)))) 1)
+  (refused (define-syntax m (syntax-rules () ((_ x) '...))) 1)
+  (refused (define-syntax m (syntax-rules () ((_ x ...) '(x ... (1 ...))))) 1)
   (refused (define-syntax m (syntax-rules () ((_ x) (x ...)))) 1)
   (refused (define-syntax m (syntax-rules () ((_ x ...) (list x)))) 1)
   (refused (define-syntax m (syntax-rules () ((_ (x ...) ...) '(x ...)))) 1)
@@ -478,6 +513,9 @@
   (refused (define-syntax m (syntax-rules () ((_ x) x))) (map m '(1)))
   (refused (define-syntax m if) (m 1 2 3))
   (refused (define-syntax m (lambda (x) x)) (m 1))
+  (refused (define-syntax m (rules () ((_ x) x))) (m 1))
+  (refused (define-syntax m (syntax-rules () (((m n) x) x))) 1)
+  (refused (define-syntax m (syntax-rules () ((_) #(a)))) (vector-length (m)))
   (refused (define-syntax m) 1)
   (refused (define-syntax m (syntax-rules)) 1)
   (refused (define-syntax m (syntax-rules ())) 1)         ; not in Patina (#1286)
@@ -513,6 +551,14 @@
   (refused (if #t 5 (list 1 . 2)))
   (refused (if #t 5 (do ((i 0 (+ i 1))) ((= i 5) i))))
   ;; names of the form |x 1| are for the checker itself: otherwise this x would be the other one
-  (refused (let ((x 5)) |x 1|)))
+  (refused (let ((x 5)) |x 1|))
+  (refused (define |x 1| 5) 1))
+
+(define (many n x) (if (= n 0) '() (cons x (many (- n 1) x))))
+(test-equal "what macros make is counted for each form of the program, and not for all together" #t
+  (accepted?
+   (cons '(define-syntax m
+            (syntax-rules () ((_ x) '(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 x))))
+         (many 1500 '(m 5)))))
 
 (test-end)

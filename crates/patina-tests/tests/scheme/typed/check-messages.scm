@@ -548,9 +548,26 @@
   (test-equal "the program is no list" '("in 5" "   I want a list of definitions and expressions")
     (lines (output-of (lambda () (check-forms 5))))))
 
+(test-group "a list of which nobody knows how long it is"
+  (says ("most: in (apply max l)"
+         "   l has to have at least 1 element here, and nobody knows whether it does"
+         "   a test helps: (pair? l)")
+    (: most (-> (Listof Integer) Integer))
+    (define (most l) (apply max l)))
+  (says ("f: in (apply (ann (lambda (a b . more) a) (-> Integer Integer Integer ...)) ...)"
+         "   l has to have at least 2 elements here, and nobody knows whether it does"
+         "   a test helps: (and (pair? l) (pair? (cdr l)))")
+    (: f (-> (Listof Integer) Integer))
+    (define (f l) (apply (ann (lambda (a b . more) a) (-> Integer Integer Integer * Integer)) l))))
+
 ;; What somebody has written comes first, then what the macros in it stand for, one after the other,
 ;; and then what is wrong.
 (test-group "macros"
+  (says ("in (m 5)"
+         "   this stands for (syntax-error \"not so:\" 5)"
+         "   not so: 5")
+    (define-syntax m (syntax-rules () ((_ x) (syntax-error "not so:" x))))
+    (m 5))
   (says ("in (add 1 \"2\")"
          "   this stands for (+ 1 \"2\")"
          "   \"2\" has to be Number")
