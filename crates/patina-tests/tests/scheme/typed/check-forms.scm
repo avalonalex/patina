@@ -197,6 +197,7 @@
   (bad (delay (car 5)) (car 5))
   (good (begin (delay (error "later")) (delay-force (error "later")) 1) 1)
   (good (force (ann (delay 5) (Promiseof Integer))) 5)
+  (good (force (ann (delay 5) Promiseof)) 5)            ; some promise
   (good (force (ann (delay (vector 1)) (Promiseof (Vectorof Real)))) #(1))
   (good (force (ann (delay-force (delay (vector 1))) (Promiseof (Vectorof Real)))) #(1))
   (bad (+ 1 (vector-ref (force (ann (delay (vector "a")) (Promiseof (Vectorof Real)))) 0)))
