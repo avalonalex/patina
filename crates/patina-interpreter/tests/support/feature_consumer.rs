@@ -1,6 +1,6 @@
 //! Compiled as an independent host by scripts/check_embedding_features.sh.
 //! Its cfgs are host features, deliberately separate from workspace unification.
-#![deny(deprecated)] // but in `owned_aliases`, which calls the deprecated names
+#![deny(deprecated)]
 
 use patina_interpreter::{
     Backend, Environment, EvalError, Interpreter, Owned, OwnedEnvironment, SharedHeap, SourceMap,
@@ -30,31 +30,29 @@ fn replacements<B: Backend>(interpreter: &Interpreter<B>) {
     assert!(!probe.is_gone());
 }
 
-/// The `_owned` names, deprecated aliases of the plain ones until stage 5g
-/// (#1057), as a host that has not moved off them calls them.
-#[allow(deprecated)]
-fn owned_aliases<B: Backend>(interpreter: &Interpreter<B>)
+/// Every entry that evaluates a program from its text answers a handle.
+fn program_entries<B: Backend>(interpreter: &Interpreter<B>)
 where
     B::Error: patina_interpreter::HasSourceLocation,
 {
     let answers = [
-        interpreter.eval_str_owned("1").unwrap(),
+        interpreter.eval_str("1").unwrap(),
         interpreter
-            .eval_str_with_source_name_owned("2", "host.scm")
+            .eval_str_with_source_name("2", "host.scm")
             .0
             .unwrap(),
-        interpreter.eval_program_owned("0 3").unwrap(),
+        interpreter.eval_program("0 3").unwrap(),
         interpreter
-            .eval_program_with_source_name_owned("0 4", "host.scm")
+            .eval_program_with_source_name("0 4", "host.scm")
             .0
             .unwrap(),
         interpreter
-            .eval_program_with_fold_case_owned("0 5", "host.scm", &mut false)
+            .eval_program_with_fold_case("0 5", "host.scm", &mut false)
             .0
             .unwrap(),
-        interpreter.eval_program_resilient_owned("0 6"),
+        interpreter.eval_program_resilient("0 6"),
         interpreter
-            .eval_program_resilient_with_source_name_owned("0 7", "host.scm")
+            .eval_program_resilient_with_source_name("0 7", "host.scm")
             .0,
     ];
     for (answer, expected) in answers.iter().zip(1..) {
@@ -255,11 +253,11 @@ where
 
 fn main() {
     let host = Interpreter::new(LiteralBackend::new());
-    owned_aliases(&host);
     // `Backend::define_in`'s default, which a host-supplied backend takes.
     host.define("answer", TaggedValue::fixnum(42));
     let answer = host.lookup("answer").expect("`answer` is bound");
     assert_eq!(host.raw_value(&answer).as_fixnum(), Some(42));
+    program_entries(&host);
     replacements(&host);
     handle_methods(&host);
     // The global namespace's handle holds the backend's own global.

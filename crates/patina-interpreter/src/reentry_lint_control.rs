@@ -130,31 +130,6 @@ fn every_nameable_entry_is_matched() {
     #[expect(clippy::disallowed_methods, reason = "positive control")]
     let _ = |i: &Vm, env: &crate::OwnedEnvironment| i.eval_program_in(env, "");
 
-    // patina-interpreter: their names until stage 5e, deprecated aliases
-    // (#1057); each `expect(deprecated)` fails once its name is no longer
-    // deprecated
-    #[expect(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |i: &Vm| i.eval_str_owned("");
-    #[expect(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |i: &Vm| i.eval_str_with_source_name_owned("", "");
-    #[expect(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |i: &Vm| i.eval_program_owned("");
-    #[expect(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |i: &Vm| i.eval_program_resilient_owned("");
-    #[expect(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |i: &Vm| i.eval_program_with_source_name_owned("", "");
-    #[expect(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |i: &Vm, fold_case: &mut bool| i.eval_program_with_fold_case_owned("", "", fold_case);
-    #[expect(deprecated)]
-    #[expect(clippy::disallowed_methods, reason = "positive control")]
-    let _ = |i: &Vm| i.eval_program_resilient_with_source_name_owned("", "");
-
     // patina-interpreter's historical pipeline trait
     #[cfg(feature = "legacy-pipeline")]
     {
@@ -333,7 +308,7 @@ pub struct After { objects: Vec<u8> }
 /// - `test`: a test's call, on state the test owns.
 const REENTRY_TAGS: &[(&str, usize)] = &[
     ("may-collect", 41),
-    ("wrapper", 17),
+    ("wrapper", 10),
     ("holds-nothing", 30),
     ("rooted", 22),
     ("machine", 8),

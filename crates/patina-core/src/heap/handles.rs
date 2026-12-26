@@ -476,7 +476,7 @@ impl Drop for Claim {
 
 /// A value a host keeps: rooted until the handle is dropped (#605).
 ///
-/// An interpreter's `eval_*_owned` methods answer one, and the interpreter
+/// An interpreter's `eval_*` methods answer one, and the interpreter
 /// that made it reads it; it panics on a handle from another interpreter.
 /// The handle keeps neither the heap nor its interpreter alive, and dropping
 /// it after the interpreter does nothing. See `heap/handles.rs`.

@@ -460,11 +460,6 @@ enum FormsEnd<E> {
 /// reaches the backend through its handle methods (#839): the global namespace by a handle
 /// `global_namespace` answers for the call, and each form's datum held
 /// through its evaluation.
-///
-/// Until stage 5e of the collector's redesign (`PRD/GC_PRD.md`, decision 13)
-/// the plain `eval_*` names answered bare values, and names with the suffix
-/// `_owned` answered handles. Those stay as deprecated aliases of the plain
-/// ones until stage 5g (#1057).
 pub struct Interpreter<B: Backend> {
     backend: B,
 }
@@ -764,106 +759,6 @@ impl<B: Backend> Interpreter<B> {
             read_to_end: matches!(end, FormsEnd::Read),
         };
         (value, outcome)
-    }
-
-    /// [`Interpreter::eval_str`], under its name until stage 5e (#1057).
-    #[deprecated(note = "use `eval_str`, which answers a handle since stage 5e (#1057)")]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_str`: holds nothing"
-    )]
-    pub fn eval_str_owned(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
-        self.eval_str(input)
-    }
-
-    /// [`Interpreter::eval_str_with_source_name`], under its name until stage 5e (#1057).
-    #[deprecated(
-        note = "use `eval_str_with_source_name`, which answers a handle since stage 5e (#1057)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_str_with_source_name`: holds nothing"
-    )]
-    pub fn eval_str_with_source_name_owned(
-        &self,
-        input: &str,
-        source_name: &str,
-    ) -> WithSourceMap<Result<Owned, InterpreterError<B::Error>>> {
-        self.eval_str_with_source_name(input, source_name)
-    }
-
-    /// [`Interpreter::eval_program`], under its name until stage 5e (#1057).
-    #[deprecated(note = "use `eval_program`, which answers a handle since stage 5e (#1057)")]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_program`: holds nothing"
-    )]
-    pub fn eval_program_owned(&self, input: &str) -> Result<Owned, InterpreterError<B::Error>> {
-        self.eval_program(input)
-    }
-
-    /// [`Interpreter::eval_program_with_source_name`], under its name until stage 5e (#1057).
-    #[deprecated(
-        note = "use `eval_program_with_source_name`, which answers a handle since stage 5e (#1057)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_program_with_source_name`: holds nothing"
-    )]
-    pub fn eval_program_with_source_name_owned(
-        &self,
-        input: &str,
-        source_name: &str,
-    ) -> WithSourceMap<Result<Owned, InterpreterError<B::Error>>> {
-        self.eval_program_with_source_name(input, source_name)
-    }
-
-    /// [`Interpreter::eval_program_with_fold_case`], under its name until stage 5e (#1057).
-    #[deprecated(
-        note = "use `eval_program_with_fold_case`, which answers a handle since stage 5e (#1057)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_program_with_fold_case`: holds nothing"
-    )]
-    pub fn eval_program_with_fold_case_owned(
-        &self,
-        input: &str,
-        source_name: &str,
-        fold_case: &mut bool,
-    ) -> WithSourceMap<Result<Owned, InterpreterError<B::Error>>> {
-        self.eval_program_with_fold_case(input, source_name, fold_case)
-    }
-
-    /// [`Interpreter::eval_program_resilient`], under its name until stage 5e (#1057).
-    #[deprecated(
-        note = "use `eval_program_resilient`, which answers a handle since stage 5e (#1057)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_program_resilient`: holds nothing"
-    )]
-    pub fn eval_program_resilient_owned(&self, input: &str) -> Owned {
-        self.eval_program_resilient(input)
-    }
-
-    /// [`Interpreter::eval_program_resilient_with_source_name`], under its name until stage 5e (#1057).
-    #[deprecated(
-        note = "use `eval_program_resilient_with_source_name`, which answers a handle since stage 5e (#1057)"
-    )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[wrapper] a wrapper over `eval_program_resilient_with_source_name`: holds nothing"
-    )]
-    pub fn eval_program_resilient_with_source_name_owned(
-        &self,
-        input: &str,
-        source_name: &str,
-    ) -> (Owned, ProgramOutcome)
-    where
-        B::Error: HasSourceLocation,
-    {
-        self.eval_program_resilient_with_source_name(input, source_name)
     }
 
     /// Read `input` a form at a time and evaluate each with its source
@@ -1831,38 +1726,6 @@ mod tests {
         let interp = TreeWalkInterpreter::new_tree_walker();
         let result = interp.eval_program("(define x 10) (set! x 42) x").unwrap();
         assert_eq!(interp.raw_value(&result).as_fixnum(), Some(42));
-    }
-
-    /// The names the handle forms had until stage 5e answer what the plain
-    /// names do (#1057).
-    #[test]
-    #[allow(deprecated)]
-    fn the_owned_names_are_the_plain_ones() {
-        let interp = TreeWalkInterpreter::new_tree_walker();
-        let program = "(define x 10) (+ x 1)";
-        let mut answers = vec![
-            interp.eval_str_owned("(+ 1 2)").unwrap(),
-            interp
-                .eval_str_with_source_name_owned("(+ 1 3)", "a.scm")
-                .0
-                .unwrap(),
-            interp.eval_program_owned(program).unwrap(),
-            interp
-                .eval_program_with_source_name_owned("1 (+ 6 6)", "b.scm")
-                .0
-                .unwrap(),
-            interp
-                .eval_program_with_fold_case_owned("(define y 13) Y", "c.scm", &mut true)
-                .0
-                .unwrap(),
-            interp.eval_program_resilient_owned("14 (car 5)"),
-        ];
-        let (value, outcome) =
-            interp.eval_program_resilient_with_source_name_owned("(car 5) 15", "d.scm");
-        assert_eq!((outcome.eval_errors, outcome.read_to_end), (1, true));
-        answers.push(value);
-        let answers: Vec<String> = answers.iter().map(|v| interp.display_tagged(v)).collect();
-        assert_eq!(answers, ["3", "4", "11", "12", "13", "14", "15"]);
     }
 
     #[test]

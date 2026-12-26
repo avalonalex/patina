@@ -1,9 +1,9 @@
 //! A host keeps a value through a handle, on both backends (#605).
 //!
-//! Every `eval_*` method answered a bare `TaggedValue`, which names a slot and
+//! Until #605 every `eval_*` method answered a bare `TaggedValue`, which names a slot and
 //! roots nothing: a value a host kept across a later evaluation that collected
 //! read whatever came to occupy its slot, a use after free in a debug build
-//! and another object in a release one. The `eval_*_owned` methods answer an
+//! and another object in a release one. The methods answer an
 //! `Owned` handle, which the heap roots until the handle is dropped, and the
 //! loop behind every program entry holds the last form's value the same way,
 //! so a program that carries on past errors still has the last value it got.
