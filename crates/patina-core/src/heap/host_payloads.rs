@@ -1073,6 +1073,7 @@ pub(crate) mod tests {
             cont_param: Rc::from("k"),
             body: CpsExpr::rc(CpsExprKind::Literal(body)),
             binding_scopes: Rc::new(crate::ScopeSet::new()),
+            charge: Default::default(),
         })
     }
 

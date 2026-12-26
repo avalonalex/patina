@@ -377,7 +377,7 @@ pub enum TaggedBuiltinStep {
     /// that would wait (5e.6, #1057;
     /// [`Cx::idle_first`](patina_core::Cx::idle_first)), or a call about to
     /// make more than the heap has room for (5e.8;
-    /// [`Cx::room_first`](patina_core::Cx::room_first)). The registry makes
+    /// [`Cx::room_for`](patina_core::Cx::room_for)). The registry makes
     /// those of the primitive's answer ([`call_again_step`]).
     Collect {
         at: AtCall,
@@ -709,7 +709,7 @@ fn start_builtin_in(
 
 /// Call a primitive that takes the context on `args`, for a caller with no
 /// machine to suspend its call: one told that a collection should come first
-/// ([`Cx::idle_first`], [`Cx::room_first`]) goes ahead without.
+/// ([`Cx::idle_first`], [`Cx::room_for`]) goes ahead without.
 fn call_here(
     ctx: &dyn ApplyContext,
     handler: CxHandler,
@@ -737,7 +737,7 @@ fn call_here(
 
 /// The step of a primitive that takes the context and answered
 /// `EvalError::ContinuationEscape`, having been told that a collection should
-/// come first ([`Cx::idle_first`], [`Cx::room_first`]): that collection, and
+/// come first ([`Cx::idle_first`], [`Cx::room_for`]): that collection, and
 /// then the call again ([`PrimitiveRegistry::resume`]), whose arguments are
 /// the step's state, as a list.
 #[doc(hidden)]
@@ -972,7 +972,7 @@ impl PrimitiveFn {
     /// This primitive, which takes the context, as one that may make
     /// something as large as the program asks, and first asks whether a
     /// collection should make the room (5e.8, #1057;
-    /// [`Cx::room_first`](patina_core::Cx::room_first)). A machine may then
+    /// [`Cx::room_for`](patina_core::Cx::room_for)). A machine may then
     /// have to suspend its call. It stays a [`PrimClass::Leaf`]: that call
     /// has done nothing yet, and is made again (`PRD/GC_PRD.md` §8, step 6).
     #[doc(hidden)]

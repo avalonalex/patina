@@ -51,7 +51,7 @@ fn read_after_a_collection<B: Backend>(interp: Interpreter<B>, make: &str) {
 const HELD_PAIR: &str = "(let ((held (cons 1 2))) (make-list 20000 0) held)";
 
 /// Hold a pair across a collection that frees it, then across an evaluation
-/// that keeps 300,000 new pairs live — more than the arena has free slots, so
+/// that keeps 300,000 new pairs live — more than the freed granules, so
 /// one of them takes the held pair's — then read it. Before #621 this read
 /// the new tenant, part of `keep`, in every build.
 fn read_after_its_slot_is_reused<B: Backend>(interp: Interpreter<B>) {

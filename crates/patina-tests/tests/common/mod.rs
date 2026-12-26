@@ -2486,6 +2486,54 @@ macro_rules! gc_shared_tests {
             )
         }
 
+        /// What compiled code holds is charged while a procedure of it lives,
+        /// and given back once (#1354): by the collection that finds the last
+        /// one dead, by a redefinition the same way, and for a form no
+        /// procedure of which was kept. A procedure made inside another
+        /// keeps its own code and not the other's.
+        #[test]
+        fn compiled_code_is_charged_while_a_procedure_of_it_lives() {
+            let readings = integers(
+                $eval,
+                r#"(import (scheme base) (scheme eval) (patina debug))
+                   (define env (environment '(scheme base)))
+                   (define kept #f)
+                   (define (calls i)
+                     (if (= i 0) '() (cons (list 'vector-ref 'x i) (calls (- i 1)))))
+                   (define (compile body) (eval body env))
+                   (define r (make-vector 8 0))
+                   (define (read! at)
+                     (gc)
+                     (vector-set! r at (cdr (assq 'code-bytes (gc-stats)))))
+                   (define big (cons 'list (calls 200)))
+                   (compile (list 'let '((x (make-vector 201 1))) big 1))
+                   (read! 0)
+                   (set! kept (compile (list 'lambda '(x) big)))
+                   (read! 1)
+                   (set! kept (compile (list 'lambda '(x) big)))
+                   (read! 2)
+                   (set! kept #f)
+                   (read! 3)
+                   (set! kept (compile (list 'lambda '(x) big '(lambda (y) (+ x y)))))
+                   (read! 4)
+                   (set! kept (kept (make-vector 201 1)))
+                   (read! 5)
+                   (set! kept #f)
+                   (read! 6)
+                   (vector->list r)"#,
+            );
+            let [none, one, again, dropped, both, inner, end, _] = readings[..] else {
+                panic!("{readings:?}")
+            };
+            assert!(one - none > 10_000, "a procedure of 200 calls: {readings:?}");
+            assert_eq!(again, one, "{readings:?}");
+            assert_eq!((dropped, end), (none, none), "{readings:?}");
+            assert!(both > one, "{readings:?}");
+            // What a unit's bodies share, on the VM, is the inner one's too.
+            assert!(0 < inner - none, "{readings:?}");
+            assert!(one - inner > 10_000, "{readings:?}");
+        }
+
         #[test]
         fn a_parameter_s_converter_reads_its_namespace_after_a_collection() {
             // The converter is a closure compiled in the specifier's
@@ -2816,7 +2864,7 @@ macro_rules! gc_shared_tests {
                 (set! x2 (count 'external-bytes))
                 (define unbound-0 1)
                 (list (<= (abs (- r1 r0)) 16) (<= (abs (- c1 c0)) 16)
-                      (< (- x1 x0) 65536) (= x2 x1) unbound-0)
+                      (< (- x1 x0) 65536) (<= x2 x1) unbound-0)
                 "#
             )
         }
@@ -2834,8 +2882,9 @@ macro_rules! gc_shared_tests {
             // not run, or a store traced as a root, would leave them a batch
             // above. The store's table keeps the capacity its first batch
             // grew it to, under 64 KiB, and the second batch, of the same
-            // names, leaves `external-bytes` where the first did: a store
-            // that kept something for every name it ever held would not.
+            // names, leaves `external-bytes` no higher than the first did: a
+            // store that kept something for every name it ever held would.
+            // It may leave it lower, where a table shrinks between the two.
             // The last form shows that a name whose placeholder was dropped
             // can still be defined and read. The tree-walker links nothing,
             // and nothing moves. Every variable is defined before the first

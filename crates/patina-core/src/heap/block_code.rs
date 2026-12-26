@@ -47,6 +47,7 @@
 use std::ptr::NonNull;
 use std::rc::Rc;
 
+use super::account::CodeCharge;
 use super::code_store::entry_index;
 use super::layouts::{CORE_LAYOUT, Code};
 use super::{GC_CHECK, Heap, ReleasedCode, VmCodeParts, check_storable};
@@ -358,6 +359,9 @@ impl Heap {
     /// captures, which its descriptor counts for the collector and the
     /// accessors ([`ClosureCounts`]; 5c.4, #1055).
     ///
+    /// `body_bytes` is what the body holds in Rust, its box included, which
+    /// is charged as external bytes until it leaves the entry (#1354).
+    ///
     /// The body is the VM's, and the entry its one owner. It leaves the entry
     /// once, by whichever comes first: the VM's release of the code's unit
     /// ([`Heap::release_vm_code`]), which answers it, or the major whose
@@ -372,6 +376,7 @@ impl Heap {
     pub fn alloc_vm_code(
         &self,
         body: Box<dyn std::any::Any>,
+        body_bytes: usize,
         constants: Box<[TaggedValue]>,
         unit: u64,
         links: Rc<LinkTable>,
@@ -406,7 +411,8 @@ impl Heap {
         };
         // The addresses from the pointers the entry keeps, never from the
         // boxes before they move (`code_store`'s module docs).
-        let entry = store.insert(body, unit, links, spilled, bytes + spilled_bytes);
+        let charge = CodeCharge::new(self, body_bytes);
+        let entry = store.insert(body, unit, links, spilled, bytes + spilled_bytes, charge);
         let Some(region) = self.region.as_ref() else {
             super::block_pairs::collector_out()
         };

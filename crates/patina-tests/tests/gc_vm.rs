@@ -1010,3 +1010,39 @@ fn a_collection_at_every_return_finds_what_the_program_holds() {
         assert!(ran >= returns, "{ran} collections at returns: {code}");
     }
 }
+
+/// A unit's bodies share its link table and its register maps, which stay
+/// charged while one of them is kept (#1354): here a small procedure made
+/// inside one that names 200 globals.
+#[test]
+fn what_a_units_code_shares_is_charged_while_any_of_it_lives() {
+    let held = |names: usize| {
+        let readings = integers(
+            eval_program_vm,
+            &format!(
+                r#"(import (scheme base) (scheme eval) (patina debug))
+                   (define env (environment '(scheme base)))
+                   (define (names i)
+                     (if (= i 0)
+                         '()
+                         (cons (string->symbol (string-append "a-global-" (number->string i)))
+                               (names (- i 1)))))
+                   (define (code) (gc) (cdr (assq 'code-bytes (gc-stats))))
+                   (define before 0)
+                   (define kept
+                     ((eval (list 'lambda '(x)
+                                  (list 'if 'x (cons 'list (names {names})) '(lambda (y) y)))
+                            env)
+                      #f))
+                   (set! before (code))
+                   (set! kept #f)
+                   (list (- before (code)))"#
+            ),
+        );
+        readings[0]
+    };
+    let (few, many) = (held(1), held(200));
+    assert!(few > 0, "{few}");
+    // A slot and a name's two words each, at least.
+    assert!(many - few > 200 * 24, "{few} {many}");
+}

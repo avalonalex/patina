@@ -1,0 +1,366 @@
+//! `&heap-exhausted` (5e.9, #1057; `PRD/GC_PRD.md` §17.3), row by row, on
+//! both backends: what a program is raised where its heap's limit has no
+//! room even after a collection.
+//!
+//! It is raised in two places. A call that asks for a large object raises
+//! before it has changed anything. And the safe point whose collection
+//! finds the heap full raises, whatever the program was doing there. The
+//! handler then runs in what is left of the memory kept in reserve, with
+//! everything the program holds still held.
+//!
+//! No reference implementation raises a condition here, so the answers have
+//! no oracle: they are the ruling on #1057, pinned. chibi collects on and on
+//! at its limit, and Gauche ends the process (PRD §17.3).
+//!
+//! What the process does where no program handles the condition, and where
+//! there is no safe point to raise from, is `heap_max_cli.rs`'s, in
+//! `patina-repl`.
+
+use patina_interpreter::{Backend, HeapConfig, Interpreter};
+
+/// The limit the rows run under. A 16th of it, 2 MiB, is the reserve.
+const LIMIT: u64 = 32 << 20;
+
+/// How an error that nothing handled is rendered: its first line, after this.
+const ERROR: &str = "<error>";
+
+const PRELUDE: &str = "\
+(import (scheme base) (patina limits) (patina debug))
+(define mib 1048576)
+(define kept '())
+;; Keeps objects of `n` elements for good, one after another.
+(define (keep n) (set! kept (cons (make-vector n 0) kept)) (keep n))
+(define (what e)
+  (list (heap-exhausted? e) (stack-exhausted? e) (error-object? e)
+        (error-object-message e) (error-object-irritants e)))
+";
+
+const CONDITION: &str = "(#t #f #t \"heap exhausted\" (33554432))";
+
+struct Row {
+    name: &'static str,
+    program: &'static str,
+    answer: &'static str,
+}
+
+const ROWS: &[Row] = &[
+    Row {
+        name: "a call that asks for more than the limit",
+        program: "(guard (e (#t (what e))) (make-vector 100000000 0))",
+        answer: CONDITION,
+    },
+    Row {
+        name: "a call that asks for more than what is held leaves",
+        program: "(define table (make-vector (* 2 mib) 0))
+(guard (e (#t (what e))) (make-vector (* 2 mib) 0))",
+        answer: CONDITION,
+    },
+    Row {
+        name: "a safe point, for a program that keeps small objects",
+        program: "(guard (e (#t (what e))) (keep 1))",
+        answer: CONDITION,
+    },
+    Row {
+        name: "every kind of large object is refused",
+        program: "(define (refused? thunk) (guard (e (#t (heap-exhausted? e))) (thunk) #f))
+(define text (make-string mib #\\a))
+(define table (make-vector (* 5 (quotient mib 2)) 0))
+(map refused?
+  (list (lambda () (make-vector (* 2 mib) 0))
+        (lambda () (make-string (* 4 mib) #\\a))
+        (lambda () (make-bytevector (* 16 mib) 0))
+        (lambda () (make-list mib 0))
+        (lambda () (string-append text text))
+        (lambda () (vector->list table))
+        (lambda () (vector-copy (vector 1 2)))
+        (lambda () (utf8->string (make-bytevector (* 3 mib) 97)))))",
+        answer: "(#t #t #t #t #t #t #f #t)",
+    },
+    Row {
+        name: "a refused call has changed nothing, and a smaller one answers",
+        program: "(define v (make-vector 10 1))
+(define n (guard (e (#t (vector-length v))) (set! v (make-vector 100000000 0)) 'made))
+(list n (vector-length (make-vector mib 0)))",
+        answer: "(10 1048576)",
+    },
+    Row {
+        name: "a program that lets go of what it held carries on",
+        program: "(define (round)
+  (guard (e ((heap-exhausted? e) (set! kept '()) (vector-length (make-vector (* 3 mib) 0))))
+    (keep 100)))
+(list (round) (round) (round))",
+        answer: "(3145728 3145728 3145728)",
+    },
+    Row {
+        name: "a handler has room with everything still held",
+        program: "(call/cc (lambda (k)
+  (with-exception-handler
+    (lambda (e)
+      (k (list (heap-exhausted? e) (> (length kept) 1000)
+               (length (map (lambda (x) (list x x)) (vector->list (make-vector 1000 1)))))))
+    (lambda () (keep 100)))))",
+        answer: "(#t #t 1000)",
+    },
+    Row {
+        name: "a handler that keeps more is raised another",
+        program: "(guard (outer (#t (list 'outer (heap-exhausted? outer))))
+  (guard (inner ((heap-exhausted? inner) (keep 100)))
+    (keep 100)))",
+        answer: "(outer #t)",
+    },
+    Row {
+        name: "a guard that declines raises the same condition again",
+        program: "(define first #f)
+(guard (outer (#t (eq? outer first)))
+  (guard (inner ((begin (set! first inner) #f) 'never))
+    (keep 100)))",
+        answer: "#t",
+    },
+    Row {
+        name: "after thunks run on the way to a guard",
+        program: "(define trace '())
+(define (note x) (set! trace (cons x trace)))
+(guard (e (#t (note 'caught) trace))
+  (dynamic-wind (lambda () (note 'in)) (lambda () (keep 100)) (lambda () (note 'out))))",
+        answer: "(caught out in)",
+    },
+    Row {
+        name: "a loop in tail position with nothing but the loop to raise from",
+        program: "(guard (e (#t (heap-exhausted? e)))
+  (let loop ((l '())) (loop (cons 1 l))))",
+        answer: "#t",
+    },
+    // On the VM the returns of a recursion are no polls, and collect and
+    // raise only near the limit (#1205).
+    Row {
+        name: "a recursion that keeps an object at each return",
+        program: "(define (keep-back n)
+  (if (= n 0) '() (cons (keep-back (- n 1)) (make-vector 100 0))))
+(call/cc (lambda (k)
+  (with-exception-handler
+    (lambda (e) (k (heap-exhausted? e)))
+    (lambda () (keep-back 100000) 'made))))",
+        answer: "#t",
+    },
+    Row {
+        name: "text kept in a port, outside the heap",
+        program: "(define port (open-output-string))
+(guard (e (#t (heap-exhausted? e)))
+  (let loop () (write-string \"0123456789012345678901234567890123456789\" port) (loop)))",
+        answer: "#t",
+    },
+    Row {
+        name: "in a procedure that Rust calls, where nothing collects",
+        program: "(import (prefix (only (patina internal lists) member) in-rust:))
+(define (inside thunk) (in-rust:member 1 '(1) (lambda (a b) (thunk))))
+(define (large) (make-vector 100000000 0))
+(list (guard (e (#t (heap-exhausted? e))) (inside large))
+      (inside (lambda () (guard (e (#t (heap-exhausted? e))) (large) #f))))",
+        answer: "(#t (1))",
+    },
+    Row {
+        name: "nothing else is the condition",
+        program: "(map heap-exhausted?
+  (list (guard (e (#t e)) (error \"heap exhausted\" 33554432))
+        (guard (e (#t e)) (raise 'heap-exhausted))
+        (guard (e (#t e)) (vector-ref (vector) 1))
+        \"heap exhausted\" 33554432 #f))",
+        answer: "(#f #f #f #f #f #f)",
+    },
+    // Objects over 256 B take empty blocks, so what the first half leaves
+    // between those it keeps is no room for the second (#1345). A collection
+    // for each block of the reserve would be 64.
+    Row {
+        name: "a heap whose room is in pieces, after a few collections",
+        program: "(define (collections) (cdr (assq 'collections (gc-stats))))
+(define (half n)
+  (if (> n 0)
+      (begin (make-vector 100 0) (set! kept (cons (make-vector 100 0) kept)) (half (- n 1)))))
+(half 12000)
+(define before (collections))
+(guard (e (#t (list (heap-exhausted? e) (< (- (collections) before) 20))))
+  (keep 100))",
+        answer: "(#t #t)",
+    },
+];
+
+/// `program` after the prelude: its value, or its error's first line.
+fn answer<B: Backend>(interp: &Interpreter<B>, program: &str) -> String {
+    match interp.eval_program(program) {
+        Ok(value) => interp.display_tagged(&value),
+        Err(e) => {
+            let text = e.to_string();
+            format!("{ERROR} {}", text.lines().next().unwrap_or(""))
+        }
+    }
+}
+
+fn config() -> HeapConfig {
+    let mut config = HeapConfig::new();
+    config.max_heap(LIMIT);
+    config
+}
+
+fn on_both(program: &str) -> [(&'static str, String); 2] {
+    let vm = Interpreter::new_vm_with_config(&config());
+    let vm = answer(&vm, program);
+    let tree_walker = Interpreter::new_tree_walker_with_config(&config());
+    [("vm", vm), ("tree-walker", answer(&tree_walker, program))]
+}
+
+#[test]
+fn a_full_heap_raises_a_condition() {
+    let mut wrong = String::new();
+    for row in ROWS {
+        for (backend, answer) in on_both(&format!("{PRELUDE}{}", row.program)) {
+            if answer != row.answer {
+                let (name, expected) = (row.name, row.answer);
+                wrong += &format!("{backend}: {name}\n  {answer}\n  expected {expected}\n");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+/// Uncaught, it is an error of the form that raised it: the interpreter
+/// evaluates the next one, whose heap has the room back.
+#[test]
+fn an_interpreter_outlives_a_form_that_filled_its_heap() {
+    fn outlives<B: Backend>(interp: &Interpreter<B>) {
+        let error = answer(
+            interp,
+            &format!("{PRELUDE}(let loop ((l '())) (loop (cons 1 l)))"),
+        );
+        assert!(error.starts_with(ERROR), "{error}");
+        assert!(error.contains("heap exhausted: "), "{error}");
+        assert!(
+            error.contains("33554432") && error.contains("--heap-max"),
+            "{error}"
+        );
+        let next = answer(interp, "(vector-length (make-vector (* 3 mib) 0))");
+        assert_eq!(next, "3145728");
+    }
+    outlives(&Interpreter::new_vm_with_config(&config()));
+    outlives(&Interpreter::new_tree_walker_with_config(&config()));
+}
+
+/// A `guard` catches from a recursion so deep that the heap has no room to
+/// capture it (#1346), on the VM the copy of the stack and on the tree-walker
+/// the frames that it charges. One whose clauses all decline raises the
+/// condition again from the guard, so that no before-thunk runs again.
+#[test]
+fn a_guard_catches_where_its_capture_has_no_room() {
+    let deep = "
+(define (keep-in n) (if (= n 0) '() (cons (make-vector 10 0) (keep-in (- n 1)))))
+(define trace '())
+(define (note x) (set! trace (cons x trace)))
+(define (noted thunk)
+  (dynamic-wind (lambda () (note 'in)) thunk (lambda () (note 'out))))";
+    for (guarded, expected) in [
+        ("(guard (e (else (what e))) (keep-in 1000000))", CONDITION),
+        ("(guard (e (#t (what e))) (keep-in 1000000))", CONDITION),
+        (
+            "(guard (e ((heap-exhausted? e) (what e))) (keep-in 1000000))",
+            CONDITION,
+        ),
+        (
+            "(guard (e ((heap-exhausted? e) => list)) (keep-in 1000000))",
+            "(#t)",
+        ),
+        (
+            "(guard (outer ((heap-exhausted? outer) (reverse trace)))
+  (guard (inner ((string? inner) 'never))
+    (noted (lambda () (keep-in 1000000)))))",
+            "(in out)",
+        ),
+        // There is nothing for a handler to return to.
+        (
+            "(guard (outer ((heap-exhausted? outer) 'same) (#t 'secondary))
+  (with-exception-handler
+    (lambda (condition) 'returned)
+    (lambda () (guard (inner ((string? inner) 'never)) (keep-in 1000000)))))",
+            "secondary",
+        ),
+    ] {
+        for (backend, answer) in on_both(&format!("{PRELUDE}{deep}{guarded}")) {
+            assert_eq!(answer, expected, "{backend}: {guarded}");
+        }
+    }
+}
+
+/// So it does for a condition of another kind, whose raise finds no room for
+/// the capture: the stack's own, where the cap is more than the heap may
+/// hold, as it is by default on a machine of more than 16 GiB, and an error.
+#[test]
+fn a_guard_catches_another_condition_where_its_capture_has_no_room() {
+    let mut config = config();
+    config.max_stack(64 << 20);
+    for (program, expected) in [
+        (
+            "(define (deep n) (+ 1 (deep (+ n 1))))
+(guard (e ((stack-exhausted? e) 'caught)) (deep 0))",
+            "caught",
+        ),
+        (
+            "(define (deep n) (+ 1 (deep (+ n 1))))
+(guard (e ((stack-exhausted? e) 'outer)) (guard (e ((string? e) 'inner)) (deep 0)))",
+            "outer",
+        ),
+        (
+            "(define table (make-vector (* 3 mib) 0))
+(define (deep n) (if (= n 0) (error \"deep\" n) (+ 1 (deep (- n 1)))))
+(guard (e ((heap-exhausted? e) 'full) ((error-object? e) (error-object-message e)))
+  (deep 200000))",
+            "\"deep\"",
+        ),
+    ] {
+        let vm = Interpreter::new_vm_with_config(&config);
+        assert_eq!(answer(&vm, &format!("{PRELUDE}{program}")), expected);
+    }
+}
+
+/// A `guard` whose last clause is `else` or tests `#t` has no use for the
+/// raise's continuation, and does not capture it: on the VM, what a raise
+/// allocates then does not grow with the depth of the stack.
+#[test]
+fn a_guard_that_never_declines_captures_nothing() {
+    let vm = Interpreter::new_vm_with_config(&config());
+    let program = |last: &str| {
+        format!(
+            "{PRELUDE}
+(define (allocated) (cdr (assq 'bytes-allocated (gc-stats))))
+(define (deep n) (if (= n 0) (raise 'x) (+ 1 (deep (- n 1)))))
+(define (spent n)
+  (let ((before (allocated)))
+    (guard (e {last}) (deep n))
+    (- (allocated) before)))
+(spent 10)
+(> (- (spent 10000) (spent 10)) 100000)"
+        )
+    };
+    assert_eq!(answer(&vm, &program("(else e)")), "#f");
+    assert_eq!(answer(&vm, &program("(#t e)")), "#f");
+    assert_eq!(answer(&vm, &program("((symbol? e) e)")), "#t");
+}
+
+/// The VM's captures copy the stack into the heap, and are refused as any
+/// large object is, full or delimited.
+#[test]
+fn a_capture_that_does_not_fit_is_refused() {
+    let vm = Interpreter::new_vm_with_config(&config());
+    let program = format!(
+        "{PRELUDE}
+(define table (make-vector (* 2 mib) 0))
+(define (deep n thunk) (if (= n 0) (thunk) (+ 1 (deep (- n 1) thunk))))
+(define (refused? capture)
+  (call/cc (lambda (escape)
+    (with-exception-handler
+      (lambda (e) (escape (heap-exhausted? e)))
+      (lambda ()
+        (call-with-continuation-prompt (lambda ()
+          (deep 150000 (lambda () (capture (lambda (k) 0)))))))))))
+(list (refused? call/cc) (refused? call-with-composable-continuation)
+      (refused? (lambda (receiver) (receiver #f))))"
+    );
+    assert_eq!(answer(&vm, &program), "(#t #t 150000)");
+}

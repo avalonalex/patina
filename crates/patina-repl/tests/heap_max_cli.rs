@@ -39,16 +39,11 @@ fn printed(args: &[&str], envs: &[(&str, &str)], program: &str) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// The same, of a program its limit stops: by an abort, after one line on
-/// stderr that says what happened and how to give it more. Answers the line.
-fn stopped(args: &[&str], envs: &[(&str, &str)], program: &str) -> String {
-    let output = run(args, envs, program);
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(
-        output.status.signal(),
-        Some(libc::SIGABRT),
-        "{args:?} {envs:?}: {stderr}"
-    );
+/// The one line that `output`, of a program its limit stopped, has on
+/// stderr.
+fn stopped_with(output: &Output) -> String {
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+    assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.starts_with("patina: the heap is full: "), "{stderr}");
     assert!(
@@ -282,6 +277,31 @@ fn a_read_of_a_whole_file_has_the_room_that_garbage_held() {
     }
 }
 
+/// Garbage that a deep recursion makes as it returns stays within the limit
+/// too, though no return of the VM's is a poll: one collects where the heap
+/// is near its limit, before the 64 MiB that a posted collection may wait
+/// for elsewhere (#1205).
+#[test]
+fn garbage_made_at_returns_stays_within_the_limit() {
+    let in_the_heap = "
+(define (f n)
+  (if (= n 0) 0 (+ (f (- n 1)) (vector-length (make-vector 100 0)))))
+(display (f 300000))";
+    // A port on a string holds a copy of its text outside the heap.
+    let outside = "
+(define text (make-string 10000 #\\a))
+(define (f n)
+  (if (= n 0) 0 (+ (f (- n 1)) (if (open-input-string text) 1 0))))
+(display (f 20000))";
+    for backend in BACKENDS {
+        for max in ["32M", "128M"] {
+            let args = [backend, &["--heap-max", max]].concat();
+            assert_eq!(printed(&args, &[], in_the_heap), "30000000", "{max}");
+            assert_eq!(printed(&args, &[], outside), "20000", "{max}");
+        }
+    }
+}
+
 /// A capture of a deep stack is such a request too, full or delimited, and
 /// what it captures is the program's own stack: `k` returns into it. The
 /// tree-walker's capture copies no stack.
@@ -307,30 +327,13 @@ fn a_capture_has_the_room_that_garbage_held() {
     assert_eq!(printed(&args, &[], &program), "200002 200000 ");
 }
 
-/// Where nothing may collect, a request the limit has no room for stops the
-/// program at once: in a procedure that a primitive calls, and with no
-/// collector.
+/// A program that does not handle the condition of a full heap ends as any
+/// uncaught error ends one: one line that names the limit and what sets
+/// another, status 1, and what it wrote to a file it has open in the file.
+/// Whatever fills the heap: an object larger than the limit, one larger
+/// than what is left of it, and small ones.
 #[test]
-fn a_large_request_that_nothing_may_collect_for_is_stopped() {
-    let request = "(make-vector (* 4 mib) 0)";
-    let nested = format!(
-        "(import (prefix (only (patina internal lists) member) in-rust:)){AFTER_GARBAGE}
-(after-garbage (lambda () (in-rust:member 1 '(1) (lambda (a b) {request} #t))))"
-    );
-    let alone =
-        format!("{AFTER_GARBAGE}(set! table (make-vector (* 5 mib) 0)) (set! table #f) {request}");
-    for backend in BACKENDS {
-        let args = [backend, &["--heap-max", "64M"]].concat();
-        stopped(&args, &[], &nested);
-        stopped(&args, &[("PATINA_GC", "0")], &alone);
-    }
-}
-
-/// What a program wrote to a file it has open is in the file when its limit
-/// stops it, whatever finds the limit: an object larger than the limit, one
-/// larger than what is left of it, and a collection.
-#[test]
-fn a_program_that_is_stopped_has_its_files_written_out() {
+fn a_program_that_fills_its_heap_ends_with_an_error() {
     for full in [
         "(make-vector 100000000000 0)",
         "(make-vector 10000000 0)",
@@ -339,46 +342,159 @@ fn a_program_that_is_stopped_has_its_files_written_out() {
         for backend in BACKENDS {
             let dir = TempDir::new().unwrap();
             let program = format!(
-                "(import (scheme base) (scheme file))
+                "(import (scheme base) (scheme file) (scheme write))
 (define port (open-output-file \"out.txt\"))
 (write-string \"written\" port)
-{full}"
+(display \"before\")
+{full}
+(display \"after\")"
             );
             std::fs::write(dir.path().join("program.scm"), program).unwrap();
             let args = [backend, &["--heap-max", "32M", "program.scm"]].concat();
             let output = patina_command(dir.path(), &args, &[]).output().unwrap();
-            assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{output:?}");
+            assert_eq!(output.status.code(), Some(1), "{full}: {output:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.contains("heap exhausted: "), "{error}");
+            assert!(error.contains("limit of 33554432 bytes"), "{error}");
+            assert!(
+                error.contains("--heap-max") && error.contains("PATINA_HEAP_MAX"),
+                "{error}"
+            );
+            assert_eq!(output.stdout, b"before", "{full}");
             let written = std::fs::read_to_string(dir.path().join("out.txt")).unwrap();
             assert_eq!(written, "written", "{full}");
         }
     }
 }
 
-/// What a program keeps past the limit stops it: many small objects, one
-/// large one, a port's text, and what the heap keeps with no collector.
-/// What it had printed is out.
+/// A request that nothing may collect for is refused at once, though
+/// garbage holds the room: in a procedure that a primitive calls, and with
+/// no collector.
 #[test]
-fn a_program_that_keeps_more_than_the_limit_is_stopped() {
-    let list = "(display \"before\") (newline)
-(define (grow kept) (grow (cons 1 kept)))
-(grow '())";
-    let vector = "(define v (make-vector 10000000 0))";
-    let text = "(define port (open-output-string))
-(define (grow) (write-string \"0123456789012345678901234567890123456789\" port) (grow))
-(grow)";
+fn a_large_request_that_nothing_may_collect_for_is_refused() {
+    let request = "(guard (e ((heap-exhausted? e) 'refused)) (make-vector (* 4 mib) 0))";
+    let header = format!("(import (patina limits)){AFTER_GARBAGE}");
+    let nested = format!(
+        "(import (prefix (only (patina internal lists) member) in-rust:)){header}
+(define answer #f)
+(define (inside a b) (set! answer {request}) #t)
+(after-garbage (lambda () (in-rust:member 1 '(1) inside) answer))"
+    );
+    let alone = format!(
+        "{header}(set! table (make-vector (* 5 mib) 0)) (set! table #f) (display {request})"
+    );
+    for backend in BACKENDS {
+        let args = [backend, &["--heap-max", "64M"]].concat();
+        // Nothing collects here: `after-garbage` says so of its thunk.
+        let text = printed(&args, &[], &nested);
+        assert_eq!(text, "(refused uncollected) ", "{backend:?}");
+        assert_eq!(
+            printed(&args, &[("PATINA_GC", "0")], &alone),
+            "refused",
+            "{backend:?}"
+        );
+    }
+}
+
+/// A program that catches every condition and keeps what it held uses the
+/// reserve up in a few: each handler has half of what is left, and no less
+/// than a few refills.
+#[test]
+fn a_program_that_catches_on_and_on_is_raised_a_few_conditions() {
+    let program = "(define kept '())
+(define (grow) (set! kept (cons 1 kept)) (grow))
+(let again () (guard (e (#t (display \".\"))) (grow)) (again))";
+    // Most of what this one keeps is outside the heap, and takes it past its
+    // limit with no block taken.
+    let outside = "(define kept '())
+(define text (make-string 10000 #\\a))
+(define (grow) (set! kept (cons (open-input-string text) kept)) (grow))
+(let again () (guard (e (#t (display \".\"))) (grow)) (again))";
     for backend in BACKENDS {
         let args = [backend, &["--heap-max", "32M"]].concat();
-        let line = stopped(&args, &[], list);
-        assert!(line.contains("in use after a collection"), "{line}");
-        assert!(line.contains("its limit is 33554432 "), "{line}");
-        let line = stopped(&args, &[], vector);
-        assert!(line.contains("it needs 8"), "{line}");
-        let line = stopped(&args, &[], text);
-        assert!(line.contains("in use after a collection"), "{line}");
-        let line = stopped(&args, &[("PATINA_GC", "0")], list);
-        assert!(line.contains("it needs 33"), "{line}");
-        let output = run(&args, &[], list);
-        assert_eq!(output.stdout, b"before\n");
+        for program in [program, outside] {
+            let output = run(&args, &[], program);
+            stopped_with(&output);
+            let caught = output.stdout.len();
+            assert!((3..30).contains(&caught), "{backend:?}: {caught}");
+        }
+    }
+}
+
+/// Where the reserve runs out before there is a safe point to raise from,
+/// the process stops, with what the program had printed out and its files
+/// written: in one call that makes many small objects, which `append` does
+/// not count first, and with no collector.
+#[test]
+fn a_program_that_uses_its_reserve_up_is_stopped() {
+    let keep = "(import (scheme file))
+(define port (open-output-file \"out.txt\"))
+(write-string \"written\" port)
+(display \"before\") (newline)
+(define kept '())
+(define (grow n) (if (not (= n 0)) (begin (set! kept (cons 1 kept)) (grow (- n 1)))))
+";
+    let append = "(grow mib) (guard (e (#t #f)) (append kept kept '()))";
+    let alone = "(guard (e (#t #f)) (grow -1))";
+    for backend in BACKENDS {
+        for (full, envs) in [(append, &[][..]), (alone, &[("PATINA_GC", "0")])] {
+            let dir = TempDir::new().unwrap();
+            let program = format!("{HEADER}(define mib 1048576)\n{keep}{full}\n");
+            std::fs::write(dir.path().join("program.scm"), program).unwrap();
+            let args = [backend, &["--heap-max", "32M", "program.scm"]].concat();
+            let output = patina_command(dir.path(), &args, envs).output().unwrap();
+            let line = stopped_with(&output);
+            assert!(line.contains("it needs 33"), "{line}");
+            assert!(line.contains("its limit is 33554432 "), "{line}");
+            assert_eq!(output.stdout, b"before\n");
+            let written = std::fs::read_to_string(dir.path().join("out.txt")).unwrap();
+            assert_eq!(written, "written");
+        }
+    }
+}
+
+/// Compiled code counts (#1354), though it is not in the heap's blocks: a
+/// program that keeps every procedure it compiles is raised the condition,
+/// and one that keeps none, or the last few, runs on. What it compiles, 100
+/// calls a procedure, comes to several times the limit.
+#[test]
+fn compiled_code_counts_against_the_limit() {
+    let program = |keep: &str, count: usize| {
+        format!(
+            "
+(import (scheme eval) (patina limits))
+(define env (environment '(scheme base)))
+(define (calls i n)
+  (if (= i 0) '() (cons (list 'vector-ref 'x (list '+ i n)) (calls (- i 1) n))))
+(define kept '())
+(define (keep p) {keep})
+(define (compile n)
+  (if (= n {count})
+      'done
+      (begin (keep (eval (list 'lambda '(x) (cons 'list (calls 100 n))) env))
+             (compile (+ n 1)))))
+(define result
+  (call/cc (lambda (k)
+    (with-exception-handler
+      (lambda (e) (k (if (heap-exhausted? e) 'full e)))
+      (lambda () (compile 0))))))
+(set! kept '())
+(write result)"
+        )
+    };
+    for (backend, count) in BACKENDS.into_iter().zip([3000, 300]) {
+        for (keep, expected) in [
+            ("(set! kept (cons p kept))", "full"),
+            ("p", "done"),
+            (
+                "(set! kept (list p (if (pair? kept) (car kept) #f)))",
+                "done",
+            ),
+        ] {
+            let args = [backend, &["--heap-max", "16M"]].concat();
+            let printed = printed(&args, &[], &program(keep, count));
+            assert_eq!(printed, expected, "{backend:?} {keep}");
+        }
     }
 }
 

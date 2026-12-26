@@ -405,7 +405,7 @@ mod tests {
 
     /// A descriptor of no constants whose closures capture `nfree`.
     fn code(heap: &mut Heap, nfree: u16) -> TaggedValue {
-        heap.alloc_vm_code(Box::new(()), Box::new([]), 1, LinkTable::empty(), nfree)
+        heap.alloc_vm_code(Box::new(()), 0, Box::new([]), 1, LinkTable::empty(), nfree)
     }
 
     /// A closure's words, its free variables read back one by one and as a

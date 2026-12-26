@@ -217,6 +217,7 @@ mod tests {
     fn closure_code(heap: &mut Heap, nfree: u16) -> TaggedValue {
         heap.alloc_vm_code(
             Box::new(()),
+            0,
             Box::new([]),
             1,
             crate::link_table::LinkTable::empty(),
@@ -535,7 +536,7 @@ mod tests {
         {
             let mut heap = Heap::new();
             let dead = heap.alloc_vm_code(
-                Box::new(0u32),
+                Box::new(0u32), 0,
                 Box::new([]),
                 0,
                 crate::link_table::LinkTable::empty(),

@@ -44,9 +44,13 @@
 
 use crate::Trace;
 use crate::binding_record::BindingLink;
+use crate::environment::RC_COUNTS;
 use crate::error::SourceLocation;
+use crate::heap::Heap;
+use crate::heap::account::CodeCharge;
 use crate::scope::ScopeSet;
 use crate::tagged_value::TaggedValue;
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 /// Symbol type (interned string)
@@ -385,6 +389,142 @@ pub struct LambdaShape {
     /// [`CoreExprKind::Lambda`]: crate::core_expr::CoreExprKind::Lambda
     #[trace(skip, reason = "scope ids")]
     pub binding_scopes: Rc<crate::ScopeSet>,
+    /// What the shape is charged as external bytes, once a closure of it, or
+    /// of a lambda around it, has been made (#1354).
+    #[trace(skip, reason = "a byte count")]
+    pub charge: ShapeCharge,
+}
+
+/// A [`LambdaShape`]'s charge as external bytes (#1354), empty when the CPS
+/// transform makes the shape, and given back when the shape drops.
+#[derive(Debug, Default)]
+pub struct ShapeCharge(OnceCell<CodeCharge>);
+
+impl LambdaShape {
+    /// Charge the shape's code to `heap` as external bytes, unless it has
+    /// been: at the making of its first closure, which is what can keep it
+    /// past its form. Each lambda inside it is charged with it, on its own
+    /// account, so that one whose closure outlives this shape stays charged
+    /// for itself alone.
+    #[inline]
+    pub(crate) fn charge_code(&self, heap: &Heap) {
+        if self.charge.0.get().is_none() {
+            self.charge_with_inner(heap);
+        }
+    }
+
+    #[cold]
+    fn charge_with_inner(&self, heap: &Heap) {
+        let mut shapes = vec![self];
+        while let Some(shape) = shapes.pop() {
+            shape.charge.0.get_or_init(|| {
+                let bytes = shape.own_bytes(&mut shapes);
+                CodeCharge::new(heap, bytes)
+            });
+        }
+    }
+
+    /// The bytes of the shape and of its body's nodes, without the lambdas
+    /// inside it, which are added to `inner`. A loop, since a body is as
+    /// deep as its code (#617). The CPS transform shares no node, so each is
+    /// met once. The names it makes, a continuation's and what that takes,
+    /// are counted where they are bound; a program's are not, as a frame's
+    /// are not (`Environment::frame_bytes`), nor is what a node's location
+    /// names.
+    fn own_bytes<'a>(&'a self, inner: &mut Vec<&'a LambdaShape>) -> usize {
+        let param_bytes = |param: &CpsParam| param.scopes.heap_bytes();
+        let made = |name: &Symbol| RC_COUNTS + name.len();
+        let mut bytes = RC_COUNTS
+            + size_of::<LambdaShape>()
+            + self.params.capacity() * size_of::<CpsParam>()
+            + self.params.iter().map(param_bytes).sum::<usize>()
+            + self.variadic.as_ref().map_or(0, param_bytes)
+            + made(&self.cont_param);
+        let mut nodes = vec![&self.body];
+        let mut in_place: Vec<&CpsExpr> = Vec::new();
+        loop {
+            let node = if let Some(node) = in_place.pop() {
+                node
+            } else if let Some(node) = nodes.pop() {
+                bytes += RC_COUNTS + size_of::<CpsExpr>();
+                node
+            } else {
+                return bytes;
+            };
+            match &node.kind {
+                CpsExprKind::Literal(_) | CpsExprKind::ContRef(_) => {}
+                CpsExprKind::Var { name: _, scopes } => bytes += scopes.heap_bytes(),
+                CpsExprKind::Lambda(shape) => inner.push(shape),
+                CpsExprKind::LetVal {
+                    name: _,
+                    value,
+                    body,
+                } => nodes.extend([value, body]),
+                CpsExprKind::LetCont {
+                    name,
+                    param,
+                    cont_body,
+                    body,
+                } => {
+                    bytes += made(name) + made(param);
+                    nodes.extend([cont_body, body]);
+                }
+                CpsExprKind::App {
+                    func,
+                    args,
+                    cont: _,
+                }
+                | CpsExprKind::Apply {
+                    func,
+                    args,
+                    cont: _,
+                } => {
+                    bytes += args.capacity() * size_of::<CpsExpr>();
+                    nodes.push(func);
+                    in_place.extend(args);
+                }
+                CpsExprKind::Continue { cont: _, value } | CpsExprKind::Halt(value) => {
+                    nodes.push(value)
+                }
+                CpsExprKind::If {
+                    test,
+                    consequent,
+                    alternate,
+                } => nodes.extend([test, consequent, alternate]),
+                CpsExprKind::Set {
+                    var: _,
+                    scopes,
+                    value,
+                    cont,
+                }
+                | CpsExprKind::Define {
+                    name: _,
+                    scopes,
+                    visible_by_name: _,
+                    value,
+                    cont,
+                } => {
+                    bytes += scopes.heap_bytes();
+                    nodes.extend([value, cont]);
+                }
+                CpsExprKind::PrimOp {
+                    op: _,
+                    args,
+                    cont: _,
+                } => {
+                    bytes += args.capacity() * size_of::<CpsExpr>();
+                    in_place.extend(args);
+                }
+                CpsExprKind::LinkedVar(linked) => {
+                    bytes += RC_COUNTS + size_of::<LinkedRef>() + linked.scopes.heap_bytes()
+                }
+                CpsExprKind::LinkedSet(linked) => {
+                    bytes += RC_COUNTS + size_of::<LinkedAssign>() + linked.scopes.heap_bytes();
+                    nodes.extend([&linked.value, &linked.cont]);
+                }
+            }
+        }
+    }
 }
 
 /// Traced wherever it is reached: from its node and from every closure of
@@ -671,6 +811,7 @@ impl std::fmt::Display for CpsExprKind {
                     cont_param,
                     body,
                     binding_scopes: _,
+                    charge: _,
                 } = &**shape;
                 write!(f, "(λ (")?;
                 for (i, p) in params.iter().enumerate() {
@@ -808,6 +949,7 @@ mod tests {
                         cont_param: Rc::from("k"),
                         body: Rc::new(body),
                         binding_scopes: Rc::new(ScopeSet::new()),
+                        charge: Default::default(),
                     })
                 };
                 let mut nested = CpsExpr::new(CpsExprKind::Literal(TaggedValue::fixnum(0)));

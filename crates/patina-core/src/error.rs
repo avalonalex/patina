@@ -44,6 +44,12 @@ pub enum ExceptionKind {
     /// `(patina limits)`'s `stack-exhausted?` tells it apart (the owner's
     /// ruling on Q5, 2026-11-24, on #782).
     StackExhausted,
+    /// The heap has no room under its limit (5e.9, #1057, `PRD/GC_PRD.md`
+    /// §17.3): raised non-continuably by the call that asked for more than
+    /// there is, or by the safe point whose collection found the heap full.
+    /// An error object too; `(patina limits)`'s `heap-exhausted?` tells it
+    /// apart.
+    HeapExhausted,
     /// User-defined exception kind
     Custom(String),
 }
@@ -188,6 +194,10 @@ pub enum ErrorKind {
     /// error object
     StackExhausted,
 
+    /// The heap has no room under its limit (5e.9, #1057): catchable, and
+    /// an error object
+    HeapExhausted,
+
     // === Non-catchable errors (stay in Rust) ===
     /// Internal interpreter bug - should never happen
     Internal,
@@ -209,6 +219,7 @@ impl ErrorKind {
             ErrorKind::Read => ExceptionKind::ReadError,
             ErrorKind::Interrupt => ExceptionKind::Interrupt,
             ErrorKind::StackExhausted => ExceptionKind::StackExhausted,
+            ErrorKind::HeapExhausted => ExceptionKind::HeapExhausted,
             _ => ExceptionKind::Error,
         }
     }
@@ -228,6 +239,7 @@ impl ErrorKind {
             ErrorKind::User => "error",
             ErrorKind::Interrupt => "interrupt",
             ErrorKind::StackExhausted => "stack exhausted",
+            ErrorKind::HeapExhausted => "heap exhausted",
             ErrorKind::Internal => "internal error",
             ErrorKind::ControlFlow => "control flow",
         }

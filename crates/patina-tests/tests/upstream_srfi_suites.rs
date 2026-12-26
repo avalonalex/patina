@@ -548,7 +548,7 @@ const NO_SUITE: &[(&str, &str)] = &[
     ),
     (
         "patina limits",
-        "Patina's own stack-exhaustion predicate (#907) has no upstream suite; stack_cap_matrix.rs raises the condition on the VM, the one backend that keeps a cap, pins `stack-exhausted?` and `error-object?` on it, and pins `#f` for everything else on both backends",
+        "Patina's own predicates of its limits' conditions (#907, #1057) have no upstream suite; stack_cap_matrix.rs raises the stack's on the VM, the one backend that keeps a cap, and heap_exhausted.rs the heap's on both; each pins its predicate and `error-object?` on it, and `#f` for everything else",
     ),
     (
         "patina proof kernel",

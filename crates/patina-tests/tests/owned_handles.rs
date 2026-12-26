@@ -158,24 +158,26 @@ fn evaluation_leaves_no_handle_behind() {
 }
 
 /// The values of `(gc-stats)`'s `collections`, `external-bytes`,
-/// `deferred-collections` and `ports` in `alist`, one written out. The form
+/// `deferred-collections` and `ports` in `alist`, one written out, the
+/// second less `code-bytes`: on the VM the form that reads them has code of
+/// its own, which is let go as it returns (#1354). The form
 /// that reads them is `(gc-stats)` alone, which defines and captures
 /// nothing, so that what it reads is what the heap holds once it returns:
 /// on the tree-walker a `let` or a `lambda` evaluated after the reading
 /// would hold a frame, external bytes since GC stage 5c.11 (#1055).
 fn gc_stats_keys(alist: &str) -> [u64; 4] {
-    [
-        "collections",
-        "external-bytes",
-        "deferred-collections",
-        "ports",
-    ]
-    .map(|key| {
+    let read = |key: &str| -> u64 {
         let entry = format!("({key} . ");
         let (_, rest) = alist.split_once(&entry).expect(key);
         let (value, _) = rest.split_once(')').expect(key);
         value.parse().expect(key)
-    })
+    };
+    [
+        read("collections"),
+        read("external-bytes") - read("code-bytes"),
+        read("deferred-collections"),
+        read("ports"),
+    ]
 }
 
 /// A `(gc)` where collection is deferred, which posts the collection and
@@ -201,15 +203,16 @@ fn read_as_gc_stats_does<B: Backend>(interp: Interpreter<B>) {
     charge.increase(1 << 20);
     let keys = interp.eval_str("(gc-stats)").unwrap();
     let stats = interp.gc_stats();
+    let code = interp.backend().heap().borrow().code_bytes();
     assert_eq!(
         gc_stats_keys(&interp.display_tagged(&keys)),
         [
             stats.collections,
-            stats.external_bytes as u64,
+            (stats.external_bytes - code) as u64,
             stats.deferred_collections,
             stats.ports as u64
         ],
-        "collections, external-bytes, deferred-collections, ports"
+        "collections, external-bytes less code, deferred-collections, ports"
     );
     assert!(
         stats.collections > before.collections,

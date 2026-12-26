@@ -7,6 +7,15 @@
 ;; `stack-exhausted?` tells it from other errors. The last MiB under the cap
 ;; is the room its handler runs in; a handler that runs through that too
 ;; loses the form. The tree-walker keeps no cap and never raises it.
+;;
+;; `&heap-exhausted` (5e.9, #1057) is the same kind of condition for the
+;; heap, on both backends: "heap exhausted", with the heap's limit in bytes,
+;; which `--heap-max`, `PATINA_HEAP_MAX` or a host's configuration sets. It
+;; is raised where the limit has no room even after a collection: by a call
+;; that asks for a large object, before it has changed anything, or once what
+;; the program holds comes near the limit. `heap-exhausted?` tells it from
+;; other errors. Its handler runs in what is left of the memory kept in
+;; reserve; a program that lets go of what it held may carry on.
 (define-library (patina limits)
-  (import (only (patina internal errors) stack-exhausted?))
-  (export stack-exhausted?))
+  (import (only (patina internal errors) stack-exhausted? heap-exhausted?))
+  (export stack-exhausted? heap-exhausted?))

@@ -414,6 +414,11 @@ class Readings(unittest.TestCase):
         self.assertEqual(steady.reading_failure(dataclasses.replace(row, sparse=True), readings, n),
                          f'no reading of `sparse-bytes` at [{n}]')
 
+    def test_what_a_failed_run_said_names_the_cap_it_hit(self):
+        full = 'Error: unhandled exception: heap exhausted: what the program holds'
+        self.assertEqual(steady.last_words(f'warning\n{full}\n  at x.scm:1\n' + '  1 | (f)\n' * 40), full)
+        self.assertEqual(steady.last_words('x' * 400 + '\nboom\n'), 'x' * 295 + '\nboom')
+
     def test_only_the_resident_size_cap_is_red_on_a_marked_row(self):
         marked = steady.Row('r', 'REPL', 'x.scm', {}, clauses=steady.REPL, red={'SS5:symbols/vm': '#1'})
         unmarked = steady.Row('r', 'REPL', 'x.scm', {}, clauses=steady.REPL)
@@ -421,9 +426,10 @@ class Readings(unittest.TestCase):
         self.assertEqual(steady.problem_verdict(marked, 'vm', cap, 10), ('RED', ['#1']))
         self.assertEqual(steady.problem_verdict(marked, 'tree-walker', cap, 10), ('FAIL', []))
         self.assertEqual(steady.problem_verdict(unmarked, 'vm', cap, 10), ('FAIL', []))
-        full = 'exited -6: patina: the heap is full: it needs 4294999999 bytes, and its limit is 4294967296'
-        self.assertEqual(steady.problem_verdict(marked, 'vm', full, 10), ('RED', ['#1']))
-        self.assertEqual(steady.problem_verdict(unmarked, 'vm', full, 10), ('FAIL', []))
+        for full in ('exited -6: patina: the heap is full: it needs 4294999999 bytes, and its limit is 4294967296',
+                     'exited 1: Error: unhandled exception: heap exhausted: what the program holds and asks for'):
+            self.assertEqual(steady.problem_verdict(marked, 'vm', full, 10), ('RED', ['#1']))
+            self.assertEqual(steady.problem_verdict(unmarked, 'vm', full, 10), ('FAIL', []))
         for problem in ('timed out after 600 s', 'exited 1: boom', 'no reading at [10]',
                         'no reading of `ports` at [10]'):
             self.assertEqual(steady.problem_verdict(marked, 'vm', problem, 10), ('FAIL', []), problem)

@@ -1047,7 +1047,9 @@ intercepted at call dispatch time.
   so no `after` thunk is due. Popping the handler is the only change a raise
   makes. `guard` unwinds by escaping through `guard-k`, an ordinary
   continuation, and re-raises by jumping back in through `handler-k` (see
-  `lib/scheme/base/exceptions.scm`). Unwinding here instead ran an after thunk
+  `lib/scheme/base/exceptions.scm`). It captures `handler-k` only where its
+  clauses can all decline, and goes on without it where the heap has no room
+  for the capture (#1346). Unwinding here instead ran an after thunk
   twice and left `guard` with no raise point to return to — Track L triage
   families 22 and 28, fixed 2026-09-01
 - `ExceptionHandler` records only the handler and the frame depth. It used to
@@ -1058,6 +1060,10 @@ intercepted at call dispatch time.
   a prompt, or a handler")
 - Error classification: `classify_error()` maps `VmError` →
   `ExceptionKind` (FileError, ReadError, etc.)
+- `&heap-exhausted` (5e.9, #1057) is raised by `poll_slow`, right after a
+  collection that found the heap full (`Heap::exhausted`), as an interrupt is
+  there; and by a capture that has no room for its copy of the stack
+  (`collects_before_capture`). `docs/GC_DESIGN.md` §6.5 has the rules
 - Exception handlers captured/restored by `call/cc`
 
 ### 5.3 Dynamic Wind

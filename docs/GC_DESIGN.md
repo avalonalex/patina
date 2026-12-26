@@ -10,7 +10,7 @@ that plan's stages land. Stage numbers here are the redesign's
 **Date:** first written 2026-07-31. §1–§3 are that design record, kept as
 history, with their file and line references as of that date; §3.0 is the
 heap as built. The rest is rewritten as each stage lands, last at the end of
-stage 5a (2026-12-18, #1053).
+stage 5e (2026-12-25, #1057).
 **Supersedes:** `PRD/ARCHIVE/phase1_optimization_2026_02/GC_DESIGN.md` (pre-TaggedValue, proposed `rust-gc` over the deleted `Value` enum)
 **Extends:** `PRD/TRACK_P_PERFORMANCE_PRD.md` §P6 (VM-only mark-and-sweep sketch)
 
@@ -76,7 +76,7 @@ it points to have it as built: since 5a the contract traits are
 collector was designed against. Later stages amended §3.1–§3.3 in place
 where a fact changed, but their line references are that date's.*
 
-### 3.0 The heap as built (2026-12-24, after stage 5d and 5e.1)
+### 3.0 The heap as built (2026-12-25, after stage 5e)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps every
 object in the spaces of its collector, `region`, below: an object is a run of
@@ -2351,7 +2351,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   open file ports (below), compared where a file port opens. The backend
   installs it when heap and controller are paired (a bare heap defaults to
   the inert `GcThreshold::NEVER` — policy stays in the controller, mechanism
-  in the heap), and `GcController::collect` re-installs it after each
+  in the heap; its L is without compiled code, #1354, below), and
+  `GcController::collect` re-installs it after each
   collection, as `GcController::finish_collection` does once more when the
   backend's work after the collection moved L (§6.2) — the only points the
   adaptive term changes. `request_gc` posts
@@ -2613,9 +2614,10 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   frame once. The frames are reported as `host-frame-bytes`, a component
   of `external-bytes` since 5c.11 (#1055; of `committed-bytes` until then),
   between collections an upper figure; those a settlement lets go are
-  external bytes given back, and in no reclaimed total. Code and a chain of wrappers with no frame
-  are not charged; a closure over a namespace charges no frame, the
-  namespace's tables being external bytes already (below).
+  external bytes given back, and in no reclaimed total. A chain of wrappers
+  with no frame is not charged; a closure over a namespace charges no frame,
+  the namespace's tables being external bytes already (below), and its code
+  is charged apart from both (**Compiled code**, below).
   *Superseded by #991, kept as history:* a closure was charged
   `CAPTURED_FRAME_BYTES` (#637), an estimate of one frame binding one
   parameter, 572 bytes (612 until #837's second PR), for each closure,
@@ -2653,7 +2655,35 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   threshold and the carrier, so a holder can also *charge* without the heap
   and post a collection the moment it crosses.
 
-  **Namespaces are the holders that charge today (#615).** An environment
+  **Compiled code (#1354).** What code holds in Rust is charged as external
+  bytes, reported alone as `(gc-stats)`'s `code-bytes`, by a `CodeCharge`
+  that gives it back once, as it drops:
+  - on the VM each loaded body, its instructions and source map at capacity,
+    held by its entry in the code store, so given back by the release of a
+    finished form or at step 8, before the sweep sets L; and what a unit's
+    bodies share, its link table and its register maps, held by the link
+    table, which goes at code release. Pass 5 trims a lambda's vectors before
+    it is loaded: their slack was 30% of what they held after a load of
+    25 libraries;
+  - on the tree-walker each lambda's shape, its nodes and the names the CPS
+    transform made for them, charged at the first closure made of it. A
+    lambda inside it is charged with it, on its own account, so one whose
+    procedure outlives the other's stays charged for itself alone. It is
+    given back as the shape's last `Rc` drops, in the drain. A form of which
+    no closure is made is gone when it ends, and charges nothing.
+
+  What a source location names, its document and its expansion chain, is
+  shared with the syntax tables and other code, and is not counted.
+
+  Code counts toward the trigger and the heap's limit, but the target
+  doubles L without it (`MajorGc::target`): a VM body holds no heap value, so
+  what a major costs does not follow it. With it in, that load's peak rose
+  by a quarter on the VM and by half on the tree-walker. The target is half
+  the code at least: a program that keeps what it compiles would otherwise
+  have a major for every 8 MiB of it, and the tree-walker's majors walk each
+  lambda for its literals.
+
+  **Namespaces were the first holders to charge (#615).** An environment
   of either namespace kind (the kind is set at construction, #830) — one
   made without a parent (`Environment::with_heap`): the global environment,
   a library's, and the ones `environment`, `scheme-report-environment` and
@@ -2905,11 +2935,11 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   namespaces' tables, #615, the open file ports' buffers, #607, and the
   syntax tables', the scope-set table's beyond the empty set, #788, the
   document tables', #791, the host payload table's slab, #990, reported
-  as `host-payload-bytes`, the live macros' bodies, #1026, and the frames
-  of `host-frame-bytes`).
+  as `host-payload-bytes`, the live macros' bodies, #1026, compiled code,
+  #1354, reported as `code-bytes`, and the frames of `host-frame-bytes`).
   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
-  `host-frame-bytes` and `host-payload-bytes` are parts of the second that
-  never overlap. `metadata-bytes`, the seventh, after
+  `host-frame-bytes`, `host-payload-bytes` and `code-bytes` are parts of the
+  second that never overlap. `metadata-bytes`, the seventh, after
   `external-bytes`, is the metadata and block table of the blocks the
   spaces have claimed, 2,064 B a block, or 16 for one whose metadata went
   back with its run's (§6.4; GC_PRD §17.1): outside the
@@ -3737,30 +3767,76 @@ Such a collection's reason in the log is `limit`, unless the byte trigger had
 been reached too. A check build keeps what a collection freed out of reuse
 for two more, so there the trigger is a third of what the limit leaves.
 
-**Where it cannot,** the process stops, by an abort after one line on stderr
-that names the limit and the two settings, and after what the program wrote
-to the file ports it has open is written out, as at an exit: when what is
-held is past the limit after every free block's memory was given back, at a
-refill or a collection's end; when one object is larger than the limit by
-itself; and when a collection leaves under a 64th of the limit to
-allocate in, which would otherwise collect again and again for next to
-nothing. No object's memory is written before the refill's check, so a vector
-too large for the limit takes no memory. With no collector (`PATINA_GC=0`,
-`null`) only the first two of these bind: nothing is posted and the heap grows
-to its limit.
+**Where it cannot, the program is raised `&heap-exhausted` (5e.9, #1057)**,
+non-continuably: an error object whose message is "heap exhausted" and whose
+irritant is the limit in bytes, which `(patina limits)`'s `heap-exhausted?`
+recognises. Uncaught it is an error like any other, whose text names the two
+settings. Two places raise it: a call that asked for more room than there is,
+before it has changed anything (below); and the safe point whose collection
+found the heap full (`Heap::exhausted`, read by both machines right after the
+collection they ran), which abandons what the program was doing there, as an
+interrupt does. A collection at a call, `(gc)`'s or a wait's, raises nothing.
+
+After a collection the heap gives back the memory of its empty blocks as far
+as it is in the reserve, and keeps the rest: a program that lives near its
+limit would only take it again. It is full in two cases
+(`Heap::check_limit`):
+
+- *What is live leaves less than a 64th of the limit before the reserve.* It
+  would otherwise collect again and again for next to nothing.
+- *It has less than half of the reserve left, and has taken of it:* a block
+  since the last collection, or a block's worth outside them over the least
+  held there since that last counted. Less is no sign that it fills up: a
+  file it has open, or the code of the form that runs. Much less than the
+  limit may be live: an object over 256 B needs an empty block until
+  stage 8, so a heap whose every block holds something has no room for one,
+  and had a collection for each block it took of the reserve (#1345). What is
+  held outside grows with no block taken where a program keeps compiling, and
+  brought such a heap to its limit untold (#1354). A check
+  build waits for the third collection that finds this, since it holds what
+  the last two freed.
+
+**The handler runs in what is left of the reserve**, with everything the
+program holds still held: the next collection is posted halfway from what is
+held to the limit, and raises another condition if it finds the heap full
+still, in the handler's dynamic environment. Each has half the room of the one
+before, down to 256 KiB: a refill is charged for the whole block it takes, so
+less than a few of them would bring a collection every few hundred bytes. A
+program that lets go of what it held carries on. A `guard` whose clauses may
+all decline captures a continuation where the condition is raised, as for any
+error, so that it can raise the condition again from there. On the VM that
+copies the stack, and on the tree-walker it charges the frames: from a
+recursion so deep that the limit has no room for them, the capture is refused,
+and the `guard` tries its clauses without it (#1346; `docs/VM_RUNTIME.md`).
+One whose last clause always takes the condition, and `with-exception-handler`
+with an escape made outside, capture nothing at the raise.
+
+**Where the reserve runs out before a safe point can raise, the process
+stops**, by an abort after one line on stderr that names the limit and the two
+settings, and after what the program wrote to the file ports it has open is
+written out, as at an exit: when a refill takes a block and what is held is
+past the limit after every free block's memory was given back; and when one
+object that no call asked room for is larger than the limit by itself. What
+is charged outside the heap with no room asked for, the frames a capture holds
+or a host's bytes, may have taken it past its limit by then: the first
+collection that finds it so leaves it 256 KiB more for a handler, and the
+process stops where a later one finds more than that, unless the heap was
+within its limit in between. No object's memory is written before the refill's check, so it takes
+none. With no collector (`PATINA_GC=0`, `null`) nothing is posted, the heap
+grows to its limit, and only a large request raises.
 
 **A large request has a collection first (5e.8, #1057).** One call may ask
 for more than the reserve, while a table the program has just dropped is still
 counted. So a call that may make something as large as the program asks, and
 that is more than 64 KiB, first asks whether the limit has room for it
-(`Heap::room_first`). If it has not, once the free blocks' memory is given
+(`Heap::room_for`). If it has not, once the free blocks' memory is given
 back, the machine collects at the call and makes it again (§7, "Collections
-at a call"), once: what fits then goes ahead, and what does not stops the
-process as above. A check build has the memory of what a collection freed two
+at a call"), once: what fits then goes ahead, and what does not raises
+`&heap-exhausted`. A check build has the memory of what a collection freed two
 collections later, so there the call is made again up to three times. Nothing
 is collected for a request larger than the limit, nor where nothing may
-collect at the call, beneath a `NoGcScope` or with no collector. Three kinds
-of call ask:
+collect at the call, beneath a `NoGcScope` or with no collector: such a call
+raises at once. Three kinds of call ask:
 
 - *The primitives that make something of a size they are told or can read*:
   `make-vector`, `make-string`, `make-bytevector` and `make-list`; the
@@ -3783,10 +3859,11 @@ What is asked for may take the reserve: the call's return is near a safe
 point. What makes many small objects without saying so first, `append` or a
 `read` of a long datum, still has only the reserve.
 
-What is still to come: `&heap-exhausted`, which a program can catch, is
-5e.9's; the soft limit, the progress guard over several collections and a
-host's callback that raises the limit are 5g's. `HeapConfig::heap_ceiling`,
-which would reserve more than the limit for such a callback, waits for it.
+What is still to come is 5g's (#1059): what the condition says of what grew,
+the maximal major before it, the soft limit, the progress guard over several
+collections and a host's callback that raises the limit.
+`HeapConfig::heap_ceiling`, which would reserve more than the limit for such a
+callback, waits for it.
 
 ## 7. Safe Points and Re-entrancy
 
@@ -3866,8 +3943,11 @@ placement + deferral:
        allocation since the post (`Heap::collection_overdue`), and if so
        runs it, as a poll would (`collect_if_overdue`, #1205). Its frame is
        then at the pc it resumes from with the result written, as after a
-       generic call that answered at once. It services nothing else: an
-       interrupt waits for a poll. A return that polled outright would
+       generic call that answered at once. A heap in the reserve of its
+       limit (§6.5) has it collect at once, since the reserve may be less
+       than that bound, and there it raises `&heap-exhausted` where a poll
+       would (5e.9, #1057). It services nothing else: an interrupt waits for
+       a poll. A return that polled outright would
        trace the deep stack at every threshold, which is what #700 took
        away. `test_support::CollectAtReturns` collects at every return, for
        the detector in `gc_vm.rs`. The tree-walker's trampoline polls at
@@ -4082,7 +4162,7 @@ beneath a context), the read is called again at once, with no collection:
 
 **A collection for room (5e.8, #1057)** takes that way too, for a call that
 is about to make more than the heap's limit has room for (§6.5): the
-primitive asks `Cx::room_first`, having changed nothing, and the step's kind
+primitive asks `Cx::room_for`, having changed nothing, and the step's kind
 is `AtCall::Room`, never posted. A call may be put off for one reason and then
 the other, a read that would wait and then has no room: each question says no
 once it has had its collection. Where an interrupt gives the call up between
@@ -5761,11 +5841,10 @@ The first collector was built in PRs #4–#11 and #19 (merged 2026-07-31 to
 always on since #11. The stages since are the redesign's: `PRD/GC_PRD.md` §19
 plans them, and #647 tracks them, with each stage's exit check.
 
-Rationale for full-arena tracing from the start (vs P6's pairs+vectors-first):
-the tracer must understand every `HeapObjectData` variant *anyway* to be safe
-(an untraced variant holding a `TaggedValue` is a use-after-free, not a
-smaller scope). Restricting the *sweep* to some arenas saves little once the
-visitor exists, and the stress lane is the real safety net.
+Why the first collector traced every kind from the start, where P6 had pairs
+and vectors first: the tracer must understand every kind *anyway* to be safe,
+since an untraced one that holds a value is a use-after-free, not a smaller
+scope. The stress lane is the real safety net.
 
 ---
 
@@ -5794,19 +5873,20 @@ visitor exists, and the stress lane is the real safety net.
    `scripts/run_gc_differential.sh` asserts the same thing, the same way, and
    `2>&1` matches what it actually compares.
    Run the stress lane in a **debug build too**, not just release. Release
-   tolerates a use-after-free silently (the swept slot reads back as a
-   `Free`/poisoned value and surfaces later as a confusing type error at an
+   tolerates a use-after-free silently (the freed granules read back as
+   whatever is there, and it surfaces later as a confusing type error at an
    unrelated call site); the debug build panics at the exact accessor with the
-   slot number, and the backtrace names the code that lost the root. The VM
+   address, and the backtrace names the code that lost the root. The VM
    integration's missed library-loading guard (#6) was diagnosed this way in
    one run.
-2. **Poison mode (debug):** tombstoned slots hold sentinels; accessors assert.
+2. **Stale references (check builds):** a freed granule holds poison and a
+   reference carries its granule's stamp, and the accessors, the marker and the
+   verifier refuse a reference whose stamp is not its granule's (#621, §4.5).
    Any missed root becomes a deterministic panic under stress, not a
-   heisenbug. Superseded by #621's stale-reference checks (§4.5), which also
-   see vectors, strings and reused slots, and run in release `gc-check` builds.
+   heisenbug. It runs in debug builds and in release `gc-check` ones.
 3. **Reclamation proofs:** cycle tests (`set-cdr!` self-loop, closure
-   capturing its own env, `call/cc` captured and dropped); arena-length
-   plateau test (allocate-and-drop in a loop; assert arena `len()` stabilizes).
+   capturing its own env, `call/cc` captured and dropped); plateau tests
+   (allocate and drop in a loop; assert that `committed-bytes` stabilizes).
    Each proof requires `bytes-reclaimed` to have grown across its workload
    (#606), which only a collection does — one that freed something, or on
    the tree-walker one that took captured frames out of the frame account

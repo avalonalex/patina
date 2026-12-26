@@ -29,11 +29,12 @@ const IMPORTS: &str = "(import (scheme base) (scheme write) (scheme eval) (schem
 (define (namespace-bytes)
   (let ((stats (gc-stats)))
     (- (cdr (assq 'external-bytes stats)) (cdr (assq 'host-payload-bytes stats))
-       (cdr (assq 'host-frame-bytes stats)))))
+       (cdr (assq 'host-frame-bytes stats)) (cdr (assq 'code-bytes stats)))))
 ";
 
 /// `namespace-bytes`, in [`IMPORTS`], is `external-bytes` less
-/// `host-payload-bytes` and `host-frame-bytes`, from one `(gc-stats)`. On
+/// `host-payload-bytes`, `host-frame-bytes` and `code-bytes`, the code of
+/// the forms that read it included (#1354), from one `(gc-stats)`. On
 /// the tree-walker the host payload table's slab holds a closure for every
 /// `let` (#990), and its room follows the closures made in the last
 /// interval, not the namespaces, so the readings that hold the namespaces'
