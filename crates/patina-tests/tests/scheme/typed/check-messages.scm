@@ -147,6 +147,10 @@
   (says ("in (cdr l)"
          "   l is '() and has to be (Pairof Any Any)")
     (ann (lambda (l) (if (or (pair? l) (pair? (cdr l))) (car l) 0)) (-> (Listof Integer) Integer)))
+  (says ("in (string-length 5)"
+         "   5 has to be String")
+    (ann (lambda (l f) (if (f) (assert (pair? l)) (string-length 5)) (car l))
+         (-> (Listof Integer) (-> Any) Integer)))
   ;; what only can fail has an answer too
   (says ("in (car x)"
          "   x can be '() and has to be (Pairof Any Any)"
