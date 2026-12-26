@@ -76,7 +76,9 @@
     (case (and b (car b))
       ((variable)
        (let ((v (second b)))
-         (if (variable-holds v) (value (variable-holds v)) (value-of (variable-object v) sc))))
+         (cond ((variable-holds v) => value)
+               ((variable-object v) => (lambda (o) (value-of o sc)))
+               (else (as-a none (value 'any))))))       ; there is a complaint about its value
       ((standard) (value (second b)))
       ((word) (wrong (list (code x) "is a word of the language, and not a value")))
       ((type) (wrong (list (code x) "is a type, and not a value")))
