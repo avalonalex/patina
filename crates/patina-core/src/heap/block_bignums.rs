@@ -27,6 +27,7 @@ use super::block_objects::{
 };
 use super::block_units::{start_of, unit_array_bytes};
 use super::layouts::{Bignum, NegativeBignum, Ratnum};
+use crate::census::header_test;
 use crate::tagged_value::TaggedValue;
 use num_bigint::{BigInt, BigUint, Sign};
 use num_rational::BigRational;
@@ -442,9 +443,11 @@ impl Heap {
     #[inline]
     #[track_caller]
     pub(super) fn limbs(&self, tv: TaggedValue) -> Option<Limbs<'_>> {
-        let (header, _) = self.headered(tv)?;
-        matches!(header & HEADER_CODE, BIGNUM | NEGATIVE_BIGNUM)
-            .then(|| self.limbs_under(tv, header))
+        let headered = self.headered(tv).map(|(header, _)| header);
+        let bignum =
+            headered.filter(|header| matches!(header & HEADER_CODE, BIGNUM | NEGATIVE_BIGNUM));
+        header_test(BIGNUM, headered.is_some(), bignum.is_some());
+        bignum.map(|header| self.limbs_under(tv, header))
     }
 
     /// The numerator and the denominator of the ratnum `tv`, or `None` for

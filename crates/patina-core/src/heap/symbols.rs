@@ -42,6 +42,7 @@ use super::block_objects::{HEADER_CODE, LONE_SYMBOL, LONG_SYMBOL, SYMBOL};
 use super::host_payloads::HostPayload;
 use super::layouts::{LoneSymbol, LongSymbol, Symbol};
 use super::{GC_CHECK, Heap};
+use crate::census::header_test;
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::SMALL_MAX;
 use patina_gc::{Address, HostId};
@@ -344,8 +345,8 @@ impl Heap {
     /// The name of the symbol `tv`, or `None` if it is none.
     #[inline]
     pub fn get_symbol_name(&self, tv: TaggedValue) -> Option<&str> {
-        let (header, _) = self.headered(tv)?;
-        if matches!(header & HEADER_CODE, SYMBOL | LONE_SYMBOL) {
+        let header = self.symbol_header(tv)?;
+        if header & HEADER_CODE != LONG_SYMBOL {
             // SAFETY: a symbol of this heap, by its header, which holds as
             // many bytes of UTF-8 after its hash as the header says
             // (`make_symbol` copied them from a `str`). Nothing writes them
@@ -386,12 +387,10 @@ impl Heap {
     /// The hash the symbol `tv` holds, or `None` if it is none.
     #[inline]
     pub(super) fn symbol_hash(&self, tv: TaggedValue) -> Option<u64> {
-        let (header, hash) = self.headered(tv)?;
-        matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL | LONE_SYMBOL).then(|| {
-            let hash = hash.load();
-            debug_assert!(!GC_CHECK || hash != patina_gc::GC_POISON);
-            hash.raw()
-        })
+        self.symbol_header(tv)?;
+        let hash = self.headered(tv)?.1.load();
+        debug_assert!(!GC_CHECK || hash != patina_gc::GC_POISON);
+        Some(hash.raw())
     }
 
     /// Whether `a` and `b`, two words that differ, are symbols of one name:
@@ -426,9 +425,18 @@ impl Heap {
     /// Check if value is a symbol
     #[inline]
     pub fn is_symbol(&self, tv: TaggedValue) -> bool {
-        self.headered(tv).is_some_and(|(header, _)| {
-            matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL | LONE_SYMBOL)
-        })
+        self.symbol_header(tv).is_some()
+    }
+
+    /// The header of the symbol `tv`, of any of its three codes, or `None` if
+    /// it is none.
+    #[inline]
+    fn symbol_header(&self, tv: TaggedValue) -> Option<u64> {
+        let headered = self.headered(tv).map(|(header, _)| header);
+        let symbol = headered
+            .filter(|header| matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL | LONE_SYMBOL));
+        header_test(SYMBOL, headered.is_some(), symbol.is_some());
+        symbol
     }
 }
 

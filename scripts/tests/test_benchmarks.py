@@ -1260,6 +1260,10 @@ class GcCensusArithmetic(unittest.TestCase):
             'rs_sum [1, 2, 3, 4, 5, 6] rs_max [1, 1, 1, 1, 1, 1] rs_nonempty [1, 2, 3, 4, 5, 6]',
             'cap_full 2 frames 10 regs 40 max_regs 30 restore 1 rframes 5 rregs 20 cap_delim 0 dframes 0 dregs 0',
             'variant_names BigInt,Rational,Real',
+            'type_test Pair asked 300 headers 0 yes 200',
+            'type_test Closure asked 100 headers 0 yes 100',
+            'type_test Symbol asked 90 headers 30 yes 10',
+            'type_test MutableCell asked 70 headers 70 yes 70',
         ]
         for t, imm, young in stores:
             lines.append(f'site vector_set total {t} imm {imm} heapval {t - imm} target_unknown 0 '
@@ -1276,6 +1280,7 @@ class GcCensusArithmetic(unittest.TestCase):
                                               'restore': 1, 'rframes': 5, 'rregs': 20, 'cap_delim': 0,
                                               'dframes': 0, 'dregs': 0})
         self.assertEqual(d['variant_names'], ['BigInt', 'Rational', 'Real'])
+        self.assertEqual(d['type_tests']['Symbol'], {'asked': 90, 'headers': 30, 'yes': 10})
         site = d['sites']['vector_set']
         self.assertEqual((site['total'], site['imm'], site['old_to_young'][2]), (100, 60, 5))
 
@@ -1321,6 +1326,15 @@ class GcCensusArithmetic(unittest.TestCase):
                             '0.00% infinities and NaNs)' in line for line in self.census.report_lines(r)))
         few = {'b': {'default': {'summary': parse(self.summary(pairs=100_000)), 'log': [], 'gclog': []}}}
         self.assertEqual(self.census.rows(few)['flonums'], {}, 'under 1% of what it allocates')
+        # Type tests summed over the workloads, most header reads first.
+        self.assertEqual(list(r['type_tests']), ['MutableCell', 'Symbol', 'Pair', 'Closure'])
+        self.assertEqual(r['type_tests']['Symbol'],
+                         {k: len(results) * n for k, n in {'asked': 90, 'headers': 30, 'yes': 10}.items()})
+        lines = self.census.report_lines(r)
+        self.assertTrue(any(line.startswith('type tests told by the word') and
+                            line.endswith('Pair 75.0%, Closure 25.0%') for line in lines), lines)
+        self.assertTrue(any(line.startswith('type tests that read a header') and
+                            line.endswith('MutableCell 70.0%, Symbol 30.0%') for line in lines), lines)
 
     def test_each_backend_s_rows_count_its_own_runs(self):
         parse = self.census.parse_summary
