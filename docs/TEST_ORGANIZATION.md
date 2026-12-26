@@ -2763,19 +2763,21 @@ were re-pinned.
 
 Its third step gives the two readers that still went by a name the form's
 table: the literal matcher, which compares a relinked identifier by the
-location of its record's cell, or by one heap object where the two sides
-are spelled differently or both relinked, after local bindings and before
-any name; and the body scan, whose table is empty and reads the
-enclosing form's beneath it. With the alias installed the end-to-end
-literal and scan rows answer through it, so the step's own tests are
-unit tests: `matcher/literal.rs`'s `relinked_tests`, one case for each
-row of the rule over a hand-made table (two relinked identifiers by
-location under one spelling and two, by one heap object in two cells,
-and two cells that both hold `0` apart; a relinked identifier against a
-name at the record's location, a program's own binding of the spelling
-and an unbound name, on either side, for one spelling and for two; a
-local binding of the relinked spelling compared first; and identifiers
-the table does not answer compared as before), and the desugarer's
+location of its record's cell, or by one keyword (any one heap object
+until #1285) where the two sides are spelled differently or both
+relinked, after local bindings and before any name; and the body scan,
+whose table is empty and reads the enclosing form's beneath it. With the
+alias installed the end-to-end literal and scan rows answer through it,
+so the step's own tests are unit tests: `matcher/literal.rs`'s
+`relinked_tests`, one case for each row of the rule over a hand-made
+table (two relinked identifiers by location under one spelling and two,
+by one keyword in two cells, and two cells that hold one bytevector or
+both hold `0` apart; a relinked identifier against a name at the record's
+location, a program's own binding of the spelling and an unbound name, on
+either side, for one spelling and for two; a local binding of the
+relinked spelling compared first; identifiers the table does not answer
+compared as before; and, since #1285, two names neither of which is
+relinked, spelled differently, by the same rule), and the desugarer's
 `a_scans_table_reads_the_forms_and_keeps_its_own`. No stress count
 moved: they are unit tests of crates the stress lane does not run.
 
@@ -2965,10 +2967,11 @@ spellings, which settling tells apart by the scopes each carries;
 `vm_callprimitive.rs`'s `a_re_pointed_private_binding_is_never_a_fast_path`
 gains a generated macro's carried call, which is no fast path; and
 `patina-macros`' `a_relinked_identifier_and_a_name_of_its_spelling_match_by_location`
-a binding of the spelling that holds the record's object, which the value
-rule, for two spellings only, does not match. The stress count of
-`macro_definition_env` was re-pinned, and `vm_callprimitive`'s count at
-16 recorded.
+a binding of the spelling that holds the record's object, which the rule
+of one held object, for two spellings only, does not match (since #1285
+the rule is of one keyword, and the test has a keyword too). The stress
+count of `macro_definition_env` was re-pinned, and `vm_callprimitive`'s
+count at 16 recorded.
 
 The second PR's last part deletes the alias surface the switch left with
 no caller, and the tests of it with it, each with its successor named.

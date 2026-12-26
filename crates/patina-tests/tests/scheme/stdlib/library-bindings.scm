@@ -18,9 +18,10 @@
 ;; `define-library` in a script; `expansion/template-references.scm` has the
 ;; measurement — and is registered `*` / `incomplete` in `DIVERGENCES.tsv`.
 ;; Gauche runs it. The same programs were measured against chibi with the
-;; libraries as files (2026-09-19), and chibi and Gauche agree on every row but
-;; those of the last section, which is about rebinding an imported name and
-;; where neither answers as Patina does on every row (#603).
+;; libraries as files (2026-09-19, and the whole file again 2026-12-25), and
+;; chibi and Gauche agree on every row but those of the last section, which is
+;; about rebinding an imported name and where neither answers as Patina does on
+;; every row (#603).
 ;;
 ;; Each row resets the counter it reads, so rows do not depend on their order.
 
@@ -95,6 +96,30 @@
     (define imported-over 0)
     (define (bump-imported-over!) (set! imported-over (+ imported-over 1)))))
 
+;; A value of each kind a library exports, and macros in another library with
+;; a literal for each (#1285).
+(define-library (lb held)
+  (export text number procedure keyword)
+  (import (scheme base))
+  (begin
+    (define text "text")
+    (define number 5)
+    (define (procedure x) x)
+    (define-syntax keyword (syntax-rules () ((_) 'expanded)))))
+
+(define-library (lb matchers)
+  (export is-text is-number is-procedure is-keyword is-car)
+  (import (scheme base) (lb held))
+  (begin
+    (define-syntax is-text (syntax-rules (text) ((_ text) 'yes) ((_ x) 'no)))
+    (define-syntax is-number
+      (syntax-rules (number) ((_ number) 'yes) ((_ x) 'no)))
+    (define-syntax is-procedure
+      (syntax-rules (procedure) ((_ procedure) 'yes) ((_ x) 'no)))
+    (define-syntax is-keyword
+      (syntax-rules (keyword) ((_ keyword) 'yes) ((_ x) 'no)))
+    (define-syntax is-car (syntax-rules (car) ((_ car) 'yes) ((_ x) 'no)))))
+
 ;; Every kind of import set, because each is resolved by its own code: a
 ;; plain one installs from the library, and the other four pass the bindings
 ;; through a scratch environment first, where a binding could be flattened
@@ -108,6 +133,9 @@
                 except:)
         (lb relay)
         (lb primitive)
+        (prefix (lb held) held:)
+        (prefix (only (scheme base) car) held:)
+        (lb matchers)
         (lb shadowed)
         (lb defined-later)
         (lb defined-over))
@@ -180,6 +208,31 @@
 (test-equal "the importer and the library hold the same object" #t
   (begin (set-count! (list 1 2 3))
          (eq? count (peek))))
+
+;; ─── One binding under two names, asked by a macro ──────────────────────────
+;;
+;; A `syntax-rules` literal matches an input that is the same binding (R7RS
+;; §4.3.2), so it asks at expansion what the rows above ask at run time. Each
+;; import is its library's binding under another name, whatever it holds; a
+;; definition of the program's that holds the same value is another binding.
+;; Patina compared the values (#1285): `(no no no yes yes)` on the VM and
+;; `(no no yes yes yes)` on the tree-walker for the first row, `(no no no
+;; yes)` and `(no no yes yes)` for the second.
+
+(test-equal "an import under a prefix is the binding a library's literal names"
+  '(yes yes yes yes yes)
+  (list (is-text held:text) (is-number held:number)
+        (is-procedure held:procedure) (is-keyword held:keyword)
+        (is-car held:car)))
+
+(define own-text held:text)
+(define own-number held:number)
+(define own-procedure held:procedure)
+(define own-car held:car)
+(test-equal "and a definition that holds the same value is not"
+  '(no no no no)
+  (list (is-text own-text) (is-number own-number)
+        (is-procedure own-procedure) (is-car own-car)))
 
 ;; ─── What the importer does to the name ─────────────────────────────────────
 

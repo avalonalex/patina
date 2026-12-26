@@ -2,7 +2,9 @@
 ;;
 ;; Provides all identifiers defined by R5RS, except transcript-on and
 ;; transcript-off. The R5RS names exact->inexact and inexact->exact are
-;; provided as aliases for inexact and exact respectively.
+;; provided as aliases for inexact and exact respectively: exported by
+;; `rename`, so that each is one binding with its R7RS name and a macro's
+;; literal `inexact` matches both (#1285).
 
 (define-library (scheme r5rs)
   (import (scheme base)
@@ -18,10 +20,6 @@
           (scheme repl)
           (scheme write)
           (patina internal r5rs))
-
-  (begin
-    (define exact->inexact inexact)
-    (define inexact->exact exact))
 
   (export
     ;; ── Arithmetic ──────────────────────────────────────────────────────
@@ -41,7 +39,7 @@
     exact? inexact?
     zero? positive? negative? odd? even?
     ;; ── R5RS exactness names ────────────────────────────────────────────
-    exact->inexact inexact->exact
+    (rename inexact exact->inexact) (rename exact inexact->exact)
     ;; ── Booleans ────────────────────────────────────────────────────────
     not boolean?
     ;; ── Pairs and lists ─────────────────────────────────────────────────

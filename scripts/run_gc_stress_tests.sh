@@ -98,7 +98,7 @@ TARGETS=(
     "gc_tree_walker 101 251861 49"            # 283986 (219736)
     "gc_vm 13 77778 64"                       # 98141 (57416)
     "host_environments 101 59855 34"          # 119711 (762)
-    "hygiene_matrix 3 15575 31"               # 31151 (2160)
+    "hygiene_matrix 3 15575 33"               # 31151 (2160)
     "interpreter_api 3 2298 28"               # 4596 (8)
     "library_loading 3 100 9"                 # 201 (0): see the header
     "macro_definition_env 3 18724 62"         # 37449 (130): see the header
