@@ -8,7 +8,7 @@
 //! context entry points.
 
 use super::datum_writer::{format_display, format_write, format_write_shared, format_write_simple};
-use super::ports::get_output_port;
+use super::ports::{before_writing, get_output_port};
 use patina_core::{Cx, Value};
 use patina_runtime::EvalError;
 
@@ -25,6 +25,7 @@ pub(super) fn display<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Valu
     let port = get_output_port(cx, args, 1)?;
     let output = format_display(cx, args[0]);
 
+    before_writing(cx, &port, output.len())?;
     port.write_string(&output)
         .map_err(|e| EvalError::IOError(e.to_string()))?;
 
@@ -44,6 +45,7 @@ pub(super) fn write<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
     let port = get_output_port(cx, args, 1)?;
     let output = format_write(cx, args[0]);
 
+    before_writing(cx, &port, output.len())?;
     port.write_string(&output)
         .map_err(|e| EvalError::IOError(e.to_string()))?;
 
@@ -66,6 +68,7 @@ pub(super) fn write_shared<'gc>(
     let port = get_output_port(cx, args, 1)?;
     let output = format_write_shared(cx, args[0]);
 
+    before_writing(cx, &port, output.len())?;
     port.write_string(&output)
         .map_err(|e| EvalError::IOError(e.to_string()))?;
 
@@ -88,6 +91,7 @@ pub(super) fn write_simple<'gc>(
     let port = get_output_port(cx, args, 1)?;
     let output = format_write_simple(cx, args[0]);
 
+    before_writing(cx, &port, output.len())?;
     port.write_string(&output)
         .map_err(|e| EvalError::IOError(e.to_string()))?;
 
@@ -104,6 +108,7 @@ pub(super) fn newline<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Valu
     }
 
     let port = get_output_port(cx, args, 0)?;
+    before_writing(cx, &port, 1)?;
     port.write_string("\n")
         .map_err(|e| EvalError::IOError(e.to_string()))?;
 
@@ -132,6 +137,7 @@ pub(super) fn write_char<'gc>(
     };
 
     let port = get_output_port(cx, args, 1)?;
+    before_writing(cx, &port, ch.len_utf8())?;
     port.write_char(ch)
         .map_err(|e| EvalError::IOError(e.to_string()))?;
 
@@ -194,6 +200,7 @@ pub(super) fn write_string<'gc>(
     }
 
     let substr = cx.string_chars(args[0]).view().range(start..end).to_utf8();
+    before_writing(cx, &port, substr.len())?;
     port.write_string(&substr)
         .map_err(|e| EvalError::IOError(e.to_string()))?;
 

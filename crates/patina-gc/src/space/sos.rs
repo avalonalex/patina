@@ -3457,7 +3457,8 @@ mod tests {
     fn a_heap_that_swings_gives_back_less_and_less_often() {
         let (mut spaces, l) = filled(Box::new(VecBacked), 12);
         let mut went = Vec::new();
-        for major in 0..20 {
+        // Miri stops after the second return, the first that waited.
+        for major in 0..if cfg!(miri) { 7 } else { 20 } {
             if major_keeping(&mut spaces, 2, |_| ()) != 0 {
                 went.push(major);
             }
@@ -3465,7 +3466,7 @@ mod tests {
             fill_blocks(&spaces, &l, if major % 2 == 1 { 12 } else { 2 });
             spaces.retire(&BumpBuffer::default(), &l);
         }
-        assert_eq!(went, [1, 5, 11]);
+        assert_eq!(went, [1, 5, 11][..if cfg!(miri) { 2 } else { 3 }]);
         assert_eq!(spaces.pool().claimed_blocks(), 12);
     }
 

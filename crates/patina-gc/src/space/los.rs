@@ -671,7 +671,9 @@ mod tests {
     #[test]
     fn the_cache_gives_back_what_a_cycle_left_unused() {
         // Of 24 blocks, those each cycle uses, and those the last major keeps.
-        for (used, keep) in [(0, 0u32), (0, 5), (6, 0), (6, 10), (6, 24)] {
+        let cases = [(6, 10u32), (0, 0), (0, 5), (6, 0), (6, 24)];
+        // Miri takes a quarter of a minute over each.
+        for &(used, keep) in &cases[..if cfg!(miri) { 2 } else { 5 }] {
             let mut s = Space::new();
             // Two blocks each.
             let vectors = |s: &Space, n: u32| {

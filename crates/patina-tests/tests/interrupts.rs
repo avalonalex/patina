@@ -11,8 +11,11 @@
 
 mod common;
 use common::{tree_walker_interpreter, vm_interpreter};
-use patina_interpreter::{Backend, Interpreter, event};
+use patina_core::{SlotVisitor, Trace, WeakRoots};
+use patina_interpreter::{Backend, HeapConfig, Interpreter, InterruptHandle, event};
 use patina_runtime::{DiagnosticKind, HasDiagnostic};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::Duration;
 
 /// How an evaluation ended.
@@ -252,4 +255,69 @@ fn a_cleared_post_stops_nothing() {
     }
     check("vm", vm_interpreter());
     check("tree-walker", tree_walker_interpreter());
+}
+
+/// Posts an interrupt while a collection traces it, if armed.
+struct PostsWhenTraced {
+    handle: InterruptHandle,
+    armed: Cell<bool>,
+}
+
+impl Trace for PostsWhenTraced {
+    fn trace<V: SlotVisitor + ?Sized>(&self, _visitor: &mut V) {
+        if self.armed.take() {
+            assert!(self.handle.post(event::SIGNAL), "the interpreter is alive");
+        }
+    }
+}
+
+/// An interrupt that comes while a collection makes room for a large
+/// request may abandon the call before it is made again, as the
+/// tree-walker does (5e.8, #1057). The next large request is a call of its
+/// own, and has the collection it needs: a heap that is told it has had one
+/// ends the process.
+fn collects_after_an_interrupted_request<B: Backend>(interp: &Interpreter<B>) -> Outcome
+where
+    B::Error: HasDiagnostic,
+{
+    let run = |program: &str| {
+        let result = interp.eval_program(program);
+        outcome(result.map(|value| interp.display_tagged(value)))
+    };
+    let poster = Rc::new(RefCell::new(PostsWhenTraced {
+        handle: interp.interrupt_handle(),
+        armed: Cell::new(false),
+    }));
+    let heap = interp.backend().heap().clone();
+    let roots = Box::new(WeakRoots::new(&poster));
+    let _token = heap.borrow().root_set().register(roots);
+
+    // 40 MiB of the 64, live at a collection, and then not. 8 that stay.
+    run("(import (scheme base) (patina debug))
+         (define kept (make-vector 1048576 0))
+         (define table (make-vector 5242880 0))
+         (gc)
+         (set! table #f)");
+    poster.borrow().armed.set(true);
+    let interrupted = run("(vector-length (make-vector 4194304 0))");
+    assert!(!poster.borrow().armed.get(), "the request collected");
+    interp.take_interrupt();
+    // 8 MiB of garbage in vectors too small to ask for room, beside as much
+    // that is live, and a request for 45 MiB.
+    let next = run("(do ((i 0 (+ i 1))) ((= i 1100)) (make-vector 1000 0))
+         (vector-length (make-vector 5900000 0))");
+    assert_eq!(next, Value("5900000".into()));
+    interrupted
+}
+
+#[test]
+fn a_request_after_an_interrupted_one_has_its_collection() {
+    let mut config = HeapConfig::new();
+    config.max_heap(64 << 20);
+    collects_after_an_interrupted_request(&Interpreter::new_vm_with_config(&config));
+    let tree_walker = Interpreter::new_tree_walker_with_config(&config);
+    assert_eq!(
+        collects_after_an_interrupted_request(&tree_walker),
+        Interrupted
+    );
 }

@@ -9,6 +9,7 @@
 //!
 //! Each takes the context (#706), and finds a port argument through it
 //! (`Cx::get_port`, an `Rc` of the port, holding no borrow of the heap).
+use crate::primitives::{make_room, make_room_for_text};
 use patina_core::{CurrentPort, Cx, Value};
 use patina_runtime::EvalError;
 use patina_runtime::{Port, PortDirection};
@@ -80,6 +81,37 @@ pub(super) fn before_reading_datum(cx: &Cx<'_>, port: &Port) -> Result<(), EvalE
         return Err(EvalError::ContinuationEscape);
     }
     Ok(())
+}
+
+/// What a write does before it gives `port` `bytes` bytes. If that grows the
+/// buffer of a port in memory by more than the heap has room for, the error
+/// asks the machine to collect and then call the write again
+/// ([`make_room`]).
+#[inline]
+pub(super) fn before_writing(cx: &Cx<'_>, port: &Port, bytes: usize) -> Result<(), EvalError> {
+    match port.growth(bytes) {
+        0 => Ok(()),
+        growth => make_room(cx, growth, 1),
+    }
+}
+
+/// What a read of up to `count` characters, if `text`, or bytes does before it takes anything from `port`: [`make_room`] for what it will
+/// answer. A program that reads a whole file asks for far more than there
+/// is, so where `count` may not fit, what is there is looked at first
+/// ([`Port::ahead`]).
+pub(super) fn make_room_to_read(
+    cx: &Cx<'_>,
+    port: &Port,
+    count: usize,
+    text: bool,
+) -> Result<(), EvalError> {
+    let unit = if text { size_of::<char>() } else { 1 };
+    if !cx.may_lack_room(count.saturating_mul(unit)) {
+        return Ok(());
+    }
+    let ahead = port.ahead(count, text);
+    let ahead = ahead.map_err(|e| EvalError::IOError(e.to_string()))?;
+    make_room(cx, count.min(ahead), unit)
 }
 
 // =============================================================================
@@ -272,7 +304,10 @@ pub(super) fn get_output_string<'gc>(
     }
     match cx.get_port(args[0]) {
         Some(p) => match p.get_output_string() {
-            Ok(s) => Ok(cx.alloc_string(s)),
+            Ok(s) => {
+                make_room_for_text(cx, s.as_bytes())?;
+                Ok(cx.alloc_string(s))
+            }
             Err(e) => Err(EvalError::IOError(e.to_string())),
         },
         None => Err(EvalError::TypeError(
@@ -331,7 +366,10 @@ pub(super) fn get_output_bytevector<'gc>(
     }
     match cx.get_port(args[0]) {
         Some(p) => match p.get_output_bytevector() {
-            Ok(bv) => Ok(cx.alloc_bytevector(bv)),
+            Ok(bv) => {
+                make_room(cx, bv.len(), 1)?;
+                Ok(cx.alloc_bytevector(bv))
+            }
             Err(e) => Err(EvalError::IOError(e.to_string())),
         },
         None => Err(EvalError::TypeError(

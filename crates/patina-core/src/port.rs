@@ -283,15 +283,18 @@ static NEXT_FILE_PORT: AtomicU64 = AtomicU64::new(0);
 /// or past its interpreter, is written out too, since the drain that let go
 /// of it noted it. A port a host opens and never gives an object belongs to
 /// no heap, and is the host's to write out.
+///
+/// The process may end in the middle of a call too, where the heap is full
+/// (`heap/limit.rs`): a port that call has in use is passed over.
 pub fn flush_open_output_files() -> Vec<(PathBuf, io::Error)> {
     let mut failures = Vec::new();
     for port in open_output_files_in_order() {
-        let mut data = port.data.borrow_mut();
-        if let PortData::File(FilePortData {
-            path,
-            handle: FileHandle::Output(writer),
-            ..
-        }) = &mut *data
+        if let Ok(mut data) = port.data.try_borrow_mut()
+            && let PortData::File(FilePortData {
+                path,
+                handle: FileHandle::Output(writer),
+                ..
+            }) = &mut *data
             && let Err(error) = writer.flush()
         {
             failures.push((path.clone(), error));
@@ -306,7 +309,7 @@ fn open_output_files_in_order() -> Vec<Rc<Port>> {
     let mut ports: Vec<(u64, Rc<Port>)> = crate::heap::open_output_files()
         .into_iter()
         .filter_map(|port| {
-            let opened = match &*port.data.borrow() {
+            let opened = match &*port.data.try_borrow().ok()? {
                 PortData::File(file) => file.opened,
                 _ => return None,
             };
@@ -461,6 +464,20 @@ pub struct WholeCharReader<R = Box<dyn ReadPort>> {
     input: Rc<InputState>,
 }
 
+/// How many characters begin in `bytes`, if they are UTF-8.
+pub fn utf8_chars(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&byte| byte & 0xC0 != 0x80).count()
+}
+
+/// The characters of `bytes` if they are `text`, or their number.
+fn measure(bytes: &[u8], text: bool) -> usize {
+    if text { utf8_chars(bytes) } else { bytes.len() }
+}
+
+/// The most room a reader's lookahead keeps once it is read: a large read
+/// may have looked at a whole file ([`Port::ahead`]).
+const LOOKAHEAD_KEPT: usize = 8 << 10;
+
 impl<R: BufRead> WholeCharReader<R> {
     pub fn new(inner: R) -> Self {
         WholeCharReader {
@@ -511,6 +528,23 @@ impl<R: BufRead> WholeCharReader<R> {
             self.inner.consume(take);
         }
         Ok(self.carried())
+    }
+
+    /// [`Port::ahead`], of this reader. Each character is a byte at least, so
+    /// as many bytes as characters are missing are no more than a read of
+    /// `count` would wait for.
+    fn ahead(&mut self, count: usize, text: bool) -> io::Result<usize> {
+        let (mut seen, mut found) = (0, 0);
+        while found < count {
+            let needed = seen + (count - found);
+            let bytes = self.fill_at_least(needed)?;
+            found += measure(&bytes[seen..], text);
+            seen = bytes.len();
+            if seen < needed {
+                break;
+            }
+        }
+        Ok(found)
     }
 
     /// The next whole character, without consuming its bytes.
@@ -589,6 +623,7 @@ impl<R: BufRead> BufRead for WholeCharReader<R> {
         self.carry_pos = (self.carry_pos + amt).min(self.carry.len());
         if self.carry_pos == self.carry.len() {
             self.carry.clear();
+            self.carry.shrink_to(LOOKAHEAD_KEPT);
             self.carry_pos = 0;
         }
     }
@@ -1072,6 +1107,46 @@ impl Port {
             self.input.unread.borrow_mut().push_str(line);
         }
         Ok(line)
+    }
+
+    /// The bytes that a write of `bytes` more makes the buffer of a port in
+    /// memory grow by: it doubles, or grows to what the write needs. 0 for
+    /// any other port.
+    #[inline]
+    pub fn growth(&self, bytes: usize) -> usize {
+        let (len, capacity) = match &*self.data.borrow() {
+            PortData::String(s) => (s.content.len(), s.content.capacity()),
+            PortData::Bytevector(b) => (b.content.len(), b.content.capacity()),
+            _ => return 0,
+        };
+        if bytes <= capacity - len {
+            return 0;
+        }
+        len.saturating_add(bytes).max(capacity.saturating_mul(2)) - capacity
+    }
+
+    /// How much an input port has ahead, up to `count` or a little more, and
+    /// taking none: characters if `text`, and otherwise bytes. A file's or a
+    /// pipe's are read into the port's lookahead, which every later read
+    /// finds first. Waits only where a read of `count` would.
+    pub fn ahead(&self, count: usize, text: bool) -> io::Result<usize> {
+        let mut data = self.data.borrow_mut();
+        if let PortData::Stdio(StdioKind::Stdin) = &*data {
+            // Whose reader takes the unread text over.
+            return self.with_stdin_reader(|reader| reader.ahead(count, text));
+        }
+        let unread = self.input.unread.borrow();
+        let unread = measure(unread.as_str().as_bytes(), text);
+        let ahead = match &mut *data {
+            PortData::String(s) => measure(&s.content.as_bytes()[s.position..], text),
+            PortData::Bytevector(b) => measure(&b.content[b.position..], text),
+            PortData::File(FilePortData {
+                handle: FileHandle::Input(reader),
+                ..
+            }) => reader.ahead(count.saturating_sub(unread), text)?,
+            _ => 0,
+        };
+        Ok(unread + ahead)
     }
 
     /// Charge a port in memory for its buffer from now on, to the account
@@ -2859,6 +2934,50 @@ mod tests {
             port.read_bytevector(4).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
+    }
+
+    /// What is ahead is read once it is looked at, and none of it is taken:
+    /// up to the count asked, over short and interrupted reads, by a port in
+    /// memory and a file's alike.
+    #[test]
+    fn looking_ahead_takes_nothing() {
+        let file = |steps| {
+            let handle = FileHandle::Input(scripted(steps));
+            Port::new_port(
+                PortKind::Textual,
+                PortDirection::Input,
+                PortData::File(FilePortData::new("scripted", handle)),
+            )
+        };
+        let steps = || {
+            vec![
+                Ok(b"ab".to_vec()),
+                Err(io::ErrorKind::Interrupted.into()),
+                Ok("\u{3bb}cd".as_bytes().to_vec()),
+            ]
+        };
+        for port in [file(steps()), Port::new_input_string("ab\u{3bb}cd".into())] {
+            assert_eq!(port.read_char().unwrap(), Some('a'));
+            assert!(port.ahead(2, false).unwrap() >= 2);
+            assert_eq!(port.ahead(100, false).unwrap(), 5);
+            assert_eq!(port.ahead(100, true).unwrap(), 4);
+            assert!((3..=4).contains(&port.ahead(3, true).unwrap()));
+            let rest: Vec<char> = std::iter::from_fn(|| port.read_char().unwrap()).collect();
+            assert_eq!(rest, ['b', '\u{3bb}', 'c', 'd']);
+            assert_eq!(port.ahead(100, true).unwrap(), 0);
+        }
+        // As many characters as asked, however many bytes they are.
+        let text = "\u{1f600}".repeat(5000);
+        let port = file(text.as_bytes().chunks(7).map(|c| Ok(c.to_vec())).collect());
+        assert!((4000..4400).contains(&port.ahead(4000, true).unwrap()));
+        assert_eq!(port.ahead(9000, true).unwrap(), 5000);
+        // A failure is the caller's, with nothing taken.
+        let port = file(vec![
+            Ok(b"ab".to_vec()),
+            Err(io::ErrorKind::PermissionDenied.into()),
+        ]);
+        assert!(port.ahead(10, true).is_err());
+        assert_eq!(port.read_char().unwrap(), Some('a'));
     }
 
     #[test]

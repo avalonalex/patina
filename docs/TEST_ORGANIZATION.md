@@ -515,7 +515,13 @@ spaces), core's subset took 127 s and `patina-gc` 29 s; on 2026-12-11, with
 cut (#1116), 184 s and 251 s under Stacked Borrows. The job's limit is 45
 minutes. On 2026-12-23 the two parts in one job took 20 to 43 minutes, by
 the runner it drew, so each runs in a job of its own since 5d.1 (#1056),
-`--part core` and `--part gc`, which also run one part alone locally. The
+`--part core` and `--part gc`, which also run one part alone locally. By
+5e.6 (#1057, 2026-12-25) `patina-gc`'s part took 30 to 45 minutes alone and
+passed the limit three times in a day. It runs as four processes at once
+since (`GC_SPLIT` in the script), whose counts are added up and held to the
+pinned ones, so that a test the split leaves out or runs twice fails it; and a
+run of blocks, which several of its tests fill, is 16 blocks under
+`cfg(miri)` where it is 128 (`RUN_BLOCKS`). The
 large objects' conformance entry walks fewer and smaller objects under
 `cfg(miri)`, and in one placement. Two of
 `patina-gc`'s tests write and read back every byte of up to sixteen pages,
@@ -1206,7 +1212,10 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   refused before anything runs, garbage many times a limit of 32 MiB that
   stays within it, a program that keeps most of its limit, what stops one
   that keeps more (a list, one large vector, a port's text, and a list with
-  the collector off), and, on Linux, the default under `ulimit -v`. The
+  the collector off), and, on Linux, the default under `ulimit -v`; and
+  5e.8's: that a large request, a port's growth and a capture have the room a
+  dropped table held, that where nothing may collect they stop the program,
+  and that a program stopped has its files written out. The
   limit's own rules are unit tests of `patina-core`'s `heap/limit.rs`, and
   its sizes on any machine `patina-gc`'s `budget.rs`'s
 

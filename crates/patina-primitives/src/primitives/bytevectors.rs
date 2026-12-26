@@ -5,6 +5,7 @@
 //!
 //! Each takes the context (#706). The argument helpers that read no heap,
 //! the index and byte extractors, take a value alone.
+use super::{make_room, make_room_for_text};
 use patina_core::{Cx, Value};
 use patina_runtime::EvalError;
 
@@ -122,6 +123,7 @@ pub(super) fn make_bytevector<'gc>(
         0
     };
 
+    make_room(cx, k, 1)?;
     Ok(cx.alloc_bytevector_fill(k, fill))
 }
 
@@ -265,6 +267,7 @@ pub(super) fn bytevector_copy<'gc>(
         len
     };
 
+    make_room(cx, end - start, 1)?;
     let copied = cx.bytevector_copy(args[0], start..end);
     Ok(copied.expect("a bytevector, by its length"))
 }
@@ -341,6 +344,8 @@ pub(super) fn bytevector_append<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
 ) -> Result<Value<'gc>, EvalError> {
+    let len = args.iter().filter_map(|&arg| cx.bytevector_len(arg)).sum();
+    make_room(cx, len, 1)?;
     if let Some(appended) = cx.bytevector_append(args) {
         return Ok(appended);
     }
@@ -392,7 +397,9 @@ pub(super) fn utf8_to_string<'gc>(
     };
 
     let bytes = cx.bytevector_range(args[0], start..end);
-    match std::str::from_utf8(&bytes.expect("a bytevector, by its length")) {
+    let bytes = bytes.expect("a bytevector, by its length");
+    make_room_for_text(cx, &bytes)?;
+    match std::str::from_utf8(&bytes) {
         Ok(s) => Ok(cx.alloc_str(s)),
         Err(e) => Err(EvalError::TypeError(format!(
             "utf8->string: invalid UTF-8 sequence at byte {}",
@@ -448,6 +455,7 @@ pub(super) fn string_to_utf8<'gc>(
 
     // Extract the substring by character indices and encode to UTF-8
     let text = cx.string_chars(args[0]).view().range(start..end).to_utf8();
+    make_room(cx, text.len(), 1)?;
     Ok(cx.alloc_bytevector_from(text.as_bytes()))
 }
 
@@ -465,13 +473,16 @@ pub(super) fn register(registry: &mut crate::registry::PrimitiveRegistry) {
     ));
 
     // make-bytevector - Create bytevector
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "make-bytevector",
-        Arity::Range(1, 2),
-        "Returns a newly allocated bytevector of k bytes, optionally filled with byte.",
-        make_bytevector,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "make-bytevector",
+            Arity::Range(1, 2),
+            "Returns a newly allocated bytevector of k bytes, optionally filled with byte.",
+            make_bytevector,
+        )
+        .sized(),
+    );
 
     // bytevector - Construct from arguments
     registry.register(PrimitiveFn::new_cx(
@@ -516,7 +527,7 @@ pub(super) fn register(registry: &mut crate::registry::PrimitiveRegistry) {
         Arity::Range(1, 3),
         "Returns a newly allocated bytevector containing the bytes in bytevector between start and end.",
         bytevector_copy,
-    ));
+    ).sized());
 
     // bytevector-copy! - Copy bytes
     registry.register(PrimitiveFn::new_cx(
@@ -534,7 +545,7 @@ pub(super) fn register(registry: &mut crate::registry::PrimitiveRegistry) {
         Arity::Min(0),
         "Returns a newly allocated bytevector whose bytes are the concatenation of the bytes in the given bytevectors.",
         bytevector_append,
-    ));
+    ).sized());
 
     // utf8->string - Decode UTF-8 bytevector to string
     registry.register(PrimitiveFn::new_cx(
@@ -543,7 +554,7 @@ pub(super) fn register(registry: &mut crate::registry::PrimitiveRegistry) {
         Arity::Range(1, 3),
         "Decodes the bytes of a bytevector between start and end as UTF-8 and returns the corresponding string.",
         utf8_to_string,
-    ));
+    ).sized());
 
     // string->utf8 - Encode string as UTF-8 bytevector
     registry.register(PrimitiveFn::new_cx(
@@ -552,5 +563,5 @@ pub(super) fn register(registry: &mut crate::registry::PrimitiveRegistry) {
         Arity::Range(1, 3),
         "Encodes the characters of a string between start and end as UTF-8 and returns the corresponding bytevector.",
         string_to_utf8,
-    ));
+    ).sized());
 }

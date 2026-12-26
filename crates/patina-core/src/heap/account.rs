@@ -398,6 +398,7 @@ impl ByteAccount {
                 blocks_seen: Cell::new(0),
                 external_room: Cell::new(isize::MAX),
                 external_over: Cell::new(false),
+                room_asked: Cell::new(0),
                 frame_epoch: Cell::new(1),
                 frames_grown: Cell::new(0),
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -510,6 +511,9 @@ pub(super) struct SharedCounts {
     /// Whether it was since then, so that the collection it posted gives the
     /// free blocks' memory back.
     pub(super) external_over: Cell<bool>,
+    /// The collections the call in hand has had for want of room
+    /// (`Heap::room_first`; 5e.8, #1057).
+    pub(super) room_asked: Cell<u8>,
     /// The frame epoch now (#991), mirrored from `ByteAccount::frame_epoch`
     /// for the growth charge, which has no heap (`Environment::charge_growth`):
     /// written where that is, at the sweep and by `set_frame_epoch_for_test`.

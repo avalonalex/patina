@@ -678,6 +678,9 @@ fn handle_control_primitive(
                     got: args.len(),
                 });
             }
+            if collects_before_capture(state, Depth::BASE, CALL_CC, args, dst)? {
+                return Ok(());
+            }
             let proc = args[0];
             // `dst` is dead at this point — the only writes it will ever
             // see are this call's result or a value delivered through the
@@ -747,6 +750,11 @@ fn handle_control_primitive(
                 });
             }
             let prompt_idx = find_prompt(state, tag)?;
+            let from = state.execution.prompts()[prompt_idx].stack_depth;
+            let from = from.min(state.execution.depth());
+            if collects_before_capture(state, from, CALL_COMPOSABLE, args, dst)? {
+                return Ok(());
+            }
             // `dst` is the capture's hole, dead until this call answers or
             // the continuation delivers into it: cleared in the live frame
             // before the capture, as `call/cc` clears it, so that what it
@@ -2023,9 +2031,13 @@ pub(super) mod resume_step {
     pub(in crate::runtime) const COLLECT: usize = INLINE_ARGS + 2;
     /// The same, for a read's idle collection (5e.6, #1057).
     pub(in crate::runtime) const IDLE: usize = COLLECT + 1;
+    /// The same, for the room a large request needs (5e.8, #1057).
+    pub(in crate::runtime) const ROOM: usize = IDLE + 1;
+    /// The same, for a capture's ([`super::capture_stub`]).
+    pub(in crate::runtime) const CAPTURE: usize = ROOM + 1;
     /// The variant that loads a library ([`super::load_stub`], #947).
-    pub(in crate::runtime) const LOAD: usize = IDLE + 1;
-    /// One stub per argument count up to [`INLINE_ARGS`], one for more, two
+    pub(in crate::runtime) const LOAD: usize = CAPTURE + 1;
+    /// One stub per argument count up to [`INLINE_ARGS`], one for more, four
     /// that collect, and one that loads.
     pub(crate) const VARIANTS: usize = LOAD + 1;
     /// Window size of the stub frame, the same for every variant, so that a
@@ -2085,8 +2097,9 @@ fn resume_stub(state: &mut VmState, argc: usize) -> Result<CodeRef, VmError> {
 /// primitive that collects and then tries again (#607) keeps its arguments
 /// rooted here; the value goes to the caller when the primitive is resumed
 /// and done. A read that is about to wait has a variant of its own for its
-/// idle collection, and is called again from the arguments its frame holds
-/// (`patina_primitives::idle_step`; 5e.6, #1057).
+/// idle collection, and a primitive about to make something large one for the
+/// room it needs; each is called again from the arguments its frame holds
+/// (`patina_primitives::call_again_step`; 5e.6, 5e.8, #1057).
 ///
 /// # State contract
 ///
@@ -2096,6 +2109,7 @@ fn collect_stub(state: &mut VmState, at: AtCall) -> Result<CodeRef, VmError> {
     let variant = match at {
         AtCall::Asked(CollectKind::Major) => resume_step::COLLECT,
         AtCall::Idle => resume_step::IDLE,
+        AtCall::Room => resume_step::ROOM,
     };
     runtime_stub(
         state,
@@ -2113,6 +2127,84 @@ fn collect_stub(state: &mut VmState, at: AtCall) -> Result<CodeRef, VmError> {
         },
         resume_step::NUM_REGS,
     )
+}
+
+/// The code object that collects for the room a capture needs, and then makes
+/// the capture's call again (5e.8, #1057): `CollectAtCall` / `TailApply`. By a
+/// tail call, so that the stack captured is the one the program made.
+///
+/// # State contract
+///
+/// Returns loaded/cached stub code via runtime_stub. Changes only the code
+/// store/cache; no frame is pushed and no Scheme code runs.
+fn capture_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
+    runtime_stub(
+        state,
+        |s| s.resume_codes[resume_step::CAPTURE],
+        |s, id| s.resume_codes[resume_step::CAPTURE] = Some(id),
+        "collect-for-capture",
+        || {
+            vec![
+                Instruction::CollectAtCall { at: AtCall::Room },
+                Instruction::TailApply {
+                    func: resume_step::CALLEE,
+                    args: vec![resume_step::ARGS],
+                },
+            ]
+        },
+        resume_step::NUM_REGS,
+    )
+}
+
+/// The names of the two primitives that capture: its own, and qualified.
+const CALL_CC: (&str, &str) = (
+    "call-with-current-continuation",
+    "patina.internal.control/call-with-current-continuation",
+);
+const CALL_COMPOSABLE: (&str, &str) = (
+    "call-with-composable-continuation",
+    "patina.internal.control/call-with-composable-continuation",
+);
+
+/// What a control primitive that captures does first (5e.8, #1057): if the
+/// heap has no room for a copy of the stack above `from`, have it collect,
+/// and then call the primitive named `name` on `args` again, from
+/// [`capture_stub`]'s frame. Answers whether that is what happens. The copy
+/// may take what the heap keeps in reserve for the allocation before a safe
+/// point: the procedure it is made for is entered through one.
+///
+/// # State contract
+///
+/// Requires the frame the call's value is for on top. Where it answers false
+/// nothing has changed; otherwise it has allocated a list and pushed one
+/// frame returning to `dst`.
+#[inline]
+fn collects_before_capture(
+    state: &mut VmState,
+    from: Depth,
+    (name, qualified_name): (&'static str, &str),
+    args: &[TaggedValue],
+    dst: u16,
+) -> Result<bool, VmError> {
+    let words = state.execution.stack().words_above(from.bytes());
+    if !state.heap().borrow().room_first(words * size_of::<u64>()) {
+        return Ok(false);
+    }
+    let code = capture_stub(state)?;
+    state.check_stack_room(code.num_regs)?;
+    let base = state.push_frame(code, CallFrame::NO_CLOSURE, dst)?;
+    let (callee, args) = {
+        let heap = state.heap().borrow();
+        // The primitive's own arity says no more than the machine checks.
+        let any = patina_core::procedure::Arity::Min(0);
+        (
+            heap.shared_primitive(name, any, qualified_name, None),
+            heap.list_from_iter(args.iter().copied()),
+        )
+    };
+    state.execution.set_top(base, resume_step::CALLEE, callee);
+    state.execution.set_top(base, resume_step::ARGS, args);
+    Ok(true)
 }
 
 /// The code object a built-in primitive's load runs in
@@ -2266,7 +2358,8 @@ pub(super) fn deliver_before_collecting(state: &mut VmState, exit_depth: Depth) 
 }
 
 /// The registry index of `prim`, if this machine may have to suspend its
-/// call (`PrimitiveRegistry::may_suspend`): a resumable primitive, or a read.
+/// call (`PrimitiveRegistry::may_suspend`): a resumable primitive, a read, or
+/// one that may make something large.
 fn suspendable_index(state: &VmState, prim: &Procedure) -> Option<usize> {
     let Procedure::Primitive {
         qualified_name,
@@ -5085,10 +5178,10 @@ pub(super) fn exec_call_primitive_direct(
 }
 
 /// The rest of [`exec_call_primitive_direct`] for a primitive that takes the
-/// context and answered `error`. A read's may say that an idle collection
-/// should come before its wait (5e.6, #1057): its call is suspended, and
-/// `collect_stub`'s frame runs one, then calls the read again. Any other is
-/// the call's error.
+/// context and answered `error`. It may say that a collection should come
+/// first, before a read's wait (5e.6, #1057) or for the room of something
+/// large (5e.8): the call is suspended, and `collect_stub`'s frame runs one,
+/// then makes the call again. Any other is the call's error.
 ///
 /// The two are told apart here, and the primitive and its arguments taken
 /// from the instruction again, so that a call that succeeds pays for neither:
@@ -5123,17 +5216,17 @@ fn cx_call_failed(
                 let args: Vec<_> = args.iter().map(|&r| state.reg_at(base, r)).collect();
                 (func_id.0 as usize, args)
             }
-            other => unreachable!("a read is called by {other:?}"),
+            other => unreachable!("a primitive is called by {other:?}"),
         }
     };
     let ctx = VmApplyContext {
         state: state as *mut VmState,
     };
-    // The calling frame awaits the read's value, as below (#904).
+    // The calling frame awaits the value, as below (#904).
     state.execution.mark_awaiting();
-    match vm_step(state, patina_primitives::idle_step(&ctx, &args))? {
+    match vm_step(state, patina_primitives::call_again_step(&ctx, &args))? {
         VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, dst)?,
-        VmStep::Done(_) => unreachable!("an idle step suspends"),
+        VmStep::Done(_) => unreachable!("a call made again suspends"),
     }
     Ok(None)
 }
@@ -5183,6 +5276,8 @@ mod stub_map_tests {
             value_cwv_stub(&mut state),
             collect_stub(&mut state, AtCall::Asked(CollectKind::Major)),
             collect_stub(&mut state, AtCall::Idle),
+            collect_stub(&mut state, AtCall::Room),
+            capture_stub(&mut state),
             force_stub(&mut state),
             raise_step_stub(&mut state),
             invoke_step_stub(&mut state),

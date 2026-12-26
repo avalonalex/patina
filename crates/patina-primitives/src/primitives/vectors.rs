@@ -9,6 +9,7 @@
 //! through the `Cx`, and the mutators store through the context's funnel
 //! (`Cx::vector_set`, and `store_range` and `fill_range` for a run).
 
+use super::{PAIR_BYTES, make_room};
 use patina_core::{Cx, Value};
 use patina_runtime::EvalError;
 
@@ -85,6 +86,7 @@ pub(super) fn make_vector<'gc>(
         Value::UNSPECIFIED
     };
 
+    make_room(cx, k, size_of::<Value>())?;
     Ok(cx.alloc_vector_fill(k, fill))
 }
 
@@ -215,6 +217,7 @@ pub(super) fn vector_to_list<'gc>(
         (start, end)
     };
 
+    make_room(cx, end - start, PAIR_BYTES)?;
     // Phase 2: extract elements (all vectors are native)
     let items: Vec<Value<'gc>> = cx.vector_elements(args[0]).range(start..end).collect();
 
@@ -236,6 +239,7 @@ pub(super) fn list_to_vector<'gc>(
     let elements = cx.list_to_vec(args[0]).ok_or_else(|| {
         EvalError::TypeError("list->vector: argument must be a proper list".into())
     })?;
+    make_room(cx, elements.len(), size_of::<Value>())?;
     Ok(cx.alloc_vector(elements))
 }
 
@@ -277,6 +281,7 @@ pub(super) fn vector_to_string<'gc>(
         (start, end)
     };
 
+    make_room(cx, end - start, size_of::<char>())?;
     // Phase 2: extract characters from vector elements (all vectors are native)
     let chars = {
         let elements = cx.vector_elements(args[0]);
@@ -332,6 +337,7 @@ pub(super) fn string_to_vector<'gc>(
         ));
     }
 
+    make_room(cx, end - start, size_of::<Value>())?;
     let elements: Vec<Value<'gc>> = (cx.string_chars(args[0]).view())
         .range(start..end)
         .iter()
@@ -378,6 +384,7 @@ pub(super) fn vector_copy<'gc>(
         (start, end)
     };
 
+    make_room(cx, end - start, size_of::<Value>())?;
     // Phase 2: copy the range (all vectors are native)
     Ok(cx.vector_copy(args[0], start..end))
 }
@@ -457,14 +464,14 @@ pub(super) fn vector_append<'gc>(
     // vector-append accepts any number of arguments (0 or more)
 
     // Validate all args are vectors first
+    let mut len = 0;
     for &arg in args {
-        if !arg.is_vector() {
-            return Err(EvalError::TypeError(
-                "vector-append expects a vector".to_string(),
-            ));
-        }
+        len += cx
+            .try_vector_len(arg)
+            .ok_or_else(|| EvalError::TypeError("vector-append expects a vector".to_string()))?;
     }
 
+    make_room(cx, len, size_of::<Value>())?;
     Ok(cx.vector_append(args))
 }
 
@@ -520,13 +527,16 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
     use patina_runtime::Arity;
 
     // Make-vector
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "make-vector",
-        Arity::Range(1, 2),
-        "Returns a newly allocated vector of k elements.",
-        make_vector,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "make-vector",
+            Arity::Range(1, 2),
+            "Returns a newly allocated vector of k elements.",
+            make_vector,
+        )
+        .sized(),
+    );
 
     // Vector constructor
     registry.register(PrimitiveFn::new_cx(
@@ -565,22 +575,28 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
     ));
 
     // Vector->list
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "vector->list",
-        Arity::Range(1, 3),
-        "Returns a newly allocated list of the objects contained in the elements of vector.",
-        vector_to_list,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "vector->list",
+            Arity::Range(1, 3),
+            "Returns a newly allocated list of the objects contained in the elements of vector.",
+            vector_to_list,
+        )
+        .sized(),
+    );
 
     // List->vector
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "list->vector",
-        Arity::Exact(1),
-        "Returns a newly allocated vector of the objects contained in the list.",
-        list_to_vector,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "list->vector",
+            Arity::Exact(1),
+            "Returns a newly allocated vector of the objects contained in the list.",
+            list_to_vector,
+        )
+        .sized(),
+    );
 
     // Vector->string
     registry.register(PrimitiveFn::new_cx(
@@ -589,25 +605,31 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
         Arity::Range(1, 3),
         "Returns a newly allocated string of the characters contained in the elements of vector.",
         vector_to_string,
-    ));
+    ).sized());
 
     // String->vector
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "string->vector",
-        Arity::Range(1, 3),
-        "Returns a newly allocated vector of the characters contained in the string.",
-        string_to_vector,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "string->vector",
+            Arity::Range(1, 3),
+            "Returns a newly allocated vector of the characters contained in the string.",
+            string_to_vector,
+        )
+        .sized(),
+    );
 
     // Vector-copy
-    registry.register(PrimitiveFn::new_cx(
-        "scheme.base",
-        "vector-copy",
-        Arity::Range(1, 3),
-        "Returns a newly allocated copy of the elements of the given vector.",
-        vector_copy,
-    ));
+    registry.register(
+        PrimitiveFn::new_cx(
+            "scheme.base",
+            "vector-copy",
+            Arity::Range(1, 3),
+            "Returns a newly allocated copy of the elements of the given vector.",
+            vector_copy,
+        )
+        .sized(),
+    );
 
     // Vector-copy!
     registry.register(PrimitiveFn::new_cx(
@@ -625,7 +647,7 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
         Arity::Min(0),
         "Returns a newly allocated vector whose elements are the concatenation of the elements of the given vectors.",
         vector_append,
-    ));
+    ).sized());
 
     // Vector-fill!
     registry.register(PrimitiveFn::new_cx(

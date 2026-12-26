@@ -1187,6 +1187,7 @@ impl Heap {
     #[inline(never)]
     fn alloc_refilled(&self, bytes: usize, lane: Lane) -> std::ptr::NonNull<u8> {
         if bytes > patina_gc::space::blocks::SMALL_MAX {
+            self.check_large(bytes);
             self.pace_by_pages(bytes);
         }
         let Some(region) = self.region.as_ref() else {
