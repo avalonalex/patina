@@ -19,7 +19,6 @@
       letrec letrec* do let-syntax letrec-syntax syntax-rules syntax-error cond-expand include
       include-ci import begin-for-syntax)))
 
-(define pairs-of-anything '(Pairof Any Any))
 (define standard-types-of-procedures    ; ((name ...) type rule), and most need no rule
   (list
     ;; pairs and lists
@@ -107,7 +106,8 @@
     (let* ((id (fresh 'A)) (v (list 'var id)) (ids (cons id ids)))
       (if (null? steps) (make-fn ids (list (wrap v)) #f v #f)
           (next (cdr steps) ids
-                (lambda (t) (wrap (if (eq? (car steps) 'car) (list 'pair t v) (list 'pair v t)))))))))
+                (lambda (t)
+                  (wrap (if (eq? (car steps) 'car) (list 'pair t v) (list 'pair v t)))))))))
 (define standard-procedures             ; ((name standard type rule) ...)
   (append
    (append-map (lambda (l)

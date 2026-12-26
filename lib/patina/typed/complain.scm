@@ -27,10 +27,12 @@
                (with-exception-handler
                 (lambda (x)
                   (cond ((complaint? x) (out x))
-                        ((error-object? x)
+                        ((variable? x) (raise-continuable x))   ; see `settled`
+                        (else
                          (out (new-complaint
-                               (list (list "I stumble over this:" (error-object-message x))))))
-                        (else (raise-continuable x))))  ; see `settled`
+                               (list (list "I stumble over this:"
+                                           (if (error-object? x) (error-object-message x)
+                                               (code x)))))))))
                 (lambda () (list (thunk))))))))
     (if (complaint? x) (begin (set! complaints outer) (k x)) (car x))))
 (define (with-complaints start thunk)

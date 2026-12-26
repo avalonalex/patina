@@ -38,6 +38,7 @@
             (complaint-lines c)))
 ;; Like `write`, but with ' for quote on all systems, and the others like it.  What comes after
 ;; room characters is cut.
+(define signs-before '((quote "'") (quasiquote "`") (unquote ",") (unquote-splicing ",@")))
 (define (print x room)
   (define (out write x)
     (let ((p (open-output-string)))
@@ -48,8 +49,7 @@
       (cond ((null? x)) ((<= room 0) (display " ..."))
             ((pair? x) (out display " ") (next (car x)) (rest (cdr x)))
             (else (out display " . ") (next x))))
-    (cond ((and (pair? x) (pair? (cdr x)) (null? (cddr x))
-                (assq (car x) '((quote "'") (quasiquote "`") (unquote ",") (unquote-splicing ",@"))))
+    (cond ((and (pair? x) (pair? (cdr x)) (null? (cddr x)) (assq (car x) signs-before))
            => (lambda (l) (out display (second l)) (next (second x))))
           ((and (pair? x) (<= room 0)) (display "(...)"))
           ((pair? x) (out display "(") (next (car x)) (rest (cdr x)) (out display ")"))

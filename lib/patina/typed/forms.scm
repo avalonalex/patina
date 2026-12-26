@@ -62,7 +62,9 @@
   (if (and sc want (not (fits? 'void want)))
       (apply complain
         (list "it can be that no clause applies, and the value has to be" (code (show want)))
-        (map (lambda (x) (list "then" (code x) "is" (code (show (type-of (variable-object (second (lookup x sc))) sc)))))
+        (map (lambda (x)
+               (let ((o (variable-object (second (lookup x sc)))))
+                 (list "then" (code x) "is" (code (show (type-of o sc))))))
              (filter (lambda (x)
                        (let ((b (lookup x sc)))
                          (and b (eq? 'variable (car b)) (not (variable-holds (second b))))))
@@ -87,7 +89,7 @@
                      (branch (make-result '(or true false) (apply disj (map result-then answers))
                                           (apply conj (map result-else answers)) yes #f)
                              run (lambda (sc) (next (cdr cs) sc)) sc)))))))
-    (also (result-after r) (next (cddr e) (learn r sc)))))
+    (let ((sc (learn r sc))) (also (result-after r) (if sc (next (cddr e) sc) never)))))
 (define (when-known r sc) (if (result-object r) (value-of (result-object r) sc) r))
 
 ;;; One after the other: each knows what the ones before it have shown.
@@ -170,11 +172,11 @@
               (lambda (sc) (clauses (cdr (second e)) sc want (lambda (sc) never))))))))))
 (define (look-at-parameterize e sc want)
   (define (known b)                     ; what is known when this parameter has its new value
-    (let* ((r (look (first b) sc #f)) (p (car (append (kinds-in (result-type r)) (list none)))))
-      (if (not (or (never? r) (tagged? p 'param)))
+    (let* ((r (look (first b) sc #f)) (ps (kinds-in (result-type r))))
+      (if (not (or (null? ps) (and (null? (cdr ps)) (tagged? (car ps) 'param))))
           (wrong (append (told (first b) "is" (result-type r)) '("has to be a parameter object"))))
       (conj (result-after r)
-            (result-after (look (second b) sc (if (never? r) #f (second p)))))))
+            (result-after (look (second b) sc (if (null? ps) #f (second (car ps))))))))
   (let ((facts (apply conj (map-in-order known (second e)))))
     (also facts (body (cddr e) (assume facts sc) want))))
 (define (look-at-delay e sc want)       ; it is computed later; but what is known now stays true
@@ -202,9 +204,12 @@
   (define (go d depth)                  ; the type of what comes of the part d
     (define (as-data change)
       (list 'pair (list 'sym (car d)) (list 'pair (go (one d) (+ depth change)) 'null)))
-    (cond ((and (vector? d) (any? symbol? (vector->list d))
-                (any? (lambda (x) (memq x '(unquote unquote-splicing quasiquote))) (vector->list d)))
+    (cond ((and (vector? d)
+                (any? (lambda (x) (memq x '(unquote unquote-splicing quasiquote)))
+                      (vector->list d)))
            (wrong "the systems do not agree what such a word does as an element of a vector"))
+          ((and (pair? d) (is? (cdr d) 'quasiquote))
+           (wrong "the systems do not agree what a template says that ends a list in another one"))
           ((vector? d) (list 'vec (general-type (elements-of (go (vector->list d) depth)))))
           ((not (pair? d)) (type-of-datum d))
           ((is? d 'quasiquote) (as-data 1))

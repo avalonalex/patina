@@ -1,5 +1,5 @@
-;; Types as sets of values: the first part of `(patina typed)` (#1304), which will check Scheme
-;; programs before they run.  Nothing is checked yet.
+;; Types as sets of values: the first part of `(patina typed)` (#1304), which checks Scheme programs
+;; before they run.  The checker itself is `(patina typed check)`.
 ;;
 ;;   (define names (define-types '((define-type (Chain A) (U '() (Pairof A (Chain A)))))
 ;;                               standard-types))

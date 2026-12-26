@@ -287,6 +287,6 @@
   (test-equal "where" "in '()"
     (car (lines (output-of (lambda () (check-forms '((ann '() (Listof Port)))))))))
   (test-equal "the next form is looked at" 2
-    (length (filter (lambda (line) (string=? "in " (substring line 0 3)))
-                    (lines (output-of (lambda () (check-forms '((ann '() (Listof Port)) (+ 1 "a"))))))))))
+    (let ((said (output-of (lambda () (check-forms '((ann '() (Listof Port)) (+ 1 "a")))))))
+      (length (filter (lambda (line) (string=? "in " (substring line 0 3))) (lines said))))))
 (test-end)

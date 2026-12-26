@@ -84,11 +84,10 @@
 (define (word? x word sc) (and (eq? x word) (eq? 'word (car (or (lookup x sc) '(#f))))))
 (define (type-names sc)                 ; for `parse`; a variable can hide a type
   (let next ((names (scope-names sc)) (seen '()) (out '()))
-    (cond ((null? names) (reverse out))
-          ((memq (caar names) seen) (next (cdr names) seen out))
-          (else (next (cdr names) (cons (caar names) seen)
-                      (if (eq? 'type (second (car names))) (cons (cons (caar names) (cddr (car names))) out)
-                          out))))))
+    (if (null? names) (reverse out)
+        (let* ((b (car names)) (type? (and (not (memq (car b) seen)) (eq? 'type (second b)))))
+          (next (cdr names) (cons (car b) seen)
+                (if type? (cons (cons (car b) (cddr b)) out) out))))))
 (define (type-written t sc)             ; t: as a program writes it
   (let ((t (call-with-current-continuation
             (lambda (out)

@@ -24,8 +24,9 @@
                    (map (lambda (name id) (list name 'type 0 (list 'var id))) names ids))))
     (let next ((left cs) (found '()))   ; found: what each of these gives, and what its test says
       (cond ((null? left)
-             (complain (list "this does not take as many arguments as it will be given: it has to be"
-                             (code (show f))))
+             (complain
+              (list "this does not take as many arguments as it will be given: it has to be"
+                    (code (show f))))
              f)
             ((types-for (caar left) params rest)
              => (lambda (ts)

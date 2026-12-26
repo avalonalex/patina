@@ -68,7 +68,8 @@
 ;; the cars go together, and the cdrs.  But not if different symbols stand in front, as in data.
 (define (general-list t)
   (let*-values (((lists others) (separated plain-list? (parts t)))
-                ((longer ends) (separated a-pair? lists)) ((pairs others) (separated a-pair? others)))
+                ((longer ends) (separated a-pair? lists))
+                ((pairs others) (separated a-pair? others)))
     (cond ((and (null? longer) (null? pairs)) t)
           ((or (null? longer) (null? ends))
            (join* (append ends (together (append longer pairs)) others)))
