@@ -348,6 +348,15 @@
          "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
     (let ((twice (ann (lambda (f) (lambda (x) (f (f x)))) (All (A) (-> (-> A A) (-> A A))))))
       (map (twice (lambda (n) n)) '(1 2))))
+  ;; v is not talked about again, but what comes after it is
+  (says ("in (ann 5 Nothing)"
+         "   5 has to be Nothing"
+         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))"
+         "in (car 5)"
+         "   5 has to be (Pairof Any Any)")
+    (let ((v (ann 5 Nothing)))
+      (string-length v)
+      (car 5)))
   (says ("in (string-length x)"
          "   x can be 'b and has to be String")
     (map (lambda (x) (string-length x)) '("a" b)))
