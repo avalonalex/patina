@@ -102,6 +102,13 @@
 (test-equal "((... 199 add) 200 add)" #t (long 200 (lambda (i e) (list e i 'add)) 'Post))
 (test-equal "a mistake deep inside" #f
   (long 200 (lambda (i e) (list (if (= i 1) 'sub 'add) i e)) 'Exp))
+;; The same as an argument, while it is not yet known what the A of the procedure is.
+(define (called n make t)
+  (fits? (type `(All (A) (-> ,t A A)) expressions)
+         (type `(-> ,(show (type-of-datum (nested n make))) 1 1) expressions)))
+(test-equal "((... 49 add) 50 add) in a call" #t (called 50 (lambda (i e) (list e i 'add)) 'Post))
+(test-equal "((... 49 sub) 50 add) in a call" #f
+  (called 50 (lambda (i e) (list e i (if (= i 49) 'sub 'add))) 'Post))
 
 ;; ---- Definitions that double
 
@@ -117,7 +124,10 @@
 (test-equal "8 members" '(#t (T3 Integer) Nothing)
   (answers (type '(T3 Integer) many) (type '(T3 Real) many)))
 (test-equal "2^20 members" '(#f (T20 Integer) (T20 Integer))
-  (answers (type '(T20 Integer) many) (type '(T20 Real) many)))
+  (answers (type '(T20 Integer) many) (type '(T20 Symbol) many)))
+(test-equal "2^20 members, and each is in the other type" '(#f (T20 Integer) #t)
+  (let ((a (type '(T20 Integer) many)) (b (type '(T20 Real) many)))
+    (list (fits? a b) (show (meet a b)) (pair? (show (minus a b))))))      ; some of them are left
 
 ;; (S0 A B) has two ends, and (S20 A B) has 2^21.  Only the last one is a B.
 (define large

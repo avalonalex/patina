@@ -35,6 +35,8 @@
      (define-type Either (All (A B) (-> (Test A) (Test B) (Test (U A B)))))
      (define-type Both (All (A B) (-> (Test A) (-> A Boolean : B) (Test B))))
      (define-type Found (All (A) (-> (U A #f) Any : A / Nothing)))
+     (define-type Whole (All (A) (-> (-> Integer Boolean : A) (Listof Integer) (Listof A))))
+     (define-type Full (All (A) (-> (Listof A) Boolean : (Pairof A (Listof A)))))
      (define-type (Stack A))            ; nothing but the name is known
      (define-type (Chain A) (U '() (Pairof A (Chain A))))
      ;; what has an All of its own, and an A that can be anything
@@ -108,6 +110,13 @@
    ;; in a case-> or a test
    ((All (A) (case-> (-> A A) (-> A A A))) (case-> (-> 1 1) (-> 'a 'a 'a)))
    ((Test Integer) (-> Any Boolean : Integer)) ((-> Any Boolean : Integer) (Test Integer))
+   ;; a test that takes a number, or a list
+   (Whole (-> (-> Integer Boolean : Natural) (Listof Integer) (Listof Natural)))
+   (Whole (-> (-> Integer Boolean : Real) (Listof Integer) (Listof Integer)))
+   (Whole (All (A B) (-> (-> Integer Boolean : B) (Listof Integer) (Listof B))))
+   (Full (-> (Listof 1) Boolean : (Pairof 1 (Listof 1))))
+   (Full (All (A B) (-> (Listof B) Boolean : (Pairof B (Listof B)))))
+   ((All (A) (-> Full (Listof A) A)) (-> Full (Listof Integer) Integer))
    ((All (A) (-> Any Boolean : A)) (All (B) (-> Any Boolean : B)))
    ((All (A) (-> A Boolean : A)) (All (B) (-> B Boolean : B)))
    ((All (A) (-> (U A #f) Boolean : A)) (All (B) (-> (U B #f) Boolean : B)))
@@ -127,6 +136,14 @@
     (-> (Pairof (-> Symbol 1) (Chain Integer)) Any))
    ((Give (Give Integer)) (-> (Give Integer) String))
    ((Keep (Keep Integer)) (-> 'a (Keep Integer) 'a))))
+
+(ask! #t                                ; every type is inside itself, when it is read once more
+ (map (lambda (t) (list t t))
+      '((All (A B) (-> (U A B) A)) (All (A) (-> (-> Natural Symbol : A)))
+        (All (A) (-> (-> Integer Boolean : A) (Listof Integer) (Listof A)))
+        (All (A) (-> (-> (Listof A) Boolean : (Pairof A (Listof A))) A))
+        (All (A) (-> (case-> (-> 1) (-> A)) (Vectorof A)))
+        (All (A) (-> A (All (B) (-> (U A B) (All (C) (-> (U C B) C)))))))))
 
 (ask! #f
  '((Id (-> Any Integer)) (Id (-> Integer Natural)) (Id (-> Integer Integer Integer))

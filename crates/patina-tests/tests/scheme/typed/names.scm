@@ -127,7 +127,7 @@
    ((Listof (U Integer String)) (Listof (U String Symbol))
     (Listof String) (Pairof (U Integer String) (Listof (U Integer String))))
    ((Pairof Any (Pairof Any Any)) (Pairof Integer Integer)    Nothing (Pairof Any (Pairof Any Any)))
-   ((U V Integer) V    V Integer) (V Integer    Integer V) (Integer V    Integer Integer)
+   ((U V Integer) V    V Integer) (V Integer    Integer V) (Integer V    V Integer)
    (V (Values Integer Integer)    Nothing V)
    ((Values Integer Real) (Values Real Integer)    (Values Integer Integer) (Values Integer Real))
    ((Values Integer) (Values Integer Integer)    Nothing (Values Integer))

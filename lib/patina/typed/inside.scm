@@ -33,7 +33,8 @@
 ;;;
 ;;; Some type variables can be open: those of a procedure for all types, where one for some types is
 ;;; wanted.  s has (variable lowers uppers) for each, the types that have to be inside it and those
-;;; that it has to be inside.  The answer is s with what this question adds, or #f for no.
+;;; that it has to be inside.  The answer is s with what this question adds, or #f for no.  What is
+;;; a no with one s can be a yes with another, so both lists have (a b . s): with this s it is so.
 (define asked '())
 (define refused '())
 (define (sub a b s)
@@ -51,17 +52,17 @@
 (define (once a b s ask)                ; (ask) looks at what the types are made of
   ;; A pair type is a part of some larger type, and that one has been weighed.  So this one is not
   ;; weighed again, and is only the same question if it is the same part: long data stay cheap.
-  (let ((q (cons a b)) (outer asked) (pair-type? (tagged? a 'pair)))
-    (define (in? questions)
-      (if pair-type? (let ((q (assq a questions))) (and q (equal? (cdr q) b)))
-          (member q questions)))
-    (cond ((in? asked) s)
-          ((or (in? refused) (not (weigh (if pair-type? b q)))) #f)
+  (let ((now (list a b)) (outer asked) (pair-type? (tagged? a 'pair)))
+    (define (in? questions s)
+      (let ((q (cons a (cons b s))))
+        (if pair-type? (equal? (assq a questions) q) (member q questions))))
+    (cond ((or (in? asked '()) (and (pair? s) (in? asked s))) s)
+          ((or (in? refused s) (not (weigh (if pair-type? b (cons a b))))) #f)
           (else
-           (set! asked (cons q asked))
+           (set! asked (cons now asked))        ; until there is an answer it is so with any s
            (let ((answer (ask)))
-             (if (or (not answer) (pair? s)) (set! asked outer))
-             (if (not (or answer (pair? s))) (set! refused (cons q refused)))
+             (if answer (set-cdr! (cdr now) answer)
+                 (begin (set! asked outer) (set! refused (cons (cons a (cons b s)) refused))))
              answer)))))
 ;; Is a in one of the bs?  Open variables come last: they get only what has no other place, and
 ;; first comes one that has it already.  And a type of pairs can be in several of them together, as
@@ -69,21 +70,24 @@
 (define (sub-of-union a bs s)
   (define (one-of bs) (any? (lambda (b) (sub a b s)) bs))
   (define (one-that-has-it bs) (any? (lambda (b) (sub a (lowers b s) s)) bs))
-  (define (meets? a b) (not (none? (meet-to 2 a b))))   ; only to leave out what has no part in it
-  (let* ((bs (append-map members bs)) (open (filter (lambda (b) (open? b s)) bs)))
-    (or (one-of (filter (lambda (b) (not (open? b s))) bs))
-        (one-that-has-it open)
-        (one-of open)
-        (and (tagged? a 'pair)
-             (let ((bs (filter (lambda (b) (and (tagged? b 'pair) (meets? (second a) (second b))
-                                                (meets? (third a) (third b))))
-                               bs)))
-               (and (pair? bs) (pair? (cdr bs))
-                    (covered (second a) (third a) (by-car bs) '() '() s)))))))
+  (if (null? s)
+      (or (one-of bs) (and (tagged? a 'pair) (sub-of-several a (append-map members bs) s)))
+      (let* ((bs (append-map members bs)) (open (filter (lambda (b) (open? b s)) bs)))
+        (or (one-of (filter (lambda (b) (not (open? b s))) bs))
+            (one-that-has-it open)
+            (one-of open)
+            (and (tagged? a 'pair) (sub-of-several a bs s))))))
+(define (sub-of-several a bs s)         ; those that have no part in it are left out
+  (define (meets? a b) (not (none? (meet-to 2 a b))))
+  (let ((bs (filter (lambda (b) (and (tagged? b 'pair) (meets? (second a) (second b))
+                                     (meets? (third a) (third b))))
+                    bs)))
+    (and (pair? bs) (pair? (cdr bs))
+         (covered (second a) (third a) (by-car bs) '() '() s))))
 ;; Is each pair of an a and a d in one of the pairs bs?  One that is in none of them has, for each
 ;; b, a car that is not in b's car or a cdr that is not in b's cdr.  Go through all the ways to say
 ;; which: `cars` has the cars of those bs where it is the car, and `cdrs` the cdrs of the others.
-;; No way may leave a pair.  None is left if every a is in one of `cars`, or every d in one of `cdrs`.
+;; No way may leave a pair: every a has to be in one of `cars`, or every d in one of `cdrs`.
 (define (covered a d bs cars cdrs s)
   (and (pair? bs)
        (let* ((cars2 (cons (second (car bs)) cars)) (cdrs2 (cons (third (car bs)) cdrs))
@@ -144,7 +148,10 @@
 (define (sub-of-procedures a b s)
   (define (new-variables f) (map (lambda (v) (fresh (spelling v))) (fn-vars f)))
   (cond ((pair? (fn-vars b))            ; it has to be good for any types
-         (sub-of-procedures a (instance b (new-variables b)) s))
+         (let* ((ids (new-variables b)) (b (instance b ids)))
+           (or (and (= (length (fn-vars a)) (length ids))
+                    (sub-of-procedures (instance a ids) b s))   ; often the two are the same
+               (sub-of-procedures a b s))))
         ((pair? (fn-vars a))
          (let* ((ids (new-variables a)) (a (instance a ids))
                 (s2 (sub-of-procedures a b (append (map (lambda (v) (list v '() '())) ids) s))))

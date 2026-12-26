@@ -8,7 +8,8 @@
 ;;   (show (minus (type '(Chain Integer)) (type ''())))         =>  (Pairof Integer (Chain Integer))
 ;;
 ;; An experiment: until #1315 is finished, names here may change without notice.
-;; PRD/typed/TYPED_DESIGN.md explains it in chapter 2, and has the list of types in chapter 19.
+;; PRD/typed/TYPED_DESIGN.md explains it: sets in chapter 2, tests in 4, procedures in 5, types for
+;; all types in 6, and what can be changed in 7.  All types are listed in chapter 19.
 ;; Portable on purpose: R7RS-small, and nothing of Patina's own, so that chibi and Gauche run the
 ;; same tests.
 (define-library (patina typed types)

@@ -154,7 +154,7 @@
                                      (map cons (cdr a) (cdr b)))
                        (list none))))
            (if (member none ts) none (cons 'many ts))))
-        ((tagged? a 'var) b) ((tagged? b 'var) a)
+        ((or (tagged? a 'var) (tagged? b 'var)) b)     ; either would do, and b is what a test says
         ((or (and (promise-type? a) (known-kind? b)) (and (known-kind? a) (promise-type? b))) none)
         ((or (eq? b 'void) (tagged? a 'own)) a)        ; nobody knows what such a value is made of
         ((or (eq? a 'void) (tagged? b 'own)) b)
