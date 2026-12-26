@@ -1131,6 +1131,11 @@ mod tests {
         }
     }
 
+    /// 2^`exponent`, by its bits: `powi` may be an ulp off, and is under Miri.
+    fn power_of_two(exponent: i64) -> f64 {
+        f64::from_bits(((1023 + exponent) as u64) << 52)
+    }
+
     /// Every double of every binary exponent, with fractions at both ends and
     /// about the middle and of either sign, is a word that reads back as it
     /// was where its magnitude is in [2⁻²⁵⁵, 2²⁵⁷), and no word otherwise
@@ -1138,10 +1143,12 @@ mod tests {
     /// two are one, and none has the heap bit.
     #[test]
     fn a_flonum_of_the_band_is_a_word_and_no_other_is() {
-        let band = 2f64.powi(-255)..2f64.powi(257);
+        let band = power_of_two(-255)..power_of_two(257);
         let mut words = std::collections::HashSet::new();
         let mut made = 0;
-        for exponent in 0..=0x7FFu64 {
+        // Every 64th under Miri, the band's first among them.
+        let every = if cfg!(miri) { 64 } else { 1 };
+        for exponent in (0..=0x7FFu64).step_by(every) {
             for fraction in [0, 1, 0xF, (1 << 51) - 1, 1 << 51, (1 << 52) - 1] {
                 for sign in [0, 1 << 63] {
                     let f = f64::from_bits(sign | exponent << 52 | fraction);
@@ -1162,14 +1169,14 @@ mod tests {
                 }
             }
         }
-        assert_eq!(made, 512 * 6 * 2);
+        assert_eq!(made, 512 / every * 6 * 2);
     }
 
     /// The edges of the band by name, and the flonums that are no word
     /// whatever the band.
     #[test]
     fn the_edges_of_the_flonum_band() {
-        let (low, high) = (2f64.powi(-255), 2f64.powi(257));
+        let (low, high) = (power_of_two(-255), power_of_two(257));
         for edge in [low, high.next_down(), 1.0, 0.1, f64::EPSILON] {
             for f in [edge, -edge] {
                 let word = TaggedValue::immediate_flonum(f).expect("in the band");
