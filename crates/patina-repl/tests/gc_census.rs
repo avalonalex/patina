@@ -47,6 +47,7 @@ struct Census {
     numbers: HashMap<String, u64>,
     lists: HashMap<String, Vec<u64>>,
     sites: HashMap<String, HashMap<String, u64>>,
+    type_tests: HashMap<String, [u64; 3]>,
     log: Vec<String>,
 }
 
@@ -55,6 +56,11 @@ impl Census {
         self.lists
             .get(key)
             .unwrap_or_else(|| panic!("no {key} in the summary"))
+    }
+
+    /// The tests for `kind`: asked, answered by a header, yes.
+    fn type_test(&self, kind: &str) -> [u64; 3] {
+        self.type_tests.get(kind).copied().unwrap_or_default()
     }
 
     fn site(&self, name: &str, key: &str) -> u64 {
@@ -112,6 +118,7 @@ fn census(backend: &[&str], program: &str, env: &[(&str, &str)]) -> Census {
         numbers: HashMap::new(),
         lists: HashMap::new(),
         sites: HashMap::new(),
+        type_tests: HashMap::new(),
         log: std::fs::read_to_string(&log)
             .unwrap_or_default()
             .lines()
@@ -128,6 +135,13 @@ fn census(backend: &[&str], program: &str, env: &[(&str, &str)]) -> Census {
                 .filter_map(|kv| Some((kv[0].to_owned(), kv.get(1)?.parse().ok()?)))
                 .collect();
             census.sites.insert(name.to_owned(), counts);
+        } else if key == "type_test" {
+            let words: Vec<&str> = rest.split(' ').collect();
+            let [kind, "asked", asked, "headers", headers, "yes", yes] = words[..] else {
+                panic!("{line}");
+            };
+            let counts = [asked, headers, yes].map(|count| count.parse().unwrap());
+            census.type_tests.insert(kind.to_owned(), counts);
         } else if let Some(list) = rest.strip_prefix('[').and_then(|r| r.split(']').next()) {
             let values = list
                 .split(", ")
@@ -226,6 +240,114 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
             c.numbers["collections"] + 1,
             "{backend:?}"
         );
+    }
+}
+
+/// Type tests are counted by the kind asked for, with whether a header had to
+/// be read, which a tag of the kind's own would save (5f.1, #1058): what a
+/// loop's tests add to the same loop without them. The collector asks by its
+/// layout table and is not counted, so collecting more often changes
+/// nothing.
+#[test]
+fn the_census_counts_type_tests_by_kind() {
+    if !GC_CENSUS {
+        return;
+    }
+    const TURNS: u64 = 100_000;
+    // Of each kind, per turn: asked, answered by a header, yes.
+    let tests = [
+        (
+            "(symbol? 'a) (symbol? 5) (symbol? bytes) (symbol? list)",
+            [("Symbol", [4, 2, 1])],
+        ),
+        (
+            "(bytevector? bytes) (bytevector? 'a) (bytevector? list)",
+            [("Bytevector", [3, 2, 1])],
+        ),
+        ("(vector? vec) (vector? bytes)", [("Vector", [2, 0, 1])]),
+        ("(string? \"a\") (string? 'a)", [("String", [2, 0, 1])]),
+        ("(char? #\\a) (char? list)", [("Char", [2, 0, 1])]),
+        // The census's own, of what was allocated, are not the program's.
+        ("(cons n n)", [("Pair", [0, 0, 0])]),
+    ];
+    let program = |body: &str| {
+        format!(
+            "(import (scheme base) (scheme write))
+             (define bytes (bytevector 1)) (define list '(1)) (define vec (vector 1))
+             (define (loop n) (if (> n 0) (begin {body} #f (loop (- n 1)))))
+             (loop {TURNS})
+             (display \"done\")"
+        )
+    };
+    for backend in BOTH_BACKENDS {
+        let without = census(backend, &program(""), &[]);
+        for (body, expected) in &tests {
+            let with = census(backend, &program(body), &[]);
+            for (kind, per_turn) in expected {
+                let (before, after) = (without.type_test(kind), with.type_test(kind));
+                for ((before, after), per_turn) in before.into_iter().zip(after).zip(per_turn) {
+                    // Expanding the longer body asks a few hundred more.
+                    let added = after - before;
+                    let expected = per_turn * TURNS;
+                    assert!(
+                        (expected..expected + TURNS / 50).contains(&added),
+                        "{backend:?} {kind}: {added} for {expected}"
+                    );
+                }
+            }
+        }
+        let often = census(backend, &program(""), &[("PATINA_GC_STRESS", "1000")]);
+        assert!(often.numbers["collections"] >= 50, "{backend:?}");
+        for kind in ["Pair", "Vector", "Symbol", "Identifier"] {
+            let (often, seldom) = (often.type_test(kind)[0], without.type_test(kind)[0]);
+            assert!(
+                often.abs_diff(seldom) <= 10,
+                "{backend:?} {kind}: {often}, {seldom}"
+            );
+        }
+    }
+}
+
+/// Flonums are counted by the form `PRD/GC_PRD.md` §5's encoding would give
+/// each, for K6 (#1058): the values at either edge of the band that needs no
+/// box, and the ones just past it.
+#[test]
+fn the_census_counts_flonums_by_the_form_they_would_have() {
+    if !GC_CENSUS {
+        return;
+    }
+    const EACH: u64 = 1000;
+    let classes: [&[&str]; 4] = [
+        &[
+            "(expt 2 -255)",
+            "(- (expt 2 -255))",
+            "1/3",
+            "(- (expt 2 257) (expt 2 204))",
+        ],
+        &["0.0", "-0.0"],
+        &["+inf.0", "-inf.0", "+nan.0"],
+        &[
+            "(- (expt 2 -255) (expt 2 -308))",
+            "(expt 2 257)",
+            "(- (expt 2 257))",
+            "(expt 2 -1074)",
+            "1e300",
+        ],
+    ];
+    let program = format!(
+        "(import (scheme base) (scheme write))
+         (define (make x n) (if (> n 0) (begin (* x 1.0) (make x (- n 1)))))
+         (for-each (lambda (x) (make (inexact x) {EACH})) (list {}))
+         (display \"done\")",
+        classes.concat().join(" ")
+    );
+    for backend in BOTH_BACKENDS {
+        let c = census(backend, &program, &[]);
+        let counted = c.list("flonum_class");
+        assert_eq!(counted.iter().sum::<u64>(), c.list("obj_variant")[2]);
+        // What the start and the constants make is far less than one loop.
+        let loops: Vec<u64> = counted.iter().map(|n| n / EACH).collect();
+        assert_eq!(loops, classes.map(|c| c.len() as u64), "{backend:?}");
     }
 }
 

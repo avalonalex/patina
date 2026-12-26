@@ -56,7 +56,7 @@ pub use block_strings::{StringChars, string_bytes};
 pub use block_vectors::{VectorElements, vector_bytes};
 pub mod budget;
 #[cfg(feature = "gc-census")]
-mod census;
+pub(crate) mod census;
 mod check;
 mod code_store;
 pub mod config;

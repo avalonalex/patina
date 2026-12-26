@@ -56,12 +56,24 @@
 # names the workspace (`--workspace`), as that command does, so the features
 # resolve the same and nothing recompiles.
 #
-# Usage: scripts/run_gc_stress_tests.sh [extra cargo test arguments]
-# (a build's, such as `--release --features patina-tests/gc-check`; a test
+# Usage: scripts/run_gc_stress_tests.sh [--part suite|targets] [extra cargo test arguments]
+# --part runs scheme_suite.rs alone, or every target but it: CI gives each
+# part a job, since the suite takes about as long as the rest and the two in
+# turn reached the job's limit on a slow runner (#1359). Without it, all run.
+# (The arguments are a build's, such as `--release --features patina-tests/gc-check`; a test
 # filter fails the tally)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+part=all
+if [ "${1:-}" = --part ]; then
+    part="${2:-}"
+    case "$part" in
+        suite|targets) shift 2 ;;
+        *) echo "error: --part takes suite or targets, not '$part'" >&2; exit 2 ;;
+    esac
+fi
 
 # This lane sets the one GC variable it means; one left exported in the
 # shell would change what it measures.
@@ -116,6 +128,10 @@ fail=0
 lane_start=$SECONDS
 for entry in "${TARGETS[@]}"; do
     read -r target interval minimum tests <<< "$entry"
+    case "$part:$target" in
+        suite:scheme_suite|all:*) ;;
+        suite:*|targets:scheme_suite) continue ;;
+    esac
     run="$OUT/$target"
     mkdir -p "$run/count"
     start=$SECONDS
@@ -178,5 +194,5 @@ for entry in "${TARGETS[@]}"; do
 done
 
 echo ""
-echo "GC stress lane: $((SECONDS - lane_start))s"
+echo "GC stress lane, $part: $((SECONDS - lane_start))s"
 exit $fail

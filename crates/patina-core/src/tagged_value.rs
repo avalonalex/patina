@@ -20,6 +20,7 @@
 //!
 //! TAG_FIXNUM is 0 so fixnum arithmetic doesn't require masking.
 
+use crate::census::{TagTest, tag_test};
 use std::fmt;
 
 /// Compact 8-byte value representation using tagged pointers
@@ -306,7 +307,10 @@ impl TaggedValue {
     /// Check if this is a fixnum (61-bit signed integer)
     #[inline(always)]
     pub fn is_fixnum(self) -> bool {
-        (self.0 & Self::TAG_MASK) == Self::TAG_FIXNUM
+        tag_test(
+            TagTest::Fixnum,
+            (self.0 & Self::TAG_MASK) == Self::TAG_FIXNUM,
+        )
     }
 
     /// Check if this is a special value (#t, #f, (), eof, unspecified)
@@ -318,31 +322,40 @@ impl TaggedValue {
     /// Check if this is a character
     #[inline(always)]
     pub fn is_char(self) -> bool {
-        (self.0 & Self::TAG_MASK) == Self::TAG_CHAR
+        tag_test(TagTest::Char, (self.0 & Self::TAG_MASK) == Self::TAG_CHAR)
     }
 
     /// Check if this is a pair
     #[inline(always)]
     pub fn is_pair(self) -> bool {
-        (self.0 & Self::TAG_MASK) == Self::TAG_PAIR
+        tag_test(TagTest::Pair, (self.0 & Self::TAG_MASK) == Self::TAG_PAIR)
     }
 
     /// Check if this is a vector
     #[inline(always)]
     pub fn is_vector(self) -> bool {
-        (self.0 & Self::TAG_MASK) == Self::TAG_VECTOR
+        tag_test(
+            TagTest::Vector,
+            (self.0 & Self::TAG_MASK) == Self::TAG_VECTOR,
+        )
     }
 
     /// Check if this is a string
     #[inline(always)]
     pub fn is_string(self) -> bool {
-        (self.0 & Self::TAG_MASK) == Self::TAG_STRING
+        tag_test(
+            TagTest::String,
+            (self.0 & Self::TAG_MASK) == Self::TAG_STRING,
+        )
     }
 
     /// Check if this is a closure
     #[inline(always)]
     pub fn is_closure(self) -> bool {
-        (self.0 & Self::TAG_MASK) == Self::TAG_CLOSURE
+        tag_test(
+            TagTest::Closure,
+            (self.0 & Self::TAG_MASK) == Self::TAG_CLOSURE,
+        )
     }
 
     /// Check if this is a generic object (uses sub-tag in heap header)
@@ -359,7 +372,10 @@ impl TaggedValue {
     /// Whether this word names a record: a `111` word whose bit 3 is clear.
     #[inline(always)]
     pub(crate) fn is_record_word(self) -> bool {
-        self.0 & (Self::TAG_MASK | Self::HEADERED) == Self::TAG_OBJECT
+        tag_test(
+            TagTest::Record,
+            self.0 & (Self::TAG_MASK | Self::HEADERED) == Self::TAG_OBJECT,
+        )
     }
 
     /// Check if this is the null value (empty list)

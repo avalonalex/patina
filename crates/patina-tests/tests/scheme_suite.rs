@@ -191,6 +191,14 @@ const SUITE: &[(&str, i64)] = &[
     ("stdlib/rebinding.scm", 8),
     ("stdlib/scheme-r5rs.scm", 20),
     ("stdlib/time.scm", 5),
+    ("typed/constants.scm", 57),
+    ("typed/generic.scm", 148),
+    ("typed/limits.scm", 42),
+    ("typed/names.scm", 135),
+    ("typed/notation.scm", 239),
+    ("typed/procedures.scm", 57),
+    ("typed/records.scm", 239),
+    ("typed/sets.scm", 64),
 ];
 
 fn scheme_dir() -> PathBuf {

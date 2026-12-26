@@ -148,6 +148,22 @@ class Lanes(unittest.TestCase):
         self.assertIn('OK   gc_vm at 13: ok. 99 passed', result.stdout)
         self.assertNotIn('FAIL', result.stdout)
 
+    def test_per_pr_lane_s_parts_run_every_target_once(self):
+        # CI runs the two parts in jobs of their own (#1359).
+        def ran(*args):
+            result = self.run_script('run_gc_stress_tests.sh', *args)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return [line.split()[1] for line in result.stdout.splitlines() if line.startswith('OK ')]
+        suite, targets = ran('--part', 'suite'), ran('--part', 'targets')
+        self.assertEqual(suite, ['scheme_suite'])
+        self.assertEqual(targets + suite, ran())
+        self.assertEqual(len(set(targets)), 17)
+        workflow = (SOURCE / '.github/workflows/ci.yml').read_text()
+        self.assertIn('part: [targets, suite]', workflow)
+        self.assertIn('run_gc_stress_tests.sh --part ${{ matrix.part }}', workflow)
+        for wrong in (['--part'], ['--part', 'most']):
+            self.assertEqual(self.run_script('run_gc_stress_tests.sh', *wrong).returncode, 2)
+
     def test_per_pr_lane_fails_a_run_that_did_not_collect(self):
         self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='zero'),
                                'FAIL gc_vm at 13: ok. 99 passed')
