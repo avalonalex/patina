@@ -8,6 +8,11 @@
     (define (in-form? word) (and (pair? form) (word? (car form) word sc)))
     (cond
      ((and some-fit? (nobody-has-said e sc)))
+     ((and (eq? t 'any) (pair? e) (says-any? (car e) sc))
+      => (lambda (maker)
+           (list "the type line of" (code maker) "says Any for this field: say there what it holds")))
+     ((and (eq? want 'void) (not (fits? t 'void)))
+      "if nobody needs the value, write Any in the place of Void")
      ((and some-fit? v (variable-holds v))
       (list (code e) "is assigned somewhere, so a test does not tell what it is later: give the"
             "value a name with let, and test that"))
@@ -19,34 +24,34 @@
            (not (eqv? (exact-length t) (exact-length want))))
       (list (code (show want)) "is for lists with exactly" (counted (exact-length want) "element")
             "and (Listof ...) for those of any length"))
-     ((and (tagged? t 'vec) (tagged? want 'vec) (fits? (second t) (second want)))
+     ((good-for-reading? t want)
       (if (defined-in-program e sc)
           (list "who gets it can write into it, so its type line has to say what it may hold:"
-                (code (list ': e (show want))))
-          '("who gets it can write into it, so say where it is made what it may hold:"
-            "(ann ... (Vectorof T))")))
-     ((and some-fit? (pair? e) (or (standard? (car e) 'vector-ref sc) (reads-a-place? (car e) sc)))
-      "each reading can give another value: give this one a name with let, and test that")
-     ((and some-fit? (eq? rest 'false) (call? e sc)
-           (not (pair? (result-object r))))     ; (car x) always is the same
-      "each call can give another value: give this one a name with let, and test that")
+                (code (list ': e (show (generally want)))))
+          (list "who gets it can write into it, so say what it may hold, in the type line that it comes"
+                "from or where it is made:" (code (list 'ann '... (show (generally want)))))))
+     ((and some-fit? (call? e sc) (not (always-the-same? r sc)))
+      (cond ((or (standard? (car e) 'vector-ref sc) (reads-a-field? (car e) sc))
+             "each reading can give another value: give this one a name with let, and test that")
+            ((eq? rest 'false)
+             "each call can give another value: give this one a name with let, and test that")
+            (else #f)))
      ((and (pair? form) (standard? (car form) 'vector-set! sc) (eq? e (last form)))
       (let ((x (second form)))
         (if (defined-in-program x sc)
             (list "if it is to hold this too, say so with a type line:"
                   (code (list ': x '(Vectorof ...))))
-            "if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")))
+            '("if the vector is to hold this too, say so in the type line that it comes from or where"
+              "it is made: (ann ... (Vectorof T))"))))
      ((and (in-form? 'parameterize) (any? (lambda (b) (eq? e (second b))) (second form)))
       "if the parameter is to hold this too, say so where it is made: (ann ... (Parameterof T))")
-     ((and (eq? want 'void) (not (fits? t 'void)))
-      "if nobody needs the value, write Any in the place of Void")
      ((and (tagged? t 'rec 'own) (null? (cddr t)) (tagged? want (car t))
            (eqv? (second t) (second want)))
       (list "nobody has said what this" (code (show t)) "was made for, so nothing can be written"
             "into it"))
      ((equal? (show rest) (show want))
-      '("two types have this name: there are two definitions, or one that means another type at"
-        "each call"))
+      '("two types have this name: there are two definitions or two (All (A) ...), or one that means"
+        "another type at each call"))
      (else #f))))
 (define (nobody-has-said e sc)          ; what e is, if it is a parameter
   (let* ((b (and (symbol? e) (lookup e sc)))
@@ -54,14 +59,28 @@
     (and whose
          (append (list "nobody has said what" (code e) "is:")
                  (if (symbol? whose)
-                     (list (code whose) "needs a type line, such as"
-                           (code (list ': whose '(-> ...))))
+                     (list (code whose) needs-a-line (code (list ': whose '(-> ...))))
                      '("say what the procedure takes and gives, with"
                        "(ann (lambda ...) (-> ...))"))))))
+(define needs-a-line "needs a type line, such as")      ; see also `most-important`
 (define no-value-fits
-  '("no value fits here, so somewhere it was not found out what a procedure takes: say it where it"
-    "is made, with (ann ... (-> ...))"))
+  '("no value fits here.  If nobody has written Nothing, it was not found out what a procedure"
+    "takes: say it where it is made, with (ann ... (-> ...))"))
+(define (good-for-reading? t want)      ; and not for writing, because its parts are not the same
+  (define (parts-of t) (if (tagged? t 'vec) (cdr t) (cddr t)))
+  (and (tagged? t 'vec 'rec) (tagged? want (tag t))
+       (or (tagged? t 'vec) (and (eqv? (second t) (second want)) (pair? (cddr t))))
+       (every? (lambda (p) (fits? (car p) (cdr p))) (map cons (parts-of t) (parts-of want)))))
+(define (generally t)                   ; what can be written into a (Box 1) will not always be 1
+  (if (tagged? t 'vec) (list 'vec (general-type (second t)))
+      (cons 'rec (cons (second t) (map general-type (cddr t))))))
 (define (call? e sc) (and (pair? e) (not (eq? 'word (car (or (lookup (car e) sc) '(#f)))))))
+(define (always-the-same? r sc)         ; as (car x) is, or a field of x that nobody can write into
+  (let next ((o (result-object r)))
+    (if (pair? o) (next (second o))
+        (and o (any? (lambda (b) (and (eq? 'variable (second b))
+                                      (eqv? o (variable-object (third b)))))
+                     (scope-names sc))))))
 (define (else-missing? e sc)
   (define (is? word) (and (pair? e) (word? (car e) word sc)))
   (or (and (is? 'if) (= 3 (length e))) (is? 'when) (is? 'unless)
@@ -82,6 +101,6 @@
               (else (list "it takes" (code (show p)) "and may be given"
                           (code (show (unfit given p))))))))
     (if (not params)
-        (list "it will be given" (counted (length given) "argument") "and does not take that many")
+        (list "it has to take" (counted (length given) "argument") "and does not")
         (any? (lambda (g+p) (and (not (says-too-much? (cdr g+p))) (differ (car g+p) (cdr g+p))))
               (map cons given params)))))

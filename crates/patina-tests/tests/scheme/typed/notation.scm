@@ -96,9 +96,17 @@
  '((Strnig "there is no type with this name:" Strnig)
    ((-> Integer (Listof (U Symbol Strnig))) "there is no type with this name:" Strnig)
    ((Strnig Integer) "there is no type with this name:" Strnig)
-   ((-> A A) "there is no type with this name (is an (All (A ...) ...) missing around it?):" A)
+   ((-> A A)
+    "there is no type with this name (for any type, write (All (A) (-> ...)) or (define-type (name A) ...)):"
+    A)
    ((-> * Integer) "this word is no type by itself:" *)
    ((Listof U) "this word is no type by itself:" U)
+   ((-> List Integer)
+    "a list of any length is a (Listof A), and one with two elements is a (List A B), but this is no type by itself:"
+    List)
+   ((Integer -> Integer) "the arrow comes first, as in (-> Integer String):" (Integer -> Integer))
+   ((U Integer (-> Integer -> String))
+    "the arrow comes first, as in (-> Integer String):" (-> Integer -> String))
    ((U Integer / String) "this word is no type by itself:" /)
    ((Listof) "this name takes 1 type, and gets 0:" (Listof))
    (Listof "this name takes 1 type, and gets 0:" Listof)
@@ -177,10 +185,17 @@
    (((define-type T Integer) . 5) "I want a list of definitions:" ((define-type T Integer) . 5))
    (((define-type T Integer) (define-type U2 String) (define-type T String))
     "one of these names is defined twice:" (T U2 T))
-   (((define-type T (Listof Strnig))) "there is no type with this name:" Strnig)
-   (((define-type (T A) (U '() (Pairof A T)))) "this name takes 1 type, and gets 0:" T)
+   ;; If only a part is wrong, the definition comes too: the same word can be right in another one.
+   (((define-type (Chain A) (U '() (Pairof A (Chain A)))) (define-type T (Listof A)))
+    "there is no type with this name (for any type, write (All (A) (-> ...)) or (define-type (name A) ...)):"
+    A (define-type T (Listof A)))
+   (((define-type T (Listof Strnig)))
+    "there is no type with this name:" Strnig (define-type T (Listof Strnig)))
+   (((define-type (T A) (U '() (Pairof A T))))
+    "this name takes 1 type, and gets 0:" T (define-type (T A) (U '() (Pairof A T))))
    (((define-type T (Values Integer Integer)))
-    "here is a place for exactly one value:" (Values Integer Integer))
+    "here is a place for exactly one value:"
+    (Values Integer Integer) (define-type T (Values Integer Integer)))
    ;; Nobody can say what is in these.
    (((define-type T T)) "this type is defined by nothing but itself:" (define-type T T))
    (((define-type T (U Integer T)))

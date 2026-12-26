@@ -215,7 +215,7 @@
     (ann (lambda (l) (+ 1 (car l))) (-> (Pairof (U #f Integer) Null) Any)))
   (says ("in (vector-set! v 0 \"one\")"
          "   \"one\" has to be Integer"
-         "   if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
+         "   if the vector is to hold this too, say so in the type line that it comes from or where it is made: (ann ... (Vectorof T))")
     (let ((v (ann (vector 1 2) (Vectorof Integer))))
       (vector-set! v 0 "one")))
   ;; no such advice where it would not help
@@ -233,7 +233,7 @@
     (ann (lambda (n) (display n)) (-> Integer Integer)))
   (says ("in (spoil! v)"
          "   v is (Vectorof Integer) and has to be (Vectorof (U Integer String))"
-         "   who gets it can write into it, so say where it is made what it may hold: (ann ... (Vectorof T))")
+         "   who gets it can write into it, so say what it may hold, in the type line that it comes from or where it is made: (ann ... (Vectorof (U Integer String)))")
     (let ((spoil! (ann (lambda (v) (vector-set! v 0 "s")) (-> (Vectorof (U Integer String)) Void)))
           (v (ann (vector 1) (Vectorof Integer))))
       (spoil! v)))
@@ -246,7 +246,7 @@
   ;; made for one of the two, it is wrong for the other
   (says ("in (halve! v)"
          "   v is (Vectorof Integer) and has to be (Vectorof Real)"
-         "   who gets it can write into it, so say where it is made what it may hold: (ann ... (Vectorof T))")
+         "   who gets it can write into it, so say what it may hold, in the type line that it comes from or where it is made: (ann ... (Vectorof Real))")
     (let ((v (vector 1))
           (halve! (ann (lambda (v) (vector-set! v 0 1/2)) (-> (Vectorof Real) Void)))
           (first-even? (ann (lambda (v) (even? (vector-ref v 0))) (-> (Vectorof Integer) Boolean))))
@@ -343,10 +343,10 @@
          "   n is String and has to be Number")
     (lambda (n) (if (string? n) (+ n 1) 0)))
   (says ("in (lambda (x) x)"
-         "   this will be given 2 arguments, and does not take that many: it has to be (-> Integer Integer Integer)")
+         "   this has to take 2 arguments, and does not.  The type for it is (-> Integer Integer Integer)")
     (ann (lambda (x) x) (-> Integer Integer Integer)))
   (says ("in (case-lambda ((x) x) ((x y) y))"
-         "   this will be given 1 argument or more, and does not take that many: it has to be (-> Integer Integer * Integer)")
+         "   this has to take 1 argument or more, and does not.  The type for it is (-> Integer Integer * Integer)")
     (ann (case-lambda ((x) x) ((x y) y)) (-> Integer Integer * Integer)))
   (says ("in (or (string? x) (symbol? x))"
          "   this can say yes, and I cannot see that x is String then")
@@ -361,7 +361,7 @@
     (map string-length '("a" b)))
   (says ("in (map string-ref '(\"a\" \"b\"))"
          "   string-ref is (-> String Integer Char) and has to be (-> (U \"a\" \"b\") B)"
-         "   it will be given 1 argument and does not take that many")
+         "   it has to take 1 argument and does not")
     (map string-ref '("a" "b")))
   (says ("in (map car '(1 2 3))"
          "   car is (All (A A2) (-> (Pairof A A2) A)) and has to be (-> (U 1 2 3) B)"
@@ -377,18 +377,18 @@
   ;; nobody has said what n is, and twice does not know it
   (says ("in ((twice (lambda (n) n)) 5)"
          "   5 has to be Nothing"
-         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
+         "   no value fits here.  If nobody has written Nothing, it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
     (let ((twice (ann (lambda (f) (lambda (x) (f (f x)))) (All (A) (-> (-> A A) (-> A A))))))
       ((twice (lambda (n) n)) 5)))
   (says ("in (map (twice (lambda (n) n)) '(1 2))"
          "   (twice (lambda (n) n)) is (-> Nothing Nothing) and has to be (-> (U 1 2) B)"
-         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
+         "   no value fits here.  If nobody has written Nothing, it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
     (let ((twice (ann (lambda (f) (lambda (x) (f (f x)))) (All (A) (-> (-> A A) (-> A A))))))
       (map (twice (lambda (n) n)) '(1 2))))
   ;; v is not talked about again, but what comes after it is
   (says ("in (ann 5 Nothing)"
          "   5 has to be Nothing"
-         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))"
+         "   no value fits here.  If nobody has written Nothing, it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))"
          "in (car 5)"
          "   5 has to be (Pairof Any Any)")
     (let ((v (ann 5 Nothing)))

@@ -23,9 +23,9 @@
 (define (give-value! v r)               ; r: the result that it begins with
   (set-variable-object! v (result-object r))
   (if (variable-holds v) (set-variable-holds! v (grown v (variable-holds v) (result-type r)))))
-(define (settled vs look)               ; the look, until nothing new is found out about these
-  (let* ((outer complaints) (r (guard (x ((memq x vs) x)) (look))))
-    (if (memq r vs) (begin (set! complaints outer) (settled vs look)) r)))
+(define (settled vs thunk)              ; a look, until nothing new is found out about these
+  (let* ((outer complaints) (r (guard (x ((memq x vs) x)) (thunk))))
+    (if (memq r vs) (begin (set! complaints outer) (settled vs thunk)) r)))
 (define (once-more v)
   (set-variable-rounds! v (+ 1 (variable-rounds v)))
   (if (> (variable-rounds v) 20) (wrong it-grows))

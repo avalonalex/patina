@@ -16,11 +16,14 @@
 
 ;; These have a meaning of their own in types.
 (define words '(U List Values -> case-> All quote * : /))
-;; A type that makes no sense is an error, and the part that is wrong comes with it.
+;; A type that makes no sense is an error, and the part that is wrong comes with it.  If it stands in
+;; a definition, that comes too.
+(define definition-read (make-parameter #f))
 (define (wrong part . words)
   (define port (open-output-string))
   (for-each (lambda (w) (display w port)) words)
-  (error (get-output-string port) part))
+  (apply error (get-output-string port) part
+         (if (memq (definition-read) (list part #f)) '() (list (definition-read)))))
 (define (twice? l) (and (pair? l) (or (and (memq (car l) (cdr l)) #t) (twice? (cdr l)))))
 (define (names? l)                      ; can these be the names of a definition, or of an All?
   (define (check x)
@@ -40,6 +43,8 @@
         ((null? t) 'null) ((eq? t #t) 'true) ((eq? t #f) 'false) ((whole? t) (list 'num t))
         ((not (pair? t)) (wrong t "this is not a type:"))
         ((not (list? t)) (wrong t "a type is a list, and this ends with a dot and something else:"))
+        ((and (memq '-> (cdr t)) (not (eq? (car t) 'quote)))
+         (wrong t "the arrow comes first, as in (-> Integer String):"))
         ((and (pair? (cdr t)) (eq? (second t) ':) (not (eq? (car t) 'quote)))
          (wrong t "types with names and conditions in them are not there yet:"))
         (else
@@ -69,17 +74,21 @@
            (else (if (symbol? (car t)) (parse-name (car t) (cdr t) t names)
                      (wrong t "this is not a type:")))))))
 (define (variable-named name id) (list name 0 (list 'var id)))
+(define (letter? x) (and (symbol? x) (= 1 (string-length (symbol->string x)))))
 (define (parse-one t names)             ; where one value is, and not several at once
   (let ((new (parse-any t names)))
     (if (one-value? new) new (wrong t "here is a place for exactly one value:"))))
 (define (parse-name name arguments t names)
   (let* ((meaning
           (cond ((assq name names))
+                ((eq? name 'List)
+                 (wrong name "a list of any length is a (Listof A), and one with two elements is a"
+                             " (List A B), but this is no type by itself:"))
                 ((memq name words) (wrong name "this word is no type by itself:"))
-                (else (wrong name "there is no type with this name"
-                             (if (= 1 (string-length (symbol->string name)))
-                                 " (is an (All (A ...) ...) missing around it?)" "")
-                             ":"))))
+                ((letter? name)
+                 (wrong name "there is no type with this name (for any type, write (All (" name
+                             ") (-> ...)) or (define-type (name " name ") ...)):"))
+                (else (wrong name "there is no type with this name:"))))
          (n (second meaning)) (type (third meaning)))
     (cond ((and (null? arguments) (tagged? type 'rec 'own)) type)       ; Box: some box
           ((not (= n (length arguments)))
@@ -131,7 +140,8 @@
                         names)))
     (define (each-type f)
       (for-each (lambda (form head ids)
-                  (if (or (record? form) (pair? (cddr form))) (f form head ids)))
+                  (if (or (record? form) (pair? (cddr form)))
+                      (parameterize ((definition-read form)) (f form head ids))))
                 forms heads ids))
     (if (twice? (map car heads)) (wrong (map car heads) "one of these names is defined twice:"))
     (each-type

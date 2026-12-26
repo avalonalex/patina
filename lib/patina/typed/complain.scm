@@ -10,7 +10,8 @@
 
 ;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
 ;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
-;;; that is #f is left out.
+;;; that is #f is left out.  (A name with a ! at its end says that something is changed, or that
+;;; there is a complaint if something is not so, as in `different!`.)
 ;;;
 ;;; `complaints` says who listens.  For the reader of the program it is a list, the newest one
 ;;; first.  In an `attempt` it is #f, and the first complaint ends the attempt.  And in a look that

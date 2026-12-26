@@ -3,7 +3,7 @@
 (define-library (patina typed core)
   (import (scheme base) (scheme write))
   (export standard-types define-types parse show fits? join meet minus type-of-datum fresh
-          define-name!
+          define-name! letter?
           ;; small things that R7RS leaves out
           first second third filter fold any? every? map-in-order append-map first-ones twice?
           ;; what types are made of

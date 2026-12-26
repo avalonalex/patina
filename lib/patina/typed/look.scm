@@ -57,8 +57,8 @@
                 ((pair? e) (parameterize ((place e)) (look-inside e sc want)))
                 ((null? e) (wrong "() is no expression; the empty list is written '()"))
                 (else (constant e want)))))))
-(define (look-for want e sc look)   ; the look at e, and then what it gives has to be in want
-  (let* ((before complaints) (r (look)))
+(define (look-for want e sc thunk)      ; the thunk looks at e, and what e gives has to be in want
+  (let* ((before complaints) (r (thunk)))
     (cond ((or (not want) (fits? (result-type r) want)) r)
           ((good? r want (learn r sc)) (as-a want r))
           ((eq? before complaints) (mismatch e r sc want want))
@@ -71,14 +71,14 @@
 (define (good? r want sc)               ; sc: with all that is known once there is a value
   (or (not sc) (fits? (result-type r) want)
       (and (result-object r) (has-type? (result-object r) want sc))))
-;; For what runs in an order that nobody knows, as the arguments of a call: (look e sc) for each e.
+;; For what runs in an order that nobody knows, as the arguments of a call: (each e sc) for each e.
 ;; None of them can rely on what another one shows.  But after a complaint the next ones are looked
 ;; at as if it was right, because one mistake should give one complaint: in (cons (car l) (cdr l))
 ;; one test is missing, and not two.
-(define (side-by-side look es sc)
+(define (side-by-side each es sc)
   (let next ((es es) (sc sc))
     (if (null? es) '()
-        (let* ((before complaints) (r (look (car es) sc)))
+        (let* ((before complaints) (r (each (car es) sc)))
           (cons r (next (cdr es) (if r (after-mistake before r sc) sc)))))))
 (define (after-mistake before r sc)     ; before: the complaints before the look that gave r
   (if (eq? before complaints) sc (or (learn r sc) sc)))
@@ -114,13 +114,14 @@
 (define (type-written t names)          ; t: as a program writes it
   (if (larger-than? 2000 t) (wrong "this type is too large"))
   (reading-types (lambda () (parse t names)) wrong-in-type))
-(define (wrong-in-type message part) (wrong (list message (code part))))
-(define (reading-types read k)          ; k gets the message and the part that makes no sense
+(define (wrong-in-type message parts) (wrong (list message (code (car parts)))))
+(define (reading-types read k)          ; k gets the message and a list: the part that makes no
+                                        ; sense, and the definition in which it stands, if it does
   (let ((x (call-with-current-continuation
             (lambda (out)
               (with-exception-handler (lambda (x) (out (vector x))) (lambda () (list (read))))))))
     (if (vector? x)
-        (k (error-object-message (vector-ref x 0)) (car (error-object-irritants (vector-ref x 0))))
+        (k (error-object-message (vector-ref x 0)) (error-object-irritants (vector-ref x 0)))
         (car x))))
 
 ;;; What is written in a program never changes.  So a vector there is good for every type that its
@@ -148,7 +149,10 @@
     (make-again e r sc want)            ; if it can be made for this, the look ends here
     (if (not (and (eq? t 'any) (said-in? e)))   ; then nobody knows what this would be without
         (complain                               ; the first mistake
-          (append (told e rest t) (list "has to be" (code (show shown))))
+          (append (if (and (tagged? t 'fn 'both) (none? (meet 'procedure want)))
+                      (list (code e) "is a procedure and")      ; which one says nothing here
+                      (told e rest t))
+                  (list "has to be" (code (show shown))))
           (hint e r t rest want sc)))
     (cond ((and o (assume fact sc)) (make-result want yes yes (conj (result-after r) fact) o))
           ((or o (none? (meet t want))) (also failed (as-a want (value 'any))))

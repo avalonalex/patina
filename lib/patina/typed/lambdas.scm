@@ -25,9 +25,9 @@
     (let next ((left cs) (found '()))   ; found: what each of these gives, and what its test says
       (cond ((null? left)
              (complain
-              (list (string-append "this will be given " (counted (length params) "argument")
-                                   (if rest " or more" "") ", and does not take that many:")
-                    "it has to be" (code (show f))))
+              (list (string-append "this has to take " (counted (length params) "argument")
+                                   (if rest " or more" "") ", and does not.  The type for it is")
+                    (code (show f))))
              f)
             ((types-for (caar left) params rest)
              => (lambda (ts)
@@ -49,7 +49,7 @@
 
 (define (look-at-body c ts f sc)        ; c: (formals form ...), and ts the types of the names
   (let* ((xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
-         (untyped? (and (not (fn-result f)) (or (called c) #t)))
+         (untyped? (and (not (fn-result f)) (or (name-of-clause c) #t)))
          (vs (map (lambda (x) (new-variable x (cdr c) untyped?)) xs))
          (rs (map (lambda (x t) (with-object x (value t))) xs ts))
          (r (begin

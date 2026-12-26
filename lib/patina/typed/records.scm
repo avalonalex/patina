@@ -16,35 +16,29 @@
                     (parameterize ((place (item-form i)))
                       (if ((kind? 'type) i) (item-form i) (as-a-type (item-form i) lines))))
                   types))
-  (define (inside? part form)
-    (or (eq? part form)
-        (and (pair? form) (or (inside? part (car form)) (inside? part (cdr form))))))
-  (define (complain-about message part) ; with the form where it stands
-    (let ((whole (any? (lambda (p) (and (eq? part (car p)) (item-form (cdr p))))
-                       (map cons new types))))
-      (if whole                         ; then there is no need to show it twice
-          (parameterize ((place whole))
-            (wrong (string-copy message 0 (- (string-length message) 1))))  ; without the colon
-          (parameterize ((place (any? (lambda (i) (and (inside? part (item-form i)) (item-form i)))
-                                      (append types lines))))
-            (wrong-in-type message part)))))
+  (define (complain-about message parts)        ; the last one is one of the new forms
+    (let* ((whole? (eq? (car parts) (last parts)))
+           (i (any? (lambda (p) (and (eq? (last parts) (car p)) (cdr p))) (map cons new types)))
+           ;; what is in the fields of a record stands in the type line of its maker
+           (line (and ((kind? 'record) i) (line-of (maker-of (item-form i)) lines))))
+      (parameterize ((place (item-form (if whole? i (or line i)))))
+        (if whole?                      ; then there is no need to show it twice
+            (wrong (string-copy message 0 (- (string-length message) 1)))     ; without the colon
+            (wrong-in-type message parts)))))
   (map (lambda (l) (cons (car l) (cons 'type (cdr l))))
        (first-ones (reading-types (lambda () (define-types new standard-types)) complain-about)
                    (length new))))
+(define (line-of x lines) (any? (lambda (l) (and (eq? x (car (item-names l))) l)) lines))
 (define (as-a-type f lines)             ; (record (Box A) (A #t)), as `define-types` wants it
   (let* ((name (second f)) (maker (maker-of f)) (given (given-to f)) (fields (fields-of f))
-         (line-of (lambda (x) (any? (lambda (l) (and (eq? x (car (item-names l))) l)) lines)))
-         (line (line-of maker))
+         (line (line-of maker lines))
          (type (cond (line (item-expression line)) ((null? given) (list '-> name)) (else #f)))
          (all? (and (list? type) (= 3 (length type)) (eq? 'All (car type)) (list? (second type))))
          (vars (if all? (second type) '())) (arrow (if all? (third type) type)))
     (define (type-given x)              ; to the field x
-      (let next ((given given) (ts (cdr arrow)))
-        (cond ((null? given)
-               (wrong (list "nobody knows what is in the field" (code x) "at first: give it to"
-                            (code maker) "too")))
-              ((eq? x (car given)) (car ts))
-              (else (next (cdr given) (cdr ts))))))
+      (cond ((assq x (map cons given (cdr arrow))) => cdr)
+            (else (wrong (list "nobody knows what is in the field" (code x) "at first: give it to"
+                               (code maker) "too")))))
     (different! given) (different! (map car fields))
     (for-each (lambda (x) (if (not (assq x fields))
                               (wrong (list (code x) "is no field, and" (code maker) "gets it"))))
@@ -54,22 +48,45 @@
                     (wrong (list (code field) "is no field: that has a name, a reader and perhaps a"
                                  "modifier"))))
               fields)
-    (if (not (and (list? arrow) (= (length arrow) (+ 2 (length given))) (eq? '-> (car arrow))
-                  (equal? (if (null? vars) name (cons name vars)) (last arrow))))
-        (parameterize ((place (if line (item-form line) f)))
-          (wrong "the type line of the maker says what is in the fields, and has to look like this:"
-                 (code (list ': maker (append '(->) (map (lambda (x) 'Any) given)
-                                              (list name)))))))
+    (parameterize ((place (if line (item-form line) f)))
+      (check-line-of-maker! maker name given vars arrow))
     (for-each (lambda (x)
-                (let ((l (line-of x)))
+                (let ((l (line-of x lines)))
                   (if l (parameterize ((place (item-form l)))
                           (wrong (list "this has its type already, from the type line of"
-                                       (code maker)))))))
+                                       (code maker))
+                                 "take this line away")))))
               (cdr (record-names f)))
     (cons 'record
           (cons (cons name vars)
                 (map (lambda (field) (list (type-given (car field)) (pair? (cddr field))))
                      fields)))))
+
+;; The type line of the maker is (: maker (-> type ... name)), with one type for each field that is
+;; given to it, or (: maker (All (A ...) (-> type ... (name A ...)))).  If it is not, the complaint has
+;; one that is.
+(define (check-line-of-maker! maker name given vars arrow)
+  (let* ((ts (if (and (list? arrow) (pair? arrow) (eq? '-> (car arrow))) (cdr arrow) '()))
+         (n (length given)) (end (if (pair? ts) (last ts) name))
+         (letters (if (and (null? vars) (pair? end) (eq? name (car end)) (every? letter? (cdr end)))
+                      (cdr end) vars))  ; those of (-> A (Box A)), where the All is missing
+         (new (if (null? letters) name (cons name letters))))
+    (define (with types)
+      (let ((arrow (append '(->) types (list new))))
+        (code (list ': maker (if (null? letters) arrow (list 'All letters arrow))))))
+    (define for-anything (map (lambda (x) 'Any) given))
+    (cond ((null? ts)
+           (wrong (list (code maker) "needs a type line like this, with the types of" (code given)
+                        "in the place of Any:")
+                  (with for-anything)))
+          ((not (= n (- (length ts) 1)))
+           (wrong (list (code maker) "gets" (counted n "value") "and this has types for"
+                        (code (- (length ts) 1)) "of them.  It has to look like this:")
+                  (with for-anything)))
+          ((not (eq? letters vars))
+           (wrong (list "to say this for all types" (code letters) "write:") (with (first-ones ts n))))
+          ((not (equal? end new))
+           (wrong "the last type has to be that of the record itself:" (with (first-ones ts n)))))))
 
 ;; The types of its procedures, in the order of `record-names`: ((type rule) ...).  The maker has a
 ;; type line, or no fields.
@@ -91,8 +108,12 @@
   (let ((b (lookup x sc))) (and b (eq? 'variable (car b)) (variable-definition (second b)))))
 (define (record-definition x sc)        ; if it belongs to a record type
   (let ((d (defined-in-program x sc))) (and d ((kind? 'record) (definition-item d)) d)))
-(define (reads-a-place? x sc)           ; a field that can be changed?
+(define (reads-a-field? x sc)
   (let ((d (record-definition x sc))) (and d (definition-rule d) #t)))
+(define (says-any? x sc)                ; if x reads a field that can hold anything: the name of the
+  (let ((d (record-definition x sc)))   ; maker, whose type line says so
+    (and d (definition-rule d) (eq? 'any (fn-result (definition-line d)))
+         (maker-of (item-form (definition-item d))))))
 (define (makes-record? x sc)
   (let ((d (record-definition x sc)))
     (and d (eq? x (maker-of (item-form (definition-item d)))))))

@@ -3,7 +3,7 @@
 (define (check-forms forms)
   (set! complaints '()) (set! assigned '())
   (parameterize ((place forms))
-    (catch (lambda () (look-at-program forms)) note))
+    (catch (lambda () (look-at-program forms)) report))
   (let ((said (in-order (once-each (reverse complaints)))))
     (set! complaints '())
     (for-each print-complaint (filter (lambda (c) (pair? (complaint-lines c))) said))
@@ -15,16 +15,13 @@
   (if (not (list? forms)) (wrong "I want a list of definitions and expressions"))
   (let ((items (items-of (copied forms) start)))
     (check-names! items start)
-    (if (pair? items)
-        (look-at-block items
-                       (with-names (append (types-of-program items) (scope-names start)) start)
-                       #f #t))))
+    (look-at-block items (with-names (append (types-of-program items) (scope-names start)) start)
+                   #f #t)))
 ;; A program is data, and so the same list can be in it twice.  But the checker knows a place in the
 ;; program by its pair.  So each gets one of its own.
 (define (copied x)
   (let next ((x x) (done '()))
     (if (pair? x) (next (cdr x) (cons (copied (car x)) done)) (fold cons x done))))
-(define (note c) (set! complaints (cons c complaints)))
 (define (in-order cs)                   ; those of the first form come first
   (let next ((cs cs) (out '()))
     (define (put c out)

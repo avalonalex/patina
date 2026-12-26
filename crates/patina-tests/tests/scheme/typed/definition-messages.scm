@@ -43,11 +43,23 @@
     (: f (-> Integer String))
     (define (f x) x))
   (says ("f: in (define (f x y) \"a\")"
-         "   this will be given 1 argument, and does not take that many: it has to be (-> Integer String)")
+         "   this has to take 1 argument, and does not.  The type for it is (-> Integer String)")
     (: f (-> Integer String))
     (define (f x y) "a"))
+  ;; and so it is if there are definitions in it.  Only `x` would not say where this is
+  (says ("f: in (define (f x) (define y 1) x)"
+         "   x is Integer and has to be String")
+    (: f (-> Integer String))
+    (define (f x) (define y 1) x))
+  ;; which procedure it is says nothing here
+  (says ("in (+ 1 (later))"
+         "   (later) is a procedure and has to be Number")
+    (: later (-> (-> Integer)))
+    (define (later) (lambda () 5))
+    (+ 1 (later)))
   (says ("f: in (define (f) 1)"
-         "   f is (-> 1) and has to be Integer")
+         "   this is a procedure, and its type line says Integer"
+         "   say there what it takes and gives: (: f (-> ... Integer))")
     (: f Integer)
     (define (f) 1))
   (says ("q: in (define-values (q r) (floor/ 7 2))"
@@ -137,7 +149,7 @@
     (define n (size))
     (define (size) 5))
   (says ("size: in (string-length name)"
-         "   name has no value yet when (define n (size)) runs, and that can get here")
+         "   (define n (size)) can get here, and then name has no value yet")
     (: size (-> Integer))
     (define (size) (string-length name))
     (define n (size))
@@ -149,15 +161,15 @@
     (define n 1))
   (says ("commands: in (length commands)"
          "   commands has no value yet when (define commands (list (cons \"help\" (lambda () (length commands))))) runs"
-         "   if this is for later, define it as a procedure, with a type line")
+         "   if the lambda around this is for later, define it for itself, with a type line, and put its name here")
     (define commands (list (cons "help" (lambda () (length commands))))))
   (says ("help: in (length commands)"
-         "   commands has no value yet when (define commands (list (cons \"help\" help))) runs, and that can get here"
-         "   with a type line for help this is looked at later, when it can be called")
+         "   (define commands (list (cons \"help\" help))) can get here, and then commands has no value yet"
+         "   help needs a type line: then this is looked at later, when it can be called")
     (define (help) (length commands))
     (define commands (list (cons "help" help))))
   (says ("f: in (f 0)"
-         "   f can call itself, so it needs a type line")
+         "   f can call itself, so it needs a type line, such as (: f (-> ...))")
     (define (f n) (if (eqv? n 0) 0 (f 0))))
   (says ("f: in (cdr '(1))"
          "   the systems do not agree what cdr is here, because it is defined further down: give that another name")
@@ -170,7 +182,7 @@
   ;; after a mistake, what is known may be wrong, and nobody hears more of it
   (says ("v: in (define v (ann 5 Nothing))"
          "   5 has to be Nothing"
-         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))"
+         "   no value fits here.  If nobody has written Nothing, it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))"
          "in (car 5)"
          "   5 has to be (Pairof Any Any)")
     (define v (ann 5 Nothing))
@@ -209,8 +221,13 @@
     (: x Integer)
     (define x 1))
   (says ("in (: x Integer)"
-         "   x has a type line and no definition")
+         "   x has a type line and no definition here")
     (: x Integer))
+  (says ("f: in (: x Integer)"
+         "   x has a type line and no definition here"
+         "   a parameter gets its type in the type line of the procedure, and a variable of a let with ann: (let ((x (ann ... type))) ...)")
+    (: f (-> Integer String))
+    (define (f x) (: x Integer) (define y 1) "a"))
   (says ("f: in (define (f x x) x)"
          "   the same name is bound here twice")
     (define (f x x) x)))
@@ -273,7 +290,7 @@
          "   what is called here is 5 and has to be a procedure")
     (define (f) (define (g) (car 5) (cdr 6) (5)) (g)))
   (says ("f: in (define y 1)"
-         "   in a body the definitions come first")
+         "   in a body the definitions come first: put this and what comes after it into (let () ...)")
     (define (f) (define x 1) (display x) (define y 1) y))
   (says ("f: in (define-type A Integer)"
          "   this stands at the top of a program, and not in a body")
@@ -309,6 +326,16 @@
          "   there is no type with this name: Foo")
     (: make-point (-> Foo point))
     (define-record-type point (make-point x) point? (x point-x)))
+  ;; the first A is right, and it is the same symbol
+  (says ("in (define-type Names (Listof A))"
+         "   there is no type with this name (for any type, write (All (A) (-> ...)) or (define-type (name A) ...)): A")
+    (define-type (Chain A) (U '() (Pairof A (Chain A))))
+    (define-type Names (Listof A)))
+  (says ("in (: make-names (-> List names))"
+         "   a list of any length is a (Listof A), and one with two elements is a (List A B), but this is no type by itself: List")
+    (define-type Two (List Integer Integer))
+    (: make-names (-> List names))
+    (define-record-type names (make-names l) names? (l names-l)))
   (says ("in (define-record-type p (make-p test) p? (test p-test))"
          "   this type stands in a test of its own")
     (: make-p (-> (-> Any Boolean : p) p))
@@ -316,28 +343,62 @@
 
 (test-group "record types"
   (says ("in (define-record-type point (make-point x y) point? (x point-x) ...)"
-         "   the type line of the maker says what is in the fields, and has to look like this:"
+         "   make-point needs a type line like this, with the types of (x y) in the place of Any:"
          "   (: make-point (-> Any Any point))")
     (define-record-type point (make-point x y) point? (x point-x) (y point-y)))
   (says ("in (: make-point (-> Integer Integer))"
-         "   the type line of the maker says what is in the fields, and has to look like this:"
-         "   (: make-point (-> Any point))")
+         "   the last type has to be that of the record itself:"
+         "   (: make-point (-> Integer point))")
     (: make-point (-> Integer Integer))
     (define-record-type point (make-point x) point? (x point-x)))
   (says ("in (: make-point (List Integer point))"
-         "   the type line of the maker says what is in the fields, and has to look like this:"
+         "   make-point needs a type line like this, with the types of (x) in the place of Any:"
          "   (: make-point (-> Any point))")
     (: make-point (List Integer point))
     (define-record-type point (make-point x) point? (x point-x)))
   (says ("in (: make-point (All (A)))"
-         "   the type line of the maker says what is in the fields, and has to look like this:"
+         "   make-point needs a type line like this, with the types of (x) in the place of Any:"
          "   (: make-point (-> Any point))")
     (: make-point (All (A)))
     (define-record-type point (make-point x) point? (x point-x)))
   (says ("in (: make-point (All A (-> A (point . A))))"
-         "   the type line of the maker says what is in the fields, and has to look like this:"
+         "   make-point needs a type line like this, with the types of (x) in the place of Any:"
          "   (: make-point (-> Any point))")
     (: make-point (All A (-> A (point . A))))
+    (define-record-type point (make-point x) point? (x point-x)))
+  (says ("in (: make-point (-> Integer point))"
+         "   make-point gets 2 values and this has types for 1 of them.  It has to look like this:"
+         "   (: make-point (-> Any Any point))")
+    (: make-point (-> Integer point))
+    (define-record-type point (make-point x y) point? (x point-x) (y point-y)))
+  (says ("in (: make-point (-> Integer Integer point))"
+         "   make-point gets 1 value and this has types for 2 of them.  It has to look like this:"
+         "   (: make-point (-> Any point))")
+    (: make-point (-> Integer Integer point))
+    (define-record-type point (make-point x) point? (x point-x)))
+  (says ("in (: make-point (-> Integer point))"
+         "   the last type has to be that of the record itself:"
+         "   (: make-point (-> Integer <point>))")
+    (: make-point (-> Integer point))
+    (define-record-type <point> (make-point x) point? (x point-x)))
+  (says ("in (: make-box (-> A Integer (Box A)))"
+         "   to say this for all types (A) write:"
+         "   (: make-box (All (A) (-> A Integer (Box A))))")
+    (: make-box (-> A Integer (Box A)))
+    (define-record-type Box (make-box it n) box? (it box-it) (n box-n)))
+  (says ("in (: make-box (All (A) (-> A Box)))"
+         "   the last type has to be that of the record itself:"
+         "   (: make-box (All (A) (-> A (Box A))))")
+    (: make-box (All (A) (-> A Box)))
+    (define-record-type Box (make-box it) box? (it box-it)))
+  (says ("in (: make-box (-> Integer (Box Integer)))"
+         "   the last type has to be that of the record itself:"
+         "   (: make-box (-> Integer Box))")
+    (: make-box (-> Integer (Box Integer)))
+    (define-record-type Box (make-box it) box? (it box-it)))
+  (says ("in (: make-pont (-> Integer point))"
+         "   make-pont has a type line and no definition here")
+    (: make-pont (-> Integer point))
     (define-record-type point (make-point x) point? (x point-x)))
   (says ("in (define-record-type point (make-point x) point? (x point-x) (...))"
          "   nobody knows what is in the field y at first: give it to make-point too")
@@ -348,7 +409,8 @@
     (: make-point (-> Integer Integer point))
     (define-record-type point (make-point x y) point? (x point-x)))
   (says ("in (: point-x (-> point Integer))"
-         "   this has its type already, from the type line of make-point")
+         "   this has its type already, from the type line of make-point"
+         "   take this line away")
     (: make-point (-> Integer point))
     (: point-x (-> point Integer))
     (define-record-type point (make-point x) point? (x point-x)))
@@ -382,6 +444,57 @@
     (define-record-type cell (make-cell v) cell? (v cell-v set-cell-v!))
     (: f (-> cell Integer))
     (define (f c) (if (cell-v c) (+ 1 (cell-v c)) 0)))
+  ;; nobody can write into this one, so a test is enough, and no name is needed
+  (says ("f: in (+ 1 (cell-v c))"
+         "   (cell-v c) can be #f and has to be Number")
+    (: make-cell (-> (U Integer #f) cell))
+    (define-record-type cell (make-cell v) cell? (v cell-v))
+    (: f (-> cell Integer))
+    (define (f c) (+ 1 (cell-v c))))
+  ;; but who knows whether this is the same cell each time?
+  (says ("in (+ 1 (cell-v (f)))"
+         "   (cell-v (f)) can be #f and has to be Number"
+         "   each reading can give another value: give this one a name with let, and test that")
+    (: make-cell (-> (U Integer #f) cell))
+    (define-record-type cell (make-cell v) cell? (v cell-v))
+    (: f (-> cell))
+    (define (f) (make-cell 1))
+    (if (cell-v (f)) (+ 1 (cell-v (f))) 0))
+  (says ("in (+ 1 (cell-v (make-cell 1)))"
+         "   (cell-v (make-cell 1)) is Any and has to be Number"
+         "   the type line of make-cell says Any for this field: say there what it holds")
+    (: make-cell (-> Any cell))
+    (define-record-type cell (make-cell v) cell? (v cell-v))
+    (+ 1 (cell-v (make-cell 1))))
+  ;; what can be written into has to be the same, and not only good enough for reading
+  (says ("in (add! c)"
+         "   c is (Cell Integer) and has to be (Cell Real)"
+         "   who gets it can write into it, so its type line has to say what it may hold: (: c (Cell Real))")
+    (: make-cell (All (A) (-> A (Cell A))))
+    (define-record-type Cell (make-cell v) cell? (v cell-v set-cell-v!))
+    (: add! (-> (Cell Real) Void))
+    (define (add! c) (set-cell-v! c 1/2))
+    (: c (Cell Integer))
+    (define c (make-cell 1))
+    (add! c))
+  (says ("in (push! s 1)"
+         "   s is (stack Nothing) and has to be (stack 1)"
+         "   who gets it can write into it, so its type line has to say what it may hold: (: s (stack Integer))")
+    (: make-stack (All (A) (-> (Listof A) (stack A))))
+    (define-record-type stack (make-stack items) stack? (items stack-items set-stack-items!))
+    (: push! (All (A) (-> (stack A) A Void)))
+    (define (push! s x) (set-stack-items! s (cons x (stack-items s))))
+    (define s (make-stack '()))
+    (push! s 1))
+  (says ("again!: in (add! c)"
+         "   c is (Cell 1) and has to be (Cell Real)"
+         "   who gets it can write into it, so say what it may hold, in the type line that it comes from or where it is made: (ann ... (Cell Real))")
+    (: make-cell (All (A) (-> A (Cell A))))
+    (define-record-type Cell (make-cell v) cell? (v cell-v set-cell-v!))
+    (: add! (-> (Cell Real) Void))
+    (define (add! c) (set-cell-v! c 1/2))
+    (: again! (-> (Cell 1) Void))
+    (define (again! c) (add! c)))
   (says ("fill!: in (set-box-value! b 1)"
          "   b is Box and has to be (Box 1)"
          "   nobody has said what this Box was made for, so nothing can be written into it")

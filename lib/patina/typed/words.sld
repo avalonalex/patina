@@ -1,5 +1,6 @@
 ;; What a program writes for `(patina typed)` (#1304).  All of it stands for ordinary Scheme, or for
-;; nothing, so that a program is the same with it and without it.
+;; nothing, so that a program is the same with it and without it.  A program with type lines imports
+;; this, and runs.  `(patina typed check)` looks at them.
 (define-library (patina typed words)
   (import (scheme base))
   (export ann trust assert : define-type)
