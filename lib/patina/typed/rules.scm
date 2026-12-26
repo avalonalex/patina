@@ -191,17 +191,26 @@
             (make-fn '() (map type args) more (or want 'any) #f))))
 ;; What of the procedure type t takes n arguments and then any number more.
 (define (open-ended t n l more)
-  (define (open? f) (and (fn-rest f) (<= (length (fn-params f)) n)))
-  (join* (map (lambda (m)
-                (let ((fs (filter open? (case (tag m) ((fn) (list m)) ((both) (cdr m))
-                                          (else '())))))
-                  (cond ((not (tagged? m 'fn 'both)) m)
-                        ((null? fs)
-                         (wrong (list "nobody knows how many elements" (code l) "has, and this does"
-                                      "not take any number of" (code (show more)))))
-                        ((null? (cdr fs)) (car fs))
-                        (else (cons 'both fs)))))
-              (kinds-in t))))
+  (define (needed f) (- (length (fn-params f)) n))      ; so many elements l has to have
+  (define (of m)
+    (let* ((fs (filter fn-rest (case (tag m) ((fn) (list m)) ((both) (cdr m)) (else '()))))
+           (open (filter (lambda (f) (<= (needed f) 0)) fs)))
+      (cond ((not (tagged? m 'fn 'both)) m)
+            ((pair? open) (if (null? (cdr open)) (car open) (cons 'both open)))
+            ((pair? fs)
+             (let ((k (apply min (map needed fs))))
+               (wrong (list (code l) "has to have at least" (counted k "element")
+                            "here, and nobody knows whether it does")
+                      (list "a test helps:" (code (at-least k l))))))
+            (else
+             (wrong (list "nobody knows how many elements" (code l) "has, and this does not take"
+                          "any number of" (code (show more))))))))
+  (join* (map of (kinds-in t))))
+(define (at-least k l)                  ; the test whether the list l has k elements
+  (let next ((k k) (l l) (tests '()))
+    (cond ((> k 0) (next (- k 1) (list 'cdr l) (cons (list 'pair? l) tests)))
+          ((null? (cdr tests)) (car tests))
+          (else (cons 'and (reverse tests))))))
 (define (receive-rule e sc want)        ; (call-with-values giver taker)
   (count-arguments! e 2 2)
   (let* ((args (read-arguments (cdr e) sc)) (giver (first args)) (taker (second args))

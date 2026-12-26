@@ -1,27 +1,32 @@
 ;;; (check-forms '(form ...)) says what is wrong with a program, and nothing else happens to it.
 ;;; The answer is #t if nothing is wrong.
-(define (check-forms forms)
+(define (check-forms forms) (listen (lambda () (look-at-program forms)) forms))
+(define (listen look forms)             ; prints the complaints of this look.  Were there none?
   (set! complaints '()) (set! assigned '())
-  (parameterize ((place forms))
-    (catch (lambda () (look-at-program forms)) report))
+  (parameterize ((place forms)) (catch look report))
   (let ((said (in-order (once-each (reverse complaints)))))
     (set! complaints '())
     (for-each print-complaint (filter (lambda (c) (pair? (complaint-lines c))) said))
     (null? said)))
+;;; (expand-forms '(form ...)) is the same program without macros.  It is #f if something is not
+;;; written as it has to be, and then it says what.
+(define (expand-forms forms)
+  (define new #f)
+  (and (listen (lambda () (check-size! forms) (set! new (expand-program forms))) forms)
+       (filter (lambda (form) (not (equal? form '(begin)))) new)))
 (define (look-at-program forms)
+  (check-size! forms)
+  (let ((new (expand-program forms)))
+    (if new
+        (let ((items (begin (check-size! new) (items-of new))))
+          (check-lines! items start)
+          (let ((names (append (types-of-program items) (scope-names start))))
+            (look-at-block items (with-names names start) #f #t))))))
+(define (check-size! forms)
   (if (larger-than? 300000 forms)       ; that would be about 30,000 lines
       (wrong "this is a circle, or far too long"))
   (if (deeper-than? 1000 forms) (wrong "in this there are too many lists in each other"))
-  (if (not (list? forms)) (wrong "I want a list of definitions and expressions"))
-  (let ((items (items-of (copied forms) start)))
-    (check-names! items start)
-    (look-at-block items (with-names (append (types-of-program items) (scope-names start)) start)
-                   #f #t)))
-;; A program is data, and so the same list can be in it twice.  But the checker knows a place in the
-;; program by its pair.  So each gets one of its own.
-(define (copied x)
-  (let next ((x x) (done '()))
-    (if (pair? x) (next (cdr x) (cons (copied (car x)) done)) (fold cons x done))))
+  (if (not (list? forms)) (wrong "I want a list of definitions and expressions")))
 (define (in-order cs)                   ; those of the first form come first
   (let next ((cs cs) (out '()))
     (define (put c out)
@@ -38,14 +43,22 @@
 
 (define (print-complaint c)
   (define (print-part part) (if (string? part) (display part) (print (vector-ref part 0) 400)))
-  (let ((name (cdr (complaint-whose c)))) (if name (begin (display name) (display ": "))))
-  (display "in ") (print (complaint-place c) 60) (newline)
-  (for-each (lambda (line)
-              (display "  ")
-              (for-each (lambda (part) (display " ") (print-part part))
-                        (if (pair? line) line (list line)))
-              (newline))
-            (complaint-lines c)))
+  (let* ((place (complaint-place c)) (name (cdr (complaint-whose c)))
+         (from (or (assq place origins) (cons place (cons place (complaint-uses c)))))
+         (form (second from)) (place (as-written form (cddr from))))
+    (if name (begin (print name 60) (display ": ")))
+    (display "in ") (print place 60) (newline)
+    (for-each (lambda (line)
+                (display "  ")
+                (for-each (lambda (part) (display " ") (print-part part))
+                          (if (pair? line) line (list line)))
+                (newline))
+              (if (eq? form place) (complaint-lines c)
+                  (cons (list "this stands for" (code form)) (complaint-lines c))))))
+;; Of a form that comes out of these uses of macros: what of it somebody has written in the program.
+(define (as-written form uses)
+  (if (null? uses) form
+      (any? (lambda (x) (and (part-of? x (last uses)) x)) (cons form uses))))
 ;; Like `write`, but with ' for quote on all systems, and the others like it.  What comes after
 ;; room characters is cut.
 (define signs-before '((quote "'") (quasiquote "`") (unquote ",") (unquote-splicing ",@")))
@@ -60,7 +73,8 @@
       (cond ((null? x)) ((<= room 0) (display " ..."))
             ((pair? x) (out display " ") (next (car x)) (rest (cdr x)))
             (else (out display " . ") (next x))))
-    (cond ((and (pair? x) (pair? (cdr x)) (null? (cddr x)) (assq (car x) signs-before))
+    (cond ((identifier? x) (out write (without-number (spelled x))))
+          ((and (pair? x) (pair? (cdr x)) (null? (cddr x)) (assq (spelled (car x)) signs-before))
            => (lambda (l) (out display (second l)) (next (second x))))
           ((and (or (pair? x) (vector? x)) (<= room 0)) (display "(...)"))
           ((pair? x) (in-brackets x))

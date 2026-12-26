@@ -55,7 +55,6 @@
         (lambda ()
           (cond ((symbol? e) (reference e sc))
                 ((pair? e) (parameterize ((place e)) (look-inside e sc want)))
-                ((null? e) (wrong "() is no expression; the empty list is written '()"))
                 (else (constant e want)))))))
 (define (look-for want e sc thunk)      ; the thunk looks at e, and what e gives has to be in want
   (let* ((before complaints) (r (thunk)))
@@ -65,8 +64,7 @@
           (else (value want)))))        ; something is wrong in e, and has been said
 (define (look-inside e sc want)
   (let ((b (lookup (car e) sc)))
-    (cond ((and b (eq? (car b) 'word)) (well-formed! e) ((second b) e sc want))
-          ((not (list? e)) (wrong "a call is a list, and this ends with a dot and something else"))
+    (cond ((and b (eq? (car b) 'word)) ((second b) e sc want))
           (else (call e sc want)))))
 (define (good? r want sc)               ; sc: with all that is known once there is a value
   (or (not sc) (fits? (result-type r) want)
@@ -100,14 +98,12 @@
                ((and d (or (definition-line d) (definition-type d))) => value)  ; a procedure
                (else (as-a none (value 'any))))))       ; there is a complaint about its value
       ((standard) (value (second b)))
-      ((word) (wrong (list (code x) "is a word of the language, and not a value")))
       ((type) (wrong (list (code x) "is a type, and not a value")))
       (else
        (let ((later? (memq x standard-procedures-for-later)))
          (wrong (list "I do not know" (code x) (if later? "yet" "- it is no variable here"))
                 (list (if later? "say" "if it comes from a library, say") "what it takes and gives:"
                       (code (list 'trust x '(-> ...))))))))))
-(define (word? x word sc) (and (eq? x word) (eq? 'word (car (lookup x sc)))))
 (define (type-written t sc)             ; t: as a program writes it
   (not-too-large! t)
   (reading-types (lambda () (parse t (scope-names sc))) wrong-in-type))
@@ -171,5 +167,8 @@
         ((and (tagged? t 'use) (any? (lambda (m) (fits? m want)) (kinds-in t)))
          (join* (filter (lambda (m) (not (fits? m want))) (kinds-in t))))
         (else t)))
+;; Is e a form that begins with one of these words?  Here each name means the same everywhere, see
+;; expand.scm.
+(define (form-of? e . words) (and (pair? e) (memq (car e) words)))
 (define (standard? x name sc) (and (eq? x name) (eq? 'standard (car (lookup x sc)))))
 (define (last l) (if (null? (cdr l)) (car l) (last (cdr l))))

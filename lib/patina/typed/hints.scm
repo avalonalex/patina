@@ -5,7 +5,6 @@
   (let* ((b (and (symbol? e) (lookup e sc))) (v (and b (eq? 'variable (car b)) (second b)))
          (form (place))                 ; e stands in it
          (some-fit? (not (none? (meet t want)))))
-    (define (in-form? word) (and (pair? form) (word? (car form) word sc)))
     (cond
      ((and some-fit? (nobody-has-said e sc)))
      ((and (memq rest '(int nat)) (fits? 'byte want))
@@ -20,7 +19,7 @@
      ((and some-fit? v (variable-holds v))
       (list (code e) "is assigned somewhere, so a test does not tell what it is later: give the"
             "value a name with let, and test that"))
-     ((and (eq? rest 'void) (else-missing? e sc))
+     ((and (eq? rest 'void) (else-missing? e))
       "it does not always give a value: an else is missing")
      ((none? want) no-value-fits)
      ((and (tagged? t 'fn 'both) (tagged? want 'fn)) (where-they-differ t want))
@@ -48,7 +47,7 @@
                   (code (list ': x '(Vectorof ...))))
             '("if the vector is to hold this too, say so in the type line that it comes from or"
               "where it is made: (ann ... (Vectorof T))"))))
-     ((and (in-form? 'parameterize) (any? (lambda (b) (eq? e (second b))) (second form)))
+     ((and (form-of? form 'parameterize) (any? (lambda (b) (eq? e (second b))) (second form)))
       "if the parameter is to hold this too, say so where it is made: (ann ... (Parameterof T))")
      ((and (tagged? t 'rec 'own) (null? (cddr t)) (tagged? want (car t))
            (eqv? (second t) (second want)))
@@ -86,10 +85,9 @@
         (and o (any? (lambda (b) (and (eq? 'variable (second b))
                                       (eqv? o (variable-object (third b)))))
                      (scope-names sc))))))
-(define (else-missing? e sc)
-  (define (is? word) (and (pair? e) (word? (car e) word sc)))
-  (or (and (is? 'if) (= 3 (length e))) (is? 'when) (is? 'unless)
-      (and (or (is? 'cond) (is? 'case)) (not (word? (car (last e)) 'else sc)))))
+(define (else-missing? e)
+  (or (and (form-of? e 'if) (= 3 (length e))) (form-of? e 'when 'unless)
+      (and (form-of? e 'cond 'case) (not (eq? 'else (car (last e)))))))
 (define (exact-length t)                ; of the lists in the type t, or #f
   (cond ((eq? t 'null) 0)
         ((tagged? t 'pair) (let ((n (exact-length (third t)))) (and n (+ n 1))))

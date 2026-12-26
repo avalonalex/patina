@@ -21,7 +21,7 @@
 ;; chapter 7 (cells.scm), and what happens to a program in chapter 20 (definitions.scm).
 (define-library (patina typed check)
   (import (scheme base) (scheme write) (patina typed core))
-  (export check-forms standard-type)
+  (export check-forms expand-forms standard-type)
   (include "complain.scm" "facts.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "shapes.scm"
-           "forms.scm" "definitions.scm" "lambdas.scm" "rules.scm" "records.scm" "table.scm"
-           "front.scm"))
+           "macros.scm" "expand.scm" "forms.scm" "definitions.scm" "lambdas.scm" "rules.scm"
+           "records.scm" "table.scm" "front.scm"))

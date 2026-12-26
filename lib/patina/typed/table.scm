@@ -1,4 +1,5 @@
-;;; What a program can use without defining it: words, types, and standard procedures.
+;;; What a program can use without defining it: words, types, and standard procedures.  expand.scm
+;;; has some more words, that are not there any more when the checker looks.
 (define words
   (map (lambda (l) (list (first l) 'word (second l)))
     (list (list 'quote look-at-quote) (list 'if look-at-if) (list 'lambda look-at-lambda)
@@ -9,16 +10,8 @@
           (list 'unless look-at-unless) (list 'cond look-at-cond) (list 'case look-at-case)
           (list 'guard look-at-guard) (list 'parameterize look-at-parameterize)
           (list 'delay look-at-delay) (list 'delay-force look-at-delay-force)
-          (list 'quasiquote look-at-quasiquote) (list 'ann look-at-ann) (list 'trust look-at-trust)
-          (list 'else look-at-nothing) (list '=> look-at-nothing) (list 'unquote look-at-nothing)
-          (list 'unquote-splicing look-at-nothing) (list '... look-at-nothing)
-          (list '_ look-at-nothing) (list 'define look-at-definition)
-          (list 'define-values look-at-definition) (list 'define-record-type look-at-definition)
-          (list 'define-type look-at-definition) (list ': look-at-definition))))
-(define words-for-later
-  (map (lambda (x) (list x 'word look-at-later))
-    '(define-syntax define-library letrec letrec* do let-syntax letrec-syntax syntax-rules
-      syntax-error cond-expand include include-ci import begin-for-syntax)))
+          (list 'quasiquote look-at-quasiquote) (list 'ann look-at-ann)
+          (list 'trust look-at-trust))))
 
 ;;; The standard procedures: ((name ...) type rule), and most need no rule.  In these rows, what
 ;;; comes after a ? can be left out: (-> Any ? Port Void) is for (write x) and for (write x port).
@@ -275,10 +268,10 @@
           caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
           cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))))
 (define standard-procedures-for-later '(interaction-environment load))
-;; (standard-type 'string-ref) is (-> String Integer Char).  It is #f for what is no procedure of the
-;; standard, and for the two of which nobody can say a type.
+;; (standard-type 'string-ref) is (-> String Integer Char).  It is #f for what is no procedure of
+;; the standard, and for the two of which nobody can say a type.
 (define (standard-type name)
   (let ((b (assq name standard-procedures))) (and b (show (third b)))))
 (define (type-in-table name) (third (assq name standard-procedures)))
 (define start                           ; the scope in which a program begins
-  (make-scope (append words words-for-later standard-procedures standard-types) '() '() '()))
+  (make-scope (append words standard-procedures standard-types) '() '() '()))

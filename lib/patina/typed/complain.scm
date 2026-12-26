@@ -2,11 +2,12 @@
 ;;; it is, it has the expression that was being looked at, and lines of text.  In a line the strings
 ;;; are words, and (code x) is x as a program would write it.
 (define-record-type complaint
-  (make-complaint whose place lines) complaint?
-  (whose complaint-whose) (place complaint-place) (lines complaint-lines))
+  (make-complaint whose place uses lines) complaint?
+  (whose complaint-whose) (place complaint-place) (uses complaint-uses) (lines complaint-lines))
 (define (code x) (vector x))
 (define whose (make-parameter '(0 . #f)))       ; the number of the form, and what it defines
 (define place (make-parameter #f))      ; the expression that is being looked at
+(define uses (make-parameter '()))      ; and the uses of macros that it comes from, the last first
 
 ;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
 ;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
@@ -23,7 +24,8 @@
         ((list? complaints) (set! complaints (cons c complaints)))
         (else (set! complaints 'wrong))))
 (define (wrong . lines) (raise (new-complaint lines)))
-(define (new-complaint lines) (make-complaint (whose) (place) (filter (lambda (l) l) lines)))
+(define (new-complaint lines)
+  (make-complaint (whose) (place) (uses) (filter (lambda (l) l) lines)))
 
 ;; The value of the thunk, or what k makes of the complaint that has ended it.  A mistake in the
 ;; checker itself is a complaint too: a program is never accepted because of one.

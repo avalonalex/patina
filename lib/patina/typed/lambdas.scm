@@ -53,7 +53,6 @@
          (vs (map (lambda (x) (new-variable x (cdr c) untyped?)) xs))
          (rs (map (lambda (x t) (with-object x (value t))) xs ts))
          (r (begin
-              (different! xs)
               (settled vs
                 (lambda ()
                   (with-variables xs vs forms rs (map result-after rs) sc
