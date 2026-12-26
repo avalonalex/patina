@@ -9,7 +9,8 @@
         (srfi 64) (patina typed check))
 
 (define env (environment '(scheme base) '(scheme char) '(scheme cxr) '(scheme lazy)
-                         '(scheme case-lambda) '(scheme write) '(patina typed words)))
+                         '(scheme case-lambda) '(scheme write) '(scheme process-context)
+                         '(patina typed words)))
 (define (run forms) (guard (e (#t 'an-error)) (eval (cons 'let (cons '() forms)) env)))
 (define (accepted? forms)
   (parameterize ((current-output-port (open-output-string))) (check-forms forms)))
@@ -180,7 +181,15 @@
   (good (guard (e (#t 1)) (+ 1 (string-append (error "no string")))) 1)
   (good (guard (e (#t 1)) (parameterize (((error "no parameter") 5)) (car 5))) 1)
   (good (guard (e (#t 1)) (let-values (((a b) (error "no values"))) (car 5))) 1)
-  (bad (guard (e (#t (car 5))) (error "stop"))))
+  (bad (guard (e (#t (car 5))) (error "stop")))
+  ;; exit does not come back either.  It takes no symbol: Patina wants a number or a boolean
+  (good ((ann (lambda (x) (if (string? x) 0 (exit)) (string-length x)) (-> Any Integer)) "ab") 2)
+  (good ((ann (lambda (x) (if (string? x) 0 (exit #f)) (string-length x)) (-> Any Integer)) "ab")
+        2)
+  (good ((ann (lambda (x) (if (string? x) 0 (exit 1)) (string-length x)) (-> Any Integer)) "ab")
+        2)
+  (refused (exit 'done))
+  (refused (exit 1 2)))
 
 (test-group "promises"
   (good (+ 1 (force (delay 5))) 6)
@@ -230,6 +239,10 @@
   (refused `(1 . `(2 ,(3 ,(+ 1 1)))))
   (refused `(1 `(2 . ,(3 ,(+ 1 1)))))
   (refused `(1 `(2 . ,@(3 ,(+ 1 1)))))
+  ;; and Patina computes this, but chibi and Gauche do not (#778)
+  (refused ((lambda (unquote) `(1 ,(car '()))) 5))
+  (refused (let ((unquote list)) `(1 . ,(car '()))))
+  (refused (let ((unquote-splicing list)) `(1 ,@(car '()))))
   ;; what an expression in there has shown is known afterwards
   (good ((ann (lambda (x) `(,(assert (string? x))) (string-length x)) (-> Any Integer)) "ab") 2)
   (good ((ann (lambda (x y)
