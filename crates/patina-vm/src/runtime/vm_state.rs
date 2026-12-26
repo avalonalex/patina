@@ -719,6 +719,16 @@ impl VmState {
         VmError::StackExhausted { cap }
     }
 
+    /// The error that raises `&heap-exhausted` (5e.9, #1057).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn heap_exhausted(&self) -> VmError {
+        let limit = self.heap.borrow().heap_limit();
+        VmError::Primitive(Box::new(patina_primitives::EvalError::heap_exhausted(
+            limit,
+        )))
+    }
+
     /// Whether the reserve is open: a handler for `&stack-exhausted` has the
     /// last MiB under the cap (#907). What a full continuation captured now
     /// carries (`VmContinuation::stack_reserve_open`).
@@ -2796,7 +2806,12 @@ fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
     if state.mutator.take_signal() {
         return Err(VmError::Interrupt);
     }
-    if !collect_posted(state) {
+    if collect_posted(state) {
+        // Found too much live for the heap's limit (5e.9, #1057).
+        if state.heap.borrow().exhausted().is_some() {
+            return Err(state.heap_exhausted());
+        }
+    } else {
         sweep_posted(state);
     }
     // The stack (#907). Asked of the carrier's limit, not of the poll word,

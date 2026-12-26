@@ -512,7 +512,7 @@ pub(super) struct SharedCounts {
     /// free blocks' memory back.
     pub(super) external_over: Cell<bool>,
     /// The collections the call in hand has had for want of room
-    /// (`Heap::room_first`; 5e.8, #1057).
+    /// (`Heap::room_for`; 5e.8, #1057).
     pub(super) room_asked: Cell<u8>,
     /// The frame epoch now (#991), mirrored from `ByteAccount::frame_epoch`
     /// for the growth charge, which has no heap (`Environment::charge_growth`):

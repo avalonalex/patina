@@ -140,7 +140,7 @@ use patina_core::continuation::{WindStep, next_wind_step_by_id};
 use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, ValueSlot};
+use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, Room, ValueSlot};
 use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
 use std::rc::Rc;
@@ -1212,8 +1212,8 @@ pub(super) fn classify_error(err: &VmError) -> (patina_core::ExceptionKind, Stri
 }
 
 /// The irritants of the condition a `VmError` raises: the cap in bytes for
-/// `&stack-exhausted` (#907), and none for the rest, whose message says
-/// everything they have.
+/// `&stack-exhausted` (#907), the limit for `&heap-exhausted` (5e.9), and
+/// none for the rest, whose message says everything they have.
 ///
 /// # State contract
 ///
@@ -1222,6 +1222,10 @@ pub(super) fn exception_irritants(err: &VmError) -> Vec<TaggedValue> {
     match err {
         VmError::StackExhausted { cap } => {
             vec![TaggedValue::fixnum(i64::try_from(*cap).unwrap_or(i64::MAX))]
+        }
+        VmError::Primitive(error) => {
+            let irritant = error.irritant().map(TaggedValue::fixnum);
+            irritant.into_iter().collect()
         }
         VmError::WithLocation { error, .. } | VmError::WithDiagnostic { error, .. } => {
             exception_irritants(error)
@@ -2187,8 +2191,11 @@ fn collects_before_capture(
     dst: u16,
 ) -> Result<bool, VmError> {
     let words = state.execution.stack().words_above(from.bytes());
-    if !state.heap().borrow().room_first(words * size_of::<u64>()) {
-        return Ok(false);
+    let room = state.heap().borrow().room_for(words * size_of::<u64>());
+    match room {
+        Room::Enough => return Ok(false),
+        Room::None => return Err(state.heap_exhausted()),
+        Room::AfterCollection => {}
     }
     let code = capture_stub(state)?;
     state.check_stack_room(code.num_regs)?;

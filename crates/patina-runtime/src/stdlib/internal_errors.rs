@@ -35,9 +35,10 @@ pub fn build_internal_errors(
         ("read-error?", Arity::Exact(1)),
         // An interrupt's predicate, which `(patina interrupt)` exports (#701)
         ("interrupt?", Arity::Exact(1)),
-        // A stack at its limit's predicate, which `(patina limits)` exports
-        // (#907)
+        // The predicates of a stack and a heap at their limits, which
+        // `(patina limits)` exports (#907; 5e.9, #1057)
         ("stack-exhausted?", Arity::Exact(1)),
+        ("heap-exhausted?", Arity::Exact(1)),
         // Exception handling (stubs)
         ("raise", Arity::Exact(1)),
         ("raise-continuable", Arity::Exact(1)),

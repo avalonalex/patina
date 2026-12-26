@@ -921,6 +921,14 @@ impl Spaces {
         left
     }
 
+    /// The empty blocks that hold memory, once every slice left of the last
+    /// major's sweep has run but the decommit: what is allocated in before
+    /// another block is taken.
+    pub fn empty_blocks(&self) -> u32 {
+        self.finish_sweep();
+        self.pool.free_blocks() + self.large_cached_blocks()
+    }
+
     /// Give back the memory of free blocks, from the highest run down, while
     /// `left` lasts and more than `keep` bytes of empty blocks hold some, the
     /// large-object space's cached pages among them: from one run at most

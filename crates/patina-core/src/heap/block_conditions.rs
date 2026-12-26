@@ -36,6 +36,7 @@ const READ_ERROR: u64 = 2;
 const INTERRUPT: u64 = 3;
 const STACK_EXHAUSTED: u64 = 4;
 const CUSTOM: u64 = 5;
+const HEAP_EXHAUSTED: u64 = 6;
 
 impl Heap {
     /// Allocate an exception object
@@ -57,6 +58,7 @@ impl Heap {
             ExceptionKind::ReadError => (READ_ERROR, TaggedValue::FALSE),
             ExceptionKind::Interrupt => (INTERRUPT, TaggedValue::FALSE),
             ExceptionKind::StackExhausted => (STACK_EXHAUSTED, TaggedValue::FALSE),
+            ExceptionKind::HeapExhausted => (HEAP_EXHAUSTED, TaggedValue::FALSE),
             ExceptionKind::Custom(name) => (CUSTOM, self.alloc_string(name)),
         };
         // Each stays reachable from this frame alone until the object holds
@@ -102,6 +104,7 @@ impl Heap {
             READ_ERROR => ExceptionKind::ReadError,
             INTERRUPT => ExceptionKind::Interrupt,
             STACK_EXHAUSTED => ExceptionKind::StackExhausted,
+            HEAP_EXHAUSTED => ExceptionKind::HeapExhausted,
             CUSTOM => {
                 let name = Self::read_object_word(tv, self.extra_slot(tv));
                 ExceptionKind::Custom(self.get_string_as_utf8(name))
@@ -187,6 +190,7 @@ mod tests {
             ExceptionKind::ReadError,
             ExceptionKind::Interrupt,
             ExceptionKind::StackExhausted,
+            ExceptionKind::HeapExhausted,
             ExceptionKind::Custom("härte".into()),
         ];
         let made: Vec<_> = (kinds.iter().enumerate())

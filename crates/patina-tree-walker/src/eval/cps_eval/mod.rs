@@ -154,16 +154,16 @@ impl<'a> CpsEvaluator<'a> {
         collected
     }
 
-    /// Raise a posted interrupt in `step`'s dynamic environment (#701): the
-    /// step is abandoned and the innermost handler called with the
-    /// `&interrupt` condition, non-continuably, as for an error the step
-    /// met. With no handler, or at the outermost run's `Done`, whose
-    /// handlers have gone, the interrupt leaves the run.
+    /// Raise what a poll found in `step`'s dynamic environment, a posted
+    /// interrupt (#701) or a full heap (5e.9, #1057): the step is abandoned
+    /// and the innermost handler called with the condition, non-continuably,
+    /// as for an error the step met. With no handler, or at the outermost
+    /// run's `Done`, whose handlers have gone, the error leaves the run.
     #[cold]
-    fn raise_interrupt(&self, step: StepResult) -> Result<StepResult, EvalError> {
+    fn raise_at_poll(&self, error: EvalError, step: StepResult) -> Result<StepResult, EvalError> {
         self.evaluator.heap.borrow().call_given_up();
         match step {
-            StepResult::Done(_) => Err(EvalError::Interrupt),
+            StepResult::Done(_) => Err(error),
             StepResult::Continue {
                 expr,
                 cont_env,
@@ -172,7 +172,7 @@ impl<'a> CpsEvaluator<'a> {
                 exception_handlers,
                 ..
             } => self.maybe_route_error_through_cps(
-                EvalError::Interrupt.at_opt(expr.source.clone()),
+                error.at_opt(expr.source.clone()),
                 types::ContValue::Halt,
                 cont_env,
                 prompt_stack,
@@ -211,7 +211,7 @@ impl<'a> CpsEvaluator<'a> {
                 exception_handlers,
                 ..
             } => self.maybe_route_error_through_cps(
-                EvalError::Interrupt,
+                error,
                 cont,
                 cont_env,
                 prompt_stack,
@@ -515,13 +515,23 @@ impl<'a> CpsEvaluator<'a> {
                 // and a nested run's `Done` leaves it for the run outside.
                 let raise_here = outermost || !matches!(current_step, StepResult::Done(_));
                 if raise_here && self.evaluator.mutator.take_signal() {
-                    current_step = self.raise_interrupt(current_step)?;
+                    current_step = self.raise_at_poll(EvalError::Interrupt, current_step)?;
                 }
                 let collected = driver
                     .as_mut()
                     .is_some_and(|driver| self.maybe_collect(driver, &current_step, expr));
-                // A slice of the last collection's sweep (5e.5, #1057).
-                if !collected && self.evaluator.mutator.sweep_posted() {
+                if collected {
+                    // Found too much live for the heap's limit (5e.9,
+                    // #1057). A run that is done needs no more of it.
+                    let full = heap.borrow().exhausted();
+                    if let Some(limit) = full
+                        && !matches!(current_step, StepResult::Done(_))
+                    {
+                        let error = EvalError::heap_exhausted(limit);
+                        current_step = self.raise_at_poll(error, current_step)?;
+                    }
+                } else if self.evaluator.mutator.sweep_posted() {
+                    // A slice of the last collection's sweep (5e.5, #1057).
                     GcController::sweep_slice(heap);
                 }
             }

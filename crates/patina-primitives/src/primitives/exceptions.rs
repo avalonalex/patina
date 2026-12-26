@@ -122,7 +122,27 @@ pub(super) fn stack_exhausted_p<'gc>(
     Ok(Value::boolean(is_stack_exhausted))
 }
 
-/// Register `stack-exhausted?`, after every primitive registered before it
+/// (heap-exhausted? obj) - Returns #t if obj is the condition that a heap
+/// with no room under its limit raises (5e.9, #1057): an error object, so
+/// `error-object?` answers #t for it too. `(patina limits)` exports it.
+pub(super) fn heap_exhausted_p<'gc>(
+    cx: &mut Cx<'gc>,
+    args: &[Value<'gc>],
+) -> Result<Value<'gc>, EvalError> {
+    if args.len() != 1 {
+        return Err(EvalError::WrongArity {
+            expected: "1".to_string(),
+            actual: args.len(),
+        });
+    }
+
+    let is_heap_exhausted = cx
+        .exception_kind(args[0])
+        .is_some_and(|kind| kind == ExceptionKind::HeapExhausted);
+    Ok(Value::boolean(is_heap_exhausted))
+}
+
+/// Register the limit conditions' predicates, after every primitive registered before it
 /// (`register_all`), so that no other primitive's index moves (#608).
 pub(super) fn register_last(registry: &mut super::PrimitiveRegistry) {
     use crate::registry::PrimitiveFn;
@@ -135,6 +155,15 @@ pub(super) fn register_last(registry: &mut super::PrimitiveRegistry) {
         Arity::Exact(1),
         "Returns #t if obj is the condition a stack at its limit raises.",
         stack_exhausted_p,
+    ));
+
+    // heap-exhausted? - predicate, for (patina limits)
+    registry.register(PrimitiveFn::new_cx(
+        "patina.internal.errors",
+        "heap-exhausted?",
+        Arity::Exact(1),
+        "Returns #t if obj is the condition a heap at its limit raises.",
+        heap_exhausted_p,
     ));
 }
 

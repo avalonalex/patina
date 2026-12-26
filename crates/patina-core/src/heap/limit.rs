@@ -18,18 +18,25 @@
 //! (`SharedCounts::take_external_room`): the collection it posts gives those
 //! blocks' memory back ([`Heap::check_limit`]).
 //!
-//! **Where it cannot**, the process stops with a message that names the
-//! limit: where what it holds is past the limit once every free block's
-//! memory has been given back, at a refill or a collection's end; and after
-//! a collection that leaves the program less than a 64th of the limit to
-//! allocate in, which would otherwise collect again and again for next to
-//! nothing. Nothing is raised yet that a program could catch (5e.9).
+//! **Where it cannot**, the program is told (5e.9): it is raised a
+//! `&heap-exhausted`, which it can catch: by a call that asked for more room
+//! than there is, and by the safe point whose collection found the heap full
+//! ([`Heap::exhausted`]). It is full where what is live leaves less than a
+//! 64th of the limit before the reserve, which would have it collect again
+//! and again for next to nothing; and where it has less than half of the
+//! reserve left for new blocks and takes them, though what is live is less,
+//! since an object over 256 B needs an empty block until stage 8. The handler runs in what
+//! is left of the reserve: the next collection is posted halfway from there
+//! to the limit, and raises again if it finds no more. The process stops, with a message that names the limit, only
+//! where what it holds is past the limit once every free block's memory has
+//! been given back, at a refill or a collection's end: the reserve ran out
+//! with no safe point to raise from.
 //!
 //! **A large request** may not fit while the garbage of a call before it
 //! waits for its safe point, or for a trigger that is not near. So a call
-//! that is about to make something large asks first ([`Heap::room_first`];
+//! that is about to make something large asks first ([`Heap::room_for`];
 //! 5e.8), and where there is no room the machine collects at the call and
-//! makes it again.
+//! makes it again. Where there is still none, the call raises.
 
 use super::Heap;
 use super::account::GcThreshold;
@@ -59,6 +66,17 @@ const DATA_PER_METADATA: usize = BLOCK / METADATA_PER_BLOCK;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Limit {
     bytes: usize,
+    /// What the heap holds where a collection is posted: a reserve short of
+    /// the limit, or halfway to the limit from where a collection left a
+    /// heap that is past that.
+    posted_at: usize,
+    /// The blocks that held memory when the last collection was over.
+    blocks: u32,
+    /// The collections in a row that found the heap crowded: it had taken
+    /// more blocks, and has less than half of the reserve left for others.
+    crowded: usize,
+    /// Whether the last collection found the heap full.
+    full: bool,
     /// [`MemoryLimits::memory_budget`], for `(gc-stats)`.
     budget: Option<usize>,
 }
@@ -67,6 +85,10 @@ impl Limit {
     /// No limit: an account's before its heap has set its own.
     pub(super) const NONE: Self = Self {
         bytes: usize::MAX,
+        posted_at: usize::MAX,
+        blocks: 0,
+        crowded: 0,
+        full: false,
         budget: None,
     };
 
@@ -76,16 +98,32 @@ impl Limit {
     pub(super) fn new(config: &HeapConfig, limits: &MemoryLimits, spaces: &Spaces) -> Self {
         let bytes = |size: u64| usize::try_from(size).unwrap_or(usize::MAX);
         let holds = spaces.regions().blocks() as usize * (BLOCK + METADATA_PER_BLOCK);
+        let limit = bytes(config.heap_limit_in(limits)).min(holds);
         Self {
-            bytes: bytes(config.heap_limit_in(limits)).min(holds),
+            bytes: limit,
+            posted_at: Self::reserve_under(limit),
             budget: limits.memory_budget().map(bytes),
+            ..Self::NONE
         }
     }
 
-    /// Where a collection is posted.
-    fn posted_at(self) -> usize {
-        self.bytes - RESERVE.min(self.bytes / 16)
+    /// Where a collection is posted for a heap that is not full.
+    fn reserve_under(limit: usize) -> usize {
+        limit - RESERVE.min(limit / 16)
     }
+}
+
+/// What a heap answers a call that is about to make something large
+/// ([`Heap::room_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    /// There is room, as far as the limit goes.
+    Enough,
+    /// A collection may make it: the machine is to run one and make the
+    /// call again.
+    AfterCollection,
+    /// There is none: the call raises `&heap-exhausted`.
+    None,
 }
 
 impl Heap {
@@ -105,17 +143,32 @@ impl Heap {
         self.footprint().saturating_add(self.metadata_bytes())
     }
 
-    /// What the limit leaves to allocate before the next collection must be
-    /// posted, as the collection just run found the heap: with L in as few
-    /// blocks as hold it, since the free room in the others is allocated in
-    /// before the heap grows.
-    fn room_above_live(&self) -> usize {
+    /// What may be allocated before the heap holds `up_to`, as the
+    /// collection just run found it: with L in as few blocks as hold it,
+    /// since the free room in the others is allocated in before the heap
+    /// grows.
+    fn room_above_live(&self, up_to: usize) -> usize {
         let live = self.live_bytes();
         let in_blocks = live.saturating_sub(self.external_bytes());
         let needed = live.saturating_add(in_blocks / DATA_PER_METADATA);
-        let room = self.account.shared.limit.get().posted_at();
-        let room = room.saturating_sub(needed);
+        let room = up_to.saturating_sub(needed);
         room - room / DATA_PER_METADATA
+    }
+
+    /// The limit, if the last collection found the heap full. The safe point
+    /// that ran it raises `&heap-exhausted` then.
+    pub fn exhausted(&self) -> Option<usize> {
+        let limits = self.account.shared.limit.get();
+        limits.full.then_some(limits.bytes)
+    }
+
+    /// What the limit leaves to allocate before the next collection must be
+    /// posted, as the collection just run found the heap: what is short of
+    /// the reserve, if that is a 64th of the limit at least.
+    fn room_to_next(&self) -> Option<usize> {
+        let limit = self.heap_limit();
+        let room = self.room_above_live(Limit::reserve_under(limit));
+        (room >= limit / 64).then_some(room)
     }
 
     /// `threshold`, its byte trigger no further off than the limit leaves
@@ -124,8 +177,13 @@ impl Heap {
         if threshold.bytes == usize::MAX {
             return threshold;
         }
+        // A full heap has half of what is left of the reserve, and enough
+        // for a handler to do something in while there is anything left.
+        let left = || self.room_above_live(self.heap_limit()) / 2;
+        let room = self.room_to_next();
+        let room = room.unwrap_or_else(|| left().max(TRUSTED * HELD_OVER));
         GcThreshold {
-            bytes: threshold.bytes.min(self.room_above_live() / HELD_OVER),
+            bytes: threshold.bytes.min(room / HELD_OVER),
             ..threshold
         }
     }
@@ -136,13 +194,20 @@ impl Heap {
     /// its limit stops here before it takes the pages.
     #[inline]
     pub(super) fn note_growth(&self) {
-        let Some(region) = self.region.as_ref() else {
+        let Some(blocks) = self.blocks_held() else {
             return;
         };
-        let blocks = region.spaces().pool().committed_blocks();
         if blocks > self.account.shared.blocks_seen.replace(blocks) {
             self.grew();
         }
+    }
+
+    /// The blocks that hold memory; none while a collection has the
+    /// collector out.
+    #[inline]
+    fn blocks_held(&self) -> Option<u32> {
+        let region = self.region.as_ref()?;
+        Some(region.spaces().pool().committed_blocks())
     }
 
     /// [`Self::note_growth`], of a heap that has taken a block.
@@ -168,9 +233,20 @@ impl Heap {
         }
         let held = self.held_bytes();
         if held > limit {
-            stop(Full::Holds { held }, limit);
+            stop(held, limit);
         }
         self.set_external_room(held);
+    }
+
+    /// The memory of the blocks with nothing in them, which the heap fills
+    /// before it takes others. Finishes the last collection's sweep.
+    fn empty_bytes(&self) -> usize {
+        let mut blocks = 0;
+        self.sweep_timed(|region| {
+            blocks = region.spaces().empty_blocks() as usize;
+            false
+        });
+        blocks * BLOCK
     }
 
     /// Give the memory of every free block back to the system.
@@ -188,7 +264,7 @@ impl Heap {
         let limits = shared.limit.get();
         // Up to where a collection is posted, or to the limit for a heap so
         // scattered that it is past that: not one for every charge.
-        let up_to = match limits.posted_at() {
+        let up_to = match limits.posted_at {
             posted_at if held <= posted_at => posted_at,
             _ => limits.bytes,
         };
@@ -198,60 +274,73 @@ impl Heap {
         });
     }
 
-    /// Whether the call about to make `bytes` bytes, in the heap or outside
-    /// it, should have a collection first: the limit has no room for them,
-    /// and one may run here. Asked before the call has done anything, which
+    /// Whether the limit has room for the `bytes` bytes that a call is about
+    /// to make, in the heap or outside it. Asked before the call has done
+    /// anything. Where there is none and a collection may run here, the call
     /// answers what has the machine collect ([`AtCall::Room`]) and call it
     /// again. Said once, or a check build could not have the memory of what
-    /// the collection freed: [`HELD_OVER`] times there. The allocation then
-    /// stops the process where there is no room still.
+    /// the collection freed: [`HELD_OVER`] times there. Otherwise, and where
+    /// there is no room still, the call raises.
     ///
-    /// The zeal modes say yes to every request, so that their lanes try the
-    /// point; the ones that never collect unasked say no.
+    /// The zeal modes have a collection first for every request, so that
+    /// their lanes try the point; the ones that never collect unasked have
+    /// none.
     ///
     /// [`AtCall::Room`]: crate::AtCall::Room
     #[inline]
-    pub fn room_first(&self, bytes: usize) -> bool {
-        (super::GC_CHECK || bytes > TRUSTED) && self.ask_room(bytes)
+    pub fn room_for(&self, bytes: usize) -> Room {
+        if super::GC_CHECK || bytes > TRUSTED {
+            return self.ask_room(bytes);
+        }
+        Room::Enough
     }
 
-    /// Whether [`Self::room_first`] could say yes to `bytes`, or to fewer.
+    /// Whether [`Self::room_for`] could say anything but [`Room::Enough`] to
+    /// `bytes`, or to fewer.
     #[inline]
     pub(super) fn may_lack_room(&self, bytes: usize) -> bool {
         (super::GC_CHECK || bytes > TRUSTED) && {
             let threshold = self.gc_threshold();
             let limit = self.account.shared.limit.get().bytes;
             let over = || self.held_bytes().saturating_add(bytes) > limit;
-            threshold.polls == 0 || threshold != GcThreshold::NEVER && over()
+            threshold.polls == 0 || over()
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn ask_room(&self, bytes: usize) -> bool {
+    fn ask_room(&self, bytes: usize) -> Room {
         let asked = &self.account.shared.room_asked;
         let threshold = self.gc_threshold();
         let zeal = threshold.polls == 0;
         let most = if zeal { 1 } else { HELD_OVER };
-        // The room last, and of a call made again too: what the collection
-        // it had freed is the system's again before the call takes more.
-        let ask = self.mutator().driver_out()
+        let may_collect = self.mutator().driver_out()
             && self.mutator().no_gc_depth() == 0
-            && (zeal || threshold != GcThreshold::NEVER && self.lacks_room(bytes))
+            && threshold != GcThreshold::NEVER
             && usize::from(asked.get()) < most;
-        asked.set(if ask { asked.get() + 1 } else { 0 });
-        ask
+        // Of a call made again too: what the collection it had freed is the
+        // system's again before the call takes more.
+        let lacks = !(zeal && may_collect) && self.lacks_room(bytes);
+        // No collection makes room for more than the limit.
+        let first = may_collect && (zeal || lacks && bytes < self.heap_limit());
+        asked.set(if first { asked.get() + 1 } else { 0 });
+        match (first, lacks) {
+            (true, _) => Room::AfterCollection,
+            (_, true) => Room::None,
+            _ => Room::Enough,
+        }
     }
 
-    /// Whether a collection could make the room that `bytes` more need, and
-    /// the free blocks' memory does not. One larger than the limit has none
-    /// to wait for.
+    /// Whether the limit has no room for `bytes` more, with the memory of
+    /// the free blocks given back.
     fn lacks_room(&self, bytes: usize) -> bool {
         let limit = self.account.shared.limit.get().bytes;
-        if bytes <= TRUSTED || bytes >= limit {
+        if bytes <= TRUSTED {
             return false;
         }
-        let needed = bytes.div_ceil(BLOCK) * (BLOCK + METADATA_PER_BLOCK);
+        let needed = bytes
+            .div_ceil(BLOCK)
+            .saturating_mul(BLOCK + METADATA_PER_BLOCK);
         let over = || self.held_bytes().saturating_add(needed) > limit;
         over() && {
             self.give_free_blocks_back();
@@ -283,34 +372,43 @@ impl Heap {
     pub(super) fn check_large(&self, bytes: usize) {
         let limit = self.account.shared.limit.get().bytes;
         if bytes > limit {
-            stop(Full::Holds { held: bytes }, limit);
+            stop(bytes, limit);
         }
     }
 
     /// Whether a collection is due for the limit's sake, for the reason the
     /// log gives.
     pub(super) fn near_limit(&self) -> bool {
-        self.held_bytes() > self.account.shared.limit.get().posted_at()
+        self.held_bytes() > self.account.shared.limit.get().posted_at
     }
 
-    /// The end of a collection: stop the process if it found too much live
-    /// for the limit, and keep to it otherwise.
+    /// The end of a collection: keep to the limit, and see whether the heap
+    /// is full and where the next collection is posted. A heap that is past
+    /// where the reserve starts, and whose blocks no collection empties,
+    /// would otherwise have one for each block it takes (#1345).
     pub(super) fn check_limit(&self) {
-        let limit = self.account.shared.limit.get().bytes;
-        if self.room_above_live() < limit / 64 {
-            let live = self.live_bytes();
-            stop(Full::Live { live }, limit);
-        }
+        let shared = &self.account.shared;
+        let mut limits = shared.limit.get();
+        let grew = self.blocks_held() > Some(limits.blocks);
         self.keep_to_limit();
+        let held = self.held_bytes();
+        let left = limits.bytes.saturating_sub(held);
+        let reserve_from = Limit::reserve_under(limits.bytes);
+        let in_reserve = held > reserve_from;
+        let half = (limits.bytes - reserve_from) / 2;
+        let crowded = in_reserve && grew && left + self.empty_bytes() < half;
+        limits.blocks = self.blocks_held().unwrap_or(0);
+        limits.crowded = if crowded { limits.crowded + 1 } else { 0 };
+        // Not at once in a check build, where the garbage of the last two
+        // collections is held as if it were live.
+        limits.full = self.room_to_next().is_none() || limits.crowded >= HELD_OVER;
+        limits.posted_at = match in_reserve || limits.full {
+            true => held + left / 2,
+            false => reserve_from,
+        };
+        shared.limit.set(limits);
+        self.set_external_room(held);
     }
-}
-
-/// Why a heap is full.
-enum Full {
-    /// It holds more than its limit.
-    Holds { held: usize },
-    /// A collection found too much live.
-    Live { live: usize },
 }
 
 /// Stop the process with one line on stderr. An abort and not a panic, for
@@ -319,16 +417,12 @@ enum Full {
 /// written out first, as at an exit.
 #[cold]
 #[inline(never)]
-fn stop(why: Full, limit: usize) -> ! {
+fn stop(needs: usize, limit: usize) -> ! {
     use std::io::Write as _;
-    let what = match why {
-        Full::Holds { held } => format!("it needs {held} bytes"),
-        Full::Live { live } => format!("{live} bytes of it are in use after a collection"),
-    };
     let failures = crate::port::flush_open_output_files();
     let _ = writeln!(
         std::io::stderr(),
-        "patina: the heap is full: {what}, and its limit is {limit} \
+        "patina: the heap is full: it needs {needs} bytes, and its limit is {limit} \
          (--heap-max or PATINA_HEAP_MAX sets another)"
     );
     for (path, error) in failures {
@@ -454,7 +548,7 @@ mod tests {
         shared
             .borrow()
             .set_gc_threshold(GcThreshold::bytes(60 * MIB));
-        let asked = |bytes| shared.borrow().room_first(bytes);
+        let asked = |bytes| shared.borrow().room_for(bytes) == Room::AfterCollection;
         let times = |bytes| (0..5).take_while(|_| asked(bytes)).count();
         let external = shared.borrow().external_bytes_handle();
         external.charge(20 * MIB);
@@ -464,7 +558,8 @@ mod tests {
         assert_eq!(times(8 * MIB), 0, "there is room");
         assert_eq!(times(20 * MIB), HELD_OVER);
         assert_eq!(times(20 * MIB), HELD_OVER, "of the next call");
-        assert_eq!(times(32 * MIB), 0, "no collection makes that much");
+        let room = |bytes| shared.borrow().room_for(bytes);
+        assert_eq!(room(32 * MIB), Room::None, "no collection makes that much");
         assert_eq!(shared.borrow().asked_at_call(), AtCall::Idle);
         assert!(asked(20 * MIB));
         assert_eq!(shared.borrow().asked_at_call(), AtCall::Room);

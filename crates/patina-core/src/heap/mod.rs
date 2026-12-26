@@ -73,7 +73,7 @@ pub mod interrupt;
 // reads yet. The model is re-exported at the crate root.
 #[doc(hidden)]
 pub mod layouts;
-mod limit;
+pub mod limit;
 mod major;
 pub mod mutator;
 mod numeric;
