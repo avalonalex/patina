@@ -62,6 +62,10 @@
    ;; in a union the rest goes to the variable
    ((All (A) (-> (U A #f) A)) (-> (U Integer #f) Integer))
    ((All (A) (-> (U A #f) A)) (-> Boolean #t))
+   ((All (A) (-> (U A Integer) A)) (-> (U 1 String) String))
+   ;; what one argument has told is not forgotten at the next one
+   ((All (A) (-> A Integer A)) (-> String 1 String))
+   ((All (A) (-> A Symbol A)) (-> String 'a String))
    (Find (-> (-> Symbol (U Integer #f)) (Listof Symbol) (U Integer #f)))
    (Fold (-> (-> Integer Real Real) 0 (Listof Natural) Real))
    (Filter (-> (-> Integer Boolean) (Listof Integer) (Listof Real)))
@@ -126,6 +130,7 @@
  '((Fold (-> Pair '() (Listof Integer) (Listof Integer)))      ; B would have to contain itself
    ((All (A) (-> (Listof A))) (-> '()))                        ; only () is a list for all types
    ((All (A) (-> (Stack A) Integer)) (-> Stack Integer))       ; each stack is one of something
+   ((-> Integer) (-> Nothing Integer))                         ; nobody can call the second one
    ;; an All outside of the first -> or after it means the same here
    ((All (A) (-> (-> A A))) (-> Id))
    ((All (A B) (-> A (-> B A))) (All (A) (-> A (All (B) (-> B A)))))))

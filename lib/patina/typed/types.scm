@@ -182,7 +182,7 @@
         ((tagged? t 'many) (cons 'many (map part (cdr t))))
         ((list-type? t) (list-of (part (third t))))
         ((and (tagged? t 'fn) (or larger? (not (fn-test t))))
-         (make-fn (fn-vars t) (map given (fn-params t)) (and (fn-rest t) (given (fn-rest t)))
+         (make-fn (fn-vars t) (map given (fn-params t)) (given (fn-rest t))
                   (part (fn-result t)) #f))
         ((not larger?) none)
         ((tagged? t 'rec 'own) (list (car t) (second t)))

@@ -35,7 +35,12 @@
   (show (meet (type '(Grow Integer) growing) (type '(Grow2 Integer) growing))))
 (test-equal "what is only in the first" '(Pairof Integer (Grow (Listof Integer)))
   (show (minus (type '(Grow Integer) growing) (type '(Grow2 Integer) growing))))
-;; Is Any in one of these?  That comes up again and again here.
+;; Some questions come up again and again, and are answered once: many in the first of these, and
+;; in the second whether Any is in one of the types.
+(test-equal "() is in both"
+  '(U Symbol (Pairof (Nest Symbol) (Listof (Nest Symbol)))
+      (Pairof (Nest (Nest Symbol)) (Listof (Nest (Nest Symbol)))))
+  (show (minus (type '(Nest (Nest Symbol)) growing) (type '(Nest (Nest Integer)) growing))))
 (test-equal "what is in both and what is not are the whole" #t
   (let ((a (type '(U (Nest Natural) (Nest Vector) (Pairof (Listof Symbol) Any)) growing))
         (b (type '(U (Nest Natural) (Nest Vector) (Pairof (Listof Symbol) String)) growing)))
