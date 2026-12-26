@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import resource
 import shutil
 import subprocess
@@ -956,6 +957,19 @@ class GcArithmetic(unittest.TestCase):
         self.assertGreaterEqual(high, center)
         self.assertEqual(self.gc.bootstrap([1.25] * 10), (1.25, 1.25))
 
+    def test_a_float_kernel_s_fixnum_twin(self):
+        # K6 (#1058): constants and the operations that must know the scale,
+        # and neither a name nor an exact number.
+        self.assertEqual(self.gc.fixed_point('(define (pt*x-1.5 a) (+ (* a -0.5) (- (/ a 2.) (sqrt a)) 16 1.5))'),
+                         '(define (pt*x-1.5 a) (+ (fixed-* a -524288) (- (fixed-/ a 2097152) (fixed-sqrt a)) 16 '
+                         '1572864))')
+        self.assertEqual(self.gc.fixed_point("'#( 0.25\n -1.0) (inexact x) (atan* x) (list * /)"),
+                         "'#( 262144\n -1048576) (fixed-inexact x) (atan* x) (list * /)")
+        shim = (SOURCE / 'crates/patina-tests/bench_programs/gc/shims/fixed-point.scm').read_text()
+        self.assertEqual(set(re.findall(r'\b\d{5,}\b', shim)), {str(self.gc.FIXED_ONE)})
+        for call in ('*', '/', 'inexact', 'sqrt', 'sin', 'cos', 'atan'):
+            self.assertRegex(shim, r'\(define(-syntax)? \(?fixed-' + re.escape(call) + r'\s')
+
     def test_the_table_s_workloads(self):
         table = json.loads((self.gc.GC / 'gbs.json').read_text())['workloads']
         names = [w['name'] for w in table]
@@ -1227,6 +1241,7 @@ class GcCensusArithmetic(unittest.TestCase):
         (total, immediates, to young holders at 64 K)."""
         variants = [0] * 30
         variants[23], variants[2] = closures, flonums
+        zeros = flonums // 10
         total = pairs + closures + flonums
         fv = [0] * 14
         fv[2] = closures
@@ -1239,11 +1254,16 @@ class GcCensusArithmetic(unittest.TestCase):
             f'bytes_by_arena {[16 * pairs, 0, 0, 32 * closures + 16 * flonums]}',
             f'today_bytes_by_arena {[16 * pairs, 0, 0, 88 * closures + 72 * flonums]}',
             f'vec_len {[0] * 14}', f'str_len {[0] * 14}', f'obj_variant {variants}',
+            f'flonum_class {[flonums - 2 * zeros, zeros, 0, zeros]}',
             f'closure_fv {fv}', f'record_fields {[0] * 14}', f'size_hist {size}',
             f'young_alloc_class1 {[survive[1]] + [0] * 8}', f'young_surv_class1 {[survive[0]] + [0] * 8}',
             'rs_sum [1, 2, 3, 4, 5, 6] rs_max [1, 1, 1, 1, 1, 1] rs_nonempty [1, 2, 3, 4, 5, 6]',
             'cap_full 2 frames 10 regs 40 max_regs 30 restore 1 rframes 5 rregs 20 cap_delim 0 dframes 0 dregs 0',
             'variant_names BigInt,Rational,Real',
+            'type_test Pair asked 300 headers 0 yes 200',
+            'type_test Closure asked 100 headers 0 yes 100',
+            'type_test Symbol asked 90 headers 30 yes 10',
+            'type_test MutableCell asked 70 headers 70 yes 70',
         ]
         for t, imm, young in stores:
             lines.append(f'site vector_set total {t} imm {imm} heapval {t - imm} target_unknown 0 '
@@ -1260,6 +1280,7 @@ class GcCensusArithmetic(unittest.TestCase):
                                               'restore': 1, 'rframes': 5, 'rregs': 20, 'cap_delim': 0,
                                               'dframes': 0, 'dregs': 0})
         self.assertEqual(d['variant_names'], ['BigInt', 'Rational', 'Real'])
+        self.assertEqual(d['type_tests']['Symbol'], {'asked': 90, 'headers': 30, 'yes': 10})
         site = d['sites']['vector_set']
         self.assertEqual((site['total'], site['imm'], site['old_to_young'][2]), (100, 60, 5))
 
@@ -1299,6 +1320,21 @@ class GcCensusArithmetic(unittest.TestCase):
         self.assertEqual((rates['sweep_ns_per_slot'], rates['mark_ns_per_live'], rates['deep_mark_mean_us']),
                          (2.0, 3.0, 302))
         self.assertTrue(any('deeprec 200,000 frames' in line for line in self.census.report_lines(r)))
+        # Of 100 flonums, 80 in a word, 10 zeros and 10 with a box each (K6).
+        self.assertEqual(r['flonums'], {'a': [80, 10, 0, 10], 'deeprec': [80, 10, 0, 10]})
+        self.assertTrue(any('flonums of a, 0.0 M: 90.00% would allocate nothing (80.00% in a word, 10.00% zeros, '
+                            '0.00% infinities and NaNs)' in line for line in self.census.report_lines(r)))
+        few = {'b': {'default': {'summary': parse(self.summary(pairs=100_000)), 'log': [], 'gclog': []}}}
+        self.assertEqual(self.census.rows(few)['flonums'], {}, 'under 1% of what it allocates')
+        # Type tests summed over the workloads, most header reads first.
+        self.assertEqual(list(r['type_tests']), ['MutableCell', 'Symbol', 'Pair', 'Closure'])
+        self.assertEqual(r['type_tests']['Symbol'],
+                         {k: len(results) * n for k, n in {'asked': 90, 'headers': 30, 'yes': 10}.items()})
+        lines = self.census.report_lines(r)
+        self.assertTrue(any(line.startswith('type tests told by the word') and
+                            line.endswith('Pair 75.0%, Closure 25.0%') for line in lines), lines)
+        self.assertTrue(any(line.startswith('type tests that read a header') and
+                            line.endswith('MutableCell 70.0%, Symbol 30.0%') for line in lines), lines)
 
     def test_each_backend_s_rows_count_its_own_runs(self):
         parse = self.census.parse_summary

@@ -373,6 +373,11 @@ flonums under [K6](#k6)).*
   (`crates/patina-core/src/tagged_value.rs`: `TaggedValue`'s special-value constants [S]).
 - **One exact heap bit:** the barrier's value filter is one `tbz w, #2`, removing 64% of heap stores [P, store-mix
   census]. Seven kinds get primary tags, so their type tests need no header load (calls are 10–31% of dispatches [P]).
+  5f.1 counted the type tests of the benchmark sets on both backends and kept this table ([#1058]): closures, pairs,
+  vectors and records are most of what the VM asks for, and symbols lead what a program's own predicates read a header
+  for. No workload asks for a bytevector, whose length check reads the header anyway; but no other kind earns its tag.
+  A captured variable's cell, the most read, would save 0.2–0.7% of instructions on the rows that read it most and no
+  cycles, and compiled code needs no test of one.
 - **Code references are values** (`1111` references to code descriptors): code liveness is ordinary marking. The aarch64
   sequences (a checked `car` in 4 instructions, `vector-ref` in 10) are confirmed by stage 6; detail: DESIGN H.1.
 
@@ -2962,6 +2967,7 @@ from them on these known points before filing it:
 [#931]: https://github.com/avalonalex/patina/issues/931
 [#938]: https://github.com/avalonalex/patina/pull/938
 [#939]: https://github.com/avalonalex/patina/pull/939
+[#1058]: https://github.com/avalonalex/patina/issues/1058
 [#1030]: https://github.com/avalonalex/patina/pull/1030
 [#1042]: https://github.com/avalonalex/patina/pull/1042
 [4g's exit check]: https://github.com/avalonalex/patina/issues/647#issuecomment-7446627663

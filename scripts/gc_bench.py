@@ -115,6 +115,21 @@ def apply_input(spec, checkout_text):
     raise ValueError('an input with no count')
 
 
+# What a fixnum twin's numbers are multiplied by, as shims/fixed-point.scm says.
+FIXED_ONE = 1 << 20
+FIXED_CALLS = r'\((\*|/|inexact|sqrt|sin|cos|atan)(?=\s)'
+# A decimal constant, and not part of a name or of a longer number.
+FLONUM = r'(?<![\w.*+/!?<>=-])[+-]?\d+\.\d*(?![\w.])'
+
+
+def fixed_point(text):
+    """The fixnum twin of a float kernel (K6): each flonum constant written
+    as the fixnum nearest FIXED_ONE times it, and each call of an operation
+    that has to know the scale pointed at shims/fixed-point.scm's."""
+    text = re.sub(FIXED_CALLS, r'(fixed-\1', text)
+    return re.sub(FLONUM, lambda m: str(round(float(m[0]) * FIXED_ONE)), text)
+
+
 def macroprog(n=2500):
     """A program of 2,500 top-level definitions through the standard macros,
     each called once (the loading workload of #643)."""
@@ -163,7 +178,10 @@ def prepare(workload, scratch, epilogue=EPILOGUE):
             with (run_dir / how['from']).open(errors='replace') as source:
                 target.write_text(''.join(line for _, line in zip(range(how['lines']), source)))
         if kind == 'larceny-r7rs':
-            text = (r7rs / 'src' / f'{workload["source"]}.scm').read_text() + (r7rs / 'src/common.scm').read_text()
+            text = (r7rs / 'src' / f'{workload["source"]}.scm').read_text()
+            if workload.get('fixed_point'):
+                text = (GC / 'shims/fixed-point.scm').read_text() + fixed_point(text)
+            text += (r7rs / 'src/common.scm').read_text()
             stdin = scratch / f'{name}.input'
             checkout = (r7rs / 'inputs' / f'{workload["source"]}.input')
             stdin.write_text(apply_input(workload['input'], checkout.read_text() if checkout.exists() else ''))

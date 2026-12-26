@@ -621,6 +621,25 @@ a kernel checks every theorem, and nothing else has to be right.
 exercises. No knowledge of Lean or of type theory is needed for it. The kernel can
 also check theorems that Lean itself has proved and written to a file.
 
+`(patina typed)` will be a type checker for Scheme programs, as a library in portable
+Scheme. Its first part is there, types as sets of values, and checks nothing yet:
+
+```scheme
+(import (scheme base) (scheme write) (patina typed types))
+(define names
+  (define-types '((define-type (Chain A) (U '() (Pairof A (Chain A))))) standard-types))
+(define (type t) (parse t names))
+(write (fits? (type '(Chain Integer)) (type '(Listof Real))))           ; #t
+(newline)
+(write (show (minus (type '(U Integer String #f)) (type 'Integer))))    ; (U String #f)
+(newline)
+```
+
+It is an experiment: until [it is finished](https://github.com/avalonalex/patina/issues/1315)
+its names may change without notice. [Its design](PRD/typed/TYPED_DESIGN.md) is also a
+course on type checkers, from their beginnings up to dependent types, and
+[the plan](PRD/TYPED_PRD.md) says what comes when.
+
 A limited Snow workflow is available for an explicitly selected set of source archives:
 
 ```sh
