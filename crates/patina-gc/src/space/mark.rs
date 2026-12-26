@@ -147,8 +147,7 @@ impl Regions {
     /// `table`; `None` where it is no reference, or none this check admits.
     /// In order:
     ///
-    /// 1. `table` has a kind on the word's tag, read through its tag map
-    ///    ([`LayoutTable::with_tag_map`]): no other word with bit 2 clear;
+    /// 1. `table` has a kind on the word's tag: no word with bit 2 clear;
     /// 2. its address is in a block of the data whose entry says the
     ///    small-object or the non-moving space (an unclaimed block's entry
     ///    is zero, no space; an immortal block's object is refused, as
@@ -347,8 +346,7 @@ impl Regions {
         if header & 0xFF != HEADER_LOW {
             return None;
         }
-        // A headered tag has bit 2 set, a mapped one too
-        // (`LayoutTable::with_tag_map`).
+        // A headered tag has bit 2 set.
         let tag = Tag::new((word.raw() & 0xF) as u8);
         let id = table.kind_of(tag, Some((header >> 8) as u8))?;
         Some((id, header >> 16))
@@ -476,8 +474,7 @@ impl Regions {
         if header & 0xFF != HEADER_LOW {
             return None;
         }
-        // A header-dispatched tag has bit 2 set (`LayoutTable::new`,
-        // `with_tag_map`).
+        // A header-dispatched tag has bit 2 set (`LayoutTable::new`).
         let tag = Tag::new((word.raw() & 0xF) as u8);
         if table.kind_of(tag, Some((header >> 8) as u8))? != rule.of {
             return None;

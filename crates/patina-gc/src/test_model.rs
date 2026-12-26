@@ -59,12 +59,6 @@ crate::declare_layouts! {
     pub model TestModel;
     pub table TABLE;
     hosts: TestHosts;
-    // The transitional map's `111` at a 16-aligned object, read as `1111`
-    // by its header (5c.3, #1055), which core's descriptors are named by
-    // until 5f (#1058): the model takes it too, so the collector's own
-    // tests reach a headered kind through such a word. No kind is on
-    // `0111`, §5's final record tag.
-    tag_map: 0b0111 => 0b1111;
     // A name, which a program can make again from its spelling (§9.5).
     held_keys: crate::test_model::holds_key;
     kind Pair = 0 {
@@ -312,12 +306,12 @@ mod tests {
             );
             assert_eq!(table.kind(kind.id), kind);
         }
-        // Every heap tag but the symbol's is in use: the procedure's since
-        // 5c.4, and the record's old tag read as `1111` by the header
-        // alias until 5f (5c.3). Asked of the tag alone: `kind_of` with a
+        // Every heap tag but the symbol's and the record's is in use, the
+        // procedure's since 5c.4. Asked of the tag alone: `kind_of` with a
         // code answers `None` for a kind on another tag too.
-        assert_eq!(table.dispatch(Tag::new(0b1101)), TagDispatch::Unused);
-        assert_eq!(table.dispatch(Tag::new(0b0111)), TagDispatch::ByHeaderType);
+        for unused in [0b1101, 0b0111] {
+            assert_eq!(table.dispatch(Tag::new(unused)), TagDispatch::Unused);
+        }
         assert_eq!(
             table.dispatch(Tag::new(0b0101)),
             TagDispatch::Kind(Proc::KIND)

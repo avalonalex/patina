@@ -539,8 +539,6 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         if M::LAYOUT.names_pair(word)
             && let Some(span) = self.pair_at(word)
         {
-            // A pair's tag is a layout tag or a mapped one, both of which
-            // `names_block_object`, and so `is_reference`, admits.
             debug_assert!(M::is_reference(word));
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             self.spaces.regions().refuse_stale_stamp(word, span.start);
@@ -968,8 +966,7 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
     }
 
     /// [`Self::child`] for a value of a tail, a fixnum first: no tag of
-    /// three zeros names an object (`LayoutTable::with_tag_map`, asserted
-    /// by [`Self::lent`]). Through `mark`'s
+    /// three zeros names an object (asserted by [`Self::lent`]). Through `mark`'s
     /// tests a vector of a million fixnums cost 44% more cycles to scan than
     /// it had in the arena (5d.2, #1056).
     #[inline(always)]
@@ -2738,7 +2735,6 @@ mod tests {
         crate::declare_layouts! {
             pub(super) model PlainModel;
             pub(super) table PLAIN_TABLE;
-            tag_map: 0b0111 => 0b1111;
             kind Two = 0 {
                 tag: 0b1111,
                 header: 50,
@@ -3302,140 +3298,6 @@ mod tests {
         let datum = heap.pair(fixnum(2), fixnum(0));
         let e = heap.ephemeron(key, datum);
         heap.mark(&[e], None);
-    }
-
-    /// `TestModel`'s kinds, with tag `011` naming its pair in the blocks
-    /// too ([`LayoutTable::with_tag_map`]): the transitional map under which
-    /// core's pairs are in the blocks with their tag (5b.5, #1054).
-    enum MappedPairs {}
-
-    const MAPPED: crate::layout::LayoutTable =
-        crate::layout::LayoutTable::new("MappedPairs", crate::test_model::TABLE.kinds())
-            .with_tag_map(&[(0b011, 0b0100), (0b0111, 0b1111)]);
-
-    // SAFETY: test-only; `TestModel`'s kinds in a checked table, no walk
-    // state.
-    unsafe impl ObjectModel for MappedPairs {
-        const LAYOUT: &'static crate::layout::LayoutTable = &MAPPED;
-        type Walks = ();
-        type Heap = ();
-        type Hosts = ();
-    }
-
-    // SAFETY: test-only; `TestModel`'s kinds, whose promise holds; the
-    // map adds no field.
-    unsafe impl crate::LayoutPromise for MappedPairs {}
-
-    /// A pair's word under the map: its address and tag `011`, its stamp
-    /// kept.
-    fn mapped(pair: Word) -> Word {
-        Word::from_raw((pair.raw() & !0xF) | 0b011)
-    }
-
-    /// A mapped word names its kind's object at its address, for the
-    /// model that declares the map alone; a word with bit 3 set, which no
-    /// 16-byte-aligned object's word has, names nothing.
-    #[test]
-    fn a_mapped_tag_names_its_kind_for_its_model_alone() {
-        let heap = Heap::new();
-        let pair = mapped(heap.pair(fixnum(1), fixnum(2)));
-        assert!(MappedPairs::is_reference(pair) && !TestModel::is_reference(pair));
-        assert_eq!(
-            MAPPED.dispatch_word(pair),
-            crate::layout::TagDispatch::Kind(crate::test_model::Pair::KIND)
-        );
-        let span = heap.spaces.regions().object_at(&MAPPED, pair).unwrap();
-        assert_eq!(span.start, Address::of_word(pair));
-        assert!(
-            heap.spaces
-                .regions()
-                .object_at(TestModel::LAYOUT, pair)
-                .is_none()
-        );
-        let unaligned = Word::from_raw(pair.raw() | 0b1000);
-        assert!(!MappedPairs::is_reference(unaligned));
-        assert!(
-            heap.spaces
-                .regions()
-                .object_at(&MAPPED, unaligned)
-                .is_none()
-        );
-        assert!(!MappedPairs::is_reference(fixnum(9)) && !MappedPairs::is_reference(BWP));
-    }
-
-    /// The marker follows a mapped word, from a root and from a field,
-    /// and judges it by its mark, as it does its kind's own tag; under the
-    /// model without the map the same graph's pairs read as immediates.
-    #[test]
-    fn marking_follows_mapped_pairs() {
-        let mut heap = Heap::new();
-        let leaf = heap.vector(&[fixnum(7)]);
-        let inner = mapped(heap.pair(leaf, fixnum(0)));
-        let outer = mapped(heap.pair(fixnum(1), inner));
-        let lost = mapped(heap.pair(fixnum(2), fixnum(3)));
-        let counts = heap.mark_over::<MappedPairs>(&[outer], None, None);
-        assert!(heap.marked(outer) && heap.marked(inner) && heap.marked(leaf));
-        assert!(!heap.marked(lost));
-        assert_eq!(counts.marked_objects, 3);
-
-        let counts = heap.mark_over::<TestModel>(&[outer], None, None);
-        assert_eq!(counts.marked_objects, 0, "{counts:?}");
-    }
-
-    /// `TestModel`'s kinds under the whole map core's words have at 5d's end,
-    /// three of whose tags are other kinds' final ones (5d.2, #1056).
-    enum Transitional {}
-
-    const TRANSITIONAL: crate::layout::LayoutTable =
-        crate::layout::LayoutTable::new("Transitional", crate::test_model::TABLE.kinds())
-            .with_tag_map(&[
-                (0b011, 0b0100),
-                (0b0100, 0b0110),
-                (0b0101, 0b1100),
-                (0b0110, 0b0101),
-                (0b0111, 0b1111),
-            ]);
-
-    // SAFETY: test-only; `TestModel`'s kinds in a checked table, no walk
-    // state.
-    unsafe impl ObjectModel for Transitional {
-        const LAYOUT: &'static crate::layout::LayoutTable = &TRANSITIONAL;
-        type Walks = ();
-        type Heap = ();
-        type Hosts = ();
-    }
-
-    // SAFETY: test-only; `TestModel`'s kinds, whose promise holds; the map
-    // adds no field.
-    unsafe impl crate::LayoutPromise for Transitional {}
-
-    /// Each object is marked as the kind its word's tag reads as, where that
-    /// tag is another kind's final one: a vector's word has the pair's, and
-    /// a closure's the vector's. A mark by the tag's own kind would read a
-    /// header as a car, or a descriptor as a header.
-    #[test]
-    fn marking_reads_a_tag_that_is_another_kinds_final_one() {
-        let mut heap = Heap::new();
-        let worn = |word: Word, tag: u64| Word::from_raw((word.raw() & !0xF) | tag);
-        let held = worn(heap.pair(fixnum(1), fixnum(2)), 0b011);
-        let string = worn(
-            heap.headered(Str::LAYOUT, Str::LAYOUT.tag.bits(), 4),
-            0b0101,
-        );
-        let inner = worn(heap.vector(&[held, string]), 0b0100);
-        let cell = heap.headered(Cell::LAYOUT, OTHER, 0);
-        heap.set(cell, 1, inner);
-        let code = worn(heap.descriptor(1), 0b0111);
-        let closure = worn(heap.procedure(code, &[worn(cell, 0b0111)]), 0b0110);
-        let outer = worn(heap.pair(closure, fixnum(0)), 0b011);
-        let root = worn(heap.vector(&[outer, fixnum(3)]), 0b0100);
-        let lost = worn(heap.vector(&[held]), 0b0100);
-        let counts = heap.mark_over::<Transitional>(&[root], None, None);
-        for word in [root, outer, closure, code, cell, inner, held, string] {
-            assert!(heap.marked(word), "{word:?}");
-        }
-        assert!(!heap.marked(lost));
-        assert_eq!((counts.marked_objects, counts.refused_words), (8, 0));
     }
 
     /// `TestModel`'s kinds, whose ephemerons hold a cell as a key

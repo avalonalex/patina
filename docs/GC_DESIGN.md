@@ -475,9 +475,7 @@ not the tag, and still visits it.
 
 From 5b.5 to 5f.3 a word kept the three-bit tag it had before stage 5 (a pair's
 `011`, a vector's `100`, a string's `101`, a closure's `110`, any other's
-`111`), which the table read through a map to the final ones
-(`LayoutTable::with_tag_map`). Core declares no map now; the collector's own
-tests still use one, until it goes in its own change.
+`111`), which the table read through a map to the final ones. The map is gone.
 
 **A length in the referent** (5c.4, #1055). §6's VM closure has no
 header: word 0 references its code descriptor, which counts its free
@@ -3400,7 +3398,7 @@ field last in `Heap`. Every heap object is allocated from it.
   marking a pair 297 instructions against the arena's 102, and the twins
   with the scan, the mark and the push inlined into the drain bring it to
   122). A word whose tag names a kind of a pair's shape (headerless, 16
-  bytes, two values: `LayoutTable::names_pair`, a mapped tag among them)
+  bytes, two values: `LayoutTable::names_pair`)
   takes a path of its own (5b.7, #1054): `Marker::pair_at` checks the
   block and its space and reads the metadata byte, with no dispatch through
   the table, and the scan reads the two words with no walk of the kind's
