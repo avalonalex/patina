@@ -15,6 +15,7 @@ use super::block_objects::{
     BIGNUM, COMPLEX, FLONUM, HEADER_CODE, Lane, NEGATIVE_BIGNUM, RATNUM, kind_bytes,
 };
 use super::layouts::{Complex, Flonum};
+use crate::census::{ANY_NUMBER, header_test};
 use crate::tagged_value::TaggedValue;
 
 pub(crate) const FLONUM_BYTES: usize = kind_bytes(&Flonum::LAYOUT);
@@ -85,7 +86,21 @@ impl Heap {
     #[inline]
     #[track_caller]
     pub(super) fn number(&self, tv: TaggedValue) -> Option<HeapNumber<'_>> {
-        let (header, first) = self.headered(tv)?;
+        let headered = self.headered(tv);
+        let number = self.number_of(tv, headered);
+        header_test(ANY_NUMBER, headered.is_some(), number.is_some());
+        number
+    }
+
+    /// The number `tv`, whose header and first word are `headered`.
+    #[inline(always)]
+    #[track_caller]
+    fn number_of(
+        &self,
+        tv: TaggedValue,
+        headered: Option<(u64, &patina_gc::HeapSlot)>,
+    ) -> Option<HeapNumber<'_>> {
+        let (header, first) = headered?;
         match header & HEADER_CODE {
             FLONUM => Some(HeapNumber::Real(f64::from_bits(first.load().raw()))),
             COMPLEX => Some(HeapNumber::Complex {

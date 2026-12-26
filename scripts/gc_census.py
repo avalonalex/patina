@@ -69,7 +69,7 @@ def build(env):
 def parse_summary(text):
     """A census summary: `key [list]` lines, `key value ...` pairs, and the
     per-site lines."""
-    d = {'sites': {}}
+    d = {'sites': {}, 'type_tests': {}}
     for line in text.splitlines():
         if line.startswith('site '):
             f = line.split(' ', 2)
@@ -80,6 +80,10 @@ def parse_summary(text):
             d['sites'][name] = entry
             continue
         key, _, rest = line.partition(' ')
+        if key == 'type_test':
+            kind, _, counts = rest.partition(' ')
+            d['type_tests'][kind] = {k: int(v) for k, v in re.findall(r'(\w+) (\d+)', counts)}
+            continue
         if key in ('rs_sum', 'idhash', 'cap_full'):
             # Lines of several figures; the hashing and continuation lines
             # reuse names (`regs`, `max_regs`), so they keep their own.
@@ -175,6 +179,30 @@ def rows_by_backend(results):
             if backend in split and any(r.get('default') for r in split[backend].values())}
 
 
+def type_tests(default):
+    """The program's type tests over {workload: summary}, for the kinds' tags
+    (5f.1, #1058): {kind: {'asked', 'headers', 'yes', 'share'}}, most header
+    reads first, then most asked. `share` is the kind's share of a workload's
+    header reads, or for a kind its tag tells of its tests, averaged over the
+    workloads, so that a long one counts as much as a short one."""
+    out = {}
+    for d in default.values():
+        tests = d.get('type_tests', {})
+        for key in ('headers', 'asked'):
+            kinds = {k: t[key] for k, t in tests.items() if key == 'headers' or not t['headers']}
+            total = sum(kinds.values())
+            for kind, n in kinds.items():
+                if key == 'headers' and not tests[kind]['headers']:
+                    continue
+                row = out.setdefault(kind, {'asked': 0, 'headers': 0, 'yes': 0, 'share': 0.0})
+                row['share'] += n / total / len(default)
+        for kind, t in tests.items():
+            row = out.setdefault(kind, {'asked': 0, 'headers': 0, 'yes': 0, 'share': 0.0})
+            for key in ('asked', 'headers', 'yes'):
+                row[key] += t[key]
+    return dict(sorted(out.items(), key=lambda kv: (-kv[1]['headers'], -kv[1]['asked'], kv[0])))
+
+
 def rows(results, backend='vm'):
     """#647's census rows from one backend's {workload: {config:
     {'summary', 'log', 'gclog'}}}."""
@@ -209,6 +237,7 @@ def rows(results, backend='vm'):
     # for K6 (#1058): those of the workloads they are at least 1% of.
     out['flonums'] = {n: d['flonum_class'] for n, d in default.items()
                       if sum(d.get('flonum_class', ())) >= 0.01 * d['alloc_total']}
+    out['type_tests'] = type_tests(default)
     out['mix_vectors'] = sum(d['alloc_by_arena'][1] for d in default.values()) / allocations
     out['mix_cells'] = sum(d['obj_variant'][V_CELL] for d in default.values()) / allocations
     # Survival per nursery size, by count.
