@@ -3905,7 +3905,7 @@ most of them, which is accepted and fails:
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two |
 | The maker of a record leaves out a field | `(define-record-type p (make-p) p? (x p-x set-p-x!))`: what is in `x` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read. (The checker that is in Patina already refuses this) |
-| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` was a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289) when this was written. Elsewhere both are `+nan.0`, and that is a `Real`. And in Patina `real?` says yes to `1+0i`, while `<` [refuses it](https://github.com/avalonalex/patina/issues/1365). In Gauche 0.9.15, `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` is a procedure and not 2, because the first and the last `lambda` do nothing |
+| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` was a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289) when this was written. Elsewhere both are `+nan.0`, and that is a `Real`. And in Patina `real?` says yes to `1+0i`, while `<` [refuses it](https://github.com/avalonalex/patina/issues/1365). In Gauche 0.9.15, `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` is a procedure and not 2, because the first and the last `lambda` do nothing. Also in Gauche, some code that is never reached is a mistake, or its compiler does not come to an end: `(let () (define a b) (define b a) a)` and `(let () (define x ((lambda (t) x) x)) x)` |
 | A promise is a pair | in chibi, and `force` writes into it. So a program that looks into a promise as if it was a pair can find something else there after `force` |
 | Nobody looks at what is never reached | `(if #t 5 (if))` is accepted. But it is no program, and a Scheme system refuses it before it runs. (The checker that is in Patina already refuses it too.) Gauche also refuses `(if #t 5 (cons 5))` |
 
@@ -4478,6 +4478,10 @@ The first is what the program says, and the second what the macro has made of it
 | `no rule of this macro fits here.  It has rules for: ...` | the use does not have the form of any of its patterns | the line shows the patterns |
 | `outside there is a macro m too, and with both of them the systems do not agree` | a macro in a body has the name of one outside | another name |
 | `a macro mentions y in its template and also binds a y that it has got` | in `(let ((w 2)) y)` the `w` is what the user has given, and it is called `y`. The two are different variables, but [not in Patina](https://github.com/avalonalex/patina/issues/1381) | another name for the variable of the program |
+| `a macro makes two variables here that have one name` | `(let ((p 1) (x "a")) x)` in the template, and somebody gives `x` for `p`. Again these are two, and [Patina says that this is ambiguous](https://github.com/avalonalex/patina/issues/771) | another name for the variable of the program, or two `let` in the template, one in the other |
+| `a macro looks for x here, and finds another x that comes from a macro` | `x` is a literal of the one macro, and another macro has made a variable `x`. They are two, but [not always in Patina](https://github.com/avalonalex/patina/issues/1389) | another name for that variable |
+| `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
+| `a macro has a A of its own in this type, and gets another one` | the template has `(All (A) (-> A t))`, and `A` comes in for `t`. In `syntax-rules` nobody knows that types have letters. So the two would become one | another letter in the macro |
 | `macros make more and more of this, and it does not seem to come to an end` | what the macro makes has a use of the same macro in it, and so on. Or it doubles its argument each time | is there a rule in which it stops? |
 
 **About names, and what comes first:**
@@ -4795,8 +4799,8 @@ everything that could go on for ever:
 | files that include one another | 40 | `these files include each other` |
 
 (The checker that is in Patina already has other ones. 100,000 steps for one form of the program, and after that it goes
-on with the next form. 400 uses of macros inside one another. And no form may have more than 100,000 parts when its
-macros are gone. 300 looks inside one another, as when 300 procedures without a type line call each other in a
+on with the next form. 400 uses of macros inside one another, 200,000 steps for the macros of one form, and 5,000,000
+for all forms together. And no form may have more than 100,000 parts when its macros are gone. 300 looks inside one another, as when 300 procedures without a type line call each other in a
 chain. 20 rounds for a variable that is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000
 parts for the type of a variable that is assigned, and 5,000 for that of any other value. A type can have about
 1,000 words, and a program 1,000 types. And if a test with very many parts says more than 300 small things, they are
