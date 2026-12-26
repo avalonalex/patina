@@ -12,9 +12,11 @@
 (define (type t names) (parse t names))
 (define (answers a b)                   ; to all three questions
   (list (fits? a b) (show (meet a b)) (show (minus a b))))
-(define (counted from to f)             ; ((f from) ... (f to))
-  (if (> from to) '() (cons (f from) (counted (+ from 1) to f))))
-(define (name word i) (string->symbol (string-append word (number->string i))))
+(define (counted from to f)             ; ((f from) ... (f to)), in this order
+  (if (> from to) '() (let ((x (f from))) (cons x (counted (+ from 1) to f)))))
+(define (name . parts)
+  (string->symbol
+   (apply string-append (map (lambda (p) (if (number? p) (number->string p) p)) parts))))
 
 ;; ---- Types that grow
 
@@ -46,10 +48,44 @@
         (b (type '(U (Nest Natural) (Nest Vector) (Pairof (Listof Symbol) String)) growing)))
     (fits? a (join (meet a b) (minus a b)))))
 
-;; Here the last step comes while the numbers from 100 on are compared, and none may get lost.
-(test-equal "130 numbers and 130 others" #t
-  (let ((numbers (lambda (from to) (type (cons 'U (counted from to (lambda (i) i))) growing))))
-    (fits? (numbers 100 130) (meet (numbers 1 130) (numbers 100 229)))))
+;; Each number is held against each number, and the steps end before that.  None may get lost.
+(let* ((numbers (lambda (from to) (cons 'U (counted from to (lambda (i) i)))))
+       (a (type (numbers 1 130) growing)) (b (type (numbers 100 229) growing)))
+  (test-equal "130 numbers and 130 others" #t (fits? (type (numbers 100 130) growing) (meet a b)))
+  (test-equal "130 numbers without 130 others" (numbers 1 99) (show (minus a b))))
+
+;; ---- Large grammars
+
+;; E1 is a type for a language with 100 kinds of nodes, F1 has them in another order, and in G each
+;; kind of node has a name and a test.
+(define (kind i) (list 'quote (name "k" i)))
+(define grammars
+  (let ((grammar (lambda (E order)
+                   (define (node i) (list 'List (kind (order i)) E E))
+                   `(define-type ,E (U Integer ,@(counted 1 100 node))))))
+    (define-types
+     (append
+      (counted 1 3 (lambda (i) (grammar (name "E" i) (lambda (i) i))))
+      (counted 1 3 (lambda (i) (grammar (name "F" i) (lambda (i) (- 101 i)))))
+      (list `(define-type G (U Integer ,@(counted 1 100 (lambda (i) (name "G" i))))))
+      (counted 1 100 (lambda (i) `(define-type ,(name "G" i) (List ,(kind i) G (Listof G)))))
+      (counted 1 100
+        (lambda (i) `(define-type ,(name "G" i "?") (-> Any Boolean : ,(name "G" i))))))
+     standard-types)))
+(define (grammar t) (type t grammars))
+;; Three times is too much, and the steps end in the third one, or in the second.  The answer is no
+;; then, but this no must not be kept for the next questions.
+(test-equal "three at once" #f (fits? (grammar '(List E1 E2 E3)) (grammar '(List F1 F2 F3))))
+(test-equal "one after the other" '(#t #t #t)
+  (counted 1 3 (lambda (i) (fits? (grammar (name "E" i)) (grammar (name "F" i))))))
+(let ((last (grammar '(Pairof 'k100 Any))))
+  (test-equal "what has the last tag" '(List 'k100 E1 E1) (show (meet (grammar 'E1) last)))
+  (test-equal "and the others" '(#t #f)
+    (let ((others (minus (grammar 'E1) last)))
+      (list (fits? (grammar '(List 'k99 E1 E1)) others)
+            (fits? (grammar '(List 'k100 E1 E1)) others)))))
+(test-equal "without the integers" (cons 'U (counted 1 100 (lambda (i) (name "G" i))))
+  (show (minus (grammar 'G) (grammar 'Integer))))
 
 ;; ---- Definitions that double
 
@@ -67,7 +103,7 @@
 (test-equal "2^20 members" '(#f (T20 Integer) (T20 Integer))
   (answers (type '(T20 Integer) many) (type '(T20 Real) many)))
 
-;; (S0 A B) has two ends, and (S20 A B) has 2^20.  Only the last one is a B.
+;; (S0 A B) has two ends, and (S20 A B) has 2^21.  Only the last one is a B.
 (define large
   (define-types
    (cons '(define-type (S0 A B) (Pairof A B))
@@ -78,7 +114,7 @@
 (test-equal "16 ends" '(#t #f)
   (list (fits? (type '(S3 1 'a) large) (type '(S3 Integer Symbol) large))
         (fits? (type '(S3 1 'a) large) (type '(S3 Integer 'b) large))))
-(test-equal "2^20 ends" #f
+(test-equal "2^21 ends" #f
   (fits? (type '(S20 Integer 'a) large) (type '(S20 Integer 'b) large)))
 (test-equal "two such types together" #t
   (let ((t (type '(U (S20 Integer 'a) (S20 Integer 'b)) large)))
@@ -108,8 +144,9 @@
 
 ;; ---- A puzzle
 
-;; Here too most of the types have nothing to do with the question.  With one half of the pairs in
-;; mind it would be in one of these.
+;; Here 25 of the types have nothing to do with the question.  In the first test only their cars
+;; show it, and in the second only their cdrs.  Each one that is not left out doubles the ways to
+;; try.
 (define (others make) (counted 1 25 (lambda (i) (make (list 'quote (name "k" i))))))
 (test-equal "25 other tags in front" #t
   (fits? (type '(Pairof (U 'a 'b) Integer) standard-types)

@@ -5,7 +5,7 @@
 ;;;   frac float complex           other exact reals; inexact reals; other numbers
 ;;;   true false null char string symbol bytes eof port error      one kind of value each
 ;;;   void                         what expressions give that have nothing to say
-;;;   other                        everything that has no type here
+;;;   other                        everything of a kind that is not in this list, promises for one
 ;;;   procedure vector record      any procedure, any vector, any record
 ;;;   (num 7) (sym tea)            this number, and this symbol
 ;;;   (text "tea")                 a string that is written in a program
@@ -26,8 +26,8 @@
 (define (tag t) (if (pair? t) (car t) t))
 (define (tagged? t . tags) (and (memq (tag t) tags) #t))
 
-;;; A type variable or a named type is a number, so that two with one name are never mixed up.  The
-;;; larger number is the younger one.
+;;; A type variable or a named type is a number, so that two with one name are never mixed up.  Only
+;;; the names that this library defines itself are symbols.  The larger number is the younger one.
 (define counter 0)
 (define spellings '(?))
 (define (fresh name)
@@ -74,15 +74,23 @@
     (map (lambda (f) (substitute (map cons (first d) as) f)) (second d))))
 (define (record-changes name) (third (definition name)))
 
-;;; The members of a type: what a union is a union of, with the names on top unfolded.
-(define (members t)
-  (case (tag t)
-    ((or) (append-map members (cdr t)))
-    ((use) (if (weigh t) (members (unfold t)) everything))       ; see `step!`
-    ((any) everything)
-    (else (list t))))
-(define (parts t) (if (tagged? t 'or) (cdr t) (list t)))        ; the same, without unfolding
-(define (one-value? t) (not (any? (lambda (m) (tagged? m 'many)) (parts t))))   ; a name is for one
+;;; The parts of a type are what it is a union of.  Its members are the parts of its parts, when all
+;;; names on top are opened.  (changed f t) puts (f m) in the place of each member m, and a name
+;;; stays if all of its members do.
+(define (parts t) (if (tagged? t 'or) (cdr t) (list t)))
+(define (opened t)                      ; the parts of a union or of what a name stands for, or #f
+  (and (step!)                          ; for any other type, and after the last step
+       (case (tag t)
+         ((or) (cdr t))
+         ((use) (and (weigh t) (parts (unfold t))))
+         ((any) everything)
+         (else #f))))
+(define (members t) (let ((ts (opened t))) (if ts (append-map members ts) (list t))))
+(define (changed f t)
+  (let* ((ts (opened t)) (new (and ts (map-in-order (lambda (t) (changed f t)) ts))))
+    (cond ((not ts) (f t)) ((equal? new ts) t) (else (join* new)))))
+(define (one-value? t)                  ; and not several at once?  `parse` keeps those out of names
+  (not (any? (lambda (m) (tagged? m 'many)) (parts t))))
 
 ;;; What is in one or the other.  Only what is plainly inside another member is left out.
 (define (join a b) (join* (list a b)))
@@ -92,28 +100,28 @@
         (cons t (filter (lambda (u) (not (plainly-inside? u t))) out))))
   (let ((ts (reverse (fold add '() (append-map parts ts)))))
     (cond ((and (pair? ts) (null? (cdr ts))) (car ts))
-          ((every? (lambda (kind) (any? (lambda (t) (plainly-inside? kind t)) ts)) everything) 'any)
+          ((and (not (memq 'any ts))
+                (every? (lambda (kind) (any? (lambda (t) (plainly-inside? kind t)) ts)) everything))
+           (join* (cons 'any ts)))      ; only several values at once are something else
           (else (cons 'or ts)))))
 (define (plainly-inside? t u)
-  (or (equal? t u)
-      (case (tag u)
-        ((any) (not (tagged? t 'many)))
-        ((or) (every? (lambda (t) (any? (lambda (u) (plainly-inside? t u)) (cdr u))) (parts t)))
-        ((int nat byte) (and (tagged? t 'nat 'byte 'num) (number-inside? t u)))
-        ((symbol) (tagged? t 'sym))
-        ((string) (tagged? t 'text))
-        ((vector) (tagged? t 'vec))
-        ((record) (tagged? t 'rec))
-        ((procedure) (tagged? t 'fn 'both 'param))
-        ((pair) (and (tagged? t 'pair) (plainly-inside? (second t) (second u))
-                     (plainly-inside? (third t) (third u))))
-        ((use)
-         (and (list-type? u)
-              (or (eq? t 'null)
-                  (and (list-type? t) (plainly-inside? (third t) (third u)))
-                  (and (tagged? t 'pair) (plainly-inside? (second t) (third u))
-                       (plainly-inside? (third t) u)))))
-        (else #f))))
+  (case (tag u)
+    ((pair) (and (tagged? t 'pair) (plainly-inside? (second t) (second u))      ; without equal?,
+                 (plainly-inside? (third t) (third u))))        ; which would look at the rest again
+    ((any) (one-value? t))
+    ((or) (every? (lambda (t) (any? (lambda (u) (plainly-inside? t u)) (cdr u))) (parts t)))
+    ((int nat byte) (or (eq? t u) (and (tagged? t 'nat 'byte 'num) (number-inside? t u))))
+    ((symbol) (tagged? t 'symbol 'sym))
+    ((string) (tagged? t 'string 'text))
+    ((vector) (tagged? t 'vector 'vec))
+    ((record) (tagged? t 'record 'rec))
+    ((procedure) (tagged? t 'procedure 'fn 'both 'param))
+    (else (or (equal? t u)
+              (and (list-type? u)
+                   (or (eq? t 'null)
+                       (and (list-type? t) (plainly-inside? (third t) (third u)))
+                       (and (tagged? t 'pair) (plainly-inside? (second t) (third u))
+                            (plainly-inside? (third t) u))))))))
 (define (number-inside? t u)            ; t is (num k), nat or byte
   (case (tag u)
     ((int) #t)
@@ -121,46 +129,51 @@
     ((byte) (and (pair? t) (<= 0 (second t) 255)))
     (else #f)))
 
-;;; What is in both, and what is in the first and not in the second.  Where the exact answer is not
-;;; a type here the answer is too large, never too small.
+;;; What is in both, and what is in the first and not in the second.  Where the exact answer is no
+;;; type here, or is not found, the answer is too large, never too small.  `meet` looks at pairs in
+;;; pairs in pairs in pairs, and not deeper, because the exact answer may have no end.
 (define (meet a b) (question (lambda () (meet-to 4 a b))))
 (define (meet-to depth a b)
   (define (deeper a b) (meet-to (- depth 1) a b))
+  (define (meet-union bs)               ; for one member of a
+    (lambda (a)
+      (let next ((bs bs) (found none))
+        (cond ((not (step!)) a)         ; after the last step nobody knows
+              ((null? bs) found)
+              (else (next (cdr bs) (join found (meet-members a (car bs) deeper))))))))
   (cond ((inside? a b) a) ((inside? b a) b)
-        ((or (= depth 0) (not (step!))) a)
+        ((= depth 0) a)
         ((and (list-type? a) (list-type? b)) (list-of (deeper (third a) (third b))))
-        (else (let ((bs (members b)))
-                (join* (append-map (lambda (a) (map (lambda (b) (meet-members a b deeper)) bs))
-                                   (members a)))))))
+        (else (changed (meet-union (members b)) a))))
 (define (meet-members a b deeper)
   (define (two-of? . tags) (and (memq (tag a) tags) (memq (tag b) tags)))
   (cond ((inside? a b) a) ((inside? b a) b)
         ((or (tagged? a 'many) (tagged? b 'many))
          (let ((ts (if (and (two-of? 'many) (= (length a) (length b)))
-                       (map deeper (cdr a) (cdr b)) (list none))))
+                       (map-in-order (lambda (p) (deeper (car p) (cdr p)))
+                                     (map cons (cdr a) (cdr b)))
+                       (list none))))
            (if (member none ts) none (cons 'many ts))))
         ((tagged? a 'var) b) ((tagged? b 'var) a)
         ((or (and (promise-type? a) (known-kind? b)) (and (known-kind? a) (promise-type? b))) none)
         ((or (eq? b 'void) (tagged? a 'own)) a)        ; nobody knows what such a value is made of
         ((or (eq? a 'void) (tagged? b 'own)) b)
         ((two-of? 'pair)
-         (pair-type (deeper (second a) (second b)) (deeper (third a) (third b))))
+         (let ((cars (deeper (second a) (second b))))
+           (pair-type cars (deeper (third a) (third b)))))
         ((or (two-of? 'vec) (two-of? 'fn 'both 'param)
              (and (two-of? 'rec) (eqv? (second a) (second b))))
          a)
-        (else (if (step!) none a))))    ; after the last step nobody knows
-;; No value is of two of these kinds, says R7RS.  A promise is of none of them on the systems that
-;; we know; but on one of them it is a pair, and R7RS allows that it is a procedure.
+        (else none)))
+;; A promise is none of these on the systems that we know.  But on one of them it is a pair, and
+;; R7RS allows that it is a procedure.
 (define (known-kind? m)
-  (or (tagged? m 'num 'sym 'text 'vec 'rec)
-      (memq m '(int nat byte frac float complex true false null char string symbol bytes eof
-                vector))))
+  (tagged? m 'num 'int 'nat 'byte 'frac 'float 'complex 'true 'false 'null 'char 'sym 'symbol
+           'text 'string 'vec 'vector 'bytes 'eof 'rec))
 (define (promise-type? m) (and (tagged? m 'own) (eq? (second m) 'Promiseof)))
 (define (minus a b) (question (lambda () (left-of a b))))
 (define (left-of a b)
-  (if (tagged? b 'or) (fold (lambda (m a) (left-of a m)) a (cdr b))
-      (let* ((ms (members a)) (left (map (lambda (m) (left-of-member m b)) ms)))
-        (if (equal? left ms) a (join* left)))))
+  (changed (lambda (a) (fold (lambda (b a) (left-of-member a b)) a (parts b))) a))
 (define (left-of-member a b)
   (cond ((inside? a b) none)
         ((not (and (tagged? a 'pair) (tagged? b 'pair))) a)
@@ -188,32 +201,41 @@
         ((tagged? t 'rec 'own) (list (car t) (second t)))
         (else 'any)))
 
-;;; Type variables, and types in their place.  s is a list of (variable . type).
+;;; Type variables, and types in their place: s is a list of (variable . type).  Those of an All in
+;;; t belong to it, and are left alone.  Even if an All around it has the same number: with
+;;; (All (B) (-> A B)) for (K A), (K (K A)) becomes (All (B) (-> (All (B) (-> A B)) B)).
 (define (type-variables t)
   (cond ((or (not (pair? t)) (memq (car t) '(num sym text))) '())
         ((eq? (car t) 'var) (list (second t)))
-        (else (append (type-variables (car t)) (type-variables (cdr t))))))
+        (else (let ((ids (append (type-variables (car t)) (type-variables (cdr t)))))
+                (if (eq? (car t) 'fn) (filter (lambda (v) (not (memv v (fn-vars t)))) ids) ids)))))
 (define (substitute s t)
   (define (in t) (substitute s t))
-  (if (not (pair? t)) t
+  (define (in-procedure s)
+    (define (in t) (substitute s t))
+    (make-fn (fn-vars t) (map in (fn-params t)) (in (fn-rest t)) (in (fn-result t))
+             (and (fn-test t) (map in (fn-test t)))))
+  (if (or (not (pair? t)) (memq (car t) '(num sym text))) t
       (case (car t)
         ((var) (let ((b (assv (second t) s))) (if b (cdr b) t)))
         ((or) (join* (map in (cdr t))))
         ((pair) (pair-type (in (second t)) (in (third t))))
-        ((fn) (make-fn (fn-vars t) (map in (fn-params t)) (in (fn-rest t)) (in (fn-result t))
-                       (and (fn-test t) (map in (fn-test t)))))
+        ((fn) (in-procedure (filter (lambda (b) (not (memv (car b) (fn-vars t)))) s)))
         (else (if (list-type? t) (list-of (in (third t))) (cons (car t) (map in (cdr t))))))))
 
-;;; The type of a value that is written in a program.  It says exactly what it is, but for lists of
-;;; more than 8 elements only what they have in common: on level 1 a number is just a number, and on
-;;; level 2 a symbol is just a symbol.  What is very large, or a circle, is `any` further inside.
+;;; The type of a value that is written in a program.  Whole numbers, symbols, strings, and lists
+;;; of up to 8 elements say exactly what they are.  (1/2 is just a frac, and #\a a char.)  Of a
+;;; longer list, and of a vector, only what its elements have in common is in the type.  A list like
+;;; (sum 1 2 3 4 5 6 7 8) has a tag in front, and that is no element like the others.  A long list
+;;; begins on level 1, where a number is just a number, and on level 2 a symbol is just a symbol.
+;;; What is very large, or a circle, is `any` further inside.
 (define (whole? d) (and (number? d) (exact? d) (integer? d)))
 (define (type-of-datum d)
   (define left 100000)
+  (define (too-large? depth) (or (< left 0) (> depth 1000)))
   (define (go d level depth)
-    (define (part d) (go d level (+ depth 1)))
     (set! left (- left 1))
-    (cond ((or (< left 0) (> depth 1000)) 'any)
+    (cond ((too-large? depth) 'any)
           ((null? d) 'null) ((eq? d #t) 'true) ((eq? d #f) 'false) ((char? d) 'char)
           ((symbol? d) (if (< level 2) (list 'sym d) 'symbol))
           ((string? d) (if (< level 2) (list 'text d) 'string)) ((bytevector? d) 'bytes)
@@ -221,9 +243,20 @@
           ((number? d) (cond ((not (real? d)) 'complex) ((inexact? d) 'float) (else 'frac)))
           ((vector? d) (list 'vec (in-common general (vector->list d) level depth)))
           ((and (list? d) (> (length d) 8))
-           (let ((t (in-common (lambda (t) t) d (max level 1) depth))) (list 'pair t (list-of t))))
-          ((pair? d) (let* ((a (part (car d))) (d (part (cdr d)))) (list 'pair a d)))
+           (let* ((tag? (symbol? (car d)))
+                  (t (in-common (lambda (t) t) (if tag? (cdr d) d) (max level 1) depth))
+                  (some (list 'pair t (list-of t))))
+             (if tag? (list 'pair (go (car d) level depth) some) some)))
+          ((pair? d) (each d level depth))
           (else 'any)))
+  (define (each d level depth)          ; of these pairs, one after the other
+    (cond ((too-large? depth) 'any)
+          ((pair? d) (let* ((a (go (car d) level (+ depth 1))) (d (each (cdr d) level (+ depth 1))))
+                       (list 'pair a d)))
+          (else (go d level depth))))
+  ;; If there are more than 30 different elements, then once more on the next level.  Everything
+  ;; inside can be looked at three times then, and inside of that nine times: so one long list or
+  ;; vector counts as much as 100 pairs, and no more than 10 can be in each other.
   (define (in-common change ds level depth)
     (let next ((l ds) (t none))
       (cond ((null? l) t)

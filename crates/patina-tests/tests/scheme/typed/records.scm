@@ -1,6 +1,6 @@
 ;; Record types with a parameter, and what is known of a record without knowing its parameter.
 ;;
-;; `box?` finds out that something is a box, but not what may be in it.  The type for that is (box)
+;; `box?` finds out that something is a box, but not what may be in it.  The type for that is `box`
 ;; without an argument, some box.  What one reads from it can be anything, and nothing can be
 ;; written into it.  How this comes out depends on where in the types of the fields the parameter
 ;; stands, and on whether the field can be changed: so here is a record for each case.
@@ -27,6 +27,7 @@
                       (source #f (-> A)) (sink #f (-> A Integer)) (sinks #f (-> A * Integer))
                       (test #f (-> Any Boolean : A)) (yes #f (-> Any Boolean : A / Nothing))
                       (several #f (-> (Values A Integer))) (tagged #f (List 'var A))
+                      (hold #f (-> (-> A Integer) Integer))
                       (keeper #f (box A)) (table #f (Vectorof A)) (step #f (-> (box A) (box A)))
                       ;; and these can
                       (row! #t (List A Integer)) (maybe! #t (U A #f)) (sink! #t (-> A Integer))
@@ -45,7 +46,7 @@
                   (list name name) (list name 'Record) (list (list name 'Integer) 'Any)))
    (ask! #f (list (list 'Record name) (list 'Any name)
                   (list (list name 'Integer) (if (eq? name 'box) 'node 'box)))))
- '(node box row rows maybe source sink sinks test yes several tagged keeper table step
+ '(node box row rows maybe source sink sinks test yes several tagged hold keeper table step
    row! maybe! sink! test! keeper!))
 
 (ask! #t
@@ -57,6 +58,7 @@
    ;; so this is what can be read from some node, some row, ...
    (node (node Any)) (row (row Any)) (rows (rows Any)) (maybe (maybe Any)) (source (source Any))
    (several (several Any)) (tagged (tagged Any)) (sink (sink Nothing)) (sinks (sinks Nothing))
+   (hold (hold Any))
    ;; its yes says nothing then, and its no neither
    (yes (yes Any))))
 
@@ -64,7 +66,7 @@
  '(((node Any) (node Integer)) ((source Any) (source Integer)) (source (source Integer))
    (node (node Integer)) (row (row Integer)) (rows (rows Integer)) (maybe (maybe Integer))
    ((sink Integer) (sink Any)) (sink (sink Integer)) (sinks (sinks Integer))     ; it may get a "x"
-   ;; its yes would have to say something of all values, and its no
+   ;; its yes and its no would both have to be right, whatever it is a test for
    (test (test Any)) (test (test Nothing)) ((test 1) (test Integer))
    ;; what can be changed has to be the same
    ((box Integer) (box Real)) ((box Real) (box Integer)) (box (box Any)) (box (box Nothing))
@@ -92,6 +94,19 @@
    ((box Integer) (box String)    (box Integer) (box Integer))
    ((box Integer) (Promiseof Integer)    Nothing (box Integer))
    ((Vectorof Integer) (box Integer)    Nothing (Vectorof Integer))))
+
+;; A record and a type with a name can need each other.  The name of the record comes first then,
+;; and what is in its fields last.
+(let* ((id (fresh 'entry))
+       (names (define-types '((define-type Exp (U Integer Symbol Table))
+                              (define-type Table (Listof entry)))
+                (cons (list 'entry 0 (list 'rec id)) standard-types))))
+  (define-name! id '() (map (lambda (t) (parse t names)) '(Symbol Exp)) '(#f #f))
+  (test-equal "a table of expressions" '(#t #f Table)
+    (map (lambda (t) (if (boolean? t) t (show t)))
+         (list (fits? (parse '(List entry entry) names) (parse 'Exp names))
+               (fits? (parse '(List entry Integer) names) (parse 'Exp names))
+               (meet (parse 'Exp names) (parse '(U '() (Pairof Any Any)) names))))))
 
 (for-each (lambda (l) (test-equal (text (car l)) (cadr l) (show (type (car l)))))
  '(((U (box Integer) Record) Record) ((U Record box) Record) ((U box node) (U box node))

@@ -26,13 +26,14 @@
    (U 'a 'b) (U 0 1) (U Integer String) (U #f Integer) (U Boolean '()) (U Real 'none)
    (U 256 Byte) (U -1 Byte) (U -1 Natural)
    (Pairof Integer String) (Pairof 'a (Pairof 'b Integer)) (Pairof Any (Listof Any))
+   (List ': 'Integer) (U ': '->)        ; : is a mark in types, and a symbol like any other
    (List Integer) (List 'add Integer Integer) (Listof Integer) (Listof (U Integer Symbol))
    (Vectorof Integer) (Vectorof Nothing) (Parameterof Any) (Promiseof (Listof Integer))
    (-> Integer) (-> Integer Integer String) (-> (-> Integer Integer) Integer)
    (-> Integer * Integer) (-> String Any * Void)
    (-> (Values Integer String)) (-> Integer (Values))
    (-> Any Boolean : Integer) (-> Any Any : Integer / Natural) (-> Any Integer Any : 'a / Nothing)
-   (-> Any * Boolean) (-> Any Any * Boolean : Symbol)
+   (-> Any * Boolean) (-> Any Any * Boolean : Symbol) (-> Any Boolean : (All (A) (-> A A)))
    (case-> (-> Integer Integer) (-> Symbol Symbol))
    (All (A) (-> A A)) (All (A B) (-> (-> A B) (Listof A) (Listof B)))
    (All (A) (-> A (All (B) (-> B (Pairof A B)))))
@@ -58,12 +59,29 @@
    ((U (Listof Integer) (Listof Real)) (Listof Real))
    ((U (List #t 1) (Listof (U Boolean Integer))) (Listof (U Boolean Integer)))
    ((Pairof Integer '()) (List Integer)) ((Pairof 'a (List 'b)) (List 'a 'b))
-   ;; nothing can be the car of a pair
+   ;; no value is in Nothing, so there is no such pair
    ((Pairof Integer Nothing) Nothing) ((List Integer Nothing) Nothing) ((Listof Nothing) '())
    ((U Integer (Pairof Nothing Any)) Integer)
    ((-> Any Boolean : Integer / Integer) (-> Any Boolean : Integer))
    ((All (A) (All (B) (-> A B))) (All (A B) (-> A B))) ((All (A) (U (-> A A))) (All (A) (-> A A)))
-   ((All (A) (case-> (-> A) (-> A A))) (case-> (All (A) (-> A)) (All (A) (-> A A))))))
+   ((All (A) (case-> (-> A) (-> A A))) (case-> (All (A) (-> A)) (All (A) (-> A A))))
+   ;; the inner A is the one that counts, and two in one All need two names
+   ((All (A) (All (A) (-> A A))) (All (A A2) (-> A2 A2)))
+   ((All (A A2) (All (A) (-> A A A2))) (All (A A2 A3) (-> A3 A3 A2)))))
+
+;; (K B) begins with an All (B), and this is another B.  They are told apart when both can be seen.
+(let ((names (append (map (lambda (B) (list B 0 (list 'var (fresh B)))) '(B B3))
+                     (define-types '((define-type (K A) (U #f (All (B) (-> A B))))
+                                     (define-type B2 (U Integer (List B2))))
+                                   names))))
+  (define (behind t) (show (minus (parse t names) (parse #f names))))
+  (test-equal "one B" '(All (B) (-> Integer B)) (behind '(K Integer)))
+  (test-equal "two Bs" '(All (B2) (-> B B2)) (behind '(K B)))
+  (test-equal "B, B2 and B3 are taken" '(All (B4) (-> (List B B2 B3) B4))
+    (behind '(K (List B B2 B3))))
+  (test-equal "and it is still one type" #t
+    (let ((names (cons (list 'Found 0 (minus (parse '(K B) names) (parse #f names))) names)))
+      (fits? (parse '(U #f Found) names) (parse '(K B) names)))))
 
 ;; ---- What makes no sense
 
@@ -113,15 +131,15 @@
    ((All (A) (-> A) A) "I want (All (A ...) type), with different names:" (All (A) (-> A) A))
    ((case->) "case-> takes types that begin with ->, one or more:" (case->))
    ((case-> Integer) "case-> takes types that begin with ->, one or more:" (case-> Integer))
-   ((Listof (Values Integer Integer)) "here is a place for one value, and not for several:"
+   ((All (A U) (-> A U)) "this word has a meaning in types already, and cannot be a name:" U)
+   ((Listof (Values Integer Integer)) "here is a place for exactly one value:"
                                       (Values Integer Integer))
-   ((-> (Values Integer Integer) Integer) "here is a place for one value, and not for several:"
-                                          (Values Integer Integer))))
-
-;; A name of one's own comes first: here (List A) is a vector.
-(test-equal "List" '("this name takes 1 type, and gets 2:" (List Integer Integer))
-  (refused (parse '(List Integer Integer)
-                  (define-types '((define-type (List A) (Vectorof A))) names))))
+   ((-> (Values Integer Integer) Integer) "here is a place for exactly one value:"
+                                          (Values Integer Integer))
+   ;; its answer has to be true or false
+   ((-> Any (Values) : Integer) "here is a place for exactly one value:" (Values))
+   ((-> Any (U #f (Values 1 2)) : Integer) "here is a place for exactly one value:"
+                                           (U #f (Values 1 2)))))
 
 ;; Of several things that are wrong the first one is named, on every system.
 (test-equal "the first" '("there is no type with this name:" One)
@@ -146,12 +164,20 @@
    (((define-type T Integer String))
     "I want (define-type name type) or (define-type (name A ...) type):"
     (define-type T Integer String))
+   (((define-type (List A) (Vectorof A)))
+    "this word has a meaning in types already, and cannot be a name:" List)
+   (((define-type (T *) (Vectorof *)))
+    "this word has a meaning in types already, and cannot be a name:" *)
+   (T "I want a list of definitions:" T)
+   ((define-type T Integer)
+    "I want (define-type name type) or (define-type (name A ...) type):" define-type)
+   (((define-type T Integer) . 5) "I want a list of definitions:" ((define-type T Integer) . 5))
    (((define-type T Integer) (define-type U2 String) (define-type T String))
     "one of these names is defined twice:" (T U2 T))
    (((define-type T (Listof Strnig))) "there is no type with this name:" Strnig)
    (((define-type (T A) (U '() (Pairof A T)))) "this name takes 1 type, and gets 0:" T)
    (((define-type T (Values Integer Integer)))
-    "here is a place for one value, and not for several:" (Values Integer Integer))
+    "here is a place for exactly one value:" (Values Integer Integer))
    ;; Nobody can say what is in these.
    (((define-type T T)) "this type is defined by nothing but itself:" (define-type T T))
    (((define-type T (U Integer T)))
@@ -164,14 +190,16 @@
     "this type is defined by nothing but itself:" (define-type (T A) (U A (T (Listof A)))))
    (((define-type (T A) (U A (T (Pairof A A)))))
     "this type is defined by nothing but itself:" (define-type (T A) (U A (T (Pairof A A)))))
-   ;; A procedure that says no to itself would be a P if it were none, and none if it were one.
+   ;; Say no to yourself, and be right about everything else.  Are you a P?  Then your no is wrong,
+   ;; and you are none.  Are you none?  Then your no is right, and you are one.
    (((define-type P (-> Any Boolean : P)))
     "this type stands in a test of its own:" (define-type P (-> Any Boolean : P)))
    (((define-type P (-> Any Boolean : Integer / (Listof P))))
     "this type stands in a test of its own:"
     (define-type P (-> Any Boolean : Integer / (Listof P))))
    (((define-type P (Pairof Q Q)) (define-type Q (U Integer (-> Any Boolean : P))))
-    "this type stands in a test of its own:" (define-type P (Pairof Q Q)))
+    "this type stands in a test of its own:"
+    (define-type Q (U Integer (-> Any Boolean : P))))
    (((define-type (Test A) (-> Any Boolean : A)) (define-type P (Test P)))
     "this type stands in a test of its own:" (define-type P (Test P)))
    (((define-type (Test A) (-> Any Boolean : A)) (define-type (Both A) (List (Test A) (Test A)))
@@ -195,5 +223,18 @@
     (define-type P (U '() (Checked Integer P))))
    ((define-type (T A) (U '() (Pairof (-> Any Boolean : A) (T (Listof A))))))
    ((define-type Integer String))))     ; a name can be taken again, and then means this
+
+;; ---- What cannot be written on a page
+
+(define (circle)                        ; #0=(U Integer #0#)
+  (let ((l (list 'U 'Integer 'Integer))) (set-car! (cddr l) l) l))
+(define (ring)                          ; #0=(U Integer . #0#)
+  (let ((l (list 'U 'Integer))) (set-cdr! (cdr l) l) l))
+(for-each
+ (lambda (t)
+   (test-equal "a circle" "this is a circle, or much too large:" (car (refused (parse t names))))
+   (test-equal "in a definition" "I want a list of definitions:"
+     (car (refused (define-types (list (list 'define-type 'T t)) names)))))
+ (list (circle) (ring)))
 
 (test-end)

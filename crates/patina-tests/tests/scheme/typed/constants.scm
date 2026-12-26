@@ -1,9 +1,9 @@
 ;; The type of a value that is written in a program, `type-of-datum`.
 ;;
-;; It says as much as it can: 5 is a 5, and (1 "x") a (List 1 "x").  Three things are less exact.
-;; In a vector another value can be written.  In a long list only what the elements have in
-;; common is of interest: a table with a thousand lines is a list of lines.  And a value can
-;; contain itself, or be so large that nobody would wait for its type.
+;; It says much: 5 is a 5, and (1 "x") a (List 1 "x").  Three things are less exact.  Into a vector
+;; another value can be written.  Of a long list only what the elements have in common is of
+;; interest: a table with a thousand lines is a list of lines.  And a value can contain itself, or
+;; be so large that nobody would wait for its type.
 
 (import (scheme base) (scheme write) (patina typed types) (srfi 64))
 
@@ -27,7 +27,10 @@
    ((1 2 3 4 5 6 7 8) (List 1 2 3 4 5 6 7 8))
    ((1 2 3 4 5 6 7 8 0) (Pairof Natural (Listof Natural)))
    ((1 2 3 4 5 6 7 8 -9) (Pairof Integer (Listof Integer)))
-   ((a 1 b 2 a 3 b -4 a) (Pairof (U 'a 'b Integer) (Listof (U 'a 'b Integer))))
+   ((1 a b 2 a 3 b -4 a) (Pairof (U 'a 'b Integer) (Listof (U 'a 'b Integer))))
+   ;; a symbol in front can be a tag, and is no element like the others
+   ((sum 1 2 3 4 5 6 7 8) (Pairof 'sum (Pairof Natural (Listof Natural))))
+   ((a a a a a a a a a) (Pairof 'a (Pairof 'a (Listof 'a))))
    (((add 1 2) (add 3 4) (neg 5) (neg 6) (add 7 8) (neg 9) (neg 0) (neg 1) (neg 2))
     (Pairof (U (List 'add Natural Natural) (List 'neg Natural))
             (Listof (U (List 'add Natural Natural) (List 'neg Natural)))))))

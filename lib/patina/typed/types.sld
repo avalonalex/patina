@@ -12,7 +12,7 @@
 ;; Portable on purpose: R7RS-small, and nothing of Patina's own, so that chibi and Gauche run the
 ;; same tests.
 (define-library (patina typed types)
-  (import (scheme base) (scheme cxr) (scheme write))
+  (import (scheme base) (scheme write))
   (export standard-types define-types parse show        ; how a person writes them
           fits? join meet minus type-of-datum           ; what one can ask
           fresh define-name!)                           ; for a record type

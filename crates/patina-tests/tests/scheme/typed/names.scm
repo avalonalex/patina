@@ -17,8 +17,8 @@
      (define-type (Even A) (U '() (Pairof A (Odd A)))) (define-type (Odd A) (Pairof A (Even A)))
      (define-type (Nest A) (U A (Listof (Nest A)))) (define-type (Nest2 A) (U A (Listof (Nest2 A))))
      (define-type Stream (Pairof Integer (Promiseof Stream)))
-     (define-type (One A) (List A)) (define-type (Maybe A) (List (U A #f)))
-     (define-type (Lists A) (List (Listof A)))
+     (define-type (One A) (List A)) (define-type (Maybe A) (U 5 (List (U A #f))))
+     (define-type (Lists A) (U 5 (List (Listof A))))
      ;; symbols that the library uses itself
      (define-type (Tagged A) (U (List 'var A) (List 'fn A) (List 'or A) (List 'use A)))
      (define-type (Apply A) (All (B) (-> (-> A B) (Listof B))))
@@ -68,7 +68,8 @@
    ((Pairof 1 (Promiseof Stream)) Stream) (Stream (Pairof Any Promiseof))
    (V V) (V Any) (V (U V Integer)) ((Listof V) (Chain V)) ((U V Integer) (U Real V))
    ;; several values at once
-   ((Values) (Values)) ((Values 1 'a) (Values Integer Symbol))))
+   ((Values) (Values)) ((Values 1 'a) (Values Integer Symbol))
+   ((Values 1 'a) (U Any (Values 1 'a))) (Integer (U (Values 1 'a) Any))))
 
 (ask! #f
  '((-1 Natural) (-1 Byte) (256 Byte) (Natural Byte) (Integer Natural)
@@ -85,7 +86,21 @@
    (Stack (Stack Integer)) (Any Stack)
    ((Promiseof Real) (Promiseof Integer)) (Promiseof (Promiseof Integer))
    (V Integer) (Integer V) ((Listof Any) (Listof V))
-   ((Values Integer Integer) Any) ((Values 1 2) (Values Integer)) (Integer (Values Integer))))
+   ((Values Integer Integer) Any) ((Values 1 2) (Values Integer)) (Integer (Values Integer))
+   ((U Any (Values 1 'a)) Any) ((-> (U Any (Values 1 'a))) (-> Any))))
+
+;; The questions of chapter 2 of the course.  There (Pairof Boolean Boolean) without (Pairof #t #t)
+;; has an exact answer, which the library does not find; but it knows when it sees it.
+(let ((t (type '(U Integer String #f))))
+  (test-equal "chapter 2" '(#f String (U Integer #f) (U Integer String #f Float) #t)
+    (list (fits? t (type 'Number)) (show (meet t (type 'String))) (show (minus t (type 'String)))
+          (show (join t (type 'Float)))
+          (fits? (type '(Pairof Boolean Integer))
+                 (type '(U (Pairof #t Integer) (Pairof #f Integer)))))))
+(let ((both (type '(Pairof Boolean Boolean))) (one (type '(Pairof #t #t)))
+      (exact (type '(U (Pairof #f Boolean) (Pairof #t #f)))))
+  (test-equal "the exact answer" '(#t #t Nothing)
+    (list (fits? both (join exact one)) (fits? (join exact one) both) (show (meet exact one)))))
 
 ;; ---- What is in both, and what is in the first and not in the second
 
@@ -100,8 +115,13 @@
    (Exp String    Nothing Exp) ((Chain Integer) (Listof Real)    (Chain Integer) Nothing)
    ((Chain Integer) '()    '() (Pairof Integer (Chain Integer)))
    ((Chain Any) (Listof Symbol)    (Listof Symbol) (Pairof Any (Chain Any)))
-   ((U 5 (Maybe (U Integer #f))) Integer    5 (List (U Integer #f)))
-   ((U 5 (Lists Nothing)) Integer    5 (List '()))
+   ((Maybe (U Integer #f)) Integer    5 (List (U Integer #f)))
+   ((Lists Nothing) Integer    5 (List '()))
+   ;; what stays as it is keeps its name
+   ((U Exp #f) #f    #f Exp) ((U 'none (Chain Integer)) Symbol    'none (Chain Integer))
+   ((U Exp (Chain Integer)) '()    '() (U Exp (Pairof Integer (Chain Integer))))
+   ((U Exp String Symbol) (U String (Listof Any))
+    (U (List 'add Exp Exp) (List 'if0 Exp Exp Exp) String) (U Integer Symbol))
    ((Pairof (U 'a 'b) Integer) (Pairof 'a Real)    (Pairof 'a Integer) (Pairof 'b Integer))
    ((Pairof 'a (U Integer String)) (Pairof Any String)    (Pairof 'a String) (Pairof 'a Integer))
    ((Listof (U Integer String)) (Listof (U String Symbol))
@@ -125,10 +145,10 @@
    ((Promiseof Integer) String    Nothing (Promiseof Integer))
    (String (Promiseof Integer)    Nothing String)
    ((Promiseof Integer) (U 7 'a #f)    Nothing (Promiseof Integer))
-   ;; Where an exact answer has no end, or is no type here, it is larger.
+   ;; Where the exact answer has no end, or is no type here, or is not found, it is larger.
    ((Chain (U Integer String)) (Chain (U String Symbol))
     (U '() (Pairof String (U '() (Pairof String (U '() (Pairof String
-           (U '() (Pairof (U Integer String) (Chain (U Integer String))))))))))
+           (Chain (U Integer String))))))))
     (Pairof (U Integer String) (Chain (U Integer String))))
    ((Pairof Boolean Boolean) (Pairof #t #t)    (Pairof #t #t) (Pairof Boolean Boolean))))
 

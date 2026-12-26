@@ -21,6 +21,7 @@
 (define (whole? v) (and (number? v) (exact? v) (integer? v)))
 (define (natural? v) (and (whole? v) (<= 0 v)))
 (define (known? v) (or (whole? v) (symbol? v)))
+(define (whole-or-false? v) (or (not v) (whole? v)))
 (define parameters (map make-parameter '(1 -1 a)))
 (define (only good? f) (lambda (x) (if (good? x) (f x) (error "not for this:" x))))
 (define (calls f use) (if (memq f parameters) (error "only without arguments:" f) (use f)))
@@ -37,7 +38,8 @@
     (only known? (lambda (x) x)) (only whole? (lambda (x) 'a)) (only natural? (lambda (x) 'a))
     (only whole? (lambda (x) 0)) (only symbol? (lambda (x) 0)) (only known? (lambda (x) 0))
     (only known? (lambda (x) (if (whole? x) -1 'a))) (only whole? natural?)
-    (lambda x x) (lambda x 1) (lambda x 'a) (lambda (x . l) x) (lambda (x . l) 1)
+    (only whole-or-false? (lambda (x) x)) (only whole-or-false? natural?)
+    (lambda x x) (lambda x 1) (lambda x 'a) (lambda x #f) (lambda (x . l) x) (lambda (x . l) 1)
     (lambda l (if (every? whole? l) -1 (error "whole numbers:" l)))
     (lambda (x . l) (if (every? whole? (cons x l)) -1 (error "whole numbers:" x l)))
     (lambda (x . l) (if (and (whole? x) (every? symbol? l)) -1 (error "symbols:" x l)))
@@ -138,6 +140,8 @@
          (-> Any Boolean : Integer) (-> Any Any : Natural)
          (-> Any Any : Integer / Natural) (-> Any Any : Integer / Nothing)
          (-> Any Any : Any / Integer) (-> Integer Any : Natural)
+         (-> (U Integer #f) Any : Integer) (-> (U Integer #f) Any : Integer / Nothing)
+         (All (A) (-> (U A #f) Any : A / Nothing)) (All (A) (-> A Any : A / Nothing))
          (case-> (-> Integer Integer) (-> Symbol Symbol)) (case-> (-> Integer) (-> Integer Integer))
          (case-> (-> Integer Integer) (-> Symbol Integer))
          (All (A) (-> A A)) (All (A) (-> A Integer)) (All (A) (-> A A A))
@@ -170,7 +174,13 @@
 
 (test-equal "a no that no procedure here explains"
   '(;; One that never says #f may say of its no what it likes.  The library does not see this.
-    ((-> Any Integer) (-> Any Any : Any / Integer)) ((-> Any * Any) (-> Any Any : Any / Integer))
+    ((-> Any Integer) (-> Any Any : Any / Integer))
+    ;; An integer that is an A or #f is an A.  But for "an Integer and an A" there is no type, and
+    ;; what is in both is just an Integer.
+    ((-> Any Boolean : Integer) (All (A) (-> (U A #f) Any : A / Nothing)))
+    ((-> Any Any : Natural) (All (A) (-> (U A #f) Any : A / Nothing)))
+    ((-> Any Any : Integer / Natural) (All (A) (-> (U A #f) Any : A / Nothing)))
+    ((-> Any Any : Integer / Nothing) (All (A) (-> (U A #f) Any : A / Nothing)))
     ;; Good for numbers and good for symbols is good for both.  It does not see this either.
     ((case-> (-> Integer Integer) (-> Symbol Symbol)) (-> (U Integer Symbol) (U Integer Symbol)))
     ((case-> (-> Integer Integer) (-> Symbol Integer)) (-> (U Integer Symbol) Integer))

@@ -6,7 +6,8 @@
 ;;
 ;; An answer may be more careful than the values are.  "No" is always allowed, and what is
 ;; in both, or left, may be more than it has to be.  But never less: a checker would believe
-;; it.  All the places where the library is careful are at the end, with the reasons.
+;; it.  Where `fits?` and `meet` are careful is at the end, with the reasons, and also which
+;; types `minus` can take away exactly.
 ;;
 ;; What a type means is written down here once more, from chapters 2 and 19 of
 ;; PRD/typed/TYPED_DESIGN.md, and nothing of it comes from the library.  procedures.scm
@@ -185,7 +186,8 @@
     ((slot Any) (slot Integer)) ((slot Any) (slot Real)) ((slot Any) (U point (slot Integer))))
   (reverse larger-meet))
 ;; What is left without b has a type if b has all values of a kind or none.  There is no type for
-;; the integers without 1, or for the pairs that are no lists: then all of the kind stay.
+;; the integers without 1, and one for the pairs that are no lists is not looked for: then all of
+;; the kind stay.
 (define (left-exactly? b) (not (any? (lambda (pair) (equal? (cadr pair) b)) larger-minus)))
 (test-equal "these can be taken away from every type, and what is left is exact"
   '(Any Nothing Integer Fraction Float Real Number Boolean #t #f Symbol String '()

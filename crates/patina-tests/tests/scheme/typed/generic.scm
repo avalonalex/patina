@@ -11,7 +11,7 @@
 
 (define (text x) (let ((port (open-output-string))) (write x port) (get-output-string port)))
 
-;; What well-known procedures are for all types.  Find takes the first with a true answer.
+;; What well-known procedures are for all types.  Find gives the first answer that is not #f.
 (define names
   (define-types
    '((define-type Id (All (A) (-> A A)))
@@ -30,8 +30,18 @@
      (define-type Fold (All (A B) (-> (-> A B B) B (Listof A) B)))
      (define-type Apply (All (A B) (-> (-> A * B) (Listof A) B)))
      (define-type Compose (All (A B C) (-> (-> B C) (-> A B) (-> A C))))
+     ;; tests, and what makes a new one from two; and one for `filter`, that is true for all but #f
      (define-type (Test A) (-> Any Boolean : A))
+     (define-type Either (All (A B) (-> (Test A) (Test B) (Test (U A B)))))
+     (define-type Both (All (A B) (-> (Test A) (-> A Boolean : B) (Test B))))
+     (define-type Found (All (A) (-> (U A #f) Any : A / Nothing)))
      (define-type (Stack A))            ; nothing but the name is known
+     (define-type (Chain A) (U '() (Pairof A (Chain A))))
+     ;; what has an All of its own, and an A that can be anything
+     (define-type (Give A) (All (B) (-> A B))) (define-type (Keep A) (All (B) (-> B A B)))
+     (define-type (Give? A) (U #f (All (B) (-> A B))))
+     (define-type (Keep? A) (U #f (All (B) (-> B A B))))
+     (define-type (Gives A) (U '() (Pairof A (Gives (All (B) (-> A B))))))
      ;; takes something of any type, again and again; or only of the type that came first
      (define-type Takes-all (All (A) (-> A Takes-all)))
      (define-type (Takes A) (-> A (Takes A))) (define-type Takes-one (All (A) (-> A (Takes A)))))
@@ -97,7 +107,24 @@
    (Takes-all Takes-one) (Takes-all (Takes Integer)) (Takes-one (Takes Integer))
    ;; in a case-> or a test
    ((All (A) (case-> (-> A A) (-> A A A))) (case-> (-> 1 1) (-> 'a 'a 'a)))
-   ((Test Integer) (-> Any Boolean : Integer)) ((-> Any Boolean : Integer) (Test Integer))))
+   ((Test Integer) (-> Any Boolean : Integer)) ((-> Any Boolean : Integer) (Test Integer))
+   ((All (A) (-> Any Boolean : A)) (All (B) (-> Any Boolean : B)))
+   ((All (A) (-> A Boolean : A)) (All (B) (-> B Boolean : B)))
+   ((All (A) (-> (U A #f) Boolean : A)) (All (B) (-> (U B #f) Boolean : B)))
+   ((All (A) (-> A (-> Any Boolean : A))) (All (B) (-> B (-> Any Boolean : B))))
+   ((All (A) (-> (Test A) (Test (Listof A)))) (-> (Test Integer) (Test (Listof Integer))))
+   (Either (-> (Test Integer) (Test String) (Test (U String Integer))))
+   (Either (-> (Test Integer) (Test Natural) (Test Integer))) (Either Either)
+   (Both (-> (Test Integer) (-> Integer Boolean : Natural) (Test Natural))) (Both Both)
+   (Found (-> (U Integer #f) Any : Integer / Nothing)) (Found Found)
+   (Only (-> Found (Listof (U Integer String #f)) (Listof (U Integer String))))
+   ;; A gets into itself, and the first guess, Nothing, happens to be right
+   ((All (A) (-> (-> A A) A Any)) (-> (All (A) (-> A (-> A Integer))) Integer Any))
+   ;; the first pair does not fit, but what it says about A must not stay
+   ((All (A B) (-> (U (Pairof (-> A 1) (Chain A)) (Pairof (-> B 1) (Chain A))) Any))
+    (-> (Pairof (-> Symbol 1) (Chain Integer)) Any))
+   ((Give (Give Integer)) (-> (Give Integer) String))
+   ((Keep (Keep Integer)) (-> 'a (Keep Integer) 'a))))
 
 (ask! #f
  '((Id (-> Any Integer)) (Id (-> Integer Natural)) (Id (-> Integer Integer Integer))
@@ -124,7 +151,17 @@
    ((All (A) (-> (-> A) A)) (-> (-> (Values Integer Integer)) (Values Integer Integer)))
    ;; two stacks, and nobody says that the same is in them
    ((All (A) (-> (Stack A) (Stack A) Integer)) (-> Stack Stack Integer))
-   ((Test Integer) (Test Natural))))
+   ((Test Integer) (Test Natural))
+   (Either (-> (Test Integer) (Test String) (Test (U Integer Symbol))))
+   (Both (-> (Test Integer) (-> Natural Boolean : Natural) (Test Natural)))     ; it gets a -1
+   (Only (-> Found (Listof (U Integer #f)) (Listof String)))
+   ((All (A) (-> (Test A) (Test (Listof A)))) (-> (Test Integer) (Test (Listof Natural))))
+   ((All (A) (-> (Test A) (Test (Listof A)))) (-> (-> Any Boolean) (Test (Listof Integer))))
+   ;; (define (f k) (k 1) 42) is a (Give (Give Integer)): what it gets never returns
+   ((Give (Give Integer)) (-> (-> Integer String) String))
+   ((Gives Integer)
+    (U '() (Pairof Any (U '() (Pairof Any (U '() (Pairof (-> (-> Integer String) String)
+                                                         Any)))))))))
 
 (ask! #f                                ; careful: here a yes would be right
  '((Fold (-> Pair '() (Listof Integer) (Listof Integer)))      ; B would have to contain itself
@@ -133,6 +170,31 @@
    ((-> Integer) (-> Nothing Integer))                         ; nobody can call the second one
    ;; an All outside of the first -> or after it means the same here
    ((All (A) (-> (-> A A))) (-> Id))
-   ((All (A B) (-> A (-> B A))) (All (A) (-> A (All (B) (-> B A)))))))
+   ((All (A B) (-> A (-> B A))) (All (A) (-> A (All (B) (-> B A)))))
+   ;; the first variable of the union takes everything
+   ((All (A B) (-> (U B A) B)) (All (B C) (-> (U B C) B)))
+   ;; A would have to be a type of its own for each argument
+   ((All (A B) (-> (-> A B) (-> A B))) (-> Id Id))
+   ;; the second gives only what is a Symbol and also an 'a or a number
+   (Only (-> (Test Symbol) (Listof (U Integer 'a)) (Listof 'a)))))
+
+;; What is left of (Give? Integer) without the #f is a (Give Integer), and has no name.  If this is
+;; put into a Give? again, there is an All inside an All, and both come from the same definition.
+(define (twice name)
+  (define (without-false t names) (minus (parse t names) (type #f)))
+  (let ((names (cons (list 'Once 0 (without-false (list name 'Integer) names)) names)))
+    (cons (list 'Twice 0 (without-false (list name 'Once) names)) names)))
+(define (ask names a b) (fits? (parse a names) (parse b names)))
+(test-equal "without its name" '(#t #t #t #t)
+  (let ((names (twice 'Give?)))
+    (list (ask names 'Once '(Give Integer)) (ask names '(Give Integer) 'Once)
+          (ask names 'Twice '(Give (Give Integer))) (ask names '(Give (Give Integer)) 'Twice))))
+(test-equal "another one" '(#t #t)
+  (let ((names (twice 'Keep?)))
+    (list (ask names 'Twice '(Keep (Keep Integer))) (ask names '(Keep (Keep Integer)) 'Twice))))
+(test-equal "the inner one has a B of its own" '(#t #f)
+  (let ((names (twice 'Give?)))
+    (list (ask names 'Twice '(-> (Give Integer) String))
+          (ask names 'Twice '(-> (-> Integer String) String)))))
 
 (test-end)
