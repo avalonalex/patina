@@ -3594,6 +3594,12 @@ disease from the other side: **a thing is taken for a name.** After `(define a b
 the checker took them for one. But `a` was assigned later, and `b` was not. And a macro can look for a certain word,
 as `cond` looks for `else`. The checker took every variable with the same value for that word.
 
+When the checker was written again for Patina, it had the disease a third time: **a list is taken for a place.** It
+knew a place in a program by the list that stands there. A program that has been read from a file has a list of its own
+at each place. But a program can also be built by another one, with the same list at two places. At one of them a
+procedure was only put into a list, and at the other it was called, too early. The checker took the one place for the
+other, and said yes. Now it copies a program before it looks at it.
+
 **A word means more in the checker than in the program.** From a no of `eq?` it followed that two whole numbers are
 different. But `eq?` asks whether something is the same *object*, and a large number can be there twice: if `n` is
 large, `(eq? (* n n) (* n n))` is `#f`. In a type, `(< (* 2 x) 5)` was taken to mean that `(* 2 x)` is at most 4. That

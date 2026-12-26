@@ -208,6 +208,7 @@
                   (part (fn-result t)) #f))
         ((not larger?) none)
         ((tagged? t 'rec 'own) (list (car t) (second t)))
+        ((tagged? t 'vec) 'vector)
         (else 'any)))
 
 ;;; Type variables, and types in their place: s is a list of (variable . type).  Those of an All in
