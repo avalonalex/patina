@@ -595,6 +595,9 @@ pub fn format_value(tv: TaggedValue, heap: &SharedHeap) -> String {
         format!("{}", n)
     } else if tv.is_char() {
         format!("#\\{}", tv.as_char().unwrap_or('?'))
+    } else if let Some(real) = tv.as_immediate_flonum() {
+        // A flonum with no box (5f.4, #1058).
+        format!("{real:?}")
     } else if tv.is_closure() {
         // A VM closure, a `0101` word in the blocks since 5c.4 (#1055).
         let h = heap.borrow();
@@ -946,5 +949,17 @@ mod tests {
     fn a_retired_register_displays_as_dead() {
         let heap = new_shared_heap();
         assert_eq!(format_value(TaggedValue::DEAD_SLOT, &heap), "#<dead>");
+    }
+
+    /// A flonum with no box displays as its number, not as its word (5f.4,
+    /// #1058).
+    #[test]
+    fn a_flonum_with_no_box_displays_as_its_number() {
+        let heap = new_shared_heap();
+        for (f, text) in [(1.5, "1.5"), (-2.0, "-2.0")] {
+            let word = heap.borrow().unboxed_real_for_test(f);
+            assert!(word.is_immediate_flonum());
+            assert_eq!(format_value(word, &heap), text);
+        }
     }
 }

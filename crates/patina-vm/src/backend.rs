@@ -1399,7 +1399,8 @@ mod tests {
     /// Every operation answers what the registry's handler does, bit for
     /// bit, over each pair of operands of these: flonums of every class,
     /// two NaNs among them, and every other kind of number, and what is no
-    /// number, whose error is the handler's.
+    /// number, whose error is the handler's. And it answers so whichever
+    /// form each flonum has, with a box or without (5f.4), and prints so.
     #[test]
     fn inline_arithmetic_answers_as_the_handler_does_for_every_kind_of_operand() {
         const OPERANDS: [&str; 24] = [
@@ -1439,19 +1440,44 @@ mod tests {
             .unwrap();
         interp.define("odd-nan", &odd_nan);
         interp.eval_program(FLONUM_OPS).unwrap();
+        // Each flonum again as the heap answers it with its flonum switch on
+        // (5f.4, #1058): with no box, or the heap's one box of it.
+        let unboxed: Vec<String> = (OPERANDS.iter().enumerate())
+            .map(|(i, operand)| {
+                let value = interp.eval_program(operand).unwrap();
+                let value = interp.raw_value(&value);
+                let real = interp.backend().heap().borrow().get_real(value);
+                let Some(real) = real else {
+                    return operand.to_string();
+                };
+                let name = format!("unboxed-{i}");
+                let value = interp.with(|cx| cx.hold(cx.unboxed_real_for_test(real)));
+                interp.define(&name, &value);
+                name
+            })
+            .collect();
         // The handler, called through a variable that holds it.
         interp
             .eval_program(&format!(
-                "(define operands (list {}))
+                "(import (scheme write))
+                 (define operands (list {}))
+                 (define unboxed (list {}))
                  (define (answer f a b)
                    (guard (e (#t (error-object-message e))) (f a b)))
-                 (define (answers f)
-                   (map (lambda (a) (map (lambda (b) (answer f a b)) operands)) operands))",
-                OPERANDS.join(" ")
+                 (define (answers f as bs)
+                   (map (lambda (a) (map (lambda (b) (answer f a b)) bs)) as))
+                 (define (written a b)
+                   (let ((port (open-output-string)))
+                     (write a port)
+                     (display (number->string b) port)
+                     (get-output-string port)))",
+                OPERANDS.join(" "),
+                unboxed.join(" ")
             ))
             .unwrap();
-        let answers = |f: &str| {
-            let rows = interp.eval_program(&format!("(answers {f})")).unwrap();
+        let answers = |f: &str, a: &str, b: &str| {
+            let rows = interp.eval_program(&format!("(answers {f} {a} {b})"));
+            let rows = rows.unwrap();
             let heap = interp.backend().heap().borrow();
             let list = |mut tv: TaggedValue| {
                 let mut items = Vec::new();
@@ -1479,13 +1505,25 @@ mod tests {
             ("if-lt", "<"),
             ("if-eq", "="),
         ] {
-            let (inlined, handled) = (answers(inline), answers(handler));
-            assert_eq!(inlined.len(), OPERANDS.len() * OPERANDS.len());
-            for (i, (inlined, handled)) in inlined.iter().zip(&handled).enumerate() {
-                let (a, b) = (OPERANDS[i / OPERANDS.len()], OPERANDS[i % OPERANDS.len()]);
-                assert_eq!(inlined, handled, "({inline} {a} {b})");
+            let handled = answers(handler, "operands", "operands");
+            for (first, second) in [
+                ("operands", "operands"),
+                ("unboxed", "unboxed"),
+                ("operands", "unboxed"),
+                ("unboxed", "operands"),
+            ] {
+                let inlined = answers(inline, first, second);
+                assert_eq!(inlined.len(), OPERANDS.len() * OPERANDS.len());
+                for (i, (inlined, handled)) in inlined.iter().zip(&handled).enumerate() {
+                    let (a, b) = (OPERANDS[i / OPERANDS.len()], OPERANDS[i % OPERANDS.len()]);
+                    assert_eq!(inlined, handled, "({inline} {a} {b}), {first}, {second}");
+                }
             }
         }
+        assert_eq!(
+            answers("written", "unboxed", "unboxed"),
+            answers("written", "operands", "operands")
+        );
     }
 
     /// Two flonums never reach the handler: with one in its place that

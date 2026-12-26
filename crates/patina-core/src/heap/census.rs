@@ -129,10 +129,14 @@ impl Heap {
         );
     }
 
-    /// Record the flonum `real` just allocated, of the value `f`.
-    pub(super) fn census_alloc_flonum(&self, real: TaggedValue, f: f64) {
+    /// Record the flonum's box `real`, just allocated.
+    pub(super) fn census_alloc_real(&self, real: TaggedValue) {
         let bytes = super::block_numbers::FLONUM_BYTES;
         self.census_alloc_block(real, imp::V_REAL, bytes, bytes);
+    }
+
+    /// Record that the program made the flonum `f`, with a box or without.
+    pub(super) fn census_flonum(&self, f: f64) {
         if self.census.on {
             imp::flonum(f);
         }

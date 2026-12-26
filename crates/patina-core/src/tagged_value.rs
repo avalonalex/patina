@@ -15,7 +15,10 @@
 //! - `001`: an immediate, whose low byte says which: a special (`#f`, `#t`,
 //!   `()`, eof, unspecified), one of the collector's and the VM's own words,
 //!   or a character, `0x41`, its code point above it
-//! - `010`, `011`: minted by nothing; the self-tagged flonums' of 5f.4
+//! - `010`, `011`: a flonum in the word itself, bit 3 its sign, for a
+//!   magnitude from 2⁻²⁵⁵ up to 2²⁵⁷ ([`TaggedValue::immediate_flonum`],
+//!   5f.4); the heap mints them once `IMMEDIATE_FLONUMS`
+//!   (`heap/block_numbers.rs`) is on
 //!
 //! With it set, the low four bits are the kind's tag, over the object's
 //! 16-aligned address:
@@ -37,6 +40,7 @@ use std::fmt;
 /// ┌──────────────────────────────────────────────────┬───────────┐
 /// │ fixnum (61 bits)                                 │ 000 (3b)  │
 /// │ immediate (56 bits)                              │ byte (8b) │
+/// │ flonum, its bits less a bias, rotated            │ s01x (4b) │
 /// │ address of a heap object, 16-aligned             │ kind (4b) │
 /// └──────────────────────────────────────────────────┴───────────┘
 /// ```
@@ -439,6 +443,42 @@ impl TaggedValue {
     }
 
     // =========================================================================
+    // Self-tagged flonums (`PRD/GC_PRD.md` §5, 5f.4 on #1058)
+    // =========================================================================
+
+    /// What a double's bits are less in its word, before they are rotated.
+    /// The top three bits of its exponent, `011` and `100` for a magnitude in
+    /// `[2⁻²⁵⁵, 2²⁵⁷)`, are `010` and `011` less it, and rotated into the low
+    /// three; the sign follows into bit 3, and nothing is lost.
+    const FLONUM_BIAS: u64 = 1 << 60;
+
+    /// The word of the flonum `f` with no box, where its magnitude is in
+    /// `[2⁻²⁵⁵, 2²⁵⁷)`; `None` for any other, a zero, an infinity and a NaN
+    /// among them. Only the heap mints one, so that no value is both an
+    /// immediate and a box.
+    #[inline(always)]
+    pub(crate) fn immediate_flonum(f: f64) -> Option<Self> {
+        let bits = f.to_bits().wrapping_sub(Self::FLONUM_BIAS);
+        let word = Self(bits.rotate_left(4));
+        word.is_immediate_flonum().then_some(word)
+    }
+
+    /// Whether this word is a flonum with no box: the low three bits are
+    /// `010` or `011`.
+    #[inline(always)]
+    pub fn is_immediate_flonum(self) -> bool {
+        self.0 & 0b110 == 0b010
+    }
+
+    /// The flonum this word is, if it is one with no box. A flonum's reader
+    /// is `Heap::get_real`, which knows a box too.
+    #[inline(always)]
+    pub fn as_immediate_flonum(self) -> Option<f64> {
+        let bits = self.0.rotate_right(4).wrapping_add(Self::FLONUM_BIAS);
+        self.is_immediate_flonum().then(|| f64::from_bits(bits))
+    }
+
+    // =========================================================================
     // Heap Pointer Operations
     // =========================================================================
     //
@@ -630,6 +670,8 @@ impl TaggedValue {
             "unspecified"
         } else if self.is_char() {
             "character"
+        } else if self.is_immediate_flonum() {
+            "real"
         } else if self.is_pair() {
             "pair"
         } else if self.is_vector() {
@@ -668,6 +710,8 @@ impl fmt::Debug for TaggedValue {
             write!(f, "TaggedValue::DEAD_SLOT")
         } else if self.is_char() {
             write!(f, "TaggedValue::character({:?})", self.as_char_unchecked())
+        } else if let Some(real) = self.as_immediate_flonum() {
+            write!(f, "TaggedValue::flonum({real:?})")
         } else if self.is_heap_pointer() {
             let kind = if self.is_pair() {
                 "pair"
@@ -722,6 +766,8 @@ impl fmt::Display for TaggedValue {
                 _ if !c.is_control() && !c.is_whitespace() => write!(f, "#\\{}", c),
                 _ => write!(f, "#\\x{:04x}", c as u32),
             }
+        } else if let Some(real) = self.as_immediate_flonum() {
+            write!(f, "{real:?}")
         // A heap reference shows what it names as bits, its object's address
         // over 16 (5b.5, #1054).
         } else if self.is_pair() {
@@ -1041,13 +1087,13 @@ mod tests {
     /// are such that `001` is a special's.
     #[test]
     fn a_words_low_nibble_says_what_it_is() {
-        const NOTHING: [&str; 0] = [];
         for nibble in 0..16u64 {
             let value = TaggedValue(0x1_2345_6700 | nibble);
             let kinds = [
                 ("fixnum", value.is_fixnum()),
                 ("special", value.is_special()),
                 ("char", value.is_char()),
+                ("flonum", value.is_immediate_flonum()),
                 ("pair", value.is_pair()),
                 ("closure", value.is_closure()),
                 ("vector", value.is_vector()),
@@ -1061,7 +1107,7 @@ mod tests {
             let expected: &[&str] = match nibble {
                 0b0000 | 0b1000 => &["fixnum"],
                 0b0001 | 0b1001 => &["special"],
-                0b0010 | 0b0011 | 0b1010 | 0b1011 => &NOTHING,
+                0b0010 | 0b0011 | 0b1010 | 0b1011 => &["flonum"],
                 0b0100 => &["pair"],
                 0b0101 => &["closure"],
                 0b0110 => &["vector"],
@@ -1082,6 +1128,84 @@ mod tests {
             );
             // SAFETY: the word is the value's own; the test only compares.
             assert_eq!(unsafe { TaggedValue::from_word(value.to_word()) }, value);
+        }
+    }
+
+    /// 2^`exponent`, by its bits: `powi` may be an ulp off, and is under Miri.
+    fn power_of_two(exponent: i64) -> f64 {
+        f64::from_bits(((1023 + exponent) as u64) << 52)
+    }
+
+    /// Every double of every binary exponent, with fractions at both ends and
+    /// about the middle and of either sign, is a word that reads back as it
+    /// was where its magnitude is in [2⁻²⁵⁵, 2²⁵⁷), and no word otherwise
+    /// (`PRD/GC_PRD.md` §5, #1058). A flonum's word is of no other kind, no
+    /// two are one, and none has the heap bit.
+    #[test]
+    fn a_flonum_of_the_band_is_a_word_and_no_other_is() {
+        let band = power_of_two(-255)..power_of_two(257);
+        let mut words = std::collections::HashSet::new();
+        let mut made = 0;
+        // Every 64th under Miri, the band's first among them.
+        let every = if cfg!(miri) { 64 } else { 1 };
+        for exponent in (0..=0x7FFu64).step_by(every) {
+            for fraction in [0, 1, 0xF, (1 << 51) - 1, 1 << 51, (1 << 52) - 1] {
+                for sign in [0, 1 << 63] {
+                    let f = f64::from_bits(sign | exponent << 52 | fraction);
+                    let word = TaggedValue::immediate_flonum(f);
+                    assert_eq!(word.is_some(), band.contains(&f.abs()), "{f:e}");
+                    let Some(word) = word else { continue };
+                    made += 1;
+                    assert!(words.insert(word), "{f:e}");
+                    assert_eq!(
+                        word.as_immediate_flonum().map(f64::to_bits),
+                        Some(f.to_bits())
+                    );
+                    assert_eq!(word.raw() >> 3 & 1 == 1, f.is_sign_negative(), "{f:e}");
+                    assert!(word.is_immediate_flonum() && word.is_immediate(), "{f:e}");
+                    assert!(!word.is_heap_pointer() && !word.is_object(), "{f:e}");
+                    assert!(!word.is_fixnum() && !word.is_special() && !word.is_char());
+                    assert_eq!(word.type_name(), "real");
+                }
+            }
+        }
+        assert_eq!(made, 512 / every * 6 * 2);
+    }
+
+    /// The edges of the band by name, and the flonums that are no word
+    /// whatever the band.
+    #[test]
+    fn the_edges_of_the_flonum_band() {
+        let (low, high) = (power_of_two(-255), power_of_two(257));
+        for edge in [low, high.next_down(), 1.0, 0.1, f64::EPSILON] {
+            for f in [edge, -edge] {
+                let word = TaggedValue::immediate_flonum(f).expect("in the band");
+                assert_eq!(word.as_immediate_flonum(), Some(f));
+            }
+        }
+        for out in [
+            low.next_down(),
+            high,
+            0.0,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+            f64::from_bits(0x7FF0_0000_0000_0001),
+        ] {
+            for f in [out, -out] {
+                assert_eq!(TaggedValue::immediate_flonum(f), None, "{f:e}");
+            }
+        }
+        for other in [
+            TaggedValue::fixnum(-1),
+            TaggedValue::NULL,
+            TaggedValue::character('a'),
+            TaggedValue::DEAD_SLOT,
+            TaggedValue::test_pair(7),
+        ] {
+            assert!(!other.is_immediate_flonum() && other.as_immediate_flonum().is_none());
         }
     }
 

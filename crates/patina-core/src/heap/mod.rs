@@ -48,6 +48,8 @@ mod cell;
 pub use block_bytevectors::bytevector_bytes;
 pub use block_continuations::vm_continuation_bytes;
 use block_numbers::HeapNumber;
+#[cfg(feature = "gc-census")]
+pub(crate) use block_numbers::shared_flonum_place;
 #[cfg(test)]
 pub(crate) use block_objects::HANDLE_BYTES;
 use block_objects::{BlockObject, Lane};
@@ -507,6 +509,10 @@ pub struct Heap {
     core_syntax_table:
         HeapTable<std::collections::HashMap<crate::core_syntax::CoreForm, TaggedValue>>,
 
+    /// The box each of `block_numbers::SHARED_FLONUMS` has, once made (5f.4,
+    /// #1058). No root: they are immortal.
+    shared_flonums: [Cell<Option<TaggedValue>>; block_numbers::SHARED_FLONUMS.len()],
+
     /// The heap's default continuation prompt tag, made on first use: what
     /// `(default-continuation-prompt-tag)` answers on every call, and the
     /// tag of a prompt installed with none, on both backends (#957), as
@@ -830,6 +836,7 @@ impl Heap {
             scope_sets,
             documents,
             core_syntax_table: HeapTable::new(std::collections::HashMap::new()),
+            shared_flonums: Default::default(),
             default_prompt_tag: Cell::new(None),
             allocs_since_gc: Cell::new(0),
             objects_kept: 0,
@@ -2243,6 +2250,10 @@ impl Heap {
             return "procedure";
         }
 
+        if tv.is_immediate_flonum() {
+            return "real";
+        }
+
         // Check object types
         if tv.is_object() {
             return match self.block_object(tv) {
@@ -2761,7 +2772,7 @@ impl Heap {
         if let Some(hash) = self.bytevector_hash(tv) {
             return hash;
         }
-        // A number that is no fixnum, a block object
+        // A number that is no fixnum
         match self.number(tv) {
             Some(HeapNumber::Real(f)) if f.is_nan() => return 0x7ff8000000000000,
             Some(HeapNumber::Real(f)) => return f.to_bits(),
