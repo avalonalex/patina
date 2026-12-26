@@ -882,8 +882,8 @@ pub(crate) mod imp {
         with_state(|s| s.pair_base = base);
     }
 
-    /// Which of the forms of `PRD/GC_PRD.md` §5 `f` has with
-    /// `IMMEDIATE_FLONUMS` on, for K6 (#1058), by the heap's own choice: a
+    /// Which of the forms of `PRD/GC_PRD.md` §5 `f` has, for K6 (#1058), by
+    /// the heap's own choice: a
     /// word with no box (0); the box every zero of its sign shares (1), or
     /// every infinity of its sign or every NaN of an operation (2); or a box
     /// of its own (3).

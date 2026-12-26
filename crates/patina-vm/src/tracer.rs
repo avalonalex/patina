@@ -957,7 +957,7 @@ mod tests {
     fn a_flonum_with_no_box_displays_as_its_number() {
         let heap = new_shared_heap();
         for (f, text) in [(1.5, "1.5"), (-2.0, "-2.0")] {
-            let word = heap.borrow().unboxed_real_for_test(f);
+            let word = heap.borrow().alloc_real(f);
             assert!(word.is_immediate_flonum());
             assert_eq!(format_value(word, &heap), text);
         }

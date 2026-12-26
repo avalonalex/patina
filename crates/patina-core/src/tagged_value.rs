@@ -17,8 +17,7 @@
 //!   or a character, `0x41`, its code point above it
 //! - `010`, `011`: a flonum in the word itself, bit 3 its sign, for a
 //!   magnitude from 2⁻²⁵⁵ up to 2²⁵⁷ ([`TaggedValue::immediate_flonum`],
-//!   5f.4); the heap mints them once `IMMEDIATE_FLONUMS`
-//!   (`heap/block_numbers.rs`) is on
+//!   5f.4), as `Heap::alloc_real` makes it
 //!
 //! With it set, the low four bits are the kind's tag, over the object's
 //! 16-aligned address:

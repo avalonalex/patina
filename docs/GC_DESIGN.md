@@ -302,9 +302,7 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   subnormal): an `eq?` hash table finds one by the other, and an ephemeron
   keyed by one never breaks. `eqv?` and `equal?` answer as before. chibi and
   Gauche differ on `eq?`, which R7RS leaves open; the suite's
-  `data/flonum-identity.scm` and its rows in `DIVERGENCES.tsv` say where. One
-  `const`, `IMMEDIATE_FLONUMS` (`heap/block_numbers.rs`), turns the form off
-  until K6 is decided (5f.6).
+  `data/flonum-identity.scm` and its rows in `DIVERGENCES.tsv` say where.
 - **Bignums and ratnums** (5d.4, #1056; `heap/block_bignums.rs`), in the same
   lane and for the same reason, a bignum over 8 KiB, 1,023 limbs, in the
   large-object space. A **bignum** is `header(len), limb₀…`, `8 + 8n` bytes
