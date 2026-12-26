@@ -3787,14 +3787,30 @@ been reached too. A check build keeps what a collection freed out of reuse
 for two more, so there the trigger is a third of what the limit leaves.
 
 **Where it cannot, the program is raised `&heap-exhausted` (5e.9, #1057)**,
-non-continuably: an error object whose message is "heap exhausted" and whose
-irritant is the limit in bytes, which `(patina limits)`'s `heap-exhausted?`
-recognises. Uncaught it is an error like any other, whose text names the two
+non-continuably: an error object whose message is "heap exhausted", which
+`(patina limits)`'s `heap-exhausted?` recognises, and whose irritants say
+what the heap is like (below). Uncaught it is an error like any other, whose text names the two
 settings. Two places raise it: a call that asked for more room than there is,
 before it has changed anything (below); and the safe point whose collection
 found the heap full (`Heap::exhausted`, read by both machines right after the
 collection they ran), which abandons what the program was doing there, as an
 interrupt does. A collection at a call, `(gc)`'s or a wait's, raises nothing.
+
+**What it says (5g.3, #1059; `Heap::heap_full`)** is the limit, what the heap
+holds of it, and what grew most: a name `(gc-stats)` has, or `#f`. The heap
+notes what it keeps at each collection that finds less than half of the limit
+live, and the condition compares with the last of those. The collection
+before would be too near: close to the limit a growing program has one every
+few percent, and what grew between two is chance. Growth under a 64th of the
+limit is none, and the program asked for too much at once. Otherwise the name
+is the first of these that accounts for its part of it:
+
+- `code-bytes` or `document-bytes`, for half of the bytes;
+- the count that grew most of `symbols`, `ports`, `binding-records`,
+  `namespaces` and `scope-sets`, for one in every 256 bytes: what each counts
+  has an owner of its own, so a program can keep too many and not see it;
+- `external-bytes`, for half of the bytes, as the text of a port in memory;
+- `live-bytes`, the program's own objects.
 
 After a collection the heap gives back the memory of its empty blocks as far
 as it is in the reserve, and keeps the rest: a program that lives near its
@@ -3878,11 +3894,15 @@ What is asked for may take the reserve: the call's return is near a safe
 point. What makes many small objects without saying so first, `append` or a
 `read` of a long datum, still has only the reserve.
 
-What is still to come is 5g's (#1059): what the condition says of what grew,
-the maximal major before it, the soft limit, the progress guard over several
-collections and a host's callback that raises the limit.
-`HeapConfig::heap_ceiling`, which would reserve more than the limit for such a
-callback, waits for it.
+**What was planned and is not there.** A last collection that also drops
+caches would find none: an expansion keeps no memo, unreachable code goes at
+any collection, and shrinking a port's buffer takes a second one first. A
+guard that counts collections which free little is what the first case above
+does without a counter: just under it, at 86% of the limit live, a program is
+slow and still gets on (the measurement is on #1059). One limit for several
+heaps is #1376, and a host's callback that raises the limit #1377;
+`HeapConfig::heap_ceiling`, which would reserve more than the limit for such
+a callback, waits for that.
 
 ## 7. Safe Points and Re-entrancy
 

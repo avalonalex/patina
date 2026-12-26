@@ -393,6 +393,12 @@ impl<'gc> Cx<'gc> {
         self.heap().code_units()
     }
 
+    /// [`Heap::heap_full`](crate::Heap::heap_full) on this context's heap.
+    #[doc(hidden)]
+    pub fn heap_full(&self) -> crate::HeapFull {
+        self.heap().heap_full()
+    }
+
     /// [`Heap::heap_limit`](crate::Heap::heap_limit) on this context's heap.
     #[inline]
     pub fn heap_limit(&self) -> usize {

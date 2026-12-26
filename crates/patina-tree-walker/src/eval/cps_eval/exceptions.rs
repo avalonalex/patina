@@ -44,15 +44,14 @@ impl<'a> CpsEvaluator<'a> {
         // Convert EvalError to exception kind and message, as the VM does a
         // primitive's (#744).
         let (exception_kind, message) = err.to_exception();
-        let irritant = err.irritant().map(patina_core::TaggedValue::fixnum);
 
         // If there are exception handlers, route through them
         if let Some(handler_entry) = exception_handlers.last().cloned() {
-            let exception_tagged = self.evaluator.heap.borrow().alloc_exception(
-                exception_kind,
-                message,
-                irritant.into_iter().collect(),
-            );
+            let heap = self.evaluator.heap.borrow();
+            let full = err.heap_full();
+            let irritants = full.map_or_else(Vec::new, |full| full.irritants(&heap));
+            let exception_tagged = heap.alloc_exception(exception_kind, message, irritants);
+            drop(heap);
 
             // Pop the handler (it's been invoked)
             let new_handlers = exception_handlers[..exception_handlers.len() - 1].to_vec();

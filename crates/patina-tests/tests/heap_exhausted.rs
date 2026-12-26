@@ -30,12 +30,20 @@ const PRELUDE: &str = "\
 (define kept '())
 ;; Keeps objects of `n` elements for good, one after another.
 (define (keep n) (set! kept (cons (make-vector n 0) kept)) (keep n))
+(define limit (cdr (assq 'heap-limit (gc-stats))))
+;; What is held may be over the limit, by what is charged outside the heap.
 (define (what e)
-  (list (heap-exhausted? e) (stack-exhausted? e) (error-object? e)
-        (error-object-message e) (error-object-irritants e)))
+  (let ((says (error-object-irritants e)))
+    (list (heap-exhausted? e) (stack-exhausted? e) (error-object? e)
+          (error-object-message e) (length says) (car says)
+          (< 0 (cadr says) (* 2 limit)))))
+;; What the condition of a program that repeats `step` says grew most.
+(define (grew step)
+  (guard (e ((heap-exhausted? e) (set! kept '()) (list-ref (error-object-irritants e) 2)))
+    (let loop () (step) (loop))))
 ";
 
-const CONDITION: &str = "(#t #f #t \"heap exhausted\" (33554432))";
+const CONDITION: &str = "(#t #f #t \"heap exhausted\" 3 33554432 #t)";
 
 struct Row {
     name: &'static str,
@@ -82,6 +90,39 @@ const ROWS: &[Row] = &[
 (define n (guard (e (#t (vector-length v))) (set! v (make-vector 100000000 0)) 'made))
 (list n (vector-length (make-vector mib 0)))",
         answer: "(10 1048576)",
+    },
+    // The names are `(gc-stats)`'s (5g.3, #1059).
+    Row {
+        name: "the condition says what the program's own data grew by",
+        program: "(list (grew (lambda () (set! kept (cons 1 kept))))
+      (grew (lambda () (set! kept (cons (make-vector 100 0) kept)))))",
+        answer: "(live-bytes live-bytes)",
+    },
+    Row {
+        name: "the condition names text outside the heap",
+        program: "(define port (open-output-string))
+(grew (lambda () (write-string \"0123456789012345678901234567890123456789\" port)))",
+        answer: "external-bytes",
+    },
+    Row {
+        name: "the condition names a count, as of ports",
+        program: "(grew (lambda () (set! kept (cons (open-input-string \"text\") kept))))",
+        answer: "ports",
+    },
+    Row {
+        name: "the condition names compiled code",
+        program: "(import (scheme eval))
+(define here (environment '(scheme base)))
+(grew (lambda () (set! kept (cons (eval '(lambda (x) (list x (vector x x) x)) here) kept))))",
+        answer: "code-bytes",
+    },
+    Row {
+        name: "the condition of a request that is too large names nothing",
+        program: "(define table (make-vector (* 3 (quotient mib 2)) 0))
+(define (grew-at-call n)
+  (guard (e (#t (list-ref (error-object-irritants e) 2))) (make-vector n (vector-ref table 0))))
+(list (grew-at-call 100000000) (grew-at-call (* 5 (quotient mib 2))))",
+        answer: "(#f #f)",
     },
     Row {
         name: "a program that lets go of what it held carries on",
@@ -237,11 +278,44 @@ fn an_interpreter_outlives_a_form_that_filled_its_heap() {
             error.contains("33554432") && error.contains("--heap-max"),
             "{error}"
         );
+        assert!(error.contains("what grew most is `live-bytes`"), "{error}");
         let next = answer(interp, "(vector-length (make-vector (* 3 mib) 0))");
         assert_eq!(next, "3145728");
     }
     outlives(&Interpreter::new_vm_with_config(&config()));
     outlives(&Interpreter::new_tree_walker_with_config(&config()));
+}
+
+/// A handler that needs more than the reserve has left is raised another
+/// condition, and with no handler for that one the form is abandoned, as
+/// where nothing handles an error: the interpreter goes on with the next
+/// form. No after-thunk runs, and what the form parameterized stays (#776).
+#[test]
+fn a_form_whose_handler_has_no_room_is_abandoned() {
+    fn abandoned<B: Backend>(interp: &Interpreter<B>) {
+        let form = "
+(define trace '())
+(define (note x) (set! trace (cons x trace)))
+(define level (make-parameter 0))
+(parameterize ((level 1))
+  (dynamic-wind
+    (lambda () (note 'in))
+    (lambda ()
+      (with-exception-handler
+        (lambda (e) (note 'handler) (keep 100))
+        (lambda () (keep 100))))
+    (lambda () (note 'out))))";
+        let error = answer(interp, &format!("{PRELUDE}{form}"));
+        assert!(error.starts_with(ERROR), "{error}");
+        assert!(error.contains("heap exhausted: "), "{error}");
+        let next = answer(
+            interp,
+            "(set! kept '()) (list trace (level) (vector-length (make-vector (* 3 mib) 0)))",
+        );
+        assert_eq!(next, "((handler in) 1 3145728)");
+    }
+    abandoned(&Interpreter::new_vm_with_config(&config()));
+    abandoned(&Interpreter::new_tree_walker_with_config(&config()));
 }
 
 /// A `guard` catches from a recursion so deep that the heap has no room to

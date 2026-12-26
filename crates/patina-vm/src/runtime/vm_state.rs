@@ -723,10 +723,8 @@ impl VmState {
     #[cold]
     #[inline(never)]
     pub(super) fn heap_exhausted(&self) -> VmError {
-        let limit = self.heap.borrow().heap_limit();
-        VmError::Primitive(Box::new(patina_primitives::EvalError::heap_exhausted(
-            limit,
-        )))
+        let full = self.heap.borrow().heap_full();
+        VmError::Primitive(Box::new(patina_primitives::EvalError::heap_exhausted(full)))
     }
 
     /// Whether the reserve is open: a handler for `&stack-exhausted` has the
@@ -2709,11 +2707,10 @@ fn route_error(state: &mut VmState, e: VmError, exit_depth: Depth) -> Result<(),
     // Route catchable errors through exception handlers
     if is_catchable(&e) && !state.execution.handlers().is_empty() {
         let (kind, message) = classify_error(&e);
-        let irritants = super::control::exception_irritants(&e);
-        let exception = state
-            .heap
-            .borrow()
-            .alloc_exception(kind, message, irritants);
+        let heap = state.heap.borrow();
+        let irritants = super::control::exception_irritants(&heap, &e);
+        let exception = heap.alloc_exception(kind, message, irritants);
+        drop(heap);
         // The raise pushes `raise_step_stub` and the loop drives
         // it. Register 0 as the destination is a placeholder: this
         // error has no result slot, and a non-continuable raise

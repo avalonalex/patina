@@ -9,9 +9,12 @@
 ;; loses the form. The tree-walker keeps no cap and never raises it.
 ;;
 ;; `&heap-exhausted` (5e.9, #1057) is the same kind of condition for the
-;; heap, on both backends: "heap exhausted", with the heap's limit in bytes,
-;; which `--heap-max`, `PATINA_HEAP_MAX` or a host's configuration sets. It
-;; is raised where the limit has no room even after a collection: by a call
+;; heap, on both backends: "heap exhausted", with three irritants (5g.3,
+;; #1059). They are the heap's limit in bytes, which `--heap-max`,
+;; `PATINA_HEAP_MAX` or a host's configuration sets; the bytes it holds; and
+;; what grew most since it was half full, a symbol that `(gc-stats)` has,
+;; `live-bytes` for the program's own data, or #f where nothing grew. It is
+;; raised where the limit has no room even after a collection: by a call
 ;; that asks for a large object, before it has changed anything, or once what
 ;; the program holds comes near the limit. `heap-exhausted?` tells it from
 ;; other errors. Its handler runs in what is left of the memory kept in
