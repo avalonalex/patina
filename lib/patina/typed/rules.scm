@@ -10,19 +10,23 @@
              (inside (fold learn sc rs)))
         (if inside (also (apply conj (map result-after rs)) (f (cdr e) rs inside)) never)))))
 
-;; (path 'cdr 'car) is for cadr, as (cadr x) is (car (cdr x)).
+;; (path 'cdr 'car) is for cadr, as (cadr x) is (car (cdr x)).  Reading a field of a record is a
+;; path with one step.  If the field can be changed, the next reading can give something else, and
+;; so what is read gets no name.
 (define (path . steps)
   (rule 1 1
     (lambda (es rs sc)
       (let next ((steps steps) (x (car es)) (r (car rs)) (sc sc))
         (if (null? steps) r
-            (let* ((r (with-object 'it r)) (pair '(pair any any))
-                   (r (if (good? r pair (learn r sc)) r (mismatch x r sc pair pair)))
-                   (sc (learn r sc)))
+            (let* ((r (with-object 'it r)) (step (car steps)) (needed (owner step))
+                   (r (if (good? r needed (learn r sc)) r (mismatch x r sc needed needed)))
+                   (sc (learn r sc)) (part (list step (result-object r))))
               (if (not sc) never
                   (also (result-after r)
-                    (next (cdr steps) (list (car steps) x)
-                          (value-of (list (car steps) (result-object r)) sc) sc)))))))))
+                    (next (cdr steps) (list step x)
+                          (if (and (vector? step) (vector-ref step 2)) (value (type-of part sc))
+                              (value-of part sc))
+                          sc)))))))))
 (define pairs-never-change
   (rule 2 2
     (lambda (es rs sc)

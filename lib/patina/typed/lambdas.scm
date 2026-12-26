@@ -47,8 +47,9 @@
         (else (and (pair? params) (takes-all? (cdr formals) (cdr params) rest)))))
 
 (define (look-at-body c ts f sc)        ; c: (formals form ...), and ts the types of the names
-  (let* ((xs (names-of (car c))) (forms (map (lambda (x) c) xs))
-         (vs (map (lambda (x) (new-variable x c (not (fn-result f)))) xs))
+  (let* ((xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
+         (untyped? (and (not (fn-result f)) (or (called c) #t)))
+         (vs (map (lambda (x) (new-variable x (cdr c) untyped?)) xs))
          (rs (map (lambda (x t) (with-object x (value t))) xs ts))
          (r (begin
               (different! xs)

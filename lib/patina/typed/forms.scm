@@ -64,7 +64,8 @@
                  (list "then" (code x) "is" (code (show (type-of o sc))))))
              (filter (lambda (x)
                        (let ((b (lookup x sc)))
-                         (and b (eq? 'variable (car b)) (not (variable-holds (second b))))))
+                         (and b (eq? 'variable (car b)) (variable-object (second b))
+                              (not (variable-holds (second b))))))
                      (names-in tests '())))))
   (value 'void))
 (define (names-in x names)              ; each once
@@ -95,7 +96,6 @@
       (let ((r (look (car es) sc #f)))
         (also (result-after r) (sequence (cdr es) (learn r sc) want)))))
 (define (look-at-begin e sc want) (sequence (cdr e) sc want))
-(define (body forms sc want) (sequence forms sc want))
 
 ;;; Names for values.  bs is ((name expression) ...), and run gets the scope where they are known.
 (define (look-at-let e sc want)
@@ -181,9 +181,10 @@
   (let ((r (look (second e) sc '(own Promiseof any))))
     (value (if (never? r) (list 'own 'Promiseof none) (result-type r)))))
 (define (look-at-ann e sc want)         ; (ann e type)
-  (let ((t (type-written (third e) sc))) (as-a t (look (second e) sc t))))
+  (let ((t (type-written (third e) (type-names sc)))) (as-a t (look (second e) sc t))))
 (define (look-at-trust e sc want)       ; (trust e type): nobody looks whether it is so
-  (let ((t (type-written (third e) sc))) (also (result-after (look (second e) sc #f)) (value t))))
+  (let ((t (type-written (third e) (type-names sc))))
+    (also (result-after (look (second e) sc #f)) (value t))))
 ;; A template: `(a ,b ,@c) has the symbol a, the value of b, and the elements of c.
 (define (look-at-quasiquote e sc want)
   (define facts yes)
@@ -225,3 +226,5 @@
 (define (look-at-nothing e sc want) (wrong "this word belongs into another form"))
 (define (look-at-later e sc want)
   (wrong (list (code (car e)) "is a word of the language that I do not know yet")))
+(define (look-at-definition e sc want)
+  (wrong "definitions and type lines stand at the start of a body, or at the top of a program"))

@@ -6,10 +6,15 @@
   (guessed argument-guessed set-argument-guessed!))     ; what came out when it was last read for a
 (define (make-argument e sc r) (new-argument e sc r #f))        ; guess, if nothing was wrong
 (define (call e sc want)
-  (let ((b (lookup (car e) sc)))
-    (if (and b (eq? 'standard (car b)) (third b)) ((third b) e sc want)
+  (let ((rule (rule-of (car e) sc)))
+    (if rule (rule e sc want)
         (let ((f (look (car e) sc #f)))
           (apply-to f (map-in-order (lambda (e) (read-argument e sc)) (cdr e)) sc want)))))
+(define (rule-of x sc)                  ; if there is more to say of a call than the type of x says
+  (let* ((b (lookup x sc)) (d (and b (eq? 'variable (car b)) (variable-definition (second b)))))
+    (cond ((and b (eq? 'standard (car b))) (third b))
+          (d (use! x d) (definition-rule d))
+          (else #f))))
 (define (read-argument e sc)
   (define (read) (one-value-of e (look e sc #f)))
   (make-argument e sc

@@ -109,10 +109,13 @@
         (else (wrong t "after the : I want one type, or two with a / between them:"))))
 
 ;;; Named types: ((define-type name type) (define-type (name A ...) type) ...).  They can mention
-;;; each other, so all the names come first.  Without a type nothing but the name is known.
+;;; each other, so all the names come first.  Without a type nothing but the name is known.  And
+;;; (record (name A ...) (type changes?) ...) is a record type with these fields.
 (define (define-types forms names)      ; the names, and these
+  (define (record? form) (eq? (car form) 'record))
   (define (head-of form)                ; (name A ...)
-    (let ((head (and (list? form) (<= 2 (length form) 3) (eq? (car form) 'define-type)
+    (let ((head (and (list? form) (<= 2 (length form))
+                     (or (record? form) (and (eq? (car form) 'define-type) (<= (length form) 3)))
                      (if (pair? (second form)) (second form) (list (second form))))))
       (if (names? head) head
           (wrong form "I want (define-type name type) or (define-type (name A ...) type):"))))
@@ -121,17 +124,23 @@
          (ids (map (lambda (head) (map fresh head)) heads))     ; for the name, and for each A
          (names (append (map (lambda (form head ids)
                                (list (car head) (length (cdr head))
-                                     (list (if (null? (cddr form)) 'own 'use) (car ids))))
+                                     (list (cond ((record? form) 'rec) ((null? (cddr form)) 'own)
+                                                 (else 'use))
+                                           (car ids))))
                              forms heads ids)
                         names)))
     (define (each-type f)
-      (for-each (lambda (form head ids) (if (pair? (cddr form)) (f form head ids)))
+      (for-each (lambda (form head ids)
+                  (if (or (record? form) (pair? (cddr form))) (f form head ids)))
                 forms heads ids))
     (if (twice? (map car heads)) (wrong (map car heads) "one of these names is defined twice:"))
     (each-type
      (lambda (form head ids)
-       (define-name! (car ids) (cdr ids)
-         (parse-one (third form) (append (map variable-named (cdr head) (cdr ids)) names)))))
+       (define (type t) (parse-one t (append (map variable-named (cdr head) (cdr ids)) names)))
+       (if (record? form)
+           (define-name! (car ids) (cdr ids) (map-in-order type (map first (cddr form)))
+             (map second (cddr form)))
+           (define-name! (car ids) (cdr ids) (type (third form))))))
     (let* ((all (needed (map car ids))) (tops (tops-of all)) (tests (tests-of all))
            (steps (table all numbers-in)))
       (each-type

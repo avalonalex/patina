@@ -47,15 +47,18 @@
 (define (look e sc want)
   (work!)
   (if (not sc) never
-      (let* ((before complaints)
-             (r (cond ((symbol? e) (reference e sc))
-                      ((pair? e) (parameterize ((place e)) (look-inside e sc want)))
-                      ((null? e) (wrong "() is no expression; the empty list is written '()"))
-                      (else (constant e want)))))
-        (cond ((or (not want) (fits? (result-type r) want)) r)
-              ((good? r want (learn r sc)) (as-a want r))
-              ((eq? before complaints) (mismatch e r sc want want))
-              (else (value want))))))   ; something is wrong in e, and has been said
+      (look-for want e sc
+        (lambda ()
+          (cond ((symbol? e) (reference e sc))
+                ((pair? e) (parameterize ((place e)) (look-inside e sc want)))
+                ((null? e) (wrong "() is no expression; the empty list is written '()"))
+                (else (constant e want)))))))
+(define (look-for want e sc look)   ; the look at e, and then what it gives has to be in want
+  (let* ((before complaints) (r (look)))
+    (cond ((or (not want) (fits? (result-type r) want)) r)
+          ((good? r want (learn r sc)) (as-a want r))
+          ((eq? before complaints) (mismatch e r sc want want))
+          (else (value want)))))        ; something is wrong in e, and has been said
 (define (look-inside e sc want)
   (let ((b (lookup (car e) sc)))
     (cond ((and b (eq? (car b) 'word)) (well-formed! e) ((second b) e sc want))
@@ -68,35 +71,39 @@
   (if (one-value? (result-type r)) r    ; variable, an argument or a test
       (wrong (append (told e "is" (result-type r)) '("has to be one value")))))
 
-;;; Names.  An entry is (variable v), see cells.scm; (standard type rule), a standard procedure;
-;;; (word look), a word of the language; or (type n meaning), as `parse` wants it.
+;;; Names.  An entry is (variable v form), see cells.scm; (standard type rule), a standard
+;;; procedure; (word look), a word of the language; or (type n meaning), as `parse` wants it.
 (define (lookup x sc) (cond ((assq x (scope-names sc)) => cdr) (else #f)))
 (define (reference x sc)
   (let ((b (lookup x sc)))
     (case (and b (car b))
       ((variable)
-       (let ((v (second b)))
-         (if (variable-holds v) (value (variable-holds v)) (value-of (variable-object v) sc))))
+       (let* ((v (second b)) (d (variable-definition v)))
+         (if d (use! x d))
+         (cond ((variable-holds v) => value)
+               ((variable-object v) => (lambda (o) (value-of o sc)))
+               (else (value (or (definition-line d) (definition-type d)))))))   ; a procedure
       ((standard) (value (second b)))
       ((word) (wrong (list (code x) "is a word of the language, and not a value")))
       ((type) (wrong (list (code x) "is a type, and not a value")))
       (else (wrong (list "I know no type for" (code x)))))))
 (define (word? x word sc) (and (eq? x word) (eq? 'word (car (lookup x sc)))))
 (define (type-names sc)                 ; for `parse`; a variable can hide a type
-  (let next ((names (scope-names sc)) (seen '()) (out '()))
-    (if (null? names) out
-        (let* ((b (car names)) (type? (and (not (memq (car b) seen)) (eq? 'type (second b)))))
-          (next (cdr names) (cons (car b) seen)
-                (if type? (cons (cons (car b) (cddr b)) out) out))))))
-(define (type-written t sc)             ; t: as a program writes it
-  (let ((t (call-with-current-continuation
-            (lambda (out)
-              (with-exception-handler
-               (lambda (x)
-                 (out (new-complaint (list (list (error-object-message x)
-                                                 (code (car (error-object-irritants x))))))))
-               (lambda () (parse t (type-names sc))))))))
-    (if (complaint? t) (raise t) t)))
+  (let ((names (scope-names sc)))
+    (map (lambda (b) (cons (car b) (cddr b)))
+         (filter (lambda (b) (and (eq? 'type (second b)) (eq? b (assq (car b) names)))) names))))
+(define (type-written t names)          ; t: as a program writes it
+  (with-types-from (lambda () (parse t names)) (lambda (x) (place))))
+(define (with-types-from read place-of) ; place-of: from what makes no sense in a type, to its place
+  (let ((new (call-with-current-continuation
+              (lambda (out)
+                (with-exception-handler
+                 (lambda (x)
+                   (let ((part (car (error-object-irritants x))))
+                     (out (parameterize ((place (place-of part)))
+                            (new-complaint (list (list (error-object-message x) (code part))))))))
+                 read)))))
+    (if (complaint? new) (raise new) new)))
 
 ;;; What is written in a program never changes.  So a vector there is good for every type that its
 ;;; elements have, as a list is.
@@ -140,14 +147,23 @@
            (list (code e) "is assigned somewhere, so a test does not tell what it is later: give"
                  "the value a name with let, and test that"))
           ((and b (eq? (car b) 'variable) (variable-untyped? (second b)))
-           (list "nobody has said what" (code e) "is: say what the procedure takes and gives, with"
-                 "(ann (lambda ...) (-> ...))"))
-          ((and (pair? e) (standard? (car e) 'vector-ref sc) (not (none? (meet t want))))
+           => (lambda (f)               ; its procedure, or #t
+                (cons "nobody has said what"
+                      (cons (code e)
+                            (if (symbol? f) (list "is:" (code f) "needs a type line, such as"
+                                                  (code (list ': f '(-> ...))))
+                                '("is: say what the procedure takes and gives, with"
+                                  "(ann (lambda ...) (-> ...))"))))))
+          ((and (pair? e) (or (standard? (car e) 'vector-ref sc) (reads-a-place? (car e) sc))
+                (not (none? (meet t want))))
            "each reading can give another value: give this one a name with let, and test that")
           ((and (pair? call) (standard? (car call) 'vector-set! sc) (eq? e (last call)))
            "if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
           ((and (eq? want 'void) (not (fits? t 'void)))
            "if nobody needs the value, its type can be Any")
+          ((and (tagged? t 'rec 'own) (null? (cddr t)) (tagged? want (car t)))
+           (list "nobody has said what this" (code (show t)) "was made for, so nothing can be"
+                 "written into it"))
           ((equal? (show rest) (show want))
            '("two types have this name: there are two definitions, or one that means another type"
              "at each call"))

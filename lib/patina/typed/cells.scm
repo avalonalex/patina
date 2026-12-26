@@ -5,17 +5,19 @@
 ;;; another kind.  Then this is written down in the variable, and everything is looked at once more,
 ;;; from the form on where the variable begins.  Everybody who knows it stands in there.
 (define-record-type variable
-  (make-variable object holds untyped? made contents rounds age) variable?
+  (make-variable object holds untyped? definition made contents rounds age) variable?
   (object variable-object set-variable-object!)
   (holds variable-holds set-variable-holds!)
-  (untyped? variable-untyped?)          ; a parameter, and nobody has said what it takes
+  (untyped? variable-untyped?)          ; a parameter, and nobody has said what it is.  If one
+                                        ; knows whose, this is the name of the procedure
+  (definition variable-definition set-variable-definition!)     ; or #f, see definitions.scm
   (made variable-made set-variable-made!)       ; of a new vector: (expression . scope)
   (contents variable-contents set-variable-contents!)   ; and what it has to be made for, or #f
   (rounds variable-rounds set-variable-rounds!)
   (age variable-age))                   ; type variables with a larger number are younger
 (define assigned '())                   ; ((form . name) ...): these are known to be assigned
 (define (new-variable x form untyped?)  ; form: where it begins
-  (make-variable #f (if (member-pair? form x assigned) none #f) untyped? #f #f 0 (fresh x)))
+  (make-variable #f (if (member-pair? form x assigned) none #f) untyped? #f #f #f 0 (fresh x)))
 (define (member-pair? a b l)
   (any? (lambda (p) (and (eq? a (car p)) (eq? b (cdr p)))) l))
 (define (give-value! v r)               ; r: the result that it begins with
@@ -37,14 +39,19 @@
   '("the type of this grows and grows: give it a name with define-type, and say it with ann"))
 
 (define (look-at-set! e sc want)
-  (let* ((x (second e)) (b (lookup x sc)) (v (and b (eq? 'variable (car b)) (second b))))
+  (let* ((x (second e)) (b (lookup x sc)) (v (and b (eq? 'variable (car b)) (second b)))
+         (d (and v (variable-definition v))) (type (and d (definition-line d))))
     (if (not v)
         (wrong (if b (list (code x) "is defined outside, and cannot be assigned here")
                    (list "I know no variable" (code x)))))
+    (if d (use! x d))
     (if (not (variable-holds v))
-        (begin (set! assigned (cons (cons (third b) x) assigned))
-               (set-variable-holds! v none) (once-more v)))
-    (let* ((r (one-value-of (third e) (look (third e) sc #f))) (sc (learn r sc)))
+        (begin
+          (if d (can-be-assigned! x d))
+          (set! assigned (cons (cons (third b) x) assigned))
+          (set-variable-holds! v (or type none))
+          (if type (set-block-again! (definition-block d) v) (once-more v))))
+    (let* ((r (one-value-of (third e) (look (third e) sc type))) (sc (learn r sc)))
       (if (not (good? r (variable-holds v) sc))
           (begin
             (set-variable-holds! v (grown v (variable-holds v) (type-now r sc)))

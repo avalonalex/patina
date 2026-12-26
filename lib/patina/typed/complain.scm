@@ -1,23 +1,24 @@
-;;; What the checker says when something is wrong.  A complaint has the expression that was being
-;;; looked at, and lines of text.  In a line the strings are words, and (code x) is x as a program
-;;; would write it.
+;;; What the checker says when something is wrong.  A complaint has the form of the program where it
+;;; is, the expression that was being looked at, and lines of text.  In a line the strings are words,
+;;; and (code x) is x as a program would write it.
 (define-record-type complaint
-  (make-complaint place lines) complaint?
-  (place complaint-place) (lines complaint-lines))
+  (make-complaint whose place lines) complaint?
+  (whose complaint-whose) (place complaint-place) (lines complaint-lines))
 (define (code x) (vector x))
+(define whose (make-parameter '(0 . #f)))       ; the number of the form, and the name that it defines
 (define place (make-parameter #f))      ; the expression that is being looked at
 
 ;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
 ;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
 ;;; that is #f is left out.
 (define complaints '())                 ; so far; or #f where the first one ends everything; or
-(define (complain . lines)              ; 'fine or 'wrong, where nobody listens
-  (let ((c (new-complaint lines)))
-    (cond ((not complaints) (raise c))
-          ((list? complaints) (set! complaints (cons c complaints)))
-          (else (set! complaints 'wrong)))))
+(define (complain . lines) (report (new-complaint lines)))      ; 'fine or 'wrong, where nobody
+(define (report c)                                              ; listens
+  (cond ((not complaints) (raise c))
+        ((list? complaints) (set! complaints (cons c complaints)))
+        (else (set! complaints 'wrong))))
 (define (wrong . lines) (raise (new-complaint lines)))
-(define (new-complaint lines) (make-complaint (place) (filter (lambda (l) l) lines)))
+(define (new-complaint lines) (make-complaint (whose) (place) (filter (lambda (l) l) lines)))
 
 ;; The value of the thunk, or what k makes of the complaint that has ended it.  A mistake in the
 ;; checker itself is a complaint too: a program is never accepted because of one.
