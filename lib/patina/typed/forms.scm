@@ -10,15 +10,12 @@
 (define (either when-a a when-b b)      ; one result or the other
   (define (one-or-other part) (disj (short (conj when-a (part a))) (short (conj when-b (part b)))))
   (define (short f) (if (larger-than? 300 f) yes f))    ; a long cond has a lot to say
-  (cond ((never? a) (also when-b b)) ((never? b) (also when-a a))
-        (else
-         (make-result (join (result-type a) (result-type b)) (one-or-other result-then)
-                      (one-or-other result-else) (one-or-other result-after)
-                      (and (equal? (result-object a) (result-object b)) (result-object a))))))
+  (make-result (join (result-type a) (result-type b)) (one-or-other result-then)
+               (one-or-other result-else) (one-or-other result-after)
+               (and (equal? (result-object a) (result-object b)) (result-object a))))
 (define (test e sc) (one-value-of e (look e sc #f)))
 (define (when-true r sc)                ; the value of r, where it counts as true
-  (make-result (if (result-object r) (type-of (result-object r) sc) (minus (result-type r) 'false))
-               yes no yes (result-object r)))
+  (make-result (minus (type-now r sc) 'false) yes no yes (result-object r)))
 (define (look-at-if e sc want)
   (branch (test (second e) sc) (lambda (sc) (look (third e) sc want))
           (lambda (sc) (if (= 3 (length e)) (value 'void) (look (list-ref e 3) sc want))) sc))
@@ -80,7 +77,8 @@
       (if (null? cs) (left-over (list (second e)) sc want)
           (let* ((c (car cs))
                  (run (lambda (sc)
-                        (if (word? (second c) '=> sc) (send (when-known r sc) (second e) c sc want)
+                        (if (word? (second c) '=> sc)
+                            (send (value-of (result-object r) sc) (second e) c sc want)
                             (sequence (cdr c) sc want)))))
             (cond ((word? (car c) 'else sc) (last-clause! cs) (run sc))
                   ((not (list? (car c))) (wrong "a clause of case begins with a list of data"))
@@ -90,15 +88,13 @@
                                           (apply conj (map result-else answers)) yes #f)
                              run (lambda (sc) (next (cdr cs) sc)) sc)))))))
     (let ((sc (learn r sc))) (also (result-after r) (if sc (next (cddr e) sc) never)))))
-(define (when-known r sc) (if (result-object r) (value-of (result-object r) sc) r))
 
 ;;; One after the other: each knows what the ones before it have shown.
 (define (sequence es sc want)
   (if (null? (cdr es)) (look (car es) sc want)
       (let ((r (look (car es) sc #f)))
         (also (result-after r) (sequence (cdr es) (learn r sc) want)))))
-(define (look-at-begin e sc want)
-  (if (null? (cdr e)) (value 'void) (sequence (cdr e) sc want)))
+(define (look-at-begin e sc want) (sequence (cdr e) sc want))
 (define (body forms sc want) (sequence forms sc want))
 
 ;;; Names for values.  bs is ((name expression) ...), and run gets the scope where they are known.
@@ -185,18 +181,16 @@
   (let ((r (look (second e) sc '(own Promiseof any))))
     (value (if (never? r) (list 'own 'Promiseof none) (result-type r)))))
 (define (look-at-ann e sc want)         ; (ann e type)
-  (let* ((t (type-written (third e) sc)) (r (look (second e) sc t)))
-    (if (never? r) r (as-a t r))))
+  (let ((t (type-written (third e) sc))) (as-a t (look (second e) sc t))))
 (define (look-at-trust e sc want)       ; (trust e type): nobody looks whether it is so
-  (let ((t (type-written (third e) sc)) (r (look (second e) sc #f)))
-    (if (never? r) r (also (result-after r) (value t)))))
+  (let ((t (type-written (third e) sc))) (also (result-after (look (second e) sc #f)) (value t))))
 ;; A template: `(a ,b ,@c) has the symbol a, the value of b, and the elements of c.
 (define (look-at-quasiquote e sc want)
   (define facts yes)
   (define (read e)                      ; an expression in the template
     (let ((r (one-value-of e (look e sc #f))))
       (set! facts (conj (result-after r) facts))
-      (if (never? r) none (type-now r (learn r sc)))))
+      (type-now r (learn r sc))))
   (define (is? d word) (and (pair? d) (word? (car d) word sc)))
   (define (one d)
     (if (and (list? d) (= 2 (length d))) (second d)
@@ -226,7 +220,8 @@
            (if (= depth 1) (wrong ",@ belongs into a list") (as-data -1)))
           (else (pair-type (go (car d) depth) (go (cdr d) depth)))))
   (let ((t (go (second e) 1))) (also facts (value t))))
-(define (type-now r sc) (if (result-object r) (type-of (result-object r) sc) (result-type r)))
+(define (type-now r sc)                 ; the type of r, where all is known that is in sc
+  (if (and sc (result-object r)) (type-of (result-object r) sc) (result-type r)))
 (define (look-at-nothing e sc want) (wrong "this word belongs into another form"))
 (define (look-at-later e sc want)
   (wrong (list (code (car e)) "is a word of the language that I do not know yet")))

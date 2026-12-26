@@ -82,9 +82,21 @@
   (good (map car '((1 2) (3 4))) (1 3))
   (good (map cadr '((1 "a") (3 "b"))) ("a" "b"))
   (bad (map cadr '((1 2) (3))))
+  (good ((ann (lambda (up? l) (map (if up? (lambda (x) (+ x 1)) (lambda (x) (- x 1))) l))
+              (-> Any (Listof Integer) (Listof Integer)))
+         #t '(1 2))
+        (2 3))
+  (good (map (let ((n 5)) (lambda (x) (+ x n))) '(1 2)) (6 7))
+  (bad (map (let ((n 5)) (lambda (x) (+ x n))) '(1 "2")))
   (good (map (lambda (x) x) '()) ())
   (good (let ((l '(1 2))) (for-each (lambda (x) (+ x 1)) l) (length l)) 2)
-  (bad (for-each (lambda (x) (string-length x)) '("a" 2))))
+  (bad (for-each (lambda (x) (string-length x)) '("a" 2)))
+  ;; if it is this procedure or that one, then the call has to be right for both
+  (good ((ann (lambda (f) (f 5)) (-> (U (-> Integer Integer) (-> Any Integer)) Integer))
+         (lambda (x) 1))
+        1)
+  (bad ((ann (lambda (f) (f 5)) (-> (U (-> Integer Integer) (-> String Integer)) Integer))
+        string-length)))
 
 (test-group "what is wanted goes in"
   (good (((ann (lambda (x) (lambda (y) (+ x y))) (-> Integer (-> Integer Integer))) 1) 2) 3)
@@ -160,6 +172,8 @@
   (bad (string-length ((ann (lambda (x) (if (string? x) 5 x)) (All (A) (-> A A))) "a")))
   (bad ((ann (lambda (x) (+ x 1)) (All (A) (-> A Any))) "a"))
   (good ((ann (lambda (x) (ann x A)) (All (A) (-> A A))) 5) 5)
+  (good ((ann (lambda (x y) (if (eqv? x y) x y)) (All (A) (-> Any A A))) 5 6) 6)
+  (strict ((ann (lambda (x y) (if (equal? x y) x y)) (All (A) (-> Any A A))) 5 6) 6)
   (good ((ann (lambda (l) (map (ann (lambda (x) x) (-> A A)) l))
               (All (A) (-> (Listof A) (Listof A))))
          '(1))
@@ -252,6 +266,27 @@
                 (x (vector-ref (ann (vector 1) (Vectorof (U Integer String))) 0)))
             (if (s? x) 0 (+ x 1)))
           2)
+  ;; what a test says of a part, and one that never says yes
+  (good ((ann (lambda (p)
+                (if ((ann (lambda (x) (string? (car x))) (-> (Pairof Any Any) Boolean :
+                                                             (Pairof String Any)))
+                     p)
+                    (string-length (car p))
+                    0))
+              (-> (Pairof Any Any) Integer))
+         '("abc"))
+        3)
+  (good ((ann (lambda (p)
+                (if ((ann (lambda (x) (string? (cdr x))) (-> (Pairof Any Any) Boolean :
+                                                             (Pairof Any String)))
+                     p)
+                    (string-length (cdr p))
+                    0))
+              (-> (Pairof Any Any) Integer))
+         '(1 . "abc"))
+        3)
+  (good ((ann (lambda (x) #f) (-> Any Boolean : String / Nothing)) 5) #f)
+  (strict ((ann (lambda (x) (number? x)) (-> Any Boolean : String / Nothing)) 5) #t)
   ;; a lambda is a test, too, without anybody's word for it
   (good (let ((s? (lambda (x) (string? x))) (x (car '("a" 5))))
           (if (s? x) (string-length x) (+ x 1)))
@@ -287,6 +322,8 @@
                      ((ann (lambda (x y) (if (< x y) (values x y) x))
                            (-> Real Real (Values Real Real))) 2 1)))
          (list a b)))
+  ;; Any is one value; chibi makes one of the two here
+  (refused (let-values (((x) ((ann (lambda () (values 1 2)) (-> Any))))) x))
   ;; in `let-values` no name is known before the body, and in `let*-values` those before it are
   (bad (let ((a "abc")) (let-values (((a) (values 5)) ((b) (values (+ a 1)))) b)))
   (good (let ((a "abc")) (let*-values (((a) (values 5)) ((b) (values (+ a 1)))) b)) 6)

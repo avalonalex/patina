@@ -5,7 +5,8 @@
   (parameterize ((place forms))
     (catch
       (lambda ()
-        (if (larger-than? 1000000 forms) (wrong "this is a circle, or far too long"))
+        (if (larger-than? 300000 forms)         ; that would be about 30,000 lines
+            (wrong "this is a circle, or far too long"))
         (if (not (list? forms)) (wrong "I want a list of expressions"))
         (for-each (lambda (e)
                     (begin-work!)

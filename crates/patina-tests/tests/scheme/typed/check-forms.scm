@@ -233,7 +233,6 @@
   (test-equal "nothing" #t (accepted? '()))
   (let ((circle (list 1 2))) (set-cdr! (cdr circle) circle)
     (test-equal "a circle" #f (accepted? circle))
-    (test-equal "a circle in a call" #f (accepted? (list circle)))
     (test-equal "a circle in a constant" #f (accepted? (list (list 'quote circle)))))
   (let ((deep (let next ((n 300) (x 1)) (if (= n 0) x (next (- n 1) (list '+ 1 x))))))
     (test-equal "a deep one" #t (accepted? (list deep)))

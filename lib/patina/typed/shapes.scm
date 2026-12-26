@@ -2,7 +2,7 @@
 ;;; lambda, and ... means more of what stands before it, or none.
 (define shapes
   '((quote (_ _)) (if (_ _ _) (_ _ _ _)) (lambda (_ formals _ _ ...))
-    (case-lambda (_ (formals _ _ ...) (formals _ _ ...) ...)) (set! (_ name _)) (begin (_ _ ...))
+    (case-lambda (_ (formals _ _ ...) (formals _ _ ...) ...)) (set! (_ name _)) (begin (_ _ _ ...))
     (let (_ ((name _) ...) _ _ ...) (_ name ((name _) ...) _ _ ...))
     (let* (_ ((name _) ...) _ _ ...))
     (let-values (_ ((formals _) ...) _ _ ...)) (let*-values (_ ((formals _) ...) _ _ ...))

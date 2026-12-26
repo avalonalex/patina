@@ -12,10 +12,6 @@
     (cond ((member decides fs) decides)
           ((and (pair? fs) (null? (cdr fs))) (car fs))
           (else (cons tag fs)))))
-(define (opposite f)
-  (case (car f)
-    ((is) (cons 'isnt (cdr f))) ((isnt) (cons 'is (cdr f)))
-    ((and) (apply disj (map opposite (cdr f)))) (else (apply conj (map opposite (cdr f))))))
 
 ;;; All that is known at one place of a program.
 (define-record-type scope
@@ -48,9 +44,9 @@
 (define (type-of o sc) (car (types-of o sc)))
 (define (has-type? o t sc) (any? (lambda (u) (fits? u t)) (types-of o sc)))
 (define (part-type which t) (join* (map (if (eq? which 'car) second third) (pairs-in t))))
-(define (pairs-in t)                    ; t, as far as the values are pairs; what is in a type that
-  (map (lambda (m) (if (tagged? m 'pair) m '(pair any any)))    ; is not known here, nobody knows
-       (kinds-in (meet t '(pair any any)))))
+(define (pairs-in t)                    ; t, as far as the values are pairs.  In some systems a
+  (map (lambda (m) (if (tagged? m 'pair) m '(pair any any)))    ; promise is one, and nobody knows
+       (kinds-in (meet t '(pair any any)))))                    ; what is in it
 
 ;;; Learning: (assume f sc) is the scope where f is so as well.  Or it is #f, if that cannot be with
 ;;; all that is known: then the program never gets there.
@@ -106,7 +102,7 @@
           ((or (memq alone scopes) (member choice (scope-choices sc))) sc)      ; nothing new
           (else
            (let* ((about (map (lambda (s) (learned-about s alone)) scopes))
-                  (all (filter (lambda (o) (every? (lambda (os) (memv o os)) about)) (car about)))
+                  (all (car about))     ; if another one says nothing of o, `in-one-of` sees that
                   (new (fold (lambda (o sc) (and sc (narrow o (in-one-of o scopes) sc))) sc all)))
              (cond ((not new) #f)
                    ((every? (lambda (os+s)
@@ -132,10 +128,3 @@
     (if (null? near) sc
         (fold assume (with-choices (filter (lambda (f) (not (about? f))) (scope-choices sc)) sc)
               near))))
-
-;;; Is f so, wherever all is so that sc knows?  Yes, if the opposite cannot be.
-(define (proved? f sc)
-  (cond ((not sc) #t)
-        ((eq? (car f) 'and) (every? (lambda (f) (proved? f sc)) (cdr f)))
-        (else (or (and (eq? (car f) 'is) (has-type? (second f) (third f) sc))
-                  (not (assume (opposite f) sc))))))

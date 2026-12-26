@@ -82,6 +82,7 @@
              (-> Any Integer))
         5))
   (good ((ann (lambda (x) (assert (string? x)) (string-length x)) (-> Any Integer)) "abc") 3)
+  (good ((ann (lambda (x) (begin (assert (string? x)) x)) (-> Any String)) "abc") "abc")
   (bad ((ann (lambda (x) (assert (string? x)) (+ x 1)) (-> Any Integer)) "abc"))
   (bad ((ann (lambda (x) (string-length x) (assert (string? x))) (-> Any Any)) 5)))
 
@@ -138,7 +139,25 @@
                    (if (string? x) (string-length y) (string-length x))
                    0))
              (-> Any Any Integer))
-        1 "abc")))
+        1 "abc"))
+  ;; two such choices, and what is learned decides them one by one
+  (good ((ann (lambda (x y z w)
+                (if (and (or (string? x) (string? y)) (or (symbol? z) (symbol? w)))
+                    (if (string? x) 0
+                        (if (symbol? z) (string-length y)
+                            (+ (string-length y) (string-length (symbol->string w)))))
+                    1))
+              (-> Any Any Any Any Integer))
+         1 "ab" 2 'abc)
+        5)
+  (bad ((ann (lambda (x y z w)
+               (if (and (or (string? x) (string? y)) (or (symbol? z) (symbol? w)))
+                   (if (string? x) 0
+                       (if (symbol? w) (string-length y)
+                           (+ (string-length y) (string-length (symbol->string w)))))
+                   1))
+             (-> Any Any Any Any Integer))
+        1 "ab" 'abc 2)))
 
 (test-group "cond and case"
   (good ((ann (lambda (x)
@@ -149,6 +168,7 @@
   (bad ((ann (lambda (x) (cond ((string? x) 0) (else (string-length x)))) (-> Any Integer)) 5))
   (good ((ann (lambda (x) (cond ((string? x) 0) ((not (string? x)) 1))) (-> Any Integer)) 5) 1)
   (bad (+ 1 (ann (cond ((string? 5) 0)) Integer)))
+  (bad ((ann (lambda (x) (+ 1 (cond ((string? x) 1)))) (-> Any Number)) 5))
   (good (let ((entry (assv 2 '((1 . "one") (2 . "two"))))) (if entry (string-length (cdr entry)) 0))
         3)
   (bad (let ((entry (assv 3 '((1 . "one") (2 . "two"))))) (string-length (cdr entry))))
@@ -217,6 +237,10 @@
               (-> (U (List Integer Integer) (Pairof String Null)) Integer))
          '(1 2))
         3)
+  ;; what is known of one pair says nothing about another one
+  (bad ((ann (lambda (p q) (if (string? (car p)) 0 (if q (+ 1 (car q)) 0)))
+             (-> (Pairof Any Any) (U #f (Pairof String Any)) Any))
+        '(1) '("a")))
   ;; whoever has taken the car of something has had a pair
   (good ((ann (lambda (l) (car (trust l (Pairof Any Any))) (if (null? l) 1 2))
               (-> (Listof Any) Integer))
@@ -243,7 +267,21 @@
   (good ((ann (lambda (p) (let ((x (car p))) (if (string? x) (string-length (car p)) 0)))
               (-> (Pairof Any Any) Integer))
          '("abc"))
-        3))
+        3)
+  (good ((ann (lambda (x) (let ((no? (not (string? x)))) (if no? 0 (string-length x))))
+              (-> Any Integer))
+         "abc")
+        3)
+  ;; what the expression has shown before it had a value
+  (good ((ann (lambda (x) (let ((y (begin (assert (string? x)) 5))) (+ y (string-length x))))
+              (-> Any Integer))
+         "abc")
+        8)
+  ;; a type line does not take away what a test says
+  (good ((ann (lambda (x) (if (ann (string? x) Boolean) (string-length x) 0)) (-> Any Integer))
+         "abc")
+        3)
+  (bad ((ann (lambda (x) (if (ann (string? x) Boolean) 0 (string-length x))) (-> Any Integer)) 5)))
 
 (test-group "eq?, eqv?, equal? and ="
   (good ((ann (lambda (x) (if (eq? x 'a) (symbol->string x) "")) (-> Any String)) 'a) "a")

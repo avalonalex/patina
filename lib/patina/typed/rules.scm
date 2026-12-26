@@ -16,15 +16,13 @@
     (lambda (es rs sc)
       (let next ((steps steps) (x (car es)) (r (car rs)) (sc sc))
         (if (null? steps) r
-            (let* ((r (with-object 'it r)) (o (result-object r)) (sc (learn r sc))
-                   (is-pair (list 'is o '(pair any any)))
-                   (r (if (good? r '(pair any any) sc) r
-                          (mismatch x r sc '(pair any any) '(pair any any))))
-                   (inside (assume is-pair sc)))
-              (if (not inside) never
-                  (also (conj (result-after r) is-pair)
+            (let* ((r (with-object 'it r)) (pair '(pair any any))
+                   (r (if (good? r pair (learn r sc)) r (mismatch x r sc pair pair)))
+                   (sc (learn r sc)))
+              (if (not sc) never
+                  (also (result-after r)
                     (next (cdr steps) (list (car steps) x)
-                          (value-of (list (car steps) o) inside) inside)))))))))
+                          (value-of (list (car steps) (result-object r)) sc) sc)))))))))
 (define pairs-never-change
   (rule 2 2
     (lambda (es rs sc)

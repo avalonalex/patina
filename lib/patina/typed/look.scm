@@ -57,7 +57,7 @@
               ((eq? before complaints) (mismatch e r sc want want))
               (else (value want))))))   ; something is wrong in e, and has been said
 (define (look-inside e sc want)
-  (let ((b (and (symbol? (car e)) (lookup (car e) sc))))
+  (let ((b (lookup (car e) sc)))
     (cond ((and b (eq? (car b) 'word)) (well-formed! e) ((second b) e sc want))
           ((not (list? e)) (wrong "a call is a list, and this ends with a dot and something else"))
           (else (call e sc want)))))
@@ -93,9 +93,8 @@
             (lambda (out)
               (with-exception-handler
                (lambda (x)
-                 (if (not (error-object? x)) (raise-continuable x)
-                     (out (new-complaint (list (list (error-object-message x)
-                                                     (code (car (error-object-irritants x)))))))))
+                 (out (new-complaint (list (list (error-object-message x)
+                                                 (code (car (error-object-irritants x))))))))
                (lambda () (parse t (type-names sc))))))))
     (if (complaint? t) (raise t) t)))
 

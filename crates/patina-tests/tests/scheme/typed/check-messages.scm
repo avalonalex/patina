@@ -68,7 +68,24 @@
          "   \"a\" has to be Number"
          "in (+ 1 \"a\" \"b\")"
          "   \"b\" has to be Number")
-    (+ 1 "a" "b")))
+    (+ 1 "a" "b"))
+  ;; what nobody knows after a complaint can be anything, and the look goes on
+  (says ("in (list-ref 5 0)"
+         "   5 has to be (Listof A)"
+         "in (string-length 6)"
+         "   6 has to be String")
+    (begin (list-ref 5 0) (string-length 6)))
+  (says ("in (car y)"
+         "   y is (U 1 2) and has to be (Pairof Any Any)"
+         "in (string-length x)"
+         "   x is (Listof Any) and has to be String")
+    (let ((x (map (lambda (y) (car y)) '(1 2)))) (string-length x)))
+  ;; in some systems a promise is a pair
+  (says ("in (car x)"
+         "   x is (Promiseof 5) and has to be (Pairof Any Any)"
+         "in (+ 1 (car x))"
+         "   (car x) is Any and has to be Number")
+    (let ((x (delay 5))) (if (pair? x) (+ 1 (car x)) 0))))
 
 (test-group "what changes"
   (says ("in (string-length x)"

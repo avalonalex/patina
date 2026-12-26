@@ -11,10 +11,11 @@
 ;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
 ;;; that is #f is left out.
 (define complaints '())                 ; so far; or #f where the first one ends everything; or
-(define (complain . lines)              ; 'nobody-listens
+(define (complain . lines)              ; 'fine or 'wrong, where nobody listens
   (let ((c (new-complaint lines)))
     (cond ((not complaints) (raise c))
-          ((list? complaints) (set! complaints (cons c complaints))))))
+          ((list? complaints) (set! complaints (cons c complaints)))
+          (else (set! complaints 'wrong)))))
 (define (wrong . lines) (raise (new-complaint lines)))
 (define (new-complaint lines) (make-complaint (place) (filter (lambda (l) l) lines)))
 
@@ -41,9 +42,12 @@
     (let ((x (thunk))) (set! complaints outer) x)))
 ;; Is anything wrong in there?  Then #f, and nothing else is left of it.
 (define (attempt thunk) (with-complaints #f (lambda () (catch thunk (lambda (c) #f)))))
-;; For a look that is only there to find out something for the next one.
-(define (quietly thunk otherwise)
-  (with-complaints 'nobody-listens (lambda () (catch thunk (lambda (c) otherwise)))))
+;; For a look that is there to find out something for the next one.  k gets its value, and whether
+;; it may stand, because nothing is wrong.  If the look came to no end, this is #f.
+(define (quietly thunk k)
+  (with-complaints 'fine
+    (lambda ()
+      (catch (lambda () (let ((x (thunk))) (k x (eq? complaints 'fine)))) (lambda (c) #f)))))
 
 ;;; There always is an answer, and nobody has to wait long for it.  So the work is counted, for one
 ;;; expression of the program: 1 for each look at a part of it, and 1 for 10 steps of the questions

@@ -98,8 +98,7 @@
 ;;; in the text.  So if it is wanted for something else, or is to hold something else, it is made
 ;;; for that, and we look once more.
 (define (note-new-vector! v e r sc)     ; v gets the value of e, and that is r
-  (set-variable-made! v (and (pair? e) (not (result-object r)) (tagged? (result-type r) 'vec)
-                             (cons e sc))))
+  (set-variable-made! v (and (not (result-object r)) (tagged? (result-type r) 'vec) (cons e sc))))
 (define (contents-wanted v) (and (variable-contents v) (list 'vec (variable-contents v))))
 (define (make-again e r sc want)        ; e: the vector itself, or what is put into it
   (define (make-for v t)
@@ -112,7 +111,7 @@
         (let* ((made (variable-made v))
                (r (parameterize ((exactly? #t)) (look (car made) (cdr made) #f))))
           (join* (map (lambda (m) (if (tagged? m 'true 'false) m (general m)))
-                      (parts (second (result-type r))))))))
+                      (append-map (lambda (m) (parts (second m))) (kinds-in (result-type r))))))))
   (if (list? complaints)                ; so this is not only tried
       (let ((v (new-vector (result-object r) sc)) (call (place))
             (ts (filter (lambda (m) (tagged? m 'vec)) (kinds-in want))))
