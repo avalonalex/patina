@@ -416,9 +416,10 @@ pub const STAMP_MAX: u16 = u16::MAX;
 
 /// The mix of an identity hash: `offset`, under a fixed seed, through
 /// SplitMix64's finalizer, a bijection, so that no two offsets hash alike.
+/// Core mixes a flonum's bits by it too, for `eq?`'s hash and `equal?`'s.
 /// The figure outlives the process once an image stores a hash table, so
 /// changing it is a change of format.
-const fn identity_mix(offset: u64) -> u64 {
+pub const fn identity_mix(offset: u64) -> u64 {
     const SEED: u64 = 0x9e37_79b9_7f4a_7c15;
     let h = offset ^ SEED;
     let h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

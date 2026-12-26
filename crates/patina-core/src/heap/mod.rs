@@ -2775,7 +2775,10 @@ impl Heap {
         // A number that is no fixnum
         match self.number(tv) {
             Some(HeapNumber::Real(f)) if f.is_nan() => return 0x7ff8000000000000,
-            Some(HeapNumber::Real(f)) => return f.to_bits(),
+            // Mixed: a round number's low bits are zero (5f.5, #1058).
+            Some(HeapNumber::Real(f)) => {
+                return patina_gc::space::blocks::identity_mix(f.to_bits());
+            }
             Some(HeapNumber::Complex { real, imag }) => {
                 let h1 = self.tagged_value_hash_depth(real, depth);
                 let h2 = self.tagged_value_hash_depth(imag, depth);
@@ -3230,6 +3233,37 @@ mod tests {
             one.tagged_value_hash_identity(word),
             one.tagged_value_hash(text)
         );
+    }
+
+    /// Equal flonums hash alike, by identity and structurally, with a box and
+    /// without, and round ones spread over a table: an `eq?` table's keys are
+    /// theirs since 5f.5 (#1058), and in the bits themselves a round number's
+    /// low 40 are zero, which put 3,999 keys of 4,000 in one bucket. The
+    /// remainder is the hash primitives'.
+    #[test]
+    fn flonums_hash_apart_over_a_table() {
+        let heap = Heap::new();
+        let hash = |f: f64| {
+            let real = heap.alloc_real(f);
+            let hash = heap.tagged_value_hash(real);
+            if real.is_immediate_flonum() {
+                assert_eq!(heap.tagged_value_hash_identity(real), hash);
+            }
+            hash
+        };
+        assert_ne!(hash(0.0), hash(-0.0));
+        assert_ne!(hash(1.5), hash(-1.5));
+        const KEYS: usize = 4096;
+        for step in [1.0, 0.5, 0.1, 1024.0, 1e-3] {
+            for buckets in [64, 1000, 1024, 4096] {
+                let mut table = vec![0; buckets];
+                for i in 1..=KEYS {
+                    table[(hash(i as f64 * step) % 536_870_909) as usize % buckets] += 1;
+                }
+                let (most, mean) = (*table.iter().max().unwrap(), KEYS / buckets);
+                assert!(most <= 2 * mean + 10, "{step}, {buckets}: {most}");
+            }
+        }
     }
 
     /// An object of every kind of the blocks has one identity hash: the same
