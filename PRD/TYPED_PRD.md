@@ -407,10 +407,11 @@ Until then a program says with `believe` what it uses of them.
 | `docs/` | L1: the course, as a document of its own | nobody |
 | `.github/workflows/ci.yml` | in B1 one job for its tools, in L1 a step in the job of `(patina proof)` | collector, often: do it last |
 
-**What the tests cost.** Each stage measures it. Those of T0 take 40 seconds in the build that CI uses, on an Apple M4
-Pro, and 47 under GC stress. Four fifths of that is the tree-walker. The machines of CI need about twice as long. So all
-jobs together get about six minutes longer, and none of them more than two. What is slow and needs no debug build moves
-to a job with a release build, as the manual of `(patina proof)` has one.
+**What the tests cost.** Each stage measures it, on an Apple M4 Pro, in the build that CI uses. Those of T0 take 40
+seconds, one file after the other, and those of the first half of T1 take 52. Four fifths of that is the tree-walker.
+The machines of CI need about twice as long, and there are four such jobs. So with T1 the program that runs these files
+takes up to four of them at once. All the files that Patina has take 140 seconds now, where it was 310. What is slow
+and needs no debug build moves to a job with a release build, as the manual of `(patina proof)` has one.
 
 **What the other work means for this one.** Nothing here depends on how the collector works. A faster interpreter
 ([plan](JIT_PRD.md)) would shorten the start, which is what one notices most.
