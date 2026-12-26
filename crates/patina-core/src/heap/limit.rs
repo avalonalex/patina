@@ -40,6 +40,12 @@
 //! that is about to make something large asks first ([`Heap::room_for`];
 //! 5e.8), and where there is no room the machine collects at the call and
 //! makes it again. Where there is still none, the call raises.
+//!
+//! **What runs long with nothing collected** ([`Stretch`]; 5g.6, #1059) may
+//! take more than the reserve before the next safe point, and nothing could be
+//! raised from there. So a machine that is about to start one has a
+//! collection first, if the heap may have no room for it
+//! ([`Heap::make_room_ahead`]).
 
 use super::Heap;
 use super::account::GcThreshold;
@@ -225,7 +231,51 @@ impl std::fmt::Display for HeapFull {
     }
 }
 
+/// What a machine is about to do that allocates with nothing collected until
+/// it is over, for [`Heap::make_room_ahead`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stretch {
+    /// The expansion and compilation of one form of a library's body. The
+    /// longest of a bundled library is 22 MiB, `(nieper rbtree)`'s.
+    Form,
+    /// A library's whole load, as the tree-walker runs one that a call asks
+    /// for (the owner's ruling of 2026-12-01, #948). The longest is 330 MiB,
+    /// `(patina proof)`'s.
+    Load,
+}
+
+impl Stretch {
+    /// The room it is to have under `limit`, if a collection can make it: as
+    /// much as the longest takes, but of a small limit only a part, or a
+    /// program that keeps most of one would collect before every form.
+    fn room(self, limit: usize) -> usize {
+        match self {
+            Self::Form => (32 << 20).min(limit / 4),
+            Self::Load => (512 << 20).min(limit / 2),
+        }
+    }
+}
+
 impl Heap {
+    /// Post a collection for the safe point right before `ahead`, if the
+    /// limit may have no room for it as the heap stands. Not where next to
+    /// nothing was allocated since the last one, which would then find next
+    /// to nothing.
+    ///
+    /// It only makes it rare that such a stretch ends the process: one that
+    /// takes more than live data leaves still does.
+    pub fn make_room_ahead(&self, ahead: Stretch) {
+        let limit = self.heap_limit();
+        let short = || self.held_bytes().saturating_add(ahead.room(limit)) > limit;
+        if self.bytes_since_gc() >= limit / 64
+            && self.mutator().no_gc_depth() == 0
+            && self.gc_threshold() != GcThreshold::NEVER
+            && short()
+        {
+            self.raise_pending();
+        }
+    }
+
     /// What a `&heap-exhausted` raised now says of the heap.
     #[cold]
     pub fn heap_full(&self) -> HeapFull {
@@ -689,6 +739,34 @@ mod tests {
         if limits.heap_reservation_bytes() >= limits.heap_reservation_for(default) {
             assert_eq!(heap.heap_limit() as u64, limits.default_heap_limit());
         }
+    }
+
+    /// A collection is posted ahead of a stretch that the limit may have no
+    /// room for, where it can find something and may run.
+    #[test]
+    fn a_collection_is_posted_ahead_of_what_may_not_fit() {
+        let ahead = |mode, live: usize, garbage: usize, stretch, nested: bool| {
+            let (shared, gc) = limited(128, mode);
+            let outside = shared.borrow().external_bytes_handle();
+            outside.charge(live * MIB);
+            collect(&shared, &gc);
+            outside.charge(garbage * MIB);
+            assert!(!shared.borrow().mutator().gc_posted());
+            let _scope = nested.then(|| NoGcScope::enter(&shared));
+            shared.borrow().make_room_ahead(stretch);
+            shared.borrow().mutator().gc_posted()
+        };
+        use Stretch::{Form, Load};
+        let on = GcMode::On;
+        // A form is to have 32 MiB, a load 64.
+        assert!(!ahead(on, 80, 8, Form, false));
+        assert!(ahead(on, 90, 8, Form, false));
+        assert!(!ahead(on, 50, 8, Load, false));
+        assert!(ahead(on, 60, 8, Load, false));
+        // Next to no garbage, where nothing may collect, and no collector.
+        assert!(!ahead(on, 90 + 8, 1, Form, false));
+        assert!(!ahead(on, 90, 8, Form, true));
+        assert!(!ahead(GcMode::Off, 90, 8, Form, false));
     }
 
     /// What grew is told since the heap was half full, however many

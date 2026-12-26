@@ -1234,7 +1234,8 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   after thunks, a port's text, a procedure Rust calls, what is not the
   condition, and a heap whose room is in pieces (#1345); then an interpreter
   that outlives a form that filled its heap, a form abandoned where its
-  handler fills it too (#776's after-thunks as they are), and the VM's
+  handler fills it too (#776's after-thunks as they are), a load that has a
+  collection first where there may be no room (5g.6), and the VM's
   captures refused. No
   oracle: chibi and Gauche raise nothing at their limits
 

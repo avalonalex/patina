@@ -1224,6 +1224,11 @@ impl<'a> CpsEvaluator<'a> {
                 exception_handlers,
             }),
             Ok(patina_primitives::TaggedBuiltinStep::LoadLibrary { name, state }) => {
+                // The trampoline's poll before the load has the collection,
+                // the last until the load is over (5g.6, #1059).
+                let heap = self.evaluator.heap.borrow();
+                heap.make_room_ahead(patina_core::Stretch::Load);
+                drop(heap);
                 Ok(StepResult::LoadAtCall {
                     name,
                     cont: ContValue::ResumePrimitive {

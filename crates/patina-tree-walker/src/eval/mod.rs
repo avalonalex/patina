@@ -20,7 +20,7 @@ pub(crate) fn format_display_tagged(tv: TaggedValue, heap: &patina_core::SharedH
 }
 
 use debug::DebugConfig;
-use patina_core::{CpsContinuation, TaggedValue, Trace};
+use patina_core::{CpsContinuation, Stretch, TaggedValue, Trace};
 use patina_runtime::HasDiagnostic;
 use patina_runtime::environment::Environment;
 use patina_runtime::library_loader::LibraryLoaderRegistry;
@@ -846,7 +846,14 @@ impl Evaluator {
             .with_fs(self.fs.clone())
             .with_include_base_of(source);
         let shared_heap = self.heap.clone();
-        while let Some(form) = loading.next_form() {
+        loop {
+            // The form's expansion is a stretch with no safe point in it
+            // (5g.6, #1059). The registry entry still roots the form.
+            self.heap.borrow().make_room_ahead(Stretch::Form);
+            self.collect_if_pending();
+            let Some(form) = loading.next_form() else {
+                break;
+            };
             // Desugar TaggedValue to CoreExpr, its literals in a pool of its
             // own until its run returns (#705, #869).
             let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
