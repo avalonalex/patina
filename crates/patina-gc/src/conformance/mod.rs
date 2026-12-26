@@ -4,7 +4,8 @@
 //!
 //! **Its collectors.** §14 names four: `MarkRegion<TestModel>`, a
 //! `NullGc<TestModel>`, a complete reference collector over `TestModel`,
-//! and, from 5a.12c, `ActiveGc`. Nothing implements `Collector` before the
+//! and the production `MarkRegion<CoreModel>`, which core's own
+//! `heap::fixpoint_tests` holds instead. Nothing implements `Collector` before the
 //! `MarkRegion` impl (Q-N2 (b) placed the allocator's state; the payload
 //! table is the model's since Q-W1 (b)), so the suite drives each through
 //! [`UnderTest`], an adapter over what a collection is lent today: the

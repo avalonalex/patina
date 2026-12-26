@@ -65,9 +65,9 @@ the granule's stamp sits in bits 48–63, as a pair's. The closure has no header
 descriptor's `meta` word counts the free variables its code captures, which
 pass 5 records on the `CodeBody` (`num_free`) and `load_unit` hands to the
 descriptor, and the collector reads that count to size the closure (the kind's
-`length:` clause, `docs/GC_DESIGN.md` §3.5). A closure of more free variables
+`length:` clause, `docs/GC_DESIGN.md` §3.2). A closure of more free variables
 than the space's 8 KiB holds, more than 1,022, keeps them all in a vector, its
-one word after the descriptor's, until the large-object space (#1056).
+one word after the descriptor's.
 `MakeClosure` writes its registers straight into the closure as it is made;
 `LoadClosure` reads one word, and the funnel's store (`ClosureFree`) writes
 one. A closure holds no `Rc` and needs no `Drop`.
@@ -194,7 +194,7 @@ handler stacks are each one immutable heap vector of its records' words
 (`types::continuation::Extent`), or `()` when empty, and a wind record's
 handler stack is one too: the VM has a wind record of its own
 (`DynamicWindRecord`), and core's `WindRecord<H>` is the tree-walker's
-until 4f (D5). The live stacks stay Rust `Vec`s; a capture writes vectors,
+(D5). The live stacks stay Rust `Vec`s; a capture writes vectors,
 charged as heap bytes, and an arrival reads them back. A delimited capture
 keeps only the handlers and winds above its prompt (D7), which the
 control-flow matrix's `resume+outer-handler` rows pin for a raise in the
@@ -229,8 +229,9 @@ A frame's closure is a value, traced like the frame's registers; until #682 it
 was a bare object index, with a visitor method of its own.
 
 **On by default** since 2026-08-03 (#11; `PATINA_GC=0` opts out), at zero
-standing cost since that day's trigger redesign (#8: the decision is made in
-`alloc_*`; a safe point reads one word, the `Mutator`'s poll word since #699,
+standing cost since that day's trigger redesign (#8: the decision is made
+where memory is taken, at a refill of the allocation buffer since 5e.4,
+#1057; a safe point reads one word, the `Mutator`'s poll word since #699,
 and only at frame entries and transfer returns since #700) — see
 `docs/GC_DESIGN.md` for the design, root inventory, safe-point protocol, and
 staging.
@@ -277,8 +278,11 @@ pub type CxHandler =
   point, and nothing collects while it runs.
 - **The VM calls one directly** at a `CallPrimitive` site
   (`PrimitiveRegistry::cx_handler`), with no `ApplyContext` and no `Step`
-  between, since it can neither call back nor suspend. A higher-order or
-  resumable primitive's call pays about 10 instructions for the check.
+  between, since it cannot call back. A higher-order or resumable
+  primitive's call pays about 10 instructions for the check, and so does one
+  that reads or that makes something large, which the machine may suspend
+  for a collection and call again (`PrimitiveRegistry::may_suspend`; 5e.6
+  and 5e.8, #1057).
 - **Without a machine**, an embedder's own `ApplyContext` makes each context
   itself, beneath a `NoGcScope`, each word crossing through a handle
   (`NoGcScope::cross_all`), as the registry's test `Embedder` does.

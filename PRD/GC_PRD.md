@@ -586,7 +586,7 @@ checks that the emitter writes every word of every inline-allocated kind (listin
 | 4. Then | the next recyclable block, a free block, or newly committed blocks; a block whose `counted_epoch` is stale holds nothing live, and its metadata is cleared as it is taken, not in the pause |
 | 5. Accounting at refill (built at 5e.4) | `bytes_since_gc += hole_bytes`, less what was left of the hole before; crossing the nursery budget or the major target makes an owner post of `GC_MINOR` or `GC_MAJOR` (§12) and allocation continues; [K16](#k16) bounds the windows in which a posted collection cannot run |
 | 6. **User-sized requests are fallible, and retried after a collection** | `make-vector`, `make-string`, `make-bytevector`, string-port growth and `read-string` call `try_alloc(bytes) -> Result<_, Oom>` before any visible change. On `Oom` the machine treats the failure as `Step::Collect` (the mechanism `EMFILE` uses, §9.6): a full major at the call's return pc, where the arguments are still in the suspended frame, then one more call; only a second `Oom` raises `&heap-exhausted`. A request larger than `max_heap` − reserve − the uncollectable floor raises at once (§17.3). These primitives stay `Leaf` in JIT code, whose `Transfer` path for the status does the same; where collection is deferred (`NoGcScope`, a nested tree-walker trampoline) the first `Oom` raises. **Capture** (§13) does the same through `try_alloc` and never draws on the emergency reserve. **Built at 5e.8** as a question asked before the call does anything (`Cx::room_for`) in the place of a fallible allocation, by the copies, appends and conversions too; since 5e.9 what still does not fit raises `&heap-exhausted`; a large request or a capture may take the reserve ([`docs/GC_DESIGN.md`](../docs/GC_DESIGN.md) §6.5) |
-| 7. Hard ceiling `max_heap` | a small infallible allocation dips into an emergency reserve (min(64 MiB, `max_heap` / 16) since 5e.7) and posts `HEAP_EXHAUSTED`; the next poll follows §17.3's steps (a maximal major, then a catchable `&heap-exhausted` if still over; uncaught, a non-zero exit). If the reserve runs out before a poll, the process flushes ports (F1) and aborts with a diagnostic and a non-zero exit. **Built at 5e.9** without the maximal major, which is 5g's, and with no word posted: the poll that ran a collection asks the heap whether it found it full |
+| 7. Hard ceiling `max_heap` | a small infallible allocation dips into an emergency reserve (min(64 MiB, `max_heap` / 16) since 5e.7) and posts `HEAP_EXHAUSTED`; the next poll follows §17.3's steps (a maximal major, then a catchable `&heap-exhausted` if still over; uncaught, a non-zero exit). If the reserve runs out before a poll, the process flushes ports (F1) and aborts with a diagnostic and a non-zero exit. **Built at 5e.9** without the maximal major, which 5g.2 found nothing for before stage 8 (§17.3), and with no word posted: the poll that ran a collection asks the heap whether it found it full |
 
 ## 9. Collection
 
@@ -1789,7 +1789,7 @@ no mutually exclusive cargo features exist, so CI's `cargo clippy --all-targets 
 and modes are settings of the one `MarkRegion<CoreModel>` type, either per heap (`HeapConfig`, fixed for the heap's
 life) or per run, as `PATINA_GC` is today. **Two nulls:** `NullGc<M>` exists only in the conformance suite and is
 never linked into the binary; `PATINA_GC=null` is a measurement mode of the shipped binary, not offered to embedders
-(a never-collect heap for embedders is a 5g question). **Retiring modes:** when a measured gate makes a policy the
+(nor is a never-collect heap: nothing has asked for one, and `HeapConfig` can take one later). **Retiring modes:** when a measured gate makes a policy the
 default for new heaps, the replaced policy is either kept as a named reference mode, with a stated purpose and its
 lanes, or removed by a stated stage; the choice is made at that gate. Off and null are reference modes by purpose (row
 24's ruling of 2026-11-28 on [#782]).
@@ -2046,7 +2046,7 @@ the main stack fitted under `RLIMIT_AS`, at stage 4d; the heap ceiling is fitted
 (`ulimit -v` answers "Invalid argument" on macOS 27.2 [P]), so the tests that set it run on the Linux CI leg, with the
 cgroup tests; the fitting logic is unit-tested on both legs with an injected limit.
 
-**Process budget** (5g). `HeapConfig` takes an optional embedder-owned `Arc<MemoryBudget>`. Every heap created with the
+**Process budget** ([#1376]; left out of 5g on 2026-12-26). `HeapConfig` takes an optional embedder-owned `Arc<MemoryBudget>`. Every heap created with the
 same budget draws its `max_heap`, register-stack reservations, JIT code and GC worker count from it: the B-derived
 defaults (75%·B, 25%·B) apply to the budget's total, `RLIMIT_AS` fitting is against the budget's remaining address
 space, each heap's target is also clamped by the budget's **remaining total** (its total less what the budget's other
@@ -2057,7 +2057,7 @@ has its own budget, as now. It is not a singleton (§14): an embedder that wants
 | Limit | Counts | Default | Knobs | At the limit | Stage |
 |---|---|---|---|---|---|
 | Hard heap | committed data, LOS, metadata, external bytes (SD4) | min(4 GiB, 75%·B) | `PATINA_HEAP_MAX`, `--heap-max`, `HeapConfig::max_heap` | the steps below | 5e, 5g |
-| Heap ceiling | the heap's reservation | max(`max_heap`, min(16 GiB, 75%·B)), within `RLIMIT_AS`: more than the default `max_heap`, so that a large object finds its blocks in a heap whose free ones are scattered | `HeapConfig::heap_ceiling` (5g, with the callback that reads it) | `max_heap`, and the embedder's raise of it, stop here | 5e, 5g |
+| Heap ceiling | the heap's reservation | max(`max_heap`, min(16 GiB, 75%·B)), within `RLIMIT_AS`: more than the default `max_heap`, so that a large object finds its blocks in a heap whose free ones are scattered | `HeapConfig::heap_ceiling` ([#1377], with the callback that reads it) | `max_heap`, and the embedder's raise of it, stop here | 5e, 5g |
 | Soft heap | as the hard heap | off (SD8) | `PATINA_HEAP_SOFT_MAX`, `--heap-soft-max`, `HeapConfig::soft_max_heap` | clamps the target and never fails; lifts after 5 consecutive majors it clamped that each free < 2% | not in 5g ([#1379]) |
 | Register stack | one thread's frames | main: min(8 GiB, 25%·B), which is 1.75 GB (about 1.63 GiB) on the 7 GB macOS runner and still holds the VM's 10 M frames (1.37 GB [P]); 256 MiB per green thread | `PATINA_STACK_MAX`, `--stack-max`, `HeapConfig::max_stack` | `&stack-exhausted` within 1 MiB of the cap | 4d |
 | Stack address space | the green-thread stack reservations of one heap | set at stage 9 with §18.1's stack rule | — | `thread-start!` raises, as the thread limit does | 9 |
@@ -2082,7 +2082,7 @@ chibi thrashes and Gauche aborts (status 1) at their limits, so these tests stay
 **Embedding hooks** are in §11.5 (a near-limit callback may raise `max_heap` only up to the heap ceiling and, under a
 shared `MemoryBudget`, no further than the budget's remaining total, as V8 raises only inside its pre-reserved cage).
 **Placement:** no new top-level stage; sub-stage 5g (3–4 engineer-weeks [I], about 1 of them the process budget, this
-file's estimate) and items in named stages (about 2–3 more [I]), listed in §19.
+file's estimate, which was left out) and items in named stages (about 2–3 more [I]), listed in §19.
 
 ### 17.4 Verification
 
@@ -2116,22 +2116,23 @@ today on both backends, on chibi and on Gauche; from 5a it also runs under zeal-
 definitions, since 5c.9, cannot drop a binding that a template still reaches. 4b adds a variant with a `(gc)` between its forms
 (4b's start decision 8 on [#782]).
 
-**The limits lane** (5g, outside the byte-identical lanes):
+**The limits lane** (built at 5g.8, [#1059], outside the byte-identical lanes; `docs/TEST_ORGANIZATION.md`, "The limits
+lane", says where each row is. Rows 2, 4, 6 and 12 changed when they were built, and row 11 is not in it):
 
 | Test | Pass condition |
 |---|---|
 | Step test (Go `TestMemoryLimit`) | L at 10–80% of `--heap-max`; committed ≤ `max_heap`; nothing raised while F(L) fits |
-| Return to baseline (ZGC `TestUncommit`, in majors) | small, medium and LOS spikes, twice, return to F(L′); a sparse variant (one object kept per MiB of each spike) judged against F(L′) + `sparse-bytes` until stage 8, against stage 8's bound after |
+| Return to baseline (ZGC `TestUncommit`, in majors) | small, medium and LOS spikes, twice, return to what the heap says it keeps: what lives, room until the next collection, a twentieth of the two, and `sparse-bytes`; a sparse variant (one object kept per MiB of each spike) the same, but for the blocks of what is kept, until stage 8, and against stage 8's bound after. The tests wait for as many as 72 majors, since memory taken again soon after it went back is kept for up to 64 more |
 | Idle in a real blocking read | the harness holds a pipe open and samples footprint and resident size from outside: ≤ F(L′) + `sparse-bytes` |
-| Overhead limit (HotSpot) | exhaustion within 6 counted majors of the clamp, never a hang; L at 40% of `--heap-max` with 10 `(gc)` calls raises nothing |
+| Overhead limit (HotSpot) | a program that only grows is told so within 100 majors, never a hang (the guard that would have counted 6 is not built, §17.3); L at 40% of `--heap-max` with 10 `(gc)` calls raises nothing |
 | `large_request_after_garbage` | includes a drop-then-allocate case under `--heap-max 1G`: a 700 MiB table live at a major, then dropped, then `(make-vector 60000000)` succeeds |
-| Allocation-failure zeal (Lua `EMERGENCYGCTESTS`); a downward `--heap-max` sweep over the chibi suite | to a documented floor per backend (the startup peak plus the largest [K16](#k16) window): above it, normal output or a clean `&heap-exhausted`; below it, only the abort diagnostic naming a `NoGcScope` site |
+| A downward `--heap-max` sweep over the chibi suite | every test passes on both backends under every limit from 1 GiB down to 16 MiB, the least that can be set, so that is the floor of each; CI runs the suite under 16 MiB. (Planned beside it was an allocation-failure zeal mode, after Lua's `EMERGENCYGCTESTS`, that makes every major maximal: there is no maximal major until stage 8) |
 | Handler room | passes on both backends |
 | `dropped_ports_do_not_run_out_of_descriptors` (`crates/patina-repl/tests/file_descriptors.rs`) | passes on both backends |
 | 10 M-deep recursion at the default cap | passes on the VM; the tree-walker runs 1 M frames (10 M would need about 9.6 GiB) |
 | Budget detection | on the Linux CI leg (§17.3), under a cgroup `memory.max` and under `ulimit -v`, startup succeeds with smaller reservations and `memory-budget` reports the limit; on both legs, the fitting logic's unit tests pass under an injected limit |
 | Several heaps, one budget ([#1376]; not in 5g) | four interpreters sharing one `MemoryBudget`, one of them growing: it raises `&heap-exhausted` while the process's footprint stays under the budget's total, and the others run on; under `ulimit -v`, on Linux, every heap starts |
-| Determinism replay | two runs on one machine, on Linux and on macOS, give the same collection kinds and `live-bytes` per major; across the two systems only with the JIT off, from one working directory, with `--heap-max`, `ulimit -n 1024` and `PATINA_DETERMINISTIC=1` pinned, as in every lane that compares collection sequences |
+| Determinism replay | two runs on one machine, on Linux and on macOS, give the same collection reasons and `live-bytes` per major ([#1382], found by it); across the two systems, which nothing tests yet, only with the JIT off, from one working directory, with `--heap-max`, `ulimit -n 1024` and `PATINA_DETERMINISTIC=1` pinned, as in every lane that compares collection sequences |
 
 **Soak:** from stage 5, a nightly hour of a REPL-like loop, slope-tested per major. Kill criteria
 [K17](#k17)–[K19](#k19) are in §20.
@@ -2241,7 +2242,7 @@ so no `Interpreter: Send` is needed; a host that moves an interpreter uses an au
 weeks [E]), sound only if no `Rc` reachable from it is shared outside, no `Owned` handle stays behind and the host's
 primitives and payloads are `Send` (converting the remaining `Rc`s is rejected). They need defined semantics for stdin
 lookahead, the exit status and copied messages, and parallelize only share-nothing work. Isolates in one process share
-one `MemoryBudget` (§17.3), so N of them do not each default to 75%·B; they therefore start no earlier than 5g, which
+one `MemoryBudget` (§17.3), so N of them do not each default to 75%·B; they therefore start no earlier than [#1376], which
 brings the budget. Cost: 3–5 weeks after 5e [E]; 6–20 with the 2–4× factor below, or 12–20 at Racket's places' 4× (the
 closest analogue) [A].
 
@@ -2656,7 +2657,7 @@ All measurements are interleaved A/B with confidence intervals (§16), on the pr
 | <a id="k16"></a>K16 | B2 is wrong in practice: a window that cannot collect lets garbage grow (one huge form expanded under `NoGcScope` at point C or inside nested tree-walker trampolines; a Rust primitive building a large structure; polls deferred under `NoGcScope`; a C event loop calling Scheme through FFI callbacks) | `NoGcScope` confined to point C, the residual `apply_proc` fallbacks, nested tree-walker trampolines, a paused debugger's evaluation and, until they become driver entries (§11.3), FFI callbacks; overdraft with an emergency reserve; a pre-entry major when headroom is short (§17.3); `GcStats` keeps the high-water of bytes allocated since the last serviced poll and of bytes allocated under one `NoGcScope`, with the site (§15) | measured from stage 0 on the GBS, libload and both Larceny lanes, and, once FFI callbacks exist, on an FFI-callback event-loop probe in the FFI lane that the stage-2/3 `PRD/FFI_DESIGN.md` rewrite defines: any window above the larger of 64 MiB and 25% of the pacing target, or any lane reaching `HEAP_EXHAUSTED` → add a collection point at that site: bring decision 17's `ExpansionContext` root provider (a literal pool and epoch-checked memos) forward for point C, make the primitive resumable so it builds across `Step::Collect`, or root the nested tree-walker trampoline with evaluator-owned `StepRoots`, or make FFI callbacks driver entries (§11.3). Allocation itself never becomes a collection point. The planning probes deferred about 290 MiB in one window through `environment`, a top-level `(begin (import …))`, an `eval`'d or `load`'d `import` and the internal `call-with-port`, and about 101 MiB through the internal comparator `member`, where libload's own largest window is 27.2 MiB [P, `5b6d2956`]. These shapes are reported on [#647] with an owner each ([the report](https://github.com/avalonalex/patina/issues/647#issuecomment-6572590352), 2026-11-01), and stay outside this criterion for now (decision 10 on [#782]): the `environment` family, 4e's `BuiltinStep::LoadLibrary`; point C and the `eval`'d or `load`'d imports, [#826] or decision 17's `ExpansionContext`; the internal `member`, `assoc` and `call-with-port`, reachable only through `(patina internal …)`, deferred for good as stage 4's deferral controls, with 5g's pre-entry major an exhaustion guard only |
 | <a id="k17"></a>K17 | Steady state regresses, or a stage makes a leak permanent | the steady-state lane, per PR and nightly, on both backends | the lane is read by clause, each SS5 key a clause of its own (§17.1). No green clause turns red without the owner, and a stage that turns one red is blocked until it is green. A clause that turns red only because retention that already existed becomes counted is relabelled with its measured cost and recorded on the stage's issue as a re-baseline. A red SS1 clause that a sub-stage can move carries a per-cycle pin that only the owner raises, first `hidden-define`'s on both backends, from its re-baseline PR (4b's start decisions 9 and 10 on [#782]): 225 B on the VM and 97 B on the tree-walker, from [#842] ([#833]). 4b.6's records add 32 B a cycle to it on both backends, and the owner re-pinned it from that PR's readings at 257 B and 129 B ([#834], its owner question 2, 2026-11-06). 5c.8 makes the record and the cell 32 B each, 64 B a cycle, and the owner raised the pins to its readings, 289 B and 144 B ([#1055], 2026-12-22), until 5c.9 reclaimed introduced definitions and promoted SS1, `SS5:cells` and `SS5:binding-records`, the pins going with their labels. `library-stream`'s SS1 passes since [#834], and [#838] promoted it, its pin going with its label. `unbound-ref`'s SS1, red for 5c, carries a pin from 4b.9's linking at load ([#867]): 101.55 B a cycle on the VM, the reading on CI's runner, where an Apple M4 Pro reads 84.48 B (the pin stays at the runner's reading by the owner's ruling of 2026-11-16, recorded on [#836]), and 84.35 B on the tree-walker, against 84.5 B and 84.4 B before; its `SS5:binding-records` and `SS5:cells`, unlabelled, read flat, which is what shows placeholders weak (R1). `const-lambda` was added red at birth on the VM for [#866], its tree-walker side green, and promoted at 4e.2 ([#942]), and `env-lambda` runs per PR at N = 1,000. The lane holds a pin at 1.05× (the owner's ruling R9 of 2026-11-02 on [#782]) and at the row's own N, since a namespace charges its buffers at capacity, which steps with N. Stage 5's exit ([K9](#k9)) also needs every class A, B and C row green on the VM, and on the tree-walker except rows allowed to lag (decision 1). Under SD2's alternative, `sym-churn` and the symbol part of `unbound-ref` are class D |
 | <a id="k18"></a>K18 | Mortal run-time objects (M1) cost too much | NMS swept only at majors, after the pause | M1 costing over 1% geomean in instructions, or 10% on any major pause → sweep the non-moving space every k-th major (reclamation delayed by up to k majors) |
-| <a id="k19"></a>K19 | The limits misfire | the reserve; the progress guard; the pre-entry major | handler room fails → unwind without running handlers. A GBS workload reaching the guard under default limits → a collection point ([K16](#k16)) or a corrected charge, never a larger default |
+| <a id="k19"></a>K19 | The limits misfire | the reserve; the pre-entry major (the progress guard is not built, §17.3) | handler room fails → unwind without running handlers. A GBS workload that collects because of its limit under default limits → a collection point ([K16](#k16)) or a corrected charge, never a larger default |
 
 **Programs and metrics for each criterion.**
 
@@ -2680,7 +2681,7 @@ All measurements are interleaved A/B with confidence intervals (§16), on the pr
 | [K16](#k16) | the GBS, libload, both Larceny lanes (R7RS and the `--r6rs` emulation), the tree-walker subset; once FFI callbacks exist, an FFI-callback event-loop probe | `GcStats` high-water bytes since the last serviced poll and under one `NoGcScope`, per site; `HEAP_EXHAUSTED` events |
 | [K17](#k17) | the steady-state lane (§17.4), both backends | SS1–SS5 at the window ends, each SS5 key on its own; red and green clauses per stage, with their re-baselines and per-cycle pins |
 | [K18](#k18) | the GBS; the mark microbenchmark and `large-live` | instructions, geomean; max major pause |
-| [K19](#k19) | the limits lane; the GBS under default limits | handler room; progress-guard events |
+| [K19](#k19) | the limits lane; the GBS under default limits | handler room; collections for the reason `limit` |
 
 **Risks without a numeric threshold:**
 - **Hidden references** (Julia's lesson). Mitigation: the off-heap holder inventory; generated traces, the `Trace`
@@ -2744,7 +2745,7 @@ from them on these known points before filing it:
 - A heap's policy is fixed at creation (§9), where DESIGN §6 has gates flip it, and a host primitive is never `NoAlloc`
   (§11.5), unlike DESIGN §8.5 and F.3's embedding test.
 - A boot image's static space holds its immutable objects only, its mutable ones going to the NMS (§7, M1), where
-  DESIGN §15 and Appendix D list an unrestricted boot-image static space; isolates also wait for 5g's shared budget
+  DESIGN §15 and Appendix D list an unrestricted boot-image static space; isolates also wait for [#1376]'s shared budget
   (§18.1), not only for 5e as Appendix D has it.
 - Rules that DESIGN states without the stricter form here: `ticks` counts the bytecode's poll sites in every tier (§12;
   DESIGN §9); invalidation keeps the watermark trampoline (§13; DESIGN §10); a value is written into a host payload
@@ -2988,6 +2989,7 @@ from them on these known points before filing it:
 [#1376]: https://github.com/avalonalex/patina/issues/1376
 [#1377]: https://github.com/avalonalex/patina/issues/1377
 [#1379]: https://github.com/avalonalex/patina/issues/1379
+[#1382]: https://github.com/avalonalex/patina/issues/1382
 [#1134]: https://github.com/avalonalex/patina/pull/1134
 [#1143]: https://github.com/avalonalex/patina/pull/1143
 [#1205]: https://github.com/avalonalex/patina/issues/1205

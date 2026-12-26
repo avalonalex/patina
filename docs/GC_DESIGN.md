@@ -7,10 +7,9 @@ heap objects (#945). The redesign that replaces it is designed and
 planned in [`PRD/GC_PRD.md`](../PRD/GC_PRD.md); this file is rewritten as
 that plan's stages land. Stage numbers here are the redesign's
 (`PRD/GC_PRD.md` §19).
-**Date:** first written 2026-07-31. §1–§3 are that design record, kept as
-history, with their file and line references as of that date; §3.0 is the
-heap as built. The rest is rewritten as each stage lands, last at the end of
-stage 5e (2026-12-25, #1057).
+**Date:** first written 2026-07-31. §1, §2 and §12 are that design record,
+kept as history. The rest is the collector as built, rewritten as each stage
+lands, last at the end of stage 5 (2026-12-26, #1052).
 **Supersedes:** `PRD/ARCHIVE/phase1_optimization_2026_02/GC_DESIGN.md` (pre-TaggedValue, proposed `rust-gc` over the deleted `Value` enum)
 **Extends:** `PRD/TRACK_P_PERFORMANCE_PRD.md` §P6 (VM-only mark-and-sweep sketch)
 
@@ -72,11 +71,11 @@ it points to have it as built: since 5a the contract traits are
 
 ## 3. Ground Truth: Current Memory Architecture
 
-*History, except §3.0: the memory architecture of 2026-07-31, which the
-collector was designed against. Later stages amended §3.1–§3.3 in place
-where a fact changed, but their line references are that date's.*
+*As built, after stage 5 (2026-12-26). The architecture of 2026-07-31 that
+the collector was designed against, four typed arenas of indices, went with
+the last of them at 5e.1 (#1057); what it was is in this file's history.*
 
-### 3.0 The heap as built (2026-12-25, after stage 5e)
+### 3.0 The heap as built (2026-12-26, after stage 5)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps every
 object in the spaces of its collector, `region`, below: an object is a run of
@@ -124,28 +123,7 @@ blocks are swept lazily, by the allocator (§4.5).
   - the **immortal space** holds the primitive and the syntactic keyword's
     marker, which the binary and its hosts bound.
 
-### 3.1 Heap layout
-
-*As of 2026-07-31 (#1045): the variant count, the line references and the
-free lists that were never filled are that date's. §3.0 has the heap as
-built.*
-
-`Heap` (`crates/patina-core/src/heap/mod.rs:241-268`) is four typed `Vec`
-arenas plus an intern table and four free lists:
-
-```rust
-pairs:   Vec<(TaggedValue, TaggedValue)>,
-vectors: Vec<Vec<TaggedValue>>,
-strings: Vec<Vec<char>>,
-objects: Vec<HeapObjectData>,            // 26 variants, mod.rs:119-180
-symbol_table: HashMap<String, TaggedValue>, // intern table; the symbol's word since 5a.0.7 (#1053)
-free_pairs / free_vectors / free_strings / free_objects: Vec<HeapIndex>,
-```
-
-The free lists are **drained** by `alloc_pair` (:307), `alloc_vector` (:357),
-`alloc_string_chars` (:417), `alloc_object` (:874) — but never filled. The
-sweep phase slots directly into this: reclaimed indices go onto the free lists
-and the allocation path needs zero changes.
+### 3.1 The heap's handle
 
 `SharedHeap`, a handle of its own type over `Rc<HeapCell>`
 (`heap/mod.rs`; an alias of `Rc<RefCell<Heap>>` until 5a.0.6, #1053), whose
@@ -157,26 +135,16 @@ outstanding borrow, since a collection takes the heap whole and panics on one.
 
 ### 3.2 Value encoding
 
-*The first paragraph is of 2026-07-31, and the stamps of #621 it adds were
-the arenas'. Since 5e.1 (#1057) every heap reference is an address, as the
-paragraphs after it say kind by kind; what an "arena" held in them is
-history.*
-
-`TaggedValue` (`crates/patina-core/src/tagged_value.rs:57`) is a 64-bit word
-with a **low-3-bit tag and 61-bit payload** then. Despite
-older doc comments saying "NaN-boxed", it is not — it is a tagged integer.
-Heap references are **arena indices** (`HeapIndex = u32`, `tagged_value.rs:28`),
-e.g. a pair is `(index << 3) | 0b011`, the index in bits 3–34 of the word. A
-non-moving collector requires no handle rewriting. In a plain release build
-index reuse is invisible to holders. In a check build (debug, or release with
-`patina-core`'s `gc-check` feature; #621) bits 48–63 of the word also carry the
-slot's 16-bit allocation generation, which `heap_index()` does not read: the
-heap stamps it into every reference it makes, bumps a slot's generation when
-sweep frees it, and refuses a reference whose stamp no longer matches its slot
-(`heap/check.rs`, §4.5). So a holder of a reference to a reused slot panics
-instead of reading the new tenant. Every copy of a value carries the same
-stamp, so `eq?` and the other raw-bit consumers still see one key per
-object.
+`TaggedValue` (`crates/patina-core/src/tagged_value.rs`) is a 64-bit word:
+a tag in its low bits (the table below) and a payload over it. An immediate
+is its own value, as is a flonum of most magnitudes since 5f (#1058; §3.0
+says which have a box), and a heap reference is the address of its object. In a check build (debug, or release with
+`patina-core`'s `gc-check` feature; #621) bits 48–63 of a reference also
+carry the generation of the object's granule. Every copy of a value carries
+the same stamp, so `eq?` and the other raw-bit consumers see one key per
+object, and a reference to a granule handed out again is refused where it is
+used, instead of reading the new tenant. Until 5e.1 (#1057) a reference was
+an index into a typed arena.
 
 **A pair is an address** since 5b.5 (#1054), which deleted the pair arena:
 a pair in a granule of the heap's small-object space is its 16-aligned
@@ -189,8 +157,8 @@ the two words as `HeapSlot`s through `Regions::granule_slots_of`, which refuses
 in every build, with one check for both words, an address that is not a
 granule of the reservation's data: the release range check at
 the trust boundary (`PRD/GC_PRD.md` §11.3). A check build also refuses a
-stale stamp, the block side of #621's slot checks, and a `GC_POISON` word,
-and `heap_index` refuses a pair's word (its bits 35–47 set). The pair
+stale stamp, the block side of #621's slot checks, and a `GC_POISON` word.
+The pair
 accessors need the collector in the heap: while a collection has it out
 (`Heap::take_region`) nothing reads or allocates a pair.
 
@@ -522,9 +490,8 @@ they hold in place (39–55) into the one fixnum word, so no descriptor grows
 (`heap/block_code.rs`' `ClosureCounts`). `Heap::alloc_vm_code` writes it as
 it makes the descriptor, and `release_vm_code` never touches it. A closure
 of more free variables than the small-object space's 8 KiB holds, more than
-1,022, keeps them all in a vector, its one word after the descriptor's,
-until the large-object space (#1056): its descriptor counts one word and
-none in place.
+1,022, keeps them all in a vector, its one word after the descriptor's: its
+descriptor counts one word and none in place.
 
 A record's length is its type's `nfields` (5d.5, #1056) by the same clause.
 The marker validates a referent once a marking, not once for every object
@@ -550,19 +517,16 @@ check build's quarantine of two majors (`heap::check`'s `reused_pair`).
 
 ### 3.3 Environments live outside the heap
 
-`Environment` (`crates/patina-core/src/environment.rs:43-53`):
-
-```rust
-heap: SharedHeap,
-bindings: Rc<RefCell<FxHashMap<String, TaggedValue>>>,
-scoped_bindings: Rc<RefCell<FxHashMap<String, Vec<ScopedBinding>>>>,
-parent: Option<Rc<Environment>>,
-```
+An `Environment` (`crates/patina-core/src/environment.rs`) holds its simple
+bindings (`Bindings`) and its scoped ones (`ScopedTable`), each behind a
+`RefCell`, its parent's `Rc`, and what few environments need in
+`RareTables`. A namespace's entries are binding records (§4.7), and a
+frame's are values.
 
 Environments are `Rc`-linked Rust structs, **bidirectionally entangled** with
 the heap:
 
-- **env → heap:** bindings hold `TaggedValue`s (bare arena indices, no ownership).
+- **env → heap:** bindings hold `TaggedValue`s (words, no ownership).
 - **heap → env:** through the heap's host payload table,
   `EnvironmentSpecifier` (its environment, since #992), `Closure` (a
   tree-walker closure's env, since #990), `CpsContinuation.env` (a
@@ -573,11 +537,7 @@ the heap:
   outside the heap, which the closure reaches through its code's
   descriptor, which holds and traces the table (§5.2, §8; #942, #943).
 
-There is no traversal API today; the tracer needs a new
-`Environment::for_each_value(&self, f: &mut dyn FnMut(TaggedValue))` that walks
-`bindings` + `scoped_bindings` + the parent chain.
-
-*As built:* an environment's derived trace (#686) reports its edges: the
+An environment's derived trace (#686) reports its edges: the
 word in each slot, plain and scoped, which in a namespace is the binding's
 record, so that its cell and value are marked as the pairs they are; each
 cell a frame imports. No edge of a namespace's leaves the parent chain for
@@ -646,7 +606,7 @@ trace or it is skipped with its reason.
 
 ### 3.4 Why moving/compacting GC is off the table
 
-Raw indices escape `TaggedValue` into places a relocator cannot see or would
+Raw words escape `TaggedValue` into places a relocator cannot see or would
 have to be taught about:
 
 1. The heap's intern table mapped names to bare `HeapIndex` until 5a.0.7
@@ -655,8 +615,8 @@ have to be taught about:
    strings by `tv.raw_bits()` until #793 deleted it. An identifier holds its
    location's id since #791 (`heap/documents.rs`), and a list is located by
    its head since #792; neither names a raw index.
-3. `eq?`/`eqv?`/hashing compare raw bits (`heap/mod.rs:1474,1507,1593,1719`).
-4. `CodeObject.constants: Vec<TaggedValue>` in every compiled code object.
+3. `eq?`/`eqv?`/hashing compare raw bits.
+4. The VM reads a code descriptor's constants through a cached address.
 5. Environment binding maps reachable only through `Rc` graphs.
 
 `CallFrame.closure` was another, a bare object-arena index, until it became
@@ -702,8 +662,8 @@ Nothing outside a test implements `Collector<M>` at
 5a's end: `patina-gc`'s conformance suite (§11 item 10) drives
 `MarkRegion<TestModel>`, `NullGc` and its reference collector through an
 adapter over what a collection is lent today (`conformance::UnderTest`),
-and moves onto `Collector` with the impl. `ActiveGc`, `MarkRegion<CoreModel>`,
-is not in the suite: `heap::fixpoint_tests` holds it to core's own marking
+and moves onto `Collector` with the impl. The production
+`MarkRegion<CoreModel>` is not in the suite: `heap::fixpoint_tests` holds it to core's own marking
 and sweep instead.
 
 ### 4.1 Traits
@@ -718,7 +678,7 @@ and sweep instead.
 pub unsafe trait ObjectModel: Sized + 'static {
     const LAYOUT: &'static LayoutTable;
     type Walks: WalkState<Self>;                        // D1 (b), Q2 (B)
-    type Heap: 'static;                                 // Q1 (d), until 5e
+    type Heap: 'static;                                 // Q1 (d)
     fn drain_walks<V: SlotVisitor<Self> + ?Sized>(v: &mut V) -> bool {
         <Self::Walks as WalkState<Self>>::drain(v)      // provided: never override
     }
@@ -893,18 +853,15 @@ pub struct PinToken { /* Weak<PinTable>, obj; `inert` for a collector that never
 // AllocKind and Oom are placeholders until MarkRegion implements the contract; WeakRegistry has `finals` since 5a.7; HeapError
 // answers a failed reservation or, since 5a.6, a carve too small for one block (D15).
 
-/// Swappable algorithm. Non-moving is a contract: implementations may not
-/// relocate live slots. Automatic policy is expressed as a threshold (bytes
-/// for the adaptive default, polls for stress; `GcThreshold`) the
-/// controller installs into the heap (§6), not a per-query method — the
-/// safe point never asks the collector anything. Crate-private
-/// since #624. It keeps its name beside patina-gc's `Collector<M>` until
-/// 5a.12c, when `MarkRegion<CoreModel>` implements the contract and this
-/// trait goes (D18 on #1053); its `&mut Heap` is not the contract's.
-pub(crate) trait Collector {
+/// Core's `MajorGc` (`heap/gc.rs`), crate-private, which its driver
+/// (`drive_collection`) calls. Non-moving is a contract. Automatic policy
+/// is a threshold (bytes for the adaptive default, polls for stress;
+/// `GcThreshold`) that the controller installs into the heap (§6), so a
+/// safe point never asks the collector anything.
+impl MajorGc {
     // `providers`: what the machine lends, then the copy of the registered
-    // ones that the driver (`drive_collection`) took. The answer, `Collected`
-    // (stats, external bytes, frame bytes), carries the stats, the sweep's
+    // ones that the driver took. The answer, `Collected`
+    // (stats, external bytes, frame bytes), carries the stats, the
     // external-byte reading, for the record, and the frame bytes the
     // marking counted, which the driver settles the frame account from
     // after the collection and before it drops the copy (Q1 (A) on #1053).
@@ -1103,7 +1060,7 @@ The other kinds:
 | a tree-walker closure (5c.5: no arena variant) | its host payload (#990), the shape's and the frame's `Rc`s the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones them out under one short access and traces them with the table closed, inside `drain` and the one fixpoint (§4.6): the shape's derived trace, its **body-expression literals** (§4.4), walked once however many closures share the shape (#989), and the captured env (queued in the walk state) |
 | an environment specifier (5c.5: no arena variant) | its environment, a host payload (#992), the `Rc` the heap's `HostPayloadTable` holds under the object's `HostId`, named by its host field, which a major's marker hands to `CorePayloads` to trace, and the reference walks report by `host(id)` to `trace_host`, which clones it out under one short access and queues it in the walk state, walked inside `drain` and the one fixpoint (§4.6); whether it is mutable is a bit of its header |
 | a VM continuation, full or delimited (5d.6: no arena variant) | every word of its payload (#945), by the layout table's tail of values, as a vector's elements: the VM's head — its three extents, each a heap vector or `()` (#944), and fixnums — a full one's re-entry boundary ids, and its copy of the register stack, frames' code words and closures and registers among fixnums; a retired register (`DEAD_SLOT` in a check build) is no reference, and the marker passes over it as over a fixnum. Until 4e.5 these were `VmContinuationRef`/`VmDelimitedContinuationRef`, **weak keys** whose payload in `VmState`'s side tables was traced only for the ids marking reached, through the `RootProvider::trace_weak_ids` fixpoint (§9.5). A unit's link table is not traced by id since #943: the code descriptors whose entries hold it trace it as an edge, in the drain that marks them (`CorePayloads::trace` since 5c.3) |
-| an ephemeron (5c.10: no arena variant) | **weak key** — neither field is traced on arrival unless its key is marked already, or is an interned symbol, which every reference holds (`ObjectModel::holds_key`); otherwise the pair waits on its key, chained through its link where the key is in the blocks and in the marker's pending map (`patina_gc::PendingKeys`, by the key's word; 5a.12b, #609) where it is an arena's, and its key *and* datum are traced when a mark of the key wakes it, in the same `drain`, so the work is linear in either order. Until 5a.12b the fixpoint ran in rounds after marking, each rescanning every pending pair, quadratic on a chain built against the marking's order. Unretained pairs are broken before the sweep, so a dead key's datum stops being a root: once the fixpoint is over, the marker writes `BWP` into both fields (PRD §9.9). The fixpoint is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
+| an ephemeron (5c.10: no arena variant) | **weak key** — neither field is traced on arrival unless its key is marked already, or is an interned symbol, which every reference holds (`ObjectModel::holds_key`); otherwise the pair waits on its key, chained through its link (5a.12b, #609), and its key *and* datum are traced when a mark of the key wakes it, in the same `drain`, so the work is linear in either order. Until 5a.12b the fixpoint ran in rounds after marking, each rescanning every pending pair, quadratic on a chain built against the marking's order. Unretained pairs are broken before the sweep, so a dead key's datum stops being a root: once the fixpoint is over, the marker writes `BWP` into both fields (PRD §9.9). The fixpoint is the ephemerons' alone since 4e.5 (#945): until then it shared its rounds with the continuation ids of the row above, since separate fixpoints lose a continuation payload whose ref only a late ephemeron retention marks (SRFI 124); a continuation is now an ordinary edge, which a retention's drain reaches. A closure only an ephemeron's datum reaches has its descriptor, and the unit's table, traced in the drain that follows the retention |
 
 ### 4.4 Expression-tree literals
 
@@ -1124,8 +1081,8 @@ and the trampoline's step keep each linked record
 
 - **Tree-walker:** walk the expression tree, memoized per collection by
   `Rc::as_ptr` (an expression shared by many closures is walked once).
-- **VM:** not needed — literals are lifted into `CodeObject.constants`, which
-  the VM roots directly (§5.2). This asymmetry is one of the few places
+- **VM:** not needed — literals are lifted into the code's constants, which
+  its descriptor holds and traces (§5.2). This asymmetry is one of the few places
   "tree-walker simple" vs "VM fast" shows up in v1.
 
 ### 4.5 Sweep
@@ -1559,8 +1516,8 @@ and, since 4f.2, `FinalKind::HostPayload` (#987):
   ports. The `threaded` build widens the list to the process; until then
   `PRD/GC_PRD.md` §18.2 rule 1 records it as an exception.
 
-The young and old lists come with 5a, and `queue` with its first caller, a
-terminated thread (stage 9).
+The young and old lists came with 5a (`patina_gc::finalize`); `queue` comes
+with its first caller, a terminated thread (stage 9).
 GC-time flushing is observable, and matches chibi and Gauche, so the tests
 that pin it stay out of the byte-identical differential lane.
 
@@ -1621,8 +1578,8 @@ also refuses a stale stamp and another kind's header
   namespace, and every name it does not bind resolves there. For code the
   VM compiles in it, `Environment::link_record`, which the unit's link table
   calls when the unit loads (#836), gives such a name a record of the
-  host's, `(unbound . parent)`: the global namespace's
-  record for the name in the cdr, and in the car the host namespace's one
+  host's: its parent word the global namespace's
+  record for the name, and its cell the host namespace's one
   cell holding `TaggedValue::UNBOUND`, so a read that forgot to read
   through answers that marker, never a stale value. A read resolves through
   the parent's record (`Record::resolved_cell`), so the global namespace's
@@ -1766,7 +1723,7 @@ also refuses a stale stamp and another kind's header
   weak read-through records are weak (R1, R7, #836): no slot holds them and
   no derived trace marks them, so one lives while a traced link table names
   it, and the sweep's pass drops it once none does (§4.5); a weak record
-  that is marked marks its parent placeholder through its cdr. Every entry
+  that is marked marks its parent placeholder through its parent word. Every entry
   the trace skips is one the pass may drop (Rule 1): a placeholder leaves
   its store whenever it is bound, and a check build asserts that every
   placeholder left after a sweep still holds `UNBOUND`. One departure from
@@ -1848,18 +1805,18 @@ use-after-free.
 ### 5.1 Tree-walker
 
 The evaluator itself holds almost nothing: `Evaluator`
-(`crates/patina-tree-walker/src/eval/mod.rs:42`) has `global_env` and the
+(`crates/patina-tree-walker/src/eval/mod.rs`) has `global_env` and the
 registries; `CpsEvaluator` is a stateless borrow. **The live machine state is
 the `current_step: StepResult` local** in `eval_in_env`'s trampoline loop
-(`eval/cps_eval/mod.rs:123`, loop at `:155`).
+(`eval/cps_eval/mod.rs`).
 
 | Root | Location | Notes |
 |------|----------|-------|
 | `current_step: StepResult` | Rust local in the trampoline loop | Carries value/proc/args, env, the value delivered to a continuation that the next step binds (#680), `ContEnv` continuation chain, `prompt_stack`, `dynamic_winds`, `exception_handlers` (`eval/cps_eval/types.rs`). Passed to `collect` as a transient root at the safe point. |
 | Linked `CpsExpr` nodes' records | every `CpsExpr` a step, a closure or a continuation holds | Since #837 a reference or assignment the desugarer linked is a `LinkedVar` or `LinkedSet`, whose payload behind an `Rc` (a `LinkedRef` or `LinkedAssign`, `TraceThroughRc`) carries the binding record it reads or writes (`link`), reported by `CpsExpr`'s derived trace through `walks::expr_literals`, as a literal is (§4.4); the tree-walker's one holder of records outside a namespace, beside the VM's pinned link-table entries (§4.7) |
-| `ContValue` chain | inside `StepResult` | Recursive via `Box<ContValue>`; variants embed `TaggedValue`s (`types.rs:168`) — needs its own trace impl |
-| `Evaluator.global_env` | `eval/mod.rs:43` | `env` |
-| `LibraryRegistry` | `eval/mod.rs:47` | §5.3 |
+| `ContValue` chain | inside `StepResult` | Recursive via `Box<ContValue>`; variants embed `TaggedValue`s; its trace is derived (`patina_core::ContValue`) |
+| `Evaluator.global_env` | `eval/mod.rs` | `env` |
+| `LibraryRegistry` | `eval/mod.rs` | §5.3 |
 | `Evaluator.pending_escape` | `eval/mod.rs` | Holds `(TaggedValue, Rc<CpsContinuation>)` between set and take — a genuine hidden root, traced by the evaluator's provider. The thread-local `PENDING_ESCAPE` until #682 |
 | Suspended outer `StepResult`s in nested trampolines | `run_trampoline` (`eval/cps_eval/mod.rs`), entered by `apply_from_direct_with` and the `eval` primitive | **Not rooted** — handled by deferral (§7), not by tracing. Since 2026-09-01 only Rust-primitive callbacks and parameter converters run there; a continuation jump's wind thunks are ordinary steps (`ContValue::Jump`) and are traced like any other |
 | A datum's labels (`Labels<'gc>`) | `crates/patina-frontend/src/parser/mod.rs` | Live only while `Parser::parse` reads one outermost datum, and branded with its context (#704): they bind `Value<'gc>`s and cannot outlive the `Cx` the read works through, beneath which nothing collects. The parser itself holds no value between reads |
@@ -1920,7 +1877,7 @@ owns alone, the instructions and maps, which core cannot name; the unit's
 link table, an `Rc` every member's entry shares (O3 (a) on #1055: no raw
 pointer on the body, no `Rc` in the object); and, for a descriptor too
 large for the space's 8 KiB (about 1,015 constants; 5 of Larceny's 28,825
-descriptors), its constants, until the large-object space (#1056). The
+descriptors), its constants. The
 marker scans a descriptor's constants as its kind's tail and traces its
 entry through the host field (`CorePayloads::trace`): the link table once a
 major however many of the unit's descriptors are marked, and any
@@ -2220,9 +2177,9 @@ expansion runs in (§7; point C of `PRD/GC_PRD.md` §11.3).
 | `LibraryRegistry.loading_stack[*]` | `crates/patina-runtime/src/library_registry.rs` | A library being loaded: the environment it is built in and the body forms it has not yet run, handed over by `ParsedLibrary::hand_to` and traced, pinned, by the same registered `WeakRoots` (#677). Each entry names the thread that started the load (#688), so a cycle is found per thread, and another thread's import of the same library will wait for the load once stage 9 has threads |
 | `ParsedLibrary.body` | `crates/patina-runtime/src/library_loader.rs` | Unevaluated forms between parsing and the hand-over to the load's entry, or for the whole load where nothing hands them over; covered by deferral |
 | `Heap.intern_table` | `heap/symbols.rs` | Not a root since 5c.6: weak, its entries dropped with the symbols a major found dead (§9.2) |
-| `Heap.handles` | `heap/handles.rs` | What hosts keep across evaluations, each rooted until its handle is dropped: an `Owned` handle's value (#605) — what the `eval_*` methods and `Interpreter::lookup` answer, and the last value of a program the interpreter is running — and an `OwnedEnvironment`'s namespace (#620) — a host namespace from `Interpreter::new_environment` (#835), or one `Heap::hold_namespace` held — queued by `walks::env` and walked in the drain with everything bound in it. Visited in `GcVisitor::new`, so every collection on either backend traces them; visited, not only marked, since a handle's value can be anything. A handle holds its table weakly and keeps nothing alive |
+| `Heap.handles` | `heap/handles.rs` | What hosts keep across evaluations, each rooted until its handle is dropped: an `Owned` handle's value (#605) — what the `eval_*` methods and `Interpreter::lookup` answer, and the last value of a program the interpreter is running — and an `OwnedEnvironment`'s namespace (#620) — a host namespace from `Interpreter::new_environment` (#835), or one `Heap::hold_namespace` held — queued by `walks::env` and walked in the drain with everything bound in it. Reported by the heap's own roots (`HeapRoots`, `heap/major.rs`; `trace_heap_roots`), so every collection on either backend traces them; visited, not only marked, since a handle's value can be anything. A handle holds its table weakly and keeps nothing alive |
 | `HandleTable.parameterize_each` | `heap/handles.rs` | The procedure `%parameterize-swap!` has the machine call for a `parameterize` whose bindings are not all parameter objects (#817): the loop, `%parameterize-each`, which the swap has the machine evaluate on its first use on the heap (`Step::Eval`) and keeps for the heap's life. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, traced by its derive; pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown |
-| `HandleTable.standard_ports` | `heap/handles.rs` | The parameter objects `current-input-port`, `current-output-port` and `current-error-port` are bound to (#608): made once per heap on `(patina internal io)`'s first build (`Heap::standard_port_parameters`), each holding one port object and its converter, and kept for the heap's life, so a second build binds the same three. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, so its derived trace reaches it when `GcVisitor::new` visits the table; visited, not only marked, since a parameter holds its port and its converter. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown. The port each one holds is also cached, by `Rc`, in the interpreter's `Instance` slots, which the store funnel refreshes at every assignment of one (`write_parameter`) |
+| `HandleTable.standard_ports` | `heap/handles.rs` | The parameter objects `current-input-port`, `current-output-port` and `current-error-port` are bound to (#608): made once per heap on `(patina internal io)`'s first build (`Heap::standard_port_parameters`), each holding one port object and its converter, and kept for the heap's life, so a second build binds the same three. A field of `HandleTable` rather than of `Heap`, for `root_set`'s reason, so its derived trace reaches it when the heap's own roots report the table; visited, not only marked, since a parameter holds its port and its converter. Pinned by the sentinel test `handle_table_fields`. Dropped with the table at teardown. The port each one holds is also cached, by `Rc`, in the interpreter's `Instance` slots, which the store funnel refreshes at every assignment of one (`write_parameter`) |
 | `HandleTable.ports` | `heap/port_table.rs` | Not a root: the heap's `PortTable` (#785), the `Rc<Port>` each port object names by number, which hold Rust state and no value, so the derived trace skips the field. The table also records each entry's owner word, by which the sweep's pass finds a dead entry by its object's mark bit (#818) and which a check build's read compares by its bits; it must stay untraced, or every port object would live for ever. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason and so that exit's registry of tables can hold it weakly (§4.6, #786); the table teardown starts takes it over, so a heap keeps one for its life. The sweep's pass takes a dead plain port's entry out as the sweep starts, and the drain after the collection a file port's (§4.5, §4.6). A read, on every port operation, does not mark the table borrowed (`HeapTable::with_unguarded`, #818): it clones an `Rc` and reaches nothing. An entry need not hold its port's last `Rc`: the `Instance` holds the standard ports and caches the current ones, and a host may keep one |
 | `HandleTable.code` | `heap/code_store.rs` | Not a root: the heap's `CodeStore` (#942, §5.2's "Code descriptors"), the bodies of the VM's code descriptors, one entry a descriptor, each holding the body's box, as the pointer `Box::into_raw` made, and its owner's word, by which the sweep's pass finds a dead descriptor's entry by its mark bit, as the `PortTable` does a port's; traced, it would keep every descriptor alive. The pass moves a dead descriptor's body to a pending list, which the VM drains after the collection and `heap::teardown` after its sweep, so that no body drops in the sweep; the VM's release of a unit takes a body out first where its form has finished. On the `HandleTable`, by its own `Rc`, for `root_set`'s reason, and carried across teardown |
 | `HandleTable.finals` | `heap/finalize.rs` | Not a root: the heap's `FinalRegistry` (#785, §4.6), whose entries name their objects by word (5a.0.7b, #1053), never traced, so that a collection can find them dead, weak by design, so the derived trace skips the field. On the `HandleTable`, by its own `Rc`, beside the `PortTable` whose entries it names, and carried across teardown with it |
@@ -2272,7 +2229,7 @@ a traced struct, or a root provider meets two rules:
    payload bytes, a scope set's and a document entry's ids, a link table, an
    ephemeron); a major's roots and payload trace in `heap/major.rs`; and the
    tests' marker (`heap/reference_marker.rs`) — with the walk of a unit's link
-   table (`visit_link_table`, #943, the reference marker's, and
+   table (`ObjectEdges::link_table`, #943, the reference marker's, and
    `CorePayloads::trace`, a major's since 5c.3); core's walks of the structures shared
    off the heap in `heap/walks.rs` (`env`, `continuation`, `cont_env`,
    `expr_literals`, `drain`, `visit_env`, `visit_env_chain`; D1 (b) on
@@ -2387,8 +2344,9 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   follows, so the target stays under 3·L, or 12 MiB; a major something else
   brought, a `(gc)` say, neither makes the pair nor breaks it, and the finish
   judges again by the L it settles. The free reserve that §15 names with the
-  boost has nothing to hold yet, since the heap grows as it needs to: it
-  comes with the blocks 5e.5 gives back. `(gc)`
+  boost is what a decommit leaves beside the room until the next collection:
+  a twentieth of what the heap will hold by then, 8 blocks at least
+  (`Heap::empty_bytes_kept`, 5e.5; §4.5). `(gc)`
   does not wait for it: it collects at its call (below, and §7).
 - **One collection where a program starts to wait** (5e.6, #1057; SD7 of
   `PRD/GC_PRD.md`, the owner's ruling of 2026-12-25; `heap/idle.rs`). A
@@ -2498,7 +2456,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     no poll since (blocked in a read, or in a long primitive), ends the
     process by SIGINT's default action, as before forwarding.
   - **Reserved words.** They stay zero until a later stage uses them: the
-    allocation buffer (5a), the barrier (7), the register stack's top
+    barrier (7), the register stack's top
     (reserved past 4d, decision A4 on #782), and the words C1 and C10
     reserve.
   - **`ticks`, stress's countdown** (5e.4, #1057). `PATINA_GC_STRESS=n`
@@ -2544,12 +2502,11 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   allocation, nor can a vector, a string or a bytevector, whose length is in
   a header nothing writes again.
   **The frames a tree-walker payload or a macro captured (#991, ruling 6
-  on #782)** are the **frame account**'s. A closure's `Closure` object is charged its
-  slot alone (a constant arm of `payload_bytes`, a leaf; its parameters,
+  on #782)** are the **frame account**'s. A closure's object is charged its
+  16 bytes alone (`HANDLE_BYTES`; its parameters,
   body and scopes are its lambda's shape, shared since 4f.4, #989), and a
-  capture's `Continuation { id, bytes }` its `Rc<CpsContinuation>` and the
-  three stacks it copies (`account::cps_continuation_payload`), a field the
-  arm reads; both slab entries are the host payload table's capacity
+  capture its 16, its `Rc<CpsContinuation>` and the
+  three stacks it copies (`account::cps_continuation_payload`); both slab entries are the host payload table's capacity
   (§4.6). A frame is charged once, at its first capture in an **epoch**, at
   what it holds (`Environment::frame_bytes`, which names every field: the
   frame in its `Rc`, its spilled slots, index, scoped table with each
@@ -2757,7 +2714,7 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   loop's figures measured 2026-10-03, release, macOS arm64.
 
   **So do the syntax tables (#788, #791).** The scope-set table and the
-  document tables, plain `Heap` fields (§9.1), charge their buffers at
+  document tables, each behind a `HeapTable` (§9.1), charge their buffers at
   capacity through a handle of their own as they grow, and give back as the
   sweep frees their entries, before it reads the total. The document tables
   compact as they sweep, and what they charge after a collection is a
@@ -3070,8 +3027,8 @@ decision to where allocation happens — `Heap::note_alloc` raised a pending
 flag when its count crossed the mode-derived threshold (§6), and every
 mode's safe point collapsed to a single flag test. (Since 5e.4, #1057, the
 refill of an allocation buffer raises it, §6.) The flag lives outside the
-heap's cell (an `Rc<Cell<bool>>`; dispatch loops hoist a handle at
-entry), so the fast path has no borrow either.
+heap's cell (an `Rc<Cell<bool>>` then, the carrier's poll word since #699;
+dispatch loops hoist a handle at entry), so the fast path has no borrow either.
 
 Re-measured after the redesign (same rig and methodology; `fib 33` for
 dispatch, a 10M-cons churn for the allocation path; 7 interleaved rounds,
@@ -3101,9 +3058,11 @@ collection with `GcController::finish_collection` once its own work after
 it is done, which adds to `after` too: the VM's code release,
 timed; nothing on the tree-walker. A record
 holds the **reason** — `bytes` (the trigger), `stress`, `zeal`,
-`descriptors`, `posted` (a collection asked for where collection was
-deferred, run at a later safe point) or `call` (`(gc)`, an open or a
-library read retried after `EMFILE`, at the call that asked) — read from
+`descriptors`, `limit` (the heap grew near its limit before the trigger,
+§6.5), `posted` (a collection asked for where collection was
+deferred, run at a later safe point), `call` (`(gc)`, an open or a
+library read retried after `EMFILE`, at the call that asked) or `idle` (a
+program about to wait, 5e.6) — read from
 the counts at the
 collection, so the allocation path decides nothing new; the **phase times**
 of roots, marking, the weak fixpoint (its code-id rounds too, until #943,
@@ -3113,7 +3072,7 @@ sweep (what was left of the last major's sweep of the blocks included, §4.5)
 and the work after it, the drain's and the
 backend's, whose sum is the pause; the bytes
 allocated since the last collection, found live, freed and held externally;
-objects marked and swept, by the groups the arenas had; and the **wait** since the collection was
+objects marked and swept, of every kind; and the **wait** since the collection was
 posted, in bytes and time.
 
 **The finish settles L (#836).** A collection is complete only when the
@@ -3360,16 +3319,15 @@ field last in `Heap`. Every heap object is allocated from it.
   promises. An all-zero entry is a free block, so the table needs no
   initialising pass. The block pool claims blocks past a frontier, each
   claim checked with `ensure_within` as above, and keeps a FIFO free list.
-  The heap's reservation is not carved yet: its spaces come with #1054.
-- **The small-object space** (5a.5, #1053; `patina_gc::space::sos`),
-  tested on `TestModel` only until #1054 builds it over the heap's
-  reservation. A mutator allocates through a `BumpBuffer`, the 16 B
+- **The small-object space** (5a.5, #1053; `patina_gc::space::sos`), over
+  the heap's reservation since 5b.5 (#1054). A mutator allocates through a `BumpBuffer`, the 16 B
   `ap` and `limit` a `Mutator` embeds at offsets 0 and 8, and a
   `LocalAllocator`, what only Rust reads (decision D2). `alloc_slow` never
   collects. Over 8 KiB it goes to the large-object space (5d.1, below).
   Over 256 B it goes to the overflow allocator, empty blocks only. Otherwise it takes, in order:
   the current block's next hole; a recyclable block; an empty block, its
-  metadata cleared; a fresh block; and then it stops the process. The lazy
+  metadata cleared; a fresh block; and then it stops the process, which the
+  heap's limit (§6.5) comes before. The lazy
   sweep reads only metadata and zeroes every hole it passes, one too small
   for the request too (D7), so a block the lazy sweep took to its end
   holds no stale byte (one the catch-up sweep stamped keeps dead
@@ -3536,18 +3494,19 @@ field last in `Heap`. Every heap object is allocated from it.
   the collection, and teardown's `drain_all` queues everything first.
   Liveness is the marks', inside the collection: an object allocated
   since the last major has an unmarked start byte, so the contract's
-  `is_live` waits for the `Collector` impl. Steps 5 and 8 are empty until
-  weak tables and code release reach the new heap; step 9 leaves the blocks'
+  `is_live` waits for the `Collector` impl. Step 5 is empty: core's weak
+  tables, the intern table among them, are pruned with its own at step 6,
+  and step 8 releases dead code (both `CoreSteps`, below); step 9 leaves the blocks'
   classification to the slices after the pause (5e.5, #1057); step 10's `MarkStats`, L
   being the marked bytes. The payload table is the model's
   (`ObjectModel::Hosts`, a `HostTable`, `weak.rs`; Q-W1 (b) on #1053),
   which a major borrows through its `WeakRegistry` (`with_hosts`, or
   `lend_hosts` from a registry the embedder keeps). With none lent, a
   major that meets a payload reports itself incomplete;
-  lent one, as only tests do before 5a.12c, a major is complete
+  lent one, a major is complete
   where nothing went untraced and validation refused no ephemeron's
   report, key, registered object or payload's owner
-  (`MarkStats::is_complete`). Only tests instantiate it before 5a.12c.
+  (`MarkStats::is_complete`).
   From 5a.12c's switch until 5e.1 (#1057) a major could be lent a **foreign
   space** beside the blocks, core's arenas: a trait whose objects the marker
   queued and traced through it, with a map of the ephemerons that waited on a
@@ -3564,7 +3523,7 @@ field last in `Heap`. Every heap object is allocated from it.
   (`MarkStats::embedder_refused`) and which makes the marking
   incomplete. `()` lends none. Pinned by
   `the_embedders_steps_run_in_their_place_with_the_final_marks`.
-  `mark_with_region` (`heap/major.rs`; 5a.12c's first PR) lends a major core's
+  `run_major` (`heap/major.rs`; 5a.12c's first PR) lends a major core's
   payload table as `CoreModel`'s `HostTable` (`CorePayloads`),
   core's finalization lists (lent out of their table for the pause and
   put back) and core's epilogue steps (`CoreSteps`): at step 6, after the
@@ -3576,7 +3535,7 @@ field last in `Heap`. Every heap object is allocated from it.
   decided there, in order, under the collection's borrow, and only the
   bodies' drop waits for the VM's drain after `collect` returns, as the
   finalization drain waits; so the second deviation above narrows to the
-  drop. Once the major returns, `mark_with_region` takes the dead
+  drop. Once the major returns, `run_major` takes the dead
   file ports' charges and
   answers the bits for `Heap::sweep_after_epilogue`, the sweep without
   the passes the epilogue ran. `heap::fixpoint_tests` holds it to
@@ -3589,14 +3548,13 @@ field last in `Heap`. Every heap object is allocated from it.
   Since the switch (5a.12c) every production collection is such a major:
   the heap holds its `MarkRegion<CoreModel>`, over the heap's reservation,
   and `MajorGc` lends it the heap (`Heap::take_region`), marks
-  through `mark_with_region` and sweeps with `sweep_after_epilogue`; the
-  collection's phases are the major's, with what `mark_with_region` does
+  through `run_major` and sweeps with `sweep_after_epilogue`; the
+  collection's phases are the major's, with what `run_major` does
   around it and core's own sweep booked to the sweep, and its `complete` is
   the major's judgment (`MarkStats::is_complete`). `mark_by_rounds` and
   core's classification are the tests' reference only.
-- **The non-moving and immortal spaces** (5c.1, #1055; PRD §7), tested on
-  `TestModel` only until 5c.3 allocates the first production object
-  there. Each is a space id of the block table, `space_id::NMS` and
+- **The non-moving and immortal spaces** (5c.1, #1055; PRD §7), tested first on
+  `TestModel`; core's first object there was 5c.3's. Each is a space id of the block table, `space_id::NMS` and
   `space_id::IMMORTAL`. The non-moving space holds what must never move,
   allocated old: a mutator's `LocalAllocator` has a lane for each swept
   space (and since 5c.4 an apart lane in the small-object one, above), its
@@ -3633,9 +3591,11 @@ field last in `Heap`. Every heap object is allocated from it.
   (an ephemeron excepted, which lives only in the small-object space,
   §9.5), with immortal leaves among the random graphs' nodes.
 - **The large-object space** (5d.1, #1056; `patina_gc::space::los`), which
-  holds core's vectors of more than 1,023 elements since 5d.2, and its
+  holds core's vectors of more than 1,023 elements since 5d.2, its
   strings of more than 2,046 characters and bytevectors of more than 8,184
-  bytes since 5d.3: what else would pass 8 KiB is kept out of the blocks (a
+  bytes since 5d.3, and the bignums, records, `values` objects and VM
+  continuations of more than 8 KiB since 5d.4 to 5d.6. What else would pass
+  8 KiB is kept out of the blocks (a
   closure's or a descriptor's tail, a symbol's name, go to a side payload). An object over 8 KiB has a
   run of 16 KiB pages to itself, half a block each, and never moves. The
   space takes whole contiguous blocks from the pool, and keeps account of
@@ -3655,8 +3615,8 @@ field last in `Heap`. Every heap object is allocated from it.
     `LISTED_FREE`, written under the pool's lock, which that search reads: a
     block another space has taken and not yet stamped is not free. A search
     that failed is not made again for as many blocks until one is freed. A
-    request nothing can hold stops the process, as any exhausted heap does,
-    until #1057.
+    request nothing can hold stops the process; the heap's limit, below what
+    the reservation holds, comes first (§6.5).
     The run last allocated from stays out of the cache's two orders until
     another is split or one is freed, and a sweep files dead neighbours as
     one run (5d.6): the same pages are picked, and filing them each time cost
@@ -3926,7 +3886,7 @@ than the limit for such a callback, waits for that.
 ## 7. Safe Points and Re-entrancy
 
 **Invariant: GC runs only when every live value is reachable from a registered
-root, and no heap `RefCell` borrow is outstanding.**
+root, and no borrow of the heap's cell is outstanding.**
 
 Both backends stash live values in Rust-stack locals mid-operation (VM
 continuation-capture temporaries, `mem::take`n buffers, primitive argument
@@ -3959,7 +3919,7 @@ placement + deferral:
      made only at these sites; no other instruction pays for it. Counting
      the top from the two vectors' lengths costs a call about six
      instructions more than the load alone did, 0.5–0.7% on `fib`, `tak`
-     and a deep recursion (2026-11-24), until 4d.7 makes the top an address
+     and a deep recursion (2026-11-24), until 4d.7 made the top an address
      the frame entry already has. The
      alternative measured worse: testing every dispatched pc for 0 caught
      every frame entry by construction, and saved the instructions but not
@@ -3975,7 +3935,7 @@ placement + deferral:
      raise stub), or on a nested loop, which polls at its start.
 
      **State at a poll.** All state is in `VmState` fields, capture
-     temporaries are dead, and `value_buffer`/`scratch_args` are restored.
+     temporaries are dead, and `scratch_args` is restored.
      Retirement reads each frame's map at the pc it resumes from.
 
      **Returns are not poll sites**, as in Chez, but one runs a collection
@@ -4068,8 +4028,8 @@ placement + deferral:
    points exist only inside the trampoline, so GC cannot fire mid-parse.
 
 **Mutation: `Cx`, the brand and the funnel** (#703, `PRD/GC_PRD.md` §10 and
-§11.3). The API the crates outside core move onto in #704, #706 and #707,
-beside today's `SharedHeap` surface until they do.
+§11.3). The API of the crates outside core since #704, #706 and #707; the
+trusted ones reach the `SharedHeap` too.
 
 - **`Cx<'gc>`, the mutation and allocation context.** No method on it can
   collect. It is made in three ways:
@@ -4094,9 +4054,8 @@ beside today's `SharedHeap` surface until they do.
   carries the interpreter's `Instance`: the command line,
   the features, the file system, the library query, and the current input,
   output and error ports (#618), which a port-less `display` reads with no
-  borrow of the heap. Until #707 moves it to
-  the hosts, the heap holds the interpreter's `Rc<Instance>`, so a boundary
-  that holds the heap can make a context (#704).
+  borrow of the heap. The heap holds the interpreter's `Rc<Instance>`, so a
+  boundary that holds the heap can make a context (#704).
 
   Each method is `#[inline]`, as most of the `Heap` accessors it wraps are:
   without it, every read a safe crate made was a call across crates. A walk
@@ -4510,7 +4469,7 @@ these checks except the defer balance, which every build checks.
   with a control of its own, and just before the `CALLEE` write, and
   expect the panic.
 - *Collector entry points are crate-private.* `MajorGc`,
-  `mark_with_region`, `Heap::sweep_after_epilogue` and
+  `run_major`, `Heap::sweep_after_epilogue` and
   `GcController::collect` cannot be named outside `patina-core`, so
   `safe_point` and `collect_at_call`, each with the carrier's `GcDriver`,
   are the only ways to collect. `patina-gc`'s `Collector<M>` (5a.3) is
@@ -4782,9 +4741,7 @@ with a `// SAFETY:` comment saying why each holds (T2-C (a′) on #1053,
 the owner's ruling of 2026-12-15): `ObjectModel` requires it as a
 supertrait, so a declaration without it does not compile, and the
 `unsafe_code` lint and clippy's `undocumented_unsafe_blocks` see it in the
-declarer's code. Core's is in `heap/layouts.rs`. Typed slots for the roles
-(`FixnumSlot`, `HostSlot`, `LinkSlot`), which would take the roles' half
-off the promise, come with 5b's store funnel. `patina-gc`'s `SlotVisitor<M>` is an unsafe trait
+declarer's code. Core's is in `heap/layouts.rs`. `patina-gc`'s `SlotVisitor<M>` is an unsafe trait
 too (5a.3: core's since PR 4a, D3b (a), and `patina-gc`'s, generic over the
 model, since PR 4b, with core's alias over it), whose three clauses (§4.1)
 the VM's unchecked read of a frame's code word and its frame walk's raw
@@ -4834,9 +4791,7 @@ carrier's pointer (`InterruptCell::post`, which calls patina-gc's
 the code store's boxed bodies, the unguarded table reads (through
 `HeapTable::with_unguarded`, patina-gc's since 5a.3, a hidden `pub unsafe
 fn`, whose own block moved there with it), the unchecked
-read of a descriptor's parts, the private cast of a `Cell<TaggedValue>` to a
-`HeapSlot` that only `Trace` calls (`heap/trace.rs`, with its threaded
-build's write-back), and `TaggedValue::from_word`, crate-private, by which
+read of a descriptor's parts, and `TaggedValue::from_word`, crate-private, by which
 the marker and core's test visitors take a reported word back as a value; the VM's reach `VmState` through
 `VmApplyContext`'s raw pointer, read code bodies, constants and link tables
 by address, and write frames into the register stack's reservation; the
@@ -5089,7 +5044,7 @@ table holds go with it; until #704 each held
 the heap and closed the same cycle (#620), and
 `a_held_environment_does_not_keep_its_heap_alive` now pins that none does.
 `heap_teardown.rs` holds both backends to it, and
-`teardown_frees_every_slot_and_the_heap_with_them` the sweep's part. It
+`teardown_forgets_every_object_and_frees_the_heap` the sweep's part. It
 also holds them to the carrier's teardown (§6): a thread posts to each
 interpreter's interrupt handle while the interpreter is dropped, and a post
 begun after the drop reaches nothing (#701).
@@ -5302,8 +5257,8 @@ its name's symbol alive.
 
 ### 9.3 Transient raw-bits sets
 
-Cycle-detection helpers key transient `HashSet`s by `tv.raw()`
-(`heap/mod.rs:2163,:2190`, parser `:1055,:1083`, datum writer `:427-637`).
+Cycle-detection helpers (the heap's list walks, the parser's and the datum
+writer's) key transient `HashSet`s by `tv.raw()`.
 These are within-call only; safe because GC never runs mid-traversal
 (deferral / no safe point inside them).
 
@@ -5494,7 +5449,7 @@ an unbranded record. A check build refuses a carried record that is a
 placeholder, a read-through record or the by-name record
 (`Record::refused_as_a_link`), as `LinkTable::link_in` refuses a pinned
 one, and a `Carried` whose handle early binding branded. The byte account charges a relink its 48 bytes, `carried` of them since
-#1026, and the object's slot was 72 bytes as before, and is 64 since 5c.10 moved error objects (`the_object_slots_size_is_watched`). The desugarer
+#1026. The desugarer
 makes one for each relinked identifier among the literals of a macro it
 compiles (`Desugarer::relinks_carried_by`), which only a generated macro
 has, and puts each back in the table of a form that expands the macro,
@@ -5908,13 +5863,13 @@ scope. The stress lane is the real safety net.
 
 ## 11. Testing Strategy
 
-1. **Differential lanes:** the default (non-collecting) build must be
-   bit-identical to today; `PATINA_GC_STRESS` must produce identical output
+1. **Differential lanes:** a run that collects must be bit-identical to one
+   under `PATINA_GC=0`; `PATINA_GC_STRESS` must produce identical output
    on the full chibi suite for **both** backends, at 1 on the VM and at 7 on
    the tree-walker, which polls several times as often. Tree-walker:
    ```bash
    S=(-A test-lib scheme_tests/chibi/r7rs-tests.scm)   # (chibi test) is supplied, not bundled
-   ./target/release/patina --tree-walker "${S[@]}" > base.txt 2>&1
+   PATINA_GC=0 ./target/release/patina --tree-walker "${S[@]}" > base.txt 2>&1
    PATINA_GC_STRESS=7 ./target/release/patina --tree-walker "${S[@]}" > stress.txt 2>&1
    grep -qE '^1226 out of 1226 .*tests passed' base.txt \
      || echo "suite did not run in full — the diff below proves nothing"
@@ -5978,9 +5933,7 @@ scope. The stress lane is the real safety net.
    free-variable write) and the constructors the VM moves register values
    through (`alloc_pair`, and so a rest list; `alloc_vector`; `AllocCell`'s
    cell; `MakeClosure`'s captures) panic with `store of a retired register
-   into a ...` (`check_storable` in `heap/mod.rs`). The VM's inline
-   `vector-set!` writes through a raw slice the heap cannot check, a value it
-   read through `reg_at`. So a map that calls a live register dead panics at
+   into a ...` (`check_storable` in `heap/mod.rs`). So a map that calls a live register dead panics at
    the read, where with `UNSPECIFIED` the program went wrong at an unrelated
    instruction, or not at all. Readers that only display registers (the step
    tracer, its watchpoints, the datum writer, `debug_format`) render it
@@ -6027,8 +5980,6 @@ scope. The stress lane is the real safety net.
    script first runs the same loop on its binary, on both
    backends, and fails unless it collects at least 1000 times across its
    1000 iterations under zeal and fewer than 100 with no GC variable set.
-   GC_PRD's zeal-`entry` replaces this mode at stage 3, collecting at every
-   poll site, nested ones included.
 
    **Zeal-major and the verifier (5a.9 on #1053).** `PATINA_GC_ZEAL=major`
    collects as `entry` does, with the verifier on before and after every
@@ -6127,8 +6078,8 @@ scope. The stress lane is the real safety net.
    `held_keys:` clause holds as core's holds an interned symbol, or an
    immortal object), an ephemeron chain, host payloads, the finalization drain and two
    mutators. The one about a minor is written and ignored until stage 7.
-   `ActiveGc` is not among the collectors (§4): `heap::fixpoint_tests`
-   holds the production path to `run_mark_phase` followed by core's
+   Core's `MarkRegion<CoreModel>` is not among the collectors (§4):
+   `heap::fixpoint_tests` holds it to `mark_by_rounds` followed by core's
    classification and sweep.
 11. **Miri (5a.0.4 and 5a.10, #1053).** `scripts/run_miri_core_subset.sh`
    runs `patina-gc`'s unit tests and the `patina-core` modules that hold
@@ -6215,6 +6166,9 @@ scope. The stress lane is the real safety net.
 ---
 
 ## 12. Relationship to Prior Plans
+
+*History: what the design of 2026-07-31 kept of the plans before it. The
+side mark bits, free lists, arenas and feature flag it names are gone.*
 
 - **P6 (`PRD/TRACK_P_PERFORMANCE_PRD.md:147-156`):** this design keeps P6's
   core (side mark bits, sweep into existing free lists, non-moving, safe-point

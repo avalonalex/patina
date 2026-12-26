@@ -13,8 +13,8 @@
 //! a closure is made only of a descriptor whose counts are its own, which
 //! the allocation asserts in every build. Past the space's 8 KiB, 1,023
 //! free variables, a closure keeps them all in a vector, its one word after
-//! the descriptor's, until the large-object space (#1056): its descriptor
-//! counts one word and none in place, and the accessors read the vector.
+//! the descriptor's: its descriptor counts one word and none in place, and
+//! the accessors read the vector.
 //!
 //! **What each accessor checks.** Every build refuses a word whose address
 //! is not in the reservation's data, at the trust boundary (§11.3), and
@@ -152,8 +152,7 @@ impl Heap {
             closure_of_another_count(nfree, counts);
         }
         // Past the space's largest object, every free variable in a vector,
-        // the closure's one word after its descriptor's, until the
-        // large-object space (#1056).
+        // the closure's one word after its descriptor's.
         let spill = if counts.spills() {
             Some(self.alloc_vector_with(nfree, |i| {
                 let value = free_var(i);

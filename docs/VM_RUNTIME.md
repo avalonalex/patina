@@ -24,7 +24,7 @@ No value conversion is needed.
 ### 2.1 Frames and the register stack
 
 ```rust
-pub struct FrameStack<B = Vec<Cell<TaggedValue>>> {
+pub struct FrameStack<B = Vec<ValueSlot>> {
     words:    B,                       // headers and registers, bottom first
     base:     usize,                   // the top frame's first register, in words
     pc:       usize,                   // the top frame's next instruction
@@ -159,7 +159,7 @@ register stack, which holds the frames and the registers (§2.1), and the
 prompt, wind and handler stacks. Its collections are private even to the
 rest of `runtime`. Instruction handlers can inspect frames through views and
 write register **slots**, but cannot grow or cut the stack or change a
-frame's header. A word of the stack is a `Cell<TaggedValue>`, a register or
+frame's header. A word of the stack is a `ValueSlot`, a register or
 a frame's `closure`, so that the root provider reports each one where it
 lives, through `&self` (#682). Frame entry, frame removal, tail replacement,
 full capture/arrival, prompt landing, and composable append are named
@@ -272,7 +272,7 @@ pub struct PromptFrame {
 
 The VM has a wind record of its own since GC stage 4e.4 (#944; D5 on #782),
 its handlers a heap vector; the tree-walker keeps core's
-`patina_core::WindRecord<H>`, whose handlers are an `Rc<[H]>`, until 4f:
+`patina_core::WindRecord<H>`, whose handlers are an `Rc<[H]>`:
 
 ```rust
 #[derive(Clone, Copy)]
@@ -627,9 +627,10 @@ row.
 ```rust
 struct CurCode {
     desc:   TaggedValue,          // the running descriptor, which `running` roots
-    body:   *const CodeObject,    // its body, in the heap's code store
-    consts: *const TaggedValue,   // its constants, the descriptor's own buffer
+    body:   *const CodeBody,      // its body, in the heap's code store
+    consts: *const TaggedValue,   // its constants, the descriptor's own words
     nconst: u32,
+    links:  *const LinkTable,     // its unit's link table (#946)
 }
 
 fn dispatch_one_instruction(
@@ -642,12 +643,15 @@ fn dispatch_one_instruction(
 Returns `Ok(Some(val))` to exit the loop, `Ok(None)` to continue.
 
 `cur_code` is the loop's cache of the top frame's code (#942): its
-descriptor, its body and its constants' buffer, both outside the object
-arena. Three rules for this path come from 4e.2's spike (`PRD/GC_PRD.md`
+descriptor, its body, its constants and its link table. The body and the
+table are outside the blocks. The constants are the descriptor's own words,
+in the non-moving space, or, of a descriptor too large for that, outside the
+blocks too; either way they stay where they are while the descriptor lives.
+Three rules for this path come from 4e.2's spike (`PRD/GC_PRD.md`
 §9.7):
 
 - **The cache is read by reference.** Each instruction's function takes
-  `&CurCode`; a copy of its 32 bytes into every instruction cost
+  `&CurCode`; a copy of it into every instruction cost
   instructions.
 - **The dispatch loop compares, not the instruction.** Before each
   instruction the loop compares the cached descriptor with the top frame's
@@ -665,8 +669,9 @@ The refresh reads the descriptor unchecked, and the cache's pointers are
 read without a heap borrow: each such read keeps a `debug_assert` and a
 `SAFETY` comment naming its invariant (the top frame's word is a live
 descriptor whose unit the frame keeps in use). `LoadConst` and
-`MakeClosure` read the cached buffer, bounds-checked against the cached
-length, never through a pointer into the arena (decision D3 on #782).
+`MakeClosure` read the cached constants, bounds-checked against the cached
+length. (Decision D3 on #782 had them outside the heap; since 5c.3 what makes
+the pointer safe is that a descriptor never moves.)
 
 The prologue reads `pc` (folding in its advance) and the top frame's
 `base`, fields of the register stack (§2.1), with no frame to find; until
@@ -1001,7 +1006,7 @@ intercepted at call dispatch time.
 | `CallWithCurrentContinuation` | `call/cc` | Snapshot full stack, deliver to proc |
 | `CallWithComposableContinuation` | `call-with-composable-continuation` | Find the prompt of the tag (default tag if none), capture the delimited continuation (`capture_delimited`) without leaving anything, deliver it to proc (#1029) |
 | `DefaultPromptHandler` | none: `%default-prompt-handler`, bound nowhere | What an abort calls in place of a prompt's `#f` handler, with the prompt's tag before the values: takes one thunk and calls it under a prompt of that tag whose handler is `#f` again; another count is its arity error, raised where the handler runs (#1029) |
-| `Values` | `values` | Store in `value_buffer`, return primary value |
+| `Values` | `values` | One value is itself; any other count is a `#<values>` heap object |
 | `CallWithValues` | `call-with-values` | Push a `value_cwv_stub` frame: call the producer, then tail-call the consumer with its values |
 | `WithExceptionHandler` | `with-exception-handler` | Push handler, run thunk, pop on return |
 | `Raise` | `raise` | Pop handler, push `raise_step_stub` — **no unwind** (§5.2) |
@@ -1186,9 +1191,9 @@ intercepted at call dispatch time.
 
 ### 5.4 Values / Call-with-values
 
-- `Values` stores all args in `value_buffer` unconditionally
-- For single value, also writes to `dst` register directly
-- For multiple values, allocates a heap `Values` object for display
+- `Values` answers one value as itself, and any other count as a `#<values>`
+  heap object, which the display shows and the tree-walker makes too. There
+  is no side channel, so none can go stale where a result is discarded
 - `CallWithValues` and `TailCallWithValues` unpack the producer's result: a
   `#<values>` heap object's elements, or the one value. The value form runs
   the same `TailCallWithValues` from `value_cwv_stub` (§5.3)
@@ -1705,7 +1710,7 @@ is weak, and the library registry is a root provider of its own
 |---|---|
 | `TaggedValue` | Used as-is throughout — no conversion |
 | `SharedHeap` | Shared between tree-walker and VM |
-| `patina-primitives` | Called via `try_call_primitive()` and `CallPrimitive` |
+| `patina-primitives` | `CallPrimitive`'s, by `exec_call_primitive`; one called as a value, by `call_primitive_proc` (`runtime/control.rs`) |
 | `Environment` (globals) | Shared global environment |
 | `SourceLocation` / `SourceMap` | Stored in `CodeObject` for error messages |
 | `CpsExpr` / CPS transform | Not used — VM compiles direct-style |

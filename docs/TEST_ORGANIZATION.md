@@ -256,7 +256,7 @@ since no program holds a syntax marker as a value. Each entry
 judges soundness on every collector and completeness on a collector that
 reports a collection complete (`docs/GC_DESIGN.md` §11 item 10). It runs
 with `patina-gc`'s unit tests (`cargo test -p patina-gc`), in the Test
-Suite job and under Miri. `ActiveGc`, the production `MarkRegion<CoreModel>`,
+Suite job and under Miri. The production `MarkRegion<CoreModel>`
 is not one of its collectors; `heap::fixpoint_tests` in `patina-core`
 holds the production path to core's own marking and sweep.
 
@@ -336,13 +336,10 @@ controls join the same CI line, through `mark_region::tests::a_stale_`,
   quarantine, which no poison sees, is refused where the marker meets it
   as a root;
 - `mark_region::tests::a_stale_reference_to_a_reused_granule_fails_its_accessor_check`:
-  `Regions::check_stamp`, which core's pair accessors call from 5b.2,
-  passes the live words and refuses the stale one;
-- `space::marker::tests::a_stale_reference_a_foreign_object_reports_is_refused`
-  and `space::marker::tests::a_stale_ephemeron_key_is_refused`: the
-  marker's same refusal on a foreign object's report and on an
-  ephemeron's key, the stale word made by moving its granule's generation
-  directly;
+  `Regions::check_stamp`, which core's accessors call, passes the live words and refuses the stale one;
+- `space::marker::tests::a_stale_ephemeron_key_is_refused`: the
+  marker's same refusal on an ephemeron's key, the stale word made by moving
+  its granule's generation directly;
 - `verify::tests::a_stale_reference_to_a_reused_granule_is_reported`: the
   verifier's `Violation::Stale`, the object there not walked from it.
 
@@ -350,8 +347,8 @@ Each was run with its detector deleted, and failed: the generation's move
 at the quarantine's entry (the marker's and accessor's mark-region
 controls, the verifier's, and the behaviour test
 `a_freed_granule_moves_one_generation_and_a_survivor_none`); the marker's
-check at each of its three sites, each failing its own control; the
-assertion they share (all three marker controls); the accessor check's
+check at each of its sites, each failing its own control; the
+assertion they share (every marker control); the accessor check's
 panic; and the verifier's report. Tests that fabricate a stale word to
 exercise validation or the rescan stamp it as its granule is
 (`Regions::stamped`), so the stamp passes it to what they test, and tests
@@ -360,9 +357,8 @@ that tell a granule handed out again compare addresses
 are ignored, but for `a_word_is_stamped_with_its_granule_s_generation_in_a_check_build`,
 which shows that build stamps nothing.
 
-The large-object space's freed runs (5d.1, #1056) have the same detectors
-before any production kind is allocated there, and their controls join the
-same CI line by the same filters:
+The large-object space's freed runs (5d.1, #1056) have the same detectors,
+and their controls join the same CI line by the same filters:
 
 - `mark_region::tests::the_poisoning_sweep_fills_a_freed_run_and_holds_it_for_two_majors`:
   a freed run reads poison to its last word, and is handed out after the
@@ -1318,7 +1314,8 @@ called through a generic bound and through `dyn Backend`, and a host's
 backend that implements the three required ones (#839, #1057).
 
 **Purpose:** pin what the compiler must refuse. That covers the brand of
-`PRD/GC_PRD.md` §11.3 (#703, #709), the store funnel's seal (#708), the
+`PRD/GC_PRD.md` §11.3 (#703, #709), the views that lend no slice of an
+object's words (5d, #1056), the
 `Trace` derive's checks (#686), `declare_layouts!`'s (§6, 5a.4), the
 visitor contract's unsafe impl and lent heap, the provider contract's
 unsafe impl, and the collector contract's unsafe impl, exclusive `collect`
@@ -1360,7 +1357,7 @@ carrier's pin (#1096), and the carrier's balance protocol (D8 (b), 5a.3).
 | core | `heap::cx` module | a value used after a call that may collect: a safe point while a context lives | E0499 |
 | core | `Cx::vector_elements` | a slice of a vector's elements, which a store through the same `&Cx` would write under its reader (5e.2, #1057); the twin reads the view, one element after a store into it | E0308 |
 | core | `Cx::string_chars` | a slice of a string's characters, for the same reason (5e.2) | E0308 |
-| core | `heap::HeapObjectData` | an object read outside the heap module: `Heap::get_object` is the module's own since 5a.0.5 (#1053), so a match on a lent object, to read a parameter's value, does not compile; the twin asks the kind and reads through the accessor. Until then the read was allowed and the assignment refused (E0594; #708, #930, 4g.3, 4g.6) | E0624 |
+| core | `Heap::vector_elements`, `Heap::string_chars`, `Heap::get_bytevector_bytes`, `Heap::vm_continuation_words` | a slice lent of an object's words or units, which a store writes in place (5d.2, 5d.3 and 5d.6, #1056); each twin reads the view or the copy | E0308 |
 | core | `Carrier` | moving the carrier out of its pinned `Rc` (`Pin::into_inner`), which compiles only if it is `Unpin` (#1096); the twin takes a handle, drops the carrier and posts | E0277 |
 | core | `Carrier` | giving the driver back (`return_driver`) or closing a scope (`exit_no_gc`) from outside core, the two calls that lower a word of the carrier's `pub(crate)` protocol (D8 (b), 5a.3, #1053); one twin, which reads `no_gc_depth` through the same carrier | E0624 |
 | core | `Trace` | a field whose type has no `Trace` (#686) | not pinned |
@@ -1397,7 +1394,6 @@ cargo test -p patina-interpreter --doc
 assert_eval_to(expr, expected)           // Evaluate and compare result
 assert_eval_error(expr)                  // Verify error is raised
 assert_program_eval_to(code, expected)   // Multi-expression programs
-assert_eval_type(expr, check, name)      // Verify result type
 ```
 
 ## Test Counts (as of 2025-12-12)
@@ -2143,7 +2139,7 @@ redefinition, on both backends
 Beneath these readings, unit tests in `patina-core` and `patina-tree-walker`
 hold 4f's pieces one at a time. The frame account's (#991), in
 `heap::gc::tests`: a frame ten closures share charged once, and closures of one lambda sharing its shape, each
-charged its 72-byte slot whatever its parameters (#989); a captured frame's
+charged its 16 bytes (`HANDLE_BYTES`) whatever its parameters (#989); a captured frame's
 growth charged at the define, through spilled slots, scoped bindings and
 imports (`growth_into_a_frame_charged_this_epoch_is_charged_at_the_define`,
 `scoped_growth_is_charged_exactly`, `a_frame_import_into_a_captured_frame_is_charged`),
@@ -3062,18 +3058,18 @@ program at an interval, never below 1, and above what the run makes without
 stress. The nightly lane also requires the
 record to name its job's backend and no other: a tree-walker job that ran the
 VM would pass nearly every row, since the two backends' tallies differ only
-in `time`. One per-PR target pins a minimum near zero on purpose:
-`library_loading` does nearly all its work inside library loads, and a load
-defers collection for as long as its unevaluated body exists; it is in the
-set for the day that deferral is lost. `macro_definition_env` works inside
-library loads too, but one of its tests expands a library's macro after a
-collection, so it collects.
+in `time`. Two per-PR targets, `library_loading` and `macro_definition_env`,
+do nearly all their work inside library loads. A load deferred collection for
+as long as its unevaluated body existed, and `library_loading`'s minimum was
+near zero, until #677 rooted a load by its registry entry; since then both
+collect inside their loads, and with `rooted_loading` they are what catches a
+root the loading entries miss.
 
 **What each collection cost (#648).** `PATINA_GC_LOG=<path>` writes one CSV
 line per collection, for every heap in the process, under a header naming
 the columns: `heap` (the heap's number in the process), `number` (its
 collection count), `start_us` (since the process's first heap), `reason`
-(`bytes`, `stress`, `zeal`, `descriptors`, `posted`, `call`, `idle`;
+(`bytes`, `stress`, `zeal`, `descriptors`, `limit`, `posted`, `call`, `idle`;
 `docs/GC_DESIGN.md` §6.2), `pause_us` and its phases `roots_us`, `mark_us`, `weak_us`,
 `sweep_us` (classification of the finalizable objects
 included) and `after_us` (the drain of the finalizers and the backend's
@@ -3580,11 +3576,11 @@ a basis is taken only that way:
   basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
   bytes between runs of one binary, under 0.01 B per op (measured
   2026-11-29). `patina-vm`'s `capture_charge_tests` pins the charge to the
-  byte: since 4e.5 (#945) the ruling's `OBJECT_SLOT_BYTES` + 8 × the words
-  of the continuation's object (its eight-word head, a full one's re-entry
-  boundary ids and the words of the stack it copied) + the extent objects'
-  charge, 56 B a capture less than the snapshot in a side table behind a
-  ref object that 4e.4 charged.
+  byte: since 5d.6 (#1056) the continuation's object, a header and 8 bytes a
+  word (its eight-word head, a full one's re-entry boundary ids and the words
+  of the stack it copied), rounded up to a granule of 16, + the extent
+  objects' charge. Since 4e.5 (#945) a capture is one object, 56 B less than
+  the snapshot in a side table behind a ref object that 4e.4 charged.
 - **Retention:** `retained-continuations`' live bytes per kept capture,
   probe less twin, never above the basis by more than 1 B, which is above
   what it moves by between runs.

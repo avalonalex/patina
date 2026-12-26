@@ -89,10 +89,13 @@ host API. The old `patina-pipeline` crate is a tree-walker compatibility facade.
 ### Workspace Structure
 
 ```
+patina-gc           →  The garbage collector: spaces, marking, sweeping
+patina-core         →  Values, the heap, environments, CoreExpr, scope sets
 patina-frontend     →  Lexer, Parser, Desugarer
-patina-ir           →  CoreExpr intermediate representation
+patina-ir           →  CPS transform and visitors over CoreExpr
 patina-macros       →  Hygienic macro expansion (scope sets)
-patina-runtime      →  Core types, Backend trait, Library system
+patina-runtime      →  Backend trait, Library system
+patina-primitives   →  Primitive procedures, shared by both backends
 patina-pipeline     →  Legacy tree-walker API facade
 patina-vm           →  Register-based bytecode VM (default backend)
 patina-tree-walker  →  CPS tree-walking backend (--tree-walker)
@@ -116,7 +119,7 @@ The architecture is designed to support future exploration:
   GC stage 5b.5 the core crate refuses to compile on a target other than
   unix (owner ruling, 2026-12-19, on
   [#1054](https://github.com/avalonalex/patina/issues/1054)).
-- **Garbage collection is stop-the-world.** A non-moving mark-and-sweep
+- **Garbage collection is stop-the-world.** A non-moving mark-region
   collector runs on both backends, after `max(8 MiB, 2 × live)` bytes of
   allocation (compiled code not counted as live), half as many again while the program only grows, or once `min(128, ulimit -n / 4)` file ports opened since the
   last collection are still open; an open, `load` and the library
@@ -130,7 +133,7 @@ The architecture is designed to support future exploration:
   environment specifier or a macro holds that are not namespaces, #1003,
   #1026), `external-bytes`, `metadata-bytes` (the metadata and block
   table of the blocks the collector's spaces have claimed, outside the
-  footprint; the blocks that hold the pairs, #1053, #1054),
+  footprint; the blocks hold every object, #1053),
   descriptor pressure and `ports`, its port objects' entries in the
   port table, `namespaces`, `binding-records` and
   `cells`, what the live namespaces hold, host namespaces among them
@@ -157,9 +160,8 @@ The architecture is designed to support future exploration:
   goes back to the system; `PATINA_DETERMINISTIC=1` leaves the reads without
   one. A program that is about to wait in some other way says so with
   `(notify-idle)`, in `(patina debug)` too, and a host with
-  `Interpreter::notify_idle`. Pauses are not yet bounded;
-  `PRD/GC_PRD.md` plans a mark-region collector with budgeted
-  stop-the-world pauses.
+  `Interpreter::notify_idle`. Pauses are not yet bounded: one grows with
+  the live data. `PRD/GC_PRD.md` plans budgeted pauses.
 - Performance is that of a young interpreter: far beyond a naive
   tree-walker and improving quickly (the VM gained 2–3× on arithmetic- and
   list-heavy code in the most recent optimization wave), but not yet
@@ -551,7 +553,7 @@ These correct three legacy differences recorded in
 [#595](https://github.com/avalonalex/patina/issues/595). `eval_program` runs
 complete forms before reporting a later parse error; `eval_str` validates the
 whole input before running its first expression. Unnamed APIs record positions
-under `<eval>`; the `*_tracked` names remain as deprecated aliases.
+under `<eval>`.
 
 ## Architecture Highlights
 
@@ -702,8 +704,11 @@ The `PRD/` directory holds the living planning documents — including
 ```
 patina/
 ├── crates/
-│   ├── patina-runtime/      # Core types, Backend trait, internal primitives
-│   ├── patina-ir/           # CoreExpr IR
+│   ├── patina-gc/           # The garbage collector
+│   ├── patina-core/         # Values, heap, environments, CoreExpr
+│   ├── patina-runtime/      # Backend trait, libraries, internal primitives
+│   ├── patina-primitives/   # Primitive procedures, for both backends
+│   ├── patina-ir/           # CPS transform and visitors
 │   ├── patina-frontend/     # Lexer, Parser, Desugarer
 │   ├── patina-macros/       # Macro expansion
 │   ├── patina-pipeline/     # Legacy tree-walker API facade

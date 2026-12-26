@@ -405,9 +405,9 @@ the param slot range.
 
 ### 4.6 Multiple Values
 
-Multiple values flow through `VmState::value_buffer`, not through dedicated
-return/receive instructions. `(values …)` is intercepted as a control
-primitive (§5) and refills the buffer in place; `call-with-values` compiles
+`(values …)` is intercepted as a control primitive (§5) and answers a value:
+one argument is itself, and any other count is a `#<values>` heap object.
+There is no side channel. `call-with-values` compiles
 to instruction-level sequences ending in `CallWithValues` /
 `TailCallWithValues`, where its operator is bound to `call-with-values`
 (behind `JumpUnlessShadowed`, §4.4). Its value form runs the tail sequence
@@ -415,17 +415,12 @@ from a stub (§4.8):
 
 | Instruction | Operands | Semantics |
 |---|---|---|
-| `CallWithValues` | `dst: Reg, consumer: Reg, producer_result: Reg` | Call consumer with the buffered values (or the single producer result); result → `dst` |
+| `CallWithValues` | `dst: Reg, consumer: Reg, producer_result: Reg` | Call consumer with the elements of a `#<values>` producer result, or with the result itself; result → `dst` |
 | `TailCallWithValues` | `consumer: Reg, producer_result: Reg` | Tail-position variant: a tail call of the consumer, dispatched as `TailCall`'s callee is — a closure reuses the frame, a primitive runs before the frame is popped (#420) |
 
-Both consumer sides *take* the buffer (`mem::take`) rather than borrow it —
-deliberately, so re-entrant producer/consumer code always sees a clean
-channel. When the buffer is empty they fall back to unpacking a `#<values>`
-heap object from the producer result — the carrier for values produced
-outside the intercept (historically the bug-prone channel; see the archived
-chibi-failure notes) — and finally to treating the result as a single
-value. Continuation resume with multiple values refills the buffer the
-same way.
+A continuation resumed with several values delivers the same object. Until
+this was so, a `VmState::value_buffer` carried the values beside the result,
+and went stale when a `values` call's result was discarded.
 
 ### 4.7 Global Definitions
 
@@ -442,9 +437,9 @@ same way.
 | `ResumeComposableInvoke` | Take the next step of a composable-continuation invoke that is running the `before` thunks of the extents it re-enters. Never emitted by the compiler, and the analogue of `ResumeWindJump`: it is the whole body of the stub frame pushed under each of those thunks, so that the rest of the invoke is a pc a re-entering continuation restores. It is a separate mechanism rather than a use of the jump's because a jump's target *replaces* the machine and a composable invoke's *extends* it — the handler stack a thunk runs under differs accordingly (see `install_thunk_handlers`). |
 | `ResumeRaise` | The bookkeeping a `raise` owes once its handler has returned: re-push the handler for a `raise-continuable` (R7RS 6.11 reinstalls it for the rest of the thunk), or raise the secondary exception for a non-continuable one. Never emitted by the compiler — the middle instruction of `raise_step_stub`. A frame rather than Rust, so that a continuation captured inside the handler carries the debt: `guard`'s `handler-k` and a composable continuation captured in the handler both replay it (issue #178). |
 | `ResumeForce` | What `force` owes once a delayed promise's thunk has returned (R7RS 7.3): keep the promise's value if the thunk forced it re-entrantly; take the returned promise's state for a `delay-force`, and go round again from the top of the frame if that is not done; otherwise make the promise done with what the thunk returned. Never emitted by the compiler — the middle instruction of `force_stub`. A frame rather than Rust, so that a continuation captured inside the thunk, re-entered after `force` returned, still settles the promise and returns its first value (issue #476). |
-| `ResumePrimitive` | A resumable primitive's call (or collection) has returned: resume the primitive (`PrimitiveRegistry::resume`) with the state it kept and the result. If it is done, its value is what the frame returns; if it asks for another call (`patina_primitives::Step::Call`), the frame goes round again from the top with the new callee and arguments, switching to the stub for their count. Never emitted by the compiler — the middle instruction of `resume_stub`. The general form of `ResumeForce`: a primitive that calls a procedure the program gave it hands the call to the machine rather than making it from Rust, so that a continuation captured inside the call, re-entered after the primitive returned, resumes the primitive again — a parameter's converter (issue #478). A `Step::Eval`, `eval`'s or `load`'s datum, is compiled into a closure of no arguments, its unit linked in its environment (#836), and called the same way; this instruction then retires the closure, so that the code is let go as soon as nothing else needs it (issue #477). After a `CollectAtCall` it resumes the primitive with whether the collection ran in place of a result; after a `LoadLibraryAtCall`, with the library or the error its load failed with (`PrimitiveRegistry::resume_loaded`, #947), and, finding the load still in flight, as when a continuation captured in the library's body is re-entered after the load, it returns the re-entered form's value into the frame below's register 0, leaving the call's destination as the capture left it, without resuming the primitive (#779's part 2, kept). |
+| `ResumePrimitive` | A resumable primitive's call (or collection) has returned: resume the primitive (`PrimitiveRegistry::resume`) with the state it kept and the result. If it is done, its value is what the frame returns; if it asks for another call (`patina_primitives::Step::Call`), the frame goes round again from the top with the new callee and arguments, switching to the stub for their count. Never emitted by the compiler — the middle instruction of `resume_stub`. The general form of `ResumeForce`: a primitive that calls a procedure the program gave it hands the call to the machine rather than making it from Rust, so that a continuation captured inside the call, re-entered after the primitive returned, resumes the primitive again — a parameter's converter (issue #478). A `Step::Eval`, `eval`'s or `load`'s datum, is compiled into a unit linked in its environment (#836), whose top descriptor the frame enters with no closure (#943); this instruction then releases the unit, unless it escaped, so that the code is let go as soon as nothing else needs it (issue #477). After a `CollectAtCall` it resumes the primitive with whether the collection ran in place of a result; after a `LoadLibraryAtCall`, with the library or the error its load failed with (`PrimitiveRegistry::resume_loaded`, #947), and, finding the load still in flight, as when a continuation captured in the library's body is re-entered after the load, it returns the re-entered form's value into the frame below's register 0, leaving the call's destination as the capture left it, without resuming the primitive (#779's part 2, kept). |
 | `CollectAtCall { at }` | Collect at a resumable primitive's call (`patina_primitives::Step::Collect`, issue #639): `(gc)`'s full collection, and the collection an open that ran out of descriptors, `load`'s read of its file among them, retries after (#607). Never emitted by the compiler — the first instruction of `collect_stub`, `resume_stub`'s collecting variant. The caller waits at the call's return pc beneath the frame, which holds the primitive's state. It clears the register the call's value goes to (a liveness map keeps a call's destination from the call on), collects through `GcController::collect_at_call` — only with the defer depth at 1, and in every GC mode; elsewhere it posts the collection for the next safe point that may collect and counts it as deferred — and leaves whether it collected in the frame's `RESULT` register for the `ResumePrimitive` that follows. So `(gc)` collects before its caller's next instruction whether or not a safe point comes between. `at` is that collection's kind (`AtCall::Asked`), or `AtCall::Idle` for the one that comes before a read of standard input that would wait (5e.6, #1057), in a stub code object of its own (`resume_step::IDLE`); it is never posted, and the `ResumePrimitive` calls the read again. Or `AtCall::Room`, for the one that makes room for something large (5e.8), never posted either: in a stub of its own (`resume_step::ROOM`), whose `ResumePrimitive` calls the primitive again, or before a capture (`resume_step::CAPTURE`), followed by a `TailApply` of the capturing procedure in the `ResumePrimitive`'s place. |
-| `LoadLibraryAtCall` | Load a library at a built-in primitive's call (`patina_primitives::BuiltinStep::LoadLibrary`, issue #947): the loads of `environment`, `null-environment` and `scheme-report-environment`. Never emitted by the compiler — the first instruction of `load_stub`, a variant of the resume stubs' layout (`resume_step::LOAD`). The caller waits at the call's return pc beneath the frame, which holds the primitive's state and, in `CALLEE`, the library's name. It runs the machine's loader across a re-entry boundary, still deferring collection under a `NoGcScope` of its own (4e.8b lends it the driver), marks the load in flight in the frame's `EVAL` register while it runs, with a mark of the load's own, and leaves the library, or the error its load failed with, for the `ResumePrimitive` that follows — only in the frame that still holds that mark: where a continuation re-entered during the load restored another call's frames in its place, the primitive is resumed from a copy of its index and state, its value written into the caller's destination at the caller's window where the frame below the top is that window, and control goes on in the restored frames as after an escape; when that load ends is not as before #947, since the body's nested loops exit at this frame's top rather than the caller's (`finish_displaced_load`). A body that fails leaves its frames above the stub: the instruction resumes the primitive with the failure itself, raises an error it answers over them, and otherwise drops them, with the handlers and prompts they installed, and goes on in the stub frame. It clears nothing of the caller's. |
+| `LoadLibraryAtCall` | Load a library at a built-in primitive's call (`patina_primitives::BuiltinStep::LoadLibrary`, issue #947): the loads of `environment`, `null-environment` and `scheme-report-environment`. Never emitted by the compiler — the first instruction of `load_stub`, a variant of the resume stubs' layout (`resume_step::LOAD`). The caller waits at the call's return pc beneath the frame, which holds the primitive's state and, in `CALLEE`, the library's name. It runs the machine's loader across a re-entry boundary, with the dispatching loop's driver lent to it, so that the load collects (4e.8b, #948; `docs/GC_DESIGN.md` §7), marks the load in flight in the frame's `EVAL` register while it runs, with a mark of the load's own, and leaves the library, or the error its load failed with, for the `ResumePrimitive` that follows — only in the frame that still holds that mark: where a continuation re-entered during the load restored another call's frames in its place, the primitive is resumed from a copy of its index and state, its value written into the caller's destination at the caller's window where the frame below the top is that window, and control goes on in the restored frames as after an escape; when that load ends is not as before #947, since the body's nested loops exit at this frame's top rather than the caller's (`finish_displaced_load`). A body that fails leaves its frames above the stub: the instruction resumes the primitive with the failure itself, raises an error it answers over them, and otherwise drops them, with the handlers and prompts they installed, and goes on in the stub frame. It clears nothing of the caller's. |
 
 **Ten** instruction sequences are likewise never emitted by the compiler but
 built by the runtime as whole code objects: the two one-instruction stubs
@@ -501,10 +496,12 @@ The `VmControlPrimitive` enum:
 | `DefaultPromptHandler` | none: what an abort calls for a `#f` handler (#1029) |
 | `Values` | `values` |
 | `CallWithValues` | `call-with-values` |
+| `Apply` | `apply` |
 | `WithExceptionHandler` | `with-exception-handler` |
 | `Raise` | `raise` |
 | `RaiseContinuable` | `raise-continuable` |
 | `Error` | `error` |
+| `Exit` | `exit` |
 | `Force` | `force` |
 
 These are detected via `vm_control_primitive()` which checks if a function value
@@ -545,7 +542,7 @@ invoke:   copy the words back, restore the extents, run wind transitions, delive
 ```rust
 pub struct PromptFrame {
     pub tag:                     TaggedValue,
-    pub stack_depth:             usize,
+    pub stack_depth:             Depth,
     pub handler:                 TaggedValue,
     pub dst:                     Reg,
     pub dynamic_wind_depth:      usize,
@@ -564,7 +561,7 @@ pub struct DynamicWindRecord {
     pub id:       u64,
     pub before:   TaggedValue,
     pub after:    TaggedValue,
-    pub handlers: Rc<[ExceptionHandler]>,
+    pub handlers: Extent<ExceptionHandler>,  // a heap vector, or `()` for none
 }
 ```
 
@@ -616,8 +613,6 @@ and the windows in which it must not, are in §7 of the same document.
 
 | Feature | Deferred to |
 |---|---|
-| NaN-boxing for immediate floats | Phase 2C (only if benchmarks justify) |
-| Specialized opcodes (`FixnumAdd`, `Car`, `Cdr`, ...) | Phase 2B |
 | Profiling / type feedback | Phase 2B |
 | JIT compilation | Phase 2D+ |
 | Binary bytecode serialization | Phase 2B+ |
