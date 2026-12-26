@@ -3872,7 +3872,9 @@ most of them, which is accepted and fails:
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two |
 | The maker of a record leaves out a field | `(define-record-type p (make-p) p? (x p-x set-p-x!))`: what is in `x` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read |
-| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` was a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289) when this was written. Elsewhere both are `+nan.0`, and that is a `Real` |
+| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` was a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289) when this was written. Elsewhere both are `+nan.0`, and that is a `Real`. And in Patina `real?` says yes to `1+0i`, while `<` [refuses it](https://github.com/avalonalex/patina/issues/1365) |
+| A promise is a pair | in chibi, and `force` writes into it. So a program that looks into a promise as if it was a pair can find something else there after `force` |
+| Nobody looks at what is never reached | `(if #t 5 (if))` is accepted. But it is no program, and a Scheme system refuses it before it runs. Gauche also refuses `(if #t 5 (cons 5))` |
 
 The first one looks like this:
 
@@ -4419,21 +4421,21 @@ types together and in none of them alone, they get further than the prototype. (
 in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
 they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 1,220 more. It looks at expressions, and at each for itself: definitions, records, loops, macros
+The checker has about 1,260 more. It looks at expressions, and at each for itself: definitions, records, loops, macros
 and sizes come later. In this order its files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `complain.scm` | 51 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 106 | what is known at a place, and what a new fact adds to it | 4 |
-| `look.scm` | 127 | an expression, and what comes out of it | 3 |
+| `complain.scm` | 54 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `facts.scm` | 108 | what is known at a place, and what a new fact adds to it | 4 |
+| `look.scm` | 133 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 68 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 230 | `if`, `cond`, `let` and the other forms | 4 |
+| `forms.scm` | 237 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 80 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
 | `lambdas.scm` | 71 | procedures, held against their type lines | 5 |
-| `calls.scm` | 183 | calls, and what `A` is at each of them | 5, 6 |
-| `cells.scm` | 109 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `shapes.scm`, `table.scm`, `front.scm` | 196 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `calls.scm` | 194 | calls, and what `A` is at each of them | 5, 6 |
+| `cells.scm` | 112 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `shapes.scm`, `table.scm`, `front.scm` | 201 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 
 ### What happens to a program
 
@@ -4476,7 +4478,7 @@ end. If that is accepted too, then the checker believes that the end is never re
 What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
 others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Five
-are about the checker, with some eight hundred small programs: `good`, `bad`, `strict` and `refused` ones, and what it
+are about the checker, with more than eight hundred small programs: `good`, `bad`, `strict` and `refused` ones, and what it
 says about them. And one is the checker of [chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If

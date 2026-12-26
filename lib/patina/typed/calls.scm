@@ -32,8 +32,8 @@
         (also (apply conj (map result-after known)) (apply-type (result-type f) args inside want))
         (begin (for-each look-at-it-too args) never))))
 ;; One of them never comes back, so nothing is called.  But nobody knows which one is computed
-;; first.  So those that have no result yet need a look too, as in (list (begin (car 5) (lambda ...))
-;; (raise 1)).  Only a lambda itself does nothing.
+;; first.  So those that have no result yet need a look too, as here:
+;; (list (begin (car 5) (lambda () 5)) (raise 1)).  Only a lambda itself does nothing.
 (define (look-at-it-too a)
   (let ((e (argument-expression a)) (sc (argument-scope a)))
     (if (not (or (argument-result a) (word? (car e) 'lambda sc) (word? (car e) 'case-lambda sc)))
@@ -155,7 +155,7 @@
   (define (new? a)
     (and (not (symbol? (argument-expression a))) (not (result-object (argument-result a)))
          (holds-places? (result-type (argument-result a)))))
-  (define (asked ps s careless?)        ; s and what is known of ps; or #f, if something does not fit
+  (define (asked ps s careless?)        ; s and what is known of ps; or #f, if one does not fit
     (define (ask p s)
       (define (each fit) (any? (lambda (t) (fit t (cdr p) s)) (types (car p))))
       (and s (or (and (not (new? (car p))) (each fit))
