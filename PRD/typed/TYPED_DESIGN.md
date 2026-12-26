@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25 |
-| The library | It moves into Patina one part after the other. So far that is [`(patina typed types)`](../../lib/patina/typed/types.sld): types as sets, which is chapter 2. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
+| The library | It moves into Patina one part after the other. So far there are [`(patina typed types)`](../../lib/patina/typed/types.sld), types as sets, which is chapter 2, and [`(patina typed check)`](../../lib/patina/typed/check.sld), a checker for expressions, which is most of chapters 3 to 7. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
 | Plan | [`PRD/TYPED_PRD.md`](../TYPED_PRD.md): what it is for, what there is to decide, and in which order it could be built |
 | Written for | somebody who knows Scheme and how languages are implemented, and knows no type theory |
 | Where it runs | on both backends of Patina, on chibi and on Gauche. It asks for nothing that is not in R7RS-small |
@@ -4296,7 +4296,9 @@ none.
 
 One mistake should give one complaint. If there are several about the same line, begin with the first one. Each has
 the expression, then what is wrong with it, and sometimes a hint. These are the most frequent ones.
-(`tests/messages.scm` and `tests/again.scm` have a small program for every one.)
+(`tests/messages.scm` and `tests/again.scm` have a small program for every one. Those of the checker that is in Patina
+already are in [`check-messages.scm`](../../crates/patina-tests/tests/scheme/typed/check-messages.scm). Its words are
+almost the same.)
 
 **About values:**
 
@@ -4305,7 +4307,7 @@ the expression, then what is wrong with it, and sometimes a hint. These are the 
 | `x can be String and has to be Number` | one of the values that can come does not fit | test it before, or correct the type |
 | `I cannot see that (< i (vector-length v))` | a condition that is needed does not follow from what is known. Below it stands a case that would be a counterexample, as far as the checker knows. Or `I do see that ...`: then it found no such case, and says what it knows about the same things | is the case possible? Then there is a mistake. If not: a test, a condition in the type line, `assert`, or a lemma |
 | `this can say no, and I cannot see that then (not (string? x))` | the type line of a test promises more than the test does | correct it. With `/ Nothing` at its end, a no means nothing |
-| `no clause may apply, and the value has to be Integer` | a `cond` without `else`, and a case that no clause takes. The line below it says which | a clause for this case. An `else` only if all the others are treated alike |
+| `no clause may apply, and the value has to be Integer`, or `it can be that no clause applies` | a `cond` without `else`, and a case that no clause takes. The line below it says which | a clause for this case. An `else` only if all the others are treated alike |
 | `nothing fits its type line, so nobody could ever call this` | the conditions in the line exclude each other | correct the line |
 | `what comes after this is never reached` | the expression before it never returns | take the rest away |
 
@@ -4325,6 +4327,8 @@ the expression, then what is wrong with it, and sometimes a hint. These are the 
 | `inc is exported, so it needs a type line` | what a library gives to others needs one | `(: inc ...)`. If it is for nobody, take it out of the exports |
 | `a type line has to say what the fields hold` | the constructor of a record needs one | the message proposes it, with `Any` for each field |
 | `a variable of the whole program that is assigned needs a type line` | anybody can write into it, so somebody has to say what may be in it | `(: count Integer)` |
+| `nobody has said what x is` | `x` belongs to a `lambda`, and nothing tells what it will be given. So it can be anything, and only what a test shows about it is known | the type of the procedure, `(ann (lambda (x) ...) (-> Integer Integer))` |
+| `nobody has said what this can give` | the value of a `call/cc` can come from anywhere: whoever has `k` can give one | say it with `(ann (call/cc (lambda (k) ...)) Integer)` |
 | `I cannot tell what type this has; say it with (: x T)` | here stands a procedure without a type line, and nothing tells what it will be given | a type line for it. For a `lambda`: lines for its parameters, at the start of its body |
 | `the type of this grows and grows` | a loop puts things into things, and each round has a new type | give the type a name with `define-type`, and say it in a type line |
 | `this takes too long` | a limit was reached | type lines for the procedures and loops that are used there |
@@ -4375,12 +4379,28 @@ Most of this is not deep, and it adds up: Scheme has some forty forms and 294 st
 few lines. A checker for a language with fewer forms would be much smaller. The core, without which nothing works, is
 `types.scm`, `facts.scm`, `inside.scm`, `check.scm`, `forms.scm` and `bodies.scm`.
 
-**What is in Patina already** is in [`lib/patina/typed/`](../../lib/patina/typed/): `types.scm`, `inside.scm`,
-`notation.scm` and some small things, about 630 lines. They have been written again, and know nothing of conditions yet.
-If a list is in several types together and in none of them alone, they get further than the prototype. (Can three
-pigeons sit in two holes, one in each?
-[`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and they
-know the answer. With four pigeons and three holes they give up, and say no.)
+**What is in Patina already** is in [`lib/patina/typed/`](../../lib/patina/typed/). It has been written again, and knows
+nothing of conditions yet. So it is shorter, and the better place to begin with reading.
+
+Types as sets are in `types.scm`, `inside.scm`, `notation.scm` and `lists.scm`, about 640 lines. If a list is in several
+types together and in none of them alone, they get further than the prototype. (Can three pigeons sit in two holes, one
+in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
+they know the answer. With four pigeons and three holes they give up, and say no.)
+
+The checker has about 1,150 more. It looks at expressions, and at each for itself: definitions, records, loops, macros
+and sizes come later. In this order its files are easiest to read:
+
+| file | lines | what it does | chapter |
+|---|---|---|---|
+| `complain.scm` | 52 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `facts.scm` | 112 | what is known at a place, and what a new fact adds to it | 4 |
+| `look.scm` | 137 | an expression, and what comes out of it | 3 |
+| `forms.scm` | 215 | `if`, `cond`, `let` and the other forms | 4 |
+| `rules.scm` | 79 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
+| `lambdas.scm` | 69 | procedures, held against their type lines | 5 |
+| `calls.scm` | 183 | calls, and what `A` is at each of them | 5, 6 |
+| `cells.scm` | 110 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `shapes.scm`, `table.scm`, `front.scm` | 195 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 
 ### What happens to a program
 
@@ -4422,7 +4442,9 @@ end. If that is accepted too, then the checker believes that the end is never re
 
 What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
-others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values.
+others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Five
+are about the checker, with some seven hundred small programs: `good`, `bad`, `strict` and `refused` ones, and what it
+says about them. And one is the checker of [chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
 they do not, then the checker relies on something that the standard leaves open, or one of the systems has a mistake.
@@ -4512,6 +4534,9 @@ everything that could go on for ever:
 | facts about numbers in one question | 600 | the same |
 | the same question, with other numbers each time | 3 | that the one has to be the other |
 | files that include one another | 40 | `these files include each other` |
+
+(The checker that is in Patina already has fewer of them, since it looks at expressions only: 100,000 steps for one
+expression, 20 rounds for a variable that is assigned, 1,000 parts for its type, and 5,000 for that of any other value.)
 
 If one of these is reached, the program is refused, never accepted. In a few other places the checker does not stop,
 but knows less from there on. If a written list has more than 30 elements, it knows one type for all of them, and how
