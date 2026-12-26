@@ -1047,7 +1047,9 @@ intercepted at call dispatch time.
   so no `after` thunk is due. Popping the handler is the only change a raise
   makes. `guard` unwinds by escaping through `guard-k`, an ordinary
   continuation, and re-raises by jumping back in through `handler-k` (see
-  `lib/scheme/base/exceptions.scm`). Unwinding here instead ran an after thunk
+  `lib/scheme/base/exceptions.scm`). It captures `handler-k` only where its
+  clauses can all decline, and goes on without it where the heap has no room
+  for the capture (#1346). Unwinding here instead ran an after thunk
   twice and left `guard` with no raise point to return to — Track L triage
   families 22 and 28, fixed 2026-09-01
 - `ExceptionHandler` records only the handler and the frame depth. It used to

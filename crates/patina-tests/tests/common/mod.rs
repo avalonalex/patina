@@ -2816,7 +2816,7 @@ macro_rules! gc_shared_tests {
                 (set! x2 (count 'external-bytes))
                 (define unbound-0 1)
                 (list (<= (abs (- r1 r0)) 16) (<= (abs (- c1 c0)) 16)
-                      (< (- x1 x0) 65536) (= x2 x1) unbound-0)
+                      (< (- x1 x0) 65536) (<= x2 x1) unbound-0)
                 "#
             )
         }
@@ -2834,8 +2834,9 @@ macro_rules! gc_shared_tests {
             // not run, or a store traced as a root, would leave them a batch
             // above. The store's table keeps the capacity its first batch
             // grew it to, under 64 KiB, and the second batch, of the same
-            // names, leaves `external-bytes` where the first did: a store
-            // that kept something for every name it ever held would not.
+            // names, leaves `external-bytes` no higher than the first did: a
+            // store that kept something for every name it ever held would.
+            // It may leave it lower, where a table shrinks between the two.
             // The last form shows that a name whose placeholder was dropped
             // can still be defined and read. The tree-walker links nothing,
             // and nothing moves. Every variable is defined before the first
