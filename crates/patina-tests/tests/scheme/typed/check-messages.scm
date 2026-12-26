@@ -356,6 +356,10 @@
     (let ((v (ann 5 Nothing)))
       (string-length v)
       (car 5)))
+  (says ("in (ann (car (list \"a\")) Integer)"
+         "   (car (list \"a\")) is \"a\" and has to be Integer")
+    (let ((x (ann (car (list "a")) Integer)))
+      (+ x 1)))
   (says ("in (string-length x)"
          "   x can be 'b and has to be String")
     (map (lambda (x) (string-length x)) '("a" b)))
