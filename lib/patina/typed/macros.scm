@@ -97,7 +97,7 @@
 ;;; A use of the macro.  The first rule that fits says what it stands for.  env: what is known
 ;;; where it is used.
 (define (expansion e m env)
-  (if (> (length (uses)) 1000) (too-many-macros))
+  (if (> (length (uses)) 400) (too-many-macros))
   (use-macro! 100)
   (if (not (macro-rules m)) (wrong))    ; there is a complaint about this macro already
   (next-number!)
@@ -110,7 +110,9 @@
       (define (renamed x)               ; the same name twice in the template is one name
         (let ((b (assq x new)))
           (if b (cdr b)
-              (let ((a (make-alias x (macro-env m) names-made))) (set! new (cons (cons x a) new)) a))))
+              (let ((a (make-alias x (macro-env m) names-made)))
+                (set! new (cons (cons x a) new))
+                a))))
       (if (not found) (next (cdr rules))
           (let ((form (fill (second (car rules)) found renamed (macro-dots m))))
             (use-macro! (size form macro-limit))
@@ -170,7 +172,7 @@
 ;; Nobody waits for a macro that uses itself again and again.  So for each form of the program it is
 ;; counted how much the macros make.
 (define macro-steps 0)
-(define macro-limit 500000)
+(define macro-limit 200000)
 (define (use-macro! n)
   (set! macro-steps (+ macro-steps n))
   (if (> macro-steps macro-limit) (too-many-macros)))
