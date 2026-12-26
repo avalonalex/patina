@@ -13,9 +13,17 @@
       (wrong "this is a circle, or far too long"))
   (if (deeper-than? 1000 forms) (wrong "in this there are too many lists in each other"))
   (if (not (list? forms)) (wrong "I want a list of definitions and expressions"))
-  (let* ((items (items-of forms start))
-         (sc (with-names (append (types-of-program items) (scope-names start)) start)))
-    (if (pair? items) (look-at-block items sc #f #t))))
+  (let ((items (items-of (copied forms) start)))
+    (check-names! items start)
+    (if (pair? items)
+        (look-at-block items
+                       (with-names (append (types-of-program items) (scope-names start)) start)
+                       #f #t))))
+;; A program is data, and so the same list can be in it twice.  But the checker knows a place in the
+;; program by its pair.  So each gets one of its own.
+(define (copied x)
+  (let next ((x x) (done '()))
+    (if (pair? x) (next (cdr x) (cons (copied (car x)) done)) (fold cons x done))))
 (define (note c) (set! complaints (cons c complaints)))
 (define (in-order cs)                   ; those of the first form come first
   (let next ((cs cs) (out '()))

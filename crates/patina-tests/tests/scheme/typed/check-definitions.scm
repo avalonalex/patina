@@ -160,6 +160,10 @@
            (define name "abc") n)
   (refused (: a (-> Integer)) (: b (-> Integer)) (define (a) (b)) (define (b) n) (display (a))
            (define n 5))
+  ;; from one to the next, and what comes in between has run by then
+  (refused (: a (-> Integer)) (define (a) (b)) (: b (-> Integer)) (define (b) (c))
+           (: c (-> Integer)) (define (c) n)
+           (define x (a)) (define n 5) (define m 6) x)
   (refused (define (f) (define x y) (define y 1) x) (f))
   (refused (define (f y) (define x y) (define y 1) x) (f 5))
   (refused (define (f) (define (g) y) (define x (g)) (define y 1) x) (f))
@@ -243,7 +247,13 @@
              (: help (-> Integer)) (define (help) later) (define commands (list help))
              (define x ((car commands))) (define later 5) x)
            (f))
-  (refused (: help (-> Integer)) (define (help) (car 5)) (define commands (list help))))
+  (refused (: help (-> Integer)) (define (help) (car 5)) (define commands (list help)))
+  ;; the same list, not only an equal one, is where help is called and where it is not
+  (let ((l '(list help)))
+    (test-equal "one list at two places" #f
+      (accepted? `((: help (-> Integer)) (define (help) later)
+                   (: first (-> Integer)) (define (first) ((car ,l)))
+                   (define commands (list (first) ,l)) (define later 5) (length commands))))))
 
 (test-group "bodies"
   (good (: f (-> Integer Integer)) (define (f x) (define y (+ x 1)) (define (g) (* y 2)) (g)) (f 2) 6)
@@ -301,7 +311,11 @@
         2)
   (good (: f (-> Any Any)) (define (f x) (define y (assert (pair? x))) (define z (car x)) z) (f '(1)) 1)
   ;; nothing after this runs
-  (good (: f (-> Integer)) (define (f) (define x (error "always")) (define y (car 5)) y) 1 1))
+  (good (: f (-> Integer)) (define (f) (define x (error "always")) (define y (car 5)) y) 1 1)
+  ;; a wrong line in something that is tried for one type after the other
+  (refused (: f (case-> (-> (-> Integer Integer) Integer) (-> (-> String Integer) Integer)))
+           (define f (case-lambda ((g) 1)))
+           (f (lambda (n) (: x Foo) (define x 5) n))))
 
 (test-group "variables that are assigned"
   (good (: count Integer) (define count 0) (define (tick!) (set! count (+ count 1)) count)
@@ -322,12 +336,17 @@
   (good (: f (-> Integer)) (define (f) 1) (set! f (lambda () 2)) (f) 2)
   (bad (: f (-> Integer)) (define (f) 1) (set! f (lambda () "a")) (+ 1 (f)))
   (refused (define (f) 1) (set! f (lambda () 2)) (f))
+  ;; what it is given does not change what the line says
+  (good (: x (U 0 1)) (define x 0) (set! x 1) (ann x (U 0 1)) 1)
+  (good (define (f) (: x (U 0 1)) (define x 0) (set! x 1) (ann x (U 0 1))) (f) 1)
   ;; in a body it needs no type line
   (good (define (f) (define n 0) (set! n (+ n 1)) (+ n 1)) (f) 2)
   (bad (define (f) (define n 0) (set! n "a") (+ n 1)) (f))
   (good (define (f) (define l '()) (set! l (cons 1 l)) (set! l (cons 2 l)) (length l)) (f) 2)
   (good (define (f) (define (g) 1) (set! g (lambda () 2)) (+ 1 (g))) (f) 3)
   (bad (define (f) (define (g) 1) (set! g (lambda () "a")) (+ 1 (g))) (f))
+  (bad (define (f) (define (g) 1) (define (h) (string-length (g))) (h) (set! g (lambda () "a")) 1)
+       (f))
   (bad (define (f) (define (g) 1) (set! g 5) (g)) (f))
   (good (: make-counter (-> (-> Integer)))
         (define (make-counter) (define n 0) (lambda () (set! n (+ n 1)) n))
@@ -345,6 +364,13 @@
        (define (f) (define x 5) (define (clobber!) (set! x #f)) (if x (begin (clobber!) (+ x 1)) 0))
        (f))
   (refused (define (f) (: n Integer) (define n 0) (set! n "a") n) (f))
+  ;; l is assigned, and so all is looked at again, with a new n that is known to be assigned
+  (bad (define (f)
+         (let ((l 0))
+           (let () (: n Integer) (define n 0) (string-length n) (set! n 1) n)
+           (set! l "a")
+           l))
+       (f))
   (good (define (f) (: n (U Integer String)) (define n 0) (set! n "a") n) (f) "a")
   ;; vectors: in a body one is made for what is put into it later
   (good (define (f) (define v (make-vector 2 #f)) (vector-set! v 0 "Tom") v) (vector-length (f)) 2)
@@ -360,6 +386,10 @@
   (good (define-values (x) (values 5)) (+ x 1) 6)
   (good (: q Real) (define-values (q r) (floor/ 7 2)) (< q r) #f)
   (refused (: q String) (define-values (q r) (floor/ 7 2)))
+  (good (: x Any) (define x 5) (: a Integer)
+        (define-values (a b) (begin (assert (exact-integer? x)) (values x 1)))
+        (+ a b)
+        6)
   (refused (define-values (q) (floor/ 7 2)))
   (refused (define-values (q r s) (floor/ 7 2)))
   (refused (define-values (q q) (floor/ 7 2)))

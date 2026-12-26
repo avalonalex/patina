@@ -142,6 +142,11 @@
     (define (size) (string-length name))
     (define n (size))
     (define name "abc"))
+  ;; the lambda has nothing to do with it
+  (says ("l: in (list n (lambda () 5))"
+         "   n has no value yet when (define l (list n (lambda () 5))) runs")
+    (define l (list n (lambda () 5)))
+    (define n 1))
   (says ("commands: in (length commands)"
          "   commands has no value yet when (define commands (list (cons \"help\" (lambda () (length commands))))) runs"
          "   if this is for later, define it as a procedure, with a type line")
@@ -191,6 +196,10 @@
          "   x is defined twice")
     (define x 1)
     (define x 2))
+  (says ("in (define-type T Integer)"
+         "   T is defined twice")
+    (define-type (T A) (Listof A))
+    (define-type T Integer))
   (says ("in (define cond 1)"
          "   cond is a word of the language, and cannot be defined")
     (define cond 1))
@@ -241,6 +250,28 @@
   (says ("f: in (define (f) (define x 1))"
          "   a body ends with an expression")
     (define (f) (define x 1)))
+  (says ("in (let () (begin))"
+         "   a body ends with an expression")
+    (let () (begin)))
+  (says ("f: in (: x Intger)"
+         "   there is no type with this name: Intger")
+    (define (f) (: x Intger) (define x 5) x))
+  ;; what is called first comes first
+  (says ("f: in (cdr 6)"
+         "   6 has to be (Pairof Any Any)"
+         "f: in (car 5)"
+         "   5 has to be (Pairof Any Any)")
+    (define (f)
+      (: g (-> Any)) (define (g) (car 5))
+      (: h (-> Any)) (define (h) (cdr 6))
+      (list (h) (g))))
+  (says ("f: in (car 5)"
+         "   5 has to be (Pairof Any Any)"
+         "f: in (cdr 6)"
+         "   6 has to be (Pairof Any Any)"
+         "f: in (5)"
+         "   what is called here is 5 and has to be a procedure")
+    (define (f) (define (g) (car 5) (cdr 6) (5)) (g)))
   (says ("f: in (define y 1)"
          "   in a body the definitions come first")
     (define (f) (define x 1) (display x) (define y 1) y))
@@ -256,7 +287,14 @@
   (says ("in (define)"
          "   this form is not written as it has to be.  It looks like this:"
          "     (define name _) or (define (name . formals) _ _ ...)")
-    (define)))
+    (define))
+  (says ("in (begin . 5)"
+         "   this form is not written as it has to be.  It looks like this:"
+         "     (begin _ _ ...)")
+    (begin . 5))
+  (says ("l: in (list 1 . 2)"
+         "   a call is a list, and this ends with a dot and something else")
+    (define l (list 1 . 2))))
 
 (test-group "types"
   (says ("in (define-type A (U A Integer))"
@@ -286,6 +324,21 @@
          "   (: make-point (-> Any point))")
     (: make-point (-> Integer Integer))
     (define-record-type point (make-point x) point? (x point-x)))
+  (says ("in (: make-point (List Integer point))"
+         "   the type line of the maker says what is in the fields, and has to look like this:"
+         "   (: make-point (-> Any point))")
+    (: make-point (List Integer point))
+    (define-record-type point (make-point x) point? (x point-x)))
+  (says ("in (: make-point (All (A)))"
+         "   the type line of the maker says what is in the fields, and has to look like this:"
+         "   (: make-point (-> Any point))")
+    (: make-point (All (A)))
+    (define-record-type point (make-point x) point? (x point-x)))
+  (says ("in (: make-point (All A (-> A (point . A))))"
+         "   the type line of the maker says what is in the fields, and has to look like this:"
+         "   (: make-point (-> Any point))")
+    (: make-point (All A (-> A (point . A))))
+    (define-record-type point (make-point x) point? (x point-x)))
   (says ("in (define-record-type point (make-point x) point? (x point-x) (...))"
          "   nobody knows what is in the field y at first: give it to make-point too")
     (: make-point (-> Integer point))
@@ -303,6 +356,20 @@
          "   (x point-x set-x! more) is no field: that has a name, a reader and perhaps a modifier")
     (: make-point (-> Integer point))
     (define-record-type point (make-point x) point? (x point-x set-x! more)))
+  ;; how many arguments its procedures take
+  (says ("in (make-unit 5)"
+         "   by its type this takes 0 arguments and gets 1")
+    (define-record-type unit (make-unit) unit?)
+    (make-unit 5))
+  (says ("in (unit? 5 6)"
+         "   by its type this takes 1 argument and gets 2")
+    (define-record-type unit (make-unit) unit?)
+    (unit? 5 6))
+  (says ("in (set-point-x! (make-point 1) 2 3)"
+         "   by its type this takes 2 arguments and gets 3")
+    (: make-point (-> Integer point))
+    (define-record-type point (make-point x) point? (x point-x set-point-x!))
+    (set-point-x! (make-point 1) 2 3))
   (says ("in (set! point-x car)"
          "   point-x belongs to a record type, and cannot be assigned")
     (: make-point (-> Integer point))
