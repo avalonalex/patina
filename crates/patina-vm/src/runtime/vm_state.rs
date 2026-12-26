@@ -39,7 +39,7 @@ use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{
     AssertNoGc, AssertNoGcCount, AtCall, Carrier, CollectKind, GC_CHECK, GcController,
-    GcDeferGuard, GcDriver, GcMode, LinkIdx, LinkTable, LiteralPool, NamespaceView, Trace,
+    GcDeferGuard, GcDriver, GcMode, LinkIdx, LinkTable, LiteralPool, NamespaceView, Stretch, Trace,
 };
 use patina_primitives::PrimitiveRegistry;
 use patina_runtime::HasDiagnostic;
@@ -1877,7 +1877,11 @@ fn vm_evaluate_parsed_library(
     let shared_heap = state.heap.clone();
 
     let mut run = |state: &mut VmState| -> Result<(), LibraryError> {
-        while let Some(form) = loading.next_form() {
+        loop {
+            collect_ahead_of_form(state, lent.as_deref_mut());
+            let Some(form) = loading.next_form() else {
+                break;
+            };
             // The form's literals, rooted until its code is loaded (#705,
             // #869).
             let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
@@ -2895,6 +2899,24 @@ pub(crate) fn collect_if_pending(state: &mut VmState) {
     };
     AssertNoGcCount::of(&state.heap).assert_none_open();
     if maybe_collect(state, &mut driver) {
+        state.after_collection();
+    }
+}
+
+/// The safe point before a loader takes up a form of a library's body, whose
+/// expansion no collection interrupts: a collection posted, or one the
+/// heap's limit asks for ahead of it (`Heap::make_room_ahead`; 5g.6, #1059),
+/// runs here. With the driver the load was `lent`, and otherwise where
+/// [`collect_if_pending`] collects. The form is still the registry entry's,
+/// which roots it, as it does the forms after it while this one runs.
+pub(crate) fn collect_ahead_of_form(state: &mut VmState, lent: Option<&mut LentDriver>) {
+    state.heap.borrow().make_room_ahead(Stretch::Form);
+    let Some(lent) = lent else {
+        return collect_if_pending(state);
+    };
+    GcController::count_poll_outside(&state.heap);
+    AssertNoGcCount::of(&state.heap).assert_none_open();
+    if maybe_collect(state, lent.driver_mut()) {
         state.after_collection();
     }
 }

@@ -2185,9 +2185,11 @@ loaders hand the body to the load's registry entry
 (`ParsedLibrary::hand_to`), which roots it, with the environment the library
 is built in, until the load ends (§5.3), and the guard ends there. A load the
 backend runs at its top level then collects inside its body forms, which run
-in the outermost loop (point D of `PRD/GC_PRD.md` §11.3), and where a
-library's load ends (point B, `collect_if_pending` on each backend), which is
-what lets a run of `define-library` forms collect (#614). Since 4e.8b
+in the outermost loop (point D of `PRD/GC_PRD.md` §11.3), before each form is
+taken from the entry (5g.6, #1059; `collect_ahead_of_form` on the VM, which a
+lent load has too), since the form's expansion then collects nothing, and
+where a library's load ends (point B, `collect_if_pending` on each backend),
+which is what lets a run of `define-library` forms collect (#614). Since 4e.8b
 (#948) the VM's loader for the loads running code asks for
 (`vm_evaluate_parsed_library`) hands the body over too, on every path: the
 load a load stub's `LoadLibraryAtCall` starts runs its body forms with the
@@ -3894,15 +3896,32 @@ What is asked for may take the reserve: the call's return is near a safe
 point. What makes many small objects without saying so first, `append` or a
 `read` of a long datum, still has only the reserve.
 
+**Before what runs long with nothing collected (5g.6, #1059;
+`Heap::make_room_ahead`).** Nothing collects while a form is expanded, nor on
+the tree-walker during the whole of a load that a call asks for (§7), and
+nothing can be raised from there. Such a stretch may take more than the
+reserve: the longest form of a bundled library takes 22 MiB, and
+`(patina proof)`'s load on the tree-walker 330. So before each form of a
+library's body, and before a load that a call asks for on the tree-walker, a
+machine has a collection where the heap leaves less than 32 MiB for a form or
+512 for a load, or than a quarter or a half of a limit too small for that,
+and a 64th of the limit was allocated since the last one. Of 32 programs that
+keep 20% to 60% of a limit of 64 to 256 MiB and load `(srfi 146)`, 11 were
+stopped before this and one is since. That one keeps 40% of 64 MiB, where a
+form has a quarter of the limit and needs more. A stretch that takes more
+than the live data leaves still ends the process. A limit of 1 GiB or more
+has a reserve of 64 MiB, so there a form asks for nothing new.
+
 **What was planned and is not there.** A last collection that also drops
 caches would find none: an expansion keeps no memo, unreachable code goes at
 any collection, and shrinking a port's buffer takes a second one first. A
 guard that counts collections which free little is what the first case above
 does without a counter: just under it, at 86% of the limit live, a program is
-slow and still gets on (the measurement is on #1059). One limit for several
-heaps is #1376, and a host's callback that raises the limit #1377;
-`HeapConfig::heap_ceiling`, which would reserve more than the limit for such
-a callback, waits for that.
+slow and still gets on (the measurement is on #1059). A soft limit, which
+would have the heap collect earlier to stay small and never fail a program,
+is #1379. One limit for several heaps is #1376, and a host's callback that
+raises the limit #1377; `HeapConfig::heap_ceiling`, which would reserve more
+than the limit for such a callback, waits for that.
 
 ## 7. Safe Points and Re-entrancy
 

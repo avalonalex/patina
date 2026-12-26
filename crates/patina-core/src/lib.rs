@@ -156,7 +156,7 @@ pub use heap::{
     config::HeapConfig,
     handles::{Owned, OwnedEnvironment},
     interrupt::InterruptHandle,
-    limit::{HeapFull, Room},
+    limit::{HeapFull, Room, Stretch},
     mutator::{Carrier, Mutator, event},
     new_shared_heap, new_shared_heap_with,
     table::HeapTable,

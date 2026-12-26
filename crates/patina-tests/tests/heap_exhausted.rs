@@ -263,6 +263,45 @@ fn a_full_heap_raises_a_condition() {
     assert!(wrong.is_empty(), "\n{wrong}");
 }
 
+/// A library's load runs long with nothing collected, on the VM the
+/// expansion of each form and on the tree-walker the whole of one that a call
+/// asks for, and could take the heap past its limit with no way to raise. So
+/// it has a collection first where the limit may have no room for that (5g.6,
+/// #1059): once, since the library is small, and not where there is room.
+#[test]
+fn a_load_has_a_collection_first_where_there_may_be_no_room() {
+    fn collections<B: Backend>(interp: Interpreter<B>, live: usize, load: &str) -> String {
+        // Garbage enough to be worth it, and under what brings a collection
+        // by itself, a third of it in a check build.
+        let fill = format!(
+            "{PRELUDE}(import (scheme eval))
+(define (collections) (cdr (assq 'collections (gc-stats))))
+(define table (make-vector (* {live} (quotient mib 8)) 0))
+(gc)
+(define before (begin (make-vector (* 3 (quotient mib 8)) 0) (collections)))"
+        );
+        assert!(!answer(&interp, &fill).starts_with(ERROR));
+        assert!(!answer(&interp, load).starts_with(ERROR));
+        answer(&interp, "(- (collections) before)")
+    }
+    let mut config = HeapConfig::new();
+    config.max_heap(64 << 20);
+    for load in ["(environment '(srfi 8))", "(import (srfi 8))"] {
+        let vm = |live| collections(Interpreter::new_vm_with_config(&config), live, load);
+        assert_eq!((vm(36), vm(44)), ("0".into(), "1".into()), "vm: {load}");
+        let tree_walker = |live| {
+            let interp = Interpreter::new_tree_walker_with_config(&config);
+            collections(interp, live, load)
+        };
+        let room = if load.starts_with("(import") { 36 } else { 20 };
+        assert_eq!(
+            (tree_walker(room), tree_walker(room + 10)),
+            ("0".into(), "1".into()),
+            "tree-walker: {load}"
+        );
+    }
+}
+
 /// Uncaught, it is an error of the form that raised it: the interpreter
 /// evaluates the next one, whose heap has the room back.
 #[test]

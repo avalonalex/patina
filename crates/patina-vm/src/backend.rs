@@ -13,7 +13,8 @@
 use crate::compiler::compile_with_qq_resolving;
 use crate::error::VmError;
 use crate::runtime::vm_state::{
-    collect_for_loader, collect_idle, collect_if_pending, define_global, import_export,
+    collect_ahead_of_form, collect_for_loader, collect_idle, collect_if_pending, define_global,
+    import_export,
 };
 use crate::runtime::{VmState, execute};
 use patina_core::environment::Environment;
@@ -939,7 +940,11 @@ impl VmBackend {
         {
             let mut state = self.state.borrow_mut();
             let run = |state: &mut VmState| -> Result<(), LibraryError> {
-                while let Some(form) = loading.next_form() {
+                loop {
+                    collect_ahead_of_form(state, None);
+                    let Some(form) = loading.next_form() else {
+                        break;
+                    };
                     // The form's literals, rooted until its code is loaded
                     // (#705, #869).
                     let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
