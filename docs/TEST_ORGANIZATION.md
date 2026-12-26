@@ -1202,14 +1202,24 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   #1057) through the command line, on both backends: `--heap-max` and
   `PATINA_HEAP_MAX`, their precedence, floor and budget, a malformed size
   refused before anything runs, garbage many times a limit of 32 MiB that
-  stays within it, a program that keeps most of its limit, what stops one
-  that keeps more (a list, one large vector, a port's text, and a list with
-  the collector off), and, on Linux, the default under `ulimit -v`; and
-  5e.8's: that a large request, a port's growth and a capture have the room a
-  dropped table held, that where nothing may collect they stop the program,
-  and that a program stopped has its files written out. The
-  limit's own rules are unit tests of `patina-core`'s `heap/limit.rs`, and
-  its sizes on any machine `patina-gc`'s `budget.rs`'s
+  stays within it, a program that keeps most of its limit, and, on Linux, the
+  default under `ulimit -v`; 5e.8's: that a large request, a port's growth and
+  a capture have the room a dropped table held; and 5e.9's: how an uncaught
+  `&heap-exhausted` ends a program, that a large request is refused where
+  nothing may collect for it, that a program that catches on and on is raised
+  a few conditions and then stopped, and what else is stopped (one call that
+  makes too many small objects, and a list with the collector off), its files
+  written out. The limit's own rules are unit tests of `patina-core`'s
+  `heap/limit.rs`, and its sizes on any machine `patina-gc`'s `budget.rs`'s
+- `heap_exhausted.rs` — `&heap-exhausted` (5e.9, #1057), in rows run on both
+  backends under a limit of 32 MiB: the condition at a call and at a safe
+  point, its message and irritant, every kind of large object refused, that a
+  refused call has changed nothing, a program that lets go and carries on, the
+  handler's room, a handler that is raised another, a `guard` that declines,
+  after thunks, a port's text, a procedure Rust calls, what is not the
+  condition, and a heap whose room is in pieces (#1345); then an interpreter
+  that outlives a form that filled its heap, and the VM's captures refused. No
+  oracle: chibi and Gauche raise nothing at their limits
 
 #### **Library Tests**
 - `sld_file_loading.rs` — library loading from `.sld` files

@@ -1058,6 +1058,10 @@ intercepted at call dispatch time.
   a prompt, or a handler")
 - Error classification: `classify_error()` maps `VmError` →
   `ExceptionKind` (FileError, ReadError, etc.)
+- `&heap-exhausted` (5e.9, #1057) is raised by `poll_slow`, right after a
+  collection that found the heap full (`Heap::exhausted`), as an interrupt is
+  there; and by a capture that has no room for its copy of the stack
+  (`collects_before_capture`). `docs/GC_DESIGN.md` §6.5 has the rules
 - Exception handlers captured/restored by `call/cc`
 
 ### 5.3 Dynamic Wind

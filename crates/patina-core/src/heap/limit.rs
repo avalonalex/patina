@@ -712,6 +712,47 @@ mod tests {
         external.release(20 * MIB);
     }
 
+    /// A heap whose every block holds something live, and which has filled
+    /// most of its reserve, is full once it takes other blocks (#1345), and
+    /// not while it makes do with the room in those it has.
+    #[test]
+    fn a_scattered_heap_is_full_when_it_takes_blocks() {
+        let (shared, gc) = limited(32, GcMode::On);
+        let external = shared.borrow().external_bytes_handle();
+        let vector = || {
+            let heap = shared.borrow();
+            heap.set_gc_threshold(GcThreshold::NEVER);
+            heap.alloc_vector_fill(100, TaggedValue::NULL)
+        };
+        let mut kept = Vec::new();
+        while shared.borrow().held_bytes() < 14 * MIB {
+            vector();
+            let every_other = vector();
+            kept.push(shared.borrow().hold(every_other));
+        }
+        for _ in 0..3 {
+            collect(&shared, &gc);
+        }
+        let outside = 31 * MIB + MIB / 4 - shared.borrow().held_bytes();
+        external.charge(outside);
+        for _ in 0..3 {
+            collect(&shared, &gc);
+            assert_eq!(shared.borrow().exhausted(), None);
+        }
+        assert!(shared.borrow().live_bytes() < 26 * MIB);
+        for _ in 0..HELD_OVER {
+            assert_eq!(shared.borrow().exhausted(), None);
+            let blocks = shared.borrow().blocks_held();
+            while shared.borrow().blocks_held() == blocks {
+                let more = vector();
+                kept.push(shared.borrow().hold(more));
+            }
+            collect(&shared, &gc);
+        }
+        assert_eq!(shared.borrow().exhausted(), Some(32 * MIB));
+        external.release(outside);
+    }
+
     /// What is held outside the heap can bring the two to the limit while
     /// the heap keeps blocks that a collection emptied: the collection it
     /// posts gives them back, though what brought it was dead by then. A
