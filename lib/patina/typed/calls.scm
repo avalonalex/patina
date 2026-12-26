@@ -9,7 +9,11 @@
         (let ((f (look (car e) sc #f)))
           (apply-to f (map-in-order (lambda (e) (read-argument e sc)) (cdr e)) sc want)))))
 (define (read-argument e sc)
-  (make-argument e sc (if (makes-procedure? e sc) #f (one-value-of e (look e sc #f)))))
+  (define (read) (one-value-of e (look e sc #f)))
+  (make-argument e sc
+    (cond ((makes-procedure? e sc) #f)
+          ((exactly?) (parameterize ((exactly? #f)) (read)))    ; see `best`: it is for the call
+          (else (read)))))
 (define (makes-procedure? e sc)
   (define (one-of? . words) (any? (lambda (word) (word? (car e) word sc)) words))
   (and (pair? e) (symbol? (car e)) (list? e)
@@ -36,7 +40,8 @@
            (complain (list "what is called here" (if (null? callable) "is" "can be")
                            (code (show (if (null? callable) t
                                            (join* (filter (lambda (m) (not (memq m callable))) ms)))))
-                           "and has to be a procedure"))
+                           (if (memq 'procedure ms) "and nobody knows what it takes"
+                               "and has to be a procedure")))
            never)
           ((null? (cdr ms)) (apply-one (car ms)))
           (else (value (join* (map-in-order (lambda (m) (result-type (apply-one m))) ms)))))))
@@ -65,12 +70,13 @@
                               (number->string (length args)))))
     (let* ((guess (if (null? ids) '() (guessed-types ids f params args sc want)))
            (before complaints)
-           (rs (map-in-order (lambda (arg p) (held-against p arg guess sc)) args params))
+           (rs (map-in-order (lambda (a) (held-against (cdr a) (car a) guess sc))
+                             (map cons args params)))
            (guess (if (eq? before complaints) guess (unknown-as 'any guess)))
            (r (value (substitute guess (fn-result f)))))
       (also (apply conj (map result-after rs))
-        (if (fn-test f) (answer r (car rs) (map (lambda (t) (substitute guess t)) (fn-test f))) r)))))
-(define (answer r x test)               ; r: of a test of the value that x is the result for
+        (if (fn-test f) (answer-about r (car rs) (map (lambda (t) (substitute guess t)) (fn-test f))) r)))))
+(define (answer-about r x test)         ; r: of a test of the value that x is the result for
   (let* ((x (with-object 'it x)) (o (result-object x)))
     (make-result (result-type r) (conj (list 'is o (first test)) (result-then r))
                  (conj (list 'isnt o (second test)) (result-else r)) (result-after x) #f)))
@@ -105,11 +111,11 @@
   (define pairs (map cons args params))
   (define known (filter (lambda (p) (argument-result (car p))) pairs))
   (define read (filter (lambda (p) (and (not (argument-result (car p))) (open? (cdr p)))) pairs))
-  (define (ask p s) (or (any? (lambda (t) (fit t (cdr p) s)) (types (car p))) s))
   (define (read-one p s)
     (let ((r (quietly (lambda ()
                         (look (argument-expression (car p)) (argument-scope (car p))
-                              (wanted-so-far (cdr p) s open?))))))
+                              (wanted-so-far (cdr p) s open?)))
+                      never)))
       (or (fit (result-type r) (cdr p) s) s)))
   (define given                         ; the variables that say what a lambda gets
     (filter (lambda (id) (memv id ids))
@@ -117,11 +123,20 @@
                                         (type-variables (list (fn-params (cdr p)) (fn-rest (cdr p))))
                                         '()))
                         read)))
-  (let*-values (((procedures values)
-                 (separated (lambda (p) (procedure? (car (types (car p))))) known))
-                ((s) (map (lambda (id) (list id '() '())) ids))
-                ((s) (or (and want (fit (fn-result f) want s)) s)))
-    (let next ((s (fold ask (fold ask s values) procedures)) (rounds 0))
+  (define-values (procedures values)
+    (separated (lambda (p) (procedure? (car (types (car p))))) known))
+  (define (new? a)
+    (and (not (symbol? (argument-expression a))) (not (result-object (argument-result a)))
+         (holds-places? (result-type (argument-result a)))))
+  (define (asked s careless?)           ; s and all that is known; or #f, if something does not fit
+    (define (ask p s)
+      (define (each fit) (any? (lambda (t) (fit t (cdr p) s)) (types (car p))))
+      (and s (or (and (not (new? (car p))) (each fit))
+                 (and (or careless? (new? (car p))) (or (each fit-elements) s)))))
+    (fold ask (fold ask s values) procedures))
+  (let ((nothing (map (lambda (id) (list id '() '())) ids)))
+    (let next ((s (or (and want (asked (fit (fn-result f) want nothing) #f)) (asked nothing #t)))
+               (rounds 0))
       (let* ((new (fold read-one s read))
              (more (filter (lambda (id) (not (fits? (solution (list 'var id) new)
                                                     (solution (list 'var id) s))))
@@ -135,6 +150,13 @@
                (map (lambda (id) (cons id (best id (fn-result f) new))) ids))
               ((> rounds 12) (wrong grows))
               (else (next larger (+ rounds 1))))))))
+;; A new vector can be made for more than what is in it, and only that has to go into p.
+(define (fit-elements t p s)
+  (cond ((and (tagged? t 'vec) (tagged? p 'vec)) (fit-elements (second t) (second p) s))
+        ((and (tagged? t 'pair) (tagged? p 'pair))
+         (let ((s (fit-elements (second t) (second p) s)))
+           (and s (fit-elements (third t) (third p) s))))
+        (else (fit t p s))))
 ;; What is wanted of an expression that makes a procedure, if the parameter is a p?  Of its own
 ;; parameters that is what has come up for them until now, and its result may be anything.
 (define (wanted-so-far p s open?)
@@ -147,14 +169,14 @@
         (else #f)))
 ;; The type that says most about the result.  That is the smallest one, if the result only gives
 ;; such values, and the largest one, if it only takes them.  If it does both, as a vector does, then
-;; it may be given other values soon.
+;; it may be given other values soon.  And if nothing is known, what is wanted may say more.
 (define (best id result s)
-  (let ((least (solution (list 'var id) s)) (signs (signs id result))
-        (uppers (map (lambda (t) (solution t s)) (uppers-of id s))))
-    (cond ((not (memq '- signs)) least)
-          ((not (memq '+ signs)) (fold meet 'any uppers))
-          ((pair? uppers) (if (none? least) (fold meet 'any uppers) least))
-          ((exactly?) least)
+  (let* ((least (solution (list 'var id) s)) (signs (signs id result)) (uppers (uppers-of id s))
+         (most (fold (lambda (u t) (meet (solution u s) t)) 'any uppers)))
+    (cond ((and (none? least) (pair? uppers)) most)
+          ((not (memq '- signs)) least)
+          ((not (memq '+ signs)) most)
+          ((or (pair? uppers) (exactly?)) least)
           (else (general-type least)))))
 (define (signs id t)                    ; does t give the variable id (+), or take it (-)?
   (define (all ts) (append-map (lambda (t) (signs id t)) ts))

@@ -40,7 +40,8 @@
 ;; Is anything wrong in there?  Then #f, and nothing else is left of it.
 (define (attempt thunk) (with-complaints #f (lambda () (catch thunk (lambda (c) #f)))))
 ;; For a look that is only there to find out something for the next one.
-(define (quietly thunk) (with-complaints 'nobody-listens thunk))
+(define (quietly thunk otherwise)
+  (with-complaints 'nobody-listens (lambda () (catch thunk (lambda (c) otherwise)))))
 
 ;;; There always is an answer: so the steps are counted, for one expression of the program.
 (define work 0)

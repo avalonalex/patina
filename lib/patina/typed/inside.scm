@@ -221,5 +221,5 @@
     (define (solve v)
       (cons v (if (or (memv v path) (not (step!))) none
                   (join* (map-in-order (lambda (t) (next t (cons v path)))
-                                       (second (assv v s)))))))
+                                       (reverse (second (assv v s))))))))
     (substitute (map-in-order solve (filter (lambda (v) (assv v s)) (type-variables t))) t)))

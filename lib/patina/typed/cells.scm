@@ -14,9 +14,8 @@
   (rounds variable-rounds set-variable-rounds!)
   (age variable-age))                   ; type variables with a larger number are younger
 (define assigned '())                   ; ((form . name) ...): these are known to be assigned
-(define (new-variable x form . untyped?)        ; form: where it begins
-  (make-variable #f (if (member-pair? form x assigned) none #f) (pair? untyped?) #f #f 0
-                 (fresh x)))
+(define (new-variable x form untyped?)  ; form: where it begins
+  (make-variable #f (if (member-pair? form x assigned) none #f) untyped? #f #f 0 (fresh x)))
 (define (member-pair? a b l)
   (any? (lambda (p) (and (eq? a (car p)) (eq? b (cdr p)))) l))
 (define (give-value! v r)               ; r: the result that it begins with
@@ -104,10 +103,12 @@
       (if (and (< (variable-rounds v) 8) (not (equal? t (variable-contents v)))
                (attempt (lambda () (look (car made) (cdr made) (list 'vec t)))))
           (begin (set-variable-contents! v t) (once-more v)))))
-  (define (elements v)                  ; what is in it now, and no more: only #f, and not Boolean
+  (define (elements v)                  ; what is in it now.  Of #f that is only #f, and not Boolean
     (or (variable-contents v)
-        (let ((made (variable-made v)))
-          (second (result-type (parameterize ((exactly? #t)) (look (car made) (cdr made) #f)))))))
+        (let* ((made (variable-made v))
+               (r (parameterize ((exactly? #t)) (look (car made) (cdr made) #f))))
+          (join* (map (lambda (m) (if (tagged? m 'true 'false) m (general m)))
+                      (parts (second (result-type r))))))))
   (if (list? complaints)                ; so this is not only tried
       (let ((v (new-vector (result-object r) sc)) (call (place))
             (ts (filter (lambda (m) (tagged? m 'vec)) (kinds-in want))))
@@ -116,7 +117,7 @@
                     (any? (lambda (name) (standard? (car call) name sc))
                           '(vector-set! vector-fill!)))
                (let ((v (new-vector (result-object (look (second call) sc #f)) sc)))
-                 (if v (make-for v (join (elements v) (general-type (result-type r)))))))))))
+                 (if v (make-for v (join (elements v) (general-type (type-now r sc)))))))))))
 (define (new-vector o sc)               ; the variable that has got it
   (and o (any? (lambda (b)
                  (and (eq? 'variable (second b)) (variable-made (third b))

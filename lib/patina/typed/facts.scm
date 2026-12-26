@@ -109,11 +109,11 @@
                   (all (filter (lambda (o) (every? (lambda (os) (memv o os)) about)) (car about)))
                   (new (fold (lambda (o sc) (and sc (narrow o (in-one-of o scopes) sc))) sc all)))
              (cond ((not new) #f)
-                   ((every? (lambda (os s)
-                              (and (= 1 (length os)) (memv (car os) all)
-                                   (eq? (scope-nots s) (scope-nots sc))
-                                   (null? (scope-choices s))))
-                            about scopes)
+                   ((every? (lambda (os+s)
+                              (and (= 1 (length (car os+s))) (memv (caar os+s) all)
+                                   (eq? (scope-nots (cdr os+s)) (scope-nots sc))
+                                   (null? (scope-choices (cdr os+s)))))
+                            (map cons about scopes))
                     new)                ; this was all that it says
                    (else (with-choices (cons choice (scope-choices new)) new))))))))
 (define (learned-about new old)         ; the variables that have better types in the scope new
