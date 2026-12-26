@@ -140,6 +140,14 @@
   (bad (+ 1 (unless (car '(#t)) 1)))
   (good (+ 1 (unless #f 1)) 2))
 
+;; The standard does not say what comes out of these.  In Gauche an assignment gives the new value,
+;; and in chibi a case gives #f if nothing applies.
+(test-group "values that nobody knows"
+  (refused (let ((x 1)) (if (set! x #f) 1 (car 5))))
+  (refused (let ((x 1)) (or (set! x #f) (car 5))))
+  (refused (if (case 1 ((2) 3)) 1 (car 5)))
+  (good (let ((x 1)) (let ((y (set! x "a"))) (if (string? y) (string-length y) 1))) 1))
+
 (test-group "guard and raise"
   (good (guard (e (#t 5)) (raise 'a)) 5)
   (good (guard (e ((symbol? e) (symbol->string e)) ((string? e) e)) (raise 'a)) "a")

@@ -339,7 +339,13 @@
     (car (vector (vector (vector (vector (vector (vector (vector (vector (vector 1)))))))))))
   (says ("in (symbol->string '((a . b) (c #(d) \"e\" #\\f . 1/2) '() `(g ,h ,@i) ...))"
          "   '((a . b) (c #(d) \"e\" #\\f . 1/2) '() `(g ,h ,@i) (j quote k)) is (List (Pairof 'a 'b) (Pairof 'c (Pairof (Vectorof Symbol) (Pairof \"e\" (Pairof Char Fraction)))) (List 'quote '()) (List 'quasiquote (List 'g (List 'unquote 'h) (List 'unquote-splicing 'i))) (List 'j 'quote 'k)) and has to be Symbol")
-    (symbol->string '((a . b) (c #(d) "e" #\f . 1/2) '() `(g ,h ,@i) (j . 'k)))))
+    (symbol->string '((a . b) (c #(d) "e" #\f . 1/2) '() `(g ,h ,@i) (j . 'k))))
+  ;; what is deep in the first element of the first element is cut too
+  (let* ((deep (let next ((n 1000) (x 'a)) (if (= n 0) x (next (- n 1) (list x)))))
+         (form (list 'symbol->string (list 'quote deep))))
+    (test-equal "how long the lines are" #t
+      (every? (lambda (line) (< (string-length line) 2000))
+              (lines (output-of (lambda () (check-forms (list form)))))))))
 
 ;; A mistake in the checker itself is a complaint too, and never a yes.  So here is one: from now on
 ;; it stumbles where it wants to know what a list is.

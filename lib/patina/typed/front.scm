@@ -48,5 +48,6 @@
             (else (out display " . ") (next x))))
     (cond ((and (pair? x) (pair? (cdr x)) (null? (cddr x)) (assq (car x) signs-before))
            => (lambda (l) (out display (second l)) (next (second x))))
+          ((and (pair? x) (<= room 0)) (display "(...)"))
           ((pair? x) (out display "(") (next (car x)) (rest (cdr x)) (out display ")"))
           (else (out write x)))))
