@@ -1,5 +1,5 @@
-;;; How each form has to be written: _ and `type` are anything, `formals` the parameters of a lambda,
-;;; every other word is some name, and ... means more of what stands before it, or none.
+;;; How each form has to be written: _ and `type` are anything, `formals` the parameters of a
+;;; lambda, every other word is some name, and ... means more of what stands before it, or none.
 (define shapes
   '((quote (_ _)) (if (_ _ _) (_ _ _ _)) (lambda (_ formals _ _ ...))
     (case-lambda (_ (formals _ _ ...) (formals _ _ ...) ...)) (set! (_ name _)) (begin (_ _ _ ...))

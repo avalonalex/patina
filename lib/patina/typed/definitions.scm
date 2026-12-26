@@ -63,10 +63,10 @@
                             "it into (let () ...)")))))
           (next (cdr l) kind)))))
 
-;;; What is known of a program or a body while we go through it, and of a name that it defines.  This
-;;; is the way from a name to all that is known of it: the scope has an entry (variable v form) for
-;;; it.  v is a variable, see cells.scm, and knows its definition.  The definition knows its item,
-;;; and the block where that stands.  And the item has the form.
+;;; What is known of a program or a body while we go through it, and of a name that it defines.
+;;; This is the way from a name to all that is known of it: the scope has an entry (variable v form)
+;;; for it.  v is a variable, see cells.scm, and knows its definition.  The definition knows its
+;;; item, and the block where that stands.  And the item has the form.
 (define-record-type block
   (make-block top? now keeps scope called said again) block?
   (top? block-top?)                     ; is it a program?

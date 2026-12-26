@@ -63,8 +63,8 @@
                      fields)))))
 
 ;; The type line of the maker is (: maker (-> type ... name)), with one type for each field that is
-;; given to it, or (: maker (All (A ...) (-> type ... (name A ...)))).  If it is not, the complaint has
-;; one that is.
+;; given to it, or (: maker (All (A ...) (-> type ... (name A ...)))).  If it is not, the complaint
+;; has one that is.
 (define (check-line-of-maker! maker name given vars arrow)
   (let* ((ts (if (and (list? arrow) (pair? arrow) (eq? '-> (car arrow))) (cdr arrow) '()))
          (n (length given)) (end (if (pair? ts) (last ts) name))
@@ -84,7 +84,8 @@
                         (code (- (length ts) 1)) "of them.  It has to look like this:")
                   (with for-anything)))
           ((not (eq? letters vars))
-           (wrong (list "to say this for all types" (code letters) "write:") (with (first-ones ts n))))
+           (wrong (list "to say this for all types" (code letters) "write:")
+                  (with (first-ones ts n))))
           ((not (equal? end new))
            (wrong "the last type has to be that of the record itself:" (with (first-ones ts n)))))))
 

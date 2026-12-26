@@ -6,9 +6,10 @@
 ;;   size: in (string-length x)
 ;;      x can be #f and has to be String
 ;;
-;; #t means: nothing is called that is no procedure, no procedure gets a value of a kind that it does
-;; not take, and the type of each expression is right.  It says nothing about an index that is too
-;; large, or a division by 0.  When it cannot be sure the answer is #f, and it says what it misses.
+;; #t means: nothing is called that is no procedure, no procedure gets a value of a kind that it
+;; does not take, and the type of each expression is right.  It says nothing about an index that is
+;; too large, or a division by 0.  When it cannot be sure the answer is #f, and it says what it
+;; misses.
 ;;
 ;; To run a program that has type lines, import `(patina typed words)` in it.  There they stand for
 ;; nothing.  This one gets the program without its imports.

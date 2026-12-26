@@ -16,8 +16,8 @@
 
 ;; These have a meaning of their own in types.
 (define words '(U List Values -> case-> All quote * : /))
-;; A type that makes no sense is an error, and the part that is wrong comes with it.  If it stands in
-;; a definition, that comes too.
+;; A type that makes no sense is an error, and the part that is wrong comes with it.  If it stands
+;; in a definition, that comes too.
 (define definition-read (make-parameter #f))
 (define (wrong part . words)
   (define port (open-output-string))

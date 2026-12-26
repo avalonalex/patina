@@ -10,7 +10,8 @@
      ((and some-fit? (nobody-has-said e sc)))
      ((and (eq? t 'any) (pair? e) (says-any? (car e) sc))
       => (lambda (maker)
-           (list "the type line of" (code maker) "says Any for this field: say there what it holds")))
+           (list "the type line of" (code maker)
+                 "says Any for this field: say there what it holds")))
      ((and (eq? want 'void) (not (fits? t 'void)))
       "if nobody needs the value, write Any in the place of Void")
      ((and some-fit? v (variable-holds v))
@@ -28,8 +29,9 @@
       (if (defined-in-program e sc)
           (list "who gets it can write into it, so its type line has to say what it may hold:"
                 (code (list ': e (show (generally want)))))
-          (list "who gets it can write into it, so say what it may hold, in the type line that it comes"
-                "from or where it is made:" (code (list 'ann '... (show (generally want)))))))
+          (list "who gets it can write into it, so say what it may hold, in the type line that it"
+                "comes from or where it is made:"
+                (code (list 'ann '... (show (generally want)))))))
      ((and some-fit? (call? e sc) (not (always-the-same? r sc)))
       (cond ((or (standard? (car e) 'vector-ref sc) (reads-a-field? (car e) sc))
              "each reading can give another value: give this one a name with let, and test that")
@@ -41,8 +43,8 @@
         (if (defined-in-program x sc)
             (list "if it is to hold this too, say so with a type line:"
                   (code (list ': x '(Vectorof ...))))
-            '("if the vector is to hold this too, say so in the type line that it comes from or where"
-              "it is made: (ann ... (Vectorof T))"))))
+            '("if the vector is to hold this too, say so in the type line that it comes from or"
+              "where it is made: (ann ... (Vectorof T))"))))
      ((and (in-form? 'parameterize) (any? (lambda (b) (eq? e (second b))) (second form)))
       "if the parameter is to hold this too, say so where it is made: (ann ... (Parameterof T))")
      ((and (tagged? t 'rec 'own) (null? (cddr t)) (tagged? want (car t))
@@ -50,8 +52,8 @@
       (list "nobody has said what this" (code (show t)) "was made for, so nothing can be written"
             "into it"))
      ((equal? (show rest) (show want))
-      '("two types have this name: there are two definitions or two (All (A) ...), or one that means"
-        "another type at each call"))
+      '("two types have this name: there are two definitions or two (All (A) ...), or one that"
+        "means another type at each call"))
      (else #f))))
 (define (nobody-has-said e sc)          ; what e is, if it is a parameter
   (let* ((b (and (symbol? e) (lookup e sc)))
