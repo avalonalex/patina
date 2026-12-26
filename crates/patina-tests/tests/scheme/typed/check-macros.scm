@@ -267,9 +267,9 @@
         (5 2))
   (good (define-syntax m (syntax-rules () ((_ x) (let () (define y x) (define (g) y) (g)))))
         (let ((y 3)) (m y)) 3)
-  ;; the same name twice in a pattern of names, but one is of the user
-  (good (define-syntax m (syntax-rules () ((_ x e) (let ((x 1) (y 2)) (list x y e)))))
-        (let ((y 5)) (m y y)) (1 2 1)))
+  ;; two variables with one name, of the macro and of the user: #771
+  (refused (define-syntax m (syntax-rules () ((_ x e) (let ((x 1) (y 2)) (list x y e)))))
+        (let ((y 5)) (m y y))))
 
 (test-group "what the template mentions is what stands around the macro"
   (good (define-syntax both (syntax-rules () ((_ a b) (list a b))))
@@ -379,8 +379,6 @@
   (good (define-syntax m (syntax-rules () ((_ a (b ...) ...) '((a b ...) ...)))) (m 0 (1 2) (3))
         ((0 1 2) (0 3)))
   (good (define-syntax third-of (syntax-rules () ((_ #(a b c)) c))) (third-of #(1 2 3)) 3)
-  (good (define-syntax m (syntax-rules () ((_ #(a ...) ...) '(a ... ...)))) (m #(1 2) #() #(3))
-        (1 2 3))
   (good (define-syntax m (syntax-rules () ((_ (x . y) ...) '((y . x) ...)))) (m (1 . 2) (3 4))
         ((2 . 1) ((4) . 3)))
   (good (define-syntax m (syntax-rules ::: () ((_ x :::) '(x ::: ...)))) (m 1 2 3)
@@ -410,6 +408,9 @@
   (refused (define-syntax m (syntax-rules () ((_ #(x ... y ...)) 1))) 1)
   (refused (define-syntax m (syntax-rules () ((_ x . ...) 1))) 1)
   (refused (define-syntax m (syntax-rules () ((_ x) '#(x ...)))) 1)
+  (refused (define-syntax m (syntax-rules () ((_) '#(... ...)))) (m))
+  (refused (define-syntax m (syntax-rules () ((_ x) '#(... x)))) (m 1))
+  (refused (define-syntax m (syntax-rules () ((_ x ...) (syntax-error x ...)))) (m))
   (refused (define-syntax m (syntax-rules () ((_ x) '...))) 1)
   (refused (define-syntax m (syntax-rules () ((_ x ...) '(x ... (1 ...))))) 1)
   (refused (define-syntax m (syntax-rules () ((_ x) (x ...)))) 1)
@@ -553,6 +554,121 @@
   ;; names of the form |x 1| are for the checker itself: otherwise this x would be the other one
   (refused (let ((x 5)) |x 1|))
   (refused (define |x 1| 5) 1))
+
+;; Here one of the four systems does something else than R7RS says, or R7RS says nothing.  Each of
+;; these programs fails on one of them.
+(test-group "macros on which the systems do not agree"
+  ;; chibi: such a literal fits everything
+  (refused (define-syntax m (syntax-rules (k) ((_ k ...) 1) ((_ x ...) "no")))
+           (string-length (m a b)))
+  ;; chibi, and Patina
+  (refused (define-syntax m
+             (syntax-rules () ((_ (a ...) ...) (+ (string-length a) ... ...))))
+           (m ("a" "b") ("c")))
+  (refused (define-syntax m (syntax-rules () ((_ ((a ...) ...) ...) '(a ... ... ...))))
+           (m ((1 2) (3))))
+  (good (define-syntax m (syntax-rules () ((_ ((a ...) ...) ...) '((a ... ...) ...))))
+        (m ((1 2) (3)))
+        ((1 2 3)))
+  (good (define-syntax m (syntax-rules () ((_ (a ...) ...) '(a ... ...))))
+        (m (1 2) () (3))
+        (1 2 3))
+  ;; Gauche loses an empty vector here
+  (refused (define-syntax m (syntax-rules () ((_ #(a ...) ...) (list (list a ...) ...))))
+           (car (cdr (m #(1) #()))))
+  (good (define-syntax m (syntax-rules () ((_ #(a b) ...) '((b a) ...)))) (m #(1 2) #(3 4))
+        ((2 1) (4 3)))
+  ;; Gauche: this symbol is not x
+  (refused (define-syntax d
+             (syntax-rules ()
+               ((_ get) (begin (define x 1) (define-syntax get (syntax-rules () ((_) 'x)))))))
+           (d g)
+           (+ 1 (case (g) ((x) 1))))
+  ;; chibi: two fields of one name
+  (refused (define-syntax def
+             (syntax-rules ()
+               ((_ mk p get fld)
+                (begin (: mk (-> Integer r)) (define-record-type r (mk x) p (fld get))))))
+           (def mk p? get x)
+           (get (mk 5)))
+  ;; Patina: this k is taken for the macro
+  (refused (define-syntax k (syntax-rules () ((_ y) (begin (define k 1) (define y k)))))
+           (let () (k z) (+ z 1)))
+  ;; Patina: the x of a macro is taken for the x that another one looks for
+  (refused (define-syntax o (syntax-rules (x) ((_ x) "a") ((_ r) 2)))
+           (define (f)
+             (define-syntax m (syntax-rules () ((_ y) (define y 5))))
+             (m x)
+             (+ 1 (o x)))
+           (f))
+  (refused (define-syntax o
+             (syntax-rules ()
+               ((_ t)
+                (begin (define x 1) (define-syntax t (syntax-rules (x) ((_ x) "a") ((_ r) 2)))))))
+           (define (f) (o n) (+ 1 (n x)))
+           (f))
+  ;; Gauche: a macro that a macro makes in a body does not see what comes later
+  (refused (define (f)
+             (define-syntax o
+               (syntax-rules ()
+                 ((_ t) (define-syntax t (syntax-rules (z) ((_ z) "a") ((_ r) 6))))))
+             (o m)
+             (define z 1)
+             (string-length (m z)))
+           (f))
+  (refused (define (f)
+             (define-syntax o
+               (syntax-rules () ((_ t) (define-syntax t (syntax-rules () ((_) z))))))
+             (o m)
+             (define z "a")
+             (string-length (m)))
+           (f))
+  ;; chibi: _ as a variable
+  (refused (: f (-> Integer Integer))
+           (define (f _) (define-syntax m (syntax-rules () ((m _) (+ 1 _)))) (m "a"))
+           (f 1))
+  ;; Patina: #771
+  (refused (define-syntax n
+             (syntax-rules () ((_ p) (let ((p 1) (own "a")) (string-length own)))))
+           (n own))
+  (good (define-syntax n
+          (syntax-rules () ((_ p) (let ((p 1)) (let ((own "a")) (string-length own))))))
+        (n own)
+        1))
+
+(test-group "macros and types"
+  ;; the A of the macro is not the A that it gets
+  (refused (define-syntax claim (syntax-rules () ((_ e t) (ann e (All (A) (-> A t))))))
+           (: f (All (A) (-> A Any)))
+           (define (f x) (claim (lambda (y) y) A))
+           (f 1))
+  (good (define-syntax claim (syntax-rules () ((_ e t) (ann e (All (B) (-> B t))))))
+        ((claim (lambda (y) 1) Integer) "a")
+        1)
+  (refused (define-syntax d
+             (syntax-rules ()
+               ((_ f)
+                (begin (define-syntax T (syntax-rules () ((_) 1)))
+                       (: f (-> T Integer))
+                       (define (f x) 1)))))
+           (d g)
+           1)
+  (good (define-syntax d
+          (syntax-rules ()
+            ((_ f) (begin (define x 1) (: f (-> 'x Integer)) (define (f y) 1)))))
+        (d g)
+        (g 'x)
+        1)
+  ;; a macro that knows a record type of the macro that has made it
+  (good (define-syntax def
+          (syntax-rules ()
+            ((_ mk is)
+             (begin (: mk (-> Integer box))
+                    (define-record-type box (mk x) box? (x box-x))
+                    (define-syntax is (syntax-rules () ((_ e) (box-x (ann e box)))))))))
+        (def make-it look-in)
+        (look-in (make-it 5))
+        5))
 
 (define (many n x) (if (= n 0) '() (cons x (many (- n 1) x))))
 (test-equal "what macros make is counted for each form of the program, and not for all together" #t

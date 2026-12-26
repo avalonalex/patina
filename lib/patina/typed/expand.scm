@@ -12,7 +12,8 @@
 (define-record-type frame
   (new-frame number names asked now last) frame?
   (number frame-number)                 ; see `names-made`
-  (names frame-names set-frame-names!)  ; ((name meaning number) ...)
+  (names frame-names set-frame-names!)  ; ((name meaning number made?) ...); has a macro made this
+                                        ; definition?
   (asked frame-asked set-frame-asked!)  ; the names that somebody has asked for, and that were not
                                         ; there yet; or #f, if no more names will come
   (now frame-now set-frame-now!)        ; the number of the form that we are in
@@ -56,7 +57,7 @@
   (if (and (frame-asked f) (not (memq x (frame-asked f))))
       (begin
         (if (not (eq? (spelled x) (without-number (spelled x))))
-            (wrong (list "names like" (code (list 'quote x)) "are for the checker itself")))
+            (wrong "a name that ends in a space and a number is for the checker itself"))
         (set-frame-asked! f (cons x (frame-asked f))))))
 ;; Something is defined here: x is the macro m, or if that is #f a variable.
 (define (define! x m env)
@@ -65,18 +66,25 @@
     (if (memq (spelled x) all-words)
         (wrong (list (code x) "is a word of the language, and cannot be defined")))
     ;; If a template defines it, chibi changes the other one too.  And in Patina it can happen that
-    ;; the other one is asked what the body defines (#1380).
-    (if (and m (pair? (cdr env)) (names-macro? x (cdr env)))
+    ;; the other one is asked what the body defines (#1380), or that a variable is taken for it.
+    (if (and (or m (alias? x)) (pair? (cdr env)) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
     (if (and (memq x (frame-asked f)) (or m (not global?)))
         (wrong (list (code x) "is used before this, and there it is something else")))
     (if (and global? (not m)) (ask! x f))
-    (set-frame-names! f (cons (list x (or m (if global? x (own-name x))) forms-seen)
+    (set-frame-names! f (cons (list x (or m (if global? x (own-name x))) forms-seen (pair? (uses)))
                               (frame-names f)))))
+(define (mixed-up? xs)                  ; are two of these names written alike, but not the same?
+  (and (any? alias? xs)
+       (any? (lambda (x)
+               (any? (lambda (y) (and (eq? (spelled x) (spelled y)) (not (eq? x y)))) xs))
+             xs)))
 (define (bind xs env)                   ; new variables, for what is inside of a form
   (different! xs)
-  (cons (make-frame (map-in-order (lambda (x) (list x (own-name x) 0)) xs) #f 0 #f) env))
+  (if (mixed-up? xs)                    ; #771
+      (wrong "a macro makes two variables here that have one name: Patina can mix them up"))
+  (cons (make-frame (map-in-order (lambda (x) (list x (own-name x) 0 #f)) xs) #f 0 #f) env))
 (define (as-variable x env)            ; how the variable x is called in the new program
   (let ((m (meaning x env)))
     (cond ((macro? m) (wrong (list (code x) "is a macro, and not a value")))
@@ -113,7 +121,7 @@
                    ((and m (assq m expanders))
                     => (lambda (l)
                          (well-formed! m e) (noted e (cons m ((second l) (cdr e) env)))))
-                   ((and (eq? m 'syntax-error) (list? e))
+                   ((and (eq? m 'syntax-error) (list? e) (pair? (cdr e)))
                     (wrong (map (lambda (x) (if (string? x) x (code x))) (cdr e))))
                    ((and m (assq m definers))
                     (well-formed! m e)
@@ -165,10 +173,15 @@
   (define (check! x)
     (cond ((pair? x) (check! (car x)) (check! (cdr x)))
           ((vector? x) (check! (vector->list x)))
-          ((and (alias? x) (assq x (frame-names (last env))))
+          ((made-for-all x env)
            (wrong (list "a macro makes a variable" (code x) "at the top of the program: in Gauche"
                         "this symbol is not" (code x) "then")))))
   (check! x) (as-data x))
+;; If a macro defines the name x for the whole program: ((name meaning ...).  The x here can come
+;; from another macro, that this one has made.
+(define (made-for-all x env)
+  (and (alias? x)
+       (or (assq x (frame-names (last env))) (made-for-all (alias-name x) env))))
 (define (expand-clause c env)           ; of a lambda: (formals form ...)
   (let ((inside (bind (names-of (car c)) env)))
     (cons (new-names (car c) inside) (expand-body (cdr c) inside))))
@@ -226,10 +239,26 @@
             ((or in-list? (eq? word 'unquote)) (list word (expand (second d) env)))
             (else (wrong ",@ belongs into a list")))))
   (go d depth #f))
-(define (as-type t env)                 ; types are no code.  But a template can bring in the name
-  (cond ((pair? t) (cons (as-type (car t) env) (as-type (cdr t) env)))   ; of a record type
-        ((and (alias? t) (assq t (frame-names (last env)))) => second)
+;; Types are no code.  But a template can bring in the name of a record type.
+(define (as-type t env)
+  (cond ((and (pair? t) (eq? 'quote (spelled (car t)))) (as-data t))
+        ((pair? t)
+         (if (and (eq? 'All (spelled (car t))) (pair? (cdr t))) (own-letters! (second t) (cddr t)))
+         (cons (as-type (car t) env) (as-type (cdr t) env)))
+        ((made-for-all t env)
+         => (lambda (b)
+              (if (macro? (second b)) (wrong (list (code t) "is a macro, and not a type")))
+              (second b)))
         (else (as-data t))))
+(define (own-letters! letters t)        ; the A of a template is not the A that somebody gives it
+  (for-each (lambda (x)
+              (if (mixed-up? (cons x (written-names t)))
+                  (wrong (list "a macro has a" (code x) "of its own in this type, and gets another"
+                               "one: call it something else"))))
+            (names-of letters)))
+(define (written-names t)
+  (cond ((pair? t) (append (written-names (car t)) (written-names (cdr t))))
+        ((identifier? t) (list t)) (else '())))
 
 ;;; A body, or a program.  First `prepare` finds out what a form defines.  It gives a thunk that
 ;;; makes the new form: in a body, this happens when the names of the whole body are known.
@@ -289,6 +318,7 @@
          (lambda (l env)
            (let* ((head (first l)) (x (if (pair? head) (car head) head)))
              (define! x #f env)
+             (if (pair? head) (own-letters! (cdr head) (cdr l)))
              (lambda ()
                (let ((x (as-variable x env)))
                  (cons 'define-type (cons (if (pair? head) (cons x (as-type (cdr head) env)) x)
@@ -296,6 +326,8 @@
    (list 'define-record-type            ; name (maker field ...) test (field reader modifier) ...
          (lambda (l env)
            (let ((maker (second l)) (fields (list-tail l 3)))
+             (if (mixed-up? (append (cdr maker) (map car fields)))
+                 (wrong "a macro makes two fields here that have one name: chibi mixes them up"))
              (define-all! (append (list (first l) (car maker) (third l)) (append-map cdr fields))
                           env)
              (lambda ()
@@ -307,7 +339,12 @@
    (list 'define-syntax
          (lambda (l env)
            (define! (first l) (macro-from (second l) env) env)
+           (if (and (pair? (uses)) (pair? (cdr env))) (names-are-used! (second l) (car env)))
            (lambda () (list 'begin))))))
+;; A macro has made this macro in a body.  In Gauche it does not see what the body defines later.
+(define (names-are-used! rules f)
+  (define (all-of x) (if (alias? x) (cons x (all-of (alias-name x))) (list x)))
+  (set-frame-asked! f (append (append-map all-of (written-names rules)) (frame-asked f))))
 (define parts-of-forms '(else => unquote unquote-splicing ... _ syntax-rules))
 (define words-for-later
   '(define-library letrec letrec* do let-syntax letrec-syntax syntax-error cond-expand include
@@ -328,16 +365,24 @@
 ;;; What may the input be for a literal of a macro?  The same name, and this is the only thing that
 ;;; counts: it has to mean here what the literal means where the macro stands.
 (define (literal? p m x env)
+  (define (macro-defines-it? env)       ; in a body
+    (and (pair? (cdr env))
+         (let ((b (assq x (frame-names (car env)))))
+           (if b (fourth b) (macro-defines-it? (cdr env))))))
   (let ((a (meaning p (macro-env m))) (b (meaning x env)))
     (cond ((and (macro? a) (pair? (cdr (macro-env a))))
            (wrong (list "a macro looks for" (code p) "here, and that is a macro of a body: the"
                         "systems do not agree whether it finds it")))
+          ((and (not (eq? a b)) (eq? (spelled p) (spelled x))
+                (or (alias? p) (macro-defines-it? env)))
+           (wrong (list "a macro looks for" (code p) "here, and finds another" (code x)
+                        "that comes from a macro: Patina does not see that these are two")))
           (else (eq? a b)))))
 
 ;;; (expand-forms '(form ...)) is the program without macros, or #f if something is wrong in the
 ;;; way it is written.  Then it says what.
 (define (expand-program forms)
-  (set! forms-seen 0) (set! names-made 0) (set! origins '())
+  (set! forms-seen 0) (set! names-made 0) (set! macro-steps-of-all 0) (set! origins '())
   (let* ((f (make-frame '() '() 0 #f)) (env (list f)) (before complaints)
          (new (map-in-order
                (lambda (form)
