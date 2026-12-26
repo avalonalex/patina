@@ -183,19 +183,22 @@ jobs:
         ./scripts/run_chibi_tests.sh
         ./scripts/run_chibi_tests_tree_walker.sh
     # A real cgroup limit, which the unit tests' files stand in for: the
-    # memory budget is the limit, and the heap's is three quarters of it.
+    # memory budget is the limit, and the heap's is three quarters of it,
+    # less what its reservation of that size holds beside the blocks.
     - name: The memory budget under a cgroup limit
       if: ${{ !cancelled() }}
       run: |
         cat > "$RUNNER_TEMP/budget.scm" <<'EOF'
         (import (scheme base) (scheme write) (patina debug))
         (define (stat name) (cdr (assq name (gc-stats))))
-        (display (list (stat 'memory-budget) (stat 'heap-limit)))
+        (define budget (stat 'memory-budget))
+        (define short (- (* 3/4 budget) (stat 'heap-limit)))
+        (display (list budget (if (<= 0 short 1048576) 'three-quarters short)))
         EOF
         got=$(sudo systemd-run --quiet --scope -p MemoryMax=2G \
           "$PWD/target/release/patina" "$RUNNER_TEMP/budget.scm")
         echo "$got"
-        test "$got" = "(2147483648 1610612736)"
+        test "$got" = "(2147483648 three-quarters)"
     # Discover the smoke manifest on every run so new drivers join the gate.
     # Unlike corpus measurement, check-smoke exits nonzero for any failure.
     - name: Check corpus smoke drivers, VM backend
