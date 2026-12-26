@@ -229,6 +229,49 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
     }
 }
 
+/// Flonums are counted by the form `PRD/GC_PRD.md` §5's encoding would give
+/// each, for K6 (#1058): the values at either edge of the band that needs no
+/// box, and the ones just past it.
+#[test]
+fn the_census_counts_flonums_by_the_form_they_would_have() {
+    if !GC_CENSUS {
+        return;
+    }
+    const EACH: u64 = 1000;
+    let classes: [&[&str]; 4] = [
+        &[
+            "(expt 2 -255)",
+            "(- (expt 2 -255))",
+            "1/3",
+            "(- (expt 2 257) (expt 2 204))",
+        ],
+        &["0.0", "-0.0"],
+        &["+inf.0", "-inf.0", "+nan.0"],
+        &[
+            "(- (expt 2 -255) (expt 2 -308))",
+            "(expt 2 257)",
+            "(- (expt 2 257))",
+            "(expt 2 -1074)",
+            "1e300",
+        ],
+    ];
+    let program = format!(
+        "(import (scheme base) (scheme write))
+         (define (make x n) (if (> n 0) (begin (* x 1.0) (make x (- n 1)))))
+         (for-each (lambda (x) (make (inexact x) {EACH})) (list {}))
+         (display \"done\")",
+        classes.concat().join(" ")
+    );
+    for backend in BOTH_BACKENDS {
+        let c = census(backend, &program, &[]);
+        let counted = c.list("flonum_class");
+        assert_eq!(counted.iter().sum::<u64>(), c.list("obj_variant")[2]);
+        // What the start and the constants make is far less than one loop.
+        let loops: Vec<u64> = counted.iter().map(|n| n / EACH).collect();
+        assert_eq!(loops, classes.map(|c| c.len() as u64), "{backend:?}");
+    }
+}
+
 /// Under a 16 K-allocation nursery the loop's garbage dies young: its pairs
 /// and flonums survive their first collection at a few per cent at most,
 /// while a list the program keeps survives whole.

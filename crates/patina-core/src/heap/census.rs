@@ -90,6 +90,15 @@ impl Heap {
         );
     }
 
+    /// Record the flonum `real` just allocated, of the value `f`.
+    pub(super) fn census_alloc_flonum(&self, real: TaggedValue, f: f64) {
+        let bytes = super::block_numbers::FLONUM_BYTES;
+        self.census_alloc_block(real, imp::V_REAL, bytes, bytes);
+        if self.census.on {
+            imp::flonum(f);
+        }
+    }
+
     /// Record the block object `object` just allocated, charged `bytes`
     /// (5c.5, #1055), of a fixed size, `headered` in §6: its slot
     /// its start granule, its counts those of `variant`.
