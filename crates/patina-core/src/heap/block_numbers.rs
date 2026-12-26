@@ -33,7 +33,7 @@ const _: () = {
 /// ([`TaggedValue::immediate_flonum`]), as it does since 5f.5 (#1058). Off,
 /// every flonum is a box of its own, as before. Every reader takes both, so
 /// this turns the form alone, and goes once K6 is decided (5f.6).
-const IMMEDIATE_FLONUMS: bool = true;
+const IMMEDIATE_FLONUMS: bool = false;
 
 /// The flonums out of the immediates' band that a program makes again and
 /// again: each has one box a heap, immortal, so that making it allocates
