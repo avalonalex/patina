@@ -3917,10 +3917,11 @@ caches would find none: an expansion keeps no memo, unreachable code goes at
 any collection, and shrinking a port's buffer takes a second one first. A
 guard that counts collections which free little is what the first case above
 does without a counter: just under it, at 86% of the limit live, a program is
-slow and still gets on (the measurement is on #1059). One limit for several
-heaps is #1376, and a host's callback that raises the limit #1377;
-`HeapConfig::heap_ceiling`, which would reserve more than the limit for such
-a callback, waits for that.
+slow and still gets on (the measurement is on #1059). A soft limit, which
+would have the heap collect earlier to stay small and never fail a program,
+is #1379. One limit for several heaps is #1376, and a host's callback that
+raises the limit #1377; `HeapConfig::heap_ceiling`, which would reserve more
+than the limit for such a callback, waits for that.
 
 ## 7. Safe Points and Re-entrancy
 
