@@ -33,7 +33,9 @@
   (let ((t (result-type r)) (then (result-then r)) (else (result-else r)))
     (if (or (result-object r) (never? r)) r
         (let ((o (if (one-value? t) (fresh name)
-                     (cons 'values (map (lambda (t) (fresh name)) (cdar (parts t)))))))
+                     (cons 'values
+                           (map (lambda (t) (fresh name))
+                                (any? (lambda (m) (and (tagged? m 'many) (cdr m))) (parts t)))))))
           (make-result t then else
             (conj (result-after r) (list 'is o t)
                   (if (every? (lambda (f) (or (equal? f yes) (equal? f no))) (list then else)) yes
@@ -97,6 +99,7 @@
     (map (lambda (b) (cons (car b) (cddr b)))
          (filter (lambda (b) (and (eq? 'type (second b)) (eq? b (assq (car b) names)))) names))))
 (define (type-written t names)          ; t: as a program writes it
+  (if (larger-than? 2000 t) (wrong "this type is too large"))
   (reading-types (lambda () (parse t names)) wrong-in-type))
 (define (wrong-in-type message part) (wrong (list message (code part))))
 (define (reading-types read k)          ; k gets the message and the part that makes no sense
@@ -112,16 +115,16 @@
 (define (constant d want)
   (let ((t (type-of-datum d)))
     (value (if (and want (not (fits? t want)) (constant-in? d want)) want t))))
-(define (constant-in? d t)
-  (define (each? d m)
-    (cond ((and (pair? d) (tagged? m 'pair))
-           (and (constant-in? (car d) (second m)) (constant-in? (cdr d) (third m))))
-          ((and (vector? d) (tagged? m 'vec))
+(define (constant-in? d t)              ; part by part
+  (define (in? m)
+    (cond ((eq? m 'any) #t)
+          ((pair? d) (and (tagged? m 'pair) (constant-in? (car d) (second m))
+                          (constant-in? (cdr d) (third m))))
+          ((tagged? m 'vec)
            (every? (lambda (d) (constant-in? d (second m))) (vector->list d)))
-          (else #f)))
+          (else (eq? m 'vector))))
   (work!)
-  (or (fits? (type-of-datum d) t)
-      (and (or (pair? d) (vector? d)) (any? (lambda (m) (each? d m)) (kinds-in t)))))
+  (if (or (pair? d) (vector? d)) (any? in? (kinds-in t)) (fits? (type-of-datum d) t)))
 
 ;;; The value of e can be outside of want.  After the complaint we go on as if it was in there.  If
 ;;; what is known of it says the opposite, it has no name any more.

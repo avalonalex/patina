@@ -67,3 +67,6 @@
           ((vector? (car todo)) (next (append (vector->list (car todo)) (cdr todo))
                                       (- n 1 (vector-length (car todo)))))
           (else (next (cdr todo) n)))))
+(define (deeper-than? n x)              ; are there lists in lists in lists, more than n of them?
+  (let next ((l (if (vector? x) (vector->list x) x)))
+    (and (pair? l) (or (= n 0) (deeper-than? (- n 1) (car l)) (next (cdr l))))))

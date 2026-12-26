@@ -120,6 +120,11 @@
          "abc")
         5)
   (good (let ((x 1)) (set! x -1) (+ x 1)) 0)
+  ;; a new procedure takes what the old one took, and if it does not, then something else
+  (good (let ((f (ann (lambda (x) x) (-> Integer Integer)))) (set! f (lambda (x) (+ x 1))) (f 1)) 2)
+  (bad (let ((f (ann (lambda (x) x) (-> Integer Integer)))) (set! f (lambda (x) (car x))) (f 1)))
+  (bad (let ((f (ann (lambda (x) x) (-> Integer Integer)))) (set! f (lambda (x y) x)) (f 1)))
+  (good (let ((f (lambda () 1))) (set! f (lambda () "a")) (if (string? (f)) 1 2)) 1)
   ;; what grows without an end is refused, and there is an answer
   (strict (let ((x 1)) (set! x (vector x)) 5) 5)
   (strict (let ((x 1)) (set! x (cons x x)) 5) 5)

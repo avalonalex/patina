@@ -7,9 +7,11 @@
 (define no '(or))                       ; what never is
 (define (conj . fs) (combined 'and no fs))
 (define (disj . fs) (combined 'or yes fs))
-(define (combined tag decides fs)
-  (let* ((fs (append-map (lambda (f) (if (eq? (car f) tag) (cdr f) (list f))) fs))
-         (fs (reverse (fold (lambda (f out) (if (member f out) out (cons f out))) '() fs))))
+(define (combined tag decides fs)       ; each of them once
+  (define (add f all)                   ; what is in one f is different already
+    (fold (lambda (f new) (if (member f all) new (cons f new))) all
+          (if (eq? (car f) tag) (cdr f) (list f))))
+  (let ((fs (reverse (fold add '() fs))))
     (cond ((member decides fs) decides)
           ((and (pair? fs) (null? (cdr fs))) (car fs))
           (else (cons tag fs)))))

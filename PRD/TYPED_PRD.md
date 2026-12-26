@@ -258,7 +258,7 @@ is built, there is also what it has in `lib/`.
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
 | [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 640 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
-| [T1](#t1), half built | The checker for everyday types, in two parts | 2,370, of which 1,250 are built, with 1,220 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
+| [T1](#t1), half built | The checker for everyday types, in two parts | 2,370, of which 1,250 are built, with 1,260 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
 | [T2](#t2) | A type for everything in standard Scheme; macros | 610 | T1 | 19 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
 | [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
 | [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
@@ -386,7 +386,9 @@ Until then a program says with `believe` what it uses of them.
 8. **It does not grow beyond 7,000 lines.** It has 6,750 now. What makes it longer replaces something, or becomes a
    library of its own.
 9. **Somebody who has not written it tries to break each stage** before it lands, and reads the code to see where. In T0
-   that found three serious mistakes which the tests and hundreds of thousands of random questions had not found.
+   that found three serious mistakes which the tests and hundreds of thousands of random questions had not found. In the
+   first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some
+   that killed the checker itself.
 
 ## 6. Beside the collector and the JIT
 
@@ -424,9 +426,11 @@ finds on the way. The prototype found eight. Four are about macros, and still th
 The others are repaired. Two were about numbers: [#1289](https://github.com/avalonalex/patina/issues/1289) and
 [#1297](https://github.com/avalonalex/patina/issues/1297). And two were in bundled libraries:
 [#1290](https://github.com/avalonalex/patina/issues/1290) and [#1291](https://github.com/avalonalex/patina/issues/1291).
-T1 has found two more so far: `-I` does not always come first
-([#1358](https://github.com/avalonalex/patina/issues/1358)), and in a template that is in another one, Patina does not
-evaluate what follows a dot and a comma ([#1364](https://github.com/avalonalex/patina/issues/1364)).
+T1 has found three more so far: `-I` does not always come first
+([#1358](https://github.com/avalonalex/patina/issues/1358)); in a template that is in another one, Patina does not
+evaluate what follows a dot and a comma ([#1364](https://github.com/avalonalex/patina/issues/1364)); and `1+0i` stays
+complex when it is read, so that `real?` and `<` do not agree about it
+([#1365](https://github.com/avalonalex/patina/issues/1365)).
 One more thing is no mistake, and may be worth a look: bytes that are no text are an error for `utf8->string` in Patina,
 and chibi and Gauche put in a replacement character.
 

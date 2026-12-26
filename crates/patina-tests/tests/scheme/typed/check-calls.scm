@@ -121,6 +121,22 @@
   (test-equal "twelve calls of map" '(accepted ((((((((((((5)))))))))))))
     (outcome (list (nested 12)))))
 
+;; Nobody knows which argument is computed first.  So if one never comes back, another one that makes
+;; a procedure has been computed before, or not.
+(test-group "what never is called"
+  (bad (let ((x 1))
+         (guard (e (#t 0))
+           (list (begin (set! x "a") (lambda () 5)) (raise 1) (begin (set! x "a") (lambda () 5))))
+         (+ x 1)))
+  (bad (let ((v (ann (vector 1) (Vectorof Integer))))
+         (guard (e (#t 0)) (for-each (begin (vector-set! v 0 "a") (lambda (x) x)) (raise 1)))
+         (guard (e (#t 0)) ((raise 1) (begin (vector-set! v 0 "a") (lambda (x) x))))
+         (+ (vector-ref v 0) 1)))
+  (bad (list (begin (car 5) (lambda () 5)) (raise 1)))
+  (good (guard (e (#t 1)) (map (lambda (x) (+ x 1)) (error "still to do"))) 1)
+  (good (guard (e (#t 1)) (map (case-lambda ((x) (+ x 1))) (error "still to do"))) 1)
+  (good (guard (e (#t 1)) ((error "still to do") (lambda (x) (+ x 1)))) 1))
+
 (test-group "what is wanted goes in"
   (good (((ann (lambda (x) (lambda (y) (+ x y))) (-> Integer (-> Integer Integer))) 1) 2) 3)
   (bad (((ann (lambda (x) (lambda (y) (+ x y))) (-> Integer (-> Any Integer))) 1) "2"))
