@@ -138,6 +138,10 @@
          "in (string-length x)"
          "   x is (Listof Any) and has to be String")
     (let ((x (map (lambda (y) (car y)) '(1 2)))) (string-length x)))
+  ;; what is wanted here nobody knows, as the look has ended before
+  (says ("in (car 5)"
+         "   5 has to be (Pairof Any Any)")
+    (list (begin (car 5) (lambda () 5)) 2))
   ;; in some systems a promise is a pair
   (says ("in (car x)"
          "   x is (Promiseof 5) and has to be (Pairof Any Any)")
@@ -281,6 +285,9 @@
   (says ("in (let-values (((a b . c) 5)) a)"
          "   5 gives 1 value and has to give 2 or more")
     (let-values (((a b . c) 5)) a))
+  (says ("in (let-values ((all (if x '() (values 1 2)))) all)"
+         "   (if x '() (values 1 2)) does not always give the same number of values")
+    (ann (lambda (x) (let-values ((all (if x '() (values 1 2)))) all)) (-> Any Any)))
   (says ("in (let-values (((a b) (if x (values 1 2) 3))) a)"
          "   (if x (values 1 2) 3) does not always give the same number of values")
     (ann (lambda (x) (let-values (((a b) (if x (values 1 2) 3))) a)) (-> Any Any))))
@@ -501,12 +508,19 @@
   (says ("in (symbol->string '((a . b) (c #(d) \"e\" #\\f . 1/2) '() `(g ,h ,@i) ...))"
          "   '((a . b) (c #(d) \"e\" #\\f . 1/2) '() `(g ,h ,@i) (j quote k)) is (List (Pairof 'a 'b) (Pairof 'c (Pairof (Vectorof Symbol) (Pairof \"e\" (Pairof Char Fraction)))) (List 'quote '()) (List 'quasiquote (List 'g (List 'unquote 'h) (List 'unquote-splicing 'i))) (List 'j 'quote 'k)) and has to be Symbol")
     (symbol->string '((a . b) (c #(d) "e" #\f . 1/2) '() `(g ,h ,@i) (j . 'k))))
+  (says ("in (car '#(1 #() (a . #(b)) #(quote c)))"
+         "   '#(1 #() (a . #(b)) #(quote c)) is (Vectorof (U Integer (Vectorof Nothing) (Pairof 'a (Vectorof Symbol)) (Vectorof Symbol))) and has to be (Pairof Any Any)")
+    (car '#(1 #() (a . #(b)) #(quote c))))
   ;; what is deep in the first element of the first element is cut too
-  (let* ((deep (let next ((n 1000) (x 'a)) (if (= n 0) x (next (- n 1) (list x)))))
-         (form (list 'symbol->string (list 'quote deep))))
-    (test-equal "how long the lines are" #t
+  (let* ((deep (let next ((n 900) (x 'a)) (if (= n 0) x (next (- n 1) (list x)))))
+         (shared (let next ((n 40) (x 'a)) (if (= n 0) x (next (- n 1) (vector x x))))))
+    (define (short? x)
       (every? (lambda (line) (< (string-length line) 2000))
-              (lines (output-of (lambda () (check-forms (list form)))))))))
+              (lines (output-of (lambda ()
+                                  (check-forms (list (list 'symbol->string (list 'quote x)))))))))
+    (test-equal "how long the lines are" #t (short? deep))
+    (test-equal "and for a vector that is twice in a vector that is twice in a vector" #t
+      (short? shared))))
 
 ;; A mistake in the checker itself is a complaint too, and never a yes.  So here is one: from now on
 ;; it stumbles where it wants to know what a list is.

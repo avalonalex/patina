@@ -40,12 +40,17 @@
     (if (not (variable-holds v))
         (begin (set! assigned (cons (cons (third b) x) assigned))
                (set-variable-holds! v none) (once-more v)))
-    (let* ((r (one-value-of (third e) (look (third e) sc #f))) (sc (learn r sc)))
+    (let* ((r (one-value-of (third e) (new-value v (third e) sc))) (sc (learn r sc)))
       (if (not (good? r (variable-holds v) sc))
           (begin
             (set-variable-holds! v (grown v (variable-holds v) (type-now r sc)))
             (once-more v)))
       (also (result-after r) (value 'void)))))
+
+;; What a new procedure takes, nobody has to say again, if it takes what the old one took.
+(define (new-value v e sc)
+  (or (and (makes-procedure? e sc) (attempt (lambda () (look e sc (variable-holds v)))))
+      (look e sc #f)))
 
 ;;; A type for what v holds: for all that is in old, and in t.  That this is a 0 says nothing, as it
 ;;; will be another number soon.  And of what v holds from one call to the next, nobody may say that

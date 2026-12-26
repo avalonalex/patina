@@ -8,7 +8,7 @@
     (let-values (_ ((formals _) ...) _ _ ...)) (let*-values (_ ((formals _) ...) _ _ ...))
     (and (_ _ ...)) (or (_ _ ...)) (when (_ _ _ _ ...)) (unless (_ _ _ _ ...))
     (cond (_ (_ _ ...) (_ _ ...) ...)) (case (_ _ (_ _ _ ...) (_ _ _ ...) ...))
-    (guard (_ (name (_ _ ...) ...) _ _ ...))
+    (guard (_ (name (_ _ ...) (_ _ ...) ...) _ _ ...))
     (parameterize (_ ((_ _) ...) _ _ ...)) (delay (_ _)) (delay-force (_ _)) (quasiquote (_ _))
     (ann (_ _ _)) (trust (_ _ _))))
 (define (well-formed! e)

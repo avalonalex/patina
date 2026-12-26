@@ -26,9 +26,18 @@
                           '(list cons vector values)))
                 (any? (lambda (e) (makes-procedure? e sc)) (cdr e))))))
 (define (apply-to f args sc want)       ; f: the result for the procedure
-  (let ((known (cons f (filter (lambda (r) r) (map argument-result args)))))
-    (also (apply conj (map result-after known))
-      (apply-type (result-type f) args (fold learn sc known) want))))
+  (let* ((known (cons f (filter (lambda (r) r) (map argument-result args))))
+         (inside (fold learn sc known)))
+    (if inside
+        (also (apply conj (map result-after known)) (apply-type (result-type f) args inside want))
+        (begin (for-each look-at-it-too args) never))))
+;; One of them never comes back, so nothing is called.  But nobody knows which one is computed
+;; first.  So those that have no result yet need a look too, as in (list (begin (car 5) (lambda ...))
+;; (raise 1)).  Only a lambda itself does nothing.
+(define (look-at-it-too a)
+  (let ((e (argument-expression a)) (sc (argument-scope a)))
+    (if (not (or (argument-result a) (word? (car e) 'lambda sc) (word? (car e) 'case-lambda sc)))
+        (look e sc #f))))
 
 ;; From here on sc knows all that is known when the arguments are there.
 (define (apply-type t args sc want)
@@ -39,7 +48,7 @@
         ((both) (apply-first (cdr m) args sc want))
         (else (if (pair? args) (wrong "a parameter object takes no arguments"))
               (value (second m)))))
-    (cond ((or (null? ms) (not sc)) never)
+    (cond ((null? ms) never)
           ((< (length callable) (length ms))
            (let ((others (filter (lambda (m) (not (memq m callable))) ms)))
              (complain (list "what is called here" (if (null? callable) "is" "can be")
@@ -94,7 +103,10 @@
     (cond ((and (argument-guessed arg) (fits? (result-type (argument-guessed arg)) want))
            (argument-guessed arg))      ; the guess was right.  Without this, twelve calls of map in
                                         ; each other take too long
-          ((not r) (look e (argument-scope arg) want))
+          ((not r)
+           (let* ((sc (argument-scope arg)) (before complaints)         ; if nobody knows what is
+                  (r (and (none? want) (look e sc #f))))        ; wanted, a mistake in e comes first
+             (if (eq? before complaints) (look e sc want) r)))
           ((good? r want sc) r)
           ((and (holds-places? want)
                 (attempt (lambda () (look e (argument-scope arg) want))))

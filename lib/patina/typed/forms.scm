@@ -186,10 +186,15 @@
   (let ((facts (apply conj (map-in-order known (second e)))))
     (also facts (body (cddr e) (assume facts sc) want))))
 (define (look-at-delay e sc want)       ; it is computed later; but what is known now stays true
-  (value (list 'own 'Promiseof (result-type (one-value-of (second e) (look (second e) sc #f))))))
+  (value (list 'own 'Promiseof
+               (result-type (one-value-of (second e) (look (second e) sc (promised want)))))))
 (define (look-at-delay-force e sc want)
-  (let ((r (look (second e) sc '(own Promiseof any))))
+  (let ((r (look (second e) sc (list 'own 'Promiseof (or (promised want) 'any)))))
     (value (if (never? r) (list 'own 'Promiseof none) (result-type r)))))
+(define (promised want)                 ; what the value has to be, if a promise is wanted
+  (let ((ms (filter (lambda (m) (and (tagged? m 'own) (eq? 'Promiseof (second m))))
+                    (if want (kinds-in want) '()))))
+    (and (pair? ms) (null? (cdr ms)) (third (car ms)))))
 (define (look-at-ann e sc want)         ; (ann e type)
   (let ((t (type-written (third e) sc))) (as-a t (look (second e) sc t))))
 (define (look-at-trust e sc want)       ; (trust e type): nobody looks whether it is so
