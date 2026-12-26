@@ -33,8 +33,8 @@
          => (lambda (b)
               (if (and (> (third b) (frame-now (car env)))
                        (or (macro? (second b)) (names-macro? x (cdr env))))
-                  (wrong (list (code x) "is a macro here or there, and this comes before its"
-                               "definition: the systems do not agree what it is then")))
+                  (wrong (list "the systems do not agree what" (code x)
+                               "is before its definition")))
               (second b)))
         (else (ask! x (car env)) (meaning x (cdr env)))))
 (define (names-macro? x env)            ; this does not count as asking
@@ -61,7 +61,7 @@
 (define (bind xs env)                   ; new variables, for what is inside of a form
   (different! xs)
   (cons (make-frame (map-in-order (lambda (x) (list x (own-name x) 0)) xs) #f 0 #f) env))
-(define (variable x env)
+(define (as-variable x env)            ; how the variable x is called in the new program
   (let ((m (meaning x env)))
     (cond ((macro? m) (wrong (list (code x) "is a macro, and not a value")))
           ((memq m all-words) (wrong (list (code x) "is a word of the language, and not a value")))
@@ -69,7 +69,7 @@
 (define (new-names formals env)
   (cond ((null? formals) '())
         ((pair? formals) (cons (new-names (car formals) env) (new-names (cdr formals) env)))
-        (else (variable formals env))))
+        (else (as-variable formals env))))
 (define (means? x word env) (and (identifier? x) (eq? word (meaning x env))))
 (define (head e env) (and (pair? e) (identifier? (car e)) (meaning (car e) env)))
 
@@ -83,7 +83,7 @@
 
 ;;; (expand e env) is the expression e without macros.
 (define (expand e env)
-  (cond ((identifier? e) (variable e env))
+  (cond ((identifier? e) (as-variable e env))
         ((null? e) (wrong "() is no expression; the empty list is written '()"))
         ((not (pair? e))
          (if (and (vector? e) (not (equal? e (as-data e))))
@@ -118,7 +118,7 @@
    (list
     (list 'quote (lambda (l env) (as-data l)))
     (list 'quasiquote (lambda (l env) (list (expand-template (first l) 1 env))))
-    (list 'set! (lambda (l env) (cons (variable (first l) env) (each (cdr l) env))))
+    (list 'set! (lambda (l env) (cons (as-variable (first l) env) (each (cdr l) env))))
     (list 'lambda (lambda (l env) (expand-clause l env)))
     (list 'case-lambda
           (lambda (l env) (map-in-order (lambda (c) (expand-clause c env)) l)))
@@ -137,7 +137,7 @@
     (list 'guard                        ; (guard (x clause ...) form ...)
           (lambda (l env)
             (let ((inside (bind (list (car (first l))) env)))
-              (cons (cons (variable (car (first l)) inside)
+              (cons (cons (as-variable (car (first l)) inside)
                           (expand-clauses (cdr (first l)) expand inside))
                     (expand-body (cdr l) env)))))
     (list 'parameterize
@@ -194,6 +194,9 @@
                (let ((first-one (go (car d) depth #t))) (cons first-one (go (cdr d) depth #f)))))
             ((not (and (list? d) (= 2 (length d))))
              (wrong (list (code d) "is not right: it takes one expression")))
+            ((and (alias? (car d)) (or (eq? word 'quasiquote) (> depth 1)))
+             (wrong (list "if a macro makes one template in another one, the systems do not agree"
+                          "what comes out")))
             ((eq? word 'quasiquote) (list word (go (second d) (+ depth 1) #f)))
             ((> depth 1) (list word (go (second d) (- depth 1) #f)))
             ((or in-list? (eq? word 'unquote)) (list word (expand (second d) env)))
@@ -249,21 +252,21 @@
              (define! x #f env)
              (for-name x env
                (lambda ()
-                 (if (not procedure?) (list 'define (variable x env) (expand (second l) env))
+                 (if (not procedure?) (list 'define (as-variable x env) (expand (second l) env))
                      (let ((c (expand-clause (cons (cdr (first l)) (cdr l)) env)))
-                       (cons 'define (cons (cons (variable x env) (car c)) (cdr c))))))))))
+                       (cons 'define (cons (cons (as-variable x env) (car c)) (cdr c))))))))))
    (list 'define-values
          (lambda (l env)
            (define-all! (names-of (first l)) env)
            (lambda () (list 'define-values (new-names (first l) env) (expand (second l) env)))))
    (list ': (lambda (l env)
-              (lambda () (list ': (variable (first l) env) (as-type (second l) env)))))
+              (lambda () (list ': (as-variable (first l) env) (as-type (second l) env)))))
    (list 'define-type
          (lambda (l env)
            (let* ((head (first l)) (x (if (pair? head) (car head) head)))
              (define! x #f env)
              (lambda ()
-               (let ((x (variable x env)))
+               (let ((x (as-variable x env)))
                  (cons 'define-type (cons (if (pair? head) (cons x (as-type (cdr head) env)) x)
                                           (as-type (cdr l) env))))))))
    (list 'define-record-type            ; name (maker field ...) test (field reader modifier) ...
@@ -272,9 +275,9 @@
              (define-all! (append (list (first l) (car maker) (third l)) (append-map cdr fields))
                           env)
              (lambda ()
-               (append (list 'define-record-type (variable (first l) env)
-                             (cons (variable (car maker) env) (as-data (cdr maker)))
-                             (variable (third l) env))
+               (append (list 'define-record-type (as-variable (first l) env)
+                             (cons (as-variable (car maker) env) (as-data (cdr maker)))
+                             (as-variable (third l) env))
                        (map (lambda (f) (cons (as-data (car f)) (new-names (cdr f) env)))
                             fields))))))
    (list 'define-syntax
@@ -291,7 +294,7 @@
 (define (for-name x env thunk)          ; complaints begin with the name, if x is known everywhere
   (if (pair? (cdr env)) thunk
       (lambda ()
-        (parameterize ((whose (cons (car (whose)) (variable x env)))) (thunk)))))
+        (parameterize ((whose (cons (car (whose)) (as-variable x env)))) (thunk)))))
 (define (macro-from e env)              ; e: what comes after the name of a macro
   (if (not (eq? 'syntax-rules (head e env)))
       (wrong "I know only macros that are made with syntax-rules"))
