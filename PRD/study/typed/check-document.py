@@ -11,9 +11,9 @@ In the document:
                        be broken: what is indented by more than the line before goes on it.
   ```text Patina       the same, but the message is Patina's own: other systems are not asked.
   ```scheme FILE       code: this stands in FILE, but for line breaks.  FILE is in
-                       lib/patina/typed/, in tests/ or in tests/files/.  "..." alone on a
-                       line stands for lines left out.  Lines that are the same are indented
-                       in the same way.
+                       lib/patina/typed/, of the repository or of the prototype, in
+                       tests/ or in tests/files/.  "..." alone on a line stands for lines
+                       left out.  Lines that are the same are indented in the same way.
   ```scheme + FILE     both: a part of the session, and it stands in FILE
   ```scheme -          code that is only shown, with a reason in the text
 
@@ -29,7 +29,7 @@ import concurrent.futures, os, pathlib, re, shutil, subprocess, sys, tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PATINA = os.environ.get('PATINA', str(ROOT / 'target/release/patina'))
-SOURCES = [HERE / 'lib/patina/typed', HERE / 'tests', HERE / 'tests/files', HERE]
+SOURCES = [ROOT / 'lib/patina/typed', HERE / 'lib/patina/typed', HERE / 'tests', HERE / 'tests/files', HERE]
 MARK = '=-=-= block '
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files forget-program! forget-files! watch-loops! type-rule! set-prover! theorem def
@@ -177,8 +177,12 @@ def main():
     if '--chapter' in options: blocks = [b for b in blocks if options['--chapter'].lower() in b.chapter.lower()]
     lib = HERE / 'lib'
     hosts = [('Patina', [PATINA, '-I', str(lib)])]
-    with tempfile.TemporaryDirectory() as only:         # chibi and Gauche find (patina proof) here, and nothing else of lib/
-        os.symlink(ROOT / 'lib/patina', only + '/patina')
+    with tempfile.TemporaryDirectory() as only:         # what chibi and Gauche find of lib/, and nothing else
+        os.makedirs(only + '/patina/typed'); os.symlink(ROOT / 'lib/patina', only + '/there')
+        for name in ('proof.sld', 'proof'): os.symlink(ROOT / 'lib/patina' / name, only + '/patina/' + name)
+        # chibi looks for "types.scm" in every place, and would take the one of the prototype
+        types = (ROOT / 'lib/patina/typed/types.sld').read_text(encoding='utf-8')
+        pathlib.Path(only, 'patina/typed/types.sld').write_text(re.sub(r'"(\w+\.scm)"', r'"../../there/typed/\1"', types), encoding='utf-8')
         if '--hosts' in options:
             hosts.append(('Patina --tree-walker', [PATINA, '--tree-walker', '-I', str(lib)]))
             for name, command in (('chibi', ['chibi-scheme']), ('Gauche', ['gosh', '-r7'])):

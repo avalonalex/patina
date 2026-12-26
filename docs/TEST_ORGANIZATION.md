@@ -710,7 +710,7 @@ heap ceiling. The first guards the failure #317 hid: an in-process alarm that
 Gauche caught let a spinning `test-error` row pass.
 
 **Where a new `.scm` file goes: directory by kind, filename by concern.** The
-directory is one of the eight above and says what *sort* of thing the file is
+directory is one of the nine above and says what *sort* of thing the file is
 about (`proof/` and `typed/` are the exceptions: each holds all tests of one
 library, `(patina proof)`, #1219, and `(patina typed)`, #1304); the filename
 keeps the concern name the test has always had

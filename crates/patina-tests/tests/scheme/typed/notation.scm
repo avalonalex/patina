@@ -78,7 +78,7 @@
  '((Strnig "there is no type with this name:" Strnig)
    ((-> Integer (Listof (U Symbol Strnig))) "there is no type with this name:" Strnig)
    ((Strnig Integer) "there is no type with this name:" Strnig)
-   ((-> A A) "there is no type with this name; is an (All (A ...) ...) missing around it?:" A)
+   ((-> A A) "there is no type with this name (is an (All (A ...) ...) missing around it?):" A)
    ((Listof) "this name takes 1 type, and gets 0:" (Listof))
    (Listof "this name takes 1 type, and gets 0:" Listof)
    ((Pairof Integer) "this name takes 2 types, and gets 1:" (Pairof Integer))

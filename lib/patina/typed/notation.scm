@@ -66,7 +66,7 @@
           (or (assq name names)
               (wrong name "there is no type with this name"
                      (if (= 1 (string-length (symbol->string name)))
-                         "; is an (All (A ...) ...) missing around it?" "")
+                         " (is an (All (A ...) ...) missing around it?)" "")
                      ":")))
          (n (second meaning)) (type (third meaning)))
     (cond ((and (null? arguments) (tagged? type 'rec 'own)) type)       ; Box: some box
