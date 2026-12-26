@@ -117,6 +117,10 @@
     (: x Intger)
     (define x 5)
     (string-length x))
+  (says ("in (5)"                       ; so nobody gets to the body
+         "   what is called here is 5 and has to be a procedure")
+    (define p (make-parameter 0))
+    (parameterize ((p (5))) (define x (car 6)) (begin x)))
   ;; with a type line one can go on
   (says ("f: in (car 5)"
          "   5 has to be (Pairof Any Any)"

@@ -43,10 +43,11 @@
 
 ;;; A body.  If it has definitions, they come first.
 (define (body forms sc want)
-  (let ((items (items-of forms sc)))
-    (check-order! items)
-    (if (every? (kind? 'expression) items) (sequence (map item-expression items) sc want)
-        (look-at-block items sc want #f))))
+  (if (not sc) never                    ; the program does not get there
+      (let ((items (items-of forms sc)))
+        (check-order! items)
+        (if (every? (kind? 'expression) items) (sequence (map item-expression items) sc want)
+            (look-at-block items sc want #f)))))
 (define (check-order! items)
   (if (not (and (pair? items) ((kind? 'expression) (last items))))
       (wrong "a body ends with an expression"))
