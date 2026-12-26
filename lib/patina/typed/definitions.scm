@@ -291,18 +291,23 @@
 ;; something else, that perhaps is only tried.  What is wrong here is said in any case.
 (define looking-at (make-parameter '()))        ; these definitions
 (define (look-now-at! d)
-  (let* ((i (definition-item d)) (b (definition-block d)) (top? (block-top? b)))
-    (define (look-at-it) (look-at-procedure i (block-scope b) #f))
+  (let* ((i (definition-item d)) (b (definition-block d)) (top? (block-top? b)) (said '()))
+    (define (look-at-it)                ; what has ended it, or the result
+      (parameterize ((looking-at (cons d (looking-at))) (exactly? #f)
+                     (whose (if top? (whose-item i) (whose))))
+        (let ((r (catch (lambda () (look-at-procedure i (block-scope b) #f)) (lambda (c) c))))
+          (set! said complaints)
+          r)))
     (if (memq d (looking-at))
         (wrong (list (code (car (item-names i))) "can call itself, so it needs a type line")))
-    (with-complaints '()
-      (lambda ()
-        (let ((r (parameterize ((looking-at (cons d (looking-at))) (exactly? #f)
-                                (whose (if top? (whose-item i) (whose))))
-                   (if top? (catch look-at-it (lambda (c) (note c) never)) (look-at-it)))))
-          (set-definition-type! d (result-type r))
-          (set-definition-state! d (if (and top? (pair? complaints)) 'broken #f))
-          (set-block-said! b (append complaints (block-said b))))))))
+    (let ((r (with-complaints '() look-at-it)))
+      (define (say-later cs) (set-block-said! b (append cs (block-said b))))
+      (cond ((not (complaint? r))
+             (say-later said)
+             (set-definition-type! d (result-type r))
+             (set-definition-state! d (if (and top? (pair? said)) 'broken #f)))
+            (top? (say-later (cons r said)) (set-definition-state! d 'broken))
+            (else (for-each report (reverse said)) (raise r))))))     ; the look at the body ends too
 
 ;; At the top each item is looked at for itself.  If something is wrong, then what has no type line
 ;; is broken, and the program goes on.

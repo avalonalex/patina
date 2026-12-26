@@ -71,6 +71,35 @@
     (+ "a" 1)
     (h)))
 
+(test-group "nothing gets lost"
+  ;; a form that makes no sense ends the look at this definition, and not at the others
+  (says ("in (+ 1 'a)"
+         "   'a has to be Number"
+         "f: in (+ 1 'b)"
+         "   'b has to be Number"
+         "f: in (if)"
+         "   this form is not written as it has to be.  It looks like this:"
+         "     (if _ _) or (if _ _ _)"
+         "in (+ 1 'd)"
+         "   'd has to be Number")
+    (+ 1 'a)
+    (define (f) (define (g) (+ 1 'b) (if) (+ 1 'c)) (g))
+    (f)
+    (+ 1 'd))
+  (says ("in (+ 1 'a)"
+         "   'a has to be Number"
+         "f: in (+ 1 'b)"
+         "   'b has to be Number"
+         "f: in (if)"
+         "   this form is not written as it has to be.  It looks like this:"
+         "     (if _ _) or (if _ _ _)"
+         "in (+ 1 'd)"
+         "   'd has to be Number")
+    (+ 1 'a)
+    (define (f) (+ 1 'b) (if) (+ 1 'c))
+    (f)
+    (+ 1 'd)))
+
 (test-group "one mistake is one complaint"
   (says ("x: in (car 5)"
          "   5 has to be (Pairof Any Any)")
