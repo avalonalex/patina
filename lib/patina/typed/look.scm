@@ -82,7 +82,8 @@
          (if d (use! x d))
          (cond ((variable-holds v) => value)
                ((variable-object v) => (lambda (o) (value-of o sc)))
-               (else (value (or (definition-line d) (definition-type d)))))))   ; a procedure
+               ((and d (or (definition-line d) (definition-type d))) => value)  ; a procedure
+               (else (as-a none (value 'any))))))       ; there is a complaint about its value
       ((standard) (value (second b)))
       ((word) (wrong (list (code x) "is a word of the language, and not a value")))
       ((type) (wrong (list (code x) "is a type, and not a value")))

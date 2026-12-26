@@ -157,6 +157,24 @@
   (says ("in (exit)"
          "   what comes after this is never reached")
     (exit)
+    (car 5))
+  ;; after a mistake, what is known may be wrong, and nobody hears more of it
+  (says ("v: in (define v (ann 5 Nothing))"
+         "   5 has to be Nothing"
+         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))"
+         "in (car 5)"
+         "   5 has to be (Pairof Any Any)")
+    (define v (ann 5 Nothing))
+    (define w v)
+    (string-length w)
+    (car 5))
+  (says ("make-point: in (: make-point (-> Integer point))"
+         "   there is no type with this name: Integer"
+         "in (car 5)"
+         "   5 has to be (Pairof Any Any)")
+    (: make-point (-> Integer point))
+    (define-record-type point (make-point x) point? (x Integer))
+    (make-point 1)
     (car 5)))
 
 (test-group "names"

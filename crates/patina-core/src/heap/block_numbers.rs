@@ -54,7 +54,7 @@ impl Heap {
     pub fn alloc_real(&self, f: f64) -> TaggedValue {
         let real = self.alloc_words([FLONUM, f.to_bits()], Lane::Apart);
         #[cfg(feature = "gc-census")]
-        self.census_alloc_block(real, crate::census::imp::V_REAL, FLONUM_BYTES, FLONUM_BYTES);
+        self.census_alloc_flonum(real, f);
         real
     }
 

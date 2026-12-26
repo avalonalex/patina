@@ -107,15 +107,19 @@
           (else (mismatch e r sc want
                           (substitute (filter (lambda (b) (not (none? (cdr b)))) guess) p))))))
 (define (holds-places? t)               ; something that can be written to
-  (and (pair? t) (or (memq (car t) '(vec param rec own)) (holds-places? (car t))
-                     (holds-places? (cdr t)))))
+  (let next ((t t) (names '()))         ; names: of the types that we are inside of
+    (and (pair? t)
+         (or (memq (car t) '(vec param rec own)) (next (car t) names) (next (cdr t) names)
+             (and (eq? (car t) 'use) (not (memv (second t) names))
+                  (any? (lambda (m) (next m (cons (second t) names))) (kinds-in t)))))))
 
 ;;; What do the type variables ids of the procedure f stand for in this call?  The answer is a list
 ;;; of (id . type), and a guess: only then each argument is held against its parameter.
 ;;;
 ;;; First come the values, and then the procedures that have a type.  A lambda is read with what is
-;;; known by then.  What it gives can come back to it, as the second argument of (fold f x l) does.
-;;; So it is read once more, until it gets nothing new; but not more than six times.
+;;; known by then.  What a procedure gives can come back to it, as the second argument of f does in
+;;; (fold f x l).  So all of them are asked once more, until they get nothing new; but not more than
+;;; six times.
 (define (guessed-types ids f params args sc want)
   (define (open? t) (any? (lambda (id) (memv id ids)) (type-variables t)))
   (define (types arg)
@@ -136,27 +140,29 @@
                   (fit (join* (map (lambda (t) (with-parameters-of p t)) (parts (result-type r))))
                        p s))))
           s)))
-  (define given                         ; the variables that say what a lambda gets
+  (define-values (procedures others)
+    (separated (lambda (p) (procedure? (car (types (car p))))) known))
+  (define given                         ; the variables that say what a procedure gets
     (append-map (lambda (p)
                   (if (tagged? (cdr p) 'fn)
                       (type-variables (list (fn-params (cdr p)) (fn-rest (cdr p))))
                       '()))
-                lambdas))
-  (define-values (procedures others)
-    (separated (lambda (p) (procedure? (car (types (car p))))) known))
+                (append procedures lambdas)))
   (define (new? a)
     (and (not (symbol? (argument-expression a))) (not (result-object (argument-result a)))
          (holds-places? (result-type (argument-result a)))))
-  (define (asked s careless?)           ; s and all that is known; or #f, if something does not fit
+  (define (asked ps s careless?)        ; s and what is known of ps; or #f, if something does not fit
     (define (ask p s)
       (define (each fit) (any? (lambda (t) (fit t (cdr p) s)) (types (car p))))
       (and s (or (and (not (new? (car p))) (each fit))
                  (and (or careless? (new? (car p))) (or (each fit-elements) s)))))
-    (fold ask (fold ask s others) procedures))
+    (fold ask s ps))
+  (define all (append others procedures))
   (let ((nothing (map (lambda (id) (list id '() '())) ids)))
-    (let next ((s (or (and want (asked (fit (fn-result f) want nothing) #f)) (asked nothing #t)))
+    (let next ((s (or (and want (asked all (fit (fn-result f) want nothing) #f))
+                      (asked all nothing #t)))
                (rounds 0))
-      (let* ((new (fold read s lambdas))
+      (let* ((new (fold read (asked procedures s #t) lambdas))
              (more (filter (lambda (id) (not (fits? (solution (list 'var id) new)
                                                     (solution (list 'var id) s))))
                            given))
