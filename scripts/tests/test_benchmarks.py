@@ -1322,7 +1322,7 @@ class GcCensusArithmetic(unittest.TestCase):
         self.assertTrue(any('deeprec 200,000 frames' in line for line in self.census.report_lines(r)))
         # Of 100 flonums, 80 in a word, 10 zeros and 10 with a box each (K6).
         self.assertEqual(r['flonums'], {'a': [80, 10, 0, 10], 'deeprec': [80, 10, 0, 10]})
-        self.assertTrue(any('flonums of a, 0.0 M: 90.00% would allocate nothing (80.00% in a word, 10.00% zeros, '
+        self.assertTrue(any('flonums of a, 0.0 M: 90.00% allocate nothing (80.00% in a word, 10.00% zeros, '
                             '0.00% infinities and NaNs)' in line for line in self.census.report_lines(r)))
         few = {'b': {'default': {'summary': parse(self.summary(pairs=100_000)), 'log': [], 'gclog': []}}}
         self.assertEqual(self.census.rows(few)['flonums'], {}, 'under 1% of what it allocates')
