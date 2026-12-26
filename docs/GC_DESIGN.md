@@ -209,11 +209,13 @@ stale stamp and a `GC_POISON` word.
 **A primitive and a parameter are addresses under `1111`** since 5c.5
 (#1055; `heap/block_objects.rs`): a header, whose type code says the kind,
 then fixed words. They are the first of the small headered kinds, and
-5c.10's, below, follow their form. §6 lays the procedure kinds out on `0101` with a
+5c.10's, below, follow their form. §6 first laid the procedure kinds out on `0101` with a
 descriptor's reference first; they keep a header under `1111` (engineering
 call E5 on #1055), since under `0101` every call
 through a closure would first have to tell a closure's descriptor from a
-parameter's. An accessor (`Heap::headered`) checks, in every build, that the
+parameter's. That is final since 5f.3 (#1058), a continuation's header too: a
+wrapper that made invoking one an ordinary call was measured to save the call
+nothing. An accessor (`Heap::headered`) checks, in every build, that the
 word's granule is in the data, once for the header and the word after it,
 and answers a kind's object only where the header's type code is the
 kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
