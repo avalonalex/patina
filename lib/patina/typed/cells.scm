@@ -38,8 +38,9 @@
 
 (define (look-at-set! e sc want)
   (let* ((x (second e)) (b (lookup x sc)) (v (and b (eq? 'variable (car b)) (second b))))
-    (if (not v) (wrong (list (code x) (if b "is defined outside, and cannot be assigned here"
-                                          "is assigned, and I do not know this variable"))))
+    (if (not v)
+        (wrong (if b (list (code x) "is defined outside, and cannot be assigned here")
+                   (list "I know no variable" (code x)))))
     (if (not (variable-holds v))
         (begin (set! assigned (cons (cons (third b) x) assigned))
                (set-variable-holds! v none) (once-more v)))
@@ -55,7 +56,9 @@
 ;;; A type for what v holds: for all that is in old, and in t.  That this is a 0 says nothing, as it
 ;;; will be another number soon.  And of what v holds from one call to the next, nobody may say that
 ;;; it is an A of this call.
-(define (grown v old t) (general-list (join old (widened (if (younger? t v) 'any t)))))
+(define (grown v old t)
+  (let ((t (general-list (join old (widened (if (younger? t v) 'any t))))))
+    (if (larger-than? 1000 t) (wrong grows) t)))
 (define (younger? t v) (any? (lambda (id) (> id (variable-age v))) (type-variables t)))
 (define (widened t)
   (join* (map (lambda (m) (cond ((tagged? m 'num) (if (< (second m) 0) 'int 'nat))

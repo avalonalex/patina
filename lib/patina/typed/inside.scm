@@ -8,6 +8,8 @@
 ;;; `minus` what is left of the first type stays as it is.
 (define step-limit 30000)               ; two grammars with 100 kinds of nodes need 11000
 (define steps #f)                       ; since the question began, or #f between two questions
+(define all-steps 0)                    ; of all questions until now
+(define (steps-so-far) (+ all-steps (or steps 0)))
 (define (step!) (set! steps (+ steps 1)) (<= steps step-limit))
 (define (weigh x)                       ; one step for each word in x, or #f if that is too much
   (if (pair? x) (and (weigh (car x)) (weigh (cdr x))) (step!)))
@@ -27,7 +29,9 @@
     (dynamic-wind
      (lambda () (set! asked '()) (if first? (begin (set! steps 0) (set! refused '()))))
      ask
-     (lambda () (set! asked outer) (if first? (set! steps #f))))))
+     (lambda ()
+       (set! asked outer)
+       (if first? (begin (set! all-steps (steps-so-far)) (set! steps #f)))))))
 
 ;;; A named type can contain itself, so a question can come back to itself.  Then there was no
 ;;; reason to say no, and there will be none: the answer is yes.  `asked` has the questions that are

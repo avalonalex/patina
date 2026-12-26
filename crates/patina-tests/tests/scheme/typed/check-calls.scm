@@ -29,6 +29,10 @@
   (syntax-rules ()
     ((_ form ... value)
      (test-equal (as-text '(form ...)) '(refused value) (outcome '(form ...))))))
+(define-syntax refused                  ; whatever happens when it runs
+  (syntax-rules ()
+    ((_ form ...) (test-equal (as-text '(form ...)) #f (accepted? '(form ...))))))
+
 (test-begin "typed-check-calls")
 
 (test-group "needs and promises"
@@ -75,11 +79,11 @@
   (good (map car '((1 2) (3 4))) (1 3))
   (good (map cadr '((1 "a") (3 "b"))) ("a" "b"))
   (bad (map cadr '((1 2) (3))))
-  (good (for-each display '()) #t)
-  (good ((map (lambda (x) x) '())) #f))
+  (good (map (lambda (x) x) '()) ())
+  (good (let ((l '(1 2))) (for-each (lambda (x) (+ x 1)) l) (length l)) 2)
+  (bad (for-each (lambda (x) (string-length x)) '("a" 2))))
 
 (test-group "what is wanted goes in"
-  (good ((ann (lambda (x) (lambda (y) (+ x y))) (-> Integer (-> Integer Integer))) 1) 2)
   (good (((ann (lambda (x) (lambda (y) (+ x y))) (-> Integer (-> Integer Integer))) 1) 2) 3)
   (bad (((ann (lambda (x) (lambda (y) (+ x y))) (-> Integer (-> Any Integer))) 1) "2"))
   (good ((ann (if #t (lambda (x) (+ x 1)) (lambda (x) x)) (-> Integer Integer)) 5) 6)
@@ -89,7 +93,8 @@
   (good ((car (ann (list (lambda (x) (+ x 1))) (List (-> Integer Integer)))) 5) 6)
   (good ((cdr (ann (cons 'inc (lambda (x) (+ x 1))) (Pairof Symbol (-> Integer Integer)))) 5) 6)
   (good ((vector-ref (ann (vector (lambda (x) (+ x 1))) (Vectorof (-> Integer Integer))) 0) 5) 6)
-  (good ((ann (lambda (x) (+ x 1)) (U #f (-> Integer Integer))) 5) 6)
+  (good (let ((f (ann (lambda (x) (+ x 1)) (U #f (-> Integer Integer))))) (if f (f 5) 0)) 6)
+  (strict ((ann (lambda (x) (+ x 1)) (U #f (-> Integer Integer))) 5) 6)
   (strict ((lambda (x) (+ x 1)) 5) 6)
   (good ((lambda (x) (if (exact-integer? x) (+ x 1) 0)) 5) 6)
   (bad ((lambda (x) (string-length x)) 5))
@@ -125,7 +130,7 @@
   (bad (+ 1 ((ann (case-lambda ((x y) (car l)) ((x . l) x)) (-> Integer Integer * Integer)) 1 2)))
   (good ((ann (case-lambda ((x . l) x) ((x) (car x))) (-> Integer Integer * Integer)) 1) 1)
   (bad ((ann (case-lambda ((x) x) ((x y) y)) (-> Integer Integer * Integer)) 1 2 3))
-  (good ((ann (case-lambda ((x y z . l) (car (append l (list z)))) ((x . l) x)) (-> Integer Integer * Any)) 1 2) 1)
+  (good ((ann (case-lambda ((x y z) (cons z y)) ((x . l) x)) (-> Integer Integer * Any)) 1 2) 1)
   ;; without a wish, too: here a call with one argument gives a string
   (good (let ((f (case-lambda ((x) "one") ((x . l) 2)))) (list (f 1) (f 1 2))) ("one" 2))
   (bad (let ((f (case-lambda ((x) "one") ((x . l) 2)))) (+ 1 (f 1))))
@@ -174,8 +179,9 @@
   (strict (let ((twice (ann (lambda (f x) (f (f x))) (All (A) (-> (-> A A) A A)))))
             (twice (lambda (x) (vector x)) 1))
           #(#(1)))
-  (good (let ((twice (ann (lambda (f x) (f (f x))) (All (A) (-> (-> A A) A A))))) (twice (lambda (x) (cons x x)) 1))
-        ((1 . 1) . (1 . 1))))
+  (strict (let ((twice (ann (lambda (f x) (f (f x))) (All (A) (-> (-> A A) A A)))))
+            (twice (lambda (x) (cons x x)) 1))
+          ((1 . 1) . (1 . 1))))
 
 (test-group "who chooses"
   (bad ((ann (lambda (f) (list (f 1) (f "one"))) (All (A) (-> (-> A Any) Any))) (lambda (n) (+ n 1)))
@@ -212,7 +218,8 @@
   (good (let ((s? (ann (lambda (x) (string? x)) (-> Any Boolean : String / Nothing))) (x (car '("a" 5))))
           (if (s? x) (string-length x) 0))
         1)
-  (strict (let ((s? (ann (lambda (x) (string? x)) (-> Any Boolean : String / Nothing))) (x (car '(1 "a"))))
+  (strict (let ((s? (ann (lambda (x) (string? x)) (-> Any Boolean : String / Nothing)))
+                (x (vector-ref (ann (vector 1) (Vectorof (U Integer String))) 0)))
             (if (s? x) 0 (+ x 1)))
           2)
   ;; a lambda is a test, too, without anybody's word for it
@@ -222,11 +229,11 @@
 (test-group "several values"
   (good (let-values (((q r) (floor/ 7 2))) (list q r)) (3 1))
   (bad (let-values (((q r) (floor/ 7 2))) (string-length q)))
-  (bad (let-values (((q) (floor/ 7 2))) q))
+  (refused (let-values (((q) (floor/ 7 2))) q)) ; what happens then differs from system to system
   (bad (let-values (((q r s) (floor/ 7 2))) q))
   (good (let-values (((q . more) (floor/ 7 2))) (list q more)) (3 (1)))
   (good (let-values ((all (floor/ 7 2))) (if (pair? all) (+ (car all) (cadr all)) 0)) 4)
-  (bad (+ 1 (floor/ 7 2)))
+  (refused (+ 1 (floor/ 7 2)))
   (good (let-values (((a b) (values 1 "a"))) (list (+ a 1) (string-length b))) (2 1))
   (bad (let-values (((a b) (values 1 "a"))) (+ a b)))
   (good (let-values (((a) (values 1))) (+ a (values 2))) 3)
@@ -236,8 +243,14 @@
   (good (let-values (((ok? x) (if (car '(#t)) (values #t "abc") (values #f 5)))) (if ok? (string-length x) (+ x 1)))
         3)
   (bad (let-values (((ok? x) (if (car '(#f)) (values #t "abc") (values #f 5)))) (if ok? (+ x 1) (string-length x))))
-  (good ((ann (lambda (x y) (if (< x y) (values x y) (values y x))) (-> Real Real (Values Real Real))) 1 1)
-        1)
+  (good (let-values (((a b) ((ann (lambda (x y) (if (< x y) (values x y) (values y x)))
+                                  (-> Real Real (Values Real Real)))
+                             2 1)))
+          (list a b))
+        (1 2))
+  (bad (let-values (((a b) ((ann (lambda (x y) (if (< x y) (values x y) x)) (-> Real Real (Values Real Real)))
+                            2 1)))
+         (list a b)))
   ;; in `let-values` no name is known before the body, and in `let*-values` those before it are
   (bad (let ((a "abc")) (let-values (((a) (values 5)) ((b) (values (+ a 1)))) b)))
   (good (let ((a "abc")) (let*-values (((a) (values 5)) ((b) (values (+ a 1)))) b)) 6)

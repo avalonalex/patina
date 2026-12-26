@@ -11,5 +11,5 @@
           fn-result fn-test instance spelling parts kinds-in join* one-value? general whole?
           type-variables substitute seen
           ;; what the variables of a call have to stand for
-          fit solution uppers-of)
+          fit solution uppers-of steps-so-far)
   (include "lists.scm" "types.scm" "inside.scm" "notation.scm"))

@@ -1,5 +1,5 @@
-;;; How each form has to be written: _ is anything, `name` a name, and `formals` the parameters of
-;;; a lambda.
+;;; How each form has to be written: _ is anything, `name` a name, `formals` the parameters of a
+;;; lambda, and ... means more of what stands before it, or none.
 (define shapes
   '((quote (_ _)) (if (_ _ _) (_ _ _ _)) (lambda (_ formals _ _ ...))
     (case-lambda (_ (formals _ _ ...) ...)) (set! (_ name _)) (begin (_ _ ...))
@@ -23,7 +23,9 @@
           (else (and (pair? e) (fits? (car e) (car p)) (fits? (cdr e) (cdr p))))))
   (let ((ps (assq (car e) shapes)))
     (if (and ps (not (any? (lambda (p) (fits? e p)) (cdr ps))))
-        (wrong "this form is not written as it has to be"))))
+        (wrong "this form is not written as it has to be.  It looks like this:"
+               (cons " " (cdr (append-map (lambda (p) (list "or" (code (cons (car e) (cdr p)))))
+                                          (cdr ps))))))))
 (define (names-of formals)
   (cond ((null? formals) '()) ((pair? formals) (cons (car formals) (names-of (cdr formals))))
         (else (list formals))))

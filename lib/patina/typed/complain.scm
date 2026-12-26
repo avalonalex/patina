@@ -43,10 +43,21 @@
 (define (quietly thunk otherwise)
   (with-complaints 'nobody-listens (lambda () (catch thunk (lambda (c) otherwise)))))
 
-;;; There always is an answer: so the steps are counted, for one expression of the program.
+;;; There always is an answer, and nobody has to wait long for it.  So the work is counted, for one
+;;; expression of the program: 1 for each look at a part of it, and 1 for 10 steps of the questions
+;;; about types.
 (define work 0)
+(define steps-before 0)
 (define work-limit 100000)
+(define (begin-work!) (set! work 0) (set! steps-before (steps-so-far)))
 (define (work!)
   (set! work (+ work 1))
-  (if (> work work-limit)
+  (if (> (+ work (quotient (- (steps-so-far) steps-before) 10)) work-limit)
       (wrong "this takes too long: say with ann what the procedures in it take and give")))
+(define (larger-than? n x)              ; does it have more than n pairs?  It can be a circle
+  (let next ((todo (list x)) (n n))
+    (cond ((null? todo) #f) ((< n 0) #t)
+          ((pair? (car todo)) (next (cons (caar todo) (cons (cdar todo) (cdr todo))) (- n 1)))
+          ((vector? (car todo)) (next (append (vector->list (car todo)) (cdr todo))
+                                      (- n 1 (vector-length (car todo)))))
+          (else (next (cdr todo) n)))))

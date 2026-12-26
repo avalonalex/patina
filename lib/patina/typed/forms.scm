@@ -9,8 +9,7 @@
     (also (result-after test) (either (result-then test) a (result-else test) b))))
 (define (either when-a a when-b b)      ; one result or the other
   (define (one-or-other part) (disj (short (conj when-a (part a))) (short (conj when-b (part b)))))
-  (define (short f) (if (> (size f) 300) yes f))        ; a long cond has a lot to say
-  (define (size x) (if (pair? x) (+ 1 (size (car x)) (size (cdr x))) 0))
+  (define (short f) (if (larger-than? 300 f) yes f))    ; a long cond has a lot to say
   (cond ((never? a) (also when-b b)) ((never? b) (also when-a a))
         (else
          (make-result (join (result-type a) (result-type b)) (one-or-other result-then)
@@ -22,7 +21,7 @@
                yes no yes (result-object r)))
 (define (look-at-if e sc want)
   (branch (test (second e) sc) (lambda (sc) (look (third e) sc want))
-          (lambda (sc) (if (null? (cdddr e)) (value 'void) (look (list-ref e 3) sc want))) sc))
+          (lambda (sc) (if (= 3 (length e)) (value 'void) (look (list-ref e 3) sc want))) sc))
 (define (look-at-when e sc want)
   (branch (test (second e) sc) (lambda (sc) (sequence (cddr e) sc want))
           (lambda (sc) (value 'void)) sc))
@@ -173,8 +172,7 @@
   (define (known b)                     ; what is known when this parameter has its new value
     (let* ((r (look (first b) sc #f)) (p (car (append (kinds-in (result-type r)) (list none)))))
       (if (not (or (never? r) (tagged? p 'param)))
-          (wrong (list (code (first b)) "is" (code (show (result-type r)))
-                       "and has to be a parameter object")))
+          (wrong (append (told (first b) "is" (result-type r)) '("has to be a parameter object"))))
       (conj (result-after r)
             (result-after (look (second b) sc (if (never? r) #f (second p)))))))
   (let ((facts (apply conj (map-in-order known (second e)))))

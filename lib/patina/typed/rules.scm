@@ -65,14 +65,11 @@
     ((text) (eq? name 'equal?))
     (else #f)))
 (define (like name t)                   ; the type of all that can be the same as a t
-  (define (equal-to m)                  ; equal? looks only at how things are now
-    (case (tag m)
-      ((text) 'string) ((pair) '(pair any any)) ((vec) 'vector) ((rec) (list 'rec (second m)))
-      ((fn both param) 'procedure) ((var own void other any) 'any) (else m)))
   (define (same-number m)
     (if (tagged? m 'num 'nat 'byte 'int 'frac) (list 'or m 'float 'complex) number))
   (case name
-    ((equal?) (join* (map equal-to (kinds-in t)))) ((=) (join* (map same-number (kinds-in t))))
+    ((equal?) (roughly t))              ; it looks only at how things are now
+    ((=) (join* (map same-number (kinds-in t))))
     (else t)))
 
 ;;; Procedures that take any number of arguments, and give something of each of them.

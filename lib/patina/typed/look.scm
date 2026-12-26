@@ -6,8 +6,19 @@
   (type result-type) (then result-then) (else result-else) (after result-after)
   (object result-object))
 (define (value t)
-  (make-result t (if (fits? t 'false) no yes) (if (none? (meet t 'false)) no yes)
-    (if (none? t) no yes) #f))
+  (let ((t (if (larger-than? 5000 t) (roughly t) t)))
+    (make-result t (if (fits? t 'false) no yes) (if (none? (meet t 'false)) no yes)
+      (if (none? t) no yes) #f)))
+;; Which kinds of values are in t, and nothing about what is in them.  Types are made of types, so
+;; a short program can make a very large one.  This says less, and it is still true.
+(define (roughly t)
+  (join* (map (lambda (m)
+                (case (tag m)
+                  ((text) 'string) ((pair) '(pair any any)) ((vec) 'vector)
+                  ((rec) (list 'rec (second m))) ((fn both param) 'procedure)
+                  ((many) (cons 'many (map (lambda (t) 'any) (cdr m))))
+                  ((var own use void other any) 'any) (else m)))
+              (kinds-in t))))
 (define never (value none))             ; of what does not return
 (define (never? r) (none? (result-type r)))
 (define (value-of o sc)                 ; of what has a name
@@ -55,7 +66,7 @@
       (and (result-object r) (has-type? (result-object r) want sc))))
 (define (one-value-of e r)              ; the systems do not agree what several values do in a
   (if (one-value? (result-type r)) r    ; variable, an argument or a test
-      (wrong (list (code e) "is" (code (show (result-type r))) "and has to be one value"))))
+      (wrong (append (told e "is" (result-type r)) '("has to be one value")))))
 
 ;;; Names.  An entry is (variable v), see cells.scm; (standard type rule), a standard procedure;
 ;;; (word look), a word of the language; or (type n meaning), as `parse` wants it.
@@ -76,7 +87,7 @@
     (cond ((null? names) (reverse out))
           ((memq (caar names) seen) (next (cdr names) seen out))
           (else (next (cdr names) (cons (caar names) seen)
-                      (if (eq? 'type (cadar names)) (cons (cons (caar names) (cddar names)) out)
+                      (if (eq? 'type (second (car names))) (cons (cons (caar names) (cddr (car names))) out)
                           out))))))
 (define (type-written t sc)             ; t: as a program writes it
   (let ((t (call-with-current-continuation
@@ -112,12 +123,13 @@
          (rest (unfit t want)) (fact (list 'is o want)))
     (make-again e r sc want)            ; if it can be made for this, the look ends here
     (complain
-      (append (list (code e))
-              (if (equal? (show rest) e) '()    ; 7 is 7, and need not be told so
-                  (list (if (equal? rest t) "is" "can be") (code (show rest)) "and"))
+      (append (told e (if (equal? rest t) "is" "can be") rest)
               (list "has to be" (code (show shown))))
       (hint e t rest want sc))
     (make-result want yes yes (if (and o (assume fact sc)) (conj (result-after r) fact) yes) o)))
+(define (told e is t)                   ; how a line begins that says what e has to be
+  (if (equal? (show t) e) (list (code e))       ; 7 is 7, and need not be told so
+      (list (code e) is (code (show t)) "and")))
 (define (unfit t want)                  ; what of t is not in want
   (cond ((fits? t want) none)
         ((tagged? t 'or) (join* (map (lambda (t) (unfit t want)) (cdr t))))

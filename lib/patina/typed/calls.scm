@@ -116,7 +116,9 @@
                         (look (argument-expression (car p)) (argument-scope (car p))
                               (wanted-so-far (cdr p) s open?)))
                       never)))
-      (or (fit (result-type r) (cdr p) s) s)))
+      (or (fit (join* (map (lambda (t) (with-parameters-of (cdr p) t)) (parts (result-type r))))
+               (cdr p) s)
+          s)))
   (define given                         ; the variables that say what a lambda gets
     (filter (lambda (id) (memv id ids))
             (append-map (lambda (p) (if (tagged? (cdr p) 'fn)
@@ -148,7 +150,7 @@
                            s more)))
         (cond ((or (null? more) (equal? larger s))
                (map (lambda (id) (cons id (best id (fn-result f) new))) ids))
-              ((> rounds 12) (wrong grows))
+              ((> rounds 6) (wrong grows))
               (else (next larger (+ rounds 1))))))))
 ;; A new vector can be made for more than what is in it, and only that has to go into p.
 (define (fit-elements t p s)
@@ -157,6 +159,11 @@
          (let ((s (fit-elements (second t) (second p) s)))
            (and s (fit-elements (third t) (third p) s))))
         (else (fit t p s))))
+;; What a lambda takes was a guess too, and does not have to stay.  What it gives is what counts.
+(define (with-parameters-of p t)
+  (if (and (tagged? p 'fn) (tagged? t 'fn) (null? (fn-vars t)))
+      (make-fn '() (fn-params p) (fn-rest p) (fn-result t) (fn-test t))
+      t))
 ;; What is wanted of an expression that makes a procedure, if the parameter is a p?  Of its own
 ;; parameters that is what has come up for them until now, and its result may be anything.
 (define (wanted-so-far p s open?)
