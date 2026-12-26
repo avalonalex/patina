@@ -57,7 +57,7 @@
   (refused (let ((x Integer)) x))
   (good (let ((String "a")) (string-length String)) 1)
   (good (let ((String 5)) (ann (+ String 1) Integer)) 6)
-  (refused (let ((String 5)) (ann "a" String)))
+  (good (let ((String 5)) (ann "a" String)) "a")          ; a variable does not hide a type
   (refused (ann 5 x))
   (refused (ann 5 (-> Integer Unknown)))
   (refused car-of)
@@ -103,7 +103,7 @@
   (refused (do ((i 0 (+ i 1))) ((= i 5) i)))
   (refused (letrec ((f (lambda () 1))) (f)))
   (refused (define-record-type point (make-point x) point? (x point-x)))
-  (refused (define-syntax five (syntax-rules () ((_) 5))))
+  (refused (let-syntax ((five (syntax-rules () ((_) 5)))) (five)))
   (refused (cond-expand (r7rs 1) (else 2)))
   (refused (include "file.scm"))
   (refused (import (scheme base))))
@@ -214,7 +214,9 @@
   (bad `(a ,(car 5)))
   (good (let ((l '(1 2))) `(0 ,@l 3)) (0 1 2 3))
   (good (let ((l '(1 2))) (let ((m `(,@l 3))) (if (pair? m) (+ 1 (car m)) 0))) 2)
-  (strict (let ((l '(1 2))) (+ 1 (car `(,@l 3)))) 2)      ; it only knows that this is a list
+  (good (let ((l '(1 2))) (+ 1 (car `(,@l 3)))) 2)
+  (good (+ 1 (car `(,@'() 3))) 4)
+  (strict ((ann (lambda (l) (car `(,@l))) (-> (Listof Integer) Integer)) '(1 2)) 1)
   (bad (let ((l '("1"))) (+ 1 (car `(,@l 3)))))
   (refused `(1 ,@5 2))
   (good `(1 . ,(+ 1 1)) (1 . 2))
@@ -266,10 +268,11 @@
   (good (let ((x (vector-ref (ann (vector 5) (Vectorof Any)) 0))) (+ (trust x Integer) 1)) 6)
   (good (string-length (trust (car '("a")) String)) 1)
   (bad (string-length (trust (car 5) String)))
-  ;; this is how to use a procedure that the checker does not know
+  ;; what the writer of the program knows, and the checker does not see
+  (good (+ 1 (trust (expt 2 10) Integer)) 1025)
   (good (+ 1 ((trust expt (-> Integer Integer Integer)) 2 10)) 1025)
   (bad ((trust expt (-> Integer Integer Integer)) 2 "10"))
-  (refused (trust (expt 2 10) Integer))
+  (bad (trust (expt 2 "10") Integer))
   (refused (ann 5 "Integer"))
   (refused (ann 5 (Integer Integer)))
   (refused (ann 5 (Listof)))

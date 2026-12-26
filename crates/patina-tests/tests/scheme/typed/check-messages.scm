@@ -387,7 +387,7 @@
          "   it takes (Pairof Any Any) and may be given (U 1 2 3)")
     (map car '(1 2 3)))
   (says ("in (ann map (-> (-> Integer Integer) Integer Any))"    ; the first one is right
-         "   map is (All (A B) (-> (-> A B) (Listof A) (Listof B))) and has to be (-> (-> Integer Integer) Integer Any)"
+         "   map is (case-> (All (A B) (-> (-> A B) (Listof A) (Listof B))) (All (A B) (-> (-> A * B) (Listof A) (Listof A) * (Listof B)))) and has to be (-> (-> Integer Integer) Integer Any)"
          "   it takes (Listof Any) and may be given Integer")
     (ann map (-> (-> Integer Integer) Integer Any)))
   (says ("in (ann string-length (-> String String))"      ; one can see what is wrong
@@ -454,10 +454,10 @@
          "   I do not know size - it is no variable here"
          "   if it comes from a library, say what it takes and gives: (trust size (-> ...))")
     (list size))
-  (says ("in (string-copy \"tea\")"
-         "   I do not know string-copy yet"
-         "   say what it takes and gives: (trust string-copy (-> ...))")
-    (string-copy "tea"))
+  (says ("in (load \"tea.scm\")"
+         "   I do not know load yet"
+         "   say what it takes and gives: (trust load (-> ...))")
+    (load "tea.scm"))
   (says ("in (set! size 5)"
          "   I know no variable size")
     (set! size 5))
@@ -470,9 +470,6 @@
   (says ("in (list Integer)"
          "   Integer is a type, and not a value")
     (list Integer))
-  (says ("in (ann \"a\" String)"
-         "   there is no type with this name: String")
-    (let ((String 5)) (ann "a" String)))
   (says ("in (let ((x 1) (x 2)) x)"
          "   the same name is bound here twice")
     (let ((x 1) (x 2)) x)))
@@ -526,13 +523,16 @@
   (says ("in (+ 1 'a)"
          "   'a has to be Number")
     (list `(1 ,(+ 1 'a) ,@(list 2)) 5))
-  ;; what makes no sense ends the look at this expression, but what was wrong before it is said too
-  (says ("in (+ 1 'a)"
-         "   'a has to be Number"
-         "in (if)"
+  ;; first all forms have to be written as it has to be, and only then the checker asks for types
+  (says ("in (if)"
          "   this form is not written as it has to be.  It looks like this:"
-         "     (if _ _) or (if _ _ _)")
-    (let ((x (+ 1 'a))) (if) (+ 1 'b)))
+         "     (if _ _) or (if _ _ _)"
+         "f: in (let ((x)) x)"
+         "   this form is not written as it has to be.  It looks like this:"
+         "     (let ((name _) ...) _ _ ...) or (let name ((name _) ...) _ _ ...)")
+    (let ((x (+ 1 'a))) (if) (+ 1 'b))
+    (define (f) (let ((x)) x))
+    (+ 1 'c))
   (says ("in ,5"
          "   unquote belongs into another form")
     ,5)
@@ -547,6 +547,54 @@
     (ann 5 (-> . Integer)))
   (test-equal "the program is no list" '("in 5" "   I want a list of definitions and expressions")
     (lines (output-of (lambda () (check-forms 5))))))
+
+;; What somebody has written comes first, then what the macros in it stand for, one after the other,
+;; and then what is wrong.
+(test-group "macros"
+  (says ("in (add 1 \"2\")"
+         "   this stands for (+ 1 \"2\")"
+         "   \"2\" has to be Number")
+    (define-syntax add (syntax-rules () ((_ a b) (+ a b))))
+    (add 1 2)
+    (add 1 "2"))
+  (says ("in (add 2 \"3\")"
+         "   this stands for (+ 2 \"3\")"
+         "   \"3\" has to be Number")
+    (define-syntax add (syntax-rules () ((_ a ...) (+ a ...))))
+    (add 1 (add 2 "3") 4))
+  (says ("in (first-of (list) 5)"
+         "   this stands for (car x)"
+         "   x is '() and has to be (Pairof Any Any)")
+    (define-syntax first-of
+      (syntax-rules () ((_ l other) (let ((x l)) (if (null? x) (car x) other)))))
+    (first-of (list) 5))
+  ;; what is wrong stands in the program, and no macro has to be named
+  (says ("in (string-length x)"
+         "   x is Any and has to be String")
+    (define-syntax my-or
+      (syntax-rules () ((_ e) e) ((_ e more ...) (let ((x e)) (if x x (my-or more ...))))))
+    (ann (lambda (x) (my-or #f (string-length x) 5)) (-> Any Any)))
+  (says ("five: in (car 5)"
+         "   5 has to be (Pairof Any Any)")
+    (define-syntax def (syntax-rules () ((_ name value) (define (name) value))))
+    (def five (car 5)))
+  (says ("f: in (def f)"
+         "   this stands for (define (f n) \"a\")"
+         "   \"a\" has to be Integer")
+    (define-syntax def
+      (syntax-rules () ((_ name) (begin (: name (-> Integer Integer)) (define (name n) "a")))))
+    (def f))
+  (says ("in (m 5)"
+         "   no rule of this macro fits here.  It has rules for:"
+         "     (m) (m a b)")
+    (define-syntax m (syntax-rules () ((_) 1) ((_ a b) 2)))
+    (m 5))
+  (says ("in (define-syntax m (syntax-rules (x) (() 5)))"
+         "   the rules of a macro look like this:"
+         "     (syntax-rules (literal ...) ((_ pattern ...) template) ...)")
+    (define-syntax m (syntax-rules (x) (() 5)))
+    (m)
+    (m 5)))
 
 ;; One test is missing in each of these, so there is one complaint.  What stands side by side cannot
 ;; rely on each other, but after a mistake the rest is looked at as if it was right.
