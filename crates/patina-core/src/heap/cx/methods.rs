@@ -201,14 +201,6 @@ impl<'gc> Cx<'gc> {
         self.brand(r)
     }
 
-    /// [`Heap::unboxed_real_for_test`](crate::Heap::unboxed_real_for_test) on this context's heap.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn unboxed_real_for_test(&self, f: f64) -> Value<'gc> {
-        let r = self.heap().unboxed_real_for_test(f);
-        self.brand(r)
-    }
-
     /// [`Heap::alloc_record_type`](crate::Heap::alloc_record_type) on this context's heap.
     #[inline]
     pub fn alloc_record_type(&self, name: &str, fields: &[&str]) -> Value<'gc> {
