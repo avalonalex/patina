@@ -388,7 +388,8 @@ three-band variant minus the ±0/subnormal band, which keeps the heap bit exact)
 ±∞ and the canonical NaN use **immortal canonical boxes**, so producing them never allocates. The encoding is
 canonical, so `eqv?` is a bit compare for immediates. Observable changes (`eq?` on equal in-band flonums; SRFI 69 `eq?`
 tables finding equal flonum keys; flonum-keyed ephemerons never breaking) are checked against the oracles in stage
-5f and recorded in `DIVERGENCES.tsv` where they differ. The encoding is judged only with type-specialised flonum
+5f and recorded in `DIVERGENCES.tsv` where they differ. Built at 5f.4 and turned on at 5f.5 ([#1058]), each canonical box
+made when first used. The encoding is judged only with type-specialised flonum
 arithmetic in both arms, because generic numeric dispatch is about 51% of fibfp's samples [P] ([K6](#k6)).
 
 **Immediates (`001`).**
