@@ -3257,7 +3257,8 @@ mod tests {
                 heap.alloc_string_fill(4_000, 's'),
                 heap.alloc_bytevector([1]),
                 heap.alloc_bytevector_fill(9_000, 1),
-                heap.alloc_real(1.5),
+                // Out of the band, so in a box.
+                heap.alloc_real(1e300),
                 heap.alloc_mutable_cell(one),
                 heap.alloc_promise(PromiseState::Forced(one)),
             ]

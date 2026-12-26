@@ -731,7 +731,8 @@ fn numbers_mark_the_same() {
         let named = pair(heap, 1);
         let looks_like_it = heap.alloc_real(f64::from_bits(named.raw()));
         for keep in [true, false] {
-            let (real, imag) = (heap.alloc_real(1.5), heap.alloc_real(2.5));
+            // Out of the band, so each in a box.
+            let (real, imag) = (heap.alloc_real(1e300), heap.alloc_real(2e300));
             let complex = heap.alloc_complex(real, imag);
             let datum = pair(heap, 2);
             let ephemeron = heap.alloc_ephemeron(imag, datum);
