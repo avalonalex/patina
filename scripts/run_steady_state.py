@@ -614,6 +614,18 @@ def reading_failure(row, readings, n):
     return None
 
 
+# What a run that hit a cap says: the watchdog's, and its heap's limit, which
+# the program is raised a condition at, or stopped at (5e.9, #1057).
+CAP_HITS = ('resident size', 'heap exhausted: ', 'the heap is full: ')
+
+
+def last_words(stderr):
+    """What a run that failed said: the line that names a cap it hit, which
+    the source an error points at may follow, else the end of it."""
+    lines = stderr.splitlines()
+    return next((line for line in lines if any(cap in line for cap in CAP_HITS)), stderr.strip()[-300:])
+
+
 def problem_verdict(row, backend, problem, n):
     """A row whose run at N = `n` stopped with `problem`: 'RED' with the
     marks' reasons when the watchdog's resident-size cap or its heap's limit
@@ -626,7 +638,7 @@ def problem_verdict(row, backend, problem, n):
         return 'FAIL', []
     clauses = [c for c in row.checks() if c not in ('D', 'peak', 'idle') and not c.startswith('bound:')]
     reasons = sorted({row.red_reason(c, backend) for c in clauses} - {None})
-    if reasons and any(cap in problem for cap in ('resident size', 'the heap is full')):
+    if reasons and any(cap in problem for cap in CAP_HITS):
         return 'RED', reasons
     return 'FAIL', []
 
@@ -723,7 +735,7 @@ def run_once(binary, row, backend, n, timeout, cap_mib, scratch):
     # ru_maxrss is in bytes on macOS and in KiB on Linux.
     maxrss = usage.ru_maxrss / (MIB if sys.platform == 'darwin' else KIB)
     if failure is None and child.returncode != 0:
-        failure = f'exited {child.returncode}: {stderr.strip()[-300:]}'
+        failure = f'exited {child.returncode}: {last_words(stderr)}'
     readings = parse(stdout)
     if failure is None and log.exists():
         readings['log'] = parse_log(log.read_text())

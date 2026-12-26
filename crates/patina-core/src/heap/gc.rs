@@ -813,7 +813,7 @@ pub enum AtCall {
     /// cannot run, nothing is posted: a later point is no wait.
     Idle,
     /// The primitive is about to make something large, and the heap's limit
-    /// has no room for it (5e.8, #1057; [`Cx::room_first`](crate::Cx::room_first)).
+    /// has no room for it (5e.8, #1057; [`Cx::room_for`](crate::Cx::room_for)).
     /// Asked for only where it can run, so nothing is posted either.
     Room,
 }

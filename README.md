@@ -253,8 +253,14 @@ The heap has a limit too: 4 GiB, or three quarters of the machine's memory
 (or its container's limit) where that is less. It counts the memory of the
 program's objects and what is held outside the heap for them, a string
 port's text among it, on either backend. Near the limit garbage is collected
-more often. A program that still needs more is stopped with a message that
-names the limit; it is not yet an error a program can catch.
+more often. A program that still needs more is raised an error it can catch.
+Its message is `heap exhausted`, its one irritant is the limit in bytes, and
+`heap-exhausted?` from `(patina limits)` tells it from other errors. A call
+that asks for a large object raises it before anything has changed, so a
+program can ask for less; a program that let too much pile up can let go of
+it and carry on. Uncaught, it ends a script with status 1. A sixteenth of the
+limit, 64 MiB at most, is kept for the handler: a program that keeps
+allocating through that too is stopped.
 `--heap-max 12G` sets another limit, in the sizes `--stack-max` takes, as
 does the variable `PATINA_HEAP_MAX`; one above the machine's memory is held
 to that, and one under 16 MiB is raised to it. `(gc-stats)`'s `heap-limit`

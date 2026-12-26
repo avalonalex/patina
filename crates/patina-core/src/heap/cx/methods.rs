@@ -489,20 +489,23 @@ impl<'gc> Cx<'gc> {
         self.heap().idle_first(|| true)
     }
 
-    /// Whether the machine should collect before the calling primitive makes
-    /// `bytes` bytes, in the heap or outside it, since the heap's limit has
-    /// no room for them (5e.8, #1057; `heap/limit.rs`). Told yes, the
-    /// primitive answers `EvalError::ContinuationEscape`, having changed
-    /// nothing, as for [`Cx::idle_first`]; it is registered as one that asks
-    /// (`PrimitiveFn::sized`). Told no, it goes ahead: there is room, or no collection can
-    /// make any.
+    /// Whether the heap's limit has room for the `bytes` bytes that the
+    /// calling primitive is about to make, in the heap or outside it (5e.8,
+    /// #1057; `heap/limit.rs`). Told [`Room::AfterCollection`], the primitive
+    /// answers `EvalError::ContinuationEscape`, having changed nothing, as
+    /// for [`Cx::idle_first`]; it is registered as one that asks
+    /// (`PrimitiveFn::sized`). Told [`Room::None`], it answers
+    /// `EvalError::heap_exhausted` (5e.9).
+    ///
+    /// [`Room::AfterCollection`]: crate::Room::AfterCollection
+    /// [`Room::None`]: crate::Room::None
     #[doc(hidden)]
     #[inline]
-    pub fn room_first(&self, bytes: usize) -> bool {
-        self.heap().room_first(bytes)
+    pub fn room_for(&self, bytes: usize) -> crate::Room {
+        self.heap().room_for(bytes)
     }
 
-    /// Whether [`Self::room_first`] could say yes to `bytes`, for a primitive
+    /// Whether [`Self::room_for`] could say no to `bytes`, for a primitive
     /// that has to look before it knows how many it needs.
     #[doc(hidden)]
     #[inline]

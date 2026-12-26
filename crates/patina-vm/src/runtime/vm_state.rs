@@ -719,6 +719,16 @@ impl VmState {
         VmError::StackExhausted { cap }
     }
 
+    /// The error that raises `&heap-exhausted` (5e.9, #1057).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn heap_exhausted(&self) -> VmError {
+        let limit = self.heap.borrow().heap_limit();
+        VmError::Primitive(Box::new(patina_primitives::EvalError::heap_exhausted(
+            limit,
+        )))
+    }
+
     /// Whether the reserve is open: a handler for `&stack-exhausted` has the
     /// last MiB under the cap (#907). What a full continuation captured now
     /// carries (`VmContinuation::stack_reserve_open`).
@@ -2796,7 +2806,7 @@ fn poll_slow(state: &mut VmState) -> Result<(), VmError> {
     if state.mutator.take_signal() {
         return Err(VmError::Interrupt);
     }
-    if !collect_posted(state) {
+    if !collect_or_raise(state)? {
         sweep_posted(state);
     }
     // The stack (#907). Asked of the carrier's limit, not of the poll word,
@@ -2832,7 +2842,8 @@ fn sweep_posted(state: &VmState) {
 
 /// What a return does while something is posted (#1205): it runs a
 /// collection that has waited past the bound (`Heap::collection_overdue`),
-/// or a slice of the last one's sweep, so that a long ascent does not come
+/// and raises `&heap-exhausted` if that found the heap full (5e.9, #1057),
+/// or it runs a slice of the last one's sweep, so that a long ascent does not come
 /// here at each return for it, and leaves everything else for the next
 /// poll. A return is otherwise no poll site (`docs/GC_DESIGN.md` §7), so
 /// that a deep recursion's ascent is not collected at each threshold with
@@ -2840,17 +2851,29 @@ fn sweep_posted(state: &VmState) {
 /// much, waited for its end.
 #[cold]
 #[inline(never)]
-fn collect_if_overdue(state: &mut VmState) {
+fn collect_if_overdue(state: &mut VmState) -> Result<(), VmError> {
     sweep_posted(state);
     if state.driver.is_none() || state.mutator.no_gc_depth() != 0 {
-        return;
+        return Ok(());
     }
     if switches::collect_at_returns() {
         state.heap.borrow().request_gc();
     } else if !state.heap.borrow().collection_overdue() {
-        return;
+        return Ok(());
     }
-    collect_posted(state);
+    collect_or_raise(state)?;
+    Ok(())
+}
+
+/// [`collect_posted`], for a safe point that may raise: whether it collected,
+/// or `&heap-exhausted` where that found too much live for the heap's limit
+/// (5e.9, #1057).
+fn collect_or_raise(state: &mut VmState) -> Result<bool, VmError> {
+    let collected = collect_posted(state);
+    if collected && state.heap.borrow().exhausted().is_some() {
+        return Err(state.heap_exhausted());
+    }
+    Ok(collected)
 }
 
 /// Point B (#677): where a library's load ends at the top level, a pending
@@ -3442,7 +3465,7 @@ fn dispatch_one_instruction(
             // (#1205): the frame is at the pc it resumes from, its result
             // written, as after a generic call that answered at once.
             if state.mutator.poll_due() || switches::collect_at_returns() {
-                collect_if_overdue(state);
+                collect_if_overdue(state)?;
             }
         }
 
@@ -5308,13 +5331,10 @@ mod tests {
     fn a_nested_loop_s_poll_runs_the_sweep_s_slices() {
         let mut state = VmState::on_a_fresh_heap();
         assert!(state.driver.is_none(), "no loop holds the driver");
-        for site in [
-            |s: &mut VmState| assert!(poll(s).is_ok()),
-            collect_if_overdue,
-        ] {
+        for site in [poll, collect_if_overdue] {
             state.mutator.post_sweep();
             assert!(state.mutator.poll_due());
-            site(&mut state);
+            assert!(site(&mut state).is_ok());
             assert!(!state.mutator.poll_due(), "the slices are through");
         }
     }

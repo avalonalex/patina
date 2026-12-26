@@ -110,7 +110,28 @@ pub enum EvalError {
     },
 }
 
+/// The message of the condition that a full heap raises.
+const HEAP_EXHAUSTED: &str = "heap exhausted";
+
 impl EvalError {
+    /// The heap has no room under its limit of `limit` bytes (5e.9, #1057):
+    /// raised as a non-continuable `&heap-exhausted`, an error object. A
+    /// primitive answers it before it has changed anything. No variant of
+    /// its own, which a host's exhaustive match would not have: where
+    /// nothing handles it, the message says what a user can do, and
+    /// [`Self::to_exception`] and [`Self::irritant`] have the condition's.
+    #[cold]
+    pub fn heap_exhausted(limit: usize) -> Self {
+        Self::SchemeException {
+            kind: ExceptionKind::HeapExhausted,
+            message: format!(
+                "{HEAP_EXHAUSTED}: what the program holds and asks for does not fit in the \
+                 heap's limit of {limit} bytes (--heap-max or PATINA_HEAP_MAX sets another)"
+            ),
+            irritants_display: limit.to_string(),
+        }
+    }
+
     pub fn with_diagnostic(self, diagnostic: crate::Diagnostic) -> Self {
         if self.to_error_kind() == ErrorKind::ControlFlow {
             return self;
@@ -215,6 +236,7 @@ impl EvalError {
                 ExceptionKind::ReadError => ErrorKind::Read,
                 ExceptionKind::Interrupt => ErrorKind::Interrupt,
                 ExceptionKind::StackExhausted => ErrorKind::StackExhausted,
+                ExceptionKind::HeapExhausted => ErrorKind::HeapExhausted,
                 _ => ErrorKind::User,
             },
             EvalError::WithLocation { error, .. } | EvalError::WithDiagnostic { error, .. } => {
@@ -289,6 +311,12 @@ impl EvalError {
             // A posted interrupt, raised at a poll (#701)
             EvalError::Interrupt => (ExceptionKind::Interrupt, "interrupted".to_string()),
 
+            // A full heap (5e.9): the message is the condition's name, and
+            // the limit its irritant, as the VM's stack has it (#907)
+            error if error.to_error_kind() == ErrorKind::HeapExhausted => {
+                (ExceptionKind::HeapExhausted, HEAP_EXHAUSTED.to_string())
+            }
+
             // Already a Scheme exception - use its kind
             EvalError::SchemeException {
                 kind,
@@ -309,6 +337,22 @@ impl EvalError {
             | EvalError::InternalError(_)
             | EvalError::ContinuationEscape
             | EvalError::DesugarError(_)) => (ExceptionKind::Error, error.to_string()),
+        }
+    }
+
+    /// The irritant of the condition this error raises, where its message
+    /// does not say everything it has: a full heap's limit in bytes.
+    pub fn irritant(&self) -> Option<i64> {
+        match self {
+            EvalError::SchemeException {
+                kind: ExceptionKind::HeapExhausted,
+                irritants_display,
+                ..
+            } => irritants_display.parse().ok(),
+            EvalError::WithLocation { error, .. } | EvalError::WithDiagnostic { error, .. } => {
+                error.irritant()
+            }
+            _ => None,
         }
     }
 
@@ -386,12 +430,13 @@ impl From<ErrorDetail> for EvalError {
             ErrorKind::Internal => EvalError::InternalError(detail.message),
             ErrorKind::ControlFlow => EvalError::ContinuationEscape,
             ErrorKind::Interrupt => EvalError::Interrupt,
-            // The VM's alone (#907): the tree-walker keeps no stack cap, and
-            // carries the condition only as a host or a test hands it one.
-            ErrorKind::StackExhausted => {
+            // The stack's is the VM's alone (#907): the tree-walker keeps no
+            // stack cap, and carries the condition only as a host or a test
+            // hands it one.
+            ErrorKind::StackExhausted | ErrorKind::HeapExhausted => {
                 let irritants_display = detail.format_irritants();
                 EvalError::SchemeException {
-                    kind: ExceptionKind::StackExhausted,
+                    kind: detail.kind.to_exception_kind(),
                     message: detail.message,
                     irritants_display,
                 }

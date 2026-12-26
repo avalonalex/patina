@@ -3737,30 +3737,69 @@ Such a collection's reason in the log is `limit`, unless the byte trigger had
 been reached too. A check build keeps what a collection freed out of reuse
 for two more, so there the trigger is a third of what the limit leaves.
 
-**Where it cannot,** the process stops, by an abort after one line on stderr
-that names the limit and the two settings, and after what the program wrote
-to the file ports it has open is written out, as at an exit: when what is
-held is past the limit after every free block's memory was given back, at a
-refill or a collection's end; when one object is larger than the limit by
-itself; and when a collection leaves under a 64th of the limit to
-allocate in, which would otherwise collect again and again for next to
-nothing. No object's memory is written before the refill's check, so a vector
-too large for the limit takes no memory. With no collector (`PATINA_GC=0`,
-`null`) only the first two of these bind: nothing is posted and the heap grows
-to its limit.
+**Where it cannot, the program is raised `&heap-exhausted` (5e.9, #1057)**,
+non-continuably: an error object whose message is "heap exhausted" and whose
+irritant is the limit in bytes, which `(patina limits)`'s `heap-exhausted?`
+recognises. Uncaught it is an error like any other, whose text names the two
+settings. Two places raise it: a call that asked for more room than there is,
+before it has changed anything (below); and the safe point whose collection
+found the heap full (`Heap::exhausted`, read by both machines right after the
+collection they ran), which abandons what the program was doing there, as an
+interrupt does. A collection at a call, `(gc)`'s or a wait's, raises nothing.
+
+After a collection the heap gives back the memory of its empty blocks as far
+as it is in the reserve, and keeps the rest: a program that lives near its
+limit would only take it again. It is full in two cases
+(`Heap::check_limit`):
+
+- *What is live leaves less than a 64th of the limit before the reserve.* It
+  would otherwise collect again and again for next to nothing.
+- *It has less than half of the reserve left, and has taken blocks since the
+  last collection.* Much less may be live: an object over 256 B needs an empty block until
+  stage 8, so a heap whose every block holds something has no room for one,
+  and had a collection for each block it took of the reserve (#1345). A check
+  build waits for the third collection that finds this, since it holds what
+  the last two freed.
+
+**The handler runs in what is left of the reserve**, with everything the
+program holds still held: the next collection is posted halfway from what is
+held to the limit, and raises another condition if it finds the heap full
+still, in the handler's dynamic environment. Each has half the room of the one
+before, down to 256 KiB: a refill is charged for the whole block it takes, so
+less than a few of them would bring a collection every few hundred bytes. A
+program that lets go of what it held carries on. A `guard` captures a
+continuation where the condition is raised, as for any error. On the VM that
+copies the stack, and on the tree-walker it charges the frames: from a
+recursion so deep that the limit has no room for them, the condition is raised
+again there, in the next handler out. `with-exception-handler` with an escape
+made outside captures nothing at the raise.
+
+**Where the reserve runs out before a safe point can raise, the process
+stops**, by an abort after one line on stderr that names the limit and the two
+settings, and after what the program wrote to the file ports it has open is
+written out, as at an exit: when a refill takes a block and what is held is
+past the limit after every free block's memory was given back; and when one
+object that no call asked room for is larger than the limit by itself. What
+is charged outside the heap with no room asked for, the frames a capture holds
+or a host's bytes, may have taken it past its limit by then: the first
+collection that finds it so leaves it 256 KiB more for a handler, and the
+process stops where a later one finds more than that, unless the heap was
+within its limit in between. No object's memory is written before the refill's check, so it takes
+none. With no collector (`PATINA_GC=0`, `null`) nothing is posted, the heap
+grows to its limit, and only a large request raises.
 
 **A large request has a collection first (5e.8, #1057).** One call may ask
 for more than the reserve, while a table the program has just dropped is still
 counted. So a call that may make something as large as the program asks, and
 that is more than 64 KiB, first asks whether the limit has room for it
-(`Heap::room_first`). If it has not, once the free blocks' memory is given
+(`Heap::room_for`). If it has not, once the free blocks' memory is given
 back, the machine collects at the call and makes it again (§7, "Collections
-at a call"), once: what fits then goes ahead, and what does not stops the
-process as above. A check build has the memory of what a collection freed two
+at a call"), once: what fits then goes ahead, and what does not raises
+`&heap-exhausted`. A check build has the memory of what a collection freed two
 collections later, so there the call is made again up to three times. Nothing
 is collected for a request larger than the limit, nor where nothing may
-collect at the call, beneath a `NoGcScope` or with no collector. Three kinds
-of call ask:
+collect at the call, beneath a `NoGcScope` or with no collector: such a call
+raises at once. Three kinds of call ask:
 
 - *The primitives that make something of a size they are told or can read*:
   `make-vector`, `make-string`, `make-bytevector` and `make-list`; the
@@ -3783,10 +3822,11 @@ What is asked for may take the reserve: the call's return is near a safe
 point. What makes many small objects without saying so first, `append` or a
 `read` of a long datum, still has only the reserve.
 
-What is still to come: `&heap-exhausted`, which a program can catch, is
-5e.9's; the soft limit, the progress guard over several collections and a
-host's callback that raises the limit are 5g's. `HeapConfig::heap_ceiling`,
-which would reserve more than the limit for such a callback, waits for it.
+What is still to come is 5g's (#1059): what the condition says of what grew,
+the maximal major before it, the soft limit, the progress guard over several
+collections and a host's callback that raises the limit.
+`HeapConfig::heap_ceiling`, which would reserve more than the limit for such a
+callback, waits for it.
 
 ## 7. Safe Points and Re-entrancy
 
@@ -3866,8 +3906,11 @@ placement + deferral:
        allocation since the post (`Heap::collection_overdue`), and if so
        runs it, as a poll would (`collect_if_overdue`, #1205). Its frame is
        then at the pc it resumes from with the result written, as after a
-       generic call that answered at once. It services nothing else: an
-       interrupt waits for a poll. A return that polled outright would
+       generic call that answered at once. A heap in the reserve of its
+       limit (§6.5) has it collect at once, since the reserve may be less
+       than that bound, and there it raises `&heap-exhausted` where a poll
+       would (5e.9, #1057). It services nothing else: an interrupt waits for
+       a poll. A return that polled outright would
        trace the deep stack at every threshold, which is what #700 took
        away. `test_support::CollectAtReturns` collects at every return, for
        the detector in `gc_vm.rs`. The tree-walker's trampoline polls at
@@ -4082,7 +4125,7 @@ beneath a context), the read is called again at once, with no collection:
 
 **A collection for room (5e.8, #1057)** takes that way too, for a call that
 is about to make more than the heap's limit has room for (§6.5): the
-primitive asks `Cx::room_first`, having changed nothing, and the step's kind
+primitive asks `Cx::room_for`, having changed nothing, and the step's kind
 is `AtCall::Room`, never posted. A call may be put off for one reason and then
 the other, a read that would wait and then has no room: each question says no
 once it has had its collection. Where an interrupt gives the call up between

@@ -489,14 +489,14 @@ impl super::Heap {
         self.account.shared.open_window.set(None);
     }
 
-    /// Whether the collection posted has waited past [`WAIT_BOUND`], so that
-    /// a VM return runs it (#1205). Read from what the refills have charged,
-    /// which runs ahead of the bytes allocated by the room the buffers have:
-    /// true that much early, never late.
+    /// Whether the collection posted has waited past [`WAIT_BOUND`], or the
+    /// heap is into the reserve of its limit (5e.9), so that a VM return
+    /// runs it (#1205). The first is read from what the refills have
+    /// charged, which runs ahead of the bytes allocated by the room the
+    /// buffers have: true that much early, never late.
     pub fn collection_overdue(&self) -> bool {
         let counts = &self.account.shared;
-        (counts.posted.get())
-            .is_some_and(|(at, _)| counts.since_gc.get().saturating_sub(at) >= WAIT_BOUND)
+        counts.since_gc.get() >= counts.overdue_at.get()
     }
 
     /// A collection starts at `now`: how long it waited since it was
@@ -506,6 +506,7 @@ impl super::Heap {
     pub(crate) fn take_collection_wait(&self, now: Instant) -> (u64, Duration) {
         let counts = &self.account.shared;
         let site = counts.wait_site.take();
+        counts.overdue_at.set(usize::MAX);
         let Some((since_gc, posted_at)) = counts.posted.take() else {
             return (0, Duration::ZERO);
         };
