@@ -346,10 +346,10 @@ impl Heap {
     #[inline]
     fn complex64_to_tagged(&self, c: Complex64) -> TaggedValue {
         if c.im.abs() < 1e-15 {
-            self.alloc_real(c.re)
+            self.alloc_result(c.re)
         } else {
-            let real = self.alloc_real(c.re);
-            let imag = self.alloc_real(c.im);
+            let real = self.alloc_result(c.re);
+            let imag = self.alloc_result(c.im);
             self.alloc_complex(real, imag)
         }
     }
@@ -419,12 +419,13 @@ impl Heap {
         Some((self.get_real(a)?, self.get_real(b)?))
     }
 
-    /// The flonum `result`, an operation's answer for `x` and `y`: the one
-    /// NaN [`f64::NAN`] where either operand is a NaN, as on the general
-    /// path.
+    /// The flonum `result`, which an operation worked out: [`f64::NAN`] where
+    /// it is a NaN, whatever NaN the processor or its library made. An x86
+    /// processor makes one of the other sign, so that `(/ 0. 0.)` and
+    /// `(/ 0. 0. 0.)` were not `eqv?` there, as they are on arm64 (#634).
     #[inline(always)]
-    fn alloc_flonum_result(&self, x: f64, y: f64, result: f64) -> TaggedValue {
-        if x.is_nan() || y.is_nan() {
+    fn alloc_result(&self, result: f64) -> TaggedValue {
+        if result.is_nan() {
             return self.alloc_real(f64::NAN);
         }
         self.alloc_real(result)
@@ -438,21 +439,21 @@ impl Heap {
     #[inline]
     pub fn flonum_add(&self, a: TaggedValue, b: TaggedValue) -> Option<TaggedValue> {
         let (x, y) = self.two_flonums(a, b)?;
-        Some(self.alloc_flonum_result(x, y, x + y))
+        Some(self.alloc_result(x + y))
     }
 
     /// `a - b` of two flonums.
     #[inline]
     pub fn flonum_sub(&self, a: TaggedValue, b: TaggedValue) -> Option<TaggedValue> {
         let (x, y) = self.two_flonums(a, b)?;
-        Some(self.alloc_flonum_result(x, y, x - y))
+        Some(self.alloc_result(x - y))
     }
 
     /// `a * b` of two flonums.
     #[inline]
     pub fn flonum_mul(&self, a: TaggedValue, b: TaggedValue) -> Option<TaggedValue> {
         let (x, y) = self.two_flonums(a, b)?;
-        Some(self.alloc_flonum_result(x, y, x * y))
+        Some(self.alloc_result(x * y))
     }
 
     /// Whether `a < b`, of two flonums; no for a NaN.
@@ -814,15 +815,15 @@ impl Heap {
                 Ok(self.rational_to_tagged(x + BigRational::from(y)))
             }
 
-            (NumData::Real(x), NumData::Real(y)) => Ok(self.alloc_real(x + y)),
+            (NumData::Real(x), NumData::Real(y)) => Ok(self.alloc_result(x + y)),
             (NumData::Real(x), NumData::Fixnum(y)) | (NumData::Fixnum(y), NumData::Real(x)) => {
-                Ok(self.alloc_real(x + y as f64))
+                Ok(self.alloc_result(x + y as f64))
             }
             (NumData::Real(x), NumData::BigInt(y)) | (NumData::BigInt(y), NumData::Real(x)) => {
-                Ok(self.alloc_real(x + y.to_f64().unwrap_or(f64::INFINITY)))
+                Ok(self.alloc_result(x + y.to_f64().unwrap_or(f64::INFINITY)))
             }
             (NumData::Real(x), NumData::Rational(y)) | (NumData::Rational(y), NumData::Real(x)) => {
-                Ok(self.alloc_real(x + y.to_f64().unwrap_or(f64::INFINITY)))
+                Ok(self.alloc_result(x + y.to_f64().unwrap_or(f64::INFINITY)))
             }
         }
     }
@@ -914,20 +915,20 @@ impl Heap {
                 Ok(self.rational_to_tagged(BigRational::from(x) - y))
             }
 
-            (NumData::Real(x), NumData::Real(y)) => Ok(self.alloc_real(x - y)),
-            (NumData::Real(x), NumData::Fixnum(y)) => Ok(self.alloc_real(x - y as f64)),
-            (NumData::Fixnum(x), NumData::Real(y)) => Ok(self.alloc_real(x as f64 - y)),
+            (NumData::Real(x), NumData::Real(y)) => Ok(self.alloc_result(x - y)),
+            (NumData::Real(x), NumData::Fixnum(y)) => Ok(self.alloc_result(x - y as f64)),
+            (NumData::Fixnum(x), NumData::Real(y)) => Ok(self.alloc_result(x as f64 - y)),
             (NumData::Real(x), NumData::BigInt(y)) => {
-                Ok(self.alloc_real(x - y.to_f64().unwrap_or(f64::INFINITY)))
+                Ok(self.alloc_result(x - y.to_f64().unwrap_or(f64::INFINITY)))
             }
             (NumData::BigInt(x), NumData::Real(y)) => {
-                Ok(self.alloc_real(x.to_f64().unwrap_or(f64::INFINITY) - y))
+                Ok(self.alloc_result(x.to_f64().unwrap_or(f64::INFINITY) - y))
             }
             (NumData::Real(x), NumData::Rational(y)) => {
-                Ok(self.alloc_real(x - y.to_f64().unwrap_or(f64::INFINITY)))
+                Ok(self.alloc_result(x - y.to_f64().unwrap_or(f64::INFINITY)))
             }
             (NumData::Rational(x), NumData::Real(y)) => {
-                Ok(self.alloc_real(x.to_f64().unwrap_or(f64::INFINITY) - y))
+                Ok(self.alloc_result(x.to_f64().unwrap_or(f64::INFINITY) - y))
             }
         }
     }
@@ -1018,15 +1019,15 @@ impl Heap {
                 Ok(self.rational_to_tagged(x * BigRational::from(y)))
             }
 
-            (NumData::Real(x), NumData::Real(y)) => Ok(self.alloc_real(x * y)),
+            (NumData::Real(x), NumData::Real(y)) => Ok(self.alloc_result(x * y)),
             (NumData::Real(x), NumData::Fixnum(y)) | (NumData::Fixnum(y), NumData::Real(x)) => {
-                Ok(self.alloc_real(x * y as f64))
+                Ok(self.alloc_result(x * y as f64))
             }
             (NumData::Real(x), NumData::BigInt(y)) | (NumData::BigInt(y), NumData::Real(x)) => {
-                Ok(self.alloc_real(x * y.to_f64().unwrap_or(f64::INFINITY)))
+                Ok(self.alloc_result(x * y.to_f64().unwrap_or(f64::INFINITY)))
             }
             (NumData::Real(x), NumData::Rational(y)) | (NumData::Rational(y), NumData::Real(x)) => {
-                Ok(self.alloc_real(x * y.to_f64().unwrap_or(f64::INFINITY)))
+                Ok(self.alloc_result(x * y.to_f64().unwrap_or(f64::INFINITY)))
             }
         }
     }
@@ -1034,7 +1035,7 @@ impl Heap {
     /// Divide: a / b
     pub fn numeric_div(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((x, y)) = self.two_flonums(a, b) {
-            return Ok(self.alloc_flonum_result(x, y, x / y));
+            return Ok(self.alloc_result(x / y));
         }
 
         // NaN propagation
@@ -1058,7 +1059,7 @@ impl Heap {
             // `(/ 1.0 -0.0)` answered `+inf.0`, because a hand-rolled sign
             // test asked `< 0` of a value whose sign is in its bit pattern.
             if let (Ok(x), Ok(y)) = (self.numeric_to_f64(a), self.numeric_to_f64(b)) {
-                return Ok(self.alloc_real(x / y));
+                return Ok(self.alloc_result(x / y));
             }
 
             // A complex operand has no single f64. It cannot fall through
@@ -1155,20 +1156,20 @@ impl Heap {
                 Ok(self.rational_to_tagged(BigRational::from(x) / y))
             }
 
-            (NumData::Real(x), NumData::Real(y)) => Ok(self.alloc_real(x / y)),
-            (NumData::Real(x), NumData::Fixnum(y)) => Ok(self.alloc_real(x / y as f64)),
-            (NumData::Fixnum(x), NumData::Real(y)) => Ok(self.alloc_real(x as f64 / y)),
+            (NumData::Real(x), NumData::Real(y)) => Ok(self.alloc_result(x / y)),
+            (NumData::Real(x), NumData::Fixnum(y)) => Ok(self.alloc_result(x / y as f64)),
+            (NumData::Fixnum(x), NumData::Real(y)) => Ok(self.alloc_result(x as f64 / y)),
             (NumData::Real(x), NumData::BigInt(y)) => {
-                Ok(self.alloc_real(x / y.to_f64().unwrap_or(f64::INFINITY)))
+                Ok(self.alloc_result(x / y.to_f64().unwrap_or(f64::INFINITY)))
             }
             (NumData::BigInt(x), NumData::Real(y)) => {
-                Ok(self.alloc_real(x.to_f64().unwrap_or(f64::INFINITY) / y))
+                Ok(self.alloc_result(x.to_f64().unwrap_or(f64::INFINITY) / y))
             }
             (NumData::Real(x), NumData::Rational(y)) => {
-                Ok(self.alloc_real(x / y.to_f64().unwrap_or(f64::INFINITY)))
+                Ok(self.alloc_result(x / y.to_f64().unwrap_or(f64::INFINITY)))
             }
             (NumData::Rational(x), NumData::Real(y)) => {
-                Ok(self.alloc_real(x.to_f64().unwrap_or(f64::INFINITY) / y))
+                Ok(self.alloc_result(x.to_f64().unwrap_or(f64::INFINITY) / y))
             }
         }
     }
@@ -1440,7 +1441,7 @@ impl Heap {
             }
             let r = self.numeric_to_f64(real)?;
             let i = self.numeric_to_f64(imag)?;
-            return Ok(self.alloc_real((r * r + i * i).sqrt()));
+            return Ok(self.alloc_result((r * r + i * i).sqrt()));
         }
 
         if self.is_exact_number(a) {
@@ -1540,10 +1541,10 @@ impl Heap {
         let imag = r * theta.sin();
 
         if imag.abs() < 1e-15 {
-            Ok(self.alloc_real(real))
+            Ok(self.alloc_result(real))
         } else {
-            let rv = self.alloc_real(real);
-            let iv = self.alloc_real(imag);
+            let rv = self.alloc_result(real);
+            let iv = self.alloc_result(imag);
             Ok(self.alloc_complex(rv, iv))
         }
     }
@@ -1948,7 +1949,7 @@ impl Heap {
                     let bc = Complex64::new(b, 0.0);
                     Ok(self.complex64_to_tagged(bc.powf(exp)))
                 } else {
-                    Ok(self.alloc_real(b.powf(exp)))
+                    Ok(self.alloc_result(b.powf(exp)))
                 }
             }
         }
@@ -1992,7 +1993,7 @@ impl Heap {
             }
             _ => {
                 let f = self.numeric_to_f64(base)?;
-                Ok(self.alloc_real(f.powi(exp as i32)))
+                Ok(self.alloc_result(f.powi(exp as i32)))
             }
         }
     }
@@ -2004,7 +2005,7 @@ impl Heap {
             return Ok(self.complex64_to_tagged(c.sin()));
         }
         let x = self.numeric_to_f64(a)?;
-        Ok(self.alloc_real(x.sin()))
+        Ok(self.alloc_result(x.sin()))
     }
 
     /// Cosine
@@ -2014,7 +2015,7 @@ impl Heap {
             return Ok(self.complex64_to_tagged(c.cos()));
         }
         let x = self.numeric_to_f64(a)?;
-        Ok(self.alloc_real(x.cos()))
+        Ok(self.alloc_result(x.cos()))
     }
 
     /// Tangent
@@ -2024,7 +2025,7 @@ impl Heap {
             return Ok(self.complex64_to_tagged(c.tan()));
         }
         let x = self.numeric_to_f64(a)?;
-        Ok(self.alloc_real(x.tan()))
+        Ok(self.alloc_result(x.tan()))
     }
 
     /// Arc sine (returns complex for |x| > 1)
@@ -2035,7 +2036,7 @@ impl Heap {
         }
         let x = self.numeric_to_f64(a)?;
         if x.abs() <= 1.0 {
-            Ok(self.alloc_real(x.asin()))
+            Ok(self.alloc_result(x.asin()))
         } else if x.abs() > 1.0 {
             let c = Complex64::new(x, 0.0);
             Ok(self.complex64_to_tagged(c.asin()))
@@ -2053,7 +2054,7 @@ impl Heap {
         }
         let x = self.numeric_to_f64(a)?;
         if x.abs() <= 1.0 {
-            Ok(self.alloc_real(x.acos()))
+            Ok(self.alloc_result(x.acos()))
         } else if x.abs() > 1.0 {
             let c = Complex64::new(x, 0.0);
             Ok(self.complex64_to_tagged(c.acos()))
@@ -2070,7 +2071,7 @@ impl Heap {
             return Ok(self.complex64_to_tagged(c.atan()));
         }
         let x = self.numeric_to_f64(a)?;
-        Ok(self.alloc_real(x.atan()))
+        Ok(self.alloc_result(x.atan()))
     }
 
     /// Arc tangent (two arguments - atan2)
@@ -2081,7 +2082,7 @@ impl Heap {
     ) -> Result<TaggedValue, NumericError> {
         let y_val = self.numeric_to_f64(y)?;
         let x_val = self.numeric_to_f64(x)?;
-        Ok(self.alloc_real(y_val.atan2(x_val)))
+        Ok(self.alloc_result(y_val.atan2(x_val)))
     }
 
     /// Exponential (e^x)
@@ -2091,7 +2092,7 @@ impl Heap {
             return Ok(self.complex64_to_tagged(c.exp()));
         }
         let x = self.numeric_to_f64(a)?;
-        Ok(self.alloc_real(x.exp()))
+        Ok(self.alloc_result(x.exp()))
     }
 
     /// Natural logarithm (returns complex for negative reals)
@@ -2437,5 +2438,62 @@ mod tests {
         let real = heap.alloc_real(f64::INFINITY);
         assert!(heap.numeric_lt(real, TaggedValue::NULL).is_err());
         assert!(heap.numeric_ge(TaggedValue::NULL, real).is_err());
+    }
+
+    /// A NaN an operation works out is `f64::NAN`, whatever its operands are
+    /// and whatever processor runs it (#634): of operands that are no NaN,
+    /// where an x86 processor makes one of the other sign, and of an operand
+    /// that is a NaN of other bits, where every processor passes those on. So
+    /// two such answers are `eqv?`.
+    #[test]
+    fn an_operations_nan_is_the_one_nan() {
+        type Op = fn(&Heap, TaggedValue, TaggedValue) -> Result<TaggedValue, NumericError>;
+        const INF: f64 = f64::INFINITY;
+        let odd = f64::from_bits(0xFFF8_0000_0000_0001);
+        let binary: [(&str, Op, f64, f64); 4] = [
+            ("+", |h, a, b| h.numeric_add(a, b), INF, -INF),
+            ("-", |h, a, b| h.numeric_sub(a, b), INF, INF),
+            ("*", |h, a, b| h.numeric_mul(a, b), 0.0, INF),
+            ("/", |h, a, b| h.numeric_div(a, b), 0.0, 0.0),
+        ];
+        let unary: [(&str, Op, f64); 7] = [
+            ("sin", |h, a, _| h.numeric_sin(a), INF),
+            ("cos", |h, a, _| h.numeric_cos(a), INF),
+            ("tan", |h, a, _| h.numeric_tan(a), INF),
+            ("exp", |h, a, _| h.numeric_exp(a), odd),
+            ("atan", |h, a, _| h.numeric_atan(a), odd),
+            ("expt", |h, a, b| h.numeric_expt(a, b), odd),
+            ("atan2", |h, a, b| h.numeric_atan2(a, b), odd),
+        ];
+        let heap = Heap::new();
+        let check = |name: &str, op: Op, x: f64, y: f64| {
+            let answer = op(&heap, heap.alloc_real(x), heap.alloc_real(y)).expect(name);
+            let bits = heap.get_real(answer).map(f64::to_bits);
+            assert_eq!(bits, Some(f64::NAN.to_bits()), "({name} {x} {y})");
+        };
+        for (name, op, x, y) in binary {
+            check(name, op, x, y);
+            for (x, y) in [(odd, 1.0), (1.0, odd), (odd, odd)] {
+                check(name, op, x, y);
+            }
+        }
+        for (name, op, x) in unary {
+            check(name, op, x, 2.0);
+            check(name, op, odd, 2.0);
+        }
+        // A flonum with an exact number takes the general paths.
+        for (name, op, _, _) in binary {
+            let (odd, one) = (heap.alloc_real(odd), TaggedValue::fixnum(3));
+            for (a, b) in [(odd, one), (one, odd)] {
+                let answer = heap.get_real(op(&heap, a, b).expect(name));
+                assert_eq!(answer.map(f64::to_bits), Some(f64::NAN.to_bits()), "{name}");
+            }
+        }
+        let polar = heap.make_polar(heap.alloc_real(INF), heap.alloc_real(0.0));
+        let (_, imag) = heap.get_complex(polar.unwrap()).expect("a part is a NaN");
+        assert_eq!(
+            heap.get_real(imag).map(f64::to_bits),
+            Some(f64::NAN.to_bits())
+        );
     }
 }
