@@ -6,9 +6,12 @@
 ;;; It is different from all others.  What it means is asked in expand.scm: if nothing has bound the
 ;;; alias itself, then it means what its old name means where the macro stands.
 (define-record-type alias
-  (make-alias name env) alias?
+  (make-alias name env number) alias?
   (name alias-name)                     ; the old name, and that can be an alias too
-  (env alias-env))                      ; what is known where the macro stands
+  (env alias-env)                       ; what is known where the macro stands
+  (number alias-number))                ; of the use that has made it
+(define names-made 0)                   ; these are counted, and the uses of macros too
+(define (next-number!) (set! names-made (+ names-made 1)) names-made)
 (define-record-type macro
   (make-macro literals rules dots env) macro?
   (literals macro-literals)
@@ -97,6 +100,7 @@
   (if (> (length (uses)) 1000) (too-many-macros))
   (use-macro! 100)
   (if (not (macro-rules m)) (wrong))    ; there is a complaint about this macro already
+  (next-number!)
   (if (not (list? e)) (wrong "this ends with a dot, and then the systems do not agree"))
   (let next ((rules (macro-rules m)))
     (if (null? rules)
@@ -106,7 +110,7 @@
       (define (renamed x)               ; the same name twice in the template is one name
         (let ((b (assq x new)))
           (if b (cdr b)
-              (let ((a (make-alias x (macro-env m)))) (set! new (cons (cons x a) new)) a))))
+              (let ((a (make-alias x (macro-env m) names-made))) (set! new (cons (cons x a) new)) a))))
       (if (not found) (next (cdr rules))
           (let ((form (fill (second (car rules)) found renamed (macro-dots m))))
             (use-macro! (size form macro-limit))

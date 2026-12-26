@@ -10,18 +10,18 @@
 ;;; one for each form that binds names, one for each body, and one for the program.  An env is a
 ;;; list of them, and the first counts.
 (define-record-type frame
-  (make-frame names asked now last) frame?
+  (new-frame number names asked now last) frame?
+  (number frame-number)                 ; see `names-made`
   (names frame-names set-frame-names!)  ; ((name meaning number) ...)
   (asked frame-asked set-frame-asked!)  ; the names that somebody has asked for, and that were not
                                         ; there yet; or #f, if no more names will come
   (now frame-now set-frame-now!)        ; the number of the form that we are in
   (last frame-last set-frame-last!))    ; in a body: `expression`, if that was the last thing,
                                         ; `nothing` for a (begin) after it, and #f before both
+(define (make-frame names asked now last) (new-frame names-made names asked now last))
 (define forms-seen 0)
-(define names-made 0)
 (define (own-name x)
-  (set! names-made (+ names-made 1))
-  (string->symbol (string-append (symbol->string (spelled x)) " " (number->string names-made))))
+  (string->symbol (string-append (symbol->string (spelled x)) " " (number->string (next-number!)))))
 (define (without-number x)              ; the name x, as it was written
   (let next ((l (reverse (string->list (symbol->string x)))))
     (cond ((null? l) x) ((char<=? #\0 (car l) #\9) (next (cdr l)))
@@ -36,7 +36,18 @@
                   (wrong (list "the systems do not agree what" (code x)
                                "is before its definition")))
               (second b)))
-        (else (ask! x (car env)) (meaning x (cdr env)))))
+        (else (ask! x (car env)) (not-in-patina! x (car env)) (meaning x (cdr env)))))
+;; (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) y)))) with (m y): the last y is not the one
+;; that is bound here, but Patina takes it.
+(define (not-in-patina! x f)
+  (define (uses-of x) (if (alias? x) (cons (alias-number x) (uses-of (alias-name x))) '()))
+  (define (taken-for? y)                ; it asks whether x went through the same uses, or more
+    (and (eq? (spelled y) (spelled x))
+         (let ((l (uses-of x))) (every? (lambda (n) (memv n l)) (uses-of y)))))
+  (if (and (alias? x) (<= (alias-number x) (frame-number f))
+           (any? (lambda (b) (taken-for? (car b))) (frame-names f)))
+      (wrong (list "a macro mentions" (code x) "in its template and also binds a" (code x)
+                   "that it has got: Patina does not see that these are two"))))
 (define (names-macro? x env)            ; this does not count as asking
   (cond ((null? env) (and (alias? x) (names-macro? (alias-name x) (alias-env x))))
         ((assq x (frame-names (car env))) => (lambda (b) (macro? (second b))))
@@ -53,9 +64,11 @@
     (if (assq x (frame-names f)) (wrong (list (code x) "is defined twice")))
     (if (memq (spelled x) all-words)
         (wrong (list (code x) "is a word of the language, and cannot be defined")))
-    (if (and m (alias? x) (pair? (cdr env)) (names-macro? x (cdr env)))      ; chibi changes both
-        (wrong (list "a macro makes this one, and there is another" (code x) "already: the systems"
-                     "do not agree what that is from now on")))
+    ;; If a template defines it, chibi changes the other one too.  And in Patina it can happen that
+    ;; the other one is asked what the body defines (#1380).
+    (if (and m (pair? (cdr env)) (names-macro? x (cdr env)))
+        (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
+                     "not agree: give this one another name")))
     (if (and (memq x (frame-asked f)) (or m (not global?)))
         (wrong (list (code x) "is used before this, and there it is something else")))
     (if (and global? (not m)) (ask! x f))

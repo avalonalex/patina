@@ -286,6 +286,28 @@
            (f)
            (procedure 1))
   (expands (define (f y) (define-syntax m (syntax-rules () ((_) y))) (define y 2) (m)) (f 1) 2)
+  ;; the last y of these templates is that of the program, and not the one that is bound: but Patina
+  ;; does not see it (#1381)
+  (refused (define y "1")
+           (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) (string-length y)))))
+           (m y))
+  (refused (define y "1")
+           (define-syntax m (syntax-rules () ((_ w) (let () (define w 2) (string-length y)))))
+           (m y))
+  (refused (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) (if #t 1 w))))) (m if))
+  (refused (define y "1")
+           (define-syntax make
+             (syntax-rules ()
+               ((_ m w) (define-syntax m (syntax-rules () ((_) (let ((w 2)) (string-length y))))))))
+           (make m y)
+           (m))
+  (good (define y 1)
+        (define-syntax make
+          (syntax-rules ()
+            ((_ m w) (define-syntax m (syntax-rules () ((_) (let ((y 2)) (list w y))))))))
+        (make m y)
+        (m)
+        (1 2))
   ;; the words of a body, given as names
   (good (define-syntax m (syntax-rules () ((_ if) (list if if)))) (m 1) (1 1)))
 
@@ -307,7 +329,16 @@
   ;; in Gauche no symbol comes out for the `unquote` of the second template
   (refused (define-syntax m (syntax-rules () ((_ x) `(1 `(x ,(2 ,x)))))) (m (+ 1 2)))
   (good (define-syntax tag-of (syntax-rules () ((_ 'x) 'x) ((_ x) 'none)))
-        (list (tag-of 'a) (tag-of 5)) (a none)))
+        (list (tag-of 'a) (tag-of 5)) (a none))
+  ;; in Gauche these symbols are not x, because the same macro defines an x for the whole program
+  (refused (define-syntax m (syntax-rules () ((_ f) (begin (define x 1) (define (f) 'x)))))
+           (m g)
+           (eq? (g) 'x))
+  (refused (define-syntax m
+             (syntax-rules ()
+               ((_ f) (begin (define x 1) (define (f y) (case y ((x) 1) (else 2)))))))
+           (m g)
+           (g 'x)))
 
 (test-group "patterns"
   (good (define-syntax m
@@ -422,7 +453,24 @@
              (define-syntax m (syntax-rules () ((_) 2)))
              (m))
            (f))
-  (refused (define (f) (display "") (define-syntax m (syntax-rules () ((_) 1))) (m)) (f)))
+  (refused (define (f) (display "") (define-syntax m (syntax-rules () ((_) 1))) (m)) (f))
+  ;; two macros with one name: Patina takes the `if` for something that is defined here (#1380), and
+  ;; in chibi (n) is 2 after the second one, because it has changed the macro of the program
+  (refused (define-syntax m (syntax-rules () ((_ p) (define (p) 1))))
+           (define (f) (define-syntax m (syntax-rules () ((_ y) y))) (m (if #t 3 4)))
+           (f))
+  (refused (define-syntax n (syntax-rules () ((_) 1)))
+           (define-syntax m
+             (syntax-rules () ((_) (let () (define-syntax n (syntax-rules () ((_) 2))) (n)))))
+           (define (f) (m))
+           (list (f) (n)))
+  ;; a variable can hide a macro
+  (good (define-syntax m (syntax-rules () ((_ p) (define (p) 1))))
+        (: f (-> (-> Integer Any) Any))
+        (define (f m) (m 5))
+        (define (g) (define (m x) (list x)) (m 6))
+        (list (f list) (g))
+        ((5) (6))))
 
 (test-group "what a macro cannot be"
   (refused (define-syntax m (syntax-rules () ((_ x) x))) (define y m) 1)
@@ -432,6 +480,7 @@
   (refused (define-syntax m (lambda (x) x)) (m 1))
   (refused (define-syntax m) 1)
   (refused (define-syntax m (syntax-rules)) 1)
+  (refused (define-syntax m (syntax-rules ())) 1)         ; not in Patina (#1286)
   (refused (define-syntax m (syntax-rules () ((_ x) x x))) 1)
   (refused (define-syntax m (syntax-rules () (_ 1))) 1)
   (refused (define-syntax m (syntax-rules (1) ((_ x) x))) 1)
@@ -441,7 +490,10 @@
   (good (define-syntax m (syntax-rules () ((_) 1) ((_ x) (syntax-error "not so" x)))) (m) 1)
   ;; the first of these goes on for ever, and the second makes more and more
   (refused (define-syntax m (syntax-rules () ((_ x) (m x)))) (m 1))
-  (refused (define-syntax m (syntax-rules () ((_ x ...) (m x ... x ...)))) (m 1)))
+  (refused (define-syntax m (syntax-rules () ((_ x ...) (m x ... x ...)))) (m 1))
+  (refused (define-syntax m (syntax-rules () ((_ x) (list x (m (list x x)))))) (m 1))
+  (refused (define-syntax m (syntax-rules () ((_ x) (list 'x (m (x x)))))) (m 1))
+  (refused (define-syntax m (syntax-rules () ((_ x) (let ((y x)) (m y))))) (m 1)))
 
 (test-group "each form is written as it has to be, also where nobody gets"
   (good (if #t 5 (list 1)) 5)
