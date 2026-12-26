@@ -174,9 +174,10 @@ issues and the archive before filing**, for the same reason.
 - `PRD/PROOF_PRD.md` — plan for `(patina proof)`, a small prover in portable Scheme that works like Lean 4;
   `docs/PROOF_LIBRARY.md` is its manual and a course on how Lean 4 works. Before a change to `lib/patina/proof/`
   read its chapter 19, which names the scripts to run (`scripts/proof/`)
-- `PRD/TYPED_PRD.md` — plan (proposed) for `(patina typed)`, types for Scheme programs as a library;
+- `PRD/TYPED_PRD.md` — plan for `(patina typed)`, types for Scheme programs as a library, built in stages;
   `PRD/typed/TYPED_DESIGN.md` is its design and a course on how type checkers work, with the prototype in
-  `PRD/study/typed/`
+  `PRD/study/typed/`. Before a change to `lib/patina/typed/` read the plan's section 5. Code and chapter change
+  together, and `PRD/study/typed/check-document.py` runs the examples of the course and looks up its excerpts
 - `PRD/ARCHIVE/numeric_research/NUMERIC_SUMMARY.md` — canonical numeric tower guide
 
 **Completed compatibility work:**

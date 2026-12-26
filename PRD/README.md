@@ -55,7 +55,7 @@ Full `syntax-case` with `syntax->datum`, `datum->syntax`. See
 mechanization evaluation transferred from Track H.
 
 ### Phase 4: Gradual Typing
-**Status**: To be built in stages, with a look back after the sixth. There is a working prototype
+**Status**: Being built in stages, with a look back after the sixth. The first is done, and there is a working prototype
 
 `(patina typed)`: write a type above a procedure, and a checker reads the code before it runs. The notation is that of
 Typed Racket, and types can mention values, such as "an index below the length of this vector". It is library work in
