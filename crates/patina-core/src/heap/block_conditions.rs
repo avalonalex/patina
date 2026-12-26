@@ -215,7 +215,7 @@ mod tests {
             collect_from(&mut heap, &roots);
         }
         let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-        for other in [pair, TaggedValue::FALSE, heap.alloc_real(0.5)] {
+        for other in [pair, TaggedValue::FALSE, heap.alloc_real(1e300)] {
             assert!(!heap.is_exception(other));
             assert_eq!(heap.exception_kind(other), None);
             assert_eq!(heap.get_exception(other), None);

@@ -30,9 +30,10 @@ const _: () = {
 };
 
 /// Whether [`Heap::alloc_real`] answers a flonum with no box where it can
-/// ([`TaggedValue::immediate_flonum`]). Off: every flonum is a box. Every
-/// reader takes both, so 5f.5 (#1058) turns it on and changes nothing else.
-const IMMEDIATE_FLONUMS: bool = false;
+/// ([`TaggedValue::immediate_flonum`]), as it does since 5f.5 (#1058). Off,
+/// every flonum is a box of its own, as before. Every reader takes both, so
+/// this turns the form alone, and goes once K6 is decided (5f.6).
+const IMMEDIATE_FLONUMS: bool = true;
 
 /// The flonums out of the immediates' band that a program makes again and
 /// again: each has one box a heap, immortal, so that making it allocates
@@ -281,7 +282,9 @@ mod tests {
             let real = heap.alloc_real(f64::from_bits(bits));
             assert_eq!(heap.get_real(real).map(f64::to_bits), Some(bits));
             assert!(matches!(heap.number(real), Some(HeapNumber::Real(f)) if f.to_bits() == bits));
-            assert_eq!(heap.get_object_type(real), HeapObjectType::Real);
+            if real.is_object() {
+                assert_eq!(heap.get_object_type(real), HeapObjectType::Real);
+            }
             assert!(heap.is_real(real) && !heap.is_complex(real) && heap.is_number(real));
             assert_eq!(heap.get_complex(real), None);
         }
@@ -331,8 +334,10 @@ mod tests {
             assert_eq!(heap.values_eqv(x, y), heap.values_eqv(y, x));
             heap.values_eqv(x, y)
         };
-        for (x, y) in [(a, b), (z, z_too), (nan, nan_too)] {
-            assert!(same(x, y) && !heap.values_eq(x, y));
+        // `eq?` too where a flonum has no box, or a box of all its like.
+        for (x, y, eq) in [(a, b, true), (z, z_too, false), (nan, nan_too, true)] {
+            assert!(same(x, y));
+            assert_eq!(heap.values_eq(x, y), eq);
             assert_eq!(heap.tagged_value_hash(x), heap.tagged_value_hash(y));
         }
         for (x, y) in [
@@ -492,8 +497,9 @@ mod tests {
         }
     }
 
-    /// While the switch is off, every flonum is a box of its own, as before
-    /// 5f.4: what 5f.5 (#1058) changes.
+    /// With the switch on, a flonum of the band has no box and a shared one
+    /// has its one, so that two of either are `eq?`, and any other has a box
+    /// of its own; with it off, every flonum has.
     #[test]
     fn alloc_real_answers_as_its_switch_says() {
         let heap = Heap::new();

@@ -1542,7 +1542,7 @@ fn a_stale_word_never_reads_as_a_new_descriptor() {
     let shared = new_shared_heap();
     let mut heap = shared.borrow_mut();
     let dead_code = vm_code(&mut heap, 1, vec![TaggedValue::fixnum(1)]);
-    let object = heap.alloc_real(1.5);
+    let object = heap.alloc_real(1e300);
     let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
     let regions = heap.regions();
     let block = regions

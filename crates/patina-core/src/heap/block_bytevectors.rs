@@ -444,7 +444,7 @@ mod tests {
             TaggedValue::fixnum(1),
             heap.alloc_str("ab"),
             heap.alloc_vector_fill(2, TaggedValue::NULL),
-            heap.alloc_real(1.5),
+            heap.alloc_real(1e300),
         ];
         for other in others {
             assert!(!heap.is_bytevector(other) && !heap.is_any_bytevector(other));

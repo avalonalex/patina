@@ -239,6 +239,29 @@ fn a_pair_with_an_immediate_key_never_breaks() {
     );
 }
 
+/// Nor does one keyed by a flonum with no box, or by one whose box is shared
+/// (5f.5, #1058): the program can make the key again, the same by `eq?`, so
+/// the pair must hold. A flonum out of the band is an object as any other,
+/// and its pair breaks with it. Each key is worked out where nothing keeps
+/// it, so no literal does.
+#[test]
+fn a_flonum_that_can_be_made_again_never_breaks_its_pair() {
+    assert_program_eval_to(
+        "(import (scheme base) (scheme ephemeron) (patina debug))
+         (define (keyed a b) (make-ephemeron (* a b) (vector 'datum)))
+         (define (held e a b)
+           (list (ephemeron-broken? e) (eq? (ephemeron-key e) (* a b))))
+         (define small (keyed 3.0 0.5))
+         (define zero (keyed -1.0 0.0))
+         (define large (keyed 1e150 1e150))
+         (gc)
+         (define first (list (held small 1.0 1.5) (held zero 0.0 -2.0)))
+         (gc)
+         (list first (held small 1.0 1.5) (ephemeron-broken? large))",
+        "(((#f #t) (#f #t)) (#f #t) #t)",
+    );
+}
+
 /// A record's type, read with `%record-type-of`, is the object the record
 /// was made with, so an ephemeron keyed by it holds while the record lives
 /// (4g.4, #1022). It allocated a new type object over the same descriptor on

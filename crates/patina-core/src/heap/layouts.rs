@@ -1025,7 +1025,7 @@ mod tests {
             (heap.intern_symbol(&long), 0b1101, LongSymbol::KIND),
             (heap.alloc_relinked_name("a"), 0b1101, LoneSymbol::KIND),
             (heap.alloc_bytevector([1]), 0b1110, Bytevector::KIND),
-            (heap.alloc_real(0.5), 0b1111, Flonum::KIND),
+            (heap.alloc_real(1e300), 0b1111, Flonum::KIND),
             (record_type, 0b1111, RecordType::KIND),
         ];
         let regions = heap.regions();

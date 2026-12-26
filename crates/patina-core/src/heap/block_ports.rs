@@ -120,7 +120,7 @@ mod tests {
         let last = heap.alloc_port_over(PortId::from_number(u32::MAX));
         assert_eq!(heap.port_id(last), Some(PortId::from_number(u32::MAX)));
         let pair = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
-        for other in [pair, TaggedValue::FALSE, heap.alloc_real(0.5)] {
+        for other in [pair, TaggedValue::FALSE, heap.alloc_real(1e300)] {
             assert!(!heap.is_port(other) && heap.get_port(other).is_none());
         }
     }

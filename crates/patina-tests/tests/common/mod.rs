@@ -1749,6 +1749,9 @@ macro_rules! gc_shared_tests {
         ///
         /// The readings allocate nothing that survives: the first
         /// `(gc-stats)` interns the keys' symbols before either reading,
+        /// `0.0` has its one box made there too, which `mmu-10ms` is once a
+        /// slow machine's pauses fill 10 ms, and made at a later reading
+        /// showed as one more object (5f.5, #1058),
         /// and each reading writes fixnums into one vector made before the
         /// first (a vector made at each would show at the second as one
         /// more object and 112 bytes). Each reading's `(gc) (gc)` is
@@ -1778,7 +1781,7 @@ macro_rules! gc_shared_tests {
             let program = format!(
                 r#"(import (scheme base) (patina debug))
                    {prelude}
-                   (gc-stats)
+                   (gc-stats) (* 1.0 0.0)
                    (define r (make-vector 32 0))
                    (define (keys! at)
                      (let ((s (gc-stats)))
