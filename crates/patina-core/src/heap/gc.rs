@@ -3043,8 +3043,13 @@ mod tests {
             ));
         });
         assert_eq!(ratnum, 32 + 48);
-        let real = charged(heap, |h| {
+        // A flonum of the band has no box since 5f.5 (#1058).
+        let word = charged(heap, |h| {
             h.alloc_real(1.5);
+        });
+        assert_eq!(word, 0);
+        let real = charged(heap, |h| {
+            h.alloc_real(1e300);
         });
         // In the blocks since 5c.10 (#1055), §6's 16 B, and a complex
         // number's 32 beside its two parts.
@@ -6490,7 +6495,7 @@ mod tests {
     // As a pair's: every other kind's too since 5d.6 (#1056).
     #[should_panic(expected = "a stale reference to granules the poisoning sweep freed")]
     fn marking_a_free_object_panics() {
-        collect_with_a_root_naming_a_freed_object(|heap| heap.alloc_real(1.5));
+        collect_with_a_root_naming_a_freed_object(|heap| heap.alloc_real(1e300));
     }
 
     #[test]

@@ -55,7 +55,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
 | When can it start? | After GC stage 5, as the owner decided on 2026-12-24: the interpreter's stages, and the probe [J1](#j1) once [D2](#d2) is decided and its download approved. The trial comes after them | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | Nothing now. Before GC 5f closes: [D6](#d6), and Q1 on [#1058], because the probe will not have answered for K6 by then. When stage 5 is done, for the probe: the first half of [D4](#d4), the download, and [D2](#d2), the mark it is judged by. The rest can wait for the stages that need it | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | Nothing now. Before GC 5f closes: [D6](#d6). Q1 on [#1058] is answered: 5f closes on what K6 could read, and the probe reads the rest. When stage 5 is done, for the probe: the first half of [D4](#d4), the download, and [D2](#d2), the mark it is judged by. The rest can wait for the stages that need it | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -219,8 +219,9 @@ it in a register that a procedure's map names. Today they pass over it.
   it.
 
 **Recommended: (b).** Stage 6 was also to settle three of the GC plan's kill criteria. The probe answers what K6 still
-asks, but only once stage 5 is over ([D9](#d9)), so Q1 on [#1058] must be answered before 5f closes. K11 and the first
-half of K7 concern compiled code only, so they lapse if there is none.
+asks, but only once stage 5 is over ([D9](#d9)). The owner ruled on 2026-12-26 that 5f closes without that answer and
+the new floats stay meanwhile (Q1 (a) on [#1058]). K11 and the first half of K7 concern compiled code only, so they
+lapse if there is none.
 
 <a id="d7"></a>**D7. May the tier ship for arm64 alone?** GitHub's hosted x86-64 machines cannot count cycles or
 instructions, only time.
@@ -812,7 +813,7 @@ while a fragment waits below it. Here no fragment ever waits.
 
 | | Question | First answer, from the C model [P] | Who settles it |
 |---|---|---|---|
-| K6 | Do self-tagged floats make compiled float code at least 1.3 times as fast? | 3.3–6.1 times, but only if the compiler carries the decoded number; 0.6–1.1 times otherwise | [J1](#j1), with Cranelift, on the form that carries the decoded number. The probe waits for stage 5's end, so 5f.6 gives its verdict with this clause unread, and the owner answers Q1 on [#1058]: close 5f on K6's other four clauses, or keep the new floats switched off |
+| K6 | Do self-tagged floats make compiled float code at least 1.3 times as fast? | 3.3–6.1 times, but only if the compiler carries the decoded number; 0.6–1.1 times otherwise | [J1](#j1), with Cranelift, on the form that carries the decoded number. The probe waits for stage 5's end, so 5f.6 gave its verdict with this clause unread: the other four pass, and 5f closes on them with the new floats kept (Q1 (a) on [#1058], the owner's ruling of 2026-12-26). If this one then fails, the floats go back to boxes |
 | K7 | Does a call through two loads cost over 3% more than through one? | No measurable cost | [J1](#j1), on `fib` and `tak`. Only compiled code asks |
 | K11 | Are fragments over 8% slower than native calls and returns? | No: 5.4 against 5.5 cycles in `fib`, 5.6 against 6.0 in `tak` | [J1](#j1), on `fib` and `tak`. The kernel of 64 return places is reported, not judged: in the model a jump already costs it 41% more than a native return. Only compiled code asks |
 
@@ -824,7 +825,7 @@ while a fragment waits below it. Here no fragment ever waits.
 | K2's compiled half | Before an inline barrier is written ([J5](#j5)). Until then K2 is judged without it |
 | K7's second half, the poll that counts for the deterministic scheduler | The GC plan's SRFI 18 row, for the interpreter's poll only: that scheduler runs interpreted ([§5.10](#510-exits-errors-and-continuations)) |
 | The helper table with its call-graph test, and refusing a body compiled for other heap attributes | [J3](#j3) |
-| When the heap bit, the eight tags and the 61-bit fixnum become binding, so that K6 can no longer fire | With 5f.6's verdict |
+| When the heap bit, the eight tags and the 61-bit fixnum become binding, so that K6 can no longer fire | When K6's last clause is read, the one above. 5f.6's verdict left it open (Q1 (a) on [#1058]) |
 | The frozen `Mutator` and `GcAttrs` | Not frozen. The tests of their offsets stay |
 
 ### 7.5 Order

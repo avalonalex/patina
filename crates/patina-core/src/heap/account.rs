@@ -402,6 +402,7 @@ impl ByteAccount {
                 external_over: Cell::new(false),
                 overdue_at: Cell::new(usize::MAX),
                 room_asked: Cell::new(0),
+                kept: Cell::default(),
                 frame_epoch: Cell::new(1),
                 frames_grown: Cell::new(0),
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -524,6 +525,9 @@ pub(super) struct SharedCounts {
     /// The collections the call in hand has had for want of room
     /// (`Heap::room_for`; 5e.8, #1057).
     pub(super) room_asked: Cell<u8>,
+    /// What the last collection that found less than half of the limit live
+    /// kept (`Heap::what_grew`; 5g.3, #1059).
+    pub(super) kept: Cell<super::limit::Kept>,
     /// The frame epoch now (#991), mirrored from `ByteAccount::frame_epoch`
     /// for the growth charge, which has no heap (`Environment::charge_growth`):
     /// written where that is, at the sweep and by `set_frame_epoch_for_test`.

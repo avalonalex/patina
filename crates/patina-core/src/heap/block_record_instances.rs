@@ -321,7 +321,7 @@ mod tests {
             heap.alloc_pair(record, record),
             heap.alloc_vector_fill(2, record),
             heap.alloc_values(vec![record, record]),
-            heap.alloc_real(1.5),
+            heap.alloc_real(1e300),
         ];
         for other in others {
             assert!(!heap.is_record(other) && heap.record_type_of(other).is_none());

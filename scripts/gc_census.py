@@ -222,8 +222,8 @@ def rows(results, backend='vm'):
                               for d in default.values()) / allocations
     out['mix_pairs'] = sum(d['alloc_by_arena'][0] for d in default.values()) / allocations
     out['mix_flonums'] = sum(d['obj_variant'][V_REAL] for d in default.values()) / allocations
-    # What each workload's flonums would be under PRD/GC_PRD.md §5's encoding,
-    # for K6 (#1058): those of the workloads they are at least 1% of.
+    # What each workload's flonums are under PRD/GC_PRD.md §5's encoding, for K6
+    # (#1058): those of the workloads they are at least 1% of.
     out['flonums'] = {n: d['flonum_class'] for n, d in default.items()
                       if sum(d.get('flonum_class', ())) >= 0.01 * d['alloc_total']}
     out['type_tests'] = type_tests(default)
@@ -322,7 +322,7 @@ def report_lines(r):
                         if mean else ''))
     for n, (band, zero, special, other) in r['flonums'].items():
         made = band + zero + special + other
-        lines.append(f'flonums of {n}, {made / 1e6:.1f} M: {pct((band + zero + special) / made, 2)} would allocate '
+        lines.append(f'flonums of {n}, {made / 1e6:.1f} M: {pct((band + zero + special) / made, 2)} allocate '
                      f'nothing ({pct(band / made, 2)} in a word, {pct(zero / made, 2)} zeros, '
                      f'{pct(special / made, 2)} infinities and NaNs)')
     tests = r['type_tests']

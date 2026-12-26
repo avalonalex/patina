@@ -400,3 +400,26 @@ stdlib/hash-tables.scm	gauche	weak keys and values: the entry goes when its valu
 stdlib/hash-tables.scm	gauche	a weak table's copies are weak too	latitude	The same latitude as the row "a weak-keys table drops an entry whose key nothing else holds": the oracle's copies keep their entries as its original does.
 stdlib/hash-tables.scm	gauche	alist->hash-table takes a weakness, and the first association wins	latitude	The same latitude as the row "a weak-keys table drops an entry whose key nothing else holds": the oracle keeps the dropped entry, so the size reads 1. Gauche also answers second where the first association should win, which SRFI 125 requires of alist->hash-table; that part is Gauche's and not this row's subject.
 stdlib/hash-tables.scm	chibi	the equality-predicate form takes a weakness as an option, not a hash function	oracle-defect	Measured 2026-12-17: chibi 0.12 raises "make-hash-table: bad hash function: weak-keys" for (make-hash-table eq? 'weak-keys). Upstream's hash.scm takes the first optional argument as the hash function whatever it is; SRFI 125 says none of the other arguments can be a procedure, to avoid that collision, so a symbol there is an option. Gauche answers found. Patina raised too, at the first insertion, until 5a.12d (#1053) passed only procedures on.
+data/flonum-identity.scm	chibi	equal flonums that were computed	spec-silent	5f.5 on #1058, measured 2026-12-26. R7RS 6.1 leaves eq? on numbers to the implementation. Patina makes a flonum of magnitude 2^-255 to 2^257 a word of its own, and has one object for each zero, each infinity and the NaN an operation answers, so two that are eqv? are eq?. chibi 0.12 and Gauche 0.9.15 allocate a flonum for each result, so two are eq? only where they are one object. eqv? and equal? do not change, which the file's own rows hold.
+data/flonum-identity.scm	chibi	equal negative flonums	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	chibi	two positive zeros	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	chibi	two negative zeros	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	chibi	two infinities of one sign	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	chibi	two NaNs that were computed	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	chibi	a flonum read back from a vector	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	chibi	memq finds an equal flonum	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	chibi	assq finds an equal flonum	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	chibi	an eq? table finds an equal flonum	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	chibi	an eq? table finds a zero	spec-silent	The latitude of the row "equal flonums that were computed".
+data/flonum-identity.scm	gauche	equal flonums that were computed	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	equal negative flonums	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	two positive zeros	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	two negative zeros	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	two infinities of one sign	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	two NaNs that were computed	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	a flonum read back from a vector	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	memq finds an equal flonum	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	assq finds an equal flonum	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	an eq? table finds an equal flonum	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	an eq? table finds a zero	spec-silent	As chibi's row "equal flonums that were computed": this one too makes an object for each result.
+data/flonum-identity.scm	gauche	eqv? of two NaNs that were computed	spec-silent	R7RS 6.1 makes eqv? on NaNs unspecified. Patina and chibi 0.12 answer #t for two NaNs of the same bits; Gauche 0.9.15 answers #f, measured 2026-12-26, as its = does. Not of 5f.5: Patina answered #t before it.

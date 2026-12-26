@@ -201,14 +201,6 @@ impl<'gc> Cx<'gc> {
         self.brand(r)
     }
 
-    /// [`Heap::unboxed_real_for_test`](crate::Heap::unboxed_real_for_test) on this context's heap.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn unboxed_real_for_test(&self, f: f64) -> Value<'gc> {
-        let r = self.heap().unboxed_real_for_test(f);
-        self.brand(r)
-    }
-
     /// [`Heap::alloc_record_type`](crate::Heap::alloc_record_type) on this context's heap.
     #[inline]
     pub fn alloc_record_type(&self, name: &str, fields: &[&str]) -> Value<'gc> {
@@ -399,6 +391,12 @@ impl<'gc> Cx<'gc> {
     #[inline]
     pub fn code_units(&self) -> usize {
         self.heap().code_units()
+    }
+
+    /// [`Heap::heap_full`](crate::Heap::heap_full) on this context's heap.
+    #[doc(hidden)]
+    pub fn heap_full(&self) -> crate::HeapFull {
+        self.heap().heap_full()
     }
 
     /// [`Heap::heap_limit`](crate::Heap::heap_limit) on this context's heap.

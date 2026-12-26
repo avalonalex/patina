@@ -54,7 +54,7 @@ fn make_room(cx: &Cx<'_>, count: usize, unit: usize) -> Result<(), EvalError> {
 #[inline(never)]
 fn refused(cx: &Cx<'_>, room: Room) -> EvalError {
     match room {
-        Room::None => EvalError::heap_exhausted(cx.heap_limit()),
+        Room::None => EvalError::heap_exhausted(cx.heap_full()),
         _ => EvalError::ContinuationEscape,
     }
 }

@@ -27,8 +27,8 @@
 //! **Allocations** are counted by kind and by length, and sized twice:
 //! today, as `heap/account.rs` charges them (a slot plus its payload), and
 //! in the headered layout of §6 (a header word plus the fields, a pair two
-//! words with no header). A flonum is counted by the form §5's encoding would
-//! give it too (`flonum_class`; K6, #1058). **Type tests** are counted by the
+//! words with no header). A flonum is counted by the form §5's encoding
+//! gives it too, one with no box among them (`flonum_class`; K6, #1058). **Type tests** are counted by the
 //! kind asked for, with those that read a header to answer: what a tag of its
 //! own would save the kind (5f.1, #1058). **Survival** is the share of the objects allocated
 //! since the previous collection that this one marks: run under
@@ -882,8 +882,8 @@ pub(crate) mod imp {
         with_state(|s| s.pair_base = base);
     }
 
-    /// Which of the forms of `PRD/GC_PRD.md` §5 `f` has with
-    /// `IMMEDIATE_FLONUMS` on, for K6 (#1058), by the heap's own choice: a
+    /// Which of the forms of `PRD/GC_PRD.md` §5 `f` has, for K6 (#1058), by
+    /// the heap's own choice: a
     /// word with no box (0); the box every zero of its sign shares (1), or
     /// every infinity of its sign or every NaN of an operation (2); or a box
     /// of its own (3).
