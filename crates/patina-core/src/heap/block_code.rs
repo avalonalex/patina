@@ -15,12 +15,10 @@
 //! of a descriptor found dead, write it again, and then only raw words
 //! (a release's body, links and unit) and the host word, none a value.
 //!
-//! **The word.** The object's address with the tag `111`, and in a check
-//! build its granule's stamp in bits 48–63. Core's layout table reads a
-//! `111` word at a block address as `1111` by its header (the header alias,
-//! `heap/layouts.rs`), so the marker follows it into the blocks, scans the
-//! constants, and traces the entry through the host field
-//! (`CorePayloads::trace`).
+//! **The word.** The object's address with the tag `1111`, and in a check
+//! build its granule's stamp in bits 48–63. The marker follows it into the
+//! blocks, reads the kind from its header, scans the constants, and traces
+//! the entry through the host field (`CorePayloads::trace`).
 //!
 //! **What each accessor checks.** The safe ones validate the word as the
 //! marker does (`Regions::object_start`: a block of a swept space, a
@@ -38,8 +36,8 @@
 //! [`patina_gc::MarkRegion::alloc_code`]; 5c.6), so that no other kind's
 //! object leaves a hole a descriptor is allocated in. Only a block with
 //! nothing live left passes from another kind to the descriptors, over the
-//! one free list. A stale word of a pair (`011`) or of a VM closure
-//! (`110`) names no block object under `111` at all. A stale
+//! one free list. A stale word of a pair (`0100`) or of a VM closure
+//! (`0101`) is of another tag than a descriptor's. A stale
 //! word of a descriptor whose entry step 8 took reads as no live descriptor
 //! (its host word); one whose granules a new descriptor took reads as the
 //! new one.
@@ -58,7 +56,7 @@ use patina_gc::space::blocks::SMALL_MAX;
 use patina_gc::{Address, HeapSlot, HostId, Word};
 
 /// A descriptor's tag, a headered object's.
-const CODE_TAG: u64 = super::block_objects::OBJECT_TAG;
+const CODE_TAG: u64 = TaggedValue::TAG_HEADERED;
 
 /// The byte offsets of [`Code`]'s words, and of its tail.
 const BODY: usize = std::mem::offset_of!(Code, body);
@@ -210,7 +208,7 @@ impl Heap {
     /// store instead ([`Self::code_start_in_collection`]).
     #[inline(always)]
     fn code_start(&self, desc: TaggedValue) -> Option<NonNull<u8>> {
-        if !desc.is_object() {
+        if !desc.is_headered() {
             return None;
         }
         let Some(region) = self.region.as_ref() else {

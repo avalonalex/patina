@@ -368,7 +368,7 @@ impl CurCode {
     #[inline(always)]
     pub(super) fn read(heap: &Heap, desc: TaggedValue) -> CurCode {
         assert!(
-            desc.is_object(),
+            desc.is_headered(),
             "a frame's code word is a descriptor whose body is held"
         );
         // SAFETY: the top frame's code word (`VmState::current_code`, its

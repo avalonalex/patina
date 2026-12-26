@@ -36,21 +36,21 @@ pub const BWP: Word = Word::from_raw(0x31);
 /// `TaggedValue::GC_POISON` is asserted equal to it.
 pub const GC_POISON: Word = Word::from_raw(0xF9);
 
-/// `DEAD_SLOT`, the special (§5, low byte `0xE9`) a check build fills a
+/// `DEAD_SLOT`, the special (§5, low byte `0xD9`) a check build fills a
 /// register with once its liveness map retires it (#625). Never stored into
 /// an object: core's `check_storable` refuses it, and the verifier reports
 /// one it reaches in an object. Core's `TaggedValue::DEAD_SLOT` is asserted
 /// equal to it.
-pub const DEAD_SLOT: Word = Word::from_raw(0xE9);
+pub const DEAD_SLOT: Word = Word::from_raw(0xD9);
 
 /// Where a check build keeps a reference's generation stamp: bits 48–63
 /// (#621; ruling T2-1 (a) on #1052, 2026-12-06). Core's
 /// `TaggedValue::GENERATION_SHIFT` is asserted equal to it.
 pub const STAMP_SHIFT: u32 = 48;
 
-/// The bits of a word that are a block reference's address: bits 4–47. The
-/// tag is in bits 0–2 and an object starts on a 16-byte granule (§7), so
-/// bit 3 is clear in an address; the stamp is in bits 48–63.
+/// The bits of a word that are a block reference's address: bits 4–47. An
+/// object starts on a 16-byte granule (§7), so the tag has bits 0–3; the
+/// stamp is in bits 48–63.
 const ADDRESS_MASK: u64 = ((1 << STAMP_SHIFT) - 1) & !0xF;
 
 /// A byte address in the heap's reservation: a number, never a pointer. A

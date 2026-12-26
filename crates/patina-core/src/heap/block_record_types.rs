@@ -1,7 +1,7 @@
 //! Record types in the collector's blocks (`PRD/GC_PRD.md` §6; GC stage
 //! 5c.10, #1055), in the non-moving space.
 //!
-//! **The object** is §6's, 64 B, headered under `111` as the kinds of
+//! **The object** is §6's, 64 B, headered under `1111` as the kinds of
 //! `heap/block_objects.rs` are: its name, a symbol, its parent and its uid,
 //! its fields' names, a vector of symbols, how many they are, its flags,
 //! and its pointer mask. Nothing reads the parent, the uid, the flags or

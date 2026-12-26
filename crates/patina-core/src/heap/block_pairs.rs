@@ -4,12 +4,9 @@
 //! the accessors were built beside the arena's at 5b.2, as twins, and took
 //! their names at the move.
 //!
-//! **The word.** A pair's word is its granule's address with the
-//! transitional pair tag, `011`, in its low bits (bit 3 is clear, since a
-//! granule is 16-aligned), and in a check build the granule's stamp in bits
-//! 48–63 (5b.1 PR 3, ruling T2-1 (a) on #1052). Only [`Heap::alloc_pair`]
-//! makes one. Core's layout table aliases `011` to its pair kind
-//! (`heap/layouts.rs`, 5b.5), so the marker follows it into the blocks.
+//! **The word.** A pair's word is its granule's address with the tag
+//! `0100`, and in a check build the granule's stamp in bits 48–63 (5b.1
+//! PR 3, ruling T2-1 (a) on #1052). Only [`Heap::alloc_pair`] makes one.
 //!
 //! **What each accessor checks.** It reaches the pair's two words as
 //! `HeapSlot`s through `Regions::granule_slots_of`, whose pointers are the
@@ -38,9 +35,7 @@ use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::Regions;
 use patina_gc::{GC_POISON, HeapSlot, Word};
 
-/// A pair's tag: `011`, the transitional tag map's (`PRD/GC_PRD.md` §5),
-/// whose bit 2 is clear, mapped to the pair kind in core's layout table.
-const PAIR_TAG: u64 = 0b011;
+const PAIR_TAG: u64 = TaggedValue::TAG_PAIR;
 
 /// The panic of an accessor that read `GC_POISON`.
 #[cold]
@@ -411,12 +406,12 @@ mod tests {
         heap.tagged_value_hash_identity(restamped(pair));
     }
 
-    /// A pair prints what it names, its address over 8 (5b.5, #1054).
+    /// A pair prints what it names, its address over 16 (5b.5, #1054).
     #[test]
     fn a_pair_prints_its_address() {
         let heap = Heap::new();
         let pair = heap.alloc_pair(fixnum(1), fixnum(2));
-        let bits = Address::of_word(pair.to_word()).get() as u64 >> 3;
+        let bits = Address::of_word(pair.to_word()).get() as u64 >> 4;
         assert!(format!("{pair:?}").starts_with(&format!("TaggedValue::pair({bits}")));
         assert_eq!(format!("{pair}"), format!("#<pair:{bits}>"));
     }

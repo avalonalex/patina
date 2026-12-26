@@ -187,7 +187,7 @@ impl Record {
     /// blocks.
     #[inline(always)]
     pub(crate) fn is_record(word: TaggedValue) -> bool {
-        word.is_object()
+        word.is_headered()
     }
 
     /// A record over `cell`, with no flags set.

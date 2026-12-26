@@ -1535,7 +1535,7 @@ fn a_check_build_refuses_a_released_descriptor_marking_reaches() {
 /// descriptor's own word, read before anything reuses its granules, has no
 /// parts (step 8's `DEAD_STORE` in a plain build, whether or not a slice of
 /// the sweep has found its block empty yet, 5e.5), and names no descriptor
-/// at all once one has. A check build refuses a stale `111` word, by the
+/// at all once one has. A check build refuses a stale `1111` word, by the
 /// poisoning sweep's word.
 #[test]
 fn a_stale_word_never_reads_as_a_new_descriptor() {

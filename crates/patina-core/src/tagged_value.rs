@@ -8,17 +8,20 @@
 //!
 //! ## Tagging Scheme
 //!
-//! Uses low 3 bits for type tags:
-//! - `000` - Fixnum (61-bit signed integer)
-//! - `001` - Special values (#t, #f, (), eof, unspecified)
-//! - `010` - Character (Unicode codepoint)
-//! - `011` - Pair (heap pointer)
-//! - `100` - Vector (heap pointer)
-//! - `101` - String (heap pointer)
-//! - `110` - Closure (heap pointer)
-//! - `111` - Object (other heap types, sub-tag in header)
+//! The final tag map of `PRD/GC_PRD.md` §5 (5f.3, #1058). Bit 2 is the heap
+//! bit: set in every heap reference and in no other word. With it clear, the
+//! low three bits say what the word is:
+//! - `000`: a fixnum, 61 bits, signed; 0, so that its arithmetic needs no mask
+//! - `001`: an immediate, whose low byte says which: a special (`#f`, `#t`,
+//!   `()`, eof, unspecified), one of the collector's and the VM's own words,
+//!   or a character, `0x41`, its code point above it
+//! - `010`, `011`: minted by nothing; the self-tagged flonums' of 5f.4
 //!
-//! TAG_FIXNUM is 0 so fixnum arithmetic doesn't require masking.
+//! With it set, the low four bits are the kind's tag, over the object's
+//! 16-aligned address:
+//! - `0100`: a pair; `0101`: a VM closure; `0110`: a vector; `0111`: a record
+//! - `1100`: a string; `1101`: a symbol; `1110`: a bytevector
+//! - `1111`: any other object, whose header says its kind
 
 use crate::census::{TagTest, tag_test};
 use std::fmt;
@@ -31,10 +34,11 @@ use std::fmt;
 /// # Memory Layout
 ///
 /// ```text
-/// ┌────────────────────────────────────────────────────────┬─────┐
-/// │                    Payload (61 bits)                   │ Tag │
-/// │                                                        │(3b) │
-/// └────────────────────────────────────────────────────────┴─────┘
+/// ┌──────────────────────────────────────────────────┬───────────┐
+/// │ fixnum (61 bits)                                 │ 000 (3b)  │
+/// │ immediate (56 bits)                              │ byte (8b) │
+/// │ address of a heap object, 16-aligned             │ kind (4b) │
+/// └──────────────────────────────────────────────────┴───────────┘
 /// ```
 ///
 /// # Examples
@@ -62,22 +66,32 @@ impl TaggedValue {
     // Tag Constants
     // =========================================================================
 
-    /// Number of bits used for tags
+    /// The bits of a fixnum's tag, and of an immediate's.
     const TAG_BITS: u32 = 3;
-
-    /// Mask for extracting tag bits
     const TAG_MASK: u64 = 0b111;
+    const TAG_FIXNUM: u64 = 0b000;
+    const TAG_SPECIAL: u64 = 0b001;
 
-    // Primary tags (low 3 bits)
-    // TAG_FIXNUM is 0b000 so fixnum arithmetic doesn't need masking
-    const TAG_FIXNUM: u64 = 0b000; // 61-bit signed integer (immediate)
-    const TAG_SPECIAL: u64 = 0b001; // #t, #f, (), eof, unspecified (immediate)
-    const TAG_CHAR: u64 = 0b010; // Unicode codepoint (immediate)
-    const TAG_PAIR: u64 = 0b011; // Cons cell (heap pointer)
-    const TAG_VECTOR: u64 = 0b100; // Vector (heap pointer)
-    const TAG_STRING: u64 = 0b101; // String (heap pointer)
-    const TAG_CLOSURE: u64 = 0b110; // Closure (heap pointer)
-    const TAG_OBJECT: u64 = 0b111; // Other heap objects (sub-tag in header)
+    /// A character's low byte, an immediate's, and where its code point is.
+    const CHAR_BYTE: u64 = 0x41;
+    const CHAR_SHIFT: u32 = 8;
+
+    /// The heap bit, and the bits of a heap reference's tag.
+    const HEAP_BIT: u64 = 0b100;
+    const HEAP_TAG_MASK: u64 = 0b1111;
+
+    // The heap tags, each its kind's in core's layout table, which
+    // `heap/layouts.rs` holds them to. An allocator puts one in the low four
+    // bits of its object's address.
+    pub(crate) const TAG_PAIR: u64 = 0b0100;
+    pub(crate) const TAG_CLOSURE: u64 = 0b0101;
+    pub(crate) const TAG_VECTOR: u64 = 0b0110;
+    pub(crate) const TAG_RECORD: u64 = 0b0111;
+    pub(crate) const TAG_STRING: u64 = 0b1100;
+    pub(crate) const TAG_SYMBOL: u64 = 0b1101;
+    pub(crate) const TAG_BYTEVECTOR: u64 = 0b1110;
+    /// Any other object's: its header says its kind.
+    pub(crate) const TAG_HEADERED: u64 = 0b1111;
 
     // =========================================================================
     // Special Value Constants
@@ -109,7 +123,7 @@ impl TaggedValue {
     /// read-through record resolves it through its parent's record first
     /// (`Record::resolved_cell`), and a read that does not, a check build
     /// refuses (`Record::cell`).
-    pub(crate) const UNBOUND: Self = Self(0xE0 | Self::TAG_SPECIAL);
+    pub(crate) const UNBOUND: Self = Self(0x38 | Self::TAG_SPECIAL);
     /// What the VM writes into a register its per-pc liveness map calls dead,
     /// before a collection or a capture, in a check build
     /// ([`GC_CHECK`](crate::heap::GC_CHECK)); a plain release build writes
@@ -119,7 +133,7 @@ impl TaggedValue {
     /// paths panic when one would be stored, so a wrong map is reported where
     /// the dead register is read instead of reading as a legal value. Readers
     /// that only display registers render it as `#<dead>`.
-    pub const DEAD_SLOT: Self = Self(0xE8 | Self::TAG_SPECIAL);
+    pub const DEAD_SLOT: Self = Self(0xD8 | Self::TAG_SPECIAL);
 
     /// What the collector writes into a broken ephemeron's key and datum
     /// (5c.10, #1055). Never produced by any constructor and never handed
@@ -249,7 +263,7 @@ impl TaggedValue {
     /// Create a character value
     #[inline(always)]
     pub fn character(c: char) -> Self {
-        Self(((c as u64) << Self::TAG_BITS) | Self::TAG_CHAR)
+        Self(((c as u64) << Self::CHAR_SHIFT) | Self::CHAR_BYTE)
     }
 
     /// Extract character without checking the tag
@@ -260,7 +274,8 @@ impl TaggedValue {
     #[inline(always)]
     pub fn as_char_unchecked(self) -> char {
         // Safe because we only create valid Unicode codepoints
-        char::from_u32((self.0 >> Self::TAG_BITS) as u32).expect("Invalid character in TaggedValue")
+        char::from_u32((self.0 >> Self::CHAR_SHIFT) as u32)
+            .expect("Invalid character in TaggedValue")
     }
 
     /// Extract character, returning None if not a character
@@ -313,69 +328,84 @@ impl TaggedValue {
         )
     }
 
-    /// Check if this is a special value (#t, #f, (), eof, unspecified)
+    /// Check if this is a special value (#t, #f, (), eof, unspecified): an
+    /// immediate that is no character
     #[inline(always)]
     pub fn is_special(self) -> bool {
-        (self.0 & Self::TAG_MASK) == Self::TAG_SPECIAL
+        (self.0 & Self::TAG_MASK) == Self::TAG_SPECIAL && (self.0 & 0xFF) != Self::CHAR_BYTE
     }
 
     /// Check if this is a character
     #[inline(always)]
     pub fn is_char(self) -> bool {
-        tag_test(TagTest::Char, (self.0 & Self::TAG_MASK) == Self::TAG_CHAR)
+        tag_test(TagTest::Char, (self.0 & 0xFF) == Self::CHAR_BYTE)
+    }
+
+    /// Whether this is a heap reference of the tag `tag`.
+    #[inline(always)]
+    const fn has_heap_tag(self, tag: u64) -> bool {
+        self.0 & Self::HEAP_TAG_MASK == tag
     }
 
     /// Check if this is a pair
     #[inline(always)]
     pub fn is_pair(self) -> bool {
-        tag_test(TagTest::Pair, (self.0 & Self::TAG_MASK) == Self::TAG_PAIR)
+        tag_test(TagTest::Pair, self.has_heap_tag(Self::TAG_PAIR))
     }
 
     /// Check if this is a vector
     #[inline(always)]
     pub fn is_vector(self) -> bool {
-        tag_test(
-            TagTest::Vector,
-            (self.0 & Self::TAG_MASK) == Self::TAG_VECTOR,
-        )
+        tag_test(TagTest::Vector, self.has_heap_tag(Self::TAG_VECTOR))
     }
 
     /// Check if this is a string
     #[inline(always)]
     pub fn is_string(self) -> bool {
-        tag_test(
-            TagTest::String,
-            (self.0 & Self::TAG_MASK) == Self::TAG_STRING,
-        )
+        tag_test(TagTest::String, self.has_heap_tag(Self::TAG_STRING))
     }
 
     /// Check if this is a closure
     #[inline(always)]
     pub fn is_closure(self) -> bool {
-        tag_test(
-            TagTest::Closure,
-            (self.0 & Self::TAG_MASK) == Self::TAG_CLOSURE,
-        )
+        tag_test(TagTest::Closure, self.has_heap_tag(Self::TAG_CLOSURE))
     }
 
-    /// Check if this is a generic object (uses sub-tag in heap header)
+    /// Check if this is a heap object of any other kind than those four: a
+    /// record, a symbol, a bytevector, or one whose header says its kind
     #[inline(always)]
     pub fn is_object(self) -> bool {
-        (self.0 & Self::TAG_MASK) == Self::TAG_OBJECT
+        const OTHERS: u64 = 1 << TaggedValue::TAG_RECORD
+            | 1 << TaggedValue::TAG_SYMBOL
+            | 1 << TaggedValue::TAG_BYTEVECTOR
+            | 1 << TaggedValue::TAG_HEADERED;
+        OTHERS >> (self.0 & Self::HEAP_TAG_MASK) & 1 != 0
     }
 
-    /// Bit 3 of a `111` word: clear in a record's word, set in
-    /// every other object's (5d.5, #1056; `PRD/GC_PRD.md` §5's `0111` and
-    /// `1111`). A block address is 16-aligned, so the bit is free.
-    const HEADERED: u64 = 0b1000;
+    /// Whether this word names an object whose header alone says its kind:
+    /// a code descriptor, a binding's record or cell, a number, a port. What
+    /// tells such a word from an immediate in its place, with one compare.
+    #[inline(always)]
+    pub fn is_headered(self) -> bool {
+        self.has_heap_tag(Self::TAG_HEADERED)
+    }
 
-    /// Whether this word names a record: a `111` word whose bit 3 is clear.
+    /// Whether this word names a record.
     #[inline(always)]
     pub(crate) fn is_record_word(self) -> bool {
-        tag_test(
-            TagTest::Record,
-            self.0 & (Self::TAG_MASK | Self::HEADERED) == Self::TAG_OBJECT,
-        )
+        tag_test(TagTest::Record, self.has_heap_tag(Self::TAG_RECORD))
+    }
+
+    /// Whether this word names a symbol.
+    #[inline(always)]
+    pub(crate) fn is_symbol_word(self) -> bool {
+        tag_test(TagTest::Symbol, self.has_heap_tag(Self::TAG_SYMBOL))
+    }
+
+    /// Whether this word names a bytevector.
+    #[inline(always)]
+    pub(crate) fn is_bytevector_word(self) -> bool {
+        tag_test(TagTest::Bytevector, self.has_heap_tag(Self::TAG_BYTEVECTOR))
     }
 
     /// Check if this is the null value (empty list)
@@ -399,16 +429,13 @@ impl TaggedValue {
     /// Check if this is an immediate value (no heap allocation)
     #[inline(always)]
     pub fn is_immediate(self) -> bool {
-        matches!(
-            self.0 & Self::TAG_MASK,
-            Self::TAG_FIXNUM | Self::TAG_SPECIAL | Self::TAG_CHAR
-        )
+        !self.is_heap_pointer()
     }
 
-    /// Check if this is a heap pointer
+    /// Check if this is a heap pointer: one test of the heap bit
     #[inline(always)]
     pub fn is_heap_pointer(self) -> bool {
-        !self.is_immediate()
+        self.0 & Self::HEAP_BIT != 0
     }
 
     // =========================================================================
@@ -416,7 +443,7 @@ impl TaggedValue {
     // =========================================================================
     //
     // A heap reference is its object's address in the collector's spaces,
-    // with the tag of its kind in the low three bits. Only the heap that
+    // with the tag of its kind in the low four bits. Only the heap that
     // holds the object makes one, as it allocates it: a check build stamps
     // it with its granule's generation (`patina_gc::Regions::stamped`), so a
     // word made anywhere else would be refused as stale and would not be
@@ -432,32 +459,31 @@ impl TaggedValue {
     /// read through a heap is refused by the range check its accessors make.
     #[cfg(test)]
     pub(crate) fn test_pair(n: u32) -> Self {
-        Self((u64::from(n) << Self::TAG_BITS) | Self::TAG_PAIR)
+        Self((u64::from(n) << 4) | Self::TAG_PAIR)
     }
 
     /// [`Self::test_pair`] for a vector's word.
     #[cfg(test)]
     pub(crate) fn test_vector(n: u32) -> Self {
-        Self((u64::from(n) << Self::TAG_BITS) | Self::TAG_VECTOR)
+        Self((u64::from(n) << 4) | Self::TAG_VECTOR)
     }
 
     /// [`Self::test_pair`] for a string's word.
     #[cfg(test)]
     pub(crate) fn test_string(n: u32) -> Self {
-        Self((u64::from(n) << Self::TAG_BITS) | Self::TAG_STRING)
+        Self((u64::from(n) << 4) | Self::TAG_STRING)
     }
 
     /// [`Self::test_pair`] for a VM closure's word.
     #[cfg(test)]
     pub(crate) fn test_closure(n: u32) -> Self {
-        Self((u64::from(n) << Self::TAG_BITS) | Self::TAG_CLOSURE)
+        Self((u64::from(n) << 4) | Self::TAG_CLOSURE)
     }
 
-    /// [`Self::test_pair`] for the word of any other object but a record:
-    /// the granule numbered `n`.
+    /// [`Self::test_pair`] for the word of an object its header names.
     #[cfg(test)]
     pub(crate) fn test_object(n: u32) -> Self {
-        Self((u64::from(n) << 4) | Self::HEADERED | Self::TAG_OBJECT)
+        Self((u64::from(n) << 4) | Self::TAG_HEADERED)
     }
 
     /// The `n` of [`Self::test_object`].
@@ -478,9 +504,8 @@ impl TaggedValue {
     }
 
     /// The bit a table clears in an object's word to keep a flag of its own
-    /// beside it ([`Self::with_flag`]): bit 0, which an object's tag, `111`,
-    /// and `DEAD_SLOT`'s, `001`, both set. It was bit 47 until a payload's
-    /// owner could be in the blocks (5c.5, #1055), whose addresses use it.
+    /// beside it ([`Self::with_flag`]): bit 0, which `DEAD_SLOT` sets and the
+    /// tag of every kind that owns a payload, `1111` and a symbol's `1101`.
     const TABLE_FLAG: u64 = 1;
 
     /// This word's bits with `flag` beside them, for a table that keeps an
@@ -530,16 +555,16 @@ impl TaggedValue {
     }
 
     /// What a heap reference names, as bits, for the formatters (5b.3,
-    /// #1054): the word less a check build's stamp, its tag shifted out, so
-    /// the object's address over 8, with the bit that tells a record's word
-    /// from another object's.
+    /// #1054): the object's address over 16, the word less its tag and a
+    /// check build's stamp.
     #[inline(always)]
     pub(crate) fn identity_bits(self) -> u64 {
         const STAMP: u64 = 0xFFFF << patina_gc::STAMP_SHIFT;
-        (self.0 & !STAMP) >> Self::TAG_BITS
+        (self.0 & !STAMP) >> 4
     }
 
-    /// Get the raw tag of this value
+    /// The low three bits: `000` of a fixnum, `001` of any other immediate;
+    /// of a heap reference, all but one of its tag's
     #[inline(always)]
     pub fn tag(self) -> u64 {
         self.0 & Self::TAG_MASK
@@ -655,7 +680,7 @@ impl fmt::Debug for TaggedValue {
             } else {
                 "object"
             };
-            // What it names: its object's address over 8 (5b.5, #1054).
+            // What it names: its object's address over 16 (5b.5, #1054).
             write!(f, "TaggedValue::{kind}({}", self.identity_bits())?;
             // Two references to one address differ only in their stamps once
             // it is reused, so a check build shows it: without it a failed
@@ -698,7 +723,7 @@ impl fmt::Display for TaggedValue {
                 _ => write!(f, "#\\x{:04x}", c as u32),
             }
         // A heap reference shows what it names as bits, its object's address
-        // over 8 (5b.5, #1054).
+        // over 16 (5b.5, #1054).
         } else if self.is_pair() {
             write!(f, "#<pair:{}>", self.identity_bits())
         } else if self.is_vector() {
@@ -1010,6 +1035,78 @@ mod tests {
         assert!(object.is_object() && !object.is_pair());
     }
 
+    /// What each of a word's sixteen low nibbles reads as (`PRD/GC_PRD.md`
+    /// §5; 5f.3, #1058): one kind, a heap reference where bit 2 is set and
+    /// nowhere else, and the same bits back from a heap word. Bits 4 to 7
+    /// are such that `001` is a special's.
+    #[test]
+    fn a_words_low_nibble_says_what_it_is() {
+        const NOTHING: [&str; 0] = [];
+        for nibble in 0..16u64 {
+            let value = TaggedValue(0x1_2345_6700 | nibble);
+            let kinds = [
+                ("fixnum", value.is_fixnum()),
+                ("special", value.is_special()),
+                ("char", value.is_char()),
+                ("pair", value.is_pair()),
+                ("closure", value.is_closure()),
+                ("vector", value.is_vector()),
+                ("record", value.is_record_word()),
+                ("string", value.is_string()),
+                ("symbol", value.is_symbol_word()),
+                ("bytevector", value.is_bytevector_word()),
+                ("headered", value.is_headered()),
+            ];
+            let is: Vec<&str> = kinds.iter().filter(|k| k.1).map(|k| k.0).collect();
+            let expected: &[&str] = match nibble {
+                0b0000 | 0b1000 => &["fixnum"],
+                0b0001 | 0b1001 => &["special"],
+                0b0010 | 0b0011 | 0b1010 | 0b1011 => &NOTHING,
+                0b0100 => &["pair"],
+                0b0101 => &["closure"],
+                0b0110 => &["vector"],
+                0b0111 => &["record"],
+                0b1100 => &["string"],
+                0b1101 => &["symbol"],
+                0b1110 => &["bytevector"],
+                _ => &["headered"],
+            };
+            assert_eq!(is, expected, "{nibble:04b}");
+            assert_eq!(value.is_heap_pointer(), nibble & 0b100 != 0, "{nibble:04b}");
+            assert_eq!(value.is_immediate(), nibble & 0b100 == 0, "{nibble:04b}");
+            let others = ["record", "symbol", "bytevector", "headered"];
+            assert_eq!(
+                value.is_object(),
+                is.iter().any(|kind| others.contains(kind)),
+                "{nibble:04b}"
+            );
+            // SAFETY: the word is the value's own; the test only compares.
+            assert_eq!(unsafe { TaggedValue::from_word(value.to_word()) }, value);
+        }
+    }
+
+    /// Every character is one immediate, whatever its code point's bits, and
+    /// no special nor reference.
+    #[test]
+    fn a_character_is_an_immediate_of_its_own_byte() {
+        let edges = [
+            '\0',
+            'A',
+            '\u{41}',
+            '\u{4100}',
+            '\u{D7FF}',
+            '\u{E000}',
+            char::MAX,
+        ];
+        for c in edges {
+            let v = TaggedValue::character(c);
+            assert_eq!(v.raw(), u64::from(u32::from(c)) << 8 | 0x41);
+            assert!(v.is_char() && !v.is_special() && !v.is_fixnum() && v.is_immediate());
+            assert_eq!(v.as_char(), Some(c));
+        }
+        assert!(!TaggedValue::FALSE.is_char() && !TaggedValue::fixnum(0x41).is_char());
+    }
+
     // -------------------------------------------------------------------------
     // Debug formatting tests
     // -------------------------------------------------------------------------
@@ -1115,7 +1212,9 @@ mod tests {
             object,
             TaggedValue::test_object(0),
             // An address with every bit it can have (5c.5, #1055).
-            TaggedValue(((1 << patina_gc::STAMP_SHIFT) - 16) | 0b111),
+            TaggedValue(((1 << patina_gc::STAMP_SHIFT) - 16) | TaggedValue::TAG_HEADERED),
+            // A symbol's, which owns its name's payload where that is long.
+            TaggedValue(((1 << patina_gc::STAMP_SHIFT) - 16) | TaggedValue::TAG_SYMBOL),
             TaggedValue::DEAD_SLOT,
         ] {
             assert_eq!(

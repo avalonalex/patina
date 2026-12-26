@@ -357,7 +357,7 @@ impl CodeRef {
     /// comment). A check build checks it.
     #[inline(always)]
     pub unsafe fn of_frame_word(heap: &patina_core::Heap, desc: TaggedValue) -> Option<CodeRef> {
-        if !desc.is_object() {
+        if !desc.is_headered() {
             return None;
         }
         // SAFETY: the caller's contract.
@@ -375,7 +375,7 @@ impl CodeRef {
     pub fn of_closure(heap: &patina_core::Heap, closure: TaggedValue) -> Option<CodeRef> {
         let word = heap.get_vm_closure_code(closure)?;
         // A retired closure's code word is `#f`.
-        if !word.is_object() {
+        if !word.is_headered() {
             return None;
         }
         // SAFETY: a closure's code word that is a block object is a live
@@ -414,7 +414,7 @@ impl CodeRef {
                 body: unsafe { std::ptr::NonNull::new_unchecked(cur_body.cast_mut()) },
             });
         }
-        if !word.is_object() {
+        if !word.is_headered() {
             return None;
         }
         // SAFETY: a closure's code word that is a block object is a live

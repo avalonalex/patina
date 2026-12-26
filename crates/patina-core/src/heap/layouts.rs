@@ -11,7 +11,7 @@
 //! and the primitive procedure and the parameter object, headered on `1111`,
 //! and the tree-walker's closure and continuation and the environment
 //! specifier, each an id in the host payload table, since 5c.5
-//! (`heap/block_objects.rs`); and the symbol, headered on `1111` with its
+//! (`heap/block_objects.rs`); and the symbol, headered on `1101` with its
 //! name in place, that of a name too long for the space, and one the intern
 //! table does not hold, since 5c.6 (`heap/symbols.rs`); a binding's cell
 //! and record, since 5c.8 (`heap/block_records.rs`); and a captured
@@ -38,34 +38,11 @@
 //! [`Heap`](crate::heap::Heap) a visitor lends, for its register maps (Q1
 //! (d) on #1053).
 //!
-//! The pair's tag is §5's final one, `0100`, which stage 5f brings (#1058).
-//! Stages 5b to 5e decode a transitional tag map, whose pair tag `011` a
-//! layout's `Tag` cannot express (its heap bit, bit 2, is clear). So the
-//! table reads a word's tag through that map (`LayoutTable::with_tag_map`,
-//! the `tag_map:` clause; an alias at 5b.5, one map since 5d.2): a word of
-//! tag `011` names the pair in the blocks at its address, for the marker,
-//! the verifier and `ObjectModel::is_reference` alike. The map goes at 5f.
-//! The other tags have bit 2 set, so the model needs no foreign tag.
-//!
-//! The closure's tag is `0101`, §5's procedure tag, but its word keeps the
-//! transitional `110` until 5f, whose low four bits read `0110`, §5's final
-//! vector tag: the map reads it as `0101` (5c.4).
-//!
-//! The vector's is `0110`, but its word keeps the transitional `100`, whose
-//! low four bits at a granule read `0100`, §5's final pair tag: the map
-//! reads it as `0110` (5d.2, #1056). The string's is `1100`, but its word
-//! keeps the transitional `101`, whose low four bits at a granule read
-//! `0101`, §5's final procedure tag: the map reads it as `1100` (5d.3). One
-//! map holds the four, so each word is read once: a vector's is not taken
-//! for a pair's, nor a string's for a closure's, nor a closure's for a
-//! vector's.
-//!
-//! A `111` word needs no map since 5d.5: bit 3 of a block address is free,
-//! and it is clear in a record's word and set in every other object's, so
-//! the low four bits read `0111` and `1111`, §5's final tags of the two. The
-//! bytevector's final tag is `1110`, but its word is `1111` until 5f, as
-//! every other headered object's is: the header's type code says the kind on
-//! either tag, so the bytevector is declared on `1111` until then.
+//! Each kind's tag is §5's final one since 5f.3 (#1058), the low four bits of
+//! a word that names it: the values are `TaggedValue`'s `TAG_*` constants,
+//! which the allocators make words with, and a `const` below the table holds
+//! each to the kind it declares. Until then a word kept the three-bit tag it
+//! had before stage 5, which the table read through a map.
 //!
 //! The declaration's structure is checked where it compiles: the table is a
 //! free `const`, which Rust always evaluates, so a kind that breaks a rule
@@ -83,12 +60,6 @@ patina_gc::declare_layouts! {
     // Core's payload table, which a major of `MarkRegion` prunes at step 6
     // (5a.12c, `heap/major.rs`).
     hosts: crate::heap::major::CorePayloads;
-    // The transitional tags of the kinds in the blocks, each a word's low
-    // four bits at a granule, and the final tag it stands for until 5f
-    // (#1058): the pair's `011`, the vector's `100`, the string's `101` and
-    // the closure's `110`. An object's `111` needs none: bit 3 of its word
-    // is set in every one but a record's (5d.5).
-    tag_map: 0b011 => 0b0100, 0b0100 => 0b0110, 0b0101 => 0b1100, 0b0110 => 0b0101;
     // An interned symbol, which an ephemeron holds (ruling 8 on #782).
     held_keys: crate::heap::block_ephemerons::holds_key;
     // An identifier's scope set and location, and a macro's template scopes'
@@ -171,9 +142,9 @@ patina_gc::declare_layouts! {
     // A symbol (§6; 5c.6, #1055), in the non-moving space: its name's
     // fixed-seed hash, and the name in UTF-8, whose bytes the header counts.
     // Pointer-free, and written only by its initializing stores
-    // (`heap/symbols.rs`). Its tag is `1101` from 5f.
+    // (`heap/symbols.rs`).
     kind Symbol = 8 {
-        tag: 0b1111,
+        tag: 0b1101,
         header: 52,
         never_barrier: true,
         fields { hash: raw(u64) },
@@ -182,7 +153,7 @@ patina_gc::declare_layouts! {
     // A symbol whose name is over the space's 8 KiB: the name is a host
     // payload (E8 on #1055).
     kind LongSymbol = 9 {
-        tag: 0b1111,
+        tag: 0b1101,
         header: 53,
         never_barrier: true,
         fields { hash: raw(u64), name: host }
@@ -192,7 +163,7 @@ patina_gc::declare_layouts! {
     // interned key, which an ephemeron holds, by the header alone. A long
     // one says so in its header's payload (`heap/symbols.rs`).
     kind LoneSymbol = 10 {
-        tag: 0b1111,
+        tag: 0b1101,
         header: 54,
         never_barrier: true,
         fields { hash: raw(u64) },
@@ -362,10 +333,10 @@ patina_gc::declare_layouts! {
         tail: units(u32)
     }
     // A bytevector (§6; 5d.3), there too: its bytes, which the header counts
-    // (`heap/block_bytevectors.rs`). Pointer-free. Its tag is `1110` from
-    // 5f, as a symbol's is `1101`; type code 6 is for an immutable one.
+    // (`heap/block_bytevectors.rs`). Pointer-free. Type code 6 is for an
+    // immutable one.
     kind Bytevector = 29 {
-        tag: 0b1111,
+        tag: 0b1110,
         header: 5,
         fields {},
         tail: units(u8)
@@ -447,11 +418,9 @@ patina_gc::declare_layouts! {
 // `Heap::release_vm_code`, which writes the body, links and unit raw
 // fields and the `store` word, and step 8, which writes the `store` word
 // of a dead descriptor in every build (`Heap::forget_dead_descriptors`),
-// none of them a value, and never `meta`; (3) of the tags whose bit 2 is
-// clear, `000` (fixnum), `001` (special) and `010` (character) are
-// immediates, and `011`, the pair's, names a pair in the blocks, which the
-// map says; the other four tags have bit 2 set and name only objects in
-// the blocks, so no foreign tag is needed; (4) a closure's length is in its descriptor's
+// none of them a value, and never `meta`; (3) a word
+// whose bit 2 is clear is an immediate, and one whose bit 2 is set names an
+// object in the blocks, so no foreign tag is needed; (4) a closure's length is in its descriptor's
 // `meta`, which `Heap::alloc_vm_code` writes as it makes the descriptor
 // and nothing writes after (see (2)), and a closure's word 0, its
 // descriptor, is written only by its allocation's initializing stores
@@ -498,6 +467,27 @@ patina_gc::declare_layouts! {
 // back write before any word names the object, and nothing after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
+/// The tags core makes words with are the ones the kinds are declared on,
+/// and every kind not named here is on `1111` (5f.3, #1058).
+const _: () = {
+    use crate::tagged_value::TaggedValue as T;
+    const fn on(kind: &patina_gc::layout::KindLayout, tag: u64) -> bool {
+        kind.tag.bits() as u64 == tag
+    }
+    assert!(on(&Pair::LAYOUT, T::TAG_PAIR) && on(&Closure::LAYOUT, T::TAG_CLOSURE));
+    assert!(on(&Vector::LAYOUT, T::TAG_VECTOR) && on(&Record::LAYOUT, T::TAG_RECORD));
+    assert!(on(&Str::LAYOUT, T::TAG_STRING) && on(&Bytevector::LAYOUT, T::TAG_BYTEVECTOR));
+    assert!(on(&Symbol::LAYOUT, T::TAG_SYMBOL) && on(&LongSymbol::LAYOUT, T::TAG_SYMBOL));
+    assert!(on(&LoneSymbol::LAYOUT, T::TAG_SYMBOL));
+    let kinds = CORE_LAYOUT.kinds();
+    let (mut i, mut others) = (0, 0);
+    while i < kinds.len() {
+        others += on(&kinds[i], T::TAG_HEADERED) as usize;
+        i += 1;
+    }
+    assert!(others + 9 == kinds.len());
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,9 +503,7 @@ mod tests {
         let kinds: &[KindLayout] = table.kinds();
         assert_eq!(kinds.len(), 37);
         let pair = &Pair::LAYOUT;
-        // By the map alone: its final tag, `0100`, is what a vector's word
-        // reads until 5f (5d.2, #1056).
-        let word = patina_gc::Word::from_raw(0b0011);
+        let word = patina_gc::Word::from_raw(0b0100);
         assert_eq!(
             table.dispatch_word(word),
             patina_gc::layout::TagDispatch::Kind(Pair::KIND)
@@ -525,8 +513,7 @@ mod tests {
         // Mutable, so every store is a barrier's (§6 keeps initializing
         // stores alone for code descriptors).
         assert!(!pair.never_barrier);
-        // The car at `w − 4` and the cdr at `w + 4` (§5's final tag), both
-        // values.
+        // The car at `w − 4` and the cdr at `w + 4` (§5), both values.
         let fields: Vec<(&str, i32, FieldRole)> = pair
             .fields
             .iter()
@@ -568,13 +555,12 @@ mod tests {
             ]
         );
 
-        // The VM closure (5c.4, #1055): on `0110`, the transitional map's
-        // `110` at a granule, by the map alone, since its final tag, `0101`,
-        // is what a string's word reads (5d.3); no header, its descriptor at `w − 5` and free variable `i`
-        // at `w + 3 + 8i` (§5), as many as the descriptor's `meta` counts.
+        // The VM closure (5c.4, #1055), on `0101`: no header, its descriptor
+        // at `w − 5` and free variable `i` at `w + 3 + 8i` (§5), as many as
+        // the descriptor's `meta` counts.
         let closure = &Closure::LAYOUT;
         assert_eq!(closure.header, HeaderRule::Headerless);
-        assert_eq!(table.kind_of(Tag::new(0b0110), None), Some(Closure::KIND));
+        assert_eq!(table.kind_of(Tag::new(0b0101), None), Some(Closure::KIND));
         assert!(!closure.never_barrier);
         assert_eq!(closure.fields[0].displacement(closure.tag), -5);
         let tail = closure.tail.expect("a closure's free variables");
@@ -590,19 +576,17 @@ mod tests {
         assert_eq!(closure.size_for(1), Some(16));
         assert_eq!(closure.size_for(2), Some(32));
 
-        // The vector (5d.2, #1056): on `0110` by its header, and on `0100`,
-        // the transitional map's `100` at a granule, by the map, which
-        // leaves neither the pair's word nor the closure's for it; its
-        // elements `8` bytes past its header, as many as the header counts.
+        // The vector (5d.2, #1056), on `0110` by its header: its elements
+        // `8` bytes past it, as many as it counts.
         let vector = &Vector::LAYOUT;
         let HeaderRule::Typed { code } = vector.header else {
             panic!("{:?}", vector.header);
         };
         assert_eq!(
-            table.kind_of(Tag::new(0b0100), Some(code)),
+            table.kind_of(Tag::new(0b0110), Some(code)),
             Some(Vector::KIND)
         );
-        assert_eq!(table.kind_of(Tag::new(0b0100), None), None);
+        assert_eq!(table.kind_of(Tag::new(0b0110), None), None);
         assert!(!vector.never_barrier && vector.holds_values());
         assert!(vector.fields.iter().all(|f| f.role == FieldRole::Header));
         let tail = vector.tail.expect("a vector's elements");
@@ -614,18 +598,15 @@ mod tests {
             [16, 16, 32, 32]
         );
 
-        // The string and the bytevector (5d.3, #1056), pointer-free: the
-        // first on `1100` by its header, and on `0101`, the transitional
-        // map's `101` at a granule, by the map, which leaves the closure's
-        // word its own reading; the second under the headered objects'
-        // `1111`. Each one's units `8` bytes past its header, which counts
-        // them, a character four bytes and a byte one.
+        // The string and the bytevector (5d.3, #1056), pointer-free, on
+        // `1100` and `1110`: each one's units `8` bytes past its header,
+        // which counts them, a character four bytes and a byte one.
         for (layout, kind, tag, code, unit, sizes) in [
-            (&Str::LAYOUT, Str::KIND, 0b0101, 3, 4, [16, 16, 32, 32]),
+            (&Str::LAYOUT, Str::KIND, 0b1100, 3, 4, [16, 16, 32, 32]),
             (
                 &Bytevector::LAYOUT,
                 Bytevector::KIND,
-                0b1111,
+                0b1110,
                 5,
                 1,
                 [16, 16, 16, 16],
@@ -642,7 +623,7 @@ mod tests {
             assert_eq!([0, 2, 3, 6].map(|n| layout.size_for(n).unwrap()), sizes);
         }
         assert_eq!(Bytevector::LAYOUT.size_for(9), Some(32));
-        assert_eq!(table.kind_of(Tag::new(0b0101), None), None);
+        assert_eq!(table.kind_of(Tag::new(0b1100), None), None);
 
         // The primitive and the parameter (5c.5, #1055), headered on `1111`
         // each by its own type code.
@@ -793,7 +774,7 @@ mod tests {
             (&LoneSymbol::LAYOUT, LoneSymbol::KIND, 54),
         ] {
             assert_eq!(layout.header, HeaderRule::Typed { code });
-            assert_eq!(table.kind_of(Tag::new(0b1111), Some(code)), Some(kind));
+            assert_eq!(table.kind_of(Tag::new(0b1101), Some(code)), Some(kind));
             assert!(layout.never_barrier && !layout.holds_values());
         }
         for layout in [&Symbol::LAYOUT, &LoneSymbol::LAYOUT] {
@@ -999,8 +980,7 @@ mod tests {
     }
 
     /// The model's reference predicate agrees with the heap values' own,
-    /// for every tag: the pair's `011`, whose bit 2 is clear, through the
-    /// tag map, the other tags through bit 2, and no immediate.
+    /// by bit 2: every tag of a heap object, and no immediate.
     #[test]
     fn every_heap_reference_is_one_of_the_model() {
         let heap = crate::heap::Heap::new();
@@ -1025,5 +1005,45 @@ mod tests {
             );
         }
         assert!(CoreModel::LAYOUT.names_block_object(pair.to_word()));
+    }
+
+    /// A reference to an object made, of each tag, is one the collector
+    /// takes for the object's own kind; and under any other heap tag, the
+    /// same address names nothing of that kind (5f.3, #1058).
+    #[test]
+    fn a_words_tag_names_the_object_the_allocator_made() {
+        let heap = crate::heap::Heap::new();
+        let one = TaggedValue::fixnum(1);
+        let record_type = heap.alloc_record_type("point", &["x"]);
+        let long = "n".repeat(9_000);
+        let objects = [
+            (heap.alloc_pair(one, one), 0b0100, Pair::KIND),
+            (heap.alloc_vector([one]), 0b0110, Vector::KIND),
+            (heap.alloc_record(record_type, &[one]), 0b0111, Record::KIND),
+            (heap.alloc_str("s"), 0b1100, Str::KIND),
+            (heap.intern_symbol("a-symbol"), 0b1101, Symbol::KIND),
+            (heap.intern_symbol(&long), 0b1101, LongSymbol::KIND),
+            (heap.alloc_relinked_name("a"), 0b1101, LoneSymbol::KIND),
+            (heap.alloc_bytevector([1]), 0b1110, Bytevector::KIND),
+            (heap.alloc_real(0.5), 0b1111, Flonum::KIND),
+            (record_type, 0b1111, RecordType::KIND),
+        ];
+        let regions = heap.regions();
+        for (object, tag, kind) in objects {
+            let word = object.to_word().raw();
+            assert_eq!(word & 0xF, tag, "{object:?}");
+            for other in 0b0100..=0b1111u64 {
+                let named = regions
+                    .object_start(&CORE_LAYOUT, patina_gc::Word::from_raw(word & !0xF | other))
+                    .map(|(kind, _)| kind);
+                if other & 0b100 == 0 {
+                    assert!(!CORE_LAYOUT.names_block_object(patina_gc::Word::from_raw(other)));
+                } else if other == tag {
+                    assert_eq!(named, Some(kind), "{object:?}");
+                } else {
+                    assert_ne!(named, Some(kind), "{object:?} under {other:04b}");
+                }
+            }
+        }
     }
 }

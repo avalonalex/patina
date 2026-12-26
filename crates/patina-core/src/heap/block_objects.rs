@@ -1,4 +1,4 @@
-//! The small headered kinds under `111` in the collector's blocks (GC stage
+//! The small kinds that a header names, under the tag `1111`, in the collector's blocks (GC stage
 //! 5c.5, #1055; `PRD/GC_PRD.md` §5 and §6): a header, whose type code says
 //! the kind, then a few fixed words. The procedure kinds and the host
 //! handles are here, and what every headered kind shares. A code descriptor
@@ -12,14 +12,13 @@
 //! (`heap/block_identifiers.rs`, 5c.10) and a bytevector
 //! (`heap/block_bytevectors.rs`, 5d.3), have modules of their own.
 //!
-//! **The word.** The object's address with the transitional map's tag
-//! `111`, which core's layout table reads as `1111`, by its header, until 5f
-//! (`heap/layouts.rs`), and in a check build its granule's stamp in bits
-//! 48–63, as a pair's. §6 lays the procedure kinds out on `0101`, a
-//! descriptor's reference first; they stay headered under `111` until the
-//! final tag map (#1058, engineering call E5): under `110` a call through a
-//! closure would have to tell a closure's descriptor from the others', and
-//! that read is the call path's.
+//! **The word.** The object's address with the tag `1111`, and in a check
+//! build its granule's stamp in bits 48–63, as a pair's. A symbol and a
+//! bytevector have a header too, under tags of their own since 5f.3 (#1058).
+//! §6 lays the procedure kinds out on `0101`, a descriptor's reference
+//! first; they stay headered under `1111` (engineering call E5 on #1055):
+//! under `0101` a call through a closure would have to tell a closure's
+//! descriptor from the others', and that read is the call path's.
 //!
 //! **What each accessor checks.** [`Heap::headered`] refuses, in every
 //! build, an address that is not a granule of the reservation's data, with
@@ -73,10 +72,6 @@ use crate::procedure::{Arity, Procedure};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, HostId, Word};
 
-/// The tag of an object with a header: `111`, and bit 3, which is clear in a
-/// record's word alone (5d.5, #1056; `PRD/GC_PRD.md` §5).
-pub(super) const OBJECT_TAG: u64 = 0b1111;
-
 /// The low 16 bits of a kind's header: its type code over the byte every
 /// header ends in. What is above them is the kind's own payload.
 const fn header_code(layout: &patina_gc::layout::KindLayout) -> u64 {
@@ -123,7 +118,7 @@ pub(super) const VM_DELIMITED_CONTINUATION: u64 = header_code(&VmDelimitedContin
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
 
-/// The kinds a `111` block object can be. Every match names them all, so a
+/// The kinds an object can be ([`TaggedValue::is_object`]). Every match names them all, so a
 /// kind that moves here has to be given its arm in each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BlockObject {
@@ -240,19 +235,28 @@ fn read_poison(object: TaggedValue) -> ! {
 }
 
 impl Heap {
-    /// The header of the `111` block object `tv` names, and the slot of the
-    /// word after it, or `None` for any other word.
+    /// The header of the object `tv` names under the tag `1111`, and the
+    /// slot of the word after it, or `None` for any other word.
     ///
     /// # Panics
     ///
-    /// In every build, where `tv` is a block's word whose address is not in
-    /// the data; in a check build, where it is stale.
+    /// As [`Self::word_0`].
     #[inline(always)]
     #[track_caller]
     pub(super) fn headered(&self, tv: TaggedValue) -> Option<(u64, &HeapSlot)> {
-        if !tv.is_object() {
-            return None;
-        }
+        tv.is_headered().then(|| self.word_0(tv))
+    }
+
+    /// Word 0 of the object `tv` names, its header where its tag's kinds have
+    /// one, and the slot of the word after it.
+    ///
+    /// # Panics
+    ///
+    /// In every build, where `tv`'s address is not in the data; in a check
+    /// build, where it is stale.
+    #[inline(always)]
+    #[track_caller]
+    pub(super) fn word_0(&self, tv: TaggedValue) -> (u64, &HeapSlot) {
         let regions = self.regions();
         let word = tv.to_word();
         regions.check_stamp(word);
@@ -261,7 +265,7 @@ impl Heap {
         if GC_CHECK && header == GC_POISON {
             read_poison(tv);
         }
-        Some((header.raw(), first))
+        (header.raw(), first)
     }
 
     /// The header's payload and the first field's slot of `tv`, if it is an
@@ -368,21 +372,32 @@ impl Heap {
         self.regions().word_slot(Address::new(start + SECOND))
     }
 
-    /// The kind of the `111` block object `tv`, by its header's type code:
-    /// `None` for any other word, one that names no object of core's among
-    /// them.
+    /// The kind of the object `tv` ([`TaggedValue::is_object`]), by its tag,
+    /// or under `1111` by its header's type code: `None` for any other word,
+    /// one that names no object of core's among them.
     #[track_caller]
     pub(super) fn block_object(&self, tv: TaggedValue) -> Option<BlockObject> {
-        let headered = self.headered(tv);
-        header_test(ANY_OBJECT, headered.is_some(), headered.is_some());
-        match headered?.0 & HEADER_CODE {
+        let object = tv.is_object();
+        header_test(ANY_OBJECT, tv.is_headered(), object);
+        if !object {
+            return None;
+        }
+        // Read under every tag: a check build refuses a stale word.
+        let (header, _) = self.word_0(tv);
+        if tv.is_symbol_word() {
+            return Some(BlockObject::Symbol);
+        } else if tv.is_record_word() {
+            return Some(BlockObject::Record);
+        } else if tv.is_bytevector_word() {
+            return Some(BlockObject::Bytevector);
+        }
+        match header & HEADER_CODE {
             PRIMITIVE => Some(BlockObject::Primitive),
             PARAMETER => Some(BlockObject::Parameter),
             CODE => Some(BlockObject::Code),
             TW_CLOSURE => Some(BlockObject::TwClosure),
             TW_CONTINUATION => Some(BlockObject::TwContinuation),
             SPECIFIER => Some(BlockObject::Specifier),
-            SYMBOL | LONG_SYMBOL | LONE_SYMBOL => Some(BlockObject::Symbol),
             GLOBAL_CELL => Some(BlockObject::GlobalCell),
             BINDING_RECORD => Some(BlockObject::BindingRecord),
             MUTABLE_CELL => Some(BlockObject::MutableCell),
@@ -399,19 +414,16 @@ impl Heap {
             IDENTIFIER => Some(BlockObject::Identifier),
             PORT => Some(BlockObject::Port),
             MACRO => Some(BlockObject::Macro),
-            BYTEVECTOR => Some(BlockObject::Bytevector),
             BIGNUM | NEGATIVE_BIGNUM => Some(BlockObject::Bignum),
             RATNUM => Some(BlockObject::Ratnum),
             VALUES => Some(BlockObject::Values),
             VM_CONTINUATION => Some(BlockObject::VmContinuation),
             VM_DELIMITED_CONTINUATION => Some(BlockObject::VmDelimitedContinuation),
-            // Its word 0 is its type's word, whose low byte is no header's.
-            _ if tv.is_record_word() => Some(BlockObject::Record),
             _ => None,
         }
     }
 
-    /// [`Heap::get_object_type`]'s answer for a `111` block object: a word
+    /// [`Heap::get_object_type`]'s answer, by [`Self::block_object`]: a word
     /// that names none reads as a tombstone, which no live value has.
     #[track_caller]
     pub(super) fn block_object_type(&self, tv: TaggedValue) -> HeapObjectType {
@@ -450,10 +462,16 @@ impl Heap {
         }
     }
 
-    /// The word of the object at `start`, just made.
+    /// The word of the object at `start`, just made, whose header names it.
     pub(super) fn object_word(&self, start: std::ptr::NonNull<u8>) -> TaggedValue {
+        self.tagged_word(start, TaggedValue::TAG_HEADERED)
+    }
+
+    /// The word of the object at `start`, just made, under its kind's `tag`.
+    #[inline(always)]
+    pub(super) fn tagged_word(&self, start: std::ptr::NonNull<u8>, tag: u64) -> TaggedValue {
         let address = start.addr().get() as u64;
-        let word = self.regions().stamped(Word::from_raw(address | OBJECT_TAG));
+        let word = self.regions().stamped(Word::from_raw(address | tag));
         // SAFETY: the word names the object its allocator just made in this
         // heap's spaces, stamped as its granule is.
         unsafe { TaggedValue::from_word(word) }
@@ -845,7 +863,7 @@ impl Heap {
         true
     }
 
-    /// The object trace of the `111` block object `tv`, for the walks that
+    /// The object trace of the object `tv`, for the walks that
     /// trace by `trace_children`: the reference marker's and the verifier's. A major traces it by the layout table instead, which
     /// each arm matches.
     pub(crate) fn trace_block_object<E: super::gc::ObjectEdges + ?Sized>(
@@ -1047,7 +1065,7 @@ impl Heap {
         }
     }
 
-    /// The bytes the `111` block object `tv` is charged, a code descriptor's
+    /// The bytes the object `tv` is charged, a code descriptor's
     /// apart: its granules, and a captured continuation's payload, as a
     /// major counts them.
     #[cfg(test)]
@@ -1203,7 +1221,7 @@ mod tests {
         // SAFETY: deliberately a word no object has: an address past every
         // reservation's end; the accessor refuses it before it reads
         // anything.
-        let past = unsafe { TaggedValue::from_word(Word::from_raw(((1 << 47) - 16) | 0b111)) };
+        let past = unsafe { TaggedValue::from_word(Word::from_raw(((1 << 47) - 16) | 0b1111)) };
         heap.get_procedure(past);
     }
 }

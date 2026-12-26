@@ -3,7 +3,7 @@
 //! the words, in the heap's small-object space, or, over its 8 KiB, 1,023
 //! words, in a run of the large-object space's pages. Two kinds of one
 //! layout, a full continuation and a delimited one, each headered under
-//! `111` as the kinds of `heap/block_objects.rs` are.
+//! `1111` as the kinds of `heap/block_objects.rs` are.
 //!
 //! The VM lays the words out (its `types::continuation`): a head of its
 //! captured extents and of fixnums, then a copy of its register stack's

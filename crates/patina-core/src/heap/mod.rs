@@ -2,8 +2,8 @@
 //!
 //! An object is a run of words in the spaces of the heap's collector
 //! (patina-gc's `MarkRegion<CoreModel>`), laid out as `layouts.rs` declares:
-//! pairs, vectors, strings and VM closures under tags of their own, and every
-//! other kind under `111`, told by its header. Core allocates one, reads it
+//! pairs, VM closures, vectors, records, strings, symbols and bytevectors under
+//! tags of their own, and every other kind under `1111`, told by its header. Core allocates one, reads it
 //! through typed accessors, and writes it through the store funnel, all three
 //! through a shared heap since 5e.2 (#1057): a counter an allocation moves is
 //! a `Cell`, and a table it reads or extends is behind a [`HeapTable`]. The
@@ -344,7 +344,7 @@ pub enum HeapObjectType {
     Procedure = 18,
     Values = 19,
     LabelPlaceholder = 20,
-    /// Reserved since 5c.4 (#1055): a VM closure is a `110` word, laid out
+    /// Reserved since 5c.4 (#1055): a VM closure is a `0101` word, laid out
     /// in the collector's blocks (`heap/block_closures.rs`), never an
     /// object `Heap::get_object_type` reads, so no object has this type.
     /// The number stays so that the others keep theirs.
@@ -2017,8 +2017,8 @@ impl Heap {
         self.handles.payloads().counts()
     }
 
-    /// The kind of the object `ptr` names, a `111` word of this heap, by its
-    /// layout.
+    /// The kind of the object `ptr` names ([`TaggedValue::is_object`]), by
+    /// its layout.
     #[inline]
     pub fn get_object_type(&self, ptr: TaggedValue) -> HeapObjectType {
         debug_assert!(ptr.is_object());

@@ -4,18 +4,15 @@
 //! large-object space. `heap/block_units.rs` says what is a string's too:
 //! what an accessor checks, that none lends a `&[u8]`, and how one is made.
 //!
-//! **The word** is the object's address with the tag `111`, as every other
-//! headered object's until 5f, and in a check build its granule's stamp: a
-//! bytevector is told from them by its header's type code. It is counted
-//! with them too, as a block object.
+//! **The word** is the object's address with the tag `1110` (5f.3, #1058),
+//! and in a check build its granule's stamp.
 
 use super::Heap;
-use super::block_objects::{BYTEVECTOR, Lane};
+use super::block_objects::{BYTEVECTOR, HEADER_CODE, Lane};
 use super::block_units::{
     Extent, copy_units, start_of, unit_array_bytes, unit_array_header, units_equal, write_run,
 };
 use super::layouts::Bytevector;
-use crate::census::header_test;
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, UnitSlot};
 use std::ops::Range;
@@ -100,7 +97,7 @@ impl Heap {
     /// answer.
     #[inline(always)]
     fn bytevector_made(&self, units: *mut u8) -> TaggedValue {
-        let object = self.object_word(start_of(units));
+        let object = self.tagged_word(start_of(units), TaggedValue::TAG_BYTEVECTOR);
         #[cfg(feature = "gc-census")]
         {
             let bytes = bytevector_bytes(self.bytevector_len(object).expect("just made"));
@@ -114,11 +111,12 @@ impl Heap {
     #[inline(always)]
     #[track_caller]
     fn bytevector_extent(&self, tv: TaggedValue) -> Option<Extent> {
-        let headered = self.headered(tv).map(|(header, _)| header);
-        let bytes =
-            headered.filter(|header| header & super::block_objects::HEADER_CODE == BYTEVECTOR);
-        header_test(BYTEVECTOR, headered.is_some(), bytes.is_some());
-        bytes.map(|header| Self::extent(Address::of_word(tv.to_word()), header))
+        if !tv.is_bytevector_word() {
+            return None;
+        }
+        let (header, _) = self.word_0(tv);
+        (header & HEADER_CODE == BYTEVECTOR)
+            .then(|| Self::extent(Address::of_word(tv.to_word()), header))
     }
 
     /// The bytevector `tv`'s bytes, read in place, or `None` for any other
@@ -291,7 +289,7 @@ mod tests {
         for len in LENGTHS {
             let object = heap.alloc_bytevector(bytes(0..len));
             assert!(object.is_object() && heap.is_bytevector(object));
-            assert_eq!(object.raw() & 0xF, 0b1111, "{len}");
+            assert_eq!(object.raw() & 0xF, 0b1110, "{len}");
             assert_eq!(heap.bytevector_len(object), Some(len));
             assert_eq!(is_large(&heap, object), bytevector_bytes(len) > 8192);
             for i in 0..len {

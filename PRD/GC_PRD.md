@@ -408,7 +408,8 @@ arithmetic in both arms, because generic numeric dispatch is about 51% of fibfp'
 
 **Forwarding** state lives in the side metadata byte (`FORWARDED`, §7), not in object words. An evacuated object's
 word 0 holds the new untagged address, and a visitor rewrites a slot as `new | (old & 15)`, identically for
-headerless and headered objects. Stages 5b–5e decode a transitional tag map, which 5f makes the final one.
+headerless and headered objects. Stages 5b–5e decoded a transitional tag map; the words carry the final tags since 5f.3
+([#1058]).
 
 ## 6. Object model
 
@@ -1754,7 +1755,7 @@ pub struct GcAttrs {
     pub barrier: BarrierKind,       // None | GranuleLog { bias_off: 0x10, shift: 4, log_bit: 6,
                                     //   cur_off: 0x18, soft_off: 0x20, pending_off: 0x3C, limit_off: 0x30 }
                                     // | Card { shift: u8, table_off: u16 } (runner-up) | Call(BarrierCall) (fallback; Leaf)
-    pub value_filter_bit: Option<u8>,           // Some(2); None until stage 7, and for an SATB mode if one is
+    pub value_filter_bit: Option<u8>,           // Some(2), since 5f.3; None for an SATB mode if one is
                                                 //   ever configured
     pub poll: PollKind,             // LimitFold { limit_off: 0x30 } | Tick { ticks_off: 0x40, limit_off: 0x30 }
     pub watermark: WatermarkKind,   // None | ReturnBarrier { trampoline: usize, link_flag_bit: u8, stride: u16 }

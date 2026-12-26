@@ -1,7 +1,7 @@
 //! Error objects, §6's conditions, in the collector's blocks
 //! (`PRD/GC_PRD.md` §6; GC stage 5c.10, #1055).
 //!
-//! **The object** is 32 B, headered under `111` as the kinds of
+//! **The object** is 32 B, headered under `1111` as the kinds of
 //! `heap/block_objects.rs` are. Its header's payload says which kind of
 //! condition it is; then come its message, a string, its irritants, a list,
 //! and a custom kind's name, a string, `#f` in every other. It goes to the

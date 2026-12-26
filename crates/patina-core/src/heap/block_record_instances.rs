@@ -13,11 +13,8 @@
 //! count or a record's type after. A type is in the non-moving space, and
 //! the record holds it, so it is there to be read while the record is.
 //!
-//! **The word.** The object's address with the tag `111` that every object
-//! shares until 5f, and bit 3 clear, where every other block object's word
-//! sets it: a block address is 16-aligned, so the bit is free. The low four
-//! bits, `0111`, are §5's final tag for a record, and the others' `1111`
-//! theirs. In a check build its granule's stamp is in bits 48–63.
+//! **The word.** The object's address with the tag `0111`, a record's
+//! alone, and in a check build its granule's stamp in bits 48–63.
 //!
 //! **What each accessor checks.** Every build refuses an address outside the
 //! reservation's data, at the trust boundary (§11.3), and an index past the
@@ -33,8 +30,7 @@ use super::{GC_CHECK, Heap, VectorElements, check_storable};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{Address, GC_POISON, HeapSlot, Word};
 
-/// A record's tag: `111`, with bit 3 clear.
-const RECORD_TAG: u64 = 0b0111;
+const RECORD_TAG: u64 = TaggedValue::TAG_RECORD;
 
 /// The offset of a record's first field.
 const FIELDS: usize = 8;
@@ -253,8 +249,8 @@ mod tests {
 
     /// Every length holds its type and its fields, each read alone and as a
     /// whole, before and after a major that only the record is rooted
-    /// through; its word is `111` with bit 3 clear, where its type's sets
-    /// it; its padding is fixnum 0; and it is large over 8 KiB alone.
+    /// through; its word is `0111`, where its type's is `1111`; its
+    /// padding is fixnum 0; and it is large over 8 KiB alone.
     #[test]
     fn a_record_of_every_length_holds_its_type_and_its_fields() {
         let mut heap = Heap::new();

@@ -596,7 +596,7 @@ pub fn format_value(tv: TaggedValue, heap: &SharedHeap) -> String {
     } else if tv.is_char() {
         format!("#\\{}", tv.as_char().unwrap_or('?'))
     } else if tv.is_closure() {
-        // A VM closure, a `110` word in the blocks since 5c.4 (#1055).
+        // A VM closure, a `0101` word in the blocks since 5c.4 (#1055).
         let h = heap.borrow();
         if let Some((code, fv)) = h.get_vm_closure(tv)
             && let Some(parts) = h.vm_code_parts(code)

@@ -60,11 +60,8 @@ a + 16   fv₁
                   padded to a granule with fixnum 0
 ```
 
-Its word is `a | 110`, its address with the transitional tag map's closure
-tag, which it keeps until 5f; in a check build the granule's stamp sits in
-bits 48–63, as a pair's. The low four bits of the word read `0110`, which core's
-layout table aliases to its closure kind, declared on `0101`, §5's procedure
-tag. The closure has no header, so its length is its descriptor's: the
+Its word is `a | 0101`, its address with §5's procedure tag; in a check build
+the granule's stamp sits in bits 48–63, as a pair's. The closure has no header, so its length is its descriptor's: the
 descriptor's `meta` word counts the free variables its code captures, which
 pass 5 records on the `CodeBody` (`num_free`) and `load_unit` hands to the
 descriptor, and the collector reads that count to size the closure (the kind's
@@ -133,7 +130,7 @@ fp+0   ret      0 in an interpreter's frame
 fp+8   link     distance to the caller in bytes | nregs | flags
 fp+16  code     the code's descriptor, a value (#942)
 fp+24  meta     pc | return_reg
-fp+32  closure  the closure, a `110` word, or CallFrame::NO_CLOSURE
+fp+32  closure  the closure, a `0101` word, or CallFrame::NO_CLOSURE
 fp+40  r0 … rₙ₋₁
 ```
 

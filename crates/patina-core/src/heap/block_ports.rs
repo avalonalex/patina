@@ -1,7 +1,7 @@
 //! Ports in the collector's blocks (`PRD/GC_PRD.md` §6; GC stage 5c.10,
 //! #1055).
 //!
-//! **The object** is 16 B, headered under `111` as the kinds of
+//! **The object** is 16 B, headered under `1111` as the kinds of
 //! `heap/block_objects.rs` are: its header, and the number of the entry of
 //! the heap's `PortTable` that holds the port itself (#785), a fixnum. No
 //! walk follows the number, and the table judges a dead object's entry by

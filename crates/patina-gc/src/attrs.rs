@@ -32,9 +32,8 @@ pub struct GcAttrs {
     pub barrier: BarrierKind,
     /// The bit that tells a heap value from an immediate, which a barrier
     /// tests to skip immediates.
-    /// - `None` in the transitional encoding, whose pair tag, `011`, leaves no
-    ///   single such bit (and today's heap has no barrier).
-    /// - `Some(2)` in §5's encoding, which 5f brings (#1058).
+    /// `Some(2)` in `PRD/GC_PRD.md` §5's encoding (5f.3, #1058), and `None`
+    /// for a model whose values no single bit tells apart.
     pub value_filter_bit: Option<u8>,
     /// How code polls.
     pub poll: PollKind,
@@ -162,7 +161,7 @@ impl GcAttrs {
         GcAttrs {
             alloc: AllocAttrs::Runtime,
             barrier: BarrierKind::None,
-            value_filter_bit: None,
+            value_filter_bit: Some(2),
             poll: PollKind::LimitFold {
                 limit_off: Mutator::REG_LIMIT_OFFSET,
             },

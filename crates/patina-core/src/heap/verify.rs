@@ -532,6 +532,32 @@ mod tests {
         assert!(report.violations.is_empty(), "{report:?}");
     }
 
+    /// A word with bit 2 clear is followed by nobody, though its high bits
+    /// are an object's address (5f.3, #1058): the object only such words
+    /// name is dead after a major, and the walk of their holder is clean and
+    /// does not reach it. `010` and `011`, which nothing mints, are 5f.4's
+    /// flonums, whose bits may well be some address's.
+    #[test]
+    fn a_word_without_the_heap_bit_names_nothing() {
+        for tag in [0b0001u64, 0b0010, 0b0011, 0b1000, 0b1010, 0b1011] {
+            let mut heap = Heap::new();
+            let hidden = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
+            let word = patina_gc::Word::from_raw(hidden.raw() & !0xF | tag);
+            // SAFETY: an immediate's word, whose referent nothing reads.
+            let word = unsafe { TaggedValue::from_word(word) };
+            assert!(word.is_immediate() && !CoreModel::is_reference(word.to_word()));
+            let holder = Roots::of(&[heap.alloc_vector(vec![word]), word]);
+            MajorGc::new().collect(&mut heap, &[&holder]);
+            let report = walk(&heap, &[&holder], true);
+            assert!(report.violations.is_empty(), "{tag:04b}: {report:?}");
+            assert_eq!(report.objects, 1, "{tag:04b}");
+            // The walk's own control: a reference to the same object is one
+            // to a dead object.
+            let report = walk(&heap, &[&Roots::of(&[hidden])], true);
+            assert_eq!(report.violations.len(), 1, "{tag:04b}: {report:?}");
+        }
+    }
+
     /// A root naming a freed object, in either mode.
     #[test]
     fn a_root_naming_a_freed_object_is_reported() {
@@ -598,11 +624,14 @@ mod tests {
         let heap = Heap::new();
         let below = heap.regions().data_base().get() as u64 - 64;
         for (tag, kind) in [
-            (0b011, "pair"),
-            (0b100, "vector"),
-            (0b101, "string"),
-            (0b110, "closure"),
-            (0b1111, "object"),
+            (TaggedValue::TAG_PAIR, "pair"),
+            (TaggedValue::TAG_CLOSURE, "closure"),
+            (TaggedValue::TAG_VECTOR, "vector"),
+            (TaggedValue::TAG_RECORD, "object"),
+            (TaggedValue::TAG_STRING, "string"),
+            (TaggedValue::TAG_SYMBOL, "object"),
+            (TaggedValue::TAG_BYTEVECTOR, "object"),
+            (TaggedValue::TAG_HEADERED, "object"),
         ] {
             // SAFETY: the value goes only to the verifier, which holds its
             // address to the data before it reads anything: the case under

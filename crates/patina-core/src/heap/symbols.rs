@@ -11,8 +11,8 @@
 //! the heap is borrowed: only `&mut Heap` collects or sweeps, and an
 //! allocation moves nothing.
 //!
-//! **The word.** The object's address under the tag `111`, read as `1111` by
-//! its header, as the other headered kinds' (`heap/block_objects.rs`).
+//! **The word.** The object's address under the tag `1101` (5f.3, #1058), so
+//! that a word alone says it is a symbol's.
 //!
 //! **The intern table** ([`InternTable`]) finds a name's one symbol. It holds
 //! words alone, with a piece of each name's *keyed* hash, seeded per heap
@@ -42,10 +42,9 @@ use super::block_objects::{HEADER_CODE, LONE_SYMBOL, LONG_SYMBOL, SYMBOL};
 use super::host_payloads::HostPayload;
 use super::layouts::{LoneSymbol, LongSymbol, Symbol};
 use super::{GC_CHECK, Heap};
-use crate::census::header_test;
 use crate::tagged_value::TaggedValue;
 use patina_gc::space::blocks::SMALL_MAX;
-use patina_gc::{Address, HostId};
+use patina_gc::{Address, HeapSlot, HostId};
 
 /// The byte offsets of a symbol's words after its header.
 const HASH: usize = std::mem::offset_of!(Symbol, hash);
@@ -333,7 +332,7 @@ impl Heap {
                     .copy_from_nonoverlapping(std::ptr::NonNull::from(name).cast(), name.len()),
             }
         }
-        let symbol = self.object_word(start);
+        let symbol = self.tagged_word(start, TaggedValue::TAG_SYMBOL);
         if let Some(id) = id {
             self.handles.payloads().set_owner(id, symbol);
         }
@@ -345,7 +344,7 @@ impl Heap {
     /// The name of the symbol `tv`, or `None` if it is none.
     #[inline]
     pub fn get_symbol_name(&self, tv: TaggedValue) -> Option<&str> {
-        let header = self.symbol_header(tv)?;
+        let (header, _) = self.symbol_words(tv)?;
         if header & HEADER_CODE != LONG_SYMBOL {
             // SAFETY: a symbol of this heap, by its header, which holds as
             // many bytes of UTF-8 after its hash as the header says
@@ -376,7 +375,7 @@ impl Heap {
 
     /// The payload of the symbol `tv`'s name, if its name is a long one.
     pub(super) fn long_name_id(&self, tv: TaggedValue) -> Option<HostId> {
-        let (header, _) = self.headered(tv)?;
+        let (header, _) = self.symbol_words(tv)?;
         if header & HEADER_CODE != LONG_SYMBOL {
             return None;
         }
@@ -387,8 +386,7 @@ impl Heap {
     /// The hash the symbol `tv` holds, or `None` if it is none.
     #[inline]
     pub(super) fn symbol_hash(&self, tv: TaggedValue) -> Option<u64> {
-        self.symbol_header(tv)?;
-        let hash = self.headered(tv)?.1.load();
+        let hash = self.symbol_words(tv)?.1.load();
         debug_assert!(!GC_CHECK || hash != patina_gc::GC_POISON);
         Some(hash.raw())
     }
@@ -425,18 +423,23 @@ impl Heap {
     /// Check if value is a symbol
     #[inline]
     pub fn is_symbol(&self, tv: TaggedValue) -> bool {
-        self.symbol_header(tv).is_some()
+        let symbol = tv.is_symbol_word();
+        if symbol {
+            self.regions().check_stamp(tv.to_word());
+        }
+        symbol
     }
 
-    /// The header of the symbol `tv`, of any of its three codes, or `None` if
-    /// it is none.
+    /// The header of the symbol `tv`, of any of its three codes, and its
+    /// hash's slot, or `None` if it is none.
     #[inline]
-    fn symbol_header(&self, tv: TaggedValue) -> Option<u64> {
-        let headered = self.headered(tv).map(|(header, _)| header);
-        let symbol = headered
-            .filter(|header| matches!(header & HEADER_CODE, SYMBOL | LONG_SYMBOL | LONE_SYMBOL));
-        header_test(SYMBOL, headered.is_some(), symbol.is_some());
-        symbol
+    #[track_caller]
+    fn symbol_words(&self, tv: TaggedValue) -> Option<(u64, &HeapSlot)> {
+        if !tv.is_symbol_word() {
+            return None;
+        }
+        let words = self.word_0(tv);
+        matches!(words.0 & HEADER_CODE, SYMBOL | LONG_SYMBOL | LONE_SYMBOL).then_some(words)
     }
 }
 
