@@ -405,7 +405,9 @@ impl Heap {
         let reserve_from = Limit::reserve_under(limits.bytes);
         let in_reserve = held > reserve_from;
         let half = (limits.bytes - reserve_from) / 2;
-        let crowded = in_reserve && left + self.empty_bytes() < half;
+        // Counting the empty blocks finishes the sweep, which any other
+        // heap leaves to the program's own slices.
+        let crowded = left < half && left + self.empty_bytes() < half;
         limits.blocks = self.blocks_held().unwrap_or(0);
         limits.crowded = match (crowded, grew) {
             (true, true) => limits.crowded + 1,
