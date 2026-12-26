@@ -3,7 +3,10 @@
 //! This module provides utilities for parsing the structure of `syntax-rules` forms,
 //! extracting literals, custom ellipsis, and rules.
 //!
-//! Used by both TestExpander (for tests) and can be used by patina-frontend's desugarer.
+//! Only tests use it, most through the `TestExpander` of this crate or of
+//! patina-frontend. The desugarer cannot: it recognizes `syntax-rules` by what
+//! it is bound to (#1295), and this parser, which has no environment to ask,
+//! by the word.
 
 use crate::macro_expander::IdentifierKey;
 use crate::macro_expander::utils::{get_identifier_name_tagged, list_to_vec_tagged};

@@ -15,7 +15,9 @@
 ;;
 ;; Divergences are recorded in `DIVERGENCES.tsv`, not restated here.
 
-(import (scheme base) (rename (scheme base) (begin blk) (define-syntax defmac))
+(import (scheme base) (scheme eval)
+        (rename (scheme base) (begin blk) (define-syntax defmac) (syntax-rules rules))
+        (prefix (only (scheme base) define-syntax let-syntax letrec-syntax syntax-rules) s:)
         (srfi 64))
 
 (test-begin "keyword-bindings")
@@ -108,9 +110,9 @@
 
 ;; ── define-syntax is recognized through its binding ────────────────────────
 ;;
-;; F4: body-position `define-syntax` was the last keyword still recognized by
-;; spelling, so a body that binds the *name* still had its call read as a
-;; macro definition.
+;; F4: body-position `define-syntax` was recognized by its spelling until #93,
+;; so a body that binds the *name* still had its call read as a macro
+;; definition.
 
 ;; Shadowed by a formal, `(define-syntax foo 2)` is an ordinary call of the
 ;; procedure the formal is bound to. By spelling it was read as a macro
@@ -122,6 +124,111 @@
 ;; Reached under an import rename, it still defines a macro.
 (test-equal "define-syntax renamed on import still defines a macro" 12
   ((lambda () (defmac m (syntax-rules () ((_ x) (* x 3)))) (m 4))))
+
+;; ── syntax-rules is recognized through its binding ─────────────────────────
+;;
+;; The head of a transformer was compared with the word `syntax-rules` until
+;; #1295: under another name it was refused, and the word bound to something
+;; else was still the keyword. chibi 0.12 and Gauche 0.9.15 answer every row as
+;; asserted. A library macro's `syntax-rules`, which the program using the
+;; macro may not be able to name, is `relinked-names.scm`'s subject, and what
+;; a refusal says is `core_syntax_bindings.rs`'s.
+
+(define-syntax plus3 (rules () ((_ x) (+ x 3))))
+(s:define-syntax plus4 (s:syntax-rules () ((_ x) (+ x 4))))
+
+(test-equal "a renamed and a prefixed syntax-rules make transformers" '(13 14)
+  (list (plus3 10) (plus4 10)))
+
+;; The body of a `define` and that of a `lambda` or a `let` come to their
+;; `define-syntax` by different code, so each is here.
+(define (in-a-procedure x)
+  (define-syntax twice (rules () ((_ e) (* 2 e))))
+  (s:define-syntax thrice (s:syntax-rules () ((_ e) (* 3 e))))
+  (list (twice x) (thrice x)))
+
+(test-equal "and in a body" '((20 30) 20 30)
+  (list (in-a-procedure 10)
+        (let () (define-syntax twice (rules () ((_ e) (* 2 e)))) (twice 10))
+        ((lambda (x)
+           (s:define-syntax thrice (s:syntax-rules () ((_ e) (* 3 e))))
+           (thrice x))
+         10)))
+
+(test-equal "and in let-syntax and letrec-syntax" '((let 1) (s:let 2) 3 4)
+  (list (let-syntax ((m (rules () ((_ x) (list 'let x))))) (m 1))
+        (s:let-syntax ((m (s:syntax-rules () ((_ x) (list 's:let x))))) (m 2))
+        (letrec-syntax ((last (rules () ((_ x) x) ((_ x y ...) (last y ...)))))
+          (last 1 2 3))
+        (s:letrec-syntax
+            ((last (s:syntax-rules () ((_ x) x) ((_ x y ...) (last y ...)))))
+          (last 2 3 4))))
+
+(define-syntax listing (rules ::: () ((_ x :::) (list x ::: '...))))
+
+(test-equal "and with an ellipsis of its own" '(1 2 ...)
+  (listing 1 2))
+
+;; The head is the template's own in the first two, and the use's in the third.
+(define-syntax def-const
+  (syntax-rules ()
+    ((_ name value) (define-syntax name (rules () ((_) value))))))
+(define-syntax def-prefixed-const
+  (syntax-rules ()
+    ((_ name value) (s:define-syntax name (s:syntax-rules () ((_) value))))))
+(define-syntax def-const-by
+  (syntax-rules ()
+    ((_ head name value) (define-syntax name (head () ((_) value))))))
+(def-const seven 7)
+(def-prefixed-const eight 8)
+(def-const-by rules nine 9)
+
+(test-equal "and written by a template" '((7 8 9) (10 11 12))
+  (list (list (seven) (eight) (nine))
+        (let ()
+          (def-const ten 10)
+          (def-prefixed-const eleven 11)
+          (def-const-by s:syntax-rules twelve 12)
+          (list (ten) (eleven) (twelve)))))
+
+(test-equal "and in an environment that prefixes every name" '(5 5)
+  (eval '(s:let ()
+           (s:define-syntax two-of (s:syntax-rules () ((m x) (s:list x x))))
+           (two-of 5))
+        (environment '(prefix (scheme base) s:))))
+
+;; The word bound to something else is not the keyword. A program cannot see a
+;; form of its own refused, so these ask `eval`; under a name that shadows
+;; nothing, each of the same programs answers 5. (A body that defines the word
+;; as a variable *after* a transformer that uses it is left out: chibi and
+;; Gauche take the transformer, and Patina, where a variable covers the whole
+;; body, refuses it. `core_syntax_bindings.rs` has it.)
+(define (five-or-refused form . import-sets)
+  (guard (e (#t 'refused)) (eval form (apply environment import-sets))))
+(define (fives-beside name)
+  (map (lambda (form) (five-or-refused form '(scheme base)))
+       (list `((lambda (,name) (define-syntax five (syntax-rules () ((_) 5))) (five))
+               list)
+             `(let ((,name list)) (define-syntax five (syntax-rules () ((_) 5))) (five))
+             `(let ((,name list)) (let-syntax ((five (syntax-rules () ((_) 5)))) (five)))
+             `(let ()
+                (define ,name list)
+                (define-syntax five (syntax-rules () ((_) 5)))
+                (five))
+             `(let ()
+                (define-syntax ,name (syntax-rules () ((_ . x) 'mine)))
+                (define-syntax five (syntax-rules () ((_) 5)))
+                (five)))))
+
+(test-equal "a syntax-rules bound locally is not the keyword"
+  '((5 5 5 5 5) (refused refused refused refused refused))
+  (list (fives-beside 'another-name) (fives-beside 'syntax-rules)))
+
+(test-equal "nor is one that is not imported" '(5 refused refused)
+  (let ((form '(let () (define-syntax five (syntax-rules () ((_) 5))) (five))))
+    (list (five-or-refused form '(scheme base))
+          (five-or-refused form '(except (scheme base) syntax-rules))
+          (five-or-refused form '(rename (scheme base) (syntax-rules rules))))))
 
 ;; ── Keywords travel through import sets ────────────────────────────────────
 
@@ -170,8 +277,8 @@
         (let loop ((i 0)) (if (= i 2) 'done (loop (+ i 1))))))
 
 ;; `apply` is a real procedure binding, not a keyword or a macro, so it stays
-;; a value — although it is the one head symbol the desugarer still
-;; recognizes by spelling.
+;; a value, although the desugarer has a lowering for a call of it, which asks
+;; what the name is bound to (#443).
 (test-assert "apply is still a value" (procedure? apply))
 
 ;; The refusal to `set!` a keyword (in `syntax_as_a_value.rs`) is about what
