@@ -661,6 +661,11 @@ fn format_tagged_node(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &
         return;
     }
 
+    if let Some(real) = tv.as_immediate_flonum() {
+        format_real(real, buf);
+        return;
+    }
+
     // Object types
     if tv.is_object() {
         format_object(tv, heap, buf, printer);

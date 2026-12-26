@@ -882,28 +882,30 @@ pub(crate) mod imp {
         with_state(|s| s.pair_base = base);
     }
 
-    /// One allocation of `group` at the granule numbered `index`: `today`
-    /// the bytes the byte account charged, `headered` the bytes in §6's
-    /// layout.
-    /// Which of the forms of `PRD/GC_PRD.md` §5 `f` would have, for K6
-    /// (#1058): a word with no box, from 2⁻²⁵⁵ up to 2²⁵⁷ of either sign (0);
-    /// the box every zero of its sign shares (1), or every infinity of its
-    /// sign or every NaN (2); or a box of its own (3).
+    /// Which of the forms of `PRD/GC_PRD.md` §5 `f` has with
+    /// `IMMEDIATE_FLONUMS` on, for K6 (#1058), by the heap's own choice: a
+    /// word with no box (0); the box every zero of its sign shares (1), or
+    /// every infinity of its sign or every NaN of an operation (2); or a box
+    /// of its own (3).
     fn flonum_class(f: f64) -> usize {
-        let exponent = f.to_bits() >> 52 & 0x7FF;
-        match exponent {
-            _ if exponent >> 8 == 0b011 || exponent >> 8 == 0b100 => 0,
-            _ if f == 0.0 => 1,
-            0x7FF => 2,
-            _ => 3,
+        if TaggedValue::immediate_flonum(f).is_some() {
+            return 0;
+        }
+        match crate::heap::shared_flonum_place(f) {
+            Some(_) if f == 0.0 => 1,
+            Some(_) => 2,
+            None => 3,
         }
     }
 
-    /// Count the flonum `f` by its class, beside its allocation.
+    /// Count the flonum `f`, just made, by its class.
     pub(crate) fn flonum(f: f64) {
         with_state(|s| s.flonum_classes[flonum_class(f)] += 1);
     }
 
+    /// One allocation of `group` at the granule numbered `index`: `today`
+    /// the bytes the byte account charged, `headered` the bytes in §6's
+    /// layout.
     pub(crate) fn alloc(
         group: Group,
         index: u32,

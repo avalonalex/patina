@@ -29,7 +29,26 @@ const _: () = {
     assert!(std::mem::offset_of!(Complex, imag) == 16);
 };
 
-/// A heap number, every number but a fixnum: what [`Heap::number`] reads.
+/// Whether [`Heap::alloc_real`] answers a flonum with no box where it can
+/// ([`TaggedValue::immediate_flonum`]). Off: every flonum is a box. Every
+/// reader takes both, so 5f.5 (#1058) turns it on and changes nothing else.
+const IMMEDIATE_FLONUMS: bool = false;
+
+/// The flonums out of the immediates' band that a program makes again and
+/// again: each has one box a heap, immortal, so that making it allocates
+/// nothing ([`Heap::shared_flonum`]).
+pub(super) const SHARED_FLONUMS: [f64; 5] = [0.0, -0.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN];
+
+/// The place in [`SHARED_FLONUMS`] of the flonum whose bits are `f`'s: of the
+/// NaNs, that of [`f64::NAN`] alone.
+#[inline]
+pub(crate) fn shared_flonum_place(f: f64) -> Option<usize> {
+    SHARED_FLONUMS
+        .iter()
+        .position(|shared| shared.to_bits() == f.to_bits())
+}
+
+/// A number but a fixnum: what [`Heap::number`] reads.
 #[derive(Clone, Copy)]
 pub(super) enum HeapNumber<'h> {
     BigInt(Limbs<'h>),
@@ -46,16 +65,71 @@ pub(super) enum HeapNumber<'h> {
 }
 
 impl Heap {
-    /// Allocate a Real (f64)
+    /// The flonum `f`: today a box of its own, always ([`IMMEDIATE_FLONUMS`]).
     ///
     /// # Panics
     ///
     /// While a collection has the collector out.
     #[inline]
     pub fn alloc_real(&self, f: f64) -> TaggedValue {
+        #[cfg(feature = "gc-census")]
+        self.census_flonum(f);
+        if IMMEDIATE_FLONUMS {
+            self.unboxed_real(f)
+        } else {
+            self.box_real(f)
+        }
+    }
+
+    /// The flonum `f` as [`Heap::alloc_real`] answers it with
+    /// [`IMMEDIATE_FLONUMS`] on: the word itself, the heap's one box of it,
+    /// or a box of its own.
+    #[inline]
+    fn unboxed_real(&self, f: f64) -> TaggedValue {
+        match TaggedValue::immediate_flonum(f) {
+            Some(real) => real,
+            None => self.out_of_band_real(f),
+        }
+    }
+
+    /// [`Heap::unboxed_real`], for a test of another crate while the switch
+    /// is off.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn unboxed_real_for_test(&self, f: f64) -> TaggedValue {
+        self.unboxed_real(f)
+    }
+
+    /// The flonum `f`, which is no immediate.
+    #[inline(never)]
+    fn out_of_band_real(&self, f: f64) -> TaggedValue {
+        match shared_flonum_place(f) {
+            Some(place) => self.shared_flonum(place),
+            None => self.box_real(f),
+        }
+    }
+
+    /// The heap's one box of [`SHARED_FLONUMS`]'s flonum at `place`, made on
+    /// first use, as a core form's marker is.
+    fn shared_flonum(&self, place: usize) -> TaggedValue {
+        let shared = &self.shared_flonums[place];
+        if let Some(real) = shared.get() {
+            return real;
+        }
+        let bits = SHARED_FLONUMS[place].to_bits();
+        let real = self.alloc_immortal_words([FLONUM, bits]);
+        #[cfg(feature = "gc-census")]
+        self.census_alloc_real(real);
+        shared.set(Some(real));
+        real
+    }
+
+    /// A box of its own for the flonum `f`.
+    #[inline]
+    fn box_real(&self, f: f64) -> TaggedValue {
         let real = self.alloc_words([FLONUM, f.to_bits()], Lane::Apart);
         #[cfg(feature = "gc-census")]
-        self.census_alloc_flonum(real, f);
+        self.census_alloc_real(real);
         real
     }
 
@@ -86,6 +160,9 @@ impl Heap {
     #[inline]
     #[track_caller]
     pub(super) fn number(&self, tv: TaggedValue) -> Option<HeapNumber<'_>> {
+        if let Some(f) = tv.as_immediate_flonum() {
+            return Some(HeapNumber::Real(f));
+        }
         let headered = self.headered(tv);
         let number = self.number_of(tv, headered);
         header_test(ANY_NUMBER, headered.is_some(), number.is_some());
@@ -119,7 +196,7 @@ impl Heap {
     /// Check if value is a Real (f64)
     #[inline]
     pub fn is_real(&self, tv: TaggedValue) -> bool {
-        self.headered_as(tv, FLONUM).is_some()
+        tv.is_immediate_flonum() || self.headered_as(tv, FLONUM).is_some()
     }
 
     /// Check if value is a Complex number
@@ -128,9 +205,12 @@ impl Heap {
         self.headered_as(tv, COMPLEX).is_some()
     }
 
-    /// Get Real value (if value is a boxed f64)
+    /// The flonum `tv` is, with a box or without.
     #[inline]
     pub fn get_real(&self, tv: TaggedValue) -> Option<f64> {
+        if let Some(f) = tv.as_immediate_flonum() {
+            return Some(f);
+        }
         // Raw, not a value, so the header alone is held to the poison.
         let (_, value) = self.headered_as(tv, FLONUM)?;
         Some(f64::from_bits(value.load().raw()))
@@ -265,6 +345,151 @@ mod tests {
             (a, name),
         ] {
             assert!(!same(x, y));
+        }
+    }
+
+    /// Flonums of every class: in the immediates' band and at its edges, out
+    /// of it at either end, the shared ones, and a NaN that is not.
+    fn every_class() -> [f64; 18] {
+        [
+            1.5,
+            -1.5,
+            2.0,
+            3.0,
+            0.1,
+            2f64.powi(-255),
+            2f64.powi(257).next_down(),
+            2f64.powi(-255).next_down(),
+            -(2f64.powi(257)),
+            1e300,
+            f64::from_bits(1),
+            0.0,
+            -0.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::from_bits(0xFFF8_0000_0000_0001),
+            1e20,
+        ]
+    }
+
+    /// A flonum with no box and its twin in one answer alike to every read of
+    /// a number, to `eqv?`, `equal?` and its hash, and in print.
+    #[test]
+    fn a_flonum_reads_alike_with_a_box_and_without() {
+        let heap = Heap::new();
+        for f in every_class() {
+            let (boxed, real) = (heap.box_real(f), heap.unboxed_real(f));
+            let band = TaggedValue::immediate_flonum(f);
+            assert_eq!(real.is_immediate_flonum(), band.is_some(), "{f:e}");
+            assert!(boxed.is_object());
+            for tv in [boxed, real] {
+                assert_eq!(heap.get_real(tv).map(f64::to_bits), Some(f.to_bits()));
+                assert!(
+                    matches!(heap.number(tv), Some(HeapNumber::Real(g)) if g.to_bits() == f.to_bits())
+                );
+                assert!(heap.is_real(tv) && heap.is_number(tv) && !heap.is_complex(tv));
+                assert!(!heap.is_exact_number(tv) && !heap.is_integer(tv));
+                assert_eq!(heap.type_name(tv), "real");
+                assert_eq!(heap.numeric_is_finite(tv), Some(f.is_finite()));
+            }
+            for (a, b) in [(boxed, real), (real, boxed), (real, heap.unboxed_real(f))] {
+                assert!(heap.values_eqv(a, b) && heap.values_equal(a, b), "{f:e}");
+                assert_eq!(heap.tagged_value_hash(a), heap.tagged_value_hash(b));
+            }
+            assert_eq!(
+                crate::debug_format::format_tagged(real, &heap),
+                crate::debug_format::format_tagged(boxed, &heap)
+            );
+        }
+    }
+
+    /// Every operation answers the same, or refuses alike, whichever form
+    /// each operand has.
+    #[test]
+    fn arithmetic_takes_either_form() {
+        type Op = fn(&Heap, TaggedValue, TaggedValue) -> Option<TaggedValue>;
+        const OPS: [Op; 13] = [
+            |h, a, b| h.flonum_add(a, b),
+            |h, a, b| h.flonum_sub(a, b),
+            |h, a, b| h.flonum_mul(a, b),
+            |h, a, b| h.flonum_lt(a, b).map(TaggedValue::boolean),
+            |h, a, b| h.flonum_eq(a, b).map(TaggedValue::boolean),
+            |h, a, b| h.numeric_add(a, b).ok(),
+            |h, a, b| h.numeric_sub(a, b).ok(),
+            |h, a, b| h.numeric_mul(a, b).ok(),
+            |h, a, b| h.numeric_div(a, b).ok(),
+            |h, a, b| h.numeric_lt(a, b).ok().map(TaggedValue::boolean),
+            |h, a, b| h.numeric_eq_cmp(a, b).ok().map(TaggedValue::boolean),
+            |h, a, _| h.to_exact(a).ok(),
+            |h, a, _| h.is_number(a).then(|| h.to_inexact(a)),
+        ];
+        let heap = Heap::new();
+        let shown = |answer: Option<TaggedValue>| {
+            answer.map(|tv| match heap.get_real(tv) {
+                Some(f) => format!("flonum {:#x}", f.to_bits()),
+                None => crate::debug_format::format_tagged(tv, &heap),
+            })
+        };
+        let exact = [
+            TaggedValue::fixnum(0),
+            TaggedValue::fixnum(-3),
+            heap.alloc_bigint(num_bigint::BigInt::from(1) << 80),
+            TaggedValue::TRUE,
+        ]
+        .map(|tv| [tv, tv]);
+        let forms = every_class().map(|f| [heap.box_real(f), heap.unboxed_real(f)]);
+        let operands: Vec<_> = forms.into_iter().chain(exact).collect();
+        for (i, op) in OPS.iter().enumerate() {
+            for a in &operands {
+                for b in &operands {
+                    let boxed = shown(op(&heap, a[0], b[0]));
+                    for (x, y) in [(a[1], b[1]), (a[0], b[1]), (a[1], b[0])] {
+                        assert_eq!(shown(op(&heap, x, y)), boxed, "operation {i}: {x:?} {y:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The five flonums a heap has one box of: making one again answers the
+    /// same object and allocates nothing, a major later too, though nothing
+    /// holds it. Another NaN, and a flonum out of the band, is a box of its
+    /// own each time.
+    #[test]
+    fn the_shared_flonums_have_one_box_each() {
+        let mut heap = Heap::new();
+        let shared = SHARED_FLONUMS.map(|f| heap.unboxed_real(f));
+        let objects = heap.bytes_allocated();
+        crate::heap::gc::MajorGc::new().collect(&mut heap, &[]);
+        for (f, first) in SHARED_FLONUMS.into_iter().zip(shared) {
+            let again = heap.unboxed_real(f);
+            assert!(heap.values_eq(first, again) && again.is_object(), "{f:e}");
+            assert!(heap.is_immortal(again));
+            assert_eq!(heap.get_real(again).map(f64::to_bits), Some(f.to_bits()));
+        }
+        assert_eq!(heap.bytes_allocated(), objects);
+        assert!(!heap.values_eq(shared[0], shared[1]), "the zeros are two");
+        for f in [1e300, f64::from_bits(1), -f64::NAN] {
+            let (a, b) = (heap.unboxed_real(f), heap.unboxed_real(f));
+            assert!(!heap.values_eq(a, b) && !heap.is_immortal(a), "{f:e}");
+        }
+    }
+
+    /// While the switch is off, every flonum is a box of its own, as before
+    /// 5f.4: what 5f.5 (#1058) changes.
+    #[test]
+    fn alloc_real_answers_as_its_switch_says() {
+        let heap = Heap::new();
+        for f in every_class() {
+            let (a, b) = (heap.alloc_real(f), heap.alloc_real(f));
+            let one =
+                TaggedValue::immediate_flonum(f).is_some() || shared_flonum_place(f).is_some();
+            assert_eq!(heap.values_eq(a, b), IMMEDIATE_FLONUMS && one, "{f:e}");
+            assert_eq!(
+                a.is_immediate_flonum(),
+                IMMEDIATE_FLONUMS && TaggedValue::immediate_flonum(f).is_some()
+            );
         }
     }
 }

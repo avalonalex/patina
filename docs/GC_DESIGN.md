@@ -289,6 +289,18 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   that cost float code 7.7% more instructions on the VM, where the direct path
   takes 29% fewer than the arena did (2026-12-22; `fibfp` and a Mandelbrot
   loop).
+  A flonum has a second form, **a word with no box**, since 5f.4 (#1058;
+  PRD §5), for a magnitude from 2⁻²⁵⁵ up to 2²⁵⁷:
+  `TaggedValue::immediate_flonum` takes a bias from the double's bits and
+  rotates them by four, so that the low three are `010` or `011` and the
+  double comes back whole. Every reader takes both forms: `Heap::get_real`,
+  `is_real` and `number`, on which arithmetic, `eqv?`, `equal?`, its hash and
+  the printers rest. With `IMMEDIATE_FLONUMS` (`heap/block_numbers.rs`) on,
+  `Heap::alloc_real` answers that word in the band, for ±0.0, ±∞ and
+  `f64::NAN` the heap's one box of each, immortal and made on first use, and
+  for any other a box of its own. **It is off**: every flonum is still a box
+  of its own, and 5f.5 turns it on by itself, since `eq?` on flonums changes
+  with it. A test makes the other form by `Heap::unboxed_real_for_test`.
 - **Bignums and ratnums** (5d.4, #1056; `heap/block_bignums.rs`), in the same
   lane and for the same reason, a bignum over 8 KiB, 1,023 limbs, in the
   large-object space. A **bignum** is `header(len), limb₀…`, `8 + 8n` bytes
@@ -448,8 +460,8 @@ symbol it makes again from the name has another word.
 **The word's tag is §5's final one** since 5f.3 (#1058;
 `crates/patina-core/src/tagged_value.rs`). The low three bits say what a word
 is: `000` a fixnum; `001` any other immediate, told by its low byte, a
-character's `0x41` among them; `010` and `011` nothing yet, kept for 5f.4's
-flonums; and bit 2 set a heap reference, so `is_heap_pointer` is a test of one
+character's `0x41` among them; `010` and `011` a flonum with no box (§3.0),
+which nothing mints until 5f.5; and bit 2 set a heap reference, so `is_heap_pointer` is a test of one
 bit, which a barrier's filter will be too (`GcAttrs::value_filter_bit`). A
 reference's low four bits are its tag, over a 16-aligned address:
 

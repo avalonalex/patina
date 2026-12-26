@@ -325,6 +325,11 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         out.push_str("#<procedure>");
         return;
     }
+    // So does a flonum with no box, whose word is the number.
+    if let Some(real) = tv.as_immediate_flonum() {
+        format_real_number(real, out);
+        return;
+    }
     // Pairs, vectors and strings are tagged too, and every caller has already
     // handled them. Anything else non-object here has no rendering to give,
     // except a retired VM register's fill, which a debugging reader of the

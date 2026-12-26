@@ -535,8 +535,8 @@ mod tests {
     /// A word with bit 2 clear is followed by nobody, though its high bits
     /// are an object's address (5f.3, #1058): the object only such words
     /// name is dead after a major, and the walk of their holder is clean and
-    /// does not reach it. `010` and `011`, which nothing mints, are 5f.4's
-    /// flonums, whose bits may well be some address's.
+    /// does not reach it. `010` and `011` are flonums, whose bits may well be
+    /// some address's (5f.4).
     #[test]
     fn a_word_without_the_heap_bit_names_nothing() {
         for tag in [0b0001u64, 0b0010, 0b0011, 0b1000, 0b1010, 0b1011] {
