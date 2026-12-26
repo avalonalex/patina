@@ -3756,8 +3756,8 @@ A heap is full in two cases (`Heap::check_limit`):
   left. Much less may be live: an object over 256 B needs an empty block until
   stage 8, so a heap whose every block holds something has no room for one,
   and had a collection for each block it took of the reserve (#1345). A check
-  build waits for the third collection in a row that finds this, since it
-  holds what the last two freed.
+  build waits for the third collection that finds this, since it holds what
+  the last two freed.
 
 **The handler runs in what is left of the reserve**, with everything the
 program holds still held: the next collection is posted halfway from what is

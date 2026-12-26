@@ -78,8 +78,9 @@ pub(super) struct Limit {
     posted_at: usize,
     /// The blocks that held memory when the last collection was over.
     blocks: u32,
-    /// The collections in a row that found the heap crowded: it had taken
-    /// more blocks, and has less than half of the reserve left for others.
+    /// The collections, since the heap last had room, that found it crowded:
+    /// it had taken more blocks, and has less than half of the reserve left
+    /// for others.
     crowded: usize,
     /// Whether the last collection found the heap full.
     full: bool,
@@ -404,12 +405,16 @@ impl Heap {
         let reserve_from = Limit::reserve_under(limits.bytes);
         let in_reserve = held > reserve_from;
         let half = (limits.bytes - reserve_from) / 2;
-        let crowded = in_reserve && grew && left + self.empty_bytes() < half;
+        let crowded = in_reserve && left + self.empty_bytes() < half;
         limits.blocks = self.blocks_held().unwrap_or(0);
-        limits.crowded = if crowded { limits.crowded + 1 } else { 0 };
+        limits.crowded = match (crowded, grew) {
+            (true, true) => limits.crowded + 1,
+            (true, false) => limits.crowded,
+            (false, _) => 0,
+        };
         // Not at once in a check build, where the garbage of the last two
         // collections is held as if it were live.
-        limits.full = self.room_to_next().is_none() || limits.crowded >= HELD_OVER;
+        limits.full = self.room_to_next().is_none() || grew && limits.crowded >= HELD_OVER;
         limits.posted_at = match in_reserve || limits.full {
             true => held + (left / 2).max(LEAST_FOR_HANDLER),
             false => reserve_from,
@@ -740,16 +745,21 @@ mod tests {
             assert_eq!(shared.borrow().exhausted(), None);
         }
         assert!(shared.borrow().live_bytes() < 26 * MIB);
+        let mut full = None;
         for _ in 0..HELD_OVER {
-            assert_eq!(shared.borrow().exhausted(), None);
             let blocks = shared.borrow().blocks_held();
             while shared.borrow().blocks_held() == blocks {
                 let more = vector();
                 kept.push(shared.borrow().hold(more));
             }
+            assert_eq!(shared.borrow().exhausted(), None);
+            collect(&shared, &gc);
+            full = shared.borrow().exhausted();
+            // One that finds it has taken none in between changes nothing.
             collect(&shared, &gc);
         }
-        assert_eq!(shared.borrow().exhausted(), Some(32 * MIB));
+        assert_eq!(full, Some(32 * MIB));
+        assert_eq!(shared.borrow().exhausted(), None);
         external.release(outside);
     }
 
