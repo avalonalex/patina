@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25 |
-| The library | It moves into Patina one part after the other. So far there are [`(patina typed types)`](../../lib/patina/typed/types.sld), types as sets, which is chapter 2, and [`(patina typed check)`](../../lib/patina/typed/check.sld), a checker for expressions, which is most of chapters 3 to 7. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
+| The library | It moves into Patina one part after the other. So far there are [`(patina typed types)`](../../lib/patina/typed/types.sld), types as sets, which is chapter 2, and [`(patina typed check)`](../../lib/patina/typed/check.sld), a checker for whole programs, which is chapters 3 to 7 without loops, sizes, and procedures that have no type line. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
 | Plan | [`PRD/TYPED_PRD.md`](../TYPED_PRD.md): what it is for, what there is to decide, and in which order it could be built |
 | Written for | somebody who knows Scheme and how languages are implemented, and knows no type theory |
 | Where it runs | on both backends of Patina, on chibi and on Gauche. It asks for nothing that is not in R7RS-small |
@@ -59,16 +59,20 @@ The checker that is in Patina already needs no more than this. Start `target/rel
 
 ```scheme
 (import (patina typed check))
-(check-forms '((string-append "a" (string-length "b"))))
+(check-forms
+ '((: twice (-> Integer Integer))
+   (define (twice n) (* 2 n))
+   (string-append "a" (twice 5))))
 ```
 ```text
-in (string-append "a" (string-length "b"))
-   (string-length "b") is Natural and has to be String
+in (string-append "a" (twice 5))
+   (twice 5) is Integer and has to be String
 #f
 ```
 
-It gives `#t` or `#f`, and says what is wrong. But it knows expressions only: no definitions, no type lines. So nearly
-all that is shown here is for the prototype, which is started in another way:
+It gives `#t` or `#f`, and says what is wrong. The program does not run. Nearly all examples here stand in a
+`(typed ...)`, which checks them and then runs them. That word comes later. The prototype has it, and is started in
+another way:
 
 ```bash
 cd PRD/study/typed && ../../../target/release/patina -I lib
@@ -79,6 +83,11 @@ Then `(import (scheme write) (scheme cxr) (scheme case-lambda) (scheme load) (pa
 Scheme blocks of one chapter belong together, in order. Start Patina again for the next chapter: some use a name that
 an earlier one has used. And if you change an example, give the procedure another name, or start again. What was
 accepted under a name keeps its type for the whole session.
+
+In chapters 3 to 7 both checkers are asked. They accept and refuse the same programs, in slightly different words, and
+what stands here are the words of the one in Patina. Three things it still has to learn, and for them the prototype
+answers alone: `apply`, procedures without a type line and loops (chapters 5 and 7), and what the test of a size tells
+(chapter 4).
 
 What a program prints, and what its expressions give, stands below it. Some things are left out: the error "this
 program is refused, and was not run", which follows when a `(typed ...)` is refused; the `#t` or `#f` that
@@ -4424,21 +4433,23 @@ types together and in none of them alone, they get further than the prototype. (
 in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
 they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 1,260 more. It looks at expressions, and at each for itself: definitions, records, loops, macros
-and sizes come later. In this order its files are easiest to read:
+The checker has about 1,710 more. It takes whole programs. Loops, procedures without a type line, macros and sizes come
+later. In this order its files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `complain.scm` | 54 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 111 | what is known at a place, and what a new fact adds to it | 4 |
-| `look.scm` | 134 | an expression, and what comes out of it | 3 |
-| `hints.scm` | 68 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 237 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 80 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
-| `lambdas.scm` | 71 | procedures, held against their type lines | 5 |
-| `calls.scm` | 194 | calls, and what `A` is at each of them | 5, 6 |
-| `cells.scm` | 112 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `shapes.scm`, `table.scm`, `front.scm` | 201 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `complain.scm` | 55 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `facts.scm` | 116 | what is known at a place, and what a new fact adds to it | 4 |
+| `look.scm` | 140 | an expression, and what comes out of it | 3 |
+| `hints.scm` | 84 | what helps, for a complaint that does not say it itself | 19 |
+| `forms.scm` | 239 | `if`, `cond`, `let` and the other forms | 4 |
+| `rules.scm` | 82 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
+| `lambdas.scm` | 72 | procedures, held against their type lines | 5 |
+| `calls.scm` | 202 | calls, and what `A` is at each of them | 5, 6 |
+| `cells.scm` | 119 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `definitions.scm` | 301 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `records.scm` | 90 | what a `define-record-type` defines | 7 |
+| `shapes.scm`, `table.scm`, `front.scm` | 211 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 
 ### What happens to a program
 
@@ -4480,9 +4491,10 @@ end. If that is accepted too, then the checker believes that the end is never re
 
 What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
-others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Five
-are about the checker, with more than eight hundred small programs: `good`, `bad`, `strict` and `refused` ones, and what it
-says about them. And one is the checker of [chapter 3](#3-a-checker-in-forty-lines) with its examples.
+others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Nine
+are about the checker: more than nine hundred small programs, `good`, `bad`, `strict` and `refused` ones; what it says
+about 180 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker
+of [chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
 they do not, then the checker relies on something that the standard leaves open, or one of the systems has a mistake.
