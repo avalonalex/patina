@@ -2964,6 +2964,7 @@ from them on these known points before filing it:
 [#931]: https://github.com/avalonalex/patina/issues/931
 [#938]: https://github.com/avalonalex/patina/pull/938
 [#939]: https://github.com/avalonalex/patina/pull/939
+[#1058]: https://github.com/avalonalex/patina/issues/1058
 [#1030]: https://github.com/avalonalex/patina/pull/1030
 [#1042]: https://github.com/avalonalex/patina/pull/1042
 [4g's exit check]: https://github.com/avalonalex/patina/issues/647#issuecomment-7446627663

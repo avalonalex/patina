@@ -141,7 +141,7 @@ impl Site {
 
 /// The kinds a word's tag tells, each one test of the word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TagTest {
+pub(crate) enum TagTest {
     Fixnum,
     Char,
     Pair,
