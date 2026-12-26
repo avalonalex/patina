@@ -4,7 +4,8 @@
 ;;; value before its definition has run.  And when the definition of a procedure runs, nothing of
 ;;; what is inside does.  So a procedure is looked at when it can be called for the first time, with
 ;;; what is known then: when something runs that mentions it, or that can call another one that does.
-;;; All that it mentions has to have a value by then.
+;;; All that it mentions has to have a value by then.  Only putting it into a list that gets a name
+;;; is no call.  Then it can be called when something runs that mentions this name.
 
 ;;; An item is a form of a program or a body, and it knows its number.  The kinds are `expression`,
 ;;; `value`, `procedure`, `values` (of define-values), `record`, `type` and `line`, a type line.
@@ -20,12 +21,12 @@
      (define (is? word) (and (pair? f) (word? (car f) word sc)))
      (define (one kind names e) (list (make-item kind f names e)))
      (define (of-value x e)
-       (define (makes? word) (and (pair? e) (word? (car e) word sc)))
-       (cond ((makes? 'ann)             ; the same as a type line
-              (well-formed! e)
-              (append (one 'line (list x) (third e)) (of-value x (second e))))
-             ((or (makes? 'lambda) (makes? 'case-lambda)) (one 'procedure (list x) e))
-             (else (one 'value (list x) e))))
+       (define (makes? e word) (and (pair? e) (word? (car e) word sc)))
+       (define (plain e)
+         (one (if (or (makes? e 'lambda) (makes? e 'case-lambda)) 'procedure 'value) (list x) e))
+       (if (makes? e 'ann)              ; the same as a type line
+           (begin (well-formed! e) (append (one 'line (list x) (third e)) (plain (second e))))
+           (plain e)))
      (parameterize ((place f))
        (if (any? is? '(define define-values define-record-type define-type :)) (well-formed! f))
        (cond ((and (is? 'begin) (list? f)) (items-of (cdr f) sc))
@@ -43,10 +44,12 @@
 ;;; A body.  If it has definitions, they come first.
 (define (body forms sc want)
   (let ((items (items-of forms sc)))
-    (if (every? (kind? 'expression) items) (sequence forms sc want)
-        (begin (check-order! items) (look-at-block items sc want #f)))))
+    (check-order! items)
+    (if (every? (kind? 'expression) items) (sequence (map item-expression items) sc want)
+        (look-at-block items sc want #f))))
 (define (check-order! items)
-  (if (not ((kind? 'expression) (last items))) (wrong "a body ends with an expression"))
+  (if (not (and (pair? items) ((kind? 'expression) (last items))))
+      (wrong "a body ends with an expression"))
   (let next ((l items) (before 'line))
     (if (pair? l)
         (let ((kind (item-kind (car l))))
@@ -59,21 +62,23 @@
 
 ;;; What is known of a program or a body while we go through it, and of a name that it defines.
 (define-record-type block
-  (make-block top? now scope called said again) block?
+  (make-block top? now keeps scope called said again) block?
   (top? block-top?)                     ; is it a program?
   (now block-now set-block-now!)        ; the item that runs now, or #f when all have run
+  (keeps block-keeps set-block-keeps!)  ; calls in it that only put things into its value
   (scope block-scope set-block-scope!)  ; what is known when it begins
   (called block-called set-block-called!)       ; procedures that can be called then, for later
   (said block-said set-block-said!)     ; what is wrong in procedures without a type line
   (again block-again set-block-again!)) ; a variable, if all has to be looked at once more
 (define-record-type definition
-  (make-definition item block line type rule state) definition?
+  (make-definition item block line type rule state inside) definition?
   (item definition-item) (block definition-block)
   (line definition-line)                ; the type that somebody has said, or #f
   (type definition-type set-definition-type!)   ; or the one that a procedure turned out to have
   (rule definition-rule)                ; for reading a field, as for a standard procedure
-  (state definition-state set-definition-state!))       ; `waiting`: a procedure that nobody has
+  (state definition-state set-definition-state!)        ; `waiting`: a procedure that nobody has
                                         ; looked at; `broken`: do not use it, there is a complaint
+  (inside definition-inside set-definition-inside!))    ; definitions of what is in its value
 (define (look-at-block items sc want top?)
   (let* ((forms (filter (lambda (i) (not ((kind? 'line 'type) i))) items))
          (entries                       ; for the scope
@@ -84,7 +89,7 @@
                       forms))
          (vs (map third entries)) (sc (with-names (append entries (scope-names sc)) sc)))
     (define (new-block)                 ; nothing is known of these variables yet
-      (let ((b (make-block top? #f sc '() '() #f))
+      (let ((b (make-block top? #f '() sc '() '() #f))
             (types (types-of-lines (filter (kind? 'line) items) sc top?)))
         (for-each define-variable! vs (append-map (lambda (i) (definitions-of i b types)) forms))
         b))
@@ -110,13 +115,14 @@
      lines)))
 (define (definitions-of i b types)
   (if ((kind? 'record) i)
-      (map (lambda (p) (make-definition i b (first p) #f (second p) #f))
-           (record-procedures (item-form i) types))
+      (map (lambda (p) (make-definition i b (first p) #f (second p) #f '()))
+           (record-procedures (item-form i) types (block-scope b)))
       (map (lambda (x)
              (let ((line (assq x types)))
                (make-definition i b (and line (cdr line)) #f #f
                                 (cond ((and line (not (cdr line))) 'broken)
-                                      (((kind? 'procedure) i) 'waiting) (else #f)))))
+                                      (((kind? 'procedure) i) 'waiting) (else #f))
+                                '())))
            (item-names i))))
 (define (define-variable! v d)
   (set-variable-definition! v d)
@@ -171,49 +177,81 @@
                     (else (parameterize ((place (item-form i)))
                             (complain "what comes after this is never reached"))
                           (finish r)))))))))
+(define (variable-of x b) (second (lookup x (block-scope b))))
+(define (definition-of x b) (variable-definition (variable-of x b)))
 (define (run-item i b want)
-  (define sc (block-scope b))
-  (define e (item-expression i))
-  (define (variable x) (second (lookup x sc)))
-  (define (given x r)                   ; x gets the value of r
-    (let* ((v (variable x)) (line (definition-line (variable-definition v))) (sc (learn r sc))
-           (r (with-object x (cond ((not line) r) ((good? r line sc) (as-a line r))
-                                   (else (mismatch x r sc line line))))))
-      (if line (set-variable-object! v (result-object r)) (give-value! v r))
-      r))
-  (define (one-given x)
-    (let* ((v (variable x)) (line (definition-line (variable-definition v)))
-           (r (one-value-of e (look e sc (or line (contents-wanted v))))))
-      (if (not (or line (block-top? b))) (note-new-vector! v e r sc))
-      (given x r)))
-  (case (item-kind i)
-    ((expression) (look e sc want))
-    ((value) (one-given (car (item-names i))))
-    ((procedure)                        ; nothing happens now, if it can wait
-     (let ((x (car (item-names i))))
-       (if (definition-state (variable-definition (variable x))) (value 'void) (one-given x))))
-    ((values)
-     (let* ((r (with-object 'value (look e sc #f)))
-            (rs (map-in-order (lambda (p) (given (car p) (also (result-after r) (cdr p))))
-                              (map cons (item-names i) (taken-apart (second (item-form i)) r e)))))
-       (also (apply conj (map result-after rs)) (value 'void))))
-    (else (value 'void))))              ; a record type
+  (let ((sc (block-scope b)) (e (item-expression i)))
+    (set-block-keeps! b (if ((kind? 'value) i) (cons (item-form i) (keeps e sc)) '()))
+    (parameterize ((place (item-form i)))
+      (case (item-kind i)
+        ((expression) (look e sc want))
+        ((value) (run-definition i b))
+        ((procedure)                    ; nothing happens now, if it can wait
+         (if (definition-state (definition-of (car (item-names i)) b)) (value 'void)
+             (run-definition i b)))
+        ((values)
+         (let* ((r (with-object 'value (look e sc #f)))
+                (rs (map-in-order
+                     (lambda (p) (given (car p) (also (result-after r) (cdr p)) b))
+                     (map cons (item-names i) (taken-apart (second (item-form i)) r e)))))
+           (also (apply conj (map result-after rs)) (value 'void))))
+        (else (value 'void))))))        ; a record type
+(define (run-definition i b)
+  (let* ((x (car (item-names i))) (e (item-expression i)) (sc (block-scope b))
+         (v (variable-of x b)) (line (definition-line (variable-definition v)))
+         (r (one-value-of e (look e sc (or line (contents-wanted v))))))
+    (if (not (or line (block-top? b))) (note-new-vector! v e r sc))
+    (given x r b)))
+(define (given x r b)                   ; x gets the value of r
+  (let* ((v (variable-of x b)) (line (definition-line (variable-definition v)))
+         (sc (learn r (block-scope b)))
+         (r (with-object x (cond ((not line) r) ((good? r line sc) (as-a line r))
+                                 (else (mismatch x r sc line line))))))
+    (if line (set-variable-object! v (result-object r)) (give-value! v r))
+    r))
+(define (keeps e sc)                    ; the calls in e that only put things into its value
+  (define (puts-into? . names) (any? (lambda (name) (standard? (car e) name sc)) names))
+  (cond ((not (and (pair? e) (list? e))) '())
+        ((word? (car e) 'quasiquote sc) (list e))
+        ((or (puts-into? 'cons 'list 'vector 'append) (makes-record? (car e) sc))
+         (cons e (append-map (lambda (e) (keeps e sc)) (cdr e))))
+        (else '())))
 
 ;;; Somebody mentions the name x, that is defined by d, and so needs its value.
 (define (use! x d)
   (let* ((b (definition-block d)) (now (block-now b)) (n (item-number (definition-item d))))
-    (cond ((and now (>= n (item-number now)))
-           (wrong (list (code x) "has no value yet when" (code (item-form now))
-                        (if (inside? (place) (item-form now)) "runs"
-                            "runs, and that can get here"))))
+    (cond ((and now (>= n (item-number now))) (too-early x (item-form now)))
           ((and (block-top? b) (assq x standard-procedures) (< (car (whose)) n))
            (wrong (list "the systems do not agree what" (code x) "is here, because it is defined"
                         "further down: give that another name"))))
-    (if (eq? 'waiting (definition-state d))
-        (if (definition-line d) (look-later-at! d) (look-now-at! d)))
+    (if (and now (memq (place) (block-keeps b)))
+        (begin
+          (keep! d (definition-of (car (item-names now)) b))
+          (if (not (definition-line d)) (parameterize ((only-kept x)) (look-at-it! d))))
+        (called! d))
     (if (eq? 'broken (definition-state d)) (wrong))))   ; no words: there is a complaint already
-(define (inside? x form)
-  (or (eq? x form) (and (pair? form) (or (inside? x (car form)) (inside? x (cdr form))))))
+(define only-kept (make-parameter #f))  ; a procedure that is not called, but its type is needed
+(define (too-early x running)
+  (define (inside? form) (or (eq? form (place)) (any-part? inside? form)))
+  (define (any-part? p form) (and (pair? form) (or (p (car form)) (p (cdr form)))))
+  (define (in-a-lambda? form)
+    (or (and (pair? form) (memq (car form) '(lambda case-lambda)) (any-part? inside? form))
+        (any-part? in-a-lambda? form)))
+  (wrong (list (code x) "has no value yet when" (code running)
+               (if (inside? running) "runs" "runs, and that can get here"))
+         (cond ((only-kept) (list "with a type line for" (code (only-kept)) "this is looked at"
+                                  "later, when it can be called"))
+               ((in-a-lambda? running) "if this is for later, define it as a procedure, with a type line")
+               (else #f))))
+(define (keep! d in) (set-definition-inside! in (cons d (definition-inside in))))
+(define (called! d)                     ; it can be called now, and so can all that is in its value
+  (let ((ds (definition-inside d)))
+    (set-definition-inside! d '())
+    (for-each called! ds)
+    (look-at-it! d)))
+(define (look-at-it! d)
+  (if (eq? 'waiting (definition-state d))
+      (if (definition-line d) (look-later-at! d) (look-now-at! d))))
 (define (look-later-at! d)
   (let ((b (definition-block d)))
     (set-definition-state! d #f)
@@ -232,9 +270,7 @@
   (set-block-now! b #f)
   (for-each (lambda (i)
               (for-each (lambda (x)
-                          (let ((d (variable-definition (second (lookup x (block-scope b))))))
-                            (if (eq? 'waiting (definition-state d))
-                                (if (definition-line d) (look-later-at! d) (look-now-at! d)))))
+                          (look-at-it! (definition-of x b)))
                         (item-names i)))
             items)
   (look-at-called! b))
@@ -278,7 +314,7 @@
                   (catch look (lambda (c) (note c) (value 'any))))))
         (if (not (eq? before complaints))
             (for-each (lambda (x)
-                        (let ((d (variable-definition (second (lookup x (block-scope b))))))
+                        (let ((d (definition-of x b)))
                           (if (not (definition-line d)) (set-definition-state! d 'broken))))
                       (item-names i)))
         r)))

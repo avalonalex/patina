@@ -15,6 +15,8 @@
                     (parameterize ((place (item-form i)))
                       (if ((kind? 'type) i) (item-form i) (as-a-type (item-form i) lines))))
                   (filter (kind? 'type 'record) items)))
+  (define (inside? x form)
+    (or (eq? x form) (and (pair? form) (or (inside? x (car form)) (inside? x (cdr form))))))
   (define (place-of part)               ; the form where it stands
     (any? (lambda (i) (and (inside? part (item-form i)) (item-form i)))
           (filter (kind? 'type 'record 'line) items)))
@@ -60,21 +62,27 @@
                 (map (lambda (field) (list (type-given (car field)) (pair? (cddr field))))
                      fields)))))
 
-;; The types of its procedures, in the order of `record-names`: ((type rule) ...).
-(define (record-procedures f types)
-  (let* ((given (given-to f)) (fields (fields-of f)) (line (assq (maker-of f) types))
-         (maker (if line (cdr line) #f)))
+;; The types of its procedures, in the order of `record-names`: ((type rule) ...).  The maker has a
+;; type line, or no fields.
+(define (record-procedures f types sc)
+  (let* ((some (third (lookup (second f) sc))) (id (second some))       ; some is (rec id)
+         (given (given-to f)) (fields (fields-of f)) (line (assq (maker-of f) types))
+         (maker (if line (cdr line) (make-fn '() '() #f some #f))) (self (fn-result maker)))
     (define (number-of x l) (if (eq? x (car l)) 0 (+ 1 (number-of x (cdr l)))))
-    (let* ((self (fn-result maker)) (id (second self)) (some (list 'rec id)))
-      (define (procedure params result) (make-fn (fn-vars maker) params #f result #f))
-      (define (of-field field)
-        (let ((t (list-ref (fn-params maker) (number-of (car field) given)))
-              (step (vector id (number-of field fields) (pair? (cddr field)))))
-          (cons (list (procedure (list self) t) (path step))
-                (map (lambda (modifier) (list (procedure (list self t) 'void) #f)) (cddr field)))))
-      (cons (list maker #f)
-            (cons (list (make-fn '() '(any) #f '(or true false) (list some some)) #f)
-                  (append-map of-field fields))))))
-(define (reads-a-place? x sc)           ; a field that can be changed?
+    (define (procedure params result) (make-fn (fn-vars maker) params #f result #f))
+    (define (of-field field)
+      (let ((t (list-ref (fn-params maker) (number-of (car field) given)))
+            (step (vector id (number-of field fields) (pair? (cddr field)))))
+        (cons (list (procedure (list self) t) (path step))
+              (map (lambda (modifier) (list (procedure (list self t) 'void) #f)) (cddr field)))))
+    (cons (list maker #f)
+          (cons (list (make-fn '() '(any) #f '(or true false) (list some some)) #f)
+                (append-map of-field fields)))))
+(define (record-definition x sc)        ; of x, if it belongs to a record type
   (let* ((b (lookup x sc)) (d (and b (eq? 'variable (car b)) (variable-definition (second b)))))
-    (and d (definition-rule d) #t)))
+    (and d ((kind? 'record) (definition-item d)) d)))
+(define (reads-a-place? x sc)           ; a field that can be changed?
+  (let ((d (record-definition x sc))) (and d (definition-rule d) #t)))
+(define (makes-record? x sc)
+  (let ((d (record-definition x sc)))
+    (and d (eq? x (maker-of (item-form (definition-item d)))))))
