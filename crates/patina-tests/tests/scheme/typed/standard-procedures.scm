@@ -276,6 +276,11 @@
   (define (one-is? test) (any? test args))
   (define (complex? x) (and (number? x) (not (real? x))))
   (case name
+    ;; Gauche 0.9.15 does not see this zero.  On some processors it is stopped by it, and gives 0 on
+    ;; others
+    ((quotient remainder modulo truncate-quotient truncate-remainder floor-quotient floor-remainder
+      floor/ truncate/)
+     (and (eqv? 0 (cadr args)) (< 1000000000000000000 (abs (car args)))))
     ;; there would be no room, or no time
     ((make-list make-vector make-string make-bytevector read-string read-bytevector)
      (one-is? (lambda (x) (and (exact-integer? x) (< 1000 (abs x))))))
