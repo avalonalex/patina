@@ -4627,9 +4627,9 @@ grows as the program does:
 
 | | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
 |---|---|---|---|---|---|
-| loading `(patina typed check)` | 2,490 | 0.2 | 0.2 | 0.1 | 0.2 |
+| loading `(patina typed check)` | 2,500 | 0.2 | 0.2 | 0.1 | 0.2 |
 | and the thirty whole programs of its tests | 409 | 0.3 | 1.7 | 0.3 | 0.3 |
-| and nine times as much of the same kind | 3,681 | 1.6 | 15 | 2.4 | 1.4 |
+| and nine times as much of the same kind | 3,681 | 1.5 | 14 | 2.4 | 1.5 |
 
 ### What can take long
 
