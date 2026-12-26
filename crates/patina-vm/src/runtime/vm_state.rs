@@ -5320,13 +5320,10 @@ mod tests {
     fn a_nested_loop_s_poll_runs_the_sweep_s_slices() {
         let mut state = VmState::on_a_fresh_heap();
         assert!(state.driver.is_none(), "no loop holds the driver");
-        for site in [
-            |s: &mut VmState| assert!(poll(s).is_ok()),
-            |s| assert!(collect_if_overdue(s).is_ok()),
-        ] {
+        for site in [poll, collect_if_overdue] {
             state.mutator.post_sweep();
             assert!(state.mutator.poll_due());
-            site(&mut state);
+            assert!(site(&mut state).is_ok());
             assert!(!state.mutator.poll_due(), "the slices are through");
         }
     }
