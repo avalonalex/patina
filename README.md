@@ -155,7 +155,9 @@ The architecture is designed to support future exploration:
   collected once before a program waits, at the session's prompt or in a read
   of standard input that has nothing to read yet, so that a peak it dropped
   goes back to the system; `PATINA_DETERMINISTIC=1` leaves the reads without
-  one. Pauses are not yet bounded;
+  one. A program that is about to wait in some other way says so with
+  `(notify-idle)`, in `(patina debug)` too, and a host with
+  `Interpreter::notify_idle`. Pauses are not yet bounded;
   `PRD/GC_PRD.md` plans a mark-region collector with budgeted
   stop-the-world pauses.
 - Performance is that of a young interpreter: far beyond a naive
@@ -246,6 +248,18 @@ any error raised that deep, so catching at the cap takes about as much
 memory again. And the last MiB is all the room a handler has: one that
 itself recurses through it loses the top-level form it was running in, and
 the next form starts afresh. The tree-walker (`--tree-walker`) keeps no cap.
+
+The heap has a limit too: 4 GiB, or three quarters of the machine's memory
+(or its container's limit) where that is less. It counts the memory of the
+program's objects and what is held outside the heap for them, a string
+port's text among it, on either backend. Near the limit garbage is collected
+more often. A program that still needs more is stopped with a message that
+names the limit; it is not yet an error a program can catch.
+`--heap-max 12G` sets another limit, in the sizes `--stack-max` takes, as
+does the variable `PATINA_HEAP_MAX`; one above the machine's memory is held
+to that, and one under 16 MiB is raised to it. `(gc-stats)`'s `heap-limit`
+reads the limit that holds. The VM's stack is not part of it, nor are the
+calls a tree-walker program has pending, which nothing limits.
 
 ```scheme
 patina> (define factorial
@@ -419,6 +433,10 @@ external bytes, deferred collections and ports. It reads them without
 evaluating, where a call of `(gc-stats)` may itself collect, and each but
 `handles` equals the key of the same name in `(patina debug)`'s `(gc-stats)`
 ([#831](https://github.com/avalonalex/patina/issues/831)).
+`notify_idle()` says that the host is about to wait, as an event loop does
+with nothing to do: over 64 MiB, and not too soon after the last time, it
+collects once and gives the memory back to the system, and answers whether it
+did ([#1057](https://github.com/avalonalex/patina/issues/1057)).
 
 The `Backend` trait under the interpreter is inside the embedding API's
 promise ([Changing the embedding API](docs/README.md#changing-the-embedding-api)):
@@ -427,7 +445,8 @@ form. They take and answer handles (S1,
 [#839](https://github.com/avalonalex/patina/issues/839)): an implementor
 provides `heap()`, the raw route, `eval_in`, which evaluates a held datum in a
 held namespace, and `global_namespace`, a handle on its own, and may override
-`define_in` and `call_owned`, whose defaults are written over those. The
+`define_in` and `call_owned`, whose defaults are written over those, and
+`notify_idle`, whose default does nothing. The
 methods that took and answered bare words (`eval`, `eval_global`,
 `eval_with_source_map`, `define`, `call` and `global_env`), deprecated since
 S1, went at stage 5e
@@ -495,15 +514,18 @@ access remains on `TreeWalkInterpreter`; portable code uses `backend()`.
 `new_vm_with_fs` and `new_tree_walker_with_fs` accept a host filesystem.
 
 `new_vm_with_config` takes a `HeapConfig`, which sets what the interpreter's
-memory may take. Today that is the VM's stack cap:
+memory may take: the VM's stack cap and the heap's limit.
 `Interpreter::new_vm_with_config(HeapConfig::new().max_stack(64 << 20))`
-builds an interpreter whose stack may take 64 MiB, whatever
-`PATINA_STACK_MAX` says (a cap above the machine's memory is held to it).
-`new_vm()` reads that variable instead
-(`HeapConfig::from_env()`), and with neither the cap is fitted to the
+builds an interpreter whose stack may take 64 MiB, and `max_heap(256 << 20)`
+one whose heap may take 256 MiB, whatever `PATINA_STACK_MAX` and
+`PATINA_HEAP_MAX` say (either is held to the machine's memory).
+`new_vm()` reads those variables instead
+(`HeapConfig::from_env()`), and what neither sets is fitted to the
 machine. A configuration is read when the interpreter is built and not kept.
-The tree-walker takes one too (`new_tree_walker_with_config`) and keeps no
-cap.
+The tree-walker takes one too (`new_tree_walker_with_config`): its heap has
+the limit, and it keeps no stack cap. A heap that cannot stay within its
+limit stops the whole process, so a host that runs programs it does not
+trust should run them in a process of their own.
 
 The `Pipeline` trait, `PipelineError` and the `patina_pipeline::{error,pipeline}`
 paths remain, for a host that implements the trait itself; an

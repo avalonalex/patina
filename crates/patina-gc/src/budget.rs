@@ -20,13 +20,18 @@
 //! lower. [`MemoryLimits::default_stack_cap`] is the main stack's default
 //! from it, min(8 GiB, 25%·B), and under `RLIMIT_AS` a quarter of that
 //! too, since the stack is one of several reservations the limit has to
-//! hold. [`MemoryLimits::heap_reservation_bytes`] is the heap's
-//! reservation, min(16 GiB, 75%·B) (T2-5 on #1053), and a quarter of
-//! `RLIMIT_AS` too (T2-20, 2026-12-07), until stage 5e fits the heap's
-//! ceiling and `max_heap` to it.
+//! hold. [`MemoryLimits::default_heap_limit`] is the heap's default limit,
+//! min(4 GiB, 75%·B) (Q2 on #1057, 2026-12-25), and
+//! [`MemoryLimits::heap_reservation_bytes`] its reservation, min(16 GiB,
+//! 75%·B) (T2-5 on #1053), and a quarter of `RLIMIT_AS` too (T2-20,
+//! 2026-12-07): address space, not memory, and more of it than the default
+//! limit, so that a large object finds its blocks in a heap whose free ones
+//! are scattered. A limit set above it asks for a reservation that holds it
+//! ([`MemoryLimits::heap_reservation_for`]).
 //!
 //! A cap a configuration sets is held to B too
-//! ([`MemoryLimits::stack_cap_for`], #929): a cap is a bound on memory, and
+//! ([`MemoryLimits::stack_cap_for`], [`MemoryLimits::heap_limit_for`],
+//! #929): a cap is a bound on memory, and
 //! no bound above the machine's memory is one a program can reach by using
 //! it, while its reservation would take address space from everything else
 //! the process maps.
@@ -49,6 +54,7 @@
 //! points at a tree of its own on either leg. That test stays in core
 //! (`heap::budget`), since its child also builds a heap under the limit.
 
+use crate::space::blocks::{BLOCK, CARVE_PER_BLOCK, METADATA_PER_BLOCK};
 use std::path::{Path, PathBuf};
 
 /// The main stack's default cap however much memory there is.
@@ -62,8 +68,17 @@ pub const STACK_CAP_FLOOR: u64 = 2 << 20;
 /// The main stack's share of B, and of `RLIMIT_AS`: one part in four.
 const STACK_SHARE: u64 = 4;
 
-/// The heap's reservation however much memory there is: 16 GiB (T2-5 on
-/// #1053), `PRD/GC_PRD.md` §17.3's default hard heap.
+/// The heap's default limit however much memory there is: 4 GiB, the
+/// owner's ruling of 2026-12-25 (Q2 on #1057). `--heap-max`,
+/// `PATINA_HEAP_MAX` and `HeapConfig::max_heap` set another.
+pub const HEAP_LIMIT_DEFAULT: u64 = 4 << 30;
+
+/// The least a heap's limit is: 16 MiB. A program that imports most of the
+/// bundled libraries holds 12 MiB once they are loaded, on either backend.
+pub const HEAP_LIMIT_FLOOR: u64 = 16 << 20;
+
+/// The heap's reservation however much memory there is, unless its limit is
+/// set above it: 16 GiB (T2-5 on #1053).
 pub const HEAP_RESERVATION_CEILING: u64 = 16 << 30;
 
 /// The least the heap's reservation is asked for, and what a memory that
@@ -154,9 +169,9 @@ impl MemoryLimits {
     /// GiB. A size the system refuses is halved where it is reserved, down
     /// to the floor (`Reservation`).
     ///
-    /// Every heap object is allocated from it (#1057). Until 5e.7 fits
-    /// `max_heap` to it, a heap that fills it stops the process
-    /// (`Reservation::ensure_within`).
+    /// Every heap object is allocated from it (#1057). It is what a heap of
+    /// the default limit asks for; [`Self::heap_reservation_for`] is any
+    /// other's.
     pub fn heap_reservation_bytes(&self) -> u64 {
         let mut size = HEAP_RESERVATION_CEILING;
         if let Some(budget) = self.budget() {
@@ -166,6 +181,51 @@ impl MemoryLimits {
             size = size.min(address_space / HEAP_ADDRESS_SHARE);
         }
         (size & !(HEAP_RESERVATION_UNIT - 1)).max(HEAP_RESERVATION_FLOOR)
+    }
+
+    /// The size a heap whose limit is `limit` bytes asks for (5e.7, #1057):
+    /// [`Self::heap_reservation_bytes`], or as many whole
+    /// [`HEAP_RESERVATION_UNIT`]s as hold that limit's blocks and what a
+    /// carve keeps beside them, where that is more. For a limit that was set
+    /// (`HeapConfig::heap_reservation_in`): `RLIMIT_AS` is not read for one
+    /// above the default's reservation, as it is not for a stack cap that was
+    /// asked for ([`Self::stack_cap_for`]): what it refuses is
+    /// halved until it is granted, and the heap's limit held to what was.
+    pub fn heap_reservation_for(&self, limit: u64) -> u64 {
+        let blocks = limit.div_ceil((BLOCK + METADATA_PER_BLOCK) as u64);
+        // One more for the padding before the first.
+        let holds = blocks
+            .saturating_mul((BLOCK + CARVE_PER_BLOCK) as u64)
+            .saturating_add(BLOCK as u64);
+        let holds = (holds.checked_next_multiple_of(HEAP_RESERVATION_UNIT))
+            .unwrap_or(!(HEAP_RESERVATION_UNIT - 1));
+        self.heap_reservation_bytes().max(holds)
+    }
+
+    /// The heap's default limit: min(4 GiB, 75%·B), never below
+    /// [`HEAP_LIMIT_FLOOR`]. Unknown memory leaves the 4 GiB.
+    pub fn default_heap_limit(&self) -> u64 {
+        let share = self.budget().map_or(u64::MAX, |budget| budget / 4 * 3);
+        HEAP_LIMIT_DEFAULT.min(share).max(HEAP_LIMIT_FLOOR)
+    }
+
+    /// The heap's limit where a configuration asked for `asked` bytes: the
+    /// smaller of what was asked and B, never below [`HEAP_LIMIT_FLOOR`],
+    /// for the reasons [`Self::stack_cap_for`] gives.
+    pub fn heap_limit_for(&self, asked: u64) -> u64 {
+        asked
+            .min(self.budget().unwrap_or(u64::MAX))
+            .max(HEAP_LIMIT_FLOOR)
+    }
+
+    /// The memory the process may use, as `(gc-stats)`'s `memory-budget`
+    /// says it: B, or `RLIMIT_AS` where that is less. `None` where nothing
+    /// is known.
+    pub fn memory_budget(&self) -> Option<u64> {
+        match (self.budget(), self.address_space) {
+            (Some(budget), Some(space)) => Some(budget.min(space)),
+            (budget, space) => budget.or(space),
+        }
     }
 
     /// The main stack's cap where a configuration asked for `asked` bytes
@@ -689,6 +749,118 @@ mod tests {
                     assert_eq!(cap, expected, "{limits:?}");
                 }
             }
+        }
+    }
+
+    /// The heap's default limit, row by row, and what a limit that was asked
+    /// for comes to: min(4 GiB, 75%·B), or the smaller of what was asked and
+    /// B, never under the floor.
+    #[test]
+    fn the_heap_limit_is_the_default_s_or_what_was_asked_within_the_budget() {
+        // The limits, the default, and what 64 GiB and 1 GiB come to.
+        type Row = (&'static str, MemoryLimits, u64, u64, u64);
+        let rows: &[Row] = &[
+            (
+                "nothing known",
+                limits(None, None, None),
+                4 * GIB,
+                64 * GIB,
+                GIB,
+            ),
+            (
+                "24 GiB of memory",
+                limits(Some(24 * GIB), None, None),
+                4 * GIB,
+                24 * GIB,
+                GIB,
+            ),
+            (
+                "4 GiB: three quarters",
+                limits(Some(4 * GIB), None, None),
+                3 * GIB,
+                4 * GIB,
+                GIB,
+            ),
+            (
+                "a 512 MiB container on a 64 GiB host",
+                limits(Some(64 * GIB), Some(512 * MIB), None),
+                384 * MIB,
+                512 * MIB,
+                512 * MIB,
+            ),
+            (
+                "an address-space limit, which the reservation answers for",
+                limits(Some(64 * GIB), None, Some(GIB)),
+                4 * GIB,
+                64 * GIB,
+                GIB,
+            ),
+            (
+                "too little for the floor",
+                limits(Some(MIB), Some(0), None),
+                HEAP_LIMIT_FLOOR,
+                HEAP_LIMIT_FLOOR,
+                HEAP_LIMIT_FLOOR,
+            ),
+        ];
+        for (what, limits, default, large, small) in rows {
+            assert_eq!(limits.default_heap_limit(), *default, "{what}");
+            assert_eq!(limits.heap_limit_for(64 * GIB), *large, "{what}");
+            assert_eq!(limits.heap_limit_for(GIB), *small, "{what}");
+            assert_eq!(limits.heap_limit_for(0), HEAP_LIMIT_FLOOR, "{what}");
+        }
+    }
+
+    /// A limit the default's reservation holds changes nothing, the default
+    /// limit among them; a larger one asks for whole units that hold its
+    /// blocks, their metadata and the carves' padding, and one no address
+    /// space holds asks for the most there is, for the halving to cut.
+    #[test]
+    fn a_heap_s_reservation_holds_its_limit() {
+        let machine = limits(Some(256 * GIB), None, None);
+        let reserved = machine.heap_reservation_bytes();
+        assert_eq!(reserved, 16 * GIB);
+        // A check build carves generations beside its metadata, too.
+        for limit in [0, GIB, machine.default_heap_limit(), 13 * GIB] {
+            assert_eq!(machine.heap_reservation_for(limit), reserved);
+        }
+        for limit in [16 * GIB, 17 * GIB + 1, 200 * GIB] {
+            let size = machine.heap_reservation_for(limit);
+            assert_eq!(size % HEAP_RESERVATION_UNIT, 0);
+            let holds = |size: u64| {
+                let blocks = (size - BLOCK as u64) / (BLOCK + CARVE_PER_BLOCK) as u64;
+                blocks * (BLOCK + METADATA_PER_BLOCK) as u64
+            };
+            assert!(holds(size) >= limit, "{limit}: {size}");
+            assert!(
+                holds(size - HEAP_RESERVATION_UNIT) < limit,
+                "{limit}: {size}"
+            );
+        }
+        assert_eq!(
+            machine.heap_reservation_for(u64::MAX),
+            !(HEAP_RESERVATION_UNIT - 1)
+        );
+        // A small machine's limit is above its reservation where it is
+        // above three quarters of memory; a quarter of an address space
+        // does not cut what was asked.
+        let small = limits(Some(4 * GIB), None, Some(8 * GIB));
+        assert_eq!(small.heap_reservation_for(GIB), 2 * GIB);
+        assert!(small.heap_reservation_for(4 * GIB) > 4 * GIB);
+    }
+
+    /// What `(gc-stats)` calls the memory budget: the least of what is
+    /// known, the address space with the rest.
+    #[test]
+    fn the_memory_budget_is_the_least_that_is_known() {
+        for (limits, budget) in [
+            (limits(None, None, None), None),
+            (limits(Some(GIB), None, None), Some(GIB)),
+            (limits(None, None, Some(MIB)), Some(MIB)),
+            (limits(Some(GIB), Some(KIB), Some(MIB)), Some(KIB)),
+            (limits(Some(GIB), None, Some(MIB)), Some(MIB)),
+        ] {
+            assert_eq!(limits.memory_budget(), budget, "{limits:?}");
         }
     }
 

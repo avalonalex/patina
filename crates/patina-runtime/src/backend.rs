@@ -152,6 +152,18 @@ pub trait Backend {
         let value = self.eval_in(&self.global_namespace(), &form, None);
         value
     }
+
+    /// The host is about to wait, with nothing of the backend's running: run
+    /// one collection first if the heap holds enough to be worth it, and give
+    /// the memory it finds empty back to the system (5e.6, #1057). Answers
+    /// whether a collection ran. A host asks by way of
+    /// `Interpreter::notify_idle`, which says when one does.
+    ///
+    /// The default does nothing: a backend with no collector of its own has
+    /// nothing to do before a wait.
+    fn notify_idle(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

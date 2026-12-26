@@ -421,6 +421,9 @@ class Readings(unittest.TestCase):
         self.assertEqual(steady.problem_verdict(marked, 'vm', cap, 10), ('RED', ['#1']))
         self.assertEqual(steady.problem_verdict(marked, 'tree-walker', cap, 10), ('FAIL', []))
         self.assertEqual(steady.problem_verdict(unmarked, 'vm', cap, 10), ('FAIL', []))
+        full = 'exited -6: patina: the heap is full: it needs 4294999999 bytes, and its limit is 4294967296'
+        self.assertEqual(steady.problem_verdict(marked, 'vm', full, 10), ('RED', ['#1']))
+        self.assertEqual(steady.problem_verdict(unmarked, 'vm', full, 10), ('FAIL', []))
         for problem in ('timed out after 600 s', 'exited 1: boom', 'no reading at [10]',
                         'no reading of `ports` at [10]'):
             self.assertEqual(steady.problem_verdict(marked, 'vm', problem, 10), ('FAIL', []), problem)
@@ -536,7 +539,8 @@ class Bounds(unittest.TestCase):
         self.assertEqual((each.args_for('vm'), each.args_for('tree-walker')), (('10',), ('1',)))
         self.assertEqual(steady.mark_errors(each), [])
         self.assertEqual(len(steady.mark_errors(steady.Row('o', 'server', 'x.scm', {}, {'vm': ('10',)}))), 1)
-        # What a run is given: N, then the backend's own arguments.
+        # What a run is given: the heap's limit, N, then the backend's own
+        # arguments.
         with tempfile.TemporaryDirectory() as scratch:
             binary = Path(scratch) / 'patina'
             binary.write_text('#!/usr/bin/env python3\nimport json, sys\n'
@@ -550,7 +554,8 @@ class Bounds(unittest.TestCase):
                     steady.run_once(binary, row, backend, 5, 60, 4096, scratch)
             seen = [json.loads(line) for line in (Path(scratch) / 'argv.txt').read_text().splitlines()]
         program = str(steady.STEADY / 'x.scm')
-        self.assertEqual(seen, [[program, '5', '10'], ['--tree-walker', program, '5', '1']])
+        limit = ['--heap-max', '4096M']
+        self.assertEqual(seen, [limit + [program, '5', '10'], limit + ['--tree-walker', program, '5', '1']])
 
     def test_the_stack_returned_row_holds_4d_s_gate(self):
         # Row 4d's gate (PRD/GC_PRD.md §19): a 10 M-deep recursion on the VM,
@@ -579,8 +584,80 @@ class Bounds(unittest.TestCase):
         self.assertLess(reading, program.index('(steady-run'))
 
 
+class Idle(unittest.TestCase):
+    """A row that waits after it drops its peak (5e.6, #1057): the footprint
+    before and after the one `(notify-idle)` its program makes."""
+    row = steady.Row('i', 'server', 'x.scm', {'vm': 10, 'tree-walker': 10}, idle=True)
+
+    @staticmethod
+    def idle(before, after, live=MIB, sparse=0, ran=1):
+        reading = lambda committed, collections: {
+            'live-bytes': live, 'committed-bytes': committed - 1000, 'external-bytes': 1000,
+            'sparse-bytes': sparse, 'collections': collections}
+        return {'idle': {0: reading(before, 7), 1: reading(after, 7 + ran)}}
+
+    def held(self, *runs):
+        return steady.evaluate(self.row, 'vm', [run(10) | r for r in runs], 10)['idle']
+
+    def test_both_readings_are_parsed(self):
+        readings = steady.parse('STEADY-IDLE at=0 live-bytes=9 collections=3\n'
+                                'STEADY-IDLE at=1 live-bytes=2 collections=4\n')
+        self.assertEqual(readings['idle'], {0: {'live-bytes': 9, 'collections': 3},
+                                            1: {'live-bytes': 2, 'collections': 4}})
+
+    def test_the_footprint_is_within_the_bound_after_it(self):
+        self.assertEqual(self.row.checks()[-1], 'idle')
+        bound = int(steady.footprint_bound(MIB))
+        self.assertTrue(self.held(self.idle(100 * MIB, bound))[2])
+        self.assertFalse(self.held(self.idle(100 * MIB, bound + 1))[2])
+        # The blocks a few survivors keep are allowed.
+        self.assertTrue(self.held(self.idle(100 * MIB, bound + MIB, sparse=MIB))[2])
+        # Every run is held.
+        good, bad = self.idle(100 * MIB, MIB), self.idle(100 * MIB, 90 * MIB)
+        for runs in ((good, bad, good), (bad, good)):
+            self.assertFalse(self.held(*runs)[2])
+            self.assertGreater(self.held(*runs)[0], 1.0)
+
+    def test_a_run_that_shows_nothing_fails(self):
+        self.assertEqual(self.held(self.idle(MIB, MIB))[0], 'vacuous (0.10 before)')
+        self.assertFalse(self.held(self.idle(MIB, MIB))[2])
+        for ran in (0, 2):
+            self.assertEqual(self.held(self.idle(100 * MIB, MIB, ran=ran)), (f'{ran} collections', 1.0, False))
+
+    def test_a_missing_reading_fails(self):
+        readings = run(10)
+        row = dataclasses.replace(self.row, clauses=('SS1',))
+        whole = readings | self.idle(100 * MIB, MIB)
+        self.assertIsNone(steady.reading_failure(row, whole, 10))
+        self.assertEqual(steady.reading_failure(row, readings, 10),
+                         'no reading of `live-bytes` before (notify-idle)')
+        whole['idle'][1]['sparse-bytes'] = None
+        self.assertEqual(steady.reading_failure(row, whole, 10),
+                         'no reading of `sparse-bytes` after (notify-idle)')
+
+    def test_no_mark_names_it(self):
+        marked = dataclasses.replace(self.row, red={'idle/vm': '#616'})
+        self.assertEqual(steady.mark_errors(marked), ["i: 'idle/vm' marks a gate"])
+
+    def test_the_row_waits_right_after_its_drop(self):
+        [row] = [row for row in steady.ROWS if row.idle]
+        self.assertEqual((row.name, row.red), ('peak-then-idle', {}))
+        program = (steady.STEADY / row.program).read_text()
+        self.assertIn('(set! big #f)\n(steady-idle-reading)\n', program)
+        self.assertLess(program.index('(steady-idle-reading)'), program.index('(steady-run'))
+
+
 class Driver(unittest.TestCase):
     driver = (steady.STEADY / 'driver.scm').read_text()
+
+    def test_a_wait_is_read_on_both_sides_and_nothing_else_collects(self):
+        reading = self.driver[self.driver.index('(define (steady-idle-reading)'):]
+        reading = reading[:reading.index('\n\n')]
+        keys = re.search(r"\(define keys '\(([^)]*)\)\)", reading)
+        self.assertEqual(tuple(keys.group(1).split()), steady.IDLE_KEYS)
+        self.assertRegex(reading, r'\(let \(\(before \(gc-stats\)\)\)\s*\(notify-idle\)\s*'
+                                  r'\(let \(\(after \(gc-stats\)\)\)')
+        self.assertNotIn('(gc)', reading)
 
     def test_a_bound_is_read_after_two_collections(self):
         reading = self.driver[self.driver.index('(define (steady-bound-reading keys)'):]

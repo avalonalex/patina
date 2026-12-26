@@ -1246,6 +1246,47 @@ impl<B: Backend> Interpreter<B> {
         self.backend.heap().borrow().mutator().take_signal()
     }
 
+    /// Tell the interpreter that the host is about to wait: an event loop
+    /// with nothing to do, a server between requests. A program that drops
+    /// its data and then waits allocates nothing, so nothing else finds the
+    /// drop, and the memory stays the process's for as long as it waits.
+    ///
+    /// If the heap holds over 64 MiB, this runs one full collection and gives
+    /// what it finds empty back to the system, except for what the program
+    /// may allocate before its next collection. Answers whether it did. A
+    /// host may call it before every wait: after one, the program's own
+    /// allocation must bring a collection before the next, and twice as many
+    /// each time one gives back too little to be worth its pause (less than
+    /// 64 MiB, or than a quarter of what the heap held). It does nothing
+    /// while the interpreter is running, as when a host primitive calls it.
+    ///
+    /// `(patina debug)`'s `(notify-idle)` is the same for a program, and a
+    /// read of standard input that has nothing to read does it unasked
+    /// (`docs/GC_DESIGN.md` §6).
+    ///
+    /// ```
+    /// # #[cfg(feature = "vm")]
+    /// # {
+    /// # use patina_interpreter::VmInterpreter;
+    /// # let interp = VmInterpreter::new_vm();
+    /// # interp.backend().add_library_search_path(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"));
+    /// interp.eval_program(
+    ///     "(import (scheme base)) (vector-length (make-vector 12000000 0))",
+    /// ).unwrap();
+    /// assert!(interp.notify_idle(), "96 MB of garbage");
+    /// assert!(!interp.notify_idle(), "and nothing since");
+    /// # }
+    /// ```
+    pub fn notify_idle(&self) -> bool {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "[may-collect][holds-nothing] the outermost entry, so the backend may \
+                      collect: holds nothing across it"
+        )]
+        let collected = self.backend.notify_idle();
+        collected
+    }
+
     /// A weak observer of the interpreter's heap, which answers whether the
     /// heap is gone once the interpreter is dropped: for the teardown tests,
     /// which take no `Rc::downgrade` of a heap (#831).
@@ -1535,6 +1576,11 @@ impl Interpreter<TreeWalker> {
     /// use patina_interpreter::{Interpreter, TreeWalker};
     /// let interp = Interpreter::new(TreeWalker::new());
     /// ```
+    ///
+    /// Its heap's limit is the environment's ([`HeapConfig::from_env`]:
+    /// `PATINA_HEAP_MAX`), as [`Interpreter::new_vm`]'s is, and it panics
+    /// where that does; [`Interpreter::new_tree_walker_with_config`] takes
+    /// the host's own.
     pub fn new_tree_walker() -> Self {
         Self::new(TreeWalker::new())
     }
@@ -1544,8 +1590,9 @@ impl Interpreter<TreeWalker> {
         Self::new(TreeWalker::with_fs(fs))
     }
 
-    /// A tree-walker interpreter under `config` (#907). The tree-walker
-    /// keeps no stack cap and ignores [`HeapConfig::max_stack`]; see
+    /// A tree-walker interpreter under `config` (#907): its heap's limit is
+    /// [`HeapConfig::max_heap`]. The tree-walker keeps no stack cap and
+    /// ignores [`HeapConfig::max_stack`]; see
     /// [`Interpreter::new_vm_with_config`] for the configuration's use.
     pub fn new_tree_walker_with_config(config: &HeapConfig) -> Self {
         Self::new(TreeWalker::with_config(config))
@@ -1594,12 +1641,12 @@ pub type VmInterpreter = Interpreter<VmBackend>;
 impl Interpreter<VmBackend> {
     /// Construct the recommended VM interpreter. Its memory settings are
     /// the environment's ([`HeapConfig::from_env`]: `PATINA_STACK_MAX`, the
-    /// stack's cap); [`Interpreter::new_vm_with_config`] takes the host's
-    /// own instead.
+    /// stack's cap, and `PATINA_HEAP_MAX`, the heap's limit);
+    /// [`Interpreter::new_vm_with_config`] takes the host's own instead.
     ///
     /// # Panics
     ///
-    /// Where `PATINA_STACK_MAX` is set to something that is not a size, as
+    /// Where either is set to something that is not a size, as
     /// [`HeapConfig::from_env`] does: a host that would rather report it
     /// calls [`HeapConfig::try_from_env`] and passes the configuration.
     pub fn new_vm() -> Self {
@@ -1614,15 +1661,25 @@ impl Interpreter<VmBackend> {
     /// Construct a VM interpreter under `config` (#907): what the host set
     /// in it holds, whatever the process's environment says, and the rest
     /// takes its default. [`Interpreter::new_vm`] reads the environment
-    /// instead ([`HeapConfig::from_env`]: `PATINA_STACK_MAX`).
+    /// instead ([`HeapConfig::from_env`]: `PATINA_STACK_MAX` and
+    /// `PATINA_HEAP_MAX`).
     ///
     /// ```
     /// use patina_interpreter::{HeapConfig, Interpreter};
     /// // A sandboxed interpreter whose stack may take 64 MiB: a call that
-    /// // takes it to within 1 MiB of that raises `&stack-exhausted`.
-    /// let interp = Interpreter::new_vm_with_config(HeapConfig::new().max_stack(64 << 20));
+    /// // takes it to within 1 MiB of that raises `&stack-exhausted`. Its
+    /// // heap may take 256 MiB, and what it holds outside for its objects
+    /// // counts too.
+    /// let mut config = HeapConfig::new();
+    /// config.max_stack(64 << 20).max_heap(256 << 20);
+    /// let interp = Interpreter::new_vm_with_config(&config);
     /// # drop(interp);
     /// ```
+    ///
+    /// **A heap that cannot stay within its limit stops the process**, with
+    /// one line on stderr and an abort: nothing is raised that the program
+    /// or the host could catch, until stage 5e.9 of the collector's
+    /// redesign (#1057).
     ///
     /// The configuration is read here and not kept: build it, pass it, and
     /// reuse or drop it.

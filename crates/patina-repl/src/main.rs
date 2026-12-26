@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 
 use patina_core::TaggedValue;
+use patina_core::heap::config::{HEAP_MAX_VAR, STACK_MAX_VAR, parse_size};
 use patina_interpreter::{
     Backend, HasSourceLocation, Interpreter, ProgramOutcome, TreeWalkInterpreter,
     format_backend_error_with_source, format_error_with_source,
@@ -103,7 +104,8 @@ fn parse_args(args: &[String]) -> CliOptions {
             "--allow-r6rs" => unsafe { std::env::set_var("PATINA_ALLOW_R6RS", "1") },
             "--dump" | "--vm-dump" => opts.dump = true,
             "--trace" | "--vm-trace" => opts.trace = true,
-            "--stack-max" => set_stack_max(&require_value(&mut iter, "--stack-max", "a size")),
+            "--stack-max" => set_size(arg, STACK_MAX_VAR, &require_value(&mut iter, arg, "a size")),
+            "--heap-max" => set_size(arg, HEAP_MAX_VAR, &require_value(&mut iter, arg, "a size")),
             // Accept --vm for backwards compatibility (it's now the default).
             "--vm" => {}
             "-A" => opts
@@ -130,20 +132,20 @@ fn parse_args(args: &[String]) -> CliOptions {
     opts
 }
 
-/// `--stack-max SIZE` (#907): the VM's stack cap, checked here and handed on
-/// as the variable the backends' constructors read
-/// (`HeapConfig::from_env`), as `--allow-r6rs` hands on its own: the flag is
-/// the variable's discoverable spelling, and wins over a value the
-/// environment already held.
-fn set_stack_max(size: &str) {
-    if let Err(error) = patina_core::heap::config::parse_size(size) {
-        eprintln!("Error: --stack-max: {error}");
+/// `--stack-max SIZE` (#907) and `--heap-max SIZE` (5e.7, #1057): the VM's
+/// stack cap and the heap's limit, checked here and handed on as the
+/// variable the backends' constructors read (`HeapConfig::from_env`), as
+/// `--allow-r6rs` hands on its own: the flag is the variable's discoverable
+/// spelling, and wins over a value the environment already held.
+fn set_size(flag: &str, variable: &str, size: &str) {
+    if let Err(error) = parse_size(size) {
+        eprintln!("Error: {flag}: {error}");
         process::exit(1);
     }
     // SAFETY: argument parsing runs before any threads are started.
     #[allow(unsafe_code)]
     unsafe {
-        std::env::set_var(patina_core::heap::config::STACK_MAX_VAR, size)
+        std::env::set_var(variable, size)
     };
 }
 
@@ -287,14 +289,12 @@ fn main() {
         }
     }
 
-    // A malformed `PATINA_STACK_MAX` is reported here, before either backend
-    // is built: their constructors would panic on it rather than run under
-    // a cap nobody set (#907). `--stack-max` was checked as it was parsed.
+    // A malformed `PATINA_STACK_MAX` or `PATINA_HEAP_MAX` is reported here,
+    // before either backend is built: their constructors would panic on it
+    // rather than run under a limit nobody set (#907). The two flags were
+    // checked as they were parsed.
     if let Err(error) = patina_core::HeapConfig::try_from_env() {
-        eprintln!(
-            "Error: {}: {error}",
-            patina_core::heap::config::STACK_MAX_VAR
-        );
+        eprintln!("Error: {}: {error}", error.variable().unwrap_or("a limit"));
         process::exit(1);
     }
 
@@ -595,6 +595,10 @@ fn print_help() {
     eprintln!("                 (default: a quarter of memory, at most 8G). A call that");
     eprintln!("                 reaches it raises a catchable error. PATINA_STACK_MAX is");
     eprintln!("                 the same setting; the tree-walker keeps no cap");
+    eprintln!("  --heap-max <size>  Limit the heap, and what is held outside it for its");
+    eprintln!("                 objects (default: 4G, or three quarters of memory where");
+    eprintln!("                 that is less). A program that needs more is stopped.");
+    eprintln!("                 PATINA_HEAP_MAX is the same setting");
     eprintln!("  -k, --keep-going  Report each error and run the next top-level form");
     eprintln!("                 anyway; the exit status still reports the failure");
     eprintln!("  -I <dir>       Prepend a directory to the library search path");
@@ -691,7 +695,7 @@ fn run_repl_vm(opts: &CliOptions) {
         }
     };
 
-    let idle = || interp.backend().collect_idle();
+    let idle = || interp.notify_idle();
     let clean = run_repl_loop(&mut lines, "patina> ", idle, |line, fold_case| {
         // Special form: (vm-compile <expr>) -- compile and disassemble without executing.
         // Only finished input takes it: a session cut off part-way through one

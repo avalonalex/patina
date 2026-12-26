@@ -29,6 +29,13 @@
 ;; `steady-run`: two (gc)s, then one line,
 ;;
 ;;   STEADY-BOUND at=0 <key>=<..> ...
+;;
+;; A row that drops a peak and then waits (the runner's `Row.idle`, 5e.6,
+;; #1057) calls `(steady-idle-reading)` where it would wait, before
+;; `steady-run`: one line before a `(notify-idle)`, at=0, and one after it,
+;; at=1,
+;;
+;;   STEADY-IDLE at=<0 or 1> live-bytes=<..> ... collections=<..>
 
 (define (steady-arg k)
   (list-ref (command-line) k))
@@ -90,6 +97,16 @@
   (gc)
   (gc)
   (steady-print "STEADY-BOUND" 0 keys (gc-stats)))
+
+;; What one `(notify-idle)` leaves, with no `(gc)` before the reading, which
+;; would give the same memory back.
+(define (steady-idle-reading)
+  (define keys '(live-bytes committed-bytes external-bytes sparse-bytes collections))
+  (let ((before (gc-stats)))
+    (notify-idle)
+    (let ((after (gc-stats)))
+      (steady-print "STEADY-IDLE" 0 keys before)
+      (steady-print "STEADY-IDLE" 1 keys after))))
 
 (define (steady-run cycle)
   (let ((n (steady-number 1)))

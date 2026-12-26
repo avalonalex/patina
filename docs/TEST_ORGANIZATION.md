@@ -1200,6 +1200,15 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   malformed size refused before anything runs, the exit
   status of an uncaught exhaustion, `-k` after the hard cap, and, on Linux,
   the default cap under `ulimit -v`
+- `crates/patina-repl/tests/heap_max_cli.rs` — the heap's limit (5e.7,
+  #1057) through the command line, on both backends: `--heap-max` and
+  `PATINA_HEAP_MAX`, their precedence, floor and budget, a malformed size
+  refused before anything runs, garbage many times a limit of 32 MiB that
+  stays within it, a program that keeps most of its limit, what stops one
+  that keeps more (a list, one large vector, a port's text, and a list with
+  the collector off), and, on Linux, the default under `ulimit -v`. The
+  limit's own rules are unit tests of `patina-core`'s `heap/limit.rs`, and
+  its sizes on any machine `patina-gc`'s `budget.rs`'s
 
 #### **Library Tests**
 - `sld_file_loading.rs` — library loading from `.sld` files
@@ -3061,7 +3070,9 @@ the sites.
 where standard input is a pipe or a terminal with nothing to read, or at a
 session's prompt, so `crates/patina-repl/tests/idle_collection.rs` and
 `terminal_session.rs` run the binary and write a read's input once the log
-shows an `idle` line. `PATINA_DETERMINISTIC=1` turns the reads' off, for a
+shows an `idle` line. Or it comes where the program or its host says that it
+waits: `(notify-idle)`, in the same file, and `Interpreter::notify_idle`, in
+`crates/patina-tests/tests/host_calls.rs`. `PATINA_DETERMINISTIC=1` turns the reads' off, for a
 run whose collections must not depend on when its input arrives. The lanes
 need none: they give a program a file or nothing for its input, neither of
 which waits. The scripts that sort collections by reason count `idle` as
@@ -3072,7 +3083,9 @@ of `crates/patina-tests/bench_programs/gc/steady/`, each a program that repeats
 one cycle 4N times through `driver.scm`, which reads the heap at N, 2N, 3N
 and 4N: at N and 4N after two `(gc)` calls, which collect at their call, and
 5,000 steps in which the heap gives back what the second found empty again
-(`steady-settle`; 5e.5, #1057), so the readings are deterministic. Every row runs three times on each backend
+(`steady-settle`; 5e.5, #1057), so the readings are deterministic. Every row runs three times on each backend,
+under a heap limit of 4 GiB (`--heap-max`, 5e.7; `--cap` sets another) and a
+watchdog of the same resident size, for what the limit does not count,
 and is held to the clauses it declares (`PRD/GC_PRD.md` §17.1): **SS1**,
 L(4N) − L(N) ≤ 3N·8 B + 64 KiB, which also sets the smallest leak per cycle
 the row can see; **SS2**, footprint (`committed-bytes` plus `external-bytes`)
@@ -3141,6 +3154,11 @@ tree-walker. Its SS2 was red on the VM for #616, as `deep-then-steady`'s
 was, at the same reading, until 5c.4 promoted both (below). Three runs take
 1.8 s on the VM and 6.2 s on the tree-walker here (2026-11-25, before the
 VM's N rose), at 1,308 and 924 MiB of peak resident size.
+`peak-then-idle` (5e.6, #1057) drops its peak and says that it waits, and
+declares `idle`: in every run one `(notify-idle)`, with no `(gc)` before the
+reading, takes a footprint that was over F(L) + `sparse-bytes` to within it,
+by one collection. It is a gate as a bound is, and a run that was within it
+before shows nothing and fails.
 A row runs on both backends unless its `backends` says otherwise: the one
 that does is `nested-churn` (#948, row 4e's gate), the driver run in the
 body of a library a program loads through `environment`, one 16-element

@@ -30,6 +30,8 @@ impl Heap {
     /// here, once, whichever primitive opened it: its buffer as external
     /// bytes, and its descriptor toward descriptor pressure
     /// (`Heap::charge_file_port`, #607). It gives both back when it closes.
+    /// A port in memory is charged its text or bytes, from here until it
+    /// closes (5e.7, #1057).
     ///
     /// An open file port's object is registered with the `FinalRegistry`
     /// (`heap/finalize.rs`): the collection that finds it dead queues it,
@@ -41,6 +43,7 @@ impl Heap {
     /// While a collection has the collector out.
     pub fn alloc_port(&self, port: Rc<Port>) -> TaggedValue {
         let file = port.hold_file_charge(|| self.charge_file_port());
+        port.hold_memory_charge(|| self.external_bytes_handle());
         let id = self.handles.ports().insert(port, file);
         let object = self.alloc_port_over(id);
         self.handles.ports().set_owner(id, object);

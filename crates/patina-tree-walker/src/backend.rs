@@ -57,15 +57,6 @@ pub struct TreeWalker {
 }
 
 impl TreeWalker {
-    /// Collect before a wait that begins outside any run, as a session's at
-    /// its prompt does, if an idle collection is due (5e.6, #1057;
-    /// `docs/GC_DESIGN.md` §6). Beneath a run it does nothing. Returns
-    /// whether a collection ran.
-    #[doc(hidden)]
-    pub fn collect_idle(&self) -> bool {
-        self.evaluator.collect_idle()
-    }
-
     /// Create a new tree-walking backend with a fresh environment
     ///
     /// This initializes:
@@ -74,6 +65,11 @@ impl TreeWalker {
     /// - Bootstrap macros (let, cond, case, etc.)
     ///
     /// All evaluation uses CPS transformation for full continuation support.
+    ///
+    /// The heap's limit is
+    /// [`HeapConfig::from_env`](patina_core::HeapConfig::from_env)'s, here
+    /// and in [`Self::with_fs`], which panics where a variable is not a size;
+    /// [`Self::with_config`] takes another.
     pub fn new() -> Self {
         TreeWalker {
             evaluator: Rc::new(Evaluator::new()),
@@ -88,10 +84,10 @@ impl TreeWalker {
     }
 
     /// A tree-walker under `config` (#907), for a host that builds either
-    /// backend from one configuration. The tree-walker keeps no stack cap,
-    /// so it ignores `max_stack`: a runaway recursion runs until memory
-    /// runs out, as before, and `(gc-stats)`'s `stack-limit` reads 0. The
-    /// settings later stages add to the configuration will apply here too.
+    /// backend from one configuration: its heap's limit is `max_heap`. The
+    /// tree-walker keeps no stack cap, so it ignores `max_stack`: a runaway
+    /// recursion runs until memory runs out, since the calls it has pending
+    /// are in neither, and `(gc-stats)`'s `stack-limit` reads 0.
     pub fn with_config(config: &patina_core::HeapConfig) -> Self {
         Self::with_fs_and_config(std::sync::Arc::new(patina_core::NativeFs), config)
     }
@@ -99,9 +95,12 @@ impl TreeWalker {
     /// [`Self::with_config`] over a custom filesystem.
     pub fn with_fs_and_config(
         fs: std::sync::Arc<dyn patina_core::FileSystem>,
-        _config: &patina_core::HeapConfig,
+        config: &patina_core::HeapConfig,
     ) -> Self {
-        Self::with_fs(fs)
+        let mode = patina_core::GcMode::from_env();
+        TreeWalker {
+            evaluator: Rc::new(Evaluator::build(fs, mode, config)),
+        }
     }
 
     /// A tree-walker collecting in `mode`, whatever the environment says: see
@@ -347,6 +346,12 @@ impl Backend for TreeWalker {
 
     fn heap(&self) -> &patina_core::SharedHeap {
         &self.evaluator.heap
+    }
+
+    /// If an idle collection is due (`docs/GC_DESIGN.md` §6). Beneath a run
+    /// it does nothing.
+    fn notify_idle(&self) -> bool {
+        self.evaluator.collect_idle()
     }
 
     /// The source map's positions are attached to CoreExpr nodes during

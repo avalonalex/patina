@@ -64,7 +64,8 @@
 //!   behalf now (GC_PRD §15), charged by its holders: today the tables of
 //!   the live namespaces — the global environment, the libraries', and those
 //!   `environment` and the R5RS constructors build (#615) — the buffers of
-//!   the open file ports, 8 KiB each (#607), the scope-set table's sets
+//!   the open file ports, 8 KiB each (#607), the text or bytes of the open
+//!   string and bytevector ports (5e.7, #1057), the scope-set table's sets
 //!   beyond the empty one (#788), the document tables (`document-bytes`,
 //!   #791), the host payload table's slab, which holds the tree-walker's
 //!   captures and closures, the environment specifiers and, on either
@@ -75,8 +76,8 @@
 //!   GC_PRD's footprint is `committed-bytes` plus `external-bytes`.
 //! - `metadata-bytes`: the metadata bytes and block table entries of the
 //!   blocks the spaces have claimed, 2,064 B a block (GC_PRD §17.1; 5a.5,
-//!   #1053), or 16 for one of 128 neighbours decommitted together. The footprint leaves them out; `max_heap` will count them
-//!   (stage 5e). The pairs' blocks since 5b.5 (#1054).
+//!   #1053), or 16 for one of 128 neighbours decommitted together. The
+//!   footprint leaves them out, and `heap-limit` counts them.
 //! - `sparse-bytes`: the part of `committed-bytes` in blocks the last
 //!   collection found under a quarter live, and not empty (GC_PRD §17.1;
 //!   5e.5, #1057): what a heap that moves nothing keeps committed for the few
@@ -127,6 +128,15 @@
 //! - `bytes-since-gc` and `bytes-trigger`: bytes charged since the last
 //!   collection, and the count that posts one, `max(8 MiB, 2 × live-bytes)`,
 //!   or half as much again (above), as the last collection set it.
+//!   Near the heap's limit it is less: what the limit leaves.
+//! - `heap-limit`: the most `committed-bytes`, `metadata-bytes` and
+//!   `external-bytes` may come to together (5e.7, #1057): what `--heap-max`,
+//!   `PATINA_HEAP_MAX` or a host's `HeapConfig` sets, and otherwise 4 GiB,
+//!   or three quarters of `memory-budget` where that is less. A heap that
+//!   cannot stay within it stops the process, with a message.
+//! - `memory-budget`: the memory the process may use, in bytes, as the heap
+//!   read it when it was made: the least of the machine's, its cgroup's
+//!   limit and `RLIMIT_AS`, or `#f` where none can be read.
 //! - `descriptors-since-gc` and `descriptors-trigger`: descriptor pressure's
 //!   count, above, and its threshold, `min(128, RLIMIT_NOFILE / 4)`.
 //! - `ports`: the heap's port objects' entries in its `PortTable` (#785),
@@ -247,6 +257,7 @@
 //! it after `(gc) (gc)` as well.
 
 use crate::apply_context::ApplyContext;
+use crate::registry::PrimClass;
 use crate::registry::PrimitiveFn;
 use crate::registry::PrimitiveRegistry;
 use crate::registry::Step;
@@ -277,6 +288,34 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         "Return an alist of GC counters, counts per owner, byte totals, pause and MMU figures, K16's high-water marks, and the process's resident size and CPU time.",
         gc_stats,
     ));
+}
+
+/// Register `notify-idle`, after every primitive registered before it
+/// (`register_all`), so that no other primitive's index moves (#608).
+pub(super) fn register_last(registry: &mut PrimitiveRegistry) {
+    // `Transfer`, as a read is that may wait: its call may be suspended.
+    registry.register(
+        PrimitiveFn::new_cx(
+            "patina.debug",
+            "notify-idle",
+            Arity::Exact(0),
+            "Say that the program is about to wait: over 64 MiB, and not too soon after the last \
+             time, its garbage is collected and the memory given back to the system first.",
+            notify_idle,
+        )
+        .with_class(PrimClass::Transfer),
+    );
+}
+
+/// The program is about to wait where the heap cannot see it (5e.6, #1057):
+/// have the idle collection a read of standard input has when it would wait,
+/// by the same route ([`Cx::idle_first`]). Its value is unspecified, whether
+/// or not one ran, as `(gc)`'s is.
+fn notify_idle<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
+    if cx.idle_first_as_told() {
+        return Err(EvalError::ContinuationEscape);
+    }
+    Ok(Value::UNSPECIFIED)
 }
 
 /// Ask the machine for a full collection at this call. Nothing to keep
@@ -343,6 +382,8 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
         ("external-bytes", n(stats.external_bytes)),
         ("metadata-bytes", n(cx.metadata_bytes())),
         ("sparse-bytes", n(cx.sparse_bytes())),
+        ("heap-limit", n(cx.heap_limit())),
+        ("memory-budget", cx.memory_budget().map_or(Value::FALSE, n)),
         ("ports", n(cx.port_entries())),
         ("open-file-ports", n(cx.open_file_ports())),
         (
