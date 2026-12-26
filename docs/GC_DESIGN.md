@@ -10,7 +10,7 @@ that plan's stages land. Stage numbers here are the redesign's
 **Date:** first written 2026-07-31. §1–§3 are that design record, kept as
 history, with their file and line references as of that date; §3.0 is the
 heap as built. The rest is rewritten as each stage lands, last at the end of
-stage 5a (2026-12-18, #1053).
+stage 5e (2026-12-25, #1057).
 **Supersedes:** `PRD/ARCHIVE/phase1_optimization_2026_02/GC_DESIGN.md` (pre-TaggedValue, proposed `rust-gc` over the deleted `Value` enum)
 **Extends:** `PRD/TRACK_P_PERFORMANCE_PRD.md` §P6 (VM-only mark-and-sweep sketch)
 
@@ -76,7 +76,7 @@ it points to have it as built: since 5a the contract traits are
 collector was designed against. Later stages amended §3.1–§3.3 in place
 where a fact changed, but their line references are that date's.*
 
-### 3.0 The heap as built (2026-12-24, after stage 5d and 5e.1)
+### 3.0 The heap as built (2026-12-25, after stage 5e)
 
 `Heap` (`crates/patina-core/src/heap/mod.rs`, `pub struct Heap`) keeps every
 object in the spaces of its collector, `region`, below: an object is a run of
@@ -3767,12 +3767,14 @@ held to the limit, and raises another condition if it finds the heap full
 still, in the handler's dynamic environment. Each has half the room of the one
 before, down to 256 KiB: a refill is charged for the whole block it takes, so
 less than a few of them would bring a collection every few hundred bytes. A
-program that lets go of what it held carries on. A `guard` captures a
-continuation where the condition is raised, as for any error. On the VM that
+program that lets go of what it held carries on. A `guard` whose clauses may
+all decline captures a continuation where the condition is raised, as for any
+error, so that it can raise the condition again from there. On the VM that
 copies the stack, and on the tree-walker it charges the frames: from a
-recursion so deep that the limit has no room for them, the condition is raised
-again there, in the next handler out. `with-exception-handler` with an escape
-made outside captures nothing at the raise.
+recursion so deep that the limit has no room for them, the capture is refused,
+and the `guard` tries its clauses without it (#1346; `docs/VM_RUNTIME.md`).
+One whose last clause always takes the condition, and `with-exception-handler`
+with an escape made outside, capture nothing at the raise.
 
 **Where the reserve runs out before a safe point can raise, the process
 stops**, by an abort after one line on stderr that names the limit and the two
@@ -5804,11 +5806,10 @@ The first collector was built in PRs #4–#11 and #19 (merged 2026-07-31 to
 always on since #11. The stages since are the redesign's: `PRD/GC_PRD.md` §19
 plans them, and #647 tracks them, with each stage's exit check.
 
-Rationale for full-arena tracing from the start (vs P6's pairs+vectors-first):
-the tracer must understand every `HeapObjectData` variant *anyway* to be safe
-(an untraced variant holding a `TaggedValue` is a use-after-free, not a
-smaller scope). Restricting the *sweep* to some arenas saves little once the
-visitor exists, and the stress lane is the real safety net.
+Why the first collector traced every kind from the start, where P6 had pairs
+and vectors first: the tracer must understand every kind *anyway* to be safe,
+since an untraced one that holds a value is a use-after-free, not a smaller
+scope. The stress lane is the real safety net.
 
 ---
 
@@ -5837,19 +5838,20 @@ visitor exists, and the stress lane is the real safety net.
    `scripts/run_gc_differential.sh` asserts the same thing, the same way, and
    `2>&1` matches what it actually compares.
    Run the stress lane in a **debug build too**, not just release. Release
-   tolerates a use-after-free silently (the swept slot reads back as a
-   `Free`/poisoned value and surfaces later as a confusing type error at an
+   tolerates a use-after-free silently (the freed granules read back as
+   whatever is there, and it surfaces later as a confusing type error at an
    unrelated call site); the debug build panics at the exact accessor with the
-   slot number, and the backtrace names the code that lost the root. The VM
+   address, and the backtrace names the code that lost the root. The VM
    integration's missed library-loading guard (#6) was diagnosed this way in
    one run.
-2. **Poison mode (debug):** tombstoned slots hold sentinels; accessors assert.
+2. **Stale references (check builds):** a freed granule holds poison and a
+   reference carries its granule's stamp, and the accessors, the marker and the
+   verifier refuse a reference whose stamp is not its granule's (#621, §4.5).
    Any missed root becomes a deterministic panic under stress, not a
-   heisenbug. Superseded by #621's stale-reference checks (§4.5), which also
-   see vectors, strings and reused slots, and run in release `gc-check` builds.
+   heisenbug. It runs in debug builds and in release `gc-check` ones.
 3. **Reclamation proofs:** cycle tests (`set-cdr!` self-loop, closure
-   capturing its own env, `call/cc` captured and dropped); arena-length
-   plateau test (allocate-and-drop in a loop; assert arena `len()` stabilizes).
+   capturing its own env, `call/cc` captured and dropped); plateau tests
+   (allocate and drop in a loop; assert that `committed-bytes` stabilizes).
    Each proof requires `bytes-reclaimed` to have grown across its workload
    (#606), which only a collection does — one that freed something, or on
    the tree-walker one that took captured frames out of the frame account

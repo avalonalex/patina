@@ -215,11 +215,14 @@ which made the continuation itself a heap object.
 
 ## 5. Garbage Collection
 
-**Settled (2026-08-01):** Non-moving stop-the-world mark-and-sweep over the
-typed arenas, shared by both backends — cycles from `set-car!`/`set-cdr!` and
-from closure ↔ environment references are reclaimed. `Rc` still owns
-individual heap payloads; the collector breaks cycles by tombstoning dead
-slots at sweep, which drops those `Rc`s.
+**Settled (2026-08-01):** Non-moving stop-the-world mark-and-sweep, shared by
+both backends — cycles from `set-car!`/`set-cdr!` and from closure ↔
+environment references are reclaimed. It ran over typed arenas until GC stage
+5e.1 (#1057), and every object is in the collector's blocks since, where none
+owns a Rust value. The Rust values an object names, a tree-walker closure's
+frame among them, are held in the heap's host payload table by `Rc`, and are
+dropped after the collection that finds their object dead, which is what
+breaks a cycle through them (`docs/GC_DESIGN.md` §8).
 
 The VM roots `VmState` (`runtime/vm_state/gc_roots.rs`). Until 4e.5 (#945) that
 included the one member no heap scan could reach, the continuation side tables,
