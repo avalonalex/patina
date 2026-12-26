@@ -486,6 +486,8 @@ cheapest it will ever be.
   anything that loads there already imports its syntax.
 
 **Both stages are done.** What the design set out to fix is fixed; what remains is recorded
-elsewhere rather than here — stage 1.5 (§2.5, syntax in value position), `apply`'s desugarer
-special case (§2.2 and the note in `desugar_list_tagged`, which is now the only head symbol
-recognized by spelling), and the top-level import-set question stage 2 turned up (§4).
+elsewhere rather than here — stage 1.5 (§2.5, syntax in value position) and the top-level
+import-set question stage 2 turned up (§4). Some heads were still recognized by spelling after
+stage 2, among them a `define-syntax` in a body until #93, `apply`, a procedure the desugarer has
+a lowering for (§2.1), until #443, and the `syntax-rules` at the head of a transformer until
+#1295. These go by their binding now.

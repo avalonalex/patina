@@ -291,11 +291,13 @@ const APPLY: &str = "apply";
 /// scopes of the body that binds it, so shadowing is resolution: in
 /// `(let ((let odd?)) (let 8))` the inner `let` resolves to the variable, not
 /// the macro.
-/// What a head symbol, variable reference or `set!` target names, when it
-/// names syntax rather than a value.
+/// What a head symbol, variable reference, `set!` target or transformer's
+/// head names, when it names syntax rather than a value.
 ///
 /// Returned by [`Desugarer::resolve_syntax`], which is the single place that
-/// decides. Head position acts on both variants, the other two refuse both.
+/// decides. Head position acts on both variants, a variable reference and a
+/// `set!` target refuse both, and the head of a transformer has to be the
+/// keyword `syntax-rules`.
 enum SyntaxRef<'gc> {
     CoreSyntax(CoreForm),
     /// A macro: its object, which holds the literals its rules name (#718),
@@ -1187,13 +1189,15 @@ impl<'a> Desugarer<'a> {
 
     /// What syntax, if any, this identifier names here.
     ///
-    /// The one answer to "is this name syntax?", used by all three places that
+    /// The one answer to "is this name syntax?", the same for all four places that
     /// have to ask: head position, where it selects a form or a macro
-    /// expansion; value position, where it is a mistake; and a `set!` target,
-    /// where it is also a mistake. Those were three separate lookups with two
+    /// expansion; value position, where it is a mistake; a `set!` target,
+    /// where it is also a mistake; and the head of a transformer, where it has
+    /// to be `syntax-rules`. The first three were separate lookups with two
     /// different shadowing rules and two different environment queries, and
     /// nothing kept them in step — a binding one of them called syntax and
     /// another did not would silently reopen the `#<macro>`-as-a-value hole.
+    /// The fourth compared the word until #1295.
     ///
     /// There is no shadowing rule here, and that is the point. A local variable
     /// is an ordinary binding in the environment, recorded at the scopes of the
@@ -2828,10 +2832,11 @@ impl<'a> Desugarer<'a> {
         // `(define (if a b c) …)` did not: the macro was looked up and the
         // procedure was not, so the name match below still claimed the form.
         //
-        // `resolve_syntax` is shared with value position and `set!`, so all
-        // three agree on what counts as syntax. A name bound to anything else
-        // answers `None` here and falls through to an ordinary application,
-        // which is what lets a definition shadow a keyword.
+        // The lookup behind `resolve_syntax` is shared with value position,
+        // `set!` and the head of a transformer, so all four agree on what
+        // counts as syntax. A name bound to anything else answers `None` here
+        // and falls through to an ordinary application, which is what lets a
+        // definition shadow a keyword.
         let (macro_to_expand, core_form) = match &name {
             Some(sym) => match self.resolve_syntax(sym, &head_scopes, cx)? {
                 Some(SyntaxRef::Macro(mac, m)) => (Some((mac, m)), None),
@@ -3043,7 +3048,7 @@ impl<'a> Desugarer<'a> {
             body_desugarer.enter_produced_definitions(body_tvs, binding_scope, cx);
 
         // Desugar body expressions with internal define-syntax handling
-        let body = self.desugar_body_tagged(&body_desugarer, &body_tvs, cx, &body_scopes)?;
+        let body = body_desugarer.desugar_body_tagged(&body_tvs, cx, &body_scopes)?;
 
         Ok(CoreExpr::new(CoreExprKind::Lambda {
             params,
@@ -3063,30 +3068,31 @@ impl<'a> Desugarer<'a> {
     ///
     /// Matches the behavior of `desugar_body_with_internal_defines`: when encountering
     /// `define-syntax`, creates a child environment to scope the macro locally instead
-    /// of polluting the global environment.
+    /// of polluting the global environment. `self` is the desugarer that has
+    /// entered the body.
     fn desugar_body_tagged<'gc>(
         &self,
-        initial_desugarer: &Desugarer,
         body_tvs: &[Value<'gc>],
         cx: &mut FormCx<'_, 'gc>,
         body_scopes: &ScopeSet,
     ) -> Result<Vec<CoreExpr>> {
-        let env = initial_desugarer.env.clone();
+        let env = self.env.clone();
 
         let mut body_exprs = Vec::new();
         let mut current_env = env.clone();
-        let mut current_desugarer = initial_desugarer.with_new_env(env, body_scopes.clone());
+        let mut current_desugarer = self.with_new_env(env, body_scopes.clone());
 
         for tv in body_tvs {
             // Check if this is a define-syntax form BEFORE desugaring.
             // Asked of `current_desugarer`, not `self`: the answer depends on
             // what `define-syntax` is bound to *here*, which the body's own
-            // shadows and earlier internal macros can change.
+            // shadows and earlier internal macros can change. The transformer
+            // is compiled there too, for what `syntax-rules` is bound to.
             let define_syntax_info = current_desugarer.try_parse_define_syntax_tagged(*tv, cx);
 
             if let Some((macro_name, binder_scopes, transformer_tv)) = define_syntax_info {
                 // Compile the macro immediately
-                let compiled = self.compile_syntax_rules_tagged(
+                let compiled = current_desugarer.compile_syntax_rules_tagged(
                     transformer_tv,
                     cx,
                     macro_name.clone(),
@@ -3158,9 +3164,8 @@ impl<'a> Desugarer<'a> {
             return None;
         }
 
-        // Recognized through its binding, not its spelling — the class #88
-        // removed for every other keyword, and the last body-position site
-        // still deciding by name (audit F4). A shadowed `define-syntax` is an
+        // Recognized through its binding, not its spelling, as the head of
+        // every form is (#88, audit F4). A shadowed `define-syntax` is an
         // ordinary call, and one reached under an import rename still defines
         // a macro.
         let head = { cx.get_pair(tagged).0 };
@@ -3936,12 +3941,8 @@ impl<'a> Desugarer<'a> {
             return Ok(CoreExpr::new(CoreExprKind::Begin(body)));
         }
 
-        let desugared_body = self.desugar_body_tagged(
-            &body_desugarer,
-            &body_tvs,
-            cx,
-            &body_desugarer.current_scopes,
-        )?;
+        let desugared_body =
+            body_desugarer.desugar_body_tagged(&body_tvs, cx, &body_desugarer.current_scopes)?;
 
         // R7RS §4.3.1: the body of `let-syntax` is a ⟨body⟩, so a definition in
         // it is local to it and does not reach the enclosing body.
@@ -4292,6 +4293,10 @@ impl<'a> Desugarer<'a> {
     /// its macro object holds (`Heap::alloc_macro`, #718), and the relinked
     /// identifiers among them with their records, which it carries
     /// (`relinks_carried_by`, #837).
+    ///
+    /// The transformer's head is recognized through its binding (#1295), as
+    /// the head of every form is, so `self` is the desugarer that stands where
+    /// the transformer does.
     fn compile_syntax_rules_tagged<'gc>(
         &self,
         transformer_tv: Value<'gc>,
@@ -4304,20 +4309,20 @@ impl<'a> Desugarer<'a> {
 
         let list = utils::list_to_vec_tagged(transformer_tv, cx)?;
 
-        if list.is_empty() {
+        let head = list.first().and_then(|&head| self.identifier_of(head, cx));
+        let Some((head, head_scopes)) = head else {
             return Err(DesugarError::InvalidSyntax(
-                "Expected syntax-rules".to_string(),
+                "expected a `syntax-rules` transformer".to_string(),
             ));
-        }
-
-        // Check that first element is "syntax-rules"
-        let is_syntax_rules = self
-            .identifier_of(list[0], cx)
-            .is_some_and(|(name, _)| &*name == "syntax-rules");
-        if !is_syntax_rules {
-            return Err(DesugarError::InvalidSyntax(
-                "Expected syntax-rules".to_string(),
-            ));
+        };
+        let found = self.resolve_syntax(&head, &head_scopes, cx)?;
+        if !matches!(found, Some(SyntaxRef::CoreSyntax(CoreForm::SyntaxRules))) {
+            // A relinked head is named as its template wrote it.
+            let written = self.written_spelling(&head, &head_scopes);
+            return Err(DesugarError::InvalidSyntax(format!(
+                "expected a `syntax-rules` transformer, but `{}` is not bound to that keyword here",
+                written.as_deref().unwrap_or(&head)
+            )));
         }
 
         if list.len() < 2 {
