@@ -192,7 +192,7 @@ impl ScopeWatch {
 impl TreeWalks {
     /// The walk state of a marking of `heap`: its frame account, in the
     /// epoch the heap counts in, and its watch on scopes, where the heap has
-    /// held a definition that asks for one. `mark_with_region` calls it, and
+    /// held a definition that asks for one. `run_major` calls it, and
     /// the reference marker.
     pub(crate) fn marking(heap: &Heap) -> Self {
         let epoch = heap.account.frame_epoch;

@@ -8,7 +8,7 @@
 //!
 //! This file keeps only the tests that target VM machinery a heap scan cannot
 //! reach: continuation objects, `CallFrame::closure`, boxed upvalues,
-//! and the multi-value `value_buffer`. See `docs/GC_DESIGN.md` §5.2.
+//! and several values on their way to a consumer. See `docs/GC_DESIGN.md` §5.2.
 
 #[macro_use]
 mod common;
@@ -132,8 +132,8 @@ fn dead_captures_are_collected() {
 
 #[test]
 fn multiple_values_survive_collection() {
-    // `value_buffer` is the multi-value side channel — a root that is easy
-    // to miss because it is empty most of the time.
+    // Several values travel as one `#<values>` object, held by a register
+    // alone until the consumer takes its elements.
     assert_gc_eval_to(
         r#"
         (import (patina debug))

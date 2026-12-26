@@ -473,8 +473,8 @@ pub enum Instruction {
     // ── call-with-values (instruction-level) ────────────────────────────────
     /// Call `consumer` with the values produced by a preceding producer call.
     ///
-    /// If `value_buffer` is non-empty (producer used `values`), pass those as
-    /// args. Otherwise pass `[reg[producer_result]]` as a single arg.
+    /// Where the producer's result is a `#<values>` object, pass its elements
+    /// as args. Otherwise pass the result as a single arg.
     /// Non-tail variant: result written to `dst`.
     CallWithValues {
         dst: Reg,

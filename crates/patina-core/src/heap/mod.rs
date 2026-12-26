@@ -529,8 +529,8 @@ pub struct Heap {
     /// per-instance thing all three hold. (An earlier attempt threaded the
     /// feature set through each `Desugarer` construction site instead,
     /// missed four, and left `(features)` disagreeing with `cond-expand`.)
-    /// Here by `Rc`, so a boundary can make a `Cx` with it (#704), until #707
-    /// moves it to the hosts. It also holds the interpreter's current ports
+    /// Here by `Rc`, so a boundary can make a `Cx` with it (#704). It also
+    /// holds the interpreter's current ports
     /// (#618), which teardown ([`teardown`]) puts back to the standard ones.
     instance: Rc<crate::instance::Instance>,
 
@@ -720,8 +720,8 @@ fn real_eqv(a: f64, b: f64) -> bool {
 
 impl Heap {
     /// The interpreter's metadata (#703), which a boundary that holds the
-    /// heap passes to the `Cx` it makes (#704). Here until #707 moves it to
-    /// the hosts; the accessors below read and write it meanwhile.
+    /// heap passes to the `Cx` it makes (#704). The accessors below read and
+    /// write it.
     pub fn instance(&self) -> &Rc<crate::instance::Instance> {
         &self.instance
     }

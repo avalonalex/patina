@@ -61,8 +61,9 @@ jobs:
 
     # The compile-time refusals, as `compile_fail` doctests beside examples
     # that compile, which `--lib --tests` above does not build:
-    # `#[derive(Trace)]`'s two (#686), on `patina_core::Trace`; the funnel's
-    # seal (#708), on `patina_core::heap::HeapObjectData`; and the brand's (#703,
+    # `#[derive(Trace)]`'s two (#686), on `patina_core::Trace`; the views that
+    # lend no slice of an object's words (5d and 5e.2), on `Heap` and `Cx`;
+    # the brand's (#703,
     # #704, #709), in core, primitives, the frontend and macros; the
     # carrier's pin (#1096) and its balance protocol (D8 (b), 5a.3), on
     # `patina_core::Carrier`; and
