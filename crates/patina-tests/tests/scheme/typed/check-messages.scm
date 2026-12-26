@@ -142,6 +142,32 @@
   (says ("in (car 5)"
          "   5 has to be (Pairof Any Any)")
     (list (begin (car 5) (lambda () 5)) 2))
+  ;; where l is '() this surely fails.  So when the test has an answer, l is a pair, and there is
+  ;; nothing to say about (car l)
+  (says ("in (cdr l)"
+         "   l is '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (if (or (pair? l) (pair? (cdr l))) (car l) 0)) (-> (Listof Integer) Integer)))
+  ;; what only can fail has an answer too
+  (says ("in (car x)"
+         "   x can be '() and has to be (Pairof Any Any)"
+         "in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l x) (if (or (pair? l) (even? (car x))) (car l) 0))
+         (-> (Listof Integer) (Listof Integer) Integer)))
+  ;; and after what surely fails there can be more to say
+  (says ("in (car l)"
+         "   l is '() and has to be (Pairof Any Any)"
+         "in (string-length 5)"
+         "   5 has to be String")
+    (ann (lambda (l) (if (null? l) (begin (car l) (string-length 5)) (car l)))
+         (-> (Listof Integer) Any)))
+  (says ("in (car 5)"
+         "   5 has to be (Pairof Any Any)"
+         "in (cdr 6)"
+         "   6 has to be (Pairof Any Any)"
+         "in (string-length 7)"
+         "   7 has to be String")
+    (ann (lambda (x) (if x (car 5) (cdr 6)) (string-length 7)) (-> Any Any)))
   ;; in some systems a promise is a pair
   (says ("in (car x)"
          "   x is (Promiseof 5) and has to be (Pairof Any Any)")

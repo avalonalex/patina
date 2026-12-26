@@ -4,8 +4,13 @@
 ;;; One about (car o) also says that o is a pair, as somebody has just taken its car.
 (define yes '(and))                     ; what is always so
 (define no '(or))                       ; what never is
+(define failed '(failed #f))            ; what is so after something that surely goes wrong.  There
+                                        ; one goes on as if nothing was known.  But where two ways
+                                        ; meet again, only the other one counts
 (define (conj . fs) (combined 'and no fs))
-(define (disj . fs) (combined 'or yes fs))
+(define (disj . fs)
+  (let ((others (filter (lambda (f) (not (or (eq? f failed) (memq failed f)))) fs)))
+    (combined 'or yes (if (null? others) fs others))))
 (define (combined tag decides fs)       ; each of them once
   (define (add f all)                   ; what is in one f is different already
     (fold (lambda (f new) (if (member f all) new (cons f new))) all
@@ -55,7 +60,7 @@
 ;;; all that is known: then the program never gets there.
 (define (assume f sc)
   (work!)
-  (cond ((not sc) #f)
+  (cond ((or (not sc) (eq? f failed)) sc)
         ((eq? (car f) 'and) (fold assume sc (cdr f)))
         ((eq? (car f) 'or) (assume-one (cdr f) sc))
         ((tagged? (second f) 'values)

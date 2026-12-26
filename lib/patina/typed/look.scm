@@ -123,7 +123,7 @@
   (if (or (pair? d) (vector? d)) (any? in? (kinds-in t)) (fits? (type-of-datum d) t)))
 
 ;;; The value of e can be outside of want.  After the complaint we go on as if it was in there.  If
-;;; what is known of it says the opposite, it has no name any more.
+;;; what is known of it says the opposite, it has no name any more, and this way has `failed`.
 ;;; shown is want too, but with the names of the type variables that are not known.
 (define (mismatch e r sc want shown)
   (let* ((sc (learn r sc)) (o (result-object r)) (t (type-now r sc))
@@ -133,8 +133,9 @@
         (complain                               ; the first mistake
           (append (told e rest t) (list "has to be" (code (show shown))))
           (hint e r t rest want sc)))
-    (if (and o (assume fact sc)) (make-result want yes yes (conj (result-after r) fact) o)
-        (as-a want (value 'any)))))
+    (cond ((and o (assume fact sc)) (make-result want yes yes (conj (result-after r) fact) o))
+          ((or o (none? (meet t want))) (also failed (as-a want (value 'any))))
+          (else (as-a want (value 'any))))))
 (define (said-in? e)                    ; is there a complaint about e, or a part of it?
   (and (pair? e) (list? complaints)
        (or (any? (lambda (c) (eq? e (complaint-place c))) complaints)

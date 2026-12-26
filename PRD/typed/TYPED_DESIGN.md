@@ -4427,8 +4427,8 @@ and sizes come later. In this order its files are easiest to read:
 | file | lines | what it does | chapter |
 |---|---|---|---|
 | `complain.scm` | 54 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 108 | what is known at a place, and what a new fact adds to it | 4 |
-| `look.scm` | 133 | an expression, and what comes out of it | 3 |
+| `facts.scm` | 111 | what is known at a place, and what a new fact adds to it | 4 |
+| `look.scm` | 134 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 68 | what helps, for a complaint that does not say it itself | 19 |
 | `forms.scm` | 237 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 80 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
