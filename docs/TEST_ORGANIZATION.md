@@ -3779,8 +3779,7 @@ that differs, it runs the suite again without stress and says which it is:
 the same tally without stress is a stale baseline, a different one is the
 collector changing what a program computes. The baseline was measured on
 macOS and checked on the nightly's ubuntu x86_64 runner, whose tallies it
-holds: `flonum` fails one more assertion on x86_64 than on arm64 (#634), so a
-local macOS run reports that row as "not the collector". A row that differs
+holds, and which arm64's match since #634. A row that differs
 on the runner for the platform's sake (a libm result, the clock) is
 re-pinned from it, with `nightly.yml`'s `update-baseline` input, which
 uploads the rewritten rows rather than committing them.
