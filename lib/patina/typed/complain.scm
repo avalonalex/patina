@@ -22,20 +22,19 @@
 ;; The value of the thunk, or what k makes of the complaint that has ended it.  A mistake in the
 ;; checker itself is a complaint too: a program is never accepted because of one.
 (define (catch thunk k)
-  (let* ((outer complaints)
-         (x (call-with-current-continuation
-             (lambda (out)
-               (with-exception-handler
-                (lambda (x)
-                  (cond ((complaint? x) (out x))
-                        ((variable? x) (raise-continuable x))   ; see `settled`
-                        (else
-                         (out (new-complaint
-                               (list (list "I stumble over this:"
-                                           (if (error-object? x) (error-object-message x)
-                                               (code x)))))))))
-                (lambda () (list (thunk))))))))
-    (if (complaint? x) (begin (set! complaints outer) (k x)) (car x))))
+  (let ((x (call-with-current-continuation
+            (lambda (out)
+              (with-exception-handler
+               (lambda (x)
+                 (cond ((complaint? x) (out x))
+                       ((variable? x) (raise-continuable x))    ; see `settled`
+                       (else
+                        (out (new-complaint
+                              (list (list "I stumble over this:"
+                                          (if (error-object? x) (error-object-message x)
+                                              (code x)))))))))
+               (lambda () (list (thunk))))))))
+    (if (complaint? x) (k x) (car x))))
 (define (with-complaints start thunk)
   (let ((outer complaints))
     (set! complaints start)

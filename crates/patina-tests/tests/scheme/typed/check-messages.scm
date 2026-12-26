@@ -303,6 +303,13 @@
   (says ("in (+ 1 'a)"
          "   'a has to be Number")
     (list `(1 ,(+ 1 'a) ,@(list 2)) 5))
+  ;; what makes no sense ends the look at this expression, but what was wrong before it is said too
+  (says ("in (+ 1 'a)"
+         "   'a has to be Number"
+         "in (if)"
+         "   this form is not written as it has to be.  It looks like this:"
+         "     (if _ _) or (if _ _ _)")
+    (let ((x (+ 1 'a))) (if) (+ 1 'b)))
   (says ("in ,5"
          "   this word belongs into another form")
     ,5)
