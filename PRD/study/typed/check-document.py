@@ -10,9 +10,10 @@ In the document:
   ```text              right after a scheme block: what that block prints, values included.  A long line may
                        be broken: what is indented by more than the line before goes on it.
   ```text Patina       the same, but the message is Patina's own: other systems are not asked.
-  ```scheme FILE       code: this stands in FILE, but for line breaks.  FILE is in
-                       lib/patina/typed/, of the repository or of the prototype, in
-                       tests/ or in tests/files/.  "..." alone on a line stands for lines
+  ```scheme FILE       code: this stands in FILE, but for line breaks.  FILE is a path in the
+                       repository, or the name of a file in lib/patina/typed/, of the repository
+                       or of the prototype, in tests/ or in tests/files/.  If two of these have
+                       the name, it has to be a path.  "..." alone on a line stands for lines
                        left out.  Lines that are the same are indented in the same way.
   ```scheme + FILE     both: a part of the session, and it stands in FILE
   ```scheme -          code that is only shown, with a reason in the text
@@ -181,8 +182,9 @@ def main():
         os.makedirs(only + '/patina/typed'); os.symlink(ROOT / 'lib/patina', only + '/there')
         for name in ('proof.sld', 'proof'): os.symlink(ROOT / 'lib/patina' / name, only + '/patina/' + name)
         # chibi looks for "types.scm" in every place, and would take the one of the prototype
-        types = (ROOT / 'lib/patina/typed/types.sld').read_text(encoding='utf-8')
-        pathlib.Path(only, 'patina/typed/types.sld').write_text(re.sub(r'"(\w+\.scm)"', r'"../../there/typed/\1"', types), encoding='utf-8')
+        for library in (ROOT / 'lib/patina/typed').glob('*.sld'):
+            text = re.sub(r'"([\w-]+\.scm)"', r'"../../there/typed/\1"', library.read_text(encoding='utf-8'))
+            pathlib.Path(only, 'patina/typed', library.name).write_text(text, encoding='utf-8')
         if '--hosts' in options:
             hosts.append(('Patina --tree-walker', [PATINA, '--tree-walker', '-I', str(lib)]))
             for name, command in (('chibi', ['chibi-scheme']), ('Gauche', ['gosh', '-r7'])):
@@ -191,7 +193,9 @@ def main():
         for b in blocks:
             if b.file:
                 pieces = [p for p in re.split(r'^\s*\.\.\.\n?', '\n'.join(b.lines) + '\n', flags=re.M) if p.strip()]
-                texts = [(place / b.file).read_text() for place in SOURCES if (place / b.file).is_file()]
+                places = [ROOT] if '/' in b.file else SOURCES
+                texts = [(place / b.file).read_text() for place in places if (place / b.file).is_file()]
+                if len(texts) > 1: print('line %d: there are %d files %s: say which' % (b.start + 1, len(texts), b.file)); bad += 1
                 texts = [t for t in texts if all(unbroken(p) in unbroken(t) for p in pieces)]
                 if not texts: print('line %d: this is not what %s says' % (b.start + 1, b.file)); bad += 1
                 elif not any(all(same_layout(p, t) for p in pieces) for t in texts):

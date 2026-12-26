@@ -87,6 +87,22 @@
 (test-equal "without the integers" (cons 'U (counted 1 100 (lambda (i) (name "G" i))))
   (show (minus (grammar 'G) (grammar 'Integer))))
 
+;; ---- Long data
+
+;; The type of a value that is written in a program is as large as the value.
+(define expressions
+  (define-types
+   '((define-type Exp (U Integer (List 'add Exp Exp) (List 'mul Exp Exp)))
+     (define-type Post (U Integer (List Post Post 'add) (List Post Post 'mul))))
+   standard-types))
+(define (nested n make) (if (= n 0) 0 (make n (nested (- n 1) make))))
+(define (long n make t) (fits? (type-of-datum (nested n make)) (type t expressions)))
+(test-equal "(add 200 (add 199 ...))" #t (long 200 (lambda (i e) (list 'add i e)) 'Exp))
+(test-equal "(mul (mul ... 199) 200)" #t (long 200 (lambda (i e) (list 'mul e i)) 'Exp))
+(test-equal "((... 199 add) 200 add)" #t (long 200 (lambda (i e) (list e i 'add)) 'Post))
+(test-equal "a mistake deep inside" #f
+  (long 200 (lambda (i e) (list (if (= i 1) 'sub 'add) i e)) 'Exp))
+
 ;; ---- Definitions that double
 
 ;; (T0 A) is one kind of thing, and each other one is twice as many: (T20 A) is 2^20.
@@ -122,9 +138,9 @@
 
 ;; ---- For all types
 
-(define (nested n) (if (= n 0) 'Integer `(All (A) (-> A ,(nested (- n 1))))))
+(define (for-all n) (if (= n 0) 'Integer `(All (A) (-> A ,(for-all (- n 1))))))
 (test-equal "20 in each other" #t
-  (fits? (type (nested 20) standard-types) (type (nested 20) standard-types)))
+  (fits? (type (for-all 20) standard-types) (type (for-all 20) standard-types)))
 ;; Each V is a pair of the next one, twice, and the last one is an Integer.
 (define (tangle n)
   (define V (lambda (i) (name "V" i)))

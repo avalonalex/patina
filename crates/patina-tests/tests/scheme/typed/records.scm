@@ -90,7 +90,8 @@
    (node (node Integer)    (node Integer) node) ((node Integer) node    (node Integer) Nothing)
    (Record box    box Record) ((U box node) box    box node)
    ((node Integer) (box Integer)    Nothing (node Integer))
-   ;; what one of them says is right for the other too, if the same record can be both
+   ;; one kind of record, with two types for its field: the library does not look for what is in
+   ;; both, and says the first of the two
    ((box Integer) (box String)    (box Integer) (box Integer))
    ((box Integer) (Promiseof Integer)    Nothing (box Integer))
    ((Vectorof Integer) (box Integer)    Nothing (Vectorof Integer))))

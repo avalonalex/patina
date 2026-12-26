@@ -181,7 +181,8 @@ REPO=$(pwd)
 # `(patina proof …)` and `(patina typed …)` are portable Scheme, so the oracles
 # run their tests like any other file (#1220, #1305). They find these two
 # libraries through the links and nothing else of Patina's: `lib/` has a
-# `(scheme base)` of its own, which would shadow theirs.
+# `(scheme base)` of its own, which would shadow theirs. (When there is a
+# `typed.sld` beside `typed/`, #1308, it needs a link here too.)
 mkdir -p "$WORK/lib/patina"
 ln -s "$REPO/lib/patina/proof.sld" "$REPO/lib/patina/proof" \
     "$REPO/lib/patina/typed" "$WORK/lib/patina/"

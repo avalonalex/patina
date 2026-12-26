@@ -117,6 +117,8 @@
    (Either (-> (Test Integer) (Test Natural) (Test Integer))) (Either Either)
    (Both (-> (Test Integer) (-> Integer Boolean : Natural) (Test Natural))) (Both Both)
    (Found (-> (U Integer #f) Any : Integer / Nothing)) (Found Found)
+   ;; What is in both vector types is not found, and one of the two will do.
+   ((-> Any Boolean : (Vectorof Integer)) (-> (Vectorof Any) Boolean : (Vectorof Integer)))
    (Only (-> Found (Listof (U Integer String #f)) (Listof (U Integer String))))
    ;; A gets into itself, and the first guess, Nothing, happens to be right
    ((All (A) (-> (-> A A) A Any)) (-> (All (A) (-> A (-> A Integer))) Integer Any))

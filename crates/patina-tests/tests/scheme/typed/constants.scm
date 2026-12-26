@@ -74,6 +74,7 @@
        (list "a float" 3.0 #f 'Integer) (list "a string" "tea" #t 'String)
        (list "no symbol" "tea" #f 'Symbol)
        (list "a tree" '((1 (2)) 3) #t '(Listof (U Integer (Listof Any))))
+       (list "eight numbers after a tag" '(sum 1 2 3 4 5 6 7 8) #t '(Pairof 'sum (Listof Integer)))
        (list "() is a list of anything" '() #t '(Listof String))
        ;; there is no place in it where a wrong value could be written
        (list "an empty vector" '#() #t '(Vectorof Integer))
