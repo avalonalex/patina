@@ -143,9 +143,10 @@ impl HeapConfig {
     /// objects' memory, their metadata, and what is held outside it for them
     /// (`(gc-stats)`'s `committed-bytes`, `metadata-bytes` and
     /// `external-bytes`; the owner's rulings of 2026-12-25, Q2 and Q6 on
-    /// #1057). A heap that cannot stay within it stops the process with a
-    /// message that names the limit, until 5e.9 makes that a condition a
-    /// program can catch.
+    /// #1057). Where a heap cannot stay within it, the program is raised
+    /// `&heap-exhausted`, which it can catch (5e.9); one that uses up the
+    /// reserve kept for a handler stops the process, with a message that
+    /// names the limit (`docs/GC_DESIGN.md` §6.5).
     ///
     /// A value under [`HEAP_LIMIT_FLOOR`](crate::budget::HEAP_LIMIT_FLOOR)
     /// (16 MiB) is raised to it, and one above the memory budget, physical

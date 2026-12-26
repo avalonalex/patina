@@ -1676,10 +1676,12 @@ impl Interpreter<VmBackend> {
     /// # drop(interp);
     /// ```
     ///
-    /// **A heap that cannot stay within its limit stops the process**, with
-    /// one line on stderr and an abort: nothing is raised that the program
-    /// or the host could catch, until stage 5e.9 of the collector's
-    /// redesign (#1057).
+    /// **Where a heap cannot stay within its limit, the program is raised
+    /// `&heap-exhausted`**, which it can catch (`heap-exhausted?` in
+    /// `(patina limits)`) and which is otherwise the evaluation's error, as
+    /// any uncaught one is. A program that goes on allocating past the
+    /// reserve kept for its handler stops the process, with one line on
+    /// stderr and an abort (`docs/GC_DESIGN.md` §6.5; #1057).
     ///
     /// The configuration is read here and not kept: build it, pass it, and
     /// reuse or drop it.
