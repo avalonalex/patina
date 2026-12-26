@@ -584,7 +584,7 @@ const NO_SUITE: &[(&str, &str)] = &[
     ),
     (
         "patina typed check",
-        "Patina's own type checker for Scheme (#1304), which so far looks at expressions; tests/scheme/typed/check-*.scm are its tests, which chibi and Gauche run too",
+        "Patina's own type checker for Scheme (#1304), for whole programs without loops; tests/scheme/typed/check-*.scm are its tests, which chibi and Gauche run too",
     ),
     (
         "patina typed core",

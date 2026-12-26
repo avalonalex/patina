@@ -259,7 +259,7 @@ is built, there is also what it has in `lib/`.
 |---|---|---|---|---|---|
 | [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 670 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305); [#1350](https://github.com/avalonalex/patina/pull/1350) |
 | [T1](#t1), built | The checker for everyday types | 2,370, built with 1,820 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306); [#1369](https://github.com/avalonalex/patina/pull/1369), [#1373](https://github.com/avalonalex/patina/pull/1373) |
-| [T2](#t2), built | A type for everything in standard Scheme; macros | 610, built with @@T2@@ | T1 | 19, part of 20 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
+| [T2](#t2), built | A type for everything in standard Scheme; macros | 610, built with 740 | T1 | 19, part of 20 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
 | [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
 | [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
 | [T5](#t5) | Files and libraries. Then the look back: [D2](#d2) | 400 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310) |
@@ -310,7 +310,7 @@ loop and no missing type line. It knows a hundred standard procedures, and in do
 (What `load` and `interaction-environment` do depends on a file, or on the prompt.) A wrong entry in this table is a
 hole in everything, so each is compared with what the real procedures do. And a wrong expansion would be one too. So
 random programs with macros are run as they are and as the expander makes them, on four systems. It is in `lib/` since
-@@DATE@@. It refuses a macro about which the systems do not agree.
+2026-12-26. It refuses a macro about which the systems do not agree.
 
 <a id="t3"></a>**T3. `typed`.** The macro, and what makes it safe: a name in the text means what the program means by
 it, not what the checker thinks. From here on a program can use the library, with a type line for each procedure and

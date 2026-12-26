@@ -4570,24 +4570,24 @@ types together and in none of them alone, they get further than the prototype. (
 in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
 they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 2,500 more. It takes whole programs. Loops, procedures without a type line and sizes come later.
+The checker has about 2,600 more. It takes whole programs. Loops, procedures without a type line and sizes come later.
 In this order its files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `complain.scm` | 59 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `complain.scm` | 67 | complaints; and it counts the work, so that there always is an answer | 19 |
 | `facts.scm` | 118 | what is known at a place, and what a new fact adds to it | 4 |
-| `look.scm` | 148 | an expression, and what comes out of it | 3 |
-| `hints.scm` | 108 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 244 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 82 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
-| `lambdas.scm` | 72 | procedures, held against their type lines | 5 |
-| `calls.scm` | 204 | calls, and what `A` is at each of them | 5, 6 |
+| `look.scm` | 147 | an expression, and what comes out of it | 3 |
+| `hints.scm` | 109 | what helps, for a complaint that does not say it itself | 19 |
+| `forms.scm` | 215 | `if`, `cond`, `let` and the other forms | 4 |
+| `rules.scm` | 204 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
+| `lambdas.scm` | 75 | procedures, held against their type lines | 5 |
+| `calls.scm` | 203 | calls, and what `A` is at each of them | 5, 6 |
 | `cells.scm` | 121 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 320 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 279 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 109 | what a `define-record-type` defines | 7 |
-| `macros.scm`, `expand.scm` | 0 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 240 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `macros.scm`, `expand.scm` | 543 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 366 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 
 ### What happens to a program
 
@@ -4675,7 +4675,8 @@ macro is there.
 A mistake here would be a hole in everything, because then the checker looks at another program than the one that runs.
 The tests run each program twice, as it is and as the expander has made it, and both have to give the same. And there
 is a program that writes small programs with macros, in which nearly all variables are called `a`, `b`, `x`, `y` or `t`.
-@@RANDOM@@
+Of the last 12,000 of them, the checker had an answer to 5,525, and none was wrong. The others it refuses. Many of these
+have a mistake, and with the rest the systems do not agree, or might not.
 
 Some of what it found was not about the checker, because the systems often disagree about macros. Patina takes two
 variables for one, if their names are the same and a macro binds only one of them. In chibi, a body that a macro has
@@ -4711,9 +4712,9 @@ end. If that is accepted too, then the checker believes that the end is never re
 
 What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
-others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Nine
-are about the checker: about a thousand small programs, `good`, `bad`, `strict` and `refused` ones; what it says about
-230 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
+others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Eleven
+are about the checker: about 1,400 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about
+260 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
 [chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
@@ -4755,7 +4756,7 @@ grows as the program does:
 
 | | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
 |---|---|---|---|---|---|
-| loading `(patina typed check)` | 2,500 | 0.2 | 0.2 | 0.1 | 0.2 |
+| loading `(patina typed check)` | 3,200 | 0.2 | 0.2 | 0.3 | 0.2 |
 | and the thirty whole programs of its tests | 409 | 0.3 | 1.7 | 0.3 | 0.3 |
 | and nine times as much of the same kind | 3,681 | 1.5 | 14 | 2.4 | 1.5 |
 
