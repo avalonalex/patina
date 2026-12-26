@@ -28,10 +28,11 @@
 //! since an object over 256 B needs an empty block until stage 8. The
 //! handler runs in what is left of the reserve: the next collection is
 //! posted halfway from there to the limit, and raises again if it finds no
-//! more. The process stops, with a message that names the limit, only where
-//! a refill takes a block that brings the heap past its limit once every free
-//! block's memory has been given back: the reserve ran out with no safe point
-//! to raise from.
+//! more. The process stops, with a message that names the limit, where a
+//! refill takes a block that brings the heap past its limit once every free
+//! block's memory has been given back, since the reserve ran out with no safe
+//! point to raise from; and where what is charged outside the heap took it
+//! past its limit, and a program that was told of it goes on to hold more.
 //!
 //! **A large request** may not fit while the garbage of a call before it
 //! waits for its safe point, or for a trigger that is not near. So a call
@@ -77,7 +78,7 @@ pub(super) struct Limit {
     /// heap that is past that.
     posted_at: usize,
     /// What it holds where the process stops: the limit, or a little more
-    /// than a collection left it with, where that was past the limit.
+    /// than the first collection to find it past the limit left it with.
     stops_at: usize,
     /// The blocks that held memory when the last collection was over.
     blocks: u32,
@@ -401,9 +402,14 @@ impl Heap {
     /// The end of a collection: keep to the limit, and see whether the heap
     /// is full and where the next collection is posted. A heap still in the
     /// reserve, whose blocks no collection empties, would otherwise have one
-    /// for each block it takes (#1345). At the end of the reserve that may be
-    /// past the limit, which stops the process: a collection for every few
-    /// bytes would only put it off.
+    /// for each block it takes (#1345).
+    ///
+    /// Only what is charged outside the heap with no room asked for, as the
+    /// frames a capture holds are, takes it past its limit. It then has room
+    /// for a handler, once: the process stops where a later collection finds
+    /// more than that held, and the heap has not been within its limit since.
+    /// Room anew at each would let a program that catches on and on grow for
+    /// good.
     pub(super) fn check_limit(&self) {
         let shared = &self.account.shared;
         let mut limits = shared.limit.get();
@@ -432,12 +438,14 @@ impl Heap {
             true => held + (left / 2).max(LEAST_FOR_HANDLER),
             false => reserve_from,
         };
-        // Only what is charged outside the heap with no room asked for, as
-        // the frames a capture holds are, takes it past its limit.
         limits.stops_at = match left {
+            0 if limits.stops_at > limits.bytes => limits.stops_at,
             0 => held + LEAST_FOR_HANDLER,
             _ => limits.bytes,
         };
+        if held > limits.stops_at {
+            stop(held, limits.bytes);
+        }
         shared.limit.set(limits);
         self.set_external_room(held);
     }
@@ -811,13 +819,18 @@ mod tests {
                 .borrow()
                 .alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
         }
-        external.release(40 * MIB);
+        // It has that room once: one that is told again has no more.
+        let stops_at = || shared.borrow().account.shared.limit.get().stops_at;
+        let before = stops_at();
+        assert!(before > 40 * MIB);
+        external.charge(16 << 10);
+        collect(&shared, &gc);
+        assert_eq!(shared.borrow().exhausted(), Some(32 * MIB));
+        assert_eq!(stops_at(), before);
+        external.release(40 * MIB + (16 << 10));
         collect(&shared, &gc);
         assert_eq!(shared.borrow().exhausted(), None);
-        assert_eq!(
-            shared.borrow().account.shared.limit.get().stops_at,
-            32 * MIB
-        );
+        assert_eq!(stops_at(), 32 * MIB);
     }
 
     /// What is held outside the heap can bring the two to the limit while

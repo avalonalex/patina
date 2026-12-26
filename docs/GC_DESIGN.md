@@ -3781,8 +3781,10 @@ written out, as at an exit: when a refill takes a block and what is held is
 past the limit after every free block's memory was given back; and when one
 object that no call asked room for is larger than the limit by itself. What
 is charged outside the heap with no room asked for, the frames a capture holds
-or a host's bytes, may have taken it past its limit by then: a collection that
-finds it so leaves it 256 KiB more for a handler. No object's memory is written before the refill's check, so it takes
+or a host's bytes, may have taken it past its limit by then: the first
+collection that finds it so leaves it 256 KiB more for a handler, and the
+process stops where a later one finds more than that, unless the heap was
+within its limit in between. No object's memory is written before the refill's check, so it takes
 none. With no collector (`PATINA_GC=0`, `null`) nothing is posted, the heap
 grows to its limit, and only a large request raises.
 

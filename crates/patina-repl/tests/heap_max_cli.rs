@@ -404,12 +404,20 @@ fn a_program_that_catches_on_and_on_is_raised_a_few_conditions() {
     let program = "(define kept '())
 (define (grow) (set! kept (cons 1 kept)) (grow))
 (let again () (guard (e (#t (display \".\"))) (grow)) (again))";
+    // Most of what this one keeps is outside the heap, whose blocks have
+    // room for the rest: no refill finds it past the limit.
+    let outside = "(define kept '())
+(define text (make-string 10000 #\\a))
+(define (grow) (set! kept (cons (open-input-string text) kept)) (grow))
+(let again () (guard (e (#t (display \".\"))) (grow)) (again))";
     for backend in BACKENDS {
         let args = [backend, &["--heap-max", "32M"]].concat();
-        let output = run(&args, &[], program);
-        stopped_with(&output);
-        let caught = output.stdout.len();
-        assert!((3..30).contains(&caught), "{backend:?}: {caught}");
+        for program in [program, outside] {
+            let output = run(&args, &[], program);
+            stopped_with(&output);
+            let caught = output.stdout.len();
+            assert!((3..30).contains(&caught), "{backend:?}: {caught}");
+        }
     }
 }
 
