@@ -387,7 +387,8 @@ Until then a program says with `believe` what it uses of them.
 9. **Somebody who has not written it tries to break each stage** before it lands, and reads the code to see where. In T0
    that found three serious mistakes which the tests and hundreds of thousands of random questions had not found. In the
    first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some
-   that killed the checker itself.
+   that killed the checker itself. In the second part it was three kinds, of which one stands with the [known
+   gaps](typed/TYPED_DESIGN.md#the-promise-exactly) now, and again some that killed it.
 
 ## 6. Beside the collector and the JIT
 
