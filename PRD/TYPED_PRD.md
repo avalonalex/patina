@@ -456,7 +456,7 @@ and chibi and Gauche put in a replacement character.
   three designs, and those who compared the four.
 - Nobody has written a program with it for longer than an hour. What annoys on the third day is not known.
 - Typed Racket was asked through a web service that checks and does not run. TypeScript was run in its playground.
-- Of the stages, only T0 and the first part of T1 were built alone ([§4](#stages)). What the tests of the others cost
+- Of the stages, only T0 and T1 were built alone ([§4](#stages)). What the tests of the others cost
   in CI is not known.
 - The code of the other three designs was not kept. What is said about them here was measured while it was there.
 - All times are from one machine, an Apple M4 Pro.
