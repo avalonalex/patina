@@ -53,6 +53,9 @@
     (if (assq x (frame-names f)) (wrong (list (code x) "is defined twice")))
     (if (memq (spelled x) all-words)
         (wrong (list (code x) "is a word of the language, and cannot be defined")))
+    (if (and m (alias? x) (pair? (cdr env)) (names-macro? x (cdr env)))      ; chibi changes both
+        (wrong (list "a macro makes this one, and there is another" (code x) "already: the systems"
+                     "do not agree what that is from now on")))
     (if (and (memq x (frame-asked f)) (or m (not global?)))
         (wrong (list (code x) "is used before this, and there it is something else")))
     (if (and global? (not m)) (ask! x f))
@@ -116,7 +119,7 @@
    (map (lambda (word) (list word each))
         '(if begin and or when unless delay delay-force))
    (list
-    (list 'quote (lambda (l env) (as-data l)))
+    (list 'quote (lambda (l env) (quoted l env)))
     (list 'quasiquote (lambda (l env) (list (expand-template (first l) 1 env))))
     (list 'set! (lambda (l env) (cons (as-variable (first l) env) (each (cdr l) env))))
     (list 'lambda (lambda (l env) (expand-clause l env)))
@@ -132,7 +135,7 @@
     (list 'case
           (lambda (l env)
             (define (data d env)
-              (if (list? d) (as-data d) (wrong "a clause of case begins with a list of data")))
+              (if (list? d) (quoted d env) (wrong "a clause of case begins with a list of data")))
             (cons (expand (first l) env) (expand-clauses (cdr l) data env))))
     (list 'guard                        ; (guard (x clause ...) form ...)
           (lambda (l env)
@@ -145,6 +148,14 @@
             (cons (map-in-order (lambda (b) (each b env)) (first l)) (expand-body (cdr l) env))))
     (list 'ann (lambda (l env) (list (expand (first l) env) (as-type (second l) env))))
     (list 'trust (lambda (l env) (list (expand (first l) env) (as-type (second l) env)))))))
+(define (quoted x env)                  ; the datum x
+  (define (check! x)
+    (cond ((pair? x) (check! (car x)) (check! (cdr x)))
+          ((vector? x) (check! (vector->list x)))
+          ((and (alias? x) (assq x (frame-names (last env))))
+           (wrong (list "a macro makes a variable" (code x) "at the top of the program: in Gauche"
+                        "this symbol is not" (code x) "then")))))
+  (check! x) (as-data x))
 (define (expand-clause c env)           ; of a lambda: (formals form ...)
   (let ((inside (bind (names-of (car c)) env)))
     (cons (new-names (car c) inside) (expand-body (cdr c) inside))))
@@ -185,7 +196,7 @@
                  (wrong (list "the systems do not agree what such a word does as an element of a"
                               "vector")))
              (list->vector (go (vector->list d) depth #f)))
-            ((not (pair? d)) (as-data d))
+            ((not (pair? d)) (quoted d env))
             ((not word)
              (let ((next-word (and (pair? (cdr d)) (word-of (cadr d)))))
                (if (or (eq? next-word 'quasiquote) (and next-word (> depth 1)))
@@ -319,7 +330,11 @@
                (lambda (form)
                  (set! macro-steps 0)
                  (parameterize ((whose (cons forms-seen #f)) (place form))
-                   (let ((new (catch (lambda () ((prepare form env)))
+                   (let ((new (catch (lambda ()
+                                       (let ((new ((prepare form env))))
+                                         (if (or (larger-than? 100000 new) (deeper-than? 1000 new))
+                                             (too-many-macros))
+                                         new))
                                      (lambda (c) (report c) '(begin)))))
                      (set-frame-asked! f (filter symbol? (frame-asked f)))
                      new)))

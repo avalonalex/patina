@@ -290,7 +290,7 @@
     (if (memq d (looking-at))
         (wrong (list (code (car (item-names i))) "can call itself, so it" needs-a-line
                      (code (list ': (car (item-names i)) '(-> ...))))))
-    (let ((r (with-complaints '() look-at-it)))
+    (let ((r (with-complaints '() (if top? (lambda () (separately look-at-it)) look-at-it))))
       (if r (set-definition-type! d (result-type r)))
       (set-block-said! b (append said (block-said b)))
       (set-definition-state! d (if (and top? (pair? said)) 'broken #f)))))

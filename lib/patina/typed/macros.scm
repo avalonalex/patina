@@ -31,6 +31,7 @@
     (if (not (and (pair? l) (list? (car l)) (every? identifier? (car l)) (every? rule? (cdr l))))
         (wrong "the rules of a macro look like this:"
                (list " " (code '(syntax-rules (literal ...) ((_ pattern ...) template) ...)))))
+    (if (null? (cdr l)) (wrong "Patina wants at least one rule in a macro"))      ; #1286
     (let* ((dots (if own? (second rules) '...))
            (literal? (any? (lambda (x) (dots? x dots)) (car l)))
            (m (make-macro (car l) (cdr l) (and (not literal?) dots) env)))
@@ -93,6 +94,7 @@
 ;;; A use of the macro.  The first rule that fits says what it stands for.  env: what is known
 ;;; where it is used.
 (define (expansion e m env)
+  (if (> (length (uses)) 1000) (too-many-macros))
   (use-macro! 100)
   (if (not (macro-rules m)) (wrong))    ; there is a complaint about this macro already
   (if (not (list? e)) (wrong "this ends with a dot, and then the systems do not agree"))
@@ -105,7 +107,10 @@
         (let ((b (assq x new)))
           (if b (cdr b)
               (let ((a (make-alias x (macro-env m)))) (set! new (cons (cons x a) new)) a))))
-      (if found (fill (second (car rules)) found renamed (macro-dots m)) (next (cdr rules))))))
+      (if (not found) (next (cdr rules))
+          (let ((form (fill (second (car rules)) found renamed (macro-dots m))))
+            (use-macro! (size form macro-limit))
+            form)))))
 ;; What the variables of the pattern p are in the form f: ((x depth . form) ...), or #f if f does
 ;; not look like this.  Before dots it is not one form but the list of them.
 (define (match p f m env)
@@ -158,9 +163,12 @@
                                 here lists)
                            others)
                    (next (map cdr lists))))))))
-;; Nobody waits for a macro that uses itself again and again.
+;; Nobody waits for a macro that uses itself again and again.  So for each form of the program it is
+;; counted how much the macros make.
 (define macro-steps 0)
+(define macro-limit 500000)
 (define (use-macro! n)
   (set! macro-steps (+ macro-steps n))
-  (if (> macro-steps 100000)
-      (wrong "macros make more and more of this, and it does not seem to come to an end")))
+  (if (> macro-steps macro-limit) (too-many-macros)))
+(define (too-many-macros)
+  (wrong "macros make more and more of this, and it does not seem to come to an end"))

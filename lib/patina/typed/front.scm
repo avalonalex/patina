@@ -18,7 +18,7 @@
   (check-size! forms)
   (let ((new (expand-program forms)))
     (if new
-        (let ((items (begin (check-size! new) (items-of new))))
+        (let ((items (items-of new)))
           (check-lines! items start)
           (let ((names (append (types-of-program items) (scope-names start))))
             (look-at-block items (with-names names start) #f #t))))))

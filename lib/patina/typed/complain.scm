@@ -69,16 +69,22 @@
 (define (begin-work!) (set! work 0) (set! steps-before (steps-so-far)))
 (define (work!)
   (set! work (+ work 1))
-  (if (> (+ work (quotient (- (steps-so-far) steps-before) 10)) work-limit) (too-long)))
+  (if (> (work-so-far) work-limit) (too-long)))
+(define (work-so-far) (+ work (quotient (- (steps-so-far) steps-before) 10)))
+(define (separately thunk)              ; its work is not counted for what we are in the middle of
+  (let ((before (work-so-far)))
+    (begin-work!)
+    (let ((x (thunk))) (begin-work!) (set! work before) x)))
 (define (too-long)
   (wrong (list "this takes too long: type lines for the procedures that it uses will help, or"
                (code 'ann) "around a" (code 'lambda))))
-(define (larger-than? n x)              ; does it have more than n pairs?  It can be a circle
-  (let next ((todo (list x)) (n n))
-    (cond ((null? todo) #f) ((< n 0) #t)
-          ((pair? (car todo)) (next (cons (caar todo) (cons (cdar todo) (cdr todo))) (- n 1)))
+(define (larger-than? n x) (> (size x n) n))
+(define (size x limit)                  ; how many pairs does it have?  It can be a circle, and
+  (let next ((todo (list x)) (n 0))     ; nobody counts far beyond the limit
+    (cond ((or (null? todo) (> n limit)) n)
+          ((pair? (car todo)) (next (cons (caar todo) (cons (cdar todo) (cdr todo))) (+ n 1)))
           ((vector? (car todo)) (next (append (vector->list (car todo)) (cdr todo))
-                                      (- n 1 (vector-length (car todo)))))
+                                      (+ n 1 (vector-length (car todo)))))
           (else (next (cdr todo) n)))))
 (define (deeper-than? n x)              ; are there lists in lists in lists, more than n of them?
   (let next ((l (if (vector? x) (vector->list x) x)))

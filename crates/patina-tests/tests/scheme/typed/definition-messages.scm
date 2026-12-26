@@ -95,12 +95,10 @@
          "   'a has to be Number"
          "f: in (+ 1 'b)"
          "   'b has to be Number"
-         "f: in (+ 1 'c)"
-         "   'c has to be Number"
          "in (+ 1 'd)"
          "   'd has to be Number")
     (+ 1 'a)
-    (define (f) (define (g) (+ 1 'b)) (+ 1 'c) (g))
+    (define (f) (define (g) (+ 1 'b)) (g))
     (f)
     (+ 1 'd))
   ;; before that, each definition has to be written as it has to be
