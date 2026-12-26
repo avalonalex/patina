@@ -257,8 +257,8 @@ is built, there is also what it has in `lib/`.
 
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
-| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 640 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
-| [T1](#t1), built | The checker for everyday types | 2,370, built with 1,720 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
+| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 670 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
+| [T1](#t1), built | The checker for everyday types | 2,370, built with 1,820 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
 | [T2](#t2) | A type for everything in standard Scheme; macros | 610 | T1 | 19 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
 | [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
 | [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
@@ -408,10 +408,10 @@ Until then a program says with `believe` what it uses of them.
 | `.github/workflows/ci.yml` | in B1 one job for its tools, in L1 a step in the job of `(patina proof)` | collector, often: do it last |
 
 **What the tests cost.** Each stage measures it, on an Apple M4 Pro, in the build that CI uses. Those of T0 take 40
-seconds, one file after the other, and those of the first half of T1 take 52. Four fifths of that is the tree-walker.
-The machines of CI need about twice as long, and there are four such jobs. So with T1 the program that runs these files
-takes up to four of them at once. All the files that Patina has take 140 seconds now, where it was 310. What is slow
-and needs no debug build moves to a job with a release build, as the manual of `(patina proof)` has one.
+seconds, one file after the other, and those of T1 take 96. Four fifths of that is the tree-walker. The machines of CI
+need about twice as long, and there are four such jobs. So with T1 the program that runs these files takes up to four
+of them at once. All the files that Patina has take 140 seconds now, where it was 310. What is slow and needs no debug
+build moves to a job with a release build, as the manual of `(patina proof)` has one.
 
 **What the other work means for this one.** Nothing here depends on how the collector works. A faster interpreter
 ([plan](JIT_PRD.md)) would shorten the start, which is what one notices most.

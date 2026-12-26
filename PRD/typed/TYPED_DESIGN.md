@@ -4480,28 +4480,28 @@ few lines. A checker for a language with fewer forms would be much smaller. The 
 **What is in Patina already** is in [`lib/patina/typed/`](../../lib/patina/typed/). It has been written again, and knows
 nothing of conditions yet. So it is shorter, and the better place to begin with reading.
 
-Types as sets are in `types.scm`, `inside.scm`, `notation.scm` and `lists.scm`, about 640 lines. If a list is in several
+Types as sets are in `types.scm`, `inside.scm`, `notation.scm` and `lists.scm`, about 670 lines. If a list is in several
 types together and in none of them alone, they get further than the prototype. (Can three pigeons sit in two holes, one
 in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
 they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 1,710 more. It takes whole programs. Loops, procedures without a type line, macros and sizes come
+The checker has about 1,820 more. It takes whole programs. Loops, procedures without a type line, macros and sizes come
 later. In this order its files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `complain.scm` | 55 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 116 | what is known at a place, and what a new fact adds to it | 4 |
-| `look.scm` | 140 | an expression, and what comes out of it | 3 |
-| `hints.scm` | 84 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 239 | `if`, `cond`, `let` and the other forms | 4 |
+| `complain.scm` | 59 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `facts.scm` | 118 | what is known at a place, and what a new fact adds to it | 4 |
+| `look.scm` | 148 | an expression, and what comes out of it | 3 |
+| `hints.scm` | 108 | what helps, for a complaint that does not say it itself | 19 |
+| `forms.scm` | 244 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 82 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
 | `lambdas.scm` | 72 | procedures, held against their type lines | 5 |
-| `calls.scm` | 202 | calls, and what `A` is at each of them | 5, 6 |
-| `cells.scm` | 119 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 301 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
-| `records.scm` | 90 | what a `define-record-type` defines | 7 |
-| `shapes.scm`, `table.scm`, `front.scm` | 211 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `calls.scm` | 203 | calls, and what `A` is at each of them | 5, 6 |
+| `cells.scm` | 121 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `definitions.scm` | 316 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `records.scm` | 108 | what a `define-record-type` defines | 7 |
+| `shapes.scm`, `table.scm`, `front.scm` | 240 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 
 ### What happens to a program
 
@@ -4619,6 +4619,16 @@ computing time on a laptop (an Apple M4 Pro), from a cold start:
 The 0.4 seconds for loading are the price that one pays most often. With a faster start, for example by keeping the
 library in a compiled form, they would go away. Most of the rest goes into keeping what is known at each place, and
 asking what follows from it.
+
+The checker that is in Patina already does less, and is faster. What takes longest in the table above it does not know
+yet: loops, sums, and procedures without a type line that do something with their arguments. The time that it takes
+grows as the program does:
+
+| | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
+|---|---|---|---|---|---|
+| loading `(patina typed check)` | 2,490 | 0.2 | 0.2 | 0.1 | 0.2 |
+| and the thirty whole programs of its tests | 409 | 0.3 | 1.7 | 0.3 | 0.3 |
+| and nine times as much of the same kind | 3,681 | 1.6 | 15 | 2.4 | 1.4 |
 
 ### What can take long
 
