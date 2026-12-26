@@ -348,6 +348,11 @@ mod tests {
         }
     }
 
+    /// The band's edges, 2⁻²⁵⁵ and 2²⁵⁷, by their bits: `powi` may be an ulp
+    /// off, and is under Miri.
+    const LOW: f64 = f64::from_bits((1023 - 255) << 52);
+    const HIGH: f64 = f64::from_bits((1023 + 257) << 52);
+
     /// Flonums of every class: in the immediates' band and at its edges, out
     /// of it at either end, the shared ones, and a NaN that is not.
     fn every_class() -> [f64; 18] {
@@ -357,10 +362,10 @@ mod tests {
             2.0,
             3.0,
             0.1,
-            2f64.powi(-255),
-            2f64.powi(257).next_down(),
-            2f64.powi(-255).next_down(),
-            -(2f64.powi(257)),
+            LOW,
+            HIGH.next_down(),
+            LOW.next_down(),
+            -HIGH,
             1e300,
             f64::from_bits(1),
             0.0,
@@ -427,6 +432,9 @@ mod tests {
         let heap = Heap::new();
         let shown = |answer: Option<TaggedValue>| {
             answer.map(|tv| match heap.get_real(tv) {
+                // Which NaN an operation makes is the processor's (#634), and
+                // Miri's pick each time.
+                Some(f) if f.is_nan() => "a NaN".to_owned(),
                 Some(f) => format!("flonum {:#x}", f.to_bits()),
                 None => crate::debug_format::format_tagged(tv, &heap),
             })
@@ -434,12 +442,20 @@ mod tests {
         let exact = [
             TaggedValue::fixnum(0),
             TaggedValue::fixnum(-3),
-            heap.alloc_bigint(num_bigint::BigInt::from(1) << 80),
+            // `num-bigint` makes a double of one by `powi`, which Miri puts an
+            // ulp off, another way each time.
+            if cfg!(miri) {
+                TaggedValue::fixnum(7)
+            } else {
+                heap.alloc_bigint(num_bigint::BigInt::from(1) << 80)
+            },
             TaggedValue::TRUE,
         ]
         .map(|tv| [tv, tv]);
         let forms = every_class().map(|f| [heap.box_real(f), heap.unboxed_real(f)]);
-        let operands: Vec<_> = forms.into_iter().chain(exact).collect();
+        // Every fourth under Miri, one of each kind: all of them took it 200 s.
+        let every = if cfg!(miri) { 4 } else { 1 };
+        let operands: Vec<_> = forms.into_iter().chain(exact).step_by(every).collect();
         for (i, op) in OPS.iter().enumerate() {
             for a in &operands {
                 for b in &operands {
