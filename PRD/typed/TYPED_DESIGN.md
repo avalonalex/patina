@@ -4525,8 +4525,9 @@ those of the procedures that do it, in [`definitions.scm`](../../lib/patina/type
    mentions it, and its arguments are what the line says. If it has none, it is looked at on the spot, because now one
    has to know what it gives. Then its arguments can be anything.
 5. Procedures that nobody has mentioned are looked at in the end (`look-at-the-rest!`).
-6. If it turns out on the way that a variable is assigned, or that a vector gets something new, then all this is done
-   once more, and this time it is known from the beginning (`settled`, in `cells.scm`).
+6. If it turns out on the way that a variable is assigned, or that a vector gets something new, the checker goes back to
+   the place where the variable begins, and this time it knows (`settled`, in `cells.scm`). What it has said since then
+   is forgotten.
 7. The complaints are printed, in the order of the items.
 
 Nothing is remembered. What `check-forms` gets the next time is another program.
@@ -4577,9 +4578,9 @@ end. If that is accepted too, then the checker believes that the end is never re
 What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
 others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Nine
-are about the checker: more than nine hundred small programs, `good`, `bad`, `strict` and `refused` ones; what it says
-about 180 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker
-of [chapter 3](#3-a-checker-in-forty-lines) with its examples.
+are about the checker: about a thousand small programs, `good`, `bad`, `strict` and `refused` ones; what it says about
+230 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
+[chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
 they do not, then the checker relies on something that the standard leaves open, or one of the systems has a mistake.
