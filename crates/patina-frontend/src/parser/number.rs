@@ -517,8 +517,11 @@ impl Number<'_> {
                 }
                 let radius = cx.numeric_to_f64(r).expect("real magnitude");
                 let radians = cx.numeric_to_f64(theta).expect("real angle");
-                let re = cx.alloc_real(radius * radians.cos());
-                let im = cx.alloc_real(radius * radians.sin());
+                // A NaN the products make is the one NaN, as an operation's
+                // is, whatever the processor makes (#634).
+                let one_nan = |f: f64| if f.is_nan() { f64::NAN } else { f };
+                let re = cx.alloc_real(one_nan(radius * radians.cos()));
+                let im = cx.alloc_real(one_nan(radius * radians.sin()));
                 let value = cx.alloc_complex(re, im);
                 if self.exactness == Some(true) {
                     // As with (exact (make-polar ...)), make the computed

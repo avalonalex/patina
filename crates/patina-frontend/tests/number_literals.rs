@@ -275,3 +275,26 @@ fn float_conversion_keeps_correct_rounding_extremes_and_negative_zero() {
         );
     }
 }
+
+/// A NaN in a polar literal's part is the one NaN `f64::NAN`, as it is in
+/// `make-polar`'s answer, so the two are `eqv?`. An x86 processor makes one
+/// of the other sign (#634), so only there does this fail without the
+/// reader's care; CI runs it on one.
+#[test]
+fn a_polar_literals_nan_is_the_one_make_polar_answers() {
+    let heap = new_shared_heap();
+    for (text, magnitude, angle) in [
+        ("+inf.0@0.0", f64::INFINITY, 0.0),
+        ("-inf.0@0.0", f64::NEG_INFINITY, 0.0),
+        ("1@+inf.0", 1.0, f64::INFINITY),
+        ("+nan.0@1", f64::NAN, 1.0),
+    ] {
+        let literal = read(text, &heap);
+        let heap = heap.borrow();
+        let made = heap.make_polar(heap.alloc_real(magnitude), heap.alloc_real(angle));
+        assert!(heap.values_eqv(literal, made.unwrap()), "{text}");
+        let (_, imag) = heap.get_complex(literal).expect("two parts");
+        let bits = heap.get_real(imag).map(f64::to_bits);
+        assert_eq!(bits, Some(f64::NAN.to_bits()), "{text}");
+    }
+}
