@@ -196,7 +196,7 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/check-decisions.scm", 143),
     ("typed/check-definitions.scm", 247),
     ("typed/check-forms.scm", 251),
-    ("typed/check-messages.scm", 124),
+    ("typed/check-messages.scm", 125),
     ("typed/check-records.scm", 77),
     ("typed/constants.scm", 57),
     ("typed/definition-messages.scm", 57),
