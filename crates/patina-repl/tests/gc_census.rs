@@ -21,12 +21,12 @@ use tempfile::TempDir;
 /// storing a fixnum with `set-car!` and the pair with `vector-set!` into a
 /// vector the program keeps: so at least 400,000 of each, enough to collect
 /// by default, and nothing the loop allocated survives longer than eight
-/// iterations.
+/// iterations. The flonum is out of the band that needs no box (5f.5).
 const CHURN: &str = "(import (scheme base) (scheme lazy) (scheme write))
 (define keep (make-vector 8 #f))
 (define (churn n)
   (when (> n 0)
-    (let ((p (cons (lambda () n) (* 1.5 n))))
+    (let ((p (cons (lambda () n) (* 1e300 n))))
       (set-car! p (+ n 1))
       (vector-set! keep (modulo n 8) p))
     (churn (- n 1))))
@@ -313,11 +313,12 @@ fn the_census_counts_type_tests_by_kind() {
     }
 }
 
-/// Flonums are counted by the form `PRD/GC_PRD.md` §5's encoding would give
-/// each, for K6 (#1058): the values at either edge of the band that needs no
-/// box, and the ones just past it.
+/// Flonums are counted by the form `PRD/GC_PRD.md` §5's encoding gives each,
+/// for K6 (#1058): the values at either edge of the band that needs no box,
+/// and the ones just past it. The boxes made are those of the last class, and
+/// the five shared ones, once each.
 #[test]
-fn the_census_counts_flonums_by_the_form_they_would_have() {
+fn the_census_counts_flonums_by_the_form_they_have() {
     if !GC_CENSUS {
         return;
     }
@@ -349,7 +350,7 @@ fn the_census_counts_flonums_by_the_form_they_would_have() {
     for backend in BOTH_BACKENDS {
         let c = census(backend, &program, &[]);
         let counted = c.list("flonum_class");
-        assert_eq!(counted.iter().sum::<u64>(), c.list("obj_variant")[2]);
+        assert_eq!(c.list("obj_variant")[2], counted[3] + 5, "{backend:?}");
         // What the start and the constants make is far less than one loop.
         let loops: Vec<u64> = counted.iter().map(|n| n / EACH).collect();
         assert_eq!(loops, classes.map(|c| c.len() as u64), "{backend:?}");
