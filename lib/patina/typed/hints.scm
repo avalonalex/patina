@@ -37,7 +37,8 @@
       "if the parameter is to hold this too, say so where it is made: (ann ... (Parameterof T))")
      ((and (eq? want 'void) (not (fits? t 'void)))
       "if nobody needs the value, write Any in the place of Void")
-     ((and (tagged? t 'rec 'own) (null? (cddr t)) (tagged? want (car t)))
+     ((and (tagged? t 'rec 'own) (null? (cddr t)) (tagged? want (car t))
+           (eqv? (second t) (second want)))
       (list "nobody has said what this" (code (show t)) "was made for, so nothing can be written"
             "into it"))
      ((equal? (show rest) (show want))

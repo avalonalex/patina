@@ -168,6 +168,11 @@
     (define w v)
     (string-length w)
     (car 5))
+  (says ("x: in (define x (car (list \"a\")))"
+         "   (car (list \"a\")) is \"a\" and has to be Integer")
+    (: x Integer)
+    (define x (car (list "a")))
+    (+ x 1))
   (says ("make-point: in (: make-point (-> Integer point))"
          "   there is no type with this name: Integer"
          "in (car 5)"
@@ -304,5 +309,11 @@
     (: make-box (All (A) (-> A (Box A))))
     (define-record-type Box (make-box value) box? (value box-value set-box-value!))
     (: fill! (-> Box Void))
-    (define (fill! b) (set-box-value! b 1))))
+    (define (fill! b) (set-box-value! b 1)))
+  (says ("in (a-it (make-b))"
+         "   (make-b) is b and has to be a")
+    (: make-a (-> Integer a))
+    (define-record-type a (make-a it) a? (it a-it))
+    (define-record-type b (make-b) b?)
+    (a-it (make-b))))
 (test-end)
