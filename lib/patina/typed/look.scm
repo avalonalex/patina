@@ -41,9 +41,9 @@
             o)))))
 
 ;;; (look e sc want) is the result of the expression e, where all is known that is in sc.  If want
-;;; is a type, the value has to be in it, and this is the one place that looks whether it is.  It
-;;; also helps: a lambda learns from it what its parameters are.  If sc is #f, the program never
-;;; gets there, and nothing is wrong.
+;;; is a type and the value may be outside of it, that is a complaint.  It also helps: a lambda
+;;; learns from want what its parameters are.  If sc is #f, the program never gets there, and
+;;; nothing is wrong.
 (define (look e sc want)
   (work!)
   (if (not sc) never
@@ -61,15 +61,15 @@
     (cond ((and b (eq? (car b) 'word)) (well-formed! e) ((second b) e sc want))
           ((not (list? e)) (wrong "a call is a list, and this ends with a dot and something else"))
           (else (call e sc want)))))
-(define (good? r want sc)               ; sc: where r is there
+(define (good? r want sc)               ; sc: with all that is known once there is a value
   (or (not sc) (fits? (result-type r) want)
       (and (result-object r) (has-type? (result-object r) want sc))))
 (define (one-value-of e r)              ; the systems do not agree what several values do in a
   (if (one-value? (result-type r)) r    ; variable, an argument or a test
-      (wrong (append (told e "is" (result-type r)) '("has to be one value")))))
+      (wrong (append (told e (result-type r) (result-type r)) '("has to be one value")))))
 
-;;; Names.  An entry is (variable v), see cells.scm; (standard type rule), a standard procedure;
-;;; (word look), a word of the language; or (type n meaning), as `parse` wants it.
+;;; Names.  An entry is (variable v form), see cells.scm; (standard type rule), a standard
+;;; procedure; (word look), a word of the language; or (type n meaning), as `parse` wants it.
 (define (lookup x sc) (cond ((assq x (scope-names sc)) => cdr) (else #f)))
 (define (reference x sc)
   (let ((b (lookup x sc)))
@@ -80,14 +80,15 @@
       ((standard) (value (second b)))
       ((word) (wrong (list (code x) "is a word of the language, and not a value")))
       ((type) (wrong (list (code x) "is a type, and not a value")))
-      (else (wrong (list "I know no type for" (code x)))))))
+      (else (wrong (list "I do not know" (code x) "- it is no variable here, and of the standard"
+                         "procedures I know only some")
+                   (list "if it is one of them, say what it takes and gives:"
+                         (code (list 'trust x '(-> ...)))))))))
 (define (word? x word sc) (and (eq? x word) (eq? 'word (car (lookup x sc)))))
 (define (type-names sc)                 ; for `parse`; a variable can hide a type
-  (let next ((names (scope-names sc)) (seen '()) (out '()))
-    (if (null? names) out
-        (let* ((b (car names)) (type? (and (not (memq (car b) seen)) (eq? 'type (second b)))))
-          (next (cdr names) (cons (car b) seen)
-                (if type? (cons (cons (car b) (cddr b)) out) out))))))
+  (let ((names (scope-names sc)))
+    (map (lambda (b) (cons (car b) (cddr b)))
+         (filter (lambda (b) (and (eq? 'type (second b)) (eq? b (assq (car b) names)))) names))))
 (define (type-written t sc)             ; t: as a program writes it
   (let ((t (call-with-current-continuation
             (lambda (out)
@@ -114,43 +115,32 @@
   (or (fits? (type-of-datum d) t)
       (and (or (pair? d) (vector? d)) (any? (lambda (m) (each? d m)) (kinds-in t)))))
 
-;;; The value of e does not have to be in want.  After the complaint we go on as if it was.  shown
-;;; is want too, but with the names of the type variables that are not known.
+;;; The value of e can be outside of want.  After the complaint we go on as if it was in there.
+;;; shown is want too, but with the names of the type variables that are not known.
 (define (mismatch e r sc want shown)
   (let* ((sc (learn r sc)) (o (result-object r)) (t (type-now r sc))
          (rest (unfit t want)) (fact (list 'is o want)))
     (make-again e r sc want)            ; if it can be made for this, the look ends here
-    (complain
-      (append (told e (if (equal? rest t) "is" "can be") rest)
-              (list "has to be" (code (show shown))))
-      (hint e t rest want sc))
+    (if (not (and (eq? t 'any) (said-in? e)))   ; then nobody knows what this would be without
+        (complain                               ; the first mistake
+          (append (told e rest t) (list "has to be" (code (show shown))))
+          (hint e r t rest want sc)))
     (make-result want yes yes (if (and o (assume fact sc)) (conj (result-after r) fact) yes) o)))
-(define (told e is t)                   ; how a line begins that says what e has to be
-  (if (equal? (show t) e) (list (code e))       ; 7 is 7, and need not be told so
-      (list (code e) is (code (show t)) "and")))
+(define (said-in? e)                    ; is there a complaint about e, or a part of it?
+  (and (pair? e) (list? complaints)
+       (or (any? (lambda (c) (eq? e (complaint-place c))) complaints)
+           (said-in? (car e)) (said-in? (cdr e)))))
+(define (told e rest t)                 ; how a line begins that says what e has to be: it is a t,
+  (let ((others (minus 'any t)))        ; and rest is what does not fit
+    (cond ((equal? (show rest) e) (list (code e)))      ; 7 is 7, and need not be told so
+          ((and (< 6 (length (parts rest))) (equal? t (minus 'any others)))
+           (list (code e) "can be anything but" (code (show others)) "and"))
+          (else (list (code e) (if (equal? rest t) "is" "can be") (code (show rest)) "and")))))
 (define (unfit t want)                  ; what of t is not in want
   (cond ((fits? t want) none)
         ((tagged? t 'or) (join* (map (lambda (t) (unfit t want)) (cdr t))))
         ((and (tagged? t 'use) (any? (lambda (m) (fits? m want)) (kinds-in t)))
          (join* (filter (lambda (m) (not (fits? m want))) (kinds-in t))))
         (else t)))
-(define (hint e t rest want sc)         ; something that helps, for what cannot be seen in the types
-  (let ((b (and (symbol? e) (lookup e sc))) (call (place)))
-    (cond ((and b (eq? (car b) 'variable) (variable-holds (second b)) (not (none? (meet t want))))
-           (list (code e) "is assigned somewhere, so a test does not tell what it is later: give"
-                 "the value a name with let, and test that"))
-          ((and b (eq? (car b) 'variable) (variable-untyped? (second b)))
-           (list "nobody has said what" (code e) "is: say what the procedure takes and gives, with"
-                 "(ann (lambda ...) (-> ...))"))
-          ((and (pair? e) (standard? (car e) 'vector-ref sc) (not (none? (meet t want))))
-           "each reading can give another value: give this one a name with let, and test that")
-          ((and (pair? call) (standard? (car call) 'vector-set! sc) (eq? e (last call)))
-           "if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
-          ((and (eq? want 'void) (not (fits? t 'void)))
-           "if nobody needs the value, its type can be Any")
-          ((equal? (show rest) (show want))
-           '("two types have this name: there are two definitions, or one that means another type"
-             "at each call"))
-          (else #f))))
 (define (standard? x name sc) (and (eq? x name) (eq? 'standard (car (lookup x sc)))))
 (define (last l) (if (null? (cdr l)) (car l) (last (cdr l))))

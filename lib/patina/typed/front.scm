@@ -19,10 +19,11 @@
     (null? said)))
 (define (note c) (set! complaints (cons c complaints)))
 (define (once-each cs)                  ; a clause of a case-lambda can be read for several types
-  (define (same? a) (lambda (b) (and (eq? (complaint-place a) (complaint-place b))
-                                     (equal? (complaint-lines a) (complaint-lines b)))))
+  (define (same? a b)
+    (and (eq? (complaint-place a) (complaint-place b))
+         (equal? (complaint-lines a) (complaint-lines b))))
   (if (null? cs) '()
-      (cons (car cs) (once-each (filter (lambda (c) (not ((same? (car cs)) c))) (cdr cs))))))
+      (cons (car cs) (once-each (filter (lambda (c) (not (same? (car cs) c))) (cdr cs))))))
 
 (define (print-complaint c)
   (define (print-part part) (if (string? part) (display part) (print (vector-ref part 0) 400)))

@@ -290,7 +290,37 @@
           (vector-set! v 0 (vector "a"))
           (vector-ref (vector-ref v 0) 0))
         "a")
-  (good (let ((v (vector))) (ann v (Vectorof String)) (vector-length v)) 0))
+  (good (let ((v (vector))) (ann v (Vectorof String)) (vector-length v)) 0)
+  ;; lists in a vector, that grow: this makes a table, and that a stack
+  (good (let ((buckets (make-vector 3 '())))
+          (let ((add! (ann (lambda (n)
+                             (let ((i (modulo n 3)))
+                               (vector-set! buckets i (cons n (vector-ref buckets i)))))
+                           (-> Integer Void))))
+            (for-each add! '(1 2 4))
+            (map (lambda (l) (length l)) (vector->list buckets))))
+        (0 2 1))
+  (good (let ((stack (vector '())))
+          (vector-set! stack 0 (cons 1 (vector-ref stack 0)))
+          (vector-set! stack 0 (cons 2 (vector-ref stack 0)))
+          (let ((l (vector-ref stack 0))) (if (pair? l) (+ 1 (car l)) 0)))
+        3)
+  (bad (let ((stack (vector '())))
+         (vector-set! stack 0 (cons 1 (vector-ref stack 0)))
+         (let ((l (vector-ref stack 0))) (if (pair? l) (string-length (car l)) 0))))
+  (bad (let ((stack (vector '())))
+         (vector-set! stack 0 (cons 1 (vector-ref stack 0)))
+         (vector-set! stack 0 '())
+         (car (vector-ref stack 0)))))
+
+;; Each variable is found to be assigned only after the look at what stands in it.  With a second
+;; look at everything each time, these fifteen would be far too much.
+(test-group "one in the other"
+  (define (nested n)
+    (if (= n 0) 5
+        (let ((x (string->symbol (string-append "x" (number->string n)))))
+          `(let ((,x 0)) ,(nested (- n 1)) (set! ,x (+ ,x 1)) ,x))))
+  (test-equal "fifteen that are assigned" '(accepted 1) (outcome (list (nested 15)))))
 
 (test-group "constants"
   (good (let ((first-of (ann (lambda (v) (vector-ref v 0)) (-> (Vectorof Real) Real))))

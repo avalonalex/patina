@@ -1,10 +1,11 @@
 ;;; Calls.  An argument whose expression makes a procedure has no result at first.  What the
-;;; parameters of a lambda are, nobody can say before it is known what is wanted there.
+;;; parameters of a lambda are, nobody can say before it is known what is wanted there.  `guessed`
+;;; is what came out when it was last read for a guess, if nothing was wrong.
 (define-record-type argument
   (new-argument expression scope result guessed) argument?
   (expression argument-expression) (scope argument-scope) (result argument-result)
-  (guessed argument-guessed set-argument-guessed!))     ; what came out when it was last read for a
-(define (make-argument e sc r) (new-argument e sc r #f))        ; guess, if nothing was wrong
+  (guessed argument-guessed set-argument-guessed!))
+(define (make-argument e sc r) (new-argument e sc r #f))
 (define (call e sc want)
   (let ((b (lookup (car e) sc)))
     (if (and b (eq? 'standard (car b)) (third b)) ((third b) e sc want)
@@ -44,17 +45,18 @@
              (complain (list "what is called here" (if (null? callable) "is" "can be")
                              (code (show (if (null? callable) t (join* others))))
                              (if (memq 'procedure ms) "and nobody knows what it takes"
-                                 "and has to be a procedure"))))
+                                 "and has to be a procedure"))
+                       (and (pair? (place)) (nobody-has-said (car (place)) sc))))
            never)
           ((null? (cdr ms)) (apply-one (car ms)))
           (else (value (join* (map-in-order (lambda (m) (result-type (apply-one m))) ms)))))))
-(define (apply-first fs args sc want)   ; the first that takes these; what does not fit in the last
-  (let* ((n (length args))              ; one, that is what the complaint is about
-         (fs (filter (lambda (f) (parameters-for f n)) fs)))
-    (if (null? fs) (wrong (list "this does not take" (counted n "argument"))))
+;; The first that takes these.  If there is none, the complaint is about the last one.
+(define (apply-first fs args sc want)
+  (let* ((n (length args)) (fs (filter (lambda (f) (parameters-for f n)) fs)))
+    (if (null? fs) (wrong (list "by its type this does not take" (counted n "argument"))))
     (let next ((fs fs))
-      (define (look) (apply-procedure (car fs) args sc want))
-      (if (null? (cdr fs)) (look) (or (attempt look) (next (cdr fs)))))))
+      (define (try) (apply-procedure (car fs) args sc want))
+      (if (null? (cdr fs)) (try) (or (attempt try) (next (cdr fs)))))))
 (define (parameters-for f n)            ; the types of n arguments, or #f: it does not take so many
   (let* ((ps (fn-params f)) (more (- n (length ps))))
     (cond ((< more 0) #f)
@@ -67,16 +69,17 @@
   (let* ((ids (map (lambda (v) (fresh (spelling v))) (fn-vars f))) (f (instance f ids))
          (params (parameters-for f (length args))))
     (if (not params)
-        (wrong (string-append "this takes " (counted (length (fn-params f)) "argument")
+        (wrong (string-append "by its type this takes " (counted (length (fn-params f)) "argument")
                               (if (fn-rest f) " or more" "") " and gets "
                               (number->string (length args)))))
     (let* ((guess (if (null? ids) '() (guessed-types ids f params args sc want)))
            (before complaints)
            (rs (map-in-order (lambda (a) (held-against (cdr a) (car a) guess sc))
                              (map cons args params)))
-           (guess (if (eq? before complaints) guess     ; if not, what is not known is anything, so
+           ;; after a complaint, what is not known is anything, so that the look can go on
+           (guess (if (eq? before complaints) guess
                       (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
-           (r (value (substitute guess (fn-result f)))))        ; that the look can go on
+           (r (value (substitute guess (fn-result f)))))
       (also (apply conj (map result-after rs))
         (if (fn-test f)
             (answer-about r (car rs) (map (lambda (t) (substitute guess t)) (fn-test f)))
@@ -89,7 +92,8 @@
 (define (held-against p arg guess sc)
   (let ((want (substitute guess p)) (e (argument-expression arg)) (r (argument-result arg)))
     (cond ((and (argument-guessed arg) (fits? (result-type (argument-guessed arg)) want))
-           (argument-guessed arg))      ; often the guess was right, and once is enough
+           (argument-guessed arg))      ; the guess was right.  Without this, twelve calls of map in
+                                        ; each other take too long
           ((not r) (look e (argument-scope arg) want))
           ((good? r want sc) r)
           ((and (holds-places? want)
@@ -106,7 +110,7 @@
 ;;;
 ;;; First come the values, and then the procedures that have a type.  A lambda is read with what is
 ;;; known by then.  What it gives can come back to it, as the second argument of (fold f x l) does.
-;;; So it is read once more, until it gets nothing new.
+;;; So it is read once more, until it gets nothing new; but not more than six times.
 (define (guessed-types ids f params args sc want)
   (define (open? t) (any? (lambda (id) (memv id ids)) (type-variables t)))
   (define (types arg)
@@ -115,25 +119,25 @@
   (define (procedure? t) (tagged? t 'fn 'both 'param))
   (define pairs (map cons args params))
   (define known (filter (lambda (p) (argument-result (car p))) pairs))
-  (define read (filter (lambda (p) (and (not (argument-result (car p))) (open? (cdr p)))) pairs))
-  (define (read-one p s)
-    (let ((a (car p)) (p (cdr p)))
+  (define lambdas (filter (lambda (p) (and (not (argument-result (car p))) (open? (cdr p)))) pairs))
+  (define (read p s)
+    (let* ((a (car p)) (p (cdr p)) (wanted (wanted-so-far p s open?)))
       (set-argument-guessed! a #f)
       (or (quietly
-           (lambda ()
-             (look (argument-expression a) (argument-scope a) (wanted-so-far p s open?)))
+           (lambda () (look (argument-expression a) (argument-scope a) wanted))
            (lambda (r fine?)
              (if fine? (set-argument-guessed! a r))
-             (fit (join* (map (lambda (t) (with-parameters-of p t)) (parts (result-type r))))
-                  p s)))
+             (and (or fine? wanted)     ; if not, its own complaint says best what is missing
+                  (fit (join* (map (lambda (t) (with-parameters-of p t)) (parts (result-type r))))
+                       p s))))
           s)))
   (define given                         ; the variables that say what a lambda gets
     (append-map (lambda (p)
                   (if (tagged? (cdr p) 'fn)
                       (type-variables (list (fn-params (cdr p)) (fn-rest (cdr p))))
                       '()))
-                read))
-  (define-values (procedures values)
+                lambdas))
+  (define-values (procedures others)
     (separated (lambda (p) (procedure? (car (types (car p))))) known))
   (define (new? a)
     (and (not (symbol? (argument-expression a))) (not (result-object (argument-result a)))
@@ -143,11 +147,11 @@
       (define (each fit) (any? (lambda (t) (fit t (cdr p) s)) (types (car p))))
       (and s (or (and (not (new? (car p))) (each fit))
                  (and (or careless? (new? (car p))) (or (each fit-elements) s)))))
-    (fold ask (fold ask s values) procedures))
+    (fold ask (fold ask s others) procedures))
   (let ((nothing (map (lambda (id) (list id '() '())) ids)))
     (let next ((s (or (and want (asked (fit (fn-result f) want nothing) #f)) (asked nothing #t)))
                (rounds 0))
-      (let* ((new (fold read-one s read))
+      (let* ((new (fold read s lambdas))
              (more (filter (lambda (id) (not (fits? (solution (list 'var id) new)
                                                     (solution (list 'var id) s))))
                            given))
@@ -158,7 +162,7 @@
                            s more)))
         (cond ((equal? larger s)
                (map (lambda (id) (cons id (best id (fn-result f) new))) ids))
-              ((> rounds 6) (wrong grows))
+              ((> rounds 6) (wrong it-grows))
               (else (next larger (+ rounds 1))))))))
 ;; A new vector can be made for more than what is in it, and only that has to go into p.
 (define (fit-elements t p s)

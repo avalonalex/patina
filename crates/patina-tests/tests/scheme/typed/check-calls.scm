@@ -114,6 +114,13 @@
   (bad ((ann (lambda (f) (f 5)) (-> (U (-> Integer Integer) (-> String Integer)) Integer))
         string-length)))
 
+;; Each `map` looks at its lambda to find out what it gives, and then has to look whether that is
+;; right.  With two looks for each of them, twelve in each other would be far too much.
+(test-group "one in the other"
+  (define (nested n) (if (= n 0) 5 `(map (lambda (x) ,(nested (- n 1))) '(1))))
+  (test-equal "twelve calls of map" '(accepted ((((((((((((5)))))))))))))
+    (outcome (list (nested 12)))))
+
 (test-group "what is wanted goes in"
   (good (((ann (lambda (x) (lambda (y) (+ x y))) (-> Integer (-> Integer Integer))) 1) 2) 3)
   (bad (((ann (lambda (x) (lambda (y) (+ x y))) (-> Integer (-> Any Integer))) 1) "2"))
@@ -253,6 +260,11 @@
           (put (lambda (x) (+ x 1)) 5 v)
           (+ 1 (vector-ref v 0)))
         7)
+  ;; what the lambda gives is a 2 or 3, and good? takes no other number
+  (good (let ((go (ann (lambda (f x good?) (good? (f (f x))))
+                       (All (A) (-> (-> A A) A (-> A Any) Any)))))
+          (go (lambda (x) (if (eqv? x 1) 2 3)) 1 (ann (lambda (n) n) (-> (U 1 2 3) Any))))
+        3)
   ;; what grows without an end is refused, and there is an answer
   (strict (let ((twice (ann (lambda (f x) (f (f x))) (All (A) (-> (-> A A) A A)))))
             (twice (lambda (x) (vector x)) 1))

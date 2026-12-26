@@ -10,8 +10,8 @@
 ;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
 ;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
 ;;; that is #f is left out.
-(define complaints '())                 ; so far; or #f where the first one ends everything; or
-(define (complain . lines)              ; 'fine or 'wrong, where nobody listens
+(define complaints '())                 ; a list; or #f, where the first one ends everything
+(define (complain . lines)              ; or, where nobody listens, only 'fine or 'wrong
   (let ((c (new-complaint lines)))
     (cond ((not complaints) (raise c))
           ((list? complaints) (set! complaints (cons c complaints)))
@@ -30,7 +30,7 @@
                        ((variable? x) (raise-continuable x))    ; see `settled`
                        (else
                         (out (new-complaint
-                              (list (list "I stumble over this:"
+                              (list (list "this is a mistake of the checker, not of the program:"
                                           (if (error-object? x) (error-object-message x)
                                               (code x)))))))))
                (lambda () (list (thunk))))))))
@@ -41,16 +41,16 @@
     (let ((x (thunk))) (set! complaints outer) x)))
 ;; Is anything wrong in there?  Then #f, and nothing else is left of it.
 (define (attempt thunk) (with-complaints #f (lambda () (catch thunk (lambda (c) #f)))))
-;; For a look that is there to find out something for the next one.  k gets its value, and whether
-;; it may stand, because nothing is wrong.  If the look came to no end, this is #f.
+;; For a look that is there to find out something for the next one.  k gets its value, and #t if
+;; nothing is wrong.  If something makes no sense, the answer is #f, and k gets nothing.
 (define (quietly thunk k)
   (with-complaints 'fine
     (lambda ()
       (catch (lambda () (let ((x (thunk))) (k x (eq? complaints 'fine)))) (lambda (c) #f)))))
 
 ;;; There always is an answer, and nobody has to wait long for it.  So the work is counted, for one
-;;; expression of the program: 1 for each look at a part of it, and 1 for 10 steps of the questions
-;;; about types.
+;;; expression of the program: 1 for each look at a part of it and for each fact that is learned,
+;;; and 1 for 10 steps of the questions about types.
 (define work 0)
 (define steps-before 0)
 (define work-limit 100000)

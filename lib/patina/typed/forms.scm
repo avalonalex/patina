@@ -61,12 +61,16 @@
         (list "it can be that no clause applies, and the value has to be" (code (show want)))
         (map (lambda (x)
                (let ((o (variable-object (second (lookup x sc)))))
-                 (list "then" (code x) "is" (code (show (type-of o sc))))))
+                 (append (list "then" (code x) "is" (code (show (type-of o sc)))) (but-not o sc))))
              (filter (lambda (x)
                        (let ((b (lookup x sc)))
                          (and b (eq? 'variable (car b)) (not (variable-holds (second b))))))
                      (names-in tests '())))))
   (value 'void))
+(define (but-not o sc)                  ; what is known of o, and is in no type
+  (let* ((here? (lambda (n) (and (eqv? o (car n)) (not (none? (meet (type-of o sc) (cdr n)))))))
+         (nots (map cdr (filter here? (scope-nots sc)))))
+    (if (null? nots) '() (list "and not" (code (show (join* (reverse nots))))))))
 (define (names-in x names)              ; each once
   (cond ((pair? x) (if (eq? (car x) 'quote) names (names-in (cdr x) (names-in (car x) names))))
         ((and (symbol? x) (not (memq x names))) (append names (list x)))
@@ -95,7 +99,7 @@
       (let ((r (look (car es) sc #f)))
         (also (result-after r) (sequence (cdr es) (learn r sc) want)))))
 (define (look-at-begin e sc want) (sequence (cdr e) sc want))
-(define (body forms sc want) (sequence forms sc want))
+(define (body forms sc want) (sequence forms sc want))  ; definitions come later
 
 ;;; Names for values.  bs is ((name expression) ...), and run gets the scope where they are known.
 (define (look-at-let e sc want)
@@ -140,9 +144,14 @@
                (each (apply append (map (lambda (b r) (taken-apart (car b) r (second b))) bs rs))))
           (with-variables all vs forms each (map result-after (append rs each)) sc run))))))
 (define (taken-apart formals r e)       ; a result for each name; r, the value of e, has an object
-  (define (different) (wrong (list "the number of values of" (code e) "is not right here")))
   (let* ((rows (map (lambda (m) (if (tagged? m 'many) (cdr m) (list m))) (parts (result-type r))))
          (o (result-object r)))
+    (define (different)
+      (let ((n (length (names-of formals))))
+        (wrong (cons (code e)
+                     (list "gives" (counted (length (car rows)) "value") "and has to give"
+                           (if (list? formals) (number->string n)
+                               (string-append (number->string (- n 1)) " or more")))))))
     (define (give formals rs)
       (cond ((pair? formals) (if (null? rs) (different))
                              (cons (car rs) (give (cdr formals) (cdr rs))))
@@ -170,7 +179,8 @@
   (define (known b)                     ; what is known when this parameter has its new value
     (let* ((r (look (first b) sc #f)) (ps (kinds-in (result-type r))))
       (if (not (or (null? ps) (and (null? (cdr ps)) (tagged? (car ps) 'param))))
-          (wrong (append (told (first b) "is" (result-type r)) '("has to be a parameter object"))))
+          (wrong (append (told (first b) (result-type r) (result-type r))
+                         '("has to be a parameter object"))))
       (conj (result-after r)
             (result-after (look (second b) sc (if (null? ps) #f (second (car ps))))))))
   (let ((facts (apply conj (map-in-order known (second e)))))
@@ -183,7 +193,9 @@
 (define (look-at-ann e sc want)         ; (ann e type)
   (let ((t (type-written (third e) sc))) (as-a t (look (second e) sc t))))
 (define (look-at-trust e sc want)       ; (trust e type): nobody looks whether it is so
-  (let ((t (type-written (third e) sc))) (also (result-after (look (second e) sc #f)) (value t))))
+  (let ((x (second e)) (t (type-written (third e) sc)))
+    (if (and (symbol? x) (not (lookup x sc))) (value t)         ; of what is not in the table
+        (also (result-after (look x sc #f)) (value t)))))
 ;; A template: `(a ,b ,@c) has the symbol a, the value of b, and the elements of c.
 (define (look-at-quasiquote e sc want)
   (define facts yes)
@@ -222,6 +234,6 @@
   (let ((t (go (second e) 1))) (also facts (value t))))
 (define (type-now r sc)                 ; the type of r, where all is known that is in sc
   (if (and sc (result-object r)) (type-of (result-object r) sc) (result-type r)))
-(define (look-at-nothing e sc want) (wrong "this word belongs into another form"))
+(define (look-at-nothing e sc want) (wrong (list (code (car e)) "belongs into another form")))
 (define (look-at-later e sc want)
   (wrong (list (code (car e)) "is a word of the language that I do not know yet")))

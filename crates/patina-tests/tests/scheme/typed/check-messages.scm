@@ -36,7 +36,7 @@
     (ann (lambda (x) (string-length (if x 5 "a"))) (-> Any Integer)))
   (says ("in (lambda (n) (number->string n))"
          "   (number->string n) is String and has to be Void"
-         "   if nobody needs the value, its type can be Any")
+         "   if nobody needs the value, write Any in the place of Void")
     (ann (lambda (n) (number->string n)) (-> Integer Void)))
   (says ("in (+ 1 (floor/ 7 2))"
          "   (floor/ 7 2) is (Values Integer Integer) and has to be one value")
@@ -46,12 +46,23 @@
          "in (cadr l)"
          "   (cdr l) can be '() and has to be (Pairof Any Any)")
     ((ann (lambda (l) (cadr l)) (-> (Listof Integer) Integer)) '(1 2)))
+  ;; what is known of x would be a long list
+  (says ("in (string-length x)"
+         "   x can be anything but '() and has to be String")
+    (ann (lambda (x) (if (null? x) 0 (string-length x))) (-> Any Integer)))
+  (says ("in (ann '(1 2 3) (List Integer))"
+         "   '(1 2 3) is (List 1 2 3) and has to be (List Integer)"
+         "   (List Integer) is for lists with exactly 1 element and (Listof ...) for those of any length")
+    (ann '(1 2 3) (List Integer)))
+  (says ("in (ann '(1 a) (List Integer Integer))"        ; the length is right
+         "   '(1 a) is (List 1 'a) and has to be (List Integer Integer)")
+    (ann '(1 a) (List Integer Integer)))
   (says ("in (cdr entry)"
          "   entry can be #f and has to be (Pairof Any Any)")
     (let ((entry (assv 3 '((1 . "one") (2 . "two"))))) (string-length (cdr entry))))
   (says ("in (cond ((eq? x 'a) 1) ((eq? x 'b) 2))"
          "   it can be that no clause applies, and the value has to be Integer"
-         "   then x is Symbol")
+         "   then x is Symbol and not (U 'a 'b)")
     (ann (lambda (x) (cond ((eq? x 'a) 1) ((eq? x 'b) 2))) (-> Symbol Integer)))
   (says ("in (case x ((a) 1) ((b) 2))"
          "   it can be that no clause applies, and the value has to be Integer"
@@ -59,7 +70,34 @@
     (ann (lambda (x) (case x ((a) 1) ((b) 2))) (-> (U 'a 'b 'c) Integer)))
   (says ("in (cond ((eq? x 5) 1))"      ; x is assigned, and there is nothing to say about it
          "   it can be that no clause applies, and the value has to be Integer")
-    (let ((x 1)) (set! x 2) (ann (cond ((eq? x 5) 1)) Integer))))
+    (let ((x 1)) (set! x 2) (ann (cond ((eq? x 5) 1)) Integer)))
+  ;; and in an argument
+  (says ("in (+ 1 (if x 5))"
+         "   (if x 5) can be Void and has to be Number"
+         "   it does not always give a value: an else is missing")
+    (ann (lambda (x) (+ 1 (if x 5))) (-> Any Any)))
+  (says ("in (+ 1 (when x 5))"
+         "   (when x 5) can be Void and has to be Number"
+         "   it does not always give a value: an else is missing")
+    (ann (lambda (x) (+ 1 (when x 5))) (-> Any Any)))
+  (says ("in (+ 1 (unless x 5))"
+         "   (unless x 5) can be Void and has to be Number"
+         "   it does not always give a value: an else is missing")
+    (ann (lambda (x) (+ 1 (unless x 5))) (-> Any Any)))
+  (says ("in (+ 1 (cond ((pair? x) 5) ((null? x) 6)))"
+         "   (cond ((pair? x) 5) ((null? x) 6)) can be Void and has to be Number"
+         "   it does not always give a value: an else is missing")
+    (ann (lambda (x) (+ 1 (cond ((pair? x) 5) ((null? x) 6)))) (-> Any Any)))
+  (says ("in (+ 1 (case x ((a) 5)))"
+         "   (case x ((a) 5)) can be Void and has to be Number"
+         "   it does not always give a value: an else is missing")
+    (ann (lambda (x) (+ 1 (case x ((a) 5)))) (-> Any Any)))
+  (says ("in (+ 1 (case x ((a) 5) (else (newline))))"     ; here it is there
+         "   (case x ((a) 5) (else (newline))) can be Void and has to be Number")
+    (ann (lambda (x) (+ 1 (case x ((a) 5) (else (newline))))) (-> Any Any)))
+  (says ("in (+ 1 (if x 5 (newline)))"
+         "   (if x 5 (newline)) can be Void and has to be Number")
+    (ann (lambda (x) (+ 1 (if x 5 (newline)))) (-> Any Any))))
 
 (test-group "several complaints about one program"
   (says ("in (+ x 1)"
@@ -102,10 +140,20 @@
     (let ((x (map (lambda (y) (car y)) '(1 2)))) (string-length x)))
   ;; in some systems a promise is a pair
   (says ("in (car x)"
-         "   x is (Promiseof 5) and has to be (Pairof Any Any)"
-         "in (+ 1 (car x))"
-         "   (car x) is Any and has to be Number")
-    (let ((x (delay 5))) (if (pair? x) (+ 1 (car x)) 0))))
+         "   x is (Promiseof 5) and has to be (Pairof Any Any)")
+    (let ((x (delay 5))) (if (pair? x) (+ 1 (car x)) 0)))
+  ;; the arguments are the wrong way round, and nobody knows what the right ones would give
+  (says ("in (vector-ref 0 v)"
+         "   0 has to be Vector"
+         "in (vector-ref 0 v)"
+         "   v is (Vectorof Integer) and has to be Integer")
+    (let ((v (vector 1 2))) (+ 1 (vector-ref 0 v))))
+  ;; but this is certain
+  (says ("in (string-append \"a\" 5)"
+         "   5 has to be String"
+         "in (+ 1 (string-append \"a\" 5))"
+         "   (string-append \"a\" 5) is String and has to be Number")
+    (+ 1 (string-append "a" 5))))
 
 (test-group "what changes"
   (says ("in (string-length x)"
@@ -119,6 +167,17 @@
          "   each reading can give another value: give this one a name with let, and test that")
     (ann (lambda (v) (if (vector-ref v 0) (+ 1 (vector-ref v 0)) 0))
          (-> (Vectorof (U #f Integer)) Integer)))
+  ;; the test and the call are two calls
+  (says ("in (cdr (assq 'a l))"
+         "   (assq 'a l) can be #f and has to be (Pairof Any Any)"
+         "   each call can give another value: give this one a name with let, and test that")
+    (let ((l '((a . 1) (b . 2)))) (if (assq 'a l) (cdr (assq 'a l)) 0)))
+  (says ("in (cdr (if (pair? x) x #f))"
+         "   (if (pair? x) x #f) can be #f and has to be (Pairof Any Any)")
+    (ann (lambda (x) (cdr (if (pair? x) x #f))) (-> Any Any)))
+  (says ("in (+ 1 (car l))"             ; here a test would help, wherever it is
+         "   (car l) can be #f and has to be Number")
+    (ann (lambda (l) (+ 1 (car l))) (-> (Pairof (U #f Integer) Null) Any)))
   (says ("in (vector-set! v 0 \"one\")"
          "   \"one\" has to be Integer"
          "   if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
@@ -138,7 +197,8 @@
          "   (display n) is Void and has to be Integer")
     (ann (lambda (n) (display n)) (-> Integer Integer)))
   (says ("in (spoil! v)"
-         "   v is (Vectorof Integer) and has to be (Vectorof (U Integer String))")
+         "   v is (Vectorof Integer) and has to be (Vectorof (U Integer String))"
+         "   who gets it can write into it, so say where it is made what it may hold: (ann ... (Vectorof T))")
     (let ((spoil! (ann (lambda (v) (vector-set! v 0 "s")) (-> (Vectorof (U Integer String)) Void)))
           (v (ann (vector 1) (Vectorof Integer))))
       (spoil! v)))
@@ -148,13 +208,37 @@
   (says ("in (set! x (floor/ 7 2))"
          "   (floor/ 7 2) is (Values Integer Integer) and has to be one value")
     (let ((x 1)) (set! x (floor/ 7 2)) x))
+  ;; made for one of the two, it is wrong for the other
+  (says ("in (halve! v)"
+         "   v is (Vectorof Integer) and has to be (Vectorof Real)"
+         "   who gets it can write into it, so say where it is made what it may hold: (ann ... (Vectorof T))")
+    (let ((v (vector 1))
+          (halve! (ann (lambda (v) (vector-set! v 0 1/2)) (-> (Vectorof Real) Void)))
+          (first-even? (ann (lambda (v) (even? (vector-ref v 0))) (-> (Vectorof Integer) Boolean))))
+      (halve! v)
+      (first-even? v)))
+  ;; here it would not help
+  (says ("in (sum v)"
+         "   v is (Vectorof String) and has to be (Vectorof Integer)")
+    (let ((sum (ann (lambda (v) (+ (vector-ref v 0) 1)) (-> (Vectorof Integer) Integer)))
+          (v (ann (vector "a") (Vectorof String))))
+      (sum v)))
   (says ("in (set! x (list x))"
-         "   the type of this grows and grows: give it a name with define-type, and say it with ann")
+         "   the type of this grows and grows: say with ann what it may be, and if nothing else helps, Any")
     (let ((x 1)) (set! x (list x)) x))
+  (says ("in (vector-set! v 0 (list 'node (vector-ref v 0) (vector-ref v 0)))"
+         "   the type of this grows and grows: say with ann what it may be, and if nothing else helps, Any")
+    (let ((v (vector 'leaf)))
+      (vector-set! v 0 (list 'node (vector-ref v 0) (vector-ref v 0)))))
   (says ("in (parameterize ((p 5)) (p))"
-         "   5 has to be Boolean")
+         "   5 has to be Boolean"
+         "   if the parameter is to hold this too, say so where it is made: (ann ... (Parameterof T))")
     (let ((p (make-parameter #f)))
-      (parameterize ((p 5)) (p)))))
+      (parameterize ((p 5)) (p))))
+  (says ("in (car 6)"
+         "   6 has to be (Pairof Any Any)")
+    (let ((p (make-parameter 1)))
+      (parameterize ((p 5)) (car 6)))))
 
 (test-group "calls"
   (says ("in (5 6)"
@@ -166,17 +250,21 @@
   (says ("in (f 5)"
          "   what is called here is Procedure and nobody knows what it takes")
     (let ((f (ann car Procedure))) (f 5)))
+  (says ("in (f 5)"
+         "   what is called here is Any and nobody knows what it takes"
+         "   nobody has said what f is: say what the procedure takes and gives, with (ann (lambda ...) (-> ...))")
+    (lambda (f) (f 5)))
   (says ("in (string-length \"a\" \"b\")"
-         "   this takes 1 argument and gets 2")
+         "   by its type this takes 1 argument and gets 2")
     (string-length "a" "b"))
   (says ("in (= 5)"
          "   this takes 2 arguments or more and gets 1")
     (= 5))
   (says ("in (vector-ref (vector 1))"
-         "   this does not take 1 argument")
+         "   by its type this does not take 1 argument")
     (vector-ref (vector 1)))
   (says ("in ((ann (lambda (x . l) x) (-> Integer Integer Integer * Integer)) ...)"
-         "   this takes 2 arguments or more and gets 1")
+         "   by its type this takes 2 arguments or more and gets 1")
     ((ann (lambda (x . l) x) (-> Integer Integer Integer * Integer)) 1))
   (says ("in (p 2)"
          "   a parameter object takes no arguments")
@@ -185,11 +273,14 @@
          "   5 has to be a parameter object")
     (parameterize ((5 6)) 7))
   (says ("in (let-values (((a b) (values 1 2 3))) a)"
-         "   the number of values of (values 1 2 3) is not right here")
+         "   (values 1 2 3) gives 3 values and has to give 2")
     (let-values (((a b) (values 1 2 3))) a))
   (says ("in (let-values (((a b c) (values 1 2))) a)"
-         "   the number of values of (values 1 2) is not right here")
+         "   (values 1 2) gives 2 values and has to give 3")
     (let-values (((a b c) (values 1 2))) a))
+  (says ("in (let-values (((a b . c) 5)) a)"
+         "   5 gives 1 value and has to give 2 or more")
+    (let-values (((a b . c) 5)) a))
   (says ("in (let-values (((a b) (if x (values 1 2) 3))) a)"
          "   (if x (values 1 2) 3) does not always give the same number of values")
     (ann (lambda (x) (let-values (((a b) (if x (values 1 2) 3))) a)) (-> Any Any))))
@@ -199,21 +290,63 @@
          "   x is Any and has to be Number"
          "   nobody has said what x is: say what the procedure takes and gives, with (ann (lambda ...) (-> ...))")
     (let ((f (lambda (x) (+ x 1)))) (f 5)))
+  (says ("in (+ x 1)"
+         "   x is Any and has to be Number"
+         "   nobody has said what x is: say what the procedure takes and gives, with (ann (lambda ...) (-> ...))")
+    (list (lambda (x) (+ x 1))))
+  (says ("in (+ balance n)"             ; that it is assigned is not what matters
+         "   balance is Any and has to be Number"
+         "   nobody has said what balance is: say what the procedure takes and gives, with (ann (lambda ...) (-> ...))"
+         "in (+ balance n)"
+         "   n is Any and has to be Number"
+         "   nobody has said what n is: say what the procedure takes and gives, with (ann (lambda ...) (-> ...))")
+    (lambda (balance) (lambda (n) (set! balance (+ balance n)) balance)))
+  (says ("in (+ n 1)"                   ; a test has said it: the branches are the wrong way round
+         "   n is String and has to be Number")
+    (lambda (n) (if (string? n) (+ n 1) 0)))
   (says ("in (lambda (x) x)"
-         "   this does not take as many arguments as it will be given: it has to be (-> Integer Integer Integer)")
+         "   this will be given 2 arguments, and does not take that many: it has to be (-> Integer Integer Integer)")
     (ann (lambda (x) x) (-> Integer Integer Integer)))
   (says ("in (case-lambda ((x) x) ((x y) y))"
-         "   this does not take as many arguments as it will be given: it has to be (-> Integer Integer * Integer)")
+         "   this will be given 1 argument or more, and does not take that many: it has to be (-> Integer Integer * Integer)")
     (ann (case-lambda ((x) x) ((x y) y)) (-> Integer Integer * Integer)))
   (says ("in (or (string? x) (symbol? x))"
          "   this can say yes, and I cannot see that x is String then")
     (ann (lambda (x) (or (string? x) (symbol? x))) (-> Any Boolean : String)))
   (says ("in (string? x)"
-         "   this can say no, and I cannot see that x is not (U String Symbol) then")
+         "   this can say no, and I cannot see that x is not (U String Symbol) then"
+         "   if a no is to say nothing, write / Nothing at the end of the type")
     (ann (lambda (x) (string? x)) (-> Any Boolean : (U String Symbol))))
   (says ("in (map string-length '(\"a\" b))"
-         "   string-length is (-> String Natural) and has to be (-> (U \"a\" 'b) B)")
+         "   string-length is (-> String Natural) and has to be (-> (U \"a\" 'b) B)"
+         "   it takes String and may be given 'b")
     (map string-length '("a" b)))
+  (says ("in (map string-ref '(\"a\" \"b\"))"
+         "   string-ref is (-> String Integer Char) and has to be (-> (U \"a\" \"b\") B)"
+         "   it will be given 1 argument and does not take that many")
+    (map string-ref '("a" "b")))
+  (says ("in (map car '(1 2 3))"
+         "   car is (All (A A2) (-> (Pairof A A2) A)) and has to be (-> (U 1 2 3) B)"
+         "   it takes (Pairof Any Any) and may be given (U 1 2 3)")
+    (map car '(1 2 3)))
+  (says ("in (ann map (-> (-> Integer Integer) Integer Any))"    ; the first one is right
+         "   map is (All (A B) (-> (-> A B) (Listof A) (Listof B))) and has to be (-> (-> Integer Integer) Integer Any)"
+         "   it takes (Listof Any) and may be given Integer")
+    (ann map (-> (-> Integer Integer) Integer Any)))
+  (says ("in (ann string-length (-> String String))"      ; one can see what is wrong
+         "   string-length is (-> String Natural) and has to be (-> String String)")
+    (ann string-length (-> String String)))
+  ;; nobody has said what n is, and twice does not know it
+  (says ("in ((twice (lambda (n) n)) 5)"
+         "   5 has to be Nothing"
+         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
+    (let ((twice (ann (lambda (f) (lambda (x) (f (f x)))) (All (A) (-> (-> A A) (-> A A))))))
+      ((twice (lambda (n) n)) 5)))
+  (says ("in (map (twice (lambda (n) n)) '(1 2))"
+         "   (twice (lambda (n) n)) is (-> Nothing Nothing) and has to be (-> (U 1 2) B)"
+         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
+    (let ((twice (ann (lambda (f) (lambda (x) (f (f x)))) (All (A) (-> (-> A A) (-> A A))))))
+      (map (twice (lambda (n) n)) '(1 2))))
   (says ("in (string-length x)"
          "   x can be 'b and has to be String")
     (map (lambda (x) (string-length x)) '("a" b)))
@@ -226,20 +359,25 @@
          "   5 has to be A")
     (ann (lambda (x) (if (string? x) 5 x)) (All (A) (-> A A))))
   (says ("in (both string-length vector-length \"a\")"
-         "   vector-length is (-> Vector Natural) and has to be (-> \"a\" Any)")
+         "   vector-length is (-> Vector Natural) and has to be (-> \"a\" Any)"
+         "   it takes Vector and may be given \"a\"")
     (let ((both (ann (lambda (f g x) (f x) (g x)) (All (A) (-> (-> A Any) (-> A Any) A Any)))))
       (both string-length vector-length "a")))
   (says ("in (twice (lambda (x) (vector x)) 1)"
-         "   the type of this grows and grows: give it a name with define-type, and say it with ann")
+         "   the type of this grows and grows: say with ann what it may be, and if nothing else helps, Any")
     (let ((twice (ann (lambda (f x) (f (f x))) (All (A) (-> (-> A A) A A)))))
       (twice (lambda (x) (vector x)) 1)))
   (says ("in (call/cc (lambda (k) (k 5)))"
-         "   nobody has said what this can give, and so not what its procedure may be given: say it with (ann (call/cc ...) type)")
-    (+ 1 (call/cc (lambda (k) (k 5))))))
+         "   nobody has said what this can give, and so not what its continuation may be given: say it with (ann (call/cc ...) type)")
+    (+ 1 (call/cc (lambda (k) (k 5)))))
+  (says ("in (call/cc)"
+         "   this takes 1 argument and gets 0")
+    (call/cc)))
 
 (test-group "names"
   (says ("in (list size)"
-         "   I know no type for size")
+         "   I do not know size - it is no variable here, and of the standard procedures I know only some"
+         "   if it is one of them, say what it takes and gives: (trust size (-> ...))")
     (list size))
   (says ("in (set! size 5)"
          "   I know no variable size")
@@ -257,7 +395,7 @@
          "   there is no type with this name: String")
     (let ((String 5)) (ann "a" String)))
   (says ("in (let ((x 1) (x 2)) x)"
-         "   a name begins here twice")
+         "   the same name is bound here twice")
     (let ((x 1) (x 2)) x)))
 
 (test-group "how it is written"
@@ -311,7 +449,7 @@
          "     (if _ _) or (if _ _ _)")
     (let ((x (+ 1 'a))) (if) (+ 1 'b)))
   (says ("in ,5"
-         "   this word belongs into another form")
+         "   unquote belongs into another form")
     ,5)
   (says ("in (ann 5 Foo)"
          "   there is no type with this name: Foo")

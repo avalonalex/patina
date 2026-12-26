@@ -8,7 +8,7 @@
   (make-variable object holds untyped? made contents rounds age) variable?
   (object variable-object set-variable-object!)
   (holds variable-holds set-variable-holds!)
-  (untyped? variable-untyped?)          ; a parameter, and nobody has said what it takes
+  (untyped? variable-untyped?)          ; a parameter, and nobody has said what it is
   (made variable-made set-variable-made!)       ; of a new vector: (expression . scope)
   (contents variable-contents set-variable-contents!)   ; and what it has to be made for, or #f
   (rounds variable-rounds set-variable-rounds!)
@@ -22,19 +22,15 @@
   (set-variable-object! v (result-object r))
   (if (variable-holds v) (set-variable-holds! v (grown v (variable-holds v) (result-type r)))))
 (define (settled vs look)               ; the look, until nothing new is found out about these
-  (let* ((outer complaints)
-         (r (call-with-current-continuation
-             (lambda (out)
-               (with-exception-handler
-                (lambda (x) (if (memq x vs) (out x) (raise-continuable x)))
-                look)))))
+  (let* ((outer complaints) (r (guard (x ((memq x vs) x)) (look))))
     (if (memq r vs) (begin (set! complaints outer) (settled vs look)) r)))
 (define (once-more v)
   (set-variable-rounds! v (+ 1 (variable-rounds v)))
-  (if (> (variable-rounds v) 20) (wrong grows))
+  (if (> (variable-rounds v) 20) (wrong it-grows))
   (raise v))
-(define grows
-  '("the type of this grows and grows: give it a name with define-type, and say it with ann"))
+(define it-grows
+  '("the type of this grows and grows: say with ann what it may be, and if nothing else helps,"
+    "Any"))
 
 (define (look-at-set! e sc want)
   (let* ((x (second e)) (b (lookup x sc)) (v (and b (eq? 'variable (car b)) (second b))))
@@ -56,7 +52,7 @@
 ;;; it is an A of this call.
 (define (grown v old t)
   (let ((t (general-list (join old (widened (if (younger? t v) 'any t))))))
-    (if (larger-than? 1000 t) (wrong grows) t)))
+    (if (larger-than? 1000 t) (wrong it-grows) t)))
 (define (younger? t v) (any? (lambda (id) (> id (variable-age v))) (type-variables t)))
 (define (widened t)
   (join* (map (lambda (m) (cond ((tagged? m 'num) (if (< (second m) 0) 'int 'nat))
@@ -94,14 +90,17 @@
 ;;; A new vector.  Nobody else knows it, so it can be made for whatever is needed: the elements are
 ;;; there already, and only have to be good for it.  If it has a name, everybody who knows it stands
 ;;; in the text.  So if it is wanted for something else, or is to hold something else, it is made
-;;; for that, and we look once more.
+;;; for that, and we look once more.  This may happen eight times, as it can be wanted for one thing
+;;; here and for another one there, and then it would never end.
 (define (note-new-vector! v e r sc)     ; v gets the value of e, and that is r
   (set-variable-made! v (and (not (result-object r)) (tagged? (result-type r) 'vec) (cons e sc))))
 (define (contents-wanted v) (and (variable-contents v) (list 'vec (variable-contents v))))
 (define (make-again e r sc want)        ; e: the vector itself, or what is put into it
   (define (make-for v t)
-    (let ((t (if (younger? t v) 'any t)) (made (variable-made v)))
-      (if (and (< (variable-rounds v) 8) (not (equal? t (variable-contents v)))
+    (let* ((t (if (younger? t v) 'any t)) (made (variable-made v)) (now (variable-contents v))
+           (often? (>= (variable-rounds v) 8)))
+      (if (and often? (larger-than? 40 (list t now))) (wrong it-grows))
+      (if (and (not often?) (not (equal? t now))
                (attempt (lambda () (look (car made) (cdr made) (list 'vec t)))))
           (begin (set-variable-contents! v t) (once-more v)))))
   (define (elements v)                  ; what is in it now.  Of #f that is only #f, and not Boolean
@@ -118,7 +117,8 @@
                     (any? (lambda (name) (standard? (car call) name sc))
                           '(vector-set! vector-fill!)))
                (let ((v (new-vector (result-object (look (second call) sc #f)) sc)))
-                 (if v (make-for v (join (elements v) (general-type (type-now r sc)))))))))))
+                 (if v (make-for v (general-list (join (elements v)
+                                                       (general-type (type-now r sc))))))))))))
 (define (new-vector o sc)               ; the variable that has got it
   (and o (any? (lambda (b)
                  (and (eq? 'variable (second b)) (variable-made (third b))

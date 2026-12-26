@@ -1,0 +1,71 @@
+;;; What helps, after a complaint that an expression is not what it has to be.  The complaint names
+;;; both types already.  So a hint is about what one cannot see in them, and there is one at most.
+;;; t is the type of the expression e, rest is what of it is not in want, and r the whole result.
+(define (hint e r t rest want sc)
+  (let* ((b (and (symbol? e) (lookup e sc))) (v (and b (eq? 'variable (car b)) (second b)))
+         (form (place))                 ; e stands in it
+         (some-fit? (not (none? (meet t want)))))
+    (define (in-form? word) (and (pair? form) (word? (car form) word sc)))
+    (cond
+     ((and some-fit? (nobody-has-said e sc)))
+     ((and some-fit? v (variable-holds v))
+      (list (code e) "is assigned somewhere, so a test does not tell what it is later: give the"
+            "value a name with let, and test that"))
+     ((and (eq? rest 'void) (else-missing? e sc))
+      "it does not always give a value: an else is missing")
+     ((none? want) no-value-fits)
+     ((and (tagged? t 'fn) (tagged? want 'fn)) (where-they-differ t want))
+     ((and (tagged? want 'pair) (exact-length want) (fits? t '(use Listof any))
+           (not (eqv? (exact-length t) (exact-length want))))
+      (list (code (show want)) "is for lists with exactly" (counted (exact-length want) "element")
+            "and (Listof ...) for those of any length"))
+     ((and (tagged? t 'vec) (tagged? want 'vec) (fits? (second t) (second want)))
+      '("who gets it can write into it, so say where it is made what it may hold:"
+        "(ann ... (Vectorof T))"))
+     ((and some-fit? (pair? e) (standard? (car e) 'vector-ref sc))
+      "each reading can give another value: give this one a name with let, and test that")
+     ((and some-fit? (eq? rest 'false) (call? e sc)
+           (not (pair? (result-object r))))     ; (car x) always is the same
+      "each call can give another value: give this one a name with let, and test that")
+     ((and (pair? form) (standard? (car form) 'vector-set! sc) (eq? e (last form)))
+      "if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
+     ((and (in-form? 'parameterize) (any? (lambda (b) (eq? e (second b))) (second form)))
+      "if the parameter is to hold this too, say so where it is made: (ann ... (Parameterof T))")
+     ((and (eq? want 'void) (not (fits? t 'void)))
+      "if nobody needs the value, write Any in the place of Void")
+     ((equal? (show rest) (show want))
+      '("two types have this name: there are two definitions, or one that means another type at"
+        "each call"))
+     (else #f))))
+(define (nobody-has-said e sc)          ; what e is, if it is a parameter
+  (let ((b (and (symbol? e) (lookup e sc))))
+    (and b (eq? 'variable (car b)) (variable-untyped? (second b))
+         (list "nobody has said what" (code e) "is: say what the procedure takes and gives, with"
+               "(ann (lambda ...) (-> ...))"))))
+(define no-value-fits
+  '("no value fits here, so somewhere it was not found out what a procedure takes: say it where it"
+    "is made, with (ann ... (-> ...))"))
+(define (call? e sc) (and (pair? e) (not (eq? 'word (car (or (lookup (car e) sc) '(#f)))))))
+(define (else-missing? e sc)
+  (define (is? word) (and (pair? e) (word? (car e) word sc)))
+  (or (and (is? 'if) (= 3 (length e))) (is? 'when) (is? 'unless)
+      (and (or (is? 'cond) (is? 'case)) (not (word? (car (last e)) 'else sc)))))
+(define (exact-length t)                ; of the lists in the type t, or #f
+  (cond ((eq? t 'null) 0)
+        ((tagged? t 'pair) (let ((n (exact-length (third t)))) (and n (+ n 1))))
+        (else #f)))
+(define (where-they-differ t want)      ; a procedure takes something else than it will be given
+  (let* ((ids (map (lambda (v) (fresh (spelling v))) (fn-vars t))) (given (fn-params want))
+         (params (parameters-for (instance t ids) (length given))))
+    (define (says-too-much? p)          ; if anything stands for its type variables
+      (any? (lambda (id) (memq '- (signs id p))) ids))
+    (define (differ given p)
+      (let ((p (substitute (map (lambda (id) (cons id 'any)) ids) p)))
+        (cond ((fits? given p) #f)
+              ((none? p) no-value-fits)
+              (else (list "it takes" (code (show p)) "and may be given"
+                          (code (show (unfit given p))))))))
+    (if (not params)
+        (list "it will be given" (counted (length given) "argument") "and does not take that many")
+        (any? (lambda (g+p) (and (not (says-too-much? (cdr g+p))) (differ (car g+p) (cdr g+p))))
+              (map cons given params)))))
