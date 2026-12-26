@@ -87,6 +87,23 @@
 (test-equal "without the integers" (cons 'U (counted 1 100 (lambda (i) (name "G" i))))
   (show (minus (grammar 'G) (grammar 'Integer))))
 
+;; A language in layers: an expression is made of two terms, a term of two factors, and so on.  So
+;; there are 2^20 ways down, and each question has to be asked only once.  Also in a call, while it
+;; is not yet known what the A of the procedure is.
+(define layers
+  (let ((layer (lambda (L number)
+                 (lambda (i)
+                   (let ((next (name L (+ i 1))))
+                     `(define-type ,(name L i)
+                        ,(if (= i 20) number `(U ,number (List ,(kind i) ,next ,next)))))))))
+    (define-types (append (counted 1 20 (layer "L" 'Integer)) (counted 1 20 (layer "M" 'Real)))
+                  standard-types)))
+(test-equal "20 layers" '(#t #f)
+  (list (fits? (type 'L1 layers) (type 'M1 layers)) (fits? (type 'M1 layers) (type 'L1 layers))))
+(test-equal "20 layers in a call" '(#t #f)
+  (map (lambda (t) (fits? (type t layers) (type '(-> L1 1 1) layers)))
+       '((All (A) (-> M1 A A)) (All (A) (-> M2 A A)))))
+
 ;; ---- Long data
 
 ;; The type of a value that is written in a program is as large as the value.
@@ -128,6 +145,16 @@
 (test-equal "2^20 members, and each is in the other type" '(#f (T20 Integer) #t)
   (let ((a (type '(T20 Integer) many)) (b (type '(T20 Real) many)))
     (list (fits? a b) (show (meet a b)) (pair? (show (minus a b))))))      ; some of them are left
+
+;; (D1 A) has only two members, but there are 2^40 numbers in each.
+(define doubled
+  (define-types
+   (cons '(define-type (D41 A) (U (Pairof A 'l) (Pairof A 'r)))
+         (counted 1 40
+           (lambda (i) `(define-type (,(name "D" i) A) (,(name "D" (+ i 1)) (Pairof A A))))))
+   standard-types))
+(test-equal "2^40 numbers in 2 members" '(#f (D1 Integer) (D1 Integer))
+  (answers (type '(D1 Integer) doubled) (type '(D1 Real) doubled)))
 
 ;; (S0 A B) has two ends, and (S20 A B) has 2^21.  Only the last one is a B.
 (define large

@@ -75,6 +75,7 @@
    ((All (A) (-> (U A #f) A)) (-> (U Integer #f) Integer))
    ((All (A) (-> (U A #f) A)) (-> Boolean #t))
    ((All (A) (-> (U A Integer) A)) (-> (U 1 String) String))
+   ((All (A) (-> (U (Pairof #t A) (Pairof #f A)) A)) (-> (Pairof Boolean Integer) Integer))
    ;; what one argument has told is not forgotten at the next one
    ((All (A) (-> A Integer A)) (-> String 1 String))
    ((All (A) (-> A Symbol A)) (-> String 'a String))
@@ -196,6 +197,12 @@
    ((All (A B) (-> (-> A B) (-> A B))) (-> Id Id))
    ;; the second gives only what is a Symbol and also an 'a or a number
    (Only (-> (Test Symbol) (Listof (U Integer 'a)) (Listof 'a)))))
+
+;; The types of values that are written in a program say what these are.
+(test-equal "what one argument has told, after a string" #t
+  (let ((names (cons (list 'Tea 0 (type-of-datum "tea")) names)))
+    (fits? (parse '(All (A) (-> A String A A)) names)
+           (parse '(-> Integer Tea Natural Real) names))))
 
 ;; What is left of (Give? Integer) without the #f is a (Give Integer), and has no name.  If this is
 ;; put into a Give? again, there is an All inside an All, and both come from the same definition.

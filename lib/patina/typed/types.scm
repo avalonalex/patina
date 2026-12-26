@@ -215,7 +215,7 @@
     (define (in t) (substitute s t))
     (make-fn (fn-vars t) (map in (fn-params t)) (in (fn-rest t)) (in (fn-result t))
              (and (fn-test t) (map in (fn-test t)))))
-  (if (or (not (pair? t)) (memq (car t) '(num sym text))) t
+  (if (not (pair? t)) t
       (case (car t)
         ((var) (let ((b (assv (second t) s))) (if b (cdr b) t)))
         ((or) (join* (map in (cdr t))))

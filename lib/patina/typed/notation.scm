@@ -113,7 +113,7 @@
   (define (head-of form)                ; (name A ...)
     (let ((head (and (list? form) (<= 2 (length form) 3) (eq? (car form) 'define-type)
                      (if (pair? (second form)) (second form) (list (second form))))))
-      (if (and head (names? head)) head
+      (if (names? head) head
           (wrong form "I want (define-type name type) or (define-type (name A ...) type):"))))
   (if (not (and (tree? forms) (list? forms))) (wrong forms "I want a list of definitions:"))
   (let* ((heads (map-in-order head-of forms))
@@ -145,7 +145,7 @@
 (define (body name)                     ; of a record: its fields, and they may come later
   (cond ((assv name definitions) => third) (else '())))
 (define (names-in x)                    ; x: a type, or several
-  (cond ((or (not (pair? x)) (memq (car x) '(num sym text))) '())
+  (cond ((not (pair? x)) '())
         ((memq (car x) '(use rec own)) (cons (second x) (append-map names-in (cddr x))))
         (else (append-map names-in x))))
 (define (numbers-in x) (append (names-in x) (type-variables x)))
@@ -189,7 +189,7 @@
 ;; none, its no is right, and so it is one.
 (define (tests-of names) (table-of-places names in-tests))
 (define (in-tests x ids)
-  (if (or (not (pair? x)) (memq (car x) '(num sym text))) '()
+  (if (not (pair? x)) '()
       (append (case (car x)
                 ((fn) (numbers-in (fn-test x)))
                 ((use rec) (numbers-in (arguments-for ids x)))
@@ -239,11 +239,9 @@
   (let next ((vars (fn-vars f)) (ids '())
              (taken (map spelling (append (names-in f) (type-variables f)))))
     (if (null? vars)
-        (if (equal? ids (reverse (fn-vars f))) f
-            (cons 'fn (cons (reverse ids) (cddr (instance f (reverse ids))))))
-        (let* ((name (spelling (car vars))) (new (new-name name taken)))
-          (next (cdr vars) (cons (if (eq? new name) (car vars) (fresh new)) ids)
-                (cons new taken))))))
+        (cons 'fn (cons (reverse ids) (cddr (instance f (reverse ids)))))
+        (let ((new (new-name (spelling (car vars)) taken)))
+          (next (cdr vars) (cons (fresh new) ids) (cons new taken))))))
 (define (new-name name taken)
   (let next ((new name) (n 2))
     (if (not (memq new taken)) new

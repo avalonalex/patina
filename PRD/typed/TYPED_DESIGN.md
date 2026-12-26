@@ -3645,6 +3645,14 @@ put mistakes in.**
 Such a test cannot show that a rule is right, since the world is larger than 57 values. But most wrong rules are wrong
 in a small world already.
 
+But it finds only what has a place in it. When the types were written again for Patina, each pair of some sixty types
+was held against a small world from the first day. One line of the code looked after a procedure for every `A` with
+another procedure for every `A` inside it: if the outer one is used for integers, the inner `A` has to stay what it
+is. Another program then took out one part of the code after the other, and ran the tests each time. They did not miss
+this line. So the author took it for needless and left it out. An hour later a reader had a question to which the
+answer was now a wrong yes. No type of the small world had the one inside the other. **If a rule can go and nothing
+breaks, look for the missing test first.**
+
 ### Programs that nobody wrote
 
 Authors test for the mistakes that they can think of. So there is also a program that makes programs. It takes one of
