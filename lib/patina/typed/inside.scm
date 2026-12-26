@@ -6,44 +6,51 @@
 ;;; that nobody would wait for the exact one.  So the steps are counted, and when there were too
 ;;; many, what is left to ask is answered with the careful answer: "no" here, and in `meet` and
 ;;; `minus` the larger of two types.
-(define step-limit 50000)               ; two grammars with 30 kinds of nodes need 5000
+(define step-limit 30000)               ; two grammars with 100 kinds of nodes need 19000
 (define steps #f)                       ; since the question began, or #f between two questions
 (define (step!) (set! steps (+ steps 1)) (<= steps step-limit))
 (define (weigh x) (if (pair? x) (and (weigh (car x)) (weigh (cdr x))) (step!)))
 (define (question ask)
-  (let ((outer asked) (first? (not steps)))     ; it can come up inside of another question
-    (dynamic-wind (lambda () (set! asked '()) (if first? (set! steps 0)))
-                  ask
-                  (lambda () (set! asked outer) (if first? (set! steps #f))))))
+  (let ((outer asked) (first? (not steps))      ; it can come up inside of another question
+        (number counter) (names spellings))     ; the variables that it makes end with it
+    (dynamic-wind
+     (lambda () (set! asked '()) (if first? (begin (set! steps 0) (set! refused '()))))
+     ask
+     (lambda ()
+       (set! asked outer)
+       (if first? (begin (set! steps #f) (set! counter number) (set! spellings names)))))))
 
 ;;; A named type can contain itself, so a question can come back to itself.  Then there was no
 ;;; reason to say no, and there will be none: the answer is yes.  `asked` has the questions that are
-;;; being answered.
+;;; being answered.  And `refused` has those with the answer no, as many come up again and again.
 ;;;
 ;;; Some type variables can be open: those of a procedure for all types, where one for some types is
 ;;; wanted.  s has (variable lowers uppers) for each, the types that have to be inside it and those
 ;;; that it has to be inside.  The answer is s with what this question adds, or #f for no.
 (define asked '())
+(define refused '())
 (define (sub a b s)
   (cond ((not (step!)) #f)
-        ((equal? a b) s)
+        ((member a (parts b)) s)
         ((eq? b 'any) (and (one-value? a) s))
         ((open? a s) (bound a b #f s))
         ((open? b s) (bound b a #t s))
         ((tagged? a 'or) (fold (lambda (m s) (and s (sub m b s))) s (cdr a)))
-        ((and (list-type? a) (list-type? b)) (sub (third a) (third b) s))
         ((tagged? a 'use) (once a b s (lambda () (sub (unfold a) b s))))
         ((tagged? b 'use) (once a b s (lambda () (sub a (unfold b) s))))
-        ((eq? a 'any) (sub (cons 'or everything) b s))
+        ((eq? a 'any) (once a b s (lambda () (sub (cons 'or everything) b s))))
         ((tagged? b 'or) (sub-of-union a (cdr b) s))
         (else (sub-of-one a b s))))
 (define (once a b s ask)                ; (ask) looks at what the types are made of
-  (cond ((member (list a b) asked) s)
-        ((not (weigh (list a b))) #f)
-        (else
-         (let ((outer asked))
-           (set! asked (cons (list a b) asked))
-           (let ((answer (ask))) (set! asked outer) answer)))))
+  (let ((q (list a b)) (outer asked))
+    (cond ((member q asked) s)
+          ((or (member q refused) (not (weigh q))) #f)
+          (else
+           (set! asked (cons q asked))
+           (let ((answer (ask)))
+             (set! asked outer)
+             (if (not (or answer (pair? s))) (set! refused (cons q refused)))
+             answer)))))
 ;; Is a in one of the bs?  Open variables come last: they get only what has no other place.  And a
 ;; type of pairs can be in several of them together, as (Pairof Boolean Any) is in one with #t and
 ;; one with #f.
@@ -92,10 +99,11 @@
                  ((not (tagged? b 'vec)) #f)
                  ((none? (second a)) s)
                  (else (both-ways (second a) (second b) s))))
-    ((own) (and (same-name?)
-                (each (if (eq? (second a) 'Promiseof) can-be-read       ; a promise never changes
-                          (lambda (x y s) (if (equal? y unknown) s (both-ways x y s))))
-                      (cddr a) (cddr b) s)))
+    ((own) (cond ((not (same-name?)) #f)
+                 ((null? (cddr b)) s)
+                 ((eq? (second a) 'Promiseof)   ; what is in a promise never changes
+                  (sub (if (null? (cddr a)) 'any (third a)) (third b) s))
+                 (else (and (pair? (cddr a)) (each both-ways (cddr a) (cddr b) s)))))
     ((rec) (cond ((eq? b 'record) s)
                  ((not (same-name?)) #f)
                  (else                  ; what counts is what the fields hold
@@ -158,7 +166,7 @@
 (define (open? t s) (and (tagged? t 'var) (assv (second t) s) #t))
 (define (bound v t below? s)            ; t has to be inside v, or v inside t
   (let* ((b (assv (second v) s)) (lowers (second b)) (uppers (third b)))
-    (cond ((or (not (one-value? t)) (equal? t unknown)) #f)
+    (cond ((not (one-value? t)) #f)
           ((member t (if below? lowers uppers)) s)
           (below? (fold (lambda (u s) (and s (sub t u s)))
                         (cons (list (car b) (cons t lowers) uppers) s) uppers))
@@ -171,5 +179,5 @@
     (define (solve v)
       (cons v (if (or (memv v path) (not (step!))) none
                   (join* (map (lambda (t) (next t (cons v path)))
-                              (reverse (second (assv v s))))))))
+                              (second (assv v s)))))))
     (substitute (map solve (filter (lambda (v) (assv v s)) (type-variables t))) t)))

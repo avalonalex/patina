@@ -13,10 +13,10 @@
 ;;;   (fn vars params rest result test)      a procedure, see below
 ;;;   (both F ...)                 a procedure that has all these types
 ;;;   (param A)                    a parameter object
-;;;   (rec name A ...)             a record type, with what it takes
-;;;   (own name A ...)             a type that somebody else defines, of which nothing is known here
+;;;   (rec name A ...)             a record type, with what it takes; (rec name): nobody knows what
+;;;   (own name A ...)             a type that somebody else defines; (own name) as for a record
 ;;;   (use name A ...)             a type with a definition, which may mention itself
-;;;   (var a)                      a type variable; (var 0) is a type that nobody knows, see `seen`
+;;;   (var a)                      a type variable
 ;;;   (many A ...)                 several values at once, as a procedure can give them
 ;;;   (or A ...)                   a union: flat, and no member is plainly inside another
 ;;; In a procedure type, vars are the variables of an (All (A ...) ...), params is a list of types,
@@ -29,7 +29,7 @@
 ;;; A type variable or a named type is a number, so that two with one name are never mixed up.  The
 ;;; larger number is the younger one.
 (define counter 0)
-(define spellings '(?))                 ; of 0, the type that nobody knows
+(define spellings '(?))
 (define (fresh name)
   (set! counter (+ counter 1))
   (set! spellings (cons name spellings))
@@ -68,9 +68,10 @@
            new))))
 (let ((a (list 'var (fresh 'A))))
   (define-name! 'Listof (cdr a) (list 'or 'null (list 'pair a (list 'use 'Listof a)))))
-(define (field-types t)                 ; of a (rec name A ...)
-  (let ((d (definition (second t))))
-    (map (lambda (f) (substitute (map cons (first d) (cddr t)) f)) (second d))))
+(define (field-types t)                 ; of a (rec name A ...), or with `unknown` as every A
+  (let* ((d (definition (second t)))
+         (as (if (null? (cddr t)) (map (lambda (v) unknown) (first d)) (cddr t))))
+    (map (lambda (f) (substitute (map cons (first d) as) f)) (second d))))
 (define (record-changes name) (third (definition name)))
 
 ;;; The members of a type: what a union is a union of, with the names on top unfolded.
@@ -147,7 +148,7 @@
         ((or (two-of? 'vec) (two-of? 'fn 'both 'param)
              (and (two-of? 'rec) (eqv? (second a) (second b))))
          a)
-        (else none)))
+        (else (if (step!) none a))))    ; after the last step nobody knows
 ;; No value is of two of these kinds, says R7RS.  A promise is of none of them on the systems that
 ;; we know; but on one of them it is a pair, and R7RS allows that it is a procedure.
 (define (known-kind? m)
@@ -168,10 +169,9 @@
         (else a)))
 
 ;;; A test like box? finds out that something is a box, and not what may be in it.  The type for
-;;; that is (rec Box (var 0)), some box.  What is read from it has to have a type that is large
-;;; enough for all that it can be; and what may be written into it one that is small enough: usually
-;;; nothing.  (seen t #t) is the first of the two, for the type t of a field, and (seen t #f) the
-;;; second.
+;;; that is (rec Box), some box.  In the type t of its field stands `unknown` then.  What is read
+;;; from the field has to have a type that is large enough for all that it can be: (seen t #t).  And
+;;; what may be written into it one that is small enough, usually nothing: (seen t #f).
 (define unknown '(var 0))
 (define (seen t larger?)
   (define (part t) (seen t larger?))
@@ -185,33 +185,24 @@
          (make-fn (fn-vars t) (map given (fn-params t)) (and (fn-rest t) (given (fn-rest t)))
                   (part (fn-result t)) #f))
         ((not larger?) none)
-        ((tagged? t 'rec 'own)
-         (cons (car t) (cons (second t) (map (lambda (a) unknown) (cddr t)))))
-        ((tagged? t 'vec) 'vector)
+        ((tagged? t 'rec 'own) (list (car t) (second t)))
         (else 'any)))
 
-;;; Type variables, and types in their place.  s is a list of (variable . type).  A type can stand
-;;; inside of itself, as in the type of (f (f 1)): so what begins inside is not replaced.
-(define (type-variables t)              ; those that stand in it and do not begin there
+;;; Type variables, and types in their place.  s is a list of (variable . type).
+(define (type-variables t)
   (cond ((or (not (pair? t)) (memq (car t) '(num sym text))) '())
         ((eq? (car t) 'var) (list (second t)))
-        ((eq? (car t) 'fn) (filter (lambda (v) (not (memv v (fn-vars t))))
-                                   (type-variables (cddr t))))
         (else (append (type-variables (car t)) (type-variables (cdr t))))))
 (define (substitute s t)
-  (define (go t)
-    (if (not (pair? t)) t
-        (case (car t)
-          ((var) (let ((b (assv (second t) s))) (if b (cdr b) t)))
-          ((or) (join* (map go (cdr t))))
-          ((pair) (pair-type (go (second t)) (go (third t))))
-          ((fn)
-           (let ((s (filter (lambda (b) (not (memv (car b) (fn-vars t)))) s)))
-             (define (inside t) (substitute s t))
-             (make-fn (fn-vars t) (map inside (fn-params t)) (inside (fn-rest t))
-                      (inside (fn-result t)) (and (fn-test t) (map inside (fn-test t))))))
-          (else (if (list-type? t) (list-of (go (third t))) (cons (car t) (map go (cdr t))))))))
-  (if (null? s) t (go t)))
+  (define (in t) (substitute s t))
+  (if (not (pair? t)) t
+      (case (car t)
+        ((var) (let ((b (assv (second t) s))) (if b (cdr b) t)))
+        ((or) (join* (map in (cdr t))))
+        ((pair) (pair-type (in (second t)) (in (third t))))
+        ((fn) (make-fn (fn-vars t) (map in (fn-params t)) (in (fn-rest t)) (in (fn-result t))
+                       (and (fn-test t) (map in (fn-test t)))))
+        (else (if (list-type? t) (list-of (in (third t))) (cons (car t) (map in (cdr t))))))))
 
 ;;; The type of a value that is written in a program.  It says exactly what it is, but for lists of
 ;;; more than 8 elements only what they have in common: on level 1 a number is just a number, and on

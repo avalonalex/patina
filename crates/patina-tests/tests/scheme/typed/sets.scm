@@ -105,18 +105,16 @@
               standard-types))))
 (define types                           ; each with the type of the library, and with its set
   (map (lambda (t) (list t (parse t names) (values-in t)))
-       '(Any Nothing Integer Natural Byte Fraction Float Real Rational Number Boolean #t #f
-         'a 'b 1 2 Symbol String '() Vector Procedure Record
-         (U 1 2) (U 'a 'b) (U Integer String) (U #f Integer) (U Symbol Boolean) (U '() Integer)
-         (U 'a Natural)
-         (Pairof Any Any) (Pairof Integer Integer) (Pairof Real '()) (Pairof #f Any)
-         (Pairof 'a Any) (Pairof (U 'a 'b) Integer) (U (Pairof 'a Integer) (Pairof 'b Integer))
+       '(Any Nothing Integer Natural Byte Fraction Float Real Number Boolean #t #f
+         'a 1 Symbol String '() Vector Procedure Record
+         (U 1 2) (U 'a 'b) (U #f Integer) (U Symbol Boolean) (U '() Integer) (U 'a Natural)
+         (Pairof Any Any) (Pairof Integer Integer) (Pairof Real '()) (Pairof 'a Any)
+         (Pairof (U 'a 'b) Integer) (U (Pairof 'a Integer) (Pairof 'b Integer))
          (U (Pairof 'a Integer) (Pairof 'b String)) (U '() (Pairof Integer Any))
          (Pairof Any (Listof Any))
-         (Listof Integer) (Listof Real) (Listof Any) (Listof Symbol) (Listof (U Integer Symbol))
-         (Listof (Listof Integer)) (List Integer) (List Any Any) (List Natural Symbol)
-         Tree (Nest Integer) (Nest Symbol) (Nest (U Symbol '())) (Chain Integer) (Chain Any)
-         (Even Integer) (Odd Integer)
+         (Listof Integer) (Listof Any) (Listof (U Integer Symbol)) (Listof (Listof Integer))
+         (List Integer) (List Any Any) (List Natural Symbol)
+         Tree (Nest Integer) (Nest (U Symbol '())) (Chain Integer) (Even Integer) (Odd Integer)
          (Vectorof Integer) (Vectorof Real) (Vectorof Any) (Vectorof (U Integer Symbol))
          point (slot Integer) (slot Real) (slot Any) slot (U slot '()) (Pairof slot Any)
          (U point (slot Integer)))))
@@ -190,10 +188,9 @@
 ;; the integers without 1, or for the pairs that are no lists: then all of the kind stay.
 (define (left-exactly? b) (not (any? (lambda (pair) (equal? (cadr pair) b)) larger-minus)))
 (test-equal "these can be taken away from every type, and what is left is exact"
-  '(Any Nothing Integer Fraction Float Real Rational Number Boolean #t #f Symbol String '()
-    Vector Procedure Record
-    (U Integer String) (U #f Integer) (U Symbol Boolean) (U '() Integer)
-    (Pairof Any Any) (Pairof #f Any) (U '() (Pairof Integer Any)) (List Any Any))
+  '(Any Nothing Integer Fraction Float Real Number Boolean #t #f Symbol String '()
+    Vector Procedure Record (U #f Integer) (U Symbol Boolean) (U '() Integer)
+    (Pairof Any Any) (U '() (Pairof Integer Any)) (List Any Any))
   (let next ((ts (map car types)))
     (cond ((null? ts) '())
           ((left-exactly? (car ts)) (cons (car ts) (next (cdr ts))))

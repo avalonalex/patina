@@ -25,7 +25,8 @@
                       ;; not one of these can be changed
                       (row #f (List A Integer)) (rows #f (Listof A)) (maybe #f (U A #f))
                       (source #f (-> A)) (sink #f (-> A Integer)) (sinks #f (-> A * Integer))
-                      (test #f (-> Any Boolean : A)) (several #f (-> (Values A Integer)))
+                      (test #f (-> Any Boolean : A)) (yes #f (-> Any Boolean : A / Nothing))
+                      (several #f (-> (Values A Integer))) (tagged #f (List 'var A))
                       (keeper #f (box A)) (table #f (Vectorof A)) (step #f (-> (box A) (box A)))
                       ;; and these can
                       (row! #t (List A Integer)) (maybe! #t (U A #f)) (sink! #t (-> A Integer))
@@ -44,17 +45,20 @@
                   (list name name) (list name 'Record) (list (list name 'Integer) 'Any)))
    (ask! #f (list (list 'Record name) (list 'Any name)
                   (list (list name 'Integer) (if (eq? name 'box) 'node 'box)))))
- '(node box row rows maybe source sink sinks test several keeper table step row! maybe! sink! test!
-        keeper!))
+ '(node box row rows maybe source sink sinks test yes several tagged keeper table step
+   row! maybe! sink! test! keeper!))
 
 (ask! #t
  '(;; what can only be read may be taken for something larger
    ((node Integer) (node Real)) ((node (node Integer)) (node (node Any))) ((rows 1) (rows Integer))
    ((source Integer) (source Any)) ((sink Any) (sink Integer)) ((several 1) (several Any))
    ((maybe #f) (maybe Integer))         ; the same set of records
+   ((node (box Integer)) (node box)) ((box box) (box box))      ; one in which there is some box
    ;; so this is what can be read from some node, some row, ...
    (node (node Any)) (row (row Any)) (rows (rows Any)) (maybe (maybe Any)) (source (source Any))
-   (several (several Any)) (sink (sink Nothing)) (sinks (sinks Nothing))))
+   (several (several Any)) (tagged (tagged Any)) (sink (sink Nothing)) (sinks (sinks Nothing))
+   ;; its yes says nothing then, and its no neither
+   (yes (yes Any))))
 
 (ask! #f
  '(((node Any) (node Integer)) ((source Any) (source Integer)) (source (source Integer))
@@ -70,7 +74,9 @@
    ((keeper Integer) (keeper Any)) (keeper (keeper Any)) (keeper! (keeper! Any))
    ((table Integer) (table Any)) (table (table Any))
    ;; careful: nobody can make a (box Nothing) or a (row Nothing), and the library does not see it
-   (step (step Nothing)) ((row Nothing) Nothing)))
+   (step (step Nothing)) ((row Nothing) Nothing)
+   ;; where some box is wanted, one can write another one
+   ((box (box Integer)) (box box)) ((box Integer) (box box)) ((box Integer) (box (Vectorof box)))))
 
 (for-each                               ; a, b, what is in both, what is in a and not in b
  (lambda (l)

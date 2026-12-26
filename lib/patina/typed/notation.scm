@@ -69,8 +69,7 @@
                          "; is an (All (A ...) ...) missing around it?" "")
                      ":")))
          (n (second meaning)) (type (third meaning)))
-    (cond ((and (null? arguments) (tagged? type 'rec 'own))     ; Box: some box
-           (append type (map (lambda (x) unknown) (make-list n))))
+    (cond ((and (null? arguments) (tagged? type 'rec 'own)) type)       ; Box: some box
           ((not (= n (length arguments)))
            (wrong t "this name takes " n (if (= n 1) " type" " types") ", and gets "
                   (length arguments) ":"))
@@ -190,8 +189,7 @@
            ((var) (spelling (second t)))
            ((use rec own)
             (let ((name (spelling (second t))))
-              (if (or (null? (cddr t)) (member unknown (cddr t))) name
-                  (cons name (map show (cddr t))))))
+              (if (null? (cddr t)) name (cons name (map show (cddr t))))))
            (else
             (let* ((test (fn-test t))
                    (arrow (append '(->) (map show (fn-params t))

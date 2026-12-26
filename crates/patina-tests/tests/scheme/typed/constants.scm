@@ -38,7 +38,8 @@
   (let next ((i 1) (l '())) (if (> i n) l (next (+ i 1) (cons (row i) l)))))
 (define (word i) (string->symbol (string-append "w" (number->string i))))
 (define (sign i) (if (even? i) 'add 'neg))
-(define (deep n) (if (= n 0) 'end (list (deep (- n 1)))))      ; (((end)))
+(define (mixed i n)                     ; n numbers and strings, in another way for each i
+  (if (= n 0) '() (cons (if (even? i) i "odd") (mixed (quotient i 2) (- n 1)))))
 (define (list-of t) (list 'Pairof t (list 'Listof t)))
 (for-each
  (lambda (l) (test-equal (car l) (cadr l) (show (type-of-datum (cadr (cdr l))))))
@@ -49,8 +50,7 @@
         (rows 300 (lambda (i) (list (word i) (number->string i)))))
   (list "the same as a vector" '(Vectorof (U (List 'add Natural) (List 'neg Natural)))
         (list->vector (rows 100 (lambda (i) (list (sign i) i)))))
-  (list "more than 30 kinds of lines" (list-of 'Any)
-        (rows 100 (lambda (i) (deep (modulo i 40)))))
+  (list "more than 30 kinds of lines" (list-of 'Any) (rows 40 (lambda (i) (mixed i 6))))
   (list "one more kind of element" (list-of '(U Natural "x"))
         (rows 9 (lambda (i) (if (= i 4) "x" i))))))
 
@@ -62,6 +62,7 @@
   (let ((l (list 1))) (set-car! l l) (set-cdr! l l) l))
 (define (ring)                          ; #0=#(#0# 2)
   (let ((v (vector 1 2))) (vector-set! v 0 v) v))
+(define (deep n) (if (= n 0) 'end (list (deep (- n 1)))))      ; (((end)))
 (for-each
  (lambda (l)
    (test-equal (car l) (cadr (cdr l)) (fits? (type-of-datum (cadr l)) (type (car (cddr (cdr l)))))))
@@ -81,5 +82,8 @@
        (list "a tree without leaves" (tree) #t '(Pairof (Pairof Any Any) Any))
        (list "a ring" (ring) #t 'Vector)
        (list "2000 parentheses" (deep 2000) #t '(List (List (List Any))))))
+(define (parts t) (if (pair? t) (+ (parts (car t)) (parts (cdr t))) 1))
+(test-equal "the type of a circle is not endless" #t
+  (< (parts (show (type-of-datum (circle)))) 10000))
 
 (test-end)

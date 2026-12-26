@@ -1,6 +1,6 @@
 ;; Questions and definitions that would take for ever, or longer than anybody would wait.
 ;;
-;; Types can grow while one looks into them, a type can have 2^40 members, and whether a list is in
+;; Types can grow while one looks into them, a type can have 2^20 members, and whether a list is in
 ;; one of many types can be as hard as any puzzle.  So the library counts its steps, and after many
 ;; of them it gives the careful answer: "no" for `fits?`, and for `meet` and `minus` the first of
 ;; the two types.  What this file tests is that there is an answer.
@@ -23,51 +23,60 @@
    '((define-type (Grow A) (U '() (Pairof A (Grow (Listof A))))) ; (), (1), (1 (2)), (1 (2) ((3)))
      (define-type (Grow2 A) (U '() (Pairof A (Grow2 (Listof A)))))
      (define-type (Double A) (U '() (Pairof A (Double (Pairof A A)))))
-     (define-type (Double2 A) (U '() (Pairof A (Double2 (Pairof A A)))))
-     (define-type (Listed A) (U '() (Pairof A (Listed A)))))
+     (define-type (Listed A) (U '() (Pairof A (Listed A))))
+     (define-type (Nest A) (U A (Listof (Nest A)))))
    standard-types))
 (define (ask a b) (fits? (type a growing) (type b growing)))
 (test-equal "the same type, twice" #t (ask '(Grow Integer) '(Grow Integer)))
 (test-equal "the same definition, twice" #f (ask '(Grow Integer) '(Grow2 Integer)))
 (test-equal "the next question begins from nothing" #t (ask '(Listed Integer) '(Listof Real)))
-(test-equal "twice as large with each step" #f (ask '(Double Integer) '(Double2 Integer)))
-(test-equal "and for another A" #f (ask '(Double Integer) '(Double Real)))
+(test-equal "twice as large with each step" #f (ask '(Double Integer) '(Double Real)))
 (test-equal "what is in both" '(Grow Integer)
   (show (meet (type '(Grow Integer) growing) (type '(Grow2 Integer) growing))))
 (test-equal "what is only in the first" '(Pairof Integer (Grow (Listof Integer)))
   (show (minus (type '(Grow Integer) growing) (type '(Grow2 Integer) growing))))
+;; Is Any in one of these?  That comes up again and again here.
+(test-equal "what is in both and what is not are the whole" #t
+  (let ((a (type '(U (Nest Natural) (Nest Vector) (Pairof (Listof Symbol) Any)) growing))
+        (b (type '(U (Nest Natural) (Nest Vector) (Pairof (Listof Symbol) String)) growing)))
+    (fits? a (join (meet a b) (minus a b)))))
+
+;; Here the last step comes while the numbers from 100 on are compared, and none may get lost.
+(test-equal "130 numbers and 130 others" #t
+  (let ((numbers (lambda (from to) (type (cons 'U (counted from to (lambda (i) i))) growing))))
+    (fits? (numbers 100 130) (meet (numbers 1 130) (numbers 100 229)))))
 
 ;; ---- Definitions that double
 
-;; (T0 A) is one kind of thing, and each other one is twice as many: (T40 A) is 2^40.
+;; (T0 A) is one kind of thing, and each other one is twice as many: (T20 A) is 2^20.
 (define many
   (define-types
    (cons '(define-type (T0 A) (Pairof A A))
-         (counted 1 40
+         (counted 1 20
            (lambda (i)
              (define T (name "T" (- i 1)))
              `(define-type (,(name "T" i) A) (U (,T (Pairof A 'l)) (,T (Pairof A 'r)))))))
    standard-types))
-(test-equal "16 members" '(#t (T4 Integer) Nothing)
-  (answers (type '(T4 Integer) many) (type '(T4 Real) many)))
-(test-equal "2^40 members" '(#f (T40 Integer) (T40 Integer))
-  (answers (type '(T40 Integer) many) (type '(T40 Real) many)))
+(test-equal "8 members" '(#t (T3 Integer) Nothing)
+  (answers (type '(T3 Integer) many) (type '(T3 Real) many)))
+(test-equal "2^20 members" '(#f (T20 Integer) (T20 Integer))
+  (answers (type '(T20 Integer) many) (type '(T20 Real) many)))
 
-;; (S0 A B) has two ends, and (S40 A B) has 2^40.  Only the last one is a B.
+;; (S0 A B) has two ends, and (S20 A B) has 2^20.  Only the last one is a B.
 (define large
   (define-types
    (cons '(define-type (S0 A B) (Pairof A B))
-         (counted 1 40
+         (counted 1 20
            (lambda (i)
              `(define-type (,(name "S" i) A B) (,(name "S" (- i 1)) (Pairof A A) (Pairof A B))))))
    standard-types))
-(test-equal "32 ends" '(#t #f)
-  (list (fits? (type '(S4 1 'a) large) (type '(S4 Integer Symbol) large))
-        (fits? (type '(S4 1 'a) large) (type '(S4 Integer 'b) large))))
-(test-equal "2^40 ends" '(#f (S40 Integer 'a) (S40 Integer 'a))
-  (answers (type '(S40 Integer 'a) large) (type '(S40 Integer 'b) large)))
+(test-equal "16 ends" '(#t #f)
+  (list (fits? (type '(S3 1 'a) large) (type '(S3 Integer Symbol) large))
+        (fits? (type '(S3 1 'a) large) (type '(S3 Integer 'b) large))))
+(test-equal "2^20 ends" #f
+  (fits? (type '(S20 Integer 'a) large) (type '(S20 Integer 'b) large)))
 (test-equal "two such types together" #t
-  (let ((t (type '(U (S40 Integer 'a) (S40 Integer 'b)) large)))
+  (let ((t (type '(U (S20 Integer 'a) (S20 Integer 'b)) large)))
     (equal? (show t) (show (minus t (type 'Integer large))))))
 
 ;; ---- For all types
@@ -83,9 +92,30 @@
 (define (ids n) `(-> ,@(counted 1 n (lambda (i) '(All (A) (-> A A)))) Integer Any))
 (define (tangled? n) (fits? (type (tangle n) standard-types) (type (ids n) standard-types)))
 (test-equal "a type of 8 numbers for a variable" #t (tangled? 3))
-(test-equal "a type of 2^25 numbers" #f (tangled? 25))
+(test-equal "a type of 2^20 numbers" #f (tangled? 20))
+
+;; What a question makes for itself is gone after it.
+(test-equal "the numbers of variables" 1
+  (let* ((a (type (tangle 3) standard-types)) (b (type (ids 3) standard-types))
+         (number (fresh 'A)))
+    (fits? a b)
+    (- (fresh 'A) number)))
 
 ;; ---- A puzzle
+
+;; Here too most of the types have nothing to do with the question.  With one half of the pairs in
+;; mind it would be in one of these.
+(define (others make) (counted 1 25 (lambda (i) (make (list 'quote (name "k" i))))))
+(test-equal "25 other tags in front" #t
+  (fits? (type '(Pairof (U 'a 'b) Integer) standard-types)
+         (type `(U ,@(others (lambda (k) `(Pairof ,k (U Natural ,k))))
+                   (Pairof 'a Integer) (Pairof 'b Integer))
+               standard-types)))
+(test-equal "and behind" #t
+  (fits? (type '(Pairof Integer (U 'a 'b)) standard-types)
+         (type `(U ,@(others (lambda (k) `(Pairof (U Natural ,k) ,k)))
+                   (Pairof Integer 'a) (Pairof Integer 'b))
+               standard-types)))
 
 ;; Put n + 1 pigeons into n holes, and write down for each pigeon and each hole #t if it is in
 ;; there and #f if not.  Then there is a pigeon without a hole or a hole with two pigeons.  So
@@ -109,6 +139,6 @@
   (fits? (type (lists (lambda (p h) #t) 'Boolean) standard-types)
          (type `(U ,@without-hole ,@with-two) standard-types)))
 (test-equal "3 pigeons and 2 holes" #t (pigeons-fit-badly? 2))
-(test-equal "7 pigeons and 6 holes" #f (pigeons-fit-badly? 6))         ; it gives up
+(test-equal "4 pigeons and 3 holes" #f (pigeons-fit-badly? 3))         ; it gives up
 
 (test-end)

@@ -75,6 +75,7 @@
    ((Chain Integer) (Listof String)) ((Listof Integer) (Even Integer))
    ((Even Integer) (Odd Integer)) ((Nest (U Integer Symbol)) (Nest2 Integer))
    ((Parameterof (Chain Integer)) (Parameterof (Listof Real)))
+   ((case-> (-> Integer Integer)) (Parameterof (-> Integer Integer)))
    ((List 'add 1 (List 'mul 2 3)) Exp) ((List 'add 1) Exp) (Any (U Atom '()))
    ((Tagged Integer) (Tagged 1)) ((Apply Integer) (Apply Natural)) ((One Integer) Nothing)
    ((List 'add (U 1 3) Exp) (U (List 'add 1 Exp) (List 'add 2 Exp)))
