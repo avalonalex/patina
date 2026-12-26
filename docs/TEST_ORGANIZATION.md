@@ -3371,7 +3371,17 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
     the square of the depth until 4f.6 counted captured frames in L;
   - `tw-deep-closures`: a 100,000-deep recursion with a closure per level
     held on the stack, then 5 million short-lived vectors at the bottom.
-- **twins**: fibfp's fixnum twin, Larceny's `fib`, for K6.
+- **twins**: the fixnum twins of the three float kernels, for K6 (#1058).
+  fibfp's is Larceny's `fib`. `mbrot-twin` and `nucleic-twin` are the
+  kernels themselves in fixed point: the harness writes each flonum constant
+  as the fixnum nearest 2^20 times it, and points each call of `*`, `/`,
+  `sqrt` and the like at `shims/fixed-point.scm`. They take the kernels'
+  path: `mbrot-twin` allocates what `mbrot` does besides flonums to 0.04%,
+  and `nucleic-twin` makes `nucleic`'s vectors but for two. Neither says what
+  a kernel would cost with free flonums: each multiplication has a `quotient`
+  beside it, an ordinary primitive call. `nucleic-twin` still makes 1.2 M
+  flonums, where `nucleic` makes 13.9 M, in its sines, cosines and
+  arctangents.
 - **micro**: four loops of about 0.5 s each, run only when named with
   `--set micro`, for 4e.2's descriptor spike (#942):
   - `call-self`: self calls;
@@ -3499,9 +3509,8 @@ set but `micro` and `large-live`, `probes` among them.
 The report goes to `target/benchmark-runs/<stamp>/report.json`, with every
 run's metrics and its pad. A run in which any workload failed writes
 `failed-report.json` instead and exits non-zero. The mode's own tests are
-in `scripts/tests/test_benchmarks.py`. It does not yet have the fixnum twins
-of mbrot and nucleic, which K6 needs before stage 6, nor `blocked-threads`
-(stage 9).
+in `scripts/tests/test_benchmarks.py`. It does not yet have
+`blocked-threads` (stage 9).
 
 **Capture targets (#941).** `scripts/run_gc_benchmarks.sh targets` (the
 `targets` mode, in `scripts/gc_targets.py`) holds GC stage 4e's capture
@@ -3616,6 +3625,11 @@ and it records:
   4c replaced the table with per-document ones (#791), located a list by its
   head (#792) and deleted the table and these columns (#793); `(gc-stats)`'s
   `documents` and `document-bytes` read the tables that replaced it.
+- **Flonums**, by the form `PRD/GC_PRD.md` §5's encoding would give each,
+  for K6 (#1058): a word with no box, the box every zero of its sign or every
+  infinity and NaN shares, or a box of its own. The first three are K6's
+  allocation-free share, which the report gives for each workload whose
+  flonums are at least 1% of what it allocates.
 - **Other counts:** identity- and `equal-hash`, continuation copies, and
   the VM's stack at each safe point.
 - **The payloads' `Drop` and sharing, until 5e.1 (#1057).** The census told
@@ -3662,6 +3676,7 @@ answer, as the `gc` mode's sides must, unless its output holds timings
 - survival at 64 K allocations;
 - the store mix;
 - the payload shares (#931);
+- each float workload's allocation-free share (K6, #1058);
 - live peaks, and the VM's deepest stack (the tree-walker gives the census
   no stack shape);
 - the collector's rates.
