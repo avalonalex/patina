@@ -257,7 +257,7 @@ is built, there is also what it has in `lib/`.
 
 | Stage | What | Lines | After | Chapters | Issue |
 |---|---|---|---|---|---|
-| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 620 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
+| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 630 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
 | [T1](#t1) | The checker for everyday types, in two parts | 2,370 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
 | [T2](#t2) | A type for everything in standard Scheme; macros | 610 | T1 | 19 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
 | [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
@@ -384,6 +384,8 @@ Until then a program says with `believe` what it uses of them.
    may take a type line as a hint that it checks itself.
 8. **It does not grow beyond 7,000 lines.** It has 6,750 now. What makes it longer replaces something, or becomes a
    library of its own.
+9. **Somebody who has not written it tries to break each stage** before it lands, and reads the code to see where. In T0
+   that found three serious mistakes which the tests and hundreds of thousands of random questions had not found.
 
 ## 6. Beside the collector and the JIT
 
@@ -402,10 +404,10 @@ Until then a program says with `believe` what it uses of them.
 | `docs/` | L1: the course, as a document of its own | nobody |
 | `.github/workflows/ci.yml` | in B1 one job for its tools, in L1 a step in the job of `(patina proof)` | collector, often: do it last |
 
-**What the tests cost.** Each stage measures it. Those of T0 take 25 seconds in the build that CI uses, on an Apple M4
-Pro, and 30 under GC stress. Five sixths of that is the tree-walker. The machines of CI are slower. So all jobs together
-get about four minutes longer, and none of them more than one and a half. What is slow and needs no debug build moves to
-a job with a release build, as the manual of `(patina proof)` has one.
+**What the tests cost.** Each stage measures it. Those of T0 take 40 seconds in the build that CI uses, on an Apple M4
+Pro, and 47 under GC stress. Four fifths of that is the tree-walker. The machines of CI need about twice as long. So all
+jobs together get about six minutes longer, and none of them more than two. What is slow and needs no debug build moves
+to a job with a release build, as the manual of `(patina proof)` has one.
 
 **What the other work means for this one.** Nothing here depends on how the collector works. A faster interpreter
 ([plan](JIT_PRD.md)) would shorten the start, which is what one notices most.

@@ -60,7 +60,8 @@
 (define (definition name) (cdr (assv name definitions)))
 (define unfolded '())                   ; the last answers of `unfold`, which is often asked
 (define (unfold t)                      ; a (use name A ...), one step
-  (cond ((assoc t unfolded) => cdr)
+  (cond ((null? (cddr t)) (second (definition (second t))))
+        ((assoc t unfolded) => cdr)
         (else
          (let* ((d (definition (second t)))
                 (new (substitute (map cons (first d) (cddr t)) (second d))))
@@ -79,16 +80,19 @@
 ;;; stays if all of its members do.
 (define (parts t) (if (tagged? t 'or) (cdr t) (list t)))
 (define (opened t)                      ; the parts of a union or of what a name stands for, or #f
-  (and (step!)                          ; for any other type, and after the last step
-       (case (tag t)
-         ((or) (cdr t))
-         ((use) (and (weigh t) (parts (unfold t))))
-         ((any) everything)
-         (else #f))))
+  (case (tag t)                         ; for any other type, and for a name after the last step
+    ((or) (cdr t))
+    ((use) (and (weigh t) (parts (unfold t))))
+    ((any) everything)
+    (else #f)))
 (define (members t) (let ((ts (opened t))) (if ts (append-map members ts) (list t))))
 (define (changed f t)
   (let* ((ts (opened t)) (new (and ts (map-in-order (lambda (t) (changed f t)) ts))))
-    (cond ((not ts) (f t)) ((equal? new ts) t) (else (join* new)))))
+    (define (stays? new t) (or (none? new) (equal? new t)))
+    (cond ((not ts) (f t)) ((equal? new ts) t)
+          ((not (memq #f (map stays? new ts))) (union (append-map parts new)))  ; compared already
+          ((step!) (join* new))
+          (else t))))                   ; to compare them would take too long now
 (define (one-value? t)                  ; and not several at once?  `parse` keeps those out of names
   (not (any? (lambda (m) (tagged? m 'many)) (parts t))))
 
@@ -96,14 +100,15 @@
 (define (join a b) (join* (list a b)))
 (define (join* ts)
   (define (add t out)                   ; out: none of them is inside another one
+    (if steps (set! steps (+ steps (quotient (length out) 4))))         ; in a question they count
     (if (any? (lambda (u) (plainly-inside? t u)) out) out
         (cons t (filter (lambda (u) (not (plainly-inside? u t))) out))))
   (let ((ts (reverse (fold add '() (append-map parts ts)))))
-    (cond ((and (pair? ts) (null? (cdr ts))) (car ts))
-          ((and (not (memq 'any ts))
-                (every? (lambda (kind) (any? (lambda (t) (plainly-inside? kind t)) ts)) everything))
-           (join* (cons 'any ts)))      ; only several values at once are something else
-          (else (cons 'or ts)))))
+    (if (and (not (memq 'any ts))
+             (every? (lambda (kind) (any? (lambda (t) (plainly-inside? kind t)) ts)) everything))
+        (join* (cons 'any ts))          ; only several values at once are something else
+        (union ts))))
+(define (union ts) (if (and (pair? ts) (null? (cdr ts))) (car ts) (cons 'or ts)))
 (define (plainly-inside? t u)
   (case (tag u)
     ((pair) (and (tagged? t 'pair) (plainly-inside? (second t) (second u))      ; without equal?,
@@ -137,34 +142,37 @@
   (define (deeper a b) (meet-to (- depth 1) a b))
   (define (meet-union bs)               ; for one member of a
     (lambda (a)
-      (let next ((bs bs) (found none))
+      (let next ((bs bs) (found '()))
         (cond ((not (step!)) a)         ; after the last step nobody knows
-              ((null? bs) found)
-              (else (next (cdr bs) (join found (meet-members a (car bs) deeper))))))))
+              ((null? bs) (join* (reverse found)))
+              (else (next (cdr bs) (cons (meet-members a (car bs) deeper) found)))))))
   (cond ((inside? a b) a) ((inside? b a) b)
         ((= depth 0) a)
         ((and (list-type? a) (list-type? b)) (list-of (deeper (third a) (third b))))
         (else (changed (meet-union (members b)) a))))
 (define (meet-members a b deeper)
-  (define (two-of? . tags) (and (memq (tag a) tags) (memq (tag b) tags)))
   (cond ((inside? a b) a) ((inside? b a) b)
-        ((or (tagged? a 'many) (tagged? b 'many))
-         (let ((ts (if (and (two-of? 'many) (= (length a) (length b)))
-                       (map-in-order (lambda (p) (deeper (car p) (cdr p)))
-                                     (map cons (cdr a) (cdr b)))
-                       (list none))))
+        ((apart? a b) none)
+        ((tagged? a 'many)
+         (let ((ts (map-in-order (lambda (p) (deeper (car p) (cdr p)))
+                                 (map cons (cdr a) (cdr b)))))
            (if (member none ts) none (cons 'many ts))))
-        ((or (tagged? a 'var) (tagged? b 'var)) b)     ; either would do, and b is what a test says
-        ((or (and (promise-type? a) (known-kind? b)) (and (known-kind? a) (promise-type? b))) none)
-        ((or (eq? b 'void) (tagged? a 'own)) a)        ; nobody knows what such a value is made of
-        ((or (eq? a 'void) (tagged? b 'own)) b)
-        ((two-of? 'pair)
+        ((and (tagged? a 'pair) (tagged? b 'pair))
          (let ((cars (deeper (second a) (second b))))
            (pair-type cars (deeper (third a) (third b)))))
-        ((or (two-of? 'vec) (two-of? 'fn 'both 'param)
-             (and (two-of? 'rec) (eqv? (second a) (second b))))
-         a)
-        (else none)))
+        ;; now either would do, and b is what a test says
+        ((or (tagged? a 'var 'void) (tagged? b 'var)) b)
+        ((and (tagged? b 'own) (not (tagged? a 'own))) b)
+        (else a)))
+(define (apart? a b)                    ; are the kinds of two members such that nothing is in both?
+  (define (one-is? . tags) (or (memq (tag a) tags) (memq (tag b) tags)))
+  (define (both-are? . tags) (and (memq (tag a) tags) (memq (tag b) tags)))
+  (cond ((one-is? 'many) (not (and (both-are? 'many) (= (length a) (length b)))))
+        ((or (one-is? 'var) (both-are? 'pair) (both-are? 'vec) (both-are? 'fn 'both 'param)) #f)
+        ((both-are? 'rec) (not (eqv? (second a) (second b))))
+        ((or (and (promise-type? a) (known-kind? b)) (and (known-kind? a) (promise-type? b))) #t)
+        ((one-is? 'void 'own) #f)       ; nobody knows what such a value is made of
+        (else (not (or (plainly-inside? a b) (plainly-inside? b a))))))
 ;; A promise is none of these on the systems that we know.  But on one of them it is a pair, and
 ;; R7RS allows that it is a procedure.
 (define (known-kind? m)
@@ -266,5 +274,5 @@
             (else 'any))))
   (go d 0 0))
 (define (general t)                     ; for a place that can be written to: #f may become #t
-  (case (tag t) ((true false) '(or true false)) ((num) 'int) ((sym) 'symbol) ((text) 'string)
+  (case (tag t) ((true false) '(or true false)) ((num nat) 'int) ((sym) 'symbol) ((text) 'string)
     (else t)))

@@ -46,7 +46,13 @@
      (define-type (Gives A) (U '() (Pairof A (Gives (All (B) (-> A B))))))
      ;; takes something of any type, again and again; or only of the type that came first
      (define-type Takes-all (All (A) (-> A Takes-all)))
-     (define-type (Takes A) (-> A (Takes A))) (define-type Takes-one (All (A) (-> A (Takes A)))))
+     (define-type (Takes A) (-> A (Takes A))) (define-type Takes-one (All (A) (-> A (Takes A))))
+     ;; A G1 is no G2: with Id for h, one A would have to be every B.  So a P is no Q either.
+     (define-type (Same B) (Pairof B (-> B Integer)))
+     (define-type G1 (All (A) (-> (All (B) (-> (Same B) (Same A))) Integer)))
+     (define-type G2 (-> Id Integer))
+     (define-type P (List (Pairof (Listof P) Boolean) G1))
+     (define-type Q (List (U (Pairof (Listof Q) #t) (Pairof (Listof Q) #f)) G2)))
    standard-types))
 (define (type t) (parse t names))
 (define (ask! expected questions)
@@ -130,6 +136,8 @@
    ;; What is in both vector types is not found, and one of the two will do.
    ((-> Any Boolean : (Vectorof Integer)) (-> (Vectorof Any) Boolean : (Vectorof Integer)))
    (Only (-> Found (Listof (U Integer String #f)) (Listof (U Integer String))))
+   ;; Lists has only one variable, and it has to be good for an A and a B together
+   ((All (A) (-> (All (B) (-> A B Any)) A Any)) (-> Lists Integer Any))
    ;; A gets into itself, and the first guess, Nothing, happens to be right
    ((All (A) (-> (-> A A) A Any)) (-> (All (A) (-> A (-> A Integer))) Integer Any))
    ;; the first pair does not fit, but what it says about A must not stay
@@ -177,6 +185,10 @@
    (Only (-> Found (Listof (U Integer #f)) (Listof String)))
    ((All (A) (-> (Test A) (Test (Listof A)))) (-> (Test Integer) (Test (Listof Natural))))
    ((All (A) (-> (Test A) (Test (Listof A)))) (-> (-> Any Boolean) (Test (Listof Integer))))
+   ;; The guess is that A is B, and it is wrong.  In the last of these the lists come up twice, and
+   ;; the second time nobody may believe an answer from the first time that rests on this guess.
+   (G1 G2) (P Q) ((Listof P) (Listof Q))
+   ((All (A) (-> (U A (Pairof Q 1)) (Listof Q) Any)) (-> (Pairof P 2) (Listof P) Any))
    ;; (define (f k) (k 1) 42) is a (Give (Give Integer)): what it gets never returns
    ((Give (Give Integer)) (-> (-> Integer String) String))
    ((Gives Integer)

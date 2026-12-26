@@ -80,6 +80,7 @@
        (list "an empty vector" '#() #t '(Vectorof Integer))
        (list "an empty vector again" '#() #t '(Vectorof String))
        (list "another vector" '#(1) #f '(Vectorof Any))
+       (list "nine vectors" (rows 9 vector) #t '(Listof (Vectorof Integer)))
        (list "a circle" (circle) #t '(Pairof 1 (Pairof 2 (Pairof 1 Any))))
        (list "a circle is no list" (circle) #f '(Listof Integer))
        (list "a knot" (knot) #t '(Pairof Any (Listof Any)))

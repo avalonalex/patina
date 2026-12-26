@@ -54,17 +54,38 @@
   (test-equal "130 numbers and 130 others" #t (fits? (type (numbers 100 130) growing) (meet a b)))
   (test-equal "130 numbers without 130 others" (numbers 1 99) (show (minus a b))))
 
+;; In both lists stands an R, so that they can have something in common, and what that is asks for
+;; the same once more.  The second list is large enough, but the first one is looked at before.
+(define rounds
+  (define-types
+   '((define-type P (List Integer (Pairof Integer (Pairof (Listof P) Boolean))))
+     (define-type Q (List Any (Pairof Any (U Integer (Pairof (Listof Q) #f)))))
+     (define-type R (List (Pairof (Listof P) Boolean)))
+     (define-type S (List (U Integer (Pairof (Listof Q) #f)))))
+   standard-types))
+(test-equal "round and round" #t
+  (fits? (type '(List 'x R) rounds) (type '(U (List 'x S) (List 'x (U R Integer))) rounds)))
+
 ;; ---- Large grammars
 
 ;; D, E and F are the same language with 100 kinds of nodes, each time in another order.  In G each
-;; kind of node has a name and a test.
+;; kind of node has a name and a test.  H and I have 80 kinds, and a name for every 20 of them.
 (define (kind i) (list 'quote (name "k" i)))
 (define grammars
   (let ((grammar (lambda (E order)
                    (define (node i) (list 'List (kind (order i)) E E))
-                   `(define-type ,E (U Integer ,@(counted 1 100 node))))))
+                   `(define-type ,E (U Integer ,@(counted 1 100 node)))))
+        (groups (lambda (H order)
+                  (define (group i) (name H i))
+                  (define (node i) (list 'List (kind (order i)) (group 0) (group 0)))
+                  (cons `(define-type ,(group 0) (U Integer ,@(counted 1 4 group)))
+                        (counted 1 4
+                          (lambda (i)
+                            `(define-type ,(group i)
+                               (U ,@(counted (- (* 20 i) 19) (* 20 i) node)))))))))
     (define-types
      (append
+      (groups "H" (lambda (i) i)) (groups "I" (lambda (i) (- 81 i)))
       (list (grammar 'D (lambda (i) i)) (grammar 'E (lambda (i) (- 101 i)))
             (grammar 'F (lambda (i) (if (> i 50) (- i 50) (+ i 50))))
             `(define-type G (U Integer ,@(counted 1 30 (lambda (i) (name "G" i))))))
@@ -78,6 +99,7 @@
 (test-equal "three at once" #f (fits? (grammar '(List D E F)) (grammar '(List E F D))))
 (test-equal "one after the other" '(#t #t #t)
   (map (lambda (a b) (fits? (grammar a) (grammar b))) '(D E F) '(E F D)))
+(test-equal "in groups" #t (fits? (grammar 'H0) (grammar 'I0)))
 (let ((last (grammar '(Pairof 'k100 Any))))
   (test-equal "what has the last tag" '(List 'k100 D D) (show (meet (grammar 'D) last)))
   (test-equal "and the others" '(#t #f)
@@ -103,6 +125,25 @@
 (test-equal "20 layers in a call" '(#t #f)
   (map (lambda (t) (fits? (type t layers) (type '(-> L1 1 1) layers)))
        '((All (A) (-> M1 A A)) (All (A) (-> M2 A A)))))
+
+;; J1 is no K1, because Real is no Integer, 20 layers below.  In each layer a K has two ways to be
+;; right, and both ask about the next layer.  Only if each no is remembered, there are steps left
+;; for the other half of the second question, where the answer is yes.
+(define deep-no
+  (let ((below (lambda (L i end) (if (= i 20) end (name L (+ i 1))))))
+    (define-types
+     (append
+      (counted 1 20
+        (lambda (i) `(define-type ,(name "J" i) (List ,(below "J" i 'Real) Boolean))))
+      (counted 1 20
+        (lambda (i)
+          (let ((next (below "K" i 'Integer)))
+            `(define-type ,(name "K" i) (U (List ,next #t) (List ,next #f)))))))
+     standard-types)))
+(test-equal "no, 20 layers below" '(#f #t)
+  (list (fits? (type 'J1 deep-no) (type 'K1 deep-no))
+        (fits? (type '(Pairof J1 5) deep-no)
+               (type '(U (Pairof K1 Any) (Pairof Any Integer)) deep-no))))
 
 ;; ---- Long data
 
@@ -176,6 +217,8 @@
 ;; ---- For all types
 
 (define (for-all n) (if (= n 0) 'Integer `(All (A) (-> A ,(for-all (- n 1))))))
+(let ((arrows (nested 1000 (lambda (i t) (list '-> t)))))
+  (test-equal "1000 arrows" arrows (show (type arrows standard-types))))
 (test-equal "20 in each other" #t
   (fits? (type (for-all 20) standard-types) (type (for-all 20) standard-types)))
 ;; Each V is a pair of the next one, twice, and the last one is an Integer.

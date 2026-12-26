@@ -1145,7 +1145,9 @@ With that `(+ x 1)` is wrong. The method in general has three steps:
 3. *Now check every argument with the set that was found*, as if somebody had written it there.
 
 Only the third step counts. The first two may be a clever guess, and no mistake in them can do any harm. (This library
-had to learn that. An earlier version read the `lambda` once, and accepted the program above.)
+had to learn that. An earlier version read the `lambda` once, and accepted the program above.) But then the third step
+may not believe anything just because it was found out during the first two. That is easily said, and [chapter
+17](#17-how-a-checker-goes-wrong) has a mistake of this kind.
 
 **Inference is a guess, and then it is checked.** You will meet this again for loops in chapter 8, and in chapter 14
 for proofs.
@@ -3655,6 +3657,14 @@ this line. So the author took it for needless and left it out. An hour later a r
 answer was now a wrong yes. No type of the small world had the one inside the other. **If a rule can go and nothing
 breaks, look for the missing test first.**
 
+The next mistake was in what the code remembers. It keeps the answers that it has given, so that it need not find them
+again ([chapter 2](#2-a-type-is-a-set-of-values)). In one place it also kept a yes that rested on a guess about a type
+variable ([chapter 6](#6-for-every-a)), and still believed it when the guess had long been given up. More than two
+hundred thousand questions, made up with a die, had not shown this. Then a reader went through the code and asked what
+would have to come together here so that it goes wrong: a type that contains itself, inside it a procedure for every `A`
+where the guess is wrong, and the same question twice. Now the die made up nothing but questions of this kind, and about
+one answer in twenty-five was a wrong yes. **A machine can ask more than you, and you know better where to ask.**
+
 ### Programs that nobody wrote
 
 Authors test for the mistakes that they can think of. So there is also a program that makes programs. It takes one of
@@ -4364,7 +4374,7 @@ few lines. A checker for a language with fewer forms would be much smaller. The 
 `types.scm`, `facts.scm`, `inside.scm`, `check.scm`, `forms.scm` and `bodies.scm`.
 
 **What is in Patina already** is in [`lib/patina/typed/`](../../lib/patina/typed/): `types.scm`, `inside.scm`,
-`notation.scm` and some small things, about 620 lines. They have been written again, and know nothing of conditions yet.
+`notation.scm` and some small things, about 630 lines. They have been written again, and know nothing of conditions yet.
 If a list is in several types together and in none of them alone, they get further than the prototype. (Can three
 pigeons sit in two holes, one in each?
 [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and they

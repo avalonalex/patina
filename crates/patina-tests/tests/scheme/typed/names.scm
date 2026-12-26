@@ -19,6 +19,9 @@
      (define-type Stream (Pairof Integer (Promiseof Stream)))
      (define-type (One A) (List A)) (define-type (Maybe A) (U 5 (List (U A #f))))
      (define-type (Lists A) (U 5 (List (Listof A))))
+     ;; no Left is a Right, but () and nothing else is a list of both
+     (define-type Left (Pairof (Listof Left) Integer))
+     (define-type Right (Pairof (Listof Right) String))
      ;; symbols that the library uses itself
      (define-type (Tagged A) (U (List 'var A) (List 'fn A) (List 'or A) (List 'use A)))
      (define-type (Apply A) (All (B) (-> (-> A B) (Listof B))))
@@ -50,8 +53,11 @@
    ((Apply Natural) (Apply Integer)) ((Apply Integer) (-> (-> Integer Symbol) (Listof Symbol)))
    ;; there is nothing in it
    ((One Nothing) Nothing) ((One Nothing) Integer)
+   ((Pairof Boolean (Odd Nothing)) (U (Pairof #t (Odd Nothing)) (Pairof #f (Odd Nothing))))
    ;; in several together, and in none of them alone
    ((List 'add (U 1 2) Exp) (U (List 'add 1 Exp) (List 'add 2 Exp)))
+   ((Pairof (U 1 'a) Real) (U (Pairof Integer Real) (Pairof 'a Real)))
+   ((Pairof Boolean 1) (U Void (Pairof #t 1) (Pairof #f 1)))
    ((Pairof (U 'a 'b) (U '() Integer)) (U (Pairof 'a Any) (Pairof 'b '()) (Pairof 'b Integer)))
    ((Pairof Any (U 'a 'b)) (U (Pairof Any 'a) (Pairof Any 'b)))
    ((List (U 'a 'b) (U 'a 'b)) (U (List 'a Any) (List Any 'a) (List 'b 'b)))
@@ -82,6 +88,10 @@
    ((List 'add (U 1 3) Exp) (U (List 'add 1 Exp) (List 'add 2 Exp)))
    ((List (U 'a 'b) (U 'a 'b)) (U (List 'a Any) (List Any 'a)))
    ((List Boolean Boolean Boolean) (U (List #f #f #f) (List #t Any Any) (List Any #t Any)))
+   (Void (U (Pairof #t 1) (Pairof #f 1)))
+   ;; Is a Left a Right?  On the way there every (Listof Left) seems to be a (Listof Right), because
+   ;; this is what is being asked.  Then the answer is no, and that has to be forgotten.
+   ((Pairof Left (Listof Left)) (U (Pairof Right Any) (Pairof Any (Listof Right))))
    ((Stack Integer) (Stack Real)) ((Stack Real) (Stack Integer)) ((Stack Integer) Integer)
    (Stack (Stack Integer)) (Any Stack)
    ((Promiseof Real) (Promiseof Integer)) (Promiseof (Promiseof Integer))
@@ -122,7 +132,12 @@
    ((U Exp (Chain Integer)) '()    '() (U Exp (Pairof Integer (Chain Integer))))
    ((U Exp String Symbol) (U String (Listof Any))
     (U (List 'add Exp Exp) (List 'if0 Exp Exp Exp) String) (U Integer Symbol))
+   ((U #f (Pairof 1 (Chain Integer))) (U 'x (Pairof 1 (Listof Integer)))
+    (Pairof 1 (Chain Integer)) #f)
    ((Pairof (U 'a 'b) Integer) (Pairof 'a Real)    (Pairof 'a Integer) (Pairof 'b Integer))
+   (Symbol (U 'x Integer 'y)    (U 'x 'y) Symbol)
+   ;; what is left of the first pair is a part of the second one
+   ((U (Pairof 1 (U 'a 'b)) (Pairof Integer 'a)) (Pairof 1 'b)    (Pairof 1 'b) (Pairof Integer 'a))
    ((Pairof 'a (U Integer String)) (Pairof Any String)    (Pairof 'a String) (Pairof 'a Integer))
    ((Listof (U Integer String)) (Listof (U String Symbol))
     (Listof String) (Pairof (U Integer String) (Listof (U Integer String))))
@@ -142,6 +157,7 @@
    ((Promiseof Integer) (Pairof Any Any)    (Promiseof Integer) (Promiseof Integer))
    ((Pairof Any Any) (Promiseof Integer)    (Promiseof Integer) (Pairof Any Any))
    ((Promiseof Integer) Procedure    (Promiseof Integer) (Promiseof Integer))
+   ((Promiseof Integer) (U Procedure (Promiseof 'a))    (Promiseof Integer) (Promiseof Integer))
    ((Promiseof Integer) String    Nothing (Promiseof Integer))
    (String (Promiseof Integer)    Nothing String)
    ((Promiseof Integer) (U 7 'a #f)    Nothing (Promiseof Integer))

@@ -14,6 +14,8 @@
    (list '(Vectorof 1 (vec)) '(Parameterof 1 (param)) '(Promiseof 1 (own Promiseof))
          (list 'Listof 1 list-of) (list 'Pairof 2 pair-type))))
 
+;; These have a meaning of their own in types.
+(define words '(U List Values -> case-> All quote * : /))
 ;; A type that makes no sense is an error, and the part that is wrong comes with it.
 (define (wrong part . words)
   (define port (open-output-string))
@@ -22,8 +24,7 @@
 (define (twice? l) (and (pair? l) (or (and (memq (car l) (cdr l)) #t) (twice? (cdr l)))))
 (define (names? l)                      ; can these be the names of a definition, or of an All?
   (define (check x)
-    (if (memq x '(U List Values -> case-> All quote * : /))
-        (wrong x "this word has a meaning in types already, and cannot be a name:")))
+    (if (memq x words) (wrong x "this word has a meaning in types already, and cannot be a name:")))
   (and (list? l) (every? symbol? l) (not (twice? l)) (begin (for-each check l) #t)))
 (define (look-through x)                ; is it a circle, or too large for any question about it?
   (define left step-limit)
@@ -73,11 +74,12 @@
     (if (one-value? new) new (wrong t "here is a place for exactly one value:"))))
 (define (parse-name name arguments t names)
   (let* ((meaning
-          (or (assq name names)
-              (wrong name "there is no type with this name"
-                     (if (= 1 (string-length (symbol->string name)))
-                         " (is an (All (A ...) ...) missing around it?)" "")
-                     ":")))
+          (cond ((assq name names))
+                ((memq name words) (wrong name "this word is no type by itself:"))
+                (else (wrong name "there is no type with this name"
+                             (if (= 1 (string-length (symbol->string name)))
+                                 " (is an (All (A ...) ...) missing around it?)" "")
+                             ":"))))
          (n (second meaning)) (type (third meaning)))
     (cond ((and (null? arguments) (tagged? type 'rec 'own)) type)       ; Box: some box
           ((not (= n (length arguments)))
@@ -163,8 +165,8 @@
           ((eqv? (car todo) name) #t)
           ((memv (car todo) seen) (next (cdr todo) seen))
           (else (next (append (after (car todo) table) (cdr todo)) (cons (car todo) seen))))))
-;; What stands in a certain place there, such as in a test, also stands there when it is handed to
-;; a parameter that does.  (in-place type ids) gives the numbers there, if ids are such parameters.
+;; What is handed to a parameter stands wherever the parameter stands, such as in a test.  So
+;; (in-place type ids) gives the numbers in such a place, where the parameters in ids stand there.
 (define (table-of-places names in-place)
   (let next ((ids '()))
     (let* ((table (table names (lambda (x) (in-place x ids))))
@@ -236,12 +238,13 @@
 ;; With (define-type (K A) (All (B) (-> A B))), (K B) is no (All (B) (-> B B)): these are two Bs.
 ;; The one that belongs to the All is shown as B2.
 (define (told-apart f)
-  (let next ((vars (fn-vars f)) (ids '())
-             (taken (map spelling (append (names-in f) (type-variables f)))))
-    (if (null? vars)
-        (cons 'fn (cons (reverse ids) (cddr (instance f (reverse ids)))))
-        (let ((new (new-name (spelling (car vars)) taken)))
-          (next (cdr vars) (cons (fresh new) ids) (cons new taken))))))
+  (if (null? (fn-vars f)) f
+      (let next ((vars (fn-vars f)) (ids '())
+                 (taken (map spelling (append (names-in f) (type-variables f)))))
+        (if (null? vars)
+            (cons 'fn (cons (reverse ids) (cddr (instance f (reverse ids)))))
+            (let ((new (new-name (spelling (car vars)) taken)))
+              (next (cdr vars) (cons (fresh new) ids) (cons new taken)))))))
 (define (new-name name taken)
   (let next ((new name) (n 2))
     (if (not (memq new taken)) new
