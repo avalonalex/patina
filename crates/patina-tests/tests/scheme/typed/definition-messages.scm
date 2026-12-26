@@ -341,6 +341,13 @@
     (: make-p (-> (-> Any Boolean : p) p))
     (define-record-type p (make-p test) p? (test p-test))))
 
+(test-group "two types with one name"
+  (says ("f: in (lambda (y) x)"
+         "   x is A and has to be A"
+         "   two types have this name: there are two definitions or two (All (A) ...), or one that means another type at each call")
+    (: f (All (A) (-> A A)))
+    (define (f x) ((ann (lambda (y) x) (All (A) (-> A A))) x))))
+
 (test-group "record types"
   (says ("in (define-record-type point (make-point x y) point? (x point-x) ...)"
          "   make-point needs a type line like this, with the types of (x y) in the place of Any:"

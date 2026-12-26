@@ -483,6 +483,9 @@
   (says ("in `#(1 unquote 5)"
          "   the systems do not agree what such a word does as an element of a vector")
     (quasiquote #(1 unquote 5)))
+  (says ("in `(1 ,(+ 1 1))"
+         "   the systems do not agree what unquote does in a template when it is a variable")
+    (let ((unquote list)) `(1 ,(+ 1 1))))
   (says ("in `(1 `(2 unquote (3 ,(+ 1 1))))"
          "   if one template is in another one, the systems do not agree what ` , and ,@ mean after a dot")
     `(1 `(2 . ,(3 ,(+ 1 1)))))
@@ -579,6 +582,38 @@
     (test-equal "and for a vector that is twice in a vector that is twice in a vector" #t
       (short? shared))))
 
+(test-group "more than one can look at"
+  (define (says-of name what forms)
+    (test-equal name what (lines (output-of (lambda () (check-forms forms))))))
+  (define (nested n make) (let next ((n n) (x 1)) (if (= n 0) x (next (- n 1) (make x)))))
+  (define circle (list 1 2))
+  (set-cdr! (cdr circle) circle)
+  (says-of "a circle"
+    '("in (1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 ...)"
+      "   this is a circle, or far too long")
+    circle)
+  (says-of "very deep"
+    '("in ((begin (begin (begin (begin (begin (begin (begin (begin (begin ...))))))))))"
+      "   in this there are too many lists in each other")
+    (list (nested 2000 (lambda (x) (list 'begin x)))))
+  (says-of "a large type"
+    '("in (ann 5 (U 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 ...))"
+      "   this type is too large")
+    (list (list 'ann 5 (cons 'U (nested 2100 (lambda (l) (cons 1 l)))))))
+  ;; Each question about types has steps, and they are counted.  A program that takes too long takes
+  ;; long to test.  So here each step is as good as many.  (By the standard one must not assign a name
+  ;; that is imported.  All of our systems do it.)
+  (let ((right steps-so-far) (steps 0))
+    (set! steps-so-far (lambda () (set! steps (+ steps 30000)) steps))
+    (says ("in (+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)"
+           "   this takes too long: say with ann what the procedures in it take and give"
+           "in (car 5)"                 ; and the look goes on with what comes after it
+           "   5 has to be (Pairof Any Any)")
+      (+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)
+      (+ 1 1)
+      (car 5))
+    (set! steps-so-far right)))
+
 ;; A mistake in the checker itself is a complaint too, and never a yes.  So here is one: from now on
 ;; it stumbles where it wants to know what a list is.
 (test-group "a mistake inside"
@@ -587,8 +622,10 @@
   (test-equal "before" #t (answer '(ann '() (Listof Eof))))
   (define-name! 'Listof)
   (test-equal "after" #f (answer '(ann '() (Listof Port))))
-  (test-equal "where" "in '()"
-    (car (lines (output-of (lambda () (check-forms '((ann '() (Listof Port)))))))))
+  (let ((said (lines (output-of (lambda () (check-forms '((ann '() (Listof Port)))))))))
+    (test-equal "where" "in '()" (car said))
+    (test-equal "what" "   this is a mistake of the checker, not of the program:"
+      (substring (cadr said) 0 56)))
   (test-equal "the next form is looked at" 2
     (let ((said (output-of (lambda () (check-forms '((ann '() (Listof Port)) (+ 1 "a")))))))
       (length (filter (lambda (line) (string=? "in " (substring line 0 3))) (lines said))))))

@@ -348,6 +348,7 @@
              (r (parameterize ((whose (whose-item i)) (place (item-form i)))
                   (begin-work!)
                   (catch thunk (lambda (c) (report c) (value 'any))))))
+        (begin-work!)                   ; if this has taken too long, then only this
         (if (not (eq? before complaints))
             (for-each (lambda (x)
                         (let ((d (definition-of x b)))
