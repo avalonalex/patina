@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25, repository `main` at `5c51ed36` |
-| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). [T0](#t0) is in `lib/`: [`(patina typed types)`](../lib/patina/typed/types.sld). So is the first half of [T1](#t1), the checker for expressions: [`(patina typed check)`](../lib/patina/typed/check.sld). For the others there is a design, and a prototype that runs |
+| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). Two are in `lib/`: [T0](#t0), [`(patina typed types)`](../lib/patina/typed/types.sld), and [T1](#t1), [`(patina typed check)`](../lib/patina/typed/check.sld). For the others there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -255,10 +255,10 @@ The prototype works as a whole. A stage takes a part of it into `lib/`, with its
 "Lines" is what the part has in the prototype, without comments and tests. It says how much there is to read. If a stage
 is built, there is also what it has in `lib/`.
 
-| Stage | What | Lines | After | Chapters | Issue |
+| Stage | What | Lines | After | Chapters | Issue; pull requests |
 |---|---|---|---|---|---|
-| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 640 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305) |
-| [T1](#t1), half built | The checker for everyday types, in two parts | 2,370, of which 1,250 are built, with 1,260 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306) |
+| [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 670 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305); [#1350](https://github.com/avalonalex/patina/pull/1350) |
+| [T1](#t1), built | The checker for everyday types | 2,370, built with 1,820 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306); [#1369](https://github.com/avalonalex/patina/pull/1369), [#1373](https://github.com/avalonalex/patina/pull/1373) |
 | [T2](#t2) | A type for everything in standard Scheme; macros | 610 | T1 | 19 | [#1307](https://github.com/avalonalex/patina/issues/1307) |
 | [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
 | [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
@@ -303,9 +303,8 @@ answer now, also where the prototype would have searched for ever: the steps are
 
 <a id="t1"></a>**T1. The checker.** The heart of it: what comes out of an expression, and what a test tells. Records,
 unions, `(All (A) ...)`. After this stage `check-forms` finds the mistakes of chapters 2 to 7 that need no number, no
-loop and no missing type line. The first part is about expressions, and it is in `lib/`. `check-forms` looks at each
-for itself, knows a hundred standard procedures, and in doubt says no. The second part is about definitions: in which
-order they run, which names they make, and what a record type says.
+loop and no missing type line. It knows a hundred standard procedures, and in doubt says no. It is in `lib/` since
+2026-12-26, in two parts: first expressions, and then definitions, in the order in which they run.
 
 <a id="t2"></a>**T2. All of standard Scheme.** A type for 292 of its 294 procedures, and an expander for `syntax-rules`.
 (What `load` and `interaction-environment` do depends on a file, or on the prompt.) A wrong entry in this table is a
@@ -388,7 +387,8 @@ Until then a program says with `believe` what it uses of them.
 9. **Somebody who has not written it tries to break each stage** before it lands, and reads the code to see where. In T0
    that found three serious mistakes which the tests and hundreds of thousands of random questions had not found. In the
    first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some
-   that killed the checker itself.
+   that killed the checker itself. In the second part it was three kinds, of which one stands with the [known
+   gaps](typed/TYPED_DESIGN.md#the-promise-exactly) now, and again some that killed it.
 
 ## 6. Beside the collector and the JIT
 
@@ -408,10 +408,10 @@ Until then a program says with `believe` what it uses of them.
 | `.github/workflows/ci.yml` | in B1 one job for its tools, in L1 a step in the job of `(patina proof)` | collector, often: do it last |
 
 **What the tests cost.** Each stage measures it, on an Apple M4 Pro, in the build that CI uses. Those of T0 take 40
-seconds, one file after the other, and those of the first half of T1 take 52. Four fifths of that is the tree-walker.
-The machines of CI need about twice as long, and there are four such jobs. So with T1 the program that runs these files
-takes up to four of them at once. All the files that Patina has take 140 seconds now, where it was 310. What is slow
-and needs no debug build moves to a job with a release build, as the manual of `(patina proof)` has one.
+seconds, one file after the other, and those of T1 take 96. Four fifths of that is the tree-walker. The machines of CI
+need about twice as long, and there are four such jobs. So with T1 the program that runs these files takes up to four
+of them at once. All the files that Patina has take 140 seconds now, where it was 310. What is slow and needs no debug
+build moves to a job with a release build, as the manual of `(patina proof)` has one.
 
 **What the other work means for this one.** Nothing here depends on how the collector works. A faster interpreter
 ([plan](JIT_PRD.md)) would shorten the start, which is what one notices most.
@@ -457,7 +457,7 @@ and chibi and Gauche put in a replacement character.
   three designs, and those who compared the four.
 - Nobody has written a program with it for longer than an hour. What annoys on the third day is not known.
 - Typed Racket was asked through a web service that checks and does not run. TypeScript was run in its playground.
-- Of the stages, only T0 and the first part of T1 were built alone ([§4](#stages)). What the tests of the others cost
+- Of the stages, only T0 and T1 were built alone ([§4](#stages)). What the tests of the others cost
   in CI is not known.
 - The code of the other three designs was not kept. What is said about them here was measured while it was there.
 - All times are from one machine, an Apple M4 Pro.

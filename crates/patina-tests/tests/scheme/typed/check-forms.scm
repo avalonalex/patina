@@ -102,8 +102,6 @@
   (refused (let loop ((i 0)) (if (< i 5) (loop (+ i 1)) i)))
   (refused (do ((i 0 (+ i 1))) ((= i 5) i)))
   (refused (letrec ((f (lambda () 1))) (f)))
-  (refused (define x 5))
-  (refused (let () (define x 5) x))
   (refused (define-record-type point (make-point x) point? (x point-x)))
   (refused (define-syntax five (syntax-rules () ((_) 5))))
   (refused (cond-expand (r7rs 1) (else 2)))
@@ -225,6 +223,9 @@
   (good (let ((x 5)) (+ 1 (vector-ref `#(,x ,x) 0))) 6)
   (good (let ((l '(1 2))) `#(0 ,@l)) #(0 1 2))
   (bad (let ((v `#(1 ,(string-append "a")))) (+ 1 (vector-ref v 1))))
+  (bad (let ((v `#(,(string-append "a") 1))) (+ 1 (vector-ref v 0))))
+  (bad (let ((l (list "a"))) (+ 1 (vector-ref `#(,@l 1) 0))))
+  (bad (let ((l (list "a"))) (+ 1 (vector-ref `#(1 ,@l) 1))))
   (good `(1 `(2 ,(3 ,(+ 1 3)))) (1 `(2 ,(3 4))))
   (bad `(1 `(2 ,(3 ,(car 5)))))
   (good `(1 `(2 ,(car 5))) (1 `(2 ,(car 5))))
@@ -292,4 +293,22 @@
     (test-equal "a deep one" #t (accepted? (list deep)))
     (test-equal "a deep one that is wrong" #f
       (accepted? (list deep (list '+ 1 (list 'car deep)))))))
+
+;; What a program has written can be long, and still nobody wants to wait.  At first the vector took
+;; ten seconds, and so did three times as many clauses.  The list was refused, and 3000 variables
+;; inside one another needed all memory.
+(test-group "long programs"
+  (define (each f n) (let next ((n n) (l '())) (if (= n 0) l (next (- n 1) (cons (f n) l)))))
+  (define (name n) (string->symbol (string-append "x" (number->string n))))
+  (define (names n) `((let* ,(each (lambda (n) (list (name n) n)) n) 1)))
+  (test-equal "many clauses" #t
+    (accepted? `((lambda (x) (case x ,@(each (lambda (n) `((,(name n)) ,n)) 100))))))
+  (test-equal "many tests" #t
+    (accepted? `((lambda (x) (cond ,@(each (lambda (n) `((eq? x ',(name n)) ,n)) 100))))))
+  (test-equal "a vector in a template" #t
+    (accepted? (list (list 'quasiquote (list->vector (each (lambda (n) n) 300))))))
+  (test-equal "a list" #t (accepted? `((+ 1 (length (list ,@(each (lambda (n) n) 530)))))))
+  ;; each of these variables is inside of the one before
+  (test-equal "many variables" #t (accepted? (names 250)))
+  (test-equal "too many" #f (accepted? (names 3000))))
 (test-end)

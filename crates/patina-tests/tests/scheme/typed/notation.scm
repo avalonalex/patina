@@ -70,7 +70,7 @@
    ((All (A A2) (All (A) (-> A A A2))) (All (A A2 A3) (-> A3 A3 A2)))))
 
 ;; (K B) begins with an All (B), and this is another B.  They are told apart when both can be seen.
-(let ((names (append (map (lambda (B) (list B 0 (list 'var (fresh B)))) '(B B3))
+(let ((names (append (map (lambda (B) (list B 'type 0 (list 'var (fresh B)))) '(B B3))
                      (define-types '((define-type (K A) (U #f (All (B) (-> A B))))
                                      (define-type B2 (U Integer (List B2))))
                                    names))))
@@ -80,7 +80,7 @@
   (test-equal "B, B2 and B3 are taken" '(All (B4) (-> (List B B2 B3) B4))
     (behind '(K (List B B2 B3))))
   (test-equal "and it is still one type" #t
-    (let ((names (cons (list 'Found 0 (minus (parse '(K B) names) (parse #f names))) names)))
+    (let ((names (cons (list 'Found 'type 0 (minus (parse '(K B) names) (parse #f names))) names)))
       (fits? (parse '(U #f Found) names) (parse '(K B) names)))))
 
 ;; ---- What makes no sense
@@ -96,9 +96,17 @@
  '((Strnig "there is no type with this name:" Strnig)
    ((-> Integer (Listof (U Symbol Strnig))) "there is no type with this name:" Strnig)
    ((Strnig Integer) "there is no type with this name:" Strnig)
-   ((-> A A) "there is no type with this name (is an (All (A ...) ...) missing around it?):" A)
+   ((-> A A)
+    "there is no type with this name (for any type, write (All (A) (-> ...)) or (define-type (name A) ...)):"
+    A)
    ((-> * Integer) "this word is no type by itself:" *)
    ((Listof U) "this word is no type by itself:" U)
+   ((-> List Integer)
+    "a list of any length is a (Listof A), and one with two elements is a (List A B), but this is no type by itself:"
+    List)
+   ((Integer -> Integer) "the arrow comes first, as in (-> Integer String):" (Integer -> Integer))
+   ((U Integer (-> Integer -> String))
+    "the arrow comes first, as in (-> Integer String):" (-> Integer -> String))
    ((U Integer / String) "this word is no type by itself:" /)
    ((Listof) "this name takes 1 type, and gets 0:" (Listof))
    (Listof "this name takes 1 type, and gets 0:" Listof)
@@ -135,6 +143,8 @@
    ((case->) "case-> takes types that begin with ->, one or more:" (case->))
    ((case-> Integer) "case-> takes types that begin with ->, one or more:" (case-> Integer))
    ((All (A U) (-> A U)) "this word has a meaning in types already, and cannot be a name:" U)
+   ((All (A Exp) (-> A Exp)) "this is a type already, so the variable needs another name:" Exp)
+   ((All (Integer) Integer) "this is a type already, so the variable needs another name:" Integer)
    ((Listof (Values Integer Integer)) "here is a place for exactly one value:"
                                       (Values Integer Integer))
    ((-> (Values Integer Integer) Integer) "here is a place for exactly one value:"
@@ -168,19 +178,34 @@
     "I want (define-type name type) or (define-type (name A ...) type):"
     (define-type T Integer String))
    (((define-type (List A) (Vectorof A)))
-    "this word has a meaning in types already, and cannot be a name:" List)
+    "this word has a meaning in types already, and cannot be a name:"
+    List (define-type (List A) (Vectorof A)))
    (((define-type (T *) (Vectorof *)))
-    "this word has a meaning in types already, and cannot be a name:" *)
+    "this word has a meaning in types already, and cannot be a name:"
+    * (define-type (T *) (Vectorof *)))
+   (((define-type (T Integer) (Listof Integer)))
+    "this is a type already, so the variable needs another name:"
+    Integer (define-type (T Integer) (Listof Integer)))
+   (((define-type (T T2) (Listof T2)) (define-type T2 String))
+    "this is a type already, so the variable needs another name:"
+    T2 (define-type (T T2) (Listof T2)))
    (T "I want a list of definitions:" T)
    ((define-type T Integer)
     "I want (define-type name type) or (define-type (name A ...) type):" define-type)
    (((define-type T Integer) . 5) "I want a list of definitions:" ((define-type T Integer) . 5))
    (((define-type T Integer) (define-type U2 String) (define-type T String))
     "one of these names is defined twice:" (T U2 T))
-   (((define-type T (Listof Strnig))) "there is no type with this name:" Strnig)
-   (((define-type (T A) (U '() (Pairof A T)))) "this name takes 1 type, and gets 0:" T)
+   ;; If only a part is wrong, the definition comes too: the same word can be right in another one.
+   (((define-type (Chain A) (U '() (Pairof A (Chain A)))) (define-type T (Listof A)))
+    "there is no type with this name (for any type, write (All (A) (-> ...)) or (define-type (name A) ...)):"
+    A (define-type T (Listof A)))
+   (((define-type T (Listof Strnig)))
+    "there is no type with this name:" Strnig (define-type T (Listof Strnig)))
+   (((define-type (T A) (U '() (Pairof A T))))
+    "this name takes 1 type, and gets 0:" T (define-type (T A) (U '() (Pairof A T))))
    (((define-type T (Values Integer Integer)))
-    "here is a place for exactly one value:" (Values Integer Integer))
+    "here is a place for exactly one value:"
+    (Values Integer Integer) (define-type T (Values Integer Integer)))
    ;; Nobody can say what is in these.
    (((define-type T T)) "this type is defined by nothing but itself:" (define-type T T))
    (((define-type T (U Integer T)))

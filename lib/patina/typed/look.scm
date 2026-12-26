@@ -51,15 +51,18 @@
 (define (look e sc want)
   (work!)
   (if (not sc) never
-      (let* ((before complaints)
-             (r (cond ((symbol? e) (reference e sc))
-                      ((pair? e) (parameterize ((place e)) (look-inside e sc want)))
-                      ((null? e) (wrong "() is no expression; the empty list is written '()"))
-                      (else (constant e want)))))
-        (cond ((or (not want) (fits? (result-type r) want)) r)
-              ((good? r want (learn r sc)) (as-a want r))
-              ((eq? before complaints) (mismatch e r sc want want))
-              (else (value want))))))   ; something is wrong in e, and has been said
+      (look-for want e sc
+        (lambda ()
+          (cond ((symbol? e) (reference e sc))
+                ((pair? e) (parameterize ((place e)) (look-inside e sc want)))
+                ((null? e) (wrong "() is no expression; the empty list is written '()"))
+                (else (constant e want)))))))
+(define (look-for want e sc thunk)      ; the thunk looks at e, and what e gives has to be in want
+  (let* ((before complaints) (r (thunk)))
+    (cond ((or (not want) (fits? (result-type r) want)) r)
+          ((good? r want (learn r sc)) (as-a want r))
+          ((eq? before complaints) (mismatch e r sc want want))
+          (else (value want)))))        ; something is wrong in e, and has been said
 (define (look-inside e sc want)
   (let ((b (lookup (car e) sc)))
     (cond ((and b (eq? (car b) 'word)) (well-formed! e) ((second b) e sc want))
@@ -68,43 +71,56 @@
 (define (good? r want sc)               ; sc: with all that is known once there is a value
   (or (not sc) (fits? (result-type r) want)
       (and (result-object r) (has-type? (result-object r) want sc))))
+;; For what runs in an order that nobody knows, as the arguments of a call: (each e sc) for each e.
+;; None of them can rely on what another one shows.  But after a complaint the next ones are looked
+;; at as if it was right, because one mistake should give one complaint: in (cons (car l) (cdr l))
+;; one test is missing, and not two.
+(define (side-by-side each es sc)
+  (let next ((es es) (sc sc))
+    (if (null? es) '()
+        (let* ((before complaints) (r (each (car es) sc)))
+          (cons r (next (cdr es) (if r (after-mistake before r sc) sc)))))))
+(define (after-mistake before r sc)     ; before: the complaints before the look that gave r
+  (if (eq? before complaints) sc (or (learn r sc) sc)))
 (define (one-value-of e r)              ; the systems do not agree what several values do in a
   (if (one-value? (result-type r)) r    ; variable, an argument or a test
       (wrong (append (told e (result-type r) (result-type r)) '("has to be one value")))))
 
 ;;; Names.  An entry is (variable v form), see cells.scm; (standard type rule), a standard
-;;; procedure; (word look), a word of the language; or (type n meaning), as `parse` wants it.
+;;; procedure; (word look), a word of the language; or (type n meaning), see notation.scm.
 (define (lookup x sc) (cond ((assq x (scope-names sc)) => cdr) (else #f)))
 (define (reference x sc)
   (let ((b (lookup x sc)))
     (case (and b (car b))
       ((variable)
-       (let ((v (second b)))
+       (let* ((v (second b)) (d (variable-definition v)))
+         (if d (use! x d))
          (cond ((variable-holds v) => value)
                ((variable-object v) => (lambda (o) (value-of o sc)))
+               ((and d (or (definition-line d) (definition-type d))) => value)  ; a procedure
                (else (as-a none (value 'any))))))       ; there is a complaint about its value
       ((standard) (value (second b)))
       ((word) (wrong (list (code x) "is a word of the language, and not a value")))
       ((type) (wrong (list (code x) "is a type, and not a value")))
-      (else (wrong (list "I do not know" (code x) "- it is no variable here, and of the standard"
-                         "procedures I know only some")
-                   (list "if it is one of them, say what it takes and gives:"
-                         (code (list 'trust x '(-> ...)))))))))
+      (else
+       (let ((later? (memq x standard-procedures-for-later)))
+         (wrong (list "I do not know" (code x) (if later? "yet" "- it is no variable here"))
+                (list (if later? "say" "if it comes from a library, say") "what it takes and gives:"
+                      (code (list 'trust x '(-> ...))))))))))
 (define (word? x word sc) (and (eq? x word) (eq? 'word (car (lookup x sc)))))
-(define (type-names sc)                 ; for `parse`; a variable can hide a type
-  (let ((names (scope-names sc)))
-    (map (lambda (b) (cons (car b) (cddr b)))
-         (filter (lambda (b) (and (eq? 'type (second b)) (eq? b (assq (car b) names)))) names))))
 (define (type-written t sc)             ; t: as a program writes it
-  (if (larger-than? 2000 t) (wrong "this type is too large"))
-  (let ((t (call-with-current-continuation
+  (not-too-large! t)
+  (reading-types (lambda () (parse t (scope-names sc))) wrong-in-type))
+(define (not-too-large! t) (if (larger-than? 1000 t) (wrong "this type is too large")))
+(define (wrong-in-type message parts) (wrong (list message (code (car parts)))))
+(define (reading-types read k)          ; k gets the message and a list: the part that makes no
+                                        ; sense, and the definition in which it stands, if it does
+  (let ((x (call-with-current-continuation
             (lambda (out)
-              (with-exception-handler
-               (lambda (x)
-                 (out (new-complaint (list (list (error-object-message x)
-                                                 (code (car (error-object-irritants x))))))))
-               (lambda () (parse t (type-names sc))))))))
-    (if (complaint? t) (raise t) t)))
+              (with-exception-handler (lambda (x) (out (vector x))) (lambda () (list (read))))))))
+    (if (vector? x)
+        (k (error-object-message (vector-ref x 0)) (error-object-irritants (vector-ref x 0)))
+        (car x))))
 
 ;;; What is written in a program never changes.  So a vector there is good for every type that its
 ;;; elements have, as a list is.
@@ -131,7 +147,10 @@
     (make-again e r sc want)            ; if it can be made for this, the look ends here
     (if (not (and (eq? t 'any) (said-in? e)))   ; then nobody knows what this would be without
         (complain                               ; the first mistake
-          (append (told e rest t) (list "has to be" (code (show shown))))
+          (append (if (and (tagged? t 'fn 'both) (none? (meet 'procedure want)))
+                      (list (code e) "is a procedure and")      ; which one says nothing here
+                      (told e rest t))
+                  (list "has to be" (code (show shown))))
           (hint e r t rest want sc)))
     (cond ((and o (assume fact sc)) (make-result want yes yes (conj (result-after r) fact) o))
           ((or o (none? (meet t want))) (also failed (as-a want (value 'any))))

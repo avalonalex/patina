@@ -73,6 +73,7 @@
        (list "no list of numbers" '(1 2 "x") #f '(Listof Integer))
        (list "a float" 3.0 #f 'Integer) (list "a string" "tea" #t 'String)
        (list "no symbol" "tea" #f 'Symbol)
+       (list "what cannot be written" car #f 'Integer)
        (list "a tree" '((1 (2)) 3) #t '(Listof (U Integer (Listof Any))))
        (list "eight numbers after a tag" '(sum 1 2 3 4 5 6 7 8) #t '(Pairof 'sum (Listof Integer)))
        (list "() is a list of anything" '() #t '(Listof String))

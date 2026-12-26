@@ -37,7 +37,31 @@ QUIET = ''': define define-record-type define-syntax define-values define-type d
            inductive axiom example check print reduce display newline for-each set! vector-set! begin'''.split()
 PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load)' # what the reader is told to import,
 OURS, PATINAS = '(patina typed)', '(patina typed check)'                    # and one of these two checkers
-HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
+# Chapters 3 to 7 are about what the checker of lib/ can do.  So there (typed ...) asks this one, and prints what it says.
+# The prototype, which also runs the program, has to say yes and no in the same places.  But where one of these names is
+# mentioned, something is needed that a later stage brings, and only the prototype is asked: `apply` (T2), loops and
+# procedures without a type line (T4), conditions (T6).
+BUILT = ('3.', '4.', '5.', '6.', '7.')
+LATER = 'smallest+largest twice place-of total total2 exp?'
+BOTH = r'''
+(define accepted '())                   ; the definitions that it has accepted, with their type lines
+(define (filtered ok? l) (cond ((null? l) '()) ((ok? (car l)) (cons (car l) (filtered ok? (cdr l)))) (else (filtered ok? (cdr l)))))
+(define (defined form)                  ; the name that this is about, or #f
+  (and (pair? form) (memq (car form) '(: define define-type define-record-type))
+       (let next ((x (cadr form))) (if (pair? x) (next (car x)) x))))
+(define (mentioned? names x) (if (pair? x) (or (mentioned? names (car x)) (mentioned? names (cdr x))) (memq x names)))
+(define (ask-both form)
+  (define (run) (eval form env))
+  (let* ((own (filtered (lambda (form) (not (and (pair? form) (eq? 'use (car form))))) (cdr form)))
+         (old (filtered (lambda (form) (not (memq (defined form) (map defined own)))) accepted)))
+    (cond ((mentioned? '(%s) form) (run))
+          ((ask-the-checker (append old own)) (set! accepted (append old (filtered defined own))) (run))
+          (else (let ((out (open-output-string)))
+                  (parameterize ((current-output-port out) (current-error-port out)) (run))
+                  (display "but the prototype accepts this") (newline))))))
+''' % LATER
+HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl)
+        (rename (only (patina typed check) check-forms) (check-forms ask-the-checker)))
 (define libraries '((scheme base) %s))
 (define env
   (cond-expand (gauche (apply environment libraries)) (else (interaction-environment))))
@@ -59,7 +83,7 @@ HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
                    (newline))))))
       (lambda ()
         (parameterize ((current-error-port (current-output-port)))
-          (let ((v (eval form env))) (if (and show? (not (nothing? v))) (begin (write v) (newline))))))))))
+          (let ((v (if (and (pair? form) (eq? 'typed (car form))) (ask-both form) (eval form env)))) (if (and show? (not (nothing? v))) (begin (write v) (newline))))))))))
 '''
 
 class Block:
@@ -131,7 +155,8 @@ def program(blocks):
             if head == 'load': body.append("((eval 'load env) %s env)" % f.strip()[5:-1])
             elif head == 'import': libraries += [l for l in forms(f.strip()[7:-1]) if l not in libraries]
             else: body.append("(run '%s\n %s)" % (f, '#t' if has_value(f, head) else '#f'))
-    return HEADER % ' '.join(libraries) + '\n'.join(body) + '\n'
+    both = BOTH if blocks[0].chapter.startswith(BUILT) else '(define (ask-both form) (eval form env))\n'
+    return HEADER % ' '.join(libraries) + both + '\n'.join(body) + '\n'
 
 def run(command, source):
     with tempfile.NamedTemporaryFile('w', suffix='.scm', delete=False, encoding='utf-8') as f: f.write(source)

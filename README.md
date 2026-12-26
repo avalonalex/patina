@@ -622,21 +622,26 @@ exercises. No knowledge of Lean or of type theory is needed for it. The kernel c
 also check theorems that Lean itself has proved and written to a file.
 
 `(patina typed)` will be a type checker for Scheme programs, as a library in portable
-Scheme. So far it looks at expressions, and does not know definitions yet:
+Scheme. So far it takes programs without loops, in which each procedure has a line with
+its type:
 
 ```scheme
 (import (scheme base) (patina typed check))
 (check-forms
- '((ann (lambda (x) (if (string? x) (string-length x) x))
-        (-> (U String #f) Integer))))
+ '((: size (-> (U String #f) Integer))
+   (define (size x) (if (string? x) (string-length x) x))
+   (size "tea")))
 ```
 
 This gives `#f`, and says why:
 
 ```text
-in (if (string? x) (string-length x) x)
+size: in (if (string? x) (string-length x) x)
    x is #f and has to be Integer
 ```
+
+A program that has such lines runs with `(import (patina typed words))`, where they stand
+for nothing.
 
 It is an experiment: until [it is finished](https://github.com/avalonalex/patina/issues/1315)
 its names may change without notice. [Its design](PRD/typed/TYPED_DESIGN.md) is also a

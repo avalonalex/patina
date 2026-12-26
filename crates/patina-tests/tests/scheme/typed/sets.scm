@@ -102,7 +102,7 @@
     (define-name! point '() '(any any) '(#f #f))        ; its parameters, fields, can they change?
     (define-name! slot (list A) (list (list 'var A)) '(#t))
     (define-types definitions
-      (append (list (list 'point 0 (list 'rec point)) (list 'slot 1 (list 'rec slot)))
+      (append (list (list 'point 'type 0 (list 'rec point)) (list 'slot 'type 1 (list 'rec slot)))
               standard-types))))
 (define types                           ; each with the type of the library, and with its set
   (map (lambda (t) (list t (parse t names) (values-in t)))

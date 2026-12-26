@@ -1,19 +1,27 @@
 ;; The checker of `(patina typed)` (#1304).  It looks at a program and does not run it:
 ;;
-;;   (check-forms '((ann (lambda (x) (string-length x)) (-> (U String #f) Integer))))      =>  #f
+;;   (check-forms '((: size (-> (U String #f) Integer))
+;;                  (define (size x) (string-length x))))       =>  #f
 ;;
-;;   in (string-length x)
+;;   size: in (string-length x)
 ;;      x can be #f and has to be String
 ;;
-;; #t means: no procedure in it gets a value that it does not take, and the type of each expression
-;; is right.  When it cannot be sure it says #f, and what it misses.
+;; #t means: nothing is called that is no procedure, no procedure gets a value of a kind that it
+;; does not take, and the type of each expression is right.  It says nothing about an index that is
+;; too large, or a division by 0.  When it cannot be sure the answer is #f, and it says what it
+;; misses.
 ;;
-;; Only expressions are looked at now (#1306), and it knows few standard procedures.  Definitions
-;; and records come next.  An experiment: until #1315 is finished, names here may change without
-;; notice.  PRD/typed/TYPED_DESIGN.md explains the code: tests are in chapter 4 (facts.scm and
-;; rules.scm), calls in chapters 5 and 6 (calls.scm), what can change in chapter 7 (cells.scm).
+;; To run a program that has type lines, import `(patina typed words)` in it.  There they stand for
+;; nothing.  This one gets the program without its imports.
+;;
+;; A procedure that does something with its arguments needs a type line, there are no loops yet, and
+;; it knows a hundred of the standard procedures (#1306).  An experiment: until #1315 is finished,
+;; names here may change without notice.  PRD/typed/TYPED_DESIGN.md explains the code: tests are in
+;; chapter 4 (facts.scm and rules.scm), calls in chapters 5 and 6 (calls.scm), what can change in
+;; chapter 7 (cells.scm), and what happens to a program in chapter 20 (definitions.scm).
 (define-library (patina typed check)
   (import (scheme base) (scheme write) (patina typed core))
   (export check-forms)
   (include "complain.scm" "facts.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "shapes.scm"
-           "forms.scm" "lambdas.scm" "rules.scm" "table.scm" "front.scm"))
+           "forms.scm" "definitions.scm" "lambdas.scm" "rules.scm" "records.scm" "table.scm"
+           "front.scm"))

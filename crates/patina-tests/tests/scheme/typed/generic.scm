@@ -212,7 +212,7 @@
 
 ;; The types of values that are written in a program say what these are.
 (test-equal "what one argument has told, after a string" #t
-  (let ((names (cons (list 'Tea 0 (type-of-datum "tea")) names)))
+  (let ((names (cons (list 'Tea 'type 0 (type-of-datum "tea")) names)))
     (fits? (parse '(All (A) (-> A String A A)) names)
            (parse '(-> Integer Tea Natural Real) names))))
 
@@ -220,8 +220,8 @@
 ;; put into a Give? again, there is an All inside an All, and both come from the same definition.
 (define (twice name)
   (define (without-false t names) (minus (parse t names) (type #f)))
-  (let ((names (cons (list 'Once 0 (without-false (list name 'Integer) names)) names)))
-    (cons (list 'Twice 0 (without-false (list name 'Once) names)) names)))
+  (let ((names (cons (list 'Once 'type 0 (without-false (list name 'Integer) names)) names)))
+    (cons (list 'Twice 'type 0 (without-false (list name 'Once) names)) names)))
 (define (ask names a b) (fits? (parse a names) (parse b names)))
 (test-equal "without its name" '(#t #t #t #t)
   (let ((names (twice 'Give?)))

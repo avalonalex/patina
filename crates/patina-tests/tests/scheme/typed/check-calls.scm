@@ -385,6 +385,10 @@
   (bad (let ((long? (lambda (x) (and (string? x) (< 3 (string-length x))))) (x (car '("a" #(1)))))
          (if (long? x) 0 (vector-length x))))
   ;; the first argument can be in the list of all of them
+  (good (let ((s? (ann (lambda (x) (assert (string? x)) #t) (-> Any Boolean : String)))
+              (x (car '("abc" 5))))
+          (if (s? x) (string-length x) 0))
+        3)
   (good (let ((s? (ann (lambda l (string? (car l))) (-> Any Boolean : String)))
               (x (car '("abc" 5))))
           (if (s? x) (string-length x) 0))

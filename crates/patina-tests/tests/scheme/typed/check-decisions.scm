@@ -363,6 +363,36 @@
   (good ((ann (lambda (x) (if (zero? x) 'none x)) (-> (U 0 1) (U 'none 1))) 1) 1)
   (strict ((ann (lambda (x) (if (zero? x) 'none x)) (-> (U Float 1) (U 'none 1))) 1) 1))
 
+;; What stands side by side runs in an order that nobody knows: in chibi it begins at the right.  So
+;; none can rely on what another one tests.  But when all of them are there, all tests are true.
+(test-group "side by side"
+  (bad ((ann (lambda (x) (substring (begin (assert (string? x)) "abc") 0 (string-length x)))
+             (-> Any Any))
+        5))
+  (bad ((ann (lambda (x) (list (begin (assert (string? x)) 1) (string-length x))) (-> Any Any)) 5))
+  (bad ((ann (lambda (x) (eq? (begin (assert (string? x)) 1) (string-length x))) (-> Any Any)) 5))
+  (bad ((ann (lambda (x) `(,(begin (assert (string? x)) 1) ,(string-length x))) (-> Any Any)) 5))
+  (bad ((ann (lambda (x) ((begin (assert (string? x)) +) (string-length x) 1)) (-> Any Any)) 5))
+  (bad ((ann (lambda (x) ((begin (string-length x) +) (begin (assert (string? x)) 1))) (-> Any Any))
+        5))
+  (bad ((ann (lambda (x) (let ((a (begin (assert (string? x)) 1)) (b (string-length x))) (+ a b)))
+             (-> Any Any))
+        5))
+  (bad ((ann (lambda (x)
+               (let-values (((a) (begin (assert (string? x)) 1)) ((b) (string-length x))) (+ a b)))
+             (-> Any Any))
+        5))
+  (bad ((ann (lambda (x p q)
+               (parameterize ((p (begin (assert (string? x)) 1)) (q (string-length x))) 5))
+             (-> Any (Parameterof Integer) (Parameterof Integer) Any))
+        5 (make-parameter 1) (make-parameter 2)))
+  (good ((ann (lambda (x) (string-append (begin (assert (string? x)) "a") x)) (-> Any Any)) "b")
+        "ab")
+  (good ((ann (lambda (x) (let ((a (begin (assert (string? x)) 1)) (b x)) (+ a (string-length b))))
+              (-> Any Any))
+         "b")
+        2))
+
 (test-group "types that several tests tell"
   ;; all types stay: a value of a type A that is a string is both
   (good ((ann (lambda (x) (if (string? x) (begin (string-length x) x) x)) (All (A) (-> A A))) "ab")

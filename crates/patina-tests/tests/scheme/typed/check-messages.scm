@@ -1,6 +1,7 @@
 ;; What the checker of `(patina typed)` says (#1306): each complaint once, with all its words, in a
-;; program that is as small as it can be.  (says (line ...) form ...) compares them.  Chapter 19
-;; of PRD/typed/TYPED_DESIGN.md is about what helps.
+;; program that is as small as it can be.  (says (line ...) form ...) compares them.  Those
+;; about definitions are in definition-messages.scm.  Chapter 19 of PRD/typed/TYPED_DESIGN.md is
+;; about what helps.
 (import (scheme base) (scheme write) (srfi 64) (patina typed check) (patina typed core))
 
 (define (output-of thunk)
@@ -68,6 +69,11 @@
          "   it can be that no clause applies, and the value has to be Integer"
          "   then x is 'c")
     (ann (lambda (x) (case x ((a) 1) ((b) 2))) (-> (U 'a 'b 'c) Integer)))
+  (says ("in (cond ((eq? x 'b) \"c\"))"  ; and it is not 5, but nobody would think so
+         "   it can be that no clause applies, and the value has to be String"
+         "   then x is Symbol and not 'b")
+    (ann (lambda (x) (if (eqv? x 5) "a" (if (symbol? x) (cond ((eq? x 'b) "c")) "d")))
+         (-> Any String)))
   (says ("in (cond ((eq? x 5) 1))"      ; x is assigned, and there is nothing to say about it
          "   it can be that no clause applies, and the value has to be Integer")
     (let ((x 1)) (set! x 2) (ann (cond ((eq? x 5) 1)) Integer)))
@@ -187,7 +193,21 @@
          "   5 has to be String"
          "in (+ 1 (string-append \"a\" 5))"
          "   (string-append \"a\" 5) is String and has to be Number")
-    (+ 1 (string-append "a" 5))))
+    (+ 1 (string-append "a" 5)))
+  ;; that comes with #1311
+  (says ("in (if (< n 256) n 255)"
+         "   n is Natural and has to be Byte"
+         "   I cannot see yet how large a number is: write Natural in the type line, or (trust n Byte) if you know it")
+    (ann (lambda (n) (if (< n 256) n 255)) (-> Natural Byte)))
+  (says ("in (lambda (x) x)"
+         "   x can be Integer and has to be (U Natural #f)"
+         "   I cannot see yet how large a number is: write (U Integer #f) in the type line, or (trust x (U Natural #f)) if you know it")
+    (ann (lambda (x) x) (-> (U Integer #f) (U Natural #f))))
+  ;; no test helps here
+  (says ("in (lambda (v) (vector-ref v 0))"
+         "   (vector-ref v 0) is Integer and has to be Natural"
+         "   I cannot see yet how large a number is: write Integer in the type line, or (trust (vector-ref v 0) Natural) if you know it")
+    (ann (lambda (v) (vector-ref v 0)) (-> (Vectorof Integer) Natural))))
 
 (test-group "what changes"
   (says ("in (string-length x)"
@@ -214,7 +234,7 @@
     (ann (lambda (l) (+ 1 (car l))) (-> (Pairof (U #f Integer) Null) Any)))
   (says ("in (vector-set! v 0 \"one\")"
          "   \"one\" has to be Integer"
-         "   if the vector is to hold this too, say so where it is made: (ann ... (Vectorof T))")
+         "   if the vector is to hold this too, say so in the type line that it comes from or where it is made: (ann ... (Vectorof T))")
     (let ((v (ann (vector 1 2) (Vectorof Integer))))
       (vector-set! v 0 "one")))
   ;; no such advice where it would not help
@@ -232,7 +252,7 @@
     (ann (lambda (n) (display n)) (-> Integer Integer)))
   (says ("in (spoil! v)"
          "   v is (Vectorof Integer) and has to be (Vectorof (U Integer String))"
-         "   who gets it can write into it, so say where it is made what it may hold: (ann ... (Vectorof T))")
+         "   who gets it can write into it, so say what it may hold, in the type line that it comes from or where it is made: (ann ... (Vectorof (U Integer String)))")
     (let ((spoil! (ann (lambda (v) (vector-set! v 0 "s")) (-> (Vectorof (U Integer String)) Void)))
           (v (ann (vector 1) (Vectorof Integer))))
       (spoil! v)))
@@ -245,7 +265,7 @@
   ;; made for one of the two, it is wrong for the other
   (says ("in (halve! v)"
          "   v is (Vectorof Integer) and has to be (Vectorof Real)"
-         "   who gets it can write into it, so say where it is made what it may hold: (ann ... (Vectorof T))")
+         "   who gets it can write into it, so say what it may hold, in the type line that it comes from or where it is made: (ann ... (Vectorof Real))")
     (let ((v (vector 1))
           (halve! (ann (lambda (v) (vector-set! v 0 1/2)) (-> (Vectorof Real) Void)))
           (first-even? (ann (lambda (v) (even? (vector-ref v 0))) (-> (Vectorof Integer) Boolean))))
@@ -258,10 +278,10 @@
           (v (ann (vector "a") (Vectorof String))))
       (sum v)))
   (says ("in (set! x (list x))"
-         "   the type of this grows and grows: say with ann what it may be, and if nothing else helps, Any")
+         "   the type of this grows and grows: give it a name with define-type, and say it with ann or a type line")
     (let ((x 1)) (set! x (list x)) x))
   (says ("in (vector-set! v 0 (list 'node (vector-ref v 0) (vector-ref v 0)))"
-         "   the type of this grows and grows: say with ann what it may be, and if nothing else helps, Any")
+         "   the type of this grows and grows: give it a name with define-type, and say it with ann or a type line")
     (let ((v (vector 'leaf)))
       (vector-set! v 0 (list 'node (vector-ref v 0) (vector-ref v 0)))))
   (says ("in (parameterize ((p 5)) (p))"
@@ -342,10 +362,10 @@
          "   n is String and has to be Number")
     (lambda (n) (if (string? n) (+ n 1) 0)))
   (says ("in (lambda (x) x)"
-         "   this will be given 2 arguments, and does not take that many: it has to be (-> Integer Integer Integer)")
+         "   this has to take 2 arguments, and does not.  The type for it is (-> Integer Integer Integer)")
     (ann (lambda (x) x) (-> Integer Integer Integer)))
   (says ("in (case-lambda ((x) x) ((x y) y))"
-         "   this will be given 1 argument or more, and does not take that many: it has to be (-> Integer Integer * Integer)")
+         "   this has to take 1 argument or more, and does not.  The type for it is (-> Integer Integer * Integer)")
     (ann (case-lambda ((x) x) ((x y) y)) (-> Integer Integer * Integer)))
   (says ("in (or (string? x) (symbol? x))"
          "   this can say yes, and I cannot see that x is String then")
@@ -360,7 +380,7 @@
     (map string-length '("a" b)))
   (says ("in (map string-ref '(\"a\" \"b\"))"
          "   string-ref is (-> String Integer Char) and has to be (-> (U \"a\" \"b\") B)"
-         "   it will be given 1 argument and does not take that many")
+         "   it has to take 1 argument and does not")
     (map string-ref '("a" "b")))
   (says ("in (map car '(1 2 3))"
          "   car is (All (A A2) (-> (Pairof A A2) A)) and has to be (-> (U 1 2 3) B)"
@@ -376,18 +396,18 @@
   ;; nobody has said what n is, and twice does not know it
   (says ("in ((twice (lambda (n) n)) 5)"
          "   5 has to be Nothing"
-         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
+         "   no value fits here.  If nobody has written Nothing, it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
     (let ((twice (ann (lambda (f) (lambda (x) (f (f x)))) (All (A) (-> (-> A A) (-> A A))))))
       ((twice (lambda (n) n)) 5)))
   (says ("in (map (twice (lambda (n) n)) '(1 2))"
          "   (twice (lambda (n) n)) is (-> Nothing Nothing) and has to be (-> (U 1 2) B)"
-         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
+         "   no value fits here.  If nobody has written Nothing, it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))")
     (let ((twice (ann (lambda (f) (lambda (x) (f (f x)))) (All (A) (-> (-> A A) (-> A A))))))
       (map (twice (lambda (n) n)) '(1 2))))
   ;; v is not talked about again, but what comes after it is
   (says ("in (ann 5 Nothing)"
          "   5 has to be Nothing"
-         "   no value fits here, so somewhere it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))"
+         "   no value fits here.  If nobody has written Nothing, it was not found out what a procedure takes: say it where it is made, with (ann ... (-> ...))"
          "in (car 5)"
          "   5 has to be (Pairof Any Any)")
     (let ((v (ann 5 Nothing)))
@@ -414,9 +434,14 @@
     (let ((both (ann (lambda (f g x) (f x) (g x)) (All (A) (-> (-> A Any) (-> A Any) A Any)))))
       (both string-length vector-length "a")))
   (says ("in (twice (lambda (x) (vector x)) 1)"
-         "   the type of this grows and grows: say with ann what it may be, and if nothing else helps, Any")
+         "   the type of this grows and grows: give it a name with define-type, and say it with ann or a type line")
     (let ((twice (ann (lambda (f x) (f (f x))) (All (A) (-> (-> A A) A A)))))
       (twice (lambda (x) (vector x)) 1)))
+  ;; the same with vector itself, twice.  To find that out has once taken 100 seconds
+  (says ("in (both vector vector 1)"
+         "   the type of this grows and grows: give it a name with define-type, and say it with ann or a type line")
+    (let ((both (ann (lambda (f g x) (f (g x))) (All (A) (-> (-> A A) (-> A A) A A)))))
+      (both vector vector 1)))
   (says ("in (call/cc (lambda (k) (k 5)))"
          "   nobody has said what this can give, and so not what its continuation may be given: say it with (ann (call/cc ...) type)")
     (+ 1 (call/cc (lambda (k) (k 5)))))
@@ -426,9 +451,13 @@
 
 (test-group "names"
   (says ("in (list size)"
-         "   I do not know size - it is no variable here, and of the standard procedures I know only some"
-         "   if it is one of them, say what it takes and gives: (trust size (-> ...))")
+         "   I do not know size - it is no variable here"
+         "   if it comes from a library, say what it takes and gives: (trust size (-> ...))")
     (list size))
+  (says ("in (string-copy \"tea\")"
+         "   I do not know string-copy yet"
+         "   say what it takes and gives: (trust string-copy (-> ...))")
+    (string-copy "tea"))
   (says ("in (set! size 5)"
          "   I know no variable size")
     (set! size 5))
@@ -482,6 +511,9 @@
   (says ("in `#(1 unquote 5)"
          "   the systems do not agree what such a word does as an element of a vector")
     (quasiquote #(1 unquote 5)))
+  (says ("in `(1 ,(+ 1 1))"
+         "   the systems do not agree what unquote does in a template when it is a variable")
+    (let ((unquote list)) `(1 ,(+ 1 1))))
   (says ("in `(1 `(2 unquote (3 ,(+ 1 1))))"
          "   if one template is in another one, the systems do not agree what ` , and ,@ mean after a dot")
     `(1 `(2 . ,(3 ,(+ 1 1)))))
@@ -513,16 +545,42 @@
   (says ("in (ann 5 (-> . Integer))"
          "   a type is a list, and this ends with a dot and something else: (-> . Integer)")
     (ann 5 (-> . Integer)))
-  (test-equal "the program is no list" '("in 5" "   I want a list of expressions")
+  (test-equal "the program is no list" '("in 5" "   I want a list of definitions and expressions")
     (lines (output-of (lambda () (check-forms 5))))))
+
+;; One test is missing in each of these, so there is one complaint.  What stands side by side cannot
+;; rely on each other, but after a mistake the rest is looked at as if it was right.
+(test-group "one mistake"
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (append (car l) (cdr l))) (-> (Listof (Listof Integer)) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (list (car l) (cdr l))) (-> (Listof Integer) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (eq? (car l) (cdr l))) (-> (Listof Integer) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (let ((a (car l)) (b (cdr l))) (cons a b))) (-> (Listof Integer) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) (let-values (((a b) (values 1 (car l))) ((c) (cdr l))) (list a b c)))
+         (-> (Listof Integer) Any)))
+  (says ("in (car l)"
+         "   l can be '() and has to be (Pairof Any Any)")
+    (ann (lambda (l) `(,(car l) and ,(cdr l))) (-> (Listof Integer) Any)))
+  ;; these are two.  That the first one never comes back is no reason to stop here
+  (says ("in (car 5)"
+         "   5 has to be (Pairof Any Any)"
+         "in (car 6)"
+         "   6 has to be (Pairof Any Any)")
+    (list (raise (car 5)) (car 6))))
 
 (test-group "what has to wait"
   (says ("in (let loop ((i 0)) (loop i))"
          "   this is a loop, and I do not know loops yet")
     (let loop ((i 0)) (loop i)))
-  (says ("in (define x 5)"
-         "   define is a word of the language that I do not know yet")
-    (define x 5))
   (says ("in (do ((i 0 (+ i 1))) ((= i 5) i))"
          "   do is a word of the language that I do not know yet")
     (do ((i 0 (+ i 1))) ((= i 5) i))))
@@ -552,6 +610,38 @@
     (test-equal "and for a vector that is twice in a vector that is twice in a vector" #t
       (short? shared))))
 
+(test-group "more than one can look at"
+  (define (says-of name what forms)
+    (test-equal name what (lines (output-of (lambda () (check-forms forms))))))
+  (define (nested n make) (let next ((n n) (x 1)) (if (= n 0) x (next (- n 1) (make x)))))
+  (define circle (list 1 2))
+  (set-cdr! (cdr circle) circle)
+  (says-of "a circle"
+    '("in (1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 ...)"
+      "   this is a circle, or far too long")
+    circle)
+  (says-of "very deep"
+    '("in ((begin (begin (begin (begin (begin (begin (begin (begin (begin ...))))))))))"
+      "   in this there are too many lists in each other")
+    (list (nested 2000 (lambda (x) (list 'begin x)))))
+  (says-of "a large type"
+    '("in (ann 5 (U 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 ...))"
+      "   this type is too large")
+    (list (list 'ann 5 (cons 'U (nested 2100 (lambda (l) (cons 1 l)))))))
+  ;; Each question about types has steps, and they are counted.  A program that takes too long takes
+  ;; long to test.  So here each step is as good as many.  (By the standard one must not assign a name
+  ;; that is imported.  All of our systems do it.)
+  (let ((right steps-so-far) (steps 0))
+    (set! steps-so-far (lambda () (set! steps (+ steps 30000)) steps))
+    (says ("in (+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)"
+           "   this takes too long: type lines for the procedures that it uses will help, or ann around a lambda"
+           "in (car 5)"                 ; and the look goes on with what comes after it
+           "   5 has to be (Pairof Any Any)")
+      (+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)
+      (+ 1 1)
+      (car 5))
+    (set! steps-so-far right)))
+
 ;; A mistake in the checker itself is a complaint too, and never a yes.  So here is one: from now on
 ;; it stumbles where it wants to know what a list is.
 (test-group "a mistake inside"
@@ -560,8 +650,10 @@
   (test-equal "before" #t (answer '(ann '() (Listof Eof))))
   (define-name! 'Listof)
   (test-equal "after" #f (answer '(ann '() (Listof Port))))
-  (test-equal "where" "in '()"
-    (car (lines (output-of (lambda () (check-forms '((ann '() (Listof Port)))))))))
+  (let ((said (lines (output-of (lambda () (check-forms '((ann '() (Listof Port)))))))))
+    (test-equal "where" "in '()" (car said))
+    (test-equal "what" "   this is a mistake of the checker, not of the program:"
+      (substring (cadr said) 0 56)))
   (test-equal "the next form is looked at" 2
     (let ((said (output-of (lambda () (check-forms '((ann '() (Listof Port)) (+ 1 "a")))))))
       (length (filter (lambda (line) (string=? "in " (substring line 0 3))) (lines said))))))

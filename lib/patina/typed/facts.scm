@@ -1,7 +1,8 @@
 ;;; Facts are (is o A), (isnt o A), (and f ...) and (or f ...).  Here o is an object, a name for a
-;;; value that never changes: the number of a variable that nobody assigns; (car o) or (cdr o),
-;;; because a pair never changes here; or (values o ...) for several values.  So a fact stays true.
-;;; One about (car o) also says that o is a pair, as somebody has just taken its car.
+;;; value that never changes: the number of a variable that nobody assigns; (step o), a part of it;
+;;; or (values o ...) for several values.  So a fact stays true.  A step is car or cdr, because a
+;;; pair never changes here, or #(record field changes?), a field that cannot be changed.  A fact
+;;; about (car o) also says that o is a pair, as somebody has just taken its car.
 (define yes '(and))                     ; what is always so
 (define no '(or))                       ; what never is
 (define failed '(failed #f))            ; what is so after something that surely goes wrong.  There
@@ -24,10 +25,10 @@
 (define-record-type scope
   (make-scope names types nots choices) scope?
   (names scope-names)                   ; what the names stand for: ((name kind . more) ...)
-  (types scope-types)                   ; ((variable type ...) ...): it has all these types, and the
-                                        ; first of them says most
-  (nots scope-nots)                     ; ((variable . type) ...): it is none of these, and there
-                                        ; is no type that says so
+  (types scope-types)                   ; ((o type ...) ...): the variable or field o has all these
+                                        ; types, and the first of them says most
+  (nots scope-nots)                     ; ((o type ...) ...): o is none of these, and there is no
+                                        ; type that says so.  The first entry for o counts
   (choices scope-choices))              ; the facts (or f ...) of which nobody knows which f is so
 (define (with-names names sc)
   (make-scope names (scope-types sc) (scope-nots sc) (scope-choices sc)))
@@ -43,13 +44,21 @@
 ;;; The types of an object.  There can be several after a test: a value of a type A that is a string
 ;;; is both, and there is no other way to say it.
 (define (types-of o sc)
-  (cond ((tagged? o 'car 'cdr)
-         (map (lambda (t) (part-type (car o) t)) (types-of (second o) sc)))
-        ((assv o (scope-types sc)) => cdr)
+  (cond ((and (not (tagged? o 'car 'cdr)) (assoc o (scope-types sc))) => cdr)
+        ((pair? o) (map (lambda (t) (part-type (car o) t)) (types-of (second o) sc)))
         (else '(any))))
 (define (type-of o sc) (car (types-of o sc)))
+(define (nots-of o sc) (cond ((assoc o (scope-nots sc)) => cdr) (else '())))
 (define (has-type? o t sc) (any? (lambda (u) (fits? u t)) (types-of o sc)))
-(define (part-type which t) (join* (map (if (eq? which 'car) second third) (pairs-in t))))
+;; A step is car, cdr or #(record field changes?).  If nobody knows what a record was made for, its
+;; parts can be anything.
+(define (part-type step t)
+  (define (field m)
+    (if (tagged? m 'rec) (seen (list-ref (field-types m) (vector-ref step 1)) #t) 'any))
+  (join* (if (vector? step) (map field (kinds-in (meet t (owner step))))
+             (map (if (eq? step 'car) second third) (pairs-in t)))))
+(define (owner step)                    ; what has such a part
+  (if (vector? step) (list 'rec (vector-ref step 0)) '(pair any any)))
 ;; t, as far as the values are pairs.  In some systems a promise is one, and nobody knows what is
 ;; in it.
 (define (pairs-in t)
@@ -82,22 +91,24 @@
                             (pair-type (second p) (change (third p)))))
                       (pairs-in t))))
         sc)
-      (let* ((ts (types-of o sc))
-             (t (fold (lambda (n t) (if (eqv? o (car n)) (minus t (cdr n)) t)) (change (car ts))
-                      (scope-nots sc))))
-        (cond ((none? t) #f)
-              ((equal? t (car ts)) sc)
-              (else (decide o (with-types o (cons t (filter (lambda (u) (not (fits? t u))) ts))
-                                          sc)))))))
+      (let* ((ts (types-of o sc)) (t (change (car ts))))
+        (if (equal? t (car ts)) sc
+            ;; the type says more now, and so may what is known not to be
+            (let ((t (minus t (cons 'or (append-map parts (nots-of o sc))))))
+              (if (none? t) #f
+                  (decide o (with-types o (cons t (filter (lambda (u) (not (fits? t u))) ts))
+                                        sc))))))))
 (define (assume-not o t sc)
   (define (for-the-variable o t)        ; what this says about the variable that o is a part of
     (case (tag o)
       ((car) (for-the-variable (second o) (list 'pair t 'any)))
       ((cdr) (for-the-variable (second o) (list 'pair 'any t)))
       (else (cons o t))))
-  (let ((new (narrow o (lambda (u) (minus u t)) sc)) (n (for-the-variable o t)))
-    (if (or (not new) (none? (meet (type-of o new) t)) (member n (scope-nots new))) new
-        (decide (car n) (with-nots (cons n (scope-nots new)) new)))))
+  (let* ((new (narrow o (lambda (u) (minus u t)) sc)) (n (for-the-variable o t))
+         (nots (if new (nots-of (car n) new) '())))
+    (if (or (not new) (none? (meet (type-of o new) t)) (member (cdr n) nots)) new
+        (decide (car n) (with-nots (cons (cons (car n) (cons (cdr n) nots)) (scope-nots new))
+                                   new)))))
 
 ;;; One of these is so.  What they all say about a variable is known at once.  The rest is kept,
 ;;; and is looked at again as soon as more is known about one of its variables.  How one choice goes
@@ -118,7 +129,7 @@
 (define (learned-about new old)         ; the variables that have better types in the scope new
   (let next ((l (scope-types new)) (os '()))
     (cond ((eq? l (scope-types old)) os)
-          ((memv (caar l) os) (next (cdr l) os))
+          ((member (caar l) os) (next (cdr l) os))
           (else (next (cdr l) (cons (caar l) os))))))
 (define (in-one-of o scopes)
   (lambda (t)
@@ -127,7 +138,7 @@
 (define (decide o sc)
   (define (about? f)
     (if (memq (car f) '(and or)) (any? about? (cdr f)) (mentions-o? (second f))))
-  (define (mentions-o? x) (if (pair? x) (any? mentions-o? (cdr x)) (eqv? x o)))
+  (define (mentions-o? x) (or (equal? x o) (and (pair? x) (any? mentions-o? (cdr x)))))
   (let ((near (filter about? (scope-choices sc))))
     (if (null? near) sc
         (fold assume (with-choices (filter (lambda (f) (not (about? f))) (scope-choices sc)) sc)

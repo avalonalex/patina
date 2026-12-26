@@ -1,5 +1,5 @@
-;;; How each form has to be written: _ is anything, `name` a name, `formals` the parameters of a
-;;; lambda, and ... means more of what stands before it, or none.
+;;; How each form has to be written: _ and `type` are anything, `formals` the parameters of a
+;;; lambda, every other word is some name, and ... means more of what stands before it, or none.
 (define shapes
   '((quote (_ _)) (if (_ _ _) (_ _ _ _)) (lambda (_ formals _ _ ...))
     (case-lambda (_ (formals _ _ ...) (formals _ _ ...) ...)) (set! (_ name _)) (begin (_ _ _ ...))
@@ -10,13 +10,17 @@
     (cond (_ (_ _ ...) (_ _ ...) ...)) (case (_ _ (_ _ _ ...) (_ _ _ ...) ...))
     (guard (_ (name (_ _ ...) (_ _ ...) ...) _ _ ...))
     (parameterize (_ ((_ _) ...) _ _ ...)) (delay (_ _)) (delay-force (_ _)) (quasiquote (_ _))
-    (ann (_ _ _)) (trust (_ _ _))))
+    (ann (_ _ type)) (trust (_ _ type))
+    (define (_ name _) (_ (name . formals) _ _ ...)) (define-values (_ formals _))
+    (: (_ name type))
+    (define-type (_ name type) (_ (name A ...) type) (_ name) (_ (name A ...)))
+    (define-record-type (_ name (maker field ...) test (field reader modifier ...) ...))))
 (define (well-formed! e)
   (define (written-as? p e)
-    (cond ((eq? p '_) #t)
-          ((eq? p 'name) (symbol? e))
+    (cond ((memq p '(_ type)) #t)
           ((eq? p 'formals) (or (null? e) (symbol? e)
                                 (and (pair? e) (symbol? (car e)) (written-as? p (cdr e)))))
+          ((symbol? p) (symbol? e))
           ((null? p) (null? e))
           ((and (pair? (cdr p)) (eq? (second p) '...))
            (and (list? e) (every? (lambda (e) (written-as? (car p) e)) e)))

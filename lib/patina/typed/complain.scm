@@ -1,27 +1,29 @@
-;;; What the checker says when something is wrong.  A complaint has the expression that was being
-;;; looked at, and lines of text.  In a line the strings are words, and (code x) is x as a program
-;;; would write it.
+;;; What the checker says when something is wrong.  A complaint knows in which form of the program
+;;; it is, it has the expression that was being looked at, and lines of text.  In a line the strings
+;;; are words, and (code x) is x as a program would write it.
 (define-record-type complaint
-  (make-complaint place lines) complaint?
-  (place complaint-place) (lines complaint-lines))
+  (make-complaint whose place lines) complaint?
+  (whose complaint-whose) (place complaint-place) (lines complaint-lines))
 (define (code x) (vector x))
+(define whose (make-parameter '(0 . #f)))       ; the number of the form, and what it defines
 (define place (make-parameter #f))      ; the expression that is being looked at
 
 ;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
 ;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
-;;; that is #f is left out.
+;;; that is #f is left out.  (A name with a ! at its end says that something is changed, or that
+;;; there is a complaint if something is not so, as in `different!`.)
 ;;;
 ;;; `complaints` says who listens.  For the reader of the program it is a list, the newest one
 ;;; first.  In an `attempt` it is #f, and the first complaint ends the attempt.  And in a look that
 ;;; is only there to find out something, see `quietly`, it is 'fine, and 'wrong after a complaint.
 (define complaints '())
-(define (complain . lines)
-  (let ((c (new-complaint lines)))
-    (cond ((not complaints) (raise c))
-          ((list? complaints) (set! complaints (cons c complaints)))
-          (else (set! complaints 'wrong)))))
+(define (complain . lines) (report (new-complaint lines)))
+(define (report c)
+  (cond ((not complaints) (raise c))
+        ((list? complaints) (set! complaints (cons c complaints)))
+        (else (set! complaints 'wrong))))
 (define (wrong . lines) (raise (new-complaint lines)))
-(define (new-complaint lines) (make-complaint (place) (filter (lambda (l) l) lines)))
+(define (new-complaint lines) (make-complaint (whose) (place) (filter (lambda (l) l) lines)))
 
 ;; The value of the thunk, or what k makes of the complaint that has ended it.  A mistake in the
 ;; checker itself is a complaint too: a program is never accepted because of one.
@@ -54,15 +56,21 @@
 
 ;;; There always is an answer, and nobody has to wait long for it.  So the work is counted, for one
 ;;; expression of the program: 1 for each look at a part of it and for each fact that is learned,
-;;; and 1 for 10 steps of the questions about types.
+;;; and 1 for 10 steps of the questions about types.  And `depth` says how many of the looks at new
+;;; variables, see `settled`, are inside one another.  In a chain of procedures without type lines,
+;;; where each calls the next one, all of them can be, and they would need too much memory.
 (define work 0)
 (define steps-before 0)
 (define work-limit 100000)
+(define depth (make-parameter 0))
+(define depth-limit 300)
 (define (begin-work!) (set! work 0) (set! steps-before (steps-so-far)))
 (define (work!)
   (set! work (+ work 1))
-  (if (> (+ work (quotient (- (steps-so-far) steps-before) 10)) work-limit)
-      (wrong "this takes too long: say with ann what the procedures in it take and give")))
+  (if (> (+ work (quotient (- (steps-so-far) steps-before) 10)) work-limit) (too-long)))
+(define (too-long)
+  (wrong (list "this takes too long: type lines for the procedures that it uses will help, or"
+               (code 'ann) "around a" (code 'lambda))))
 (define (larger-than? n x)              ; does it have more than n pairs?  It can be a circle
   (let next ((todo (list x)) (n n))
     (cond ((null? todo) #f) ((< n 0) #t)
