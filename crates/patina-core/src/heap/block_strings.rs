@@ -6,11 +6,9 @@
 //! the string arena and its free list. So `string-ref` and `string-set!` take
 //! one step, whatever the character.
 //!
-//! **The word.** The object's address with the tag `101`, and in a check
+//! **The word.** The object's address with the tag `1100`, and in a check
 //! build its granule's stamp in bits 48–63, as a pair's
-//! (`heap/block_pairs.rs`). Only the allocation makes one. Its low four bits
-//! read `0101`, §5's final procedure tag, which core's layout table maps to
-//! the string's `1100` until 5f (`heap/layouts.rs`).
+//! (`heap/block_pairs.rs`). Only the allocation makes one.
 //!
 //! **A unit is a character.** Every unit of a string is a `char`'s bits: the
 //! constructors and the stores take a `char` or copy another string's units,
@@ -495,8 +493,7 @@ mod tests {
     }
 
     /// Every length holds what it was made of, each character read alone, as
-    /// a whole and through a range; its word is the transitional `101` at a
-    /// granule; its padding is 0; and it is large over 8 KiB alone.
+    /// a whole and through a range; its word is `1100` at a granule; its padding is 0; and it is large over 8 KiB alone.
     #[test]
     fn a_string_of_every_length_holds_its_characters_after_its_header() {
         let heap = Heap::new();

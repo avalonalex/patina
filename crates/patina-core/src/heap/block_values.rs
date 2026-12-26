@@ -2,7 +2,7 @@
 //! `PRD/GC_PRD.md` §6): the object that carries what `values` returned where
 //! that is not one value. A header, which counts them, then the values, a
 //! word each, in the heap's small-object space, or, over its 8 KiB, 1,023
-//! values, in a run of the large-object space's pages. Headered under `111`,
+//! values, in a run of the large-object space's pages. Headered under `1111`,
 //! as the kinds of `heap/block_objects.rs` are.
 //!
 //! It is allocated apart (`Lane::Apart`): its consumer takes it to pieces at

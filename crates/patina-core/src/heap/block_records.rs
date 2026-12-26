@@ -2,7 +2,7 @@
 //! #1055), in the non-moving space: what `binding_record.rs` makes and reads
 //! a namespace's bindings through. Neither is ever a program's value.
 //!
-//! **The layouts.** Each is 32 B, headered under `111` as the kinds of
+//! **The layouts.** Each is 32 B, headered under `1111` as the kinds of
 //! `heap/block_objects.rs` are. A cell is its header, its value, a word kept
 //! fixnum 0, and its owner, a fixnum. A record is its header, its cell, its
 //! parent's record where it is a host namespace's read-through record

@@ -1,7 +1,7 @@
 //! Identifiers, §6's, in the collector's blocks (`PRD/GC_PRD.md` §6; GC
 //! stage 5c.10, #1055).
 //!
-//! **The object** is 32 B, headered under `111` as the kinds of
+//! **The object** is 32 B, headered under `1111` as the kinds of
 //! `heap/block_objects.rs` are. Its header's payload holds its scope set's
 //! id (#788) and its two flags, `written` and `relinked`; then come its
 //! name's symbol and its location's id (#791), a fixnum. It goes to the

@@ -74,7 +74,7 @@ impl Sentinels {
         self.keep(field, value)
     }
 
-    /// A fresh object under tag `111` for `field`: two values, its number
+    /// A fresh object under tag `1111` for `field`: two values, its number
     /// the first.
     pub fn object(&mut self, heap: &Heap, field: impl Into<String>) -> TaggedValue {
         let value = heap.alloc_values(vec![TaggedValue::fixnum(self.next()), TaggedValue::NULL]);

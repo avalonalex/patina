@@ -163,7 +163,7 @@ paragraphs after it say kind by kind; what an "arena" held in them is
 history.*
 
 `TaggedValue` (`crates/patina-core/src/tagged_value.rs:57`) is a 64-bit word
-with a **low-3-bit tag and 61-bit payload** (`tagged_value.rs:9-21`). Despite
+with a **low-3-bit tag and 61-bit payload** then. Despite
 older doc comments saying "NaN-boxed", it is not — it is a tagged integer.
 Heap references are **arena indices** (`HeapIndex = u32`, `tagged_value.rs:28`),
 e.g. a pair is `(index << 3) | 0b011`, the index in bits 3–34 of the word. A
@@ -180,7 +180,7 @@ object.
 
 **A pair is an address** since 5b.5 (#1054), which deleted the pair arena:
 a pair in a granule of the heap's small-object space is its 16-aligned
-address with the tag `011`, and in a check build its granule's stamp in
+address with the tag `0100`, and in a check build its granule's stamp in
 bits 48–63 (5b.1 PR 3, §11 item 13). Only `Heap::alloc_pair` makes one, for
 the heap's carrier, writing the car and cdr as initializing stores. The
 accessors (`heap/block_pairs.rs`), built beside the arena's at 5b.2 as twins
@@ -196,7 +196,7 @@ accessors need the collector in the heap: while a collection has it out
 
 **A VM closure is an address** since 5c.4 (#1055), which deleted its
 arena variant: its 16-aligned address in the small-object space with the
-tag `110`, and in a check build its granule's stamp, as a pair's. Only
+tag `0101`, and in a check build its granule's stamp, as a pair's. Only
 `Heap::alloc_vm_closure` and `alloc_vm_closure_unchecked` (the VM's
 `MakeClosure`) make one, writing its descriptor, its free variables and
 its padding as initializing stores (`heap/block_closures.rs`). Its length
@@ -206,12 +206,12 @@ pair's do: in every build that the address is in the data, and that a free
 variable read in place is below its descriptor's count; in a check build a
 stale stamp and a `GC_POISON` word.
 
-**A primitive and a parameter are addresses under `111`** since 5c.5
+**A primitive and a parameter are addresses under `1111`** since 5c.5
 (#1055; `heap/block_objects.rs`): a header, whose type code says the kind,
 then fixed words. They are the first of the small headered kinds, and
 5c.10's, below, follow their form. §6 lays the procedure kinds out on `0101` with a
-descriptor's reference first; they keep a header under `111` until the final
-tag map (#1058, engineering call E5 on #1055), since under `110` every call
+descriptor's reference first; they keep a header under `1111` (engineering
+call E5 on #1055), since under `0101` every call
 through a closure would first have to tell a closure's descriptor from a
 parameter's. An accessor (`Heap::headered`) checks, in every build, that the
 word's granule is in the data, once for the header and the word after it,
@@ -307,8 +307,7 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   up, with no header. A record has as many fields as its type's `nfields`
   counts, a fixnum the collector reads to size it ("A length in the
   referent" in §3.2), so `Heap::alloc_record` takes a type of that count
-  alone, in every build. Its word is told from every other object's by bit 3
-  (§3.2). `Heap::write_record_field`, beneath the funnel, writes a field.
+  alone, in every build. Its word has a tag of its own (§3.2). `Heap::write_record_field`, beneath the funnel, writes a field.
 - **Multiple values** (5d.5; `heap/block_values.rs`): `header(n), v₀…`, the
   same size, in the apart lane, since a consumer takes one to pieces at once.
   Nothing writes one after it is made. One value is itself and no object
@@ -335,7 +334,7 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   e₀…`, `8 + 8n` bytes rounded up to a granule, the padding fixnum 0. One of
   at most 8 KiB, 1,023 elements, is in the small-object space's pairs' lane,
   and a longer one in the large-object space. Its word is its address under
-  the tag `100`, read as §5's `0110` by the tag map below. Every constructor
+  the tag `0110`. Every constructor
   takes the bytes first and writes each element once, from a slice, a fill,
   a function of the index (`Heap::alloc_vector_with`) or other vectors'
   slots (`vector_copy`, `vector_append`); none takes a `Vec`. An index past
@@ -345,7 +344,7 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   on #1056), `8 + 4n` bytes rounded up to a granule, the padding 0. One of at
   most 8 KiB, 2,046 characters, is in the small-object space, and a longer
   one in the large-object space. Its word is its address under the tag
-  `101`, read as §5's `1100` by the tag map below. A unit is always a
+  `1100`. A unit is always a
   character: the constructors and the stores take a `char`, or copy a
   string's units, so a release build reads one back unchecked and a check
   build refuses one that is none. `string-ref` and `string-set!` take one
@@ -354,7 +353,7 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   text in a Rust buffer, as before, and makes a string when it is asked.
 - **Bytevectors** (5d.3; `heap/block_bytevectors.rs`): `header(len), b₀…`,
   `8 + n` bytes rounded up, in the same spaces, 8,184 bytes the longest small
-  one. The word is a headered object's `111`, told by its type code. What the
+  one. Its word is its address under the tag `1110`. What the
   two kinds share is in `heap/block_units.rs`: their allocation, which writes
   each unit once from a slice, a fill, a function or other objects' slots;
   the checks of an accessor; and a copy between two objects or within one,
@@ -394,8 +393,8 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   `#f`, and its template scopes' set's id (§9.10), an `entry` as an
   identifier's location is.
 
-**A `111` word is an address**, as every heap reference is, since 5e.1
-(#1057): `is_object` is the tag test, and `get_object_type` reads the header
+**Every heap reference is an address** since 5e.1
+(#1057): `is_object` is a test of the tag, and `get_object_type` reads the header
 or, in a record, the type. From 5c.2 until then a `111` word could be an
 arena's index too, and any of its bits 36–47 set told an address from one
 (#1052's rule), which a placement rule for the reservation kept true (§6.4);
@@ -444,35 +443,41 @@ word, whose byte may be another object's. A symbol hashes by its name instead (5
 a symbol's hash and drop the symbol, and once the symbol table is weak the
 symbol it makes again from the name has another word.
 
-**Bit 3 of a `111` block address** (5d.5, #1056) is clear in a record's word
-and set in every other object's: a block address is 16-aligned, so the bit is
-free. The low four bits are then `0111` and `1111`, §5's final tags of the
-two, and a record needs no header to be told by
-(`TaggedValue::is_record_word`).
+**The word's tag is §5's final one** since 5f.3 (#1058;
+`crates/patina-core/src/tagged_value.rs`). The low three bits say what a word
+is: `000` a fixnum; `001` any other immediate, told by its low byte, a
+character's `0x41` among them; `010` and `011` nothing yet, kept for 5f.4's
+flonums; and bit 2 set a heap reference, so `is_heap_pointer` is a test of one
+bit, which a barrier's filter will be too (`GcAttrs::value_filter_bit`). A
+reference's low four bits are its tag, over a 16-aligned address:
 
-**The transitional tag map** (5d.2, #1056; an alias from 5b.5, and a header
-alias from 5c.3). A kind is declared on §5's final tag, but an object that
-moved into the blocks before 5f keeps the three-bit tag its words had
-before stage 5, whose fourth bit is clear at a 16-aligned address. So a model reads
-the low four bits of a word through one map (`LayoutTable::with_tag_map`,
-`declare_layouts!`'s `tag_map:`), each entry a tag as words have it and the
-final tag it stands for. `object_at`, the marker, the verifier and
-`is_reference` all read a word's tag so (`LayoutTable::dispatch_word`,
-`names_block_object`, `kind_of`). A tag the map does not name reads as
-itself, as `0111` and `1111` do in core's. Core's map has the pair's `011 => 0100` (5b.5), the vector's
-`0100 => 0110` (5d.2), the string's `0101 => 1100` (5d.3) and the VM
-closure's `0110 => 0101` (5c.4), and goes at 5f (#1058). A headered object's
-`0111 => 1111` was in it from 5c.3 to 5d.5.
+| Tag | Kind | Header |
+|---|---|---|
+| `0100` | pair | none |
+| `0101` | VM closure | none |
+| `0110` | vector | yes |
+| `0111` | record | none |
+| `1100` | string | yes |
+| `1101` | symbol | yes |
+| `1110` | bytevector | yes |
+| `1111` | every other kind, told by its header | yes |
 
-A word's tag may be another kind's final one: the closure's `0110` is the
-vector's, a vector's `0100` is the pair's, and a string's `0101` is the
-closure's. So the map is applied once and whole, and an entry hides what is
-declared on its first tag; the table refuses a map under which no word names
-a kind so hidden. The tag may have bit 2 clear only where it stands for a
-headerless kind's, as the pair's does. A word with bit 3 set is not a mapped
-one: a headered object's `1111`, or no reference where bit 2 is clear too. `TestModel` takes `0111 => 1111`, so the collector's own
-tests reach its code descriptor through such a word, and the marker's tests
-mark a graph under the whole map 5d ends with.
+So a type test of the first seven reads no memory. `TaggedValue::is_object`
+answers for the kinds `Heap::get_object_type` tells apart, those on `0111`,
+`1101`, `1110` and `1111`; `is_headered` for `1111` alone. The tags are
+`TaggedValue`'s `TAG_*` constants, which the allocators make words with, and a
+`const` in `heap/layouts.rs` holds each to the tag its kind is declared on.
+
+A long symbol's name is a host payload, on a tag the barrier may skip. So the
+table lets a kind on a pointer-free tag hold a payload's id where nothing
+writes it after the object is made (`never_barrier`); the marker asks the kind,
+not the tag, and still visits it.
+
+From 5b.5 to 5f.3 a word kept the three-bit tag it had before stage 5 (a pair's
+`011`, a vector's `100`, a string's `101`, a closure's `110`, any other's
+`111`), which the table read through a map to the final ones
+(`LayoutTable::with_tag_map`). Core declares no map now; the collector's own
+tests still use one, until it goes in its own change.
 
 **A length in the referent** (5c.4, #1055). §6's VM closure has no
 header: word 0 references its code descriptor, which counts its free
@@ -1864,7 +1869,7 @@ inventory below names a frame's parts as its view does (`CallFrame`).
 |-------|-------|-------|
 | the stack's registers | **yes** | Slots (`Cell`s, #682), reported by the walk of the frames (`gc_roots::trace_frames`, #906), which `trace_roots` runs after the derived trace, whose `ExecutionState` skips the register stack for it: for each frame, top first, the registers the per-PC compiler map at its pc keeps, a run at a time, and every other register of its window, a completed expression temporary (#423), overwritten as the walk passes it ("Temporary retirement" below); local bindings remain conservative. Every word lies in a frame (`PRD/GC_PRD.md` §11.1, invariant 1; #714): a frame is its header and its window, the walk goes from one frame to the next by the distance its header records, and a debug build first checks that the frames tile the buffer (`FrameStack::assert_frames_tile`). A push fills each register no argument or operand writes, a reused window's too. Until #908 the registers were a vector of their own, and the walk reported a register it found outside every window with the rest. Until #714 two words lay outside, rooted by the whole-vector trace of the time and left alone by retirement, which read only windows: the window a finished wind step left behind (`finish_wind_step`) and `run_apply_proc`'s scratch slot past the caller's window |
 | `answer` | **yes** | Pinned (#714). The value `return_into` was handed for a destination of `CallFrame::NO_RETURN`, a higher-order primitive's callback, which writes no register: `call_any` takes back an immediate callee's at once, with no safe point between; the loop a callback's frame runs on takes its own at its exit. A value nobody is there to take (a continuation that re-entered the callback after its primitive returned) is not stored: `return_into` refuses it (`DeadReturn`, #972). Beside it `answer_floor`, a depth and no value: where a live callback's value is taken |
-| a frame's `closure` | **yes** | A slot, the word of the frame's header below its first register, reported by the walk as the registers are (#908; by the frame's own derived trace while frames were a vector): the frame's VM closure, a `110` word in the blocks since 5c.4, or the immediate `CallFrame::NO_CLOSURE` (`types/mod.rs`). A bare `Option<ObjectIndex>` with a visitor method of its own until #683 |
+| a frame's `closure` | **yes** | A slot, the word of the frame's header below its first register, reported by the walk as the registers are (#908; by the frame's own derived trace while frames were a vector): the frame's VM closure, a `0101` word in the blocks since 5c.4, or the immediate `CallFrame::NO_CLOSURE` (`types/mod.rs`). A bare `Option<ObjectIndex>` with a visitor method of its own until #683 |
 | a frame's `code`, `running` | **yes** (#942) | Slots. Each frame's header holds its code's descriptor (a `T_CODE` object, "Code descriptors" below) as its `code` word, which the walk reports where it lives, for every frame (#908 made the header; until #942 the word was an address the walk read as a fixnum); and `RunningCode` (`execution_state.rs`) holds the descriptor of the code the dispatch loop's cache reads, written where the cache changes and put back when a nested loop ends,
 from a Rust local the nested loop keeps: beneath a nested loop with no
 driver nothing collects, and beneath the one nested loop that may, a load
@@ -1885,7 +1890,7 @@ check build at the lend and at the loop). The walk reads each frame's register m
 **Code descriptors (#942; in the blocks since 5c.3, #1055).** A compiled
 procedure is a heap object, its descriptor: a `T_CODE` object in the
 non-moving space (`heap/block_code.rs`, core's layout kind `Code`), named
-by its address with the tag `111` and bit 3 set (§3.2). Its words are a header, whose length is the
+by its address with the tag `1111` (§3.2). Its words are a header, whose length is the
 constants it holds inline; the body's address; its unit's link table's;
 its first constant's; the fixnum of its constants' number; `unit`, the
 VM's id of the code, which step 8 reports once it finds the descriptor
@@ -1950,7 +1955,7 @@ blocks: the descriptors have a class of their own in it (`space_id::CODE`,
 recyclable list, so that no other kind's object leaves a hole a descriptor
 is allocated in. Only a block with nothing live left passes from another
 kind to the descriptors, over the one free list. A stale word of a pair
-(`011`) or of a VM closure (`110`) names no block object under `111` at all. A stale word of
+(`0100`) or of a VM closure (`0101`) is of another tag than a descriptor's. A stale word of
 a dead descriptor reads as no live descriptor: step 8 writes `DEAD_STORE`
 into its host word in every build (`Heap::forget_dead_descriptors`), and a
 check build's sweep poisons its granules, which the accessors refuse. Its

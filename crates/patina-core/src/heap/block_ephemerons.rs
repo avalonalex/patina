@@ -1,7 +1,7 @@
 //! Ephemerons in the collector's blocks (SRFI 124; `PRD/GC_PRD.md` §6 and
 //! §9.5; GC stage 5c.10, #1055).
 //!
-//! **The object** is 32 B, headered under `111` as the kinds of
+//! **The object** is 32 B, headered under `1111` as the kinds of
 //! `heap/block_objects.rs` are: its key, its datum, and a link, the
 //! collector's own word, fixnum 0 outside a collection. It goes to the
 //! pairs' lane, since a program keeps its ephemerons in the lists and tables

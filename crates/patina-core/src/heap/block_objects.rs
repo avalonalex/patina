@@ -118,7 +118,7 @@ pub(super) const VM_DELIMITED_CONTINUATION: u64 = header_code(&VmDelimitedContin
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
 
-/// The kinds a `111` block object can be. Every match names them all, so a
+/// The kinds an object can be ([`TaggedValue::is_object`]). Every match names them all, so a
 /// kind that moves here has to be given its arm in each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BlockObject {
@@ -863,7 +863,7 @@ impl Heap {
         true
     }
 
-    /// The object trace of the `111` block object `tv`, for the walks that
+    /// The object trace of the object `tv`, for the walks that
     /// trace by `trace_children`: the reference marker's and the verifier's. A major traces it by the layout table instead, which
     /// each arm matches.
     pub(crate) fn trace_block_object<E: super::gc::ObjectEdges + ?Sized>(
@@ -1065,7 +1065,7 @@ impl Heap {
         }
     }
 
-    /// The bytes the `111` block object `tv` is charged, a code descriptor's
+    /// The bytes the object `tv` is charged, a code descriptor's
     /// apart: its granules, and a captured continuation's payload, as a
     /// major counts them.
     #[cfg(test)]

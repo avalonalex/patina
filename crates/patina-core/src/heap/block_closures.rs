@@ -3,11 +3,9 @@
 //! small-object space, with no header, named by its address. Every closure
 //! is here since 5c.4, which deleted its arena variant.
 //!
-//! **The word.** The object's address with the tag `110`, and in a check
-//! build its granule's stamp in bits 48–63, as a pair's
-//! (`heap/block_pairs.rs`). Only the allocation makes one. Its low four bits
-//! read `0110`, which core's layout table aliases to its closure kind,
-//! declared on `0101`, §5's procedure tag, until 5f (`heap/layouts.rs`).
+//! **The word.** The object's address with the tag `0101`, §5's
+//! procedure tag, and in a check build its granule's stamp in bits 48–63, as
+//! a pair's (`heap/block_pairs.rs`). Only the allocation makes one.
 //!
 //! **The length.** A closure has as many words after its descriptor's as
 //! the descriptor's `meta` counts (`ClosureCounts`, `heap/block_code.rs`),

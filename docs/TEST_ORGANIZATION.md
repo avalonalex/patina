@@ -456,7 +456,7 @@ through every limb; and a ratnum's parts. The sentinel is
 an object of each length that changes something (none, either side of a
 granule, the small-object space's last, 1,023 words, and the large-object
 space's first), before and after a major that only the object is rooted
-through; a record's word, with bit 3 clear; a field's write; the refusal, in
+through; a record's word, on its own tag; a field's write; the refusal, in
 every build, of a record of another count than its type's; and `equal?` and
 its hash through records, a cycle among them. The sentinels are
 `heap::trace_sentinels::record_type_and_fields` and `values_elements`, and

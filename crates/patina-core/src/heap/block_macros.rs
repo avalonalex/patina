@@ -1,7 +1,7 @@
 //! Macros in the collector's blocks (`PRD/GC_PRD.md` §6's host handle; GC
 //! stage 5c.10, #1055).
 //!
-//! **The object** is 32 B, headered under `111` as the kinds of
+//! **The object** is 32 B, headered under `1111` as the kinds of
 //! `heap/block_objects.rs` are. Its header's payload counts the relinked
 //! identifiers its body carries (#837), so that one that carries none
 //! answers none without reading the table. Then come the id of its host

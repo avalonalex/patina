@@ -553,7 +553,7 @@ fn format_object(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &mut P
             heap.label_placeholder(tv).expect(READ)
         )
         .unwrap(),
-        // Reserved since 5c.4: a VM closure is a `110` word, which
+        // Reserved since 5c.4: a VM closure is a `0101` word, which
         // `format_vm_closure` writes.
         HeapObjectType::VmClosure => buf.push_str("#<object>"),
         HeapObjectType::VmCode => {

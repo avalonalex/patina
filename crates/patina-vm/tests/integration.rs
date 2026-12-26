@@ -172,7 +172,7 @@ fn lambda_creates_closure() {
     let mut state = fresh_state();
     let top_id = load(&mut state, top, nested);
     let val = execute(&mut state, top_id).expect("execute");
-    // Result should be a procedure (VM closure), a `110` word since 5c.4.
+    // Result should be a procedure (VM closure), a `0101` word since 5c.4.
     assert!(val.is_closure(), "expected closure object, got {:?}", val);
 }
 

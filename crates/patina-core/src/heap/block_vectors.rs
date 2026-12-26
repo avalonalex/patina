@@ -4,18 +4,16 @@
 //! run of the large-object space's pages. Every vector is here since 5d.2,
 //! which deleted the vector arena and its free list.
 //!
-//! **The word.** The object's address with the tag `100`, and in a check
+//! **The word.** The object's address with the tag `0110`, and in a check
 //! build its granule's stamp in bits 48–63, as a pair's
-//! (`heap/block_pairs.rs`). Only the allocation makes one. Its low four bits
-//! read `0100`, §5's final pair tag, which core's layout table maps to the
-//! vector's `0110` until 5f (`heap/layouts.rs`).
+//! (`heap/block_pairs.rs`). Only the allocation makes one.
 //!
 //! **What each accessor checks.** Every build refuses a word whose address
 //! is not in the reservation's data, at the trust boundary (§11.3), and an
 //! index past the length, and reads each element through a slot that is
 //! range-checked too. A check build also refuses a stale stamp, #621's block
 //! side, and a word that is `GC_POISON`, as the pair accessors do. That a
-//! word of tag `100` names a vector is the allocation's: no accessor reads
+//! word of tag `0110` names a vector is the allocation's: no accessor reads
 //! the header's type code, which a debug build asserts.
 //!
 //! **No accessor lends a slice of elements.** A reader takes one element,
@@ -658,8 +656,7 @@ mod tests {
     }
 
     /// Every length holds what it was made of, each element read alone, as a
-    /// whole and through a range; its word is the transitional `100` at a
-    /// granule; its padding is fixnum 0; and it is large over 8 KiB alone.
+    /// whole and through a range; its word is `0110` at a granule; its padding is fixnum 0; and it is large over 8 KiB alone.
     #[test]
     fn a_vector_of_every_length_holds_its_elements_after_its_header() {
         let heap = Heap::new();

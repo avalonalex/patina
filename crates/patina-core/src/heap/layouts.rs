@@ -11,7 +11,7 @@
 //! and the primitive procedure and the parameter object, headered on `1111`,
 //! and the tree-walker's closure and continuation and the environment
 //! specifier, each an id in the host payload table, since 5c.5
-//! (`heap/block_objects.rs`); and the symbol, headered on `1111` with its
+//! (`heap/block_objects.rs`); and the symbol, headered on `1101` with its
 //! name in place, that of a name too long for the space, and one the intern
 //! table does not hold, since 5c.6 (`heap/symbols.rs`); a binding's cell
 //! and record, since 5c.8 (`heap/block_records.rs`); and a captured
@@ -980,8 +980,7 @@ mod tests {
     }
 
     /// The model's reference predicate agrees with the heap values' own,
-    /// for every tag: the pair's `011`, whose bit 2 is clear, through the
-    /// tag map, the other tags through bit 2, and no immediate.
+    /// by bit 2: every tag of a heap object, and no immediate.
     #[test]
     fn every_heap_reference_is_one_of_the_model() {
         let heap = crate::heap::Heap::new();

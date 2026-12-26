@@ -54,7 +54,7 @@ pub struct CallFrame<'a> {
     /// Number of registers this frame's window holds: its code's, or more
     /// where a tail call reused a larger window.
     pub num_regs: u16,
-    /// The closure this activation runs, a `110` word in the collector's
+    /// The closure this activation runs, a `0101` word in the collector's
     /// blocks (5c.4, #1055), or [`CallFrame::NO_CLOSURE`] for code that
     /// runs none: top-level code,
     /// wherever it was compiled (the program, a library's body form, a host
@@ -91,7 +91,7 @@ impl CallFrame<'_> {
     /// its value: its return is refused (`DeadReturn`, #972).
     pub(crate) const NO_RETURN: Reg = Reg::MAX;
 
-    /// The closure this frame runs, if it runs one: a `110` word since
+    /// The closure this frame runs, if it runs one: a `0101` word since
     /// 5c.4 (#1055), where a frame that runs none holds an immediate.
     #[inline(always)]
     pub fn closure(&self) -> Option<TaggedValue> {

@@ -1,7 +1,7 @@
 //! The fixed-size kinds that hold a word or two and own no Rust value
 //! (`PRD/GC_PRD.md` §6; GC stage 5c.10, #1055): a captured variable's cell,
 //! a promise and its box, a prompt tag, the parser's label placeholder and a
-//! syntactic keyword's marker. Each is headered under `111`, as the kinds of
+//! syntactic keyword's marker. Each is headered under `1111`, as the kinds of
 //! `heap/block_objects.rs` are, and read through [`Heap::headered_as`], with
 //! the checks that module names.
 //!
