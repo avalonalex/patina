@@ -25,8 +25,12 @@
     (let next ((left cs) (found '()))   ; found: what each of these gives, and what its test says
       (cond ((null? left)
              (complain
-              (list (string-append "this has to take " (counted (length params) "argument")
-                                   (if rest " or more" "") ", and does not.  The type for it is")
+              (list (string-append "this has to take "
+                                   (cond ((not rest) (counted (length params) "argument"))
+                                         ((null? params) "any number of arguments")
+                                         (else (string-append (counted (length params) "argument")
+                                                              " or more")))
+                                   ", and does not.  The type for it is")
                     (code (show f))))
              f)
             ((types-for (caar left) params rest)

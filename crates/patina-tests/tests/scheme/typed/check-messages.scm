@@ -548,6 +548,17 @@
   (test-equal "the program is no list" '("in 5" "   I want a list of definitions and expressions")
     (lines (output-of (lambda () (check-forms 5))))))
 
+(test-group "how many arguments, how many values"
+  (says ("in (memq 1 5)"
+         "   5 has to be (Listof A)")
+    (apply + (if (pair? 1) '(5) (memq 1 5))))
+  (says ("in (lambda (a b) (+ a b))"
+         "   this has to take any number of arguments, and does not.  The type for it is (-> Integer * Any)")
+    (map (ann (lambda (a b) (+ a b)) (-> Integer * Any)) '(1)))
+  (says ("in (lambda (x) (values))"
+         "   (values) is (Values) and has to be one value")
+    (for-each (lambda (x) (values)) '(1 2))))
+
 (test-group "a list of which nobody knows how long it is"
   (says ("most: in (apply max l)"
          "   l has to have at least 1 element here, and nobody knows whether it does"

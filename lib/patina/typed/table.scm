@@ -98,8 +98,8 @@
       (case-> (-> Natural Integer Natural) (-> Integer Integer Integer)))
     '((modulo floor-remainder) (case-> (-> Integer Natural Natural) (-> Integer Integer Integer)))
     '((floor/ truncate/) (-> Integer Integer (Values Integer Integer)))
-    '((gcd lcm) (case-> (-> Natural * Natural) (-> Integer Integer)      ; chibi: (gcd -4) is -4
-                        (-> Integer Integer Integer * Natural)))
+    '((gcd lcm) (case-> (-> Natural * Natural) (-> Integer Integer Integer * Natural)
+                        (-> Integer * Integer)))       ; chibi: (gcd -4) is -4
     '((abs) (case-> (-> Integer Natural) (-> Rational Rational) (-> Real Real)))
     '((magnitude) (case-> (-> Integer Natural) (-> Rational Rational) (-> Number Real)))
     '((square) (case-> (-> Integer Natural) (-> Rational Rational) (-> Real Real)

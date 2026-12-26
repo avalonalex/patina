@@ -3905,11 +3905,28 @@ most of them, which is accepted and fails:
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two |
 | The maker of a record leaves out a field | `(define-record-type p (make-p) p? (x p-x set-p-x!))`: what is in `x` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read. (The checker that is in Patina already refuses this) |
-| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and `(sqrt +nan.0)` was a [complex number in Patina](https://github.com/avalonalex/patina/issues/1289) when this was written. Elsewhere both are `+nan.0`, and that is a `Real`. And in Patina `real?` says yes to `1+0i`, while `<` [refuses it](https://github.com/avalonalex/patina/issues/1365). In Gauche 0.9.15, `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` is a procedure and not 2, because the first and the last `lambda` do nothing. Also in Gauche, some code that is never reached is a mistake, or its compiler does not come to an end: `(let () (define a b) (define b a) a)` and `(let () (define x ((lambda (t) x) x)) x)` |
+| A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and a number elsewhere. The ones that are known stand below |
 | A promise is a pair | in chibi, and `force` writes into it. So a program that looks into a promise as if it was a pair can find something else there after `force` |
-| Nobody looks at what is never reached | `(if #t 5 (if))` is accepted. But it is no program, and a Scheme system refuses it before it runs. (The checker that is in Patina already refuses it too.) Gauche also refuses `(if #t 5 (cons 5))` |
+| Nobody looks at what is never reached | `(if #t 5 (if))` is accepted. But it is no program, and a Scheme system refuses it before it runs. (The checker that is in Patina already refuses it too.) |
 
-The first one looks like this:
+The types say what standard Scheme says. Where one of the four systems does something else, the type is wrong there.
+These places were found by running many thousand calls on all of them:
+
+| where | what | what it does |
+|---|---|---|
+| Patina | `real?` of `1+0i` | says yes, while `<` [refuses it](https://github.com/avalonalex/patina/issues/1365) |
+| Patina | `(sqrt +nan.0)` | was a [complex number](https://github.com/avalonalex/patina/issues/1289) when this was written; elsewhere it is `+nan.0`, and that is a `Real` |
+| Gauche | `(log +nan.0)`, and `acos` and `asin` of a complex number that has `+nan.0` or `+inf.0` in it | an error |
+| Gauche | `(expt 2 (/ 1 (expt 10 400)))` | an error, "exponent too big" |
+| Gauche | a `guard` without a clause that fits, after `(raise 5)`, inside of a handler that returns | the value of the handler becomes the value of the `guard`, and can be of any type. The other systems say that a handler has returned |
+| Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2, because the first and the last `lambda` do nothing |
+| Gauche | code that is never reached | wrong numbers of arguments in it are a mistake, as in `(if #t 5 (cons 5))`, and `(let () (define a b) (define b a) a)` too. With `(let () (define x ((lambda (t) x) x)) x)` its compiler does not come to an end |
+| chibi | `floor-remainder` of numbers near 2 to the power of 62 | can be negative: `(floor-remainder -4611686018427387904 536870911)`. `modulo` is right |
+| chibi | `(- 1/2 +i)`, `(atan +i)`, `(expt +i 0)` | chibi itself crashes |
+| chibi | a continuation goes back into a `string-map` that has finished | an error: "port is closed" |
+| chibi | the last procedure of a `dynamic-wind` calls a continuation from outside of it | "out of stack space" |
+
+The first line of the longer table looks like this:
 
 ```scheme
 (define (spoil! l) (set-car! l "two"))
@@ -4800,11 +4817,11 @@ everything that could go on for ever:
 
 (The checker that is in Patina already has other ones. 100,000 steps for one form of the program, and after that it goes
 on with the next form. 400 uses of macros inside one another, 200,000 steps for the macros of one form, and 5,000,000
-for all forms together. And no form may have more than 100,000 parts when its macros are gone. 300 looks inside one another, as when 300 procedures without a type line call each other in a
-chain. 20 rounds for a variable that is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000
-parts for the type of a variable that is assigned, and 5,000 for that of any other value. A type can have about
-1,000 words, and a program 1,000 types. And if a test with very many parts says more than 300 small things, they are
-forgotten.)
+for all forms together. And no form may have more than 100,000 parts when its macros are gone. 50 lists for one `map`.
+300 looks inside one another, as when 300 procedures without a type line call each other in a chain. 20 rounds for a
+variable that is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000 parts for the type of
+a variable that is assigned, and 5,000 for that of any other value. A type can have about 1,000 words, and a program
+1,000 types. And if a test with very many parts says more than 300 small things, they are forgotten.)
 
 If one of these is reached, the program is refused, never accepted. In a few other places the checker does not stop,
 but knows less from there on. If a written list has more than 30 elements, it knows one type for all of them, and how

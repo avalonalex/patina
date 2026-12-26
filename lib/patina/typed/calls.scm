@@ -112,7 +112,7 @@
            (let* ((sc (argument-scope arg)) (before complaints)         ; if nobody knows what is
                   (r (and (none? want) (look e sc #f))))        ; wanted, a mistake in e comes first
              (if (eq? before complaints) (look e sc want) r)))
-          ((good? r want sc) r)
+          ((or (good? r want sc) (not (learn r sc))) r)       ; or it never gets here
           ((and (holds-places? want)
                 (attempt (lambda () (look e (argument-scope arg) want))))
            => (lambda (r) r))

@@ -260,7 +260,19 @@
   (bad (+ 1 (digit-value #\a)))
   (bad (string-length (read-line (open-input-string "")))))
 
+(test-group "mistakes that are found where nobody gets"
+  (bad (apply + (if (pair? 1) '(5) (memq 1 5))))
+  (bad (syntax-error)))
+
 (test-group "numbers, and what a comparison says"
+  (good (: f (-> (Listof Integer) Integer))
+        (define (f l) (apply gcd l))
+        (list (f '()) (f '(-4 6)))
+        (0 2))
+  (bad (: f (-> (Listof Integer) Natural))
+       (define (f l) (apply lcm l))
+       (make-vector (f '(4 "a")) 0))
+  (good (make-vector (gcd -4 6) 0) #(0 0))
   (good (make-vector (exact (floor 2.5)) 0) #(0 0))
   (bad (make-vector (exact 2.5) 0))
   (good (: whole (-> Real Integer))
