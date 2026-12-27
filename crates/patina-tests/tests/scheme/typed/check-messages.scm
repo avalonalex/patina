@@ -207,7 +207,8 @@
   (says ("in (lambda (v) (vector-ref v 0))"
          "   (vector-ref v 0) is Integer and has to be Natural"
          "   I cannot see yet how large a number is: write Integer in the type line, or (trust (vector-ref v 0) Natural) if you know it")
-    (ann (lambda (v) (vector-ref v 0)) (-> (Vectorof Integer) Natural))))
+    (ann (lambda (v) (vector-ref v 0))
+                  (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Natural))))
 
 (test-group "what changes"
   (says ("in (string-length x)"
@@ -220,7 +221,7 @@
          "   (vector-ref v 0) can be #f and has to be Number"
          "   each reading can give another value: give this one a name with let, and test that")
     (ann (lambda (v) (if (vector-ref v 0) (+ 1 (vector-ref v 0)) 0))
-         (-> (Vectorof (U #f Integer)) Integer)))
+         (-> (v : (Vectorof (U #f Integer)) where (< 0 (vector-length v))) Integer)))
   ;; the test and the call are two calls
   (says ("in (cdr (assq 'a l))"
          "   (assq 'a l) can be #f and has to be (Pairof Any Any)"
@@ -243,7 +244,8 @@
     (let ((x 1)) (set! x 2) (string-length x)))
   (says ("in (string-length (vector-ref v 0))"
          "   (vector-ref v 0) is Integer and has to be String")
-    (ann (lambda (v) (string-length (vector-ref v 0))) (-> (Vectorof Integer) Integer)))
+    (ann (lambda (v) (string-length (vector-ref v 0)))
+                  (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Integer)))
   (says ("in (vector-set! v \"0\" 1)"
          "   \"0\" has to be Integer")
     (let ((v (ann (vector 1 2) (Vectorof Integer)))) (vector-set! v "0" 1)))
@@ -253,7 +255,8 @@
   (says ("in (spoil! v)"
          "   v is (Vectorof Integer) and has to be (Vectorof (U Integer String))"
          "   who gets it can write into it, so say what it may hold, in the type line that it comes from or where it is made: (ann ... (Vectorof (U Integer String)))")
-    (let ((spoil! (ann (lambda (v) (vector-set! v 0 "s")) (-> (Vectorof (U Integer String)) Void)))
+    (let ((spoil! (ann (lambda (v) (vector-set! v 0 "s"))
+                  (-> (v : (Vectorof (U Integer String)) where (< 0 (vector-length v))) Void)))
           (v (ann (vector 1) (Vectorof Integer))))
       (spoil! v)))
   (says ("in (set-car! l 5)"
@@ -267,14 +270,17 @@
          "   v is (Vectorof Integer) and has to be (Vectorof Real)"
          "   who gets it can write into it, so say what it may hold, in the type line that it comes from or where it is made: (ann ... (Vectorof Real))")
     (let ((v (vector 1))
-          (halve! (ann (lambda (v) (vector-set! v 0 1/2)) (-> (Vectorof Real) Void)))
-          (first-even? (ann (lambda (v) (even? (vector-ref v 0))) (-> (Vectorof Integer) Boolean))))
+          (halve! (ann (lambda (v) (vector-set! v 0 1/2))
+                        (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Void)))
+          (first-even? (ann (lambda (v) (even? (vector-ref v 0)))
+                        (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Boolean))))
       (halve! v)
       (first-even? v)))
   ;; here it would not help
   (says ("in (sum v)"
          "   v is (Vectorof String) and has to be (Vectorof Integer)")
-    (let ((sum (ann (lambda (v) (+ (vector-ref v 0) 1)) (-> (Vectorof Integer) Integer)))
+    (let ((sum (ann (lambda (v) (+ (vector-ref v 0) 1))
+                  (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Integer)))
           (v (ann (vector "a") (Vectorof String))))
       (sum v)))
   (says ("in (set! x (list x))"

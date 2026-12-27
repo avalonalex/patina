@@ -12,7 +12,8 @@
   ;; The value gets a name if one of the two is a number or has a size, and then it is known in which
   ;; case it is which of them.
   (define x
-    (and (not (never? a)) (not (never? b)) (not (equal? (result-object a) (result-object b)))
+    (and (not (never? a)) (not (never? b))
+         (not (and (result-object a) (equal? (result-object a) (result-object b))))
          (or (measures-of (result-type a)) (measures-of (result-type b)))
          (fresh 'it)))
   (define (one-or-other part)
@@ -269,9 +270,10 @@
     (define (as-data change)
       (list 'pair (list 'sym (car d)) (list 'pair (go (second d) (+ depth change)) 'null)))
     (cond ((vector? d)
-           (let next ((t (go (vector->list d) depth)) (found none))
-             (if (a-pair? t) (next (third t) (join found (general-type (second t))))
-                 (list 'vec (join found (general-type (elements-of t)))))))
+           (let next ((t (go (vector->list d) depth)) (found none) (n 0))
+             (cond ((a-pair? t) (next (third t) (join found (general-type (second t))) (+ n 1)))
+                   ((eq? 'null t) (of-size 'vector-length n (list 'vec found)))
+                   (else (list 'vec (join found (general-type (elements-of t))))))))
           ((not (pair? d)) (type-of-datum d))
           ((form-of? d 'quasiquote) (as-data 1))
           ((form-of? d 'unquote) (if (= depth 1) (read (second d)) (as-data -1)))

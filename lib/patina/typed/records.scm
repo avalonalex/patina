@@ -101,7 +101,7 @@
     (define (procedure params result) (make-fn (fn-vars maker) params #f result #f))
     (define (of-field field)
       (let ((t (list-ref (fn-params maker) (number-of (car field) given)))
-            (step (vector id (number-of field fields) (pair? (cddr field)))))
+            (step (vector id (number-of field fields) (pair? (cddr field)) (second field))))
         (cons (list (procedure (list self) t) (path step))
               (map (lambda (modifier) (list (procedure (list self t) 'void) #f)) (cddr field)))))
     (cons (list maker #f)

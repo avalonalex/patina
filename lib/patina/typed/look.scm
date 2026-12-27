@@ -34,10 +34,10 @@
    (and (eq? 'variable (second b)) (not (variable-holds (third b))) (not (variable-text (third b)))
         (variable-object (third b)))))
 (define (as-a t r)                      ; what is known of its size stays known
-  (define (kept t)
-    (let ((u (result-type r)))
-      (if (and (tagged? u 'such) (not (tagged? t 'such))) (make-such (second u) t (fourth u)) t)))
-  (make-result (if (tagged? t 'vec) (kept t) t) (result-then r) (result-else r) (result-after r) (result-object r)))
+  (define u (result-type r))
+  (make-result (if (and (tagged? u 'such) (not (tagged? t 'such)) (measures-of t))
+                   (make-such (second u) t (fourth u))
+                   t) (result-then r) (result-else r) (result-after r) (result-object r)))
 (define (also f r)                      ; f is so as well, as soon as there is a value
   (make-result (result-type r) (result-then r) (result-else r) (conj f (result-after r))
                (result-object r)))
@@ -174,20 +174,49 @@
 ;;; shown is want too, but with the names of the type variables that are not known.
 (define (mismatch e r sc want shown)
   (let* ((sc (learn r sc)) (o (result-object r)) (t (type-now r sc))
-         (rest (unfit t want)) (fact (list 'is o want)))
+         ;; a condition is worth a word only where the rest is right
+         (kind-of (if (fits? (without-conditions t) (without-conditions want)) (lambda (t) t)
+                      without-conditions))
+         (rest (unfit t want)) (fact (list 'is o want))
+         (named (with-object e r))
+         (missing (and sc (list? complaints)
+                       (gap (list 'is (result-object named) want) (learn named sc)))))
     (make-again e r sc want)            ; if it can be made for this, the look ends here
     (if (not (and (eq? t 'any) (said-in? e)))   ; then nobody knows what this would be without
         (complain                               ; the first mistake
-          (append (if (and (tagged? t 'fn 'both) (none? (meet 'procedure want)))
+          (if (and missing (any? (lambda (m) (tagged? m 'such)) (all-members want)))
+           (list "I cannot see that" (test-in-words missing sc))
+           (append (if (and (tagged? t 'fn 'both) (none? (meet 'procedure want)))
                       (list (code e) "is a procedure and")      ; which one says nothing here
-                      (told e rest t))
+                      (told e (kind-of rest) (kind-of t)))
                   (list "has to be"
                         (if (and (tagged? t 'many) (eq? 'any shown)) "one value"
-                            (code (show shown)))))
-          (hint e r t rest (if (none? want) shown want) sc)))
+                            (code (show (in-words (kind-of shown) sc)))))))
+          (or (nobody-has-said-it e t want sc) (and missing (example-against missing sc))
+              (hint e r (without-conditions t) (without-conditions rest)
+                    (without-conditions (if (none? want) shown want)) sc))))
     (cond ((and o (assume fact sc)) (make-result want yes yes (conj (result-after r) fact) o))
           ((or o (none? (meet t want))) (also failed (as-a want (value 'any))))
           (else (as-a want (value 'any))))))
+(define (without-conditions t) (join* (map plain (parts t))))
+;; Types and facts for a complaint.  A value that has a name in the program is called by it.
+(define (in-program sc)                 ; ((object . one with that name) ...)
+  (append-map (lambda (b)
+                (let ((o (and (eq? 'variable (second b)) (variable-object (third b)))))
+                  (if (integer? o) (list (cons o (fresh (car b)))) '())))
+              (scope-names sc)))
+(define (in-words t sc) (if sc (with-objects-in-type (in-program sc) t) t))
+(define (test-in-words f sc)
+  (code (let ((l (written-tests (list (with-objects (in-program sc) f)))))
+          (if (null? (cdr l)) (car l) (cons 'and l)))))
+(define (example-against f sc)          ; a hint: numbers for which f is not so; or #f
+  (let ((e (numbers-against f sc)) (names (in-program sc)))
+    (and (pair? e)
+         (cons "it is not so if"
+               (let next ((e e))
+                 (let ((b (code (list '= (written-object (second (with-objects names (list 'is (car (car e)) 'any))))
+                                      (cdr (car e))))))
+                   (if (null? (cdr e)) (list b) (cons b (cons "and" (next (cdr e)))))))))))
 (define (said-in? e)                    ; is there a complaint about e, or a part of it?
   (and (pair? e) (list? complaints)
        (or (any? (lambda (c) (or (eq? e (complaint-place c)) (memq e (complaint-calls c)))) complaints)

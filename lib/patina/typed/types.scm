@@ -74,6 +74,7 @@
   (case (tag t)
     ((nat) (between 0 #f)) ((byte) (between 0 255)) ((num) (between (second t) (second t)))
     ((such) t)
+    ((use) (let ((t (unfold t))) (and (tagged? t 'such) t)))
     (else #f)))
 (define (->sum o) (if (tagged? o 'sum) (cdr o) (just o)))
 (define (sum->object s)                 ; a sum that is just one unknown is that unknown
@@ -160,6 +161,7 @@
               (let next ((t t))
                 (append-map (lambda (m) (if (tagged? m 'such) (next (plain m)) (list m)))
                             (members t))))))
+(define (all-members t) (question (lambda () (members t))))    ; and here they stay
 (define (changed f t)
   (let* ((ts (opened t)) (new (and ts (map-in-order (lambda (t) (changed f t)) ts))))
     (define (stays? new t) (or (none? new) (equal? new t)))

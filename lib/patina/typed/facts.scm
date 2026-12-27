@@ -2,7 +2,7 @@
 ;;; Here o is an object, a name for a value that never changes: the number of a variable that nobody
 ;;; assigns; (step o), a part of it; (length o) and the like, its size; (sum . s), a sum of these; or
 ;;; (values o ...) for several values.  So a fact stays true.  A step is car or cdr, because a pair
-;;; never changes here, or #(record field changes?), a field that cannot be changed.  A fact about
+;;; never changes here, or #(record field changes? accessor), a field that cannot be changed.  A fact about
 ;;; (car o) also says that o is a pair, as somebody has just taken its car.
 (define yes '(and))                     ; what is always so
 (define no '(or))                       ; what never is
@@ -71,8 +71,13 @@
                          (or (not sc)
                              (and (< (length (parts (type-of o sc))) (length ms))
                                   (has-type? o t sc)))))
-                     ms)))))
-;; A step is car, cdr or #(record field changes?).  If nobody knows what a record was made for, its
+                     ms)))
+      (let ((n (list 'length o)))       ; a list that is not of length 0 is a pair
+        (and (any? (lambda (s) (assoc n (terms-of s))) (scope-sums sc))
+             (not (none? (meet (type-of o sc) 'null)))
+             (prove (list 'ge (combine 1 (just n) 1 (fixed -1))) sc)
+             (has-type? o t (assume (list 'isnt o 'null) sc))))))
+;; A step is car, cdr or #(record field changes? accessor).  If nobody knows what a record was made for, its
 ;; parts can be anything.
 (define (part-type step t)
   (define (field m)
@@ -125,8 +130,8 @@
                                              sc))))))))
 (define (know-more o t sc)              ; a condition on top becomes a fact about o
   (let ((sc (decide o sc)))
-    (cond ((if (tagged? o 'sum) (as-condition t) (tagged? t 'such))
-           (assume (condition-of (as-condition t) o) sc))
+    (cond ((and (or (tagged? o 'sum) (tagged? t 'such 'use)) (as-condition t))
+           => (lambda (t) (assume (condition-of t o) sc)))
           (else sc))))
 (define (condition-of t o)              ; for the value o of the type (such x A P)
   (let ((p (with-objects (list (cons (second t) o)) (fourth t))))
@@ -221,19 +226,74 @@
     ((ge) (list 'ge (combine -1 (second f) 1 (fixed -1))))   ; not s >= 0: then -s - 1 >= 0
     (else yes)))
 (define (impossible? sums sc cases)     ; cases: so many choices are looked at both ways
-  (let* ((facts (related sums sc)) (answer (solve facts proof-steps)))
-    (let next ((n (quotient steps-taken 100))) (if (> n 0) (begin (work!) (next (- n 1)))))
-    (define (about? c)                  ; does this choice say something about these sums?
-      (any? (lambda (s) (any? (lambda (t) (any? (lambda (u) (assoc (car t) (terms-of u))) facts))
-                              (terms-of s)))
-            (append-map sums-in (cdr c))))
+  (let ((facts (related sums sc)))
     (define (either-way? c)             ; is it impossible with each part of the choice?
-      (let ((sc (with-choices (filter (lambda (d) (not (eq? c d))) (scope-choices sc)) sc)))
+      (let ((sc (without-choice c sc)))
         (every? (lambda (f) (let ((sc (assume f sc))) (or (not sc) (impossible? sums sc (- cases 1)))))
                 (cdr c))))
-    (or (and (eq? 'no (car answer))     ; `solve` can be wrong, and its proof is read
-             (absurd? (conclusion (cdr answer) facts)))
-        (and (> cases 0) (any? either-way? (filter about? (scope-choices sc)))))))
+    (or (any? (lambda (s) (any? (lambda (f) (absurd? (combine 1 s 1 f))) facts)) sums)  ; at once
+        (never-all? facts)
+        (and (> cases 0) (any? either-way? (choices-about facts sc))))))
+;; Can these sums not all be at least 0?  A loop asks the same many times, so answers are kept.
+(define kept-answers (make-vector 97 '()))
+(define (never-all? facts)
+  (let* ((place (floor-remainder (fold (lambda (s n) (+ (* 3 n) (constant-of s) (length s))) 0 facts) 97))
+         (old (assoc facts (vector-ref kept-answers place))))
+    (if old (cdr old)
+        (let* ((answer (solve facts proof-steps))
+               (never? (and (eq? 'no (car answer))      ; `solve` can be wrong, and its proof is read
+                            (absurd? (conclusion (cdr answer) facts)))))
+          (let next ((n (quotient steps-taken 100))) (if (> n 0) (begin (work!) (next (- n 1)))))
+          (vector-set! kept-answers place
+                       (cons (cons facts never?)
+                             (first-ones (vector-ref kept-answers place)
+                                         (min 12 (length (vector-ref kept-answers place))))))
+          never?))))
+(define (choices-about sums sc)         ; those that say something about these sums
+  (define (in-them? x) (any? (lambda (s) (assoc x (terms-of s))) sums))
+  (filter (lambda (c) (any? (lambda (s) (any? (lambda (t) (in-them? (car t))) (terms-of s)))
+                            (append-map sums-in (cdr c))))
+          (scope-choices sc)))
+(define (without-choice c sc)
+  (with-choices (filter (lambda (d) (not (eq? c d))) (scope-choices sc)) sc))
+;; For a complaint.  The first part of f that is not known in sc and is about numbers, or #f.  And
+;; numbers for which all is true that is known, and f is not: ((object . number) ...), or #f.
+(define (gap f sc)
+  (case (car f)
+    ((and) (and (pair? (cdr f))
+                (or (gap (second f) sc) (gap (cons 'and (cddr f)) (assume (second f) sc)))))
+    ((ge) (and (pair? (terms-of (second f))) (not (prove f sc)) f))
+    ((or) (and (not (prove f sc)) f))
+    ((is) (any? (lambda (m)
+                  (let ((m (as-condition m)) (o (second f)))
+                    (and m (if (has-type? o (third m) sc) (gap (condition-of m o) sc)
+                               (gap (list 'is o (third m)) sc)))))
+                (all-members (third f))))
+    (else #f)))
+(define (numbers-against f sc)
+  (define (all-sums f)
+    (case (car f) ((ge) (list (second f))) ((and or) (append-map all-sums (cdr f))) (else '())))
+  (define sums (all-sums f))
+  (define (possible-with? e sc)
+    (fold (lambda (b sc) (assume (list 'is (car b) (list 'num (cdr b))) sc)) sc e))
+  (let next ((sc (assume (opposite f) sc)) (cases 5))
+    (and sc
+         (let* ((facts (related (append (map second (filter (lambda (f) (eq? 'ge (car f)))
+                                                            (list (opposite f))))
+                                        (filter (lambda (s) (any? (lambda (u) (shares? s u)) sums))
+                                                (scope-sums sc)))
+                                sc))
+                (cs (if (> cases 0) (choices-about facts sc) '())))
+           (if (pair? cs)
+               (any? (lambda (g) (next (assume g (without-choice (car cs) sc)) (- cases 1)))
+                     (cdr (car cs)))
+               (let* ((a (solve facts proof-steps)) (e (and (eq? 'yes (car a)) (example a))))
+                 (and e (possible-with? e sc)
+                      (fold (lambda (t e*)
+                              (if (assoc (car t) e*) e*
+                                  (append e* (list (or (assoc (car t) e) (cons (car t) 0))))))
+                            '() (append-map terms-of sums)))))))))
+(define (shares? s u) (any? (lambda (t) (assoc (car t) (terms-of u))) (terms-of s)))
 (define (related sums sc)               ; these, and all that has to do with their unknowns
   (let next ((new sums) (found '()) (left (scope-sums sc)) (seen '()))
     (if (null? new) found
@@ -251,7 +311,7 @@
       ((or) (fold (lambda (t b)
                     (map (lambda (which a b) (and a b (which a b))) (list min max) (bounds t) b))
                   (bounds (second t)) (cddr t)))
-      ((such) (bounds (third t)))
+      ((such use) (let ((c (as-condition t))) (if c (bounds (third c)) '(#f #f))))
       (else '(#f #f))))
   (append (if (size? o) (about-size o sc) '())
       (append-map
@@ -259,7 +319,8 @@
          (let ((b (if (none? t) '(#f #f) (bounds t))))
            (append (if (first b) (list (from (first b))) '())
                    (if (second b) (list (up-to (second b))) '())
-                   (if (tagged? t 'such) (sums-in (condition-of t o)) '()))))
+                   (if (tagged? t 'such 'use)
+                       (let ((c (as-condition t))) (if c (sums-in (condition-of c o)) '())) '()))))
        (types-of o sc))))
 ;; The size of () is 0, and that of a pair is one more than that of its cdr.
 (define (about-size o sc)

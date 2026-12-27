@@ -212,7 +212,8 @@
     (let ((outer complaints) (old (round-out round)))
       (set-round-number! round (+ 1 (round-number round)))
       (set-round-changed! round #f)
-      (if watching? (show-round (round-number round) xs (round-types round) (facts-now)))
+      (if watching? (show-round (round-number round) xs (round-types round) (worth-showing (facts-now) (fold (lambda (id t sc) (if (text? t) sc (assume (list 'is id t) sc)))
+                                                      nothing-known ids (round-types round)))))
       ;; if a text has become a type, then what it gives can be more in this round
       (inside round
         (lambda ()
@@ -225,6 +226,14 @@
         ;; what is wrong now will be wrong with larger types too
         (if (and (eq? outer complaints) (or (round-changed? round) (not (equal? old new)))) (next)
             (value new))))))
+;; Of what stays true: not what the types say (they are in sc), or what another fact says better.
+(define (worth-showing facts sc)
+  (filter (lambda (f)
+            (and (not (prove f sc))
+                 (not (any? (lambda (g) (and (< (constant-of (second g)) (constant-of (second f)))
+                                             (equal? (terms-of (second g)) (terms-of (second f)))))
+                            facts))))
+          facts))
 ;; After two rounds, lists in a list, or at its end, are taken for lists of any length too, and of
 ;; several values those in one place go together.  40 rounds are enough for a loop that hands a value
 ;; on from one variable to the next, 40 times.  If a type is large after 10 rounds and still grows,

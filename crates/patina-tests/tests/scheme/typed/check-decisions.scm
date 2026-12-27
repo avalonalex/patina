@@ -66,11 +66,11 @@
   ;; the value of an `if` is one of two, and a test of it is no test of the first
   (bad ((ann (lambda (v x y)
                (let ((z (if (vector-ref v 0) x y))) (if (string? z) (string-length x) 0)))
-             (-> Vector Any Any Integer))
+             (-> (v : Vector where (< 0 (vector-length v))) Any Any Integer))
         (vector #f) 5 "abc"))
   (good ((ann (lambda (v x)
                 (let ((z (if (vector-ref v 0) x x))) (if (string? z) (string-length x) 0)))
-              (-> Vector Any Integer))
+              (-> (v : Vector where (< 0 (vector-length v))) Any Integer))
          (vector #f) "abc")
         3)
   ;; what does not return says something about what comes after it
@@ -154,7 +154,7 @@
                 (if (if (vector-ref v 0) (string? x) (string? y))
                     (if (string? x) 0 (string-length y))
                     1))
-              (-> Vector Any Any Integer))
+              (-> (v : Vector where (< 0 (vector-length v))) Any Any Integer))
          (vector #f) 1 "abc")
         3)
   ;; two such choices, and what is learned decides them one by one

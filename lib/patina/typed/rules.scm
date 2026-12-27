@@ -128,9 +128,16 @@
                                                 (- 1 k)))
                                  rest))
               r))))))
-(define vector-rule
-  (typed-rule 'vector
-    (lambda (r rs sc) (as-a (of-size 'vector-length (length rs) (result-type r)) r))))
+(define (sized-rule name size f)        ; f: from the arguments to a sum, or #f
+  (typed-rule name (lambda (r rs sc) (of-that-size size (f size rs) r))))
+(define (of-that-size size s r)         ; r, where the size of the value is s
+  (if (not s) r
+      (let ((x (fresh 'x)))
+        (as-a (make-such x (plain (result-type r)) (compare '= (->sum (list size x)) s)) r))))
+(define (as-many size rs) (fixed (length rs)))
+(define (all-together size rs)
+  (and (every? (lambda (r) (and (result-object r) (fits? (result-type r) (cdr (assq size sizes))))) rs)
+       (sum-of-all (map (lambda (r) (just (list size (result-object r)))) rs))))
 
 ;;; Procedures whose type depends on the arguments: on their number, or on what they are.
 (define (type-rule least most type-for) ; type-for: from the arguments to the type
@@ -155,7 +162,17 @@
       (if (< 50 (length args)) (wrong "so many lists at once take too long"))
       (let* ((ls (map read (cdr args))) (b (or given (list 'var (fresh 'B))))
              (f (make-fn '() (map first ls) #f b #f)))
-        (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f (result b) #f)))))
+        (define r (result b))
+        (define size (find-size r))
+        (define ids (map (lambda (l) (fresh 'l)) args))
+        ;; what comes of one list is as long as that
+        (if (not (and size (= 1 (length ls))))
+            (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f r #f)
+            (let ((x (fresh 'x)))
+              (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f
+                       (make-such x r (compare '= (just (list size x)) (just (list size (second ids)))))
+                       #f ids)))))))
+(define (find-size t) (any? (lambda (s) (and (fits? t (cdr s)) (car s))) sizes))
 (define (elements-of-list a) (let ((v (list 'var (fresh 'A)))) (list v (list-of v))))
 (define (elements-of-string a) '(char string))
 (define (elements-of-vector a)          ; it is only read, so it can be any vector
@@ -197,11 +214,12 @@
                   (else (list-of all)))
             (reverse (first l)))))
   (define (list? r) (and r (fits? (result-type r) any-list)))
-  (let ((r (apply-to (value (type-in-table 'append)) args sc want))
-        (rs (reverse (map argument-result args))))
+  (let* ((args (map-in-order with-a-name args)) (rs (reverse (map argument-result args)))
+         (r (apply-to (value (type-in-table 'append)) args sc want)))
     (if (or (never? r) (null? rs) (not (every? list? rs))) r
         (let ((t (fold onto (result-type (car rs)) (map result-type (cdr rs)))))
-          (if (fits? t (result-type r)) (as-a t r) r)))))
+          (of-that-size 'length (all-together 'length rs)
+                        (if (fits? t (result-type r)) (as-a t r) r))))))
 (define any-list (list-of 'any))
 ;; What is known of a list of type t: (types more).  It begins with elements of these types, and all
 ;; others are of the type more, which is none if there are no others.

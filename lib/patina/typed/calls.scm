@@ -113,8 +113,10 @@
      (let* ((params (map here params))
             (guess (if (null? ids) '() (guessed-types ids f (map plain params) args sc want)))
             (before complaints)
-            (rs (map-in-order (lambda (a) (held-against (cdr a) (car a) guess sc))
-                              (map cons args params)))
+            (rs (map-in-order           ; after a mistake its value says nothing about the others
+                 (lambda (a)
+                   (held-against (if (eq? before complaints) (cdr a) (plain (cdr a))) (car a) guess sc))
+                 (map cons args params)))
             ;; after a complaint, what is not known is anything, so that the look can go on
             (guess (if (eq? before complaints) guess
                        (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
@@ -127,7 +129,7 @@
   (let ((r (argument-result a)))
     (if (not r) a
         (let ((e (argument-expression a)))
-          (make-argument e (argument-scope a) (with-object (if (symbol? e) e 'it) r))))))
+          (make-argument e (argument-scope a) (with-object e r))))))
 (define (answer-about r x test)         ; r: of a test of the value that x is the result for
   (let* ((x (with-object 'it x)) (o (result-object x)))
     (make-result (result-type r) (list 'is o (first test)) (list 'isnt o (second test))
@@ -192,7 +194,7 @@
                 (append procedures lambdas)))
   (define (new? a)                      ; is it a vector that has just been made and has no name?
     (and (not (symbol? (argument-expression a)))
-         (memq (spelling (result-object (argument-result a))) '(#f it))    ; see `with-a-name`
+         (pair? (or (spelling (result-object (argument-result a))) '(no name)))      ; see `with-a-name`
          (holds-places? (result-type (argument-result a)))))
   ;; s, and what is known of the arguments ps.  If one of them does not fit, the answer is #f.  But
   ;; if careless? is true, it only says nothing then: the complaint comes in `held-against`.

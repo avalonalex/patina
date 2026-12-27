@@ -113,7 +113,8 @@
 ;;; for that, and we look once more.  This may happen eight times, as it can be wanted for one thing
 ;;; here and for another one there, and then it would never end.
 (define (note-new-vector! v e r sc)     ; v gets the value of e, and that is r
-  (set-variable-made! v (and (not (result-object r)) (tagged? (plain (result-type r)) 'vec) (cons e sc))))
+  (set-variable-made! v (and (memq (spelling (result-object r)) '(#f it))       ; see `either`
+                             (tagged? (without-conditions (result-type r)) 'vec) (cons e sc))))
 (define (contents-wanted v) (and (variable-contents v) (list 'vec (variable-contents v))))
 (define (make-again e r sc want)        ; e: the vector itself, or what is put into it
   (define (make-for v t)
