@@ -5,7 +5,9 @@
 ;; `let` ends, and an assigned one is a box. Every row here is a way in which
 ;; that could show, where a `let` that is a call of its own would not: a
 ;; register read after another `let` took it, a box shared by two evaluations
-;; of one `let`, a variable seen by its own initialiser.
+;; of one `let`, a variable seen by its own initialiser. That a `let`'s body is
+;; in tail position is `tail-recursion.scm`'s to test, whose long loops the
+;; zeal lane leaves out (scripts/run_gc_zeal.sh).
 
 (import (scheme base) (srfi 64))
 
@@ -167,13 +169,5 @@
         (set! seen (cons r seen))
         (set! n (+ n 1))
         (if (< n 3) (k n) (reverse seen))))))
-
-;; ── In a tail position ─────────────────────────────────────────────────────
-
-(test-equal "a loop through a let's body keeps no frame" 100000
-  (let loop ((i 0))
-    (let ((next (+ i 1)))
-      (let ((done (= i 100000)))
-        (if done i (loop next))))))
 
 (test-end)

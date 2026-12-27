@@ -327,6 +327,13 @@
 ;; show a correct answer at depth, not constant space.
 (define (countdown-deep n) (if (= n 0) 'done (countdown-deep (- n 1))))
 (test-equal "a self tail call 100 000 deep" 'done (countdown-deep 100000))
+;; A named `let` and two `let`s in its body, all of which the VM compiles in
+;; place (#1410).
+(test-equal "a loop through a let's body, 100 000 turns" 100000
+  (let loop ((i 0))
+    (let ((next (+ i 1)))
+      (let ((done (= i 100000)))
+        (if done i (loop next))))))
 (test-equal "mutual recursion 10 000 deep" #t
   (letrec ((ev? (lambda (n) (if (= n 0) #t (od? (- n 1)))))
            (od? (lambda (n) (if (= n 0) #f (ev? (- n 1))))))
