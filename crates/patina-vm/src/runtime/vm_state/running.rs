@@ -605,3 +605,63 @@ fn call_context_primitive(
     registry.check_arity(index, args.len())?;
     state.call_cx(handler, args).map(Some)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    /// A panic that unwinds out of the loop leaves the machine as the
+    /// instruction found it (`Running`'s `Drop`): both frames of a call made
+    /// in the loop, each at its pc. Without it the stack would end where it
+    /// did when the loop took it, inside a caller whose header says that it
+    /// is suspended. The panic is a check build's, of a register that the
+    /// callee reads and never wrote.
+    #[test]
+    fn a_panic_in_the_loop_leaves_both_frames_where_they_were() {
+        if !GC_CHECK {
+            return;
+        }
+        let mut state = VmState::on_a_fresh_heap();
+        let code = |num_regs, instructions, constants| {
+            let mut code = super::super::tests::code();
+            code.body.num_regs = num_regs;
+            code.body.instructions = instructions;
+            code.constants = constants;
+            code
+        };
+        let callee = state.load(code(
+            3,
+            vec![Instruction::Nop, Instruction::Return { val: 2 }],
+            Vec::new(),
+        ));
+        let closure = state.heap.borrow().alloc_vm_closure(callee, &[]);
+        let caller = state.load(code(
+            2,
+            vec![
+                Instruction::LoadConst { dst: 0, idx: 0 },
+                Instruction::Call {
+                    func: 0,
+                    args: Vec::new(),
+                    dst: 1,
+                },
+                Instruction::Return { val: 1 },
+            ],
+            vec![closure],
+        ));
+        let top = state.code_ref(caller).expect("loaded");
+        let base = (state.execution)
+            .push_frame(top, CallFrame::NO_CLOSURE, 0)
+            .unwrap();
+        assert!(catch_unwind(AssertUnwindSafe(|| run_top_frame(&mut state))).is_err());
+
+        let frames: Vec<_> = (state.execution.stack().frames())
+            .map(|frame| (frame.desc, frame.pc, frame.num_regs))
+            .collect();
+        assert_eq!(frames, [(callee, 2, 3), (caller, 2, 2)]);
+        state.execution.stack().assert_frames_tile();
+        assert_eq!(state.execution.running(), callee);
+        assert_eq!(state.execution.pop_frame().return_reg, 1);
+        assert_eq!(state.execution.top_base(), base);
+    }
+}

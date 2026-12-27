@@ -1892,29 +1892,30 @@ address, written as a pointer so that it keeps that provenance, the VM's
 slot's and its caches' all derive from that pointer, so that no move of a
 `Box`, which Stacked Borrows treats as unique, invalidates the addresses
 the dispatch loop reads through; the box is rebuilt only where the body
-leaves the entry. The dispatch loop caches the running descriptor's body,
-constants and link table (`CurCode`), reads constants and globals through
-that cache, and refreshes it where the top frame's code word is not the
-cached descriptor, a compare against `running`, a traced root.
+leaves the entry. The dispatch loop holds the running descriptor and its
+body in a local variable (`Running`, `docs/VM_RUNTIME.md` §3.3; #1422), reads
+constants and globals through the descriptor, and takes up another where a
+call, a tail call or a return changes the code.
 
-The reads of a frame's code word, the frame switch's
-(`ExecutionState::switch_code`), the escape landing's (`CurCode::read`),
-a capture's walk of its copy and the collection's walk of the frames
-(`CodeRef::of_frame_word`), and a closure call's (`CodeRef::of_closure`),
-are unchecked in a plain build (`Heap::vm_code_parts_unchecked`): each word
+The reads of a code word, a frame's (`CodeRef::of_word`: the loop's where it
+starts and where a return changes the code, a capture's walk of its copy and
+the collection's walk of the frames) and a closure's (`Running::callee`,
+`CodeRef::of_closure`), are unchecked in a plain build (`Heap::vm_code_parts_unchecked`): each word
 is a live descriptor its frame or closure roots, and the checked read
 validates it as the marker does, which cost the capture probes up to 4.7%
 of their instructions (5c.3). A check build checks each.
 
-`CurCode`'s safety argument, as the move leaves it: the cache is read
-through raw pointers that hold while the running descriptor names its
-entry. The running descriptor is marked while it runs, by the top frame's
-code word and by `running`, so step 8 never takes its entry; its unit is
-in use while it runs, so the VM never releases it; and the non-moving space
-never moves it, so its inline constants stay where the cache points. A
-switch of code compares words, and a descriptor's word is its address, so
-a freed and reused descriptor's granules could match only a word that
-outlived its object, which the frames and `running` never hold.
+The loop's safety argument: it reads the running code through raw pointers
+that hold while the running descriptor names its entry. The top frame's code
+word roots the descriptor, and nothing collects while the loop holds the
+machine, so step 8 never takes its entry; its unit is in use while a frame
+runs it, so the VM never releases it; and the non-moving space never moves it,
+so its inline constants stay where they are. Where the loop gives the machine
+back for an instruction to go on outside, `running`, a traced root, holds the
+descriptor until the instruction is done, whatever becomes of its frame. A
+return compares words, and a descriptor's word is its address, so a freed and
+reused descriptor's granules could match only a word that outlived its object,
+which the frames and `running` never hold.
 
 **What keeps a stale word from reading as a new descriptor** (O4 on
 #1055, PRD §19). Until 5c.3 a descriptor's object slot came from a free
@@ -3900,9 +3901,10 @@ placement + deferral:
 1. **Safe points are the poll sites**:
    - VM (#700; `PRD/GC_PRD.md` §12): no longer every instruction. It polls
      at four kinds of site:
-     - **A closure's entry.** The call, tail-call and self-tail-call paths
-       (`call_closure_from_regs`, `tail_call_closure_resolved`,
-       `self_tail_call`) poll once the callee's frame is complete. The frame
+     - **A closure's entry.** The call, tail-call and self-tail-call paths, in
+       the dispatch loop (`Running::entry_polls`) and outside it
+       (`call_closure_resolved`, `tail_call_closure_resolved`,
+       `self_tail_call`), poll once the callee's frame is complete. The frame
        is still at its pc 0, whose map lists the arguments. Stub frames,
        and the thunks they run, need no entry poll of their own, since a
        loop's back edge is a call that polls (below).
@@ -4257,7 +4259,7 @@ between the dispatching loop and the lent loop holds across a collection:
 
 | frame | holds | kept by |
 |---|---|---|
-| `dispatch_loop`, `dispatch_one_instruction` | the stub's `CurCode` and its body, pc, base | `resume_codes[LOAD]`, a traced root for the machine's life, and the stub frame's code word; stub bodies are never released |
+| `dispatch_loop`, `run_bytecode` | nothing of its own: the loop gave the machine back before it (`Running::outside`); the stub's instruction and the frame's base | `resume_codes[LOAD]`, a traced root for the machine's life, and the stub frame's code word; stub bodies are never released |
 | `load_at_call` | the name, as strings; the index, a fixnum; the state | a handle (`Heap::hold`) |
 | `across_reentry` | boundary ids | no value |
 | `vm_load_library`, `vm_evaluate_parsed_library` | the registry's `Rc`s, `lib_env`, the body's later forms | the load's registry entry (`hand_to`) |
@@ -5928,11 +5930,12 @@ scope. The stress lane is the real safety net.
    stub restart's reused window included (#714). A plain release build
    writes `NULL` there, but for a tail call's and a self tail call's
    window, which it does not fill (#714's Q-4d3-1, ruled 2026-11-26).
-   Every read of a register checks for it: `VmState::reg_at`, which
-   every instruction's operands go through (`read of a retired register as
-   an instruction's operand`); the closure-call fast path's argument copy and
-   its rest list, which read the caller's registers directly
-   (`call_closure_from_regs`: `... as a call's argument`); and
+   Every read of a register checks for it: the dispatch loop's
+   `Running::get`, which an instruction's operands go through, a call's
+   arguments among them, and `VmState::reg_at` outside the loop (`read of a
+   retired register as an instruction's operand`); a rest list's arguments,
+   which are read where the list is made (`rest_list`: `... as a call's
+   argument`); and
    `store_args_in_window`, for arguments read out by any other path. The heap
    refuses to store one, as a second line behind those reads: its mutators
    (`set_car`, `set_cdr`, `vector_set`, a cell write and a closure's

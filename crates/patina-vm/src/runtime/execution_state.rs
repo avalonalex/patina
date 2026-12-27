@@ -191,7 +191,7 @@ impl HandlerStack {
 /// `append_delimited`), and where it calls
 /// a callee that may answer here and now, which a callback's frames may
 /// have run above it before then ([`ExecutionState::mark_awaiting`]).
-/// Cleared where the top frame starts its own work (`dispatch_frame`,
+/// Cleared where the top frame starts its own work (`lend_top`,
 /// `restart_stub`) and where the stack goes (`clear`). A push leaves it, and
 /// every shrink sets it, so it is `BASE` or no deeper than the stack, and
 /// equal to the stack's depth only while its top frame awaits a value.
@@ -288,25 +288,23 @@ pub(super) fn argument_slots(arity: Arity) -> usize {
     }
 }
 
-/// The descriptor of the code the innermost running dispatch loop's cache
-/// ([`CurCode`]) reads (#836, #942): written when the cache changes (where
-/// a loop starts or an escape lands, `VmState::current_code`, and where the
-/// loop refreshes it, [`ExecutionState::refresh_code`]), and put back by
-/// `run_loop_until_outcome` when a nested loop ends. A slot, traced as one,
-/// and what keeps the cached descriptor alive (decision D3 on #782): a tail
-/// call gives the frame to its callee (`tail_replace`), or pops it to
-/// deliver a tail-called primitive's, parameter's or control primitive's
-/// value, and then polls, at the callee's entry or on the call's return,
-/// before the loop refreshes its cache. The code it left is then held only
-/// by the cache and this slot, and a collection there still marks the
-/// descriptor, and with it the constants and the unit's table, as a frame's
-/// code word does. Since it lives, no other descriptor can take its object
-/// slot, so a frame's word equal to the cache's descriptor is that
-/// descriptor, and the cache's body and constants are its: a freed and
-/// reused descriptor cannot match. Written once per change of the cache,
-/// never per instruction, and not on a call or return that keeps the same
-/// code. `#f` while no loop runs. A `ValueSlot`, so the collector is lent
-/// the slot itself (5a.12a, #1053).
+/// The descriptor of the code whose instruction goes on outside the innermost
+/// dispatch loop (#836, #942, #1422): written where the loop gives the
+/// machine back ([`ExecutionState::take_top`], from `Running::outside`), and
+/// put back by `run_loop_until_outcome` when a nested loop ends. A slot,
+/// traced as one, and what keeps that descriptor alive (decision D3 on #782).
+/// The rest of the instruction borrows its operands from the code, and may
+/// give the code's frame away before it polls: a tail call to its callee
+/// (`tail_replace`), or a tail-called primitive's, parameter's or control
+/// primitive's, which pops the frame to deliver the value. Only this slot
+/// then holds the code, and a collection there still marks the descriptor,
+/// and with it the constants and the unit's table, as a frame's code word
+/// does.
+///
+/// While the loop runs bytecode it holds the code itself, and this is out of
+/// date and read by nothing, since nothing collects then
+/// (`vm_state/running.rs`). `#f` while no loop runs. A `ValueSlot`, so the
+/// collector is lent the slot itself (5a.12a, #1053).
 pub(super) struct RunningCode(ValueSlot);
 
 impl Default for RunningCode {
@@ -534,9 +532,10 @@ impl ExecutionState {
     // `restart_stub` and, in a check build, in `tail_replace` and
     // `restart_closure`, #714, and the arguments the call paths copy into a
     // callee's window, `init_arg` and `init_args`).
-    // `inline(always)`, as the register helpers they replace were:
-    // `dispatch_one_instruction` is too large for LLVM to inline them
-    // otherwise (PRD §1.6 finding 1).
+    // `inline(always)`, as the register helpers they replace were: the
+    // functions that write registers are too large for LLVM to inline them
+    // otherwise (PRD §1.6 finding 1). The dispatch loop writes its top
+    // frame's by address instead (`Running::set`, #1422).
 
     /// The top frame's window base.
     #[inline(always)]

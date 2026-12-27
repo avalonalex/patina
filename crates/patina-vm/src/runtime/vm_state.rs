@@ -1437,9 +1437,9 @@ impl VmState {
 
     // ── Register helpers ───────────────────────────────────────────────────
 
-    // `inline(always)` throughout: `dispatch_one_instruction` is so large
-    // that LLVM declines plain `#[inline]` for these, leaving a real call
-    // on every register access (~6-8% of runtime; PRD §1.6 finding 1).
+    // For an instruction that goes on outside the dispatch loop: the loop
+    // reads its top frame by address (`Running::get`, #1422). Inlined always,
+    // or a register access is a call (PRD §1.6 finding 1).
 
     #[inline(always)]
     fn frame_base(&self) -> usize {
@@ -2482,16 +2482,15 @@ pub(super) fn run_loop_until_outcome(
     let outer = std::mem::replace(&mut state.driver, installed);
     // The running code of the loop this one runs in (#836), put back however
     // this one ends, so that the outer loop's next poll still roots the
-    // descriptor its stale cache reads; `dispatch_loop` writes its own.
+    // code its instruction is in; a loop writes its own where it gives the
+    // machine back.
     //
     // Held in a Rust local across the nested loop, no root (#942). Beneath
     // a nested loop's guard nothing collects. Beneath a lent loop, which may
     // collect, it is the load stub's descriptor, the code of the frame whose
     // load instruction lent the driver, which `VmState::resume_codes` roots
     // for the machine's life (asserted in a check build, here and at the
-    // lend): no collection frees it, so no other descriptor can take its
-    // slot and match the outer loop's stale cache (decision D3 on #782,
-    // #948).
+    // lend): no collection frees it (decision D3 on #782, #948).
     //
     // A loop with the carrier's driver is outermost: no loop runs around
     // it, so it puts back no running code but `#f`, and saves nothing across
@@ -2974,8 +2973,8 @@ pub(crate) fn collect_idle(state: &mut VmState) -> bool {
 ///
 /// The poll is inside an instruction, where nothing is held in Rust: the
 /// stub frame has just been entered, so every value the call needs is in its
-/// registers or the caller's, and `cur_code` (the stub's) is in the code
-/// store. Dead registers are cleared by the collection's own trace, as at
+/// registers or the caller's, and the running code (the stub's) is in the
+/// code store. Dead registers are cleared by the collection's own trace, as at
 /// `maybe_collect`'s (#906), and so only where the collection runs, with
 /// the driver at depth 0. A nested loop with no driver never gets that far.
 /// A load stub's lent load does (#948): a `(gc)` in a library's body that a

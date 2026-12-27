@@ -97,14 +97,14 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 ## 2. Owner decisions
 
 **How to decide.** Write "Decided YYYY-MM-DD" and the option chosen in place of the recommendation. A decision still
-proposed when the stage that needs it starts blocks that stage's issue. [D1](#d1), [D2](#d2), [D6](#d6), [D9](#d9),
-[D10](#d10) and the first half of [D4](#d4) are decided; the others are **proposed**.
+proposed when the stage that needs it starts blocks that stage's issue. [D1](#d1), [D2](#d2), [D3](#d3), [D6](#d6),
+[D9](#d9), [D10](#d10) and the first half of [D4](#d4) are decided; the others are **proposed**.
 
 | # | Question | Recommended | Needed by |
 |---|---|---|---|
 | [D1](#d1) | What comes first, the interpreter or the JIT? | **Decided 2026-12-27:** the interpreter, all four stages, then the JIT if its trial passes | [V2](#v2) |
 | [D2](#d2) | What is the JIT for, and what must the trial show? | **Decided 2026-12-26:** speed, 1.5 times over the interpreter of that day, and 1.35 without the call kernels | [J1](#j1) |
-| [D3](#d3) | May the loop use threaded dispatch? | No: one readable `match` | [V3](#v3) |
+| [D3](#d3) | May the loop use threaded dispatch? | **Decided 2026-12-27:** no, one readable `match` | [V3](#v3) |
 | [D4](#d4) | May Cranelift be fetched, and may it become a dependency? | **First half decided 2026-12-26:** it may be fetched for the probe. Recommended for the second: depend on it only after a passed trial, on its long-support line | [J1](#j1), [J3](#j3) |
 | [D5](#d5) | May release builds stop filling new windows? | Yes, if each collection clears the unused part of the stack | [J2](#j2) |
 | [D6](#d6) | What becomes of GC stage 6? | **Decided 2026-12-26:** the probe and the trial replace it, and freeze nothing | GC 5f's closing |
@@ -157,7 +157,8 @@ one jump from which every bytecode leaves takes 21% of the time [P].
   kernels, measured in C [P]. *Against:* stable Rust does not guarantee the tail calls it needs. And the loop can no
   longer be read as the VM's specification, or there are two loops to keep in step.
 
-**Recommended: (a).**
+**Decided 2026-12-27: (a),** as recommended, with the owner's word to finish the interpreter: [V3](#v3), then
+[V4](#v4).
 
 <a id="d4"></a>**D4. May Cranelift be fetched, and may it become a dependency?** It brings about 28 new packages and
 267,000 lines of Rust, all under permissive licences (Cranelift's own is Apache-2.0 with the LLVM exception), and added
