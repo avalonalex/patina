@@ -534,12 +534,6 @@ impl RegisterMaps {
         }
     }
 
-    /// Whether these are a stub's ([`Self::all_live`]), which name registers
-    /// the stub may not have written yet.
-    pub(crate) fn are_all_live(&self) -> bool {
-        *self.maps == [u64::MAX]
-    }
-
     /// The map of a frame suspended at `pc`, or `None` where no frame can be
     /// suspended: an entry of [`Self::NEVER`], or a pc past the end of the
     /// index.
