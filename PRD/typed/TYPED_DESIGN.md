@@ -1973,7 +1973,7 @@ arguments to `l`.
 ### Two fields that belong together
 
 The type line of a record's constructor says what the fields hold ([chapter 7](#7-things-that-change)). A condition
-between two fields belongs there too:
+between two fields belongs there too. The prototype can do this, and the library in Patina cannot:
 
 ```scheme
 (typed
@@ -2016,6 +2016,11 @@ its line is a `case->`:
 
 `show` asks only for the flag. That the value is a number then, and a string otherwise, follows from the line.
 
+In Patina a type line of a constructor says something about each field alone, `(n : Natural where (< n 10))` for
+example. For what two fields have to do with each other there are other ways. `width` can look for itself, and what it
+does if `from` is not below `to` is then in the program. And in place of a flag with a value there can be two types of
+record, and a `(U number-found nothing-found)`.
+
 ### Names for such types
 
 In a type line such a condition can become long, and one would like to give it a name, as other types have one. The
@@ -2050,7 +2055,7 @@ That `l` holds numbers *below n* is not something that it reads off the program.
 the loop has to give. It tries this for a variable that starts with a constant such as `'()`, since such variables
 usually collect the result. Then it looks whether every round keeps it. So this is once more: guess, and then check.
 Where the guess is not good enough, a type line for the variable says it, at the start of the loop. Here it would be
-`(: l (Listof (Below n)))`.
+`(: l (Listof (Below n)))`, and without the name `(: l (Listof (i : Natural where (< i n))))`.
 
 ### A matrix that knows its size
 
