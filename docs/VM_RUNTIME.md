@@ -795,10 +795,10 @@ thunks both use `call_any`.
 For `TailCall` to a closure, the current frame is reused:
 - Read all arg values into temporaries first
 - Give the frame the callee's code (`tail_replace`), or, for the frame's own
-  code, its closure (`restart_closure`): pc 0, the window grown if the code
-  needs more registers, and, in a check build, every register past the
+  code, its closure (`restart_closure`): pc 0, the window grown or cut to
+  the code's registers (#1410), and, in a check build, every register past the
   arguments' filled (§3.4). The header's `code` and `closure` words, and
-  `link` where the window grows, are written under one range check
+  `link` where the window's size changes, are written under one range check
 - Write args to param slots
 - Poll at the callee's entry
 
