@@ -402,14 +402,18 @@ so the desugarer reads a body for its definitions before it desugars any form.
 It reads the definitions written there first (`body_definition_names`), and
 enters them. Then it expands each macro use of the body, only to see what the
 expansion defines, and throws the expansion away (`produced_definition_names`).
-Both read a `begin` and the clause that a `cond-expand` takes as part of the
-body. The second goes through the forms in order, in an environment of its own,
+Both read a `begin`, the clause that a `cond-expand` takes and the files that an
+`include` names as part of the body. A file is read once for the top-level form
+(`included_file`), so that its forms are the same ones when they are desugared
+(#1421). The second goes through the forms in order, in an environment of its own,
 where it binds the macros that the body defines and each variable it finds, so
 that a later form means there what it will mean when it is desugared (#1406,
 #1380). It follows an expansion 65 deep, and gives up on a form that gets there
 more than 64 times. A name that an expansion introduces is not entered (#889).
-The body of a `let-syntax` or `letrec-syntax`, and the forms of an `include`,
-are not read so.
+The body of a `let-syntax` or `letrec-syntax` is read in the same way. It has a
+scope of its own inside the one of the form's keywords, so it means what
+`(let () ...)` in its place means: a transformer of a `letrec-syntax` does not
+see what the body defines (#1421).
 
 **Splicing local syntax (#424).** `(srfi 188)` exports
 `splicing-let-syntax` and `splicing-letrec-syntax`. They share keyword binding

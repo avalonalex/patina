@@ -91,6 +91,7 @@ use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -106,6 +107,13 @@ pub(crate) struct FormCx<'a, 'gc> {
     /// Syntax-to-datum copies shared by every quote in this form, so that a
     /// datum two quotes insert stays one object (`quoted_datum`).
     quoted: HashMap<Value<'gc>, Value<'gc>>,
+    /// The forms of each file this form has included, by the file and whether
+    /// its case is folded: a body's scan reads a file before the body is
+    /// desugared (#1421), and both have to see the same forms.
+    included: HashMap<(PathBuf, bool), Rc<[Value<'gc>]>>,
+    /// The included files a body's scan is inside, by their forms, innermost
+    /// last.
+    scanned_files: Vec<Rc<[Value<'gc>]>>,
 }
 
 impl<'gc> Deref for FormCx<'_, 'gc> {
@@ -890,6 +898,24 @@ impl<'a> Desugarer<'a> {
         names
     }
 
+    /// Enter a body's own definitions, which bind over all of it: the ones
+    /// written there, and then the ones its macro uses produce. `self` has
+    /// entered the body, whose scope is `binding_scope`.
+    fn enter_body_definitions<'gc>(
+        self,
+        body_tvs: Vec<Value<'gc>>,
+        binding_scope: ScopeId,
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> (Self, Vec<Value<'gc>>) {
+        let defined = self.body_definition_names(&body_tvs, cx);
+        if defined.is_empty() {
+            return self.enter_produced_definitions(body_tvs, binding_scope, cx);
+        }
+        let body_tvs = Self::scope_body(&defined, &body_tvs, binding_scope, cx);
+        self.enter_binding_form(defined, binding_scope, cx)
+            .enter_produced_definitions(body_tvs, binding_scope, cx)
+    }
+
     /// Enter the definitions a body's macro uses produce, on top of the ones
     /// written in it: [`produced_definition_names`], scoped and bound as
     /// [`enter_binding_form`] binds any other body definition. A body whose
@@ -975,11 +1001,12 @@ impl<'a> Desugarer<'a> {
     }
 
     /// Add the names the macro uses in `tv` define to `out`, descending through
-    /// `begin`, the clause a `cond-expand` takes and each expansion, with the
-    /// macros `tv` defines. `depth` bounds a macro that expands into
-    /// a use of itself forever, which the real desugar would not finish either,
-    /// and `cuts` counts the times it did: one that expands into two such uses
-    /// reaches the bound 2^65 times, so after a few the rest is not scanned.
+    /// `begin`, the clause a `cond-expand` takes, the files an `include` names
+    /// and each expansion, with the macros `tv` defines. `depth` bounds a macro
+    /// that expands into a use of itself forever, which the real desugar would
+    /// not finish either, and `cuts` counts the times it did: one that expands
+    /// into two such uses reaches the bound 2^65 times, so after a few the rest
+    /// is not scanned.
     ///
     /// A form reached again inside itself — a datum label can write one — is
     /// not scanned again, and a circular `begin` is scanned once round (#459):
@@ -1078,6 +1105,11 @@ impl<'a> Desugarer<'a> {
                     self.collect_produced_names(form, cx, out, depth, open, cuts);
                 }
             }
+            Some(SyntaxRef::CoreSyntax(form @ (CoreForm::Include | CoreForm::IncludeCi))) => {
+                self.scan_included(cdr, form == CoreForm::IncludeCi, cx, |form, cx| {
+                    self.collect_produced_names(form, cx, out, depth, open, cuts);
+                });
+            }
             Some(SyntaxRef::Macro(mac, compiled_macro)) => {
                 self.put_back_carried(mac, &compiled_macro, cx);
                 let Ok(expansion) = self.expand_macro(mac, &compiled_macro, tv, cx, None) else {
@@ -1129,9 +1161,9 @@ impl<'a> Desugarer<'a> {
         }
     }
 
-    /// Add the names `tv` defines to `out`, descending through `begin` and the
-    /// clause a `cond-expand` takes, which splice their contents into the body
-    /// they appear in.
+    /// Add the names `tv` defines to `out`, descending through `begin`, the
+    /// clause a `cond-expand` takes and the files an `include` names, which
+    /// splice their contents into the body they appear in.
     ///
     /// The head is resolved, not spelled, so a `define` reached under an
     /// import rename counts and one shadowed by a parameter does not.
@@ -1198,6 +1230,11 @@ impl<'a> Desugarer<'a> {
                 for form in self.cond_expand_clause(cdr, cx).unwrap_or_default() {
                     self.collect_definition_names(form, cx, out, open);
                 }
+            }
+            Some(SyntaxRef::CoreSyntax(form @ (CoreForm::Include | CoreForm::IncludeCi))) => {
+                self.scan_included(cdr, form == CoreForm::IncludeCi, cx, |form, cx| {
+                    self.collect_definition_names(form, cx, out, open);
+                });
             }
             _ => {}
         }
@@ -2508,6 +2545,8 @@ impl<'a> Desugarer<'a> {
             cx,
             literals,
             quoted: HashMap::new(),
+            included: HashMap::new(),
+            scanned_files: Vec::new(),
         };
         let result = self.desugar_form(tagged, &mut cx);
         let finished = self.early.finish_form();
@@ -3006,11 +3045,8 @@ impl<'a> Desugarer<'a> {
         let body_tvs = Self::scope_body(&binders, &body_tvs, binding_scope, cx);
         let body_desugarer = self.enter_binding_form(binders, binding_scope, cx);
 
-        let defined = body_desugarer.body_definition_names(&body_tvs, cx);
-        let body_tvs = Self::scope_body(&defined, &body_tvs, binding_scope, cx);
-        let body_desugarer = body_desugarer.enter_binding_form(defined, binding_scope, cx);
         let (body_desugarer, body_tvs) =
-            body_desugarer.enter_produced_definitions(body_tvs, binding_scope, cx);
+            body_desugarer.enter_body_definitions(body_tvs, binding_scope, cx);
 
         // Desugar body expressions with internal define-syntax handling
         let body = body_desugarer.desugar_body_tagged(&body_tvs, cx, &body_scopes)?;
@@ -3288,11 +3324,8 @@ impl<'a> Desugarer<'a> {
             let body_tvs = Self::scope_body(&binders, &body_tvs, binding_scope, cx);
             let body_desugarer = self.enter_binding_form(binders, binding_scope, cx);
 
-            let defined = body_desugarer.body_definition_names(&body_tvs, cx);
-            let body_tvs = Self::scope_body(&defined, &body_tvs, binding_scope, cx);
-            let body_desugarer = body_desugarer.enter_binding_form(defined, binding_scope, cx);
             let (body_desugarer, body_tvs) =
-                body_desugarer.enter_produced_definitions(body_tvs, binding_scope, cx);
+                body_desugarer.enter_body_definitions(body_tvs, binding_scope, cx);
 
             let body: Vec<CoreExpr> = body_tvs
                 .iter()
@@ -3999,6 +4032,19 @@ impl<'a> Desugarer<'a> {
             return Ok(CoreExpr::new(CoreExprKind::Begin(body)));
         }
 
+        // The body is a ⟨body⟩, and means what `(let () body ...)` means there:
+        // its definitions bind over all of it, and have a scope of their own,
+        // which the form's transformers, being outside the body, do not carry
+        // (#1421). At the keywords' scope alone a definition would capture a
+        // `letrec-syntax` template's mention of its name. The environment is
+        // the keywords', which nothing else shares.
+        let body_scope = ScopeId::fresh();
+        let (body_desugarer, body_tvs) = body_desugarer
+            .with_new_env(
+                Rc::clone(&body_desugarer.env),
+                body_desugarer.current_scopes.with_scope(body_scope),
+            )
+            .enter_body_definitions(body_tvs, body_scope, cx);
         let desugared_body =
             body_desugarer.desugar_body_tagged(&body_tvs, cx, &body_desugarer.current_scopes)?;
 
@@ -4214,109 +4260,16 @@ impl<'a> Desugarer<'a> {
             ));
         }
 
-        // Determine the base directory for resolving relative paths.
-        // We look at the source map to find the current file being compiled.
-        let base_dir = self.resolve_include_base_dir();
-
         let mut all_exprs: Vec<CoreExpr> = Vec::new();
 
         for &filename_tv in &filenames {
-            // Extract the filename string
-            let filename = {
-                cx.get_string_contents(filename_tv).ok_or_else(|| {
-                    DesugarError::InvalidSyntax(format!(
-                        "include: expected string filename, got {}",
-                        cx.type_name(filename_tv)
-                    ))
-                })?
-            };
-
-            // Resolve the path: beside the including file if it is there,
-            // otherwise relative to the cwd. The second is chibi's convention
-            // and what a program run from its own directory relies on; the
-            // first is what every implementation that runs Larceny's suite
-            // does for a file that includes a sibling, and it wins only when
-            // the file actually exists there, so nothing that resolved before
-            // resolves differently now.
-            let path = match base_dir {
-                Some(ref base) if self.fs.file_exists(&base.join(&filename)) => {
-                    base.join(&filename)
-                }
-                _ => std::path::PathBuf::from(&filename),
-            };
-
-            // Read the file
-            let content = self.fs.read_to_string(&path).map_err(|e| {
-                DesugarError::InvalidSyntax(format!(
-                    "include: cannot read '{}': {}",
-                    path.display(),
-                    e
-                ))
-                .with_diagnostic(
-                    patina_runtime::Diagnostic::new(
-                        patina_runtime::DiagnosticKind::Io,
-                        e.to_string(),
-                    )
-                    .at_path(path.display().to_string()),
-                )
-            })?;
-
-            // Parse the file contents
-            let mut parser =
-                crate::Parser::new_program(&content, &path.display().to_string(), case_insensitive)
-                    .map_err(|e| {
-                        DesugarError::InvalidSyntax(format!(
-                            "include: parse error in '{}': {}",
-                            path.display(),
-                            e.format_in_source(&path.display().to_string(), &content)
-                        ))
-                        .with_diagnostic(
-                            patina_runtime::Diagnostic::new(
-                                patina_runtime::DiagnosticKind::Parse,
-                                e.to_string(),
-                            )
-                            .at_path(path.display().to_string()),
-                        )
-                    })?;
-
-            let parsed_exprs = parser.parse_all(cx).map_err(|e| {
-                DesugarError::InvalidSyntax(format!(
-                    "include: parse error in '{}': {}",
-                    path.display(),
-                    e.format_in_source(&path.display().to_string(), &content)
-                ))
-                .with_diagnostic(
-                    patina_runtime::Diagnostic::new(
-                        patina_runtime::DiagnosticKind::Parse,
-                        e.to_string(),
-                    )
-                    .at_path(path.display().to_string()),
-                )
-            })?;
-
-            // Desugar each expression from the included file, with that
-            // file's directory on the stack so its own relative includes
-            // resolve beside it. Popped on the error path too: a desugarer
-            // outlives one failed `include` (the REPL's does), and a stale
-            // entry would misdirect the next one.
-            // A path resolved from the cwd is bare ("x.scm") and its parent
-            // is "", which must not become the innermost directory — that
-            // would hide the program's own directory from the nested
-            // includes; leave the stack alone and they see what this one saw.
-            let pushed = path
-                .parent()
-                .filter(|d| !d.as_os_str().is_empty())
-                .map(|d| d.to_path_buf());
-            if let Some(dir) = pushed.clone() {
-                self.include_dirs.borrow_mut().push(dir);
-            }
-            let desugared: Result<Vec<CoreExpr>> = parsed_exprs
-                .into_iter()
-                .map(|expr_tv| self.desugar_form(expr_tv, cx))
-                .collect();
-            if pushed.is_some() {
-                self.include_dirs.borrow_mut().pop();
-            }
+            let (path, forms) = self.included_file(filename_tv, cx, case_insensitive)?;
+            let desugared: Result<Vec<CoreExpr>> = self.beside(&path, || {
+                forms
+                    .iter()
+                    .map(|&form| self.desugar_form(form, cx))
+                    .collect()
+            });
             all_exprs.extend(desugared?);
         }
 
@@ -4327,6 +4280,129 @@ impl<'a> Desugarer<'a> {
         } else {
             Ok(CoreExpr::new(CoreExprKind::Begin(all_exprs)))
         }
+    }
+
+    /// Hand each form of the files that an `include` in a body names to `scan`.
+    /// A file that cannot be read has none: the desugar that follows says why.
+    /// Nor has one that the scan is inside already, which that desugar refuses.
+    fn scan_included<'cx, 'gc>(
+        &self,
+        args: Value<'gc>,
+        case_insensitive: bool,
+        cx: &mut FormCx<'cx, 'gc>,
+        mut scan: impl FnMut(Value<'gc>, &mut FormCx<'cx, 'gc>),
+    ) {
+        for filename in utils::list_to_vec_tagged(args, cx).unwrap_or_default() {
+            let Ok((path, forms)) = self.included_file(filename, cx, case_insensitive) else {
+                return;
+            };
+            if cx.scanned_files.iter().any(|open| Rc::ptr_eq(open, &forms)) {
+                return;
+            }
+            cx.scanned_files.push(Rc::clone(&forms));
+            self.beside(&path, || {
+                for &form in forms.iter() {
+                    scan(form, cx);
+                }
+            });
+            cx.scanned_files.pop();
+        }
+    }
+
+    /// The path of the file that `filename` names in an `include`, and its
+    /// forms, which are read once for the top-level form being desugared.
+    fn included_file<'gc>(
+        &self,
+        filename: Value<'gc>,
+        cx: &mut FormCx<'_, 'gc>,
+        case_insensitive: bool,
+    ) -> Result<(PathBuf, Rc<[Value<'gc>]>)> {
+        // Extract the filename string
+        let filename = {
+            cx.get_string_contents(filename).ok_or_else(|| {
+                DesugarError::InvalidSyntax(format!(
+                    "include: expected string filename, got {}",
+                    cx.type_name(filename)
+                ))
+            })?
+        };
+
+        // Resolve the path: beside the including file if it is there,
+        // otherwise relative to the cwd. The second is chibi's convention
+        // and what a program run from its own directory relies on; the
+        // first is what every implementation that runs Larceny's suite
+        // does for a file that includes a sibling, and it wins only when
+        // the file actually exists there, so nothing that resolved before
+        // resolves differently now.
+        //
+        // We look at the source map to find the current file being compiled.
+        let path = match self.resolve_include_base_dir() {
+            Some(ref base) if self.fs.file_exists(&base.join(&filename)) => base.join(&filename),
+            _ => PathBuf::from(&filename),
+        };
+        let file = self.fs.canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let key = (file, case_insensitive);
+        if let Some(forms) = cx.included.get(&key) {
+            return Ok((path, Rc::clone(forms)));
+        }
+
+        // Read the file
+        let content = self.fs.read_to_string(&path).map_err(|e| {
+            DesugarError::InvalidSyntax(format!("include: cannot read '{}': {}", path.display(), e))
+                .with_diagnostic(
+                    patina_runtime::Diagnostic::new(
+                        patina_runtime::DiagnosticKind::Io,
+                        e.to_string(),
+                    )
+                    .at_path(path.display().to_string()),
+                )
+        })?;
+
+        // Parse the file contents
+        let parse_error = |e: crate::ParseError| {
+            DesugarError::InvalidSyntax(format!(
+                "include: parse error in '{}': {}",
+                path.display(),
+                e.format_in_source(&path.display().to_string(), &content)
+            ))
+            .with_diagnostic(
+                patina_runtime::Diagnostic::new(
+                    patina_runtime::DiagnosticKind::Parse,
+                    e.to_string(),
+                )
+                .at_path(path.display().to_string()),
+            )
+        };
+        let forms: Rc<[Value<'gc>]> =
+            crate::Parser::new_program(&content, &path.display().to_string(), case_insensitive)
+                .map_err(parse_error)?
+                .parse_all(cx)
+                .map_err(parse_error)?
+                .into();
+        cx.included.insert(key, Rc::clone(&forms));
+        Ok((path, forms))
+    }
+
+    /// Do `work` on the forms of the included file at `path`, with that
+    /// file's directory on the stack, so that its own relative includes
+    /// resolve beside it. Popped on the error path too: a desugarer
+    /// outlives one failed `include` (the REPL's does), and a stale
+    /// entry would misdirect the next one.
+    ///
+    /// A path resolved from the cwd is bare ("x.scm") and its parent
+    /// is "", which must not become the innermost directory — that
+    /// would hide the program's own directory from the nested
+    /// includes; leave the stack alone and they see what this one saw.
+    fn beside<T>(&self, path: &Path, work: impl FnOnce() -> T) -> T {
+        let directory = path.parent().filter(|d| !d.as_os_str().is_empty());
+        if let Some(directory) = directory {
+            self.include_dirs.borrow_mut().push(directory.to_path_buf());
+        }
+        let done = work();
+        if directory.is_some() {
+            self.include_dirs.borrow_mut().pop();
+        }
+        done
     }
 
     /// The directory a relative `include` path is tried against first: the
