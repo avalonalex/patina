@@ -380,6 +380,10 @@
 (define (sums-of-type t o)              ; what the conditions in t say of the value o
   (let ((c (and (tagged? t 'such 'use) (as-condition t)))) (if c (sums-in (condition-of c o)) '())))
 ;; The size of () is 0, and that of a pair is one more than that of its cdr.
+(define (pairs-of t)                    ; how long is a list of the type t, if all are equally long?
+  (let next ((t t) (n 0))
+    (let ((m (plain t)))
+      (cond ((tagged? m 'pair) (next (third m) (+ n 1))) ((fits? m 'null) n) (else #f)))))
 (define (about-size o sc)
   (define (is o k) (list (combine 1 (just o) -1 k) (combine -1 (just o) 1 k)))
   (define (one-more l)
@@ -388,7 +392,7 @@
     (append (if (pair? l) (append-map (lambda (t) (sums-of-type t l)) (types-of l sc)) '())
             (cond ((tagged? t 'text) (is o (fixed (string-length (second t)))))
                   ((not (tagged? o 'length)) '())
-                  ((fits? t 'null) (is o (fixed 0)))
+                  ((pairs-of t) => (lambda (n) (is o (fixed n))))
                   ((fits? t '(pair any any)) (one-more l))
                   (else '()))
             (if (and (tagged? o 'length) (tagged? l 'cdr)) (one-more (second l)) '()))))

@@ -6,7 +6,7 @@
   (type result-type) (then result-then) (else result-else) (after result-after)
   (object result-object))
 (define (value t)
-  (let ((t (if (larger-than? 5000 t) (roughly t) t)))
+  (let ((t (if (larger-than? 10000 t) (roughly t) t)))
     (make-result t (if (fits? t 'false) no yes) (if (none? (meet t 'false)) no yes)
       (if (none? t) no yes) #f)))
 ;; Which kinds of values are in t, and nothing about what is in them.  Types are made of types, so
@@ -160,9 +160,10 @@
     (cond ((whole? d) (named-sum t (fixed d) (value t)))
           (else
            (let ((t (if (and want (not (fits? t want)) (constant-in? d want)) want t)))
-             (value (if (and (vector? d) (tagged? t 'vec))
-                        (of-size 'vector-length (vector-length d) t)
-                        t)))))))
+             (value (cond ((and (vector? d) (tagged? t 'vec))
+                           (of-size 'vector-length (vector-length d) t))
+                          ((and (list? d) (not (pairs-of t))) (of-size 'length (length d) t))
+                          (else t))))))))
 (define (of-size size n t)              ; the values in t of which the size is n
   (let ((x (fresh 'x))) (make-such x t (compare '= (just (list size x)) (fixed n)))))
 (define (constant-in? d t)              ; part by part

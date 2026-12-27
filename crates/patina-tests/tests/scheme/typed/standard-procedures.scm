@@ -134,6 +134,7 @@
     (cond ((assq c known) => cadr) ((not (pair? c)) c)
           (else (case (car c)
                   ((or) (any? value-of (cdr c)))
+                  ((and) (every? value-of (cdr c)))
                   ((not) (not (value-of (cadr c))))
                   (else (apply (eval (car c) env) (map value-of (cdr c))))))))
   (value-of c))

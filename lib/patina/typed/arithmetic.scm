@@ -29,11 +29,14 @@
                    (if (= 0 (constant-of s)) (fixed 0) (combine (constant-of s) (just (car t)) 0 '(0)))
                    (terms-of s))))
   (let* ((n (length (terms-of s))) (m (length (terms-of t)))
-         (p (and (<= (* n m) 16)
+         (p (and (<= (* n m) 16) (not-long? s) (not-long? t)
                  (fold times-one-more
                        (if (= 0 (constant-of t)) (fixed 0) (combine (constant-of t) s 0 '(0)))
                        (terms-of t)))))
     (and p (every? (lambda (t) (<= (length (factors (car t))) 4)) (terms-of p)) p)))
+(define longest-number (expt 10 1000))  ; squared a few times more, one would fill the memory
+(define (not-long? s)
+  (every? (lambda (k) (< (- longest-number) k longest-number)) (cons (constant-of s) (map cdr (terms-of s)))))
 (define (before? a b)                   ; some order for numbers, symbols, vectors and lists of these
   (define (kind x) (cond ((number? x) 0) ((symbol? x) 1) ((null? x) 2) ((vector? x) 3) ((pair? x) 4) (else 5)))
   (cond ((not (= (kind a) (kind b))) (< (kind a) (kind b))) ((number? a) (< a b))

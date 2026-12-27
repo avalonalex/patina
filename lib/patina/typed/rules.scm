@@ -170,10 +170,11 @@
       (let* ((r (with-its-parts (of-that-size 'length (one-more 'length rs) r) (list (car rs))))
              (d (second rs)))
         (if (or (never? r) (not (fits? (result-type d) 'int))) r
-            (with-this-part (list 'cdr (result-object r)) d r))))))
+            (let ((r (with-object '(cons ...) r)))
+              (with-this-part (list 'cdr (result-object r)) d r)))))))
 (define (with-its-parts r rs)           ; the list r begins with the values of rs: the numbers among them
   (if (or (never? r) (not (any? measured? rs))) r       ; and the sizes are known by these names, too
-      (let ((r (with-object '(list) r)))    ; see `new?` in calls.scm
+      (let ((r (with-object '(list ...) r)))    ; see `new?` in calls.scm
         (let next ((o (result-object r)) (rs rs) (r r))
           (if (null? rs) r
               (next (list 'cdr o) (cdr rs) (with-this-part (list 'car o) (car rs) r)))))))
@@ -203,13 +204,14 @@
         (define r (result b))
         (define size (find-size r))
         (define ids (map (lambda (l) (fresh 'l)) args))
-        ;; what comes of one list is as long as that
-        (if (not (and size (= 1 (length ls))))
+        (if (not size)
             (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f r #f)
-            (let ((x (fresh 'x)))
+            ;; what comes of it is as long as the shortest of them
+            (let* ((x (fresh 'x)) (each (lambda (op)
+                                          (map (lambda (id) (compare op (just (list size x)) (just (list size id))))
+                                               (cdr ids)))))
               (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f
-                       (make-such x r (compare '= (just (list size x)) (just (list size (second ids)))))
-                       #f ids)))))))
+                       (make-such x r (conj (apply conj (each '<=)) (apply disj (each '>=)))) #f ids)))))))
 (define (find-size t) (any? (lambda (s) (and (fits? t (cdr s)) (car s))) sizes))
 (define (elements-of-list a) (let ((v (list 'var (fresh 'A)))) (list v (list-of v))))
 (define (elements-of-string a) '(char string))

@@ -145,7 +145,9 @@
                   (r (and (none? want) (look e sc #f))))        ; wanted, a mistake in e comes first
              (if (eq? before complaints) (look e sc want) r)))
           ((or (good? r want sc) (not (learn r sc))) r)       ; or it never gets here
-          ((looked-at-again e (argument-scope arg) want))
+          ((looked-at-again e (argument-scope arg) want)
+           => (lambda (again)           ; the same value, which the type of the result may mention
+                (let ((o (result-object r))) (if o (also (list 'is o (result-type again)) again) again))))
           (else (mismatch e r sc want
                           (substitute (filter (lambda (b) (not (none? (cdr b)))) guess) p))))))
 ;; What is wanted can decide what a new vector is made for, and which of the numbers in a value have to
@@ -264,6 +266,7 @@
   (case (tag t)
     ((var) (if (eqv? id (second t)) '(+) '()))
     ((or pair many both) (all (cdr t)))
+    ((such) (signs id (third t)))
     ((fn) (append (turned (all (fn-params t))) (if (fn-rest t) (turned (signs id (fn-rest t))) '())
                   (signs id (fn-result t)) (if (memv id (type-variables (fn-test t))) '(+ -) '())))
     ((use own) (if (memq (second t) '(Listof Promiseof)) (all (cddr t))

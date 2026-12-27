@@ -127,7 +127,9 @@
       (case-> (-> Integer (b : Integer where (< 0 b)) (r : Natural where (< r b)))
               (-> Integer (b : Integer where (not (= b 0))) Integer)))
     '((floor/ truncate/) (-> Integer (b : Integer where (not (= b 0))) (Values Integer Integer)))
-    '((gcd) (case-> (-> Natural * Natural) (-> Integer Integer Integer * Natural)
+    '((gcd) (case-> (-> (a : Natural) (b : Natural) (r : Natural where (or (< 0 r) (and (= a 0) (= b 0)))))
+                    (-> (a : Integer) (b : Integer) (r : Natural where (or (< 0 r) (and (= a 0) (= b 0)))))
+                    (-> Natural * Natural) (-> Integer Integer Integer * Natural)
                     (-> Integer * Integer)))   ; chibi: (gcd -4) is -4
     '((lcm) (case-> (-> Natural * Natural) (-> Integer * Integer)))
     '((abs) (case-> (-> (a : Integer) (r : Natural where (<= a r) (<= (- a) r)))
