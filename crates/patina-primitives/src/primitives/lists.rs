@@ -274,86 +274,49 @@ pub(super) fn list_tail<'gc>(
     Ok(current)
 }
 
+/// The first pair along the cdrs of `list` whose car is `sought`, or `#f`.
+#[inline(always)]
+fn member_by<'gc>(
+    cx: &Cx<'gc>,
+    list: Value<'gc>,
+    sought: impl Fn(Value<'gc>) -> bool,
+) -> Value<'gc> {
+    let mut rest = list;
+    while let Some((element, next)) = cx.try_pair(rest) {
+        if sought(element) {
+            return rest;
+        }
+        rest = next;
+    }
+    Value::FALSE
+}
+
+/// The first element along the cdrs of `alist` that is a pair whose car is
+/// `sought`, or `#f`.
+#[inline(always)]
+fn assoc_by<'gc>(
+    cx: &Cx<'gc>,
+    alist: Value<'gc>,
+    sought: impl Fn(Value<'gc>) -> bool,
+) -> Value<'gc> {
+    let mut rest = alist;
+    while let Some((entry, next)) = cx.try_pair(rest) {
+        if cx.try_pair(entry).is_some_and(|(key, _)| sought(key)) {
+            return entry;
+        }
+        rest = next;
+    }
+    Value::FALSE
+}
+
 pub(super) fn memq<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::WrongArity {
-            expected: "2".to_string(),
-            actual: args.len(),
-        });
-    }
-
-    let obj = args[0];
-    let mut current = args[1];
-
-    loop {
-        if current.is_null() {
-            break;
-        }
-
-        // Fast path: native heap pair
-        if current.is_pair() {
-            let (car, cdr) = cx.get_pair(current);
-            if cx.values_eq(obj, car) {
-                return Ok(current);
-            }
-            current = cdr;
-            continue;
-        }
-
-        // Fallback path: use try_pair for any other pair types
-        let saved = current;
-        let (car, cdr) = match cx.try_pair(current) {
-            Some(pair) => pair,
-            None => break,
-        };
-        if cx.values_eq(obj, car) {
-            return Ok(saved);
-        }
-        current = cdr;
-    }
-
-    Ok(Value::FALSE)
+    crate::registry::expect_arity(args, 2)?;
+    Ok(member_by(cx, args[1], |key| cx.values_eq(args[0], key)))
 }
 
 pub(super) fn memv<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::WrongArity {
-            expected: "2".to_string(),
-            actual: args.len(),
-        });
-    }
-
-    let obj = args[0];
-    let mut current = args[1];
-
-    loop {
-        if current.is_null() {
-            break;
-        }
-
-        // Fast path: native heap pair
-        if current.is_pair() {
-            let (car, cdr) = cx.get_pair(current);
-            if cx.values_eqv(obj, car) {
-                return Ok(current);
-            }
-            current = cdr;
-            continue;
-        }
-
-        // Fallback path: use try_pair for any other pair types
-        let saved = current;
-        let (car, cdr) = match cx.try_pair(current) {
-            Some(pair) => pair,
-            None => break,
-        };
-        if cx.values_eqv(obj, car) {
-            return Ok(saved);
-        }
-        current = cdr;
-    }
-
-    Ok(Value::FALSE)
+    crate::registry::expect_arity(args, 2)?;
+    Ok(member_by(cx, args[1], |key| cx.values_eqv(args[0], key)))
 }
 
 pub(super) fn member<'gc>(
@@ -369,39 +332,8 @@ pub(super) fn member<'gc>(
     }
 
     if args.len() == 2 {
-        // 2-arg path: `equal?` through the context
-        let obj = args[0];
-        let mut current = args[1];
-
-        loop {
-            if current.is_null() {
-                break;
-            }
-
-            // Fast path: native heap pair
-            if current.is_pair() {
-                let car = cx.car(current);
-                let cdr = cx.cdr(current);
-                if cx.tagged_values_equal(obj, car) {
-                    return Ok(current);
-                }
-                current = cdr;
-                continue;
-            }
-
-            // Fallback path: use try_pair for any other pair types
-            let saved = current;
-            let (car, cdr) = match cx.try_pair(current) {
-                Some(pair) => pair,
-                None => break,
-            };
-            if cx.tagged_values_equal(obj, car) {
-                return Ok(saved);
-            }
-            current = cdr;
-        }
-
-        Ok(Value::FALSE)
+        let same = |key| cx.tagged_values_equal(args[0], key);
+        Ok(member_by(cx, args[1], same))
     } else {
         // 3-arg path: custom comparator, called back through the context
         let obj = args[0];
@@ -435,75 +367,13 @@ pub(super) fn member<'gc>(
 }
 
 pub(super) fn assq<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::WrongArity {
-            expected: "2".to_string(),
-            actual: args.len(),
-        });
-    }
-
-    let obj = args[0];
-    let mut current = args[1];
-
-    loop {
-        if current.is_null() {
-            break;
-        }
-
-        // Get (entry, rest) from alist spine
-        let (entry, rest) = match cx.try_pair(current) {
-            Some(pair) => pair,
-            None => break,
-        };
-
-        // Get (entry_car, _) from entry pair
-        let entry_car = cx.try_pair(entry).map(|(c, _)| c);
-        if let Some(entry_car) = entry_car
-            && cx.values_eq(obj, entry_car)
-        {
-            return Ok(entry);
-        }
-
-        current = rest;
-    }
-
-    Ok(Value::FALSE)
+    crate::registry::expect_arity(args, 2)?;
+    Ok(assoc_by(cx, args[1], |key| cx.values_eq(args[0], key)))
 }
 
 pub(super) fn assv<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
-    if args.len() != 2 {
-        return Err(EvalError::WrongArity {
-            expected: "2".to_string(),
-            actual: args.len(),
-        });
-    }
-
-    let obj = args[0];
-    let mut current = args[1];
-
-    loop {
-        if current.is_null() {
-            break;
-        }
-
-        // Get (entry, rest) from alist spine
-        let (entry, rest) = match cx.try_pair(current) {
-            Some(pair) => pair,
-            None => break,
-        };
-
-        // Get (entry_car, _) from entry pair
-        let entry_car = cx.try_pair(entry).map(|(c, _)| c);
-        if let Some(entry_car) = entry_car
-            && cx.values_eqv(obj, entry_car)
-        {
-            return Ok(entry);
-        }
-
-        current = rest;
-    }
-
-    Ok(Value::FALSE)
+    crate::registry::expect_arity(args, 2)?;
+    Ok(assoc_by(cx, args[1], |key| cx.values_eqv(args[0], key)))
 }
 
 pub(super) fn assoc<'gc>(
@@ -519,33 +389,8 @@ pub(super) fn assoc<'gc>(
     }
 
     if args.len() == 2 {
-        // 2-arg path: `equal?` through the context
-        let obj = args[0];
-        let mut current = args[1];
-
-        loop {
-            if current.is_null() {
-                break;
-            }
-
-            // Get (entry, rest) from alist spine
-            let (entry, rest) = match cx.try_pair(current) {
-                Some(pair) => pair,
-                None => break,
-            };
-
-            // Get (entry_car, _) from entry pair
-            let entry_car = cx.try_pair(entry).map(|(c, _)| c);
-            if let Some(entry_car) = entry_car
-                && cx.tagged_values_equal(obj, entry_car)
-            {
-                return Ok(entry);
-            }
-
-            current = rest;
-        }
-
-        Ok(Value::FALSE)
+        let same = |key| cx.tagged_values_equal(args[0], key);
+        Ok(assoc_by(cx, args[1], same))
     } else {
         // 3-arg path: custom comparator, called back through the context
         let obj = args[0];

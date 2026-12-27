@@ -201,6 +201,15 @@ fn make_record_from<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<
         )));
     }
     let values = &args[2..];
+    // Most constructors take every field, in order: the arguments are then
+    // the record's fields as they stand.
+    if values.len() == field_count {
+        let indices = cx.vector_elements(args[1]);
+        let mut in_order = indices.iter().zip(0..);
+        if indices.len() == field_count && in_order.all(|(index, i)| index == Value::fixnum(i)) {
+            return Ok(cx.alloc_record(args[0], values));
+        }
+    }
     let mut fields: Fields<'gc> = SmallVec::from_elem(Value::UNSPECIFIED, field_count);
     {
         let indices = cx.vector_elements(args[1]);
