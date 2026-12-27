@@ -410,6 +410,10 @@ where it binds the macros that the body defines and each variable it finds, so
 that a later form means there what it will mean when it is desugared (#1406,
 #1380). It follows an expansion 65 deep, and gives up on a form that gets there
 more than 64 times. A name that an expansion introduces is not entered (#889).
+A body may bind a macro of its own to `define`, or to another form that the first
+walk reads. A use of it may then define nothing, which that walk cannot tell, so
+the body is read again in one walk that takes the written definitions in order
+too, each after the macros that stand before it (`BodyScan::in_order`, #1426).
 The body of a `let-syntax` or `letrec-syntax` is read in the same way. It has a
 scope of its own inside the one of the form's keywords, so it means what
 `(let () ...)` in its place means: a transformer of a `letrec-syntax` does not
