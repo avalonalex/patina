@@ -980,9 +980,21 @@ class GcArithmetic(unittest.TestCase):
         self.assertEqual(gbs, ['nboyer', 'deriv', 'gcbench', 'destruc', 'quicksort', 'gcold', 'mperm', 'queue3',
                                'fibfp', 'mbrot', 'nucleic', 'ctak', 'fibc', 'generator', 'deeprec', 'libload',
                                'hashtable0', 'eqtable', 'dynamic', 'earley'])
-        # #836's question 1, (ii), the owner's ruling of 2026-11-08: tak in no
-        # set through stage 4b, run by --workload tak.
-        self.assertEqual([w['name'] for w in table if not w['sets']], ['tak'])
+        # The programs with a figure under "Inlined" in
+        # PRD/study/jit/measurements.md §6, by which the JIT plan's gates are
+        # read (#1403), each on the VM alone.
+        study = (SOURCE / 'PRD/study/jit/measurements.md').read_text()
+        rows = study.split('| Program | Inlined |', 1)[1].split('\n\n', 1)[0]
+        inlined = re.findall(r'^\| (\w+) \| [\d.]+ \|', rows, re.M)
+        self.assertEqual(len(inlined), 36)
+        r7rs = [w for w in table if 'r7rs' in w['sets']]
+        self.assertEqual(sorted(w['name'] for w in r7rs), inlined)
+        for w in r7rs:
+            self.assertEqual((w['kind'], w['source'], w.get('backends', ['vm'])), ('larceny-r7rs', w['name'], ['vm']))
+        # #836's question 1, (ii), the owner's ruling of 2026-11-08: tak not in
+        # gbs, run by --workload tak.
+        self.assertEqual([w['sets'] for w in table if w['name'] == 'tak'], [['r7rs']])
+        self.assertEqual([w['name'] for w in table if not w['sets']], [])
         for w in table:
             if w['kind'] == 'patina':
                 self.assertTrue((self.gc.GC / w['source']).exists(), w['name'])

@@ -3470,14 +3470,21 @@ stage is judged by (`PRD/GC_PRD.md` §16). The sets:
   - `makeclosure`: closure creation.
 - **large-live**: 10 and 20 million objects live, run only with
   `--large-live`.
+- **r7rs**: 36 of Larceny's R7RS benchmark programs, run only when named
+  with `--set r7rs`. They are the programs of the study behind
+  `PRD/JIT_PRD.md` that have a figure under "Inlined" in its
+  `measurements.md` §6, and the gates of that plan's stages are their
+  geometric mean in cycles on the VM (#1403). Twelve are workloads of other
+  sets too, with one input for both. The other 24 have counts that took about
+  a second each on `main` at `41a4a38f`, so a round of all 36 takes about a
+  minute a side; they get shorter as the VM gets faster.
 
-`tak`, Larceny's `tak` at count 500 on 18, 12, 6, is in no set: it is the
+`tak`, Larceny's `tak` at count 500 on 18, 12, 6, is in `r7rs` alone: it is the
 global-path workload of at least 1 s that row 4b's gate names (#836),
 1.24–1.34 s wall on the VM here in single runs (2026-11-07; #836 measured
 1.07–1.09 s), run with `--workload tak`, by the owner's ruling of
-2026-11-08 on #836's question 1: in no set through stage 4b, with the
-stage-4 exit baseline, decision 25 on #782, still open, deciding whether it
-joins `gbs`. Names
+2026-11-08 on #836's question 1: in no set through stage 4b, and it never
+joined `gbs`. Names
 given with `--workload` replace the sets, silently: `--set gbs --workload
 tak` runs only `tak`. So a gate that names it runs two A/Bs, the sets and
 then `--workload tak`.
@@ -3576,13 +3583,14 @@ collection mark each live binding's record and cell, 116,000 instructions
 for the standard libraries, and `vectors-500`, `io-string` and `ctakdeep`
 rose 1.3–3.7% (#895), which the A/Bs of 4b's PRs did not see, since they
 ran `gbs`, `twins`, `load` and `tw`. With no `--set` the harness runs every
-set but `micro` and `large-live`, `probes` among them.
+set but `r7rs`, `micro` and `large-live`, `probes` among them.
 
 ```bash
 ./scripts/run_gc_benchmarks.sh --rounds 3                    # this build, every set
 ./scripts/run_gc_benchmarks.sh --base main --set gbs         # main/branch/main
 ./scripts/run_gc_benchmarks.sh --workload queue3 --workload libload --rounds 5
 ./scripts/run_gc_benchmarks.sh --base main --workload tak    # row 4b's tak, apart from the sets
+./scripts/run_gc_benchmarks.sh --base main --set r7rs        # a gate of the JIT plan's stages
 ```
 
 The report goes to `target/benchmark-runs/<stamp>/report.json`, with every
