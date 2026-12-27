@@ -162,7 +162,7 @@
            (let ((t (if (and want (not (fits? t want)) (constant-in? d want)) want t)))
              (value (cond ((and (vector? d) (tagged? t 'vec))
                            (of-size 'vector-length (vector-length d) t))
-                          ((and (list? d) (not (pairs-of t))) (of-size 'length (length d) t))
+                          ((and (list? d) (not (length-by-type t))) (of-size 'length (length d) t))
                           (else t))))))))
 (define (of-size size n t)              ; the values in t of which the size is n
   (let ((x (fresh 'x))) (make-such x t (compare '= (just (list size x)) (fixed n)))))

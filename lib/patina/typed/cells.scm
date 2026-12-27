@@ -81,23 +81,30 @@
                                 ((tagged? m 'text) 'string) (else m)))
               (parts t))))
 ;; What is being built here?  () or (x) or (x x), that is a list.  Of two pairs, one or the other,
-;; the cars go together, and the cdrs.  But not if different symbols stand in front, as in data.
+;; the cars go together, and the cdrs.  But not if different symbols stand in front, as in data.  What
+;; is known of the length of one list is not so for the longer one.
 (define (general-list t)
-  (let*-values (((lists others) (separated plain-list? (parts t)))
+  (define (of-list? m) (any? (lambda (m) (or (a-pair? m) (plain-list? m))) (plain-parts m)))
+  (define (without-conditions ms)
+    (if (< (length (filter of-list? ms)) 2) ms
+        (append-map (lambda (m) (if (of-list? m) (plain-parts m) (list m))) ms)))
+  (let*-values (((lists others) (separated plain-list? (without-conditions (parts t))))
                 ((longer ends) (separated a-pair? lists))
                 ((pairs others) (separated a-pair? others)))
-    (cond ((and (null? longer) (null? pairs)) t)
+    (cond ((and (null? longer) (null? pairs)) (join* (append ends others)))
           ((or (null? longer) (null? ends))
            (join* (append ends (together (append longer pairs)) others)))
           (else (join* (cons (list-of (general-list (widened (elements-of (join* lists)))))
                              (append (together pairs) others)))))))
 (define (a-pair? m) (tagged? m 'pair))
+(define (plain-parts t)                 ; without the conditions on top of them
+  (append-map (lambda (m) (if (tagged? m 'such) (plain-parts (third m)) (list m))) (parts t)))
 (define (plain-list? m)
-  (or (eq? m 'null) (list-type? m) (and (a-pair? m) (every? plain-list? (parts (third m))))))
+  (or (eq? m 'null) (list-type? m) (and (a-pair? m) (every? plain-list? (plain-parts (third m))))))
 (define (elements-of t)                 ; t: of plain lists
   (join* (map (lambda (m) (cond ((a-pair? m) (join (second m) (elements-of (third m))))
                                 ((list-type? m) (third m)) (else none)))
-              (parts t))))
+              (plain-parts t))))
 (define (together pairs)
   (define (front p) (and (tagged? (second p) 'sym) (second p)))
   (define (part which these) (general-list (widened (join* (map which these)))))

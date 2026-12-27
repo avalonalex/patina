@@ -19,7 +19,7 @@
           yes no failed conj disj opposite compare compare-all less at-most assume prove nothing-known condition-of
           make-scope
           scope? scope-names scope-types nots-of scope-choices with-names with-name types-of
-          type-of has-type? pairs-of fits-here? part-type owner size? set-worker! set-object-of-variable! set-field-read! type-named sizes reading-scope
+          type-of has-type? length-by-type fits-here? part-type owner size? set-worker! set-object-of-variable! set-field-read! type-named sizes reading-scope
           term-in written-tests written-object gap nobody-gets-here? numbers-against
           ;; what the variables of a call have to stand for
           fit solution uppers-of steps-so-far)
