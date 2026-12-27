@@ -4845,7 +4845,7 @@ types together and in none of them alone, they get further than the prototype. (
 in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
 they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 3,200 more, `typed` with all that belongs to it 600, and the checker for files 500. Sizes come
+The checker has about 3,600 more, `typed` with all that belongs to it 300, and the reader of files 400. Sizes come
 later. In this order the files are easiest to read:
 
 | file | lines | what it does | chapter |
