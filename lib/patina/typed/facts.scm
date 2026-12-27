@@ -51,7 +51,8 @@
 ;;; is both, and there is no other way to say it.
 (define (types-of o sc)
   (cond ((and (not (tagged? o 'car 'cdr)) (assoc o (scope-types sc))) => cdr)
-        ((or (size? o) (tagged? o 'sum)) '(int))
+        ((and (tagged? o 'sum) (null? (terms-of (cdr o)))) (list (list 'num (constant-of (cdr o)))))
+        ((tagged? o 'sum) '(int)) ((size? o) '(nat))
         ((pair? o) (map (lambda (t) (part-type (car o) t)) (types-of (second o) sc)))
         (else '(any))))
 (define (type-of o sc) (car (types-of o sc)))
@@ -62,7 +63,15 @@
               (let ((m (as-condition m)))
                 (and m (has-type? o (third m) sc)
                      (prove (with-objects (list (cons (second m) o)) (fourth m)) sc))))
-            (parts t))))
+            (parts t))
+      (let ((ms (parts (type-of o sc))))        ; or each of the types that it can have, one by one
+        (and (pair? (cdr ms)) (any? (lambda (m) (tagged? m 'such)) (parts t))
+             (every? (lambda (m)
+                       (let ((sc (assume (list 'is o m) sc)))
+                         (or (not sc)
+                             (and (< (length (parts (type-of o sc))) (length ms))
+                                  (has-type? o t sc)))))
+                     ms)))))
 ;; A step is car, cdr or #(record field changes?).  If nobody knows what a record was made for, its
 ;; parts can be anything.
 (define (part-type step t)
@@ -116,7 +125,9 @@
                                              sc))))))))
 (define (know-more o t sc)              ; a condition on top becomes a fact about o
   (let ((sc (decide o sc)))
-    (if (tagged? t 'such) (assume (condition-of t o) sc) sc)))
+    (cond ((if (tagged? o 'sum) (as-condition t) (tagged? t 'such))
+           (assume (condition-of (as-condition t) o) sc))
+          (else sc))))
 (define (condition-of t o)              ; for the value o of the type (such x A P)
   (let ((p (with-objects (list (cons (second t) o)) (fourth t))))
     (if (tagged? (third t) 'such) (conj (condition-of (third t) o) p) p)))
@@ -242,7 +253,7 @@
                   (bounds (second t)) (cddr t)))
       ((such) (bounds (third t)))
       (else '(#f #f))))
-  (if (size? o) (list (from 0))
+  (append (if (size? o) (about-size o sc) '())
       (append-map
        (lambda (t)
          (let ((b (if (none? t) '(#f #f) (bounds t))))
@@ -250,5 +261,17 @@
                    (if (second b) (list (up-to (second b))) '())
                    (if (tagged? t 'such) (sums-in (condition-of t o)) '()))))
        (types-of o sc))))
+;; The size of () is 0, and that of a pair is one more than that of its cdr.
+(define (about-size o sc)
+  (define (is o k) (list (combine 1 (just o) -1 k) (combine -1 (just o) 1 k)))
+  (define (one-more l)
+    (is (list 'length l) (combine 1 (just (list 'length (list 'cdr l))) 1 (fixed 1))))
+  (let* ((l (second o)) (t (type-of l sc)))
+    (append (cond ((tagged? t 'text) (is o (fixed (string-length (second t)))))
+                  ((not (tagged? o 'length)) '())
+                  ((fits? t 'null) (is o (fixed 0)))
+                  ((fits? t '(pair any any)) (one-more l))
+                  (else '()))
+            (if (and (tagged? o 'length) (tagged? l 'cdr)) (one-more (second l)) '()))))
 
 (define nothing-known (make-scope '() '() '() '() '()))

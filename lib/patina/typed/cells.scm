@@ -71,7 +71,7 @@
 ;;; will be another number soon.  And of what v holds from one call to the next, nobody may say that
 ;;; it is an A of this call.
 (define (grown age old t)               ; age: of the variable
-  (let ((t (general-list (join old (widened (if (younger? t age) 'any t))))))
+  (let ((t (general-list (join old (widened (if (younger? t age) 'any (forgotten age t #t)))))))
     (if (larger-than? 1000 t) (wrong it-grows) t)))
 (define (younger? t age) (any? (lambda (id) (> id age)) (type-variables t)))
 (define (widened t)
@@ -113,7 +113,7 @@
 ;;; for that, and we look once more.  This may happen eight times, as it can be wanted for one thing
 ;;; here and for another one there, and then it would never end.
 (define (note-new-vector! v e r sc)     ; v gets the value of e, and that is r
-  (set-variable-made! v (and (not (result-object r)) (tagged? (result-type r) 'vec) (cons e sc))))
+  (set-variable-made! v (and (not (result-object r)) (tagged? (plain (result-type r)) 'vec) (cons e sc))))
 (define (contents-wanted v) (and (variable-contents v) (list 'vec (variable-contents v))))
 (define (make-again e r sc want)        ; e: the vector itself, or what is put into it
   (define (make-for v t)

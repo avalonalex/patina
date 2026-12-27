@@ -97,23 +97,36 @@
 
 (define (apply-procedure f args sc want)
   (let* ((ids (map (lambda (v) (fresh (spelling v))) (fn-vars f))) (f (instance f ids))
-         (params (parameters-for f (length args))))
+         (params (parameters-for f (length args)))
+         (args (if (null? (fn-names f)) args (map-in-order with-a-name args)))
+         (places (map (lambda (id a)    ; what the names of the parameters stand for
+                        (cons id (if (argument-result a) (result-object (argument-result a))
+                                     (fresh 'argument))))
+                      (if params (fn-names f) '()) args))
+         (sc (if (null? places) sc (fold learn sc (filter result? (map argument-result args))))))
+    (define (here t) (with-objects-in-type places t))
     (if (not params)
         (wrong (string-append "by its type this takes " (counted (length (fn-params f)) "argument")
                               (if (fn-rest f) " or more" "") " and gets "
                               (number->string (length args)))))
-    (let* ((guess (if (null? ids) '() (guessed-types ids f params args sc want)))
+    (let* ((params (map here params))
+           (guess (if (null? ids) '() (guessed-types ids f (map plain params) args sc want)))
            (before complaints)
            (rs (map-in-order (lambda (a) (held-against (cdr a) (car a) guess sc))
                              (map cons args params)))
            ;; after a complaint, what is not known is anything, so that the look can go on
            (guess (if (eq? before complaints) guess
                       (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
-           (r (value (substitute guess (fn-result f)))))
+           (r (value (here (substitute guess (fn-result f))))))
       (also (apply conj (map result-after rs))
         (if (fn-test f)
-            (answer-about r (car rs) (map (lambda (t) (substitute guess t)) (fn-test f)))
+            (answer-about r (car rs) (map (lambda (t) (here (substitute guess t))) (fn-test f)))
             r)))))
+(define (with-a-name a)
+  (let ((r (argument-result a)))
+    (if (not r) a
+        (let ((e (argument-expression a)))
+          (make-argument e (argument-scope a) (with-object (if (symbol? e) e 'it) r))))))
 (define (answer-about r x test)         ; r: of a test of the value that x is the result for
   (let* ((x (with-object 'it x)) (o (result-object x)))
     (make-result (result-type r) (list 'is o (first test)) (list 'isnt o (second test))
@@ -207,7 +220,8 @@
               (else (next larger (+ rounds 1))))))))
 ;; A new vector can be made for more than what is in it, and only that has to go into p.
 (define (fit-elements t p s)
-  (if (and (tagged? t 'vec) (tagged? p 'vec)) (fit-elements (second t) (second p) s) (fit t p s)))
+  (let ((t (plain t)))
+    (if (and (tagged? t 'vec) (tagged? p 'vec)) (fit-elements (second t) (second p) s) (fit t p s))))
 ;; What a lambda takes was a guess too, and does not have to stay.  What it gives is what counts.
 (define (with-parameters-of p t)
   (if (and (tagged? p 'fn) (tagged? t 'fn) (null? (fn-vars t)))

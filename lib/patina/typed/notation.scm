@@ -417,7 +417,14 @@
         (else (cons (written-test (car ps)) (written-tests (cdr ps))))))
 (define (written-test p)
   (case (car p)
-    ((or) (and (pair? (cdr p)) (cons 'or (map written-one (cdr p)))))
+    ((or)
+     (cond ((null? (cdr p)) #f)
+           ((and (= 3 (length p)) (eq? 'ge (car (second p))) (eq? 'ge (car (third p)))
+                 (equal? (fixed -2) (combine 1 (second (second p)) 1 (second (third p)))))
+            ;; a < b or b < a
+            (list 'not (cons '= (cdr (written-test
+                                      (list 'ge (combine 1 (second (third p)) 1 (fixed 1))))))))
+           (else (cons 'or (map written-one (cdr p))))))
     ((is) (list ': (written-object (second p)) (written (third p))))
     ((isnt) (list 'not (written-test (cons 'is (cdr p)))))
     (else                               ; what is subtracted stands on the left

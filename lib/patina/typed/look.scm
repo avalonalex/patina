@@ -25,6 +25,8 @@
 (define (never? r) (none? (result-type r)))
 (define (value-of o sc)                 ; of what has a name
   (make-result (type-of o sc) (list 'isnt o 'false) (list 'is o 'false) yes o))
+(define (named-sum t s r)               ; r, but it is a number that is known as the sum s
+  (make-result t (result-then r) (result-else r) (result-after r) (sum->object s)))
 (define (as-a t r)
   (make-result t (result-then r) (result-else r) (result-after r) (result-object r)))
 (define (also f r)                      ; f is so as well, as soon as there is a value
@@ -67,7 +69,7 @@
     (cond ((and b (eq? (car b) 'word)) ((second b) e sc want))
           (else (call e sc want)))))
 (define (good? r want sc)               ; sc: with all that is known once there is a value
-  (or (not sc) (fits? (result-type r) want)
+  (or (not sc) (fits-here? (result-type r) want sc)
       (and (result-object r) (has-type? (result-object r) want sc))))
 ;; For what runs in an order that nobody knows, as the arguments of a call: (each e sc) for each e.
 ;; None of them can rely on what another one shows.  But after a complaint the next ones are looked
@@ -133,7 +135,12 @@
 ;;; elements have, as a list is.
 (define (constant d want)
   (let ((t (type-of-datum d)))
-    (value (if (and want (not (fits? t want)) (constant-in? d want)) want t))))
+    (cond ((whole? d) (named-sum t (fixed d) (value t)))
+          ((and want (not (fits? t want)) (constant-in? d want)) (value want))
+          ((vector? d) (value (of-size 'vector-length (vector-length d) t)))
+          (else (value t)))))
+(define (of-size size n t)              ; the values in t of which the size is n
+  (let ((x (fresh 'x))) (make-such x t (compare '= (just (list size x)) (fixed n)))))
 (define (constant-in? d t)              ; part by part
   (define (in? m)
     (cond ((eq? m 'any) #t)

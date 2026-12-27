@@ -60,8 +60,12 @@
       (if (not o) (list yes yes)
           (list (list 'is o (like name t))
                 (if (known-exactly? name t) (list 'isnt o t) yes)))))
-  (let ((x (one-way a b)) (y (one-way b a)))
-    (answer (conj (first x) (first y)) (conj (second x) (second y)))))
+  (let ((x (one-way a b)) (y (one-way b a)) (s (whole-ones-compared '= a b)))
+    (answer (conj (first x) (first y) s)
+            (conj (second x) (second y) (if (equal? s yes) yes (opposite s))))))
+(define (whole-ones-compared op a b)    ; what a yes says about two whole numbers that have names
+  (define (sum? r) (and (result-object r) (fits? (result-type r) 'int)))
+  (if (and (sum? a) (sum? b)) (compare op (->sum (result-object a)) (->sum (result-object b))) yes))
 (define (known-exactly? name t)
   (case (tag t)
     ((null true false sym) #t)
@@ -75,6 +79,58 @@
     ((equal?) (roughly t))              ; what is in them can change later
     ((=) (join* (map same-number (kinds-in t))))
     (else t)))
+
+;;; Whole numbers.  Each of these does what its type says, and then more is said of the result.
+(define (typed-rule name more)          ; (more r rs sc): r is the result, and rs those of the
+                                        ; arguments, and they all have names
+  (lambda (e sc want)
+    (let* ((args (map-in-order with-a-name (read-arguments (cdr e) sc)))
+           (rs (map argument-result args)) (r (apply-to (value (type-in-table name)) args sc want)))
+      (if (or (never? r) (memq #f rs)) r (more r rs (fold learn sc rs))))))
+(define (compare-rule name op . other)  ; other: what the argument is compared with
+  (typed-rule name
+    (lambda (r rs sc)
+      (let* ((rs (append rs other))
+             (fs (map (lambda (a b) (whole-ones-compared op a b)) (first-ones rs (- (length rs) 1))
+                      (cdr rs))))
+        (if (member yes fs) r
+            (make-result (result-type r) (apply conj (result-then r) fs)
+                         (conj (result-else r) (opposite (apply conj fs))) (result-after r) #f))))))
+(define zero (named-sum '(num 0) (fixed 0) (value '(num 0))))
+(define (sum-rule name f)               ; f: from the sums of the arguments to a sum, or #f
+  (typed-rule name
+    (lambda (r rs sc)
+      (let ((s (and (every? (lambda (r) (fits? (result-type r) 'int)) rs)
+                    (f (map (lambda (r) (->sum (result-object r))) rs)))))
+        (if s (named-sum (result-type r) s r) r)))))
+(define (sum-of-all ss) (fold (lambda (a s) (combine 1 s 1 a)) (fixed 0) ss))
+(define (difference ss)
+  (if (null? (cdr ss)) (combine -1 (car ss) 0 (fixed 0))
+      (fold (lambda (a s) (combine 1 s -1 a)) (car ss) (cdr ss))))
+(define (product ss) (fold times-a-number (fixed 1) ss))
+(define (times-a-number a b)
+  (cond ((not (and a b)) #f) ((null? (terms-of a)) (combine (constant-of a) b 0 (fixed 0)))
+        ((null? (terms-of b)) (combine (constant-of b) a 0 (fixed 0))) (else #f)))
+(define (size-rule name)
+  (typed-rule name
+    (lambda (r rs sc) (named-sum (result-type r) (just (list name (result-object (car rs)))) r))))
+;; For a number k, q is the whole part of a/k.  So a - k*q is between 0 and k - 1; or, if a is below
+;; 0 and q is not rounded down, between 1 - k and 0.
+(define (quotient-rule name)
+  (typed-rule name
+    (lambda (r rs sc)
+      (let* ((r (with-object 'quotient r)) (o (result-object r))
+             (a (->sum (result-object (car rs)))) (b (->sum (result-object (cadr rs))))
+             (k (constant-of b)) (rest (combine 1 a (- k) (just o))))
+        (if (not (and (null? (terms-of b)) (< 0 k) (fits? (result-type (car rs)) 'int))) r
+            (also (conj (compare '< rest (fixed k))
+                        (compare '<= (fixed (if (or (eq? name 'floor-quotient) (prove (list 'ge a) sc)) 0
+                                                (- 1 k)))
+                                 rest))
+              r))))))
+(define vector-rule
+  (typed-rule 'vector
+    (lambda (r rs sc) (as-a (of-size 'vector-length (length rs) (result-type r)) r))))
 
 ;;; Procedures whose type depends on the arguments: on their number, or on what they are.
 (define (type-rule least most type-for) ; type-for: from the arguments to the type

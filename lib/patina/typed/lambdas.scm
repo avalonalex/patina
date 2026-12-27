@@ -38,7 +38,8 @@
                   (let ((found (cons (read (car left) ts f sc) found)))
                     (if (not (takes-all? (caar left) params rest)) (next (cdr left) found)
                         (make-fn ids params rest (join* (map first found))
-                                 (if (null? (cdr found)) (second (car found)) (fn-test f)))))))
+                                 (if (null? (cdr found)) (second (car found)) (fn-test f))
+                                 (fn-names f))))))
             (else (next (cdr left) found))))))
 (define (types-for formals params rest)         ; of the names, or #f if it takes another number
   (cond ((null? formals) (and (null? params) '()))
@@ -52,20 +53,43 @@
         (else (and (pair? params) (takes-all? (cdr formals) (cdr params) rest)))))
 
 (define (look-at-body c ts f sc)        ; c: (formals form ...), and ts the types of the names
-  (let* ((xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
+  (let* ((limit (fresh 'body)) (xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
          (untyped? (and (not (fn-result f)) (or (name-of-clause c) (loop-of-clause c) #t)))
          (vs (map (lambda (x) (new-variable x (cdr c) untyped?)) xs))
-         (rs (map (lambda (x t) (with-object x (value t))) xs ts))
+         (rs (values-given (car c) xs ts f)) (places (places-of (car c) rs f))
          (r (begin
               (settled vs
                 (lambda ()
                   (with-variables xs vs forms rs (map result-after rs) sc
-                    (lambda (sc) (body (cdr c) sc (fn-result f)))))))))
+                    (lambda (sc)
+                      (body (cdr c) sc (with-objects-in-type places (fn-result f))))))))))
     (define (says)                      ; the test
       (let-values (((o x) (if (pair? (car c)) (values (result-object (car rs)) (caar c))
                               (values (list 'car (result-object (car rs))) (list 'car (car c))))))
-        (parameterize ((place (last c))) (tested r o x (fn-test f) (learn r sc)))))
-    (list (result-type r) (and (fn-test f) (says)))))
+        (parameterize ((place (last c)))
+          (tested r o x (map (lambda (t) (with-objects-in-type places t)) (fn-test f))
+                  (learn r sc)))))
+    (define (outside t) (seen-from-outside t places limit))
+    (list (outside (result-type r)) (let ((test (and (fn-test f) (says)))) (and test (map outside test))))))
+;; What the names in the type of a procedure stand for in its body: ((id . object) ...).  A type
+;; can mention the parameters before it, so they are given one after the other.
+(define (values-given formals xs ts f)
+  (let next ((xs xs) (ts ts) (rs '()))
+    (if (null? xs) (reverse rs)
+        (next (cdr xs) (cdr ts)
+              (cons (with-object (car xs)
+                      (value (with-objects-in-type (places-of formals (reverse rs) f) (car ts))))
+                    rs)))))
+(define (places-of formals rs f)
+  (let next ((ids (fn-names f)) (formals formals) (rs rs))
+    (cond ((null? ids) '())
+          ((and (pair? formals) (pair? rs))
+           (cons (cons (car ids) (result-object (car rs))) (next (cdr ids) (cdr formals) (cdr rs))))
+          (else (cons (cons (car ids) (fresh 'argument)) (next (cdr ids) '() '()))))))
+;; And back: of what else was in the body, nobody outside knows what it is at the next call.
+(define (seen-from-outside t places limit)
+  (forgotten limit
+    (with-objects-in-type (map (lambda (p) (cons (cdr p) (car p))) places) t) #t))
 ;; The body has the result r.  Does it say of the first argument, that is o, that it is an A after a
 ;; true value, and no B after #f?  The answer says as much as is known.
 (define (tested r o x test sc)          ; or it is #f, if the answer says nothing

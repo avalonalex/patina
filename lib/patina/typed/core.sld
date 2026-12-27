@@ -4,7 +4,7 @@
   (import (scheme base) (scheme write)
           (only (patina typed arithmetic) fixed just constant-of terms-of combine solve
                 conclusion absurd? steps-taken))
-  (export standard-types define-types parse show fits? join meet minus type-of-datum fresh
+  (export standard-types define-types parse show fits? join meet minus type-of-datum whole? fresh
           define-name! letter?
           ;; small things that R7RS leaves out
           first second third fourth filter fold any? every? map-in-order append-map first-ones twice?
