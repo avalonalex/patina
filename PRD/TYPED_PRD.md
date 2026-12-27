@@ -393,8 +393,8 @@ Until then a program says with `believe` what it uses of them.
    first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some
    that killed the checker itself. In the second part it was three kinds, of which one stands with the [known
    gaps](typed/TYPED_DESIGN.md#the-promise-exactly) now, and again some that killed it.
-   In T3 there were two rounds. The first one found ten kinds. The second one found nine more, and half of them were in
-   a rule that had been put in after the first. That rule is gone.
+   In T3 there were three rounds. The first one found ten kinds. The second one found nine more, and half of them were
+   in a rule that had been put in after the first. That rule is gone. The third one was short, and found two.
 
 ## 6. Beside the collector and the JIT
 

@@ -188,7 +188,9 @@
                     (begin (set-thing-thunk! k (cdr n))
                            (set-thing-value! k (values-now (cdr n)))))))
             things)
-  (if (pair? things)
+  ;; The macro sees no definition that another macro writes.  If one is the last thing in the form,
+  ;; then it comes after this, and what it runs can have others checked.  So this form has no end.
+  (if (and (pair? things) (not (any? (lambda (k) (and (thing-late? k) (not (thing-thunk k)))) things)))
       (set! running
             (append-map (lambda (r)
                           (cond ((not (eq? (car r) (thing-text (car things)))) (list r))
@@ -259,8 +261,11 @@
     (else #f)))
 (define (relies-on? k new)              ; can it be that checked code uses k, and gets the new one?
   (and (in-use? k new) (not (good-for? k new))
-       ;; a form that runs once more defines all that it did, and in a procedure they are others
+       ;; A form that runs once more defines all that it did, and in a procedure they are others.
+       ;; But a continuation can go back to before a form, and then they are the same, and have
+       ;; values: what comes first is new while the rest is still old, and something can be called.
        (not (and (eq? (thing-text k) (thing-text new))
+                 (null? (thing-value k))
                  (equal? (show (thing-type k)) (show (thing-type new)))))))
 (define (in-use? k new)
   (and (thing-relied? k) (same-variable? k (thing-name new) (thing-thunk new))))

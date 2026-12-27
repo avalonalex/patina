@@ -3440,7 +3440,30 @@ never with another type. For some hours this library had an exception: a form th
 has defined was a new version of it, and the old one was forgotten. Then somebody tried to break it, and it took them
 minutes. If `(define keep f)` stands somewhere, then the old `f` is still there, and it calls the new versions of
 everything around it. So there is no exception. Who wants to change a type begins a new session, or takes another name.
-Loading a file for a second time works only if its forms use nothing but procedures of each other.
+Loading a file for a second time works only if its forms use nothing but procedures of each other. And if a form was
+stopped by an error in the middle, then what it had defined until then stays taken, too.
+
+There is one more nuisance. Here are two procedures *without* types that have a typed form inside of them:
+
+```scheme
+(define (first-one)
+  (typed (define x '(1 2))
+         (: go (-> Integer)) (define (go) (car x))
+         (go)))
+(define (both)
+  (typed (believe first-one (-> Integer))
+         (define y (first-one))
+         (define x "s")
+         (: go (-> Integer)) (define (go) (+ y (string-length x)))
+         (go)))
+```
+
+Both are right, and the two `x` are different variables. But when `both` calls `first-one`, neither `x` has a value yet,
+and the checker cannot tell them apart. If they were one variable, then `(car x)` would soon be the car of a string. So
+`(both)` is refused, with the words `a typed form that has not come to its end defines x in another way`. (A macro would
+have to find out whether it stands in a body. No way was found that works in chibi. Gauche has the values earlier, and
+lets it through.) With another name for one `x` it works. It is better still to put `typed` around the procedures, and not
+inside of them: then all of it is one text, and the checker sees which `x` is which.
 
 That goes for the names of standard Scheme, too. Once checked code has used `car`, no later typed form may give the name
 `car` to something else there. What happens in code without `typed` nobody sees, and that is one of the
@@ -4663,7 +4686,7 @@ sizes come later. In this order the files are easiest to read:
 | `macros.scm`, `expand.scm` | 569 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 375 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 235 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 270 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `known.scm` | 271 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 
 ### What happens to a program
 

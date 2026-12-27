@@ -195,7 +195,7 @@ const SUITE: &[(&str, i64)] = &[
     ("stdlib/rebinding.scm", 8),
     ("stdlib/scheme-r5rs.scm", 21),
     ("stdlib/time.scm", 5),
-    ("typed/again.scm", 182),
+    ("typed/again.scm", 191),
     ("typed/check-calls.scm", 185),
     ("typed/check-changes.scm", 136),
     ("typed/check-decisions.scm", 154),

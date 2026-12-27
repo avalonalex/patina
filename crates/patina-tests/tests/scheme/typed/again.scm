@@ -545,6 +545,44 @@
       "   if that one was stopped by an error, take another name here")
     (run '(eval finds here))))
 
+;; A macro writes the last definition, so `typed` cannot see that it is one.
+(test-group "the last definition is written by a macro"
+  (fine (: last-one (-> Integer)) (define (last-one) 1))
+  (gives #t
+    (begin (define (at-the-end)
+             (eval '(typed (use last-one) (: after-it (-> Integer)) (define (after-it) (+ (last-one) 1))) here))
+           #t))
+  (test-assert "its new version is still to come"
+    (member "typed: this program is refused, and was not run"
+      (run '(typed (believe at-the-end (-> Any))
+                   (define-syntax def (syntax-rules () ((_ x e) (define x e))))
+                   (: last-one (-> String)) (def last-one (begin (at-the-end) (lambda () "s"))))))))
+
+;; A form that has a macro of its own comes to its end like others.
+(test-group "a macro in one place, a procedure in another"
+  (gives 2 (let () (typed (define-syntax to-ground (syntax-rules () ((_ e) (+ e 1)))) (define z (to-ground 1)) z)))
+  (fine (: to-ground (-> Integer Integer)) (define (to-ground n) (if (> n 0) (to-ground (- n 1)) n))))
+
+;; A continuation goes back to before a form, and it runs again.  In the second run spot-x is
+;; new already, and the-spot is still the old one, when `fire` calls `total-of-it`.
+(test-group "back to before a form"
+  (gives #t (begin (define back #f) (define rounds 0) #t))
+  (fine (: hooked (-> Integer)) (define hooked (lambda () 0))
+        (: on! (-> (-> Integer) Void)) (define (on! f) (set! hooked f))
+        (: fire (-> Integer)) (define (fire) (hooked)))
+  (test-assert "the second run is refused"
+    (member "typed: this program is refused, and was not run"
+      (run '(begin
+              (call-with-current-continuation (lambda (k) (set! back k)))
+              (typed (use fire)
+                     (: make-spot (-> Integer spot)) (define-record-type spot (make-spot x) spot? (x spot-x))
+                     (: total-of-it (-> Integer)) (define (total-of-it) (spot-x the-spot))
+                     (define the-spot (begin (fire) (make-spot 1))))
+              (typed (use total-of-it on!) (on! total-of-it))
+              (set! rounds (+ rounds 1))
+              (if (< rounds 2) (back 1))))))
+  (gives 1 rounds))
+
 (test-group "a form in a procedure that calls itself"
   (gives 14
     (begin
