@@ -76,7 +76,9 @@ pub fn isa(verify: bool, single_pass: bool, optimize: bool) -> OwnedTargetIsa {
 
 pub fn trusted() -> MemFlagsData { MemFlagsData::trusted() }
 
-struct T<'a, 'b> { b: FunctionBuilder<'a>, body: &'b Body, form: Form, places: &'b Places, vm: Value, fp: Value,
+struct T<'a, 'b> { b: FunctionBuilder<'a>, body: &'b Body, form: Form, places: &'b Places, vm: Value,
+    /// The pointer the fragment was given, and how far its own frame is from it: 0, or a frame back after a return.
+    base: Value, delta: i32,
     w: HashMap<u16, Variable>, d: HashMap<u16, Variable>, st: State, cond: HashMap<u16, Value>, exits: HashMap<usize, ir::Block>, pc: usize,
     tail_sig: ir::SigRef, names: HashMap<usize, ir::FuncRef>, header: Option<ir::Block>, decoded_args: Vec<u16>, clo: Value, host: CallConv, numeric: Vec<bool> }
 
@@ -84,6 +86,10 @@ impl<'a, 'b> T<'a, 'b> {
     fn iconst(&mut self, n: i64) -> Value { self.b.ins().iconst(I64, n) }
     fn load(&mut self, p: Value, off: i32) -> Value { self.b.ins().load(I64, trusted(), p, off) }
     fn store(&mut self, v: Value, p: Value, off: i32) { self.b.ins().store(trusted(), v, p, off); }
+    fn load_fp(&mut self, off: i32) -> Value { self.b.ins().load(I64, trusted(), self.base, off + self.delta) }
+    fn store_fp(&mut self, v: Value, off: i32) { self.b.ins().store(trusted(), v, self.base, off + self.delta); }
+    /// The address `off` bytes into this frame, for handing on.
+    fn frame(&mut self, off: i32) -> Value { let n = off + self.delta; if n == 0 { self.base } else { self.b.ins().iadd_imm_s(self.base, n as i64) } }
     fn exit_block(&mut self) -> ir::Block {
         let pc = self.pc; if let Some(b) = self.exits.get(&pc) { return *b }
         let b = self.b.create_block(); self.b.set_cold_block(b); self.exits.insert(pc, b); b
@@ -97,11 +103,11 @@ impl<'a, 'b> T<'a, 'b> {
     fn dvar(&mut self, r: u16) -> Variable { let b = &mut self.b; *self.d.entry(r).or_insert_with(|| b.declare_var(F64)) }
     fn read(&mut self, r: u16) -> Value {
         let v = self.var(r);
-        if !self.st.w[r as usize] { let fp = self.fp; let x = self.load(fp, slot(r)); self.b.def_var(v, x); self.st.w[r as usize] = true; return x }
+        if !self.st.w[r as usize] { let x = self.load_fp(slot(r)); self.b.def_var(v, x); self.st.w[r as usize] = true; return x }
         self.b.use_var(v)
     }
     /// A register's new value, in its variable and in its frame slot.
-    fn write(&mut self, r: u16, x: Value, k: Kind) { let fp = self.fp; self.store(x, fp, slot(r)); self.hold(r, x, k) }
+    fn write(&mut self, r: u16, x: Value, k: Kind) { self.store_fp(x, slot(r)); self.hold(r, x, k) }
     fn hold(&mut self, r: u16, x: Value, k: Kind) {
         let v = self.var(r); self.b.def_var(v, x); let i = r as usize; self.st.w[i] = true; self.st.d[i] = false; self.st.k[i] = k; self.cond.remove(&r);
     }
@@ -213,15 +219,15 @@ impl<'a, 'b> T<'a, 'b> {
     fn unshadowed(&mut self) { let vm = self.vm; let s = self.load(vm, SHADOW); let m = self.b.ins().band_imm_s(s, 0xfff); let bad = self.b.ins().icmp_imm_s(IntCC::NotEqual, m, 0); self.guard(bad) }
 
     // ── calls ──
-    /// The tests before a call through `f`, whose frame would start at `new`: a procedure of this many arguments, and
+    /// The tests before a call through `f`, whose frame would start `new` bytes into this one: a procedure of this many arguments, and
     /// room for its frame, which is the poll too. Answers the address to jump to.
-    fn callee(&mut self, f: u16, new: Value, argc: usize) -> Value {
+    fn callee(&mut self, f: u16, new: i32, argc: usize) -> Value {
         let c = self.need(f, Kind::Clo);
         if self.form.entry == Entry::OneLoad { return self.load(c, -5) }
         let code = self.load(c, -5);
         if self.form.entry == Entry::TwoLoads {
             let shape = self.load(code, D_SHAPE); let n = self.b.ins().ireduce(I32, shape); let bad = self.b.ins().icmp_imm_u(IntCC::NotEqual, n, argc as i64); self.guard(bad);
-            let bytes = self.b.ins().ushr_imm(shape, 32); let end = self.b.ins().iadd(new, bytes); let vm = self.vm; let lim = self.load(vm, LIMIT);
+            let bytes = self.b.ins().ushr_imm(shape, 32); let end = self.b.ins().iadd(self.base, bytes); let n = new + self.delta; let end = if n == 0 { end } else { self.b.ins().iadd_imm_s(end, n as i64) }; let vm = self.vm; let lim = self.load(vm, LIMIT);
             let bad = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, end, lim); self.guard(bad);
         }
         self.load(code, D_ENTRY)
@@ -230,20 +236,20 @@ impl<'a, 'b> T<'a, 'b> {
         let mut a = vec![self.vm, fp, word]; if self.form.entry != Entry::TwoLoads { let n = self.iconst(argc as i64); a.push(n) } a
     }
     fn call(&mut self, dst: u16, f: u16, args: &[u16]) {
-        let size = frame_bytes(self.body.regs) as i64; let fp = self.fp; let new = self.b.ins().iadd_imm_s(fp, size);
-        let entry = self.callee(f, new, args.len()); let c = self.read(f); let vals: Vec<Value> = args.iter().map(|r| self.read(*r)).collect();
-        if self.form.extras { let u = self.iconst(UNSPEC); self.store(u, fp, slot(dst)) }
+        let size = frame_bytes(self.body.regs) as i32;
+        let entry = self.callee(f, size, args.len()); let c = self.read(f); let vals: Vec<Value> = args.iter().map(|r| self.read(*r)).collect();
+        if self.form.extras { let u = self.iconst(UNSPEC); self.store_fp(u, slot(dst)) }
         let next = self.pc + 1;
-        let m = self.b.ins().iconst(I32, (next as i64) << 3); self.b.ins().store(trusted(), m, fp, META);
-        let l = self.b.ins().iconst(I32, size << 3); self.b.ins().store(trusted(), l, new, LINK);
-        let r = self.iconst((dst as i64) << 35); self.store(r, new, META);
-        for (i, v) in vals.iter().enumerate() { self.store(*v, new, slot(i as u16)) }
-        let a = self.jump_args(new, c, args.len());
+        let m = self.b.ins().iconst(I32, (next as i64) << 3); self.store_fp(m, META);
+        let l = self.b.ins().iconst(I32, (size as i64) << 3); self.store_fp(l, size + LINK);
+        let r = self.iconst((dst as i64) << 35); self.store_fp(r, size + META);
+        for (i, v) in vals.iter().enumerate() { self.store_fp(*v, size + slot(i as u16)) }
         if self.form.join == Join::Fragments {
-            let name = self.name(next); let k = self.b.ins().func_addr(I64, name); self.store(k, new, RET);
+            let name = self.name(next); let k = self.b.ins().func_addr(I64, name); self.store_fp(k, size + RET);
+            let new = self.frame(size); let a = self.jump_args(new, c, args.len());
             self.b.ins().return_call_indirect(self.tail_sig, entry, &a);
         } else {
-            let i = self.b.ins().call_indirect(self.tail_sig, entry, &a); let r = self.b.inst_results(i)[0];
+            let new = self.frame(size); let a = self.jump_args(new, c, args.len()); let i = self.b.ins().call_indirect(self.tail_sig, entry, &a); let r = self.b.inst_results(i)[0];
             let n = self.st.w.len(); self.st = State { w: vec![false; n], d: vec![false; n], k: vec![Kind::Any; n] }; self.cond.clear();
             self.write(dst, r, Kind::Any);
             // The callee may have redefined a primitive: what a fragment asks at its start, this asks after each call.
@@ -257,7 +263,7 @@ impl<'a, 'b> T<'a, 'b> {
         self.names.insert(start, f); f
     }
     fn tail_call(&mut self, f: u16, args: &[u16]) {
-        let fp = self.fp; let vals: Vec<Value> = args.iter().map(|r| self.read(*r)).collect();
+        let vals: Vec<Value> = args.iter().map(|r| self.read(*r)).collect();
         if let Some(h) = self.header {
             let ds: Vec<(u16, Value)> = self.decoded_args.clone().into_iter().map(|i| {
                 let r = args[i as usize]; if self.st.d[r as usize] { let v = self.dvar(r); return (i, self.b.use_var(v)) }
@@ -267,20 +273,20 @@ impl<'a, 'b> T<'a, 'b> {
             for (i, d) in ds { let v = self.dvar(i); self.b.def_var(v, d) }
             self.b.ins().jump(h, &[]); return
         }
-        let entry = self.callee(f, fp, args.len()); let c = self.read(f);
-        for (i, v) in vals.iter().enumerate() { if args[i] != i as u16 { self.store(*v, fp, slot(i as u16)) } }
-        let a = self.jump_args(fp, c, args.len()); self.b.ins().return_call_indirect(self.tail_sig, entry, &a);
+        let entry = self.callee(f, 0, args.len()); let c = self.read(f);
+        for (i, v) in vals.iter().enumerate() { if args[i] != i as u16 { self.store_fp(*v, slot(i as u16)) } }
+        let fp = self.frame(0); let a = self.jump_args(fp, c, args.len()); self.b.ins().return_call_indirect(self.tail_sig, entry, &a);
     }
     fn ret(&mut self, r: u16) {
-        let v = self.read(r); let fp = self.fp;
+        let v = self.read(r);
         if self.form.join != Join::Fragments { self.b.ins().return_(&[v]); return }
-        let k = self.load(fp, RET); let none = self.b.ins().icmp_imm_s(IntCC::Equal, k, 0); self.guard(none);
-        let a = self.jump_args(fp, v, 0); self.b.ins().return_call_indirect(self.tail_sig, k, &a);
+        let k = self.load_fp(RET); let none = self.b.ins().icmp_imm_s(IntCC::Equal, k, 0); self.guard(none);
+        let fp = self.frame(0); let a = self.jump_args(fp, v, 0); self.b.ins().return_call_indirect(self.tail_sig, k, &a);
     }
     /// One helper for what is not inline: the operands are in the frame already, and the helper stores the result.
     fn helper(&mut self, dst: u16, which: i64, args: &[u16]) {
         let mut sig = Signature::new(self.host); for _ in 0..3 { sig.params.push(AbiParam::new(I64)) } sig.returns.push(AbiParam::new(I64));
-        let s = self.b.import_signature(sig); let vm = self.vm; let h = self.load(vm, 32); let fp = self.fp; let what = self.iconst(which << 32 | self.pc as i64); let _ = args;
+        let s = self.b.import_signature(sig); let vm = self.vm; let h = self.load(vm, 32); let fp = self.frame(0); let what = self.iconst(which << 32 | self.pc as i64); let _ = args;
         let i = self.b.ins().call_indirect(s, h, &[vm, fp, what]); let r = self.b.inst_results(i)[0];
         let bad = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0); self.guard(bad); self.hold(dst, r, Kind::Any);
     }
@@ -371,12 +377,12 @@ impl Compiler {
         self.ctx.func = ir::Function::with_name_signature(UserFuncName::user(0, start as u32), sig.clone());
         let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.fb); let e = b.create_block(); b.append_block_params_for_function_params(e); b.switch_to_block(e); b.seal_block(e);
         let p = b.block_params(e).to_vec(); let tail_sig = b.import_signature(sig); let n = body.regs.max(body.args) + 1;
-        let mut t = T { b, body, form, places, vm: p[0], fp: p[1], w: HashMap::new(), d: HashMap::new(), st: State { w: vec![false; n], d: vec![false; n], k: vec![Kind::Any; n] },
+        let mut t = T { b, body, form, places, vm: p[0], base: p[1], delta: if start == 0 { 0 } else { -(frame_bytes(body.regs) as i32) }, w: HashMap::new(), d: HashMap::new(), st: State { w: vec![false; n], d: vec![false; n], k: vec![Kind::Any; n] },
             cond: HashMap::new(), exits: HashMap::new(), pc: start, tail_sig, names: HashMap::new(), header: None, decoded_args: vec![], clo: p[2], host: self.isa.default_call_conv(), numeric: vec![] };
         let size = frame_bytes(body.regs) as i64; let here = reachable(body, start, whole);
         let mut desc = None;
         if start == 0 {
-            let fp = t.fp;
+            let fp = t.base;
             if form.entry != Entry::TwoLoads {
                 let bad = t.b.ins().icmp_imm_u(IntCC::NotEqual, p[3], body.args as i64); t.guard(bad);
                 let end = t.b.ins().iadd_imm_s(fp, size); let vm = t.vm; let lim = t.load(vm, LIMIT); let bad = t.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, end, lim); t.guard(bad);
@@ -385,7 +391,7 @@ impl Compiler {
             let l = t.b.ins().iconst(I32, (body.regs as i64) << 3); t.b.ins().store(trusted(), l, fp, LINK + 4);
             if form.fill { let u = t.iconst(UNSPEC); for r in body.args..body.regs { t.store(u, fp, slot(r as u16)) } }
         } else {
-            t.fp = t.b.ins().iadd_imm_s(p[1], -size); let Op::Call(dst, ..) = &body.ops[start - 1] else { panic!() }; t.write(*dst, p[2], Kind::Any);
+            let Op::Call(dst, ..) = &body.ops[start - 1] else { panic!() }; t.write(*dst, p[2], Kind::Any);
         }
         let primitives = (0..body.ops.len()).any(|i| here[i] && matches!(body.ops[i], Op::Add(..) | Op::Sub(..) | Op::Mul(..) | Op::Test(..) | Op::TestJump(..) | Op::AddImm(..) | Op::SubImm(..) | Op::LtImm(..) | Op::NumEqImm(..) | Op::Cons(..) | Op::Car(..) | Op::Cdr(..) | Op::VectorRef(..) | Op::VectorSet(..)));
         if form.extras && primitives { t.unshadowed() }
@@ -420,7 +426,7 @@ impl Compiler {
                         let v = t.iconst(w as i64); t.write(*d, v, Kind::Flo); let f = t.b.ins().f64const(x); t.hold_double(*d, f) }
                     _ => { let k = t.iconst(places.desc as i64); let v = t.load(k, 32 + 8 * *i as i32); t.write(*d, v, Kind::Any) } },
                 Op::Move(d, s) => { let v = t.read(*s); let k = t.kind(*s); let dd = t.st.d[*s as usize].then(|| { let x = t.dvar(*s); t.b.use_var(x) }); t.write(*d, v, k); if let Some(x) = dd { t.hold_double(*d, x) } }
-                Op::LoadClosure(d, i) => { let fp = t.fp; let c = if start == 0 && !whole { t.clo } else { t.load(fp, CLO) }; let v = t.load(c, 8 + 8 * *i as i32 - 5); t.write(*d, v, Kind::Any) }
+                Op::LoadClosure(d, i) => { let c = if start == 0 && !whole { t.clo } else { t.load_fp(CLO) }; let v = t.load(c, 8 + 8 * *i as i32 - 5); t.write(*d, v, Kind::Any) }
                 Op::LoadGlobal(d, name) => {
                     if form.known && matches!(body.ops.iter().rev().find(|o| matches!(o, Op::TailCall(..))), Some(Op::TailCall(f, _)) if f == d) { let v = t.iconst(UNSPEC); t.hold(*d, v, Kind::Any); continue }
                     let r = t.iconst((places.global)(name) as i64); let cell = t.load(r, 16); let v = t.load(cell, 8 - 15); let bad = t.b.ins().icmp_imm_s(IntCC::Equal, v, UNBOUND); t.guard(bad); t.write(*d, v, Kind::Any) }
@@ -454,7 +460,7 @@ impl Compiler {
         }
         for (pc, e) in std::mem::take(&mut t.exits) {
             t.b.switch_to_block(e);
-            if form.join == Join::Fragments { let k = t.iconst(1 << 32 | pc as i64); let fp = t.fp; t.b.ins().return_(&[k, fp]); } else { t.b.ins().trap(ir::TrapCode::unwrap_user(1)); }
+            if form.join == Join::Fragments { let k = t.iconst(1 << 32 | pc as i64); let fp = t.frame(0); t.b.ins().return_(&[k, fp]); } else { t.b.ins().trap(ir::TrapCode::unwrap_user(1)); }
         }
         t.b.seal_all_blocks(); t.b.finalize(self.isa.frontend_config()); self.finish(start)
     }

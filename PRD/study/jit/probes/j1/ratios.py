@@ -20,7 +20,7 @@ for v in sorted({x[0] for x in D}):
             t,c,b,s=[m(v,n,f+'+known',kib) for f in ('track','boxc','box','self')]; g.append(min(c,b)/t)
             print(f'   {n:5} immediates carried {t:6.2f}  boxes carried {c:6.2f}  boxes {b:6.2f}  immediates {s:6.2f}   gain {g[-1]:.3f}  (over plain boxes {b/t:.2f})')
         print(f'   geometric mean of the gains {geo(g):.3f}')
-    for what,a,b in (('K7: two loads over one','design','oneload'),('    the same tests on both sides','callee','oneload'),('K11: fragments over native calls','design','nat'),('    without the added costs','lean','nat+lean'),('float half moved away','cold','design'),('no float half','nofloat','design'),('windows filled','fill','design')):
+    for what,a,b in (('K7: two loads over one','design','oneload'),('    the same tests on both sides','callee','oneload'),('K11: fragments over native calls','design','nat'),('    without the added costs','lean','nat+lean'),('    with the tests in the callee','callee','nat+callee'),('tests in the callee over in the caller','callee','design'),('windows filled','fill','design')):
         print(f' {what:36}'+'   '.join(f'{n} {m(v,n,a,32)/m(v,n,b,32):.3f} [{runs((v,n,a,32),(v,n,b,32))}]' for n in ('fib','tak')))
     print(' fragments over the platform\'s own convention: fib %.3f, without the added costs %.3f'%(m(v,'fib','design',32)/m(v,'fib','nathost',32),m(v,'fib','lean',32)/m(v,'fib','nathost+lean',32)))
     for n in ('sites64','sites1'): print(f' {n}: fragments {m(v,n,"design",0):.1f}, native {m(v,n,"nat",0):.1f}')
