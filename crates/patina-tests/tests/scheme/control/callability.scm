@@ -248,9 +248,11 @@
 ;; The consumer.
 (test-equal "apply as call-with-values' consumer" 3
   (call-with-values (lambda () (values + '(1 2))) apply))
-;; …in tail position, which pops the frame before dispatching.
+;; …in tail position, which pops the frame before dispatching. The thunk has a
+;; name: the VM compiles `((lambda () …))` in place, with no tail position.
 (test-equal "…in tail position" 3
-  ((lambda () (call-with-values (lambda () (values + '(1 2))) apply))))
+  (let ((thunk (lambda () (call-with-values (lambda () (values + '(1 2))) apply))))
+    (thunk)))
 ;; …and `call-with-values` itself reached as a value, so the consumer is
 ;; dispatched from `handle_control_primitive` rather than an instruction.
 (test-equal "…with call-with-values itself as a value" 3

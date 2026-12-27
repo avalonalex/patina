@@ -200,10 +200,13 @@ fn a_host_form_s_closures_read_the_host_namespace() {
         .unwrap();
     let env = interp.new_environment();
     interp.eval_str_in(&env, "(define who 'host)").unwrap();
-    let procedures: Vec<_> = ["(lambda () who)", "((lambda () (lambda () who)))"]
-        .into_iter()
-        .map(|form| (form, interp.eval_str_in(&env, form).unwrap()))
-        .collect();
+    let procedures: Vec<_> = [
+        "(lambda () who)",
+        "(let ((make (lambda () (lambda () who)))) (make))",
+    ]
+    .into_iter()
+    .map(|form| (form, interp.eval_str_in(&env, form).unwrap()))
+    .collect();
     interp.eval_str("(gc)").unwrap();
     for (form, procedure) in &procedures {
         let who = interp.call(procedure, &[]).unwrap();
