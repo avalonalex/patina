@@ -788,6 +788,37 @@ fn a_window_wider_than_its_map_is_cleared_past_the_map() {
     assert_eq!(register_values(&state), expected);
 }
 
+/// A check build refuses a map that names a register holding `DEAD_SLOT`
+/// (#1410): the frame never wrote it, or an earlier map called it dead, and
+/// the frame would go on to read it. A stub's map names every register,
+/// written or not, and is not asked; nor is the map that a unit of too many
+/// falls back to, one of a table of others.
+#[test]
+fn a_map_that_names_an_unwritten_register_is_refused() {
+    if !patina_core::GC_CHECK {
+        return;
+    }
+    let walk = |code: &Rc<CodeObject>| {
+        let mut state = VmState::on_a_fresh_heap();
+        let desc = describe(&state.heap.borrow(), code);
+        let registers = vec![TaggedValue::fixnum(1), TaggedValue::DEAD_SLOT];
+        state.execution = running(registers, vec![suspended(code, desc, 1, 2)]);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| collect(&state)))
+            .err()
+            .map(|panic| *panic.downcast::<String>().expect("a formatted message"))
+    };
+    assert_eq!(walk(&mapped_code(2, &[&[0b11], &[0b01]])), None);
+    let mut stub = (*mapped_code(2, &[&[0b01], &[0b11]])).clone();
+    stub.body.register_roots = Some(RegisterMaps::all_live(1));
+    assert_eq!(walk(&Rc::new(stub)), None);
+    assert_eq!(walk(&mapped_code(2, &[&[0b01], &[u64::MAX]])), None);
+    let message = walk(&mapped_code(2, &[&[0b01], &[0b11]])).expect("refused");
+    assert!(
+        message.contains("names r1, which holds DEAD_SLOT"),
+        "{message}"
+    );
+}
+
 /// A capture clears its copy by the same walk (#906, `PRD/GC_PRD.md` §13):
 /// the registers the snapshot's frames' maps call dead, and its hole, the
 /// register of its top frame `deliver_reg` names, which the map keeps as a
@@ -825,9 +856,11 @@ fn a_full_capture_clears_its_copy_s_dead_registers_and_its_hole() {
             heap.vm_continuation_words(continuation).unwrap(),
         ))
     };
+    // What a register that waits for a value holds.
+    let hole_filled = TaggedValue::UNSPECIFIED;
     assert_eq!(
         copy,
-        [kept[0], retired(), kept[1], kept[2], retired(), kept[3]],
+        [kept[0], retired(), kept[1], kept[2], hole_filled, kept[3]],
         "the dead register and the hole are cleared in the copy, at the capture"
     );
     state.execution = running(vec![continuation], Vec::new());
@@ -879,9 +912,11 @@ fn a_delimited_capture_clears_its_copy_from_its_base() {
             heap.vm_delimited_continuation_words(continuation).unwrap(),
         ))
     };
+    // What a register that waits for a value holds.
+    let hole_filled = TaggedValue::UNSPECIFIED;
     assert_eq!(
         copy,
-        [retired(), kept[0], kept[1], kept[2], retired()],
+        [retired(), kept[0], kept[1], kept[2], hole_filled],
         "the dead register and the hole are cleared in the copy, at the capture"
     );
     state.execution = running(vec![continuation], Vec::new());

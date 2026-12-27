@@ -427,7 +427,9 @@ extremes.**
 - Keep every change readable: fast paths fall back to the *existing* slow path, so semantics never diverge.
 
 ## 3. Non-goals (deferred — clarity tradeoff)
-Flat `Vec<u32>` bytecode encoding, threaded dispatch, liveness-based register allocation, NaN-boxed inline floats, bytecode serialization, continuation stack-slicing, JIT. Tracked in `PRD/VM_OPTIMIZATION_ROADMAP.md` (P2/P6/P7/P8/P9/P10). If revisited, the readable match-based loop must remain as a documented reference path.
+Flat `Vec<u32>` bytecode encoding, threaded dispatch, NaN-boxed inline floats, bytecode serialization, continuation stack-slicing, JIT. Tracked in `PRD/VM_OPTIMIZATION_ROADMAP.md` (P2/P6/P7/P8/P9/P10). If revisited, the readable match-based loop must remain as a documented reference path.
+
+Liveness-based register allocation was on this list until 2026-12-27, when the owner put the interpreter's stages first ([`JIT_PRD.md`](JIT_PRD.md), D1): its stage V2 builds it.
 
 ---
 

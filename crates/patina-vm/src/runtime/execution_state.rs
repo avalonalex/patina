@@ -42,8 +42,7 @@ pub(super) struct ExecutionState {
     /// trace's: a collection walks the frames, reports each frame's code
     /// (once for a run of frames that share it, #983) and closure and the
     /// registers its map keeps at its pc, a run at a time, and overwrites
-    /// the completed expression temporaries the map leaves out (#423,
-    /// #906). A continuation snapshot is cleared the same
+    /// the rest, which nothing reads again (#423, #906, #1410). A continuation snapshot is cleared the same
     /// way at capture, and its trace reports its every word.
     #[trace(
         skip,
@@ -539,11 +538,6 @@ impl ExecutionState {
     pub(super) fn is_empty(&self) -> bool {
         self.stack.is_empty()
     }
-    /// Whether a frame lies below the top one.
-    #[inline(always)]
-    pub(super) fn has_caller(&self) -> bool {
-        self.stack.caller_base().is_some()
-    }
     /// The closure the top frame runs, if it runs one, for the dispatch
     /// loop, which has the frame's `base` in hand (`LoadClosure`): the
     /// read is one range check.
@@ -606,7 +600,8 @@ impl ExecutionState {
     //
     // The only ways to write a live register: the top frame's own write
     // (`set_top`), a write into a frame something has returned into or one
-    // below the top (`return_into`), and a push's initializing writes
+    // below the top (`return_into`), a call's harmless value in its own
+    // destination (`await_destination`), and a push's initializing writes
     // (`push_frame`, `push_abort_stub`, the fill of a reused window in
     // `restart_stub` and, in a check build, in `tail_replace` and
     // `restart_closure`, #714, and the arguments the call paths copy into a
@@ -684,9 +679,7 @@ impl ExecutionState {
     /// into, or of a frame below the top (`PRD/GC_PRD.md` §11.1): a value
     /// delivered after a pop (`Return`, a tail call's delivery), a callee's
     /// answer once its callback's frames have run above the caller, a jump's
-    /// or a composable invoke's arrival into the frame it reinstated, and the
-    /// register `deliver_before_collecting` clears in the frame a stub
-    /// returns into.
+    /// or a composable invoke's arrival into the frame it reinstated.
     ///
     /// At 4d it writes and nothing more. Stage 7 adds the stack watermark
     /// here: it lowers the watermark below `frame` first, and sets the
@@ -784,15 +777,22 @@ impl ExecutionState {
         self.dead_return.replace(false)
     }
 
-    /// [`Self::return_into`] for a write that is housekeeping and no return:
-    /// a destination cleared before a capture or a collection, so that what
-    /// it held is not kept. A call with no destination has no register to
-    /// clear, and whether anybody is there to take its value is not this
-    /// write's to say.
-    pub(super) fn clear_destination(&mut self, frame: ReturnFrame, reg: u16, value: TaggedValue) {
-        if self.return_into(frame, reg, value).is_err() {
-            self.dead_return.set(false);
-        }
+    /// The harmless value in the destination of a call that is about to run
+    /// Scheme, or of an instruction that raised (#1410): `reg` of the window
+    /// at `base`, the calling frame's, once the instruction has read its
+    /// operands, since one of them may be in `reg`.
+    ///
+    /// The map at the pc after the call names the destination if the code
+    /// goes on to read it, from the call on and not from the result's
+    /// arrival. Until the result is there, a collection would keep what the
+    /// register held before the call, for as long as the callee runs; so
+    /// would each continuation captured under it, and a loop that captures
+    /// once an iteration chained them (296 MB at 160,000 iterations of one
+    /// `guard`). With this value there, nothing left over from before the
+    /// call is kept.
+    #[inline(always)]
+    pub(super) fn await_destination(&self, base: usize, reg: u16) {
+        self.stack.words()[base + reg as usize].set(TaggedValue::UNSPECIFIED);
     }
 
     /// A full continuation's delivery where it arrives: [`Self::return_into`]

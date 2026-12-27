@@ -225,6 +225,7 @@ pub(super) fn call_closure_from_regs(
             state.execution.init_arg(base, i, value);
         }
     }
+    state.execution.await_destination(caller_base, return_reg);
     // The callee's entry: a poll site (§12, #700), with its frame complete
     // and still at pc 0, whose map lists the arguments.
     super::vm_state::poll(state)?;
@@ -682,20 +683,6 @@ fn handle_control_primitive(
                 return Ok(());
             }
             let proc = args[0];
-            // `dst` is dead at this point — the only writes it will ever
-            // see are this call's result or a value delivered through the
-            // continuation — so whatever it still holds must not go into
-            // the snapshot: it is the capture's hole, which the capture
-            // clears in its copy with the copy's dead registers
-            // (`gc_roots::retire_snapshot`, which has the 296 MB the hole
-            // once retained). Cleared here in the live frame too, as it was
-            // before the capture cleared its own copy (#906): the frame
-            // waits on this call for as long as `proc` runs, its map keeps
-            // a call's destination, and what the register held would be
-            // kept with it.
-            state
-                .execution
-                .clear_destination(ReturnFrame::Top, dst, TaggedValue::NULL);
             // Capture a full continuation: one heap object of the whole
             // machine's words (#945). No safe point from the extents'
             // vectors to the object that holds them: they are in Rust alone
@@ -755,13 +742,6 @@ fn handle_control_primitive(
             if collects_before_capture(state, from, CALL_COMPOSABLE, args, dst)? {
                 return Ok(());
             }
-            // `dst` is the capture's hole, dead until this call answers or
-            // the continuation delivers into it: cleared in the live frame
-            // before the capture, as `call/cc` clears it, so that what it
-            // held is neither in the copy nor kept by the waiting frame.
-            state
-                .execution
-                .clear_destination(ReturnFrame::Top, dst, TaggedValue::NULL);
             // From the capture to the object nothing polls, asserted (#624).
             // From there `cont_tv` is in Rust alone until `call_any` writes
             // it into `proc`'s frame or a primitive `proc` returns; a poll on
@@ -2219,10 +2199,10 @@ fn collects_before_capture(
 /// `LoadLibraryAtCall` / `ResumePrimitive` / `Return`. The frame suspends
 /// the caller at the call's return pc and holds the primitive's state, and
 /// the library's name in its `CALLEE` register, while the load runs; the
-/// value goes to the caller when the primitive is resumed and done. Unlike
-/// [`collect_stub`]'s, its instruction clears nothing of the caller: a
+/// value goes to the caller when the primitive is resumed and done. A
 /// continuation captured in the body and re-entered after the load reads the
-/// call's destination as it was (`resume_primitive`, #779).
+/// call's destination as the call left it, unspecified (`resume_primitive`,
+/// #779).
 ///
 /// # State contract
 ///
@@ -2322,46 +2302,6 @@ fn set_suspension(state: &mut VmState, base: usize, suspension: Suspension) {
                 .set_top(base, resume_step::EVAL, TaggedValue::FALSE);
         }
     }
-}
-
-/// Deliver first (#639): before `resume_stub`'s frame on top collects, clear
-/// the register the primitive's value goes to. A liveness map keeps a call's
-/// destination as a root from the call on, for the value or continuation
-/// that will arrive there (`written_register`), so until something is
-/// delivered it would keep whatever it held before the call alive through the
-/// collection. `(gc)`'s value is unspecified, so this delivers it; a
-/// primitive that goes on after the collection delivers its own value over
-/// this when it is done. Nothing reads the register before then: the call
-/// has not returned, and a continuation that re-enters the frame restores
-/// its registers from its own snapshot.
-///
-/// Nothing is cleared when the frame returns out of this loop rather than
-/// into a frame it runs (`Return` at `exit_depth`): its value then goes to
-/// the loop's Rust caller, and the frame below belongs to another loop.
-///
-/// # State contract
-///
-/// Requires the stub frame on top. Writes one register of the frame below it
-/// when that frame is this loop's; changes no frame and calls no Scheme.
-pub(super) fn deliver_before_collecting(state: &mut VmState, exit_depth: Depth) {
-    // The frame below the stub is this loop's when the stub sits above the
-    // loop's exit depth.
-    if state.execution.top_frame_depth() <= exit_depth {
-        return;
-    }
-    if !state.execution.has_caller() {
-        return;
-    }
-    let Some(stub) = state.execution.top_frame() else {
-        return;
-    };
-    let return_reg = stub.return_reg;
-    // A stub with no destination has no register to clear, and one whose
-    // callback's primitive is gone is refused where its own value is
-    // delivered (`DeadReturn`), not here.
-    state
-        .execution
-        .clear_destination(ReturnFrame::Caller, return_reg, TaggedValue::UNSPECIFIED);
 }
 
 /// The registry index of `prim`, if this machine may have to suspend its
@@ -5101,6 +5041,7 @@ pub(super) fn exec_call_primitive(
             code.instructions.get(frame.pc),
             Some(Instruction::Return { val }) if *val == dst
         );
+        state.execution.await_destination(base, dst);
         // Either call is a generic call, so its return is a poll site (§12,
         // #700): a continuation the name was rebound to lands at a pc no
         // entry poll sees.
@@ -5196,6 +5137,7 @@ pub(super) fn exec_call_primitive_direct(
     };
     // The calling frame awaits the primitive's value, which may come after
     // a callback's frames ran above it (#904).
+    state.execution.await_destination(base, dst);
     state.execution.mark_awaiting();
     let step = vm_step(state, registry.start(index, arg_vals, &ctx))?;
     // No frame check here: a continuation escaping out of a re-entrant
@@ -5265,6 +5207,7 @@ fn cx_call_failed(
         state: state as *mut VmState,
     };
     // The calling frame awaits the value, as below (#904).
+    state.execution.await_destination(base, dst);
     state.execution.mark_awaiting();
     match vm_step(state, patina_primitives::call_again_step(&ctx, &args))? {
         VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, dst)?,
