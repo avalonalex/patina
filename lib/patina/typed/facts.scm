@@ -158,8 +158,9 @@
            => (lambda (t) (assume (condition-of t o) sc)))
           (else sc))))
 (define (condition-of t o)              ; for the value o of the type (such x A P)
-  (let ((p (with-objects (list (cons (second t) o)) (fourth t))))
-    (if (tagged? (third t) 'such) (conj (condition-of (third t) o) p) p)))
+  (let ((p (with-objects (list (cons (second t) o)) (fourth t)))
+        (more (and (tagged? (third t) 'such 'use) (as-condition (third t)))))
+    (if more (conj (condition-of more o) p) p)))
 (define (assume-not o t sc)
   (define (for-the-variable o t)        ; what this says about the variable that o is a part of
     (case (tag o)

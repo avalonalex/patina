@@ -168,13 +168,20 @@
 (define (constant-in? d t)              ; part by part
   (define (in? m)
     (cond ((eq? m 'any) #t)
+          ((tagged? m 'such) (and (constant-in? d (third m)) (so-for-constant? m d)))
           ((pair? d) (and (tagged? m 'pair) (constant-in? (car d) (second m))
                           (constant-in? (cdr d) (third m))))
           ((tagged? m 'vec)
            (every? (lambda (d) (constant-in? d (second m))) (vector->list d)))
           (else (eq? m 'vector))))
   (work!)
-  (if (or (pair? d) (vector? d)) (any? in? (kinds-in t)) (fits? (type-of-datum d) t)))
+  (if (or (pair? d) (vector? d)) (any? in? (all-members t)) (fits? (type-of-datum d) t)))
+(define (so-for-constant? m d)          ; the condition of (such x A P), for a pair or a vector
+  (let* ((o (fresh 'constant)) (size (if (vector? d) 'vector-length 'length))
+         (n (cond ((vector? d) (vector-length d)) ((list? d) (length d)) (else #f)))
+         (facts (list 'is o (type-of-datum d))))
+    (prove (condition-of m o)
+           (assume (if n (conj facts (compare '= (just (list size o)) (fixed n))) facts) nothing-known))))
 
 ;;; The value of e can be outside of want.  After the complaint we go on as if it was in there.  If
 ;;; what is known of it says the opposite, it has no name any more, and this way has `failed`.

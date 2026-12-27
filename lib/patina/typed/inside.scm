@@ -89,8 +89,10 @@
 (define (range-of t)                    ; (lowest highest) of these numbers; #f if there is none
   (case (tag t) ((num) (list (second t) (second t))) ((nat) '(0 #f)) ((byte) '(0 255)) (else '(#f #f))))
 (define (conditions-prove? a x p)
-  (let* ((o (fresh 'x)) (sc (assume (list 'is o a) (or (known-here) nothing-known))))
-    (or (not sc) (prove (with-objects (list (cons x o)) p) sc))))
+  (let ((o (fresh 'x)) (sc (or (known-here) nothing-known)))
+    (parameterize ((known-here #f))     ; or this proof would ask for the next one, and so on
+      (let ((sc (assume (list 'is o a) sc)))
+        (or (not sc) (prove (with-objects (list (cons x o)) p) sc))))))
 (define (once a b s ask)                ; (ask) looks at what the types are made of
   ;; A pair type is compared with eq? and not weighed, because it is a part of a type that has been
   ;; weighed.  Otherwise a long list would be read again at each of its pairs.
