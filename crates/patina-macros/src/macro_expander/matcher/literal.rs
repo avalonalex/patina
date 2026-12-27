@@ -17,7 +17,7 @@ use patina_runtime::{ScopeId, ScopeSet};
 /// Identifiers match when both reach the same local binding, or neither
 /// reaches one and they are spelled alike and not two different globals
 /// ([`distinct_globals`]) — or, spelled differently, when neither is local and
-/// both name one global value ([`denotes_same_binding`]).
+/// both name one global binding ([`denotes_same_binding`]).
 /// A literal that is not an identifier is a datum and compares as one.
 ///
 /// An identifier relinking renamed (#837) is neither kind of global: the
@@ -29,9 +29,9 @@ use patina_runtime::{ScopeId, ScopeSet};
 /// | Literal | Input | Match when |
 /// |---|---|---|
 /// | not relinked | not relinked | the rules above, untouched |
-/// | relinked | relinked | the two records' cells are one location, or hold one heap object |
+/// | relinked | relinked | the two records' cells are one location, or hold one keyword |
 /// | one relinked, one spelling | | the other's by-name location in its site is the record's |
-/// | one relinked, two spellings | | the same, or both hold one heap object |
+/// | one relinked, two spellings | | the same, or both hold one keyword |
 ///
 /// So a program's own binding of the spelling, or no binding at all, never
 /// matches a relinked identifier by being spelled like it, and two
@@ -90,18 +90,21 @@ pub fn matches_literal<'gc>(
         }
         return Ok(match (lit_relinked(), input_relinked()) {
             (None, None) => !distinct_globals(lit_name, definition, use_site, cx),
-            (Some(lit), Some(input)) => one_relinked_binding(&lit, &input),
+            (Some(lit), Some(input)) => one_relinked_binding(&lit, &input, cx),
             (Some(lit), None) => is_named_by(&lit, input_name, use_site, false, cx),
             (None, Some(input)) => is_named_by(&input, lit_name, definition, false, cx),
         });
     }
     // Spelled differently, the two can still be one binding — a global
-    // imported under a rename, or one binding two expansions relinked. A
-    // local binding is never renamed, so either side reaching one rules it
-    // out.
+    // imported under a rename, or one binding two expansions relinked.
+    // Either side reaching a local binding rules it out. That is wrong in
+    // one case: an identifier is also relinked to a binding that has scopes,
+    // such as a library's `splicing-let-syntax` keyword or a definition its
+    // macro introduced, and the library's own literal reaches that binding
+    // as a local one.
     let same = match (lit_relinked(), input_relinked()) {
         (None, None) => denotes_same_binding(lit_name, input_name, definition, use_site, cx),
-        (Some(lit), Some(input)) => one_relinked_binding(&lit, &input),
+        (Some(lit), Some(input)) => one_relinked_binding(&lit, &input, cx),
         (Some(lit), None) => is_named_by(&lit, input_name, use_site, true, cx),
         (None, Some(input)) => is_named_by(&input, lit_name, definition, true, cx),
     };
@@ -125,23 +128,27 @@ fn relinked_binding<'gc>(
 }
 
 /// Whether two relinked identifiers mean one binding: their records' cells
-/// are one location, or hold one heap object, as [`denotes_same_binding`]
+/// are one location, or hold one keyword, as [`denotes_same_binding`]
 /// compares two names (a frame keyword relinked twice is two snapshot
 /// records over two cells, holding one macro).
-fn one_relinked_binding(lit: &RelinkedBinding<'_>, input: &RelinkedBinding<'_>) -> bool {
-    lit.0 == input.0 || one_heap_object(lit.1, input.1)
+fn one_relinked_binding<'gc>(
+    lit: &RelinkedBinding<'gc>,
+    input: &RelinkedBinding<'gc>,
+    cx: &Cx<'gc>,
+) -> bool {
+    lit.0 == input.0 || one_keyword(lit.1, input.1, cx)
 }
 
 /// Whether the name `name`, resolved by name in `site`, is the binding
 /// `relinked` means: its location is the record's cell's. Where the two
-/// are spelled differently (`by_value`), also where both hold one heap
-/// object, [`denotes_same_binding`]'s rule. A name that is unbound, or has
+/// are spelled differently (`by_keyword`), also where both hold one
+/// keyword, [`denotes_same_binding`]'s rule. A name that is unbound, or has
 /// no site to be looked up in, is not it.
 fn is_named_by<'gc>(
     relinked: &RelinkedBinding<'gc>,
     name: &str,
     site: Option<Site<'_>>,
-    by_value: bool,
+    by_keyword: bool,
     cx: &Cx<'gc>,
 ) -> bool {
     let Some(site) = site else {
@@ -149,17 +156,19 @@ fn is_named_by<'gc>(
     };
     cx.binding_location(NamespaceView::of(site.env), name)
         .is_some_and(|location| location == relinked.0)
-        || (by_value && one_heap_object(relinked.1, cx.lookup(site.env, name)))
+        || (by_keyword && one_keyword(relinked.1, cx.lookup(site.env, name), cx))
 }
 
-/// Whether both values are one heap object: the rule
-/// [`denotes_same_binding`] holds two names to, which keeps two unrelated
-/// bindings that merely both hold `#t` or `0` apart.
-fn one_heap_object(a: Option<Value<'_>>, b: Option<Value<'_>>) -> bool {
-    match (a.map(Value::tagged), b.map(Value::tagged)) {
-        (Some(a), Some(b)) => a.is_object() && a == b,
-        _ => false,
-    }
+/// Whether both values are one keyword.
+fn one_keyword<'gc>(a: Option<Value<'gc>>, b: Option<Value<'gc>>, cx: &Cx<'gc>) -> bool {
+    a == b && a.is_some_and(|value| is_keyword(value, cx))
+}
+
+/// Whether `value` is a syntactic keyword's: a core-syntax marker or a macro
+/// object. The marker is asked for first, since asking for a macro clones
+/// its body's `Rc` out of the heap.
+fn is_keyword<'gc>(value: Value<'gc>, cx: &Cx<'gc>) -> bool {
+    cx.get_core_syntax(value).is_some() || cx.get_macro(value).is_some()
 }
 
 /// The local binding `name` reaches from `site`, named by its scope set; `None`
@@ -215,8 +224,10 @@ fn local_binding(
 /// holds,
 /// the copy's shape, as a host's `define` of an import's value makes
 /// (`an_import_installed_as_a_copy_still_matches_the_librarys_literal`). A
-/// program's definition over an import holds a value of its own, so this
-/// does not undo #450.
+/// program's definition over an import that holds a value of its own is told
+/// apart, which is #450. One that holds the library's value is not: after
+/// `(define n 5)` over a library's `n` that is 5 too, the library's literal
+/// still matches the program's `n`, where chibi and Gauche say no.
 ///
 /// [`Environment::binding_location`]: patina_runtime::Environment::binding_location
 fn distinct_globals(
@@ -247,7 +258,7 @@ fn scopes_of<'gc>(tv: Value<'gc>, cx: &Cx<'gc>) -> ScopeSet {
 }
 
 /// R7RS §4.3.2's same-binding half for two *differently spelled* names: a
-/// keyword imported under a rename still matches its own literal.
+/// global imported under a rename still matches its own literal.
 ///
 /// ```scheme
 /// (import (scheme base) (rename (scheme base) (else alt)))
@@ -257,16 +268,15 @@ fn scopes_of<'gc>(tv: Value<'gc>, cx: &Cx<'gc>) -> ScopeSet {
 /// Each name is resolved in its own environment — the literal's in the one the
 /// macro was defined in, the input's at the use site — which is what the report
 /// specifies. [`matches_literal`] asks only about names spelled differently,
-/// and only once neither reaches a local binding; it settles a pair spelled
-/// alike by binding before it gets here.
+/// and takes a yes only where neither reaches a local binding; it settles a
+/// pair spelled alike by binding before it gets here.
 ///
-/// The comparison is on the *value*, and only when that value is a heap object.
-/// Environments hold values, not binding identities (an import under a rename
-/// copies the value into a fresh binding, so slot identity would say "different"
-/// for the very case this exists for), and restricting it to heap objects keeps
-/// two unrelated names that merely both hold `#t` or `0` from being called the
-/// same binding. Syntactic keywords — what auxiliary literals actually are —
-/// are interned markers, so identity is exact for them.
+/// A variable is its location: an import is the exporter's cell, whatever
+/// name it is given (#834), while a second binding that holds the same
+/// procedure or number is another one, as `(define head car)` makes (#1285).
+/// A keyword is its object, a core-syntax marker or a macro, whichever cells
+/// hold it, as where a host defines `else`'s value as `otherwise`
+/// (`a_hosts_second_name_is_the_same_keyword_but_another_variable`).
 fn denotes_same_binding(
     lit_name: &str,
     input_name: &str,
@@ -277,12 +287,19 @@ fn denotes_same_binding(
     let (Some(definition), Some(use_site)) = (definition, use_site) else {
         return false;
     };
-    let lit_value = cx.lookup(definition.env, lit_name).map(Value::tagged);
-    let input_value = cx.lookup(use_site.env, input_name).map(Value::tagged);
-    match (lit_value, input_value) {
-        (Some(lit_value), Some(input_value)) => lit_value.is_object() && lit_value == input_value,
-        _ => false,
+    let Some(value) = cx.lookup(definition.env, lit_name) else {
+        return false;
+    };
+    // Two names that hold two values are not one location. Nor are they one
+    // keyword, and the test for a keyword below relies on that: it looks at
+    // the literal's value alone. Most calls end here: a `cond` clause's test
+    // against `else` and `=>`.
+    if cx.lookup(use_site.env, input_name) != Some(value) {
+        return false;
     }
+    is_keyword(value, cx)
+        || cx.binding_location(NamespaceView::of(definition.env), lit_name)
+            == cx.binding_location(NamespaceView::of(use_site.env), input_name)
 }
 
 /// The matcher's rule for an identifier relinking renamed (#837), one case
@@ -293,8 +310,8 @@ fn denotes_same_binding(
 #[cfg(test)]
 mod relinked_tests {
     use super::*;
-    use crate::macro_expander::RelinkedNames;
-    use patina_core::{BindingLocation, TaggedValue};
+    use crate::macro_expander::{RelinkedNames, test_macro_object};
+    use patina_core::{BindingLocation, CoreForm, NoGcScope, TaggedValue};
     use patina_runtime::Environment;
     use std::rc::Rc;
 
@@ -325,12 +342,14 @@ mod relinked_tests {
         ScopeSet::singleton(ScopeId(scope))
     }
 
-    /// The environments of every case: `library` binds `lit` and `twin` to
-    /// one heap object (a bytevector: the value rule compares objects, and
-    /// a keyword is one) in two cells, `other` to another, and `count` and
-    /// `zero` to the fixnum 0 in two cells; `importer` imports `lit` under
-    /// the spelling `lit.7` and under `renamed`; `program` binds a `lit.7`
-    /// and a `lit` of its own; `empty` binds nothing.
+    /// The environments of every case. `library` binds four pairs of names,
+    /// each pair to one value in two cells: `lit` and `twin` to a
+    /// bytevector, an object that is no keyword, `count` and `zero` to the
+    /// fixnum 0, `else` and `alt` to a core-syntax marker, and `mac` and
+    /// `mac-2` to a macro; and `other` to another bytevector. `importer`
+    /// imports `lit` and `else` under the spellings `lit.7` and `else.7`,
+    /// and `lit` and `count` under `renamed` and `tally`; `program` binds a
+    /// `lit.7`, an `else.7` and a `lit` of its own; `empty` binds nothing.
     struct World {
         heap: patina_core::SharedHeap,
         library: Rc<Environment>,
@@ -349,12 +368,25 @@ mod relinked_tests {
         library.define(&heap, "other", object(2));
         library.define(&heap, "count", TaggedValue::fixnum(0));
         library.define(&heap, "zero", TaggedValue::fixnum(0));
+        let marker = heap.borrow().core_syntax(CoreForm::Else);
+        library.define(&heap, "else", marker);
+        library.define(&heap, "alt", marker);
+        let mac = NoGcScope::with_cx(&heap, |cx| test_macro_object(cx, vec![]).tagged());
+        library.define(&heap, "mac", mac);
+        library.define(&heap, "mac-2", mac);
         let importer = Rc::new(Environment::with_heap(&heap));
-        let cell = library.cell_of(&heap, "lit").expect("the library's lit");
-        importer.import_cell(&heap, "lit.7", cell);
-        importer.import_cell(&heap, "renamed", cell);
+        for (import, name) in [
+            ("lit.7", "lit"),
+            ("else.7", "else"),
+            ("renamed", "lit"),
+            ("tally", "count"),
+        ] {
+            let cell = library.cell_of(&heap, name).expect("the library's cell");
+            importer.import_cell(&heap, import, cell);
+        }
         let program = Rc::new(Environment::with_heap(&heap));
         program.define(&heap, "lit.7", object(3));
+        program.define(&heap, "else.7", object(3));
         program.define(&heap, "lit", object(4));
         let empty = Rc::new(Environment::with_heap(&heap));
         World {
@@ -402,22 +434,28 @@ mod relinked_tests {
             library: Rc::clone(&world.library),
             entries: vec![
                 ("lit.7", 7, "lit"),
+                ("lit.7", 9, "other"),
                 ("lit.9", 9, "lit"),
                 ("twin.7", 7, "twin"),
                 ("other.7", 7, "other"),
                 ("count.7", 7, "count"),
                 ("count.9", 9, "count"),
                 ("zero.7", 7, "zero"),
+                ("else.7", 7, "else"),
+                ("else.7", 9, "alt"),
+                ("alt.7", 7, "alt"),
+                ("mac.7", 7, "mac"),
+                ("mac-2.7", 7, "mac-2"),
             ],
         }
     }
 
     /// Two relinked identifiers match where their records' cells are one
     /// location, however each is spelled and whatever the cell holds, or
-    /// where two cells hold one heap object; and not otherwise, two cells
-    /// that both hold `0` included.
+    /// where two cells hold one keyword; and not otherwise, two cells that
+    /// hold one object or both hold `0` included.
     #[test]
-    fn two_relinked_identifiers_match_by_location_or_one_heap_object() {
+    fn two_relinked_identifiers_match_by_location_or_one_keyword() {
         let world = world();
         let table = table(&world);
         let case = |lit: Ident, input: Ident| {
@@ -436,12 +474,32 @@ mod relinked_tests {
             "one location, which holds no heap object"
         );
         assert!(
-            case(("lit.7", Some(7)), ("twin.7", Some(7))),
-            "two cells that hold one heap object"
+            case(("else.7", Some(7)), ("alt.7", Some(7))),
+            "two cells that hold one core-syntax marker"
+        );
+        assert!(
+            case(("else.7", Some(7)), ("else.7", Some(9))),
+            "two cells that hold one core-syntax marker, under one spelling"
+        );
+        assert!(
+            case(("mac.7", Some(7)), ("mac-2.7", Some(7))),
+            "two cells that hold one macro"
+        );
+        assert!(
+            !case(("else.7", Some(7)), ("mac.7", Some(7))),
+            "two cells, two keywords"
+        );
+        assert!(
+            !case(("lit.7", Some(7)), ("twin.7", Some(7))),
+            "two cells that hold one object, which is no keyword"
         );
         assert!(
             !case(("lit.7", Some(7)), ("other.7", Some(7))),
             "two cells, two objects"
+        );
+        assert!(
+            !case(("lit.7", Some(7)), ("lit.7", Some(9))),
+            "two cells, two objects, under one spelling"
         );
         assert!(
             !case(("count.7", Some(7)), ("zero.7", Some(7))),
@@ -453,79 +511,115 @@ mod relinked_tests {
     /// where the name, in its own site, is the record's location. A
     /// program's own binding of the spelling and an unbound name are not
     /// it, on either side, nor is a binding of the spelling that holds the
-    /// very object the record's cell holds: holding one object is the rule
-    /// for two spellings only (#837's mutation stage).
+    /// very keyword the record's cell holds: holding one keyword is the
+    /// rule for two spellings only (#837's mutation stage).
     #[test]
     fn a_relinked_identifier_and_a_name_of_its_spelling_match_by_location() {
         let world = world();
         let table = table(&world);
-        let relinked: Ident = ("lit.7", Some(7));
-        let name: Ident = ("lit.7", None);
-        let same_object = Rc::new(Environment::with_heap(&world.heap));
-        let shared = world
-            .library
-            .get(&world.heap, "lit")
-            .expect("the library's lit");
-        same_object.define(&world.heap, "lit.7", shared);
-        for (site, expected, what) in [
-            (&world.importer, true, "the name is the record's location"),
-            (
-                &world.program,
-                false,
-                "the program's own binding of the spelling",
-            ),
-            (
-                &same_object,
-                false,
-                "another binding of the spelling, which holds the record's object",
-            ),
-            (&world.empty, false, "an unbound name"),
-        ] {
-            assert_eq!(
-                matches(&world, &table, (relinked, &world.empty), (name, site)),
-                expected,
-                "a relinked literal, and an input where {what}"
-            );
-            assert_eq!(
-                matches(&world, &table, (name, site), (relinked, &world.empty)),
-                expected,
-                "a relinked input, and a literal where {what}"
-            );
+        let copies = Rc::new(Environment::with_heap(&world.heap));
+        for (spelling, bound) in [("lit.7", "lit"), ("else.7", "else")] {
+            let relinked: Ident = (spelling, Some(7));
+            let name: Ident = (spelling, None);
+            let held = world.library.get(&world.heap, bound);
+            copies.define(&world.heap, spelling, held.expect("the library's value"));
+            for (site, expected, what) in [
+                (&world.importer, true, "the name is the record's location"),
+                (
+                    &world.program,
+                    false,
+                    "the program's own binding of the spelling",
+                ),
+                (
+                    &copies,
+                    false,
+                    "another binding of the spelling, which holds what the record's cell does",
+                ),
+                (&world.empty, false, "an unbound name"),
+            ] {
+                assert_eq!(
+                    matches(&world, &table, (relinked, &world.empty), (name, site)),
+                    expected,
+                    "`{spelling}`, a relinked literal, and an input where {what}"
+                );
+                assert_eq!(
+                    matches(&world, &table, (name, site), (relinked, &world.empty)),
+                    expected,
+                    "`{spelling}`, a relinked input, and a literal where {what}"
+                );
+            }
         }
     }
 
     /// One relinked identifier and a name spelled otherwise: a match where
-    /// the name is the record's location, or where both hold one heap
-    /// object; not where it is another binding or unbound.
+    /// the name is the record's location, or where both hold one keyword;
+    /// not where it is another binding, one of the same object or number
+    /// included, or unbound.
     #[test]
-    fn a_relinked_identifier_and_a_name_spelled_otherwise_match_by_location_or_value() {
+    fn a_relinked_identifier_and_a_name_spelled_otherwise_match_by_location_or_one_keyword() {
         let world = world();
         let table = table(&world);
-        let relinked: Ident = ("lit.7", Some(7));
-        for (name, site, expected, what) in [
+        for (relinked, name, site, expected, what) in [
             (
+                "lit.7",
                 "lit",
                 &world.library,
                 true,
                 "the binding itself, by its own name",
             ),
             (
+                "lit.7",
                 "renamed",
                 &world.importer,
                 true,
                 "an import of it under a rename",
             ),
             (
-                "twin",
+                "count.7",
+                "tally",
+                &world.importer,
+                true,
+                "an import under a rename of a binding that holds a number",
+            ),
+            (
+                "else.7",
+                "alt",
                 &world.library,
                 true,
-                "another cell that holds the same object",
+                "another cell that holds the same core-syntax marker",
             ),
-            ("other", &world.library, false, "another binding"),
-            ("lit", &world.program, false, "the program's own binding"),
-            ("lit", &world.empty, false, "an unbound name"),
+            (
+                "mac.7",
+                "mac-2",
+                &world.library,
+                true,
+                "another cell that holds the same macro",
+            ),
+            (
+                "lit.7",
+                "twin",
+                &world.library,
+                false,
+                "another cell that holds the same object, which is no keyword",
+            ),
+            (
+                "count.7",
+                "zero",
+                &world.library,
+                false,
+                "another cell that holds the same number",
+            ),
+            ("lit.7", "other", &world.library, false, "another binding"),
+            (
+                "lit.7",
+                "lit",
+                &world.program,
+                false,
+                "the program's own binding",
+            ),
+            ("lit.7", "lit", &world.empty, false, "an unbound name"),
         ] {
-            let name: Ident = (name, None);
+            let (relinked, name): (Ident, Ident) = ((relinked, Some(7)), (name, None));
             assert_eq!(
                 matches(&world, &table, (relinked, &world.empty), (name, site)),
                 expected,
@@ -535,6 +629,89 @@ mod relinked_tests {
                 matches(&world, &table, (name, site), (relinked, &world.empty)),
                 expected,
                 "a relinked input, and a literal that is {what}"
+            );
+        }
+    }
+
+    /// Two names spelled differently, neither relinked: the same rule, each
+    /// name in its own site.
+    #[test]
+    fn two_names_spelled_otherwise_match_by_location_or_one_keyword() {
+        let world = world();
+        let table = table(&world);
+        for (one, other, site, expected, what) in [
+            (
+                "lit",
+                "renamed",
+                &world.importer,
+                true,
+                "an import under a rename",
+            ),
+            (
+                "count",
+                "tally",
+                &world.importer,
+                true,
+                "an import under a rename of a binding that holds a number",
+            ),
+            (
+                "else",
+                "alt",
+                &world.library,
+                true,
+                "two cells that hold one core-syntax marker",
+            ),
+            (
+                "mac",
+                "mac-2",
+                &world.library,
+                true,
+                "two cells that hold one macro",
+            ),
+            (
+                "else",
+                "mac",
+                &world.library,
+                false,
+                "two cells, two keywords",
+            ),
+            (
+                "else",
+                "lit",
+                &world.library,
+                false,
+                "a keyword and a variable",
+            ),
+            (
+                "lit",
+                "twin",
+                &world.library,
+                false,
+                "two cells that hold one object, which is no keyword",
+            ),
+            (
+                "count",
+                "zero",
+                &world.library,
+                false,
+                "two cells that both hold 0",
+            ),
+            ("lit", "nowhere", &world.empty, false, "an unbound name"),
+            (
+                "nowhere",
+                "nothing",
+                &world.empty,
+                false,
+                "two unbound names",
+            ),
+        ] {
+            let one = ((one, None), &world.library);
+            let other = ((other, None), site);
+            assert_eq!(matches(&world, &table, one, other), expected, "{what}");
+            assert_eq!(
+                matches(&world, &table, other, one),
+                expected,
+                "{what}, the literal and the input exchanged"
             );
         }
     }

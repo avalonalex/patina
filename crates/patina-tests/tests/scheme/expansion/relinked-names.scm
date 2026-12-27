@@ -5,9 +5,9 @@
 ;; in the expansion, and what that spelling is bound to is the subject here.
 ;;
 ;; **This file is a scoreboard, landed before the change it scores** (#837's
-;; second PR). Every row but those the switch added (listed below) passed
-;; when it was written, on both backends, and says "nothing about this
-;; shape changes": the rows are the relinking
+;; second PR). Every row but those the switch added and #1285's (listed
+;; below) passed when it was written, on both backends, and says "nothing
+;; about this shape changes": the rows are the relinking
 ;; shapes that no lane held — a generated macro over a private variable or
 ;; keyword, in the form that made it and in later ones; a relinked
 ;; assignment; introduced state; a keyword an expansion introduces under a
@@ -45,21 +45,34 @@
 ;;   42)`, `(mine 42)`, `(assigned hacked)`, `((leak-kw 1) (leak-kw 9)
 ;;   (leak-kw 3))`, `(matched matched other other)` and `(hit miss)`.
 ;;
+;; **#1285 added three rows**, on when a literal and a name spelled otherwise
+;; are one binding. Gauche and chibi answer all three as asserted.
+;;
+;; - "a relinked literal is not another binding of the value it holds"
+;;   failed before its fix, on both backends: `(matched matched matched
+;;   matched other)`.
+;; - "a relinked name is what its library exports under another name"
+;;   passed before it too.
+;; - "a generated macro's literal stays the library's past a later
+;;   definition" is an **expected failure** on both backends. The comment
+;;   there says why.
+;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
 ;; Relinking applies to a macro from *another* library, so the macros are
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all fifty rows as
-;; asserted.
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all fifty-three rows
+;; as asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
 ;; files and the rest of this file as the program (2026-11-16; the second
 ;; batch's four rows, the definer row, the six rows on the spelling, and
 ;; the whole file again, 2026-11-17; the row on a definer's keyword beside
-;; an earlier generated macro, and the whole file again, 2026-11-20). It
-;; agrees on forty-one of the fifty. The nine it does not are seven of the
+;; an earlier generated macro, and the whole file again, 2026-11-20;
+;; #1285's rows, and the whole file again, 2026-12-25). It agrees on
+;; forty-four of the fifty-three. The nine it does not are seven of the
 ;; nine rows on a keyword an expansion introduces under its library's
 ;; private spelling, the generated definer's row and the row on a
 ;; definer's keyword beside an earlier generated macro; the comment above
@@ -431,6 +444,60 @@
              ((_ anything) 'no-match))))))
     (define-syntax feed (syntax-rules () ((_ k) (k priv-lit))))))
 
+;; Two private variables that hold one procedure, `car`'s, the first of them
+;; a generated macro's literal.
+(define-library (probe litcar)
+  (export def-first-matcher use-first-of use-head-of)
+  (import (scheme base))
+  (begin
+    (define first-of car)
+    (define head-of car)
+    (define-syntax def-first-matcher
+      (syntax-rules ()
+        ((_ name)
+         (define-syntax name
+           (syntax-rules (first-of) ((_ first-of) 'matched) ((_ x) 'other))))))
+    (define-syntax use-first-of (syntax-rules () ((_ g) (g first-of))))
+    (define-syntax use-head-of (syntax-rules () ((_ g) (g head-of))))))
+
+;; A number, a procedure and a macro that the library's own macros mention
+;; by one name and that it exports under another.
+(define-library (probe litrename)
+  (export (rename own-n pub-n) (rename own-f pub-f) (rename own-k pub-k)
+          def-own-matchers hand-own)
+  (import (scheme base))
+  (begin
+    (define own-n 5)
+    (define (own-f) 'f)
+    (define-syntax own-k (syntax-rules () ((_) 'k)))
+    (define-syntax def-own-matchers
+      (syntax-rules ()
+        ((_ n? f? k?)
+         (begin
+           (define-syntax n?
+             (syntax-rules (own-n) ((_ own-n) 'matched) ((_ x) 'other)))
+           (define-syntax f?
+             (syntax-rules (own-f) ((_ own-f) 'matched) ((_ x) 'other)))
+           (define-syntax k?
+             (syntax-rules (own-k) ((_ own-k) 'matched) ((_ x) 'other)))))))
+    (define-syntax hand-own
+      (syntax-rules ()
+        ((_ n? f? k?) (list (n? own-n) (f? own-f) (k? own-k)))))))
+
+;; A generated macro whose literal is a variable the library exports.
+(define-library (probe litshared)
+  (export shared-lit def-shared-matcher)
+  (import (scheme base))
+  (begin
+    (define shared-lit car)
+    (define-syntax def-shared-matcher
+      (syntax-rules ()
+        ((_ name)
+         (define-syntax name
+           (syntax-rules (shared-lit)
+             ((_ shared-lit) 'matched)
+             ((_ x) 'other))))))))
+
 (define-library (probe litgen)
   (export def-else-matcher use-else via-cond)
   (import (scheme base))
@@ -448,7 +515,9 @@
         (probe shadow) (probe kwgen) (probe kwintro) (probe defdef)
         (probe kwcarry) (probe settle) (probe fwd)
         (probe applying) (probe setcall) (probe control)
-        (probe litguard) (probe litonly) (probe litgen))
+        (probe litguard) (probe litonly) (probe litcar) (probe litrename)
+        (probe litshared) (prefix (only (probe litshared) shared-lit) their-)
+        (probe litgen))
 
 (test-begin "relinked-names")
 
@@ -1005,6 +1074,47 @@
 (test-equal "a literal-only generated macro matches its library's mention"
   'matched-the-literal
   (feed priv-g))
+
+;; Holding one procedure makes no two bindings one (#1285): the library's
+;; `first-of` is matched by its own mention alone, not by the library's
+;; other name for the procedure, the program's, or `car` itself.
+(define plit car)
+(def-first-matcher first-g)
+
+(test-equal "a relinked literal is not another binding of the value it holds"
+  '(matched other other other other)
+  (list (use-first-of first-g) (use-head-of first-g)
+        (first-g plit) (first-g car) (first-g cdr)))
+
+;; The library's `own-n`, `own-f` and `own-k` are the program's `pub-n`,
+;; `pub-f` and `pub-k`: one binding each, under two names. The library's
+;; name is relinked, as a generated macro's literal and as what a template
+;; hands to the program's macro.
+(def-own-matchers own-n? own-f? own-k?)
+(define-syntax pub-n? (syntax-rules (pub-n) ((_ pub-n) 'matched) ((_ x) 'other)))
+(define-syntax pub-f? (syntax-rules (pub-f) ((_ pub-f) 'matched) ((_ x) 'other)))
+(define-syntax pub-k? (syntax-rules (pub-k) ((_ pub-k) 'matched) ((_ x) 'other)))
+
+(test-equal "a relinked name is what its library exports under another name"
+  '((matched matched matched other) (matched matched matched))
+  (list (list (own-n? pub-n) (own-f? pub-f) (own-k? pub-k) (own-n? pub-f))
+        (hand-own pub-n? pub-f? pub-k?)))
+
+;; A literal that was *not* relinked: when `shared-g` was made, `shared-lit`
+;; was one binding in the library and in the program. The program defines it
+;; afterwards, and the literal should stay the library's, as chibi and Gauche
+;; have it. Patina follows the name to the program's definition, `(other
+;; matched)`, and does so for a template's reference in such a macro too,
+;; where the macro is used after the definition. The defect is older than
+;; #1285, but the first answer was right by accident before it: both
+;; definitions hold one procedure, and the matcher compared values.
+(def-shared-matcher shared-g)
+(define shared-lit their-shared-lit)
+
+(cond-expand (patina (test-expect-fail 1)) (else))
+(test-equal "a generated macro's literal stays the library's past a later definition"
+  '(matched other)
+  (list (shared-g their-shared-lit) (shared-g shared-lit)))
 
 ;; Last in the file: the program defines `else`. The generated macro's
 ;; literal is the library's `else`, which is `cond`'s; the program's is not.

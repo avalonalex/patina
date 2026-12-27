@@ -71,6 +71,9 @@
 ;; Two more (2026-10-24, #787) for `quote` as a literal, written out and
 ;; abbreviated: 36 total, all passing on both Patina backends. Chibi and
 ;; Gauche pass both, and each keeps its one registered difference.
+;; Five more (2026-12-25, #1285) for a literal and a global spelled
+;; differently: 41 total, all passing on both Patina backends. Chibi and
+;; Gauche pass all five.
 ;;
 ;; ── Where the rest of `hygiene.rs` went ─────────────────────────────────────
 ;;
@@ -85,7 +88,11 @@
 
 (import (scheme base)
         (rename (scheme base) (else alt) (=> arrow))
+        (prefix (only (scheme base) car map) base-)
         (scheme eval)
+        (only (srfi 1) first)
+        (only (srfi 143) fx-width fx-greatest)
+        (rename (only (srfi 143) fx-width) (fx-width width))
         (srfi 64))
 
 (test-begin "syntax-rules-literals")
@@ -203,6 +210,66 @@
 (define-syntax m2 (syntax-rules (car) ((_ car) 'matched) ((_ x) 'not-matched)))
 
 (test-equal "and from the top level" 'matched (m2 car))
+
+;; ── A global under another name ─────────────────────────────────────────────
+;;
+;; A global spelled differently from the literal matches where the two names
+;; are one binding, and holding one value does not make them one. Patina
+;; compared the values (#1285), which was wrong in both directions: every
+;; row here but the last failed on at least one backend.
+;;
+;; `head` is a binding of the program's own, and SRFI 1's `first` one of that
+;; library's; that both hold `car`'s procedure makes neither the binding
+;; `car`. The literal `head` is the same question from the other side.
+(define-syntax is-car (syntax-rules (car) ((_ car) 'yes) ((_ x) 'no)))
+(define head car)
+(define-syntax is-head (syntax-rules (head) ((_ head) 'yes) ((_ x) 'no)))
+
+(test-equal "a global defined as car is not the literal car, nor car that global's"
+  '(yes no yes no)
+  (list (is-car car) (is-car head) (is-head head) (is-head car)))
+
+(test-equal "nor is SRFI 1's first" 'no (is-car first))
+
+;; An import under another name is the same binding, whatever it holds: a
+;; procedure Patina writes in Rust (`car`), one it writes in Scheme (`map`,
+;; which the VM did not match), a small integer (which neither backend did).
+(define-syntax is-map (syntax-rules (map) ((_ map) 'yes) ((_ x) 'no)))
+(define-syntax is-base-map
+  (syntax-rules (base-map) ((_ base-map) 'yes) ((_ x) 'no)))
+(define-syntax is-fx-width
+  (syntax-rules (fx-width) ((_ fx-width) 'yes) ((_ x) 'no)))
+
+(test-equal "a procedure imported under a prefix is its literal's binding"
+  '(yes yes yes no)
+  (list (is-car base-car) (is-map base-map) (is-base-map map) (is-map base-car)))
+
+(test-equal "and so is a number imported under another name" '(yes yes no)
+  (list (is-fx-width fx-width) (is-fx-width width) (is-fx-width fx-greatest)))
+
+;; A keyword is told by itself. The literal and the input here are mentions
+;; of one keyword `k` that two expansions made: the expansions of two macros,
+;; and then two expansions of one macro.
+;;
+;; Patina takes the `let-syntax`'s `k` for both, and gives each expansion's
+;; mention a location of its own, so only the keyword itself can make them
+;; one. That it takes this `k` is a defect with the cause of #1296: chibi,
+;; Gauche, Chez, Racket and Guile take the body's. The answer is `yes` either
+;; way, but once that is repaired this row no longer needs the rule. The unit
+;; test `two_relinked_identifiers_match_by_location_or_one_keyword`, in
+;; `patina-macros`, holds it in any case.
+(test-equal "two templates' mentions of one keyword are one binding" '(yes yes)
+  (let-syntax ((k (syntax-rules () ((_) 'outer))))
+    (let ()
+      (define-syntax k-matcher
+        (syntax-rules (make use)
+          ((_ make name)
+           (define-syntax name (syntax-rules (k) ((_ k) 'yes) ((_ x) 'no))))
+          ((_ use m) (m k))))
+      (define-syntax feed-k (syntax-rules () ((_ m) (m k))))
+      (define-syntax k (syntax-rules () ((_) 'inner)))
+      (k-matcher make is-k)
+      (list (feed-k is-k) (k-matcher use is-k)))))
 
 ;; ── Literals that arrive through a macro ────────────────────────────────────
 ;;
