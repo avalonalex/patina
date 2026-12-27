@@ -112,7 +112,7 @@
        "(: g (-> Number))")
       ("main.scm" "(import (scheme base) (a))"
        "(g)"))
-     "a.sld (a): accepted; 2 procedures with type lines"
+     "a.sld (a): accepted; 1 procedure with a type line"
      "  nobody has checked this:"
      "    a.types:1:1: (believe f (-> Any Number))"
      "main.scm: accepted")
@@ -139,6 +139,17 @@
      "a.sld:2:24: f: in (car x)"
      "   x is Any and has to be (Pairof Any Any)"
      "   nobody has said what x is: f needs a type line, such as (: f (-> ...))"
+     "a.sld (a): refused, 1 complaint; 1 without"
+     "main.scm:1:23: in (a)"
+     "   (a) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "it is right where the library uses it, and what others will do nobody has said" ("main.scm")
+     (("a.sld" "(define-library (a) (export f five) (import (scheme base) (patina typed notation))"
+       "  (begin (define (f x) (+ 1 x)) (: five Number) (define five (f 4))))")
+      ("main.scm" "(import (scheme base) (a))"
+       "(f \"five\")"))
+     "a.sld:2:10: f: in (define (f x) (+ 1 x))"
+     "   this is exported, so it needs a type line, such as (: f (-> ...))"
      "a.sld (a): refused, 1 complaint; 1 without"
      "main.scm:1:23: in (a)"
      "   (a) was refused, so nobody looks at what imports it"

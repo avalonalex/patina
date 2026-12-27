@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-26, repository `main` at `3ba4ff54` |
-| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). Those up to [T4](#t4) are in `lib/`: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use. For the others there is a design, and a prototype that runs |
+| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). These are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use; and [`check.scm`](../scripts/typed/check.scm) checks files. So the look back is next, [D2](#d2). For the others there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -327,7 +327,9 @@ is looked at all the same.
 <a id="t5"></a>**T5. Files.** A checker that reads a file without running it, sees its imports, and says line and
 column. Type lines can stand in a file next to it, so that other people's code can be checked as it is. The answer lists
 what was only believed, each `trust` and `believe` with its place. (The prototype counts them.) After this stage it is
-what most languages offer that have types. Then comes the look back.
+what most languages offer that have types. Then comes the look back. It is in `lib/` since 2026-12-27. It differs from the
+prototype in three things. It finds the libraries itself, in the order in which they are needed. Of a library that
+nobody has checked it knows the names, and asks for a `believe`. And two libraries can use one name for two types.
 
 <a id="t6"></a>**T6. Numbers.** `(i : Natural where (< i (vector-length v)))`. The method is of 1827: add up
 inequalities until a contradiction comes out. Products of two unknowns are there too, for the index in a matrix. Each
@@ -410,9 +412,9 @@ Until then a program says with `believe` what it uses of them.
 | `crates/patina-tests/tests/scheme/typed/` | the test files | nobody |
 | `crates/patina-tests/tests/scheme_suite.rs` | a row for each test file | collector, seldom |
 | `crates/patina-tests/tests/upstream_srfi_suites.rs` | a row for each library file | collector, seldom |
-| a new test file in `crates/patina-tests/tests/` | T5: what the file checker says, in a process of its own | nobody |
+| a new test file in `crates/patina-repl/tests/` | T5: what the file checker says, in a process of its own | nobody |
 | `scripts/run_suite_oracles.sh` | T0: where chibi and Gauche find the library, as for `(patina proof)` | seldom |
-| `scripts/typed/` | the tools of B1, and the script that checks the text | nobody |
+| `scripts/typed/` | T5: `check.scm`, which checks files. The tools of B1, and the script that checks the text | nobody |
 | `docs/TEST_ORGANIZATION.md`, `AGENTS.md`, `README.md` | a line each | collector, often: keep the change to that line |
 | `lib/srfi/`, `lib/r6rs/`, `lib/gleckler/`, `lib/patina/` | L1: a type file next to each library that gets one. No code changes | seldom |
 | `docs/` | L1: the course, as a document of its own | nobody |

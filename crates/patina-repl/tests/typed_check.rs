@@ -103,9 +103,9 @@ fn real_code_is_accepted_with_a_file_of_types() {
     assert_eq!(status, Some(0), "{said}");
     for (verdict, expected) in verdicts.iter().zip([
         "(lists): accepted; 14 procedures with type lines; 1 without",
-        "(sorts): accepted; 11 procedures with type lines; 2 without",
+        "(sorts): accepted; 10 procedures with type lines; 2 without",
         "(vector-edit): accepted; 3 procedures with type lines",
-        "(patina bitvector): accepted; 7 procedures with type lines; 3 without",
+        "(patina bitvector): accepted; 6 procedures with type lines; 3 without",
         "examples/sudoku.scm: accepted; 3 procedures with type lines; 18 without",
     ]) {
         assert!(verdict.ends_with(expected), "{said}");
