@@ -249,7 +249,9 @@
           (for-each (lambda (p) (if (text? (cddr p)) (see-to round (car p) (cadr p) (cddr p) '() sc)))
                     given)))
       (let* ((now (map now xs ids (round-types round) (round-kept round)))
-             (r (inside round (lambda () (read-once t c now (fold assume sc (facts-now)) want))))
+             ;; with these facts it can turn out that nobody gets here at all
+             (known (fold assume sc (facts-now)))
+             (r (if known (inside round (lambda () (read-once t c now known want))) never))
              (new (larger old r)))
         (set-round-out! round new)
         (see-to-result! r new)
