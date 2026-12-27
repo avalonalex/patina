@@ -4,7 +4,7 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
 
 - **Date and revision:** 2026-12-23, `main` at `a8469135`, plain release build.
 - **Machine:** Apple M4 Pro (8 performance and 4 efficiency cores), 24 GiB, macOS 27.2, Rust 1.97.1. Nothing was
-  measured on x86-64.
+  measured on x86-64. Section 10 is later, and says its own machines.
 - **Method:** instructions and cycles come from `/usr/bin/time -l`, as the difference of a long and a short run, so that
   process start-up is subtracted. `Malloc…` variables were out of the environment. Other sessions were compiling on the
   machine for part of the day. Instruction counts repeat to 0.5%. The cycle ratio of one program repeats to about 10%
@@ -26,8 +26,8 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
 4. **A faster dispatch loop, also built, brings that to 2.3 times:** 2.2 if it keeps today's check of every register,
    2.4 in its leanest form. It gained nothing until it ran calls and returns itself, because each exit from it costs
    about 60 instructions [P].
-5. No Cranelift code was compiled. A hand-written C model of compiled code, under the frame rules of `PRD/GC_PRD.md`
-   §11, runs `fib` in 5.4 cycles a call. Today's VM takes 102 and the faster loop 46 [P].
+5. A hand-written C model of compiled code, under the frame rules of `PRD/GC_PRD.md` §11, runs `fib` in 5.4
+   cycles a call. Today's VM takes 102 and the faster loop 46 [P].
 6. **Filling each new window nearly doubles the cost of a compiled call** in the model, even with vector stores [P].
    Over the suite it costs the tier 5–8% [I].
 7. Returning by an indirect jump costs the same as a native return on this machine, except where one procedure returns
@@ -44,7 +44,12 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
     other numbers in any program [P].
 12. **In compiled code, self-tagged flonums pay only if the compiler carries the decoded number beside the tagged
     word.** Then a float loop runs 3.3–6.1 times as fast as with boxes. Without that, it runs at 0.6–1.1 times their
-    speed [P].
+    speed [P]. Boxes can carry it too, though, and against those the gain is 1.4 times on the Mac and 1.2–1.3 on x86-64
+   (13).
+13. **Three days later a probe compiled the kernels with Cranelift** ([section
+    10](#10-the-probe-with-cranelift-2026-12-26)). Its code costs 0.82–0.95 times what the prediction assumes, on the
+    Mac and on three x86-64 machines, and compiling 6.7–12 µs a bytecode instead of 25 [P]. At those prices the compiled
+    tier makes the suite 2.3 times as fast as the faster loop [I].
 
 ## 1. Where the VM stands
 
@@ -539,10 +544,105 @@ fragment, and writes every result to a frame slot. Cycles per turn, two rounds w
 - So K6's float kernel must be compiled this way. Otherwise it would reject the encoding for the wrong reason. The
   comparison leaves out collection, which favours boxes.
 
+## 10. The probe with Cranelift, 2026-12-26
+
+[J1](../../JIT_PRD.md#j1) of the plan, which also took the place of the GC plan's stage 6
+([#1397](https://github.com/avalonalex/patina/issues/1397)). Real Cranelift code this time: a translator from
+`patina --dump` listings, by the rules of the plan's §5.2–5.8, over the VM's own frame layout, with everything the C
+model left out. The rules for reading it were posted before anything was timed; what changed afterwards is said below.
+
+- **Versions.** Cranelift 0.135.12 is judged, and 0.138.2 was measured beside it. Bytecode from `main` at `a8469135`.
+- **Machines.** The M4 Pro of the other sections, in cycles. Three of GitHub's hosted x86-64 machines, in processor
+  time.
+- **Method.** Code and data are placed at new addresses in every round, over many short processes. Figures are medians,
+  except K7's, which are means over the placements.
+- **Correctness.** 99 kernels and forms gave their known answers, under both versions and on both processors, with
+  Cranelift's verifier and register-allocation checker on.
+
+**How dear compiled code is, for JK1.** `fib`, `tak` and the loop that reads its procedure from a box, over the 11, 10
+and 9.5 cycles the prediction assumes. On x86-64, the time over the C model's on the same machine, divided by 1.6 [P]:
+
+| | `fib` | `tak` | loop | Geometric mean |
+|---|---|---|---|---|
+| Mac, cycles | 9.99 | 11.59 | 7.08 | **0.92** |
+| AMD EPYC 7763, ns | 5.03 | 5.48 | 3.26 | **0.95** |
+| AMD EPYC 9V74, ns | 4.06 | 4.30 | 2.73 | **0.92** |
+| Intel Xeon 8573C, ns | 4.31 | 4.71 | 3.69 | **0.82** |
+
+**Cranelift's code costs a little less than the study assumed.** The limit for a trial was 2.15. A loop whose procedure
+is known, as the plan's [V2](../../JIT_PRD.md#v2) would make it, takes 3.5 cycles a turn on the Mac. Filling new windows
+makes `fib` and `tak` cost 1.5 times as much on the Mac and the Intel machine, and 1.3 times on the AMD ones.
+
+**What compiling costs.** All 305 bodies with over 1% of a program's executed bytecodes, 7,983 bytecodes in 37 programs
+[P]:
+
+| | Mac | Two hosted machines |
+|---|---|---|
+| Time a bytecode | 6.7 µs | 8.6 and 12.1 µs |
+| The same with the single-pass register allocator, whose code is 1.8–1.9 times as large | 4.1 µs | 5.3 and 7.3 µs |
+| Machine code a bytecode | 49 B | 57–62 B |
+
+One program's hot bodies take 0.8 ms in the median and 6.6 ms at most, on the Mac. The compiler's own memory for one
+body is 33 KiB in the median and 1 MiB at most.
+
+**The prediction of section 6 at these prices** [I]. 28 programs, runs of 1 s, over the faster loop; the second figure
+of a pair leaves out the call kernels:
+
+| | Time outside the bytecode as today | A quarter less, after V4 |
+|---|---|---|
+| As the study assumed, 25 µs | 2.14 / 1.86 | 2.25 / 1.97 |
+| As measured on the Mac | 2.34 / 2.04 | 2.49 / 2.19 |
+| At the dearest hosted machine's prices | 2.27 / 1.97 | 2.40 / 2.11 |
+| Twice as dear as measured | 1.66 / 1.52 | 1.71 / 1.58 |
+
+By the length of the run, as measured on the Mac: 1.82 at 0.03 s, 2.06 at 0.1 s, 2.23 at 0.3 s and 2.44 at 10 s. The
+third row uses x86-64's prices with the Mac's interpreter: the faster loop was never timed on x86-64.
+
+**The GC plan's three questions** [P]. Bold is past its limit:
+
+| | Limit | Mac | AMD 7763 | AMD 9V74 | Intel 8573C |
+|---|---|---|---|---|---|
+| K6: self-tagged floats over the faster form of box | at least 1.30 | 1.385 | **1.289** | **1.277** | **1.163** |
+| – `x ← x·0.5 + 1` / Mandelbrot step / sum of a vector | | 1.31 / 1.54 / 1.32 | 1.44 / 1.37 / 1.08 | 1.44 / 1.30 / 1.11 | 1.31 / 1.22 / 0.98 |
+| – over plain boxes, as in section 9 | | 2.39 | 2.06 | 1.89 | 1.42 |
+| – over the faster form, buffer of 8 MiB | | 1.41 | 1.34 | 1.30 | 1.22 |
+| K7: the two-load call over a one-load entry, `fib` / `tak` | at most 1.03 | 0.989 / 1.004 | 0.986 / **1.038** | 0.967 / 1.006 | 1.003 / 1.021 |
+| – the second load alone, same tests on both sides | | 0.996 / 0.998 | 1.001 / 1.020 | 1.011 / 1.003 | 1.007 / 1.009 |
+| K11: fragments over native calls, `fib` / `tak` | at most 1.08 | 0.937 / 0.856 | 0.989 / 0.979 | 0.957 / 0.926 | 1.039 / 0.924 |
+| – 64 return places in random order (reported) | | 1.20 | 1.29 | 1.34 | 1.28 |
+
+- **K6: section 9 compared with the wrong box.** A box can carry its decoded number too, and then most of the gap
+  closes: the box is still allocated and stored, but no later operation waits for it. That form is the fair rival, and
+  it is 1.7 to 2.6 times as fast as a plain box in the first loop. In cycles on the Mac: 6.4 against 8.4, 17.2 against
+  26.4, and 5.6 against 7.5. The comparison still leaves out collection, which favours boxes.
+- **K6 with 0.138.2** is 1.40 on the Mac, 1.35 and 1.31 on the AMD machines and 1.18 on the Intel one.
+- **K7: `tak` on one AMD machine is the one miss,** 3.8% with a 95% interval of 3.4–4.2%. Half of it is the load and
+  half is where the tests stand.
+- **K11: a fragment's jump costs at most 4% more than a native return, and often less,** except with many return places in random order.
+
+**What the generated code taught.**
+
+- **On x86-64 a fragment has nine free registers.** The `Tail` convention makes the called side save the others, so a
+  fragment that needs a tenth pays three saves and three restores. The first translation kept the next frame's address
+  in a register, and that alone made `tak`'s calls 14–25% slower than a one-load entry. Addressing both frames from the
+  pointer the fragment was given ended it.
+- **`fib` has two speeds, 20% apart, by the address its code lands at.** Aligning fragments to 8, 32 or 64 bytes does
+  not help. A comparison of two builds must place the code many times.
+- **Landing pads would break the design's jumps.** With `use_bti` a function starts with `bti c`, but the jump to
+  another fragment goes through `x1`, and `bti c` accepts a jump only through `x16` or `x17`.
+- **Facts the GC plan's stage 6 wanted,** in both versions: a prologue does not save the pinned register; two results of
+  the `Tail` convention arrive in `x2` and `x3` (`rax` and `rcx`); a test of one bit becomes `tbnz`, or `test` and
+  `jnz`.
+
+**What changed after the rules were posted.** K7 was to be read from medians. `fib`'s two speeds make a median jump by
+10% from sample to sample, so it is read from means; three small samples had already been seen. And the x86-64 machines
+were measured twice, before and after the change of frame addresses above. It was announced, made for every form alike,
+and followed by one rerun. In the first run K6 read 1.24, 1.28 and 1.16, K7 up to 1.25 and K11 up to 1.27. JK1's cycles
+stayed unread until the owner had set the mark.
+
 ## Not measured
 
-- Any code generated by Cranelift, its size, or its compile time.
 - What it costs to enter compiled code and to leave it.
-- x86-64, and Linux.
+- The interpreter on x86-64 and Linux, today's or the faster loop.
 - Compiled code's effect on programs that spend their time in allocation or primitives, beyond the prediction.
 - The faster loop in the form in which it could be merged, and in debug and check builds.
