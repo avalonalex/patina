@@ -6,14 +6,16 @@
   (define (types? file) (equal? ".types" (end-of file 6)))
   (dynamic-wind
    (lambda () (begin-files! standard-names) (set! libraries-seen '()) (set! files-read 0)
-           (splice! (list (list 'include included) (list 'cond-expand chosen) (list 'typed without-use))))
+           (splice! (list (list 'include included) (list 'cond-expand chosen)
+                          (list 'typed without-use))))
    (lambda ()
      (let next ((files files) (fine? #t))
        (if (null? files) fine?
            (let more ((types '()) (others (cdr files)))
              (if (and (pair? others) (types? (car others)))
                  (more (cons (car others) types) (cdr others))
-                 (let ((ok? (check-one (car files) (reverse types)))) (next others (and ok? fine?))))))))
+                 (let ((ok? (check-one (car files) (reverse types))))
+                   (next others (and ok? fine?))))))))
    (lambda () (end-files!) (splice! '()))))
 (define libraries-seen '())             ; ((name . what) ...): a library, or `refused`, or `open` while
                                         ; we are in the middle of it
@@ -23,7 +25,7 @@
 (define (folder file)                   ; with the / at its end
   (let next ((n (string-length file)))
     (if (or (= n 0) (char=? #\/ (string-ref file (- n 1)))) (string-copy file 0 n) (next (- n 1)))))
-(define (types-beside file)             ; area.types next to area.sld, so that area.sld can stay as it is
+(define (types-beside file)             ; area.types next to area.sld, which can stay as it is
   (let ((name (string-append (string-copy file 0 (max 0 (- (string-length file) 4))) ".types")))
     (if (and (member (end-of file 4) '(".sld" ".scm")) (there? name)) (list name) '())))
 (define (path-of name)                  ; (a b 1) is a/b/1.sld
@@ -38,7 +40,8 @@
         (string-copy file 0 (- (string-length file) (string-length end)))
         (folder file))))
 (define (file-with name root)           ; the library with this name, or #f
-  (any? (lambda (folder) (let ((file (string-append folder (path-of name) ".sld"))) (and (there? file) file)))
+  (any? (lambda (folder)
+          (let ((file (string-append folder (path-of name) ".sld"))) (and (there? file) file)))
         (cons root (map (lambda (f) (string-append f "/")) (library-folders)))))
 
 ;;; Reading.
@@ -56,7 +59,8 @@
     (append-map (lambda (name)
                   (if (not (string? name)) (wrong "I want the name of a file, a string"))
                   (set! files-read (+ files-read 1))
-                  (if (> files-read 500) (wrong "these files include each other, or there are too many"))
+                  (if (> files-read 500)
+                      (wrong "these files include each other, or there are too many"))
                   (forms-in (if (equal? "/" (string-copy name 0 (min 1 (string-length name)))) name
                                 (string-append (folder (first here)) name))))
                 names)))
@@ -69,13 +73,15 @@
   (define (has-library? name)
     (or (and (library-name? name)
              (or (assoc name libraries-seen) (file-with name (root-now))))
-        (eval (list 'cond-expand (list (list 'library name) #t) '(else #f)) (environment '(scheme base)))))
+        (eval (list 'cond-expand (list (list 'library name) #t) '(else #f))
+              (environment '(scheme base)))))
   (define (so? r)
     (cond ((symbol? r) (or (eq? r 'else) (memq r (features))))
           ((not (and (list? r) (pair? r))) (wrong "this is no name of a feature:" (list (code r))))
           ((eq? (car r) 'and) (every? so? (cdr r)))
           ((eq? (car r) 'or) (any? so? (cdr r)))
-          ((not (and (= 2 (length r)) (memq (car r) '(library not)))) (wrong "I do not know this condition:" (list (code r))))
+          ((not (and (= 2 (length r)) (memq (car r) '(library not))))
+           (wrong "I do not know this condition:" (list (code r))))
           ((eq? (car r) 'not) (not (so? (second r))))
           (else (has-library? (second r)))))
   (let ((c (any? (lambda (c) (and (so? (as-data (car c))) c)) clauses)))
@@ -89,7 +95,8 @@
         (let ((types (append (types-beside file) more-types)))
           (for-each (lambda (p) (if (not (look-at p types file)) (set! fine? #f))) parts)
           fine?))))
-;; A part is (name import-sets exports forms), and the name of the program is #f.
+;; A part is (name import-sets exports forms), and the name of the program is #f.  exports: the forms
+;; (export x ...).
 (define (parts-of file forms)
   (define (import? f) (and (pair? f) (eq? 'import (car f)) (list? f)))
   (let next ((forms forms) (parts '()) (sets '()))
@@ -105,23 +112,24 @@
   (parameterize ((root-now (root file (second form))))
     (let next ((ds (cddr form)) (sets '()) (exports '()) (forms '()))
       (if (null? ds) (list (second form) sets exports forms)
-          (let* ((d (car ds)) (l (if (and (list? d) (pair? d)) (cdr d) '())))
-            (define (go more sets exports forms) (next (append more (cdr ds)) sets exports forms))
-            (at d
-              (lambda ()
-                (case (and (pair? d) (car d))
-                  ((import) (go '() (append sets l) exports forms))
-                  ((export) (for-each (lambda (e)
-                                        (if (not (or (symbol? e) (and (list? e) (= 3 (length e)) (every? symbol? e)
-                                                                      (eq? 'rename (car e)))))
-                                            (wrong "this cannot be exported:" (list (code e)))))
-                                      l)
-                            (go '() sets (append exports l) forms))
-                  ((begin) (go '() sets exports (append forms l)))
-                  ((include) (go '() sets exports (append forms (included l))))
-                  ((include-library-declarations) (go (included l) sets exports forms))
-                  ((cond-expand) (go (chosen l) sets exports forms))
-                  (else (wrong "I do not know this declaration of a library"))))))))))
+          (let ((l (at (car ds) (lambda () (declared (car ds))))))
+            (next (append (first l) (cdr ds)) (append sets (second l)) (append exports (third l))
+                  (append forms (fourth l))))))))
+(define (declared d)                    ; (declarations import-sets exports forms), what d stands for
+  (define l (if (and (list? d) (pair? d)) (cdr d) '()))
+  (define (export? e)
+    (or (symbol? e)
+        (and (list? e) (= 3 (length e)) (every? symbol? e) (eq? 'rename (car e)))))
+  (case (and (pair? d) (car d))
+    ((import) (list '() l '() '()))
+    ((export)
+     (for-each (lambda (e) (if (not (export? e)) (wrong "this cannot be exported:" (list (code e))))) l)
+     (list '() '() (list d) '()))
+    ((begin) (list '() '() '() l))
+    ((include) (list '() '() '() (included l)))
+    ((include-library-declarations) (list (included l) '() '() '()))
+    ((cond-expand) (list (chosen l) '() '() '()))
+    (else (wrong "I do not know this declaration of a library"))))
 
 ;;; What is imported comes first.
 (define (look-at part types file)       ; is it accepted?
@@ -131,7 +139,9 @@
     (let ((new
            (and (without-complaint file name
                   (lambda ()
-                    (for-each (lambda (set) (at set (lambda () (get-ready! (library-in set) here)))) sets)
+                    (for-each (lambda (set)
+                                (at set (lambda () (get-ready! (library-in set) here))))
+                              sets)
                     (set! lines (append-map type-lines types))))
                 (parameterize ((root-now here))
                   (look-at-part name sets (third part) lines (fourth part) library-seen
@@ -159,7 +169,9 @@
          (types (types-beside file)))
     (cond ((not part) (seen! (unchecked-library name '() #f)))
           ((or (pair? types)
-               (any? (lambda (set) (member (library-in set) '((patina typed) (patina typed notation)))) (second part)))
+               (any? (lambda (set)
+                       (member (library-in set) '((patina typed) (patina typed notation))))
+                     (second part)))
            (separate-look (lambda () (look-at part types file))))
           ;; if it defines no variable, then it needs no types: its macros are known, if they are
           ;; made with syntax-rules
@@ -174,8 +186,8 @@
 ;; Scheme is known.
 (define (names-of-unchecked part)
   (define forms (fourth part))
-  (define (defines? x f)                ; is there a form such as (define x ...) or (define-it (x ...) ...)?
-    (and (pair? f)
+  (define (defines? x f)                ; is there a form such as (define x ...), or
+    (and (pair? f)                      ; (define-it (x ...) ...)?
          (or (and (symbol? (car f)) (pair? (cdr f)) (equal? "def" (start-of (car f) 3))
                   (or (eq? x (second f)) (and (pair? (second f)) (eq? x (car (second f))))))
              (any-part? (lambda (f) (defines? x f)) f))))
@@ -189,14 +201,17 @@
          (let* ((x (if (pair? e) (second e) e)) (old (assq x standard)))
            (cons (if (pair? e) (third e) e)
                  (if (and old (not (defines? x forms))) (cdr old) (unchecked-meaning x (first part))))))
-       (third part)))
+       (append-map cdr (third part))))
 (define (start-of x n) (let ((s (symbol->string x))) (string-copy s 0 (min n (string-length s)))))
 (define (any-part? p l) (and (pair? l) (or (p (car l)) (any-part? p (cdr l)))))
 ;; A file of types can use three words, which the program itself may not know.
 (define (type-lines file)
   (map (lambda (form)
          (if (not (and (list? form) (pair? form) (memq (car form) '(: define-type believe))))
-             (at form (lambda () (wrong (list "in" file "I want type lines, define-type and believe, and not") (list (code form))))))
+             (at form
+               (lambda ()
+                 (wrong (list "in" file "I want type lines, define-type and believe, and not")
+                        (list (code form))))))
          (set-car! form (typed-word (car form)))
          form)
        (forms-in file)))

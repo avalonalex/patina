@@ -23,7 +23,8 @@
   (set! nothing-there '())
   (set! places '()))
 (define (end-files!) (begin-files! '()))
-(define (note-place! x file line column) (set! places (cons (cons x (cons file (cons line column))) places)))
+(define (note-place! x file line column)
+  (set! places (cons (cons x (cons file (cons line column))) places)))
 (define (place-now) (place-in-a-file (place)))
 (define (at x thunk) (parameterize ((place x)) (thunk)))
 (define (splice! words) (set! finders words))
@@ -49,8 +50,8 @@
   (let ((m (new-meaning x)))
     (set! unchecked (cons m unchecked))
     (set! not-known
-          (cons (cons m (list "it comes from" (code name) "and nobody has checked that.  Say what it is,"
-                              "with" (code (list 'believe x '...))))
+          (cons (cons m (list "it comes from" (code name) "and nobody has checked that.  Say what it"
+                              "is, with" (code (list 'believe x '...))))
                 not-known))
     m))
 (define (meaning-from l x)              ; of x in a library that does not say all its names
@@ -62,7 +63,8 @@
 
 ;;; Imports.
 (define (changes-names? set)            ; or is it the name of a library?
-  (and (pair? set) (memq (car set) '(only except prefix rename)) (pair? (cdr set)) (pair? (second set))))
+  (and (pair? set) (memq (car set) '(only except prefix rename)) (pair? (cdr set))
+       (pair? (second set))))
 (define (library-in set) (if (changes-names? set) (library-in (second set)) set))
 ;; ((name . meaning) ...) for an import set.  find gives the library with some name, and only is a list
 ;; of names if nobody asks for others.
@@ -121,8 +123,11 @@
            ((or (standard-name? x) (eq? x 'typed))
             (let ((new (hidden-name x)))
               (if (eq? x 'typed)
-                  (set! not-known (cons (list new "it is a word of (patina typed), and that is not imported here") not-known)))
+                  (set! not-known
+                        (cons (list new "it is a word of (patina typed), and that is not imported here")
+                              not-known)))
               (set! hidden-here (cons (cons x new) hidden-here))
+              (set! called (filter (lambda (c) (not (eq? x (car c)))) called))  ; x is x in complaints
               new))
            (else x))))
   (let ((types (append-map library-types libraries)))   ; they come along without being asked for
@@ -138,15 +143,17 @@
   (fold (lambda (t all) (if (assq (car t) all) all (cons t all))) '()
         (append-map library-things libraries)))
 
-;;; A part of a file has a name if it is a library, and #f if it is the program.  lines: more type
-;;; lines for it.  The answer is what others can know of it, or #f if something is wrong.  k gets that,
+;;; A part of a file has a name if it is a library, and #f if it is the program.  exports: its forms
+;;; (export x ...).  lines: more type lines for it.  The answer is what others can know of it, or #f if something is wrong.  k gets that,
 ;;; and what the summary says: how many complaints there are, how many procedures with a type line and
 ;;; without one, how many exported names nobody has checked, and all that was only believed.
 (define (look-at-part name sets exports lines forms find k)
+  (set! only-believed '())
   (let* ((new #f) (with 0) (without 0)
          (n (complaints-of
              (lambda ()
-               (let* ((found (import-all sets find)) (imported (map (lambda (s) (find (library-in s))) sets))
+               (let* ((found (import-all sets find))
+                      (imported (map (lambda (s) (find (library-in s))) sets))
                       (sc (look-at-program (append lines forms)
                                            (lambda () (see-imports! found imported)))))
                  (if sc (for-each (lambda (b)
@@ -184,20 +191,22 @@
             ((unsaid? k) (nothing "in its library it has no type line"))
             (else (list (list (second o) (thing-type k) (thing-rule k) (eq? 'type (thing-kind k))))))))
   (define things (append-map known-thing own))
-  (define (export e)                    ; x, or (rename x name)
+  (define (export e form)               ; x, or (rename x name)
     (let* ((x (if (pair? e) (second e) e)) (o (assq x own)))
       (cons (if (pair? e) (third e) e)
             (cond ((and o (not (macro? (second o))) (unsaid? (third o)))
                    (parameterize ((place (item-form (definition-item (defined-in-program x sc))))
                                   (whose (cons 0 x)))
-                     (complain (list "this is exported, so it" needs-a-line (code (list ': x '(-> ...)))))))
+                     (complain (list "this is exported, so it" needs-a-line
+                                     (code (list ': x '(-> ...)))))))
                   (o (second o))
                   ((assq x found) => cdr)
-                  (else (parameterize ((place (list 'export e)))
+                  (else (parameterize ((place form))
                           (complain (list (code x) "is not defined here, and not imported"))))))))
-  (let ((exported (map export exports)) (outside (frame-outside f)))
+  (let ((exported (append-map (lambda (form) (map (lambda (e) (export e form)) (cdr form))) exports))
+        (outside (frame-outside f)))
     (if (twice? (map car exported))
-        (parameterize ((place (cons 'export exports))) (complain "one name is exported twice")))
+        (parameterize ((place (last exports))) (complain "one name is exported twice")))
     (set-frame-names! f (map (lambda (o) (list (first o) (second o) 0 (fourth o))) own))
     (set-frame-asked! f #f)
     ;; what is nothing here is not what another part calls so

@@ -1,0 +1,4 @@
+;; For lib/gleckler/vector-edit.scm.
+(: vector-without (-> (Vectorof Any) Integer Integer (Vectorof Any)))
+(: vector-replace-one (All (A) (-> (Vectorof A) Integer A (Vectorof A))))
+(: swapped (-> (Vectorof Any) Integer Integer (Vectorof Any)))

@@ -1,0 +1,82 @@
+Wrong versions of real code, for typed_check.rs.  Each changes one place of a copy, and the checker has to refuse
+it and to say what is wrong.  "in FILE", the old text after "- ", the new one after "+ ", and a part of what the
+checker says after "= ".  PRD/study/typed/mutants.txt has more: mistakes about numbers, that no type says yet.
+
+in lib/r6rs/lists.body.scm
+- (cons car positives)
++ (cons rest positives)
+= (reverse positives) can be
+
+in lib/r6rs/lists.body.scm
+- (values (reverse positives) (reverse negatives))
++ (values (reverse positives) (length negatives))
+= (Values '() Natural)
+
+in lib/r6rs/lists.body.scm
+- (loop (apply combine acc (car list1) (map car lists))
++ (loop (apply combine (car list1) acc (map car lists))
+= (car list1) is A and has to be B
+
+in lib/r6rs/lists.body.scm
+- (append (map car lists) (list acc))
++ (append (map car lists) acc)
+= acc is B and has to be (Listof A)
+
+in lib/r6rs/lists.body.scm
+- (loop (car cdr1) (map car cdrs)
++ (loop (cdr cdr1) (map car cdrs)
+= car1 can be (Listof A) and has to be A
+
+in lib/r6rs/lists.body.scm
+- (if (null? cdr1)
++ (if (pair? cdr1)
+= cdr1 is '() and has to be (Pairof Any Any)
+
+in lib/r6rs/lists.body.scm
+- (if (pred (car rest))
+-             rest
++ (if (pred (car rest))
++             (car rest)
+= (car rest) is A and has to be
+
+in lib/r6rs/lists.body.scm
+- (if (pred (car entry))
++ (if (pred entry)
+= entry is (Pairof A B) and has to be A
+
+in lib/r6rs/lists.body.scm
+- (cons (car objs) (apply cons* (cdr objs)))
++ (cons (cdr objs) (apply cons* (cdr objs)))
+= (cons (cdr objs) (apply cons* (cdr objs))) is
+
+in lib/r6rs/lists.body.scm
+-     ((obj)
+-      obj)
+-
++
+= by its type this does not take 0 arguments
+
+in lib/r6rs/lists.body.scm
+- (define-remover remv eqv?)
++ (define-remover remv zero?)
+= by its type this takes 1 argument and gets 2
+
+in lists.types
+- (: find (All (A) (-> (-> A Any) (Listof A) (U A #f))))
++ (: find (All (A) (-> (-> A Any) (Listof A) A)))
+= #f has to be A
+
+in lists.types
+- (U (Pairof A (Listof A)) #f)
++ (Pairof A (Listof A))
+= #f has to be (Pairof A (Listof A))
+
+in examples/sudoku.scm
+- (if (not cell)
++ (if (eq? cell 'none)
+= cell can be #f and has to be (Pairof Any Any)
+
+in examples/sudoku.scm
+- (board-ref s 0 2)))
++ (board-ref 0 2)))
+= this takes 3 arguments and gets 2
