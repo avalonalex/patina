@@ -755,4 +755,89 @@
 (test-equal "what a test means" '() (meanings-that-differ))
 (test-equal "so many tests make no sense for all values of a type" 40 (length left-out))
 
+
+;;; What is said about a line that is not written right
+(says "a macro as a test"
+  ("in (: f (-> (i : Integer where (small i)) Integer))"
+   "   small is a macro, and not a value")
+  (define-syntax small (syntax-rules () ((_ x) (< x 5))))
+  (: f (-> (i : Integer where (small i)) Integer))
+  (define (f i) i))
+(says "a macro in a test"
+  ("in (: f (-> (i : Integer where (< i lim)) Integer))"
+   "   lim is a macro, and not a value")
+  (define-syntax lim (syntax-rules () ((_ x) (< x 5))))
+  (: f (-> (i : Integer where (< i lim)) Integer))
+  (define (f i) i))
+(says "a name and no type"
+  ("f: in (: f (-> (i :) Integer))"
+   "   I want (name : type) or (name : type where test ...): (i :)")
+  (: f (-> (i : ) Integer))
+  (define (f i) i))
+(says "a test without where"
+  ("f: in (: f (-> (i : Integer (< i 5)) Integer))"
+   "   I want (name : type) or (name : type where test ...): (i : Integer (< i 5))")
+  (: f (-> (i : Integer (< i 5)) Integer))
+  (define (f i) i))
+(says "a test of nothing"
+  ("f: in (: f (-> (i : Integer where (not)) Integer))"
+   "   the number of arguments is not right: (not)")
+  (: f (-> (i : Integer where (not)) Integer))
+  (define (f i) i))
+(says "a number for a test"
+  ("f: in (: f (-> (i : Integer where 5) Integer))"
+   "   this is not a test: 5")
+  (: f (-> (i : Integer where 5) Integer))
+  (define (f i) i))
+(says "a test with if"
+  ("f: in (: f (-> (i : Integer where (if i #t #f)) Integer))"
+   "   this is not a test that a type can use: (if i #t #f)")
+  (: f (-> (i : Integer where (if i #t #f)) Integer))
+  (define (f i) i))
+(says "a test that no type can use"
+  ("f: in (: f (-> (i : Integer where (even? i)) Integer))"
+   "   this is not a test that a type can use: (even? i)")
+  (: f (-> (i : Integer where (even? i)) Integer))
+  (define (f i) i))
+(says "eq? of two names"
+  ("f: in (: f (-> (i : Integer) (j : Any where (eq? i j)) Integer))"
+   "   a type can ask for symbols, #t, #f and '() this way, and not for: j")
+  (: f (-> (i : Integer) (j : Any where (eq? i j)) Integer))
+  (define (f i j) i))
+(says "a name that nobody knows"
+  ("f: in (: f (-> (i : Integer where (< i j)) Integer))"
+   "   nothing with this name is known here: j")
+  (: f (-> (i : Integer where (< i j)) Integer))
+  (define (f i) i))
+(says "an element of a vector in a test"
+  ("f: in (: f (-> (v : (Vectorof Integer) where (< (vector-ref v 0) 1)) ...))"
+   "   this cannot stand in a type: (vector-ref v 0)")
+  (: f (-> (v : (Vectorof Integer) where (< (vector-ref v 0) 1)) Integer))
+  (define (f v) 1))
+(says "a string where a number has to be"
+  ("f: in (: f (-> (v : String where (< v 1)) Integer))"
+   "   in a condition this has to be Integer: v")
+  (: f (-> (v : String where (< v 1)) Integer))
+  (define (f v) 1))
+(says "a number that need not be whole"
+  ("f: in (: f (-> (x : Real where (< x 1)) Integer))"
+   "   in a condition this has to be Integer: x")
+  (: f (-> (x : Real where (< x 1)) Integer))
+  (define (f v) 1))
+(says "five factors"
+  ("f: in (: f (-> (a : Integer) (b : Integer) (c : Integer where (< (* ...) ...)) ...))"
+   "   this product is too large for a type: (* a a b b c)")
+  (: f (-> (a : Integer) (b : Integer) (c : Integer where (< (* a a b b c) 1)) Integer))
+  (define (f a b c) 1))
+(says "a half in a test"
+  ("f: in (: f (-> (a : Integer where (< a 1/2)) Integer))"
+   "   this cannot stand in a type: 1/2")
+  (: f (-> (a : Integer where (< a 1/2)) Integer))
+  (define (f a) 1))
+(says "a result that is not more than it was"
+  ("f: in (define (f a) a)"
+   "   a is Integer and has to be (r : Integer where (< a r))")
+  (: f (-> (a : Integer) (r : Integer where (< a r))))
+  (define (f a) a))
+
 (test-end)

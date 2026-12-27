@@ -268,7 +268,7 @@
 ;;; What it says.
 (says "too many factors"
   ("f: in (: f (-> (a : Integer) (b : Integer) (r : Integer where (= r ...))))"
-   "   this product is too large for a type: b")
+   "   this product is too large for a type: (* a b a b b)")
   (: f (-> (a : Integer) (b : Integer) (r : Integer where (= r (* a b a b b)))))
   (define (f a b) (* a b a b b)))
 (good "a product that is too large has no name in a program"

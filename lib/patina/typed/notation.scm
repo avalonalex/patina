@@ -247,8 +247,8 @@
                   (sum->object (if (null? (cddr e)) (combine -1 (sum (second e)) 0 (fixed 0))
                                    (fold (plus -1) (sum (second e)) (cddr e)))))
              ((*) (sum->object
-                   (fold (lambda (e s)
-                           (let ((t (sum e)))
+                   (fold (lambda (x s)
+                           (let ((t (sum x)))
                              (or (multiply s t) (wrong e "this product is too large for a type:"))))
                          (fixed 1) (cdr e))))
              ((car cdr) (takes 1 1) (list (car e) (part 1 '(pair any any))))
@@ -329,7 +329,7 @@
 (define (body name)                     ; of a record: its fields, and they may come later
   (cond ((assv name definitions) => third) (else '())))
 (define (names-in x)                    ; x: a type, or several
-  (cond ((not (pair? x)) '())
+  (cond ((no-parts? x) '())
         ((memq (car x) '(use rec own)) (cons (second x) (append-map names-in (cddr x))))
         (else (append (names-in (car x)) (names-in (cdr x))))))
 (define (numbers-in x) (append (names-in x) (type-variables x)))
@@ -373,7 +373,7 @@
 ;; none, its no is right, and so it is one.  A condition is a test in the same way.
 (define (tests-of names) (table-of-places names in-tests))
 (define (in-tests x ids)
-  (if (not (pair? x)) '()
+  (if (no-parts? x) '()
       (append (case (car x)
                 ((fn) (numbers-in (fn-test x)))
                 ((such) (numbers-in (fourth x)))

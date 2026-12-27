@@ -50,7 +50,7 @@
            (eqv? (second t) (second want)))
       (list "nobody has said what this" (code (show t)) "was made for, so nothing can be written"
             "into it"))
-     ((equal? (show rest) (show want))
+     ((and (not (equal? rest want)) (equal? (show rest) (show want)))
       '("two types have this name: there are two definitions or two (All (A) ...), or one that"
         "means another type at each call"))
      (else #f))))

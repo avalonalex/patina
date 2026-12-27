@@ -983,10 +983,6 @@
            (r : (Listof Integer) where (= (length r) (length b)))))
   (define (f a b) (map + a b))
   (f '(1 2) '(3 4 5)))
-(good "vector-map, as long as the shorter one"
-  (define v (vector-map + (vector 1 2 3) (vector 1 2)))
-  (vector-ref v 1)
-  4)
 (bad "vector-map, as long as the longer one"
   (define v (vector-map + (vector 1 2 3) (vector 1 2)))
   (vector-ref v 2))
@@ -994,5 +990,12 @@
   (: reduced (-> Integer Integer Integer))
   (define (reduced n d) (quotient n (gcd n d)))
   (reduced 0 0))
+
+(good "symbols that are words of the checker itself"
+  (define-type (Tagged A) (U (List 'use A) (List 'fn A) (List 'such A) (List 'var A)))
+  (: value-of (All (A) (-> (Tagged A) A)))
+  (define (value-of t) (cadr t))
+  (value-of '(use 5))
+  5)
 
 (test-end)

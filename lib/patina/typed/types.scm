@@ -81,6 +81,7 @@
   (if (and (= 0 (constant-of s)) (= 1 (length (terms-of s))) (= 1 (cdar (terms-of s))))
       (caar (terms-of s))
       (cons 'sum s)))
+(define (no-parts? t) (or (not (pair? t)) (memq (car t) '(num sym text))))  ; (sym fn) is a symbol
 (define (changed-fact object type p)    ; with other objects and types in it
   (define (sum s)
     (fold (lambda (t s) (combine 1 s (cdr t) (one (car t)))) (fixed (constant-of s)) (terms-of s)))
@@ -103,7 +104,7 @@
 (define (with-objects-in-type s t)      ; its conditions can mention what stands around them
   (define (but ids) (filter (lambda (b) (not (memv (car b) ids))) s))
   (define (each s t) (if (pair? t) (cons (with-objects-in-type s (car t)) (each s (cdr t))) t))
-  (cond ((or (null? s) (not (pair? t)) (memq (car t) '(num sym text))) t)
+  (cond ((or (null? s) (no-parts? t)) t)
         ((eq? (car t) 'such)
          (list 'such (second t) (with-objects-in-type s (third t))
                (with-objects (but (list (second t))) (fourth t))))
@@ -119,7 +120,7 @@
     (else (append (of (second p)) (objects-in (third p))))))
 (define (objects-in t)                  ; the numbers of the values that conditions in t mention
   (define (but ids l) (filter (lambda (o) (not (memv o ids))) l))
-  (cond ((or (not (pair? t)) (memq (car t) '(num sym text))) '())
+  (cond ((no-parts? t) '())
         ((eq? (car t) 'such)
          (append (objects-in (third t)) (but (list (second t)) (objects-in-fact (fourth t)))))
         ((eq? (car t) 'fn) (but (fn-names t) (append-map objects-in (cdr t))))
@@ -318,7 +319,7 @@
 ;;; t belong to it, and are left alone.  Even if an All around it has the same number: with
 ;;; (All (B) (-> A B)) for (K A), (K (K A)) becomes (All (B) (-> (All (B) (-> A B)) B)).
 (define (type-variables t)
-  (cond ((or (not (pair? t)) (memq (car t) '(num sym text))) '())
+  (cond ((no-parts? t) '())
         ((eq? (car t) 'var) (list (second t)))
         (else (let ((ids (append (type-variables (car t)) (type-variables (cdr t)))))
                 (if (eq? (car t) 'fn) (filter (lambda (v) (not (memv v (fn-vars t)))) ids) ids)))))
