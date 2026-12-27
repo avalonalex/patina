@@ -330,6 +330,7 @@ fn every_vm_state_root_is_traced() {
         primitive_registry: Rc::new(PrimitiveRegistry::new()),
         shadowed_primitives: Vec::new(),
         shadowed_controls: 0,
+        replaced_primitives: Vec::new(),
         scratch_args: vec![scratch],
         tracer: Some(Rc::new(RefCell::new(StepTracer::holding(
             vec![pre_regs],

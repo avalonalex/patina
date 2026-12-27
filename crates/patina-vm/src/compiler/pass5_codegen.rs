@@ -32,7 +32,7 @@ use crate::error::CompileError;
 use crate::types::code_object::{
     Arity, CodeBody, CodeObject, CodeObjectId, ConstIdx, RegisterMaps,
 };
-use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
+use crate::types::instruction::{ClosureCode, ControlForm, Instruction, PrimitiveEntry, TestOp};
 use patina_core::core_expr::Symbol;
 use patina_core::error::SourceLocation;
 use patina_core::tagged_value::TaggedValue;
@@ -627,8 +627,9 @@ fn primitive_call_instruction(
         return Instruction::CallPrimitive {
             func_id,
             link,
-            args: regs.to_vec(),
+            args: regs.into(),
             dst,
+            entry: PrimitiveEntry::default(),
         };
     };
     match op {
@@ -1014,8 +1015,9 @@ fn gen_expr_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), Com
                 cg.record_call_source(&expr.source);
                 cg.emit(Instruction::CallPrimitiveDirect {
                     func_id,
-                    args: regs,
+                    args: regs.into_boxed_slice(),
                     dst: expr.dst,
+                    entry: PrimitiveEntry::default(),
                 });
                 if *is_tail {
                     cg.emit(Instruction::Return { val: expr.dst });

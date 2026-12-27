@@ -190,7 +190,9 @@ pub fn format_instruction(
         Instruction::Return { val } => {
             format!("Return       r{}", val)
         }
-        Instruction::CallPrimitiveDirect { func_id, args, dst } => {
+        Instruction::CallPrimitiveDirect {
+            func_id, args, dst, ..
+        } => {
             let a: Vec<String> = args.iter().map(|r| format!("r{}", r)).collect();
             format!("CallPrimDir  r{} ← #{}({})", dst, func_id.0, a.join(", "))
         }
@@ -199,6 +201,7 @@ pub fn format_instruction(
             link,
             args,
             dst,
+            ..
         } => {
             let a: Vec<String> = args.iter().map(|r| format!("r{}", r)).collect();
             format!(

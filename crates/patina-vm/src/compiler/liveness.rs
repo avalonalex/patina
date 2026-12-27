@@ -570,7 +570,7 @@ fn never_compiled() -> ! {
 mod tests {
     use super::*;
     use crate::types::CallFrame;
-    use crate::types::instruction::{ClosureCode, PrimitiveFnId, TestOp};
+    use crate::types::instruction::{ClosureCode, PrimitiveEntry, PrimitiveFnId, TestOp};
     use patina_core::TaggedValue;
 
     const REGS: u16 = 70;
@@ -832,11 +832,11 @@ mod tests {
         refuses(test(4, 0, 2), register);
         // A test of one operand has none in `b`.
         accepts(test_jump(TestOp::Not, 3, 4, 3, 2));
-        let args = vec![0, 4];
         let direct = Instruction::CallPrimitiveDirect {
             func_id,
-            args,
+            args: Box::new([0, 4]),
             dst: 0,
+            entry: PrimitiveEntry::default(),
         };
         refuses(direct, register);
 

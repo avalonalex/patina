@@ -33,7 +33,9 @@ use crate::types::continuation::{
     count_word,
 };
 use crate::types::frame_stack::{NoRoom, make_bottom_frame, starts_at_a_bottom_frame};
-use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
+use crate::types::instruction::{
+    ClosureCode, ControlForm, Instruction, PrimitiveEntry, PrimitiveFnId, TestOp,
+};
 use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
 use patina_core::environment::Environment;
 use patina_core::heap::{Heap, SharedHeap};
@@ -267,6 +269,12 @@ pub struct VmState {
     /// registry entry to index it by.
     #[trace(skip, reason = "a bitset")]
     shadowed_controls: u8,
+    /// Bitset over registry indices: primitives that a host has replaced in
+    /// the registry since the machine was made ([`Self::register_primitive`]).
+    /// Code loaded before may hold the old one's handler
+    /// (`PrimitiveEntry`), so every site of one asks the registry.
+    #[trace(skip, reason = "a bitset over registry indices")]
+    replaced_primitives: Vec<u64>,
     /// Reusable argument buffer for `CallPrimitive` dispatch, taken out of
     /// the state (`mem::take`) for the duration of each call so re-entrant
     /// primitives see an empty buffer and simply allocate — only nested
@@ -623,6 +631,7 @@ impl VmState {
             primitive_registry: Rc::new(registry),
             shadowed_primitives: Vec::new(),
             shadowed_controls: 0,
+            replaced_primitives: Vec::new(),
             scratch_args: Vec::new(),
             tracer: None,
             library_registry: None,
@@ -862,7 +871,42 @@ impl VmState {
         &mut self,
         primitive: patina_primitives::PrimitiveFn,
     ) -> Option<usize> {
-        Rc::get_mut(&mut self.primitive_registry).map(|registry| registry.register(primitive))
+        let registry = Rc::get_mut(&mut self.primitive_registry)?;
+        let before = registry.len();
+        let index = registry.register(primitive);
+        if index < before {
+            set_bit(&mut self.replaced_primitives, index);
+        }
+        Some(index)
+    }
+
+    /// What a site that passes `args` to the primitive `id` need not ask
+    /// again at each call ([`PrimitiveEntry`]).
+    fn primitive_entry(&self, id: PrimitiveFnId, args: &[Reg]) -> PrimitiveEntry {
+        let (index, registry) = (id.0 as usize, &self.primitive_registry);
+        let takes = args.len() <= INLINE_ARGS && registry.check_arity(index, args.len()).is_ok();
+        PrimitiveEntry(registry.cx_handler(index).filter(|_| takes))
+    }
+
+    /// Give each primitive call of `instructions` its entry.
+    fn enter_primitives(&self, instructions: &mut [Instruction]) {
+        for instr in instructions {
+            if let Instruction::CallPrimitive {
+                func_id,
+                args,
+                entry,
+                ..
+            }
+            | Instruction::CallPrimitiveDirect {
+                func_id,
+                args,
+                entry,
+                ..
+            } = instr
+            {
+                *entry = self.primitive_entry(*func_id, args);
+            }
+        }
     }
 
     /// The heap the machine's values live on, its global environment's
@@ -931,11 +975,7 @@ impl VmState {
     /// Record that the primitive at `index` had its global binding
     /// overwritten; `CallPrimitive` sites for it deoptimize from now on.
     fn mark_shadowed_primitive(&mut self, index: usize) {
-        let word = index / 64;
-        if word >= self.shadowed_primitives.len() {
-            self.shadowed_primitives.resize(word + 1, 0);
-        }
-        self.shadowed_primitives[word] |= 1 << (index % 64);
+        set_bit(&mut self.shadowed_primitives, index);
     }
 
     /// Record that a binding of `form`'s procedure was given another value;
@@ -953,9 +993,12 @@ impl VmState {
     /// Has the primitive at `index` been rebound since compilation?
     #[inline]
     pub(super) fn is_primitive_shadowed(&self, index: usize) -> bool {
-        self.shadowed_primitives
-            .get(index / 64)
-            .is_some_and(|w| w & (1 << (index % 64)) != 0)
+        has_bit(&self.shadowed_primitives, index)
+    }
+
+    /// Has a host replaced the primitive at `index`?
+    fn is_primitive_replaced(&self, index: usize) -> bool {
+        has_bit(&self.replaced_primitives, index)
     }
 
     /// Install all registered primitives into the global environment,
@@ -994,6 +1037,7 @@ impl VmState {
             "a code object loaded alone makes a closure, of code not loaded with it"
         );
         assert_runnable(&code, 0);
+        self.enter_primitives(&mut code.body.instructions);
         let id = self.next_code_id();
         code.id = id;
         self.store_loaded(code, id)
@@ -1172,6 +1216,7 @@ impl VmState {
             code.constants = constants;
             code.escaped = escaped.clone();
             assert_runnable(&code, links.names().len());
+            self.enter_primitives(&mut code.body.instructions);
             descs.insert(label, self.store_loaded(code, top_id));
         }
         let desc = descs[&top_label];
@@ -2202,6 +2247,21 @@ fn post_order(
     order
 }
 
+/// Set bit `index` of the bitset `bits`, which grows to hold it.
+fn set_bit(bits: &mut Vec<u64>, index: usize) {
+    let word = index / 64;
+    if word >= bits.len() {
+        bits.resize(word + 1, 0);
+    }
+    bits[word] |= 1 << (index % 64);
+}
+
+/// Whether bit `index` of the bitset `bits` is set.
+#[inline]
+fn has_bit(bits: &[u64], index: usize) -> bool {
+    (bits.get(index / 64)).is_some_and(|word| word & (1 << (index % 64)) != 0)
+}
+
 /// Refuse code that the machine cannot run as it runs code, with no more
 /// checks: [`check_operands`]' rules, for a unit whose link table has `names`
 /// names; and code whose pcs a frame's header cannot hold (#908, decision A3
@@ -3159,6 +3219,29 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             }
         };
     }
+    /// Call the primitive `$id` on the registers `$args` by the site's
+    /// `$entry`; and by `$slow` where it has none, or where the program has
+    /// rebound the primitive or a host replaced it since the code was loaded.
+    macro_rules! enter_primitive {
+        ($id:ident, $entry:ident, $args:ident, $dst:ident, $slow:expr) => {{
+            let PrimitiveEntry(Some(handler)) = $entry else {
+                return run.outside($slow);
+            };
+            if !run.enters($id) {
+                return run.outside($slow);
+            }
+            let mut buffer = [const { MaybeUninit::uninit() }; INLINE_ARGS];
+            // SAFETY: the instruction's operands.
+            let staged = unsafe { run.stage($args, &mut buffer) };
+            match run.call_handler(handler, staged) {
+                Ok(value) => set!($dst, value),
+                Err(error) => {
+                    return run
+                        .outside(move |state, base| cx_call_failed(state, base, $dst, error));
+                }
+            }
+        }};
+    }
     /// An inline primitive opcode (Track P P3): `$fast`, an `Option`, while
     /// the program has not rebound the primitive; then the registry's
     /// handler, by the way every other primitive call takes, so that results,
@@ -3656,38 +3739,21 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 link,
                 ref args,
                 dst,
-            } => {
-                let mut buffer = [const { MaybeUninit::uninit() }; INLINE_ARGS];
-                let inline = args.len() <= INLINE_ARGS && run.unshadowed(func_id);
-                let slow = |state: &mut VmState, base| {
-                    let args = registers_at(state, base, args);
-                    exec_call_primitive(state, base, func_id, link, &args, dst, exit_depth)
-                };
-                if !inline {
-                    return run.outside(slow);
-                }
-                // SAFETY: the instruction's operands.
-                let staged = unsafe { run.stage(args, &mut buffer) };
-                primitive!(func_id, staged, dst, slow);
-            }
+                entry,
+            } => enter_primitive!(func_id, entry, args, dst, |state, base| {
+                let args = registers_at(state, base, args);
+                exec_call_primitive(state, base, func_id, link, &args, dst, exit_depth)
+            }),
 
             Instruction::CallPrimitiveDirect {
                 func_id,
                 ref args,
                 dst,
-            } => {
-                let mut buffer = [const { MaybeUninit::uninit() }; INLINE_ARGS];
-                let slow = |state: &mut VmState, base| {
-                    let args = registers_at(state, base, args);
-                    exec_call_primitive_direct(state, base, func_id, &args, dst)
-                };
-                if args.len() > INLINE_ARGS {
-                    return run.outside(slow);
-                }
-                // SAFETY: the instruction's operands.
-                let staged = unsafe { run.stage(args, &mut buffer) };
-                primitive!(func_id, staged, dst, slow);
-            }
+                entry,
+            } => enter_primitive!(func_id, entry, args, dst, |state, base| {
+                let args = registers_at(state, base, args);
+                exec_call_primitive_direct(state, base, func_id, &args, dst)
+            }),
 
             // ── Inline primitive opcodes (Track P P3) ───────────────────
             Instruction::Add {

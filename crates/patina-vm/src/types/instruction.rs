@@ -257,11 +257,15 @@ pub enum Instruction {
     /// (tracked per-primitive in `VmState::shadowed_primitives`), the VM
     /// deoptimizes this site back to a call of whatever that name is bound
     /// to, so redefinition semantics stay exact.
+    ///
+    /// `entry` is the primitive's handler, where the loop may call it with
+    /// nothing more to ask: see [`PrimitiveEntry`].
     CallPrimitive {
         func_id: PrimitiveFnId,
         link: LinkIdx,
-        args: Vec<Reg>,
+        args: Box<[Reg]>,
         dst: Reg,
+        entry: PrimitiveEntry,
     },
 
     /// Call a registry primitive that the *code itself* names as a value —
@@ -273,8 +277,9 @@ pub enum Instruction {
     /// `CallPrimitive`, so results and errors are identical.
     CallPrimitiveDirect {
         func_id: PrimitiveFnId,
-        args: Vec<Reg>,
+        args: Box<[Reg]>,
         dst: Reg,
+        entry: PrimitiveEntry,
     },
 
     // ── Inline primitive opcodes (Track P P3) ───────────────────────────────
@@ -788,10 +793,27 @@ const _: () = assert!(std::mem::size_of::<Instruction>() <= 40);
 
 /// Identifier for a registered primitive function.
 ///
-/// In Phase 2A this is an index into a flat `Vec` of primitive descriptors
-/// built at startup. The VM resolves it to a function pointer at load time.
+/// An index into the registry's `Vec` of primitives, built at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PrimitiveFnId(pub u32);
+
+/// What one site's calls of a primitive need not ask again (#1425): the
+/// handler, if the primitive takes the context and takes as many arguments as
+/// the site passes. `None` for any other call, of a wrong count of arguments
+/// among them, which goes the general way and has its error there, and as the
+/// compiler writes it: the loader fills it in (`VmState::load_unit`).
+#[derive(Clone, Copy, Default)]
+pub struct PrimitiveEntry(pub(crate) Option<patina_primitives::CxHandler>);
+
+impl std::fmt::Debug for PrimitiveEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "direct"
+        } else {
+            "general"
+        })
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -812,8 +834,9 @@ mod tests {
             Instruction::CallPrimitive {
                 func_id: f,
                 link: 3,
-                args: vec![0],
+                args: Box::new([0]),
                 dst: 0,
+                entry: PrimitiveEntry::default(),
             },
             Instruction::Add {
                 a: 0,
@@ -959,8 +982,9 @@ mod tests {
         let not_naming = [
             Instruction::CallPrimitiveDirect {
                 func_id: f,
-                args: vec![0],
+                args: Box::new([0]),
                 dst: 0,
+                entry: PrimitiveEntry::default(),
             },
             Instruction::MakeClosure {
                 dst: 0,

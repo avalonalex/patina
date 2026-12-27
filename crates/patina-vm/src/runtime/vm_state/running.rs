@@ -32,6 +32,7 @@ use crate::types::code_object::Arity;
 use crate::types::frame_stack::Top;
 use crate::types::instruction::PrimitiveFnId;
 use patina_core::{ValueSlot, VmCodeParts};
+use patina_primitives::CxHandler;
 use std::mem::{ManuallyDrop, MaybeUninit};
 
 /// What an instruction that ran outside came to: `Some` where it ended the
@@ -63,8 +64,8 @@ pub(super) struct Running<'s> {
     /// the loop's exit depth and the innermost prompt's and handler's, as
     /// `Return` and `pop_resolved_extents` compare them.
     floor: *const ValueSlot,
-    /// Whether any primitive's name has been rebound: while none has, no
-    /// instruction asks about its own.
+    /// Whether any primitive's name has been rebound, or any primitive
+    /// replaced: while none has, no instruction asks about its own.
     shadowed: bool,
     /// What a new window's registers hold (`FILL`), opaque to the compiler.
     fill: TaggedValue,
@@ -114,7 +115,8 @@ impl<'s> Running<'s> {
             top,
             code,
             floor: state.execution.stack().address_of(floor.bytes()),
-            shadowed: !state.shadowed_primitives.is_empty(),
+            shadowed: !state.shadowed_primitives.is_empty()
+                || !state.replaced_primitives.is_empty(),
             fill: fill_value(),
             state,
         }
@@ -366,6 +368,26 @@ impl<'s> Running<'s> {
     #[inline(always)]
     pub(super) fn control_unshadowed(&self, form: ControlForm) -> bool {
         !self.state.is_control_shadowed(form)
+    }
+
+    /// Whether a site may call the primitive `id` by its entry: its name
+    /// still has it, and the registry still holds it.
+    #[inline(always)]
+    pub(super) fn enters(&self, id: PrimitiveFnId) -> bool {
+        let index = id.0 as usize;
+        !self.shadowed
+            || !(self.state.is_primitive_shadowed(index) || self.state.is_primitive_replaced(index))
+    }
+
+    /// Call `handler`, a primitive that takes the context, on `args`. It
+    /// reaches the heap and no frame (#706), so the machine need not be whole.
+    #[inline(always)]
+    pub(super) fn call_handler(
+        &self,
+        handler: CxHandler,
+        args: &[TaggedValue],
+    ) -> Result<TaggedValue, patina_primitives::EvalError> {
+        self.state.call_cx(handler, args)
     }
 
     /// Call the primitive `id` on `args`, if it is one that takes the
