@@ -63,14 +63,23 @@
          (make-such x (third a) (list 'and (with-objects (list (cons (second a) x)) (fourth a)) p)))
         (else (list 'such x a p))))
 (define (plain t) (if (tagged? t 'such) (plain (third t)) t))   ; without the condition on top
-(define (->sum o) (if (tagged? o 'sum) (cdr o) (unknown o)))
+;; A kind of whole numbers, as whole numbers with a condition; or #f for any other type.
+(define (as-condition t)
+  (define (between low high)
+    (list 'such 'n 'int (list 'and (list 'ge (combine 1 (just 'n) -1 (fixed low)))
+                              (if high (list 'ge (combine -1 (just 'n) 1 (fixed high))) '(and)))))
+  (case (tag t)
+    ((nat) (between 0 #f)) ((byte) (between 0 255)) ((num) (between (second t) (second t)))
+    ((such) t)
+    (else #f)))
+(define (->sum o) (if (tagged? o 'sum) (cdr o) (just o)))
 (define (sum->object s)                 ; a sum that is just one unknown is that unknown
   (if (and (= 0 (constant-of s)) (= 1 (length (terms-of s))) (= 1 (cdar (terms-of s))))
       (caar (terms-of s))
       (cons 'sum s)))
 (define (changed-fact object type p)    ; with other objects and types in it
   (define (sum s)
-    (fold (lambda (t s) (combine 1 s (cdr t) (->sum (object (car t))))) (constant (constant-of s))
+    (fold (lambda (t s) (combine 1 s (cdr t) (->sum (object (car t))))) (fixed (constant-of s))
           (terms-of s)))
   (let next ((p p))
     (case (car p)

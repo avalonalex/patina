@@ -1,8 +1,8 @@
 ;;; A sum is (c (x . k) (y . j) ...), and means c + k*x + j*y + ...  c and the factors are whole
 ;;; numbers, and no factor is 0.  Each unknown is there once: any data, compared with equal?, that
 ;;; stands for a whole number.
-(define (constant n) (list n))
-(define (unknown x) (list 0 (cons x 1)))
+(define (fixed n) (list n))
+(define (just x) (list 0 (cons x 1)))
 (define (constant-of s) (car s))
 (define (terms-of s) (cdr s))
 (define (factor x s) (let ((t (assoc x (terms-of s)))) (if t (cdr t) 0)))

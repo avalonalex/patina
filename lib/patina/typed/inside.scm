@@ -56,6 +56,8 @@
         ((tagged? a 'or) (fold (lambda (m s) (sub m b s)) s (cdr a)))
         ((tagged? b 'such)
          (let ((s (sub a (third b) s))) (and s (conditions-hold? a (second b) (fourth b)) s)))
+        ((and (tagged? a 'such) (tagged? b 'nat 'byte 'num))
+         (or (sub (third a) b s) (sub a (as-condition b) s)))
         ((and (tagged? a 'such) (not (tagged? b 'or 'use))) (sub (third a) b s))
         ((tagged? a 'use) (once a b s (lambda () (sub (unfold a) b s))))
         ((tagged? b 'use) (once a b s (lambda () (sub a (unfold b) s))))

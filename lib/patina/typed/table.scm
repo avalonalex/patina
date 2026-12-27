@@ -274,4 +274,4 @@
   (let ((b (assq name standard-procedures))) (and b (show (third b)))))
 (define (type-in-table name) (third (assq name standard-procedures)))
 (define start                           ; the scope in which a program begins
-  (make-scope (append words standard-procedures standard-types) '() '() '()))
+  (make-scope (append words standard-procedures standard-types) '() '() '() '()))
