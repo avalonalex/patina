@@ -149,9 +149,9 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
         let heap = unsafe { &*heap? };
         // SAFETY: a frame's code word on the live stack: a live descriptor,
         // which the frame roots, and whose unit the frame keeps in use, so
-        // not released (`CodeRef::of_frame_word`). Read through the base
+        // not released (`CodeRef::of_word`). Read through the base
         // the heap keeps, since the collection has the region out.
-        unsafe { CodeRef::of_frame_word(heap, desc) }.map(CodeRef::body_ptr)
+        unsafe { CodeRef::of_word(heap, desc) }.map(CodeRef::body_ptr)
     };
     // The code word the last report left, as the visitor left it (#983).
     let mut shown: Option<TaggedValue> = None;
@@ -287,7 +287,7 @@ fn resolve_escaping(heap: &Heap, desc: TaggedValue) -> Option<*const CodeBody> {
     // SAFETY: a copied frame's code word, which the copy's frames name as
     // the live stack's did: a live descriptor whose unit the frame keeps in
     // use, so not released while the capture walks it.
-    let code = unsafe { CodeRef::of_frame_word(heap, desc) }?;
+    let code = unsafe { CodeRef::of_word(heap, desc) }?;
     code.escaped.set();
     Some(code.body_ptr())
 }

@@ -790,7 +790,9 @@ impl Top {
             meta.set(meta_with_pc(meta.get(), pc));
             let distance = regs.addr() - self.regs.addr();
             frame.header(HEADER_WORDS).set(TaggedValue::fixnum(0));
-            frame.header(LINK).set(link_word_of_bytes(distance, num_regs));
+            frame
+                .header(LINK)
+                .set(link_word_of_bytes(distance, num_regs));
             frame.header(CODE).set(code);
             frame.header(META).set(meta_word(0, return_reg));
             frame.header(CLOSURE).set(closure);
@@ -1729,21 +1731,20 @@ mod tests {
         stack.push(r(&f), TaggedValue::FALSE, 3, 1, FILL).unwrap();
         stack.set_pc(4);
         assert_eq!((stack.pop(), stack.pc()), (3, 6));
-        assert_eq!(stack.take_pc(), 6);
         assert_eq!(stack.top_code_word(), r(&f).desc);
         stack.assert_frames_tile();
     }
 
-    /// The dispatch loop's prologue takes the pc, and its cache follows the
-    /// top frame's code word, the stack's copy of it, which a push, a pop
-    /// and a cut keep (#942).
+    /// What the dispatch loop starts from, the pc and the top frame's code
+    /// word, the stack's copies of them, follow a push, a pop and a cut
+    /// (#942).
     #[test]
-    fn the_dispatch_prologue_follows_the_top_frames_code() {
+    fn the_stacks_copies_follow_the_top_frame() {
         let mut stack = three();
         assert_eq!(stack.top_code_word(), TaggedValue::fixnum(3));
-        assert_eq!((stack.take_pc(), stack.take_pc()), (0, 1));
+        assert_eq!(stack.pc(), 0);
         stack.pop();
-        assert_eq!(stack.take_pc(), 7);
+        assert_eq!(stack.pc(), 7);
         assert_eq!(stack.top_code_word(), TaggedValue::fixnum(2));
         stack.truncate(0);
         assert_eq!(stack.top_code_word(), NO_CODE, "no frame, no descriptor");
@@ -1991,7 +1992,6 @@ mod tests {
             [TaggedValue::fixnum(7); 4]
         );
         assert_eq!(stack.top_closure(), Some(TaggedValue::TRUE));
-        assert_eq!(stack.closure_at(stack.base()), TaggedValue::TRUE);
         stack.assert_frames_tile();
         stack.set_pc(3);
         stack.restart_top(TaggedValue::FALSE);
@@ -2008,6 +2008,124 @@ mod tests {
         stack.recode_top(r(&next));
         assert_eq!(shape(&stack)[0], (6, 0, 17, 6, 2));
         stack.assert_frames_tile();
+    }
+
+    // ── The top frame by addresses (#1422) ──────────────────────────────
+
+    /// Two stacks go through the same pushes, returns and tail calls, one by
+    /// its own methods and one by [`Top`]'s, given back to it at every step,
+    /// or at every fifth: they hold the same words, and say the same of
+    /// their top frame.
+    #[test]
+    fn frames_moved_by_address_are_the_stacks_own() {
+        for every in [1, 5] {
+            let mut own = LiveStack::reserved(1 << 20, 1 << 20);
+            let mut lent = LiveStack::reserved(1 << 20, 1 << 20);
+            let bottom = code(1, 3);
+            for stack in [&mut own, &mut lent] {
+                stack
+                    .push(r(&bottom), TaggedValue::FALSE, 0, 3, FILL)
+                    .unwrap();
+            }
+            let (mut top, mut pc) = lent.lend_top();
+            assert_eq!(pc, 0);
+            let mut running = r(&bottom).desc;
+            let mut depth = 1;
+            let mut seed = 0x9e37_79b9_u64;
+            for step in 0..2_000_u64 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let regs = (seed >> 8) as u16 % 20;
+                let next = code(2 + (seed >> 16) % 50, regs);
+                let closure = TaggedValue::fixnum(step as i64);
+                let before = (seed >> 24) as usize % 1000;
+                own.set_pc(before);
+                // SAFETY: `top` is `lent`'s, and the one the step before made
+                // of it; and each new register is written below.
+                unsafe {
+                    match seed % 4 {
+                        0 | 1 if depth < 40 => {
+                            let dst = (seed >> 40) as Reg;
+                            own.push(r(&next), closure, dst, regs, FILL).unwrap();
+                            top = top
+                                .push(before, r(&next).desc, closure, dst, regs)
+                                .expect("room for it");
+                            for reg in 0..regs {
+                                top.reg(reg).set(FILL);
+                            }
+                            (running, pc, depth) = (r(&next).desc, 0, depth + 1);
+                        }
+                        2 if depth > 1 => {
+                            let dst = own.pop();
+                            let (caller, register) = top.caller();
+                            assert_eq!(register, dst);
+                            top = caller;
+                            (running, pc) = top.code_and_pc();
+                            depth -= 1;
+                        }
+                        _ if r(&next).desc == running => {
+                            own.restart_top(closure);
+                            top.restart(closure);
+                            pc = 0;
+                        }
+                        _ => {
+                            own.replace_top(r(&next), closure, FILL).unwrap();
+                            assert!(top.replace(r(&next).desc, closure, regs, FILL));
+                            (running, pc) = (r(&next).desc, 0);
+                        }
+                    }
+                    assert_eq!(pc, own.pc());
+                    assert_eq!(running, own.top_code_word());
+                    assert_eq!(
+                        top.header_address(),
+                        lent.address_of((own.base() - HEADER_WORDS) * WORD_BYTES)
+                    );
+                    assert_eq!(top.num_regs(), own.top_end() - own.base());
+                    assert_eq!(top.closure(), own.top_closure().unwrap());
+                    if step % every == 0 {
+                        lent.take_top(top, pc, running);
+                        (top, pc) = lent.lend_top();
+                        assert_eq!(pc, own.pc());
+                        let words = |stack: &LiveStack| {
+                            let words = stack.words().iter().map(ValueSlot::get);
+                            words.collect::<Vec<_>>()
+                        };
+                        // The top frame's pc is in no word but its stack's.
+                        assert_eq!(words(&lent), words(&own), "step {step}");
+                        lent.assert_frames_tile();
+                    }
+                }
+            }
+        }
+    }
+
+    /// A push or a tail call for which the stack has no room granted leaves
+    /// the frame as it was, for the stack's own methods, which grant it.
+    #[test]
+    fn a_frame_with_no_room_granted_is_not_written() {
+        let mut stack = LiveStack::reserved(1 << 20, 1 << 20);
+        let f = code(1, 3);
+        stack.push(r(&f), TaggedValue::TRUE, 7, 3, FILL).unwrap();
+        stack.set_pc(5);
+        let words = |stack: &LiveStack| {
+            let words = stack.words().iter().map(ValueSlot::get);
+            words.collect::<Vec<_>>()
+        };
+        let before = words(&stack);
+        let (mut top, pc) = stack.lend_top();
+        top.granted = top.end.wrapping_add(HEADER_WORDS + 2);
+        let next = r(&code(2, 3)).desc;
+        // SAFETY: the stack's own top frame.
+        unsafe {
+            assert!(top.push(pc, next, TaggedValue::FALSE, 0, 3).is_none());
+            assert!(!top.replace(next, TaggedValue::FALSE, 3 + 8, FILL));
+            stack.take_top(top, pc, r(&f).desc);
+            assert_eq!(words(&stack), before);
+            // And exactly the room there is does.
+            assert!(top.push(pc, next, TaggedValue::FALSE, 0, 2).is_some());
+            assert!(top.replace(next, TaggedValue::FALSE, 3 + 7, FILL));
+        }
     }
 
     // ── The reservation's pages (4d.8, #909) ────────────────────────────

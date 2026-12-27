@@ -16,14 +16,13 @@ pub(super) use lent::{lend_for_load, would_lend};
 use running::{Running, Step};
 
 use super::control::{
-    Reentry, WindStub, abort_to_prompt, across_reentry, call_any,
-    call_value, call_value_with_probe, capture_delimited, captured_handlers, classify_error,
-    exec_call_primitive, exec_call_primitive_direct, cx_call_failed, find_prompt,
-    finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
-    pop_resolved_extents, push_invoke_step, raise_step, resume_step,
-    spread_apply_args, step_wind_jump, step_wind_jump_with,
-    tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
-    unpack_values, vm_raise_value, wind_step,
+    Reentry, WindStub, abort_to_prompt, across_reentry, call_any, call_value,
+    call_value_with_probe, capture_delimited, captured_handlers, classify_error, cx_call_failed,
+    exec_call_primitive, exec_call_primitive_direct, find_prompt, finish_delimited_invoke,
+    invoke_step, is_catchable, park_escape, park_transfer, pop_resolved_extents, push_invoke_step,
+    raise_step, resume_step, spread_apply_args, step_wind_jump, step_wind_jump_with,
+    tail_call_value, tail_call_value_with_probe, tail_invoke_delimited, unpack_values,
+    vm_raise_value, wind_step,
 };
 use super::execution_state::ReturnFrame;
 use crate::compiler::liveness::{check_operands, destination};
@@ -50,6 +49,7 @@ use patina_runtime::{LibraryLoaderRegistry, LibraryRegistry};
 use rustc_hash::FxHashMap;
 
 use std::cell::RefCell;
+use std::mem::MaybeUninit;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -3118,6 +3118,9 @@ fn store_global_cold(
 #[inline(never)]
 fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> Step {
     let mut run = Running::enter(state, exit_depth);
+    // Of its own, so that no closure in an arm borrows `run` for it, and with
+    // it the rest of `run`, which then stays in memory.
+    let heap = run.heap();
 
     /// Register `$reg` of the running frame.
     macro_rules! get {
@@ -3202,9 +3205,8 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             Instruction::Move { dst, src } => set!(dst, get!(src)),
 
             Instruction::LoadClosure { dst, slot } => {
-                let value = (run.closure())
-                    .and_then(|c| run.heap().get_vm_closure_free_var(c, slot as usize));
-                match value {
+                // SAFETY: the instruction's operand.
+                match unsafe { run.free_variable(slot) } {
                     Some(value) => set!(dst, value),
                     None => return run.outside(move |_, _| Err(no_free_variable(slot))),
                 }
@@ -3225,12 +3227,12 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             // linked where it was compiled, names the record, so the read
             // keys on the binding, never the spelling.
             Instruction::LoadGlobal { dst, link } => {
-                let code = run.code();
-                match code.links().get(run.heap(), link) {
+                let links = run.links();
+                match links.get(heap, link) {
                     Some(value) => set!(dst, value),
                     None => {
                         return run.outside(move |state, base| {
-                            let value = load_global_cold(state, code.links(), link)?;
+                            let value = load_global_cold(state, links, link)?;
                             state.execution.set_top(base, dst, value);
                             Ok(None)
                         });
@@ -3241,14 +3243,14 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             // #852's order: the old value from the cell the store writes,
             // the mark, which only a primitive's needs, then the store.
             Instruction::StoreGlobal { link, src } => {
-                let (value, code) = (get!(src), run.code());
-                match code.links().assignee(run.heap(), link) {
-                    Some((cell, old)) if !run.heap().is_primitive(old) => {
-                        LinkTable::assign(run.heap(), cell, value);
+                let (value, links) = (get!(src), run.links());
+                match links.assignee(heap, link) {
+                    Some((cell, old)) if !heap.is_primitive(old) => {
+                        LinkTable::assign(heap, cell, value);
                     }
                     _ => {
                         return run.outside(move |state, _| {
-                            store_global(state, code.links(), link, value)?;
+                            store_global(state, links, link, value)?;
                             Ok(None)
                         });
                     }
@@ -3261,9 +3263,8 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             // read-through record the unit's table links, keeping its word,
             // and reports the definition to `PATINA_SCOPE_TRACE` (#836).
             Instruction::Define { link, src } => {
-                let (value, code) = (get!(src), run.code());
+                let (value, links) = (get!(src), run.links());
                 return run.outside(move |state, _| {
-                    let links = code.links();
                     let ns = links.namespace().expect("a unit's table is linked at load");
                     define_global(state, ns, Rc::clone(links.name(link)), value);
                     Ok(None)
@@ -3283,15 +3284,13 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             }
 
             Instruction::AllocCell { dst, src } => {
-                set!(dst, run.heap().alloc_mutable_cell(get!(src)));
+                set!(dst, heap.alloc_mutable_cell(get!(src)));
             }
 
-            Instruction::ReadCell { dst, cell } => {
-                match run.heap().read_mutable_cell(get!(cell)) {
-                    Some(value) => set!(dst, value),
-                    None => return run.outside(|_, _| Err(not_a_cell("ReadCell"))),
-                }
-            }
+            Instruction::ReadCell { dst, cell } => match heap.read_mutable_cell(get!(cell)) {
+                Some(value) => set!(dst, value),
+                None => return run.outside(|_, _| Err(not_a_cell("ReadCell"))),
+            },
 
             Instruction::WriteCell { cell, src } => {
                 let (cell, value) = (get!(cell), get!(src));
@@ -3305,7 +3304,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                     )
                 };
                 // Through the funnel (#708), which checks the holder.
-                if !(run.heap()).try_store(patina_core::CellValue(cell), value) {
+                if !heap.try_store(patina_core::CellValue(cell), value) {
                     return run.outside(|_, _| Err(not_a_cell("WriteCell")));
                 }
             }
@@ -3345,9 +3344,11 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                         let code = CodeRef::of_closure(&state.heap.borrow(), callee);
                         state.execution.await_destination(base, dst);
                         call_value_with_probe(state, callee, code, &args, dst)?;
-                        // The callee's entry, or a generic call's return: a
-                        // poll site (§12) either way.
-                        poll(state)?;
+                        // A generic call's return: a poll site (§12). A
+                        // closure's frame polled at its entry instead.
+                        if code.is_none() {
+                            poll(state)?;
+                        }
                         Ok(None)
                     });
                 }
@@ -3363,7 +3364,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                         let code = CodeRef::of_closure(&state.heap.borrow(), callee);
                         let exit =
                             tail_call_value_with_probe(state, callee, code, &args, exit_depth)?;
-                        if exit.is_none() {
+                        if exit.is_none() && code.is_none() {
                             poll(state)?;
                         }
                         Ok(exit)
@@ -3657,7 +3658,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 ref args,
                 dst,
             } => {
-                let mut buffer = [TaggedValue::NULL; INLINE_ARGS];
+                let mut buffer = [const { MaybeUninit::uninit() }; INLINE_ARGS];
                 let inline = args.len() <= INLINE_ARGS && run.unshadowed(func_id);
                 let slow = |state: &mut VmState, base| {
                     let args = registers_at(state, base, args);
@@ -3666,10 +3667,9 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 if !inline {
                     return run.outside(slow);
                 }
-                for (slot, &arg) in buffer.iter_mut().zip(args) {
-                    *slot = get!(arg);
-                }
-                primitive!(func_id, &buffer[..args.len()], dst, slow);
+                // SAFETY: the instruction's operands.
+                let staged = unsafe { run.stage(args, &mut buffer) };
+                primitive!(func_id, staged, dst, slow);
             }
 
             Instruction::CallPrimitiveDirect {
@@ -3677,7 +3677,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 ref args,
                 dst,
             } => {
-                let mut buffer = [TaggedValue::NULL; INLINE_ARGS];
+                let mut buffer = [const { MaybeUninit::uninit() }; INLINE_ARGS];
                 let slow = |state: &mut VmState, base| {
                     let args = registers_at(state, base, args);
                     exec_call_primitive_direct(state, base, func_id, &args, dst)
@@ -3685,10 +3685,9 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 if args.len() > INLINE_ARGS {
                     return run.outside(slow);
                 }
-                for (slot, &arg) in buffer.iter_mut().zip(args) {
-                    *slot = get!(arg);
-                }
-                primitive!(func_id, &buffer[..args.len()], dst, slow);
+                // SAFETY: the instruction's operands.
+                let staged = unsafe { run.stage(args, &mut buffer) };
+                primitive!(func_id, staged, dst, slow);
             }
 
             // ── Inline primitive opcodes (Track P P3) ───────────────────
@@ -3705,7 +3704,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                         // `None` on overflow, which the handler promotes.
                         x.fixnum_add(y)
                     } else {
-                        flonum_op(run.heap(), x, y, Heap::flonum_add)
+                        flonum_op(heap, x, y, Heap::flonum_add)
                     }
                 });
             }
@@ -3722,7 +3721,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                     if x.is_fixnum() && y.is_fixnum() {
                         x.fixnum_sub(y)
                     } else {
-                        flonum_op(run.heap(), x, y, Heap::flonum_sub)
+                        flonum_op(heap, x, y, Heap::flonum_sub)
                     }
                 });
             }
@@ -3739,7 +3738,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                     if x.is_fixnum() && y.is_fixnum() {
                         x.fixnum_mul(y)
                     } else {
-                        flonum_op(run.heap(), x, y, Heap::flonum_mul)
+                        flonum_op(heap, x, y, Heap::flonum_mul)
                     }
                 });
             }
@@ -3756,7 +3755,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                     if x.is_fixnum() && y.is_fixnum() {
                         Some(TaggedValue::boolean(x.fixnum_lt(y)))
                     } else {
-                        flonum_op(run.heap(), x, y, Heap::flonum_lt).map(TaggedValue::boolean)
+                        flonum_op(heap, x, y, Heap::flonum_lt).map(TaggedValue::boolean)
                     }
                 });
             }
@@ -3773,7 +3772,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                     if x.is_fixnum() && y.is_fixnum() {
                         Some(TaggedValue::boolean(x.fixnum_eq(y)))
                     } else {
-                        flonum_op(run.heap(), x, y, Heap::flonum_eq).map(TaggedValue::boolean)
+                        flonum_op(heap, x, y, Heap::flonum_eq).map(TaggedValue::boolean)
                     }
                 });
             }
@@ -3800,9 +3799,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 link,
             } => {
                 let (x, y) = (get!(a), get!(b));
-                inline_primitive!(func_id, link, dst, [x, y], {
-                    Some(run.heap().alloc_pair(x, y))
-                });
+                inline_primitive!(func_id, link, dst, [x, y], Some(heap.alloc_pair(x, y)));
             }
 
             // Native pairs only: a boxed pair, and a type error, are the
@@ -3815,7 +3812,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             } => {
                 let x = get!(src);
                 inline_primitive!(func_id, link, dst, [x], {
-                    x.is_pair().then(|| run.heap().car(x))
+                    x.is_pair().then(|| heap.car(x))
                 });
             }
 
@@ -3827,7 +3824,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             } => {
                 let x = get!(src);
                 inline_primitive!(func_id, link, dst, [x], {
-                    x.is_pair().then(|| run.heap().cdr(x))
+                    x.is_pair().then(|| heap.cdr(x))
                 });
             }
 
@@ -3873,8 +3870,8 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                     TestOp::Eq => Some(x.raw() == y.raw()),
                     TestOp::Lt if fixnums => Some(x.fixnum_lt(y)),
                     TestOp::NumEq if fixnums => Some(x.fixnum_eq(y)),
-                    TestOp::Lt => flonum_op(run.heap(), x, y, Heap::flonum_lt),
-                    TestOp::NumEq => flonum_op(run.heap(), x, y, Heap::flonum_eq),
+                    TestOp::Lt => flonum_op(heap, x, y, Heap::flonum_lt),
+                    TestOp::NumEq => flonum_op(heap, x, y, Heap::flonum_eq),
                 };
                 match verdict {
                     Some(true) => {
@@ -4009,7 +4006,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                     if vec.is_vector() && index.is_fixnum() {
                         usize::try_from(index.as_fixnum_unchecked())
                             .ok()
-                            .and_then(|i| run.heap().vector_get(vec, i))
+                            .and_then(|i| heap.vector_get(vec, i))
                     } else {
                         None
                     }
@@ -4040,7 +4037,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                                 patina_core::Value::from_tagged(x),
                             )
                         };
-                        (run.heap()).try_store(patina_core::MachineVectorElem(vec, i), x)
+                        heap.try_store(patina_core::MachineVectorElem(vec, i), x)
                     })
                     .map(|_| TaggedValue::UNSPECIFIED)
                 });

@@ -16,9 +16,7 @@ use crate::types::continuation::{
 use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom, Top};
 use crate::types::{CallFrame, Depth, FrameStack};
 use patina_core::heap::{Heap, VectorElements};
-use patina_core::{
-    Carrier, CheckCell, GC_CHECK, LinkTable, SlotVisitor, TaggedValue, Trace, ValueSlot,
-};
+use patina_core::{Carrier, CheckCell, GC_CHECK, SlotVisitor, TaggedValue, Trace, ValueSlot};
 use std::cell::Cell;
 use std::ops::Range;
 use std::pin::Pin;
@@ -322,78 +320,6 @@ impl Trace for RunningCode {
     fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
         let RunningCode(desc) = self;
         desc.trace(visitor);
-    }
-}
-
-/// The dispatch loop's cache of the code it runs (#942): the descriptor,
-/// which [`RunningCode`] roots, its body, which is outside the blocks, its
-/// constants, the descriptor's own words in the non-moving space (or outside
-/// the blocks, of one too large for it), and their number; and its unit's
-/// link table, which the descriptor holds by `Rc` and the body does not (#946). The
-/// loop compares the descriptor with the top frame's code word before each
-/// instruction and refreshes the cache where they differ
-/// ([`ExecutionState::refresh_code`]), and each instruction reads it by
-/// reference (#942's first and second tuning rules, `PRD/GC_PRD.md` §9.7).
-/// The pointers hold while the descriptor's unit is in use, which the top
-/// frame running it keeps it (`CodeRef`'s comment): an instruction reads
-/// them only while the top frame's word is the descriptor.
-#[derive(Clone, Copy)]
-pub(super) struct CurCode {
-    pub(super) desc: TaggedValue,
-    pub(super) body: *const CodeBody,
-    pub(super) consts: *const TaggedValue,
-    pub(super) nconst: u32,
-    pub(super) links: *const LinkTable,
-}
-
-impl CurCode {
-    /// The running code's link table (#946), which its descriptor holds:
-    /// what `LoadGlobal`, `StoreGlobal` and `Define` read and write their
-    /// globals through, with no read of the body.
-    #[inline(always)]
-    pub(super) fn links(&self) -> &LinkTable {
-        debug_assert!(!self.links.is_null());
-        // SAFETY: the table the running descriptor holds by `Rc`, which
-        // `RunningCode` roots, and which keeps it while it owns its entry:
-        // only a release takes it, and no release lets go of a unit a frame
-        // runs (`CodeRef`'s comment). Never null: every loaded descriptor
-        // holds a table, a stub's an empty one.
-        unsafe { &*self.links }
-    }
-
-    /// The code itself, its instructions and what a call asks of it.
-    #[inline(always)]
-    pub(super) fn body(&self) -> &CodeBody {
-        // SAFETY: the body of a descriptor whose unit is in use (the type's
-        // comment).
-        unsafe { &*self.body }
-    }
-
-    /// The code that `desc`, the code word of a frame or of a closure, names:
-    /// `None` for a retired closure's `#f`.
-    ///
-    /// # Safety
-    ///
-    /// `desc`, if a block object, is a live descriptor whose unit is in use:
-    /// a frame's, which the frame roots and keeps in use (`CodeRef`'s
-    /// comment), or a closure's, which the closure keeps alive and whose unit
-    /// escaped when the closure was made (`CodeBody::escaped`), so that it is
-    /// not released before the descriptor dies (#943). A check build checks
-    /// it.
-    #[inline(always)]
-    pub(super) unsafe fn of_word(heap: &Heap, desc: TaggedValue) -> Option<CurCode> {
-        if !desc.is_headered() {
-            return None;
-        }
-        // SAFETY: the caller's contract.
-        let parts = unsafe { heap.vm_code_parts_unchecked(desc) };
-        Some(CurCode {
-            desc,
-            body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
-            consts: parts.constants,
-            nconst: parts.len as u32,
-            links: parts.links,
-        })
     }
 }
 

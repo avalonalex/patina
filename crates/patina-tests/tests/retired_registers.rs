@@ -7,9 +7,10 @@
 //! `UNSPECIFIED`, a legal value, so a wrong map turned a live value into a
 //! plausible one: the program failed later, at an unrelated instruction, or
 //! not at all. In a check build retirement writes `DEAD_SLOT` instead, and
-//! the VM panics where one is read: in `reg_at`, which every instruction's
-//! operands go through, and in the closure-call fast path's argument copy,
-//! which reads the caller's registers directly (`call_closure_from_regs`).
+//! the VM panics where one is read: in the dispatch loop's `Running::get`, which
+//! an instruction's operands go through, a call's arguments among them, or
+//! `VmState::reg_at` outside the loop, and where the arguments of a rest list
+//! are read (`rest_list`).
 //!
 //! The controls make the maps wrong on purpose, with patina-vm's test-only
 //! switch (`test_support::DropHighestLive`): while it is alive, retirement
@@ -130,12 +131,12 @@ control!(
 );
 control!(
     a_retired_fixed_argument_of_a_variadic_call_panics_at_the_argument_copy,
-    "read of a retired register as a call's argument",
+    "read of a retired register as an instruction's operand: r4 at pc 4",
     VARIADIC_FIXED
 );
 control!(
     a_retired_argument_of_a_fixed_arity_call_panics_at_the_argument_copy,
-    "read of a retired register as a call's argument",
+    "read of a retired register as an instruction's operand: r4 at pc 4",
     FIXED
 );
 

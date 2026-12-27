@@ -27,11 +27,11 @@
 //! is not: a borrow of it would keep every field in memory.
 
 use super::*;
-use crate::runtime::execution_state::{CurCode, argument_slots, fill_value};
+use crate::runtime::execution_state::{argument_slots, fill_value};
 use crate::types::code_object::Arity;
 use crate::types::frame_stack::Top;
 use crate::types::instruction::PrimitiveFnId;
-use patina_core::ValueSlot;
+use patina_core::{ValueSlot, VmCodeParts};
 use std::mem::{ManuallyDrop, MaybeUninit};
 
 /// What an instruction that ran outside came to: `Some` where it ended the
@@ -40,7 +40,7 @@ pub(super) type Step = Result<Option<TaggedValue>, VmError>;
 
 /// The most arguments a tail call stages here. One of more takes the way
 /// outside.
-const STAGED: usize = 16;
+pub(super) const STAGED: usize = 16;
 
 /// See the [module](self).
 pub(super) struct Running<'s> {
@@ -54,7 +54,10 @@ pub(super) struct Running<'s> {
     /// The running code's first instruction, which pcs count from.
     first: *const Instruction,
     top: Top,
-    code: CurCode,
+    /// The running code. Its constants and its link table are its descriptor's,
+    /// read there where an instruction asks for one: held here, they took a
+    /// register's reload at every instruction.
+    code: CodeRef,
     /// A frame whose header is here or below does not return inside: its
     /// return ends the loop, or closes a prompt or a handler. The deepest of
     /// the loop's exit depth and the innermost prompt's and handler's, as
@@ -89,9 +92,12 @@ impl<'s> Running<'s> {
         let carrier: &'s Carrier = unsafe { &*std::ptr::from_ref(&*state.mutator) };
         // SAFETY: the top frame's code word, which the frame roots, and whose
         // unit it keeps in use.
-        let code = unsafe { CurCode::of_word(heap, desc) }.expect("a frame's code word");
-        let instructions = &code.body().instructions;
-        assert!(pc < instructions.len(), "pc {pc} is past the end of its code");
+        let code = unsafe { CodeRef::of_word(heap, desc) }.expect("a frame's code word");
+        let instructions = &code.instructions;
+        assert!(
+            pc < instructions.len(),
+            "pc {pc} is past the end of its code"
+        );
         let first = instructions.as_ptr();
         let mut floor = exit_depth;
         if let Some(prompt) = state.execution.prompts().last() {
@@ -152,9 +158,7 @@ impl<'s> Running<'s> {
         let pc = self.pc();
         // SAFETY: `top` is current: only this has moved it since `enter`, and
         // `call` wrote every register of each frame it pushed.
-        unsafe {
-            (self.state.execution).take_top(self.top, pc, self.code.desc)
-        }
+        unsafe { (self.state.execution).take_top(self.top, pc, self.code.desc) }
     }
 
     /// The pc of the next instruction.
@@ -173,7 +177,7 @@ impl<'s> Running<'s> {
         // loop's frame entries alone would reach (#624).
         self.state.assert_no_gc.assert_none_open();
         patina_core::census::vm_instruction();
-        debug_assert!(self.pc() < self.code.body().instructions.len());
+        debug_assert!(self.pc() < self.code.instructions.len());
         let instruction = self.next;
         self.next = instruction.wrapping_add(1);
         // SAFETY: an instruction of the running code: a pc a frame was left
@@ -237,7 +241,7 @@ impl<'s> Running<'s> {
     #[cold]
     #[inline(never)]
     fn read_of_a_retired_register(&self, reg: Reg) -> ! {
-        let id = self.code.body().id;
+        let id = self.code.id;
         retired_register("as an instruction's operand", reg, self.pc() - 1, id)
     }
 
@@ -248,17 +252,29 @@ impl<'s> Running<'s> {
     /// `index` is an operand of the running instruction.
     #[inline(always)]
     pub(super) unsafe fn constant(&self, index: usize) -> TaggedValue {
-        debug_assert!(index < self.code.nconst as usize);
+        let parts = self.parts();
+        debug_assert!(index < parts.len);
         // SAFETY: in bounds by the code's load's check. The constants are the
-        // running descriptor's own, outside the blocks, so no allocation
-        // moves them (decision D3 on #782).
-        unsafe { *self.code.consts.add(index) }
+        // running descriptor's own (decision D3 on #782).
+        unsafe { *parts.constants.add(index) }
     }
 
-    /// The running code, for an instruction that goes on outside.
+    /// What the running code's descriptor holds.
     #[inline(always)]
-    pub(super) fn code(&self) -> CurCode {
-        self.code
+    fn parts(&self) -> VmCodeParts {
+        // SAFETY: the top frame's descriptor, which the frame roots, and whose
+        // unit it keeps in use.
+        unsafe { self.heap.vm_code_parts_unchecked(self.code.desc) }
+    }
+
+    /// The running code's link table (#946).
+    #[inline(always)]
+    pub(super) fn links(&self) -> &'s LinkTable {
+        // SAFETY: the table the running descriptor holds by `Rc`, and keeps
+        // while its unit is in use, as long as an instruction of it runs
+        // (`CodeRef`'s comment). Every loaded descriptor holds one, a stub's
+        // an empty one.
+        unsafe { &*self.parts().links }
     }
 
     /// The heap, for a read, a store or an allocation: none of them collects.
@@ -273,6 +289,40 @@ impl<'s> Running<'s> {
         // SAFETY: `top` is current.
         let closure = unsafe { self.top.closure() };
         closure.is_closure().then_some(closure)
+    }
+
+    /// Free variable `slot` of the closure the top frame runs, if it runs one.
+    ///
+    /// # Safety
+    ///
+    /// `slot` is an operand of the running instruction, a `LoadClosure`.
+    #[inline(always)]
+    pub(super) unsafe fn free_variable(&self, slot: u16) -> Option<TaggedValue> {
+        let (closure, nfree) = (self.closure()?, usize::from(self.code.num_free));
+        // SAFETY: the frame roots its closure, which is of the code it runs
+        // (`call`, `tail_call`), and the load checked `slot` against the
+        // code's count, the one its descriptor was made with (`load_unit`).
+        Some(unsafe { (self.heap).vm_closure_free_var_unchecked(closure, nfree, slot.into()) })
+    }
+
+    /// The registers `args`, of which there are at most `N`, in order.
+    ///
+    /// # Safety
+    ///
+    /// They are operands of the running instruction.
+    #[inline(always)]
+    pub(super) unsafe fn stage<'b, const N: usize>(
+        &self,
+        args: &[Reg],
+        buffer: &'b mut [MaybeUninit<TaggedValue>; N],
+    ) -> &'b [TaggedValue] {
+        let staged = &mut buffer[..args.len()];
+        for (slot, &arg) in staged.iter_mut().zip(args) {
+            // SAFETY: the caller's.
+            slot.write(unsafe { self.get(arg) });
+        }
+        // SAFETY: each was just written, one for each argument.
+        unsafe { staged.assume_init_ref() }
     }
 
     /// A closure of constant `code`, with the registers `free_vars` for its
@@ -290,20 +340,19 @@ impl<'s> Running<'s> {
         // unit's members share one table (`load_unit`).
         debug_assert!(
             (self.heap.vm_code_parts(code))
-                .is_some_and(|parts| std::ptr::eq(parts.links, self.code.links)),
+                .is_some_and(|parts| std::ptr::eq(parts.links, self.links())),
             "a closure of code that does not share its maker's link table (#836)"
         );
         // It can outlive the form: its unit, the maker's, escapes (#943).
-        self.code.body().escaped.set();
+        self.code.escaped.set();
         let top = self.top;
         // SAFETY: the descriptor its unit's load made for the member (#942),
         // live while the running one holds it, which a check build checks;
         // and registers of the running frame. The allocation refuses a
         // register whose value is `DEAD_SLOT`, as `get` does.
         unsafe {
-            (self.heap).alloc_vm_closure_unchecked(code, free_vars.len(), |i| {
-                top.reg(free_vars[i]).get()
-            })
+            (self.heap)
+                .alloc_vm_closure_unchecked(code, free_vars.len(), |i| top.reg(free_vars[i]).get())
         }
     }
 
@@ -336,16 +385,16 @@ impl<'s> Running<'s> {
     /// with no read of a descriptor where it is the running code (#942's
     /// third tuning rule).
     #[inline(always)]
-    fn callee(&self, callee: TaggedValue, count: usize) -> Option<CurCode> {
+    fn callee(&self, callee: TaggedValue, count: usize) -> Option<CodeRef> {
         let word = self.heap.get_vm_closure_code(callee)?;
         let code = if word.raw() == self.code.desc.raw() {
             self.code
         } else {
             // SAFETY: a closure's code word, which the closure keeps alive,
             // and whose unit escaped when the closure was made.
-            unsafe { CurCode::of_word(self.heap, word) }?
+            unsafe { CodeRef::of_word(self.heap, word) }?
         };
-        let takes = match code.body().arity {
+        let takes = match code.arity {
             Arity::Fixed(n) => count == n as usize,
             Arity::Variadic(n) => count >= n as usize,
         };
@@ -366,7 +415,7 @@ impl<'s> Running<'s> {
         let Some(code) = self.callee(callee, args.len()) else {
             return false;
         };
-        let (pc, arity, num_regs) = (self.pc(), code.body().arity, code.body().num_regs);
+        let (pc, arity, num_regs) = (self.pc(), code.arity, code.num_regs);
         // SAFETY: `top` is current, and below every register of the new
         // frame is written.
         let pushed = unsafe { self.top.push(pc, code.desc, callee, dst, num_regs) };
@@ -415,23 +464,19 @@ impl<'s> Running<'s> {
         let Some(code) = self.callee(callee, args.len()) else {
             return false;
         };
-        let (arity, num_regs) = (code.body().arity, code.body().num_regs);
+        let (arity, num_regs) = (code.arity, code.num_regs);
         // Read before the first is written: the callee's window is this one.
-        let mut staged = [const { MaybeUninit::<TaggedValue>::uninit() }; STAGED];
-        for (slot, &arg) in staged.iter_mut().zip(args) {
-            // SAFETY: this frame's registers, by the contract.
-            slot.write(unsafe { self.get(arg) });
-        }
-        // SAFETY: `staged` holds as many values as there are arguments. `top`
-        // is current, and `replace` leaves it so; the frame then has the
-        // callee's registers, one for each parameter.
+        let mut buffer = [const { MaybeUninit::uninit() }; STAGED];
+        // SAFETY: this frame's registers, by the contract.
+        let staged = unsafe { self.stage(args, &mut buffer) };
+        // SAFETY: `top` is current, and `replace` leaves it so; the frame then
+        // has the callee's registers, one for each parameter.
         unsafe {
             if code.desc.raw() == self.code.desc.raw() {
                 self.top.restart(callee);
             } else if !(self.top).replace(code.desc, callee, num_regs, self.fill) {
                 return false;
             }
-            let staged = staged[..args.len()].assume_init_ref();
             let fixed = match arity {
                 Arity::Fixed(_) => args.len(),
                 Arity::Variadic(fixed) => {
@@ -481,22 +526,22 @@ impl<'s> Running<'s> {
         if desc.raw() != self.code.desc.raw() {
             // SAFETY: a frame's code word, which the frame roots, and whose
             // unit it keeps in use.
-            let code = unsafe { CurCode::of_word(self.heap, desc) };
+            let code = unsafe { CodeRef::of_word(self.heap, desc) };
             self.code = code.expect("a frame's code word");
-            self.first = self.code.body().instructions.as_ptr();
+            self.first = self.code.instructions.as_ptr();
         }
         // One pc past the frame's code can be, where its last instruction
         // raised, and no handler returns there (`route_error`).
-        assert!(pc < self.code.body().instructions.len());
+        assert!(pc < self.code.instructions.len());
         self.next = self.first.wrapping_add(pc);
         true
     }
 
     /// Run `code` from its start, in the top frame, which is its.
     #[inline(always)]
-    fn run(&mut self, code: CurCode) {
+    fn run(&mut self, code: CodeRef) {
         self.code = code;
-        self.first = code.body().instructions.as_ptr();
+        self.first = code.instructions.as_ptr();
         self.next = self.first;
     }
 

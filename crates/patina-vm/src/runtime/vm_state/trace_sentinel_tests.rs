@@ -1219,7 +1219,7 @@ fn assembled(instructions: Vec<Instruction>, constants: Vec<TaggedValue>) -> Cod
 }
 
 /// A machine that collects at every outermost poll (`GcMode::Zeal`), with a
-/// unit A that answers 42 and a closure of A, which escapes A as
+/// unit A that answers 42, whatever its arguments, and a closure of A, which escapes A as
 /// `MakeClosure` does, so that A stays loaded while the closure lives.
 fn zeal_with_callee() -> (VmState, TaggedValue) {
     let heap = patina_core::heap::new_shared_heap();
@@ -1227,22 +1227,19 @@ fn zeal_with_callee() -> (VmState, TaggedValue) {
     let mut state = VmState::with_gc_mode(heap, globals, GcMode::Zeal);
     let globals = Rc::clone(state.global_env());
     let literals = patina_core::LiteralPool::new(&state.heap.borrow());
+    let mut answer = assembled(
+        vec![
+            Instruction::LoadImmediate {
+                dst: 0,
+                val: TaggedValue::fixnum(42),
+            },
+            Instruction::Return { val: 0 },
+        ],
+        Vec::new(),
+    );
+    answer.body.arity = Arity::Variadic(0);
     let (a, window) = state
-        .load_unit(
-            assembled(
-                vec![
-                    Instruction::LoadImmediate {
-                        dst: 0,
-                        val: TaggedValue::fixnum(42),
-                    },
-                    Instruction::Return { val: 0 },
-                ],
-                Vec::new(),
-            ),
-            Vec::new(),
-            &globals,
-            literals,
-        )
+        .load_unit(answer, Vec::new(), &globals, literals)
         .into_parts();
     let closure = (state.heap.borrow()).alloc_vm_closure(a, &[]);
     state.code_ref(a).expect("loaded").escaped.set();
@@ -1279,113 +1276,132 @@ fn doomed_frame_closure(state: &VmState) -> (TaggedValue, TaggedValue) {
     (closure, doomed)
 }
 
-/// Code that tail-calls the closure in its first constant.
-fn tail_calling(closure: TaggedValue) -> CodeObject {
+/// Code that tail-calls the closure in its first constant: `outside` the
+/// dispatch loop, with more arguments than it stages, or in it.
+fn tail_calling(closure: TaggedValue, outside: bool) -> CodeObject {
+    let args = vec![
+        0;
+        if outside {
+            super::running::STAGED + 1
+        } else {
+            0
+        }
+    ];
     assembled(
         vec![
             Instruction::LoadConst { dst: 0, idx: 0 },
-            Instruction::TailCall {
-                func: 0,
-                args: Vec::new(),
-            },
+            Instruction::TailCall { func: 0, args },
         ],
         vec![closure],
     )
 }
 
-/// A top-level form that ends in a tail call: the loop starts with the
-/// form's unit B as its running code, and the callee's entry poll comes
-/// after `tail_replace` has given B's frame to the callee and before any
-/// dispatch has refreshed `cur_code`. A collection there finds B held only
-/// by the code store and the loop's stale `cur_code`, so only the running
-/// code's id keeps B's table, which the loop wrote where it started
-/// (`current_code`). Under zeal the run collects at the loop's start and at
-/// that entry poll, and nowhere else: the callee's `Return` passes none.
-/// B's frame runs under a retired closure whose free variable alone holds a
-/// doomed vector: freed, it shows the second collection came after
-/// `tail_replace`, while B's frame no longer held B.
-#[test]
-fn a_tail_call_from_a_top_level_form_keeps_the_forms_link_table() {
-    let (mut state, closure) = zeal_with_callee();
-    let mut s = Sentinels::new(&state.heap.borrow());
-    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
-    let (_, b) = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
-    let (retired, doomed) = doomed_frame_closure(&state);
-    let b = state.code_ref(b).expect("loaded");
-    state.execution.push_frame(b, retired, 0).unwrap();
-    let collections = state.heap.borrow().gc_collections();
-
-    let result = super::run_top_frame(&mut state);
-    assert_eq!(result.ok(), Some(TaggedValue::fixnum(42)));
-    assert_eq!(
-        state.heap.borrow().gc_collections() - collections,
-        2,
-        "at the loop's start and at the callee's entry, after the tail call"
-    );
-    let heap = state.heap.borrow();
-    s.assert_survived(&heap);
-    assert_freed(
-        &heap,
-        doomed,
-        "doomed: B's frame's closure, replaced by the tail call",
-    );
+/// What the tests below find at the callee's entry poll, after a tail call
+/// that took its frame from the unit whose table links `x`. Made outside the
+/// loop, the call is an instruction of that unit's code still, and borrows it,
+/// so the running code's descriptor keeps the unit. Made in the loop, nothing
+/// has it: the poll is the callee's own, and the unit is garbage there.
+fn assert_kept_only_outside(heap: &Heap, s: &Sentinels, x: TaggedValue, outside: bool) {
+    if outside {
+        s.assert_survived(heap);
+    } else {
+        assert_freed(heap, x, "x, which the unit that made the call linked");
+    }
 }
 
-/// The same after a return (`dispatch_frame`'s write): a frame of unit M is
-/// below the form's unit B, whose `Return` lands in M with no poll, and the
-/// next dispatch refreshes `cur_code` to M, which tail-calls A. At A's
-/// entry poll M is held only by the code store and `cur_code`, so only the
-/// running code's id, written where the dispatch changed `cur_code`, keeps
-/// M's table. The run collects twice, at the loop's start, when M's frame
-/// keeps its table, and at A's entry. M's frame runs under a retired
-/// closure whose free variable alone holds a doomed vector, freed only by a
-/// collection after M's tail call replaced the closure (as in the test
-/// above).
+/// A top-level form that ends in a tail call: the loop starts with the
+/// form's unit B as its running code, and the callee's entry poll comes
+/// after the call has given B's frame to the callee. Outside the loop B is
+/// then held only by the code store and by the running code's descriptor
+/// (`RunningCode`), which keeps its table. Under zeal the run collects at the
+/// loop's start and at that entry poll, and nowhere else: the callee's
+/// `Return` passes none. B's frame runs under a retired closure whose free
+/// variable alone holds a doomed vector: freed, it shows the second
+/// collection came after the tail call, while B's frame no longer held B.
+#[test]
+fn a_tail_call_from_a_top_level_form_keeps_the_forms_link_table() {
+    for outside in [true, false] {
+        let (mut state, closure) = zeal_with_callee();
+        let mut s = Sentinels::new(&state.heap.borrow());
+        let (x, y) = linked_values(&state.heap.borrow(), &mut s);
+        let (_, b) = load_linked(&mut state, tail_calling(closure, outside), &["x"], x, y);
+        let (retired, doomed) = doomed_frame_closure(&state);
+        let b = state.code_ref(b).expect("loaded");
+        state.execution.push_frame(b, retired, 0).unwrap();
+        let collections = state.heap.borrow().gc_collections();
+
+        let result = super::run_top_frame(&mut state);
+        assert_eq!(result.ok(), Some(TaggedValue::fixnum(42)));
+        assert_eq!(
+            state.heap.borrow().gc_collections() - collections,
+            2,
+            "at the loop's start and at the callee's entry, after the tail call"
+        );
+        let heap = state.heap.borrow();
+        assert_kept_only_outside(&heap, &s, x, outside);
+        assert_freed(
+            &heap,
+            doomed,
+            "doomed: B's frame's closure, replaced by the tail call",
+        );
+    }
+}
+
+/// The same after a return: a frame of unit M is below the form's unit B,
+/// whose `Return` lands in M with no poll, and M tail-calls A. At A's entry
+/// poll M is held only by the code store and the running code's descriptor,
+/// which is M's, not B's, that the loop started with. The run collects twice,
+/// at the loop's start, when M's frame keeps its table, and at A's entry. M's
+/// frame runs under a retired closure whose free variable alone holds a
+/// doomed vector, freed only by a collection after M's tail call replaced
+/// the closure (as in the test above).
 #[test]
 fn a_tail_call_after_a_return_keeps_the_callers_link_table() {
-    let (mut state, closure) = zeal_with_callee();
-    let mut s = Sentinels::new(&state.heap.borrow());
-    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
-    let (_, m) = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
-    let (retired, doomed) = doomed_frame_closure(&state);
-    let m = state.code_ref(m).expect("loaded");
-    state.execution.push_frame(m, retired, 0).unwrap();
-    let b = super::tests::load_in_globals(
-        &mut state,
-        assembled(
-            vec![
-                Instruction::LoadImmediate {
-                    dst: 0,
-                    val: TaggedValue::fixnum(1),
-                },
-                Instruction::Return { val: 0 },
-            ],
+    for outside in [true, false] {
+        let (mut state, closure) = zeal_with_callee();
+        let mut s = Sentinels::new(&state.heap.borrow());
+        let (x, y) = linked_values(&state.heap.borrow(), &mut s);
+        let (_, m) = load_linked(&mut state, tail_calling(closure, outside), &["x"], x, y);
+        let (retired, doomed) = doomed_frame_closure(&state);
+        let m = state.code_ref(m).expect("loaded");
+        state.execution.push_frame(m, retired, 0).unwrap();
+        let b = super::tests::load_in_globals(
+            &mut state,
+            assembled(
+                vec![
+                    Instruction::LoadImmediate {
+                        dst: 0,
+                        val: TaggedValue::fixnum(1),
+                    },
+                    Instruction::Return { val: 0 },
+                ],
+                Vec::new(),
+            ),
             Vec::new(),
-        ),
-        Vec::new(),
-    );
-    let collections = state.heap.borrow().gc_collections();
+        );
+        let collections = state.heap.borrow().gc_collections();
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[test] a driver entry, so its polls collect; the test holds the closure in M's \
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "[test] a driver entry, so its polls collect; the test holds the closure in M's \
                   constants, which a root reaches, and the sentinels and the doomed vector, which \
                   it checks against the free lists"
-    )]
-    let result = execute(&mut state, b);
-    assert_eq!(result.ok(), Some(TaggedValue::fixnum(42)));
-    assert_eq!(
-        state.heap.borrow().gc_collections() - collections,
-        2,
-        "at the loop's start and at A's entry, after M's tail call"
-    );
-    let heap = state.heap.borrow();
-    s.assert_survived(&heap);
-    assert_freed(
-        &heap,
-        doomed,
-        "doomed: M's frame's closure, replaced by the tail call",
-    );
+        )]
+        let result = execute(&mut state, b);
+        assert_eq!(result.ok(), Some(TaggedValue::fixnum(42)));
+        assert_eq!(
+            state.heap.borrow().gc_collections() - collections,
+            2,
+            "at the loop's start and at A's entry, after M's tail call"
+        );
+        let heap = state.heap.borrow();
+        assert_kept_only_outside(&heap, &s, x, outside);
+        assert_freed(
+            &heap,
+            doomed,
+            "doomed: M's frame's closure, replaced by the tail call",
+        );
+    }
 }
 
 /// A nested loop puts back the running code of the loop it runs in when it
@@ -1433,9 +1449,13 @@ fn a_nested_loop_puts_back_the_running_code_when_it_fails() {
     let (_, b) = load_linked(&mut state, super::tests::code(), &["x"], x, y);
     state.execution.set_running(b);
     // `.id()` at the binding, as in the test above.
-    let c = super::tests::load_in_globals(&mut state, tail_calling(TaggedValue::NULL), Vec::new())
-        .into_parts()
-        .0;
+    let c = super::tests::load_in_globals(
+        &mut state,
+        tail_calling(TaggedValue::NULL, false),
+        Vec::new(),
+    )
+    .into_parts()
+    .0;
     let c = state.code_ref(c).expect("loaded");
     state
         .execution
@@ -1477,61 +1497,61 @@ fn an_outermost_loop_puts_back_no_running_code() {
     assert_eq!(state.execution.running(), TaggedValue::FALSE);
 }
 
-/// Where an escape lands (`current_code`'s write there): unit W, the loop's
-/// running code, tail-calls a full continuation whose one frame runs unit
-/// U, and whose ref only W's register holds. The continuation lands in U's
-/// frame, in place of W's frame and registers, and U tail-calls A before
-/// any dispatch refreshes `cur_code`. At A's entry poll U is held only by
-/// the code store and the loop's stale `cur_code` (the continuation's ref
-/// went with W's registers, and its store entry with the landing's
-/// collection), so only the running code's id, written where the escape
-/// landed, keeps U's table: W's id, the loop's start's, would not. Under
-/// zeal the run collects at the loop's start, where the escape lands, and
-/// at A's entry.
+/// Where an escape lands: unit W, the loop's running code, tail-calls a full
+/// continuation whose one frame runs unit U, and whose ref only W's register
+/// holds. The continuation lands in U's frame, in place of W's frame and
+/// registers, and U tail-calls A. At A's entry poll U is held only by the
+/// code store and the running code's descriptor (the continuation's ref went
+/// with W's registers, and its store entry with the landing's collection),
+/// which is U's: W's, the loop's start's, would not keep it. Under zeal the
+/// run collects at the loop's start, where the escape lands, and at A's
+/// entry.
 #[test]
 fn a_tail_call_where_an_escape_lands_keeps_the_landing_units_link_table() {
-    let (mut state, closure) = zeal_with_callee();
-    let mut s = Sentinels::new(&state.heap.borrow());
-    let (x, y) = linked_values(&state.heap.borrow(), &mut s);
-    let unit = load_linked(&mut state, tail_calling(closure), &["x"], x, y);
-    let k = {
-        let frame = frame_of(&state, unit);
-        full_capture_of(&mut state, frame)
-    };
-    // `.id()` at the binding: a shadowed `LoadedUnit` would keep its window
-    // open through the run.
-    let w = super::tests::load_in_globals(
-        &mut state,
-        assembled(
-            vec![Instruction::TailCall {
-                func: 0,
-                args: Vec::new(),
-            }],
+    for outside in [true, false] {
+        let (mut state, closure) = zeal_with_callee();
+        let mut s = Sentinels::new(&state.heap.borrow());
+        let (x, y) = linked_values(&state.heap.borrow(), &mut s);
+        let unit = load_linked(&mut state, tail_calling(closure, outside), &["x"], x, y);
+        let k = {
+            let frame = frame_of(&state, unit);
+            full_capture_of(&mut state, frame)
+        };
+        // `.id()` at the binding: a shadowed `LoadedUnit` would keep its window
+        // open through the run.
+        let w = super::tests::load_in_globals(
+            &mut state,
+            assembled(
+                vec![Instruction::TailCall {
+                    func: 0,
+                    args: Vec::new(),
+                }],
+                Vec::new(),
+            ),
             Vec::new(),
-        ),
-        Vec::new(),
-    )
-    .into_parts()
-    .0;
-    let w = state.code_ref(w).expect("loaded");
-    let base = state
-        .execution
-        .push_frame(w, CallFrame::NO_CLOSURE, 0)
-        .unwrap();
-    state.execution.set_top(base, 0, k);
-    let collections = state.heap.borrow().gc_collections();
+        )
+        .into_parts()
+        .0;
+        let w = state.code_ref(w).expect("loaded");
+        let base = state
+            .execution
+            .push_frame(w, CallFrame::NO_CLOSURE, 0)
+            .unwrap();
+        state.execution.set_top(base, 0, k);
+        let collections = state.heap.borrow().gc_collections();
 
-    let result = super::run_top_frame(&mut state);
-    assert_eq!(result.ok(), Some(TaggedValue::fixnum(42)));
-    assert_eq!(
-        state.heap.borrow().gc_collections() - collections,
-        3,
-        "at the loop's start, where the escape lands, and at A's entry"
-    );
-    assert_freed(
-        &state.heap.borrow(),
-        k,
-        "the continuation, which went with W's registers",
-    );
-    s.assert_survived(&state.heap.borrow());
+        let result = super::run_top_frame(&mut state);
+        assert_eq!(result.ok(), Some(TaggedValue::fixnum(42)));
+        assert_eq!(
+            state.heap.borrow().gc_collections() - collections,
+            3,
+            "at the loop's start, where the escape lands, and at A's entry"
+        );
+        assert_freed(
+            &state.heap.borrow(),
+            k,
+            "the continuation, which went with W's registers",
+        );
+        assert_kept_only_outside(&state.heap.borrow(), &s, x, outside);
+    }
 }
