@@ -290,15 +290,13 @@
       ("in (cond (5 => (lambda (x) x)))" "   => is a type, and not a value"))
     (of-a-type '(use =>) '(+ 1 (cond (5 => (lambda (x) x)))))))
 
-;; A macro writes a form, and in it one name stands for two things.  Patina gives one of the two
-;; another name.  The other systems show the same text for both, so the checker knows neither.
+;; A macro writes a form, and in it one name stands for two things.  The text of both is the same,
+;; so the checker knows neither.
 (test-group "one name, two meanings"
   (test-equal "two lengths"
-    (cond-expand
-     (patina '(5 ()))
-     (else '("typed: this program is refused, and was not run"
-             ("in (s:string-length (vector 1 2))" "   I do not know s:string-length"
-              "   a macro has written this form, and s:string-length stands for two things in it"))))
+    '("typed: this program is refused, and was not run"
+      ("in (s:string-length (vector 1 2))" "   I do not know s:string-length"
+       "   a macro has written this form, and s:string-length stands for two things in it"))
     (run-form '(two:two-lengths (s:string-length "abc")) with-checker)))
 
 (test-group "another name for an assigned variable"
