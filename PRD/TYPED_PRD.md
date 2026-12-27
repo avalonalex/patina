@@ -261,7 +261,7 @@ is built, there is also what it has in `lib/`.
 | [T1](#t1), built | The checker for everyday types | 2,370, built with 1,820 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306); [#1369](https://github.com/avalonalex/patina/pull/1369), [#1373](https://github.com/avalonalex/patina/pull/1373) |
 | [T2](#t2), built | A type for everything in standard Scheme; macros | 610, built with 740 | T1 | 19, part of 20 | [#1307](https://github.com/avalonalex/patina/issues/1307); [#1390](https://github.com/avalonalex/patina/pull/1390) |
 | [T3](#t3), built | `typed` and `use` in a program | 370, built with 600 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308); [#1399](https://github.com/avalonalex/patina/pull/1399) |
-| [T4](#t4), built | Loops, and procedures without a type line | 420, built with 410 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
+| [T4](#t4), built | Loops, and procedures without a type line | 420, built with 410 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309); [#1409](https://github.com/avalonalex/patina/pull/1409) |
 | [T5](#t5) | Files and libraries. Then the look back: [D2](#d2) | 400 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310) |
 | [T6](#t6) | Numbers: conditions in types | 1,310 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311) |
 | [T7](#t7) | Guards at the border | 290 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312) |
