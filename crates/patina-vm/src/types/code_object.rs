@@ -105,8 +105,9 @@ impl fmt::Debug for CodeObjectId {
     }
 }
 
-/// Index into `CodeObject::constants`.
-pub type ConstIdx = u16;
+/// Index into `CodeObject::constants`. Not a `u16`, which code with more
+/// constants than that overflowed, to load another one (#1412).
+pub type ConstIdx = u32;
 
 /// Arity descriptor for a compiled procedure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

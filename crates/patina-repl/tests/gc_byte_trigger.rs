@@ -169,7 +169,7 @@ fn large_garbage_vectors_collect_by_bytes() {
 
 /// The deeper a VM capture, the more it copies, and the trigger is charged
 /// what it copied: #606's second program, at 1,000 captures, allocates about
-/// 150 MB and collects about every 8 MiB of it, where it used to collect once.
+/// 130 MB and collects about every 8 MiB of it, where it used to collect once.
 #[test]
 fn deep_vm_captures_collect_by_bytes() {
     let workload = "(define (at-depth d thunk) (if (= d 0) (thunk) (+ 1 (at-depth (- d 1) thunk))))
@@ -179,16 +179,16 @@ fn deep_vm_captures_collect_by_bytes() {
       (when (< i 1000) (call/cc (lambda (k) k)) (loop (+ i 1))))
     0))";
     let r = run(&[], workload);
-    // About 150 KB a capture: 1,000 frames and their registers.
+    // About 130 KB a capture: 1,000 frames and their registers.
     assert!(r.allocated > 1000 * 100_000, "{r:?}");
     assert!(r.collections >= r.allocated / FLOOR / 2, "{r:?}");
     assert!(r.reclaimed > r.allocated * 9 / 10, "{r:?}");
     assert!(r.committed < 4 * FLOOR, "{r:?}");
 }
 
-/// Captures a program keeps are live bytes, which raise the interval: 600
-/// kept captures, about 90 MB, collect three times, where a trigger that
-/// left them out of L would collect at every 8 MiB of them, eleven times.
+/// Captures a program keeps are live bytes, which raise the interval: 900
+/// kept captures, about 115 MB, collect three times, where a trigger that
+/// left them out of L would collect at every 8 MiB of them, fourteen times.
 #[test]
 fn kept_vm_captures_raise_the_interval() {
     let workload = "(define kept '())
@@ -196,10 +196,10 @@ fn kept_vm_captures_raise_the_interval() {
 (at-depth 1000
   (lambda ()
     (let loop ((i 0))
-      (when (< i 600) (set! kept (cons (call/cc (lambda (k) k)) kept)) (loop (+ i 1))))
+      (when (< i 900) (set! kept (cons (call/cc (lambda (k) k)) kept)) (loop (+ i 1))))
     0))";
     let r = run(&[], workload);
-    assert!(r.allocated > 600 * 100_000, "{r:?}");
+    assert!(r.allocated > 900 * 100_000, "{r:?}");
     assert!(r.collections >= 1, "{r:?}");
     // L counted what the last collection kept: most of what was captured
     // before it.

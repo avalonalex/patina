@@ -986,16 +986,22 @@ fn forms_left_without_a_location_report_no_other_form() {
             None,
             None,
         ),
-        // A lambda head with the wrong arity, and a quoted head.
+        // A lambda head with the wrong arity.
         (
             &[base, "(define (k) ((lambda (v) v)))", "(k)"],
             None,
             None,
             None,
         ),
-        (&[base, "(define (k) ('car 5))", "(k)"], None, None, None),
-        // A string, vector or number head as a procedure's body: the
-        // procedure has no location left, and its caller reports.
+        // A quoted head, or a string, vector or number head, as a
+        // procedure's body: the procedure has no location left, and its
+        // caller reports.
+        (
+            &[base, "(define (k) ('car 5))", "(k)"],
+            Some((3, 1, 3)),
+            None,
+            None,
+        ),
         (
             &[base, "(define (f) (\"ab\" 0))", "(f)"],
             Some((3, 1, 3)),
@@ -1041,10 +1047,10 @@ fn forms_left_without_a_location_report_no_other_form() {
             Some("  macro expansion: call0"),
         ),
         // One head for two lists, through a datum label: neither list has a
-        // location, nor takes the other's.
+        // location, nor takes the other's, and the caller reports.
         (
             &[base, "(define (k) (#0=car '(1)) (#0# 6))", "(k)"],
-            None,
+            Some((3, 1, 3)),
             None,
             None,
         ),

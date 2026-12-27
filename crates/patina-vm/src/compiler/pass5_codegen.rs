@@ -25,11 +25,15 @@
 //! See VM_COMPILER.md §Pass 5.
 
 use super::liveness::{Liveness, is_suspension_point};
-use super::pass4_registers::{AllocatedExpr, CaptureSource, RegExpr, RegExprKind, RegLambda};
+use super::pass4_registers::{
+    AllocatedExpr, CaptureSource, RegBindings, RegExpr, RegExprKind, RegLambda,
+};
 use super::primitive_calls::{InlineOp, PrimitiveCallMap, ResolvedPrimitive};
 use super::{LinkedOperand, OperandKey};
 use crate::error::CompileError;
-use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeObjectId, RegisterMaps};
+use crate::types::code_object::{
+    Arity, CodeBody, CodeObject, CodeObjectId, ConstIdx, RegisterMaps,
+};
 use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
 use patina_core::core_expr::Symbol;
 use patina_core::error::SourceLocation;
@@ -284,14 +288,14 @@ impl<'e> Codegen<'e> {
         self.instructions.len()
     }
 
-    fn add_constant(&mut self, val: TaggedValue) -> u16 {
-        // Deduplicate by value.
-        if let Some(i) = self.constants.iter().position(|c| *c == val) {
-            return i as u16;
-        }
-        let idx = self.constants.len() as u16;
-        self.constants.push(val);
-        idx
+    /// The index of `val` among the constants, one for each value.
+    fn add_constant(&mut self, val: TaggedValue) -> ConstIdx {
+        let found = self.constants.iter().position(|c| *c == val);
+        let index = found.unwrap_or_else(|| {
+            self.constants.push(val);
+            self.constants.len() - 1
+        });
+        ConstIdx::try_from(index).expect("more constants than a ConstIdx")
     }
 
     /// Record a source location for the instruction about to be emitted.
@@ -771,8 +775,23 @@ fn gen_expr<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), CompileEr
 }
 
 fn gen_expr_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), CompileError> {
-    // Record source location before emitting instructions for this expression.
-    cg.record_source(&expr.source);
+    // Record source location before emitting instructions for this expression,
+    // but not where they cannot raise: no report needs it there, and a
+    // procedure all of whose failing code has no location is to have an empty
+    // map, which hands the report to its caller (`record_call_source`). A
+    // macro's reference to its own `let` variable, located in the library
+    // that defines the macro, would otherwise leave an entry (#1410).
+    if !matches!(
+        expr.kind,
+        RegExprKind::Literal(_)
+            | RegExprKind::Quote(_)
+            | RegExprKind::LocalRef { .. }
+            | RegExprKind::ClosureRef { .. }
+            | RegExprKind::ReadLocalCell { .. }
+            | RegExprKind::ReadClosureCell { .. }
+    ) {
+        cg.record_source(&expr.source);
+    }
 
     match &expr.kind {
         RegExprKind::Literal(v) => {
@@ -932,6 +951,16 @@ fn gen_expr_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), Com
 
         RegExprKind::Begin(exprs) => {
             for e in exprs {
+                gen_expr(e, cg)?;
+            }
+        }
+
+        RegExprKind::Let(form) => {
+            for init in &form.inits {
+                gen_expr(init, cg)?;
+            }
+            gen_bindings(&form.bindings, cg);
+            for e in &form.body {
                 gen_expr(e, cg)?;
             }
         }
@@ -1199,6 +1228,24 @@ fn gen_inline_control<'e>(
     Ok(())
 }
 
+/// Finish the variables of a scope, whose registers hold what its arguments
+/// or initialisers gave them, before its body runs.
+///
+/// The boxes are made here, after the last initialiser, and not as each
+/// variable gets its value: a continuation captured in a later initialiser
+/// and re-entered would come back to a box the first activation has assigned.
+fn gen_bindings(bindings: &RegBindings, cg: &mut Codegen<'_>) {
+    for &reg in &bindings.defines {
+        cg.emit(Instruction::LoadImmediate {
+            dst: reg,
+            val: TaggedValue::UNSPECIFIED,
+        });
+    }
+    for &reg in &bindings.boxed {
+        cg.emit(Instruction::AllocCell { dst: reg, src: reg });
+    }
+}
+
 /// Compile a nested lambda, emit `MakeClosure` into `cg`, result in `dst`.
 fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<(), CompileError> {
     let child_id = CodeObjectId::label();
@@ -1210,29 +1257,7 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
         std::mem::take(&mut cg.links),
     );
 
-    // Prologue: wrap each boxed param register in a MutableCell.
-    // The param already lives in reg[r]; emit AllocCell r←r to box it in-place.
-    for &reg in &lam.boxed_params {
-        // Internal define regs that are boxed: initialize to UNSPECIFIED first,
-        // then AllocCell will box that value.
-        if lam.internal_define_regs.contains(&reg) {
-            child_cg.emit(Instruction::LoadImmediate {
-                dst: reg,
-                val: TaggedValue::UNSPECIFIED,
-            });
-        }
-        child_cg.emit(Instruction::AllocCell { dst: reg, src: reg });
-    }
-
-    // Initialize non-boxed internal-define registers to UNSPECIFIED.
-    for &reg in &lam.internal_define_regs {
-        if !lam.boxed_params.contains(&reg) {
-            child_cg.emit(Instruction::LoadImmediate {
-                dst: reg,
-                val: TaggedValue::UNSPECIFIED,
-            });
-        }
-    }
+    gen_bindings(&lam.bindings, &mut child_cg);
 
     // Generate body instructions for the child, and return the last result.
     for e in &lam.body {
@@ -1281,32 +1306,30 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
     cg.nested.push(child_code);
     cg.nested.extend(child_cg.nested);
 
-    // Emit instructions to load each captured free variable into a scratch
-    // register in the *parent* frame, then emit MakeClosure.
+    // Load the captured variables that are in no register of the *parent*
+    // frame, then make the closure from the registers.
     let mut capture_regs: Vec<u16> = Vec::with_capacity(lam.captures.len());
-    for (i, src) in lam.captures.iter().enumerate() {
-        let scratch = dst + 1 + i as u16;
-        match src {
-            CaptureSource::ParentReg(reg) => {
-                cg.emit(Instruction::Move {
-                    dst: scratch,
-                    src: *reg,
-                });
-            }
-            CaptureSource::ParentClosureSlot(slot) => {
+    for source in &lam.captures {
+        capture_regs.push(match source {
+            CaptureSource::ParentReg(reg) => *reg,
+            CaptureSource::ParentClosureSlot { slot, scratch } => {
                 cg.emit(Instruction::LoadClosure {
-                    dst: scratch,
+                    dst: *scratch,
                     slot: *slot,
                 });
+                *scratch
             }
             // A capture list holds pass 1's free variables, among which no
             // linked reference is, so a global capture is by name.
-            CaptureSource::Global(name) => {
+            CaptureSource::Global { name, scratch } => {
                 let link = cg.link(name, None)?;
-                cg.emit(Instruction::LoadGlobal { dst: scratch, link });
+                cg.emit(Instruction::LoadGlobal {
+                    dst: *scratch,
+                    link,
+                });
+                *scratch
             }
-        }
-        capture_regs.push(scratch);
+        });
     }
 
     cg.emit(Instruction::MakeClosure {
@@ -1449,6 +1472,153 @@ mod tests {
         ])
     }
 
+    /// `(let ((name init) …) body …)`, as the macro writes it.
+    fn let_(vars: Vec<(&str, CoreExpr)>, body: Vec<CoreExpr>) -> CoreExpr {
+        let (names, inits): (Vec<_>, Vec<_>) = vars.into_iter().unzip();
+        app(lambda(&names, body), inits)
+    }
+
+    /// The code of `(lambda (params …) body …)`, and of what it nests.
+    fn compile_lambda(params: &[&str], body: Vec<CoreExpr>) -> Vec<CodeObject> {
+        compile(&lambda(params, body)).1
+    }
+
+    fn positions(code: &CodeObject, is: impl Fn(&Instruction) -> bool) -> Vec<usize> {
+        let found = |(pc, i)| is(i).then_some(pc);
+        code.instructions
+            .iter()
+            .enumerate()
+            .filter_map(found)
+            .collect()
+    }
+
+    /// A `let` makes no closure and calls none (#1410): its variables are
+    /// registers of the procedure around it, and a second one takes the
+    /// registers of the first.
+    #[test]
+    fn a_let_is_compiled_in_place() {
+        let one = || {
+            let_(
+                vec![("x", call("car", vec![var("p")]))],
+                vec![call("cdr", vec![var("x")])],
+            )
+        };
+        let once = compile_lambda(&["p"], vec![one()]);
+        assert_eq!(once.len(), 1, "the lambda, and no code beside it");
+        assert!(
+            positions(&once[0], |i| matches!(
+                i,
+                Instruction::MakeClosure { .. }
+                    | Instruction::Call { .. }
+                    | Instruction::TailCall { .. }
+            ))
+            .is_empty(),
+            "{:?}",
+            once[0].instructions
+        );
+        let thrice = compile_lambda(&["p"], vec![one(), one(), one()]);
+        // One more for the results nothing reads.
+        assert_eq!(thrice[0].num_regs, once[0].num_regs + 1);
+    }
+
+    /// An operator that is a `lambda` of another shape than a `let`'s stays
+    /// a call, which reports the wrong number of arguments, or makes the
+    /// list of the rest.
+    #[test]
+    fn a_lambda_applied_to_other_than_its_arguments_is_called() {
+        let short = app(lambda(&["x"], vec![var("x")]), vec![]);
+        let code = compile_lambda(&[], vec![short]);
+        assert_eq!(code.len(), 2);
+        assert_eq!(
+            positions(&code[0], |i| matches!(i, Instruction::TailCall { .. })).len(),
+            1
+        );
+    }
+
+    /// The boxes of a `let`'s assigned variables are made after its last
+    /// initialiser, and not as each has its value: a continuation captured
+    /// in the second initialiser, re-entered, is to find the first
+    /// variable's value and make it a box of its own, not come back to the
+    /// box the first time through assigned.
+    #[test]
+    fn a_lets_boxes_are_made_after_its_last_initialiser() {
+        let code = compile_lambda(
+            &["f"],
+            vec![let_(
+                vec![("a", lit(0)), ("b", call("f", vec![]))],
+                vec![set("a", var("b")), set("b", var("a")), var("a")],
+            )],
+        );
+        let boxes = positions(&code[0], |i| matches!(i, Instruction::AllocCell { .. }));
+        let calls = positions(&code[0], |i| matches!(i, Instruction::Call { .. }));
+        assert_eq!((boxes.len(), calls.len()), (2, 1));
+        assert!(calls[0] < boxes[0], "{:?}", code[0].instructions);
+    }
+
+    /// A closure takes a `let`'s variable from its register, with no copy.
+    #[test]
+    fn a_closure_takes_a_lets_variable_from_its_register() {
+        let code = compile_lambda(
+            &["p"],
+            vec![let_(
+                vec![("x", call("car", vec![var("p")]))],
+                vec![lambda(&[], vec![call("cons", vec![var("x"), var("p")])])],
+            )],
+        );
+        assert!(positions(&code[0], |i| matches!(i, Instruction::Move { .. })).is_empty());
+        let x = code[0].instructions.iter().find_map(|i| match i {
+            Instruction::Car { dst, .. } => Some(*dst),
+            _ => None,
+        });
+        let captured = code[0].instructions.iter().find_map(|i| match i {
+            Instruction::MakeClosure { free_vars, .. } => Some(free_vars.to_vec()),
+            _ => None,
+        });
+        let mut captured = captured.expect("a closure");
+        captured.sort_unstable();
+        assert_eq!(captured, vec![0, x.expect("a `car`")]);
+    }
+
+    /// One source gives one code, the boxes of a procedure's variables in
+    /// one order (#1398).
+    #[test]
+    fn boxes_are_made_in_the_order_of_the_variables() {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let assign = |n: &&str| set(n, lit(1));
+        let code = compile_lambda(&names, names.iter().map(assign).collect());
+        let boxed: Vec<u16> = code[0].instructions[..names.len()]
+            .iter()
+            .map(|i| match i {
+                Instruction::AllocCell { dst, src } if dst == src => *dst,
+                other => panic!("{other:?} among the boxes"),
+            })
+            .collect();
+        assert_eq!(boxed, (0..names.len() as u16).collect::<Vec<_>>());
+    }
+
+    /// Code that needs more registers than a frame can have is refused, and
+    /// not given a register twice (#1412): 65,535 fit, and no more.
+    #[test]
+    fn code_of_too_many_registers_is_refused() {
+        // Beside the operands: the procedure's result, and the operator.
+        let operands = usize::from(u16::MAX) - 2;
+        let of = |n: usize| {
+            let mut state = VmState::on_a_fresh_heap();
+            state.install_primitives();
+            let heap = state.heap().clone();
+            let env = state.global_env().clone();
+            let literals = LiteralPool::new(&heap.borrow());
+            let expr = lambda(&[], vec![call("f", vec![lit(1); n])]);
+            compile_with_qq_resolving(&expr, &literals, &heap, &env, state.primitive_registry())
+        };
+        let (_, nested) = of(operands).expect("fits");
+        assert_eq!(nested[0].num_regs, u16::MAX);
+        assert!(matches!(
+            of(operands + 1),
+            Err(CompileError::TooManyRegisters)
+        ));
+    }
+
     /// A lambda's code has no room to spare (#1354): it is kept while a
     /// closure of it lives. Each here grew its vectors past their length.
     #[test]
@@ -1529,9 +1699,11 @@ mod tests {
                 },
                 0,
             )],
-            captures: vec![CaptureSource::Global(Rc::from("g"))],
-            boxed_params: Default::default(),
-            internal_define_regs: Vec::new(),
+            captures: vec![CaptureSource::Global {
+                name: Rc::from("g"),
+                scratch: 1,
+            }],
+            bindings: Default::default(),
         };
         let unit = AllocatedExpr {
             expr: expr(RegExprKind::Lambda(Box::new(lambda)), 0),

@@ -42,14 +42,12 @@
 //!   `exec_call_primitive`) calls the program's `+` from the `AddImm`'s pc
 //!   (`call_value`), with the site's frame suspended there holding its
 //!   parameter `mine`, a fresh list, which it reads as soon as `+` returns.
-//!   (A `let` would not do: each compiles to a closure called by a tail
-//!   call, which would hold the value instead of the frame.) Only a site
-//!   compiled *before* the definition gets there: a site compiled after it
-//!   calls `+` with an ordinary `Call`, and a local `let` of `+` never
-//!   reaches the opcode at all. (It is not `JumpUnlessShadowed`, which
-//!   guards `call-with-values`'s and `dynamic-wind`'s sequences: a shadowed
-//!   one jumps to an ordinary call.) Where a handler is under test, the
-//!   program's `+` raises with
+//!   Only a site compiled *before* the definition gets there: a site
+//!   compiled after it calls `+` with an ordinary `Call`, and a local `let`
+//!   of `+` never reaches the opcode at all. (It is not
+//!   `JumpUnlessShadowed`, which guards `call-with-values`'s and
+//!   `dynamic-wind`'s sequences: a shadowed one jumps to an ordinary call.)
+//!   Where a handler is under test, the program's `+` raises with
 //!   `raise-continuable` in tail position: its frame is popped before the
 //!   raise, so the raise stub sits directly on the site's frame at the
 //!   `AddImm`'s pc, two suspension points that are not calls one on the
@@ -105,8 +103,7 @@
 //! frame comes to be at a raise site:
 //!
 //! - **`tail`**: the site's call ends the thunk or the `guard` body, or for a
-//!   `callee` row a thunk applied on the spot, `((lambda () (site …)))`. The
-//!   site's frame reuses the thunk's window (`tail_replace`), which a push
+//!   `callee` row a thunk called where it is made. The site's frame reuses the thunk's window (`tail_replace`), which a push
 //!   fills past the arguments.
 //! - **`non-tail`**: the site's call is a `let` binding's operand in the thunk
 //!   or the `guard` body, `(let ((r (site …))) r)`, or for a `callee` row
@@ -452,7 +449,10 @@ fn positioned_call(row: &Row) -> String {
     let call = row.site.call();
     match (row.handler, row.position) {
         (Handler::None, Position::NonTail) => call.to_string(),
-        (Handler::None, Position::Tail) => format!("((lambda () {call}))"),
+        // Not `((lambda () {call}))`, which the VM compiles in place.
+        (Handler::None, Position::Tail) => {
+            format!("(let ((thunk (lambda () {call}))) (thunk))")
+        }
         (_, Position::Tail) => call.to_string(),
         (_, Position::NonTail) => format!("(let ((r {call})) r)"),
     }

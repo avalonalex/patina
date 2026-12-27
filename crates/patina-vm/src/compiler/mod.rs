@@ -146,7 +146,7 @@ fn compile_pipeline(
     let analysis = pass1_analysis::Pass1Analysis::run(&renamed);
     let closed = pass2_closure::Pass2Closure::run(&renamed, &analysis, literals);
     let tailed = pass3_tail::Pass3Tail::run(&closed);
-    let allocated = pass4_registers::Pass4Registers::run(&tailed);
+    let allocated = pass4_registers::Pass4Registers::run(&tailed)?;
     let prim_calls = resolver
         .map(|(heap, env, registry)| {
             primitive_calls::resolve_primitive_calls(&allocated, heap, env, registry)

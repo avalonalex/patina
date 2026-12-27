@@ -284,7 +284,7 @@ ROWS = [
     Row('deep-then-steady', 'server', 'deep-then-steady.scm', {'vm': 800000, 'tree-walker': 100000},
         ('200000',)),
     # The 10 M-deep recursion of row 4d's gate (§19) and of §17.4's limits
-    # row, under the default cap: 10 M frames on the VM, 1.36 GB of register
+    # row, under the default cap: 10 M frames on the VM, 1.2 GB of register
     # stack, and 1 M on the tree-walker (10 M there would take about
     # 9.6 GiB of Rust memory, #780). After it returns and two (gc)s the row
     # holds two keys (#910): `committed-stack-bytes` at most 1 MiB, 4d.8's

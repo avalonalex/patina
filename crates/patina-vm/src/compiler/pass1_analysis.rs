@@ -1,24 +1,25 @@
 //! Pass 1 — Analysis
 //!
-//! Two sub-passes combined into one tree walk:
+//! Three results of one tree walk:
 //!
 //! **1a. NodeId assignment** — assigns a monotonic `NodeId` to every `Lambda`
-//! node (pre-order). This id is the key into `AnalysisInfo` maps so later
-//! passes can look up per-lambda metadata without re-walking the tree.
+//! node that becomes a procedure (pre-order). This id is the key into
+//! `AnalysisInfo::lambdas`, so later passes can look up per-lambda metadata
+//! without re-walking the tree. The operator of a [`LetForm`] becomes none.
 //!
-//! **1b. Free-variable analysis + mutation detection** — for each lambda:
-//! - `free_vars`: variables referenced but not bound by that lambda (in stable
-//!   insertion order, deduped).
-//! - `mutated_bindings`: variables in *this* lambda's own scope that are
-//!   targeted by `set!` (including from nested lambdas). Pass 2 uses this to
-//!   decide which bindings need `MutableCell` boxing.
+//! **1b. Free variables** — for each such lambda, the variables referenced
+//! but not bound within it.
+//!
+//! **1c. Assigned variables** — every `set!` target and every internal
+//! definition of the unit. Names are unique by now (`alpha_rename`), so one
+//! set answers for every scope.
 //!
 //! Output: `AnalysisInfo` consumed by Pass 2.
 //!
 //! See VM_COMPILER.md §Pass 1.
 
 use crate::compiler::for_each_define;
-use patina_core::core_expr::{CoreExpr, CoreExprKind, Formals, Symbol};
+use patina_core::core_expr::{CoreExpr, CoreExprKind, Formals, ScopedParam, Symbol};
 use std::collections::{HashMap, HashSet};
 
 /// Stable id for a `Lambda` node. Assigned in pre-order during Pass 1.
@@ -28,15 +29,9 @@ pub struct NodeId(pub u32);
 /// Per-lambda analysis results.
 #[derive(Debug, Clone, Default)]
 pub struct LambdaInfo {
-    /// Free variables of this lambda in stable (first-reference) order.
+    /// Free variables of this lambda, sorted.
     /// Does not include free vars of nested lambdas — those are separate entries.
     pub free_vars: Vec<Symbol>,
-    /// Variables bound in *this* lambda's scope that are mutated by `set!`
-    /// anywhere reachable from this lambda body (including nested lambdas).
-    pub mutated_bindings: HashSet<Symbol>,
-    /// Names introduced by internal `define` forms in this lambda's body.
-    /// These behave like `letrec*` bindings scoped to the lambda body.
-    pub internal_defines: Vec<Symbol>,
 }
 
 /// The complete output of Pass 1.
@@ -44,8 +39,42 @@ pub struct LambdaInfo {
 pub struct AnalysisInfo {
     /// Per-lambda results, keyed by `NodeId`.
     pub lambdas: HashMap<NodeId, LambdaInfo>,
-    /// All `set!` targets in the entire expression (quick global lookup).
+    /// Every variable the unit assigns: the `set!` targets, and the internal
+    /// definitions, which are assigned after their body's frame exists
+    /// (`letrec*`).
     pub all_mutated: HashSet<Symbol>,
+}
+
+/// `((lambda (x …) body …) a …)`, a call of a `lambda` where it is written,
+/// with an argument for each parameter: `let` and all that expands to it.
+///
+/// It is compiled in place (#1410): its variables are registers of the frame
+/// around it, and no closure is made or called. A count of arguments that is
+/// wrong stays a call, which reports it, and so does a rest parameter.
+pub(super) struct LetForm<'e> {
+    pub(super) vars: &'e [ScopedParam],
+    pub(super) inits: &'e [CoreExpr],
+    pub(super) body: &'e [CoreExpr],
+}
+
+impl<'e> LetForm<'e> {
+    /// The form the call of `func` with `args` is, if it is one. Passes 1
+    /// and 2 both ask, and number the lambdas in it alike: the
+    /// initialisers', then the body's.
+    pub(super) fn of(func: &'e CoreExpr, args: &'e [CoreExpr]) -> Option<Self> {
+        match &func.kind {
+            CoreExprKind::Lambda {
+                params: Formals::Fixed(vars),
+                body,
+                ..
+            } if vars.len() == args.len() && !body.is_empty() => Some(LetForm {
+                vars,
+                inits: args,
+                body,
+            }),
+            _ => None,
+        }
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -58,37 +87,19 @@ impl Pass1Analysis {
     pub fn run(expr: &CoreExpr) -> AnalysisInfo {
         let mut info = AnalysisInfo::default();
         let mut counter = 0u32;
-        // Top level has no enclosing lambda scope — pass an empty binding set.
-        collect(expr, &[], &mut counter, &mut info);
+        collect(expr, &mut counter, &mut info);
         info
     }
 }
 
-/// Recursively walk `expr`.
-///
-/// `outer_bindings`: the stack of binding sets for all enclosing lambdas,
-/// innermost last. Each entry is `(node_id, bound_names)`.
-///
-/// Returns the set of free variables referenced in `expr` relative to
-/// `outer_bindings` — i.e. variables not bound in any enclosing scope we track.
-fn collect(
-    expr: &CoreExpr,
-    outer_bindings: &[(&NodeId, &HashSet<Symbol>)],
-    counter: &mut u32,
-    info: &mut AnalysisInfo,
-) -> HashSet<Symbol> {
+/// Recursively walk `expr`, and return the variables it refers to and does
+/// not bind.
+fn collect(expr: &CoreExpr, counter: &mut u32, info: &mut AnalysisInfo) -> HashSet<Symbol> {
     // Grown with the depth of the code (#617).
-    patina_core::walk::ensure_sufficient_stack(|| {
-        collect_inner(expr, outer_bindings, counter, info)
-    })
+    patina_core::walk::ensure_sufficient_stack(|| collect_inner(expr, counter, info))
 }
 
-fn collect_inner(
-    expr: &CoreExpr,
-    outer_bindings: &[(&NodeId, &HashSet<Symbol>)],
-    counter: &mut u32,
-    info: &mut AnalysisInfo,
-) -> HashSet<Symbol> {
+fn collect_inner(expr: &CoreExpr, counter: &mut u32, info: &mut AnalysisInfo) -> HashSet<Symbol> {
     match &expr.kind {
         CoreExprKind::Literal(_) | CoreExprKind::Quote(_) | CoreExprKind::Quasiquote(_) => {
             HashSet::new()
@@ -107,11 +118,7 @@ fn collect_inner(
             name,
             link: None,
             scopes: _,
-        } => {
-            let mut refs = HashSet::new();
-            refs.insert(name.clone());
-            refs
-        }
+        } => HashSet::from([name.clone()]),
 
         // A linked assignment marks nothing mutated, as a linked reference
         // is free in nothing.
@@ -120,7 +127,7 @@ fn collect_inner(
             link: Some(_),
             var: _,
             scopes: _,
-        } => collect(value, outer_bindings, counter, info),
+        } => collect(value, counter, info),
 
         CoreExprKind::Set {
             var,
@@ -129,18 +136,7 @@ fn collect_inner(
             scopes: _,
         } => {
             info.all_mutated.insert(var.clone());
-            // Record mutation in the innermost enclosing lambda that owns this binding.
-            for (nid, bound) in outer_bindings.iter().rev() {
-                if bound.contains(var) {
-                    info.lambdas
-                        .entry(**nid)
-                        .or_default()
-                        .mutated_bindings
-                        .insert(var.clone());
-                    break;
-                }
-            }
-            let mut refs = collect(value, outer_bindings, counter, info);
+            let mut refs = collect(value, counter, info);
             refs.insert(var.clone());
             refs
         }
@@ -148,90 +144,42 @@ fn collect_inner(
         CoreExprKind::Lambda { params, body, .. } => {
             let node_id = NodeId(*counter);
             *counter += 1;
-
-            // Collect the parameter names bound by this lambda.
-            let mut bound: HashSet<Symbol> = formals_names(params).into_iter().collect();
-
-            // Scan body for internal defines — these are `letrec*`-scoped bindings.
-            let internal_defines = collect_internal_define_names(body);
-            for name in &internal_defines {
-                bound.insert(name.clone());
-            }
-
-            // Internal defines are assigned after initialization (letrec* semantics),
-            // so mark them as mutated. This ensures they get MutableCell boxing when
-            // captured by nested lambdas (including their own value expressions,
-            // which is essential for recursive internal defines).
-            for name in &internal_defines {
-                info.all_mutated.insert(name.clone());
-            }
-
-            // Extend the outer scope chain with this lambda's bindings.
-            let mut chain: Vec<(&NodeId, &HashSet<Symbol>)> = outer_bindings.to_vec();
-            chain.push((&node_id, &bound));
-
-            // We need owned storage for `bound` during the recursive walk.
-            // Use a two-step approach: walk body, then register.
-            let mut body_refs: HashSet<Symbol> = HashSet::new();
-            for e in body {
-                body_refs.extend(collect(e, &chain, counter, info));
-            }
-
-            // Free vars of this lambda = body refs minus its own bindings.
-            let free: Vec<Symbol> = body_refs
-                .iter()
-                .filter(|v| !bound.contains(*v))
-                .cloned()
-                .collect();
-
-            let entry = info.lambdas.entry(node_id).or_default();
-            // Stable order: sort for determinism (avoids non-deterministic register layout).
-            let mut free_sorted = free.clone();
-            free_sorted.sort();
-            entry.free_vars = free_sorted;
-            entry.internal_defines = internal_defines.clone();
-            // Also mark internal defines in this lambda's own mutated_bindings.
-            for name in &internal_defines {
-                entry.mutated_bindings.insert(name.clone());
-            }
-
-            // Return free vars to the caller (they may be free in outer lambdas too).
-            free.into_iter().collect()
+            let refs = collect_body(&formals_names(params), body, counter, info);
+            // Sorted, so that the slots and registers are the same each time.
+            let mut free_vars: Vec<Symbol> = refs.iter().cloned().collect();
+            free_vars.sort();
+            info.lambdas.insert(node_id, LambdaInfo { free_vars });
+            // They may be free in the lambdas around this one too.
+            refs
         }
 
         CoreExprKind::If { test, then, else_ } => {
-            let mut refs = collect(test, outer_bindings, counter, info);
-            refs.extend(collect(then, outer_bindings, counter, info));
-            refs.extend(collect(else_, outer_bindings, counter, info));
+            let mut refs = collect(test, counter, info);
+            refs.extend(collect(then, counter, info));
+            refs.extend(collect(else_, counter, info));
             refs
         }
 
-        CoreExprKind::Begin(exprs) => {
-            let mut refs = HashSet::new();
-            for e in exprs {
-                refs.extend(collect(e, outer_bindings, counter, info));
-            }
-            refs
-        }
+        CoreExprKind::Begin(exprs) => collect_all(exprs, counter, info),
 
-        CoreExprKind::Define { value, .. } => {
-            // Top-level define: the name is not a free-var reference.
-            collect(value, outer_bindings, counter, info)
-        }
+        // The name is no reference.
+        CoreExprKind::Define { value, .. } => collect(value, counter, info),
 
         CoreExprKind::App { func, args } => {
-            let mut refs = collect(func, outer_bindings, counter, info);
-            for a in args {
-                refs.extend(collect(a, outer_bindings, counter, info));
+            if let Some(form) = LetForm::of(func, args) {
+                let mut refs = collect_all(form.inits, counter, info);
+                let vars: Vec<Symbol> = form.vars.iter().map(|p| p.name.clone()).collect();
+                refs.extend(collect_body(&vars, form.body, counter, info));
+                return refs;
             }
+            let mut refs = collect(func, counter, info);
+            refs.extend(collect_all(args, counter, info));
             refs
         }
 
         CoreExprKind::Apply { func, args } => {
-            let mut refs = collect(func, outer_bindings, counter, info);
-            for a in args {
-                refs.extend(collect(a, outer_bindings, counter, info));
-            }
+            let mut refs = collect(func, counter, info);
+            refs.extend(collect_all(args, counter, info));
             refs
         }
 
@@ -239,14 +187,40 @@ fn collect_inner(
     }
 }
 
-/// Scan the body of a lambda for internal `define` names, through `Begin` at
-/// any depth.
+fn collect_all(exprs: &[CoreExpr], counter: &mut u32, info: &mut AnalysisInfo) -> HashSet<Symbol> {
+    let mut refs = HashSet::new();
+    for e in exprs {
+        refs.extend(collect(e, counter, info));
+    }
+    refs
+}
+
+/// The variables `body` refers to that are neither `vars`, which its lambda
+/// binds, nor its own definitions, which are marked as assigned.
+fn collect_body(
+    vars: &[Symbol],
+    body: &[CoreExpr],
+    counter: &mut u32,
+    info: &mut AnalysisInfo,
+) -> HashSet<Symbol> {
+    let mut refs = collect_all(body, counter, info);
+    for name in vars {
+        refs.remove(name);
+    }
+    for name in internal_defines(body) {
+        refs.remove(&name);
+        info.all_mutated.insert(name);
+    }
+    refs
+}
+
+/// The names a lambda's body defines, through `Begin` at any depth.
 ///
 /// Shares `for_each_define` with `alpha_rename`, which renames these same
 /// definitions: the two must agree on which definitions a body has, and when
 /// they did not, one nested deeper than this scan reached was renamed to a
 /// local here and allocated as a global there.
-fn collect_internal_define_names(body: &[CoreExpr]) -> Vec<Symbol> {
+pub(super) fn internal_defines(body: &[CoreExpr]) -> Vec<Symbol> {
     let mut names = Vec::new();
     for_each_define(body, &mut |name, _| names.push(name.clone()));
     names
@@ -367,8 +341,6 @@ mod tests {
         let expr = lambda(vec!["x"], vec![set_x, var("x")]);
         let info = Pass1Analysis::run(&expr);
         assert!(info.all_mutated.contains(&Rc::from("x")));
-        let entry = info.lambdas.values().next().unwrap();
-        assert!(entry.mutated_bindings.contains(&Rc::from("x")));
     }
 
     #[test]
@@ -388,15 +360,8 @@ mod tests {
         assert!(info.all_mutated.contains(&Rc::from("log")));
 
         // outer = NodeId(0), mid = NodeId(1), inner = NodeId(2)
-        let outer_info = &info.lambdas[&NodeId(0)];
         let mid_info = &info.lambdas[&NodeId(1)];
         let inner_info = &info.lambdas[&NodeId(2)];
-
-        // outer should have log in mutated_bindings (it owns the binding)
-        assert!(
-            outer_info.mutated_bindings.contains(&Rc::from("log")),
-            "outer should record log as mutated binding"
-        );
 
         // mid captures log (it's free in mid)
         assert!(
@@ -409,5 +374,28 @@ mod tests {
             inner_info.free_vars.contains(&Rc::from("log")),
             "inner should have log as free var"
         );
+    }
+
+    /// A `let` is no procedure: its operator gets no id, and what is free in
+    /// it is what its initialisers and its body leave unbound.
+    #[test]
+    fn a_let_is_numbered_as_no_lambda() {
+        // (lambda (a) ((lambda (x) (lambda () x b)) (lambda () a)))
+        let form = CoreExpr::new(CoreExprKind::App {
+            func: Rc::new(lambda(
+                vec!["x"],
+                vec![lambda(vec![], vec![var("x"), var("b")])],
+            )),
+            args: vec![lambda(vec![], vec![var("a")])],
+        });
+        let info = Pass1Analysis::run(&lambda(vec!["a"], vec![form]));
+        let free = |id| {
+            let names = &info.lambdas[&NodeId(id)].free_vars;
+            names.iter().map(|n| n.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(info.lambdas.len(), 3);
+        assert_eq!(free(0), ["b"]);
+        assert_eq!(free(1), ["a"], "the initialiser's comes before the body's");
+        assert_eq!(free(2), ["b", "x"]);
     }
 }

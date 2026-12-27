@@ -1144,11 +1144,11 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   one; the predicate's `#f` for everything else, on both backends;
   `stack-limit`; and a 10 M-frame recursion under the default cap. Three
   more read `(gc-stats)`'s `committed-stack-bytes` (#909, 4d.8): a
-  300,000-frame recursion's 40.8 MB held after it returns and after one
+  300,000-frame recursion's 36 MB held after it returns and after one
   `(gc)`, and the first MiB after two; the same bytes after each of ten
   cycles of a recursion and a `(gc)`; and the stack a caught
   `&stack-exhausted` leaves, with 0 on the tree-walker. One more is row
-  4d's gate per PR (#910, 4d.9): 1 M frames under the default cap, 136 MB
+  4d's gate per PR (#910, 4d.9): 1 M frames under the default cap, 120 MB
   of stack, held after one `(gc)` and the first MiB after two, with
   `stack-limit` reading that cap; the nightly's `stack-returned` row holds
   the same at 10 M frames (the steady-state lane, below). And one holds a
@@ -3232,7 +3232,7 @@ must lie between the two values the row gives for the backend. No mark may
 name a bound, which is a gate, and a row whose program did not make the
 reading fails. `stack-returned` is the row with bounds, and row 4d's gate
 (`PRD/GC_PRD.md` §19, and §17.4's limits row): a 10 M-frame recursion on
-the VM under the default cap, 1.36 GB of register stack, and 1 M frames on
+the VM under the default cap, 1.2 GB of register stack, and 1 M frames on
 the tree-walker, which a row's arguments may now give per backend. After
 it returns and two `(gc)`s, `committed-stack-bytes` reads at most 1 MiB,
 and above 0 on the VM, so that a key no longer published does not pass for

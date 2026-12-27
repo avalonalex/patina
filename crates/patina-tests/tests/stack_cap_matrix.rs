@@ -56,7 +56,7 @@ use patina_runtime::Backend;
 use patina_vm::VmBackend;
 
 /// The cap the rows run under: 2 MiB, the floor, so the soft limit is 1 MiB
-/// and a frame of `deep`'s is met about 7,700 deep.
+/// and a frame of `deep`'s is met about 8,700 deep.
 const CAP: u64 = 2 << 20;
 
 /// A cap every row's recursion fits under.
@@ -380,7 +380,7 @@ fn rows_score_as_recorded() {
 /// Three rows with a collection at every outermost safe point: a
 /// collection is one of the places the soft limit is armed again, and the
 /// handler's frames sit above the limit while one runs. Only three, and
-/// only under the cap: a collection at each of 7,700 nested calls scans
+/// only under the cap: a collection at each of 8,700 nested calls scans
 /// thirty million frames, and with room the recursion is 20,000 deep.
 #[test]
 fn three_rows_score_as_recorded_under_zeal() {
@@ -400,7 +400,7 @@ fn three_rows_score_as_recorded_under_zeal() {
 }
 
 /// The check counts what 4d.7's interleaved stack will hold, 40 bytes a
-/// frame and 8 a register: `deep`'s frame is met about 7,700 deep under the
+/// frame and 8 a register: `deep`'s frame is met about 8,700 deep under the
 /// 2 MiB cap, whose soft limit is 1 MiB, and twice as deep, less the fixed
 /// megabyte, under 3 MiB.
 #[test]
@@ -417,11 +417,11 @@ fn the_limit_is_met_where_the_bytes_say() {
     };
     let at_two = depth_at(2 << 20);
     let at_three = depth_at(3 << 20);
-    // A megabyte of `count`'s frames, 136 bytes each today (a 40-byte
-    // header and twelve registers): 7,706 deep. The range allows a register
-    // more or less, and not a frame counted without its header (10,900) or
-    // with two (6,000).
-    assert!((7_000..=8_400).contains(&at_two), "{at_two}");
+    // A megabyte of `count`'s frames, 120 bytes each today (a 40-byte
+    // header and ten registers): 8,735 deep. The range allows a register
+    // more or less, and not a frame counted without its header (13,100) or
+    // with two (6,500).
+    assert!((8_100..=9_400).contains(&at_two), "{at_two}");
     // The soft limit doubles, from 1 MiB to 2: so does the depth, within a
     // frame or two of the first form's own.
     assert!(
@@ -527,9 +527,9 @@ fn a_reentry_refused_under_the_soft_limit_leaves_it_armed() {
 (define (deep-abort n)
   (if (= n 0) (abort/k tag 0) (+ 1 (deep-abort (- n 1)))))
 (define k (call-with-continuation-prompt
-            (lambda () (deep-abort 16000)) tag (lambda (v k) k)))
+            (lambda () (deep-abort 18000)) tag (lambda (v k) k)))
 (guard (outer ((stack-exhausted? outer) 'a-second-condition))
-  (at-depth 16000
+  (at-depth 18000
     (lambda ()
       (with-exception-handler
         (lambda (e) (deep 40000))
@@ -661,7 +661,7 @@ fn a_cap_above_the_memory_budget_is_held_to_it() {
 }
 
 /// The default cap holds what runs today (#907's acceptance): a recursion
-/// 10 M deep, 1.36 GB of stack as the cap counts it (136 bytes a frame),
+/// 10 M deep, 1.2 GB of stack as the cap counts it (120 bytes a frame),
 /// where the machine's default is at least 1.5 GiB, as it is on both CI
 /// runners (a quarter of 7 GB is 1.75 GB). On a machine whose default is
 /// under 1 GiB the same recursion meets the cap and is caught; between the
@@ -695,7 +695,7 @@ fn the_default_cap_holds_a_ten_million_frame_recursion() {
 const COMMITTED: &str = "(cdr (assq 'committed-stack-bytes (gc-stats)))";
 
 /// A recursion's pages go back at the second collection after it returns
-/// (#909): 300,000 frames are 40.8 MB of stack, held after the return and
+/// (#909): 300,000 frames are 36 MB of stack, held after the return and
 /// after one `(gc)`, and all but the first MiB given back by the second.
 /// The stack is granted room in steps of 256 KiB, so a machine that has
 /// run little holds a whole number of them, inside the first MiB. The
@@ -712,7 +712,7 @@ fn a_recursions_pages_go_back_at_the_second_collection() {
        (two (begin (gc) {COMMITTED}))
        (three (begin (gc) {COMMITTED})))
   (list (and (< 0 start 1048577) (modulo start 262144)) depth
-        (>= grown 40800000) (< grown 41200000) (= one grown) two three))"
+        (>= grown 36000000) (< grown 36400000) (= one grown) two three))"
     );
     assert_eq!(
         answer(&vm(ROOMY), &program),
@@ -731,7 +731,7 @@ fn a_recursion_in_every_cycle_keeps_its_pages() {
         "(begin (gc)
   (let loop ((i 0) (seen '()))
     (if (= i 10)
-        (list (length seen) (apply = seen) (>= (car seen) 40800000))
+        (list (length seen) (apply = seen) (>= (car seen) 36000000))
         (begin (deep 300000) (gc) (loop (+ i 1) (cons {COMMITTED} seen))))))"
     );
     assert_eq!(answer(&vm(ROOMY), &program), "(10 #t #t)");
@@ -763,7 +763,7 @@ fn committed_stack_bytes_after_the_cap_and_on_the_tree_walker() {
 
 /// Row 4d's gate, per PR (#910; the nightly's `stack-returned` row holds it
 /// at 10 M frames on the release build): a recursion 1 M deep under the
-/// default cap, 136 MB of stack, whose pages go back at the second
+/// default cap, 120 MB of stack, whose pages go back at the second
 /// collection after it returns. The key then reads the first MiB, which
 /// is never given back, and `stack-limit` the cap the machine was built
 /// with. It collects before it recurses, as the test of the second
@@ -783,7 +783,7 @@ fn a_million_frames_under_the_default_cap_go_back_after_two_collections() {
        (grown {COMMITTED})
        (one (begin (gc) {COMMITTED}))
        (two (begin (gc) {COMMITTED})))
-  (list depth (>= grown 136000000) (= one grown) two
+  (list depth (>= grown 120000000) (= one grown) two
         (cdr (assq 'stack-limit (gc-stats)))))"
     );
     assert_eq!(

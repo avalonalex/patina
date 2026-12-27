@@ -900,26 +900,33 @@ fn a_collection_a_recursion_s_ascent_posts_waits_no_longer_than_the_bound() {
     // of 24,000 levels, 188 MiB, waited for the recursion's end (#1205). A
     // return runs the collection once it has waited `WAIT_BOUND`, 64 MiB.
     // The margin is the room of the buffers and the vector that crosses.
-    let code = r#"
-        (import (scheme base) (patina debug))
-        (define (stat key) (cdr (assq key (gc-stats))))
-        (define (f n)
-          (if (= n 0) 0 (+ (f (- n 1)) (vector-length (make-vector 1000 0)))))
-        (gc)
-        (define collections (stat 'collections))
-        (define sum (f 24000))
-        (list sum (- (stat 'collections) collections) (stat 'wait-max-bytes))
-        "#;
-    let [sum, ran, wait] = integers(eval_program_vm_adaptive, code)[..] else {
-        panic!("expected three counts from\n{code}")
-    };
-    let bound = patina_core::heap::telemetry::WAIT_BOUND as i64;
-    assert_eq!(sum, 24_000_000);
-    assert!(ran >= 2, "{ran} collections in the ascent");
-    assert!(
-        (bound - (1 << 20)..bound + (1 << 20)).contains(&wait),
-        "waited {wait} B"
-    );
+    //
+    // The same with a `let` around the recursive call, whose body was a
+    // closure and so a poll until `let` was compiled in place (#1410).
+    for step in [
+        "(+ (f (- n 1)) (vector-length (make-vector 1000 0)))",
+        "(let ((below (f (- n 1)))) (+ below (vector-length (make-vector 1000 0))))",
+    ] {
+        let code = format!(
+            "(import (scheme base) (patina debug))
+             (define (stat key) (cdr (assq key (gc-stats))))
+             (define (f n) (if (= n 0) 0 {step}))
+             (gc)
+             (define collections (stat 'collections))
+             (define sum (f 24000))
+             (list sum (- (stat 'collections) collections) (stat 'wait-max-bytes))"
+        );
+        let [sum, ran, wait] = integers(eval_program_vm_adaptive, &code)[..] else {
+            panic!("expected three counts from\n{code}")
+        };
+        let bound = patina_core::heap::telemetry::WAIT_BOUND as i64;
+        assert_eq!(sum, 24_000_000);
+        assert!(ran >= 2, "{ran} collections in the ascent of {step}");
+        assert!(
+            (bound - (1 << 20)..bound + (1 << 20)).contains(&wait),
+            "waited {wait} B: {step}"
+        );
+    }
 }
 
 #[test]
@@ -995,7 +1002,7 @@ fn a_collection_at_every_return_finds_what_the_program_holds() {
              (list (eval '(let ((f (lambda (x) (cons x (list x))))) (f (f 1))) env)
                    (map sq '(a b)) (assoc 2.0 '((1 one) (2 two)) (lambda (a b) (car (list (= a b))))))",
             "(((1 1) (1 1)) ((a a) (b b)) (2 two))",
-            20,
+            19,
         ),
     ];
     let prelude = "(import (scheme base) (scheme eval) (scheme lazy) (scheme write) (patina debug))
