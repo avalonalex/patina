@@ -708,4 +708,47 @@
     (f n))
   (fibonacci 5))
 
+;;; A condition means what it means in a program.  Each test, about two values, is asked of the checker
+;;; with (f x y), and run.  A yes where the program says no, or where it ends with an error, would be a
+;;; hole.  A no where the program says yes is right only if the test makes no sense for all values of
+;;; the types: then the line itself is refused.
+(define values-to-try '(-1 0 1 2 1.5 #t #f a () (1) (1 2) "" "ab" #\a))
+(define tests-to-try
+  '((< x y) (<= x y) (= x y) (> x y) (>= x y) (< x 1 y) (= x 1) (not (= x 1)) (< (+ x 1) y)
+    (= (* 2 x) y) (<= (* x x) y) (< (- x) y) (= (- x y 1) 0) (zero? x) (positive? x) (negative? x)
+    (not (negative? x)) x (not x) (and x y) (or x y) (and (not x) (= y 0)) (or (not x) (< 0 x))
+    (pair? x) (null? x) (exact-integer? x) (string? x) (symbol? x) (boolean? x) (procedure? x) (char? x)
+    (not (pair? x)) (and (pair? x) (exact-integer? (car x)) (= (car x) 1)) (and (pair? x) (pair? (cdr x))) (= (car x) 1)
+    (or (null? x) (not (pair? x)) (pair? (cdr x))) (= (length x) 1)
+    (and (list? x) (= (length x) 1)) (< 0 (length x)) (= (string-length x) y)
+    (and (string? x) (= (string-length x) 2))
+    (or (string? x) (< x y)) (and (exact-integer? x) (exact-integer? y) (< x y))
+    (and (exact-integer? x) (= (* 2 x) 2))
+    (not (or (pair? x) (null? x))) (not (and x y)) (eq? x 'a) (eqv? x 1) (equal? x #t) (not (eq? x 'a))
+    (memv x '(1 2)) (memq x '(a b)) (not (memq x '(a #f))) (and) (or) (not (and)) (eq? x '())
+    (or (= x y) (not (= x y))) (or (< x y) (< y x)) (not (or (< x y) (< y x))) (eqv? x #f)))
+(define (meanings-that-differ)
+  (define (forms test t . call) `((: f (-> (x : ,t) (y : ,t where ,test) Any)) (define (f x y) 1) ,@call))
+  (define out '())
+  (define (ask test t xs ys)
+    (if (accepted? (forms test t))
+        (for-each
+         (lambda (x)
+           (for-each
+            (lambda (y)
+              (let ((said (accepted? (forms test t `(f ',x ',y)))))
+                (if (not (eq? said (eq? #t (run `((let ((x ',x) (y ',y)) (if ,test #t #f)))))))
+                    (set! out (cons (list test x y (if said 'accepted 'refused)) out)))))
+            ys))
+         xs)
+        (set! left-out (cons (cons t test) left-out))))
+  (for-each (lambda (test)
+              (ask test 'Integer '(-1 0 1 2) '(-1 0 2))
+              (ask test 'Any values-to-try '(0 #f a)))
+            tests-to-try)
+  (reverse out))
+(define left-out '())
+(test-equal "what a test means" '() (meanings-that-differ))
+(test-equal "so many tests make no sense for all values of a type" 40 (length left-out))
+
 (test-end)

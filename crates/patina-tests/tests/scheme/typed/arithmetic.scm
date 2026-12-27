@@ -5,7 +5,7 @@
 (test-begin "typed-arithmetic")
 
 (define (ask . facts)                   ; no, or numbers for which all of it is true, or unknown
-  (let ((answer (solve facts 20000)))
+  (let ((answer (solve facts 3000)))
     (case (car answer)
       ((no) (if (absurd? (conclusion (cdr answer) facts)) 'no 'a-wrong-proof))
       ((yes) (or (example answer) 'yes))
@@ -78,8 +78,8 @@
   (times (+ 2 (random 5)) (lambda () (cons (- (random 9) 5) (apply append (map term xs))))))
 (define counted (map (lambda (what) (cons what 0)) '(no yes open wrong)))
 (define (count! what) (let ((c (assq what counted))) (set-cdr! c (+ 1 (cdr c)))))
-(define (try-one xs largest)
-  (let* ((facts (random-system xs largest)) (answer (apply ask facts))
+(define (try-one xs largest . products) ; products: these are unknowns as well
+  (let* ((facts (random-system (append products xs) largest)) (answer (apply ask facts))
          (true? (lambda (e) (all-of? (lambda (s) (true-in? e s)) facts))))
     (cond ((pair? answer) (count! (if (true? answer) 'yes 'wrong)))
           ((eq? answer 'no) (count! (if (some-numbers xs true?) 'wrong 'no)))
@@ -93,6 +93,31 @@
 (test-assert "often the answer is no" (< 100 (count-of 'no)))
 (test-assert "and often yes" (< 100 (count-of 'yes)))
 (test-assert "and seldom none" (< (count-of 'open) 20))
+
+;;; Products of unknowns.
+(define xy '(times x y))
+(test-equal "a product of sums" '(2 (x . 2) (y . 1) ((times x y) . 1)) (multiply '(1 (x . 1)) '(2 (y . 1))))
+(test-equal "in one order" (multiply '(0 (b . 1)) '(0 ((f a) . 1))) (multiply '(0 ((f a) . 1)) '(0 (b . 1))))
+(test-equal "nothing is left" '(-1 ((times x x) . 1)) (multiply '(1 (x . 1)) '(-1 (x . 1))))
+(test-equal "too many factors" #f (multiply '(0 ((times a b c) . 1)) '(0 ((times a b) . 1))))
+(test-equal "two numbers that are not below 0" 'no (ask '(0 (x . 1)) '(0 (y . 1)) (list -1 (cons xy -1))))
+(test-equal "a square" 'no (ask '(-1 ((times x x) . -1))))
+(test-equal "the place in a table" 'no  ; x < w, y < h, and w*y + x >= w*h
+  (ask '(0 (x . 1)) '(0 (w . 1)) '(-1 (w . 1) (x . -1)) '(0 (y . 1)) '(-1 (h . 1) (y . -1))
+       '(0 ((times w y) . 1) (x . 1) ((times h w) . -1))))
+(test-assert "one too far: here are numbers"
+  (not (eq? 'no (ask '(0 (x . 1)) '(0 (w . 1)) '(0 (w . 1) (x . -1)) '(0 (y . 1)) '(-1 (h . 1) (y . -1))
+                     '(0 ((times w y) . 1) (x . 1) ((times h w) . -1))))))
+(define facts-of-two (list '(0 (x . 1)) '(-1 (y . 1))))
+(test-equal "a proof with a product" (list 0 '(x . -1) (cons xy 1))
+  (conclusion '(product (known (0 (x . 1))) (known (-1 (y . 1)))) facts-of-two))
+(test-equal "a product of what nobody knows" #f
+  (conclusion '(product (known (0 (x . 1))) (known (-2 (y . 1)))) facts-of-two))
+(set! counted (map (lambda (what) (cons what 0)) '(no yes open wrong)))
+(times 150 (lambda () (try-one '(x y) 2 xy)))
+(times 100 (lambda () (try-one '(x y) 2 xy '(times x x))))
+(test-equal "nothing is wrong with products" 0 (count-of 'wrong))
+(test-assert "often the answer is no, with products" (< 50 (count-of 'no)))
 
 ;;; Long chains: x1 < x2 < ... < x40 < x1 + 39.  A proof has many parts, and each is read once.
 (define (chain n)
