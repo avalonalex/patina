@@ -1526,13 +1526,36 @@ mod tests {
     /// list of the rest.
     #[test]
     fn a_lambda_applied_to_other_than_its_arguments_is_called() {
-        let short = app(lambda(&["x"], vec![var("x")]), vec![]);
-        let code = compile_lambda(&[], vec![short]);
-        assert_eq!(code.len(), 2);
-        assert_eq!(
-            positions(&code[0], |i| matches!(i, Instruction::TailCall { .. })).len(),
-            1
-        );
+        for args in [vec![], vec![lit(1), lit(2)]] {
+            let given = args.len();
+            let form = app(lambda(&["x"], vec![var("x")]), args);
+            let code = compile_lambda(&[], vec![form]);
+            assert_eq!(code.len(), 2, "given {given}");
+            assert_eq!(
+                positions(&code[0], |i| matches!(i, Instruction::TailCall { .. })).len(),
+                1,
+                "given {given}"
+            );
+        }
+    }
+
+    /// The last call of a `let`'s body is a tail call where the `let` is in
+    /// tail position, and only there: a loop goes round through one, and a
+    /// program that lost it would run, in a frame more a turn.
+    #[test]
+    fn a_lets_body_is_in_tail_position_where_the_let_is() {
+        let calls = |body| {
+            let code = &compile_lambda(&["f"], vec![body])[0];
+            let count = |is: fn(&Instruction) -> bool| positions(code, is).len();
+            (
+                count(|i| matches!(i, Instruction::TailCall { .. })),
+                count(|i| matches!(i, Instruction::Call { .. })),
+            )
+        };
+        let form = || let_(vec![("x", lit(1))], vec![call("f", vec![var("x")])]);
+        assert_eq!(calls(form()), (1, 0));
+        assert_eq!(calls(let_(vec![("y", lit(2))], vec![form()])), (1, 0));
+        assert_eq!(calls(call("car", vec![form()])), (0, 1));
     }
 
     /// The boxes of a `let`'s assigned variables are made after its last

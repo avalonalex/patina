@@ -220,7 +220,7 @@
 //! - **invoking a captured continuation more than once**, which is where a
 //!   composable continuation differs from a full one.
 //!
-//! An axis must move one thing. [`Position`] is a `((lambda () …))` either
+//! An axis must move one thing. [`Position`] calls a thunk either
 //! way, differing only in whether the extent is the tail expression — a
 //! version that made the non-tail case a different *form* would have measured
 //! the form axis twice.
@@ -496,10 +496,14 @@ fn extent(shape: &Shape, before: &str, body: &str, after: &str) -> String {
 /// only in the non-tail spelling — the tail one pops the frame first and
 /// happened to survive — so a matrix with just one of them would have scored
 /// that defect green.
+///
+/// The thunk is bound to a name and called by it: the VM compiles
+/// `((lambda () …))` in place (#1410), where nothing is in tail position but
+/// what the form around it has there.
 fn positioned(shape: &Shape, expr: &str) -> String {
     match shape.position {
-        Position::Tail => format!("((lambda () {expr}))"),
-        Position::NonTail => format!("((lambda () (list 'w {expr})))"),
+        Position::Tail => format!("(let ((thunk (lambda () {expr}))) (thunk))"),
+        Position::NonTail => format!("(let ((thunk (lambda () (list 'w {expr})))) (thunk))"),
     }
 }
 
