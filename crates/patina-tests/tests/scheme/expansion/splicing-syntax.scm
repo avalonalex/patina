@@ -150,6 +150,18 @@
       (define-syntax def (syntax-rules () ((_ name) (define name 57)))))
     (def if)
     (list (earlier) if)))
+;; #1406: the scan of the body did not read a `cond-expand`, and read a use
+;; after the splice by the outer macro, which would define `if`.
+(define-syntax defines-it (syntax-rules () ((_ p) (define (p) 1))))
+(test-equal "a cond-expand in a splice, and a definition there that hides a macro"
+  '(4 (3))
+  (list (let ()
+          (splicing-let-syntax ((def (syntax-rules () ((_ n) (define n 3)))))
+            (cond-expand (r7rs (def if))))
+          (+ if 1))
+        (let ()
+          (splicing-let-syntax () (define (defines-it x) (list x)))
+          (defines-it (if #t 3 4)))))
 (test-equal "a source binding can shadow the splicing form" 57
   (let ((splicing-let-syntax (lambda (x) x))) (splicing-let-syntax 57)))
 (test-equal "recursive keywords survive in an escaping transformer" '(a b)

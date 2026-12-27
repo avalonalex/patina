@@ -968,14 +968,18 @@ impl<'a> Desugarer<'a> {
         probe.declarations = Rc::new(RefCell::new(self.declarations.borrow().clone()));
         let mut names = Vec::new();
         for tv in body_tvs {
-            probe.collect_produced_names(*tv, cx, &mut names, 0, &mut OpenNodes::default());
+            let mut open = OpenNodes::default();
+            probe.collect_produced_names(*tv, cx, &mut names, 0, &mut open, &mut 0);
         }
         names
     }
 
     /// Add the names the macro uses in `tv` define to `out`, descending through
-    /// `begin` and into each expansion. `depth` bounds a macro that expands into
-    /// a use of itself forever, which the real desugar would not finish either.
+    /// `begin`, the clause a `cond-expand` takes and each expansion, with the
+    /// macros `tv` defines. `depth` bounds a macro that expands into
+    /// a use of itself forever, which the real desugar would not finish either,
+    /// and `cuts` counts the times it did: one that expands into two such uses
+    /// reaches the bound 2^65 times, so after a few the rest is not scanned.
     ///
     /// A form reached again inside itself — a datum label can write one — is
     /// not scanned again, and a circular `begin` is scanned once round (#459):
@@ -987,14 +991,20 @@ impl<'a> Desugarer<'a> {
         out: &mut Vec<(Rc<str>, ScopeSet)>,
         depth: usize,
         open: &mut OpenNodes,
+        cuts: &mut usize,
     ) {
         // One more than 64, for the step `define-record-type` takes to hand
         // each field the list of all (#887).
         const DEPTH_LIMIT: usize = 65;
+        const CUT_LIMIT: usize = 64;
+        if depth > DEPTH_LIMIT {
+            *cuts += 1;
+            return;
+        }
         // Nor is one nested past the limit code is held to (#617): the
         // desugar that follows refuses it too. The scan grows its stack
         // until then.
-        if depth > DEPTH_LIMIT
+        if *cuts > CUT_LIMIT
             || !tv.is_pair()
             || open.depth() >= patina_core::walk::MAX_FORM_DEPTH
             || !open.enter(tv.tagged())
@@ -1002,7 +1012,7 @@ impl<'a> Desugarer<'a> {
             return;
         }
         patina_core::walk::ensure_sufficient_stack(|| {
-            self.collect_produced_names_of_form(tv, cx, out, depth, open)
+            self.collect_produced_names_of_form(tv, cx, out, depth, open, cuts)
         });
         open.leave();
     }
@@ -1015,6 +1025,7 @@ impl<'a> Desugarer<'a> {
         out: &mut Vec<(Rc<str>, ScopeSet)>,
         depth: usize,
         open: &mut OpenNodes,
+        cuts: &mut usize,
     ) {
         let (head, cdr) = { cx.get_pair(tv) };
         let Some((head_name, head_scopes)) = self.identifier_of(head, cx) else {
@@ -1025,9 +1036,10 @@ impl<'a> Desugarer<'a> {
             .ok()
             .flatten()
         {
-            Some(SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)) if self.splicing.is_some() => {
-                // A splice can define a macro that generates a later variable
-                // definition. Compile only in this scan's isolated environment;
+            Some(SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)) => {
+                // A body can define a macro that generates a later variable
+                // definition, or that hides an outer one which would (#1406,
+                // #1380). Compile only in this scan's isolated environment;
                 // real desugaring still reports any error with source context.
                 let _ = self.desugar_define_syntax_tagged(cdr, cx);
             }
@@ -1044,8 +1056,10 @@ impl<'a> Desugarer<'a> {
                 };
                 let mut found = Vec::new();
                 for form in forms {
+                    let written = found.len();
                     body.collect_definition_names(form, cx, &mut found, open);
-                    body.collect_produced_names(form, cx, &mut found, depth + 1, open);
+                    body.bind_found_names(&found[written..], cx);
+                    body.collect_produced_names(form, cx, &mut found, depth + 1, open, cuts);
                 }
                 out.extend(
                     found
@@ -1056,7 +1070,12 @@ impl<'a> Desugarer<'a> {
             Some(SyntaxRef::CoreSyntax(CoreForm::Begin)) => {
                 let (forms, _) = cx.spine(cdr);
                 for form in forms {
-                    self.collect_produced_names(form, cx, out, depth, open);
+                    self.collect_produced_names(form, cx, out, depth, open, cuts);
+                }
+            }
+            Some(SyntaxRef::CoreSyntax(CoreForm::CondExpand)) => {
+                for form in self.cond_expand_clause(cdr, cx).unwrap_or_default() {
+                    self.collect_produced_names(form, cx, out, depth, open, cuts);
                 }
             }
             Some(SyntaxRef::Macro(mac, compiled_macro)) => {
@@ -1072,7 +1091,8 @@ impl<'a> Desugarer<'a> {
                 );
                 let mut found = Vec::new();
                 self.collect_definition_names(expanded, cx, &mut found, open);
-                self.collect_produced_names(expanded, cx, &mut found, depth + 1, open);
+                self.bind_found_names(&found, cx);
+                self.collect_produced_names(expanded, cx, &mut found, depth + 1, open, cuts);
                 out.extend(
                     found
                         .into_iter()
@@ -1083,8 +1103,35 @@ impl<'a> Desugarer<'a> {
         }
     }
 
-    /// Add the names `tv` defines to `out`, descending through `begin`, which
-    /// splices its contents into the body it appears in.
+    /// Bind `names`, which the scan of a body has just found in an expansion or
+    /// a splice, in the scan's own environment, as variables. The forms after
+    /// them are then read as the real desugar will read them: a use of a name
+    /// that is a variable by now expands no outer macro of that name, and
+    /// matches no literal of it.
+    fn bind_found_names(&self, names: &[(Rc<str>, ScopeSet)], cx: &mut FormCx<'_, '_>) {
+        let current_scopes = match &self.splicing {
+            Some(context) => &context.scopes,
+            None => &self.current_scopes,
+        };
+        for (name, as_written) in names {
+            let scopes = self.spliced_definition_scopes(as_written.clone());
+            let scopes = if scopes.is_empty() {
+                current_scopes.clone()
+            } else {
+                scopes
+            };
+            cx.define_with_scopes_in_frame(
+                NamespaceView::of(&self.env),
+                name.to_string(),
+                scopes,
+                Value::UNSPECIFIED,
+            );
+        }
+    }
+
+    /// Add the names `tv` defines to `out`, descending through `begin` and the
+    /// clause a `cond-expand` takes, which splice their contents into the body
+    /// they appear in.
     ///
     /// The head is resolved, not spelled, so a `define` reached under an
     /// import rename counts and one shadowed by a parameter does not.
@@ -1144,6 +1191,11 @@ impl<'a> Desugarer<'a> {
             Some(SyntaxRef::CoreSyntax(CoreForm::Begin)) => {
                 let (forms, _) = cx.spine(cdr);
                 for form in forms {
+                    self.collect_definition_names(form, cx, out, open);
+                }
+            }
+            Some(SyntaxRef::CoreSyntax(CoreForm::CondExpand)) => {
+                for form in self.cond_expand_clause(cdr, cx).unwrap_or_default() {
                     self.collect_definition_names(form, cx, out, open);
                 }
             }
@@ -3990,6 +4042,17 @@ impl<'a> Desugarer<'a> {
         args: Value<'gc>,
         cx: &mut FormCx<'_, 'gc>,
     ) -> Result<CoreExpr> {
+        let forms = self.cond_expand_clause(args, cx)?;
+        self.desugar_cond_expand_body_tagged(&forms, cx)
+    }
+
+    /// The forms of the clause that `(cond-expand clause ...)` takes. The body
+    /// scan asks it too, so that both read the same clause.
+    fn cond_expand_clause<'gc>(
+        &self,
+        args: Value<'gc>,
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> Result<Vec<Value<'gc>>> {
         use crate::cond_expand::evaluate_feature_requirement_tagged;
 
         let clauses = utils::list_to_vec_tagged(args, cx)?;
@@ -4010,7 +4073,7 @@ impl<'a> Desugarer<'a> {
             |lib_name: &[String]| crate::cond_expand::library_available(instance, lib_name);
 
         for (i, &clause_tv) in clauses.iter().enumerate() {
-            let clause_list = utils::list_to_vec_tagged(clause_tv, cx)?;
+            let mut clause_list = utils::list_to_vec_tagged(clause_tv, cx)?;
 
             if clause_list.is_empty() {
                 return Err(DesugarError::InvalidSyntax(
@@ -4021,7 +4084,7 @@ impl<'a> Desugarer<'a> {
             // Names, not references: `else`, the features, the operators
             // and a library's name.
             let requirement_tv = self.quoted_datum(clause_list[0], cx);
-            let body_tvs = &clause_list[1..];
+            let forms = clause_list.split_off(1);
 
             // Check for 'else' clause
             let is_else = self
@@ -4034,7 +4097,7 @@ impl<'a> Desugarer<'a> {
                         "cond-expand: else clause must be last".to_string(),
                     ));
                 }
-                return self.desugar_cond_expand_body_tagged(body_tvs, cx);
+                return Ok(forms);
             }
 
             // Evaluate the feature requirement
@@ -4052,7 +4115,7 @@ impl<'a> Desugarer<'a> {
             })?;
 
             if matches {
-                return self.desugar_cond_expand_body_tagged(body_tvs, cx);
+                return Ok(forms);
             }
         }
 

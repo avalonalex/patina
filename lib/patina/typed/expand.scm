@@ -74,7 +74,7 @@
     (if (memq (spelled x) all-words)
         (wrong (list (code x) "is a word of the language, and cannot be defined")))
     ;; If a template defines it, chibi changes the other one too.  And in Patina it can happen that
-    ;; the other one is asked what the body defines (#1380), or that a variable is taken for it.
+    ;; a variable is taken for it; until #1406 the other one was asked what the body defines (#1380).
     (if (and (or m (alias? x)) (pair? (cdr env)) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))

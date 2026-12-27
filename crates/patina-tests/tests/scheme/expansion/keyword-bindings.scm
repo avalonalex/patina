@@ -108,6 +108,103 @@
   (list (let () (define-values (when) (values 'variable)) when)
         ((lambda () (define-values (if) (values 3)) (+ if 1)))))
 
+;; The clause that a `cond-expand` takes is spliced in too, and a macro that
+;; makes the definition can be one that the body itself defines (#1406). The
+;; body scan read neither, so the name meant until then what it means outside:
+;; `when` was the macro in the first and fourth of these, with no error, and
+;; the second, third and fifth were refused. Measured 2026-12-27: chibi 0.12 and Gauche 0.9.15
+;; answer these five rows as asserted.
+(test-equal "the body scan: a cond-expand splices the clause it takes"
+  '((mine 3) 2 4 (mine 3) 3 kept)
+  (list (let ()
+          (cond-expand (r7rs (define (when x) (list 'mine x))))
+          (when 3))
+        (let () (cond-expand (r7rs (define else #f))) (cond (else 1) (#t 2)))
+        ((lambda ()
+           (cond-expand ((not r7rs) (define when 1))
+                        (else (cond-expand ((library (scheme base))
+                                            (begin (define if 3))))))
+           (+ if 1)))
+        ;; from a procedure defined before it
+        (let ()
+          (define (early) (when 3))
+          (cond-expand (r7rs (define (when x) (list 'mine x))))
+          (early))
+        ;; the definitions of a macro use in it
+        (let ()
+          (cond-expand (r7rs (define-values (when unless) (values 1 2))))
+          (+ when unless))
+        ;; a clause not taken defines nothing
+        (let ()
+          (cond-expand ((not r7rs) (define when 1)) (else #t))
+          (when #t 'kept))))
+
+(test-equal "a keyword that a macro of the body defines is an ordinary variable"
+  '((mine 3) (mine 3) 4 (3 3 9))
+  (list (let ()
+          (define-syntax def
+            (syntax-rules () ((_ n) (define (n x) (list 'mine x)))))
+          (def when)
+          (when 3))
+        ;; from a procedure defined before both
+        ((lambda ()
+           (define (early) (when 3))
+           (cond-expand
+            (r7rs (define-syntax def
+                    (syntax-rules () ((_ n) (define (n x) (list 'mine x)))))))
+           (def when)
+           (early)))
+        (let ()
+          (define-syntax def
+            (syntax-rules () ((_ n) (define-values (n) (values 3)))))
+          (def if)
+          (+ if 1))
+        ;; what its template defines beside them stays its own
+        (let ()
+          (define-syntax def
+            (syntax-rules ()
+              ((_ n) (begin (define tmp 3) (define (n) tmp)))))
+          (def when)
+          (def unless)
+          (define tmp 9)
+          (list (when) (unless) tmp))))
+
+(define-syntax make-definer
+  (syntax-rules ()
+    ((_ definer)
+     (define-syntax definer (syntax-rules () ((_ n) (define n 3)))))))
+(test-equal "and so is one that a macro made in the body defines" '(4 4)
+  (list (let () (make-definer def) (def if) (+ if 1))
+        (let ()
+          (define-syntax make
+            (syntax-rules ()
+              ((_ definer)
+               (define-syntax definer (syntax-rules () ((_ n) (define n 3)))))))
+          (make def)
+          (def if)
+          (+ if 1))))
+
+;; #1380: the scan asked the outer `defines-it` what the body defines, and took
+;; `if` for a variable. The second is hidden by a variable that a macro defines.
+(define-syntax defines-it (syntax-rules () ((_ p) (define (p) 1))))
+(define-syntax define-to (syntax-rules () ((_ n v) (define n v))))
+(test-equal "an outer macro that the body hides defines nothing in it" '(3 (3))
+  (list (let ()
+          (define-syntax defines-it (syntax-rules () ((_ y) y)))
+          (defines-it (if #t 3 4)))
+        (let ()
+          (define-to defines-it (lambda (x) (list x)))
+          (defines-it (if #t 3 4)))))
+
+;; The same for a literal. `else` is a variable by the time of the last use,
+;; which so defines nothing.
+(define-syntax else-defines
+  (syntax-rules (else) ((_ else (n . x)) (define (n) 1)) ((_ v x) (list v x))))
+(test-equal "nor does a rule whose literal the body has defined" '(5 3)
+  (let ()
+    (define-to else 5)
+    (else-defines else (if #t 3 4))))
+
 ;; ── define-syntax is recognized through its binding ────────────────────────
 ;;
 ;; F4: body-position `define-syntax` was recognized by its spelling until #93,

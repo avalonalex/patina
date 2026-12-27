@@ -627,4 +627,25 @@
   'literal-arm
   (literal-probe marker))
 
+;; ── A variable that a macro of the body defines (#1389) ─────────────────────
+
+;; The literal's `body-lit` is unbound, and the body's is a variable. The body
+;; scan did not see the definition where the body itself defines the macro that
+;; makes it, or where it is inside a `cond-expand` (#1406), and so the two were
+;; both unbound: `(#t #t #f)`. Measured 2026-12-27: chibi 0.12 and Gauche
+;; 0.9.15 answer as asserted.
+(define-syntax body-lit?
+  (syntax-rules (body-lit) ((_ body-lit) #t) ((_ x) #f)))
+(define-syntax outer-definer (syntax-rules () ((_ n) (define n 5))))
+(test-equal "a literal does not match a variable that a body's macro defines"
+  '(#f #f #f)
+  (list (let ()
+          (define-syntax definer (syntax-rules () ((_ n) (define n 5))))
+          (definer body-lit)
+          (body-lit? body-lit))
+        (let ()
+          (cond-expand (r7rs (define body-lit 5)))
+          (body-lit? body-lit))
+        (let () (outer-definer body-lit) (body-lit? body-lit))))
+
 (test-end)

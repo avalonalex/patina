@@ -78,13 +78,17 @@
 ;; under "A name inside a quote that a template writes".
 ;; Gauche and chibi answer all ten as asserted.
 ;;
+;; **#1406 added two rows that failed before it**, on both backends: those
+;; under "A private name that a body defines". Gauche and chibi answer both as
+;; asserted.
+;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
 ;; Relinking applies to a macro from *another* library, so the macros are
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all seventy-seven rows
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all seventy-nine rows
 ;; as asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
@@ -92,8 +96,9 @@
 ;; batch's four rows, the definer row, and the whole file again,
 ;; 2026-11-17; the row on a definer's keyword beside an earlier generated
 ;; macro, and the whole file again, 2026-11-20; the rows of #1285, #1295,
-;; #887 and #1394, and the whole file again, 2026-12-26). It agrees on
-;; sixty-eight of the seventy-seven. The nine it does not are seven of the
+;; #887 and #1394, and the whole file again, 2026-12-26; the rows of #1406,
+;; and the whole file again, 2026-12-27). It agrees on
+;; seventy of the seventy-nine. The nine it does not are seven of the
 ;; nine rows on a keyword an expansion introduces under its library's
 ;; private spelling, the generated definer's row and the row on a
 ;; definer's keyword beside an earlier generated macro; the comment above
@@ -1488,6 +1493,55 @@
 (test-equal "a generated macro's literal stays the library's past a later definition"
   '(matched other)
   (list (shared-g their-shared-lit) (shared-g shared-lit)))
+
+;; ─── A private name that a body defines (#1406) ─────────────────────────────
+
+;; The template has the library's variable `bd-item` twice, once inside a body
+;; that defines a variable of that name. The body scan did not see the
+;; definition inside a `cond-expand`, nor the one by a macro that the body
+;; defines, so the mention in the body and the definition were not made one, and
+;; every use was an unbound variable. The third use takes the name out of a
+;; quote; it was right until #1394, by accident.
+(define-library (probe bodydef)
+  (export in-cond-expand by-body-macro by-quote)
+  (import (scheme base))
+  (begin
+    (define bd-item 'the-librarys)
+    (define-syntax define-quoted
+      (syntax-rules (quote) ((_ 'n v) (define n v))))
+    (define-syntax in-cond-expand
+      (syntax-rules ()
+        ((_) (list (let () (cond-expand (r7rs (define bd-item 5))) bd-item)
+                   bd-item))))
+    (define-syntax by-body-macro
+      (syntax-rules ()
+        ((_) (list (let ()
+                     (define-syntax def (syntax-rules () ((_ n) (define n 6))))
+                     (def bd-item)
+                     bd-item)
+                   bd-item))))
+    (define-syntax by-quote
+      (syntax-rules ()
+        ((_) (list (let ()
+                     (cond-expand (r7rs (define-quoted 'bd-item 7)))
+                     bd-item)
+                   bd-item))))))
+
+(import (probe bodydef))
+
+(define (body-definitions)
+  (list (in-cond-expand) (by-body-macro) (by-quote)))
+
+(test-equal "a body's definition of a private name, in a cond-expand or by its macro"
+  '((5 the-librarys) (6 the-librarys) (7 the-librarys))
+  (body-definitions))
+
+(define bd-item 'the-programs)
+
+(test-equal "and where the program has the name too"
+  '((5 the-librarys) (6 the-librarys) (7 the-librarys) the-programs)
+  (append (list (in-cond-expand) (by-body-macro) (by-quote))
+          (list bd-item)))
 
 ;; Last but one in the file: the program defines `else`. The generated macro's
 ;; literal is the library's `else`, which is `cond`'s; the program's is not.
