@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Date | 2026-12-26, repository `main` at `3ba4ff54` |
+| Date | 2026-12-27, repository `main` at `be34bf9d` |
 | Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). These are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use; and [`check.scm`](../scripts/typed/check.scm) checks files. So the look back is next, [D2](#d2). For the others there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
@@ -167,6 +167,11 @@ it ([P1](#p1)): that would be thousands of type lines for other people's code, s
 **Recommended: (a).** The stages up to [T5](#t5) are (b), and useful by themselves. So this can be decided when T5 is
 there, and that is the look back of [D0](#d0).
 
+**For the look back.** There are 5,191 lines, where 4,900 were planned. With the lines planned for T6 to T8 it would be
+about 7,040, and [rule 8](#5-rules-for-every-stage) says 7,000. So with (a) something has to become shorter, or leave.
+Of the 68 ordinary programs with 95 type lines, 54 are accepted, and 61 if the lines say `Integer` where they said
+`Natural`. The other numbers are in [#1310](https://github.com/avalonalex/patina/issues/1310).
+
 <a id="d3"></a>**D3. What happens in doubt?** That is, when the checker cannot see that something is right, and it may
 be right all the same.
 
@@ -262,7 +267,7 @@ is built, there is also what it has in `lib/`.
 | [T2](#t2), built | A type for everything in standard Scheme; macros | 610, built with 740 | T1 | 19, part of 20 | [#1307](https://github.com/avalonalex/patina/issues/1307); [#1390](https://github.com/avalonalex/patina/pull/1390) |
 | [T3](#t3), built | `typed` and `use` in a program | 370, built with 600 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308); [#1399](https://github.com/avalonalex/patina/pull/1399) |
 | [T4](#t4), built | Loops, and procedures without a type line | 420, built with 410 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309); [#1409](https://github.com/avalonalex/patina/pull/1409) |
-| [T5](#t5) | Files and libraries. Then the look back: [D2](#d2) | 400 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310) |
+| [T5](#t5), built | Files and libraries. Then the look back: [D2](#d2) | 400, built with 920 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310); [#1416](https://github.com/avalonalex/patina/pull/1416) |
 | [T6](#t6) | Numbers: conditions in types | 1,310 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311) |
 | [T7](#t7) | Guards at the border | 290 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312) |
 | [T8](#t8) | Your own tests in types, computed types, lemmas | 250 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313) |
@@ -272,9 +277,9 @@ is built, there is also what it has in `lib/`.
 A chapter comes with the stage that its last example needs. (Chapters 2, 4 and 8 have an example each with a condition
 in it, and that one waits for T6.)
 
-**Where one can stop.** After T5, with 4,900 lines, there are types for everyday Scheme, in programs and in files. After
-T6, with 6,200, there are types that mention values. T7 and T8 are small, and neither needs the other. (Guards for types
-without conditions could also come right after T5.)
+**Where one can stop.** After T5 there are types for everyday Scheme, in programs and in files. That was planned with
+4,900 lines, and there are 5,191. After T6, with about 6,500, there are types that mention values. T7 and T8 are
+small, and neither needs the other. (Guards for types without conditions could also come right after T5.)
 
 **The lines are those of whole files,** and the files do not come apart exactly where the stages do. What was tried is
 to switch the numbers off ([D0](#d0) (b)). No other stage was built alone. As it stands, T1 needs 180 lines of
@@ -402,6 +407,9 @@ Until then a program says with `believe` what it uses of them.
    In T4 it was two kinds that had to be closed, and one of them was in the middle of what the stage is about: a
    procedure that is called again by what it was given. Three more stand with the known gaps. A second attack, only
    on the repairs, found two more in them.
+   In T5 there were three rounds, the third only on the repairs, and they found 8, 11 and 8 kinds
+   ([#1414](https://github.com/avalonalex/patina/issues/1414)). Nearly all had one cause: a system reads another file,
+   another name or another number than the checker has read. So where the systems do not agree, the checker refuses.
 
 ## 6. Beside the collector and the JIT
 
