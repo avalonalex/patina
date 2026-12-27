@@ -573,9 +573,7 @@ such name.
   them all. The private name
   a generated macro has for its ellipsis can be data as well: a template
   that escapes it, `(dots dots)`, holds the identifier itself, not a new one
-  of its name (`compiler/template.rs`). (Under a quote that the template
-  writes itself no name is relinked, the ellipsis neither, so there
-  `(dots dots)` stays a list of two names.) Until #887 a relinked identifier
+  of its name (`compiler/template.rs`). Until #887 a relinked identifier
   was as data the spelling relinking gave it, interned, so no `case` datum
   and no feature name of a private name matched. A debug assertion in
   `Heap::identifier_datum` holds that no identifier marked as relinked is
@@ -639,9 +637,8 @@ Gauche through the oracle lane and by chibi by hand.
 
 **Open, and unchanged by that PR**, each in an issue: at top level a
 binder a use passes in captures the template's own reference to that name
-(#888); the markers of a quasiquote are recognised by spelling, so relinking
-does not see that a `quasiquote` whose head was relinked holds data (#778;
-since #887 that changes no name in the data); a definition an expansion
+(#888); the markers of a quasiquote are recognised by the name their template
+wrote and not by their binding (#778); a definition an expansion
 produces into a body does not shadow the library's private keyword of its
 name (#889); and a top-level `define-syntax` of a name that was *not*
 relinked is bound by name, so two uses of one definer share one keyword
@@ -713,10 +710,18 @@ family-40 rows refuse — pending the Larceny lanes and the compat corpus.
 `PRD/macro/SYNTAX_CASE_DESIGN.md`, "Scoped Relinking, Sized", has the
 measurement and the plan.
 
-**Quoted data in a template is exempt from relinking alone.** `(quote datum)`
+**Quoted data in a template is exempt from none of this.** `(quote datum)`
 compiles as the list it is: the head is a reference resolved where the macro
-was written, and the datum's symbols are renamed like any others, with the
-evaluator stripping them back to symbols. The one form given special
+was written, and the datum's symbols are renamed and relinked like any
+others. If they are data in the end, they are the names the template wrote.
+Until then nothing can say so: a macro that the expansion makes can have one
+for a pattern variable or for its ellipsis (`'(got x)`), a macro can take one
+out of its quote and use it as code, and a list that begins with the name
+`quote` can be a binding or a parameter list. Relinking skipped the names
+under a `quote` or a `quasiquote` until #1394, which left a template
+with two spellings for one identifier, and each of those shapes went wrong
+where the library binds the name (`expansion/relinked-names.scm`, "A name
+inside a quote that a template writes"). The one form given special
 treatment is an ellipsis escape written inside a quote, `'(... ⟨template⟩)`.
 
 There used to be a shortcut — a datum holding no pattern variable *of the

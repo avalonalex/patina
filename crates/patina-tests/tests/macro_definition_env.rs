@@ -233,10 +233,11 @@ fn test_definition_binding_wins_over_use_site() {
 // initially walked the raw expansion as a flat pair tree. That is the wrong
 // shape for syntax in three ways, each of which corrupted working programs.
 
-/// Quoted data denotes itself. Rewriting a name inside `quote` turned
-/// `'(helper x)` into `'(helper.0 x)` — a corrupted datum, not a reference.
+/// Quoted data denotes itself. A name inside a `quote` is relinked like any
+/// other, and as data it is the name the template wrote (#887): `'(helper x)`
+/// was once `'(helper.0 x)`, a corrupted datum.
 #[test]
-fn test_quoted_data_is_not_rewritten() {
+fn test_quoted_data_is_as_written() {
     let (eval, _t) = eval_with_libs(&[
         (
             "q.sld",
@@ -252,10 +253,59 @@ fn test_quoted_data_is_not_rewritten() {
             r#"(define-library (t useq)
                  (import (scheme base) (t q))
                  (export r)
-                 (begin (define r (length (mq 1)))))"#,
+                 (begin
+                   (define r (if (equal? (mq 1) '(helper 1)) (length (mq 1)) 0))))"#,
         ),
     ]);
     assert_eq!(exported_fixnum(&eval, "useq", "r"), 2);
+}
+
+/// What a library's macro is handed is walked with its template, inside a
+/// quote too, and can be data of any shape (#459, #617): nested deeper than
+/// code may be, sharing its parts so often that a walk of every path does not
+/// end, or circular. A vector literal needs no quote. Until #1394 the
+/// walk skipped what stood in a quote, a deep vector literal overflowed the
+/// native stack, and a shared one took time exponential in its levels.
+///
+/// The program has no loop over the data: under the stress lane each turn
+/// would poll with all of it live.
+#[test]
+fn a_librarys_macro_takes_deep_shared_and_circular_data() {
+    let deep = |open: &str| format!("{}a{}", open.repeat(20_000), ")".repeat(20_000));
+    // Labels number from `first`: they are one datum's, the whole form's.
+    let shared = |open: &str, first: usize| {
+        let levels: String = (first + 1..first + 40)
+            .map(|i| format!(" #{i}={open}#{0}# #{0}#)", i - 1))
+            .collect();
+        format!("#(#{first}={open}x){levels})")
+    };
+    let program = format!(
+        "(define-library (t walked)
+  (export tagged)
+  (import (scheme base))
+  (begin
+    (define item 'the-librarys)
+    (define-syntax tagged (syntax-rules () ((_ x) (list 'item item x))))))
+(import (scheme base) (t walked))
+(define (measured v measure) (list (car v) (cadr v) (measure (car (cddr v)))))
+(list (measured (tagged '{list}) (lambda (d) (equal? d '{list})))
+      (measured (tagged {vector}) (lambda (d) (equal? d '{vector})))
+      (measured (tagged '{}) vector-length)
+      (measured (tagged {}) vector-length)
+      (measured (tagged '#0=(a #0# #(#0#) . #0#))
+                (lambda (c)
+                  (and (eq? c (cadr c)) (eq? c (vector-ref (car (cddr c)) 0))
+                       (eq? c (cdr (cddr c)))))))",
+        shared("(", 100),
+        shared("#(", 200),
+        list = deep("("),
+        vector = deep("#("),
+    );
+    let expected = "((item the-librarys #t) (item the-librarys #t) \
+                    (item the-librarys 40) (item the-librarys 40) \
+                    (item the-librarys #t))"
+        .to_string();
+    assert_eq!(on_both_backends(&program), [expected.clone(), expected]);
 }
 
 /// Vector elements are evaluated inside quasiquote, so the walk has to descend
@@ -3221,8 +3271,8 @@ fn a_constructors_field_is_found_by_name_where_no_field_is_that_identifier() {
 ///   Where the library does not bind `tag`, all four mentions have one
 ///   spelling, and the library's field is its own mention in the constructor.
 /// - `quoted`: a helper of the library's takes the field's `tag` out of a
-///   quote, where relinking leaves a name alone. The two mentions are one
-///   identifier, with one name and one scope set, under two spellings.
+///   quote. The two mentions are one identifier. They had two spellings while
+///   relinking left a name inside a quote alone.
 /// - `made`: as `stepped`, but another macro of the library makes the second
 ///   one, so that relinking gives the two mentions two spellings.
 ///

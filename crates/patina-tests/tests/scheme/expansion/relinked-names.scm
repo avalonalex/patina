@@ -5,8 +5,8 @@
 ;; in the expansion, and what that spelling is bound to is the subject here.
 ;;
 ;; **This file is a scoreboard, landed before the change it scores** (#837's
-;; second PR). Every row but those the switch, #1285, #1295 and #887 added
-;; (listed below) passed when it was written, on both backends, and says
+;; second PR). Every row but those the switch, #1285, #1295, #887 and #1394
+;; added (listed below) passed when it was written, on both backends, and says
 ;; "nothing about this shape changes": the rows are the relinking
 ;; shapes that no lane held — a generated macro over a private variable or
 ;; keyword, in the form that made it and in later ones; a relinked
@@ -74,22 +74,26 @@
 ;; under "A template's name used as data". The comments there say what they
 ;; answered. Gauche and chibi answer all eleven as asserted.
 ;;
+;; **#1394 added ten rows that failed before it**, on both backends: those
+;; under "A name inside a quote that a template writes".
+;; Gauche and chibi answer all ten as asserted.
+;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
 ;; Relinking applies to a macro from *another* library, so the macros are
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all sixty-seven rows
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all seventy-seven rows
 ;; as asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
 ;; files and the rest of this file as the program (2026-11-16; the second
 ;; batch's four rows, the definer row, and the whole file again,
 ;; 2026-11-17; the row on a definer's keyword beside an earlier generated
-;; macro, and the whole file again, 2026-11-20; the rows of #1285, #1295 and
-;; #887, and the whole file again, 2026-12-26). It agrees on
-;; fifty-eight of the sixty-seven. The nine it does not are seven of the
+;; macro, and the whole file again, 2026-11-20; the rows of #1285, #1295,
+;; #887 and #1394, and the whole file again, 2026-12-26). It agrees on
+;; sixty-eight of the seventy-seven. The nine it does not are seven of the
 ;; nine rows on a keyword an expansion introduces under its library's
 ;; private spelling, the generated definer's row and the row on a
 ;; definer's keyword beside an earlier generated macro; the comment above
@@ -1157,6 +1161,176 @@
   '(variable data-var (the-feature the-librarys))
   (eval '(list (classify 'data-var) (car (show-names)) (which-feature))
         (environment '(scheme base) '(probe data))))
+
+;; ─── A name inside a quote that a template writes (#1394) ───────────────────
+
+;; Relinking left the names inside a quote or a quasiquote alone until #1394,
+;; on the ground that they are data. That is not known when the expansion is
+;; made. In a macro that the expansion makes, such a name can
+;; be a pattern variable or the ellipsis; another macro can take it out of its
+;; quote and use it as code; and a list that begins with the name `quote` need
+;; not be a quote. `(probe quoted)` has variables `q-item` and `q-dots` of its
+;; own. What each row answered before is in its comment.
+(define-library (probe quoted)
+  (export def-quoters def-escaping def-dotted def-outer quoted-names
+          quoted-set! bind-quoting)
+  (import (scheme base))
+  (begin
+    (define q-item 'the-librarys)
+    (define q-dots 'the-librarys)
+    ;; What it makes has `q-item` for a pattern variable, and the last one
+    ;; `vector-map`, which `(probe quoteduser)` does not import.
+    (define-syntax def-quoters
+      (syntax-rules ()
+        ((_ quoter quasi opener importer)
+         (begin
+           (define-syntax quoter
+             (syntax-rules () ((_ q-item) '(got q-item #((q-item . q-item))))))
+           (define-syntax quasi
+             (syntax-rules ()
+               ((_ q-item) `(got q-item ,(list q-item 'q-item) . q-item))))
+           (define-syntax opener
+             (syntax-rules () ((_ 'q-item) (list q-item))))
+           (define-syntax importer
+             (syntax-rules () ((_ vector-map) '(got vector-map))))))))
+    ;; What these make has `q-dots` for its ellipsis.
+    (define-syntax def-escaping
+      (syntax-rules ()
+        ((_ name)
+         (define-syntax name
+           (syntax-rules q-dots () ((_ x q-dots) '(q-dots q-dots)))))))
+    (define-syntax def-dotted
+      (syntax-rules ()
+        ((_ name)
+         (define-syntax name
+           (syntax-rules q-dots () ((_ x q-dots) '(x q-dots end)))))))
+    ;; The same, with a definition of the name beside it; and the macro that
+    ;; its macro makes binds what the escaped ellipsis stands for, and has it
+    ;; inside a quote that the use hands in.
+    (define-syntax def-outer
+      (syntax-rules ()
+        ((_ outer)
+         (begin
+           (define q-dots 'the-expansions)
+           (define-syntax outer
+             (syntax-rules q-dots ()
+               ((_ inner quo)
+                (define-syntax inner
+                  (syntax-rules ()
+                    ((_ (q-dots q-dots)) (quo (seen (q-dots q-dots)))))))))))))
+    ;; `(open m 'x arg ...)` is `(m x arg ...)`.
+    (define-syntax open
+      (syntax-rules (quote) ((_ m 'x . args) (m x . args))))
+    (define-syntax bind (syntax-rules () ((_ x v body) (let ((x v)) body))))
+    (define-syntax item?
+      (syntax-rules (q-item) ((_ q-item) 'the-item) ((_ x) 'another)))
+    (define-syntax quoted-names
+      (syntax-rules ()
+        ((_)
+         (list (open begin 'q-item)
+               (open item? 'q-item)
+               (open bind 'q-item 1 (list q-item 'q-item))
+               (let () (open define 'q-item 2) (list q-item 'q-item))
+               (let () (define q-item 3) (open list 'q-item))))))
+    (define-syntax quoted-set!
+      (syntax-rules () ((_ v) (begin (open set! 'q-item v) q-item))))
+    (define-syntax bind-quoting
+      (syntax-rules () ((_ name) (let ((name q-item)) (list name)))))))
+
+(define-library (probe quoteduser)
+  (export user-quoted outer)
+  (import (only (scheme base) define list quote) (probe quoted))
+  (begin
+    (def-quoters user-quoter user-quasi user-opener user-importer)
+    (define user-quoted
+      (list (user-quoter 1) (user-quasi 2) (user-opener '3)
+            (user-importer 4)))
+    (def-outer outer)))
+
+;; A library whose `quote` is a macro of its own.
+(define-library (probe ownquote)
+  (export twice-item)
+  (import (except (scheme base) quote))
+  (begin
+    (define-syntax quote (syntax-rules () ((_ x) (* 2 x))))
+    (define q-item 21)
+    (define-syntax twice-item (syntax-rules () ((_) 'q-item)))))
+
+(import (probe quoted) (probe quoteduser) (probe ownquote))
+
+(def-quoters made-quoter made-quasi made-opener made-importer)
+(define (quoters-later) (list (made-quoter 4) (made-quasi 5) (made-opener '6)))
+
+;; It was `(got q-item #((q-item . q-item)))`, `(got q-item (1 q-item) .
+;; q-item)`, and an error for the last, whose body had the library's
+;; variable for what its pattern named.
+(test-equal "a generated macro's pattern variable is one inside a quote"
+  '(((got 1 #((1 . 1))) (got 2 (2 2) . 2) (3))
+    ((got 4 #((4 . 4))) (got 5 (5 5) . 5) (6)))
+  (list (list (made-quoter 1) (made-quasi 2) (made-opener '3))
+        (quoters-later)))
+
+(test-equal "and in a library that imports little"
+  '((got 1 #((1 . 1))) (got 2 (2 2) . 2) (3) (got 4))
+  user-quoted)
+
+;; It stayed the list `(q-dots q-dots)`.
+(def-escaping escaping)
+
+(test-equal "a generated macro escapes its ellipsis inside a quote"
+  'q-dots
+  (escaping 1 2))
+
+;; The macro was refused when it was made: "Pattern variable x at level 1
+;; used at level 0".
+(test-equal "and repeats by it there"
+  '(1 2 end)
+  (eval '(let () (def-dotted dotted) (dotted 1 2))
+        (environment '(scheme base) '(probe quoted))))
+
+;; It was `(seen q-dots)` since #887, and right before that.
+(outer inner quote)
+
+(test-equal "and a macro it makes binds the escaped one"
+  '(seen 1)
+  (inner 1))
+
+;; Each was the program's variable, or unbound where the program has none,
+;; and no `(probe quoted)` binder or literal had the other mention.
+(define (quoted-names-later) (quoted-names))
+
+(test-equal "a name a macro takes out of its quote is the library's"
+  '((the-librarys the-item (1 q-item) (2 q-item) (3))
+    (the-librarys the-item (1 q-item) (2 q-item) (3)))
+  (list (quoted-names) (quoted-names-later)))
+
+;; It was unbound.
+(test-equal "and what a library's own quote is given"
+  42
+  (twice-item))
+
+;; The binding `(quote q-item)` was taken for a quote.
+(test-equal "a program's variable can have the name quote or quasiquote"
+  '((the-librarys) (the-librarys))
+  (list (bind-quoting quote) (bind-quoting quasiquote)))
+
+;; From here on the program has bindings of the names too.
+(define q-item 'the-programs)
+(define q-dots 'the-programs)
+
+(test-equal "a name inside a quote, where the program has it too"
+  '((the-librarys the-item (1 q-item) (2 q-item) (3))
+    ((got 7 #((7 . 7))) (got 8 (8 8) . 8) (9)) q-dots)
+  (list (quoted-names)
+        (list (made-quoter 7) (made-quasi 8) (made-opener '9))
+        (escaping 1)))
+
+;; It assigned the program's variable.
+(test-equal "and an assignment to it is the library's"
+  '(set-by-a-template (set-by-a-template) the-programs)
+  (let* ((set (quoted-set! 'set-by-a-template))
+         (read (bind-quoting name)))
+    (list set read q-item)))
 
 ;; ─── A definition an expansion produces beside a reference ──────────────────
 

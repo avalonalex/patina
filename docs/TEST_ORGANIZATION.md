@@ -3052,8 +3052,7 @@ it from the trace. `expansion/relinked-names.scm` has eleven rows on names
 as data in place of the six on the spelling, each of which failed before the
 fix on both backends. One more keeps what two of the six staged beside the
 spelling, a generated macro's literal in a library that imports another
-binding of the name. It has sixty-seven in all, of which chibi by hand
-answers fifty-eight.
+binding of the name.
 `macro_definition_env.rs` holds what the two references answer differently
 (`a_templates_name_is_data_past_what_the_references_agree_on`:
 a vector literal, the name of a definition that a second library's
@@ -3089,6 +3088,20 @@ that reads an identifier's name by itself meets no assertion, and needs a
 test of what it answers. Each step that asks the table was taken back
 alone, and each time a test or a row failed. The stress counts of
 `macro_definition_env` and `hygiene_matrix` were re-pinned for the tests.
+
+**A name inside a quote that a template writes (#1394).** Relinking skipped
+such a name. `expansion/relinked-names.scm` has ten rows on what it can be
+other than data: a pattern variable or the ellipsis of a macro that the
+expansion makes, a name that another macro takes out of its quote and reads,
+binds, defines, assigns or matches as a literal, what a library's own `quote`
+is given, and the name of the variable in a binding `(quote e)`. Each failed
+before, on both backends. The file has seventy-seven rows in all, of which
+chibi by hand answers sixty-eight. `macro_definition_env.rs`'s
+`a_librarys_macro_takes_deep_shared_and_circular_data` holds the walk, which
+now enters a quote, to data nested 20,000 deep, shared 40 levels deep and
+circular; before, a deep vector literal overflowed the native stack and a
+shared one did not end. The stress count of `macro_definition_env` was
+re-pinned for that test.
 
 **Every stress run must have collected (#626).** A lane that passes
 without collecting has tested nothing, and four have (#5, #164, #200, #201):
