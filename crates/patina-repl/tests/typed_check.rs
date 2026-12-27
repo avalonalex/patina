@@ -109,7 +109,7 @@ fn real_code_is_accepted_with_a_file_of_types() {
         "(vector-edit): accepted; 3 procedures with type lines",
         "(patina bitvector): accepted; 6 procedures with type lines; 3 without",
         "examples/sudoku.scm: accepted; 3 procedures with type lines; 18 without",
-        "lib/scheme/regex.sld (scheme regex): accepted",
+        "lib/scheme/regex.sld (scheme regex): accepted; 21 exported names that nobody has checked",
     ]) {
         assert!(verdict.ends_with(expected), "{said}");
     }
