@@ -5,7 +5,9 @@
 ;; `let` ends, and an assigned one is a box. Every row here is a way in which
 ;; that could show, where a `let` that is a call of its own would not: a
 ;; register read after another `let` took it, a box shared by two evaluations
-;; of one `let`, a variable seen by its own initialiser.
+;; of one `let`, a variable seen by its own initialiser. That a `let`'s body is
+;; in tail position is `tail-recursion.scm`'s to test, whose long loops the
+;; zeal lane leaves out (scripts/run_gc_zeal.sh).
 ;;
 ;; A local procedure bound once has no box since then either: its register is
 ;; written where it is made, its own code finds it as the closure it runs, and
@@ -173,14 +175,6 @@
         (set! n (+ n 1))
         (if (< n 3) (k n) (reverse seen))))))
 
-;; ── In a tail position ─────────────────────────────────────────────────────
-
-(test-equal "a loop through a let's body keeps no frame" 100000
-  (let loop ((i 0))
-    (let ((next (+ i 1)))
-      (let ((done (= i 100000)))
-        (if done i (loop next))))))
-
 ;; ── Procedures ─────────────────────────────────────────────────────────────
 
 (test-equal "a procedure is one object, to its own code and to others" '(#t #t #t #t)
@@ -263,6 +257,13 @@
     (let ((before f) (call (lambda () (f))))
       (set! f (lambda () 7))
       (list before (call)))))
+
+(test-equal "a first value that a procedure replaces is computed all the same" '(1 made)
+  (let ((computed 0))
+    (define (compute!) (set! computed (+ computed 1)) 'first)
+    (let ((f (compute!)))
+      (set! f (lambda () 'made))
+      (list computed (f)))))
 
 (test-equal "a procedure whose register a later let takes" '(1 2 3 1)
   (let* ((f (let () (define (f) 1) (lambda () (f))))
