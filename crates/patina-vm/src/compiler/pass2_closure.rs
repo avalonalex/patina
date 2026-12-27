@@ -11,23 +11,30 @@
 //!
 //! ## MutableCell boxing
 //!
-//! A variable needs `MutableCell` boxing when it is **both**:
-//! 1. Mutated by `set!` anywhere reachable from its binding lambda, **and**
-//! 2. Captured by a nested lambda (so the cell pointer — not the value — is
-//!    what gets snapshotted).
+//! Every local variable the unit assigns, by a `set!` or as an internal
+//! definition, is held in a `MutableCell`. A closure that captured one has to
+//! see the assignments made since, and so does a continuation re-entered
+//! after them: a capture copies the frame's registers, and a variable kept in
+//! one would go back to what it was. So a register that holds a variable is
+//! written once, where the variable is bound.
 //!
 //! Boxing protocol:
-//! - **Binding site** (lambda param or top-level define): emit `AllocCell(name)`
-//!   to heap-allocate the cell and store the initial value.
+//! - **Binding site**: emit `AllocCell(name)` to heap-allocate the cell and
+//!   store the initial value, once every variable of the scope has its value
+//!   (`pass5_codegen::gen_bindings`).
 //! - **Read**: emit `ReadCell(LocalRef(name))` or `ReadCell(ClosureRef(slot))`.
 //! - **Write (`set!`)**: emit `WriteCell(LocalRef|ClosureRef, value)`.
 //!
-//! Variables that are mutated but *not* captured use plain register assignment.
+//! ## `let` in place
+//!
+//! A call of a `lambda` where it is written (`LetForm`) becomes a `Let`: its
+//! variables are locals of the frame around it, and nothing is captured for
+//! it (#1410).
 //!
 //! See VM_COMPILER.md §Pass 2.
 
 use super::LinkedOperand;
-use super::pass1_analysis::{AnalysisInfo, NodeId};
+use super::pass1_analysis::{AnalysisInfo, LetForm, NodeId, internal_defines};
 use patina_core::LiteralPool;
 use patina_core::core_expr::{CoreExpr, CoreExprKind, Formals, Symbol};
 use patina_core::error::SourceLocation;
@@ -136,6 +143,8 @@ pub enum ClosedExprKind {
     },
 
     Begin(Vec<ClosedExpr>),
+    /// A `let`, compiled in place.
+    Let(Box<ClosedLet>),
     Define {
         name: Symbol,
         value: Box<ClosedExpr>,
@@ -162,7 +171,7 @@ pub struct ClosedLambda {
     /// Slot `i` → `capture_list[i]`.
     pub capture_list: Vec<Symbol>,
     /// Parameters (and internal defines) that must be boxed (wrapped in `MutableCell`)
-    /// on entry because they are both mutated and captured.
+    /// on entry because they are assigned.
     pub boxed_params: HashSet<Symbol>,
     /// Body after closure conversion.
     pub body: Vec<ClosedExpr>,
@@ -170,6 +179,20 @@ pub struct ClosedLambda {
     pub node_id: NodeId,
     /// Names introduced by internal `define` forms, treated as local bindings.
     pub internal_defines: Vec<Symbol>,
+}
+
+/// A `let` whose variables are locals of the frame around it.
+#[derive(Debug, Clone)]
+pub struct ClosedLet {
+    /// The variables, in declaration order, with what each starts as.
+    pub vars: Vec<Symbol>,
+    pub inits: Vec<ClosedExpr>,
+    /// Names introduced by internal `define` forms of the body.
+    pub internal_defines: Vec<Symbol>,
+    /// The variables and internal defines that are boxed.
+    pub boxed: HashSet<Symbol>,
+    /// Body after closure conversion, never empty.
+    pub body: Vec<ClosedExpr>,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -225,6 +248,31 @@ impl<'a> Ctx<'a> {
             }
         }
         VarLoc::Global
+    }
+
+    /// Convert `body` in the scope of `vars` and of its own `defines`, and
+    /// say which of them are boxed: those the unit assigns.
+    fn convert_scope(
+        &mut self,
+        vars: &[Symbol],
+        defines: &[Symbol],
+        body: &[CoreExpr],
+    ) -> (HashSet<Symbol>, Vec<ClosedExpr>) {
+        let mut boxed = HashSet::new();
+        let mut locals = Vec::with_capacity(vars.len() + defines.len());
+        for name in vars.iter().chain(defines) {
+            let loc = if self.analysis.all_mutated.contains(name) {
+                boxed.insert(name.clone());
+                VarLoc::LocalBoxed
+            } else {
+                VarLoc::Local
+            };
+            locals.push((name.clone(), loc));
+        }
+        self.scopes.push(locals);
+        let body = body.iter().map(|e| convert(e, self)).collect();
+        self.scopes.pop();
+        (boxed, body)
     }
 }
 
@@ -351,10 +399,9 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
                 .filter(|name| !matches!(ctx.lookup(name), VarLoc::Global))
                 .collect();
 
-            // Which captures are boxed: captured AND mutated anywhere.
+            // Build closure slot locs: slot `i` → Closure(i), or
+            // ClosureBoxed(i) for a variable the unit assigns.
             let all_mutated = &ctx.analysis.all_mutated;
-
-            // Build closure slot locs: slot `i` → Closure(i) or ClosureBoxed(i).
             let closure_locs: Vec<(Symbol, VarLoc)> = capture_list
                 .iter()
                 .enumerate()
@@ -369,53 +416,12 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
                 .collect();
 
             let (param_names, rest_param) = flatten_formals(params);
-
-            // Internal defines from Pass 1.
-            let internal_defines: Vec<Symbol> = lambda_info
-                .map(|i| i.internal_defines.clone())
-                .unwrap_or_default();
-
-            // Params that need boxing: mutated AND captured by some nested lambda.
-            // We use `all_mutated` as an over-approximation (safe: only costs a box).
-            let mutated_params: HashSet<Symbol> = lambda_info
-                .map(|i| i.mutated_bindings.clone())
-                .unwrap_or_default();
-            // Box any param or internal define in `mutated_bindings`.
-            let boxed_params: HashSet<Symbol> = param_names
-                .iter()
-                .chain(internal_defines.iter())
-                .filter(|n| mutated_params.contains(*n))
-                .cloned()
-                .collect();
-
-            // Build local locs: param → Local or LocalBoxed.
-            let mut local_locs: Vec<(Symbol, VarLoc)> = param_names
-                .iter()
-                .map(|n| {
-                    let loc = if boxed_params.contains(n) {
-                        VarLoc::LocalBoxed
-                    } else {
-                        VarLoc::Local
-                    };
-                    (n.clone(), loc)
-                })
-                .collect();
-
-            // Add internal defines as local bindings too.
-            for name in &internal_defines {
-                let loc = if boxed_params.contains(name) {
-                    VarLoc::LocalBoxed
-                } else {
-                    VarLoc::Local
-                };
-                local_locs.push((name.clone(), loc));
-            }
+            let internal_defines = internal_defines(body);
 
             // Scope chain: closure slots (outer) then params + internal defines (inner, shadow).
             ctx.scopes.push(closure_locs);
-            ctx.scopes.push(local_locs);
-            let converted_body: Vec<ClosedExpr> = body.iter().map(|e| convert(e, ctx)).collect();
-            ctx.scopes.pop();
+            let (boxed_params, converted_body) =
+                ctx.convert_scope(&param_names, &internal_defines, body);
             ctx.scopes.pop();
 
             ClosedExprKind::Lambda(Box::new(ClosedLambda {
@@ -457,9 +463,25 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
             }
         }
 
-        CoreExprKind::App { func, args } => ClosedExprKind::App {
-            func: Box::new(convert(func, ctx)),
-            args: args.iter().map(|a| convert(a, ctx)).collect(),
+        CoreExprKind::App { func, args } => match LetForm::of(func, args) {
+            Some(form) => {
+                // Outside the variables' scope, and first, as pass 1 went.
+                let inits = form.inits.iter().map(|a| convert(a, ctx)).collect();
+                let vars: Vec<Symbol> = form.vars.iter().map(|p| p.name.clone()).collect();
+                let internal_defines = internal_defines(form.body);
+                let (boxed, body) = ctx.convert_scope(&vars, &internal_defines, form.body);
+                ClosedExprKind::Let(Box::new(ClosedLet {
+                    vars,
+                    inits,
+                    internal_defines,
+                    boxed,
+                    body,
+                }))
+            }
+            None => ClosedExprKind::App {
+                func: Box::new(convert(func, ctx)),
+                args: args.iter().map(|a| convert(a, ctx)).collect(),
+            },
         },
 
         CoreExprKind::Apply { func, args } => ClosedExprKind::Apply {

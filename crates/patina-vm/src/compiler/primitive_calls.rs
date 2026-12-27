@@ -357,6 +357,11 @@ fn collect_callees_inner(expr: &RegExpr, out: &mut Callees) {
                 collect_callees(e, out);
             }
         }
+        RegExprKind::Let(form) => {
+            for e in form.inits.iter().chain(&form.body) {
+                collect_callees(e, out);
+            }
+        }
         RegExprKind::SetLocal { value, .. }
         | RegExprKind::WriteLocalCell { value, .. }
         | RegExprKind::WriteClosureCell { value, .. }
@@ -450,7 +455,7 @@ mod tests {
         let analysis = pass1_analysis::Pass1Analysis::run(&renamed);
         let closed = pass2_closure::Pass2Closure::run(&renamed, &analysis, &literals);
         let tailed = pass3_tail::Pass3Tail::run(&closed);
-        let allocated = pass4_registers::Pass4Registers::run(&tailed);
+        let allocated = pass4_registers::Pass4Registers::run(&tailed).expect("allocates");
         let map = resolve_primitive_calls(&allocated, &heap, &env, state.primitive_registry());
         let key = |link| {
             OperandKey::of(
@@ -573,7 +578,7 @@ mod tests {
         let analysis = pass1_analysis::Pass1Analysis::run(&renamed);
         let closed = pass2_closure::Pass2Closure::run(&renamed, &analysis, literals);
         let tailed = pass3_tail::Pass3Tail::run(&closed);
-        let allocated = pass4_registers::Pass4Registers::run(&tailed);
+        let allocated = pass4_registers::Pass4Registers::run(&tailed).expect("allocates");
         super::resolve_primitive_calls(&allocated, state.heap(), env, state.primitive_registry())
     }
 

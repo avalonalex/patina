@@ -1116,8 +1116,7 @@ fn test_reentering_a_loaded_form_after_load_returned() {
 /// answers; for the same reason the second library is imported by a form of
 /// its own, which a re-entry that carried the rest of the first `import` form
 /// would not load again. The form reads, assigns and defines in its own frame:
-/// code in a closure it made, a `let`'s body, had the library's globals
-/// already. Each route runs with and without program bindings of `hidden` and
+/// code in a closure it made had the library's globals already. Each route runs with and without program bindings of `hidden` and
 /// `v`: a top-level `import`, `environment`, an `eval`'d `import`, a
 /// `define-library` in the program, and a second library's body re-entering
 /// it during its own load, by a top-level `import` and by `environment`. A

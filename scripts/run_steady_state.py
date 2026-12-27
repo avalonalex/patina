@@ -256,9 +256,12 @@ ROWS = [
     # `gc_tree_walker`'s `a_redefined_library_is_released`.
     Row('library-stream', 'REPL', 'stream:library', {'vm': 250, 'tree-walker': 250}, clauses=REPL),
     # Server-style. The VM's N leaves four paced collections in each
-    # segment, twice what SS2 takes, since 5c.4 (#1055): a VM closure is
-    # charged less in the collector's blocks, and at 200,000 the peak and
-    # deep rows held one, so their SS2 went vacuous. The VM's SS2 of
+    # segment, twice what SS2 takes, and has risen twice for it, each time
+    # that the peak and deep rows held one and their SS2 went vacuous: from
+    # 200,000 to 800,000 at 5c.4 (#1055), where a VM closure is charged less
+    # in the collector's blocks, and to 2,400,000 where the VM compiles a
+    # `let` in place (#1410) and a cycle makes no closure. A cycle of theirs
+    # allocates its pair now, 16 B, and can allocate no less. The VM's SS2 of
     # steady-alloc, deep-then-steady and stack-returned, red for #616 until
     # then, reads 0.90, 0.98 and 0.98 (1.07, 1.10 and 1.10 before): the
     # object arena's high-water no longer holds the closures, which made
@@ -266,25 +269,25 @@ ROWS = [
     # both backends until empty blocks went back to the system (5e.5, #1057):
     # 3.8 to 13.3 before, 0.95 to 0.97 since.
     Row('steady-alloc', 'server', 'steady-alloc.scm', {'vm': 150000, 'tree-walker': 50000}, pr=True),
-    Row('peak-then-drop', 'server', 'peak-then-drop.scm', {'vm': 800000, 'tree-walker': 100000},
+    Row('peak-then-drop', 'server', 'peak-then-drop.scm', {'vm': 2400000, 'tree-walker': 100000},
         ('2000000',), live_max=4 * MIB),
-    Row('peak-then-sparse', 'server', 'peak-then-sparse.scm', {'vm': 800000, 'tree-walker': 100000},
+    Row('peak-then-sparse', 'server', 'peak-then-sparse.scm', {'vm': 2400000, 'tree-walker': 100000},
         ('2000000',), live_max=4 * MIB, sparse=True),
     # A peak dropped between the timed segments (5e.5, #1057): SS3 holds the
     # collections from the drop on to those before the peak. With the sweep
     # in the pause, as until 5e.5, they read the peak's blocks (#616). SS2's
     # second reading holds that they went back.
-    Row('pause-after-peak', 'server', 'pause-after-peak.scm', {'vm': 800000, 'tree-walker': 100000},
+    Row('pause-after-peak', 'server', 'pause-after-peak.scm', {'vm': 2400000, 'tree-walker': 100000},
         ('2000000',), live_max=4 * MIB),
     # A peak dropped by a program that then waits, and allocates nothing that
     # would bring a collection (SD7; 5e.6, #1057): one `(notify-idle)` gives
     # it back, where peak-then-drop's readings follow two majors.
-    Row('peak-then-idle', 'server', 'peak-then-idle.scm', {'vm': 800000, 'tree-walker': 100000},
+    Row('peak-then-idle', 'server', 'peak-then-idle.scm', {'vm': 2400000, 'tree-walker': 100000},
         ('2000000',), live_max=4 * MIB, idle=True),
-    Row('deep-then-steady', 'server', 'deep-then-steady.scm', {'vm': 800000, 'tree-walker': 100000},
+    Row('deep-then-steady', 'server', 'deep-then-steady.scm', {'vm': 2400000, 'tree-walker': 100000},
         ('200000',)),
     # The 10 M-deep recursion of row 4d's gate (§19) and of §17.4's limits
-    # row, under the default cap: 10 M frames on the VM, 1.36 GB of register
+    # row, under the default cap: 10 M frames on the VM, 1.2 GB of register
     # stack, and 1 M on the tree-walker (10 M there would take about
     # 9.6 GiB of Rust memory, #780). After it returns and two (gc)s the row
     # holds two keys (#910): `committed-stack-bytes` at most 1 MiB, 4d.8's
@@ -294,7 +297,7 @@ ROWS = [
     # 8 GiB. The tree-walker keeps neither, and reads 0 for both. Its SS2
     # was red on the VM for the arenas' high-water (#616) until 5c.4, as
     # deep-then-steady's was, at the same reading: the stack is no part of it.
-    Row('stack-returned', 'server', 'stack-returned.scm', {'vm': 800000, 'tree-walker': 100000},
+    Row('stack-returned', 'server', 'stack-returned.scm', {'vm': 2400000, 'tree-walker': 100000},
         {'vm': ('10000000',), 'tree-walker': ('1000000',)},
         bounds={'committed-stack-bytes': {'vm': (1, MIB), 'tree-walker': (0, 0)},
                 'stack-limit': {'vm': (1400 * 1000 * 1000, 8 << 30), 'tree-walker': (0, 0)}}),

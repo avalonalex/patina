@@ -6,8 +6,8 @@
 //!
 //! Rules (R7RS §3.5 — proper tail calls):
 //! - The last expression in a lambda body is in tail position.
-//! - The last expression of a `Begin` is in tail position when the `Begin`
-//!   itself is in tail position.
+//! - The last expression of a `Begin`, or of the body of a `Let`, is in tail
+//!   position when the `Begin` or `Let` itself is in tail position.
 //! - Both branches of an `If` are in tail position when the `If` is in tail
 //!   position.
 //! - `Define` value and `Set*` value are never in tail position.
@@ -117,6 +117,8 @@ pub enum TailedExprKind {
     },
 
     Begin(Vec<TailedExpr>),
+    /// A `let`, compiled in place.
+    Let(Box<TailedLet>),
     Define {
         name: Symbol,
         value: Box<TailedExpr>,
@@ -149,6 +151,17 @@ pub struct TailedLambda {
     pub internal_defines: Vec<Symbol>,
 }
 
+/// A `let` whose variables are locals of the frame around it, as
+/// [`ClosedLet`](super::pass2_closure::ClosedLet) has it.
+#[derive(Debug, Clone)]
+pub struct TailedLet {
+    pub vars: Vec<Symbol>,
+    pub inits: Vec<TailedExpr>,
+    pub internal_defines: Vec<Symbol>,
+    pub boxed: HashSet<Symbol>,
+    pub body: Vec<TailedExpr>,
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Pass entry
 // ─────────────────────────────────────────────────────────────────────────────
@@ -161,6 +174,16 @@ impl Pass3Tail {
         // used by `Define`). Lambda bodies handle their own tail context.
         mark(expr, false)
     }
+}
+
+/// A sequence, whose last expression is in tail position if the sequence is.
+fn mark_body(exprs: &[ClosedExpr], tail: bool) -> Vec<TailedExpr> {
+    let last = exprs.len().saturating_sub(1);
+    exprs
+        .iter()
+        .enumerate()
+        .map(|(i, e)| mark(e, tail && i == last))
+        .collect()
 }
 
 fn mark(expr: &ClosedExpr, tail: bool) -> TailedExpr {
@@ -192,13 +215,7 @@ fn mark_inner(expr: &ClosedExpr, tail: bool) -> TailedExpr {
 
         ClosedExprKind::Lambda(lam) => {
             // Each lambda body is its own tail context — the last expr is tail.
-            let body_len = lam.body.len();
-            let body: Vec<TailedExpr> = lam
-                .body
-                .iter()
-                .enumerate()
-                .map(|(i, e)| mark(e, i == body_len - 1))
-                .collect();
+            let body = mark_body(&lam.body, true);
             TailedExprKind::Lambda(Box::new(TailedLambda {
                 params: lam.params.clone(),
                 rest_param: lam.rest_param,
@@ -234,16 +251,15 @@ fn mark_inner(expr: &ClosedExpr, tail: bool) -> TailedExpr {
             link: *link,
         },
 
-        ClosedExprKind::Begin(exprs) => {
-            let n = exprs.len();
-            TailedExprKind::Begin(
-                exprs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| mark(e, tail && i == n - 1))
-                    .collect(),
-            )
-        }
+        ClosedExprKind::Begin(exprs) => TailedExprKind::Begin(mark_body(exprs, tail)),
+
+        ClosedExprKind::Let(form) => TailedExprKind::Let(Box::new(TailedLet {
+            vars: form.vars.clone(),
+            inits: form.inits.iter().map(|e| mark(e, false)).collect(),
+            internal_defines: form.internal_defines.clone(),
+            boxed: form.boxed.clone(),
+            body: mark_body(&form.body, tail),
+        })),
 
         ClosedExprKind::Define { name, value } => TailedExprKind::Define {
             name: name.clone(),

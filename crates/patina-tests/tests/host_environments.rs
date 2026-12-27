@@ -1278,7 +1278,7 @@ fn read_makes_no_record<B: Backend>(interp: Interpreter<B>, backend: &str) {
     );
     assert!(
         interp
-            .eval_str("((lambda () never-bound-name-834b))")
+            .eval_str("(let ((read (lambda () never-bound-name-834b))) (read))")
             .is_err(),
         "{backend}: an unbound reference from compiled code answered"
     );

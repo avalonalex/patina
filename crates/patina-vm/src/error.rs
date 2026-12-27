@@ -16,8 +16,11 @@ pub enum CompileError {
         location: SourceLocation,
     },
 
-    #[error("too many registers required ({count}); maximum is 65535")]
-    TooManyRegisters { count: usize },
+    /// A procedure's code, or a top-level form's, needs more registers than
+    /// a frame can have (#1412): a call with that many operands does, or that
+    /// many local variables in scope at once.
+    #[error("a procedure needs more than 65535 registers")]
+    TooManyRegisters,
 
     #[error("internal compiler error: {0}")]
     Internal(String),

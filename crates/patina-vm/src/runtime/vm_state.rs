@@ -3215,7 +3215,7 @@ fn dispatch_one_instruction(
             // The cached buffer, bounds-checked against the cached length:
             // no heap borrow, and no pointer into the blocks (decision D3 on
             // #782).
-            if (idx as u32) >= cur.nconst {
+            if idx >= cur.nconst {
                 return Err(VmError::Runtime {
                     message: format!("constant index {} out of bounds", idx),
                 });

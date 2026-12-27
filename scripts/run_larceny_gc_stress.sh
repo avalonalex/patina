@@ -46,10 +46,13 @@
 # the VM's polls, as run_gc_differential.sh's lanes do; so does every
 # (r6rs ...) suite. The suites that poll millions of times have an interval
 # of their own (interval_for, below), chosen 2026-12-24 to collect about as
-# often as they did when stress counted allocations. The polls each makes, in
-# millions, VM and tree-walker: ephemeron 100 and 1,400, stream 236 and
+# often as they did when stress counted allocations. The polls each made then,
+# in millions, VM and tree-walker: ephemeron 100 and 1,400, stream 236 and
 # 1,317, lazy 53 and 325, char 34 and 420, time 22 and 24 (it runs to a
-# deadline), sort 9 and 52, flonum 6 and 45, text 1.3 and 9. ephemeron
+# deadline), sort 9 and 52, flonum 6 and 45, text 1.3 and 9. The VM's are
+# fewer since a `let` is compiled in place (#1410), which polls no more:
+# stream 142, sort 5.4 and text 0.5, whose interval went from 23 to 11 with
+# it, so that it collects about as often as before. ephemeron
 # allocates about 100 million pairs to force a collection, which is what
 # makes it slow at any interval (#609, closed by 5a.12c's switch, #1053).
 # On the nightly's ubuntu runner the R7RS lane took 384 s on the VM, the
@@ -151,7 +154,7 @@ interval_for() {
         r7rs-vm:flonum | r7rs-vm:sort) echo 1009 ;;
         r7rs-vm:lazy | r7rs-vm:time) echo 4999 ;;
         r7rs-vm:stream) echo 10007 ;;
-        r7rs-vm:text) echo 23 ;;
+        r7rs-vm:text) echo 11 ;;
         r7rs-tree-walker:char) echo 200003 ;;
         r7rs-tree-walker:ephemeron) echo 999983 ;;
         r7rs-tree-walker:flonum | r7rs-tree-walker:sort) echo 10007 ;;

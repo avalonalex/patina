@@ -192,6 +192,40 @@ fn a_cond_of_many_clauses_runs_on_a_small_stack() {
     });
 }
 
+/// Code past two of the VM's 16-bit counts (#1412), neither of which
+/// Patina's language has. A procedure of 65,792 constants loads each: the VM
+/// loaded the first for the 65,537th. One that needs more registers than a
+/// frame of the VM has is refused by an error a program catches, where it
+/// gave one register to two values and panicked; the tree-walker, which has
+/// no registers, runs it.
+#[test]
+fn a_procedure_past_a_16_bit_count_runs_or_is_refused() {
+    let rows: String = (0..257)
+        .map(|row| {
+            let strings: String = (0..256)
+                .map(|i| format!(" \"{}\"", row * 256 + i))
+                .collect();
+            format!(" (list{strings})")
+        })
+        .collect();
+    let constants = format!(
+        "(import (scheme base))
+         (define (f) (list{rows}))
+         (define r (f))
+         (list (car (car r)) (car (list-ref r 256)) (list-ref (list-ref r 256) 255))"
+    );
+    let operands = "(import (scheme base) (scheme eval) (scheme repl))
+         (define form (list 'lambda '() (cons '+ (make-list 65540 1))))
+         (guard (e ((error-object? e) 'refused))
+           ((eval form (interaction-environment))))";
+    on_small_stack(move || {
+        assert_runs(&constants, "(\"0\" \"65536\" \"65791\")", "constants");
+        let [vm, tree_walker] = on_both_backends(operands);
+        assert_eq!(vm.1.as_deref(), Ok("refused"), "{}", vm.0);
+        assert_eq!(tree_walker.1.as_deref(), Ok("65540"), "{}", tree_walker.0);
+    });
+}
+
 /// `(guard … (eval <form> …))`: what a program sees of `form`, a `let` nested
 /// `depth` deep that it builds at run time.
 fn evaluated(depth: usize) -> String {
