@@ -30,7 +30,7 @@
 (define standard-types-of-procedures
   (list
     ;; pairs and lists
-    (list '(cons) '(All (A B) (-> A B (Pairof A B))) (sized-rule 'cons 'length one-more))
+    (list '(cons) '(All (A B) (-> A B (Pairof A B))) cons-rule)
     (list '(list) '(case-> (-> Null) (All (A) (-> A (List A))) (All (A B) (-> A B (List A B)))
                            (All (A B C) (-> A B C (List A B C))) (All (A) (-> A * (Listof A))))
           list-rule)

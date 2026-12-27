@@ -130,8 +130,9 @@
 ;;; as in (call (lambda () (call (lambda () 5)))), that is read for itself again, and this ends, as a
 ;;; program has only so many texts.  If not, the look is given up, and once more it goes in rounds.
 (define-record-type a-round
-  (new-round text clause given age types out changed? number ids facts kept result) round?
+  (new-round text clause lines given age types out changed? number ids facts kept result) round?
   (text round-text) (clause round-clause) (given round-given)
+  (lines round-lines)                   ; ((variable . type) ...), said or supposed
   (age round-age)                       ; type variables with a larger number are younger
   (types round-types set-round-types!)  ; or texts, or #f if this is no round, but a single look
   (out round-out set-round-out!)        ; the type of the value
@@ -160,7 +161,7 @@
   (define (named given) (map cons (names-of (car c)) given))      ; ((name expression . result) ...)
   (define (rounds) (in-rounds t c (named given) sc want inside))
   (define (single)
-    (let* ((round (new-round t c (named given) #f #f #f #f 0 '() '() '() #f)) (outer complaints)
+    (let* ((round (new-round t c '() (named given) #f #f #f #f 0 '() '() '() #f)) (outer complaints)
            (r (stopped-by (lambda (x) (eq? x round))
                           (lambda () (inside round (lambda () (read-once t c given sc want)))))))
       (if (eq? r round) (begin (set! complaints outer) (rounds)) r)))
@@ -172,14 +173,32 @@
                   (if (calls-itself? t c) (rounds) (single)))))))
 (define (mentions? x e)                 ; each name means one thing in the whole program
   (if (pair? e) (or (mentions? x (car e)) (mentions? x (cdr e))) (eq? x e)))
+;; A loop often collects something and gives it back at the end.  If it is refused, it is read again as
+;; if a variable that starts with () had the type that is wanted of the loop.
 (define (in-rounds t c given sc want inside)
+  (define (starts-empty? p) (and (result? (cddr p)) (eq? 'null (result-type (cddr p)))))
+  (define supposed                      ; ((variable . type) ...)
+    (if (and want (not (fits? 'any want)) (fits? 'null (plain want)))
+        (map (lambda (p) (cons (car p) (plain want)))
+             (filter (lambda (p) (and (starts-empty? p) (not (assq (car p) (or (text-lines t) '())))))
+                     given))
+        '()))
+  (let* ((outer complaints) (r (rounds-with (or (text-lines t) '()) t c given sc want inside)))
+    (or (and (not (eq? outer complaints)) (pair? supposed)
+             (let ((better (quietly (lambda ()
+                                      (rounds-with (append supposed (or (text-lines t) '())) t c given sc want inside))
+                                    (lambda (r fine?) (and fine? r)))))
+               (if better (set! complaints outer))
+               better))
+        r)))
+(define (rounds-with lines t c given sc want inside)
   (define age (fresh 'round))
   (define xs (names-of (car c)))
   (define ids (map fresh xs))
   (define start (with-names-for-all given))
   (define sc-at-start (fold learn sc (filter result? (map cddr start))))
   (define (line-of x)
-    (cond ((assq x (or (text-lines t) '()))
+    (cond ((assq x lines)
            => (lambda (l)
                 (with-objects-in-type (map (lambda (b id) (cons (cdr b) id)) (text-ids t) ids)
                                       (cdr l))))
@@ -193,7 +212,7 @@
   (define types (map-in-order at-first start))
   (define guessed (guesses t c xs ids types (objects-of ids start) sc-at-start))
   (define round
-    (new-round t c start age types none #f 0 ids
+    (new-round t c lines start age types none #f 0 ids
       (still-true guessed (objects-of ids start) sc-at-start)
       (map (lambda (p) (and (result? (cddr p)) (not (line-of (car p))) (handed-on? (car p) t c)
                             (cddr p)))
@@ -307,7 +326,7 @@
     (set-round-changed! round #t)
     (set-round-types! round (map (lambda (y t) (if (eq? x y) new t)) xs (round-types round))))
   (let ((t (now)))
-    (cond ((assq x (or (text-lines (round-text round)) '()))
+    (cond ((assq x (round-lines round))
            (held-to (with-objects-in-type places t) e g sc))
           ((eq? t g))                   ; a text, and it hands it on as it is
           ((text? t)                    ; from now on it is one of several

@@ -159,8 +159,30 @@
 (define (for-each-of args result)       ; something of each of them.  result: from their types
   (let* ((ids (map (lambda (a) (fresh 'A)) args)) (ts (map (lambda (id) (list 'var id)) ids)))
     (make-fn ids ts #f (result ts) #f)))
-(define list-rule
-  (type-rule 0 #f (lambda (args) (for-each-of args (lambda (ts) (fold pair-type 'null (reverse ts)))))))
+(define (list-rule e sc want)
+  (let* ((args (map-in-order with-a-name (read-arguments (cdr e) sc))))
+    (with-its-parts
+     (apply-to (value (for-each-of args (lambda (ts) (fold pair-type 'null (reverse ts))))) args sc want)
+     (first-ones (map argument-result args) (min 8 (length args))))))
+(define cons-rule
+  (typed-rule 'cons
+    (lambda (r rs sc)
+      (let* ((r (with-its-parts (of-that-size 'length (one-more 'length rs) r) (list (car rs))))
+             (d (second rs)))
+        (if (or (never? r) (not (fits? (result-type d) 'int))) r
+            (with-this-part (list 'cdr (result-object r)) d r))))))
+(define (with-its-parts r rs)           ; the list r begins with the values of rs: the numbers among them
+  (if (or (never? r) (not (any? measured? rs))) r       ; and the sizes are known by these names, too
+      (let ((r (with-object '(list) r)))    ; see `new?` in calls.scm
+        (let next ((o (result-object r)) (rs rs) (r r))
+          (if (null? rs) r
+              (next (list 'cdr o) (cdr rs) (with-this-part (list 'car o) (car rs) r)))))))
+(define (measured? r) (and r (result-object r) (measures-of (result-type r))))
+(define (with-this-part o p r)          ; the part o of r is the value of p, as far as numbers can say it
+  (cond ((measured? p)
+         => (lambda (fs)
+              (also (apply conj (map (lambda (f) (compare '= (f o) (f (result-object p)))) fs)) r)))
+        (else r)))
 (define (values-rule e sc want)         ; the names of the arguments are good for the values too
   (let* ((args (map-in-order with-a-name (read-arguments (cdr e) sc))) (rs (map argument-result args))
          (one? (= 1 (length args)))

@@ -81,6 +81,12 @@
                              (and (< (length (parts (type-of o sc))) (length ms))
                                   (has-type? o t sc)))))
                      ms)))
+      ;; or it is a pair, and its parts have the types of the parts
+      (and (short? o) (any? (lambda (u) (fits? u '(pair any any))) (types-of o sc))
+           (any? (lambda (m)
+                   (and (tagged? m 'pair) (has-type? (list 'car o) (second m) sc)
+                        (has-type? (list 'cdr o) (third m) sc)))
+                 (all-members t)))
       (let ((n (list 'length o)))       ; a list that is not of length 0 is a pair
         (and (let said? ((o o))
                (or (any? (lambda (s) (assoc (list 'length o) (terms-of s))) (scope-sums sc))
@@ -88,6 +94,7 @@
              (not (none? (meet (type-of o sc) 'null)))
              (prove (list 'ge (combine 1 (just n) 1 (fixed -1))) sc)
              (has-type? o t (assume (list 'isnt o 'null) sc))))))
+(define (short? o) (let next ((o o) (n 4)) (or (not (tagged? o 'car 'cdr)) (and (> n 0) (next (second o) (- n 1))))))
 ;; A step is car, cdr or #(record field changes? accessor).  If nobody knows what a record was made
 ;; for, its parts can be anything.
 (define (part-type step t)
