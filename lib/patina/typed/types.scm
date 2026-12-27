@@ -18,6 +18,7 @@
 ;;;   (use name A ...)             a type with a definition, which may mention itself
 ;;;   (var a)                      a type variable
 ;;;   (many A ...)                 several values at once, as a procedure can give them
+;;;   (such x A P)                 the values x in A for which the fact P holds, see below
 ;;;   (or A ...)                   a union: flat, and no member is plainly inside another
 ;;; In a procedure type, vars are the variables of an (All (A ...) ...), params is a list of types,
 ;;; and rest is a type or #f.  test is #f, or (A B) for a procedure that tests its first argument:
@@ -51,6 +52,43 @@
 (define everything                      ; `any`, taken apart
   '(null (pair any any) int frac float complex true false char string symbol vector bytes procedure
     record eof void port error other))
+
+;;; Conditions.  A fact is (ge s), the sum s is at least 0, see arithmetic.scm; (is o A) or (isnt o
+;;; A); or (and P ...) or (or P ...).  An o is a name for a value that never changes: a number, as
+;;; that of a variable; (step o), a part of it, or its size; or (sum . s).  The unknowns in a sum are
+;;; such names too.
+(define (make-such x a p)
+  (cond ((equal? p '(and)) a) ((or (none? a) (equal? p '(or))) none)
+        ((tagged? a 'such)              ; one name is enough for both conditions
+         (make-such x (third a) (list 'and (with-objects (list (cons (second a) x)) (fourth a)) p)))
+        (else (list 'such x a p))))
+(define (plain t) (if (tagged? t 'such) (plain (third t)) t))   ; without the condition on top
+(define (->sum o) (if (tagged? o 'sum) (cdr o) (unknown o)))
+(define (sum->object s)                 ; a sum that is just one unknown is that unknown
+  (if (and (= 0 (constant-of s)) (= 1 (length (terms-of s))) (= 1 (cdar (terms-of s))))
+      (caar (terms-of s))
+      (cons 'sum s)))
+(define (changed-fact object type p)    ; with other objects and types in it
+  (define (sum s)
+    (fold (lambda (t s) (combine 1 s (cdr t) (->sum (object (car t))))) (constant (constant-of s))
+          (terms-of s)))
+  (let next ((p p))
+    (case (car p)
+      ((and or) (cons (car p) (map next (cdr p))))
+      ((ge) (list 'ge (sum (second p))))
+      (else (list (car p)
+                  (if (tagged? (second p) 'sum) (sum->object (sum (cdr (second p))))
+                      (object (second p)))
+                  (type (third p)))))))
+(define (with-objects s p)              ; s: ((number . object) ...).  In types too: their
+  (define (object o)                    ; conditions can mention what stands around them
+    (cond ((assv o s) => cdr) ((pair? o) (list (car o) (object (second o)))) (else o)))
+  (define (type t)
+    (cond ((not (pair? t)) t)
+          ((eq? (car t) 'such) (list 'such (second t) (type (third t)) (with-objects s (fourth t))))
+          ((memq (car t) '(num sym text)) t)
+          (else (cons (type (car t)) (type (cdr t))))))
+  (changed-fact object type p))
 
 ;;; Definitions: of a named type, name -> (parameters type); of a record type, name -> (parameters
 ;;; field-types changes), where changes says of each field whether it can be changed.
@@ -86,7 +124,12 @@
     ((any) everything)
     (else #f)))
 (define (members t) (let ((ts (opened t))) (if ts (append-map members ts) (list t))))
-(define (kinds-in t) (question (lambda () (members t))))        ; for who is not in a question
+;; For who is not in a question.  Conditions are left out, so this can be more than what is in t.
+(define (kinds-in t)
+  (question (lambda ()
+              (let next ((t t))
+                (append-map (lambda (m) (if (tagged? m 'such) (next (plain m)) (list m)))
+                            (members t))))))
 (define (changed f t)
   (let* ((ts (opened t)) (new (and ts (map-in-order (lambda (t) (changed f t)) ts))))
     (define (stays? new t) (or (none? new) (equal? new t)))
@@ -114,7 +157,8 @@
         (union ts))))
 (define (union ts) (if (and (pair? ts) (null? (cdr ts))) (car ts) (cons 'or ts)))
 (define (plainly-inside? t u)
-  (case (tag u)
+  (case (if (and (tagged? t 'such) (not (tagged? u 'or))) 'left (tag u))
+    ((left) (or (equal? t u) (plainly-inside? (plain t) u)))
     ((pair) (and (tagged? t 'pair) (plainly-inside? (second t) (second u))      ; without equal?,
                  (plainly-inside? (third t) (third u))))        ; which would look at the rest again
     ((any) (one-value? t))
@@ -157,6 +201,8 @@
 (define (meet-members a b deeper)
   (cond ((inside? a b) a) ((inside? b a) b)
         ((apart? a b) none)
+        ((tagged? a 'such) (make-such (second a) (deeper (third a) b) (fourth a)))
+        ((tagged? b 'such) (make-such (second b) (deeper a (third b)) (fourth b)))
         ((tagged? a 'many)
          (let ((ts (map-in-order (lambda (p) (deeper (car p) (cdr p)))
                                  (map cons (cdr a) (cdr b)))))
@@ -171,7 +217,10 @@
 (define (apart? a b)                    ; are the kinds of two members such that nothing is in both?
   (define (one-is? . tags) (or (memq (tag a) tags) (memq (tag b) tags)))
   (define (both-are? . tags) (and (memq (tag a) tags) (memq (tag b) tags)))
-  (cond ((one-is? 'many) (not (and (both-are? 'many) (= (length a) (length b)))))
+  (cond ((one-is? 'such)                ; what is inside can be a union, or have a name
+         (every? (lambda (a) (every? (lambda (b) (apart? a b)) (members (plain b))))
+                 (members (plain a))))
+        ((one-is? 'many) (not (and (both-are? 'many) (= (length a) (length b)))))
         ((or (one-is? 'var) (both-are? 'pair) (both-are? 'vec) (both-are? 'fn 'both 'param)) #f)
         ((both-are? 'rec) (not (eqv? (second a) (second b))))
         ((or (and (promise-type? a) (known-kind? b)) (and (known-kind? a) (promise-type? b))) #t)
@@ -188,6 +237,7 @@
   (changed (lambda (a) (fold (lambda (b a) (left-of-member a b)) a (parts b))) a))
 (define (left-of-member a b)
   (cond ((inside? a b) none)
+        ((tagged? a 'such) (make-such (second a) (left-of (third a) b) (fourth a)))
         ((not (and (tagged? a 'pair) (tagged? b 'pair))) a)
         ((inside? (second a) (second b)) (pair-type (second a) (left-of (third a) (third b))))
         ((inside? (third a) (third b)) (pair-type (left-of (second a) (second b)) (third a)))
@@ -204,6 +254,7 @@
   (cond ((not (memv 0 (type-variables t))) t)
         ((tagged? t 'pair) (pair-type (part (second t)) (part (third t))))
         ((tagged? t 'or) (join* (map part (cdr t))))
+        ((tagged? t 'such) (if larger? (part (third t)) none))
         ((tagged? t 'many) (cons 'many (map part (cdr t))))
         ((list-type? t) (list-of (part (third t))))
         ((and (tagged? t 'fn) (or larger? (not (fn-test t))))
@@ -232,6 +283,7 @@
       (case (car t)
         ((var) (let ((b (assv (second t) s))) (if b (cdr b) t)))
         ((or) (join* (map in (cdr t))))
+        ((such) (make-such (second t) (in (third t)) (changed-fact (lambda (o) o) in (fourth t))))
         ((pair) (pair-type (in (second t)) (in (third t))))
         ((fn) (in-procedure (filter (lambda (b) (not (memv (car b) (fn-vars t)))) s)))
         (else (if (list-type? t) (list-of (in (third t))) (cons (car t) (map in (cdr t))))))))
@@ -279,5 +331,5 @@
             (else 'any))))
   (go d 0 0))
 (define (general t)                     ; for a place that can be written to: #f may become #t
-  (case (tag t) ((true false) '(or true false)) ((num nat) 'int) ((sym) 'symbol) ((text) 'string)
+  (case (tag (plain t)) ((true false) '(or true false)) ((num nat) 'int) ((sym) 'symbol) ((text) 'string)
     (else t)))

@@ -54,11 +54,19 @@
         ((open? a s) (bound a b #f s))
         ((open? b s) (bound b a #t s))
         ((tagged? a 'or) (fold (lambda (m s) (sub m b s)) s (cdr a)))
+        ((tagged? b 'such)
+         (let ((s (sub a (third b) s))) (and s (conditions-hold? a (second b) (fourth b)) s)))
+        ((and (tagged? a 'such) (not (tagged? b 'or 'use))) (sub (third a) b s))
         ((tagged? a 'use) (once a b s (lambda () (sub (unfold a) b s))))
         ((tagged? b 'use) (once a b s (lambda () (sub a (unfold b) s))))
         ((eq? a 'any) (once a b s (lambda () (sub (cons 'or everything) b s))))
         ((tagged? b 'or) (sub-of-union a (cdr b) s))
         (else (sub-of-one a b s))))
+;; Does the condition p hold for each x that is an a?  Who knows more than types do says how to find
+;; out, and during one question always the same has to be known.  Without that nobody knows it.
+(define prover #f)
+(define (set-prover! f) (set! prover f))
+(define (conditions-hold? a x p) (and prover (prover a x p)))
 (define (once a b s ask)                ; (ask) looks at what the types are made of
   ;; A pair type is compared with eq? and not weighed, because it is a part of a type that has been
   ;; weighed.  Otherwise a long list would be read again at each of its pairs.
@@ -85,6 +93,7 @@
     (or (one-of (filter (lambda (b) (not (open? b s))) bs))
         (one-that-has-it open)
         (one-of open)
+        (and (tagged? a 'such) (sub (third a) (cons 'or bs) s))
         (and (tagged? a 'pair) (sub-of-several a bs s)))))
 (define (sub-of-several a bs s)         ; those that have no part in it are left out
   ;; Can something be in both, or is nothing in a, and so everything of it in b?  `meet` knows more,
