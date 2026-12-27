@@ -72,6 +72,23 @@
 (define known-here (make-parameter #f))
 (define (fits-here? a b sc) (parameterize ((known-here sc)) (fits? a b)))
 (define (conditions-hold? a x p)
+  (define (only? y f) (and (eq? 'ge (car f)) (equal? (list y) (map car (terms-of (second f))))))
+  (define (range t)                     ; (lowest highest all?).  all?: a condition says nothing more
+    (if (not (tagged? t 'such)) (append (range-of t) (list (memq (tag t) '(nat int num byte))))
+        (fold (lambda (f r)
+                (let* ((s (and (only? (second t) f) (second f))) (k (and s (cdar (terms-of s)))))
+                  (cond ((eqv? k 1) (list (tighter max (first r) (- (constant-of s))) (second r) (third r)))
+                        ((eqv? k -1) (list (first r) (tighter min (second r) (constant-of s)) (third r)))
+                        (else (list (first r) (second r) #f)))))
+              (range (third t)) (if (eq? 'and (car (fourth t))) (cdr (fourth t)) (list (fourth t))))))
+  (define (tighter which a b) (if a (which a b) b))
+  (let ((r (and (only? x p) (range a))))        ; a question about one number needs no proof
+    (or (and r (let* ((k (cdar (terms-of (second p)))) (worst (if (> k 0) (first r) (second r))))
+                 (and worst (<= 0 (+ (* k worst) (constant-of (second p)))))))
+        (and (not (and r (third r))) (conditions-prove? a x p)))))
+(define (range-of t)                    ; (lowest highest) of these numbers; #f if there is none
+  (case (tag t) ((num) (list (second t) (second t))) ((nat) '(0 #f)) ((byte) '(0 255)) (else '(#f #f))))
+(define (conditions-prove? a x p)
   (let* ((o (fresh 'x)) (sc (assume (list 'is o a) (or (known-here) nothing-known))))
     (or (not sc) (prove (with-objects (list (cons x o)) p) sc))))
 (define (once a b s ask)                ; (ask) looks at what the types are made of

@@ -64,7 +64,7 @@
               (and (tagged? m 'many) (= (length m) (length o))
                    (every? (lambda (p) (has-type? (car p) (cdr p) sc)) (map cons (cdr o) (cdr m)))))
             (parts t))
-      (value-has-type? o t sc)))
+      (or (and (tagged? o 'sum 'times) (fits-here? 'int t sc)) (value-has-type? o t sc))))
 (define (value-has-type? o t sc)
   (or (any? (lambda (u) (fits-here? u t sc)) (types-of o sc))
       ;; a condition is asked for this value, and not for any
@@ -115,15 +115,21 @@
 (define (assume f sc)
   (work!)
   (cond ((or (not sc) (eq? f failed)) sc)
-        ((eq? (car f) 'and) (fold assume sc (cdr f)))
+        ((eq? (car f) 'and)
+         (let ((ge? (lambda (f) (eq? 'ge (car f)))))
+           (assume-sums (map second (filter ge? (cdr f)))
+                        (fold assume sc (filter (lambda (f) (not (ge? f))) (cdr f))))))
         ((eq? (car f) 'or) (assume-one (cdr f) sc))
         ((eq? (car f) 'ge)
-         (if (null? (terms-of (second f))) (and (<= 0 (constant-of (second f))) sc)
-             (fold decide (with-sum (second f) sc) (map car (terms-of (second f))))))
+         (assume-sums (list (second f)) sc))
         ((tagged? (second f) 'values)
          (if (eq? (car f) 'is) (assume (for-each-value (cdr (second f)) (third f)) sc) sc))
         ((eq? (car f) 'is) (narrow (second f) (lambda (t) (meet t (third f))) sc))
         (else (assume-not (second f) (third f) sc))))
+(define (assume-sums ss sc)             ; all at once, as `decide` takes long
+  (let ((new (filter (lambda (s) (pair? (terms-of s))) ss)))
+    (and sc (not (any? absurd? ss))
+         (decide (map car (append-map terms-of new)) (fold with-sum sc new)))))
 (define (for-each-value os t)           ; the values os are a t.  A (many A ...) in it says which
   (apply disj (map (lambda (m)          ; types come together
                      (if (and (tagged? m 'many) (= (length (cdr m)) (length os)))
@@ -147,7 +153,7 @@
                   (know-more o t (with-types o (cons t (filter (lambda (u) (not (fits? t u))) ts))
                                              sc))))))))
 (define (know-more o t sc)              ; a condition on top becomes a fact about o
-  (let ((sc (decide o sc)))
+  (let ((sc (decide (list o) sc)))
     (cond ((and (or (tagged? o 'sum) (tagged? t 'such 'use)) (as-condition t))
            => (lambda (t) (assume (condition-of t o) sc)))
           (else sc))))
@@ -163,7 +169,7 @@
   (let* ((new (narrow o (lambda (u) (minus u t)) sc)) (n (for-the-variable o t))
          (nots (if new (nots-of (car n) new) '())))
     (if (or (not new) (none? (meet (type-of o new) t)) (member (cdr n) nots)) new
-        (decide (car n) (with-nots (cons (cons (car n) (cons (cdr n) nots)) (scope-nots new))
+        (decide (list (car n)) (with-nots (cons (cons (car n) (cons (cdr n) nots)) (scope-nots new))
                                    new)))))
 
 ;;; One of these is so.  What they all say about a variable is known at once.  The rest is kept,
@@ -195,14 +201,14 @@
 (define (in-one-of o scopes)
   (lambda (t)
     (let ((u (join* (map (lambda (sc) (type-of o sc)) scopes)))) (if (fits? t u) t u))))
-;; More is known about the variable o.  So the choices that mention it are looked at again.
-(define (decide o sc)
+;; More is known about the variables os.  So the choices that mention one of them are looked at again.
+(define (decide os sc)
   (define (about? f)
     (case (car f)
       ((and or) (any? about? (cdr f)))
       ((ge) (any? (lambda (t) (mentions-o? (car t))) (terms-of (second f))))
       (else (mentions-o? (second f)))))
-  (define (mentions-o? x) (or (equal? x o) (and (pair? x) (any? mentions-o? (cdr x)))))
+  (define (mentions-o? x) (or (member x os) (and (pair? x) (any? mentions-o? (cdr x)))))
   (let ((near (if sc (filter about? (scope-choices sc)) '())))
     (if (null? near) sc
         (fold assume (with-choices (filter (lambda (f) (not (about? f))) (scope-choices sc)) sc)
@@ -233,8 +239,15 @@
                      (or (prove (car fs) sc) (next (cdr fs) (assume (opposite (car fs)) sc))))))
         ((is) (has-type? (second f) (third f) sc))
         ((isnt) (none? (meet (type-of (second f) sc) (third f))))
-        ((ge) (impossible? (list (second (opposite f))) sc 2))
+        ((ge) (or (not-negative? (second f) sc) (impossible? (list (second (opposite f))) sc 2)))
         (else #f))))
+(define (not-negative? s sc)            ; at once: nothing in it is
+  (and (<= 0 (constant-of s))
+       (every? (lambda (t)
+                 (and (< 0 (cdr t))
+                      (or (size? (car t)) (any? (lambda (t) (<= 0 (or (first (range-of (plain t))) -1)))
+                                                (cdr (or (assoc (car t) (scope-types sc)) '(#f)))))))
+               (terms-of s))))
 (define (opposite f)
   (case (car f)
     ((and) (apply disj (map opposite (cdr f))))
@@ -249,25 +262,50 @@
       (let ((sc (without-choice c sc)))
         (every? (lambda (f) (let ((sc (assume f sc))) (or (not sc) (impossible? sums sc (- cases 1)))))
                 (cdr c))))
-    (or (any? (lambda (s) (any? (lambda (f) (and (= (length s) (length f)) (absurd? (combine 1 s 1 f)))) facts)) sums)  ; at once
-        (never-all? facts)
-        (and (> cases 0) (any? either-way? (choices-about facts sc))))))
-(define (nobody-gets-here? sc) (or (not sc) (impossible? (scope-sums sc) sc 0)))
-;; Can these sums not all be at least 0?  A loop asks the same many times, so answers are kept.
+    (define (against? s f)              ; at once: together they are a number below 0
+      (and (= (length s) (length f))
+           (or (null? (terms-of s))
+               (and (= 0 (+ (cdar (terms-of s)) (cdar (terms-of f)))) (equal? (caar (terms-of s)) (caar (terms-of f)))))
+           (absurd? (combine 1 s 1 f))))
+    (or (any? (lambda (s) (any? (lambda (f) (against? s f)) facts)) sums)
+        (let* ((answer (numbers-for facts))
+               (choices (if (or (eq? 'none answer) (= cases 0)) '() (choices-about facts sc)))
+               (e (or (and (pair? choices) answer (example answer)) '())))
+          (or (eq? 'none answer)
+              ;; if one part of a choice is so with these numbers, it does not help to look at it
+              (any? either-way? (filter (lambda (c) (not (any? (lambda (f) (true-with? e f)) (cdr c))))
+                                        choices)))))))
+(define (true-with? e f)                ; f says something about sums, and it is so with the numbers e
+  (case (car f)
+    ((ge) (and (every? (lambda (o) (or (tagged? o 'times) (assoc o e))) (unknowns-in (second f)))
+               (true-in? e (second f))))
+    ((and) (every? (lambda (f) (true-with? e f)) (cdr f)))
+    ((or) (any? (lambda (f) (true-with? e f)) (cdr f)))
+    (else #f)))
+(define nobody-gets-to '(#f . #t))      ; the last answer
+(define (nobody-gets-here? sc)
+  (if (not (eq? sc (car nobody-gets-to)))
+      (set! nobody-gets-to (cons sc (impossible? (scope-sums sc) sc 0))))
+  (cdr nobody-gets-to))
+;; Are there numbers with which these sums are all at least 0?  `none`; or the answer of `solve`, if it
+;; has found some; or #f if nobody knows.  A loop asks the same many times, so answers are kept.
 (define kept-answers (make-vector 97 '()))
-(define (never-all? facts)
+(define (numbers-for facts)
   (let* ((place (floor-remainder (fold (lambda (s n) (+ (* 3 n) (constant-of s) (length s))) 0 facts) 97))
          (old (assoc facts (vector-ref kept-answers place))))
     (if old (cdr old)
         (let* ((answer (solve facts proof-steps))
-               (never? (and (eq? 'no (car answer))      ; `solve` can be wrong, and its proof is read
-                            (absurd? (conclusion (cdr answer) facts)))))
+               (numbers (case (car answer)
+                          ((yes) answer)
+                          ;; `solve` can be wrong, and its proof is read
+                          ((no) (and (absurd? (conclusion (cdr answer) facts)) 'none))
+                          (else #f))))
           (let next ((n (quotient steps-taken 25))) (if (> n 0) (begin (work!) (next (- n 1)))))
           (vector-set! kept-answers place
-                       (cons (cons facts never?)
+                       (cons (cons facts numbers)
                              (first-ones (vector-ref kept-answers place)
                                          (min 12 (length (vector-ref kept-answers place))))))
-          never?))))
+          numbers))))
 (define (choices-about sums sc)         ; those that say something about these sums
   (define (in-them? x) (any? (lambda (s) (member x (unknowns-in s))) sums))
   (filter (lambda (c) (any? (lambda (s) (any? in-them? (unknowns-in s)))
@@ -325,12 +363,11 @@
   (define (up-to n) (combine -1 (just o) 1 (fixed n)))
   (define (bounds t)                    ; (lowest highest), or #f for one that nobody knows
     (case (tag t)
-      ((num) (list (second t) (second t))) ((nat) '(0 #f)) ((byte) '(0 255))
       ((or) (fold (lambda (t b)
                     (map (lambda (which a b) (and a b (which a b))) (list min max) (bounds t) b))
                   (bounds (second t)) (cddr t)))
       ((such) (bounds (third t))) ((use) (bounds (unfold t)))
-      (else '(#f #f))))
+      (else (range-of t))))
   (append (if (size? o) (about-size o sc) '())
       (append-map
        (lambda (t)

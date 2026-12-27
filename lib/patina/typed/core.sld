@@ -3,7 +3,7 @@
 (define-library (patina typed core)
   (import (scheme base) (scheme write)
           (only (patina typed arithmetic) fixed just constant-of terms-of combine multiply
-                mentions-one? unknowns-in solve
+                mentions-one? unknowns-in true-in? solve
                 example conclusion absurd? steps-taken))
   (export standard-types define-types parse show fits? join meet minus type-of-datum whole? fresh
           define-name! letter?
