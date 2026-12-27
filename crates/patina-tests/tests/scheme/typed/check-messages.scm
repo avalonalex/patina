@@ -321,7 +321,7 @@
          "   this takes 2 arguments or more and gets 1")
     (= 5))
   (says ("in (vector-ref (vector 1))"
-         "   by its type this does not take 1 argument")
+         "   this takes 2 arguments and gets 1")
     (vector-ref (vector 1)))
   (says ("in ((ann (lambda (x . l) x) (-> Integer Integer Integer * Integer)) ...)"
          "   by its type this takes 2 arguments or more and gets 1")

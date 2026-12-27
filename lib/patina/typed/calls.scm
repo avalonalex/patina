@@ -137,6 +137,10 @@
 ;; The argument, held against its parameter.  A new vector that has no name is made for it.
 (define (held-against p arg guess sc)
   (let ((want (substitute guess p)) (e (argument-expression arg)) (r (argument-result arg)))
+    (define (made-for want) (looked-at-again e (argument-scope arg) want))
+    (define (as-before again)           ; it is still the same value
+      (let ((o (result-object r)) (t (result-type again)))
+        (if o (make-result t yes yes (conj (result-after again) (list 'is o t)) o) again)))
     (cond ((and (argument-guessed arg) (fits? (result-type (argument-guessed arg)) want))
            (argument-guessed arg))      ; the guess was right.  Without this, twelve calls of map in
                                         ; each other take too long
@@ -145,9 +149,11 @@
                   (r (and (none? want) (look e sc #f))))        ; wanted, a mistake in e comes first
              (if (eq? before complaints) (look e sc want) r)))
           ((or (good? r want sc) (not (learn r sc))) r)       ; or it never gets here
-          ((looked-at-again e (argument-scope arg) want)
-           => (lambda (again)           ; the same value, which the type of the result may mention
-                (let ((o (result-object r))) (if o (also (list 'is o (result-type again)) again) again))))
+          ((made-for want) => as-before)
+          ((and (tagged? want 'such) (made-for (plain want)))
+           => (lambda (again)           ; the condition can be about what the other arguments show
+                (let ((r (with-object e again)))
+                  (if (good? r want (learn r sc)) (as-before again) (mismatch e r sc want want)))))
           (else (mismatch e r sc want
                           (substitute (filter (lambda (b) (not (none? (cdr b)))) guess) p))))))
 ;; What is wanted can decide what a new vector is made for, and which of the numbers in a value have to

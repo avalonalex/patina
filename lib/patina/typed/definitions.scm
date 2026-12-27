@@ -166,11 +166,13 @@
           (let ((r (alone b i (lambda () (run-item i b (and last? want))))))
             (look-at-called! b)
             (let ((after (learn r sc)))
-              (if after (set-block-scope! b after))
+              (if (and after            ; after a mistake we go on, and nothing is out of reach then
+                       (not (and (block-top? b) (pair? complaints) (nobody-gets-here? after))))
+                  (set-block-scope! b after))
               (cond (last? (look-at-the-rest! b items) (finish r))
                     ((not (block-top? b))
                      (if after (also (result-after r) (next (cdr l))) (finish r)))
-                    ((or after (pair? complaints)) (next (cdr l)))      ; after a mistake we go on
+                    ((or after (pair? complaints)) (next (cdr l)))
                     (else (parameterize ((place (item-form i)))
                             (complain "what comes after this is never reached"))
                           (finish r)))))))))

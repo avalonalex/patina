@@ -840,4 +840,30 @@
   (: f (-> (a : Integer) (r : Integer where (< a r))))
   (define (f a) a))
 
+;;; A new vector is made for what is wanted, even if its length has to be that of another argument.
+(good "two new vectors of the same length"
+  (: d (-> (v : (Vectorof Real)) (w : (Vectorof Real) where (= (vector-length w) (vector-length v))) Real))
+  (define (d v w) (if (= 0 (vector-length v)) 0 (vector-ref w (- (vector-length v) 1))))
+  (d (vector 1 2 3) (vector 4 5 6))
+  6)
+(says "two new vectors, and one is shorter"
+  ("in (d (vector 1 2 3) (vector 4 5))"
+   "   I cannot see that (<= (vector-length (vector 1 2 3)) (vector-length (vector 4 5)))"
+   "   it is not so if (= (vector-length (vector 4 5)) 2) and (= (vector-length (vector 1 2 3)) 3)")
+  (: d (-> (v : (Vectorof Real)) (w : (Vectorof Real) where (= (vector-length w) (vector-length v))) Real))
+  (define (d v w) 1)
+  (d (vector 1 2 3) (vector 4 5)))
+;;; One mistake is one complaint, and what comes after it still gets a look.
+(says "what is read there is known"
+  ("f: in (vector-ref v i)" "   I cannot see that (<= 0 i)" "   it is not so if (= i -1)")
+  (: f (-> (Vectorof Integer) Integer Integer))
+  (define (f v i) (let ((y (vector-ref v i))) (+ y 1))))
+(says "if the first was right, nobody would get to the second"
+  ("in (vector-ref (vector 1 2) 2)"
+   "   I cannot see that (< 2 (vector-length (vector 1 2)))"
+   "   it is not so if (= (vector-length (vector 1 2)) 2)"
+   "in (car 5)" "   5 has to be (Pairof Any Any)")
+  (vector-ref (vector 1 2) 2)
+  (car 5))
+
 (test-end)

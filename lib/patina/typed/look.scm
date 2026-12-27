@@ -191,7 +191,8 @@
   (if (nobody-gets-here? sc) never
       (mismatch-here e r sc want shown)))
 (define (mismatch-here e r sc want shown)
-  (let* ((sc (learn r sc)) (o (result-object r)) (t (type-now r sc))
+  (let* ((sc (learn r sc)) (o (result-object r)) (now (type-now r sc))
+         (t (if (fits? (plain (result-type r)) (without-conditions want)) (result-type r) now))
          ;; a condition is worth a word only where the rest is right
          (kind-of (if (fits? (without-conditions t) (without-conditions want)) (lambda (t) t)
                       without-conditions))

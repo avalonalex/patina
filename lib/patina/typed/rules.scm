@@ -220,6 +220,13 @@
     (if (and (pair? ms) (every? (lambda (m) (tagged? m 'vec 'vector)) ms))
         (list (join* (map (lambda (m) (if (eq? m 'vector) 'any (second m))) ms)) 'vector)
         (let ((v (list 'var (fresh 'A)))) (list v (list 'vec v))))))
+;; If it is known what is in the vector, a complaint about the index does not change that.
+(define vector-ref-rule
+  (type-rule 2 2
+    (lambda (args)
+      (let* ((t (type-in-table 'vector-ref)) (r (argument-result (car args)))
+             (ms (if r (kinds-in (result-type r)) '())))
+        (if (and (= 1 (length ms)) (tagged? (car ms) 'vec)) (second t) t)))))
 ;; A promise is given back as it is.
 (define make-promise-rule
   (type-rule 1 1
