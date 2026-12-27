@@ -99,7 +99,7 @@ const SUITE: &[(&str, i64)] = &[
     ("control/local-bindings.scm", 27),
     ("control/parameters.scm", 41),
     ("control/prompts.scm", 88),
-    ("control/tail-recursion.scm", 38),
+    ("control/tail-recursion.scm", 39),
     ("control/values.scm", 10),
     ("control/wind-thunk-exceptions.scm", 14),
     ("data/bytevector-library.scm", 12),
