@@ -5,14 +5,15 @@
 ;;; stands for it, the variable knows the text.  The facts of the place where it was written are
 ;;; still true where it is called, because it can only be called by somebody inside of that place.
 (define-record-type text
-  (new-text name clauses scope whose lines) text?
+  (new-text name clauses scope whose lines ids) text?
   (name text-name)                      ; that it can call itself by, or #f
   (clauses text-clauses)                ; ((formals form ...) ...)
   (scope text-scope)                    ; where it stands, with its own name
   (whose text-whose)                    ; and in which form of the program that is
-  (lines text-lines))                   ; of a loop: ((variable . type) ...); and #f if it is none
+  (lines text-lines)                    ; of a loop: ((variable . type) ...); and #f if it is none
+  (ids text-ids))                       ; ((variable . number) ...): what these types mention
 (define (make-text name e sc)           ; e: a lambda or a case-lambda
-  (new-text name (if (eq? 'lambda (car e)) (list (cdr e)) (cdr e)) sc (whose) #f))
+  (new-text name (if (eq? 'lambda (car e)) (list (cdr e)) (cdr e)) sc (whose) #f '()))
 (define (text-named x sc)
   (let* ((b (lookup x sc)) (v (and b (eq? 'variable (car b)) (second b))))
     (and v (not (variable-holds v)) (variable-text v))))
@@ -120,17 +121,23 @@
 ;;; value.  When a round finds nothing new, all that it has found is so in every round: it is so at
 ;;; the first call, and if it is so at one call, then at the next.  That is an induction.
 ;;;
+;;; With facts it goes the other way round.  Many are guessed from what stands in the text, see
+;;; guesses.scm, and each one that a call does not keep is crossed out.  The variables have names for
+;;; that, the numbers in ids.  A variable that is only handed on stays the value that it was.
+;;;
 ;;; A text that does not mention itself is read as if it stood at the call.  But it can come back to
 ;;; itself through others, or through a procedure that it is given.  If it is given another text then,
 ;;; as in (call (lambda () (call (lambda () 5)))), that is read for itself again, and this ends, as a
 ;;; program has only so many texts.  If not, the look is given up, and once more it goes in rounds.
 (define-record-type a-round
-  (new-round text clause given age types out changed? number) round?
+  (new-round text clause given age types out changed? number ids facts kept) round?
   (text round-text) (clause round-clause) (given round-given)
   (age round-age)                       ; type variables with a larger number are younger
   (types round-types set-round-types!)  ; or texts, or #f if this is no round, but a single look
   (out round-out set-round-out!)        ; the type of the value
-  (changed? round-changed? set-round-changed!) (number round-number set-round-number!))
+  (changed? round-changed? set-round-changed!) (number round-number set-round-number!)
+  (ids round-ids) (facts round-facts set-round-facts!)
+  (kept round-kept set-round-kept!))    ; for each variable the result that it always is, or #f
 (define active (make-parameter '()))    ; those that we are in
 (define (active-round t c given)
   (any? (lambda (r)
@@ -152,7 +159,7 @@
   (define (named given) (map cons (names-of (car c)) given))      ; ((name expression . result) ...)
   (define (rounds) (in-rounds t c (named given) sc want inside))
   (define (single)
-    (let* ((round (new-round t c (named given) #f #f #f #f 0)) (outer complaints)
+    (let* ((round (new-round t c (named given) #f #f #f #f 0 '() '() '())) (outer complaints)
            (r (stopped-by (lambda (x) (eq? x round))
                           (lambda () (inside round (lambda () (read-once t c given sc want)))))))
       (if (eq? r round) (begin (set! complaints outer) (rounds)) r)))
@@ -167,15 +174,34 @@
 (define (in-rounds t c given sc want inside)
   (define age (fresh 'round))
   (define xs (names-of (car c)))
-  (define (line-of x) (cond ((assq x (or (text-lines t) '())) => cdr) (else #f)))
+  (define ids (map fresh xs))
+  (define start (with-names-for-all given))
+  (define sc-at-start (fold learn sc (filter result? (map cddr start))))
+  (define (line-of x)
+    (cond ((assq x (or (text-lines t) '()))
+           => (lambda (l)
+                (with-objects-in-type (map (lambda (b id) (cons (cdr b) id)) (text-ids t) ids)
+                                      (cdr l))))
+          (else #f)))
   (define (at-first p)
     (define x (car p)) (define e (cadr p)) (define g (cddr p))
     (let ((line (line-of x)))
-      (cond (line (held-to line e g sc) line)
+      (cond (line (held-to (with-objects-in-type (objects-of ids start) line) e g sc-at-start) line)
             ((text? g) g)
-            (else (grown age none (type-now g sc))))))
+            (else (grown age none (type-now g sc-at-start))))))
+  (define types (map-in-order at-first start))
   (define round
-    (new-round t c given age (map-in-order at-first given) none #f 0))
+    (new-round t c start age types none #f 0 ids
+      (still-true (guesses t c xs ids types (objects-of ids start) sc-at-start) (objects-of ids start)
+                  sc-at-start)
+      (map (lambda (p) (and (result? (cddr p)) (not (line-of (car p))) (handed-on? (car p) t c)
+                            (cddr p)))
+           start)))
+  (define (now x id t kept) (cons x (cond ((text? t) t) (kept) (else (named-by id t)))))
+  (define (facts-now)
+    (let ((places (filter cdr (map (lambda (id kept) (cons id (and kept (result-object kept))))
+                                 ids (round-kept round)))))
+      (map (lambda (f) (with-objects places f)) (round-facts round))))
   (define (larger old r)                ; the type of the value, after a look
     (let ((new (result-type r)))
       (cond ((fits? new old) old)
@@ -186,11 +212,14 @@
     (let ((outer complaints) (old (round-out round)))
       (set-round-number! round (+ 1 (round-number round)))
       (set-round-changed! round #f)
-      (if watching? (show-round (round-number round) xs (round-types round)))
+      (if watching? (show-round (round-number round) xs (round-types round) (facts-now)))
       ;; if a text has become a type, then what it gives can be more in this round
-      (inside round (lambda () (next-call round (filter (lambda (p) (text? (cddr p))) given) sc)))
-      (let* ((now (map (lambda (x t) (cons x (if (text? t) t (value t)))) xs (round-types round)))
-             (r (inside round (lambda () (read-once t c now sc want))))
+      (inside round
+        (lambda ()
+          (for-each (lambda (p) (if (text? (cddr p)) (see-to round (car p) (cadr p) (cddr p) '() sc)))
+                    given)))
+      (let* ((now (map now xs ids (round-types round) (round-kept round)))
+             (r (inside round (lambda () (read-once t c now (fold assume sc (facts-now)) want))))
              (new (larger old r)))
         (set-round-out! round new)
         ;; what is wrong now will be wrong with larger types too
@@ -217,27 +246,45 @@
 ;; Its texts are looked at for what the round knows now, and that can bring us here once more.  So each
 ;; variable is seen to for itself, and what it is after such a look counts.
 (define (next-call round given sc)      ; the text is called inside of itself
-  (define (now x) (cdr (assq x (map cons (names-of (car (round-clause round))) (round-types round)))))
-  (define (change! x new)
+  (let* ((given (with-names-for-all given)) (sc (fold learn sc (filter result? (map cddr given))))
+         (places (objects-of (round-ids round) given))
+         (facts (still-true (round-facts round) places sc))
+         (kept (map (lambda (r id)
+                      (and r (equal? (result-object r) (cdr (assv id places))) r))
+                    (round-kept round) (round-ids round))))
+    (if (not (and (equal? kept (round-kept round)) (= (length facts) (length (round-facts round)))))
+        (set-round-changed! round #t))
+    (set-round-facts! round facts)
+    (set-round-kept! round kept)
+    (for-each (lambda (p) (see-to round (car p) (cadr p) (cddr p) places sc)) given)))
+(define (with-names-for-all given)
+  (map (lambda (p)
+         (cons (car p) (cons (cadr p) (if (text? (cddr p)) (cddr p) (with-object (car p) (cddr p))))))
+       given))
+(define (objects-of ids given)          ; ((id . object) ...)
+  (map (lambda (id p) (cons id (if (text? (cddr p)) (fresh 'text) (result-object (cddr p))))) ids given))
+(define (still-true facts places sc) (filter (lambda (f) (prove (with-objects places f) sc)) facts))
+(define (see-to round x e g places sc)
+  (define xs (names-of (car (round-clause round))))
+  (define (now) (cdr (assq x (map cons xs (round-types round)))))
+  (define (change! new)
     (set-round-changed! round #t)
-    (set-round-types! round (map (lambda (y t) (if (eq? x y) new t))
-                                 (names-of (car (round-clause round))) (round-types round))))
-  (define (see-to x e g)
-    (let ((t (now x)) (line (assq x (or (text-lines (round-text round)) '()))))
-      (cond (line (held-to t e g sc))
-            ((eq? t g))                 ; a text, and it hands it on as it is
-            ((text? t)                  ; from now on it is one of several
-             (change! x none)           ; what others put there while we look at it, stays there
-             (let ((r (text-value t sc #f))) (change! x (larger-type round (now x) (result-type r))))
-             (see-to x e g))
-            (else
-             (let ((r (cond ((not (text? g)) g)
-                            ((attempt (lambda () (text-value g sc t)))
-                             => (lambda (r) (if (fits? (result-type r) t) r (text-value g sc #f))))
-                            (else (text-value g sc #f))))
-                   (t (now x)))
-               (if (not (good? r t sc)) (change! x (larger-type round t (type-now r sc)))))))))
-  (for-each (lambda (p) (see-to (car p) (cadr p) (cddr p))) given))
+    (set-round-types! round (map (lambda (y t) (if (eq? x y) new t)) xs (round-types round))))
+  (let ((t (now)))
+    (cond ((assq x (or (text-lines (round-text round)) '()))
+           (held-to (with-objects-in-type places t) e g sc))
+          ((eq? t g))                   ; a text, and it hands it on as it is
+          ((text? t)                    ; from now on it is one of several
+           (change! none)               ; what others put there while we look at it, stays there
+           (let ((r (text-value t sc #f))) (change! (larger-type round (now) (result-type r))))
+           (see-to round x e g places sc))
+          (else
+           (let ((r (cond ((not (text? g)) g)
+                          ((attempt (lambda () (text-value g sc t)))
+                           => (lambda (r) (if (fits? (result-type r) t) r (text-value g sc #f))))
+                          (else (text-value g sc #f))))
+                 (t (now)))
+             (if (not (good? r t sc)) (change! (larger-type round t (type-now r sc)))))))))
 (define (held-to line e g sc)           ; a type line for a variable of a loop
   (let ((r (if (text? g) (text-value g sc line) g)))
     (if (not (good? r line sc)) (mismatch e r sc line line))))

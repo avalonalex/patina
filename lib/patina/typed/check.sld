@@ -34,5 +34,5 @@
           standard-library unchecked-library unchecked-meaning import-names library-in
           import-all library? library-unchecked? look-at-part)
   (include "complain.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "texts.scm"
-           "shapes.scm" "macros.scm" "expand.scm" "forms.scm" "definitions.scm" "lambdas.scm"
+           "guesses.scm" "shapes.scm" "macros.scm" "expand.scm" "forms.scm" "definitions.scm" "lambdas.scm"
            "rules.scm" "records.scm" "table.scm" "known.scm" "imports.scm" "front.scm"))

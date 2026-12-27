@@ -109,19 +109,20 @@
         (wrong (string-append "by its type this takes " (counted (length (fn-params f)) "argument")
                               (if (fn-rest f) " or more" "") " and gets "
                               (number->string (length args)))))
-    (let* ((params (map here params))
-           (guess (if (null? ids) '() (guessed-types ids f (map plain params) args sc want)))
-           (before complaints)
-           (rs (map-in-order (lambda (a) (held-against (cdr a) (car a) guess sc))
-                             (map cons args params)))
-           ;; after a complaint, what is not known is anything, so that the look can go on
-           (guess (if (eq? before complaints) guess
-                      (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
-           (r (value (here (substitute guess (fn-result f))))))
-      (also (apply conj (map result-after rs))
-        (if (fn-test f)
-            (answer-about r (car rs) (map (lambda (t) (here (substitute guess t))) (fn-test f)))
-            r)))))
+    (if (not sc) never                  ; one of the arguments has no value
+     (let* ((params (map here params))
+            (guess (if (null? ids) '() (guessed-types ids f (map plain params) args sc want)))
+            (before complaints)
+            (rs (map-in-order (lambda (a) (held-against (cdr a) (car a) guess sc))
+                              (map cons args params)))
+            ;; after a complaint, what is not known is anything, so that the look can go on
+            (guess (if (eq? before complaints) guess
+                       (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
+            (r (value (here (substitute guess (fn-result f))))))
+       (also (apply conj (map result-after rs))
+         (if (fn-test f)
+             (answer-about r (car rs) (map (lambda (t) (here (substitute guess t))) (fn-test f)))
+             r))))))
 (define (with-a-name a)
   (let ((r (argument-result a)))
     (if (not r) a
@@ -190,19 +191,21 @@
                       '()))
                 (append procedures lambdas)))
   (define (new? a)                      ; is it a vector that has just been made and has no name?
-    (and (not (symbol? (argument-expression a))) (not (result-object (argument-result a)))
+    (and (not (symbol? (argument-expression a)))
+         (memq (spelling (result-object (argument-result a))) '(#f it))    ; see `with-a-name`
          (holds-places? (result-type (argument-result a)))))
   ;; s, and what is known of the arguments ps.  If one of them does not fit, the answer is #f.  But
   ;; if careless? is true, it only says nothing then: the complaint comes in `held-against`.
   (define (asked ps s careless?)
     (define (ask p s)
       (define (each fit) (any? (lambda (t) (fit t (cdr p) s)) (types (car p))))
-      (and s (or (and (not (new? (car p))) (each fit))
-                 (and (or careless? (new? (car p))) (or (each fit-elements) s)))))
+      (if (not (and s (open? (cdr p)))) s
+          (or (and (not (new? (car p))) (each fit))
+              (and (or careless? (new? (car p))) (or (each fit-elements) s)))))
     (fold ask s ps))
   (define all (append others procedures))
   (let ((nothing (map (lambda (id) (list id '() '())) ids)))
-    (let next ((s (or (and want (asked all (fit (fn-result f) want nothing) #f))
+    (let next ((s (or (and want (asked all (fit (plain (fn-result f)) (plain want) nothing) #f))
                       (asked all nothing #t)))
                (rounds 0))
       (let* ((new (fold read (asked procedures s #t) lambdas))

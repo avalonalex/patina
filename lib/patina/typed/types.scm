@@ -374,4 +374,4 @@
 (define (general t)                     ; for a place that can be written to: #f may become #t
   (case (tag (plain t))
     ((true false) '(or true false)) ((num nat) 'int) ((sym) 'symbol) ((text) 'string)
-    (else t)))
+    (else (plain t))))

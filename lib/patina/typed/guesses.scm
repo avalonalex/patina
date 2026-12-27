@@ -1,0 +1,66 @@
+;;; What may be true in every round of a loop?  These are the guesses, about whole numbers and about
+;;; the lengths of lists: that a variable never falls below, or rises above, what it starts with;
+;;; that it stays inside of a vector that is read with an index in the loop; the comparisons that
+;;; stand in the text; that the sum or the difference of two variables never falls or never rises;
+;;; and that one of two is never larger than the other.  A guess is a fact, and a wrong one does no
+;;; harm: it is crossed out, see texts.scm.
+(define guess-limit 150)
+(define (guesses t c xs ids types places sc)    ; places: ((id . object) ...), where it starts
+  (define typed (filter (lambda (l) (not (text? (third l)))) (map list xs ids types)))
+  (define inside
+    (fold (lambda (l sc)
+            (and sc (assume (list 'is (second l) (third l))
+                            (with-name (first l) (list 'object (second l)) sc))))
+          (with-names (scope-names (text-scope t)) sc) typed))
+  (define (term e)                      ; as a sum, or #f if that cannot stand in a type
+    (reading-types (lambda () (->sum (term-in e 'int (scope-names inside) inside))) (lambda more #f)))
+  (define calls (if inside (append-map calls-in (cdr c)) '()))
+  (define (terms-for f) (filter (lambda (x) x) (map f calls)))
+  (define sizes
+    (terms-for (lambda (e)
+                 (let ((size (and (list? e) (< 2 (length e)) (assq (car e) sizes-of-what-is-read))))
+                   (and size (term (list (cdr size) (second e))))))))
+  (define compared                      ; b - a
+    (terms-for (lambda (e)
+                 (and (memq (car e) '(< <= = > >=)) (list? e) (= 3 (length e))
+                      (let ((a (term (second e))) (b (term (third e)))) (and a b (combine 1 b -1 a)))))))
+  (define numbers                       ; ((sum now . sum at the start) ...)
+    (append-map (lambda (l)
+                  (define (both o) (list (cons (->sum o) (->sum (with-place o)))))
+                  (define (with-place o)
+                    (if (pair? o) (list (car o) (with-place (second o))) (cdr (assv o places))))
+                  (cond ((none? (third l)) '()) ((fits? (third l) 'int) (both (second l)))
+                        ((fits? (third l) any-list) (both (list 'length (second l)))) (else '())))
+                typed))
+  (define (above a b k) (combine 1 (combine 1 a -1 b) 1 (fixed k)))     ; a + k >= b
+  (define (between-two n m)
+    (let ((a (car n)) (b (car m)) (more (combine 1 (cdr n) 1 (cdr m))) (less (combine 1 (cdr n) -1 (cdr m))))
+      (let ((sum (combine 1 a 1 b)) (rest (combine 1 a -1 b)))
+        (list (above sum more 0) (above more sum 0) (above rest less 0) (above less rest 0)
+              (above a b 0) (above b a 0)))))
+  (define all
+    (append
+     (append-map (lambda (n) (list (car n) (above (car n) (cdr n) 0) (above (cdr n) (car n) 0))) numbers)
+     (append-map (lambda (n) (append-map (lambda (s) (list (above s (car n) 0) (above s (car n) -1))) sizes))
+                 numbers)
+     (append-map (lambda (d) (list d (above d (fixed 0) 1) (above (fixed 0) d 0) (above (fixed 0) d 1)))
+                 compared)
+     (let next ((ns numbers))
+       (if (null? ns) '()
+           (append (append-map (lambda (m) (between-two (car ns) m)) (cdr ns)) (next (cdr ns)))))))
+  (define (new s l) (if (or (null? (terms-of s)) (member s l)) l (cons s l)))
+  (let ((ss (reverse (fold new '() all))))
+    (map (lambda (s) (list 'ge s)) (first-ones ss (min guess-limit (length ss))))))
+(define sizes-of-what-is-read
+  '((vector-ref . vector-length) (vector-set! . vector-length) (string-ref . string-length)
+    (string-set! . string-length) (bytevector-u8-ref . bytevector-length)
+    (bytevector-u8-set! . bytevector-length)))
+(define (calls-in e)                    ; all forms in e that are no data
+  (if (or (not (pair? e)) (eq? 'quote (car e)) (not (list? e))) '() (cons e (append-map calls-in e))))
+(define (handed-on? x t c)              ; does each call of itself hand x on as it is?
+  (define (place l) (let next ((l l) (i 1)) (if (eq? x (car l)) i (next (cdr l) (+ i 1)))))
+  (and (text-name t) (list? (car c))
+       (let ((i (place (car c))))
+         (every? (lambda (e)
+                   (not (and (eq? (text-name t) (car e)) (< i (length e)) (not (eq? x (list-ref e i))))))
+                 (append-map calls-in (cdr c))))))

@@ -180,7 +180,7 @@
       ((ge) (any? (lambda (t) (mentions-o? (car t))) (terms-of (second f))))
       (else (mentions-o? (second f)))))
   (define (mentions-o? x) (or (equal? x o) (and (pair? x) (any? mentions-o? (cdr x)))))
-  (let ((near (filter about? (scope-choices sc))))
+  (let ((near (if sc (filter about? (scope-choices sc)) '())))
     (if (null? near) sc
         (fold assume (with-choices (filter (lambda (f) (not (about? f))) (scope-choices sc)) sc)
               near))))

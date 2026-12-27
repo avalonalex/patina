@@ -156,10 +156,11 @@
 ;; those of standard Scheme, every part has to be what a procedure takes, and each test can rely on
 ;; those before it.  What the checker knows where the type stands is in reading-scope.
 (define reading-scope (make-parameter #f))
-(define object-of-variable (make-parameter (lambda (entry) #f)))
+(define object-of-variable #f)          ; from its entry in the names, or #f; see look.scm
+(define (set-object-of-variable! f) (set! object-of-variable f))
 (define (parse-tests ps names)
   (tests-in ps names
-    (fold (lambda (b sc) (if (and (eq? 'object (second b)) (pair? (cdddr b))) (assume (fourth b) sc) sc))
+    (fold (lambda (b sc) (if (and (eq? 'object (second b)) (pair? (cdddr b)) (pair? (fourth b))) (assume (fourth b) sc) sc))
           (or (reading-scope) nothing-known) names)))
 (define (tests-in ps names sc)
   (if (null? ps) yes
@@ -204,7 +205,7 @@
            (let ((b (assq e names)))
              (cond ((not b) (wrong e "nothing with this name is known here:"))
                    ((eq? 'object (second b)) (third b))
-                   (((object-of-variable) b))
+                   ((and object-of-variable (object-of-variable b)))
                    (else (wrong e (string-append "a type can mention the parameters before it, and"
                                                  " variables that are never assigned, and this is"
                                                  " neither:"))))))
@@ -227,7 +228,11 @@
                      (if (not size) (wrong e "this cannot stand in a type:"))
                      (takes 1 1) (list (car e) (part 1 (cdr size)))))))))
   (if (or (eq? t 'any) (prove (list 'is o t) sc)) o
-      (wrong e "in a condition this has to be " (show t) ":")))
+      (let ((b (and (symbol? e) (assq e names))))
+        (if (not (and b (eq? 'object (second b)) (pair? (cdddr b)) (procedure? (fourth b))))
+            (wrong e "in a condition this has to be " (show t) ":"))
+        ((fourth b) (list 'is o t))     ; it is a variable of a loop, and has to be this then
+        o)))
 
 ;;; Named types: ((define-type name type) (define-type (name A ...) type) ...).  They can mention
 ;;; each other, so all the names come first.  Without a type nothing but the name is known.  And

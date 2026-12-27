@@ -8,11 +8,30 @@
          (a (if yes-scope (then yes-scope) never)) (b (if no-scope (else no-scope) never)))
     (also (result-after test) (either (result-then test) a (result-else test) b))))
 (define (either when-a a when-b b)      ; one result or the other
-  (define (one-or-other part) (disj (short (conj when-a (part a))) (short (conj when-b (part b)))))
   (define (short f) (if (larger-than? 300 f) yes f))    ; a long cond has a lot to say
-  (make-result (join (result-type a) (result-type b)) (one-or-other result-then)
-               (one-or-other result-else) (one-or-other result-after)
-               (and (equal? (result-object a) (result-object b)) (result-object a))))
+  ;; The value gets a name if one of the two is a number or has a size, and then it is known in which
+  ;; case it is which of them.
+  (define x
+    (and (not (never? a)) (not (never? b)) (not (equal? (result-object a) (result-object b)))
+         (or (measures-of (result-type a)) (measures-of (result-type b)))
+         (fresh 'it)))
+  (define (one-or-other part)
+    (define (case-of when r)
+      (let ((r (if x (with-object 'it r) r)))
+        (conj (short (conj when (part r))) (if x (same-value x (result-object r) (result-type r)) yes))))
+    (disj (case-of when-a a) (case-of when-b b)))
+  (let ((t (join (result-type a) (result-type b))))
+    (make-result t (one-or-other result-then) (one-or-other result-else)
+                 (if x (conj (list 'is x t) (one-or-other result-after)) (one-or-other result-after))
+                 (or x (and (equal? (result-object a) (result-object b)) (result-object a))))))
+(define (measures-of t)                 ; the numbers that say how large a t is, as procedures of
+  (cond ((none? t) #f)                  ; an object, or #f
+        ((fits? t 'int) (list ->sum))
+        (else (let ((l (filter (lambda (s) (fits? t (cdr s))) sizes)))
+                (and (pair? l) (map (lambda (s) (lambda (o) (->sum (list (car s) o)))) l))))))
+(define (same-value x o t)              ; x is the value o of the type t, as far as numbers can say it
+  (apply conj (list 'is x t)
+         (map (lambda (f) (compare '= (f x) (f o))) (or (measures-of t) '()))))
 (define (test e sc)                     ; to know that it is a procedure is enough
   (if (text-named e sc) (begin (must-be-there! e sc) (value 'procedure))
       (tested-value e sc #f)))
@@ -112,8 +131,9 @@
          (own? (lambda (f) (and (form-of? f ':) (memq (second f) (cons name xs)))))
          (lines (filter own? body-forms)) (v (new-variable name e #f))
          (forms (if (null? lines) body-forms (filter (lambda (f) (not (own? f))) body-forms)))
+         (ids (map (lambda (x) (cons x (fresh x))) xs))         ; the lines can mention them
          (types (map-in-order (lambda (l) (parameterize ((place l))
-                                            (cons (second l) (type-written (third l) sc))))
+                                            (cons (second l) (line-in-loop (third l) ids sc))))
                               (filter (lambda (l) (not (eq? name (second l)))) lines))))
     (if (twice? (map second lines)) (wrong "one of these has a type line already"))
     (if (assq name (map cdr lines))     ; then it is a procedure like others
@@ -121,13 +141,22 @@
                       (list (cons 'define (cons (cons name xs) forms)) (cons name (map second bs))))
               sc want)
         (let* ((sc2 (with-name name (list 'variable v e) sc))
-               (t (new-text name (list (cons xs forms)) sc2 (whose) types)))
+               (t (new-text name (list (cons xs forms)) sc2 (whose) types ids)))
           (set-variable-text! v t)
           (settled (list v)
             (lambda ()
               (if (variable-holds v)
                   (wrong (list (code name) "is the name of a loop, and cannot be assigned")))
               (apply-to t (read-arguments (map second bs) sc) sc want)))))))
+;; What the condition needs to make sense, as that i is an Integer in (< i 5), is a part of it.
+(define (line-in-loop t ids sc)
+  (define needed yes)
+  (define (need! f) (set! needed (conj needed f)))
+  (let ((t (type-written t (fold (lambda (b sc) (with-name (car b) (list 'object (cdr b) need!) sc))
+                                 sc ids))))
+    (cond ((equal? needed yes) t)
+          ((tagged? t 'such) (list 'such (second t) (third t) (conj needed (fourth t))))
+          (else (list 'such (fresh 'it) t needed)))))
 (define (look-at-let* e sc want)
   (let next ((bs (second e)) (sc sc))
     (if (null? bs) (body (cddr e) sc want)

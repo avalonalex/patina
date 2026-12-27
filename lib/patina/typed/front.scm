@@ -137,12 +137,13 @@
 ;;; (watch-loops! #t): from now on one can see how the types of a loop are found.
 (define watching? #f)
 (define (watch-loops! on?) (set! watching? on?))
-(define (show-round number xs types)
+(define (show-round number xs types facts)
   (display "round ") (display number) (display ":")
   (for-each (lambda (x t i)
               (display (if (= i 0) " " "; ")) (print x 60) (display " is ")
               (print (show (if (text? t) 'procedure t)) 200))
             xs types (numbers-below (length xs)))
+  (for-each (lambda (p) (display "; ") (print p 60)) (written-tests facts))
   (newline))
 ;; Of a form that comes out of these uses of macros: what of it somebody has written in the program.
 (define (as-written form uses)

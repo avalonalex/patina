@@ -23,12 +23,21 @@
 ;; the one that never returns may be the last, and then the others have been computed.
 (define never (value none))
 (define (never? r) (none? (result-type r)))
+(define (named-by o t)                   ; of a value of the type t, when o is a name for it
+  (make-result t (list 'isnt o 'false) (list 'is o 'false) (list 'is o t) o))
 (define (value-of o sc)                 ; of what has a name
   (make-result (type-of o sc) (list 'isnt o 'false) (list 'is o 'false) yes o))
 (define (named-sum t s r)               ; r, but it is a number that is known as the sum s
   (make-result t (result-then r) (result-else r) (result-after r) (sum->object s)))
-(define (as-a t r)
-  (make-result t (result-then r) (result-else r) (result-after r) (result-object r)))
+(set-object-of-variable!                ; if it is never assigned.  A type can mention it then
+ (lambda (b)
+   (and (eq? 'variable (second b)) (not (variable-holds (third b))) (not (variable-text (third b)))
+        (variable-object (third b)))))
+(define (as-a t r)                      ; what is known of its size stays known
+  (define (kept t)
+    (let ((u (result-type r)))
+      (if (and (tagged? u 'such) (not (tagged? t 'such))) (make-such (second u) t (fourth u)) t)))
+  (make-result (if (tagged? t 'vec) (kept t) t) (result-then r) (result-else r) (result-after r) (result-object r)))
 (define (also f r)                      ; f is so as well, as soon as there is a value
   (make-result (result-type r) (result-then r) (result-else r) (conj f (result-after r))
                (result-object r)))
@@ -59,11 +68,16 @@
                 ((pair? e) (parameterize ((place e)) (look-inside e sc want)))
                 (else (constant e want)))))))
 (define (look-for want e sc thunk)      ; the thunk looks at e, and what e gives has to be in want
-  (let* ((before complaints) (r (thunk)))
+  (let* ((before complaints) (r (no-more-than (thunk) want)))
     (cond ((or (not want) (fits? (result-type r) want)) r)
           ((good? r want (learn r sc)) (as-a want r))
           ((eq? before complaints) (mismatch e r sc want want))
           (else (value want)))))        ; something is wrong in e, and has been said
+;; Who says that 5 is a Real, says that nobody has to know more.
+(define (no-more-than r want)
+  (if (and want (tagged? (result-object r) 'sum) (null? (terms-of (cdr (result-object r)))))
+      (make-result (result-type r) (result-then r) (result-else r) (result-after r) #f)
+      r))
 (define (look-inside e sc want)
   (let ((b (lookup (car e) sc)))
     (cond ((and b (eq? (car b) 'word)) ((second b) e sc want))
@@ -117,7 +131,8 @@
         (wrong (list "I do not know" (code x) (first more)) (second more)))))
 (define (type-written t sc)             ; t: as a program writes it
   (not-too-large! t)
-  (reading-types (lambda () (parse t (scope-names sc))) wrong-in-type))
+  (reading-types (lambda () (parameterize ((reading-scope sc)) (parse t (scope-names sc))))
+                 wrong-in-type))
 (define (not-too-large! t) (if (larger-than? 1000 t) (wrong "this type is too large")))
 (define (wrong-in-type message parts)
   (wrong (list message (code (car parts)))
@@ -136,9 +151,11 @@
 (define (constant d want)
   (let ((t (type-of-datum d)))
     (cond ((whole? d) (named-sum t (fixed d) (value t)))
-          ((and want (not (fits? t want)) (constant-in? d want)) (value want))
-          ((vector? d) (value (of-size 'vector-length (vector-length d) t)))
-          (else (value t)))))
+          (else
+           (let ((t (if (and want (not (fits? t want)) (constant-in? d want)) want t)))
+             (value (if (and (vector? d) (tagged? t 'vec))
+                        (of-size 'vector-length (vector-length d) t)
+                        t)))))))
 (define (of-size size n t)              ; the values in t of which the size is n
   (let ((x (fresh 'x))) (make-such x t (compare '= (just (list size x)) (fixed n)))))
 (define (constant-in? d t)              ; part by part
