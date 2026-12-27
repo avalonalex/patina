@@ -43,6 +43,11 @@
         (else #f)))
 (define (unknowns-in s)                 ; and the factors of those that are products
   (append-map (lambda (t) (cons (car t) (if (tagged? (car t) 'times) (cdr (car t)) '()))) (terms-of s)))
+(define (mentions-one? s xs)            ; of these unknowns
+  (any? (lambda (t)
+          (or (member (car t) xs)
+              (and (tagged? (car t) 'times) (any? (lambda (x) (member x xs)) (cdr (car t))))))
+        (terms-of s)))
 (define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 (define (true-in? e s)                  ; e: ((unknown . number) ...).  What has none is 0
   (<= 0 (value-in e s)))

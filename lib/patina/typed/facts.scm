@@ -234,7 +234,7 @@
       (let ((sc (without-choice c sc)))
         (every? (lambda (f) (let ((sc (assume f sc))) (or (not sc) (impossible? sums sc (- cases 1)))))
                 (cdr c))))
-    (or (any? (lambda (s) (any? (lambda (f) (absurd? (combine 1 s 1 f))) facts)) sums)  ; at once
+    (or (any? (lambda (s) (any? (lambda (f) (and (= (length s) (length f)) (absurd? (combine 1 s 1 f)))) facts)) sums)  ; at once
         (never-all? facts)
         (and (> cases 0) (any? either-way? (choices-about facts sc))))))
 (define (nobody-gets-here? sc) (or (not sc) (impossible? (scope-sums sc) sc 0)))
@@ -302,7 +302,7 @@
     (if (null? new) found
         (let* ((os (fold (lambda (o os) (if (or (member o seen) (member o os)) os (cons o os)))
                          '() (append-map unknowns-in new)))
-               (near? (lambda (s) (any? (lambda (o) (member o os)) (unknowns-in s)))))
+               (near? (lambda (s) (mentions-one? s os))))
           (next (append (filter near? left) (append-map (lambda (o) (if (tagged? o 'times) '() (said-by-type o sc))) os))
                 (append new found) (filter (lambda (s) (not (near? s))) left) (append os seen))))))
 (define (said-by-type o sc)             ; the sums that are at least 0 because of what o is

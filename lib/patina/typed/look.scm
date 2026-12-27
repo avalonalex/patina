@@ -72,6 +72,9 @@
   (let* ((before complaints) (r (no-more-than (thunk) want)))
     (cond ((or (not want) (fits? (result-type r) want)) r)
           ((good? r want (learn r sc)) (as-a want r))
+          ((and (conditional? want) (one-value? (result-type r)) (not (result-object r))
+                (let ((r (with-object e r))) (good? r want (learn r sc))))
+           (as-a want r))               ; what a yes or a no says is about a value with a name
           ((eq? before complaints) (mismatch e r sc want want))
           (else (value want)))))        ; something is wrong in e, and has been said
 ;; Who says that 5 is a Real, says that nobody has to know more.
@@ -191,7 +194,7 @@
     (make-again e r sc want)            ; if it can be made for this, the look ends here
     (if (not (and (eq? t 'any) (said-in? e)))   ; then nobody knows what this would be without
         (complain                               ; the first mistake
-          (if (and missing (any? (lambda (m) (tagged? m 'such)) (all-members want)))
+          (if (and missing (conditional? want))
            (list "I cannot see that" (test-in-words missing sc))
            (append (if (and (tagged? t 'fn 'both) (none? (meet 'procedure want)))
                       (list (code e) "is a procedure and")      ; which one says nothing here
@@ -205,6 +208,7 @@
     (cond ((and o (assume fact sc)) (make-result want yes yes (conj (result-after r) fact) o))
           ((or o (none? (meet t want))) (also failed (as-a want (value 'any))))
           (else (as-a want (value 'any))))))
+(define (conditional? t) (any? (lambda (m) (tagged? m 'such)) (all-members t)))
 (define (without-conditions t) (join* (map plain (parts t))))
 ;; Types and facts for a complaint.  A value that has a name in the program is called by it.
 (define (in-program sc)                 ; ((object . one with that name) ...)
