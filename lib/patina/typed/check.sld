@@ -11,8 +11,8 @@
 ;; too large, or a division by 0.  When it cannot be sure the answer is #f, and it says what it
 ;; misses.
 ;;
-;; To run a program that has type lines, import `(patina typed words)` in it.  There they stand for
-;; nothing.  This one gets the program without its imports.
+;; This one gets the program without its imports.  `(patina typed)` checks a program where it stands
+;; and then runs it.  In `(patina typed notation)` type lines stand for nothing.
 ;;
 ;; A procedure that does something with its arguments needs a type line, and there are no loops yet
 ;; (#1309).  (expand-forms '(form ...)) is the program without its macros.
@@ -23,7 +23,9 @@
 ;; to a program in chapter 20 (definitions.scm), and to its macros (expand.scm).
 (define-library (patina typed check)
   (import (scheme base) (scheme write) (patina typed core))
-  (export check-forms expand-forms standard-type)
+  (export check-forms expand-forms standard-type
+          accepted remember!           ; for the macro `typed`, in (patina typed)
+          all-names)                    ; for a test, of the names that `typed` finds
   (include "complain.scm" "facts.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "shapes.scm"
            "macros.scm" "expand.scm" "forms.scm" "definitions.scm" "lambdas.scm" "rules.scm"
-           "records.scm" "table.scm" "front.scm"))
+           "records.scm" "table.scm" "known.scm" "front.scm"))

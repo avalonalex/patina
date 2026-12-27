@@ -82,9 +82,12 @@
 (define (always-the-same? r sc)         ; as (car x) is, or a field of x that nobody can write into
   (let next ((o (result-object r)))
     (if (pair? o) (next (second o))
-        (and o (any? (lambda (b) (and (eq? 'variable (second b))
-                                      (eqv? o (variable-object (third b)))))
-                     (scope-names sc))))))
+        (and o (any? (lambda (b) (eqv? o (object-of (cdr b)))) (scope-names sc))))))
+(define (object-of entry)               ; of a name, if it always has the same value, or #f
+  (case (car entry)
+    ((variable) (variable-object (second entry)))
+    ((object) (second entry))
+    (else #f)))
 (define (else-missing? e)
   (or (and (form-of? e 'if) (= 3 (length e))) (form-of? e 'when 'unless)
       (and (form-of? e 'cond 'case) (not (eq? 'else (car (last e)))))))

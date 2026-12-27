@@ -171,6 +171,13 @@ supplied from this root still keeps its upstream package out of the corpus.
 Vendoring a second copy of `(chibi filesystem)` would achieve nothing —
 upstream's `cond-expand` has no `else` branch, which is why we carry one.
 
+## The ones that are ours
+
+`islands/` is not from a third party. It has two small libraries for
+`crates/patina-tests/tests/scheme/typed/islands.scm` (#1308), which asks how typed
+libraries work together. They are files because chibi cannot take a
+`define-library` in a script, and that test runs on chibi too.
+
 ## Provenance
 
 Per-tree, in the tree: `chibi/PROVENANCE.md`. Files claimed byte-identical to

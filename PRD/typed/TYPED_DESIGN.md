@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25 |
-| The library | It moves into Patina one part after the other. So far there are [`(patina typed types)`](../../lib/patina/typed/types.sld), types as sets, which is chapter 2, and [`(patina typed check)`](../../lib/patina/typed/check.sld), a checker for whole programs, which is chapters 3 to 7 without loops, sizes, and procedures that have no type line. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
+| The library | It moves into Patina one part after the other. So far there are types as sets, which is chapter 2; a checker, which is chapters 3 to 7 without loops, sizes, and procedures that have no type line; and with [`(patina typed)`](../../lib/patina/typed.sld) a program can use it, which is the first half of chapter 16. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
 | Plan | [`PRD/TYPED_PRD.md`](../TYPED_PRD.md): what it is for, what there is to decide, and in which order it could be built |
 | Written for | somebody who knows Scheme and how languages are implemented, and knows no type theory |
 | Where it runs | on both backends of Patina, on chibi and on Gauche. It asks for nothing that is not in R7RS-small |
@@ -24,7 +24,7 @@ a program, and says how other languages do the same. Some show the lines of the 
 | And the types of Lean? | There a type can be computed by any program, and be true only by a proof. That is [`(patina proof)`](../../docs/PROOF_LIBRARY.md). The two libraries meet where adding up is not enough | [13](#13-types-that-are-computed)–[15](#15-a-proof-where-the-machine-gives-up) |
 | What do I have to write? | One line above each procedure that others may call. Inside, almost nothing | [5](#5-procedures), [8](#8-loops) |
 | What does "accepted" promise? | No call of something that is no procedure, no argument of a wrong kind, no index out of range, no division by zero. Not that the program ends, and not that it does what you meant | [17](#17-how-a-checker-goes-wrong) |
-| And in Patina today? | Less, because it is built one stage after the other. Indexes and divisions are not looked at yet, and each procedure that does something with its arguments needs its line | [19](#what-is-in-patina-so-far) |
+| And in Patina today? | `typed` is there, and knows less, because it is built one stage after the other. Indexes and divisions are not looked at yet, and each procedure that does something with its arguments needs its line | [19](#what-is-in-patina-so-far) |
 | What does it cost? | Nothing inside of checked code: types are gone when it runs. Where other code calls it, a guard looks at what comes in | [16](#16-typed-code-meets-other-code), [21](#21-how-fast-it-is) |
 | Does Patina have to change? | No. It is a library in portable Scheme | [18](#18-decisions-and-their-reasons) |
 
@@ -56,36 +56,44 @@ From the root of the repository:
 cargo build --release
 ```
 
-The checker that is in Patina already needs no more than this. Start `target/release/patina`, and type:
+For the part of the library that is in Patina already, this is all. Start `target/release/patina`, and type:
 
 ```scheme
-(import (patina typed check))
-(check-forms
- '((: twice (-> Integer Integer))
-   (define (twice n) (* 2 n))
-   (string-append "a" (twice 5))))
+(import (patina typed))
+(typed
+  (: twice (-> Integer Integer))
+  (define (twice n) (* 2 n))
+  (twice 5))
+(typed (use twice) (string-append "a" (twice 5)))
 ```
 ```text
+10
 in (string-append "a" (twice 5))
    (twice 5) is Integer and has to be String
+```
+
+`typed` looks at what stands in it. The first form is accepted, so it runs, as if `typed` was not there. The second one is
+refused. It says what is wrong and ends with an error, and nothing in it has run. (`use` is about the first form,
+[chapter 16](#from-one-typed-to-another).)
+
+The checker is there alone, too, for a program that is data. It gives `#t` or `#f`, and does not run it:
+
+```scheme
+(check-forms
+ '((: half (-> Integer Integer))
+   (define (half n) (quotient n "2"))))
+```
+```text
+half: in (quotient n "2")
+   "2" has to be Integer
 #f
 ```
 
-It gives `#t` or `#f`, and says what is wrong. The program does not run. If you want to run one that has type lines,
-import `(patina typed words)` in it. There they stand for nothing:
+If you import `(patina typed notation)` in place of `(patina typed)`, there is no checker. The words stay, and a program
+runs without waiting for anything.
 
-```scheme
-(import (scheme write) (patina typed words))
-(: thrice (-> Integer Integer))
-(define (thrice n) (* 3 n))
-(display (thrice 5))
-```
-```text
-15
-```
-
-The checker wants the program without this `import`. Nearly all examples here stand in a `(typed ...)`, which checks
-them and then runs them. That word comes later. The prototype has it, and is started in another way:
+Most chapters need more than Patina has yet, such as loops, and sizes in types. The prototype has all of it, and is
+started in another way:
 
 ```bash
 cd PRD/study/typed && ../../../target/release/patina -I lib
@@ -97,7 +105,7 @@ Scheme blocks of one chapter belong together, in order. Start Patina again for t
 an earlier one has used. And if you change an example, give the procedure another name, or start again. What was
 accepted under a name keeps its type for the whole session.
 
-In chapters 3 to 7 both checkers are asked. They accept and refuse the same programs, in slightly different words, and
+In chapters 3 to 7 both are asked, Patina's own and the prototype. They accept and refuse the same programs, in slightly different words, and
 what stands here are the words of the one in Patina. Three things it still has to learn, and for them the prototype
 answers alone: `apply`, procedures without a type line and loops (chapters 5 and 7), and what the test of a size tells
 (chapter 4). Three of the exercises are about these too: 2 in chapter 5, and 3 and 4 in chapter 6.
@@ -3368,7 +3376,8 @@ has to name:
 ```text
 4
 in (use size)
-   I see no typed form that has defined size - say with believe what type it has
+   I see no typed form that has defined this size
+   if it is not typed, say what to expect of it: (believe size ...)
 ```
 
 `(use size)` does not look for the name. It takes the *value* that the name has at this place, and looks for the typed
@@ -3377,12 +3386,88 @@ is not. The same holds between libraries: **`import` brings the value, and `use`
 form believes can be used in this way too. So the type lines for a library that has none can stand in one place. (Two
 things cannot be found by their value alone. A number, a symbol, a character, `#t`, `#f` or `'()` can stand in many
 places, so there the name has to be the same too. And a variable that is assigned somewhere has another value
-tomorrow: `use` refuses it.)
+tomorrow. `use` refuses it, and also what has the same value *now* and another name, since an `import` with `rename`
+can give the variable that other name. For numbers and the like it does not, since a counter that is 0 would then
+stand in the way of every constant that is 0.)
 
-Can a later form define `how-long` again? The code that was checked with the old one would call the new one. So it is
-looked at before the form runs, and it is refused, unless the new one is a procedure of the same type, or of a smaller
-one. That goes for the names of standard Scheme, too. Once checked code has used `car`, no later typed form may define
-a `car`, not even in a program that has left the old one out of its imports.
+Can a later form define `how-long` again? The code that was checked with the old one would call the new one. So this is
+looked at before the form runs, and it is refused, unless both are procedures, and the new one has the same type, or a
+smaller one:
+
+```scheme
+(typed
+  (use how-long)
+  (: longer? (-> String String Boolean))
+  (define (longer? a b) (> (how-long a) (how-long b))))
+(typed
+  (: how-long (-> String String))
+  (define (how-long s) (string-append s ", which is long")))
+```
+```text
+in (define how-long)
+   code that was checked before relies on what this was: (: how-long (-> String Integer)) and it is never assigned
+   give the new one another name
+```
+
+Why only procedures? A list with the same type should be as good as the old list. The first version of this rule said
+so, and here is the program that broke it:
+
+```scheme
+(typed
+  (: stock (Listof Integer))
+  (define stock '())
+  (: some? Boolean)
+  (define some? (pair? stock))
+  (: next-price (-> Integer))
+  (define (next-price) (if some? (car stock) 0)))
+(typed
+  (: some? Boolean)
+  (define some? #t))
+```
+```text
+in (define some?)
+   code that was checked before relies on what this was: (: some? Boolean) and it is never assigned
+   give the new one another name
+```
+
+The checker lets `(car stock)` through, because it has seen what `some?` means: if it is true, then `stock` is a pair.
+That is more than its type says, and it is true of *this* value only. The new one is a `Boolean` as well, and
+`(next-price)` would take the car of `'()`. What a procedure does, on the other hand, nobody has seen from outside.
+All that others know of it is its type.
+
+At a prompt this can be a nuisance. A procedure that calls itself relies on itself, so it can be written again, but
+never with another type. For some hours this library had an exception: a form that defines again *all* that an old one
+has defined was a new version of it, and the old one was forgotten. Then somebody tried to break it, and it took them
+minutes. If `(define keep f)` stands somewhere, then the old `f` is still there, and it calls the new versions of
+everything around it. So there is no exception. Who wants to change a type begins a new session, or takes another name.
+Loading a file for a second time works only if its forms use nothing but procedures of each other. And if a form was
+stopped by an error in the middle, then what it had defined until then stays taken, too.
+
+There is one more nuisance. Here are two procedures *without* types that have a typed form inside of them:
+
+```scheme
+(define (first-one)
+  (typed (define x '(1 2))
+         (: go (-> Integer)) (define (go) (car x))
+         (go)))
+(define (both)
+  (typed (believe first-one (-> Integer))
+         (define y (first-one))
+         (define x "s")
+         (: go (-> Integer)) (define (go) (+ y (string-length x)))
+         (go)))
+```
+
+Both are right, and the two `x` are different variables. But when `both` calls `first-one`, neither `x` has a value yet,
+and the checker cannot tell them apart. If they were one variable, then `(car x)` would soon be the car of a string. So
+`(both)` is refused, with the words `a typed form that has not come to its end defines x in another way`. (A macro would
+have to find out whether it stands in a body. No way was found that works in chibi. Gauche has the values earlier, and
+lets it through.) With another name for one `x` it works. It is better still to put `typed` around the procedures, and not
+inside of them: then all of it is one text, and the checker sees which `x` is which.
+
+That goes for the names of standard Scheme, too. Once checked code has used `car`, no later typed form may give the name
+`car` to something else there. What happens in code without `typed` nobody sees, and that is one of the
+[holes](#the-promise-exactly).
 
 The names of standard Scheme are a question of their own. Is `string-upcase` in this program the one of the standard?
 The program may have defined another one, or it may have forgotten the import. A checker that sees nothing but the
@@ -3402,7 +3487,7 @@ at both places:
 #f
 ```
 
-`typed` is such a macro, with a list of all names of standard Scheme (`standard.scm`). It sends the checker the text
+`typed` is such a macro, with a list of all names of standard Scheme ([`standard.scm`](../../lib/patina/typed/standard.scm)). It sends the checker the text
 and, with it, what the names in the text mean:
 
 ```scheme
@@ -3411,7 +3496,8 @@ and, with it, what the names in the text mean:
 ```
 ```text
 in (exact-integer-sqrt 17)
-   I know no type for exact-integer-sqrt - something here hides the one of standard Scheme
+   I do not know exact-integer-sqrt
+   it is not the one of (scheme base) here: that is not imported, or something hides it
 ```
 
 ### What a guard costs, and what it cannot do
@@ -3898,12 +3984,13 @@ most of them, which is accepted and fails:
 | `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true |
 | A program changes a constant, such as a string that stands in it, or one that `symbol->string` has returned | standard Scheme does not allow it, and not every system notices |
 | Untyped code gives a name another value | with `set!`, or by defining it again. What came through `use` keeps its type, and what was checked in a plain `(typed ...)` calls the new one. (A typed form that does this is refused, and what stands in a `(typed (export ...) ...)` cannot be reached from outside) |
+| An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant |
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
 | A continuation goes back to a definition, or to a form of the program, that has finished | the variable gets another value then, and so do those that are defined after it. The procedures that were made before see it. Inside of a body standard Scheme forbids this. And at the top of a program all four systems go on with the next form that they have not read yet. So the form that has called the continuation `k` is never finished, and `(define x (k 1))` leaves `x` without a value |
-| A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. Patina also takes [another variable of the program with the same value](https://github.com/avalonalex/patina/issues/1285) for it, and then another rule is used than the one that was checked |
+| A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. If one thing was imported twice, as `stop` and under another name, then the other name fits too. The checker sees two names, and takes another rule than the one that is used |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
-| A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two |
+| A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two. (Patina's own checker sees it if one of the two is a name of standard Scheme) |
 | The maker of a record leaves out a field | `(define-record-type p (make-p) p? (x p-x set-p-x!))`: what is in `x` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read. (The checker that is in Patina already refuses this) |
 | A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and a number elsewhere. The ones that are known stand below |
 | A promise is a pair | in chibi, and `force` writes into it. So a program that looks into a promise as if it was a pair can find something else there after `force` |
@@ -4124,10 +4211,12 @@ to do when the checker complains.
 
 A part of this. The rest of the chapter is about all of it, as the prototype has it.
 
-* `(import (patina typed check))` gives `(check-forms '(form ...))`. It gets a whole program, without its `import`, and
-  answers `#t` or `#f`. It remembers nothing for the next one.
-* `(import (patina typed words))` is for the program itself. It has `:`, `define-type`, `ann`, `trust` and `assert`, and
-  they check nothing. (Only `assert` looks, when the program runs.)
+* `(import (patina typed))` gives `typed`, with `use`, and the words `:`, `define-type`, `believe`, `ann`, `trust` and
+  `assert`. There is no `(typed (export ...) ...)` yet, and no `define-lemma`.
+* `(import (patina typed notation))` gives the same words, and they check nothing. (Only `assert` looks, when the program
+  runs.)
+* `check-forms` comes with `(patina typed)`, or alone with `(patina typed check)`. It gets a whole program, without its
+  `import`, and answers `#t` or `#f`. It knows nothing of the typed forms around it, and remembers nothing.
 * Three things need a type line: each procedure that does something with its arguments, the constructor of a record that
   takes a field, and a variable that is defined at the top of the program and assigned somewhere.
 * It knows all standard procedures but `load` and `interaction-environment`
@@ -4296,7 +4385,9 @@ cannot see the macros of other forms or libraries. If there are definitions in i
 may stand, and not in the middle of an expression.
 
 When a form is refused, nothing in it runs. The form raises an error, so a program stops there, and at the prompt one
-can go on. Only its macros are there afterwards, because Scheme defines macros before anything runs.
+can go on. Only its macros are there afterwards, because Scheme defines macros before anything runs. (And at the prompt
+of chibi, a name that it would have defined has lost the value that it had. In Gauche this happens to names that were
+imported. Both make room for a new variable before the form runs.)
 
 A name that was accepted keeps its type for the whole session, since other code may rely on it. A procedure with a
 type line can be defined again, with the same type or a smaller one. (A test on whose answer something relies cannot.)
@@ -4434,8 +4525,8 @@ they are quite different, the tables have both. Everything that the one in Patin
 of its tests, each with a program that is as small as possible:
 [`check-messages.scm`](../../crates/patina-tests/tests/scheme/typed/check-messages.scm) for expressions, and
 [`definition-messages.scm`](../../crates/patina-tests/tests/scheme/typed/definition-messages.scm) for definitions. For
-the prototype these are `tests/messages.scm` and `tests/again.scm`. Where the tables advise `use` or `believe`, Patina
-has neither yet. There, say what you know with `(trust e type)`.
+the prototype these are `tests/messages.scm` and `tests/again.scm`. What it
+says about names from outside of a `typed` is in `islands.scm` and `again.scm` next to them.
 
 **About values:**
 
@@ -4506,7 +4597,13 @@ The first is what the program says, and the second what the macro has made of it
 
 | it says | it means | what helps |
 |---|---|---|
-| `I do not know add-one - it is no variable here`, or `I know no type for add-one` | the name is not from standard Scheme, and not from here. Or a library that nobody has checked gives another meaning to it. If two libraries that have been checked have a name, the one that is imported last counts | a typing error? If not, the message says it: `(trust add-one (-> ...))`, or for the prototype `(use add-one)`, `(believe add-one type)`, or a missing import |
+| `I do not know add-one - it is no variable here`, or `I know no type for add-one` | the name is not from standard Scheme, and not from here. Or a library that nobody has checked gives another meaning to it. If two libraries that have been checked have a name, the one that is imported last counts | a typing error? If not, the message says it: `(use add-one)`, `(believe add-one type)`, or a missing import |
+| `it is not the one of (scheme base) here: that is not imported, or something hides it` | the name is one of standard Scheme, and in this program it means something else, or nothing | an import, or another name for what hides it |
+| `I see no typed form that has defined this f` | after `(use f)`: nothing that was checked has the value that `f` has here. It was defined without `typed`, or defined again | `typed` around its definition, or `(believe f type)` |
+| `code that was checked before relies on what this was: ...` | an earlier typed form uses this name, and with what you give it now that form would no longer be right | another name. Or, for a procedure, keep to the type that stands there |
+| `counter has the same value now, and it gets others: ...` | after `(use limit)`: `counter` is assigned somewhere, and `limit` could be the same variable under another name | `(believe limit type)`, if it is not. Or a procedure in the other form that gives the value |
+| `a typed form that has not come to its end defines f in another way, ...` | while one form runs, it has called something with another typed form in it, and that one uses `f` | another name for one of the two |
+| `this form does something before it defines it again` | checked code uses the name, and in some systems it has no value from the moment when this form begins | the definition first, or in a form of its own |
 | `I do not know load yet` | what it does depends on a file, or on the prompt. The same goes for `interaction-environment` | say what it gives, where you use it: `((trust load (-> String Any)) name)` |
 | `there is no type with this name: Below`, or `there is no type Below` | the same for the name of a type | a `define-type`, or `(use Below)`. For a letter: `(All (A) ...)` around the type |
 | `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet`, or `this may be used before its definition` | a definition further down has not run at this moment. The same is said of macros | put the definition first |
@@ -4527,7 +4624,6 @@ The first is what the program says, and the second what the macro has made of it
 | `inc is exported, so it needs a type line` | what a library gives to others needs one | `(: inc ...)`. If it is for nobody, take it out of the exports |
 | `big? has no type line, so I do not read what its answer means` | a type uses your test, and the checker goes by its name alone | a type line for `big?` |
 | `I do not see that f? always ends, so I do not read what its answer means` | the same. The meaning of a test that may never end is not used ([chapter 12](#12-your-own-tests-in-types)) | let one argument get smaller at each call. Or settle it with `assert` or a lemma |
-| `this was checked before, and other code may rely on what it was` | an earlier form has defined this name, and now it is to be something of another type | a type line with the old type, or another name |
 | `... cannot pass the border` | nothing can look at values of this type from outside | [chapter 16](#16-typed-code-meets-other-code). Let another type stand in the type line of what is exported |
 
 ## 20. How it is built, and how it is tested
@@ -4571,24 +4667,26 @@ types together and in none of them alone, they get further than the prototype. (
 in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
 they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 2,600 more. It takes whole programs. Loops, procedures without a type line and sizes come later.
-In this order its files are easiest to read:
+The checker has about 2,700 more, and `typed` with all that belongs to it 600. Loops, procedures without a type line and
+sizes come later. In this order the files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
 | `complain.scm` | 67 | complaints; and it counts the work, so that there always is an answer | 19 |
 | `facts.scm` | 118 | what is known at a place, and what a new fact adds to it | 4 |
-| `look.scm` | 147 | an expression, and what comes out of it | 3 |
-| `hints.scm` | 109 | what helps, for a complaint that does not say it itself | 19 |
+| `look.scm` | 154 | an expression, and what comes out of it | 3 |
+| `hints.scm` | 112 | what helps, for a complaint that does not say it itself | 19 |
 | `forms.scm` | 215 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 204 | `car`, `not`, `eq?` and the others for which a type says too little | 4 |
 | `lambdas.scm` | 75 | procedures, held against their type lines | 5 |
 | `calls.scm` | 203 | calls, and what `A` is at each of them | 5, 6 |
-| `cells.scm` | 121 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 279 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `cells.scm` | 122 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `definitions.scm` | 295 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 109 | what a `define-record-type` defines | 7 |
-| `macros.scm`, `expand.scm` | 543 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 366 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `macros.scm`, `expand.scm` | 569 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 375 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `islands.scm`, `standard.scm` | 235 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
+| `known.scm` | 271 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 
 ### What happens to a program
 
@@ -4624,7 +4722,8 @@ those of the procedures that do it, in [`definitions.scm`](../../lib/patina/type
    is forgotten.
 8. The complaints are printed, in the order of the items.
 
-Nothing is remembered. What `check-forms` gets the next time is another program.
+`check-forms` remembers nothing. What it gets the next time is another program. What `typed` has accepted is remembered,
+with its types and values, in [`known.scm`](../../lib/patina/typed/known.scm).
 
 Why does it matter when a procedure is looked at? Because everything that it mentions needs a value by then. This is
 one of the tests:
@@ -4642,6 +4741,48 @@ one of the tests:
 is defined, nothing is wrong either. Only the order shows it. A procedure can also be put somewhere and wait there, as
 in `(define commands (list (cons "help" help)))`. Then it counts as mentioned when somebody mentions `commands`. The
 beginning of `definitions.scm` has the whole rule.
+
+### How `typed` is made
+
+`typed` is written with `syntax-rules`, and so it runs on every Scheme. This is its heart:
+
+```scheme lib/patina/typed/islands.scm
+(define-syntax checked                  ; what `remember!` needs, or an error
+  (syntax-rules ()
+    ((_ (x ...) form ...)
+     (or (accepted '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
+                   (values-named form ...) standard-names)
+         (error "typed: this program is refused, and was not run")))))
+```
+
+`accepted` is a procedure, and it is the checker. It cannot see the program. So the macro hands it everything that it
+has to know, and for that it writes the same forms down three times:
+
+* `'(form ...)` is quoted. That is data, lists and symbols, and this is what the checker reads.
+* `(meanings-in (form ...))` goes through the text and asks for each name in it whether it means here what it means in
+  standard Scheme, in the way of `standard-upcase?` in [chapter 16](#from-one-typed-to-another). The checker learns, for
+  example, that `string-length` is the standard one, and that `size` is none of them. This is asked when the program is
+  read. By the time it runs, somebody can have defined a `string-length`. So the checker gets a test as well, and
+  compares the two procedures at that moment.
+* `(values-named form ...)` finds the names that the forms define. For each one it makes a pair,
+  `(cons 'size (lambda () size))`. The checker cannot ask a symbol for its value. But it can call this procedure, now or
+  later, and gets what the variable holds then. This is how `use` finds things by their values, and `(value-named x x)`
+  makes such a pair for each name that is used.
+
+If the answer is yes, the forms stand there a fourth time, as they are, and run. The type lines are among them. But `:`
+is a macro too, and it stands for nothing. What runs is what would run without `typed`, and that is what it means that
+types are **erased**. No type is there any more when the program runs, and nobody looks at one.
+
+After the last definition there is one more step, `(remember! this-run ...)`. It calls the procedures again, and the
+checker remembers the values. If an error leaves the form before that, what it has defined stays unknown. `this-run` is
+what `accepted` has returned. The same form can be running twice at one time, in a procedure that calls itself, and
+without it the values of one run went to the types of the other. As long as a form has not come to this step, no other
+one may rely on something that it is going to change.
+
+Two things make it longer than it looks here. `(lambda () if)` is an error, so there is a list of all words that are no
+variables. And a definition may not stand everywhere. If the forms define something, then in some systems the check in
+front of them has to be a definition as well. So it is `(define-values (this-run) (checked ...))`, and since a macro
+has brought in the name `this-run`, nobody else can see it.
 
 ### What a macro stands for
 
@@ -4713,7 +4854,8 @@ end. If that is accepted too, then the checker believes that the end is never re
 
 What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
-others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Eleven
+others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Two
+are about `typed` and `use`: one form at a time, and forms that follow each other. Eleven
 are about the checker: about 1,400 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about
 260 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
 [chapter 3](#3-a-checker-in-forty-lines) with its examples.
@@ -4760,6 +4902,9 @@ grows as the program does:
 | loading `(patina typed check)` | 3,200 | 0.2 | 0.2 | 0.3 | 0.2 |
 | and the thirty whole programs of its tests | 409 | 0.3 | 1.7 | 0.3 | 0.3 |
 | and nine times as much of the same kind | 3,681 | 1.5 | 14 | 2.4 | 1.5 |
+| loading `(patina typed)` | 3,700 | 0.2 | 0.2 | 0.2 | 0.2 |
+| and a `typed` around 50 small procedures | 200 | 0.6 | 1.4 | 0.8 | 0.4 |
+| and around 200 of them | 800 | 1.5 | 5.0 | 2.8 | 1.2 |
 
 ### What can take long
 

@@ -1,6 +1,7 @@
 ;;; (check-forms '(form ...)) says what is wrong with a program, and nothing else happens to it.
 ;;; The answer is #t if nothing is wrong.
-(define (check-forms forms) (listen (lambda () (look-at-program forms)) forms))
+(define (check-forms forms)
+  (listen (lambda () (look-at-program forms (lambda () start))) forms))
 (define (listen look forms)             ; prints the complaints of this look.  Were there none?
   (set! complaints '()) (set! assigned '())
   (parameterize ((place forms)) (catch look report))
@@ -12,16 +13,24 @@
 ;;; written as it has to be, and then it says what.
 (define (expand-forms forms)
   (define new #f)
-  (and (listen (lambda () (check-size! forms) (set! new (expand-program forms))) forms)
+  (and (listen (lambda () (check-size! forms) (set! new (expand-program forms (lambda () #t)))) forms)
        (filter (lambda (form) (not (equal? form '(begin)))) new)))
-(define (look-at-program forms)
-  (check-size! forms)
-  (let ((new (expand-program forms)))
-    (if new
-        (let ((items (items-of new)))
-          (check-lines! items start)
-          (let ((names (append (types-of-program items) (scope-names start))))
-            (look-at-block items (with-names names start) #f #t))))))
+;; What is known in the end, or #f if something is not written as it has to be.  see! gives what is
+;; known before the program begins.
+(define (look-at-program forms see!)
+  (define sc #f)
+  (check-size! forms) (begin-work!)
+  (let ((new (expand-program forms (lambda () (set! sc (see!))))))
+    (and new
+         (let ((items (items-of new)))
+           (check-lines! items sc)
+           (let ((names (append (types-of-program items sc) (scope-names sc))))
+             (look-at-block items
+                            (fold believe-in (with-names names sc) (filter (kind? 'belief) items))
+                            #f #t))))))
+(define (believe-in i sc)
+  (parameterize ((place (item-form i)))
+    (with-outside (car (item-names i)) (type-written (item-expression i) sc) #f #f sc)))
 (define (check-size! forms)
   (if (larger-than? 300000 forms)       ; that would be about 30,000 lines
       (wrong "this is a circle, or far too long"))
@@ -74,7 +83,9 @@
       (cond ((null? x)) ((<= room 0) (display " ..."))
             ((pair? x) (out display " ") (next (car x)) (rest (cdr x)))
             (else (out display " . ") (next x))))
-    (cond ((identifier? x) (out write (without-number (spelled x))))
+    (cond ((identifier? x)
+           (let ((x (spelled x)))
+             (out write (cond ((assq x called) => cdr) (else (without-number x))))))
           ((and (pair? x) (pair? (cdr x)) (null? (cddr x)) (assq (spelled (car x)) signs-before))
            => (lambda (l) (out display (second l)) (next (second x))))
           ((and (or (pair? x) (vector? x)) (<= room 0)) (display "(...)"))

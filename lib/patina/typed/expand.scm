@@ -28,8 +28,15 @@
     (cond ((null? l) x) ((char<=? #\0 (car l) #\9) (next (cdr l)))
           ((char=? #\space (car l)) (string->symbol (list->string (reverse (cdr l)))))
           (else x))))
+;; What a name means that the program does not define: itself, unless it stands in a `typed` form,
+;; see known.scm.  These are for one program.
+(define outside #f)
+(define reserved '())                   ; ((name . line) ...): it cannot be defined, and the line why
+(define hidden '())                     ; the names that are standard elsewhere, and not here
+(define called '())                     ; ((standard name . its name here) ...), where they differ
+(define program-frame #f)
 (define (meaning x env)
-  (cond ((null? env) (if (alias? x) (meaning (alias-name x) (alias-env x)) x))
+  (cond ((null? env) (if (alias? x) (meaning (alias-name x) (alias-env x)) (outside x)))
         ((assq x (frame-names (car env)))
          => (lambda (b)
               (if (and (> (third b) (frame-now (car env)))
@@ -61,7 +68,8 @@
         (set-frame-asked! f (cons x (frame-asked f))))))
 ;; Something is defined here: x is the macro m, or if that is #f a variable.
 (define (define! x m env)
-  (let* ((f (car env)) (global? (and (null? (cdr env)) (symbol? x))))
+  (let* ((f (car env)) (global? (and (null? (cdr env)) (symbol? x)))
+         (new (or m (if global? (outside x) (own-name x)))))
     (if (assq x (frame-names f)) (wrong (list (code x) "is defined twice")))
     (if (memq (spelled x) all-words)
         (wrong (list (code x) "is a word of the language, and cannot be defined")))
@@ -70,11 +78,12 @@
     (if (and (or m (alias? x)) (pair? (cdr env)) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
+    (if global? (cond ((assq x reserved) => (lambda (l) (set! called '()) (wrong (cdr l))))))
     (if (and (memq x (frame-asked f)) (or m (not global?)))
         (wrong (list (code x) "is used before this, and there it is something else")))
     (if (and global? (not m)) (ask! x f))
-    (set-frame-names! f (cons (list x (or m (if global? x (own-name x))) forms-seen (pair? (uses)))
-                              (frame-names f)))))
+    (set! hidden (filter (lambda (h) (not (eq? h new))) hidden))
+    (set-frame-names! f (cons (list x new forms-seen (pair? (uses))) (frame-names f)))))
 (define (mixed-up? xs)                  ; are two of these names written alike, but not the same?
   (and (any? alias? xs)
        (any? (lambda (x)
@@ -118,6 +127,7 @@
            (let ((m (head e env)))
              (cond ((macro? m)
                     (parameterize ((uses (cons e (uses)))) (expand (expansion e m env) env)))
+                   ((hidden-word? m) (unknown! m))
                    ((and m (assq m expanders))
                     => (lambda (l)
                          (well-formed! m e) (noted e (cons m ((second l) (cdr e) env)))))
@@ -211,9 +221,14 @@
 (define (expand-template d depth env)   ; the text after a `
   (define (word-of x)                   ; does a form begin with x, that has a word here?
     (let ((word (and (identifier? x) (memq (spelled x) words-of-templates) (spelled x))))
-      (if (and word (not (means? x word env)))
-          (wrong (list "the systems do not agree what" (code word)
-                       "does in a template when it is a variable")))
+      (cond ((and word (not (means? x word env)))
+             (wrong (list "the systems do not agree what" (code word)
+                          "does in a template when it means something else here")))
+            ((and (identifier? x) (not word)
+                  (any? (lambda (word) (and (means? x word env) word)) words-of-templates))
+             => (lambda (word)
+                  (wrong (list "the systems do not agree what" (code word)
+                               "does in a template under another name")))))
       word))
   (define (go d depth in-list?)         ; in-list?: is d an element of a list?
     (let ((word (and (pair? d) (word-of (car d)))))
@@ -249,6 +264,9 @@
          => (lambda (b)
               (if (macro? (second b)) (wrong (list (code t) "is a macro, and not a type")))
               (second b)))
+        ;; a name that is hidden here can be the name of a type of this program
+        ((and (symbol? t) (not (memq t '(* :))))
+         (let ((m (outside t))) (if (standard-name? m) t m)))
         (else (as-data t))))
 (define (own-letters! letters t)        ; the A of a template is not the A that somebody gives it
   (for-each (lambda (x)
@@ -280,6 +298,7 @@
       (let ((m (head form env)))
         (cond ((macro? m)
                (parameterize ((uses (cons form from))) (prepare (expansion form m env) env)))
+              ((hidden-word? m) (unknown! m))
               ((and (eq? m 'begin) (list? form))
                (if (and (null? (cdr form)) (frame-last f)) (set-frame-last! f 'nothing))
                (let ((thunks (map-in-order (lambda (form) (prepare form env)) (cdr form))))
@@ -288,7 +307,7 @@
               ((and m (assq m definers))
                => (lambda (l)
                     (well-formed! m form)
-                    (if (and in-body? (memq m '(define-type define-record-type)))
+                    (if (and in-body? (memq m '(define-type define-record-type believe)))
                         (wrong "this stands at the top of a program, and not in a body"))
                     (if (and in-body? (frame-last f))
                         (wrong (list "in a body the definitions come first: put this and what comes"
@@ -314,6 +333,11 @@
            (lambda () (list 'define-values (new-names (first l) env) (expand (second l) env)))))
    (list ': (lambda (l env)
               (lambda () (list ': (as-variable (first l) env) (as-type (second l) env)))))
+   (list 'believe                       ; a procedure of standard Scheme can be believed to be
+         (lambda (l env)                ; something else, and then it gets a number
+           (let ((x (first l)))
+             (define! x (and (assq (spelled x) standard-procedures) (own-name x)) env)
+             (lambda () (list 'believe (as-variable x env) (as-type (second l) env))))))
    (list 'define-type
          (lambda (l env)
            (let* ((head (first l)) (x (if (pair? head) (car head) head)))
@@ -351,6 +375,7 @@
     include-ci import begin-for-syntax))
 (define all-words
   (append (map first expanders) (map first definers) parts-of-forms words-for-later))
+(define (hidden-word? m) (and (memq m hidden) (memq (without-number m) all-words)))
 (define (define-all! xs env) (for-each (lambda (x) (define! x #f env)) xs))
 (define (for-name x env thunk)          ; complaints begin with the name, if x is known everywhere
   (if (pair? (cdr env)) thunk
@@ -379,11 +404,15 @@
                         "that comes from a macro: Patina does not see that these are two")))
           (else (eq? a b)))))
 
-;;; (expand-forms '(form ...)) is the program without macros, or #f if something is wrong in the
-;;; way it is written.  Then it says what.
-(define (expand-program forms)
+;;; The program without macros, or #f if something is wrong in the way it is written.  Then it says
+;;; what.  see! finds out what is there before it begins.
+(define (expand-program forms see!)
   (set! forms-seen 0) (set! names-made 0) (set! macro-steps-of-all 0) (set! origins '())
-  (let* ((f (make-frame '() '() 0 #f)) (env (list f)) (before complaints)
+  (set! outside (lambda (x) x)) (set! reserved '()) (set! hidden '())
+  (set! called '()) (set! empty '()) (set! first-that-runs #f)
+  (set! program-frame (make-frame '() '() 0 #f))
+  (see!)
+  (let* ((f program-frame) (env (list f)) (before complaints)
          (new (map-in-order
                (lambda (form)
                  (set! macro-steps 0)

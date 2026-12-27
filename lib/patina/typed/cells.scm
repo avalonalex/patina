@@ -41,7 +41,8 @@
          (d (and v (variable-definition v))) (type (and d (definition-line d))))
     (if (not v)
         (wrong (if b (list (code x) "is defined outside, and cannot be assigned here")
-                   (list "I know no variable" (code x)))))
+                   (list "I know no variable" (code x)))
+               (and (not b) (about-unknown x))))
     (if d (use! x d))
     (if (not (variable-holds v))
         (begin

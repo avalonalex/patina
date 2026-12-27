@@ -1,0 +1,11 @@
+;; The words of `(patina typed)` without the checker (#1304).  A program that imports this library in
+;; its place means the same, and nothing is checked: to see what a refused program does, or to run
+;; one that has been checked without waiting for the checker.
+(define-library (patina typed notation)
+  (import (scheme base) (patina typed words))
+  (export typed use : define-type believe ann trust assert)
+  (begin
+    (define-syntax typed
+      (syntax-rules (use)
+        ((_ (use name ...) form ...) (begin form ...))
+        ((_ form ...) (begin form ...))))))
