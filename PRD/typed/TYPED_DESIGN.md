@@ -5114,12 +5114,12 @@ What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
 others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Two
 are about `typed` and `use`: one form at a time, and forms that follow each other. One is about
-[files](#a-checker-for-files): 62 times a few small files and all that the checker says about them. (The files are in the
-test, not on the disk. The real libraries of the table above are looked at by a test in Rust,
-[`typed_check.rs`](../../crates/patina-repl/tests/typed_check.rs), with 15 wrong versions of them, in which the mistake is not
-about a number.) Twelve
-are about the checker: about 1,600 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about
-260 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
+[files](#a-checker-for-files): 62 times a few small files and all that the checker says about them. (The files are in
+the test, not on the disk. The real libraries of the table above are looked at by a test in Rust,
+[`typed_check.rs`](../../crates/patina-repl/tests/typed_check.rs), with 59 wrong versions of them. Eight of these are
+accepted, and the list says for each why that is no mistake of the checker.) One is about sums alone. Sixteen are
+about the checker: about 2,100 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about 310
+others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
 [chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
