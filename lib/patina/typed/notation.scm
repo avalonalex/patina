@@ -257,7 +257,7 @@
                      (takes 1 1) (list (car e) (part 1 (cdr size)))))))))
   (if (or (eq? t 'any) (prove (list 'is o t) sc)) o
       (let ((b (and (symbol? e) (assq e names))))
-        (if (not (and b (memq (second b) '(later variable)) (eq? 'any (type-of o sc))))
+        (if (not (and b (need!) (memq (second b) '(later variable)) (eq? 'any (type-of o sc))))
             (wrong e "in a condition this has to be " (show t) ":"))
         ((need!) (list 'is o t))
         o)))

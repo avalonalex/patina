@@ -281,7 +281,7 @@
            (let ((l (second (car d))))
              (result-type
               (appended (list (make-argument l sc (value (read l)))
-                              (make-argument (cdr d) sc (value (go (cdr d) depth))))
+                              (make-argument (cdr d) #f (value (go (cdr d) depth))))
                         sc #f))))
           (else (let ((t (go (car d) depth))) (pair-type t (go (cdr d) depth))))))
   (let ((t (go (second e) 1))) (also facts (value t))))

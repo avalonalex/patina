@@ -143,7 +143,7 @@
   (let ((i (definition-item d)) (line (definition-line d)))
     (set-variable-definition! v d)
     (set-variable-text! v
-      (and ((kind? 'procedure) i) (not line) (not (variable-holds v))
+      (and ((kind? 'procedure) i) (item-expression i) (not line) (not (variable-holds v))
            (parameterize ((whose (if (block-top? (definition-block d)) (whose-item i) (whose))))
              (make-text (car (item-names i)) (item-expression i) sc))))
     (if (and (variable-text v) (not (block-top? (definition-block d))))

@@ -1,12 +1,12 @@
-;; For lib/patina/bitvector.sld.  The bits come from (srfi 151), and u1vector-set! writes a byte that is made
-;; of them; that it is less than 256 is a question about numbers.
-(: %make-u1vector
-   (-> (length : Natural) (bytes : Bytevector where (<= length (* 8 (bytevector-length bytes))))
-       <u1vector>))
+;; For lib/patina/bitvector.sld.  The bits come from (srfi 151).  That there are enough bytes for all
+;; bits is so in every bit vector, but a type cannot compare two fields of a record.  So what goes to
+;; the bytes is believed, and make-u1vector is looked at.
+(: %make-u1vector (-> (length : Natural) Bytevector <u1vector>))
+(: %check-index (-> <u1vector> Any Any Any))
 (: make-u1vector (-> Any Any * <u1vector>))
-(: u1vector-ref (-> <u1vector> Any Integer))
+(believe u1vector-ref (-> <u1vector> Any (U 0 1)))
 (believe u1vector-set! (-> <u1vector> Any Any Void))
-(: u1vector->list (-> <u1vector> (Listof Integer)))
+(: u1vector->list (-> <u1vector> (Listof (U 0 1))))
 (: list->u1vector (-> (Listof Any) <u1vector>))
 (: u1vector (-> Any * <u1vector>))
 (: u1? (-> Any Boolean : (U 0 1)))

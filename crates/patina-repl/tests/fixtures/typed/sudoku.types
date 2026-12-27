@@ -5,7 +5,11 @@
 (define-type Board (b : (Vectorof Digit) where (= 81 (vector-length b))))
 (: make-sudoku (-> Board Table Table Table <sudoku>))
 (: candidates (-> <sudoku> Place Place (Listof Digit)))
+(: grid-row? (-> String Any))
+(: parse-row! (-> Board Place (line : String where (<= 9 (string-length line))) Any))
 (: best-empty-cell (-> <sudoku> (U (Pairof Place Place) #f)))
-(: read-grids (-> Port (Listof (Pairof String Board))))
 ;; It gives #f for a letter.  That each line of a grid begins with nine digits, nobody can see.
 (believe digit-value (-> Char Digit))
+;; Its boards are made by (make-vector 81 0), and only a line inside of it could say that they are for
+;; digits: (: board Board).
+(believe read-grids (-> Port (Listof (Pairof String Board))))

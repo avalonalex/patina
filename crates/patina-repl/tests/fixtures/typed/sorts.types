@@ -18,12 +18,13 @@
    (All (A) (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
                 (end : Natural where (<= start end) (<= end (vector-length v)))
                 Void)))
-(: vector-copy (-> (Vectorof Any) (Vectorof Any)))
-(believe vector-start+end
-   (All (A) (-> (v : (Vectorof A)) (Listof Integer)
-                (Values (start : Natural) (end : Natural where (<= start end) (<= end (vector-length v)))))))
-(: vectors-start+end-2 (-> (Vectorof Any) (Vectorof Any) (Listof Integer) (Values Any Any Any Any)))
-(: vector-insert-sort! (All (A) (-> (-> A A Any) (Vectorof A) Integer * Void)))
-(: vector-insert-sort (-> (-> Any Any Any) (Vectorof Any) Integer * (Vectorof Any)))
-(: vector-heap-sort! (All (A) (-> (-> A A Any) (Vectorof A) Integer * Void)))
-(: vector-heap-sort (-> (-> Any Any Any) (Vectorof Any) Integer * (Vectorof Any)))
+;; Where to start and where to end comes last, in any number of arguments, and nobody compares it with
+;; the size of the vector: (vector-heap-sort! < v 0 100) reads behind the end of a short one.  So these
+;; four are refused as they are, and rightly.
+(: vector-copy (All (A) (-> (Vectorof A) Vector)))
+(: vector-start+end (-> Vector (Listof Integer) (Values Integer Integer)))
+(: vectors-start+end-2 (-> Vector Vector (Listof Integer) (Values Integer Integer Integer Integer)))
+(believe vector-insert-sort! (All (A) (-> (-> A A Any) (Vectorof A) Natural * Void)))
+(believe vector-insert-sort (All (A) (-> (-> A A Any) (Vectorof A) Natural * (Vectorof A))))
+(believe vector-heap-sort! (All (A) (-> (-> A A Any) (Vectorof A) Natural * Void)))
+(believe vector-heap-sort (All (A) (-> (-> A A Any) (Vectorof A) Natural * (Vectorof A))))

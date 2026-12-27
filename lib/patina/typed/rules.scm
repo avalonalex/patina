@@ -270,7 +270,7 @@
 (define (elements t)                    ; of any list of the type t
   (define a (fresh 'A))
   (result-type (apply-type (make-fn (list a) (list (list-of (list 'var a))) #f (list 'var a) #f)
-                           (list (make-argument 'list start (value t))) start #f)))
+                           (list (make-argument 'list #f (value t))) start #f)))
 ;; (apply f x ... l) calls f with each x and with each element of l.  If nobody knows how many that
 ;; are, f has to take any number of them.
 (define (apply-rule e sc want)
@@ -286,7 +286,7 @@
                     (make-argument (let ((x (last e)))
                                      (cond ((= i 0) (list 'car x)) ((= i 1) (list 'cadr x))
                                            (else (list 'list-ref x i))))
-                                   sc (value t))))
+                                   #f (value t))))
          (known (append (first-ones (cdr args) (- (length args) 2))
                         (map element (numbers-below n) (first b))))
          (f (made-for-arguments (car args) known (if (none? more) #f more) want)))

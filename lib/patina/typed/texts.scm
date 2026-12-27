@@ -174,11 +174,13 @@
 (define (mentions? x e)                 ; each name means one thing in the whole program
   (if (pair? e) (or (mentions? x (car e)) (mentions? x (cdr e))) (eq? x e)))
 ;; A loop often collects something and gives it back at the end.  If it is refused, it is read again as
-;; if a variable that starts with () had the type that is wanted of the loop.
+;; if a variable that starts with () or #f had the type that is wanted of the loop.
 (define (in-rounds t c given sc want inside)
-  (define (starts-empty? p) (and (result? (cddr p)) (eq? 'null (result-type (cddr p)))))
+  (define (starts-empty? p)
+    (and (result? (cddr p)) (memq (result-type (cddr p)) '(null false))
+         (fits? (result-type (cddr p)) (plain want))))
   (define supposed                      ; ((variable . type) ...)
-    (if (and want (not (fits? 'any want)) (fits? 'null (plain want)))
+    (if (and want (not (fits? 'any want)))
         (map (lambda (p) (cons (car p) (plain want)))
              (filter (lambda (p) (and (starts-empty? p) (not (assq (car p) (or (text-lines t) '())))))
                      given))
@@ -342,7 +344,8 @@
              (if (not (good? r t sc)) (change! (larger-type round t (type-now r sc)))))))))
 (define (held-to line e g sc)           ; a type line for a variable of a loop
   (let ((r (if (text? g) (text-value g sc line) g)))
-    (if (not (good? r line sc)) (mismatch e r sc line line))))
+    (if (not (or (good? r line sc) (and (result? g) (looked-at-again e sc line))))
+        (mismatch e r sc line line))))
 
 ;;; What nobody calls is looked at in the end, for arguments of any kind.
 (define read-already '())               ; the bodies of all texts that somebody has read

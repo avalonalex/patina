@@ -145,17 +145,20 @@
                   (r (and (none? want) (look e sc #f))))        ; wanted, a mistake in e comes first
              (if (eq? before complaints) (look e sc want) r)))
           ((or (good? r want sc) (not (learn r sc))) r)       ; or it never gets here
-          ((and (holds-places? want)
-                (attempt (lambda () (look e (argument-scope arg) want))))
-           => (lambda (r) r))
+          ((looked-at-again e (argument-scope arg) want))
           (else (mismatch e r sc want
                           (substitute (filter (lambda (b) (not (none? (cdr b)))) guess) p))))))
-(define (holds-places? t)               ; something that can be written to
+;; What is wanted can decide what a new vector is made for, and which of the numbers in a value have to
+;; be known.  sc is #f if e is no code, and only says in a complaint what is meant.
+(define (looked-at-again e sc want)
+  (and sc (has-inside? want '(vec param rec own such)) (attempt (lambda () (look e sc want)))))
+(define (holds-places? t) (has-inside? t '(vec param rec own)))        ; something that can be written to
+(define (has-inside? t tags)
   (let next ((t t) (names '()))         ; names: of the types that we are inside of
     (and (pair? t) (not (eq? 'sym (car t)))     ; in (sym use) no type is called `use`
-         (or (memq (car t) '(vec param rec own)) (next (car t) names) (next (cdr t) names)
+         (or (memq (car t) tags) (next (car t) names) (next (cdr t) names)
              (and (eq? (car t) 'use) (not (memv (second t) names))
-                  (any? (lambda (m) (next m (cons (second t) names))) (kinds-in t)))))))
+                  (any? (lambda (m) (next m (cons (second t) names))) (all-members t)))))))
 
 ;;; What do the type variables ids of the procedure f stand for in this call?  The answer is a list
 ;;; of (id . type), and a guess: only then each argument is held against its parameter.
