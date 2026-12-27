@@ -614,7 +614,7 @@ fn a_variable_is_no_root_after_its_last_use_on_the_vm() {
         "(define (run k) (watch! k) (gc) (broken?)) (run (list 'key))",
         "(define (run . ks) (watch! ks) (collect) (broken?)) (run 'a 'key)",
         "(define (run) (let ((k (list 'key))) (watch! k) (gc) (broken?))) (run)",
-        "(define (run k) ((lambda () (watch! k))) (gc) (broken?)) (run (list 'key))",
+        "(define (run k) (let ((look! (lambda () (watch! k)))) (look!)) (gc) (broken?)) (run (list 'key))",
         "(define (run k again?) (watch! k) (collect) (if again? k (broken?)))
          (run (list 'key) #f)",
     ] {

@@ -139,7 +139,7 @@ fn each_read_that_waits_collects_once() {
             "\u{7}\u{8}\u{9}",
             "(3 #u8(0 7 8 9 0))",
         ),
-        ("((lambda () (read-char)))", "t", "#\\t"),
+        ("(let ((read (lambda () (read-char)))) (read))", "t", "#\\t"),
         ("(let ((r read-string)) (r 2))", "xy", "\"xy\""),
         (
             "(tail-of read-string 3 (current-input-port))",
