@@ -628,7 +628,7 @@ exercises. No knowledge of Lean or of type theory is needed for it. The kernel c
 also check theorems that Lean itself has proved and written to a file.
 
 `(patina typed)` is a type checker for Scheme programs, as a library in portable Scheme.
-So far it takes programs without loops, in which each procedure has a line with its type:
+It checks parts of a program, or whole files. What others use gets a line with its type:
 
 ```scheme
 (import (scheme base) (patina typed))
@@ -647,7 +647,14 @@ size: in (if (string? x) (string-length x) x)
 
 With `0` in place of the last `x` it gives 3. What is accepted runs as plain Scheme, and the
 types are gone. What another `typed` form has defined, in the same program or in a library,
-comes with `(typed (use size) ...)`.
+comes with `(typed (use size) ...)`. For files there is a script that checks a program and the
+libraries that it imports, and runs none of them. Type lines can stand in a file of their own,
+`area.types` for `area.sld`, so that code which knows nothing of types can stay as it is:
+
+```sh
+./target/release/patina scripts/typed/check.scm examples/sudoku.scm \
+  crates/patina-repl/tests/fixtures/typed/sudoku.types
+```
 
 It is an experiment: until [it is finished](https://github.com/avalonalex/patina/issues/1315)
 its names may change without notice. [Its design](PRD/typed/TYPED_DESIGN.md) is also a

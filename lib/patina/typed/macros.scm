@@ -11,6 +11,7 @@
   (env alias-env)                       ; what is known where the macro stands
   (number alias-number))                ; of the use that has made it
 (define names-made 0)                   ; these are counted, and the uses of macros too
+(define names-of-others 0)              ; so many are in libraries that have been looked at
 (define (next-number!) (set! names-made (+ names-made 1)) names-made)
 (define-record-type macro
   (make-macro literals rules dots env) macro?
@@ -25,6 +26,12 @@
         ((vector? x) (vector-map as-data x))
         (else (spelled x))))
 
+(define (outside-of x)                  ; what x means where it is written, if nothing there defines it
+  (if (alias? x)
+      (if (alias? (alias-name x)) (outside-of (alias-name x))
+          ((frame-outside (last (alias-env x))) (alias-name x)))
+      (outside x)))
+
 ;;; The rules, when a macro is defined.
 (define (macro-of rules env)            ; (syntax-rules ...), or (syntax-rules dots ...)
   (let* ((own? (and (list? rules) (pair? (cdr rules)) (identifier? (second rules))))
@@ -38,6 +45,13 @@
     (let* ((dots (if own? (second rules) '...))
            (literal? (any? (lambda (x) (dots? x dots)) (car l)))
            (m (make-macro (car l) (cdr l) (and (not literal?) dots) env)))
+      ;; chibi asks what ... means, and the others how it is written
+      (if (any? (lambda (x)
+                  (if (eq? '... (spelled x)) (not (or own? (means? x '... env)))
+                      (eq? '... (outside-of x))))
+                (written-names (cdr l)))
+          (wrong (list "here" (code '...) "is not imported, or under another name, and the systems do"
+                       "not agree which name stands for dots then")))
       (for-each (lambda (r) (parameterize ((place r)) (check-rule! r m))) (cdr l))
       ;; in chibi _ is a variable of the pattern then
       (if (and (part-of? '_ (as-data (map cdr (map first (cdr l))))) (not (means? '_ '_ env)))

@@ -34,7 +34,7 @@ SOURCES = [ROOT / 'lib/patina/typed', HERE / 'lib/patina/typed', HERE / 'tests',
 MARK = '=-=-= block '
 # The sessions of these sections use the (patina typed) of lib/.  All others have the one of the prototype.
 OF_PATINA = ('Running the examples', 'Without a type line', 'What to do about vectors', 'Does it end?', 'Loops without `let`',
-             'From one `typed` to another')
+             'From one `typed` to another', 'A checker for files')
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files forget-program! forget-files! watch-loops! type-rule! set-prover! theorem def
            inductive axiom example check print reduce display newline for-each set! vector-set! begin'''.split()

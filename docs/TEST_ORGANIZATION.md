@@ -721,7 +721,9 @@ Gauche caught let a spinning `test-error` row pass.
 **Where a new `.scm` file goes: directory by kind, filename by concern.** The
 directory is one of the nine above and says what *sort* of thing the file is
 about (`proof/` and `typed/` are the exceptions: each holds all tests of one
-library, `(patina proof)`, #1219, and `(patina typed)`, #1304); the filename
+library, `(patina proof)`, #1219, and `(patina typed)`, #1304, whose checker for
+files has a test with real files and exit statuses beside them, in
+`crates/patina-repl/tests/typed_check.rs`); the filename
 keeps the concern name the test has always had
 (`tail-recursion.scm`, `wind-thunk-exceptions.scm`), because several of these
 files are named after defect classes rather than spec sections and the name is

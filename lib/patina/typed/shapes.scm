@@ -11,6 +11,8 @@
     (cond (_ (_ _ ...) (_ _ ...) ...)) (case (_ _ (_ _ _ ...) (_ _ _ ...) ...))
     (guard (_ (name (_ _ ...) (_ _ ...) ...) _ _ ...))
     (parameterize (_ ((_ _) ...) _ _ ...)) (delay (_ _)) (delay-force (_ _)) (quasiquote (_ _))
+    (include (_ _ _ ...)) (cond-expand (_ (_ _ ...) (_ _ ...) ...)) (typed (_ _ ...))
+    (only (_ _ name ...)) (except (_ _ name ...)) (prefix (_ _ name)) (rename (_ _ (name name) ...))
     (ann (_ _ type)) (trust (_ _ type))
     (define (_ name _) (_ (name . formals) _ _ ...)) (define-values (_ formals _))
     (: (_ name type)) (believe (_ name type))

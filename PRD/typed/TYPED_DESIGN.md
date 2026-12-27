@@ -4294,6 +4294,8 @@ A part of this. The rest of the chapter is about all of it, as the prototype has
   `assert`, and `watch-loops!`. There is no `(typed (export ...) ...)` yet, and no `define-lemma`.
 * `(import (patina typed notation))` gives the same words, and they check nothing. (Only `assert` looks, when the program
   runs.)
+* `(import (patina typed files))` gives `check-file` and `check-files`, for [programs and libraries in
+  files](#a-checker-for-files).
 * `check-forms` comes with `(patina typed)`, or alone with `(patina typed check)`. It gets a whole program, without its
   `import`, and answers `#t` or `#f`. It knows nothing of the typed forms around it, and remembers nothing.
 * Two things always need a type line: the constructor of a record that takes a field, and a variable that is defined at
@@ -4302,7 +4304,8 @@ A part of this. The rest of the chapter is about all of it, as the prototype has
   for every value ([chapter 5](#without-a-type-line)).
 * It knows all standard procedures but `load` and `interaction-environment`
   ([below](#what-the-types-of-standard-scheme-leave-open)), and macros made with `define-syntax` and `syntax-rules`, if
-  they are defined in the program itself ([chapter 20](#what-a-macro-stands-for)).
+  they are defined in the program itself, or in a library that a file imports ([chapter
+  20](#what-a-macro-stands-for)).
 * It guesses what the variables of a loop hold ([chapter 8](#8-loops)). A loop with a variable that has the loop's own
   name is refused, because the systems do not agree which of the two is meant.
 * It does not know how large a number is: for it `(- n 1)` is an `Integer`, never a `Natural`, whatever has been tested before.
@@ -4330,8 +4333,8 @@ And these are procedures, for those who work on a program:
 
 | | |
 |---|---|
-| `(check-file file type-file ...)` | checks a file, a program or libraries, without running it. The other files hold type lines for it. If the file is `area.sld` and there is an `area.types` next to it, that one is found by itself |
-| `(check-files file ...)` | several files. Give first what the others import |
+| `(check-file file type-file ...)` | checks a file, a program or libraries, without running it. The other files hold type lines for it. If the file is `area.sld` and there is an `area.types` next to it, that one is found by itself. In Patina this and the next one come with `(patina typed files)` |
+| `(check-files file ...)` | several files. For the prototype, give first what the others import. The one in Patina finds that itself |
 | `(check-forms '(form ...))` | checks a list of forms, and answers `#t` or `#f`. Nothing is run. What it has accepted it knows the next time |
 | `(watch-loops! #t)` | prints what is guessed about the variables of each loop, round by round |
 | `(type-rule! 'rule procedure)` | gives a name to a procedure that computes types |
@@ -4475,37 +4478,127 @@ A name that was accepted keeps its type for the whole session, since other code 
 type line can be defined again, with the same type or a smaller one. (A test on whose answer something relies cannot.)
 For everything else take another name, or start again.
 
-**A checker for files.** `(check-file "area.sld")` reads a file and does not run it. It sees the imports, follows them
-to files that have been checked before, finds macros and types there, and it can say the line and the column of a
-mistake. The file does not have to know anything about types. (Type lines can stand in the file itself, too. Then it
-has to import `(patina typed notation)`.)
-
-```scheme
-(check-file "tests/files/sorts.sld")
-```
-```text
-tests/files/sorts.sld (sorts): accepted; 4 procedures with type lines; 9 not read
-  not read, because nothing here calls it and it has no type line: vector-copy has-element list-ref-or-default vector-start+end vectors-start+end-2 vector-insert-sort vector-insert-sort! vector-heap-sort! vector-heap-sort
-```
-
-`sorts.sld` has code from [SRFI 132](https://srfi.schemers.org/srfi-132/srfi-132.html), as it is, without a change.
-The type lines are in `sorts.types`. Such a file can hold type lines, `define-type` and `believe`, and nothing else,
-because the program never sees it. The summary says what "accepted" covers. Four procedures have type lines, and were
-checked. Nine were not, because nobody calls them here and nobody said what they take. A summary that did not say so
-would be a trap. (It counts the procedures of the whole program. One inside of another one that nobody calls was not
-read either.)
+**A checker for files.** `(check-file "area.sld")` reads a file and does not run it. It sees the imports, follows them,
+finds macros and types there, and it can say the line and the column of a mistake. The file does not have to know
+anything about types.
 
 Which is better? The file checker, wherever it can be used. It knows more, and it costs nothing at all when the
-program runs, because the program does not even import the library. (It has two limits. If a file has a `cond-expand`,
-it takes the branch for the system on which the checker runs. And a library with a macro that is not written with
-`syntax-rules` is refused.) The form is for trying things out, for teaching, and for programs in one piece. If a file
-has `(typed ...)` in it, the file checker reads that together with the rest. When the program runs, each of these
-forms is alone again, and needs its `use`.
+program runs, because the program does not even import the library. The form is for trying things out, for teaching, and
+for programs in one piece. If a file has `(typed ...)` in it, the file checker reads that together with the rest. When
+the program runs, each of these forms is alone again, and needs its `use`.
+
+### A checker for files
+
+This is about the one in Patina. There are two ways to ask it. In a shell, `scripts/typed/check.scm` takes the names of
+files. Its exit status is 0 if everything is accepted, so a `make` or a CI job can use it:
+
+```bash
+patina scripts/typed/check.scm main.scm
+```
+
+And in Scheme:
+
+```scheme
+(import (patina typed files))
+(check-file "tests/files/circles.scm")
+```
+```text
+tests/files/shapes.sld (shapes): accepted; 2 procedures with type lines
+tests/files/circles.scm:6:10: in (bigger (make-box 1 1) (make-box 2 3))
+   (make-box 1 1) is box and has to be circle
+tests/files/circles.scm: refused, 1 complaint; 1 procedure with a type line
+```
+
+[`circles.scm`](../study/typed/tests/files/circles.scm) imports `(shapes)`. That library is looked for in the same
+folder, as `shapes.sld`, and it is checked first. Then `circles.scm` is held against what the type lines of the library
+say. `box` and `circle` are records of the library, which it does not even export. The checker knows them all the same.
+
+**Where does a name come from?** For `(typed ...)` this was the hard question ([chapter
+20](#how-typed-is-made)). A file answers it in its first lines, and nobody has to guess. Two libraries may define the
+same name, and a program may give new names to what it imports:
+
+```scheme two-names.scm
+(define-library (second-names)
+  (export number-of)
+  (import (first-names) (scheme base) (patina typed))
+  (begin
+    (define-type Thing Integer)
+```
+
+So for the checker the name of a thing is not what the program writes. What a library defines gets a name that nobody
+else has, such as `|area 17|`, when the library has been checked. An import is then nothing but a table: what is called
+`area` here is `|area 17|`. `only`, `except`, `prefix` and `rename` change the left side of the table, and never the
+right one. A macro keeps the table of the library that it comes from, and looks into that one. This is why it can use a
+procedure that its library does not export, whatever the program calls by the same name.
+
+**Which libraries does it read?** Those with types: one that imports `(patina typed)` or `(patina typed notation)`, or
+that has a file of types next to it. In them, what is exported needs a type line, because the others see nothing but
+its type. (It can do without, if it is right for every value and the library itself does not use it.) And those that
+define only macros, because they need no types. Of every other library it knows the names, and no
+more. A program that uses one of these says what it expects, with `believe`. If a library is refused, nobody looks at
+what imports it. Libraries are looked for beside the program, beside the library that wants them, and in the folders
+that `library-folders` or `-I` give. A library that nobody has checked is named in the summary. Its procedures have only
+the types that somebody believes, and what it does while it is loaded nobody has seen.
+
+A file of types can also believe something about a procedure of the library itself. Then nobody looks at that procedure,
+and so it may not do what the checker has to know: give another value to a variable at the top, or need one that is
+defined further down. For the rest a `believe` says more than its type. It says that the whole procedure is right. If it
+puts a text into a vector of numbers, or calls `(add 1 "2")`, then the `believe` is false, even if what comes out has the
+type that stands there.
+
+**Types in a file of their own.** `sorts.sld` has code from [SRFI
+132](https://srfi.schemers.org/srfi-132/srfi-132.html), as it is, without a change. Its type lines are in `sorts.types`.
+Such a file can hold type lines, `define-type` and `believe`, and nothing else, because the program never sees it:
+
+```scheme
+(check-file "../../../crates/patina-repl/tests/fixtures/typed/sorts.sld")
+```
+```text
+../../../crates/patina-repl/tests/fixtures/typed/sorts.sld (sorts): accepted; 10 procedures with type lines; 2 without
+  nobody has checked this:
+    ../../../crates/patina-repl/tests/fixtures/typed/sorts.types:7:1: (believe vector-start+end (All (A) (-> (Vectorof A) (Listof Integer) ...)))
+```
+
+**What does "accepted" cover?** The last lines say it, and one should read them. Ten procedures do what their type
+lines say. Two have none. The checker has read them too, but nobody has said what they are for. And one procedure was
+only believed. `vector-start+end` takes two numbers out of a list, and if the list is too short it gives two
+others. That this always comes out as two numbers, the checker cannot see. So somebody has looked, and has written
+`believe`. If that is wrong, then "accepted" is worth nothing, and this is the place to begin with. Every `believe` and
+every `trust` is in this list. For a library that passes on the names of others there is one more number: how many of
+them nobody has checked.
+
+**What it refuses.** It has the same rule as everywhere: if the systems do not agree, the answer is no. For files that
+is above all:
+
+| the file | and the systems |
+|---|---|
+| defines a name that it also imports | in a library, a procedure above the definition calls the new one in Patina and the old one in Gauche, and chibi stops. Leave the name out, with `except` |
+| has a `cond-expand` in which no clause fits | an error in Patina and Gauche, and nothing in chibi |
+| gets an `include` from a macro | nobody says beside which file one has to look |
+| is included from another folder, and has an `include` itself | in a program Patina and Gauche look beside the file, and chibi where it was started. In the declarations of a library all of them look beside the library |
+| has an `include` inside a `begin` of a library | chibi looks for that file where the program was started. Outside of the `begin`, as a declaration, all look beside the library |
+| wants the value of an `include` | `#f` in chibi, and in the others the value of the last expression |
+| imports a library that is in two of the folders, or that has the name of a standard one | they look into the folders in another order |
+| has an `import` in a library after a `begin` | Gauche does not know the names in what stands before |
+| asks with `cond-expand` for a library of yours, `(library (a))` | Gauche looks for it in another way |
+| does not import `...`, and has a macro with dots | chibi takes them for a variable |
+| imports a library whose file has something after it | chibi and Gauche run that too, and Patina does not |
+| uses a macro that looks for a word, such as `in`, that its library defines, and the program has another `in` | chibi finds it, or does not, in other cases than Patina |
+| has something that this system reads in another way than the checker | the checker needs the places, so it has a reader of its own. It reads each file with `read` as well, and compares |
+| has a name or a number that is not written as in the standard, or `1@0` or `1+0i` | `1@0` is 1 in Patina and 1.0 in Gauche, and `a\|b\|` is one name in chibi and two in Patina |
+
+A `cond-expand` is read for the system on which the checker runs. On another one the program is another program, so
+check it there too. The checker itself runs on all of them. And a library in the same file as its program is not for
+chibi 0.12, which knows `define-library` only in a file of its own: such a program stops there in its first line. So
+does one with `(only (a) g)`, if `(a)` exports `g` with a `rename`: that chibi does not find it.
+
+What the attackers found here ([#1414](https://github.com/avalonalex/patina/issues/1414)) was nearly always the same
+mistake: the checker was right about the program that it had read, and the system then ran another one.
 
 ### A whole program
 
 [`examples/sudoku.scm`](../../examples/sudoku.scm) solves sudokus, in 245 lines of plain Scheme, and it was written
-before there was a checker. This is what the checker says about it:
+before there was a checker. This is what the prototype says about it. (The one in Patina says the same, in other words.)
 
 ```scheme
 (check-file "../../../examples/sudoku.scm")
@@ -4532,7 +4625,14 @@ get a line:
 (: read-grids (-> Port (Listof (Pairof String Board))))
 ```
 
-Three more changes stand in the program itself. It imports `(patina typed notation)`, which has the words and no
+**Without conditions.** The checker in Patina has none yet. It takes these eight lines too, with `Integer` for a digit
+and a place, and vectors of any length. They stand in
+[`sudoku.types`](../../crates/patina-repl/tests/fixtures/typed/sudoku.types), and the program does not have to be
+changed at all. One line had to be believed: that `digit-value` gives a number for each character of a row, and not `#f`.
+What is it worth without the numbers? Of the ten mistakes below it finds two: the one with `'none`, and a call with an
+argument too few. All the others are about how large a number is.
+
+**With conditions,** three more changes stand in the program itself. It imports `(patina typed notation)`, which has the words and no
 checker. A loop that reads the grids gets the line `(: board Board)`. And one thing the checker cannot know: that a
 line of the file which begins with nine digits does so. There stands `(assert digit)`. That is all:
 
@@ -4700,13 +4800,31 @@ The first is what the program says, and the second what the macro has made of it
 | `two types have this name` | `x is A and has to be A`, and these are two different ones | another letter in one of the two `All` |
 | `this is a type already, so the variable needs another name: Item` | the program has a type `Item`, and an `(All (Item) ...)` too. In a procedure with this type nobody could say which of them `Item` is | another letter in the `All` |
 
+**About files:**
+
+| it says | it means | what helps |
+|---|---|---|
+| `I do not find this library, so I do not know what names it has` | it is not beside the program, and in no folder that was given. It can be one that is made in Rust, or that only this system has | `-I folder`. Or `(only (its name) f g)`, and then a `believe` for `f` and `g` |
+| `it comes from (a b) and nobody has checked that` | the library is there, and has no types | `(believe f type)`. Or types for the library, in a file next to it |
+| `(a b) was refused, so nobody looks at what imports it` | the complaints above this are about `(a b)` | correct these first |
+| `this is exported, so it needs a type line` | others will use it, and they see only its type | `(: f (-> ...))`. If it is for nobody, take it out of the exports |
+| `it gets other values, and only its own library sees when` | an exported variable that is assigned | export a procedure that gives its value |
+| `car is imported, and the systems do not agree what it is if it is defined here too` | the program defines a name that it imports | `(except (scheme base) car)` in the import |
+| `a macro has looked for in before, as a name that means nothing` | `(for x in l)`, and further down something is called `in` | another name for that |
+| `a macro looks for the in of its library here, and this is another one` | the library defines the word that its macro looks for, and does not export it, or you have another one | import the word too, if the library exports it. Or another name for yours |
+| `(a) is in two files, x/a.sld and y/a.sld` | the systems look into the folders in another order | take one of them away, or give fewer folders |
+| `in a.sld I want this library, and nothing else` | after the library the file has a program, or a second library | give each a file of its own |
+| `I cannot read this: 1+0i` | see the table above: not all systems read this, or not as the same thing | write it in another way |
+| `there has to be a blank after a` | in `a"b"` or `a'b` some systems see one thing and some two | a blank |
+| `these libraries import each other` | `(a)` needs `(b)`, and `(b)` needs `(a)` | what both need goes into a third one |
+| `this system reads something else here than I do` | a way to write something that is not in the standard, or not the same on all systems | write it in another way |
+
 **Only the prototype says these**, because they are about something that Patina does not have yet:
 
 | it says | it means | what helps |
 |---|---|---|
 | `I cannot see that (< i (vector-length v))` | a condition that is needed does not follow from what is known. Below it stands a case that would be a counterexample, as far as the checker knows. Or `I do see that ...`: then it found no such case, and says what it knows about the same things | is the case possible? Then there is a mistake. If not: a test, a condition in the type line, `assert`, or a lemma |
 | `nothing fits its type line, so nobody could ever call this` | the conditions in the line exclude each other | correct the line |
-| `inc is exported, so it needs a type line` | what a library gives to others needs one | `(: inc ...)`. If it is for nobody, take it out of the exports |
 | `big? has no type line, so I do not read what its answer means` | a type uses your test, and the checker goes by its name alone | a type line for `big?` |
 | `I do not see that f? always ends, so I do not read what its answer means` | the same. The meaning of a test that may never end is not used ([chapter 12](#12-your-own-tests-in-types)) | let one argument get smaller at each call. Or settle it with `assert` or a lemma |
 | `... cannot pass the border` | nothing can look at values of this type from outside | [chapter 16](#16-typed-code-meets-other-code). Let another type stand in the type line of what is exported |
@@ -4752,11 +4870,12 @@ types together and in none of them alone, they get further than the prototype. (
 in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and
 they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 3,000 more, and `typed` with all that belongs to it 600. Sizes come later. In this order the files are easiest to read:
+The checker has about 3,700 more, `typed` with all that belongs to it 300, and the reader of files 540. Sizes come
+later. In this order the files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `complain.scm` | 83 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `complain.scm` | 85 | complaints; and it counts the work, so that there always is an answer | 19 |
 | `facts.scm` | 118 | what is known at a place, and what a new fact adds to it | 4 |
 | `look.scm` | 155 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 116 | what helps, for a complaint that does not say it itself | 19 |
@@ -4766,12 +4885,14 @@ The checker has about 3,000 more, and `typed` with all that belongs to it 600. S
 | `calls.scm` | 219 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 221 | procedures without a type line, and loops | 5, 8 |
 | `cells.scm` | 125 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 339 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 343 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 109 | what a `define-record-type` defines | 7 |
-| `macros.scm`, `expand.scm` | 608 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 393 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `macros.scm`, `expand.scm` | 703 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 452 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 235 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 288 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `known.scm` | 289 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `imports.scm` | 208 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `reader.scm`, `files.scm` | 551 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
 
@@ -4943,7 +5064,11 @@ end. If that is accepted too, then the checker believes that the end is never re
 What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
 others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Two
-are about `typed` and `use`: one form at a time, and forms that follow each other. Twelve
+are about `typed` and `use`: one form at a time, and forms that follow each other. One is about
+[files](#a-checker-for-files): 62 times a few small files and all that the checker says about them. (The files are in the
+test, not on the disk. The real libraries of the table above are looked at by a test in Rust,
+[`typed_check.rs`](../../crates/patina-repl/tests/typed_check.rs), with 15 wrong versions of them, in which the mistake is not
+about a number.) Twelve
 are about the checker: about 1,600 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about
 260 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
 [chapter 3](#3-a-checker-in-forty-lines) with its examples.
@@ -4951,7 +5076,7 @@ are about the checker: about 1,600 small programs, `good`, `bad`, `strict` and `
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
 they do not, then the checker relies on something that the standard leaves open, or one of the systems has a mistake.
 Both have happened. (Gauche 0.9.15 translates a certain kind of small loop wrongly, and so one procedure of the
-checker gave another answer there. Now it is written in another way.)
+checker gave another answer there. Now it is written in another way. It happened again with the reader of libraries.)
 
 ```bash
 PRD/study/typed/run-all.sh              # the tests, on every system that is there

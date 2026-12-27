@@ -1,0 +1,14 @@
+;; For lib/srfi/132: vector-util.scm, visort.scm and vhsort.scm.
+;; vector-start+end takes its numbers out of a list, and gives other ones if they are not there.  The
+;; checker cannot see which.
+(: vector-portion-copy (-> (Vectorof Any) Integer Integer (Vectorof Any)))
+(: vector-portion-copy! (-> (Vectorof Any) (Vectorof Any) Integer Integer Void))
+(: vector-copy (-> (Vectorof Any) (Vectorof Any)))
+(believe vector-start+end (All (A) (-> (Vectorof A) (Listof Integer) (Values Integer Integer))))
+(: vectors-start+end-2 (-> (Vectorof Any) (Vectorof Any) (Listof Integer) (Values Any Any Any Any)))
+(: %vector-insert-sort! (All (A) (-> (-> A A Any) (Vectorof A) Integer Integer Void)))
+(: vector-insert-sort! (All (A) (-> (-> A A Any) (Vectorof A) Integer * Void)))
+(: vector-insert-sort (-> (-> Any Any Any) (Vectorof Any) Integer * (Vectorof Any)))
+(: really-vector-heap-sort! (All (A) (-> (-> A A Any) (Vectorof A) Integer Integer Void)))
+(: vector-heap-sort! (All (A) (-> (-> A A Any) (Vectorof A) Integer * Void)))
+(: vector-heap-sort (-> (-> Any Any Any) (Vectorof Any) Integer * (Vectorof Any)))

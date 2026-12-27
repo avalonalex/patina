@@ -36,6 +36,9 @@
 (test-begin "typed-check-calls")
 
 (test-group "needs and promises"
+  ;; #1411: inside, the type of a symbol is (sym use), and that is no type called `use`
+  (good (memq 'b '(use b)) (b))
+  (bad (car (memq 'c '(use b))))
   (good (string-append "a" "b") "ab")
   (bad (string-append "a" 1))
   (bad (string-append 1 "a"))

@@ -1,0 +1,11 @@
+;; For examples/sudoku.scm.
+(define-type Digit Integer)
+(define-type Place Integer)
+(define-type Table (Vectorof Boolean))
+(define-type Board (Vectorof Digit))
+(: make-sudoku (-> Board Table Table Table <sudoku>))
+(: candidates (-> <sudoku> Place Place (Listof Digit)))
+(: best-empty-cell (-> <sudoku> (U (Pairof Place Place) #f)))
+(: read-grids (-> Port (Listof (Pairof String Board))))
+;; It gives #f for a letter.  That each line of a grid begins with nine digits, nobody can see.
+(believe digit-value (-> Char Digit))

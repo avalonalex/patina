@@ -595,6 +595,10 @@ const NO_SUITE: &[(&str, &str)] = &[
         "the inside of (patina typed types), for the checker alone; the tests of both cover it",
     ),
     (
+        "patina typed files",
+        "the checker of (patina typed) for files (#1310); tests/scheme/typed/files.scm has its tests, which chibi and Gauche run too, and patina-repl's typed_check.rs gives it real libraries",
+    ),
+    (
         "patina typed notation",
         "the words of (patina typed) without the checker; tests/scheme/typed/islands.scm runs each of its right programs with it, too",
     ),
