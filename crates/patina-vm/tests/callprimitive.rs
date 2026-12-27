@@ -10,7 +10,7 @@ use patina_core::tagged_value::TaggedValue;
 use patina_core::{LinkTable, Lit};
 use patina_vm::compiler::compile_with_qq_resolving;
 use patina_vm::runtime::VmState;
-use patina_vm::types::instruction::{ControlForm, Instruction};
+use patina_vm::types::instruction::{ControlForm, Instruction, TestOp};
 use std::rc::Rc;
 
 fn var(name: &str) -> CoreExpr {
@@ -232,7 +232,10 @@ fn internal_library_alias_binding_emits_inline_opcode() {
     assert_eq!(
         count_matching(&instrs, |i| matches!(
             i,
-            Instruction::Lt { .. } | Instruction::LtImm { .. }
+            Instruction::Test {
+                test: TestOp::LtLiteral,
+                ..
+            }
         )),
         1,
         "{instrs:?}"
@@ -244,8 +247,8 @@ fn internal_library_alias_binding_emits_inline_opcode() {
 fn not_emits_inline_opcode_via_library_binding() {
     // `not` moved from a Scheme definition (base/lists.scm) into the
     // registry; the stdlib binds it via the library loader as
-    // patina.internal.predicates/not. It must compile to the inline `Not`
-    // opcode, not a generic closure call — this was 40% of tak's runtime
+    // patina.internal.predicates/not. It must compile to an inline
+    // `Test`, not a generic closure call — this was 40% of tak's runtime
     // while `not` was Scheme-defined.
     let state = state_with_library_binding(
         "not",
@@ -254,7 +257,13 @@ fn not_emits_inline_opcode_via_library_binding() {
     );
     let instrs = compile_all_in(&state, &app(var("not"), vec![lit(1)]));
     assert_eq!(
-        count_matching(&instrs, |i| matches!(i, Instruction::Not { .. })),
+        count_matching(&instrs, |i| matches!(
+            i,
+            Instruction::Test {
+                test: TestOp::Not,
+                ..
+            }
+        )),
         1,
         "{instrs:?}"
     );
@@ -263,15 +272,71 @@ fn not_emits_inline_opcode_via_library_binding() {
 }
 
 #[test]
-fn cxr_composition_emits_call_primitive_via_library_binding() {
-    // The car/cdr compositions (cadr, cddr, ...) also moved into the
-    // registry; they have no inline opcode but must at least compile to
-    // CallPrimitive (no frame push) instead of a generic closure call.
-    let state =
-        state_with_library_binding("cadr", Arity::Exact(1), &["patina", "internal", "lists"]);
-    let instrs = compile_all_in(&state, &app(var("cadr"), vec![lit(1)]));
-    assert_eq!(count_call_prims(&instrs), 1, "{instrs:?}");
-    assert_eq!(count_generic_calls(&instrs), 0, "{instrs:?}");
+fn every_inline_test_is_named_by_its_primitive() {
+    // Of two registers, and with a literal where the instruction can hold it.
+    for (name, test, literal) in [
+        ("<", TestOp::Lt, Some(TestOp::LtLiteral)),
+        (">", TestOp::Gt, Some(TestOp::GtLiteral)),
+        ("<=", TestOp::Le, Some(TestOp::LeLiteral)),
+        (">=", TestOp::Ge, Some(TestOp::GeLiteral)),
+        ("=", TestOp::NumEq, Some(TestOp::NumEqLiteral)),
+        ("eq?", TestOp::Eq, None),
+    ] {
+        let tests = |right: CoreExpr| {
+            let instrs = compile_all_instructions(&lambda(
+                vec!["x", "y"],
+                vec![app(var(name), vec![var("x"), right])],
+            ));
+            let test = instrs.iter().find_map(|i| match *i {
+                Instruction::Test { test, a, b, .. } => Some((test, a, b as i16)),
+                _ => None,
+            });
+            test.unwrap_or_else(|| panic!("no test for {name}: {instrs:?}"))
+        };
+        assert_eq!(tests(var("y")), (test, 0, 1), "{name}");
+        for n in [0, 1, -1, 32767, -32768, 32768, -32769] {
+            // One that is not held is in a register, the first free one.
+            let held = literal.filter(|_| i16::try_from(n).is_ok());
+            let (found, a, b) = tests(lit(n));
+            assert_eq!((found, a), (held.unwrap_or(test), 0), "({name} x {n})");
+            if held.is_some() {
+                assert_eq!(i64::from(b), n, "({name} x {n})");
+            }
+        }
+    }
+    for (name, test) in [
+        ("not", TestOp::Not),
+        ("null?", TestOp::NullP),
+        ("pair?", TestOp::PairP),
+        ("vector?", TestOp::VectorP),
+        ("symbol?", TestOp::SymbolP),
+        ("zero?", TestOp::ZeroP),
+    ] {
+        let instrs =
+            compile_all_instructions(&lambda(vec!["x"], vec![app(var(name), vec![var("x")])]));
+        assert!(
+            (instrs.iter())
+                .any(|i| matches!(*i, Instruction::Test { test: t, a: 0, .. } if t == test)),
+            "{name}: {instrs:?}"
+        );
+    }
+}
+
+#[test]
+fn cxr_composition_emits_inline_opcode_via_library_binding() {
+    // The car/cdr compositions are one opcode, which holds the steps from
+    // the first taken, 1 for `car`, under a 1 that ends them (#1425).
+    for (name, steps) in [("cadr", 0b110), ("cddr", 0b100), ("caaddr", 0b11100)] {
+        let state =
+            state_with_library_binding(name, Arity::Exact(1), &["patina", "internal", "lists"]);
+        let instrs = compile_all_in(&state, &app(var(name), vec![lit(1)]));
+        assert!(
+            (instrs.iter()).any(|i| matches!(*i, Instruction::Cxr { path, .. } if path == steps)),
+            "{name}: {instrs:?}"
+        );
+        assert_eq!(count_call_prims(&instrs), 0, "{instrs:?}");
+        assert_eq!(count_generic_calls(&instrs), 0, "{instrs:?}");
+    }
 }
 
 #[test]
@@ -298,14 +363,22 @@ fn if_(test: CoreExpr, then: CoreExpr, else_: CoreExpr) -> CoreExpr {
 
 #[test]
 fn local_operands_read_in_place() {
-    // `(lambda (x y) (< y x))`: both operands are locals, so the inline Lt
+    // `(lambda (x y) (< y x))`: both operands are locals, so the inline `<`
     // reads the parameter registers directly — no staging Moves at all.
     let instrs = compile_all_instructions(&lambda(
         vec!["x", "y"],
         vec![app(var("<"), vec![var("y"), var("x")])],
     ));
     assert_eq!(
-        count_matching(&instrs, |i| matches!(i, Instruction::Lt { .. })),
+        count_matching(&instrs, |i| matches!(
+            i,
+            Instruction::Test {
+                test: TestOp::Lt,
+                a: 1,
+                b: 0,
+                ..
+            }
+        )),
         1,
         "{instrs:?}"
     );
@@ -373,7 +446,13 @@ fn not_condition_fuses_into_branch() {
         "{instrs:?}"
     );
     assert_eq!(
-        count_matching(&instrs, |i| matches!(i, Instruction::Not { .. })),
+        count_matching(&instrs, |i| matches!(
+            i,
+            Instruction::Test {
+                test: TestOp::Not,
+                ..
+            }
+        )),
         0,
         "{instrs:?}"
     );
@@ -467,7 +546,13 @@ fn non_branch_predicate_use_stays_unfused() {
     let instrs =
         compile_all_instructions(&lambda(vec!["x"], vec![app(var("null?"), vec![var("x")])]));
     assert_eq!(
-        count_matching(&instrs, |i| matches!(i, Instruction::NullP { .. })),
+        count_matching(&instrs, |i| matches!(
+            i,
+            Instruction::Test {
+                test: TestOp::NullP,
+                ..
+            }
+        )),
         1,
         "{instrs:?}"
     );

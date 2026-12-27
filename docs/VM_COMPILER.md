@@ -688,8 +688,8 @@ chosen or replaced, never deleted, so no pc remapping exists anywhere:
 | Optimization | Where | What it does |
 |---|---|---|
 | In-place operands | Resolved-primitive `App` emission | All-atomic-argument calls read `LocalRef` operands from their home registers — no staging `Move`s (any non-atomic argument falls the call back to staged temps, preserving evaluation order) |
-| Immediate operands | Same | A fixnum-literal *right* operand is absorbed into `AddImm`/`SubImm`/`LtImm`/`NumEqImm` — no `LoadImmediate` (right side only: the deopt must preserve operand order for non-commutative rebinds) |
-| Test-branch fusion | `If` emission | A predicate (`not`, `null?`, `pair?`, `vector?`, `eq?`, `<`, `=`) feeding the branch becomes `TestJumpUnless`; the plain `JumpUnless` stays at the next pc as the deopt and slow-path landing |
+| Immediate operands | Same | A fixnum-literal *right* operand is absorbed into `AddImm`/`SubImm`, or, if it fits 16 bits, into a comparison's `Test` or `TestJumpUnless` (`InlineOp::absorbs`) — no `LoadImmediate` (right side only: the deopt must preserve operand order for non-commutative rebinds) |
+| Test-branch fusion | `If` emission | A predicate with a `TestOp` (`not`, `null?`, `eq?`, the comparisons and the rest), with a literal or without, feeding the branch becomes `TestJumpUnless`; the plain `JumpUnless` stays at the next pc as the deopt and slow-path landing |
 | Return threading | `thread_returns`, after patching | `Jump → Return` and `Move d←s; Jump → Return d` rewritten to direct `Return`s in place; orphaned instructions keep their slots |
 
 Measured on tak: 28 → 19 dispatches per iteration (−28% wall-clock). Test-branch
@@ -703,4 +703,3 @@ Still future:
 | Constant folding | Between 3 and 4 | Fold `(+ 1 2)` → `3` — **caution:** must not break R7RS redefinition semantics; a folded call leaves no deopt escape (see PRD §P3's design-space notes) |
 | Inlining | Between 3 and 4 | Inline small known functions |
 | Dead code elimination | Between 3 and 4 | Remove unreachable branches |
-| Imm-operand test fusion | Pass 5 | `LtImm`/`NumEqImm` + `JumpUnless` (`(if (= n 0) …)`) — needs a second operand form on `TestJumpUnless`; measured at 4 of 32 fusable sites in the benchmark set |

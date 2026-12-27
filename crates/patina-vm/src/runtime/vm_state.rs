@@ -33,7 +33,10 @@ use crate::types::continuation::{
     count_word,
 };
 use crate::types::frame_stack::{NoRoom, make_bottom_frame, starts_at_a_bottom_frame};
-use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
+use crate::types::instruction::{
+    ClosureCode, ControlForm, Instruction, PrimitiveEntry, PrimitiveFnId, Right, TestOp,
+    literal_operand,
+};
 use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
 use patina_core::environment::Environment;
 use patina_core::heap::{Heap, SharedHeap};
@@ -267,6 +270,12 @@ pub struct VmState {
     /// registry entry to index it by.
     #[trace(skip, reason = "a bitset")]
     shadowed_controls: u8,
+    /// Bitset over registry indices: primitives that a host has replaced in
+    /// the registry since the machine was made ([`Self::register_primitive`]).
+    /// Code loaded before may hold the old one's handler
+    /// (`PrimitiveEntry`), so every site of one asks the registry.
+    #[trace(skip, reason = "a bitset over registry indices")]
+    replaced_primitives: Vec<u64>,
     /// Reusable argument buffer for `CallPrimitive` dispatch, taken out of
     /// the state (`mem::take`) for the duration of each call so re-entrant
     /// primitives see an empty buffer and simply allocate — only nested
@@ -623,6 +632,7 @@ impl VmState {
             primitive_registry: Rc::new(registry),
             shadowed_primitives: Vec::new(),
             shadowed_controls: 0,
+            replaced_primitives: Vec::new(),
             scratch_args: Vec::new(),
             tracer: None,
             library_registry: None,
@@ -862,7 +872,42 @@ impl VmState {
         &mut self,
         primitive: patina_primitives::PrimitiveFn,
     ) -> Option<usize> {
-        Rc::get_mut(&mut self.primitive_registry).map(|registry| registry.register(primitive))
+        let registry = Rc::get_mut(&mut self.primitive_registry)?;
+        let before = registry.len();
+        let index = registry.register(primitive);
+        if index < before {
+            set_bit(&mut self.replaced_primitives, index);
+        }
+        Some(index)
+    }
+
+    /// What a site that passes `args` to the primitive `id` need not ask
+    /// again at each call ([`PrimitiveEntry`]).
+    fn primitive_entry(&self, id: PrimitiveFnId, args: &[Reg]) -> PrimitiveEntry {
+        let (index, registry) = (id.0 as usize, &self.primitive_registry);
+        let takes = args.len() <= INLINE_ARGS && registry.check_arity(index, args.len()).is_ok();
+        PrimitiveEntry(registry.cx_handler(index).filter(|_| takes))
+    }
+
+    /// Give each primitive call of `instructions` its entry.
+    fn enter_primitives(&self, instructions: &mut [Instruction]) {
+        for instr in instructions {
+            if let Instruction::CallPrimitive {
+                func_id,
+                args,
+                entry,
+                ..
+            }
+            | Instruction::CallPrimitiveDirect {
+                func_id,
+                args,
+                entry,
+                ..
+            } = instr
+            {
+                *entry = self.primitive_entry(*func_id, args);
+            }
+        }
     }
 
     /// The heap the machine's values live on, its global environment's
@@ -931,11 +976,7 @@ impl VmState {
     /// Record that the primitive at `index` had its global binding
     /// overwritten; `CallPrimitive` sites for it deoptimize from now on.
     fn mark_shadowed_primitive(&mut self, index: usize) {
-        let word = index / 64;
-        if word >= self.shadowed_primitives.len() {
-            self.shadowed_primitives.resize(word + 1, 0);
-        }
-        self.shadowed_primitives[word] |= 1 << (index % 64);
+        set_bit(&mut self.shadowed_primitives, index);
     }
 
     /// Record that a binding of `form`'s procedure was given another value;
@@ -953,9 +994,12 @@ impl VmState {
     /// Has the primitive at `index` been rebound since compilation?
     #[inline]
     pub(super) fn is_primitive_shadowed(&self, index: usize) -> bool {
-        self.shadowed_primitives
-            .get(index / 64)
-            .is_some_and(|w| w & (1 << (index % 64)) != 0)
+        has_bit(&self.shadowed_primitives, index)
+    }
+
+    /// Has a host replaced the primitive at `index`?
+    fn is_primitive_replaced(&self, index: usize) -> bool {
+        has_bit(&self.replaced_primitives, index)
     }
 
     /// Install all registered primitives into the global environment,
@@ -984,7 +1028,9 @@ impl VmState {
 
     /// Load a code object that makes no closure, outside any unit, and return
     /// its descriptor (#942). For the runtime's own stubs, which are never
-    /// let go: the caller roots the descriptor in its slot on `VmState`.
+    /// let go: the caller roots the descriptor in its slot on `VmState`. No
+    /// stub calls a primitive by an instruction, so none is given entries
+    /// ([`Self::enter_primitives`]).
     pub(super) fn load(&mut self, mut code: CodeObject) -> TaggedValue {
         debug_assert!(
             !code
@@ -1172,6 +1218,7 @@ impl VmState {
             code.constants = constants;
             code.escaped = escaped.clone();
             assert_runnable(&code, links.names().len());
+            self.enter_primitives(&mut code.body.instructions);
             descs.insert(label, self.store_loaded(code, top_id));
         }
         let desc = descs[&top_label];
@@ -2202,6 +2249,21 @@ fn post_order(
     order
 }
 
+/// Set bit `index` of the bitset `bits`, which grows to hold it.
+fn set_bit(bits: &mut Vec<u64>, index: usize) {
+    let word = index / 64;
+    if word >= bits.len() {
+        bits.resize(word + 1, 0);
+    }
+    bits[word] |= 1 << (index % 64);
+}
+
+/// Whether bit `index` of the bitset `bits` is set.
+#[inline]
+fn has_bit(bits: &[u64], index: usize) -> bool {
+    (bits.get(index / 64)).is_some_and(|word| word & (1 << (index % 64)) != 0)
+}
+
 /// Refuse code that the machine cannot run as it runs code, with no more
 /// checks: [`check_operands`]' rules, for a unit whose link table has `names`
 /// names; and code whose pcs a frame's header cannot hold (#908, decision A3
@@ -3159,6 +3221,80 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             }
         };
     }
+    /// Call the primitive `$id` on the registers `$args` by the site's
+    /// `$entry`; and by `$slow` where it has none, or where the program has
+    /// rebound the primitive or a host replaced it since the code was loaded.
+    macro_rules! enter_primitive {
+        ($id:ident, $entry:ident, $args:ident, $dst:ident, $slow:expr) => {{
+            let PrimitiveEntry(Some(handler)) = $entry else {
+                return run.outside($slow);
+            };
+            if !run.enters($id) {
+                return run.outside($slow);
+            }
+            let mut buffer = [const { MaybeUninit::uninit() }; INLINE_ARGS];
+            // SAFETY: the instruction's operands.
+            let staged = unsafe { run.stage($args, &mut buffer) };
+            match run.call_handler(handler, staged) {
+                Ok(value) => set!($dst, value),
+                Err(error) => {
+                    return run
+                        .outside(move |state, base| cx_call_failed(state, base, $dst, error));
+                }
+            }
+        }};
+    }
+    /// The answer of `$test` of register `$a` and of what `$b` is: `$then`
+    /// with it as `$holds`. Where it cannot be told here, the registry's
+    /// handler writes `$dst`, and where the program has rebound the
+    /// predicate, its call does.
+    macro_rules! test {
+        ($test:ident, $a:ident, $b:ident, $dst:ident, $id:ident, $link:ident, |$holds:ident| $then:expr) => {{
+            let x = get!($a);
+            let unshadowed = run.unshadowed($id);
+            // Register `b` is read only by a test of two: it may be dead.
+            let answer = match $test {
+                _ if !unshadowed => None,
+                TestOp::Not => Some(!x.is_truthy()),
+                TestOp::NullP => Some(x.is_null()),
+                TestOp::PairP => Some(x.is_pair()),
+                TestOp::VectorP => Some(x.is_vector()),
+                TestOp::SymbolP => Some(heap.is_symbol(x)),
+                // The words compared, with no heap read (4g.7, #1025).
+                TestOp::Eq => Some(x.raw() == get!($b).raw()),
+                TestOp::ZeroP => number_eq(heap, x, TaggedValue::fixnum(0)),
+                TestOp::Lt => number_lt(heap, x, get!($b)),
+                TestOp::Gt => number_lt(heap, get!($b), x),
+                TestOp::Le => number_le(heap, x, get!($b)),
+                TestOp::Ge => number_le(heap, get!($b), x),
+                TestOp::NumEq => number_eq(heap, x, get!($b)),
+                TestOp::LtLiteral => number_lt(heap, x, literal_operand($b)),
+                TestOp::GtLiteral => number_lt(heap, literal_operand($b), x),
+                TestOp::LeLiteral => number_le(heap, x, literal_operand($b)),
+                TestOp::GeLiteral => number_le(heap, literal_operand($b), x),
+                TestOp::NumEqLiteral => number_eq(heap, x, literal_operand($b)),
+            };
+            match answer {
+                Some($holds) => $then,
+                None => {
+                    let (y, count) = match $test.right() {
+                        Right::Nothing => (x, 1),
+                        Right::Register => (get!($b), 2),
+                        Right::Literal => (literal_operand($b), 2),
+                    };
+                    let operands = [x, y];
+                    let slow = move |state: &mut VmState, base| {
+                        let args = &operands[..count];
+                        exec_call_primitive(state, base, $id, $link, args, $dst, exit_depth)
+                    };
+                    if !unshadowed {
+                        return run.outside(slow);
+                    }
+                    primitive!($id, &operands[..count], $dst, slow);
+                }
+            }
+        }};
+    }
     /// An inline primitive opcode (Track P P3): `$fast`, an `Option`, while
     /// the program has not rebound the primitive; then the registry's
     /// handler, by the way every other primitive call takes, so that results,
@@ -3656,38 +3792,21 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 link,
                 ref args,
                 dst,
-            } => {
-                let mut buffer = [const { MaybeUninit::uninit() }; INLINE_ARGS];
-                let inline = args.len() <= INLINE_ARGS && run.unshadowed(func_id);
-                let slow = |state: &mut VmState, base| {
-                    let args = registers_at(state, base, args);
-                    exec_call_primitive(state, base, func_id, link, &args, dst, exit_depth)
-                };
-                if !inline {
-                    return run.outside(slow);
-                }
-                // SAFETY: the instruction's operands.
-                let staged = unsafe { run.stage(args, &mut buffer) };
-                primitive!(func_id, staged, dst, slow);
-            }
+                entry,
+            } => enter_primitive!(func_id, entry, args, dst, |state, base| {
+                let args = registers_at(state, base, args);
+                exec_call_primitive(state, base, func_id, link, &args, dst, exit_depth)
+            }),
 
             Instruction::CallPrimitiveDirect {
                 func_id,
                 ref args,
                 dst,
-            } => {
-                let mut buffer = [const { MaybeUninit::uninit() }; INLINE_ARGS];
-                let slow = |state: &mut VmState, base| {
-                    let args = registers_at(state, base, args);
-                    exec_call_primitive_direct(state, base, func_id, &args, dst)
-                };
-                if args.len() > INLINE_ARGS {
-                    return run.outside(slow);
-                }
-                // SAFETY: the instruction's operands.
-                let staged = unsafe { run.stage(args, &mut buffer) };
-                primitive!(func_id, staged, dst, slow);
-            }
+                entry,
+            } => enter_primitive!(func_id, entry, args, dst, |state, base| {
+                let args = registers_at(state, base, args);
+                exec_call_primitive_direct(state, base, func_id, &args, dst)
+            }),
 
             // ── Inline primitive opcodes (Track P P3) ───────────────────
             Instruction::Add {
@@ -3742,54 +3861,6 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 });
             }
 
-            Instruction::Lt {
-                a,
-                b,
-                dst,
-                func_id,
-                link,
-            } => {
-                let (x, y) = (get!(a), get!(b));
-                inline_primitive!(func_id, link, dst, [x, y], {
-                    if x.is_fixnum() && y.is_fixnum() {
-                        Some(TaggedValue::boolean(x.fixnum_lt(y)))
-                    } else {
-                        flonum_op(heap, x, y, Heap::flonum_lt).map(TaggedValue::boolean)
-                    }
-                });
-            }
-
-            Instruction::NumEq {
-                a,
-                b,
-                dst,
-                func_id,
-                link,
-            } => {
-                let (x, y) = (get!(a), get!(b));
-                inline_primitive!(func_id, link, dst, [x, y], {
-                    if x.is_fixnum() && y.is_fixnum() {
-                        Some(TaggedValue::boolean(x.fixnum_eq(y)))
-                    } else {
-                        flonum_op(heap, x, y, Heap::flonum_eq).map(TaggedValue::boolean)
-                    }
-                });
-            }
-
-            Instruction::Eq {
-                a,
-                b,
-                dst,
-                func_id,
-                link,
-            } => {
-                let (x, y) = (get!(a), get!(b));
-                // The words compared, with no heap read (4g.7, #1025).
-                inline_primitive!(func_id, link, dst, [x, y], {
-                    Some(TaggedValue::boolean(x.raw() == y.raw()))
-                });
-            }
-
             Instruction::Cons {
                 a,
                 b,
@@ -3827,7 +3898,8 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 });
             }
 
-            Instruction::Not {
+            Instruction::Cxr {
+                path,
                 src,
                 dst,
                 func_id,
@@ -3835,9 +3907,29 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             } => {
                 let x = get!(src);
                 inline_primitive!(func_id, link, dst, [x], {
-                    Some(TaggedValue::boolean(!x.is_truthy()))
+                    let (mut at, mut path) = (x, path);
+                    while path > 1 && at.is_pair() {
+                        at = if path & 1 == 1 {
+                            heap.car(at)
+                        } else {
+                            heap.cdr(at)
+                        };
+                        path >>= 1;
+                    }
+                    (path == 1).then_some(at)
                 });
             }
+
+            Instruction::Test {
+                test,
+                a,
+                b,
+                dst,
+                func_id,
+                link,
+            } => test!(test, a, b, dst, func_id, link, |holds| {
+                set!(dst, TaggedValue::boolean(holds))
+            }),
 
             // A test and the `JumpUnless dst` after it, in one (the If arm in
             // pass 5): `dst` is written, since jumps into the next pc rely on
@@ -3853,48 +3945,15 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 target,
                 func_id,
                 link,
-            } => {
-                let x = get!(a);
-                // `b` is no register of a test of one operand, and may be
-                // dead.
-                let y = if test.arity() == 2 { get!(b) } else { x };
-                let fixnums = x.is_fixnum() && y.is_fixnum();
-                let unshadowed = run.unshadowed(func_id);
-                let verdict = match test {
-                    _ if !unshadowed => None,
-                    TestOp::Not => Some(!x.is_truthy()),
-                    TestOp::NullP => Some(x.is_null()),
-                    TestOp::PairP => Some(x.is_pair()),
-                    TestOp::VectorP => Some(x.is_vector()),
-                    TestOp::Eq => Some(x.raw() == y.raw()),
-                    TestOp::Lt if fixnums => Some(x.fixnum_lt(y)),
-                    TestOp::NumEq if fixnums => Some(x.fixnum_eq(y)),
-                    TestOp::Lt => flonum_op(heap, x, y, Heap::flonum_lt),
-                    TestOp::NumEq => flonum_op(heap, x, y, Heap::flonum_eq),
-                };
-                match verdict {
-                    Some(true) => {
-                        set!(dst, TaggedValue::TRUE);
-                        // SAFETY: the running instruction is this one.
-                        unsafe { run.skip() };
-                    }
-                    Some(false) => {
-                        set!(dst, TaggedValue::FALSE);
-                        jump!(target);
-                    }
-                    None => {
-                        let operands = [x, y];
-                        let slow = move |state: &mut VmState, base| {
-                            let args = &operands[..test.arity()];
-                            exec_call_primitive(state, base, func_id, link, args, dst, exit_depth)
-                        };
-                        if !unshadowed {
-                            return run.outside(slow);
-                        }
-                        primitive!(func_id, &operands[..test.arity()], dst, slow);
-                    }
+            } => test!(test, a, b, dst, func_id, link, |holds| {
+                set!(dst, TaggedValue::boolean(holds));
+                if holds {
+                    // SAFETY: the running instruction is this one.
+                    unsafe { run.skip() };
+                } else {
+                    jump!(target);
                 }
-            }
+            }),
 
             // The compiler takes in only fixnum literals
             // (`primitive_operands`), so `imm.is_fixnum()` holds in each of
@@ -3924,70 +3983,6 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 let x = get!(a);
                 inline_primitive!(func_id, link, dst, [x, imm], {
                     x.is_fixnum().then(|| x.fixnum_sub(imm)).flatten()
-                });
-            }
-
-            Instruction::LtImm {
-                a,
-                imm,
-                dst,
-                func_id,
-                link,
-            } => {
-                debug_assert!(imm.is_fixnum());
-                let x = get!(a);
-                inline_primitive!(func_id, link, dst, [x, imm], {
-                    (x.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_lt(imm)))
-                });
-            }
-
-            Instruction::NumEqImm {
-                a,
-                imm,
-                dst,
-                func_id,
-                link,
-            } => {
-                debug_assert!(imm.is_fixnum());
-                let x = get!(a);
-                inline_primitive!(func_id, link, dst, [x, imm], {
-                    (x.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_eq(imm)))
-                });
-            }
-
-            Instruction::NullP {
-                src,
-                dst,
-                func_id,
-                link,
-            } => {
-                let x = get!(src);
-                inline_primitive!(func_id, link, dst, [x], {
-                    Some(TaggedValue::boolean(x.is_null()))
-                });
-            }
-
-            Instruction::PairP {
-                src,
-                dst,
-                func_id,
-                link,
-            } => {
-                let x = get!(src);
-                inline_primitive!(func_id, link, dst, [x], {
-                    Some(TaggedValue::boolean(x.is_pair()))
-                });
-            }
-
-            Instruction::VectorP {
-                src,
-                dst,
-                func_id,
-                link,
-            } => {
-                let x = get!(src);
-                inline_primitive!(func_id, link, dst, [x], {
-                    Some(TaggedValue::boolean(x.is_vector()))
                 });
             }
 
@@ -4073,6 +4068,33 @@ fn flonum_op<T>(
     op: impl FnOnce(&Heap, TaggedValue, TaggedValue) -> Option<T>,
 ) -> Option<T> {
     op(heap, x, y)
+}
+
+/// Whether `x < y`, of two fixnums or two flonums: `None` for any others.
+#[inline(always)]
+fn number_lt(heap: &Heap, x: TaggedValue, y: TaggedValue) -> Option<bool> {
+    if x.is_fixnum() && y.is_fixnum() {
+        return Some(x.fixnum_lt(y));
+    }
+    flonum_op(heap, x, y, Heap::flonum_lt)
+}
+
+/// Whether `x <= y`, as [`number_lt`] answers.
+#[inline(always)]
+fn number_le(heap: &Heap, x: TaggedValue, y: TaggedValue) -> Option<bool> {
+    if x.is_fixnum() && y.is_fixnum() {
+        return Some(x.fixnum_le(y));
+    }
+    flonum_op(heap, x, y, Heap::flonum_le)
+}
+
+/// Whether `x = y`, as [`number_lt`] answers.
+#[inline(always)]
+fn number_eq(heap: &Heap, x: TaggedValue, y: TaggedValue) -> Option<bool> {
+    if x.is_fixnum() && y.is_fixnum() {
+        return Some(x.fixnum_eq(y));
+    }
+    flonum_op(heap, x, y, Heap::flonum_eq)
 }
 
 fn no_free_variable(slot: u16) -> VmError {
@@ -4675,6 +4697,62 @@ mod tests {
         let globals = Rc::clone(state.global_env());
         let literals = LiteralPool::new(&state.heap.borrow());
         state.load_unit(top, nested, &globals, literals)
+    }
+
+    /// A loaded unit's calls of primitives have their handlers (#1425), where
+    /// the primitive takes the context and that many arguments, and there are
+    /// no more of them than the loop stages. Without one a call answers the
+    /// same, by the general way, so that nothing else would notice.
+    #[test]
+    fn a_loaded_units_calls_have_their_primitives_handlers() {
+        let mut state = VmState::on_a_fresh_heap();
+        let cases = [
+            ("scheme.base/string-length", 1, true),
+            ("scheme.base/string-length", 2, false),
+            ("scheme.base/vector", INLINE_ARGS, true),
+            ("scheme.base/vector", INLINE_ARGS + 1, false),
+            // It may call its converter, so the machine makes the call.
+            ("scheme.base/make-parameter", 1, false),
+        ];
+        let calls = cases.iter().flat_map(|&(name, count, _)| {
+            let func_id = state.primitive_registry.resolve_index(name);
+            let func_id = PrimitiveFnId(func_id.unwrap_or_else(|| panic!("{name}")) as u32);
+            let (args, entry) = (|| vec![0; count].into(), PrimitiveEntry::default());
+            [
+                Instruction::CallPrimitive {
+                    func_id,
+                    link: 0,
+                    args: args(),
+                    dst: 0,
+                    entry,
+                },
+                Instruction::CallPrimitiveDirect {
+                    func_id,
+                    args: args(),
+                    dst: 0,
+                    entry,
+                },
+            ]
+        });
+        let mut code = code();
+        code.num_regs = 1;
+        code.instructions = calls.chain([Instruction::Return { val: 0 }]).collect();
+        code.links = Rc::new(patina_core::LinkTable::new(Box::new([Rc::from("a-name")])));
+        let unit = load_in_globals(&mut state, code, Vec::new());
+        let loaded = state.code_ref(unit.into_parts().0).expect("loaded");
+        for (i, instruction) in loaded.instructions.iter().enumerate() {
+            let (Instruction::CallPrimitive { entry, .. }
+            | Instruction::CallPrimitiveDirect { entry, .. }) = instruction
+            else {
+                continue;
+            };
+            let (name, count, direct) = cases[i / 2];
+            assert_eq!(
+                entry.0.is_some(),
+                direct,
+                "{name} of {count}: {instruction:?}"
+            );
+        }
     }
 
     #[test]

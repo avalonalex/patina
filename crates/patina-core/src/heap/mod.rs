@@ -2215,6 +2215,7 @@ impl Heap {
     }
 
     /// Get car and cdr of a pair, or None if not a pair
+    #[inline]
     pub fn try_pair(&self, tv: TaggedValue) -> Option<(TaggedValue, TaggedValue)> {
         if tv.is_pair() {
             Some((self.car(tv), self.cdr(tv)))
@@ -2432,14 +2433,25 @@ impl Heap {
     /// R7RS eqv? - value equality for numbers, pointer equality otherwise
     #[inline]
     pub fn values_eqv(&self, a: TaggedValue, b: TaggedValue) -> bool {
-        // Fast path: identical raw values
-        if a.raw() == b.raw() {
-            return true;
-        }
+        // Any value but a number and a name is its word (4g.7, #1025), and
+        // so is a fixnum beside another: inline, since most of what `memv`
+        // passes over is told apart here.
+        a.raw() == b.raw()
+            || (a.is_eqv_by_value() && b.is_eqv_by_value())
+                && !(a.is_fixnum() && b.is_fixnum())
+                && self.unlike_words_eqv(a, b)
+    }
 
+    /// `eqv?` of two words that differ, each a number's or a name's.
+    fn unlike_words_eqv(&self, a: TaggedValue, b: TaggedValue) -> bool {
+        // The table holds one symbol of a name, so two interned ones have
+        // two names: a `case` over symbols asks at every one it passes.
+        // Their headers say which are interned, as to an ephemeron.
+        if self.is_strong_key(a) && self.is_strong_key(b) {
+            return false;
+        }
         // Numbers are compared by value, all of them in the blocks since
-        // 5d.4 (#1056). Any other object is its word (4g.7, #1025), which
-        // the compare above answers, but a relinked name's symbol.
+        // 5d.4 (#1056).
         if let Some(eqv) = self.numbers_eqv(a, b) {
             return eqv;
         }

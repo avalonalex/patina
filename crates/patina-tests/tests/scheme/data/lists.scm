@@ -91,6 +91,25 @@
 (test-equal "assq misses" #f (assq 'd '((a 1) (b 2) (c 3))))
 (test-equal "assv finds" '(5 7) (assv 5 '((2 3) (5 7) (11 13))))
 (test-equal "assv misses" #f (assv 6 '((2 3) (5 7) (11 13))))
+;; `memv` and `assv` find a number by its value and a symbol by its name, and
+;; tell apart what is of another kind or exactness.
+(define keys
+  (list 'a #\a "a" 1 1.0 (expt 2 80) 1/3 0.0 -0.0 '() #t #f 'a-name-of-more-than-sixteen-letters 'b))
+(define (places-of-each member-of)
+  (map (lambda (key) (- (length keys) (length (member-of key keys)))) keys))
+(define places '(0 1 2 3 4 5 6 7 8 9 10 11 12 13))
+(test-equal "memv finds each key in its place" places (places-of-each memv))
+(test-equal "assv finds each key in its place" places
+  (map cdr (map (lambda (key) (assv key (map cons keys places))) keys)))
+(test-equal "member finds each key in its place" places (places-of-each member))
+(test-equal "assoc finds each key in its place" places
+  (map cdr (map (lambda (key) (assoc key (map cons keys places))) keys)))
+(test-equal "memv finds a number made again" (list (expt 2 80) 1/3)
+  (memv (* (expt 2 40) (expt 2 40)) (list 1 (expt 2 80) (/ 2 6))))
+(test-equal "memv finds a symbol made again" '(a-name-of-more-than-sixteen-letters c)
+  (memv (string->symbol (string-append "a-name-of-more-than" "-sixteen-letters"))
+        '(b a-name-of-more-than-sixteen-letters c)))
+(test-equal "assq finds the first of two entries" '(a . 1) (assq 'a '((b . 0) (a . 1) (a . 2))))
 ;; assoc uses equal?, so it can find lists as keys.
 (test-equal "assoc finds a list key" '((a)) (assoc (list 'a) '(((a)) ((b)) ((c)))))
 (test-equal "assoc finds a symbol key" '(b) (assoc 'b '((a) (b) (c))))

@@ -568,6 +568,73 @@ mod tests {
         }
     }
 
+    /// `eqv?` answers most pairs of values by their words and the kinds the
+    /// words name (`TaggedValue::is_eqv_by_value`), and two interned symbols
+    /// by their headers. What it answers is still what comparing the numbers
+    /// and the names answers, for each two of one of every kind of value.
+    #[test]
+    fn eqv_is_the_words_the_numbers_values_and_the_names() {
+        let heap = Heap::new();
+        let long = "n".repeat(INLINE_MAX + 1);
+        let fixnum = TaggedValue::fixnum;
+        let cell = heap.alloc_mutable_cell(fixnum(1));
+        let mut values = vec![
+            TaggedValue::NULL,
+            TaggedValue::TRUE,
+            TaggedValue::FALSE,
+            TaggedValue::UNSPECIFIED,
+            TaggedValue::character('x'),
+            TaggedValue::character('y'),
+            fixnum(0),
+            fixnum(1),
+            // Its payload's lowest bit is where a heap reference's tag ends.
+            fixnum(-1),
+            cell,
+        ];
+        // Two of each: other objects, which the same value or name makes
+        // `eqv?` and nothing else does.
+        for _ in 0..2 {
+            let source = heap.alloc_source_identifier("x".into());
+            let more = [
+                heap.alloc_real(0.0),
+                heap.alloc_real(-0.0),
+                heap.alloc_real(1.0),
+                heap.alloc_real(f64::NAN),
+                heap.alloc_bigint(num_bigint::BigInt::from(1) << 80),
+                heap.alloc_rational(num_rational::BigRational::new(1.into(), 3.into())),
+                heap.alloc_complex(fixnum(1), fixnum(2)),
+                heap.intern_symbol("x"),
+                heap.intern_symbol("y"),
+                heap.intern_symbol(&long),
+                heap.alloc_symbol("x"),
+                heap.alloc_symbol(&long),
+                source,
+                heap.alloc_identifier("x".into(), ScopeSet::new()),
+                heap.alloc_identifier("y".into(), ScopeSet::new()),
+                heap.alloc_relinked_identifier(heap.alloc_symbol("x"), ScopeSet::new()),
+                heap.alloc_pair(fixnum(1), TaggedValue::NULL),
+                heap.alloc_vector([fixnum(1)]),
+                heap.alloc_str("x"),
+                heap.alloc_bytevector(b"x"),
+                heap.alloc_record_type("x", &["x"]),
+                heap.alloc_prompt_tag("x"),
+                heap.alloc_ephemeron(cell, fixnum(1)),
+            ];
+            values.extend(more);
+        }
+        let mut eqv = 0;
+        for &a in &values {
+            for &b in &values {
+                let objects = a.is_object() && b.is_object();
+                let told = a.raw() == b.raw()
+                    || (heap.numbers_eqv(a, b)).unwrap_or_else(|| objects && heap.names_eqv(a, b));
+                assert_eq!(heap.values_eqv(a, b), told, "eqv? {a:?} {b:?}");
+                eqv += usize::from(told && a.raw() != b.raw());
+            }
+        }
+        assert!(eqv > 20, "{eqv} pairs of two objects are eqv?");
+    }
+
     /// A long name's payload, as the other host payloads: queued by the
     /// collection that finds its symbol dead, dropped by the drain, not the
     /// sweep, of an interned symbol and of one no table holds alike. A live

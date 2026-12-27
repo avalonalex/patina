@@ -25,16 +25,16 @@
 
 use std::rc::Rc;
 
-use patina_core::NamespaceView;
 use patina_core::environment::Environment;
 use patina_core::heap::SharedHeap;
 use patina_core::procedure::Procedure;
+use patina_core::{NamespaceView, TaggedValue};
 use patina_primitives::PrimitiveRegistry;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::pass4_registers::{RegExpr, RegExprKind};
 use super::{LinkedOperand, OperandKey};
-use crate::types::instruction::{ControlForm, PrimitiveFnId};
+use crate::types::instruction::{ControlForm, PrimitiveFnId, Right, TestOp, as_literal_operand};
 use patina_core::core_expr::Symbol;
 
 /// The callees pass 5 may compile to a primitive call instead of a generic
@@ -84,16 +84,15 @@ pub enum InlineOp {
     Add,
     Sub,
     Mul,
-    Lt,
-    NumEq,
-    Eq,
+    /// A predicate, of two registers or one.
+    Test(TestOp),
     Cons,
     Car,
     Cdr,
-    Not,
-    NullP,
-    PairP,
-    VectorP,
+    /// A composition of the two, by its `path` ([`Instruction::Cxr`]).
+    ///
+    /// [`Instruction::Cxr`]: crate::types::instruction::Instruction::Cxr
+    Cxr(u8),
     VectorRef,
     VectorSet,
 }
@@ -102,55 +101,76 @@ impl InlineOp {
     /// The exact argument count the inline opcode handles.
     pub fn arity(self) -> usize {
         match self {
-            InlineOp::Car
-            | InlineOp::Cdr
-            | InlineOp::Not
-            | InlineOp::NullP
-            | InlineOp::PairP
-            | InlineOp::VectorP => 1,
+            InlineOp::Car | InlineOp::Cdr | InlineOp::Cxr(_) => 1,
+            InlineOp::Test(test) if test.right() == Right::Nothing => 1,
             InlineOp::Add
             | InlineOp::Sub
             | InlineOp::Mul
-            | InlineOp::Lt
-            | InlineOp::NumEq
-            | InlineOp::Eq
+            | InlineOp::Test(_)
             | InlineOp::Cons
             | InlineOp::VectorRef => 2,
             InlineOp::VectorSet => 3,
         }
     }
 
-    /// Ops with an `*Imm` right-operand instruction form (Track P P5).
-    /// The single owner of that set: `primitive_operands` absorbs a literal
-    /// only for these, and `primitive_call_instruction`'s imm branch covers
-    /// exactly these.
-    pub fn has_imm_form(self) -> bool {
-        matches!(
-            self,
-            InlineOp::Add | InlineOp::Sub | InlineOp::Lt | InlineOp::NumEq
-        )
+    /// Whether the instruction can hold `literal` in the place of its right
+    /// operand's register (Track P P5). The single owner of that set:
+    /// `primitive_operands` absorbs a literal only where this says so, and
+    /// `primitive_call_instruction`'s imm branch covers exactly these.
+    pub fn absorbs(self, literal: TaggedValue) -> bool {
+        match self {
+            InlineOp::Add | InlineOp::Sub => literal.is_fixnum(),
+            InlineOp::Test(test) => {
+                test.with_literal().is_some() && as_literal_operand(literal).is_some()
+            }
+            _ => false,
+        }
     }
 }
 
 /// Map a registry primitive's qualified name to its inline opcode, if any.
 fn inline_op_for(qualified_name: &str) -> Option<InlineOp> {
-    Some(match qualified_name {
-        "scheme.base/+" => InlineOp::Add,
-        "scheme.base/-" => InlineOp::Sub,
-        "scheme.base/*" => InlineOp::Mul,
-        "scheme.base/<" => InlineOp::Lt,
-        "scheme.base/=" => InlineOp::NumEq,
-        "scheme.base/eq?" => InlineOp::Eq,
-        "scheme.base/cons" => InlineOp::Cons,
-        "scheme.base/car" => InlineOp::Car,
-        "scheme.base/cdr" => InlineOp::Cdr,
-        "scheme.base/not" => InlineOp::Not,
-        "scheme.base/null?" => InlineOp::NullP,
-        "scheme.base/pair?" => InlineOp::PairP,
-        "scheme.base/vector?" => InlineOp::VectorP,
-        "scheme.base/vector-ref" => InlineOp::VectorRef,
-        "scheme.base/vector-set!" => InlineOp::VectorSet,
-        _ => return None,
+    let Some(name) = qualified_name.strip_prefix("scheme.base/") else {
+        // Where the compositions of four steps are registered.
+        let name = qualified_name.strip_prefix("scheme.cxr/")?;
+        return cxr_path(name).map(InlineOp::Cxr);
+    };
+    Some(match name {
+        "+" => InlineOp::Add,
+        "-" => InlineOp::Sub,
+        "*" => InlineOp::Mul,
+        "<" => InlineOp::Test(TestOp::Lt),
+        ">" => InlineOp::Test(TestOp::Gt),
+        "<=" => InlineOp::Test(TestOp::Le),
+        ">=" => InlineOp::Test(TestOp::Ge),
+        "=" => InlineOp::Test(TestOp::NumEq),
+        "eq?" => InlineOp::Test(TestOp::Eq),
+        "not" => InlineOp::Test(TestOp::Not),
+        "null?" => InlineOp::Test(TestOp::NullP),
+        "pair?" => InlineOp::Test(TestOp::PairP),
+        "vector?" => InlineOp::Test(TestOp::VectorP),
+        "symbol?" => InlineOp::Test(TestOp::SymbolP),
+        "zero?" => InlineOp::Test(TestOp::ZeroP),
+        "cons" => InlineOp::Cons,
+        "car" => InlineOp::Car,
+        "cdr" => InlineOp::Cdr,
+        "vector-ref" => InlineOp::VectorRef,
+        "vector-set!" => InlineOp::VectorSet,
+        _ => InlineOp::Cxr(cxr_path(name)?),
+    })
+}
+
+/// The `path` of the composition `name`, `cadr` to `cddddr`, if it is one.
+fn cxr_path(name: &str) -> Option<u8> {
+    let steps = name.strip_prefix('c')?.strip_suffix('r')?;
+    if !(2..=4).contains(&steps.len()) {
+        return None;
+    }
+    // The last letter is the first step.
+    steps.bytes().try_fold(1, |path, step| match step {
+        b'a' => Some(path << 1 | 1),
+        b'd' => Some(path << 1),
+        _ => None,
     })
 }
 

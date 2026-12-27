@@ -1389,25 +1389,35 @@ mod tests {
         assert_eq!(eval(code).as_fixnum(), Some(55));
     }
 
-    /// The five operations the machine runs inline on two flonums (5f.2,
-    /// #1058), each as a value and as a test, where it is fused with its
-    /// branch.
+    /// The operations the machine runs inline on two flonums (5f.2, #1058),
+    /// the comparisons as a value and as a test too, where one is fused with
+    /// its branch.
     const FLONUM_OPS: &str = "
         (define (add a b) (+ a b))
         (define (sub a b) (- a b))
         (define (mul a b) (* a b))
         (define (lt a b) (< a b))
+        (define (gt a b) (> a b))
+        (define (le a b) (<= a b))
+        (define (ge a b) (>= a b))
         (define (eq a b) (= a b))
         (define (if-lt a b) (if (< a b) #t #f))
+        (define (if-gt a b) (if (> a b) #t #f))
+        (define (if-le a b) (if (<= a b) #t #f))
+        (define (if-ge a b) (if (>= a b) #t #f))
         (define (if-eq a b) (if (= a b) #t #f))";
 
-    /// Every operation answers what the registry's handler does, bit for
-    /// bit, over each pair of operands of these: flonums of every class,
-    /// with a box and without (5f.4), two NaNs among them, and every other
-    /// kind of number, and what is no number, whose error is the handler's.
-    #[test]
-    fn inline_arithmetic_answers_as_the_handler_does_for_every_kind_of_operand() {
-        const OPERANDS: [&str; 24] = [
+    /// Operands of every kind a number has, and of some that are none, and
+    /// `answers`, which gives the answer or the error of a procedure for each
+    /// pair of them. An operation that code runs inline is held to the
+    /// registry's handler by it, which is called through the variable that
+    /// holds it.
+    struct Operands {
+        interp: Interpreter<VmBackend>,
+    }
+
+    impl Operands {
+        const ALL: [&str; 29] = [
             "0.0",
             "-0.0",
             "1.0",
@@ -1432,34 +1442,43 @@ mod tests {
             "(make-rectangular 1.5 -0.0)",
             "'a",
             "\"1.0\"",
+            "'()",
+            "#f",
+            "(list 1 2)",
+            "(vector 1)",
+            "32767",
         ];
-        let mut interp = Interpreter::new(VmBackend::new());
-        let odd_nan = f64::from_bits(0xFFF8_0000_0000_0001);
-        let odd_nan = interp.with(|cx| {
-            let nan = cx.alloc_real(odd_nan);
-            cx.hold(nan)
-        });
-        interp
-            .eval_program("(import (scheme base) (scheme complex))")
-            .unwrap();
-        interp.define("odd-nan", &odd_nan);
-        interp.eval_program(FLONUM_OPS).unwrap();
-        // The handler, called through a variable that holds it.
-        interp
-            .eval_program(&format!(
-                "(import (scheme write))
-                 (define operands (list {}))
-                 (define (answer f a b)
-                   (guard (e (#t (error-object-message e))) (f a b)))
-                 (define (answers f as bs)
-                   (map (lambda (a) (map (lambda (b) (answer f a b)) bs)) as))",
-                OPERANDS.join(" ")
-            ))
-            .unwrap();
-        let answers = |f: &str| {
-            let rows = interp.eval_program(&format!("(answers {f} operands operands)"));
-            let rows = rows.unwrap();
-            let heap = interp.backend().heap().borrow();
+
+        fn new() -> Self {
+            let mut interp = Interpreter::new(VmBackend::new());
+            let odd_nan = f64::from_bits(0xFFF8_0000_0000_0001);
+            let odd_nan = interp.with(|cx| {
+                let nan = cx.alloc_real(odd_nan);
+                cx.hold(nan)
+            });
+            interp
+                .eval_program("(import (scheme base) (scheme complex) (scheme write))")
+                .unwrap();
+            interp.define("odd-nan", &odd_nan);
+            interp
+                .eval_program(&format!(
+                    "(define operands (list {}))
+                     (define (answer f . arguments)
+                       (guard (e (#t (error-object-message e))) (apply f arguments)))
+                     (define (answers f as bs)
+                       (map (lambda (a) (map (lambda (b) (answer f a b)) bs)) as))
+                     (define (answers-of-one f)
+                       (list (map (lambda (a) (answer f a)) operands)))",
+                    Self::ALL.join(" ")
+                ))
+                .unwrap();
+            Self { interp }
+        }
+
+        /// The answers of the lists of `lists`, a flonum by its bits.
+        fn answers(&self, lists: &str) -> Vec<String> {
+            let rows = self.interp.eval_program(lists).unwrap();
+            let heap = self.interp.backend().heap().borrow();
             let list = |mut tv: TaggedValue| {
                 let mut items = Vec::new();
                 while tv.is_pair() {
@@ -1468,31 +1487,128 @@ mod tests {
                 }
                 items
             };
-            list(interp.raw_value(&rows))
+            list(self.interp.raw_value(&rows))
                 .into_iter()
                 .flat_map(list)
                 .map(|answer| match heap.get_real(answer) {
                     Some(real) => format!("flonum {:#x}", real.to_bits()),
                     None => patina_core::debug_format::format_tagged(answer, &heap),
                 })
-                .collect::<Vec<_>>()
-        };
-        for (inline, handler) in [
-            ("add", "+"),
-            ("sub", "-"),
-            ("mul", "*"),
-            ("lt", "<"),
-            ("eq", "="),
-            ("if-lt", "<"),
-            ("if-eq", "="),
+                .collect()
+        }
+    }
+
+    /// Every operation answers what the registry's handler does, bit for
+    /// bit, over each pair of operands of these: flonums of every class,
+    /// with a box and without (5f.4), two NaNs among them, and every other
+    /// kind of number, and what is no number, whose error is the handler's.
+    #[test]
+    fn inline_arithmetic_answers_as_the_handler_does_for_every_kind_of_operand() {
+        let operands = Operands::new();
+        operands.interp.eval_program(FLONUM_OPS).unwrap();
+        let answers = |f: &str| operands.answers(&format!("(answers {f} operands operands)"));
+        const COUNT: usize = Operands::ALL.len();
+        for (handler, inline) in [
+            ("+", &["add"][..]),
+            ("-", &["sub"]),
+            ("*", &["mul"]),
+            ("<", &["lt", "if-lt"]),
+            (">", &["gt", "if-gt"]),
+            ("<=", &["le", "if-le"]),
+            (">=", &["ge", "if-ge"]),
+            ("=", &["eq", "if-eq"]),
         ] {
-            let (handled, inlined) = (answers(handler), answers(inline));
-            assert_eq!(inlined.len(), OPERANDS.len() * OPERANDS.len());
-            for (i, (inlined, handled)) in inlined.iter().zip(&handled).enumerate() {
-                let (a, b) = (OPERANDS[i / OPERANDS.len()], OPERANDS[i % OPERANDS.len()]);
-                assert_eq!(inlined, handled, "({inline} {a} {b})");
+            let handled = answers(handler);
+            assert_eq!(handled.len(), COUNT * COUNT);
+            for inline in inline {
+                for (i, (inlined, handled)) in answers(inline).iter().zip(&handled).enumerate() {
+                    let (a, b) = (Operands::ALL[i / COUNT], Operands::ALL[i % COUNT]);
+                    assert_eq!(inlined, handled, "({inline} {a} {b})");
+                }
             }
         }
+    }
+
+    /// So does a comparison with a literal, one that the instruction holds
+    /// (#1425) and one just too large for it, and every predicate of one
+    /// operand: as a value, and as a test fused with its branch.
+    #[test]
+    fn inline_tests_answer_as_the_handler_does_for_every_kind_of_operand() {
+        let operands = Operands::new();
+        let same = |handled: &str, call: &str| {
+            let handled = operands.answers(handled);
+            assert_eq!(handled.len(), Operands::ALL.len());
+            for form in [call, &format!("(if {call} #t #f)")] {
+                let inlined = format!("(answers-of-one (lambda (a) {form}))");
+                for (i, inlined) in operands.answers(&inlined).iter().enumerate() {
+                    assert_eq!(inlined, &handled[i], "{form} of {}", Operands::ALL[i]);
+                }
+            }
+        };
+        for comparison in ["<", ">", "<=", ">=", "="] {
+            for literal in ["0", "1", "-7", "32767", "-32768", "32768", "-32769"] {
+                same(
+                    &format!("(answers {comparison} operands (list {literal}))"),
+                    &format!("({comparison} a {literal})"),
+                );
+            }
+        }
+        for predicate in ["zero?", "not", "null?", "pair?", "vector?", "symbol?"] {
+            same(
+                &format!("(answers-of-one {predicate})"),
+                &format!("({predicate} a)"),
+            );
+        }
+    }
+
+    /// A primitive that a host puts in the place of another is the one that
+    /// code loaded before calls, though that code was given the other's
+    /// handler (#1425), and by the new one's count of arguments.
+    #[test]
+    fn code_loaded_before_calls_the_primitive_a_host_replaced_one_with() {
+        fn count<'gc>(
+            _: &mut patina_core::Cx<'gc>,
+            args: &[patina_core::Value<'gc>],
+        ) -> Result<patina_core::Value<'gc>, patina_primitives::EvalError> {
+            Ok(patina_core::Value::fixnum(args.len() as i64))
+        }
+        let interp = Interpreter::new(VmBackend::new());
+        let eval = |code: &str| {
+            let answer = interp.eval_program(code);
+            answer.map(|answer| interp.display_tagged(&answer))
+        };
+        eval(
+            "(import (scheme base))
+             (define (one s) (string-length s))
+             (define (two s) (string-length s s))",
+        )
+        .unwrap();
+        assert_eq!(eval("(one \"abcd\")").unwrap(), "4");
+        let refused = eval("(two \"abcd\")").unwrap_err().to_string();
+        assert!(refused.contains("exactly 1 argument"), "{refused}");
+        let replace = |name, handler| {
+            let arity = patina_core::procedure::Arity::Exact(2);
+            let primitive =
+                patina_primitives::PrimitiveFn::new_cx("scheme.base", name, arity, "", handler);
+            let mut state = interp.backend().state.borrow_mut();
+            let (before, index) = (
+                state.primitive_registry().len(),
+                state.register_primitive(primitive).unwrap(),
+            );
+            index < before
+        };
+        // A primitive that is new replaces nothing.
+        assert!(!replace(
+            "a-new-name",
+            count as patina_primitives::CxHandler
+        ));
+        assert_eq!(eval("(one \"abcd\")").unwrap(), "4");
+        assert!(replace("string-length", count));
+        assert_eq!(eval("(two \"abcd\")").unwrap(), "2");
+        let refused = eval("(one \"abcd\")").unwrap_err().to_string();
+        assert!(refused.contains("exactly 2 argument"), "{refused}");
+        // Another primitive's sites are as they were.
+        assert_eq!(eval("(vector-length (vector 1 2 3))").unwrap(), "3");
     }
 
     /// Two flonums never reach the handler: with one in its place that
@@ -1517,7 +1633,7 @@ mod tests {
                    (if (if-lt i 100.0) (begin (f i 2.0) (loop f (add i 1.0))) i))"
             ))
             .unwrap();
-        for op in ["+", "-", "*", "<", "="] {
+        for op in ["+", "-", "*", "<", ">", "<=", ">=", "="] {
             let replaced = interp.backend().state.borrow_mut().register_primitive(
                 patina_primitives::PrimitiveFn::new_cx(
                     "scheme.base",
@@ -1529,7 +1645,10 @@ mod tests {
             );
             assert!(replaced.is_some(), "{op}");
         }
-        for op in ["add", "sub", "mul", "lt", "eq", "if-lt", "if-eq"] {
+        for op in [
+            "add", "sub", "mul", "lt", "gt", "le", "ge", "eq", "if-lt", "if-gt", "if-le", "if-ge",
+            "if-eq",
+        ] {
             let answer = interp.eval_program(&format!("(loop {op} 0.0)"));
             let answer = answer.unwrap_or_else(|e| panic!("{op} called its handler: {e}"));
             assert_eq!(interp.display_tagged(&answer), "100.0", "{op}");

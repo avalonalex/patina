@@ -1,5 +1,5 @@
 //! Semantic tests for the P5 fused/immediate instruction forms
-//! (`TestJumpUnless`, `AddImm`/`SubImm`/`LtImm`/`NumEqImm`) and return
+//! (`TestJumpUnless`, a test with a literal, `AddImm`/`SubImm`) and return
 //! threading. These run against `VmBackend` explicitly — the fusions only
 //! exist in the VM — and pin the R7RS redefinition semantics the deopt
 //! paths must preserve.
@@ -70,14 +70,14 @@ fn fused_and_unfused_agree_for_every_predicate() {
     let vals = [
         "'()", "'(1 2)", "#(1)", "1", "1.5", "1/2", "'sym", "\"s\"", "#t", "#f",
     ];
-    for pred in ["null?", "pair?", "vector?", "not"] {
+    for pred in ["null?", "pair?", "vector?", "symbol?", "not"] {
         for v in vals {
             let fused = eval(&format!("(define (f x) (if ({pred} x) 'y 'n)) (f {v})"));
             let unfused = eval(&format!("(define (g x) ({pred} x)) (if (g {v}) 'y 'n)"));
             assert_eq!(fused, unfused, "{pred} on {v}");
         }
     }
-    for pred in ["eq?", "<", "="] {
+    for pred in ["eq?", "<", ">", "<=", ">=", "="] {
         for a in ["1", "1.5", "1/2", "2"] {
             for b in ["1", "1.5", "1/2", "2"] {
                 let fused = eval(&format!(
@@ -232,5 +232,90 @@ fn threaded_return_branches_produce_correct_values() {
              (count 100000)"
         ),
         "done"
+    );
+}
+
+/// A comparison with a literal, rebound: the procedure is given the operand
+/// and the literal, in their order, and its answer is the comparison's, as a
+/// value and in a branch (#1425).
+#[test]
+fn a_rebound_comparison_with_a_literal_is_given_both_operands() {
+    for name in ["<", ">", "<=", ">=", "="] {
+        assert_eq!(
+            eval(&format!(
+                "(define (value x) ({name} x -3))
+                 (define (branch x) (if ({name} x -3) 'yes 'no))
+                 (define before (list (value -3) (branch -3)))
+                 (set! {name} (lambda (a b) (if (symbol? a) #f (list a b))))
+                 (list before (value 7) (branch 7) (value 'a) (branch 'a))"
+            )),
+            match name {
+                "<" | ">" => "((#f no) (7 -3) yes #f no)",
+                _ => "((#t yes) (7 -3) yes #f no)",
+            },
+            "{name}"
+        );
+    }
+}
+
+/// Every composition of `car` and `cdr` takes the steps its name spells, and
+/// refuses what has no pair on the way, as the steps themselves do.
+#[test]
+fn every_cxr_takes_its_names_steps() {
+    let tree = "'((((a . b) . (c . d)) . ((e . f) . (g . h))) . (((i . j) . (k . l)) . ((m . n) . (o . p))))";
+    for length in 2..=4 {
+        for bits in 0..1 << length {
+            let letters: Vec<char> = (0..length)
+                .map(|i| if bits >> i & 1 == 1 { 'a' } else { 'd' })
+                .collect();
+            let name = format!("c{}r", letters.iter().collect::<String>());
+            let steps = letters
+                .iter()
+                .rev()
+                .fold("x".to_string(), |x, step| format!("(c{step}r {x})"));
+            let ask = |call: &str, x: &str| {
+                eval(&format!(
+                    "(import (scheme base) (scheme cxr))
+                     (define (f x) {call})
+                     (guard (e (#t (error-object-message e))) (f {x}))"
+                ))
+            };
+            let call = format!("({name} x)");
+            for x in [tree, "'((a . b) . (c . d))", "'(a . b)", "5"] {
+                assert_eq!(ask(&call, x), ask(&steps, x), "({name} {x})");
+            }
+        }
+    }
+}
+
+/// A composition whose name the program rebinds is the program's procedure at
+/// a site compiled before.
+#[test]
+fn a_rebound_cxr_is_called() {
+    assert_eq!(
+        eval(
+            "(define (second x) (cadr x))
+             (define before (second '(1 2)))
+             (set! cadr (lambda (x) (list 'mine x)))
+             (list before (second '(1 2)))"
+        ),
+        "(2 (mine (1 2)))"
+    );
+}
+
+/// A call of a primitive with a count of arguments it does not take is an
+/// error where it is made, and not where its code is loaded; and one with
+/// more arguments than the machine stages is made as any other (#1425).
+#[test]
+fn a_primitives_count_of_arguments_is_settled_when_code_is_loaded() {
+    assert_eq!(
+        eval(
+            "(define (wrong call?) (if call? (string-length \"a\" \"b\") 'not-called))
+             (list (wrong #f)
+                   (guard (e (#t 'refused)) (wrong #t))
+                   (vector 1 2 3 4 5 6 7 8)
+                   (vector 1 2 3 4 5 6 7 8 9))"
+        ),
+        "(not-called refused #(1 2 3 4 5 6 7 8) #(1 2 3 4 5 6 7 8 9))"
     );
 }

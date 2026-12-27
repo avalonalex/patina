@@ -374,6 +374,19 @@ impl TaggedValue {
         OTHERS >> (self.0 & Self::HEAP_TAG_MASK) & 1 != 0
     }
 
+    /// Whether a value of this word's kind can be `eqv?` to a different word:
+    /// a number, whose value answers, and a symbol or an identifier, whose
+    /// name may. Any other value is its word.
+    #[inline(always)]
+    pub(crate) fn is_eqv_by_value(self) -> bool {
+        // A fixnum's tag, 000, and the two of a flonum in its word, 010 and
+        // 011, leave the fourth bit to the payload, so each stands twice.
+        const NUMBERS: u64 = 1 << TaggedValue::TAG_FIXNUM | 1 << 0b010 | 1 << 0b011;
+        const KINDS: u64 =
+            NUMBERS | NUMBERS << 8 | 1 << TaggedValue::TAG_SYMBOL | 1 << TaggedValue::TAG_HEADERED;
+        KINDS >> (self.0 & Self::HEAP_TAG_MASK) & 1 != 0
+    }
+
     /// Whether this word names an object whose header alone says its kind:
     /// a code descriptor, a binding's record or cell, a number, a port. What
     /// tells such a word from an immediate in its place, with one compare.
