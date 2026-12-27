@@ -109,24 +109,37 @@
          (more (if (eq? 'no (car answer)) '() (products rows))))
     (if (null? more) answer (solve-rows (append rows more) facts (+ limit steps-taken)))))
 ;; What a product has to do with its factors: a fact about one, times a fact about the other, is a
-;; fact.  Which of them help?  All are tried, but not more than this:
-(define product-limit 200)
+;; fact.  Which of them help?  All are tried, but not more than these, and each product has its share.
+;; If there are too many, then only the facts with few terms.
+(define product-limit 80)
 (define (products rows)
-  (define (known-of xs)                 ; one fact about each of xs, multiplied, in all ways
-    (let ((ps (filter (lambda (r) (not (= 0 (factor (car xs) (car r))))) rows)))
+  (define strong                        ; the other ones say less than one of these
+    (fold (lambda (r l)
+            (define (more? a b)
+              (and (<= (constant-of (car a)) (constant-of (car b)))
+                   (every? (lambda (t) (= (cdr t) (factor (car t) (car a)))) (terms-of (car b)))
+                   (= (length (terms-of (car a))) (length (terms-of (car b))))))
+            (if (any? (lambda (q) (more? q r)) l) l
+                (cons r (filter (lambda (q) (not (more? r q))) l))))
+          '() rows))
+  (define (new x l) (if (and (tagged? x 'times) (not (member x l))) (cons x l) l))
+  (define all (fold new '() (append-map (lambda (r) (unknowns-in (car r))) rows)))
+  (define share (quotient product-limit (max 1 (length all))))
+  (define (known-of xs longest)         ; one fact about each of xs, multiplied, in all ways
+    (let ((ps (filter (lambda (r) (and (not (= 0 (factor (car xs) (car r))))
+                                       (<= (length (terms-of (car r))) longest)))
+                      strong)))
       (if (null? (cdr xs)) ps
-          (let ((qs (known-of (cdr xs))))
-            (if (> (* (length ps) (length qs)) product-limit) '()
+          (let ((qs (known-of (cdr xs) longest)))
+            (if (> (* (length ps) (length qs)) share) (known-of xs (- longest 1))
                 (append-map (lambda (p) (append-map (lambda (q) (one-product p q)) qs)) ps))))))
   (define (one-product p q)
     (let ((s (multiply (car p) (car q)))) (if s (list (cons s (list 'product (cdr p) (cdr q)))) '())))
   (define (about x)
     (append (if (equal? (second x) (third x))
                 (list (cons (multiply (just (second x)) (just (second x))) (list 'square (second x)))) '())
-            (known-of (cdr x))))
-  (define (new x l) (if (and (tagged? x 'times) (not (member x l))) (cons x l) l))
-  (let ((all (append-map about (fold new '() (append-map (lambda (r) (unknowns-in (car r))) rows)))))
-    (first-ones all (min product-limit (length all)))))
+            (known-of (cdr x) 9)))
+  (append-map about all))
 (define (solve-rows rows facts limit)   ; a row is (sum . proof)
   (define unknowns
     (list->vector
