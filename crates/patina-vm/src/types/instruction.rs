@@ -81,7 +81,7 @@ pub enum TestOp {
     /// `(eq? a b)` — total identity test.
     Eq,
     /// `(< a b)` / `(= a b)` — fixnum fast path, else two flonums'
-    /// (`exec_flonum_op`), else the registry handler.
+    /// (`flonum_op`), else the registry handler.
     Lt,
     NumEq,
 }
@@ -285,7 +285,7 @@ pub enum Instruction {
     // when `!is_primitive_shadowed(func_id)` AND the operands fit the trivial
     // case (fixnums that don't overflow, a native pair, an in-bounds vector
     // index). The five arithmetic ones answer two flonums too, out of the
-    // loop, by the code the handler answers them by (`exec_flonum_op`, 5f.2,
+    // loop, by the code the handler answers them by (`flonum_op`, 5f.2,
     // #1058). Everything else — bignums, overflow, a flonum with an exact
     // number, type errors, rebound names — falls back to
     // `exec_call_primitive`, i.e. the exact

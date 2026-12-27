@@ -99,8 +99,8 @@ fi
 # 5e.10 (#1057) took two tests from host_environments, with the adapter and
 # the entries they tested. #887 gave hygiene_matrix a test and
 # macro_definition_env six, and #1394 gave the second one more; both were
-# measured again (2026-12-26). #1410 gave ephemerons four, measured
-# 2026-12-27.
+# measured again (2026-12-26). #1410 gave ephemerons four, and #1422
+# vm_callprimitive two, measured 2026-12-27.
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
 # raise_site_matrix's, which are midway between their two.
 TARGETS=(
@@ -120,7 +120,7 @@ TARGETS=(
     "owned_handles 101 59419 9"               # 118838 (14)
     "raise_site_matrix 3 135495 7"            # 159549 (111441)
     "rooted_loading 3 645 9"                  # 1291 (22)
-    "vm_callprimitive 13 11734 23"            # 23469 (0)
+    "vm_callprimitive 13 12462 25"            # 24925 (3)
     "scheme_suite 32749 17560 11"             # 35121 (3143)
 )
 

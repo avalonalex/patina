@@ -846,3 +846,101 @@ fn an_early_bound_primitive_keeps_its_fast_path() {
         "tree-walker"
     );
 }
+
+/// Every count of arguments, in the dispatch loop and past what it stages
+/// (8 of a primitive's, 16 of a tail call's, #1422), reaches its parameters
+/// in order: called and tail-called, by a procedure of as many parameters and
+/// by one of `k` and a rest list, with the arguments in the caller's order
+/// and reversed, which a tail call that wrote its window before it had read
+/// them all would mix up; and by a primitive.
+#[test]
+fn every_count_of_arguments_reaches_its_parameters() {
+    let names = |prefix: &str, count: usize| -> Vec<String> {
+        (0..count).map(|i| format!("{prefix}{i}")).collect()
+    };
+    let mut forms = String::from("(import (scheme base))\n(define answers '())\n");
+    let mut expected = Vec::new();
+    for count in 0..=20 {
+        let params = names("a", count);
+        let given = names("", count).join(" ");
+        let forward = params.join(" ");
+        let backward = params.iter().rev().cloned().collect::<Vec<_>>().join(" ");
+        let back: Vec<String> = names("", count).into_iter().rev().collect();
+        let mut callees = vec![format!("(lambda ({forward}) (list {forward}))")];
+        for fixed in [0, 1, count / 2, count] {
+            if fixed <= count {
+                let (own, dot) = (
+                    params[..fixed].join(" "),
+                    if fixed > 0 { " . " } else { "" },
+                );
+                let formals = if fixed > 0 {
+                    format!("({own}{dot}rest)")
+                } else {
+                    "rest".into()
+                };
+                callees.push(format!(
+                    "(lambda {formals} (let ((made (vector {own}))) (append (vector->list made) rest)))"
+                ));
+            }
+        }
+        callees.push("list".into());
+        for callee in callees {
+            for (order, answer) in [(&forward, given.clone()), (&backward, back.join(" "))] {
+                for (body, result) in [
+                    (format!("(cons 'called (g {order}))"), true),
+                    (format!("(g {order})"), false),
+                ] {
+                    forms += &format!(
+                        "(set! answers (cons (let ((g {callee})) \
+                         ((lambda ({forward}) {body}) {given})) answers))\n"
+                    );
+                    expected.push(match (result, answer.is_empty()) {
+                        (true, true) => "(called)".into(),
+                        (true, false) => format!("(called {answer})"),
+                        (false, _) => format!("({answer})"),
+                    });
+                }
+            }
+        }
+    }
+    forms += "(reverse answers)";
+    let expected = format!("({})", expected.join(" "));
+    assert_eq!(eval(&forms), expected, "VM");
+    assert_eq!(
+        common::eval_program_tree_walker(&forms),
+        expected,
+        "tree-walker"
+    );
+}
+
+/// A call whose callee takes another count is an error that a program can
+/// catch, made in the frame that called, at any count the loop would have
+/// staged or not (#1422).
+#[test]
+fn a_call_with_another_count_of_arguments_is_refused_where_it_is_made() {
+    for given in [0, 1, 2, 4, 8, 9, 16, 17, 20] {
+        let args = vec!["7"; given].join(" ");
+        for (formals, takes) in [
+            ("(a b c)".to_string(), given == 3),
+            ("(a b c . d)".to_string(), given >= 3),
+        ] {
+            for tail in [true, false] {
+                let call = format!("(g {args})");
+                let body = if tail { call } else { format!("(list {call})") };
+                let program = format!(
+                    "(import (scheme base))
+                     (define g (lambda {formals} 'took))
+                     (define (f before) {body})
+                     (define (try) (guard (e ((error-object? e) 'refused)) (f 1)))
+                     (list (try) (try))"
+                );
+                let answer = match (takes, tail) {
+                    (false, _) => "(refused refused)",
+                    (true, true) => "(took took)",
+                    (true, false) => "((took) (took))",
+                };
+                assert_eq!(eval(&program), answer, "{given} for {formals}, VM");
+            }
+        }
+    }
+}

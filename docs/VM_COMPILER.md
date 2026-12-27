@@ -402,7 +402,6 @@ pub struct RegLambda {
     pub node_id: NodeId,
     pub num_params: u16,
     pub rest_param: bool,
-    pub num_regs: u16,
     pub body: Vec<RegExpr>,
     pub captures: Vec<CaptureSource>,
     pub bindings: RegBindings,
@@ -436,7 +435,10 @@ Linear scan per function:
 - A `let`'s variables, its body's defines and the temporaries: the next free
   registers, free again when the expression that took them ends
 - An expression writes its own `dst` and registers it took itself, no other
-- `num_regs = high_water_mark`
+
+How many a frame has is pass 5's to say, once the code is final: one more than
+the highest that an instruction names (`registers_named`, #1410). An operand
+that is read where it is leaves the register given to it here unused.
 
 A register is a `u16`. Code that needs more than 65,535 is refused with
 `CompileError::TooManyRegisters`, which a program can catch around `eval`
@@ -562,7 +564,8 @@ read fails at that read (#625, `docs/GC_DESIGN.md` §11 item 6). A frame found
 at a `0xFFFF` PC means a missed suspension point: a check build panics where
 the walk meets it, naming the code, the PC and the instruction before it, and a
 plain release build keeps every register of the frame (#905).
-The entry map also retires stale slots in a reused tail-call window.
+The entry map also retires what the replaced activation left in a reused
+tail-call window.
 Runtime-built stubs carry
 maps that keep every register at every PC (`RegisterMaps::all_live`), because
 their register protocols are not compiler output; only hand-built code has

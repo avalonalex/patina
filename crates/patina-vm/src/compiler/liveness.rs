@@ -30,6 +30,7 @@
 //! place gives them.
 
 use crate::types::Reg;
+use crate::types::code_object::{Arity, CodeBody};
 use crate::types::instruction::Instruction;
 
 /// The registers live at each pc of a body.
@@ -177,7 +178,10 @@ fn for_each_successor(instruction: &Instruction, pc: usize, mut f: impl FnMut(us
         Instruction::Return { .. }
         | Instruction::TailCall { .. }
         | Instruction::TailApply { .. }
-        | Instruction::TailCallWithValues { .. } => {}
+        | Instruction::TailCallWithValues { .. }
+        // A stub's one instruction, which gives its frame up or runs again.
+        | Instruction::ResumeWindJump
+        | Instruction::ResumeComposableInvoke => {}
         _ => f(pc + 1),
     }
 }
@@ -293,6 +297,100 @@ fn for_each_read(instruction: &Instruction, mut f: impl FnMut(Reg)) {
         | CollectAtCall { .. }
         | LoadLibraryAtCall => never_compiled(),
     }
+}
+
+/// Refuse code whose operands are not inside its frame, its constants, its
+/// link table and itself (#1422): `constants` and `names` are how many of the
+/// latter two it has. Asked once, where code is loaded, compiled and
+/// hand-built alike, because the dispatch loop asks no more:
+///
+/// - it reads and writes an instruction's registers, and a callee's
+///   parameters, by address, in a window of the code's `num_regs`
+///   (`Running::get`, `Running::call`);
+/// - it reads constants by address (`Running::constant`), and its closure's
+///   free variables, of which it has as many as the code counts
+///   (`Running::free_variable`);
+/// - it goes from an instruction to the next, or to a jump's target, with no
+///   test of where the code ends (`Running::fetch`, `Running::jump`).
+///
+/// A jump goes forward, too, so that every loop of a program passes a call,
+/// and with it a poll (`PRD/GC_PRD.md` §12, #700).
+///
+/// The instructions of the runtime's stubs that are not listed above
+/// (`never_compiled`) name no register: what they do is done outside the
+/// loop, through accessors that check.
+pub(crate) fn check_operands(code: &CodeBody, constants: usize, names: usize) {
+    use Instruction::*;
+    let len = code.instructions.len();
+    let refuse = |pc: usize, why: &str| -> ! {
+        panic!(
+            "{:?} at pc {pc} of #{}: {why}",
+            code.instructions[pc], code.id
+        )
+    };
+    let parameters = match code.arity {
+        Arity::Fixed(n) => n as usize,
+        Arity::Variadic(n) => n as usize + 1,
+    };
+    assert!(
+        len > 0 && parameters <= code.num_regs as usize,
+        "#{} has {len} instructions, and {} registers for {parameters} parameters",
+        code.id,
+        code.num_regs
+    );
+    for (pc, instruction) in code.instructions.iter().enumerate() {
+        for_each_successor(instruction, pc, |next| {
+            if next <= pc || next >= len {
+                refuse(pc, "it goes backwards, or out of its code");
+            }
+        });
+        let index = match instruction {
+            LoadConst { idx, .. } => Some(*idx as usize),
+            MakeClosure { code, .. } => Some(code.constant_index()),
+            ResumeWindJump
+            | ResumeComposableInvoke
+            | ResumeRaise
+            | ResumeForce
+            | ResumePrimitive
+            | CollectAtCall { .. }
+            | LoadLibraryAtCall => continue,
+            _ => None,
+        };
+        if index.is_some_and(|index| index >= constants) {
+            refuse(pc, "it names a constant its code does not have");
+        }
+        if instruction
+            .link()
+            .is_some_and(|link| link as usize >= names)
+        {
+            refuse(pc, "it names a link its unit does not have");
+        }
+        if matches!(instruction, LoadClosure { slot, .. } if *slot >= code.num_free) {
+            refuse(pc, "it names a free variable its closure does not have");
+        }
+        let mut register = |reg: Reg| {
+            if reg >= code.num_regs {
+                refuse(pc, "it names a register its frame does not have");
+            }
+        };
+        for_each_read(instruction, &mut register);
+        if let Some(dst) = destination(instruction) {
+            register(dst);
+        }
+    }
+}
+
+/// One more than the highest register `instructions` name, or 0 with none.
+pub(super) fn registers_named(instructions: &[Instruction]) -> u16 {
+    let mut count = 0;
+    for instruction in instructions {
+        let mut name = |reg: Reg| count = count.max(reg + 1);
+        for_each_read(instruction, &mut name);
+        if let Some(dst) = destination(instruction) {
+            name(dst);
+        }
+    }
+    count
 }
 
 /// The register `instruction` writes its result into. Exhaustive, so that a
@@ -471,7 +569,8 @@ fn never_compiled() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::instruction::{PrimitiveFnId, TestOp};
+    use crate::types::CallFrame;
+    use crate::types::instruction::{ClosureCode, PrimitiveFnId, TestOp};
     use patina_core::TaggedValue;
 
     const REGS: u16 = 70;
@@ -684,5 +783,111 @@ mod tests {
         assert_eq!(refused(&liveness(0b100), &code, 1), None);
         let message = refused(&liveness(0b110), &code, 1).expect("refused");
         assert!(message.contains("the map at pc 1"), "{message}");
+    }
+
+    /// Every way for code to name what is not there is refused at its load
+    /// (#1422), at the first index past the end, and the last one before it
+    /// is not: the dispatch loop asks nothing more.
+    #[test]
+    fn an_operand_outside_its_code_is_refused() {
+        // Of 4 registers, 2 constants, 2 free variables and 3 names.
+        let refused = |arity: Arity, instructions: Vec<Instruction>| {
+            let code = CodeBody {
+                id: crate::types::CodeObjectId(0),
+                name: None,
+                instructions,
+                num_regs: 4,
+                arity,
+                num_free: 2,
+                source_map: vec![],
+                register_roots: None,
+                escaped: Default::default(),
+            };
+            std::panic::catch_unwind(|| check_operands(&code, 2, 3))
+                .err()
+                .map(|panic| *panic.downcast::<String>().expect("a formatted message"))
+        };
+        let ret = Instruction::Return { val: 0 };
+        let refuses = |instruction: Instruction, why: &str| {
+            let code = vec![instruction.clone(), ret.clone(), ret.clone()];
+            let message = refused(Arity::Fixed(0), code).unwrap_or_default();
+            assert!(message.contains(why), "{instruction:?}: {message}");
+        };
+        let accepts = |instruction: Instruction| {
+            let code = vec![instruction, ret.clone(), ret.clone()];
+            assert_eq!(refused(Arity::Fixed(0), code), None);
+        };
+
+        let register = "a register its frame does not have";
+        let (func_id, link) = (PrimitiveFnId(0), 0);
+        let test = |b, dst, target| test_jump(TestOp::Eq, 3, b, dst, target);
+        accepts(call(3, &[0, 3], 3));
+        refuses(call(4, &[], 0), register);
+        refuses(call(0, &[1, 4], 0), register);
+        refuses(call(0, &[], CallFrame::NO_RETURN), register);
+        refuses(Instruction::Move { dst: 4, src: 0 }, register);
+        refuses(Instruction::Move { dst: 0, src: 4 }, register);
+        refuses(Instruction::Return { val: 4 }, register);
+        accepts(test(3, 3, 2));
+        refuses(test(4, 0, 2), register);
+        // A test of one operand has none in `b`.
+        accepts(test_jump(TestOp::Not, 3, 4, 3, 2));
+        let args = vec![0, 4];
+        let direct = Instruction::CallPrimitiveDirect {
+            func_id,
+            args,
+            dst: 0,
+        };
+        refuses(direct, register);
+
+        let code = "goes backwards, or out of its code";
+        accepts(Instruction::Jump { target: 2 });
+        refuses(Instruction::Jump { target: 3 }, code);
+        refuses(Instruction::Jump { target: 0 }, code);
+        refuses(Instruction::JumpIf { cond: 0, target: 3 }, code);
+        refuses(test(3, 3, 3), code);
+        // Its true answer skips one, which has to be followed by another.
+        let last = vec![test(3, 3, 1), ret.clone()];
+        assert!(refused(Arity::Fixed(0), last).is_some_and(|m| m.contains(code)));
+        let falls_out = vec![load(0)];
+        assert!(refused(Arity::Fixed(0), falls_out).is_some_and(|m| m.contains(code)));
+
+        let constant = "a constant its code does not have";
+        accepts(Instruction::LoadConst { dst: 0, idx: 1 });
+        refuses(Instruction::LoadConst { dst: 0, idx: 2 }, constant);
+        let closure = |k| Instruction::MakeClosure {
+            dst: 0,
+            code: ClosureCode::constant(k),
+            free_vars: vec![],
+        };
+        accepts(closure(1));
+        refuses(closure(2), constant);
+
+        accepts(Instruction::LoadClosure { dst: 0, slot: 1 });
+        refuses(
+            Instruction::LoadClosure { dst: 0, slot: 2 },
+            "a free variable its closure does not have",
+        );
+
+        accepts(Instruction::LoadGlobal { dst: 0, link: 2 });
+        let link_of = "a link its unit does not have";
+        refuses(Instruction::LoadGlobal { dst: 0, link: 3 }, link_of);
+        let add = |link| Instruction::Add {
+            a: 0,
+            b: 0,
+            dst: 0,
+            func_id,
+            link,
+        };
+        accepts(add(link));
+        refuses(add(3), link_of);
+
+        // A callee's parameters, and its rest list, are registers of its.
+        assert_eq!(refused(Arity::Fixed(4), vec![ret.clone()]), None);
+        assert_eq!(refused(Arity::Variadic(3), vec![ret.clone()]), None);
+        for arity in [Arity::Fixed(5), Arity::Variadic(4)] {
+            assert!(refused(arity, vec![ret.clone()]).is_some());
+        }
+        assert!(refused(Arity::Fixed(0), vec![]).is_some(), "no code at all");
     }
 }

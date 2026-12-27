@@ -3234,7 +3234,7 @@ must lie between the two values the row gives for the backend. No mark may
 name a bound, which is a gate, and a row whose program did not make the
 reading fails. `stack-returned` is the row with bounds, and row 4d's gate
 (`PRD/GC_PRD.md` §19, and §17.4's limits row): a 10 M-frame recursion on
-the VM under the default cap, 1.2 GB of register stack, and 1 M frames on
+the VM under the default cap, 0.96 GB of register stack, and 1 M frames on
 the tree-walker, which a row's arguments may now give per backend. After
 it returns and two `(gc)`s, `committed-stack-bytes` reads at most 1 MiB,
 and above 0 on the VM, so that a key no longer published does not pass for
@@ -3645,6 +3645,14 @@ a basis is taken only that way:
   above 1.02. The probes' geomean, taken per round, fails when its interval
   lies wholly above 1.01. A probe whose figure is not positive has no ratio:
   it fails, the geomean leaves it out, and the others are judged (#1213).
+  **`abort100` fails this since 2026-12-27, by the owner's word** (#1422):
+  13,967 instructions per op, +43.87% [42.88, 44.61] over its basis. It is no
+  slower: the program takes 34% fewer instructions since the interpreter's new
+  loop, and its twin, which returns through the frames the probe cuts, 50%
+  fewer, so the figure that is left rose. The basis of all twelve is taken
+  again once, after the interpreter's last stage (#1425), which moves the same
+  figures. Until then a run in which nothing else has turned red has found
+  nothing new, unless its figure has risen.
 - **Charged bytes per op:** identical in every run, and never above the
   basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
   bytes between runs of one binary, under 0.01 B per op (measured

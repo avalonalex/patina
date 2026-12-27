@@ -25,7 +25,7 @@
 //! instruction.
 //!
 //! - **`car`**: `(car x)` is an inline `Car`. Given 5, it fails inside
-//!   `dispatch_one_instruction`, whose error goes to `route_error` and is
+//!   the dispatch loop's instruction, whose error goes to `route_error` and is
 //!   raised by `vm_raise_value` (`crates/patina-vm/src/runtime/
 //!   vm_state.rs`, `control.rs`): the handler is popped, and
 //!   `raise_step_stub`'s frame is pushed over the erroring frame, which

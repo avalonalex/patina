@@ -24,10 +24,8 @@
 //!
 //! See VM_COMPILER.md §Pass 5.
 
-use super::liveness::{Liveness, is_suspension_point};
-use super::pass4_registers::{
-    AllocatedExpr, CaptureSource, RegBindings, RegExpr, RegExprKind, RegLambda,
-};
+use super::liveness::{Liveness, is_suspension_point, registers_named};
+use super::pass4_registers::{CaptureSource, RegBindings, RegExpr, RegExprKind, RegLambda};
 use super::primitive_calls::{InlineOp, PrimitiveCallMap, ResolvedPrimitive};
 use super::{LinkedOperand, OperandKey};
 use crate::error::CompileError;
@@ -344,26 +342,23 @@ impl<'e> Codegen<'e> {
 pub struct Pass5Codegen;
 
 impl Pass5Codegen {
-    /// Compile the top-level `AllocatedExpr` into a `CodeObject`.
+    /// Compile the top-level expression into a `CodeObject`.
     ///
     /// Returns the primary `CodeObject` plus any nested ones (from lambdas).
     /// The caller should load them together with `VmState::load_unit`.
     ///
     /// Every one of them holds the unit's one link table, through one `Rc`.
     pub fn run(
-        allocated: &AllocatedExpr,
+        expr: &RegExpr,
         prim_calls: PrimitiveCallMap,
     ) -> Result<(CodeObject, Vec<CodeObject>), CompileError> {
-        let expr = &allocated.expr;
         let id = CodeObjectId::label();
         let mut cg = Codegen::new(None, Rc::new(prim_calls), UnitLinks::default());
         gen_expr(expr, &mut cg)?;
         // Top-level: emit a Return of the expression's result.
         cg.emit(Instruction::Return { val: expr.dst });
         thread_returns(&mut cg.instructions);
-        // The Pass 4 high-water mark, so that all temps are covered.
-        let num_regs = allocated.num_regs.max(1);
-        let liveness = liveness(&cg.instructions, num_regs, 0);
+        let (num_regs, liveness) = registers(&cg.instructions, 0);
         let UnitLinks { names, links, .. } = cg.links;
         let links = Rc::new(if links.iter().any(Option::is_some) {
             LinkTable::with_links(names.into_boxed_slice(), &links)
@@ -449,14 +444,19 @@ fn thread_returns(instructions: &mut [Instruction]) {
     }
 }
 
-/// The liveness of a body's final code, checked in a check build
-/// ([`Liveness::assert_written`]) on every body it compiles.
-fn liveness(instructions: &[Instruction], num_regs: u16, num_params: u16) -> Liveness {
+/// How many registers a body's final code needs, and their liveness, checked
+/// in a check build ([`Liveness::assert_written`]) on every body it compiles.
+///
+/// Counted here and not where pass 4 gives registers out: an operand that is
+/// read where it is ([`primitive_operands`]) leaves the one it was given
+/// unused, and those are often the last (#1410).
+fn registers(instructions: &[Instruction], num_params: u16) -> (u16, Liveness) {
+    let num_regs = registers_named(instructions).max(num_params).max(1);
     let liveness = Liveness::of(instructions, num_regs);
     if GC_CHECK {
         liveness.assert_written(instructions, num_params);
     }
-    liveness
+    (num_regs, liveness)
 }
 
 /// Fold a just-emitted predicate opcode into a fused test+branch
@@ -1277,7 +1277,7 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
     };
 
     thread_returns(&mut child_cg.instructions);
-    let liveness = liveness(&child_cg.instructions, lam.num_regs, lam.num_params);
+    let (num_regs, liveness) = registers(&child_cg.instructions, lam.num_params);
     // The heap sizes a closure by the count its descriptor holds: the
     // captures `MakeClosure` below takes, a register of the maker's each, so
     // fewer than its registers' 2¹⁶.
@@ -1297,7 +1297,7 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
         name: None,
         instructions: child_cg.instructions,
         constants: child_cg.constants,
-        num_regs: lam.num_regs,
+        num_regs,
         arity,
         num_free,
         source_map: child_cg.source_map,
@@ -1730,6 +1730,20 @@ mod tests {
         assert_eq!(boxed, (0..names.len() as u16).collect::<Vec<_>>());
     }
 
+    /// A frame has the registers its code names, and none for an operand
+    /// that is read where it is (#1410).
+    #[test]
+    fn a_frame_has_the_registers_its_code_names() {
+        // Two arguments, the sum and a call of one operand; pass 4 gave the
+        // operands of `+` two of their own.
+        let sum = call("+", vec![var("a"), var("b")]);
+        let code = compile_lambda(&["a", "b"], vec![sum.clone()]);
+        assert_eq!(code[0].num_regs, 3, "{:?}", code[0].instructions);
+        // An argument nothing reads has its register too.
+        assert_eq!(compile_lambda(&["a", "b"], vec![lit(1)])[0].num_regs, 3);
+        assert_eq!(compile_lambda(&["a", "b"], vec![var("a")])[0].num_regs, 3);
+    }
+
     /// Code that needs more registers than a frame can have is refused, and
     /// not given a register twice (#1412): 65,535 fit, and no more.
     #[test]
@@ -1825,7 +1839,6 @@ mod tests {
             node_id: NodeId(0),
             num_params: 0,
             rest_param: false,
-            num_regs: 1,
             body: vec![expr(
                 RegExprKind::GlobalRef {
                     name: Rc::from("h"),
@@ -1839,10 +1852,7 @@ mod tests {
             }],
             bindings: Default::default(),
         };
-        let unit = AllocatedExpr {
-            expr: expr(RegExprKind::Lambda(Box::new(lambda)), 0),
-            num_regs: 2,
-        };
+        let unit = expr(RegExprKind::Lambda(Box::new(lambda)), 0);
         let (top, nested) =
             Pass5Codegen::run(&unit, PrimitiveCallMap::default()).expect("compiles");
         assert_eq!(table(&top), ["h", "g"]);
