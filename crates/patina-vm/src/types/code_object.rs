@@ -485,8 +485,7 @@ impl std::ops::Deref for CodeRef {
 /// read, in a table of distinct bitsets its whole unit shares.
 ///
 /// Register `r` is bit `r % 64` of word `r / 64` of its map. A register past
-/// the map's words is dead: a tail call can leave a window larger than the
-/// code it now runs needs.
+/// the map's words is dead.
 ///
 /// Opaque outside the VM: pass 5 builds it ([`Self::from_parts`]) and the
 /// runtime builds the stubs' ([`Self::all_live`]); only the walk of the

@@ -186,8 +186,6 @@ pub struct RegLambda {
     pub node_id: NodeId,
     pub num_params: u16,
     pub rest_param: bool,
-    /// Total registers used by this lambda's frame.
-    pub num_regs: u16,
     pub body: Vec<RegExpr>,
     /// How to obtain each captured free variable from the parent frame, in slot order.
     pub captures: Vec<CaptureSource>,
@@ -225,8 +223,6 @@ struct RegAlloc {
     locals: HashMap<Symbol, u16>,
     /// Next free register.
     next: u16,
-    /// High-water mark (= total registers needed).
-    num_regs: u16,
 }
 
 impl RegAlloc {
@@ -234,7 +230,6 @@ impl RegAlloc {
         Self {
             locals: HashMap::new(),
             next: 0,
-            num_regs: 0,
         }
     }
 
@@ -243,7 +238,6 @@ impl RegAlloc {
     fn alloc(&mut self) -> Result<u16, CompileError> {
         let reg = self.next;
         self.next = reg.checked_add(1).ok_or(CompileError::TooManyRegisters)?;
-        self.num_regs = self.num_regs.max(self.next);
         Ok(reg)
     }
 
@@ -292,23 +286,11 @@ impl RegAlloc {
 
 pub struct Pass4Registers;
 
-/// Output of Pass 4: the allocated expression plus the total register count
-/// needed for the top-level frame.
-pub struct AllocatedExpr {
-    pub expr: RegExpr,
-    /// High-water mark — total registers this frame needs.
-    pub num_regs: u16,
-}
-
 impl Pass4Registers {
-    pub fn run(expr: &TailedExpr) -> Result<AllocatedExpr, CompileError> {
+    pub fn run(expr: &TailedExpr) -> Result<RegExpr, CompileError> {
         let mut alloc = RegAlloc::new();
         let dst = alloc.alloc()?;
-        let expr = allocate_ctx(expr, dst, &mut alloc, Own::default())?;
-        Ok(AllocatedExpr {
-            expr,
-            num_regs: alloc.num_regs,
-        })
+        allocate_ctx(expr, dst, &mut alloc, Own::default())
     }
 }
 
@@ -601,7 +583,6 @@ fn allocate_lambda(
         // Each has a register, so the count is no larger than one.
         num_params: lam.params.len() as u16,
         rest_param: lam.rest_param,
-        num_regs: alloc.num_regs,
         body,
         captures,
         bindings,
@@ -645,7 +626,7 @@ mod tests {
         let info = Pass1Analysis::run(expr);
         let closed = Pass2Closure::run(expr, &info, &crate::compiler::no_literals());
         let tailed = Pass3Tail::run(&closed);
-        Pass4Registers::run(&tailed).expect("allocates").expr
+        Pass4Registers::run(&tailed).expect("allocates")
     }
 
     #[test]
@@ -657,7 +638,6 @@ mod tests {
             panic!("expected Lambda");
         };
         assert_eq!(lam.num_params, 2);
-        assert!(lam.num_regs >= 2);
     }
 
     #[test]
@@ -693,9 +673,10 @@ mod tests {
         let RegExprKind::Lambda(inner_lam) = &outer_lam.body[0].kind else {
             panic!("expected Lambda (inner)");
         };
-        // inner frame: y=r0, plus result slot
-        assert!(inner_lam.num_regs >= 1);
-        // outer frame: x=r0 + result + inner closure dst
-        assert!(outer_lam.num_regs >= 1);
+        // y is r0 of the inner frame, as x is of the outer one.
+        assert!(matches!(
+            inner_lam.body[0].kind,
+            RegExprKind::LocalRef { src: 0 }
+        ));
     }
 }

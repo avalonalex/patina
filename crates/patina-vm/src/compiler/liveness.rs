@@ -295,6 +295,19 @@ fn for_each_read(instruction: &Instruction, mut f: impl FnMut(Reg)) {
     }
 }
 
+/// One more than the highest register `instructions` name, or 0 with none.
+pub(super) fn registers_named(instructions: &[Instruction]) -> u16 {
+    let mut count = 0;
+    for instruction in instructions {
+        let mut name = |reg: Reg| count = count.max(reg + 1);
+        for_each_read(instruction, &mut name);
+        if let Some(dst) = destination(instruction) {
+            name(dst);
+        }
+    }
+    count
+}
+
 /// The register `instruction` writes its result into. Exhaustive, so that a
 /// new destination-bearing opcode cannot silently lose a root.
 ///

@@ -394,9 +394,7 @@ fn scan_frames(
 /// One window against `roots`, the map of its frame's pc: hand `live` each
 /// run of registers the map keeps, and overwrite every other register with
 /// [`RETIRED`]. Register `r` is bit `r % 64` of word `r / 64`, and a
-/// register past the map's words is dead: a tail call can reuse a window
-/// larger than the new code needs, and nothing but this clears what the
-/// earlier occupant left past the new code's count. `dropped` is a register
+/// register past the map's words is dead. `dropped` is a register
 /// a wrong-map control has the walk treat as dead although the map keeps it
 /// (`test_support::DropHighestLive`, #625); `None` outside the controls.
 #[inline(always)]

@@ -937,17 +937,15 @@ impl ExecutionState {
     }
 
     /// Reuse the top window for another closure, a tail call's push: the
-    /// window grows to the new code's registers if it needs more, the
-    /// registers it grows by [`FILL`]ed. In a check build every register of
+    /// window then has the new code's registers, any it grows by
+    /// [`FILL`]ed. In a check build every register of
     /// the new code past its arguments' is filled too (#714,
     /// [`fill_reused`]), so a read of one the new activation never wrote
     /// panics; in a plain release build those keep what the replaced
     /// activation left, until the new one writes them or a collection or
     /// capture clears them. The caller writes the arguments
     /// (`store_args_in_window`), into the registers the fill leaves alone.
-    /// A window larger than the new code needs keeps its spare registers,
-    /// which the new code cannot name and the walk of the frames clears at
-    /// every collection and capture. Refused, with the frame as it was,
+    /// Refused, with the frame as it was,
     /// where a window that must grow would end past the stack's
     /// reservation.
     #[inline(always)]

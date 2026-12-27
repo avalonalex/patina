@@ -964,9 +964,11 @@ impl<B: Buffer> FrameStack<B> {
     }
 
     /// Give the top frame to `code` at pc 0, running `closure`: a tail
-    /// call's replacement, in the window as it stands, grown to the code's
-    /// registers if it has fewer, the new ones holding `fill`. A window
-    /// never shrinks. The code is not the frame's own: a tail call to that
+    /// call's replacement, in the window as it stands, which then has the
+    /// code's registers and no more: it grows by registers that hold `fill`,
+    /// or gives those it has too many back (#1410), so that a frame's size,
+    /// and what a capture copies of it, is its own code's and not that of the
+    /// largest it has run. The code is not the frame's own: a tail call to that
     /// is [`Self::restart_top`]. Refused, with the frame as it was, where
     /// the buffer has no room for a window that must grow.
     #[inline(always)]
@@ -986,13 +988,16 @@ impl<B: Buffer> FrameStack<B> {
         // starts below zero, and the slice refuses it.
         let header = &self.words[base.wrapping_sub(HEADER_WORDS)..base];
         let link = header[HEADER_WORDS - LINK].get();
-        if code.num_regs > link_num_regs(link) {
-            // Rare: a window never shrinks, so a frame that tail calls
-            // among the same few procedures grows at most once for each.
+        let held = link_num_regs(link);
+        if code.num_regs > held {
             return self.replace_top_grown(code, closure, fill);
         }
         header[HEADER_WORDS - CODE].set(code.desc);
         header[HEADER_WORDS - CLOSURE].set(closure);
+        if code.num_regs < held {
+            header[HEADER_WORDS - LINK].set(link_word(link_distance(link), code.num_regs));
+            self.words.truncate(base + code.num_regs as usize);
+        }
         self.top_code.set(code.desc);
         self.pc = 0;
         Ok(())
@@ -1002,7 +1007,6 @@ impl<B: Buffer> FrameStack<B> {
     /// has: the window grows first, so that a refusal leaves the frame as
     /// it was, and the header is found again, since a buffer that grows
     /// may have moved it.
-    #[cold]
     #[inline(never)]
     fn replace_top_grown(
         &mut self,
@@ -1726,26 +1730,27 @@ mod tests {
     }
 
     #[test]
-    fn a_tail_call_reuses_the_window_and_grows_it() {
+    fn a_tail_call_leaves_the_window_its_codes_size() {
         let mut stack = three();
         stack.set_pc(5);
-        // Code of fewer registers: the window stays as it is.
+        // Code of fewer registers: the window gives the others back.
         stack
             .replace_top(r(&code(4, 2)), TaggedValue::TRUE, FILL)
             .unwrap();
-        assert_eq!(stack.bytes(), 20 * 8, "a window never shrinks");
-        assert_eq!(shape(&stack)[0], (4, 0, 17, 3, 9));
+        assert_eq!(stack.bytes(), 19 * 8);
+        assert_eq!(shape(&stack)[0], (4, 0, 17, 2, 9));
+        stack.assert_frames_tile();
         // Code of more: it grows, and the new registers hold the fill.
         stack
             .replace_top(r(&code(5, 6)), TaggedValue::TRUE, TaggedValue::fixnum(7))
             .unwrap();
         assert_eq!(shape(&stack)[0], (5, 0, 17, 6, 9));
         assert_eq!(
-            stack.words()[20..]
+            stack.words()[19..]
                 .iter()
                 .map(ValueSlot::get)
                 .collect::<Vec<_>>(),
-            [TaggedValue::fixnum(7); 3]
+            [TaggedValue::fixnum(7); 4]
         );
         assert_eq!(stack.top_closure(), Some(TaggedValue::TRUE));
         assert_eq!(stack.closure_at(stack.base()), TaggedValue::TRUE);

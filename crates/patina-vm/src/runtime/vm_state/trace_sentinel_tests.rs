@@ -739,9 +739,8 @@ fn a_frame_s_live_registers_are_kept_and_its_dead_ones_cleared() {
 
 /// A window wider than one map word, and wider than its code's map: a map
 /// is `width` words, register `r` its bit `r % 64` of word `r / 64`, and a
-/// register past the map's words is dead, as in the window a tail call
-/// reuses for code that needs fewer registers (`tail_replace`), which
-/// nothing else clears.
+/// register past the map's words is dead. No frame has such a window since
+/// a tail call gives back the registers its callee does not need (#1410).
 #[test]
 fn a_window_wider_than_its_map_is_cleared_past_the_map() {
     let mut state = VmState::on_a_fresh_heap();
