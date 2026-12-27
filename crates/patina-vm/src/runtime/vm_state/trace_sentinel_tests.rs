@@ -1297,6 +1297,49 @@ fn tail_calling(closure: TaggedValue, outside: bool) -> CodeObject {
     )
 }
 
+/// A call polls once: at the entry of the closure it calls, or on its return
+/// where what it calls has no entry, as a parameter has none. Under zeal the run collects there and at the loop's
+/// start, and nowhere else.
+#[test]
+fn a_call_polls_once_whatever_it_calls() {
+    for parameter in [false, true] {
+        let (mut state, mut callee) = zeal_with_callee();
+        if parameter {
+            callee = (state.heap.borrow()).alloc_parameter(TaggedValue::fixnum(42), None);
+        }
+        let caller = super::tests::load_in_globals(
+            &mut state,
+            assembled(
+                vec![
+                    Instruction::LoadConst { dst: 0, idx: 0 },
+                    Instruction::Call {
+                        func: 0,
+                        args: Vec::new(),
+                        dst: 0,
+                    },
+                    Instruction::Return { val: 0 },
+                ],
+                vec![callee],
+            ),
+            Vec::new(),
+        );
+        let collections = state.heap.borrow().gc_collections();
+
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "[test] a driver entry, so its polls collect; the test holds the callee in \
+                      the caller's constants, which a root reaches"
+        )]
+        let result = execute(&mut state, caller);
+        assert_eq!(result.ok(), Some(TaggedValue::fixnum(42)));
+        assert_eq!(
+            state.heap.borrow().gc_collections() - collections,
+            2,
+            "at the loop's start and at the call, of a parameter: {parameter}"
+        );
+    }
+}
+
 /// What the tests below find at the callee's entry poll, after a tail call
 /// that took its frame from the unit whose table links `x`. Made outside the
 /// loop, the call is an instruction of that unit's code still, and borrows it,
