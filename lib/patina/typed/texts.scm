@@ -130,14 +130,15 @@
 ;;; as in (call (lambda () (call (lambda () 5)))), that is read for itself again, and this ends, as a
 ;;; program has only so many texts.  If not, the look is given up, and once more it goes in rounds.
 (define-record-type a-round
-  (new-round text clause given age types out changed? number ids facts kept) round?
+  (new-round text clause given age types out changed? number ids facts kept result) round?
   (text round-text) (clause round-clause) (given round-given)
   (age round-age)                       ; type variables with a larger number are younger
   (types round-types set-round-types!)  ; or texts, or #f if this is no round, but a single look
   (out round-out set-round-out!)        ; the type of the value
   (changed? round-changed? set-round-changed!) (number round-number set-round-number!)
   (ids round-ids) (facts round-facts set-round-facts!)
-  (kept round-kept set-round-kept!))    ; for each variable the result that it always is, or #f
+  (kept round-kept set-round-kept!)     ; for each variable the result that it always is, or #f
+  (result round-result set-round-result!))      ; (id . facts): what is so of the value, if it is id
 (define active (make-parameter '()))    ; those that we are in
 (define (active-round t c given)
   (any? (lambda (r)
@@ -159,12 +160,12 @@
   (define (named given) (map cons (names-of (car c)) given))      ; ((name expression . result) ...)
   (define (rounds) (in-rounds t c (named given) sc want inside))
   (define (single)
-    (let* ((round (new-round t c (named given) #f #f #f #f 0 '() '() '())) (outer complaints)
+    (let* ((round (new-round t c (named given) #f #f #f #f 0 '() '() '() #f)) (outer complaints)
            (r (stopped-by (lambda (x) (eq? x round))
                           (lambda () (inside round (lambda () (read-once t c given sc want)))))))
       (if (eq? r round) (begin (set! complaints outer) (rounds)) r)))
   (let ((round (active-round t c (named given))))
-    (cond ((and round (round-types round)) (next-call round (named given) sc) (value (round-out round)))
+    (cond ((and round (round-types round)) (next-call round (named given) sc) (value-of-round round))
           (round (raise round))
           (else (parameterize ((readings (if (or (text-lines t) (null? given)) (readings)
                                                (cons (place) (readings)))))
@@ -190,18 +191,25 @@
             ((text? g) g)
             (else (grown age none (type-now g sc-at-start))))))
   (define types (map-in-order at-first start))
+  (define guessed (guesses t c xs ids types (objects-of ids start) sc-at-start))
   (define round
     (new-round t c start age types none #f 0 ids
-      (still-true (guesses t c xs ids types (objects-of ids start) sc-at-start) (objects-of ids start)
-                  sc-at-start)
+      (still-true guessed (objects-of ids start) sc-at-start)
       (map (lambda (p) (and (result? (cddr p)) (not (line-of (car p))) (handed-on? (car p) t c)
                             (cddr p)))
-           start)))
+           start)
+      (let ((id (fresh 'result))) (cons id (guesses-about-result id ids guessed)))))
   (define (now x id t kept) (cons x (cond ((text? t) t) (kept) (else (named-by id t)))))
-  (define (facts-now)
-    (let ((places (filter cdr (map (lambda (id kept) (cons id (and kept (result-object kept))))
-                                 ids (round-kept round)))))
-      (map (lambda (f) (with-objects places f)) (round-facts round))))
+  (define (facts-now) (map (lambda (f) (with-objects (kept-places round) f)) (round-facts round)))
+  (define (see-to-result! r new)        ; which guesses about the value are still so?
+    (let* ((r (with-object 'result r)) (sc (learn r (fold assume sc (facts-now)))) (old (round-result round))
+           (places (cons (cons (car old) (result-object r)) (kept-places round)))
+           (facts (cond ((never? r) (cdr old)) ((not (fits? new 'int)) '())
+                        (else (filter (lambda (f) (and (without-variables? f round)
+                                                       (prove (with-objects places f) sc)))
+                                      (cdr old))))))
+      (if (not (= (length facts) (length (cdr old)))) (set-round-changed! round #t))
+      (set-round-result! round (cons (car old) facts))))
   (define (larger old r)                ; the type of the value, after a look
     (let ((new (result-type r)))
       (cond ((fits? new old) old)
@@ -223,9 +231,23 @@
              (r (inside round (lambda () (read-once t c now (fold assume sc (facts-now)) want))))
              (new (larger old r)))
         (set-round-out! round new)
+        (see-to-result! r new)
         ;; what is wrong now will be wrong with larger types too
         (if (and (eq? outer complaints) (or (round-changed? round) (not (equal? old new)))) (next)
-            (value new))))))
+            (value-of-round round))))))
+(define (kept-places round)
+  (filter cdr (map (lambda (id kept) (cons id (and kept (result-object kept))))
+                   (round-ids round) (round-kept round))))
+(define (without-variables? f round)    ; f says something of all rounds, and not of one
+  (let ((kept (map car (kept-places round))))
+    (not (any? (lambda (id) (and (memv id (round-ids round)) (not (memv id kept)))) (objects-in-fact f)))))
+(define (value-of-round round)          ; with a name, and what is known of it
+  (let ((r (with-object 'result (value (round-out round)))) (known (round-result round)))
+    (if (never? r) r
+        (also (apply conj (map (lambda (f)
+                                 (with-objects (cons (cons (car known) (result-object r)) (kept-places round)) f))
+                               (filter (lambda (f) (without-variables? f round)) (cdr known))))
+              r))))
 ;; Of what stays true: not what the types say, or what another fact says better.
 (define (worth-showing facts ids types)
   (define sc

@@ -156,14 +156,19 @@
     (count-arguments! e least most)
     (let ((args (read-arguments (cdr e) sc)))
       (apply-to (as-a (type-for args) (value 'procedure)) args sc want))))
-(define (for-each-argument result)      ; something of each of them.  result: from their types
-  (type-rule 0 #f
-    (lambda (args)
-      (let* ((ids (map (lambda (a) (fresh 'A)) args)) (ts (map (lambda (id) (list 'var id)) ids)))
-        (make-fn ids ts #f (result ts) #f)))))
-(define list-rule (for-each-argument (lambda (ts) (fold pair-type 'null (reverse ts)))))
-(define values-rule
-  (for-each-argument (lambda (ts) (if (= 1 (length ts)) (car ts) (cons 'many ts)))))
+(define (for-each-of args result)       ; something of each of them.  result: from their types
+  (let* ((ids (map (lambda (a) (fresh 'A)) args)) (ts (map (lambda (id) (list 'var id)) ids)))
+    (make-fn ids ts #f (result ts) #f)))
+(define list-rule
+  (type-rule 0 #f (lambda (args) (for-each-of args (lambda (ts) (fold pair-type 'null (reverse ts)))))))
+(define (values-rule e sc want)         ; the names of the arguments are good for the values too
+  (let* ((args (map-in-order with-a-name (read-arguments (cdr e) sc))) (rs (map argument-result args))
+         (one? (= 1 (length args)))
+         (r (apply-to (value (for-each-of args (lambda (ts) (if one? (car ts) (cons 'many ts)))))
+                      args sc want)))
+    (if (or (never? r) (memq #f rs)) r
+        (make-result (result-type r) (result-then r) (result-else r) (result-after r)
+                     (if one? (result-object (car rs)) (cons 'values (map result-object rs)))))))
 ;; (map f l ...) and its relatives: f gets one element of each l.  read gives for an argument the
 ;; type of its elements, and that of the argument itself.  given is what f has to give, or #f if
 ;; that can be anything; and result is a procedure from this to the type of the result.
@@ -299,15 +304,14 @@
           (else (cons 'and (reverse tests))))))
 (define (receive-rule e sc want)        ; (call-with-values giver taker)
   (count-arguments! e 2 2)
-  (let* ((args (read-arguments (cdr e) sc)) (giver (first args)) (taker (second args))
-         (g (or (argument-result giver) (look (second e) (argument-scope giver) #f)))
-         (inside (learn g sc))
-         (r (if inside (with-object 'value (apply-type (result-type g) '() inside #f)) never)))
-    (if (never? r) (begin (look-at-it-too taker) never)
-        (let ((given (map (lambda (v) (make-argument (list (second e)) inside v))
-                          (each-value r (second e)))))
-          (also (conj (result-after g) (result-after r))
-            (apply-to (made-for-arguments taker given #f want) given (learn r inside) want))))))
+  (let* ((args (read-arguments (cdr e) sc)) (taker (second args)))
+    (define (procedure a) (or (argument-result a) (text-of (argument-expression a) (argument-scope a))))
+    (let ((r (with-object 'value (apply-to (procedure (first args)) '() sc #f))))
+      (if (never? r) (begin (look-at-it-too taker) never)
+          (also (result-after r)
+            (apply-to (procedure taker)
+                      (map (lambda (v) (make-argument (list (second e)) sc v)) (each-value r (second e)))
+                      (learn r sc) want))))))
 ;; (exact (round x)) is a whole number, but the type of (round x) does not say so.
 (define (exact-rule e sc want)
   (count-arguments! e 1 1)

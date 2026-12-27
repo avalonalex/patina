@@ -14,8 +14,11 @@
   (define x
     (and (not (never? a)) (not (never? b))
          (not (and (result-object a) (equal? (result-object a) (result-object b))))
-         (or (measures-of (result-type a)) (measures-of (result-type b)))
-         (fresh 'it)))
+         (cond ((or (measures-of (result-type a)) (measures-of (result-type b))) (fresh 'it))
+               ((and (tagged? (result-type a) 'many) (tagged? (result-type b) 'many)
+                     (= (length (result-type a)) (length (result-type b))))
+                (cons 'values (map (lambda (t) (fresh 'it)) (cdr (result-type a)))))
+               (else #f))))
   (define (one-or-other part)
     (define (case-of when r)
       (let ((r (if x (with-object 'it r) r)))
@@ -24,15 +27,17 @@
   (let ((t (join (result-type a) (result-type b))))
     (make-result t (one-or-other result-then) (one-or-other result-else)
                  (if x (conj (list 'is x t) (one-or-other result-after)) (one-or-other result-after))
-                 (or x (and (equal? (result-object a) (result-object b)) (result-object a))))))
+                 (cond (x) ((never? a) (result-object b)) ((never? b) (result-object a))
+                       (else (and (equal? (result-object a) (result-object b)) (result-object a)))))))
 (define (measures-of t)                 ; the numbers that say how large a t is, as procedures of
   (cond ((none? t) #f)                  ; an object, or #f
         ((fits? t 'int) (list ->sum))
         (else (let ((l (filter (lambda (s) (fits? t (cdr s))) sizes)))
                 (and (pair? l) (map (lambda (s) (lambda (o) (->sum (list (car s) o)))) l))))))
 (define (same-value x o t)              ; x is the value o of the type t, as far as numbers can say it
-  (apply conj (list 'is x t)
-         (map (lambda (f) (compare '= (f x) (f o))) (or (measures-of t) '()))))
+  (if (tagged? x 'values) (apply conj (map same-value (cdr x) (cdr o) (cdr t)))
+      (apply conj (list 'is x t)
+             (map (lambda (f) (compare '= (f x) (f o))) (or (measures-of t) '())))))
 (define (test e sc)                     ; to know that it is a procedure is enough
   (if (text-named e sc) (begin (must-be-there! e sc) (value 'procedure))
       (tested-value e sc #f)))

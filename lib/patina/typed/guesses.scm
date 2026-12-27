@@ -54,6 +54,14 @@
   (define (new s l) (if (or (null? (terms-of s)) (member s l)) l (cons s l)))
   (let ((ss (reverse (fold new '() all))))
     (map (lambda (s) (list 'ge s)) (first-ones ss (min guess-limit (length ss))))))
+;; What is guessed about one variable can be true of the value, too.
+(define (guesses-about-result id ids facts)
+  (fold (lambda (f l)
+          (fold (lambda (x l)
+                  (let ((g (with-objects (list (cons x id)) f)))
+                    (if (or (not (memv x (map car (terms-of (second f))))) (member g l)) l (cons g l))))
+                l ids))
+        '() facts))
 (define sizes-of-what-is-read
   '((vector-ref . vector-length) (vector-set! . vector-length) (string-ref . string-length)
     (string-set! . string-length) (bytevector-u8-ref . bytevector-length)

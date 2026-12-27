@@ -53,11 +53,19 @@
   (cond ((and (not (tagged? o 'car 'cdr)) (assoc o (scope-types sc))) => cdr)
         ((and (tagged? o 'sum) (null? (terms-of (cdr o)))) (list (list 'num (constant-of (cdr o)))))
         ((tagged? o 'sum 'times) (list (if (prove (list 'ge (->sum o)) sc) 'nat 'int))) ((size? o) '(nat))
+        ((tagged? o 'values) (list (cons 'many (map (lambda (o) (type-of o sc)) (cdr o)))))
         ((pair? o) (map (lambda (t) (part-type (car o) t)) (types-of (second o) sc)))
         (else '(any))))
 (define (type-of o sc) (car (types-of o sc)))
 (define (nots-of o sc) (cond ((assoc o (scope-nots sc)) => cdr) (else '())))
 (define (has-type? o t sc)
+  (if (tagged? o 'values)               ; as many as in one of the (many A ...) in t, each with its type
+      (any? (lambda (m)
+              (and (tagged? m 'many) (= (length m) (length o))
+                   (every? (lambda (p) (has-type? (car p) (cdr p) sc)) (map cons (cdr o) (cdr m)))))
+            (parts t))
+      (value-has-type? o t sc)))
+(define (value-has-type? o t sc)
   (or (any? (lambda (u) (fits-here? u t sc)) (types-of o sc))
       ;; a condition is asked for this value, and not for any
       (let* ((ms (filter (lambda (m) (and m (has-type? o (third m) sc))) (map as-condition

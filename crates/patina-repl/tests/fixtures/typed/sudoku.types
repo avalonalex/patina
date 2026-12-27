@@ -1,8 +1,8 @@
 ;; For examples/sudoku.scm.
-(define-type Digit Integer)
-(define-type Place Integer)
-(define-type Table (Vectorof Boolean))
-(define-type Board (Vectorof Digit))
+(define-type Digit (d : Natural where (<= d 9)))
+(define-type Place (p : Natural where (<= p 8)))
+(define-type Table (t : (Vectorof Boolean) where (= 90 (vector-length t))))
+(define-type Board (b : (Vectorof Digit) where (= 81 (vector-length b))))
 (: make-sudoku (-> Board Table Table Table <sudoku>))
 (: candidates (-> <sudoku> Place Place (Listof Digit)))
 (: best-empty-cell (-> <sudoku> (U (Pairof Place Place) #f)))

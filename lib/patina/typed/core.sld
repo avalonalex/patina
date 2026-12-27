@@ -14,7 +14,7 @@
           fn-result fn-test instance spelling parts kinds-in all-members join* one-value? general
           type-variables substitute seen field-types apart? promise-type?
           make-such plain as-condition with-objects with-objects-in-type ->sum sum->object fn-names
-          forgotten
+          forgotten objects-in-fact
           ;; what is known at a place
           yes no failed conj disj opposite compare compare-all less at-most assume prove nothing-known make-scope
           scope? scope-names scope-types nots-of scope-choices with-names with-name types-of

@@ -1,6 +1,8 @@
 ;; For lib/patina/bitvector.sld.  The bits come from (srfi 151), and u1vector-set! writes a byte that is made
 ;; of them; that it is less than 256 is a question about numbers.
-(: %make-u1vector (-> Integer Bytevector <u1vector>))
+(: %make-u1vector
+   (-> (length : Natural) (bytes : Bytevector where (<= length (* 8 (bytevector-length bytes))))
+       <u1vector>))
 (: make-u1vector (-> Any Any * <u1vector>))
 (: u1vector-ref (-> <u1vector> Any Integer))
 (believe u1vector-set! (-> <u1vector> Any Any Void))
