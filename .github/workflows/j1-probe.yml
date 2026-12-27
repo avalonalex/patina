@@ -1,0 +1,57 @@
+# The x86-64 half of the JIT plan's probe J1 (#1397). This branch is never merged.
+name: Probe J1
+on:
+  push:
+    branches: [gc-stage6-probe]
+permissions:
+  contents: read
+env:
+  J1: PRD/study/jit/probes/j1
+  LARCENY_COMMIT: fef550c7d3923deb7a5a1ccd5a628e54cf231c75
+jobs:
+  calls:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - name: Clang with preserve_none
+      run: sudo apt-get update -q && sudo apt-get install -yq clang-19 && clang-19 --version | head -1 && lscpu | grep -E 'Model name|Vendor|MHz|L1d|L2|L3'
+    - name: Build
+      run: |
+        cd "$J1" && cargo build --release --features c135 && CARGO_TARGET_DIR=target138 cargo build --release --features c138
+        mkdir -p "$RUNNER_TEMP/model" && clang-19 -O2 -o "$RUNNER_TEMP/model/model" ../model/model.c
+    - name: Known answers, and the facts about Cranelift
+      run: cd "$J1" && for t in target target138; do ./$t/release/probe6 check; ./$t/release/probe6 facts; done
+    - name: Time
+      run: |
+        cd "$J1" && ./run.sh out/x64 target/release/probe6 target138/release/probe6
+        mkdir -p out/k7 && for p in $(seq 1 40); do for t in target target138; do ./$t/release/probe6 time fib,tak design,oneload,callee 8 32 3 > out/k7/$t-$p.jsonl; done; done
+        python3 -B modelns.py "$RUNNER_TEMP/model" out/model.jsonl; lscpu > out/lscpu.txt
+        python3 -B ratios.py out/x64 --ns; python3 -B k7.py out/k7 --ns
+    - uses: actions/upload-artifact@v4
+      with: { name: "calls-${{ matrix.machine }}", path: "${{ env.J1 }}/out" }
+  cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+      with: { fetch-depth: 0 }
+    - name: Build Patina with the study's patch
+      run: |
+        git worktree add -q "$RUNNER_TEMP/patched" a8469135 && cd "$RUNNER_TEMP/patched"
+        git apply "$GITHUB_WORKSPACE/PRD/study/jit/probes/patches/interp-steps.patch" && cargo build --release -p patina-repl --bin patina
+    - name: Fetch Larceny's benchmark programs
+      run: |
+        git init -q "$RUNNER_TEMP/larceny" && cd "$RUNNER_TEMP/larceny" && git remote add origin https://github.com/larcenists/larceny.git
+        git sparse-checkout set test/Benchmarking/R7RS && git fetch -q --depth 1 --filter=blob:none origin "$LARCENY_COMMIT" && git checkout -q FETCH_HEAD
+    - name: What compiling costs
+      run: |
+        cd "$J1" && cargo build --release --features c135 && CARGO_TARGET_DIR=target138 cargo build --release --features c138
+        R7RS="$RUNNER_TEMP/larceny/test/Benchmarking/R7RS" python3 -B dump.py .. "$RUNNER_TEMP/work" dumps "$RUNNER_TEMP/patched/target/release/patina" | tail -c 300
+        lscpu | grep 'Model name'; mkdir -p out && for t in target target138; do ./$t/release/probe6 cost dumps hot.txt 4 > out/$t.jsonl; done; python3 -B cost.py out/*.jsonl
+    - uses: actions/upload-artifact@v4
+      with: { name: cost, path: "${{ env.J1 }}/out" }

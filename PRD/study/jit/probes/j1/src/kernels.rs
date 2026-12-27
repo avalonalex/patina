@@ -34,7 +34,7 @@ pub fn form(s: &str) -> Form {
         _ => panic!("no such form: {w}") } }
     f
 }
-pub struct World { pub at: [u64; 2], pub vm: Box<Vm>, desc: Box<Desc>, stack: *mut u64, record: Box<[u64; 4]>, cell: Box<Aligned>, clo: Box<Aligned>, vector: Vec<u64>, boxes: Vec<u64>, _heap: Vec<u64> }
+pub struct World { mapped: u64, pub at: [u64; 2], pub vm: Box<Vm>, desc: Box<Desc>, stack: *mut u64, record: Box<[u64; 4]>, cell: Box<Aligned>, clo: Box<Aligned>, vector: Vec<u64>, boxes: Vec<u64>, _heap: Vec<u64> }
 #[repr(C, align(16))] pub struct Aligned([u64; 4]);
 const STACK: usize = 1 << 26;
 fn aligned(v: &[u64]) -> u64 { (v.as_ptr() as u64).next_multiple_of(16) }
@@ -48,9 +48,9 @@ impl World {
     pub fn placed(buffer: usize, turn: u64) -> World {
         let mix = |k: u64| { let x = (turn * 4 + k).wrapping_mul(0x9e37_79b9_7f4a_7c15); (x ^ x >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 40 }; let some = |k: u64, n: u64| if turn == 0 { 0 } else { mix(k) % n * 16 };
         let stack = unsafe { libc::mmap(std::ptr::null_mut(), STACK, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_ANON | libc::MAP_PRIVATE, -1, 0) } as *mut u64;
-        let stack = (stack as u64 + some(0, 1024)) as *mut u64; let heap = vec![0u64; buffer / 8 + 2050]; let ap = aligned(&heap) + some(1, 1024);
-        let vm = Box::new(Vm { ap, ap_limit: ap + buffer as u64, ap_base: ap, shadow: 0, helper: 0, pad: 0, reg_limit: stack as u64 + STACK as u64 - 16384 });
-        World { at: [some(2, 1024), some(3, 1024)], vm, desc: Box::new(Desc { header: 0, entry: 0, argc: 0, bytes: 0, count: 0, consts: [0; 512] }), stack, record: Box::new([0; 4]), cell: Box::new(Aligned([0; 4])), clo: Box::new(Aligned([0; 4])), vector: vec![0; 1100 + 2048], boxes: vec![0; 2200 + 2048], _heap: heap }
+        let mapped = stack as u64; let stack = (mapped + some(0, 1024)) as *mut u64; let heap = vec![0u64; buffer / 8 + 2050]; let ap = aligned(&heap) + some(1, 1024);
+        let vm = Box::new(Vm { ap, ap_limit: ap + buffer as u64, ap_base: ap, shadow: 0, helper: 0, pad: 0, reg_limit: mapped + STACK as u64 - 16384 });
+        World { mapped, at: [some(2, 1024), some(3, 1024)], vm, desc: Box::new(Desc { header: 0, entry: 0, argc: 0, bytes: 0, count: 0, consts: [0; 512] }), stack, record: Box::new([0; 4]), cell: Box::new(Aligned([0; 4])), clo: Box::new(Aligned([0; 4])), vector: vec![0; 1100 + 2048], boxes: vec![0; 2200 + 2048], _heap: heap }
     }
     fn flo(&mut self, x: f64, f: &Form, i: usize) -> u64 {
         if matches!(f.floats, Floats::Tagged | Floats::TaggedCarry | Floats::Exit) { return tag(x) }
@@ -62,7 +62,7 @@ pub struct Installed { pub mem: CodeMem, pub entry: extern "C" fn(u64, *mut Vm, 
 /// Puts fragments behind the entry function, `pad` bytes into the chunk, and fills in the addresses they left open.
 pub fn install(entry: &[u8], frags: &[Fragment], pad: usize) -> Installed {
     let mut at = entry.len().next_multiple_of(64) + pad; let mut where_ = HashMap::new();
-    for f in frags { at = at.next_multiple_of(f.align as usize); where_.insert(f.start, at); at += f.bytes.len() }
+    for f in frags { at = at.next_multiple_of(align().max(f.align as usize)); where_.insert(f.start, at); at += f.bytes.len() }
     let mem = CodeMem::new(at);
     unsafe {
         std::ptr::copy_nonoverlapping(entry.as_ptr(), mem.base, entry.len());
@@ -71,7 +71,7 @@ pub fn install(entry: &[u8], frags: &[Fragment], pad: usize) -> Installed {
         mem.seal(); let start = mem.base as u64 + where_[&0] as u64; Installed { entry: std::mem::transmute(mem.base), start, mem }
     }
 }
-impl Drop for World { fn drop(&mut self) { unsafe { libc::munmap((self.stack as u64 & !16383) as *mut libc::c_void, STACK); } } }
+impl Drop for World { fn drop(&mut self) { unsafe { libc::munmap(self.mapped as *mut libc::c_void, STACK); } } }
 impl Drop for Installed { fn drop(&mut self) { unsafe { libc::munmap(self.mem.base.cast(), self.mem.len); } } }
 
 pub struct Built { pub form: Form, pub entry: Vec<u8>, pub frags: Vec<Fragment> }
@@ -115,8 +115,8 @@ pub fn measure(c: &mut Compiler, k: &Kernel, forms: &[&str], rounds: usize, buff
     let mut reps = 0;
     for r in 0..rounds {
         // The code holds the data's addresses, so each round builds it anew.
-        let mut w = World::placed(buffer, r as u64 + 1); let built: Vec<Built> = forms.iter().map(|f| build(c, k, form(f), &w)).collect();
-        for i in 0..built.len() { let i = (i + r) % built.len(); let b = &built[i]; let at = install(&b.entry, &b.frags, (r * 1312) % 4096 & !7); w.load(k, b, &at);
+        let mut w = World::placed(buffer, r as u64 + 1 + (std::process::id() as u64) * 64); let built: Vec<Built> = forms.iter().map(|f| build(c, k, form(f), &w)).collect();
+        for i in 0..built.len() { let i = (i + r) % built.len(); let b = &built[i]; let at = install(&b.entry, &b.frags, anywhere(r, i)); w.load(k, b, &at);
         let x = w.run(k, b, &at); w.check(k, b, x).unwrap_or_else(|e| panic!("{} {}: {e}", k.name, forms[i]));
         if reps == 0 { let t = counters(); let mut n = 0; while counters()[2] - t[2] < 3_000_000 { w.run(k, b, &at); n += 1 } reps = ((n as f64 * ms / 3.0) as u64).max(1) }
         let a = counters(); for _ in 0..reps { w.run(k, b, &at); } let z = counters();
@@ -138,7 +138,7 @@ pub fn sites(c: &mut Compiler, forms: &[&str], places: usize, rounds: usize, ms:
     for r in 0..rounds { for i in 0..forms.len() { let i = (i + r) % forms.len(); let fm = form(forms[i]); let entry = c.entry(&fm);
         let n = places + 2; let mut descs: Vec<Box<Desc>> = (0..n).map(|_| Box::new(Desc { header: 0, entry: 0, argc: 0, bytes: 0, count: 0, consts: [0; 512] })).collect(); let mut clos: Vec<Box<Aligned>> = (0..n).map(|_| Box::new(Aligned([0; 4]))).collect();
         let mut code = vec![]; for (j, d) in descs.iter_mut().enumerate() { let body = match j { 0 => &main, 1 => &leaf, _ => &site }; let p = Places { desc: &**d as *const Desc as u64, global: Box::new(|_| 0) };
-            let s = if fm.join == Join::Fragments { starts(body) } else { vec![0] }; let f: Vec<Fragment> = s.iter().map(|s| c.fragment(body, *s, fm, &p)).collect(); d.argc = body.args as u32; d.bytes = frame_bytes(body.regs) as u32; code.push(install(&entry, &f, (r * 1312) % 4096 & !7)); d.entry = code[j].start }
+            let s = if fm.join == Join::Fragments { starts(body) } else { vec![0] }; let f: Vec<Fragment> = s.iter().map(|s| c.fragment(body, *s, fm, &p)).collect(); d.argc = body.args as u32; d.bytes = frame_bytes(body.regs) as u32; code.push(install(&entry, &f, anywhere(r, i * 100 + j))); d.entry = code[j].start }
         let tagc = |c: &Aligned| &c.0 as *const _ as u64 + T_CLO as u64; let (m, l) = (tagc(&clos[0]), tagc(&clos[1]));
         for j in 0..n { clos[j].0[0] = if fm.entry == Entry::OneLoad { descs[j].entry } else { &*descs[j] as *const Desc as u64 + T_HDR as u64 }; clos[j].0[1] = l; clos[j].0[2] = m }
         let mut x = 88172645463325252u64; unsafe { *vp = (N as u64) << 8 | 3; for k in 0..N { x ^= x << 13; x ^= x >> 7; x ^= x << 17; *vp.add(1 + k) = tagc(&clos[2 + (x >> 20) as usize % places]) } }
@@ -149,3 +149,10 @@ pub fn sites(c: &mut Compiler, forms: &[&str], places: usize, rounds: usize, ms:
     } }
     out
 }
+
+/// Where in 16 KiB a piece of code goes: another place for each process, round and form, 16 bytes aligned.
+fn anywhere(round: usize, form: usize) -> usize {
+    let x = ((std::process::id() as u64) << 24 ^ (round as u64) << 12 ^ form as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15); ((x ^ x >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 40) as usize % 1024 * 16
+}
+/// Fragments start at multiples of this: 32 bytes, what Cranelift prefers for a function on arm64.
+fn align() -> usize { static A: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); *A.get_or_init(|| std::env::var("ALIGN").map_or(32, |v| v.parse().unwrap())) }

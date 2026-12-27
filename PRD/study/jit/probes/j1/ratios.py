@@ -1,13 +1,15 @@
 """The verdicts as ratios of medians: K6, K7 and K11. Prints no figure for a call kernel but a ratio.
 usage: ratios.py OUT [--ns]"""
-import json,statistics as st,sys,glob,collections,math
+import random,json,statistics as st,sys,glob,collections,math
 k=2 if '--ns' in sys.argv else 1; D=collections.defaultdict(list)
-for f in glob.glob(sys.argv[1]+'/*.jsonl'):
+for f in sorted(glob.glob(sys.argv[1]+'/*.jsonl')):
     for l in open(f):
         d=json.loads(l)
         if 'rounds' in d: D[d['cranelift'],d['kernel'],d['form'],d['kib']].append([r[k] for r in d['rounds']])
 def m(*a): return st.median(sum(D[a],[]))
-def runs(a,b): return ' '.join('%.3f'%(st.median(x)/st.median(y)) for x,y in zip(D[a],D[b]))
+random.seed(1)
+def runs(a,b):  # 95% interval, processes drawn again
+    n=len(D[a]); q=sorted((lambda s: st.median(sum((D[a][i] for i in s),[]))/st.median(sum((D[b][i] for i in s),[])))(random.choices(range(n),k=n)) for _ in range(400)); return '%.3f–%.3f'%(q[10],q[389])
 def geo(x): return math.exp(sum(map(math.log,x))/len(x))
 for v in sorted({x[0] for x in D}):
     print(f'== Cranelift {v}')
