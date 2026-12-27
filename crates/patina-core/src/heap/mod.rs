@@ -2944,58 +2944,33 @@ impl Heap {
         result
     }
 
-    /// Check if value is a proper list (ends with null)
+    /// Whether `tv` is a proper list: its chain of cdrs ends in the empty list.
     pub fn is_list(&self, tv: TaggedValue) -> bool {
-        if tv.is_null() {
-            return true;
-        }
-        if !tv.is_pair() {
-            return false;
-        }
-        let mut current = tv;
-        let mut seen = std::collections::HashSet::new();
-
-        loop {
-            if current.is_null() {
-                return true;
-            }
-            if !current.is_pair() {
-                return false;
-            }
-            // Cycle detection
-            if !seen.insert(current.raw()) {
-                return false;
-            }
-            current = self.cdr(current);
-        }
+        self.list_len(tv).is_some()
     }
 
-    /// Get list length (None if not a proper list)
+    /// The length of a proper list, or `None` for any other value, a circular
+    /// list among them.
+    ///
+    /// A cycle is found as [`Heap::spine`] finds one: `slow` moves once for
+    /// every two steps of `current`, so they meet only if the chain comes back
+    /// on itself. A set of the pairs passed cost 467 instructions an element,
+    /// and memory that the process kept (#1204).
     pub fn list_len(&self, tv: TaggedValue) -> Option<usize> {
-        if tv.is_null() {
-            return Some(0);
-        }
-        if !tv.is_pair() {
-            return None;
-        }
         let mut current = tv;
+        let mut slow = tv;
         let mut len = 0;
-        let mut seen = std::collections::HashSet::new();
-
-        loop {
-            if current.is_null() {
-                return Some(len);
-            }
-            if !current.is_pair() {
-                return None;
-            }
-            // Cycle detection
-            if !seen.insert(current.raw()) {
-                return None;
-            }
-            len += 1;
+        while current.is_pair() {
             current = self.cdr(current);
+            len += 1;
+            if len % 2 == 0 {
+                slow = self.cdr(slow);
+                if current == slow {
+                    return None;
+                }
+            }
         }
+        current.is_null().then_some(len)
     }
 
     /// Get nth element of a list (0-indexed)
@@ -3404,6 +3379,34 @@ mod tests {
 
         assert!(!heap.is_list(pair));
         assert_eq!(heap.list_len(pair), None);
+    }
+
+    /// Every short list, proper, improper and circular: a chain of `n` pairs
+    /// that ends in the empty list, in an atom, or in each of its own pairs.
+    #[test]
+    fn a_list_s_length_is_counted_and_a_cycle_has_none() {
+        let heap = Heap::new();
+        for n in 0..=9 {
+            let list = heap.list_from_iter((0..n).map(|i| TaggedValue::fixnum(i as i64)));
+            assert_eq!(heap.list_len(list), Some(n));
+            assert!(heap.is_list(list));
+
+            let mut pairs = Vec::new();
+            let mut at = list;
+            while at.is_pair() {
+                pairs.push(at);
+                at = heap.cdr(at);
+            }
+            let Some(&last) = pairs.last() else { continue };
+            for end in std::iter::once(TaggedValue::fixnum(0)).chain(pairs.iter().copied()) {
+                heap.set_cdr(last, end);
+                assert_eq!(heap.list_len(list), None, "{n} pairs");
+                assert!(!heap.is_list(list), "{n} pairs");
+            }
+        }
+        let atom = TaggedValue::fixnum(1);
+        assert_eq!(heap.list_len(atom), None);
+        assert!(!heap.is_list(atom));
     }
 
     #[test]

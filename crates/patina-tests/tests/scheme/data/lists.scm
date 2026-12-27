@@ -184,6 +184,8 @@
   (length self-cycle))
 (test-error "length rejects a cycle after a prefix" #t
   (length prefixed-cycle))
+(test-equal "list? of a cycle after a prefix" #f
+  (list? prefixed-cycle))
 (test-assert "append shares a circular final argument"
   (let ((result (append '(1 2) prefixed-cycle)))
     (eq? (cddr result) prefixed-cycle)))
