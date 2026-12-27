@@ -1028,7 +1028,9 @@ impl VmState {
 
     /// Load a code object that makes no closure, outside any unit, and return
     /// its descriptor (#942). For the runtime's own stubs, which are never
-    /// let go: the caller roots the descriptor in its slot on `VmState`.
+    /// let go: the caller roots the descriptor in its slot on `VmState`. No
+    /// stub calls a primitive by an instruction, so none is given entries
+    /// ([`Self::enter_primitives`]).
     pub(super) fn load(&mut self, mut code: CodeObject) -> TaggedValue {
         debug_assert!(
             !code
@@ -1038,7 +1040,6 @@ impl VmState {
             "a code object loaded alone makes a closure, of code not loaded with it"
         );
         assert_runnable(&code, 0);
-        self.enter_primitives(&mut code.body.instructions);
         let id = self.next_code_id();
         code.id = id;
         self.store_loaded(code, id)
@@ -4696,6 +4697,62 @@ mod tests {
         let globals = Rc::clone(state.global_env());
         let literals = LiteralPool::new(&state.heap.borrow());
         state.load_unit(top, nested, &globals, literals)
+    }
+
+    /// A loaded unit's calls of primitives have their handlers (#1425), where
+    /// the primitive takes the context and that many arguments, and there are
+    /// no more of them than the loop stages. Without one a call answers the
+    /// same, by the general way, so that nothing else would notice.
+    #[test]
+    fn a_loaded_units_calls_have_their_primitives_handlers() {
+        let mut state = VmState::on_a_fresh_heap();
+        let cases = [
+            ("scheme.base/string-length", 1, true),
+            ("scheme.base/string-length", 2, false),
+            ("scheme.base/vector", INLINE_ARGS, true),
+            ("scheme.base/vector", INLINE_ARGS + 1, false),
+            // It may call its converter, so the machine makes the call.
+            ("scheme.base/make-parameter", 1, false),
+        ];
+        let calls = cases.iter().flat_map(|&(name, count, _)| {
+            let func_id = state.primitive_registry.resolve_index(name);
+            let func_id = PrimitiveFnId(func_id.unwrap_or_else(|| panic!("{name}")) as u32);
+            let (args, entry) = (|| vec![0; count].into(), PrimitiveEntry::default());
+            [
+                Instruction::CallPrimitive {
+                    func_id,
+                    link: 0,
+                    args: args(),
+                    dst: 0,
+                    entry,
+                },
+                Instruction::CallPrimitiveDirect {
+                    func_id,
+                    args: args(),
+                    dst: 0,
+                    entry,
+                },
+            ]
+        });
+        let mut code = code();
+        code.num_regs = 1;
+        code.instructions = calls.chain([Instruction::Return { val: 0 }]).collect();
+        code.links = Rc::new(patina_core::LinkTable::new(Box::new([Rc::from("a-name")])));
+        let unit = load_in_globals(&mut state, code, Vec::new());
+        let loaded = state.code_ref(unit.into_parts().0).expect("loaded");
+        for (i, instruction) in loaded.instructions.iter().enumerate() {
+            let (Instruction::CallPrimitive { entry, .. }
+            | Instruction::CallPrimitiveDirect { entry, .. }) = instruction
+            else {
+                continue;
+            };
+            let (name, count, direct) = cases[i / 2];
+            assert_eq!(
+                entry.0.is_some(),
+                direct,
+                "{name} of {count}: {instruction:?}"
+            );
+        }
     }
 
     #[test]
