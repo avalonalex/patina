@@ -117,7 +117,7 @@
   (good (define x 5) (define y (+ x 1)) (* x y) 30)
   (good (define (five) 5) (+ (five) 1) 6)
   (good (define (size x) (if (string? x) (string-length x) 0)) (+ (size "abc") (size 5)) 3)
-  (strict (define (add-one x) (+ x 1)) (add-one 1) 2)
+  (good (define (add-one x) (+ x 1)) (add-one 1) 2)
   (bad (define (size x) (string-length x)) (size 5))
   (good (define prices '((tea . 3) (cake . 5)))
         (define (price what) (let ((entry (assq what prices))) (if entry (cdr entry) 0)))
@@ -125,14 +125,15 @@
         3)
   (bad (define (f what) (cdr (assq what '((tea . 3))))) (f 'ale))
   (good (define (h) (g)) (define (g) 5) (+ 1 (h)) 6)
-  ;; if it can call itself, nobody can say what it gives
-  (strict (define (f n) (if (eqv? n 0) 0 (f 0))) (f 5) 0)
-  (strict (define (f x) (g x)) (define (g x) (if x 5 (f 1))) (f 1) 5)
+  ;; one that calls itself
+  (good (define (f n) (if (eqv? n 0) 0 (f 0))) (f 5) 0)
+  (good (define (f x) (g x)) (define (g x) (if x 5 (f 1))) (f 1) 5)
   (good (: f (-> Any Integer)) (define (f x) (g x)) (define (g x) (if x 5 (f 1))) (f 1) 5)
   (good (define (f x) (g x)) (: g (-> Any Integer)) (define (g x) (if x 5 (f 1))) (f 1) 5)
   (good (define f (lambda (x) (if (pair? x) (car x) x))) (list (f '(1)) (f 2)) (1 2))
   (good (define f (case-lambda (() 1) ((x) (if (exact-integer? x) x 0)))) (+ (f) (f 5)) 6)
-  (refused (define f (case-lambda (() 1) ((x) (+ x 1)))) (f))
+  (good (define f (case-lambda (() 1) ((x) (+ x 1)))) (f) 1)
+  (refused (define f (case-lambda (() 1) ((x) (+ x 1)))))
   ;; what is wrong inside is said, wherever somebody has looked at it for the first time
   (refused (define (f) (car 5)) (f))
   (refused (define (f) (car 5)) (list 1 (f)))

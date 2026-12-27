@@ -346,7 +346,7 @@
   (says ("in (+ x 1)"
          "   x is Any and has to be Number"
          "   nobody has said what x is: say what the procedure takes and gives, with (ann (lambda ...) (-> ...))")
-    (let ((f (lambda (x) (+ x 1)))) (f 5)))
+    (let ((f (lambda (x) (+ x 1)))) (list f)))
   (says ("in (+ x 1)"
          "   x is Any and has to be Number"
          "   nobody has said what x is: say what the procedure takes and gives, with (ann (lambda ...) (-> ...))")
@@ -653,14 +653,6 @@
          "   6 has to be (Pairof Any Any)")
     (list (raise (car 5)) (car 6))))
 
-(test-group "what has to wait"
-  (says ("in (let loop ((i 0)) (loop i))"
-         "   this is a loop, and I do not know loops yet")
-    (let loop ((i 0)) (loop i)))
-  (says ("in (do ((i 0 (+ i 1))) ((= i 5) i))"
-         "   do is a word of the language that I do not know yet")
-    (do ((i 0 (+ i 1))) ((= i 5) i))))
-
 (test-group "long and deep"
   (says ("in (string-append \"a long string, and after it comes something that does not fit in here any more\" ...)"
          "   'and-this has to be String")
@@ -716,6 +708,12 @@
       (+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)
       (+ 1 1)
       (car 5))
+    ;; there is a limit for all forms together, and each program begins at 0
+    (says ("in (+ 5 1)"
+           "   what stands before this has taken too long, so nobody looks at the rest:"
+           "   type lines for the procedures that it uses will help")
+      (+ 1 1) (+ 2 1) (+ 3 1) (+ 4 1) (+ 5 1) (+ 6 1) (+ 7 1) (+ 8 1))
+    (says () (+ 1 1) (+ 2 1) (+ 3 1))
     (set! steps-so-far right)))
 
 ;; A mistake in the checker itself is a complaint too, and never a yes.  So here is one: from now on

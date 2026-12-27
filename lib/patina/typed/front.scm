@@ -3,7 +3,8 @@
 (define (check-forms forms)
   (listen (lambda () (look-at-program forms (lambda () start))) forms))
 (define (listen look forms)             ; prints the complaints of this look.  Were there none?
-  (set! complaints '()) (set! assigned '())
+  (set! complaints '()) (set! assigned '()) (set! read-already '())
+  (set! for-the-end '())
   (parameterize ((place forms)) (catch look report))
   (let ((said (in-order (once-each (reverse complaints)))))
     (set! complaints '())
@@ -19,7 +20,7 @@
 ;; known before the program begins.
 (define (look-at-program forms see!)
   (define sc #f)
-  (check-size! forms) (begin-work!)
+  (check-size! forms) (begin-work!) (set! all-work 0)
   (let ((new (expand-program forms (lambda () (set! sc (see!))))))
     (and new
          (let ((items (items-of new)))
@@ -43,10 +44,12 @@
           (cons c out)
           (cons (car out) (put c (cdr out)))))
     (if (null? cs) (reverse out) (next (cdr cs) (put (car cs) out)))))
-(define (once-each cs)                  ; a clause of a case-lambda can be read for several types
+(define (once-each cs)                  ; a clause of a case-lambda can be read for several types,
+                                        ; and a procedure without a type line at several calls
   (define (same? a b)
     (and (eq? (complaint-place a) (complaint-place b))
-         (equal? (complaint-lines a) (complaint-lines b))))
+         (or (and (pair? (complaint-calls a)) (pair? (complaint-calls b)))
+             (equal? (complaint-lines a) (complaint-lines b)))))
   (if (null? cs) '()
       (cons (car cs) (once-each (filter (lambda (c) (not (same? (car cs) c))) (cdr cs))))))
 
@@ -63,8 +66,23 @@
                 (for-each (lambda (part) (display " ") (print-part part))
                           (if (pair? line) line (list line)))
                 (newline))
-              (if (eq? form place) (complaint-lines c)
-                  (cons (list "this stands for" (vector form 60)) (complaint-lines c))))))
+              (append
+               (if (eq? form place) '() (list (list "this stands for" (vector form 60))))
+               (complaint-lines c)
+               (map (lambda (call) (list "this is what it does for" (vector (written call) 60)))
+                    (first-ones (complaint-calls c) 3))))))
+(define (written form)                  ; as it stands in the program
+  (cond ((assq form origins) => (lambda (from) (as-written (second from) (cddr from)))) (else form)))
+;;; (watch-loops! #t): from now on one can see how the types of a loop are found.
+(define watching? #f)
+(define (watch-loops! on?) (set! watching? on?))
+(define (show-round number xs types)
+  (display "round ") (display number) (display ":")
+  (for-each (lambda (x t i)
+              (display (if (= i 0) " " "; ")) (print x 60) (display " is ")
+              (print (show (if (text? t) 'procedure t)) 200))
+            xs types (numbers-below (length xs)))
+  (newline))
 ;; Of a form that comes out of these uses of macros: what of it somebody has written in the program.
 (define (as-written form uses)
   (if (null? uses) form

@@ -2,8 +2,10 @@
 ;;; it is, it has the expression that was being looked at, and lines of text.  In a line the strings
 ;;; are words, and (code x) is x as a program would write it.
 (define-record-type complaint
-  (make-complaint whose place uses lines) complaint?
-  (whose complaint-whose) (place complaint-place) (uses complaint-uses) (lines complaint-lines))
+  (make-complaint whose place uses calls lines) complaint?
+  (whose complaint-whose) (place complaint-place) (uses complaint-uses)
+  (calls complaint-calls)               ; of procedures without a type line, that lead here
+  (lines complaint-lines))
 (define (code x) (vector x 400))         ; and how much of it is printed
 (define whose (make-parameter '(0 . #f)))       ; the number of the form, and what it defines
 (define place (make-parameter #f))      ; the expression that is being looked at
@@ -25,7 +27,7 @@
         (else (set! complaints 'wrong))))
 (define (wrong . lines) (raise (new-complaint lines)))
 (define (new-complaint lines)
-  (make-complaint (whose) (place) (uses) (filter (lambda (l) l) lines)))
+  (make-complaint (whose) (place) (uses) (readings) (filter (lambda (l) l) lines)))
 
 ;; The value of the thunk, or what k makes of the complaint that has ended it.  A mistake in the
 ;; checker itself is a complaint too: a program is never accepted because of one.
@@ -35,7 +37,8 @@
               (with-exception-handler
                (lambda (x)
                  (cond ((complaint? x) (out x))
-                       ((variable? x) (raise-continuable x))    ; see `settled`
+                       ((or (variable? x) (round? x))  ; see `settled`, and `read-text`
+                        (raise-continuable x))
                        (else
                         (out (new-complaint
                               (list (list "this is a mistake of the checker, not of the program:"
@@ -43,6 +46,12 @@
                                               (code x)))))))))
                (lambda () (list (thunk))))))))
     (if (complaint? x) (k x) (car x))))
+;; The value of the thunk, or what somebody has raised in it, if that is one of mine.  (`guard` would
+;; do, but hundreds of them inside one another take very long.)
+(define (stopped-by mine? thunk)
+  (call-with-current-continuation
+   (lambda (out)
+     (with-exception-handler (lambda (x) (if (mine? x) (out x) (raise-continuable x))) thunk))))
 (define (with-complaints start thunk)
   (let ((outer complaints))
     (set! complaints start)
@@ -66,15 +75,24 @@
 (define work-limit 100000)
 (define depth (make-parameter 0))
 (define depth-limit 300)
-(define (begin-work!) (set! work 0) (set! steps-before (steps-so-far)))
+(define all-work 0)                     ; for the whole program, without what we are doing now
+(define all-work-limit 200000)
+(define (begin-work!)
+  (set! all-work (+ all-work (work-so-far))) (set! work 0) (set! steps-before (steps-so-far)))
 (define (work!)
   (set! work (+ work 1))
   (if (> (work-so-far) work-limit) (too-long)))
+(define (all-work-done?) (> all-work all-work-limit))
+(define (if-there-is-time thunk)
+  (if (all-work-done?)
+      (wrong "what stands before this has taken too long, so nobody looks at the rest:"
+             "type lines for the procedures that it uses will help")
+      (thunk)))
 (define (work-so-far) (+ work (quotient (- (steps-so-far) steps-before) 10)))
 (define (separately thunk)              ; its work is not counted for what we are in the middle of
   (let ((before (work-so-far)))
     (begin-work!)
-    (let ((x (thunk))) (begin-work!) (set! work before) x)))
+    (let ((x (thunk))) (begin-work!) (set! work before) (set! all-work (- all-work before)) x)))
 (define (too-long)
   (wrong (list "this takes too long: type lines for the procedures that it uses will help, or"
                (code 'ann) "around a" (code 'lambda))))

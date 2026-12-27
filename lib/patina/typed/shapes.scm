@@ -1,10 +1,11 @@
 ;;; How each form has to be written: _ and `type` are anything, `formals` the parameters of a
-;;; lambda, every other word is some name, and ... means more of what stands before it, or none.
+;;; lambda, `step` one expression or none, every other word is some name, and ... means more of what stands before it, or none.
 (define shapes
   '((quote (_ _)) (if (_ _ _) (_ _ _ _)) (lambda (_ formals _ _ ...))
     (case-lambda (_ (formals _ _ ...) (formals _ _ ...) ...)) (set! (_ name _)) (begin (_ _ _ ...))
     (let (_ ((name _) ...) _ _ ...) (_ name ((name _) ...) _ _ ...))
-    (let* (_ ((name _) ...) _ _ ...))
+    (let* (_ ((name _) ...) _ _ ...)) (do (_ ((name _ . step) ...) (_ _ ...) _ ...))
+    (letrec (_ ((name _) ...) _ _ ...)) (letrec* (_ ((name _) ...) _ _ ...))
     (let-values (_ ((formals _) ...) _ _ ...)) (let*-values (_ ((formals _) ...) _ _ ...))
     (and (_ _ ...)) (or (_ _ ...)) (when (_ _ _ _ ...)) (unless (_ _ _ _ ...))
     (cond (_ (_ _ ...) (_ _ ...) ...)) (case (_ _ (_ _ _ ...) (_ _ _ ...) ...))
@@ -19,6 +20,7 @@
 (define (well-formed! word e)
   (define (written-as? p e)
     (cond ((memq p '(_ type)) #t)
+          ((eq? p 'step) (or (null? e) (and (pair? e) (null? (cdr e)))))
           ((eq? p 'formals) (or (null? e) (identifier? e)
                                 (and (pair? e) (identifier? (car e)) (written-as? p (cdr e)))))
           ((symbol? p) (identifier? e))

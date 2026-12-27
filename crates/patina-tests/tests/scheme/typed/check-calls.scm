@@ -154,7 +154,7 @@
         2)
   (good (let ((f (ann (lambda (x) (+ x 1)) (U #f (-> Integer Integer))))) (if f (f 5) 0)) 6)
   (strict ((ann (lambda (x) (+ x 1)) (U #f (-> Integer Integer))) 5) 6)
-  (strict ((lambda (x) (+ x 1)) 5) 6)
+  (good ((lambda (x) (+ x 1)) 5) 6)
   (good ((lambda (x) (if (exact-integer? x) (+ x 1) 0)) 5) 6)
   (bad ((lambda (x) (string-length x)) 5))
   (good (map (lambda (x) (lambda (y) x)) '()) ())

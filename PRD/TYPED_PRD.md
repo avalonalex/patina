@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Date | 2026-12-25, repository `main` at `5c51ed36` |
-| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). Those up to [T3](#t3) are in `lib/`: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives each procedure a type line. For the others there is a design, and a prototype that runs |
+| Date | 2026-12-26, repository `main` at `3ba4ff54` |
+| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). Those up to [T4](#t4) are in `lib/`: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use. For the others there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -260,8 +260,8 @@ is built, there is also what it has in `lib/`.
 | [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 670 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305); [#1350](https://github.com/avalonalex/patina/pull/1350) |
 | [T1](#t1), built | The checker for everyday types | 2,370, built with 1,820 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306); [#1369](https://github.com/avalonalex/patina/pull/1369), [#1373](https://github.com/avalonalex/patina/pull/1373) |
 | [T2](#t2), built | A type for everything in standard Scheme; macros | 610, built with 740 | T1 | 19, part of 20 | [#1307](https://github.com/avalonalex/patina/issues/1307); [#1390](https://github.com/avalonalex/patina/pull/1390) |
-| [T3](#t3), built | `typed` and `use` in a program | 370, built with 600 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
-| [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
+| [T3](#t3), built | `typed` and `use` in a program | 370, built with 600 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308); [#1399](https://github.com/avalonalex/patina/pull/1399) |
+| [T4](#t4), built | Loops, and procedures without a type line | 420, built with 410 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309); [#1409](https://github.com/avalonalex/patina/pull/1409) |
 | [T5](#t5) | Files and libraries. Then the look back: [D2](#d2) | 400 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310) |
 | [T6](#t6) | Numbers: conditions in types | 1,310 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311) |
 | [T7](#t7) | Guards at the border | 290 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312) |
@@ -320,7 +320,9 @@ lets nobody change the type of a name, whether somebody relies on it or not.
 
 <a id="t4"></a>**T4. Loops, and what has no type line.** The checker guesses what the variables of a loop hold, and then
 checks the guess. A procedure without a type line is read again at each call. This is what makes type lines inside of
-procedures unnecessary.
+procedures unnecessary. It is in `lib/` since 2026-12-26. It differs from the prototype in two things. A procedure
+without a type line cannot be used by another typed form, unless it is right for every value. And one that nobody calls
+is looked at all the same.
 
 <a id="t5"></a>**T5. Files.** A checker that reads a file without running it, sees its imports, and says line and
 column. Type lines can stand in a file next to it, so that other people's code can be checked as it is. The answer lists
@@ -395,6 +397,9 @@ Until then a program says with `believe` what it uses of them.
    gaps](typed/TYPED_DESIGN.md#the-promise-exactly) now, and again some that killed it.
    In T3 there were three rounds. The first one found ten kinds. The second one found nine more, and half of them were
    in a rule that had been put in after the first. That rule is gone. The third one was short, and found two.
+   In T4 it was two kinds that had to be closed, and one of them was in the middle of what the stage is about: a
+   procedure that is called again by what it was given. Three more stand with the known gaps. A second attack, only
+   on the repairs, found two more in them.
 
 ## 6. Beside the collector and the JIT
 

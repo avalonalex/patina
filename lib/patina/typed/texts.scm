@@ -1,0 +1,258 @@
+;;; Procedures without a type line, and loops.
+;;;
+;;; Nobody has said what such a procedure takes.  So it has no type, and its text is read again at
+;;; each call: with the arguments of this call, and with all that is known there.  Where a name
+;;; stands for it, the variable knows the text.  The facts of the place where it was written are
+;;; still true where it is called, because it can only be called by somebody inside of that place.
+(define-record-type text
+  (new-text name clauses scope whose lines) text?
+  (name text-name)                      ; that it can call itself by, or #f
+  (clauses text-clauses)                ; ((formals form ...) ...)
+  (scope text-scope)                    ; where it stands, with its own name
+  (whose text-whose)                    ; and in which form of the program that is
+  (lines text-lines))                   ; of a loop: ((variable . type) ...); and #f if it is none
+(define (make-text name e sc)           ; e: a lambda or a case-lambda
+  (new-text name (if (eq? 'lambda (car e)) (list (cdr e)) (cdr e)) sc (whose) #f))
+(define (text-named x sc)
+  (let* ((b (lookup x sc)) (v (and b (eq? 'variable (car b)) (second b))))
+    (and v (not (variable-holds v)) (variable-text v))))
+(define (text-of e sc)                  ; if e is a lambda, or the name of one
+  (if (form-of? e 'lambda 'case-lambda) (make-text #f e sc) (text-named e sc)))
+
+;;; A name as a value.  What is wanted says what the procedure will be given.  If that says nothing, as
+;;; Any does, then it is looked at for arguments of any kind.  Code that is not checked can call it,
+;;; so what it assigns has to be known, and what it uses has to be there.  If it is mentioned where
+;;; that is just being looked at, then all that is known is that it is a procedure.
+(define insides (make-parameter '()))   ; the texts that we are in without rounds
+(define for-anything? (make-parameter '()))     ; those that are looked at for anything
+(define (text-value t sc want)
+  (define (read c ts f sc2)             ; see `look-as`
+    (if (fn-test f)                     ; what the test says, a look in rounds would not tell
+        (begin
+          (if (memq t (insides)) (needs-a-line-as-it-calls-itself (text-name t)))
+          (parameterize ((insides (cons t (insides)))) (look-at-body c ts f sc2)))
+        (let* ((xs (names-of (car c))) (rs (map (lambda (x t) (with-object x (value t))) xs ts))
+               (sc (fold learn sc rs)))
+          (list (if sc (result-type (read-text t c (map cons xs rs) sc (fn-result f))) none) #f))))
+  (if (and (not (to-be-called? want))
+           (or (memq t (for-anything?)) (and want (none? (meet want 'procedure)))))
+      (value 'procedure)
+      (parameterize ((whose (text-whose t))
+                     (for-anything? (if (to-be-called? want) (for-anything?) (cons t (for-anything?)))))
+        (for-each note-read! (text-clauses t))
+        (look-at-clauses (text-clauses t) (with-names (scope-names (text-scope t)) sc) want read))))
+(define (to-be-called? want)            ; and it is said with what
+  (and want (any? (lambda (m) (tagged? m 'fn 'both)) (kinds-in want))))
+(define (loop-of-clause c)              ; if this is being looked at
+  (any? (lambda (t) (and (text-lines t) (memq c (text-clauses t)) t)) (insides)))
+(define (needs-a-line-as-it-calls-itself x)
+  (wrong (list (code x) "can call itself, so it" needs-a-line (code (list ': x '(-> ...))))))
+(define (mentioned v d sc want)         ; the variable v of the definition d has a text
+  (if (or (to-be-called? want) (not d) (not ((kind? 'procedure) (definition-item d))))
+      (text-value (variable-text v) sc want)
+      (begin                            ; whatever it is given
+        (if (and (eq? 'waiting (definition-state d)) (not (memq d (looking-at)))) (look-now-at! d))
+        (cond ((eq? 'broken (definition-state d)) (wrong))
+              ((definition-type d) => value)
+              ((memq d (looking-at)) (value 'procedure))
+              (else (as-a none (value 'any)))))))       ; there is a complaint about it
+(define (must-be-there! x sc)           ; the name x is mentioned, and gets another name
+  (let ((d (defined-in-program x sc))) (if d (use! x d))))
+
+;;; A call.  given: for each name of the clause c, (expression . result) or (expression . text).
+(define (apply-text t args sc want)
+  (let ((c (any? (lambda (c) (and (takes? (car c) (length args)) c)) (text-clauses t))))
+    (if (not c)
+        (wrong (if (pair? (cdr (text-clauses t)))
+                   (string-append "this does not take " (counted (length args) "argument"))
+                   (string-append "this takes " (how-many (caar (text-clauses t))) " and gets "
+                                  (number->string (length args))))))
+    (read-text t c (given-for (car c) args sc) sc want)))
+(define (takes? formals n)
+  (cond ((pair? formals) (and (> n 0) (takes? (cdr formals) (- n 1)))) ((null? formals) (= n 0))
+        (else #t)))
+(define (how-many formals)
+  (if (list? formals) (counted (length formals) "argument")
+      (string-append (counted (- (length (names-of formals)) 1) "argument") " or more")))
+(define (given-for formals args sc)
+  (define (typed a)
+    (or (argument-result a) (look (argument-expression a) (argument-scope a) #f)))
+  (define (text a)
+    (let ((e (argument-expression a)) (sc (argument-scope a)))
+      (if (symbol? e) (must-be-there! e sc))
+      (text-of e sc)))
+  (cond ((null? formals) '())
+        ((pair? formals)
+         (let ((a (car args)))
+           (cons (cons (argument-expression a)
+                       (or (argument-result a) (text a) (typed a)))
+                 (given-for (cdr formals) (cdr args) sc))))
+        (else (let ((rs (map-in-order typed args)))
+                (list (cons formals
+                            (also (apply conj (map result-after rs))
+                              (value (fold pair-type 'null
+                                           (reverse (map (lambda (r) (type-now r sc)) rs)))))))))))
+(define (read-once t c given sc want)
+  (let* ((xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
+         (vs (map (lambda (x) (new-variable x (cdr c) #f)) xs)))
+    (note-read! c)
+    (parameterize ((whose (text-whose t)) (exactly? #f))
+      (settled vs
+        (lambda ()
+          (let ((rs (map-in-order (lambda (l) (named-value (first l) (second l) (third l) sc))
+                                  (map list vs xs (map cdr given)))))
+            (with-variables xs vs forms rs (map result-after rs)
+              (with-names (scope-names (text-scope t)) sc)
+              (lambda (sc) (body (cdr c) sc want)))))))))
+;; The result for the variable v with the name x, that gets g, a result or a text.
+(define (named-value v x g sc)
+  (let ((t (and (text? g) (not (variable-holds v)) g)))
+    (set-variable-text! v t)
+    (with-object x (cond (t (value 'procedure)) ((text? g) (text-value g sc #f)) (else g)))))
+
+;;; If a procedure calls itself, one look has to do for any number of calls.  This goes in rounds.
+;;; First the types of the arguments are what they are at the first call, and nobody knows what the
+;;; procedure gives.  Then each call inside that needs more makes the types larger, and so does the
+;;; value.  When a round finds nothing new, all that it has found is so in every round: it is so at
+;;; the first call, and if it is so at one call, then at the next.  That is an induction.
+;;;
+;;; A text that does not mention itself is read as if it stood at the call.  But it can come back to
+;;; itself through others, or through a procedure that it is given.  If it is given another text then,
+;;; as in (call (lambda () (call (lambda () 5)))), that is read for itself again, and this ends, as a
+;;; program has only so many texts.  If not, the look is given up, and once more it goes in rounds.
+(define-record-type a-round
+  (new-round text clause given age types out changed? number) round?
+  (text round-text) (clause round-clause) (given round-given)
+  (age round-age)                       ; type variables with a larger number are younger
+  (types round-types set-round-types!)  ; or texts, or #f if this is no round, but a single look
+  (out round-out set-round-out!)        ; the type of the value
+  (changed? round-changed? set-round-changed!) (number round-number set-round-number!))
+(define active (make-parameter '()))    ; those that we are in
+(define (active-round t c given)
+  (any? (lambda (r)
+          (and (eq? t (round-text r)) (eq? c (round-clause r))
+               (or (calls-itself? t c) (same-texts? (map cddr given) (map cddr (round-given r)))) r))
+        (active)))
+(define (calls-itself? t c) (and (text-name t) (mentions? (text-name t) (cdr c))))
+(define (same-texts? as bs)             ; from one place in the program, but not always for one scope
+  (or (null? as)
+      (and (if (text? (car as))
+               (and (text? (car bs))
+                    (eq? (cdar (text-clauses (car as))) (cdar (text-clauses (car bs)))))
+               (not (text? (car bs))))
+           (same-texts? (cdr as) (cdr bs)))))
+(define round-limit 40)
+(define readings (make-parameter '()))  ; the calls that lead here, the last one first
+(define (read-text t c given sc want)
+  (define (inside round thunk) (parameterize ((active (cons round (active)))) (thunk)))
+  (define (named given) (map cons (names-of (car c)) given))      ; ((name expression . result) ...)
+  (define (rounds) (in-rounds t c (named given) sc want inside))
+  (define (single)
+    (let* ((round (new-round t c (named given) #f #f #f #f 0)) (outer complaints)
+           (r (stopped-by (lambda (x) (eq? x round))
+                          (lambda () (inside round (lambda () (read-once t c given sc want)))))))
+      (if (eq? r round) (begin (set! complaints outer) (rounds)) r)))
+  (let ((round (active-round t c (named given))))
+    (cond ((and round (round-types round)) (next-call round (named given) sc) (value (round-out round)))
+          (round (raise round))
+          (else (parameterize ((readings (if (or (text-lines t) (null? given)) (readings)
+                                               (cons (place) (readings)))))
+                  (if (calls-itself? t c) (rounds) (single)))))))
+(define (mentions? x e)                 ; each name means one thing in the whole program
+  (if (pair? e) (or (mentions? x (car e)) (mentions? x (cdr e))) (eq? x e)))
+(define (in-rounds t c given sc want inside)
+  (define age (fresh 'round))
+  (define xs (names-of (car c)))
+  (define (line-of x) (cond ((assq x (or (text-lines t) '())) => cdr) (else #f)))
+  (define (at-first p)
+    (define x (car p)) (define e (cadr p)) (define g (cddr p))
+    (let ((line (line-of x)))
+      (cond (line (held-to line e g sc) line)
+            ((text? g) g)
+            (else (grown age none (type-now g sc))))))
+  (define round
+    (new-round t c given age (map-in-order at-first given) none #f 0))
+  (define (larger old r)                ; the type of the value, after a look
+    (let ((new (result-type r)))
+      (cond ((fits? new old) old)
+            ;; it is enough to know that this is what is wanted, where it would grow and grow
+            ((and want (> (round-number round) 3)) want)        ; r is in it, `look` has seen to that
+            (else (larger-type round old new)))))
+  (let next ()
+    (let ((outer complaints) (old (round-out round)))
+      (set-round-number! round (+ 1 (round-number round)))
+      (set-round-changed! round #f)
+      (if watching? (show-round (round-number round) xs (round-types round)))
+      ;; if a text has become a type, then what it gives can be more in this round
+      (inside round (lambda () (next-call round (filter (lambda (p) (text? (cddr p))) given) sc)))
+      (let* ((now (map (lambda (x t) (cons x (if (text? t) t (value t)))) xs (round-types round)))
+             (r (inside round (lambda () (read-once t c now sc want))))
+             (new (larger old r)))
+        (set-round-out! round new)
+        ;; what is wrong now will be wrong with larger types too
+        (if (and (eq? outer complaints) (or (round-changed? round) (not (equal? old new)))) (next)
+            (value new))))))
+;; After two rounds, lists in a list, or at its end, are taken for lists of any length too, and of
+;; several values those in one place go together.  40 rounds are enough for a loop that hands a value
+;; on from one variable to the next, 40 times.  If a type is large after 10 rounds and still grows,
+;; then it always will, and the larger it is, the longer each round takes.
+(define (larger-type round old new)
+  (define (rougher t)
+    (let-values (((many others) (separated (lambda (m) (tagged? m 'many)) (parts t))))
+      (join* (append (if (null? many) '() (list (all-in-one many))) (map part others)))))
+  (define (part m)
+    (cond ((list-type? m) (list-of (general-list (rougher (third m)))))
+          ((tagged? m 'pair) (pair-type (rougher (second m)) (general-list (rougher (third m)))))
+          (else m)))
+  (define (all-in-one ms)               ; of equal length, as others are not wanted anywhere
+    (if (any? (lambda (m) (not (= (length m) (length (car ms))))) ms) (join* ms)
+        (cons 'many (apply map (lambda ts (general-list (rougher (widened (join* ts))))) (map cdr ms)))))
+  (if (or (= (round-number round) round-limit) (and (> (round-number round) 10) (larger-than? 100 old)))
+      (wrong it-grows))
+  (let ((t (grown (round-age round) old new))) (if (> (round-number round) 2) (rougher t) t)))
+;; Its texts are looked at for what the round knows now, and that can bring us here once more.  So each
+;; variable is seen to for itself, and what it is after such a look counts.
+(define (next-call round given sc)      ; the text is called inside of itself
+  (define (now x) (cdr (assq x (map cons (names-of (car (round-clause round))) (round-types round)))))
+  (define (change! x new)
+    (set-round-changed! round #t)
+    (set-round-types! round (map (lambda (y t) (if (eq? x y) new t))
+                                 (names-of (car (round-clause round))) (round-types round))))
+  (define (see-to x e g)
+    (let ((t (now x)) (line (assq x (or (text-lines (round-text round)) '()))))
+      (cond (line (held-to t e g sc))
+            ((eq? t g))                 ; a text, and it hands it on as it is
+            ((text? t)                  ; from now on it is one of several
+             (change! x none)           ; what others put there while we look at it, stays there
+             (let ((r (text-value t sc #f))) (change! x (larger-type round (now x) (result-type r))))
+             (see-to x e g))
+            (else
+             (let ((r (cond ((not (text? g)) g)
+                            ((attempt (lambda () (text-value g sc t)))
+                             => (lambda (r) (if (fits? (result-type r) t) r (text-value g sc #f))))
+                            (else (text-value g sc #f))))
+                   (t (now x)))
+               (if (not (good? r t sc)) (change! x (larger-type round t (type-now r sc)))))))))
+  (for-each (lambda (p) (see-to (car p) (cadr p) (cddr p))) given))
+(define (held-to line e g sc)           ; a type line for a variable of a loop
+  (let ((r (if (text? g) (text-value g sc line) g)))
+    (if (not (good? r line sc)) (mismatch e r sc line line))))
+
+;;; What nobody calls is looked at in the end, for arguments of any kind.
+(define read-already '())               ; the bodies of all texts that somebody has read
+(define (note-read! c)
+  (if (not (memq (cdr c) read-already)) (set! read-already (cons (cdr c) read-already))))
+(define (read? t) (any? (lambda (c) (memq (cdr c) read-already)) (text-clauses t)))
+;; Those of the program come first, see `look-at-the-unread!`, and then those inside of others.
+(define for-the-end '())                ; ((text . thunk) ...), and the thunk looks at it
+(define (look-in-the-end! t look)       ; what is known of it now counts, and not what was before
+  (define (same? l) (eq? (cdar (text-clauses (car l))) (cdar (text-clauses t))))
+  (set! for-the-end
+    (cons (cons t (lambda () (parameterize ((active '()) (readings '()) (whose (text-whose t))) (look))))
+          (filter (lambda (l) (not (same? l))) for-the-end))))
+(define (look-at-the-inner-ones!)
+  (define (look thunk)                  ; it can be the first one who assigns a variable
+    (let ((outer complaints))
+      (if (variable? (stopped-by variable? thunk)) (begin (set! complaints outer) (look thunk)))))
+  (for-each (lambda (l) (if (not (read? (car l))) (catch (lambda () (look (cdr l))) report)))
+            (reverse for-the-end)))

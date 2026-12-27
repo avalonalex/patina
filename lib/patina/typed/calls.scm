@@ -7,10 +7,17 @@
   (guessed argument-guessed set-argument-guessed!))
 (define (make-argument e sc r) (new-argument e sc r #f))
 (define (call e sc want)
-  (let ((rule (rule-of (car e) sc)))
-    (if rule (rule e sc want)
-        (let ((f (look (car e) sc #f)))
-          (apply-to f (read-arguments (cdr e) sc) sc want)))))
+  (let* ((f (car e)) (t (text-of f sc)))
+    (cond (t (if (symbol? f) (must-be-there! f sc))
+             (apply-to t (read-arguments (cdr e) sc) sc want))
+          ((rule-of f sc) => (lambda (rule) (rule e sc want)))
+          ((and (standard? f 'procedure? sc) (= 2 (length e)) (text-named (second e) sc))
+           (test (second e) sc) (value 'true))  ; this does not hand it on to anybody
+          ((makes-procedure? f sc)      ; what it gives will be given these arguments
+           (let ((args (read-arguments (cdr e) sc)))
+             (apply-to (made-for-arguments (make-argument f sc #f) args #f want) args sc want)))
+          (else (let ((r (look f sc #f)))
+                  (apply-to r (read-arguments (cdr e) sc) sc want))))))
 (define (rule-of x sc)                  ; if there is more to say of a call than the type of x says
   (let ((b (lookup x sc)) (d (defined-in-program x sc)))
     (cond (d (use! x d) (definition-rule d))
@@ -24,25 +31,34 @@
           (else (it))))
   (map (lambda (e r) (make-argument e sc r)) es (side-by-side read es sc)))
 (define (makes-procedure? e sc)
-  (and (pair? e) (list? e)
-       (or (form-of? e 'lambda 'case-lambda)
-           (and (or (form-of? e 'if 'begin 'let 'let* 'and 'or 'when 'unless)
-                    (any? (lambda (name) (standard? (car e) name sc))
-                          '(list cons vector values)))
-                (any? (lambda (e) (makes-procedure? e sc)) (cdr e))))))
-(define (apply-to f args sc want)       ; f: the result for the procedure
-  (let* ((known (cons f (filter (lambda (r) r) (map argument-result args))))
-         (inside (fold learn sc known)))
+  (let next ((e e) (sc sc) (n 0))       ; n: so many texts are around this one
+    (define (one? e) (next e sc n))
+    (cond ((symbol? e) (text-named e sc))
+          ((not (and (pair? e) (list? e))) #f)
+          ((form-of? e 'lambda 'case-lambda) #t)
+          ((text-named (car e) sc)
+           => (lambda (t)
+                (and (< n 5) (any? (lambda (c) (next (last c) (text-scope t) (+ n 1)))
+                                   (text-clauses t)))))
+          (else (and (or (form-of? e 'if 'begin 'let 'let* 'and 'or 'when 'unless)
+                         (any? (lambda (name) (standard? (car e) name sc))
+                               '(list cons vector values)))
+                     (any? one? (cdr e)))))))
+(define (apply-to f args sc want)       ; f: the result for the procedure, or its text
+  (let* ((known (filter result? (cons f (map argument-result args)))) (inside (fold learn sc known)))
     (if inside
-        (also (apply conj (map result-after known)) (apply-type (result-type f) args inside want))
+        (also (apply conj (map result-after known))
+          (if (text? f) (apply-text f args inside want)
+              (apply-type (result-type f) args inside want)))
         (begin (for-each look-at-it-too args) never))))
 ;; One of them never comes back, so nothing is called.  But nobody knows which one is computed
 ;; first.  So those that have no result yet need a look too, as here:
 ;; (list (begin (car 5) (lambda () 5)) (raise 1)).  Only a lambda itself does nothing.
 (define (look-at-it-too a)
   (let ((e (argument-expression a)) (sc (argument-scope a)))
-    (if (not (or (argument-result a) (form-of? e 'lambda 'case-lambda)))
-        (look e sc #f))))
+    (cond ((or (argument-result a) (form-of? e 'lambda 'case-lambda)))
+          ((symbol? e) (must-be-there! e sc))
+          (else (look e sc #f)))))
 
 ;; From here on sc knows all that is known when the arguments are there.
 (define (apply-type t args sc want)

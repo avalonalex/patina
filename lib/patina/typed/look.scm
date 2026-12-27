@@ -53,7 +53,7 @@
   (if (not sc) never
       (look-for want e sc
         (lambda ()
-          (cond ((symbol? e) (reference e sc))
+          (cond ((symbol? e) (reference e sc want))
                 ((pair? e) (parameterize ((place e)) (look-inside e sc want)))
                 (else (constant e want)))))))
 (define (look-for want e sc thunk)      ; the thunk looks at e, and what e gives has to be in want
@@ -87,17 +87,19 @@
 ;;; Names.  An entry is (variable v form), see cells.scm; (standard type rule), a standard
 ;;; procedure; (word look), a word of the language; or (type n meaning), see notation.scm.  What
 ;;; comes from other typed forms is a `standard` one, too, if it is a procedure, and other values
-;;; are (object o).
+;;; are (object o).  A procedure without a type line has no type, and what is wanted says what it will
+;;; be given, see texts.scm.
 (define (lookup x sc) (cond ((assq x (scope-names sc)) => cdr) (else #f)))
-(define (reference x sc)
+(define (reference x sc want)
   (let ((b (lookup x sc)))
     (case (and b (car b))
       ((variable)
-       (let* ((v (second b)) (d (variable-definition v)))
-         (if d (use! x d))
+       (let* ((v (second b)) (d (variable-definition v)) (kept? (and d (use! x d))))
          (cond ((variable-holds v) => value)
+               ((variable-text v)
+                (parameterize ((only-kept (if kept? x (only-kept)))) (mentioned v d sc want)))
                ((variable-object v) => (lambda (o) (value-of o sc)))
-               ((and d (or (definition-line d) (definition-type d))) => value)  ; a procedure
+               ((and d (definition-line d)) => value)   ; a procedure
                (else (as-a none (value 'any))))))       ; there is a complaint about its value
       ((standard) (value (second b)))
       ((object) (value-of (second b) sc))
@@ -164,7 +166,7 @@
           (else (as-a want (value 'any))))))
 (define (said-in? e)                    ; is there a complaint about e, or a part of it?
   (and (pair? e) (list? complaints)
-       (or (any? (lambda (c) (eq? e (complaint-place c))) complaints)
+       (or (any? (lambda (c) (or (eq? e (complaint-place c)) (memq e (complaint-calls c)))) complaints)
            (said-in? (car e)) (said-in? (cdr e)))))
 (define (told e rest t)                 ; how a line begins that says what e has to be: it is a t,
   (let ((others (minus 'any t)))        ; and rest is what does not fit

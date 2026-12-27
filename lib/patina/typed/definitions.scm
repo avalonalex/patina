@@ -100,7 +100,8 @@
     (define (new-block)                 ; for each round.  What the variables have learned stays
       (let ((b (make-block top? #f '() sc '() '() #f))
             (types (types-of-lines (filter (kind? 'line) items) sc top?)))
-        (for-each define-variable! vs (append-map (lambda (i) (definitions-of i b types)) forms))
+        (for-each (lambda (v d) (define-variable! v d sc))
+                  vs (append-map (lambda (i) (definitions-of i b types)) forms))
         b))
     (let number ((l items) (n 1))
       (if (pair? l) (begin (set-item-number! (car l) n) (number (cdr l) (+ n 1)))))
@@ -134,15 +135,23 @@
            (item-names i))))
 ;; A variable that is assigned holds what its type line says.  If it has none, then it is no
 ;; procedure that could wait: its value is needed to know what it holds.
-(define (define-variable! v d)
-  (set-variable-definition! v d)
-  (if (variable-holds v)
-      (cond ((definition-line d) => (lambda (t) (set-variable-holds! v t)))
-            ((eq? 'waiting (definition-state d)) (set-definition-state! d #f)))))
+(define (define-variable! v d sc)
+  (let ((i (definition-item d)) (line (definition-line d)))
+    (set-variable-definition! v d)
+    (set-variable-text! v
+      (and ((kind? 'procedure) i) (not line) (not (variable-holds v))
+           (parameterize ((whose (if (block-top? (definition-block d)) (whose-item i) (whose))))
+             (make-text (car (item-names i)) (item-expression i) sc))))
+    (if (and (variable-text v) (not (block-top? (definition-block d))))
+        (look-in-the-end! (variable-text v) (lambda () (look-for-anything d))))
+    (if (variable-holds v)
+        (cond (line (set-variable-holds! v line))
+              ((eq? 'waiting (definition-state d)) (set-definition-state! d #f))))))
 
 ;;; From top to bottom.  The answer is the result of the last item.
 (define (run-items items b want)
   (define (finish r)
+    (set-block-now! b #f)
     (for-each report (reverse (block-said b)))
     (if (block-again b) (once-more (block-again b)))
     r)
@@ -196,9 +205,12 @@
 (define (run-definition i b)
   (let* ((x (car (item-names i))) (e (item-expression i)) (sc (block-scope b))
          (v (variable-of x b)) (line (definition-line (variable-definition v)))
-         (r (one-value-of e (look e sc (or line (contents-wanted v))))))
-    (if (not (or line (block-top? b))) (note-new-vector! v e r sc))
-    (gets x r b)))
+         (t (and (symbol? e) (not line) (not (variable-holds v)) (text-named e sc))))
+    (if t                               ; another name for a procedure without a type line
+        (begin (must-be-there! e sc) (set-variable-text! v t) (value 'void))
+        (let ((r (one-value-of e (look e sc (or line (contents-wanted v))))))
+          (if (not (or line (block-top? b))) (note-new-vector! v e r sc))
+          (gets x r b)))))
 (define (gets x r b)                    ; the variable x gets the value of r
   (let* ((v (variable-of x b)) (line (definition-line (variable-definition v)))
          (sc (learn r (block-scope b)))
@@ -216,21 +228,20 @@
          (cons e (append-map (lambda (e) (keeps e sc)) (cdr e))))
         (else '())))
 
-;;; Somebody mentions the name x, that is defined by d, and so needs its value.
+;;; Somebody mentions the name x, that is defined by d, and so needs its value.  Or it is only put
+;;; into something that is not used yet, and then the answer is #t.
 (define (use! x d)
-  (let* ((b (definition-block d)) (now (block-now b)) (n (item-number (definition-item d))))
+  (let* ((b (definition-block d)) (now (block-now b)) (n (item-number (definition-item d)))
+         (kept? (and now (memq (place) (block-keeps b)))))
     (set-definition-mentioned! d #t)
     (cond ((and now (>= n (item-number now))) (too-early x (item-form now)))
           ((and (block-top? b) (< (car (whose)) n)
                 (or (assq x standard-procedures) (memq x standard-procedures-for-later)))
            (wrong (list "the systems do not agree what" (code x) "is here, because it is defined"
                         "further down: give that another name"))))
-    (if (and now (memq (place) (block-keeps b)))
-        (begin
-          (keep! d (definition-of (car (item-names now)) b))
-          (if (not (definition-line d)) (parameterize ((only-kept x)) (look-at-it! d))))
-        (called! d))
-    (if (eq? 'broken (definition-state d)) (wrong))))   ; no words: there is a complaint already
+    (if kept? (keep! d (definition-of (car (item-names now)) b)) (called! d))
+    (if (eq? 'broken (definition-state d)) (wrong))     ; no words: there is a complaint already
+    kept?))
 (define only-kept (make-parameter #f))  ; a procedure that is not called, but its type is needed
 (define (too-early x running)
   (define (inside? form) (or (eq? form (place)) (any-part? inside? form)))
@@ -252,13 +263,11 @@
     (set-definition-inside! d '())
     (for-each called! ds)
     (look-at-it! d)))
-(define (look-at-it! d)
-  (if (eq? 'waiting (definition-state d))
-      (if (definition-line d) (look-later-at! d) (look-now-at! d))))
-(define (look-later-at! d)
-  (let ((b (definition-block d)))
-    (set-definition-state! d #f)
-    (set-block-called! b (cons d (block-called b)))))
+(define (look-at-it! d)                 ; later, when this item has run
+  (if (and (definition-line d) (eq? 'waiting (definition-state d)))
+      (let ((b (definition-block d)))
+        (set-definition-state! d #f)
+        (set-block-called! b (cons d (block-called b))))))
 (define (look-at-called! b)
   (let ((ds (reverse (block-called b))))
     (set-block-called! b '())
@@ -276,7 +285,40 @@
                           (look-at-it! (definition-of x b)))
                         (item-names i)))
             items)
-  (look-at-called! b))
+  (look-at-called! b)
+  (if (block-top? b) (look-at-the-unread! b items)))
+;; Procedures without a type line.  If nobody has read one yet, then nobody in the program calls it.
+;; First come those that no other item mentions: they can call the others.  And of the rest others
+;; may want to know a type, if there is one that is good for everything.
+(define (look-at-the-unread! b items)
+  (define ds (map (lambda (i) (definition-of (car (item-names i)) b))
+                  (filter (kind? 'procedure) items)))
+  (define (waits? d) (and (not (definition-line d)) (eq? 'waiting (definition-state d))))
+  (define (name d) (car (item-names (definition-item d))))
+  (define (unread? d) (and (waits? d) (not (read? (variable-text (variable-of (name d) b))))))
+  (define (nobody-mentions? d)
+    (not (any? (lambda (i) (and (not (eq? i (definition-item d))) (mentions? (name d) (item-form i))))
+               items)))
+  (define (look-at-those-that! p) (for-each (lambda (d) (if (p d) (look-now-at! d))) ds))
+  (look-at-those-that! (lambda (d) (and (unread? d) (nobody-mentions? d))))
+  (look-at-those-that! unread?)
+  (look-at-the-inner-ones!)
+  (look-at-called! b)
+  (if (pair? libraries)                 ; this is a typed form, so there can be others
+      (separately                       ; for all of them together, as each reads those that it calls
+       (lambda ()
+         (define watched watching?)
+         (define said (block-said b))
+         (set! work (- work-limit 20000))
+         (set! watching? #f)
+         (for-each (lambda (d)
+                     (let ((r (and (waits? d)
+                                   (quietly (lambda () (look-for-anything d))
+                                            (lambda (r fine?) (and fine? r))))))
+                       (if r (set-definition-type! d (result-type r)))))
+                   ds)
+         (set-block-said! b said)
+         (set! watching? watched)))))
 
 ;; For complaints: the name of the procedure that has this clause, (formals form ...), if it has one
 ;; and no type line.
@@ -299,19 +341,24 @@
 (define (look-now-at! d)
   (let* ((i (definition-item d)) (b (definition-block d)) (top? (block-top? b)) (said '()))
     (define (look-at-it)                ; the result, or #f if something has ended the look
-      (parameterize ((looking-at (cons d (looking-at))) (exactly? #f)
-                     (whose (if top? (whose-item i) (whose))))
-        (let ((r (catch (lambda () (look-at-procedure i (block-scope b) #f))
-                        (lambda (c) (report c) #f))))
-          (set! said (most-important complaints))
-          r)))
+      (let ((r (catch (lambda () (if-there-is-time (lambda () (look-for-anything d))))
+                      (lambda (c) (report c) #f))))
+        (set! said (most-important complaints))
+        r))
+    (define late? (all-work-done?))
     (if (memq d (looking-at))
-        (wrong (list (code (car (item-names i))) "can call itself, so it" needs-a-line
-                     (code (list ': (car (item-names i)) '(-> ...))))))
+        (needs-a-line-as-it-calls-itself (car (item-names i))))
     (let ((r (with-complaints '() (if top? (lambda () (separately look-at-it)) look-at-it))))
-      (if r (set-definition-type! d (result-type r)))
-      (set-block-said! b (append said (block-said b)))
+      ;; what is broken has no type, as an extra look for other forms can lose what is said here
+      (if (and r (not (and top? (pair? said)))) (set-definition-type! d (result-type r)))
+      (if (not (and late? (pair? (block-said b)))) (set-block-said! b (append said (block-said b))))
       (set-definition-state! d (if (and top? (pair? said)) 'broken #f)))))
+(define (look-for-anything d)           ; that it may be given
+  (let* ((i (definition-item d)) (b (definition-block d)) (top? (block-top? b)))
+    (parameterize ((looking-at (cons d (looking-at))) (exactly? #f)
+                   (active '()) (readings '())
+                   (whose (if top? (whose-item i) (whose))))
+      (look-at-procedure i (block-scope b) #f))))
 ;; If it needs a type line, then this is all to be said.  The rest may only come from that.
 (define (most-important cs)
   (define (needs-one? c)
@@ -323,11 +370,13 @@
 (define (whose-item i)
   (cons (item-number i) (and (pair? (item-names i)) (car (item-names i)))))
 (define (alone b i thunk)
+  (define (look)                        ; it is enough to say this once
+    (if (and (all-work-done?) (pair? complaints)) (value 'any) (if-there-is-time thunk)))
   (if (not (block-top? b)) (thunk)
       (let* ((before complaints)
              (r (parameterize ((whose (whose-item i)) (place (item-form i)))
                   (begin-work!)
-                  (catch thunk (lambda (c) (report c) (value 'any))))))
+                  (catch look (lambda (c) (report c) (value 'any))))))
         (begin-work!)                   ; if this has taken too long, then only this
         (if (not (eq? before complaints))
             (for-each (lambda (x)
