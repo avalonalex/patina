@@ -117,13 +117,25 @@ fn payload(word: TaggedValue) -> u64 {
 /// registers. The flags are zero until stage 7 has one to set.
 #[inline(always)]
 fn link_word(distance: usize, num_regs: u16) -> TaggedValue {
-    TaggedValue::fixnum(((distance * WORD_BYTES) as u64 | (num_regs as u64) << HIGH_SHIFT) as i64)
+    link_word_of_bytes(distance * WORD_BYTES, num_regs)
+}
+
+/// [`link_word`] of a distance in bytes.
+#[inline(always)]
+fn link_word_of_bytes(distance: usize, num_regs: u16) -> TaggedValue {
+    TaggedValue::fixnum((distance as u64 | (num_regs as u64) << HIGH_SHIFT) as i64)
 }
 
 /// The distance a `link` word holds, in words.
 #[inline(always)]
 fn link_distance(link: TaggedValue) -> usize {
-    (payload(link) & DISTANCE_MASK) as usize / WORD_BYTES
+    link_bytes(link) / WORD_BYTES
+}
+
+/// The distance a `link` word holds, in bytes.
+#[inline(always)]
+fn link_bytes(link: TaggedValue) -> usize {
+    (payload(link) & DISTANCE_MASK) as usize
 }
 
 /// The registers a `link` word counts.
@@ -613,6 +625,251 @@ impl LiveStack {
     }
 }
 
+/// The live stack's top frame as addresses (#1422): what the dispatch loop
+/// keeps in local variables while it runs bytecode, in place of the word
+/// indices [`LiveStack`] keeps. The buffer never moves, so an address holds
+/// as long as the frame does.
+///
+/// A copy, and the stack knows nothing of what is done with it: frames that
+/// [`Self::push`] and [`Self::caller`] make and leave are the stack's only
+/// once [`LiveStack::take_top`] has them. So each method that reads or writes
+/// a word is `unsafe`, with one contract, that the `Top` is **current**: it is
+/// the one `lend_top` answered or the last one made from that, and nothing
+/// else has pushed, popped or cut the stack since.
+#[derive(Clone, Copy)]
+pub(crate) struct Top {
+    /// The frame's first register.
+    regs: *const ValueSlot,
+    /// The end of its window, which is the stack's.
+    end: *const ValueSlot,
+    /// The end of the room the stack was granted ([`Reserved::granted`]):
+    /// what a push past it takes is granted out of line, through the stack.
+    granted: *const ValueSlot,
+}
+
+impl LiveStack {
+    /// The top frame's addresses and its pc. Panics with no frame.
+    #[inline(always)]
+    pub(crate) fn lend_top(&self) -> (Top, usize) {
+        assert!(self.base != 0, "no active frame");
+        let top = Top {
+            regs: self.address_of(self.base * WORD_BYTES),
+            end: self.address_of(self.words.len * WORD_BYTES),
+            granted: self.address_of(self.words.granted * WORD_BYTES),
+        };
+        (top, self.pc)
+    }
+
+    /// Take the stack to be what `top` says it is, with that frame at `pc`
+    /// running `code`.
+    ///
+    /// # Safety
+    ///
+    /// `top` is current ([`Top`]), and every register of the frames pushed
+    /// since it was lent has been written.
+    #[inline(always)]
+    pub(crate) unsafe fn take_top(&mut self, top: Top, pc: usize, code: TaggedValue) {
+        let index = |at: *const ValueSlot| (at.addr() - self.base_address()) / WORD_BYTES;
+        let (base, len) = (index(top.regs), index(top.end));
+        debug_assert!(HEADER_WORDS <= base && base <= len && len <= self.words.granted);
+        self.base = base;
+        self.words.len = len;
+        self.pc = pc;
+        self.top_code.set(code);
+        debug_assert_eq!(self.header(base, CODE).get().raw(), code.raw());
+        debug_assert_eq!(self.top_end(), len);
+    }
+
+    /// The address `bytes` above the stack's first word.
+    #[inline(always)]
+    pub(crate) fn address_of(&self, bytes: usize) -> *const ValueSlot {
+        self.words.first().cast_const().wrapping_byte_add(bytes)
+    }
+}
+
+impl Top {
+    /// How many registers the frame has.
+    #[inline(always)]
+    pub(crate) fn num_regs(self) -> usize {
+        (self.end.addr() - self.regs.addr()) / WORD_BYTES
+    }
+
+    /// The address of the frame's header: the stack's top once it returns.
+    #[inline(always)]
+    pub(crate) fn header_address(self) -> *const ValueSlot {
+        self.regs.wrapping_sub(HEADER_WORDS)
+    }
+
+    /// The stack's top.
+    #[inline(always)]
+    pub(crate) fn end_address(self) -> *const ValueSlot {
+        self.end
+    }
+
+    /// Register `reg`.
+    ///
+    /// # Safety
+    ///
+    /// The top is current, and `reg` is one of the frame's registers.
+    #[inline(always)]
+    pub(crate) unsafe fn reg<'a>(self, reg: Reg) -> &'a ValueSlot {
+        // SAFETY: a word of the frame's window, by the contract, which is in
+        // the reservation and initialized; and a cell, so that a shared
+        // reference allows the stack's writes.
+        unsafe { &*self.regs.add(reg as usize) }
+    }
+
+    /// Header word `field`, as [`FrameStack::header`] counts them.
+    ///
+    /// # Safety
+    ///
+    /// The top is current, or the frame's header is being written (`push`).
+    #[inline(always)]
+    unsafe fn header<'a>(self, field: usize) -> &'a ValueSlot {
+        // SAFETY: every frame has its header right below its registers, and a
+        // word of the reservation is readable before anything is written there:
+        // it is a fresh page's zero, or what an earlier frame left.
+        unsafe { &*self.regs.sub(field) }
+    }
+
+    /// The closure the frame runs.
+    ///
+    /// # Safety
+    ///
+    /// The top is current.
+    #[inline(always)]
+    pub(crate) unsafe fn closure(self) -> TaggedValue {
+        // SAFETY: the caller's.
+        unsafe { self.header(CLOSURE) }.get()
+    }
+
+    /// The descriptor of the code the frame runs and, where a frame was
+    /// pushed above it, the pc it goes on from.
+    ///
+    /// # Safety
+    ///
+    /// The top is current.
+    #[inline(always)]
+    pub(crate) unsafe fn code_and_pc(self) -> (TaggedValue, usize) {
+        // SAFETY: the caller's.
+        let (code, meta) = unsafe { (self.header(CODE), self.header(META)) };
+        (code.get(), meta_pc(meta.get()))
+    }
+
+    /// Push a frame of `num_regs` registers for `code` and `closure` above
+    /// this one, which goes on from `pc`: [`FrameStack::push`], but for the
+    /// registers, each of which the caller writes. `None`, with nothing
+    /// written, where the stack was not granted the room.
+    ///
+    /// # Safety
+    ///
+    /// The top is current. The one answered is, once its registers have been
+    /// written, and this one no longer.
+    #[inline(always)]
+    pub(crate) unsafe fn push(
+        self,
+        pc: usize,
+        code: TaggedValue,
+        closure: TaggedValue,
+        return_reg: Reg,
+        num_regs: u16,
+    ) -> Option<Top> {
+        let regs = self.end.wrapping_add(HEADER_WORDS);
+        let frame = Top {
+            regs,
+            end: regs.wrapping_add(num_regs as usize),
+            granted: self.granted,
+        };
+        if frame.end > frame.granted {
+            return None;
+        }
+        // SAFETY: this frame's header, by the contract; and the new one's,
+        // inside the room the stack was granted, checked above.
+        unsafe {
+            let meta = self.header(META);
+            meta.set(meta_with_pc(meta.get(), pc));
+            let distance = regs.addr() - self.regs.addr();
+            frame.header(HEADER_WORDS).set(TaggedValue::fixnum(0));
+            frame.header(LINK).set(link_word_of_bytes(distance, num_regs));
+            frame.header(CODE).set(code);
+            frame.header(META).set(meta_word(0, return_reg));
+            frame.header(CLOSURE).set(closure);
+        }
+        Some(frame)
+    }
+
+    /// The frame this one returns to, and the register of it that takes the
+    /// value, which is past every register where the call asked for none.
+    ///
+    /// # Safety
+    ///
+    /// The top is current, and its frame is not the stack's first. The one
+    /// answered is current once this one's frame counts as popped.
+    #[inline(always)]
+    pub(crate) unsafe fn caller(self) -> (Top, Reg) {
+        // SAFETY: this frame's header, by the contract.
+        let (link, meta) = unsafe { (self.header(LINK).get(), self.header(META).get()) };
+        let caller = Top {
+            regs: self.regs.wrapping_byte_sub(link_bytes(link)),
+            end: self.header_address(),
+            granted: self.granted,
+        };
+        (caller, meta_return_reg(meta))
+    }
+
+    /// Give the frame to `code` and `closure`, with `num_regs` registers, any
+    /// it grows by holding `fill`: [`FrameStack::replace_top`]. Answers
+    /// `false`, with nothing written, where the stack was not granted the room.
+    ///
+    /// # Safety
+    ///
+    /// The top is current, and stays so.
+    #[inline(always)]
+    pub(crate) unsafe fn replace(
+        &mut self,
+        code: TaggedValue,
+        closure: TaggedValue,
+        num_regs: u16,
+        fill: TaggedValue,
+    ) -> bool {
+        let end = self.regs.wrapping_add(num_regs as usize);
+        if end != self.end {
+            if end > self.granted {
+                return false;
+            }
+            // SAFETY: the words from the window's end to its new one, inside
+            // the room the stack was granted; and the frame's header.
+            unsafe {
+                let mut at = self.end;
+                while at < end {
+                    (*at).set(fill);
+                    at = at.add(1);
+                }
+                let link = self.header(LINK);
+                link.set(link_word_of_bytes(link_bytes(link.get()), num_regs));
+            }
+            self.end = end;
+        }
+        // SAFETY: the frame's header, by the contract.
+        unsafe {
+            self.header(CODE).set(code);
+            self.header(CLOSURE).set(closure);
+        }
+        true
+    }
+
+    /// Give the frame to another closure of the code it runs.
+    ///
+    /// # Safety
+    ///
+    /// The top is current.
+    #[inline(always)]
+    pub(crate) unsafe fn restart(self, closure: TaggedValue) {
+        // SAFETY: the caller's.
+        unsafe { self.header(CLOSURE) }.set(closure);
+    }
+}
+
 /// A copy of a captured copy.
 impl Clone for FrameStack {
     fn clone(&self) -> Self {
@@ -770,14 +1027,6 @@ impl<B: Buffer> FrameStack<B> {
         (self.base != 0).then(|| self.header(self.base, CLOSURE).get())
     }
 
-    /// The closure word of the frame whose first register is word `base`:
-    /// the top frame's for the dispatch loop, which has its base in hand,
-    /// under one range check.
-    #[inline(always)]
-    pub(crate) fn closure_at(&self, base: usize) -> TaggedValue {
-        self.words[base - CLOSURE].get()
-    }
-
     /// The top frame's code word, its descriptor, or [`NO_CODE`] with no
     /// frame, which no descriptor is: what the dispatch loop compares with
     /// the descriptor it caches, with no test of whether a frame is there.
@@ -846,17 +1095,6 @@ impl<B: Buffer> FrameStack<B> {
     }
 
     // ── The dispatch loop's ─────────────────────────────────────────────
-
-    /// One instruction's prologue: the pc, advanced past the instruction.
-    /// The dispatch loop compares its cached descriptor with
-    /// [`Self::top_code_word`] before it, out of the instruction's own
-    /// function (#942's second tuning rule).
-    #[inline(always)]
-    pub(crate) fn take_pc(&mut self) -> usize {
-        let pc = self.pc;
-        self.pc = pc + 1;
-        pc
-    }
 
     #[inline(always)]
     pub(crate) fn set_pc(&mut self, pc: usize) {

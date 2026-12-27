@@ -393,43 +393,6 @@ impl CodeRef {
         })
     }
 
-    /// The code that `word`, a VM closure's code word, names: the running
-    /// code's body `cur_body` with no heap read where the word is
-    /// `cur_desc`, the running code's descriptor (#942's third tuning
-    /// rule); otherwise the descriptor read unchecked; `None` for a retired
-    /// closure's `#f`.
-    #[inline(always)]
-    pub(crate) fn of_closure_word(
-        heap: &patina_core::Heap,
-        word: TaggedValue,
-        cur_desc: TaggedValue,
-        cur_body: *const CodeBody,
-    ) -> Option<CodeRef> {
-        if word.raw() == cur_desc.raw() {
-            debug_assert!(!cur_body.is_null());
-            return Some(CodeRef {
-                desc: word,
-                // SAFETY: the running code's body, never null: the dispatch
-                // loop's cache of the descriptor `RunningCode` roots, whose
-                // unit the top frame keeps in use.
-                body: unsafe { std::ptr::NonNull::new_unchecked(cur_body.cast_mut()) },
-            });
-        }
-        if !word.is_headered() {
-            return None;
-        }
-        // SAFETY: a closure's code word that is a block object is a live
-        // descriptor, which the closure keeps alive, and whose unit escaped
-        // when the closure was made (`CodeBody::escaped`), so it is not
-        // released before the descriptor dies (#943). A debug build checks
-        // it.
-        let parts = unsafe { heap.vm_code_parts_unchecked(word) };
-        Some(CodeRef {
-            desc: word,
-            body: body_pointer(heap, word, parts.body),
-        })
-    }
-
     /// The body's address.
     #[inline(always)]
     pub fn body_ptr(self) -> *const CodeBody {

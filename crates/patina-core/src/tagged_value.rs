@@ -200,13 +200,10 @@ impl TaggedValue {
     pub fn fixnum_add(self, other: Self) -> Option<Self> {
         debug_assert!(self.is_fixnum() && other.is_fixnum());
 
-        let a = self.as_fixnum_unchecked();
-        let b = other.as_fixnum_unchecked();
-
-        match a.checked_add(b) {
-            Some(sum) if Self::fits_fixnum(sum) => Some(Self::fixnum(sum)),
-            _ => None, // Overflow
-        }
+        // As words. The tag is 0 and below the number, so the words' sum is
+        // the sum's word, and it leaves 64 bits just where the sum leaves 61.
+        let sum = (self.0 as i64).checked_add(other.0 as i64)?;
+        Some(Self(sum as u64))
     }
 
     /// Fast fixnum subtraction with overflow check
@@ -214,13 +211,9 @@ impl TaggedValue {
     pub fn fixnum_sub(self, other: Self) -> Option<Self> {
         debug_assert!(self.is_fixnum() && other.is_fixnum());
 
-        let a = self.as_fixnum_unchecked();
-        let b = other.as_fixnum_unchecked();
-
-        match a.checked_sub(b) {
-            Some(diff) if Self::fits_fixnum(diff) => Some(Self::fixnum(diff)),
-            _ => None,
-        }
+        // As words, as `fixnum_add` does.
+        let diff = (self.0 as i64).checked_sub(other.0 as i64)?;
+        Some(Self(diff as u64))
     }
 
     /// Fast fixnum multiplication with overflow check
@@ -228,13 +221,9 @@ impl TaggedValue {
     pub fn fixnum_mul(self, other: Self) -> Option<Self> {
         debug_assert!(self.is_fixnum() && other.is_fixnum());
 
-        let a = self.as_fixnum_unchecked();
-        let b = other.as_fixnum_unchecked();
-
-        match a.checked_mul(b) {
-            Some(prod) if Self::fits_fixnum(prod) => Some(Self::fixnum(prod)),
-            _ => None,
-        }
+        // A number times a word is the product's word (`fixnum_add`).
+        let prod = self.as_fixnum_unchecked().checked_mul(other.0 as i64)?;
+        Some(Self(prod as u64))
     }
 
     /// Fast fixnum comparison (less than)

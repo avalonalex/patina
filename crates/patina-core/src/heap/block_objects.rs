@@ -566,6 +566,12 @@ impl Heap {
         shared
     }
 
+    /// Whether `tv` is a primitive procedure ([`Heap::get_procedure`]).
+    #[inline]
+    pub fn is_primitive(&self, tv: TaggedValue) -> bool {
+        self.headered_as(tv, PRIMITIVE).is_some()
+    }
+
     /// The primitive `tv` is, if it is one. A tree-walker closure is no
     /// `Procedure` since #990: [`Self::closure_parts`] reads one.
     #[inline]

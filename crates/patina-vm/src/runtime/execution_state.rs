@@ -13,9 +13,9 @@ use crate::types::continuation::{
     DynamicWindRecord, ExceptionHandler, Extent, PromptFrame, VmContinuation,
     VmDelimitedContinuation,
 };
-use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom};
+use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom, Top};
 use crate::types::{CallFrame, Depth, FrameStack};
-use patina_core::heap::{Heap, SharedHeap, VectorElements};
+use patina_core::heap::{Heap, VectorElements};
 use patina_core::{
     Carrier, CheckCell, GC_CHECK, LinkTable, SlotVisitor, TaggedValue, Trace, ValueSlot,
 };
@@ -238,7 +238,7 @@ const FILL: TaggedValue = if GC_CHECK {
 /// macOS, which cost a tail call into a window of 16 registers some 55
 /// instructions, and every push the same; measured 2026-11-22 (#714).
 #[inline(always)]
-fn fill_value() -> TaggedValue {
+pub(super) fn fill_value() -> TaggedValue {
     std::hint::black_box(FILL)
 }
 
@@ -283,7 +283,7 @@ fn fill_reused(words: &[ValueSlot], from: usize, to: usize) {
 /// list after them, which `store_args_in_window` writes. A reused window is
 /// filled from here up, in a check build.
 #[inline(always)]
-fn argument_slots(arity: Arity) -> usize {
+pub(super) fn argument_slots(arity: Arity) -> usize {
     match arity {
         Arity::Fixed(n) => n as usize,
         Arity::Variadic(n) => n as usize + 1,
@@ -361,29 +361,39 @@ impl CurCode {
         unsafe { &*self.links }
     }
 
-    /// The cache of the code the top frame's code word `desc` names, read
-    /// from `heap`: where a loop starts and where an escape lands. Panics if
-    /// `desc` is no block object; a check build also checks that it is a
-    /// descriptor whose body is held.
+    /// The code itself, its instructions and what a call asks of it.
     #[inline(always)]
-    pub(super) fn read(heap: &Heap, desc: TaggedValue) -> CurCode {
-        assert!(
-            desc.is_headered(),
-            "a frame's code word is a descriptor whose body is held"
-        );
-        // SAFETY: the top frame's code word (`VmState::current_code`, its
-        // one caller): a live descriptor, which the frame roots, and whose
-        // unit the frame keeps in use, so not released, as for the frame
-        // switch's read (`ExecutionState::switch_code`). Unchecked in a plain
-        // build since 5c.3 (#1055), as that read is.
+    pub(super) fn body(&self) -> &CodeBody {
+        // SAFETY: the body of a descriptor whose unit is in use (the type's
+        // comment).
+        unsafe { &*self.body }
+    }
+
+    /// The code that `desc`, the code word of a frame or of a closure, names:
+    /// `None` for a retired closure's `#f`.
+    ///
+    /// # Safety
+    ///
+    /// `desc`, if a block object, is a live descriptor whose unit is in use:
+    /// a frame's, which the frame roots and keeps in use (`CodeRef`'s
+    /// comment), or a closure's, which the closure keeps alive and whose unit
+    /// escaped when the closure was made (`CodeBody::escaped`), so that it is
+    /// not released before the descriptor dies (#943). A check build checks
+    /// it.
+    #[inline(always)]
+    pub(super) unsafe fn of_word(heap: &Heap, desc: TaggedValue) -> Option<CurCode> {
+        if !desc.is_headered() {
+            return None;
+        }
+        // SAFETY: the caller's contract.
         let parts = unsafe { heap.vm_code_parts_unchecked(desc) };
-        CurCode {
+        Some(CurCode {
             desc,
             body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
             consts: parts.constants,
-            nconst: u32::try_from(parts.len).expect("a constant index is a u16"),
+            nconst: parts.len as u32,
             links: parts.links,
-        }
+        })
     }
 }
 
@@ -537,14 +547,6 @@ impl ExecutionState {
     #[inline(always)]
     pub(super) fn is_empty(&self) -> bool {
         self.stack.is_empty()
-    }
-    /// The closure the top frame runs, if it runs one, for the dispatch
-    /// loop, which has the frame's `base` in hand (`LoadClosure`): the
-    /// read is one range check.
-    #[inline(always)]
-    pub(super) fn closure_of_top(&self, base: usize) -> Option<TaggedValue> {
-        debug_assert_eq!(base, self.top_base());
-        Some(self.stack.closure_at(base)).filter(|closure| closure.is_closure())
     }
     /// The top frame's code word, its descriptor, if there is a frame.
     #[inline(always)]
@@ -1005,58 +1007,28 @@ impl ExecutionState {
         base
     }
 
-    /// One instruction's prologue: the top frame's pc, advanced past the
-    /// instruction, and its window's base. Two loads from the stack's own
-    /// fields: the dispatch loop has made its cache the top frame's code
-    /// before it ([`Self::refresh_code`]).
+    /// Lend the top frame to the dispatch loop, which starts its next
+    /// instruction's work: where it is, its pc, and its code word.
     #[inline(always)]
-    pub(super) fn dispatch_frame(&mut self) -> (usize, usize) {
-        let pc = self.stack.take_pc();
+    pub(super) fn lend_top(&self) -> (Top, usize, TaggedValue) {
         self.clear_awaiting();
-        (pc, self.stack.base())
+        let (top, pc) = self.stack.lend_top();
+        (top, pc, self.stack.top_code_word())
     }
 
-    /// Make `cur` the cache of the top frame's code where its descriptor is
-    /// not the top frame's code word: a compare of raw words, made by the
-    /// dispatch loop before each instruction, not in the instruction's own
-    /// function, whose layout put the switch on the fall-through path and
-    /// cost every bytecode a taken branch (#942's second tuning rule). The
-    /// word is compared with the descriptor `running` roots, so a word equal
-    /// to it is that descriptor (D3, [`RunningCode`]).
+    /// Take the stack back from the dispatch loop: its top frame is `top`,
+    /// at `pc` in the code `desc`, which is the running code from here on
+    /// ([`RunningCode`]). Answers the frame's window base.
+    ///
+    /// # Safety
+    ///
+    /// `LiveStack::take_top`'s.
     #[inline(always)]
-    pub(super) fn refresh_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
-        if cur.desc.raw() != self.stack.top_code_word().raw() {
-            std::hint::cold_path();
-            self.switch_code(cur, heap);
-        }
-    }
-
-    /// [`Self::refresh_code`]'s switch: the cache read from the top frame's
-    /// code word, which `running` then roots. In line, in the dispatch
-    /// loop's cold block: a call there cost more than its body.
-    #[inline(always)]
-    fn switch_code(&self, cur: &mut CurCode, heap: &SharedHeap) {
-        // The compared word itself: with no frame it is `#f`, which a debug
-        // build's check below refuses, as it refuses any word not a live
-        // descriptor. The loop dispatches only with a frame on the stack.
-        let desc = self.stack.top_code_word();
-        // SAFETY: the parts are read out here, before the instruction runs,
-        // and so before the machine's next safe point, where alone a
-        // collection takes the heap whole. Saves the guard's count on every
-        // switch of code.
-        let heap = unsafe { heap.reach() };
-        // SAFETY: the top frame's code word is a live descriptor, which the
-        // frame roots, and whose unit the frame keeps in use, so not
-        // released (`CodeRef`'s comment). A debug build checks it.
-        let parts = unsafe { heap.vm_code_parts_unchecked(desc) };
-        *cur = CurCode {
-            desc,
-            body: crate::types::code_object::body_pointer(heap, desc, parts.body).as_ptr(),
-            consts: parts.constants,
-            nconst: parts.len as u32,
-            links: parts.links,
-        };
+    pub(super) unsafe fn take_top(&mut self, top: Top, pc: usize, desc: TaggedValue) -> usize {
         self.running.0.set(desc);
+        // SAFETY: the caller's.
+        unsafe { self.stack.take_top(top, pc, desc) };
+        self.stack.base()
     }
 
     #[inline(always)]

@@ -6,25 +6,27 @@
 
 pub(super) mod gc_roots;
 mod lent;
+mod running;
 
 #[cfg(feature = "test-support")]
 pub(crate) use gc_roots::collect_with_a_frame_at_an_unmapped_pc;
 use gc_roots::switches;
 pub(crate) use lent::LentDriver;
 pub(super) use lent::{lend_for_load, would_lend};
+use running::{Running, Step};
 
 use super::control::{
-    Reentry, WindStub, abort_to_prompt, across_reentry, call_any, call_closure_from_regs,
+    Reentry, WindStub, abort_to_prompt, across_reentry, call_any,
     call_value, call_value_with_probe, capture_delimited, captured_handlers, classify_error,
-    exec_call_primitive, exec_call_primitive_direct, exec_flonum_op, find_prompt,
+    exec_call_primitive, exec_call_primitive_direct, cx_call_failed, find_prompt,
     finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
-    pop_resolved_extents, push_invoke_step, raise_step, resume_step, self_tail_call,
-    spread_apply_args, step_wind_jump, step_wind_jump_with, tail_call_closure_resolved,
-    tail_call_other_closure, tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
+    pop_resolved_extents, push_invoke_step, raise_step, resume_step,
+    spread_apply_args, step_wind_jump, step_wind_jump_with,
+    tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
     unpack_values, vm_raise_value, wind_step,
 };
-use super::execution_state::{CurCode, ReturnFrame};
-use crate::compiler::liveness::destination;
+use super::execution_state::ReturnFrame;
+use crate::compiler::liveness::{check_operands, destination};
 use crate::error::{VmError, frame_refusal};
 use crate::types::code_object::{CodeBody, CodeObject, CodeRef, RegisterMapCensus, RegisterMaps};
 use crate::types::continuation::{
@@ -991,11 +993,7 @@ impl VmState {
                 .any(|instr| matches!(instr, Instruction::MakeClosure { .. })),
             "a code object loaded alone makes a closure, of code not loaded with it"
         );
-        debug_assert!(
-            code.instructions.iter().all(|instr| instr.link().is_none()),
-            "a code object loaded alone names a global, which only a unit's link table holds"
-        );
-        assert_fits_a_frames_pc(&code);
+        assert_runnable(&code, 0);
         let id = self.next_code_id();
         code.id = id;
         self.store_loaded(code, id)
@@ -1144,15 +1142,6 @@ impl VmState {
             );
             let mut constants = std::mem::take(&mut code.constants);
             for instr in &mut code.body.instructions {
-                debug_assert!(
-                    instr
-                        .link()
-                        .is_none_or(|k| (k as usize) < links.names().len()),
-                    "{:?} names link {:?}, past its unit's table of {}",
-                    code.body.id,
-                    instr.link(),
-                    links.names().len()
-                );
                 if let Instruction::MakeClosure { code: operand, .. } = instr {
                     // The compiler returns the code of every lambda it
                     // compiled alongside the code that makes it, and
@@ -1182,7 +1171,7 @@ impl VmState {
             }
             code.constants = constants;
             code.escaped = escaped.clone();
-            assert_fits_a_frames_pc(&code);
+            assert_runnable(&code, links.names().len());
             descs.insert(label, self.store_loaded(code, top_id));
         }
         let desc = descs[&top_label];
@@ -1514,13 +1503,8 @@ impl VmState {
             .heap
             .try_borrow()
             .and_then(|heap| CodeRef::of(&heap, frame.desc).map(|code| code.id));
-        panic!(
-            "read of a retired register {how}: r{reg} at pc {} of #{} \
-             (a liveness map said it was dead, or its activation never wrote \
-             it; #625, #714, docs/GC_DESIGN.md §11)",
-            frame.pc.saturating_sub(1),
-            id.map_or_else(|| format!("{:?}", frame.desc), |id| id.to_string())
-        )
+        let code = id.map_or_else(|| format!("{:?}", frame.desc), |id| id.to_string());
+        retired_register(how, reg, frame.pc.saturating_sub(1), code)
     }
 
     /// Capture a full continuation of the machine as it stands, as
@@ -1654,17 +1638,6 @@ impl VmState {
             .count();
         self.execution.restore(&heap, words, cc)?;
         Ok((kept, inside))
-    }
-
-    /// The cache of the top frame's code, which a dispatch loop takes as
-    /// its `cur_code` where it starts and where an escape lands: its
-    /// descriptor recorded as the running code (`RunningCode`, #836, #942),
-    /// since each of those polls next.
-    pub(super) fn current_code(&self) -> Result<CurCode, VmError> {
-        let desc = self.execution.top_desc().expect("no active frame");
-        let cur = CurCode::read(&self.heap.borrow(), desc);
-        self.execution.set_running(desc);
-        Ok(cur)
     }
 
     /// The code the descriptor `desc` names, read from the heap: a stub's,
@@ -2229,12 +2202,15 @@ fn post_order(
     order
 }
 
-/// Refuse code whose pcs a frame's header cannot hold (#908, decision A3 on
-/// #782): a pc is 29 bits of the header's `meta` word, so a code object has
-/// fewer than 2²⁹ instructions, the pc one past its last among them.
+/// Refuse code that the machine cannot run as it runs code, with no more
+/// checks: [`check_operands`]' rules, for a unit whose link table has `names`
+/// names; and code whose pcs a frame's header cannot hold (#908, decision A3
+/// on #782): a pc is 29 bits of the header's `meta` word, so a code object
+/// has fewer than 2²⁹ instructions, the pc one past its last among them.
 /// Checked where code is loaded, once, and not where a pc is written. No
 /// compiler output comes near it: that many instructions are 20 GiB.
-fn assert_fits_a_frames_pc(code: &CodeBody) {
+fn assert_runnable(code: &CodeObject, names: usize) {
+    check_operands(code, code.constants.len(), names);
     assert!(
         code.instructions.len() < crate::types::frame_stack::MAX_INSTRUCTIONS,
         "a code object of {} instructions: a frame's pc is below {}",
@@ -2560,15 +2536,6 @@ pub(super) enum LoopDriver<'l> {
 
 /// [`run_loop_until_outcome`]'s loop, run with `VmState::driver` set for it.
 fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmError> {
-    // The open `AssertNoGc` windows, checked at every poll (#624).
-    let assert_no_gc = AssertNoGcCount::of(&state.heap);
-
-    // Loop-resident copy of the top frame's code object: dispatch borrows it
-    // instead of cloning the `Rc` out of the frame on every instruction (two
-    // refcount writes per dispatch), refreshing it in its prologue when the
-    // frame's code changes — call, return, tail call, continuation invoke.
-    let mut cur_code = state.current_code()?;
-
     // A handler installed during this loop is dead once the loop's frame has
     // returned, and this count is the only thing that identifies it: a
     // tail-called `with-exception-handler` installs at `exit_depth`, which is
@@ -2616,24 +2583,27 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
     loop {
         // No poll here (#700): the machine polls where `PRD/GC_PRD.md` §12
         // puts the poll sites, not before every instruction:
-        // - at a closure's entry (the call paths in `control.rs`);
-        // - on a generic call's return (`dispatch_one_instruction`);
+        // - at a closure's entry (`Running::entry_polls`, and the call paths
+        //   in `control.rs`);
+        // - on a generic call's return (`run_bytecode`);
         // - where an escape lands (below);
         // - at the loop's start (above).
         // A return is none, but runs a collection that has waited past the
         // bound (`collect_if_overdue`, #1205).
         // Every loop the compiler emits passes one, since its jumps only go
         // forward.
-        //
-        // No `AssertNoGc` window may be open between instructions, whatever
-        // the loop: a check build asserts it on every iteration of every
-        // loop, nested or not, rather than only at the polls, which an
-        // outermost loop's frame entries alone would reach (#624).
-        assert_no_gc.assert_none_open();
-
-        patina_core::census::vm_instruction();
-        state.execution.refresh_code(&mut cur_code, &state.heap);
-        match dispatch_one_instruction(state, &cur_code, exit_depth) {
+        let step = match state.tracer.clone() {
+            None => run_bytecode::<false>(state, exit_depth),
+            Some(tracer) => {
+                trace_before(state, &tracer);
+                let step = run_bytecode::<true>(state, exit_depth);
+                if let Ok(None) = step {
+                    trace_after(state, &tracer);
+                }
+                step
+            }
+        };
+        match step {
             Ok(Some(val)) => {
                 state.execution.close_handlers(handlers_at_entry);
                 state.execution.close_prompts(prompts_at_entry);
@@ -2677,7 +2647,6 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                     // or this loop could not be running.
                     state.pending_transfer = false;
                     state.reentry_kept = None;
-                    cur_code = state.current_code()?;
                     // A continuation reinstated: a poll site (§12), since the
                     // frame it landed in resumes at a pc no entry poll sees.
                     if let Err(e) = poll(state) {
@@ -2758,6 +2727,18 @@ fn clear_failed_destination(state: &mut VmState) {
     if let Some(dst) = failed.and_then(destination) {
         state.execution.await_destination(base, dst);
     }
+}
+
+/// The panic of a read of register `reg`, retired, at `pc` of `code`
+/// (`VmState::read_of_a_retired_register`).
+#[cold]
+#[inline(never)]
+fn retired_register(how: &str, reg: Reg, pc: usize, code: impl std::fmt::Display) -> ! {
+    panic!(
+        "read of a retired register {how}: r{reg} at pc {pc} of #{code} \
+         (a liveness map said it was dead, or its activation never wrote \
+         it; #625, #714, docs/GC_DESIGN.md §11)"
+    )
 }
 
 /// GC safe point: the VM's root set, handed to the shared driver. Returns
@@ -3120,440 +3101,359 @@ fn store_global_cold(
         .map_err(|_| VmError::UnboundVariable { name: name.clone() })
 }
 
-/// Shared skeleton of every inline primitive opcode arm (Track P P3): run
-/// `$fast` (which yields `Option<TaggedValue>`) only while the primitive is
-/// unshadowed; on `Some`, write `$dst`; otherwise funnel the exact same
-/// operands through `exec_call_primitive` — the registry handler the generic
-/// path uses — and propagate a continuation escape out of
-/// `dispatch_one_instruction`. Keeping the guard/fallback/escape plumbing
-/// here means an opcode arm contains only its genuinely opcode-specific
-/// fast path. An arithmetic arm's `else exec_flonum_op(op)` puts `op`, its
-/// answer for two flonums, between the two (5f.2, #1058).
-macro_rules! inline_primitive {
-    ($state:ident, $base:ident, $exit_depth:ident, $func_id:ident, $link:ident, $dst:ident,
-     [$($arg:expr),+], $fast:block) => {
-        inline_primitive!($state, $base, $exit_depth, $func_id, $link, $dst, [$($arg),+],
-                          $fast else exec_call_primitive())
-    };
-    ($state:ident, $base:ident, $exit_depth:ident, $func_id:ident, $link:ident, $dst:ident,
-     [$($arg:expr),+], $fast:block else $slow:ident($($op:expr)?)) => {
-        let fast = if !$state.is_primitive_shadowed($func_id.0 as usize) {
-            $fast
-        } else {
-            None
+/// Run bytecode until an instruction needs the machine whole, and then that
+/// instruction: what it came to, `Some` where it ended the loop. The one
+/// place where instructions are decoded and run (D3 of `PRD/JIT_PRD.md`).
+///
+/// `run` is the machine while the instructions run, with the program counter,
+/// the registers' address and the running code in this function's locals
+/// ([`running`]). An arm does the common case of its instruction with it, and
+/// falls out of the `match` to the next. The rest of an arm, and the whole of
+/// a rare one, is a closure handed to [`Running::outside`], which gives the
+/// machine back first: what is in it reads and writes `state`, the registers
+/// by `state.reg_at(base, …)` and `ExecutionState::set_top`, and answers what
+/// the instruction came to. `dispatch_loop` then comes back here.
+///
+/// With `TRACED`, for an attached tracer, one instruction and no more.
+#[inline(never)]
+fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> Step {
+    let mut run = Running::enter(state, exit_depth);
+
+    /// Register `$reg` of the running frame.
+    macro_rules! get {
+        ($reg:expr) => {
+            // SAFETY: an operand of the running instruction, as every use
+            // below passes.
+            unsafe { run.get($reg) }
         };
-        match fast {
-            Some(val) => $state.execution.set_top($base, $dst, val),
-            None => {
-                if let Some(escaped) = $slow(
-                    $state, $base, $func_id, $link, &[$($arg),+], $dst, $exit_depth, $($op)?
-                )? {
-                    return Ok(Some(escaped));
+    }
+    /// Write register `$reg` of the running frame.
+    macro_rules! set {
+        ($reg:expr, $value:expr) => {{
+            let value = $value;
+            // SAFETY: as `get!`'s.
+            unsafe { run.set($reg, value) }
+        }};
+    }
+    /// Go on at `$target`.
+    macro_rules! jump {
+        ($target:expr) => {
+            // SAFETY: the running instruction's target, as every use below
+            // passes.
+            unsafe { run.jump($target) }
+        };
+    }
+    /// Call the primitive `$id`, which the program has not rebound, on
+    /// `$args`: here if it takes the context, and otherwise by `$slow`.
+    macro_rules! primitive {
+        ($id:expr, $args:expr, $dst:ident, $slow:expr) => {
+            match run.call_primitive($id, $args) {
+                Ok(Some(value)) => set!($dst, value),
+                Ok(None) => return run.outside($slow),
+                Err(error) => {
+                    return run
+                        .outside(move |state, base| cx_call_failed(state, base, $dst, error));
                 }
             }
-        }
-    };
-}
-
-/// Dispatch a single instruction. Returns `Ok(Some(val))` if the loop should
-/// exit, `Ok(None)` to continue, or `Err` on error.
-///
-/// `inline(always)`, because LLVM finds it too large to inline into the loop,
-/// its one caller. As a call it saved and restored twelve registers and passed
-/// its result through memory for every instruction, a quarter of the time of
-/// the R7RS benchmarks (#1203).
-#[inline(always)]
-fn dispatch_one_instruction(
-    state: &mut VmState,
-    cur_code: &CurCode,
-    exit_depth: Depth,
-) -> Result<Option<TaggedValue>, VmError> {
-    // One frame access per dispatch: read `pc` and fold in its advance
-    // (instructions that jump overwrite it), and hoist the register window
-    // base for the frame-stable arms (`reg_at`/`ExecutionState::set_top`).
-    // The loop has made `cur_code` the top frame's code already
-    // (`ExecutionState::refresh_code`), and it is read by reference (#942's
-    // first tuning rule).
-    let (pc, base) = state.execution.dispatch_frame();
-    let cur: &CurCode = cur_code;
-    debug_assert!(!cur.body.is_null() && state.execution.top_desc() == Some(cur.desc));
-    // SAFETY: the body of the descriptor the top frame runs, which
-    // `RunningCode` roots, and whose unit is in use while this instruction
-    // runs: the frame holds it, and no release lets go of the running unit,
-    // which is released only once its form's loop has returned (`execute`,
-    // `vm_eval_expr`). An instruction that pops the frame, a tail call's,
-    // runs on with the store's slot, the descriptor's entry and the
-    // `running` root still holding the body (`CodeRef`'s comment).
-    let code: &CodeBody = unsafe { &*cur.body };
-
-    let instr = code.instructions.get(pc).ok_or_else(|| VmError::Runtime {
-        message: format!("PC {} out of bounds in #{}", pc, code.id),
-    })?;
-
-    // ── Trace: before instruction ────────────────────────────────────
-    if let Some(tracer) = state.tracer.clone() {
-        let f = state.execution.top_frame().unwrap();
-        let depth = state.execution.frame_count();
-        tracer.borrow_mut().pre_instruction_with_depth(
-            state.execution.registers(),
-            &f,
-            code,
-            cur.links(),
-            pc,
-            instr,
-            depth,
-        );
+        };
+    }
+    /// An inline primitive opcode (Track P P3): `$fast`, an `Option`, while
+    /// the program has not rebound the primitive; then the registry's
+    /// handler, by the way every other primitive call takes, so that results,
+    /// promotion and error messages are its; and a rebound one's call.
+    macro_rules! inline_primitive {
+        ($id:ident, $link:ident, $dst:ident, [$($arg:expr),+], $fast:expr) => {{
+            let unshadowed = run.unshadowed($id);
+            match if unshadowed { $fast } else { None } {
+                Some(value) => set!($dst, value),
+                None => {
+                    let args = [$($arg),+];
+                    let slow = move |state: &mut VmState, base| {
+                        exec_call_primitive(state, base, $id, $link, &args, $dst, exit_depth)
+                    };
+                    if !unshadowed {
+                        return run.outside(slow);
+                    }
+                    primitive!($id, &args, $dst, slow);
+                }
+            }
+        }};
+    }
+    /// The callee's frame is complete, and at its entry: the poll that every
+    /// loop of the program passes (§12, #700).
+    macro_rules! enter_callee {
+        () => {
+            if run.entry_polls() {
+                return run.outside(|state, _| poll_slow(state).map(|()| None));
+            }
+        };
     }
 
-    match *instr {
-        // ── Load / Store ────────────────────────────────────────────────
-        Instruction::LoadImmediate { dst, val } => {
-            state.execution.set_top(base, dst, val);
-        }
+    loop {
+        match *run.fetch() {
+            // ── Load / Store ────────────────────────────────────────────
+            Instruction::LoadImmediate { dst, val } => set!(dst, val),
 
-        Instruction::LoadConst { dst, idx } => {
-            // The cached buffer, bounds-checked against the cached length:
-            // no heap borrow, and no pointer into the blocks (decision D3 on
-            // #782).
-            if idx >= cur.nconst {
-                return Err(VmError::Runtime {
-                    message: format!("constant index {} out of bounds", idx),
-                });
+            Instruction::LoadConst { dst, idx } => {
+                // SAFETY: the running instruction's operand.
+                set!(dst, unsafe { run.constant(idx as usize) });
             }
-            debug_assert!(!cur.consts.is_null());
-            // SAFETY: `idx` is in bounds of the cached buffer, checked above;
-            // the buffer is the running descriptor's own, outside the
-            // blocks, so no allocation moves it, and `RunningCode` roots the
-            // descriptor.
-            let val = unsafe { *cur.consts.add(idx as usize) };
-            state.execution.set_top(base, dst, val);
-        }
 
-        Instruction::Move { dst, src } => {
-            let val = state.reg_at(base, src);
-            state.execution.set_top(base, dst, val);
-        }
+            Instruction::Move { dst, src } => set!(dst, get!(src)),
 
-        Instruction::LoadClosure { dst, slot } => {
-            let closure = state
-                .execution
-                .closure_of_top(base)
-                .ok_or_else(|| VmError::Runtime {
-                    message: "LoadClosure in non-closure frame".into(),
-                })?;
-            let val = state
-                .heap
-                .borrow()
-                .get_vm_closure_free_var(closure, slot as usize)
-                .ok_or_else(|| VmError::Runtime {
-                    message: format!("closure slot {} out of range", slot),
-                })?;
-            state.execution.set_top(base, dst, val);
-        }
-
-        Instruction::LoadSelf { dst } => {
-            let closure = state
-                .execution
-                .closure_of_top(base)
-                .ok_or_else(|| VmError::Runtime {
-                    message: "LoadSelf in non-closure frame".into(),
-                })?;
-            state.execution.set_top(base, dst, closure);
-        }
-
-        Instruction::LoadGlobal { dst, link } => {
-            // link[k] → record → cell → value, under one shared borrow of
-            // the heap (#836): the unit's table, linked where it was
-            // compiled, names the record, so the read keys on the binding,
-            // never the spelling. `code` is the loop's running code, not a
-            // borrow of `state`.
-            let val = {
-                let heap = state.heap.borrow();
-                cur.links().get(&heap, link)
-            };
-            let val = match val {
-                Some(val) => val,
-                None => load_global_cold(state, cur.links(), link)?,
-            };
-            state.execution.set_top(base, dst, val);
-        }
-
-        Instruction::StoreGlobal { link, src } => {
-            let val = state.reg_at(base, src);
-            // #852's order: the old value from the cell the store writes,
-            // the mark, then the store.
-            let target = {
-                let heap = state.heap.borrow();
-                cur.links().assignee(&heap, link)
-            };
-            match target {
-                Some((cell, old)) => {
-                    mark_if_shadowing_primitive_value(state, old, val);
-                    LinkTable::assign(&state.heap.borrow(), cell, val);
+            Instruction::LoadClosure { dst, slot } => {
+                let value = (run.closure())
+                    .and_then(|c| run.heap().get_vm_closure_free_var(c, slot as usize));
+                match value {
+                    Some(value) => set!(dst, value),
+                    None => return run.outside(move |_, _| Err(no_free_variable(slot))),
                 }
-                None => store_global_cold(state, cur.links(), link, val)?,
             }
-        }
 
-        Instruction::Define { link, src } => {
-            let val = state.reg_at(base, src);
-            // By name, in the namespace the unit was linked in: `define_record`
-            // stores into the namespace's own cell, re-points a record over an
-            // import, or adopts the placeholder or the read-through record the
-            // unit's table links, keeping its word, and reports the definition
-            // to `PATINA_SCOPE_TRACE` (#836). `ns` borrows the running code,
-            // not `state`.
-            let links = cur.links();
-            let ns = (links.namespace()).expect("a unit's table is linked at load");
-            define_global(state, ns, Rc::clone(links.name(link)), val);
-        }
-
-        // ── Closure Creation ────────────────────────────────────────────
-        Instruction::MakeClosure {
-            dst,
-            code: child,
-            ref free_vars,
-        } => {
-            // The child's descriptor, one of this code's constants since its
-            // load (#942): the operand is its index, read as `LoadConst`
-            // reads one, through the cache.
-            let k = child.constant_index();
-            if k >= cur.nconst as usize {
-                return Err(VmError::Runtime {
-                    message: format!("closure code index {k} out of bounds"),
-                });
-            }
-            debug_assert!(!cur.consts.is_null());
-            // SAFETY: `k` is in bounds of the cached buffer, checked above;
-            // the buffer is the running descriptor's, outside the
-            // blocks, and `RunningCode` roots the descriptor (decision D3).
-            let child = unsafe { *cur.consts.add(k) };
-            // The closure holds no environment: its code reads the
-            // namespace its unit's link table was linked in, which is the
-            // maker's, since a unit's members share one table (`load_unit`).
-            debug_assert!(
-                (state.heap.borrow().vm_code_parts(child))
-                    .is_some_and(|parts| std::ptr::eq(parts.links, cur.links)),
-                "{:?} makes a closure of code that does not share its link table (#836)",
-                code.id
-            );
-            // Its free variables go from the registers into the closure as
-            // it is made, in the blocks since 5c.4 (#1055).
-            // SAFETY: `child` is one of the running code's constants, the
-            // descriptor its unit's load made for the member (#942), live
-            // while the running descriptor, which `RunningCode` roots,
-            // holds it; a check build checks it.
-            let closure_val = unsafe {
-                state
-                    .heap
-                    .borrow()
-                    .alloc_vm_closure_unchecked(child, free_vars.len(), |i| {
-                        state.reg_at(base, free_vars[i])
-                    })
-            };
-            // A closure can outlive the form: its unit, the maker's, which
-            // every member shares, escapes (#943). One store.
-            code.escaped.set();
-            state.execution.set_top(base, dst, closure_val);
-        }
-
-        // ── Control Flow ────────────────────────────────────────────────
-        // Every jump goes forward, so every loop passes a call or a tail
-        // call, and with it a poll at the callee's entry (§12, #700).
-        Instruction::Jump { target } => {
-            debug_assert!(
-                target > pc,
-                "a backward jump at pc {pc} would loop without a poll"
-            );
-            state.execution.set_pc(target);
-        }
-
-        Instruction::JumpIf { cond, target } => {
-            debug_assert!(
-                target > pc,
-                "a backward jump at pc {pc} would loop without a poll"
-            );
-            let val = state.reg_at(base, cond);
-            if val != TaggedValue::FALSE {
-                state.execution.set_pc(target);
-            }
-        }
-
-        Instruction::JumpUnless { cond, target } => {
-            debug_assert!(
-                target > pc,
-                "a backward jump at pc {pc} would loop without a poll"
-            );
-            let val = state.reg_at(base, cond);
-            if val == TaggedValue::FALSE {
-                state.execution.set_pc(target);
-            }
-        }
-
-        Instruction::JumpUnlessShadowed { form, target } => {
-            debug_assert!(
-                target > pc,
-                "a backward jump at pc {pc} would loop without a poll"
-            );
-            if !state.is_control_shadowed(form) {
-                state.execution.set_pc(target);
-            }
-        }
-
-        // ── Function Calls ──────────────────────────────────────────────
-        Instruction::Call {
-            func,
-            ref args,
-            dst,
-        } => {
-            let func_val = state.reg_at(base, func);
-            // Closure fast path: copy args from the caller's window straight
-            // into the fresh callee window — no argument buffer at all. The
-            // callee's code from its closure's code word, with no heap read
-            // of a descriptor where it is the running code (#942's third
-            // tuning rule).
-            // Non-closure callees (control primitives, continuations,
-            // parameters, deopt'd primitives) take the generic probing path
-            // with a plain collected Vec, exactly as before the fast path.
-            let callee = {
-                let heap = state.heap.borrow();
-                heap.get_vm_closure_code(func_val)
-                    .and_then(|w| CodeRef::of_closure_word(&heap, w, cur.desc, cur.body))
-            };
-            if let Some(callee) = callee {
-                call_closure_from_regs(state, func_val, callee, base, args, dst)?;
-            } else {
-                let arg_vals: Vec<TaggedValue> =
-                    args.iter().map(|&r| state.reg_at(base, r)).collect();
-                state.execution.await_destination(base, dst);
-                call_value_with_probe(state, func_val, None, &arg_vals, dst)?;
-                // A generic call's return: a poll site (§12). A closure's
-                // frame polls at its entry instead.
-                poll(state)?;
-            }
-        }
-
-        Instruction::TailCall { func, ref args } => 'tail: {
-            const INLINE_ARGS: usize = 16;
-            let func_val = state.reg_at(base, func);
-            // Closure fast path, tail shape: the frame window is reused in
-            // place, so the args are staged through a stack buffer before
-            // the overwrite — still no heap allocation. A self tail call
-            // first, by the closure's code word against the running code's
-            // descriptor, before any `CodeRef` is built: the cached body is
-            // the callee's (#942's third tuning rule).
-            let word = state.heap.borrow().get_vm_closure_code(func_val);
-            if let Some(w) = word
-                && w.raw() == cur.desc.raw()
-                && args.len() <= INLINE_ARGS
-            {
-                let mut buf = [TaggedValue::UNSPECIFIED; INLINE_ARGS];
-                for (i, &r) in args.iter().enumerate() {
-                    buf[i] = state.reg_at(base, r);
+            Instruction::LoadSelf { dst } => match run.closure() {
+                Some(closure) => set!(dst, closure),
+                None => {
+                    return run.outside(|_, _| {
+                        Err(VmError::Runtime {
+                            message: "LoadSelf in non-closure frame".into(),
+                        })
+                    });
                 }
-                self_tail_call(state, base, code, func_val, &buf[..args.len()])?;
-                break 'tail;
-            }
-            let callee = word.and_then(|w| {
-                CodeRef::of_closure_word(&state.heap.borrow(), w, cur.desc, cur.body)
-            });
-            if let Some(callee) = callee {
-                if args.len() <= INLINE_ARGS {
-                    let mut buf = [TaggedValue::UNSPECIFIED; INLINE_ARGS];
-                    for (i, &r) in args.iter().enumerate() {
-                        buf[i] = state.reg_at(base, r);
+            },
+
+            // link[k] → record → cell → value (#836): the unit's table,
+            // linked where it was compiled, names the record, so the read
+            // keys on the binding, never the spelling.
+            Instruction::LoadGlobal { dst, link } => {
+                let code = run.code();
+                match code.links().get(run.heap(), link) {
+                    Some(value) => set!(dst, value),
+                    None => {
+                        return run.outside(move |state, base| {
+                            let value = load_global_cold(state, code.links(), link)?;
+                            state.execution.set_top(base, dst, value);
+                            Ok(None)
+                        });
                     }
-                    // Not the running code: a self tail call went above.
-                    tail_call_other_closure(state, func_val, callee, &buf[..args.len()])?;
-                } else {
-                    let arg_vals: Vec<TaggedValue> =
-                        args.iter().map(|&r| state.reg_at(base, r)).collect();
-                    tail_call_closure_resolved(state, func_val, callee, &arg_vals)?;
                 }
-            } else {
-                let arg_vals: Vec<TaggedValue> =
-                    args.iter().map(|&r| state.reg_at(base, r)).collect();
-                if let Some(exit_val) =
-                    tail_call_value_with_probe(state, func_val, None, &arg_vals, exit_depth)?
-                {
-                    return Ok(Some(exit_val));
-                }
-                poll(state)?;
             }
-        }
 
-        Instruction::Apply {
-            func,
-            ref args,
-            dst,
-        } => {
-            let func_val = state.reg_at(base, func);
-            let arg_vals = spread_apply_args(state, base, args)?;
+            // #852's order: the old value from the cell the store writes,
+            // the mark, which only a primitive's needs, then the store.
+            Instruction::StoreGlobal { link, src } => {
+                let (value, code) = (get!(src), run.code());
+                match code.links().assignee(run.heap(), link) {
+                    Some((cell, old)) if !run.heap().is_primitive(old) => {
+                        LinkTable::assign(run.heap(), cell, value);
+                    }
+                    _ => {
+                        return run.outside(move |state, _| {
+                            store_global(state, code.links(), link, value)?;
+                            Ok(None)
+                        });
+                    }
+                }
+            }
+
+            // By name, in the namespace the unit was linked in:
+            // `define_record` stores into the namespace's own cell, re-points
+            // a record over an import, or adopts the placeholder or the
+            // read-through record the unit's table links, keeping its word,
+            // and reports the definition to `PATINA_SCOPE_TRACE` (#836).
+            Instruction::Define { link, src } => {
+                let (value, code) = (get!(src), run.code());
+                return run.outside(move |state, _| {
+                    let links = code.links();
+                    let ns = links.namespace().expect("a unit's table is linked at load");
+                    define_global(state, ns, Rc::clone(links.name(link)), value);
+                    Ok(None)
+                });
+            }
+
+            // ── Closures and variables' cells ───────────────────────────
+            Instruction::MakeClosure {
+                dst,
+                code,
+                ref free_vars,
+            } => {
+                // SAFETY: the running instruction's operands.
+                set!(dst, unsafe {
+                    run.make_closure(code.constant_index(), free_vars)
+                });
+            }
+
+            Instruction::AllocCell { dst, src } => {
+                set!(dst, run.heap().alloc_mutable_cell(get!(src)));
+            }
+
+            Instruction::ReadCell { dst, cell } => {
+                match run.heap().read_mutable_cell(get!(cell)) {
+                    Some(value) => set!(dst, value),
+                    None => return run.outside(|_, _| Err(not_a_cell("ReadCell"))),
+                }
+            }
+
+            Instruction::WriteCell { cell, src } => {
+                let (cell, value) = (get!(cell), get!(src));
+                // SAFETY: the instruction's operands, read from its
+                // registers: live words of this heap, and nothing collects
+                // while the store runs.
+                let (cell, value) = unsafe {
+                    (
+                        patina_core::Value::from_tagged(cell),
+                        patina_core::Value::from_tagged(value),
+                    )
+                };
+                // Through the funnel (#708), which checks the holder.
+                if !(run.heap()).try_store(patina_core::CellValue(cell), value) {
+                    return run.outside(|_, _| Err(not_a_cell("WriteCell")));
+                }
+            }
+
+            // ── Control Flow ────────────────────────────────────────────
+            Instruction::Jump { target } => jump!(target),
+
+            Instruction::JumpIf { cond, target } => {
+                if get!(cond) != TaggedValue::FALSE {
+                    jump!(target);
+                }
+            }
+
+            Instruction::JumpUnless { cond, target } => {
+                if get!(cond) == TaggedValue::FALSE {
+                    jump!(target);
+                }
+            }
+
+            Instruction::JumpUnlessShadowed { form, target } => {
+                if run.control_unshadowed(form) {
+                    jump!(target);
+                }
+            }
+
+            // ── Function Calls ──────────────────────────────────────────
+            Instruction::Call {
+                func,
+                ref args,
+                dst,
+            } => {
+                let callee = get!(func);
+                // SAFETY: the running instruction's operands.
+                if !unsafe { run.call(callee, args, dst) } {
+                    return run.outside(|state, base| {
+                        let args = registers_at(state, base, args);
+                        let code = CodeRef::of_closure(&state.heap.borrow(), callee);
+                        state.execution.await_destination(base, dst);
+                        call_value_with_probe(state, callee, code, &args, dst)?;
+                        // The callee's entry, or a generic call's return: a
+                        // poll site (§12) either way.
+                        poll(state)?;
+                        Ok(None)
+                    });
+                }
+                enter_callee!();
+            }
+
+            Instruction::TailCall { func, ref args } => {
+                let callee = get!(func);
+                // SAFETY: the running instruction's operands.
+                if !unsafe { run.tail_call(callee, args) } {
+                    return run.outside(|state, base| {
+                        let args = registers_at(state, base, args);
+                        let code = CodeRef::of_closure(&state.heap.borrow(), callee);
+                        let exit =
+                            tail_call_value_with_probe(state, callee, code, &args, exit_depth)?;
+                        if exit.is_none() {
+                            poll(state)?;
+                        }
+                        Ok(exit)
+                    });
+                }
+                enter_callee!();
+            }
+
             // The same dispatcher `Call` uses, so `apply` accepts every
-            // callee a direct call accepts — continuations and VM-intercepted
+            // callee a direct call accepts: continuations and VM-intercepted
             // control primitives included.
-            state.execution.await_destination(base, dst);
-            call_value(state, func_val, &arg_vals, dst)?;
-            poll(state)?;
-        }
-
-        Instruction::TailApply { func, ref args } => {
-            let func_val = state.reg_at(base, func);
-            let arg_vals = spread_apply_args(state, base, args)?;
-            // Likewise the dispatcher `TailCall` uses. Shaped like `TailCall`'s
-            // arm too, rather than returning outright: the non-escape path has
-            // to fall out of the match to reach the post-instruction tracer
-            // hook below.
-            if let Some(exit_val) = tail_call_value(state, func_val, &arg_vals, exit_depth)? {
-                return Ok(Some(exit_val));
+            Instruction::Apply {
+                func,
+                ref args,
+                dst,
+            } => {
+                return run.outside(|state, base| {
+                    let callee = state.reg_at(base, func);
+                    let args = spread_apply_args(state, base, args)?;
+                    state.execution.await_destination(base, dst);
+                    call_value(state, callee, &args, dst)?;
+                    poll(state)?;
+                    Ok(None)
+                });
             }
-            poll(state)?;
-        }
 
-        Instruction::Return { val } => {
-            let result = state.reg_at(base, val);
-            let frame = state.execution.pop_frame();
-            let depth = state.execution.depth();
-            if depth == exit_depth || depth == Depth::BASE {
-                // Reached target depth (or absolute bottom) — this loop is
-                // done. Handlers installed under it close in the loop itself.
-                return Ok(Some(result));
+            // Likewise the dispatcher `TailCall` uses.
+            Instruction::TailApply { func, ref args } => {
+                return run.outside(|state, base| {
+                    let callee = state.reg_at(base, func);
+                    let args = spread_apply_args(state, base, args)?;
+                    let exit = tail_call_value(state, callee, &args, exit_depth)?;
+                    if exit.is_none() {
+                        poll(state)?;
+                    }
+                    Ok(exit)
+                });
             }
-            // Write result into caller's return_reg.
-            let return_reg = frame.return_reg;
-            state
-                .execution
-                .return_into(ReturnFrame::Top, return_reg, result)?;
-            pop_resolved_extents(state, exit_depth);
-            // No poll site, but the bound of a posted collection's wait
-            // (#1205): the frame is at the pc it resumes from, its result
-            // written, as after a generic call that answered at once.
-            if state.mutator.poll_due() || switches::collect_at_returns() {
-                collect_if_overdue(state)?;
-            }
-        }
 
-        // ── call-with-values (instruction-level) ─────────────────────────
-        Instruction::CallWithValues {
-            dst,
-            consumer,
-            producer_result,
-        } => {
-            let consumer_val = state.reg_at(base, consumer);
-            let produced_vals = unpack_values(state, state.reg_at(base, producer_result));
-            state.execution.await_destination(base, dst);
-            if let Some(result) = call_any(state, consumer_val, &produced_vals, dst)? {
-                state.execution.return_into(ReturnFrame::Top, dst, result)?;
+            Instruction::Return { val } => {
+                let result = get!(val);
+                if !run.return_value(result) {
+                    return run.outside(move |state, _| {
+                        let frame = state.execution.pop_frame();
+                        let depth = state.execution.depth();
+                        if depth == exit_depth || depth == Depth::BASE {
+                            // Reached target depth (or absolute bottom): this
+                            // loop is done. Handlers installed under it close
+                            // in the loop itself.
+                            return Ok(Some(result));
+                        }
+                        // Write result into caller's return_reg.
+                        (state.execution).return_into(
+                            ReturnFrame::Top,
+                            frame.return_reg,
+                            result,
+                        )?;
+                        pop_resolved_extents(state, exit_depth);
+                        if state.mutator.poll_due() || switches::collect_at_returns() {
+                            collect_if_overdue(state)?;
+                        }
+                        Ok(None)
+                    });
+                }
+                // No poll site, but the bound of a posted collection's wait
+                // (#1205): the frame is at the pc it resumes from, its result
+                // written, as after a generic call that answered at once.
+                if run.return_polls() {
+                    return run.outside(|state, _| collect_if_overdue(state).map(|()| None));
+                }
             }
-            poll(state)?;
-        }
 
-        Instruction::TailCallWithValues {
-            consumer,
-            producer_result,
-        } => {
-            let consumer_val = state.reg_at(base, consumer);
-            let produced_vals = unpack_values(state, state.reg_at(base, producer_result));
+            // ── call-with-values (instruction-level) ────────────────────
+            Instruction::CallWithValues {
+                dst,
+                consumer,
+                producer_result,
+            } => {
+                return run.outside(move |state, base| {
+                    let consumer_val = state.reg_at(base, consumer);
+                    let produced_vals = unpack_values(state, state.reg_at(base, producer_result));
+                    state.execution.await_destination(base, dst);
+                    if let Some(result) = call_any(state, consumer_val, &produced_vals, dst)? {
+                        (state.execution).return_into(ReturnFrame::Top, dst, result)?;
+                    }
+                    poll(state)?;
+                    Ok(None)
+                });
+            }
+
             // A tail call of the consumer like any other, so it goes where
             // `TailCall`'s callee does: a primitive consumer runs *before*
             // this frame is popped. Popping first, as this arm did until
@@ -3563,751 +3463,783 @@ fn dispatch_one_instruction(
             // with a comparator that called `k` lost the escape and answered
             // `member`'s own result. The continuation's re-entry boundaries
             // tell it now (`VmState::reentry`).
-            if let Some(exit_val) =
-                tail_call_value(state, consumer_val, &produced_vals, exit_depth)?
-            {
-                return Ok(Some(exit_val));
+            Instruction::TailCallWithValues {
+                consumer,
+                producer_result,
+            } => {
+                return run.outside(move |state, base| {
+                    let consumer_val = state.reg_at(base, consumer);
+                    let produced_vals = unpack_values(state, state.reg_at(base, producer_result));
+                    let exit = tail_call_value(state, consumer_val, &produced_vals, exit_depth)?;
+                    if exit.is_none() {
+                        poll(state)?;
+                    }
+                    Ok(exit)
+                });
             }
-            poll(state)?;
-        }
 
-        // ── dynamic-wind (instruction-level) ──────────────────────────
-        Instruction::PushWind { before, after } => {
-            let before_val = state.reg_at(base, before);
-            let after_val = state.reg_at(base, after);
-            // The handlers' extent: a vector the live handler stack keeps
-            // from the moment it is made (#944), or the one it kept.
-            let handlers = captured_handlers(state);
-            state
-                .execution
-                .push_wind(DynamicWindRecord::new(before_val, after_val, handlers));
-        }
+            // ── dynamic-wind (instruction-level) ────────────────────────
+            Instruction::PushWind { before, after } => {
+                return run.outside(move |state, base| {
+                    let before_val = state.reg_at(base, before);
+                    let after_val = state.reg_at(base, after);
+                    // The handlers' extent: a vector the live handler stack
+                    // keeps from the moment it is made (#944), or the one it
+                    // kept.
+                    let handlers = captured_handlers(state);
+                    let record = DynamicWindRecord::new(before_val, after_val, handlers);
+                    state.execution.push_wind(record);
+                    Ok(None)
+                });
+            }
 
-        Instruction::PopWind => {
             // Pop the top wind record. The after-thunk is called by a
             // separate Call instruction emitted after this in the codegen.
-            if !state.execution.winds().is_empty() {
-                state.execution.pop_wind();
+            Instruction::PopWind => {
+                return run.outside(|state, _| {
+                    if !state.execution.winds().is_empty() {
+                        state.execution.pop_wind();
+                    }
+                    Ok(None)
+                });
             }
-        }
 
-        Instruction::ResumePrimitive => {
             // A resumable primitive's call has returned into `resume_stub`'s
             // frame; see [`Instruction::ResumePrimitive`].
-            super::control::resume_primitive(state, base)?;
-        }
+            Instruction::ResumePrimitive => {
+                return run.outside(|state, base| {
+                    super::control::resume_primitive(state, base).map(|()| None)
+                });
+            }
 
-        Instruction::CollectAtCall { at } => {
             // A resumable primitive asked for a collection at its call; see
             // [`Instruction::CollectAtCall`].
-            let collected = collect_at_call(state, at);
-            state
-                .execution
-                .set_top(base, resume_step::RESULT, TaggedValue::boolean(collected));
-        }
+            Instruction::CollectAtCall { at } => {
+                return run.outside(move |state, base| {
+                    let collected = TaggedValue::boolean(collect_at_call(state, at));
+                    (state.execution).set_top(base, resume_step::RESULT, collected);
+                    Ok(None)
+                });
+            }
 
-        Instruction::LoadLibraryAtCall => {
             // A built-in primitive asked for a library to be loaded at its
             // call; see [`Instruction::LoadLibraryAtCall`].
-            super::control::load_at_call(state, base)?;
-        }
+            Instruction::LoadLibraryAtCall => {
+                return run.outside(|state, base| {
+                    super::control::load_at_call(state, base).map(|()| None)
+                });
+            }
 
-        Instruction::ResumeForce => {
             // A promise's thunk has returned into `force_stub`'s frame; see
             // [`Instruction::ResumeForce`].
-            super::control::resume_force(state, base)?;
-        }
+            Instruction::ResumeForce => {
+                return run.outside(|state, base| {
+                    super::control::resume_force(state, base).map(|()| None)
+                });
+            }
 
-        Instruction::ResumeRaise => {
             // The handler of a raise has returned. Its stub frame says which
             // raise this was and what that still owes; see
             // [`Instruction::ResumeRaise`].
-            let handler = state.reg_at(base, raise_step::HANDLER);
-            let exception = state.reg_at(base, raise_step::EXCEPTION);
-            let continuable = state.reg_at(base, raise_step::CONTINUABLE);
-
-            if continuable.is_truthy() {
-                // Read here rather than above: the non-continuable branch
-                // never uses it, and decoding it there would report a
-                // malformed register on a path that does not read one.
-                let below = state
-                    .reg_at(base, raise_step::DEPTH_BELOW)
-                    .as_fixnum()
-                    .ok_or_else(|| VmError::Runtime {
-                        message: "raise step: stub register is not a fixnum".into(),
-                    })? as usize;
-                // R7RS 6.11: the handler is installed again for the rest of
-                // the thunk's extent once it has returned from a
-                // `raise-continuable`. Its depth is restored from a distance
-                // below this frame rather than from an absolute index,
-                // because this frame may have been captured and replayed
-                // somewhere else — resumed through a composable continuation,
-                // or re-entered through the `handler-k` a declining `guard`
-                // clause invokes. An absolute index would name a frame in the
-                // stack the raise happened on, and after either of those the
-                // live stack is a different one.
-                let stub_depth = state.execution.top_frame_depth();
-                state.execution.restore_handler(ExceptionHandler {
-                    handler,
-                    stack_depth: stub_depth.lowered_by(below),
-                });
-                // The `Return` after this one delivers the handler's value as
-                // the value of `(raise-continuable …)`.
-            } else {
-                // R7RS 6.11: "If the handler returns, a secondary exception
-                // is raised in the same dynamic environment as the handler."
-                // That environment is the one standing right here — the entry
-                // this raise popped has deliberately not been put back.
-                let secondary = state.heap.borrow().alloc_exception(
-                    patina_core::ExceptionKind::Error,
-                    "exception handler returned from non-continuable exception".to_string(),
-                    vec![exception],
-                );
-                vm_raise_value(state, secondary, raise_step::RESULT, false)?;
+            Instruction::ResumeRaise => {
+                return run.outside(|state, base| resume_raise(state, base).map(|()| None));
             }
-        }
 
-        Instruction::ResumeComposableInvoke => {
             // A `before` thunk of a composable invoke's extent re-entry has
             // returned. Its stub frame holds the rest of the invoke; take it
             // and go on.
-            let cont = state.reg_at(base, invoke_step::CONT);
-            let value = state.reg_at(base, invoke_step::VALUE);
-            // Not `unwrap_or(0)`: this window is restored from a snapshot by
-            // a re-entering continuation, so "the slot does not hold what I
-            // wrote" is the failure this stub has, and a default conflates it
-            // with a legitimate zero. `dst = 0` would deliver the resumed
-            // computation into the invoke site's r0 — often a `MutableCell` —
-            // with no message.
-            let malformed = || VmError::Runtime {
-                message: "composable invoke: stub register is not a fixnum".into(),
-            };
-            let dst = state
-                .reg_at(base, invoke_step::DST)
-                .as_fixnum()
-                .ok_or_else(malformed)? as u16;
-            let index = state
-                .reg_at(base, invoke_step::INDEX)
-                .as_fixnum()
-                .ok_or_else(malformed)? as usize;
-            let window = AssertNoGc::new(state.heap());
-            state.execution.pop_frame();
-            // Freed with its frame. `ResumeWindJump`'s window was once kept
-            // when its frame popped, and copying that rule without its reason
-            // is what made this leak: a jump's arrival *replaces* the
-            // register file, so an un-freed window cost one travel; a
-            // composable invoke *extends* it, so the window is stranded under
-            // everything appended after it and is reclaimed only when the
-            // enclosing frame returns — which for a tail-recursive loop of
-            // invokes is never. Measured: 27 MB against `main`'s 10 at 400k
-            // invokes, growing without bound. (A jump's stub frame now stays
-            // for its whole travel, #714, so no window outlives its frame.)
-            //
-            // Safe because the four values are already in Rust locals, and
-            // nothing between here and the next write of `cont` — into the
-            // next step's window, or nowhere if this was the last — reaches a
-            // GC safe point. Those live in `run_loop_until_outcome`'s loop,
-            // one dispatch out. `window`, opened before the pop, asserts it
-            // (#624): `push_invoke_step` closes it once the next stub holds
-            // `cont` and `value`, and the last step holds it until the
-            // captured frames are appended. `dc` is `cont`'s head, read out
-            // of its words (#945), and nothing reads it past the window.
-            resume_composable_invoke(state, cont, value, dst, index, window)?;
-        }
+            Instruction::ResumeComposableInvoke => {
+                return run.outside(|state, base| {
+                    resume_composable_invoke_step(state, base).map(|()| None)
+                });
+            }
 
-        Instruction::ResumeWindJump => {
             // A wind thunk of a jump has returned. Its stub frame holds the
             // rest of the jump; take it and go on travelling.
-            let target = state.reg_at(base, wind_step::TARGET);
-            let value = state.reg_at(base, wind_step::VALUE);
-            let entering = state.reg_at(base, wind_step::ENTERING);
-            let window = AssertNoGc::new(state.heap());
-            // The stub frame stays on top for the whole travel (#714): the
-            // next step restarts it in place, and arrival replaces it with
-            // the target's frames. So `target`, the continuation object
-            // each step reads its words in (#945), stays rooted in its
-            // window, with `value`, and no word is left outside a frame's
-            // window. The frame was popped here until then, its
-            // window kept on the register file as the two's only root, a
-            // word outside every window that an interleaved stack cannot
-            // keep (`PRD/GC_PRD.md` §11.1, invariant 1).
-            //
-            // `window` asserts no safe point from here to the step's end,
-            // inside `step_wind_jump_with`, which closes it (#624): the step
-            // holds the target's head, its extents by value, and on arrival
-            // holds `value` in a Rust local from the restore to the delivery.
-            // The rest of the arm — the entered record's push and the abort
-            // landing — is `resume_wind_jump`'s, out of line (#945).
-            return Err(resume_wind_jump(state, target, value, entering, window));
-        }
+            Instruction::ResumeWindJump => {
+                return run.outside(|state, base| {
+                    let target = state.reg_at(base, wind_step::TARGET);
+                    let value = state.reg_at(base, wind_step::VALUE);
+                    let entering = state.reg_at(base, wind_step::ENTERING);
+                    let window = AssertNoGc::new(state.heap());
+                    // The stub frame stays on top for the whole travel
+                    // (#714): the next step restarts it in place, and arrival
+                    // replaces it with the target's frames. So `target`, the
+                    // continuation object each step reads its words in
+                    // (#945), stays rooted in its window, with `value`, and
+                    // no word is left outside a frame's window. The frame was
+                    // popped here until then, its window kept on the register
+                    // file as the two's only root, a word outside every
+                    // window that an interleaved stack cannot keep
+                    // (`PRD/GC_PRD.md` §11.1, invariant 1).
+                    //
+                    // `window` asserts no safe point from here to the step's
+                    // end, inside `step_wind_jump_with`, which closes it
+                    // (#624): the step holds the target's head, its extents
+                    // by value, and on arrival holds `value` in a Rust local
+                    // from the restore to the delivery.
+                    Err(resume_wind_jump(state, target, value, entering, window))
+                });
+            }
 
-        // ── Continuations ───────────────────────────────────────────────
-        Instruction::AbortToPrompt { tag, val, dst } => {
-            let tag_val = state.reg_at(base, tag);
-            let abort_val = state.reg_at(base, val);
-            let prompt_idx = find_prompt(state, tag_val)?;
-            // `dst` was the hole of the capture an abort made until #1029;
-            // nothing is captured now.
-            let _ = dst;
-            // Never returns: the travel either pushed a thunk's frames or
+            // ── Continuations ───────────────────────────────────────────
+            // Never goes on: the travel either pushed a thunk's frames or
             // landed, and either way the loop that owns what is on the stack
-            // decides, as for every other continuation invoke.
-            return Err(abort_to_prompt(state, prompt_idx, &[abort_val]));
-        }
-
-        Instruction::CaptureComposable { dst, tag } => {
-            let tag_val = state.reg_at(base, tag);
-            let prompt_idx = find_prompt(state, tag_val)?;
-            state.execution.await_destination(base, dst);
-            // `dst` is both where the continuation object goes and the hole
-            // it delivers into: invoking it makes *this* call return again,
-            // with the delivered value in place of the continuation.
-            //
-            // From capture to the write of the object, no safe point: the
-            // extents' vectors, and then the object, are in Rust alone until
-            // then (#945), asserted (#624).
-            let _window = AssertNoGc::new(state.heap());
-            let cont_tv = capture_delimited(state, prompt_idx, dst);
-            state.execution.set_top(base, dst, cont_tv);
-        }
-
-        Instruction::InvokeContinuation {
-            cont,
-            val,
-            composable,
-        } => {
-            let cont_tv = state.reg_at(base, cont);
-            let deliver_val = state.reg_at(base, val);
-
-            if composable {
-                // Composable (delimited): append the captured frames. As with
-                // the arm below, no pass emits this — the live composable
-                // invokes are `call_value`, `tail_call_value` and `call_any` —
-                // and having no `dst` operand to name a destination, it can
-                // only be the tail form. It shares that path, so no second
-                // copy of the append can drift.
-                return invoke_continuation_composable(state, cont_tv, deliver_val, exit_depth);
-            } else {
-                // Non-composable (call/cc): travel the winds and replace the
-                // stack. No pass emits this instruction — the live invoke
-                // paths are `call_value` and `call_any` — but it goes through
-                // the same travel so no second copy of the jump can drift.
-                // `step_wind_jump` makes the not-a-continuation check itself;
-                // repeating it here would only buy a second wording of the
-                // same error that no test can reach.
-                let window = AssertNoGc::new(state.heap());
-                step_wind_jump(state, cont_tv, deliver_val, WindStub::Push, window)?;
-                return Err(park_escape(state, deliver_val));
+            // decides, as for every other continuation invoke. `dst` was the
+            // hole of the capture an abort made until #1029; nothing is
+            // captured now.
+            Instruction::AbortToPrompt { tag, val, dst: _ } => {
+                return run.outside(move |state, base| {
+                    let tag_val = state.reg_at(base, tag);
+                    let abort_val = state.reg_at(base, val);
+                    let prompt_idx = find_prompt(state, tag_val)?;
+                    Err(abort_to_prompt(state, prompt_idx, &[abort_val]))
+                });
             }
-        }
 
-        // ── Primitives ──────────────────────────────────────────────────
-        Instruction::CallPrimitive {
-            func_id,
-            link,
-            ref args,
-            dst,
-        } => {
-            // Gather args into the reusable scratch buffer (taken out of the
-            // state so a re-entrant primitive cannot alias it). Every call
-            // leaves it empty.
-            let mut arg_vals = std::mem::take(&mut state.scratch_args);
-            debug_assert!(arg_vals.is_empty());
-            arg_vals.extend(args.iter().map(|&r| state.reg_at(base, r)));
-            let result =
-                exec_call_primitive(state, base, func_id, link, &arg_vals, dst, exit_depth);
-            // Emptied before it goes back: see `VmState::scratch_args`.
-            arg_vals.clear();
-            state.scratch_args = arg_vals;
-            if let Some(escaped) = result? {
-                return Ok(Some(escaped));
+            Instruction::CaptureComposable { dst, tag } => {
+                return run.outside(move |state, base| {
+                    let tag_val = state.reg_at(base, tag);
+                    let prompt_idx = find_prompt(state, tag_val)?;
+                    state.execution.await_destination(base, dst);
+                    // `dst` is both where the continuation object goes and
+                    // the hole it delivers into: invoking it makes *this*
+                    // call return again, with the delivered value in place of
+                    // the continuation.
+                    //
+                    // From capture to the write of the object, no safe point:
+                    // the extents' vectors, and then the object, are in Rust
+                    // alone until then (#945), asserted (#624).
+                    let _window = AssertNoGc::new(state.heap());
+                    let cont_tv = capture_delimited(state, prompt_idx, dst);
+                    state.execution.set_top(base, dst, cont_tv);
+                    Ok(None)
+                });
             }
-        }
 
-        Instruction::CallPrimitiveDirect {
-            func_id,
-            ref args,
-            dst,
-        } => {
-            let mut arg_vals = std::mem::take(&mut state.scratch_args);
-            debug_assert!(arg_vals.is_empty());
-            arg_vals.extend(args.iter().map(|&r| state.reg_at(base, r)));
-            let result = exec_call_primitive_direct(state, base, func_id, &arg_vals, dst);
-            arg_vals.clear();
-            state.scratch_args = arg_vals;
-            result?;
-        }
+            // No pass emits it: the live invokes are `call_value`,
+            // `tail_call_value` and `call_any`. Each form shares their path,
+            // so that no second copy of an append or a jump can drift.
+            Instruction::InvokeContinuation {
+                cont,
+                val,
+                composable,
+            } => {
+                return run.outside(move |state, base| {
+                    let cont_tv = state.reg_at(base, cont);
+                    let deliver_val = state.reg_at(base, val);
+                    if composable {
+                        // Composable (delimited): append the captured frames.
+                        // Having no `dst` operand to name a destination, it
+                        // can only be the tail form.
+                        return invoke_continuation_composable(
+                            state,
+                            cont_tv,
+                            deliver_val,
+                            exit_depth,
+                        );
+                    }
+                    // Non-composable (call/cc): travel the winds and replace
+                    // the stack. `step_wind_jump` makes the
+                    // not-a-continuation check itself; repeating it here
+                    // would only buy a second wording of the same error that
+                    // no test can reach.
+                    let window = AssertNoGc::new(state.heap());
+                    step_wind_jump(state, cont_tv, deliver_val, WindStub::Push, window)?;
+                    Err(park_escape(state, deliver_val))
+                });
+            }
 
-        // ── Inline primitive opcodes (Track P P3) ───────────────────────
-        //
-        // Contract shared by every arm (owned by `inline_primitive!`): the
-        // fast path fires only when the primitive is unshadowed AND the
-        // operands fit the trivial case; every other case funnels through
-        // exec_call_primitive, the same registry handler the CallPrimitive
-        // path uses — identical results, promotion behavior, and error
-        // messages by construction.
-        Instruction::Add {
-            a,
-            b,
-            dst,
-            func_id,
-            link,
-        } => {
-            let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
-                // Overflow returns None from fixnum_add; the handler promotes.
-                (x.is_fixnum() && y.is_fixnum())
-                    .then(|| x.fixnum_add(y))
-                    .flatten()
-            } else exec_flonum_op(|heap, x, y| heap.flonum_add(x, y)));
-        }
+            // ── Primitives ──────────────────────────────────────────────
+            Instruction::CallPrimitive {
+                func_id,
+                link,
+                ref args,
+                dst,
+            } => {
+                let mut buffer = [TaggedValue::NULL; INLINE_ARGS];
+                let inline = args.len() <= INLINE_ARGS && run.unshadowed(func_id);
+                let slow = |state: &mut VmState, base| {
+                    let args = registers_at(state, base, args);
+                    exec_call_primitive(state, base, func_id, link, &args, dst, exit_depth)
+                };
+                if !inline {
+                    return run.outside(slow);
+                }
+                for (slot, &arg) in buffer.iter_mut().zip(args) {
+                    *slot = get!(arg);
+                }
+                primitive!(func_id, &buffer[..args.len()], dst, slow);
+            }
 
-        Instruction::Sub {
-            a,
-            b,
-            dst,
-            func_id,
-            link,
-        } => {
-            let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
-                (x.is_fixnum() && y.is_fixnum())
-                    .then(|| x.fixnum_sub(y))
-                    .flatten()
-            } else exec_flonum_op(|heap, x, y| heap.flonum_sub(x, y)));
-        }
+            Instruction::CallPrimitiveDirect {
+                func_id,
+                ref args,
+                dst,
+            } => {
+                let mut buffer = [TaggedValue::NULL; INLINE_ARGS];
+                let slow = |state: &mut VmState, base| {
+                    let args = registers_at(state, base, args);
+                    exec_call_primitive_direct(state, base, func_id, &args, dst)
+                };
+                if args.len() > INLINE_ARGS {
+                    return run.outside(slow);
+                }
+                for (slot, &arg) in buffer.iter_mut().zip(args) {
+                    *slot = get!(arg);
+                }
+                primitive!(func_id, &buffer[..args.len()], dst, slow);
+            }
 
-        Instruction::Mul {
-            a,
-            b,
-            dst,
-            func_id,
-            link,
-        } => {
-            let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
-                (x.is_fixnum() && y.is_fixnum())
-                    .then(|| x.fixnum_mul(y))
-                    .flatten()
-            } else exec_flonum_op(|heap, x, y| heap.flonum_mul(x, y)));
-        }
+            // ── Inline primitive opcodes (Track P P3) ───────────────────
+            Instruction::Add {
+                a,
+                b,
+                dst,
+                func_id,
+                link,
+            } => {
+                let (x, y) = (get!(a), get!(b));
+                inline_primitive!(func_id, link, dst, [x, y], {
+                    if x.is_fixnum() && y.is_fixnum() {
+                        // `None` on overflow, which the handler promotes.
+                        x.fixnum_add(y)
+                    } else {
+                        flonum_op(run.heap(), x, y, Heap::flonum_add)
+                    }
+                });
+            }
 
-        Instruction::Lt {
-            a,
-            b,
-            dst,
-            func_id,
-            link,
-        } => {
-            let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
-                (x.is_fixnum() && y.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_lt(y)))
-            } else exec_flonum_op(|heap, x, y| heap.flonum_lt(x, y).map(TaggedValue::boolean)));
-        }
+            Instruction::Sub {
+                a,
+                b,
+                dst,
+                func_id,
+                link,
+            } => {
+                let (x, y) = (get!(a), get!(b));
+                inline_primitive!(func_id, link, dst, [x, y], {
+                    if x.is_fixnum() && y.is_fixnum() {
+                        x.fixnum_sub(y)
+                    } else {
+                        flonum_op(run.heap(), x, y, Heap::flonum_sub)
+                    }
+                });
+            }
 
-        Instruction::NumEq {
-            a,
-            b,
-            dst,
-            func_id,
-            link,
-        } => {
-            let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
-                (x.is_fixnum() && y.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_eq(y)))
-            } else exec_flonum_op(|heap, x, y| heap.flonum_eq(x, y).map(TaggedValue::boolean)));
-        }
+            Instruction::Mul {
+                a,
+                b,
+                dst,
+                func_id,
+                link,
+            } => {
+                let (x, y) = (get!(a), get!(b));
+                inline_primitive!(func_id, link, dst, [x, y], {
+                    if x.is_fixnum() && y.is_fixnum() {
+                        x.fixnum_mul(y)
+                    } else {
+                        flonum_op(run.heap(), x, y, Heap::flonum_mul)
+                    }
+                });
+            }
 
-        Instruction::Eq {
-            a,
-            b,
-            dst,
-            func_id,
-            link,
-        } => {
-            let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
+            Instruction::Lt {
+                a,
+                b,
+                dst,
+                func_id,
+                link,
+            } => {
+                let (x, y) = (get!(a), get!(b));
+                inline_primitive!(func_id, link, dst, [x, y], {
+                    if x.is_fixnum() && y.is_fixnum() {
+                        Some(TaggedValue::boolean(x.fixnum_lt(y)))
+                    } else {
+                        flonum_op(run.heap(), x, y, Heap::flonum_lt).map(TaggedValue::boolean)
+                    }
+                });
+            }
+
+            Instruction::NumEq {
+                a,
+                b,
+                dst,
+                func_id,
+                link,
+            } => {
+                let (x, y) = (get!(a), get!(b));
+                inline_primitive!(func_id, link, dst, [x, y], {
+                    if x.is_fixnum() && y.is_fixnum() {
+                        Some(TaggedValue::boolean(x.fixnum_eq(y)))
+                    } else {
+                        flonum_op(run.heap(), x, y, Heap::flonum_eq).map(TaggedValue::boolean)
+                    }
+                });
+            }
+
+            Instruction::Eq {
+                a,
+                b,
+                dst,
+                func_id,
+                link,
+            } => {
+                let (x, y) = (get!(a), get!(b));
                 // The words compared, with no heap read (4g.7, #1025).
-                Some(TaggedValue::boolean(x.raw() == y.raw()))
-            });
-        }
+                inline_primitive!(func_id, link, dst, [x, y], {
+                    Some(TaggedValue::boolean(x.raw() == y.raw()))
+                });
+            }
 
-        Instruction::Cons {
-            a,
-            b,
-            dst,
-            func_id,
-            link,
-        } => {
-            let (x, y) = (state.reg_at(base, a), state.reg_at(base, b));
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, y], {
-                Some(state.heap.borrow().alloc_pair(x, y))
-            });
-        }
+            Instruction::Cons {
+                a,
+                b,
+                dst,
+                func_id,
+                link,
+            } => {
+                let (x, y) = (get!(a), get!(b));
+                inline_primitive!(func_id, link, dst, [x, y], {
+                    Some(run.heap().alloc_pair(x, y))
+                });
+            }
 
-        Instruction::Car {
-            src,
-            dst,
-            func_id,
-            link,
-        } => {
-            let x = state.reg_at(base, src);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x], {
-                // Native pairs only; boxed pairs and type errors go to the handler.
-                x.is_pair().then(|| state.heap.borrow().car(x))
-            });
-        }
+            // Native pairs only: a boxed pair, and a type error, are the
+            // handler's.
+            Instruction::Car {
+                src,
+                dst,
+                func_id,
+                link,
+            } => {
+                let x = get!(src);
+                inline_primitive!(func_id, link, dst, [x], {
+                    x.is_pair().then(|| run.heap().car(x))
+                });
+            }
 
-        Instruction::Cdr {
-            src,
-            dst,
-            func_id,
-            link,
-        } => {
-            let x = state.reg_at(base, src);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x], {
-                x.is_pair().then(|| state.heap.borrow().cdr(x))
-            });
-        }
+            Instruction::Cdr {
+                src,
+                dst,
+                func_id,
+                link,
+            } => {
+                let x = get!(src);
+                inline_primitive!(func_id, link, dst, [x], {
+                    x.is_pair().then(|| run.heap().cdr(x))
+                });
+            }
 
-        Instruction::Not {
-            src,
-            dst,
-            func_id,
-            link,
-        } => {
-            let x = state.reg_at(base, src);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x], {
-                Some(TaggedValue::boolean(!x.is_truthy()))
-            });
-        }
+            Instruction::Not {
+                src,
+                dst,
+                func_id,
+                link,
+            } => {
+                let x = get!(src);
+                inline_primitive!(func_id, link, dst, [x], {
+                    Some(TaggedValue::boolean(!x.is_truthy()))
+                });
+            }
 
-        Instruction::TestJumpUnless {
-            test,
-            a,
-            b,
-            dst,
-            target,
-            func_id,
-            link,
-        } => {
-            // Emission contract (see the If arm in pass 5): the plain
-            // `JumpUnless dst` must sit at the next pc — it is the deopt
-            // landing, the slow path's branch, and the reason the false
-            // fast path may skip to pc+2.
-            debug_assert!(matches!(
-                code.instructions.get(pc + 1),
-                Some(Instruction::JumpUnless { cond, .. }) if *cond == dst
-            ));
-            let x = state.reg_at(base, a);
-            // `None` = this test can't answer here (a comparison not of fixnums);
-            // fall through to the shared slow path below, exactly like the
-            // unfused opcodes' `inline_primitive!` fallback.
-            // `not` gets a compare-and-branch ahead of the jump table the
-            // rest compiles to, because it is the predicate that sits in
-            // tight recursive loops — leaving it behind the table measured
-            // +0.9% on tak. Hoisting more predicates by *emission* count
-            // (`null?` leads at 150 sites, `pair?` 71) measured worse on
-            // tak and bought nothing on a `null?`-driven loop: dynamic
-            // position beats static frequency here, so the chain stays at
-            // one.
-            let verdict = if state.is_primitive_shadowed(func_id.0 as usize) {
-                None
-            } else if test == TestOp::Not {
-                Some(!x.is_truthy())
-            } else {
-                match test {
+            // A test and the `JumpUnless dst` after it, in one (the If arm in
+            // pass 5): `dst` is written, since jumps into the next pc rely on
+            // it, and then the branch taken, over the kept `JumpUnless` where
+            // the test is true. Where the test cannot answer here, the
+            // handler writes `dst`, or the rebound predicate's call does, and
+            // the kept `JumpUnless` branches.
+            Instruction::TestJumpUnless {
+                test,
+                a,
+                b,
+                dst,
+                target,
+                func_id,
+                link,
+            } => {
+                let x = get!(a);
+                // `b` is no register of a test of one operand, and may be
+                // dead.
+                let y = if test.arity() == 2 { get!(b) } else { x };
+                let fixnums = x.is_fixnum() && y.is_fixnum();
+                let unshadowed = run.unshadowed(func_id);
+                let verdict = match test {
+                    _ if !unshadowed => None,
+                    TestOp::Not => Some(!x.is_truthy()),
                     TestOp::NullP => Some(x.is_null()),
                     TestOp::PairP => Some(x.is_pair()),
                     TestOp::VectorP => Some(x.is_vector()),
-                    // The words compared, with no heap read (4g.7, #1025).
-                    TestOp::Eq => Some(x.raw() == state.reg_at(base, b).raw()),
-                    TestOp::Lt => {
-                        let y = state.reg_at(base, b);
-                        (x.is_fixnum() && y.is_fixnum()).then(|| x.fixnum_lt(y))
+                    TestOp::Eq => Some(x.raw() == y.raw()),
+                    TestOp::Lt if fixnums => Some(x.fixnum_lt(y)),
+                    TestOp::NumEq if fixnums => Some(x.fixnum_eq(y)),
+                    TestOp::Lt => flonum_op(run.heap(), x, y, Heap::flonum_lt),
+                    TestOp::NumEq => flonum_op(run.heap(), x, y, Heap::flonum_eq),
+                };
+                match verdict {
+                    Some(true) => {
+                        set!(dst, TaggedValue::TRUE);
+                        // SAFETY: the running instruction is this one.
+                        unsafe { run.skip() };
                     }
-                    TestOp::NumEq => {
-                        let y = state.reg_at(base, b);
-                        (x.is_fixnum() && y.is_fixnum()).then(|| x.fixnum_eq(y))
+                    Some(false) => {
+                        set!(dst, TaggedValue::FALSE);
+                        jump!(target);
                     }
-                    // Unreachable: hoisted above. Spelling the expression
-                    // out here instead measured +1.7% on tak — it keeps a
-                    // live switch case that LLVM otherwise prunes.
-                    TestOp::Not => unreachable!("hoisted above"),
-                }
-            };
-            match verdict {
-                Some(truthy) => {
-                    // The fused pair in one dispatch: write dst (jumps into
-                    // this pc rely on it), then branch — to the else target
-                    // when the test is false, over the kept `JumpUnless`
-                    // otherwise.
-                    state
-                        .execution
-                        .set_top(base, dst, TaggedValue::boolean(truthy));
-                    debug_assert!(
-                        target > pc,
-                        "a backward jump at pc {pc} would loop without a poll"
-                    );
-                    state.execution.set_pc(if truthy { pc + 2 } else { target });
-                }
-                None => {
-                    // Slow path — rebound predicate, or operands the fast
-                    // path can't judge. `exec_flonum_op` or the registry
-                    // handler writes dst (identical result and error message
-                    // to the unfused opcode), then control falls through to the kept
-                    // `JumpUnless dst`, which branches.
-                    // A test of one operand has none in `b`, whose register
-                    // may be dead.
-                    let y = if test.arity() == 2 {
-                        state.reg_at(base, b)
-                    } else {
-                        x
-                    };
-                    let operands = [x, y];
-                    let args = &operands[..test.arity()];
-                    let flonums = move |heap: &Heap, x, y| match test {
-                        TestOp::Lt => heap.flonum_lt(x, y).map(TaggedValue::boolean),
-                        TestOp::NumEq => heap.flonum_eq(x, y).map(TaggedValue::boolean),
-                        _ => None,
-                    };
-                    if let Some(escaped) =
-                        exec_flonum_op(state, base, func_id, link, args, dst, exit_depth, flonums)?
-                    {
-                        return Ok(Some(escaped));
+                    None => {
+                        let operands = [x, y];
+                        let slow = move |state: &mut VmState, base| {
+                            let args = &operands[..test.arity()];
+                            exec_call_primitive(state, base, func_id, link, args, dst, exit_depth)
+                        };
+                        if !unshadowed {
+                            return run.outside(slow);
+                        }
+                        primitive!(func_id, &operands[..test.arity()], dst, slow);
                     }
                 }
             }
-        }
 
-        Instruction::AddImm {
-            a,
-            imm,
-            dst,
-            func_id,
-            link,
-        } => {
-            // The compiler only absorbs fixnum literals (`primitive_operands`),
-            // so `imm.is_fixnum()` holds by construction — asserted, not
-            // re-checked on the hot path. Same for the other *Imm arms.
-            debug_assert!(imm.is_fixnum());
-            let x = state.reg_at(base, a);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, imm], {
-                // Overflow returns None from fixnum_add; the handler promotes.
-                x.is_fixnum().then(|| x.fixnum_add(imm)).flatten()
-            });
-        }
-
-        Instruction::SubImm {
-            a,
-            imm,
-            dst,
-            func_id,
-            link,
-        } => {
-            debug_assert!(imm.is_fixnum());
-            let x = state.reg_at(base, a);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, imm], {
-                x.is_fixnum().then(|| x.fixnum_sub(imm)).flatten()
-            });
-        }
-
-        Instruction::LtImm {
-            a,
-            imm,
-            dst,
-            func_id,
-            link,
-        } => {
-            let x = state.reg_at(base, a);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, imm], {
-                (x.is_fixnum() && imm.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_lt(imm)))
-            });
-        }
-
-        Instruction::NumEqImm {
-            a,
-            imm,
-            dst,
-            func_id,
-            link,
-        } => {
-            let x = state.reg_at(base, a);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x, imm], {
-                (x.is_fixnum() && imm.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_eq(imm)))
-            });
-        }
-
-        Instruction::NullP {
-            src,
-            dst,
-            func_id,
-            link,
-        } => {
-            let x = state.reg_at(base, src);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x], {
-                Some(TaggedValue::boolean(x.is_null()))
-            });
-        }
-
-        Instruction::PairP {
-            src,
-            dst,
-            func_id,
-            link,
-        } => {
-            let x = state.reg_at(base, src);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x], {
-                Some(TaggedValue::boolean(x.is_pair()))
-            });
-        }
-
-        Instruction::VectorP {
-            src,
-            dst,
-            func_id,
-            link,
-        } => {
-            let x = state.reg_at(base, src);
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [x], {
-                Some(TaggedValue::boolean(x.is_vector()))
-            });
-        }
-
-        Instruction::VectorRef {
-            v,
-            i,
-            dst,
-            func_id,
-            link,
-        } => {
-            let (vec, idx) = (state.reg_at(base, v), state.reg_at(base, i));
-            inline_primitive!(state, base, exit_depth, func_id, link, dst, [vec, idx], {
-                // Out-of-bounds (`get` misses, including negative indices)
-                // falls back so the handler's error message is used.
-                (vec.is_vector() && idx.is_fixnum())
-                    .then(|| {
-                        let i = usize::try_from(idx.as_fixnum_unchecked()).ok()?;
-                        state.heap.borrow().vector_get(vec, i)
-                    })
-                    .flatten()
-            });
-        }
-
-        Instruction::VectorSet {
-            v,
-            i,
-            val,
-            dst,
-            func_id,
-            link,
-        } => {
-            let (vec, idx, x) = (
-                state.reg_at(base, v),
-                state.reg_at(base, i),
-                state.reg_at(base, val),
-            );
-            inline_primitive!(
-                state,
-                base,
-                exit_depth,
+            // The compiler takes in only fixnum literals
+            // (`primitive_operands`), so `imm.is_fixnum()` holds in each of
+            // these: asserted, not asked again.
+            Instruction::AddImm {
+                a,
+                imm,
+                dst,
                 func_id,
                 link,
-                dst,
-                [vec, idx, x],
-                {
-                    // A non-vector or an index out of bounds falls back so the
-                    // handler's error message is used; the funnel checks both.
-                    // Writes `dst ← unspecified`, matching the handler.
-                    idx.is_fixnum()
-                        .then(|| {
-                            let i = usize::try_from(idx.as_fixnum_unchecked()).ok()?;
-                            // SAFETY: the instruction's operands, read from
-                            // its registers: live words of this heap, and
-                            // nothing collects inside the instruction.
-                            let (vec, x) = unsafe {
-                                (
-                                    patina_core::Value::from_tagged(vec),
-                                    patina_core::Value::from_tagged(x),
-                                )
-                            };
-                            // Through the funnel, counted at `vm_vector_set`
-                            // (#708), which checks the index: one past the
-                            // end stores nothing and falls back.
-                            let stored = state
-                                .heap
-                                .borrow()
-                                .try_store(patina_core::MachineVectorElem(vec, i), x);
-                            stored.then_some(TaggedValue::UNSPECIFIED)
-                        })
-                        .flatten()
-                }
-            );
-        }
-
-        Instruction::AllocCell { dst, src } => {
-            let val = state.reg_at(base, src);
-            let cell = state.heap.borrow().alloc_mutable_cell(val);
-            state.execution.set_top(base, dst, cell);
-        }
-
-        Instruction::ReadCell { dst, cell } => {
-            let cell_tv = state.reg_at(base, cell);
-            let val = state
-                .heap
-                .borrow()
-                .read_mutable_cell(cell_tv)
-                .ok_or_else(|| VmError::Runtime {
-                    message: "ReadCell: not a MutableCell".into(),
-                })?;
-            state.execution.set_top(base, dst, val);
-        }
-
-        Instruction::WriteCell { cell, src } => {
-            let cell_tv = state.reg_at(base, cell);
-            let val = state.reg_at(base, src);
-            // SAFETY: the instruction's operands, read from its registers:
-            // live words of this heap, and nothing collects inside the
-            // instruction.
-            let (cell, val) = unsafe {
-                (
-                    patina_core::Value::from_tagged(cell_tv),
-                    patina_core::Value::from_tagged(val),
-                )
-            };
-            // Through the funnel (#708), which checks the holder.
-            let stored = state
-                .heap
-                .borrow()
-                .try_store(patina_core::CellValue(cell), val);
-            if !stored {
-                return Err(VmError::Runtime {
-                    message: "WriteCell: not a MutableCell".into(),
+            } => {
+                debug_assert!(imm.is_fixnum());
+                let x = get!(a);
+                inline_primitive!(func_id, link, dst, [x, imm], {
+                    x.is_fixnum().then(|| x.fixnum_add(imm)).flatten()
                 });
             }
+
+            Instruction::SubImm {
+                a,
+                imm,
+                dst,
+                func_id,
+                link,
+            } => {
+                debug_assert!(imm.is_fixnum());
+                let x = get!(a);
+                inline_primitive!(func_id, link, dst, [x, imm], {
+                    x.is_fixnum().then(|| x.fixnum_sub(imm)).flatten()
+                });
+            }
+
+            Instruction::LtImm {
+                a,
+                imm,
+                dst,
+                func_id,
+                link,
+            } => {
+                debug_assert!(imm.is_fixnum());
+                let x = get!(a);
+                inline_primitive!(func_id, link, dst, [x, imm], {
+                    (x.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_lt(imm)))
+                });
+            }
+
+            Instruction::NumEqImm {
+                a,
+                imm,
+                dst,
+                func_id,
+                link,
+            } => {
+                debug_assert!(imm.is_fixnum());
+                let x = get!(a);
+                inline_primitive!(func_id, link, dst, [x, imm], {
+                    (x.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_eq(imm)))
+                });
+            }
+
+            Instruction::NullP {
+                src,
+                dst,
+                func_id,
+                link,
+            } => {
+                let x = get!(src);
+                inline_primitive!(func_id, link, dst, [x], {
+                    Some(TaggedValue::boolean(x.is_null()))
+                });
+            }
+
+            Instruction::PairP {
+                src,
+                dst,
+                func_id,
+                link,
+            } => {
+                let x = get!(src);
+                inline_primitive!(func_id, link, dst, [x], {
+                    Some(TaggedValue::boolean(x.is_pair()))
+                });
+            }
+
+            Instruction::VectorP {
+                src,
+                dst,
+                func_id,
+                link,
+            } => {
+                let x = get!(src);
+                inline_primitive!(func_id, link, dst, [x], {
+                    Some(TaggedValue::boolean(x.is_vector()))
+                });
+            }
+
+            // An index out of bounds, a negative one among them, misses, and
+            // the handler's message is used; so for a vector that is none.
+            Instruction::VectorRef {
+                v,
+                i,
+                dst,
+                func_id,
+                link,
+            } => {
+                let (vec, index) = (get!(v), get!(i));
+                inline_primitive!(func_id, link, dst, [vec, index], {
+                    if vec.is_vector() && index.is_fixnum() {
+                        usize::try_from(index.as_fixnum_unchecked())
+                            .ok()
+                            .and_then(|i| run.heap().vector_get(vec, i))
+                    } else {
+                        None
+                    }
+                });
+            }
+
+            // Writes `dst ← unspecified`, matching the handler. Through the
+            // funnel, counted at `vm_vector_set` (#708), which checks that
+            // the holder is a vector and the index inside it.
+            Instruction::VectorSet {
+                v,
+                i,
+                val,
+                dst,
+                func_id,
+                link,
+            } => {
+                let (vec, index, x) = (get!(v), get!(i), get!(val));
+                inline_primitive!(func_id, link, dst, [vec, index, x], {
+                    let at = index.as_fixnum().and_then(|i| usize::try_from(i).ok());
+                    at.filter(|&i| {
+                        // SAFETY: the instruction's operands, read from its
+                        // registers: live words of this heap, and nothing
+                        // collects while the store runs.
+                        let (vec, x) = unsafe {
+                            (
+                                patina_core::Value::from_tagged(vec),
+                                patina_core::Value::from_tagged(x),
+                            )
+                        };
+                        (run.heap()).try_store(patina_core::MachineVectorElem(vec, i), x)
+                    })
+                    .map(|_| TaggedValue::UNSPECIFIED)
+                });
+            }
+
+            Instruction::Nop => {}
         }
-
-        Instruction::Nop => {}
+        if TRACED {
+            return run.outside(|_, _| Ok(None));
+        }
     }
-
-    // ── Trace: after instruction ─────────────────────────────────────
-    if let Some(tracer) = state.tracer.clone() {
-        tracer.borrow_mut().post_instruction(
-            state.execution.registers(),
-            state.execution.top_frame().as_ref(),
-            &state.heap,
-        );
-    }
-
-    Ok(None)
 }
 
-// The arms of `dispatch_one_instruction` that read a continuation's head
-// hold it, a struct of several words (#945), where 4e.4 held an `Rc` of
-// its snapshot. Inlined, the heads took a frame slot of the dispatch
-// function whose address LLVM kept in a register from its entry: one
-// instruction more at every instruction dispatched, fib, call-self and
-// loadconst +0.8 to 0.9% (#945). Each such arm is a call out of line.
+/// The most arguments a primitive's call takes from registers with nothing
+/// allocated for them.
+const INLINE_ARGS: usize = 8;
+
+/// The values of the registers `args` of the top frame, whose window starts
+/// at `base`.
+fn registers_at(state: &VmState, base: usize, args: &[Reg]) -> Vec<TaggedValue> {
+    args.iter().map(|&arg| state.reg_at(base, arg)).collect()
+}
+
+/// `op`'s answer for two flonums, `None` for any others: for an arithmetic
+/// opcode whose operands are not both fixnums (5f.2, #1058). `op` is what the
+/// registry's handler answers two flonums by, so the two answer alike. Out of
+/// line because the dispatch loop holds no more than fixnums need: with the
+/// flonums' code in it, `tak` took 3% more instructions.
+#[inline(never)]
+fn flonum_op<T>(
+    heap: &Heap,
+    x: TaggedValue,
+    y: TaggedValue,
+    op: impl FnOnce(&Heap, TaggedValue, TaggedValue) -> Option<T>,
+) -> Option<T> {
+    op(heap, x, y)
+}
+
+fn no_free_variable(slot: u16) -> VmError {
+    VmError::Runtime {
+        message: format!("closure slot {slot} out of range"),
+    }
+}
+
+fn not_a_cell(instruction: &str) -> VmError {
+    VmError::Runtime {
+        message: format!("{instruction}: not a MutableCell"),
+    }
+}
+
+/// `StoreGlobal`'s store of `value` to operand `k`, where the cell it writes
+/// holds a primitive, whose rebinding is marked first, or there is none.
+fn store_global(
+    state: &mut VmState,
+    links: &LinkTable,
+    k: LinkIdx,
+    value: TaggedValue,
+) -> Result<(), VmError> {
+    let target = links.assignee(&state.heap.borrow(), k);
+    let Some((cell, old)) = target else {
+        return store_global_cold(state, links, k, value);
+    };
+    mark_if_shadowing_primitive_value(state, old, value);
+    LinkTable::assign(&state.heap.borrow(), cell, value);
+    Ok(())
+}
+
+/// `ResumeRaise`: what a raise still owes once its handler has returned into
+/// its stub frame, whose window starts at `base`.
+fn resume_raise(state: &mut VmState, base: usize) -> Result<(), VmError> {
+    let handler = state.reg_at(base, raise_step::HANDLER);
+    let exception = state.reg_at(base, raise_step::EXCEPTION);
+    let continuable = state.reg_at(base, raise_step::CONTINUABLE);
+
+    if continuable.is_truthy() {
+        // Read here rather than above: the non-continuable branch
+        // never uses it, and decoding it there would report a
+        // malformed register on a path that does not read one.
+        let below = state
+            .reg_at(base, raise_step::DEPTH_BELOW)
+            .as_fixnum()
+            .ok_or_else(|| VmError::Runtime {
+                message: "raise step: stub register is not a fixnum".into(),
+            })? as usize;
+        // R7RS 6.11: the handler is installed again for the rest of
+        // the thunk's extent once it has returned from a
+        // `raise-continuable`. Its depth is restored from a distance
+        // below this frame rather than from an absolute index,
+        // because this frame may have been captured and replayed
+        // somewhere else — resumed through a composable continuation,
+        // or re-entered through the `handler-k` a declining `guard`
+        // clause invokes. An absolute index would name a frame in the
+        // stack the raise happened on, and after either of those the
+        // live stack is a different one.
+        let stub_depth = state.execution.top_frame_depth();
+        state.execution.restore_handler(ExceptionHandler {
+            handler,
+            stack_depth: stub_depth.lowered_by(below),
+        });
+        // The `Return` after this one delivers the handler's value as
+        // the value of `(raise-continuable …)`.
+        Ok(())
+    } else {
+        // R7RS 6.11: "If the handler returns, a secondary exception
+        // is raised in the same dynamic environment as the handler."
+        // That environment is the one standing right here — the entry
+        // this raise popped has deliberately not been put back.
+        let secondary = state.heap.borrow().alloc_exception(
+            patina_core::ExceptionKind::Error,
+            "exception handler returned from non-continuable exception".to_string(),
+            vec![exception],
+        );
+        vm_raise_value(state, secondary, raise_step::RESULT, false)
+    }
+}
+
+/// `ResumeComposableInvoke`: the rest of a composable invoke, taken from its
+/// stub frame, whose window starts at `base`.
+fn resume_composable_invoke_step(state: &mut VmState, base: usize) -> Result<(), VmError> {
+    let cont = state.reg_at(base, invoke_step::CONT);
+    let value = state.reg_at(base, invoke_step::VALUE);
+    // Not `unwrap_or(0)`: this window is restored from a snapshot by
+    // a re-entering continuation, so "the slot does not hold what I
+    // wrote" is the failure this stub has, and a default conflates it
+    // with a legitimate zero. `dst = 0` would deliver the resumed
+    // computation into the invoke site's r0 — often a `MutableCell` —
+    // with no message.
+    let malformed = || VmError::Runtime {
+        message: "composable invoke: stub register is not a fixnum".into(),
+    };
+    let dst = state
+        .reg_at(base, invoke_step::DST)
+        .as_fixnum()
+        .ok_or_else(malformed)? as u16;
+    let index = state
+        .reg_at(base, invoke_step::INDEX)
+        .as_fixnum()
+        .ok_or_else(malformed)? as usize;
+    let window = AssertNoGc::new(state.heap());
+    state.execution.pop_frame();
+    // Freed with its frame. `ResumeWindJump`'s window was once kept
+    // when its frame popped, and copying that rule without its reason
+    // is what made this leak: a jump's arrival *replaces* the
+    // register file, so an un-freed window cost one travel; a
+    // composable invoke *extends* it, so the window is stranded under
+    // everything appended after it and is reclaimed only when the
+    // enclosing frame returns — which for a tail-recursive loop of
+    // invokes is never. Measured: 27 MB against `main`'s 10 at 400k
+    // invokes, growing without bound. (A jump's stub frame now stays
+    // for its whole travel, #714, so no window outlives its frame.)
+    //
+    // Safe because the four values are already in Rust locals, and
+    // nothing between here and the next write of `cont` — into the
+    // next step's window, or nowhere if this was the last — reaches a
+    // GC safe point. Those live in `dispatch_loop`, one dispatch out.
+    // `window`, opened before the pop, asserts it
+    // (#624): `push_invoke_step` closes it once the next stub holds
+    // `cont` and `value`, and the last step holds it until the
+    // captured frames are appended. `dc` is `cont`'s head, read out
+    // of its words (#945), and nothing reads it past the window.
+    resume_composable_invoke(state, cont, value, dst, index, window)
+}
+
+/// The tracer's view of the instruction that runs next, before it does.
+#[cold]
+#[inline(never)]
+fn trace_before(state: &VmState, tracer: &RefCell<crate::tracer::StepTracer>) {
+    let frame = state.execution.top_frame().expect("no active frame");
+    let heap = state.heap.borrow();
+    let code = CodeRef::of(&heap, frame.desc).expect("a frame's code word");
+    let links = heap.vm_code_links(frame.desc).expect("a loaded unit's");
+    tracer.borrow_mut().pre_instruction_with_depth(
+        state.execution.registers(),
+        &frame,
+        &code,
+        &links,
+        frame.pc,
+        &code.instructions[frame.pc],
+        state.execution.frame_count(),
+    );
+}
+
+/// The tracer's view of what an instruction left.
+#[cold]
+#[inline(never)]
+fn trace_after(state: &VmState, tracer: &RefCell<crate::tracer::StepTracer>) {
+    tracer.borrow_mut().post_instruction(
+        state.execution.registers(),
+        state.execution.top_frame().as_ref(),
+        &state.heap,
+    );
+}
+
+// The steps of a continuation's transfer that read its head hold it, a
+// struct of several words (#945), where 4e.4 held an `Rc` of its snapshot.
+// Inlined in the dispatch function, the heads took a frame slot of it whose
+// address LLVM kept in a register from its entry: one instruction more at
+// every instruction dispatched, fib, call-self and loadconst +0.8 to 0.9%
+// (#945). Each is a call out of line.
 
 /// `ResumeComposableInvoke`'s step, once its stub frame is popped: push
 /// the record whose `before` thunk returned, and run the next step or

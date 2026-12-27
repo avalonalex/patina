@@ -30,6 +30,7 @@
 //! place gives them.
 
 use crate::types::Reg;
+use crate::types::code_object::{Arity, CodeBody};
 use crate::types::instruction::Instruction;
 
 /// The registers live at each pc of a body.
@@ -177,7 +178,8 @@ fn for_each_successor(instruction: &Instruction, pc: usize, mut f: impl FnMut(us
         Instruction::Return { .. }
         | Instruction::TailCall { .. }
         | Instruction::TailApply { .. }
-        | Instruction::TailCallWithValues { .. } => {}
+        | Instruction::TailCallWithValues { .. }
+        | Instruction::ResumeWindJump => {}
         _ => f(pc + 1),
     }
 }
@@ -292,6 +294,76 @@ fn for_each_read(instruction: &Instruction, mut f: impl FnMut(Reg)) {
         | ResumePrimitive
         | CollectAtCall { .. }
         | LoadLibraryAtCall => never_compiled(),
+    }
+}
+
+/// Refuse code whose operands are not inside its frame, its constants, its
+/// link table and itself (#1422): `constants` and `names` are how many of the
+/// latter two it has. Asked once, where code is loaded, compiled and
+/// hand-built alike, because the dispatch loop asks no more:
+///
+/// - it reads and writes an instruction's registers, and a callee's
+///   parameters, by address, in a window of the code's `num_regs`
+///   (`Running::get`, `Running::call`);
+/// - it reads constants by address (`Running::constant`);
+/// - it goes from an instruction to the next, or to a jump's target, with no
+///   test of where the code ends (`Running::fetch`, `Running::jump`).
+///
+/// A jump goes forward, too, so that every loop of a program passes a call,
+/// and with it a poll (`PRD/GC_PRD.md` §12, #700).
+///
+/// The instructions of the runtime's stubs that are not listed above
+/// (`never_compiled`) name no register: what they do is done outside the
+/// loop, through accessors that check.
+pub(crate) fn check_operands(code: &CodeBody, constants: usize, names: usize) {
+    use Instruction::*;
+    let len = code.instructions.len();
+    let refuse = |pc: usize, why: &str| -> ! {
+        panic!("{:?} at pc {pc} of #{}: {why}", code.instructions[pc], code.id)
+    };
+    let parameters = match code.arity {
+        Arity::Fixed(n) => n as usize,
+        Arity::Variadic(n) => n as usize + 1,
+    };
+    assert!(
+        len > 0 && parameters <= code.num_regs as usize,
+        "#{} has {len} instructions, and {} registers for {parameters} parameters",
+        code.id,
+        code.num_regs
+    );
+    for (pc, instruction) in code.instructions.iter().enumerate() {
+        for_each_successor(instruction, pc, |next| {
+            if next <= pc || next >= len {
+                refuse(pc, "it goes backwards, or out of its code");
+            }
+        });
+        let index = match instruction {
+            LoadConst { idx, .. } => Some(*idx as usize),
+            MakeClosure { code, .. } => Some(code.constant_index()),
+            ResumeWindJump
+            | ResumeComposableInvoke
+            | ResumeRaise
+            | ResumeForce
+            | ResumePrimitive
+            | CollectAtCall { .. }
+            | LoadLibraryAtCall => continue,
+            _ => None,
+        };
+        if index.is_some_and(|index| index >= constants) {
+            refuse(pc, "it names a constant its code does not have");
+        }
+        if instruction.link().is_some_and(|link| link as usize >= names) {
+            refuse(pc, "it names a link its unit does not have");
+        }
+        let mut register = |reg: Reg| {
+            if reg >= code.num_regs {
+                refuse(pc, "it names a register its frame does not have");
+            }
+        };
+        for_each_read(instruction, &mut register);
+        if let Some(dst) = destination(instruction) {
+            register(dst);
+        }
     }
 }
 
