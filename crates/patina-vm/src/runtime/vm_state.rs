@@ -34,7 +34,8 @@ use crate::types::continuation::{
 };
 use crate::types::frame_stack::{NoRoom, make_bottom_frame, starts_at_a_bottom_frame};
 use crate::types::instruction::{
-    ClosureCode, ControlForm, Instruction, PrimitiveEntry, PrimitiveFnId, TestOp,
+    ClosureCode, ControlForm, Instruction, PrimitiveEntry, PrimitiveFnId, Right, TestOp,
+    literal_operand,
 };
 use crate::types::{CallFrame, CodeObjectId, ConstIdx, Depth, Reg};
 use patina_core::environment::Environment;
@@ -3242,6 +3243,57 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             }
         }};
     }
+    /// The answer of `$test` of register `$a` and of what `$b` is: `$then`
+    /// with it as `$holds`. Where it cannot be told here, the registry's
+    /// handler writes `$dst`, and where the program has rebound the
+    /// predicate, its call does.
+    macro_rules! test {
+        ($test:ident, $a:ident, $b:ident, $dst:ident, $id:ident, $link:ident, |$holds:ident| $then:expr) => {{
+            let x = get!($a);
+            let unshadowed = run.unshadowed($id);
+            // Register `b` is read only by a test of two: it may be dead.
+            let answer = match $test {
+                _ if !unshadowed => None,
+                TestOp::Not => Some(!x.is_truthy()),
+                TestOp::NullP => Some(x.is_null()),
+                TestOp::PairP => Some(x.is_pair()),
+                TestOp::VectorP => Some(x.is_vector()),
+                TestOp::SymbolP => Some(heap.is_symbol(x)),
+                // The words compared, with no heap read (4g.7, #1025).
+                TestOp::Eq => Some(x.raw() == get!($b).raw()),
+                TestOp::ZeroP => number_eq(heap, x, TaggedValue::fixnum(0)),
+                TestOp::Lt => number_lt(heap, x, get!($b)),
+                TestOp::Gt => number_lt(heap, get!($b), x),
+                TestOp::Le => number_le(heap, x, get!($b)),
+                TestOp::Ge => number_le(heap, get!($b), x),
+                TestOp::NumEq => number_eq(heap, x, get!($b)),
+                TestOp::LtLiteral => number_lt(heap, x, literal_operand($b)),
+                TestOp::GtLiteral => number_lt(heap, literal_operand($b), x),
+                TestOp::LeLiteral => number_le(heap, x, literal_operand($b)),
+                TestOp::GeLiteral => number_le(heap, literal_operand($b), x),
+                TestOp::NumEqLiteral => number_eq(heap, x, literal_operand($b)),
+            };
+            match answer {
+                Some($holds) => $then,
+                None => {
+                    let (y, count) = match $test.right() {
+                        Right::Nothing => (x, 1),
+                        Right::Register => (get!($b), 2),
+                        Right::Literal => (literal_operand($b), 2),
+                    };
+                    let operands = [x, y];
+                    let slow = move |state: &mut VmState, base| {
+                        let args = &operands[..count];
+                        exec_call_primitive(state, base, $id, $link, args, $dst, exit_depth)
+                    };
+                    if !unshadowed {
+                        return run.outside(slow);
+                    }
+                    primitive!($id, &operands[..count], $dst, slow);
+                }
+            }
+        }};
+    }
     /// An inline primitive opcode (Track P P3): `$fast`, an `Option`, while
     /// the program has not rebound the primitive; then the registry's
     /// handler, by the way every other primitive call takes, so that results,
@@ -3808,54 +3860,6 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 });
             }
 
-            Instruction::Lt {
-                a,
-                b,
-                dst,
-                func_id,
-                link,
-            } => {
-                let (x, y) = (get!(a), get!(b));
-                inline_primitive!(func_id, link, dst, [x, y], {
-                    if x.is_fixnum() && y.is_fixnum() {
-                        Some(TaggedValue::boolean(x.fixnum_lt(y)))
-                    } else {
-                        flonum_op(heap, x, y, Heap::flonum_lt).map(TaggedValue::boolean)
-                    }
-                });
-            }
-
-            Instruction::NumEq {
-                a,
-                b,
-                dst,
-                func_id,
-                link,
-            } => {
-                let (x, y) = (get!(a), get!(b));
-                inline_primitive!(func_id, link, dst, [x, y], {
-                    if x.is_fixnum() && y.is_fixnum() {
-                        Some(TaggedValue::boolean(x.fixnum_eq(y)))
-                    } else {
-                        flonum_op(heap, x, y, Heap::flonum_eq).map(TaggedValue::boolean)
-                    }
-                });
-            }
-
-            Instruction::Eq {
-                a,
-                b,
-                dst,
-                func_id,
-                link,
-            } => {
-                let (x, y) = (get!(a), get!(b));
-                // The words compared, with no heap read (4g.7, #1025).
-                inline_primitive!(func_id, link, dst, [x, y], {
-                    Some(TaggedValue::boolean(x.raw() == y.raw()))
-                });
-            }
-
             Instruction::Cons {
                 a,
                 b,
@@ -3893,7 +3897,8 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 });
             }
 
-            Instruction::Not {
+            Instruction::Cxr {
+                path,
                 src,
                 dst,
                 func_id,
@@ -3901,9 +3906,29 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             } => {
                 let x = get!(src);
                 inline_primitive!(func_id, link, dst, [x], {
-                    Some(TaggedValue::boolean(!x.is_truthy()))
+                    let (mut at, mut path) = (x, path);
+                    while path > 1 && at.is_pair() {
+                        at = if path & 1 == 1 {
+                            heap.car(at)
+                        } else {
+                            heap.cdr(at)
+                        };
+                        path >>= 1;
+                    }
+                    (path == 1).then_some(at)
                 });
             }
+
+            Instruction::Test {
+                test,
+                a,
+                b,
+                dst,
+                func_id,
+                link,
+            } => test!(test, a, b, dst, func_id, link, |holds| {
+                set!(dst, TaggedValue::boolean(holds))
+            }),
 
             // A test and the `JumpUnless dst` after it, in one (the If arm in
             // pass 5): `dst` is written, since jumps into the next pc rely on
@@ -3919,48 +3944,15 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 target,
                 func_id,
                 link,
-            } => {
-                let x = get!(a);
-                // `b` is no register of a test of one operand, and may be
-                // dead.
-                let y = if test.arity() == 2 { get!(b) } else { x };
-                let fixnums = x.is_fixnum() && y.is_fixnum();
-                let unshadowed = run.unshadowed(func_id);
-                let verdict = match test {
-                    _ if !unshadowed => None,
-                    TestOp::Not => Some(!x.is_truthy()),
-                    TestOp::NullP => Some(x.is_null()),
-                    TestOp::PairP => Some(x.is_pair()),
-                    TestOp::VectorP => Some(x.is_vector()),
-                    TestOp::Eq => Some(x.raw() == y.raw()),
-                    TestOp::Lt if fixnums => Some(x.fixnum_lt(y)),
-                    TestOp::NumEq if fixnums => Some(x.fixnum_eq(y)),
-                    TestOp::Lt => flonum_op(heap, x, y, Heap::flonum_lt),
-                    TestOp::NumEq => flonum_op(heap, x, y, Heap::flonum_eq),
-                };
-                match verdict {
-                    Some(true) => {
-                        set!(dst, TaggedValue::TRUE);
-                        // SAFETY: the running instruction is this one.
-                        unsafe { run.skip() };
-                    }
-                    Some(false) => {
-                        set!(dst, TaggedValue::FALSE);
-                        jump!(target);
-                    }
-                    None => {
-                        let operands = [x, y];
-                        let slow = move |state: &mut VmState, base| {
-                            let args = &operands[..test.arity()];
-                            exec_call_primitive(state, base, func_id, link, args, dst, exit_depth)
-                        };
-                        if !unshadowed {
-                            return run.outside(slow);
-                        }
-                        primitive!(func_id, &operands[..test.arity()], dst, slow);
-                    }
+            } => test!(test, a, b, dst, func_id, link, |holds| {
+                set!(dst, TaggedValue::boolean(holds));
+                if holds {
+                    // SAFETY: the running instruction is this one.
+                    unsafe { run.skip() };
+                } else {
+                    jump!(target);
                 }
-            }
+            }),
 
             // The compiler takes in only fixnum literals
             // (`primitive_operands`), so `imm.is_fixnum()` holds in each of
@@ -3990,70 +3982,6 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 let x = get!(a);
                 inline_primitive!(func_id, link, dst, [x, imm], {
                     x.is_fixnum().then(|| x.fixnum_sub(imm)).flatten()
-                });
-            }
-
-            Instruction::LtImm {
-                a,
-                imm,
-                dst,
-                func_id,
-                link,
-            } => {
-                debug_assert!(imm.is_fixnum());
-                let x = get!(a);
-                inline_primitive!(func_id, link, dst, [x, imm], {
-                    (x.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_lt(imm)))
-                });
-            }
-
-            Instruction::NumEqImm {
-                a,
-                imm,
-                dst,
-                func_id,
-                link,
-            } => {
-                debug_assert!(imm.is_fixnum());
-                let x = get!(a);
-                inline_primitive!(func_id, link, dst, [x, imm], {
-                    (x.is_fixnum()).then(|| TaggedValue::boolean(x.fixnum_eq(imm)))
-                });
-            }
-
-            Instruction::NullP {
-                src,
-                dst,
-                func_id,
-                link,
-            } => {
-                let x = get!(src);
-                inline_primitive!(func_id, link, dst, [x], {
-                    Some(TaggedValue::boolean(x.is_null()))
-                });
-            }
-
-            Instruction::PairP {
-                src,
-                dst,
-                func_id,
-                link,
-            } => {
-                let x = get!(src);
-                inline_primitive!(func_id, link, dst, [x], {
-                    Some(TaggedValue::boolean(x.is_pair()))
-                });
-            }
-
-            Instruction::VectorP {
-                src,
-                dst,
-                func_id,
-                link,
-            } => {
-                let x = get!(src);
-                inline_primitive!(func_id, link, dst, [x], {
-                    Some(TaggedValue::boolean(x.is_vector()))
                 });
             }
 
@@ -4139,6 +4067,33 @@ fn flonum_op<T>(
     op: impl FnOnce(&Heap, TaggedValue, TaggedValue) -> Option<T>,
 ) -> Option<T> {
     op(heap, x, y)
+}
+
+/// Whether `x < y`, of two fixnums or two flonums: `None` for any others.
+#[inline(always)]
+fn number_lt(heap: &Heap, x: TaggedValue, y: TaggedValue) -> Option<bool> {
+    if x.is_fixnum() && y.is_fixnum() {
+        return Some(x.fixnum_lt(y));
+    }
+    flonum_op(heap, x, y, Heap::flonum_lt)
+}
+
+/// Whether `x <= y`, as [`number_lt`] answers.
+#[inline(always)]
+fn number_le(heap: &Heap, x: TaggedValue, y: TaggedValue) -> Option<bool> {
+    if x.is_fixnum() && y.is_fixnum() {
+        return Some(x.fixnum_le(y));
+    }
+    flonum_op(heap, x, y, Heap::flonum_le)
+}
+
+/// Whether `x = y`, as [`number_lt`] answers.
+#[inline(always)]
+fn number_eq(heap: &Heap, x: TaggedValue, y: TaggedValue) -> Option<bool> {
+    if x.is_fixnum() && y.is_fixnum() {
+        return Some(x.fixnum_eq(y));
+    }
+    flonum_op(heap, x, y, Heap::flonum_eq)
 }
 
 fn no_free_variable(slot: u16) -> VmError {

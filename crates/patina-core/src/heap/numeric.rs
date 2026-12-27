@@ -463,6 +463,13 @@ impl Heap {
         Some(x < y)
     }
 
+    /// Whether `a <= b`, of two flonums; no for a NaN.
+    #[inline]
+    pub fn flonum_le(&self, a: TaggedValue, b: TaggedValue) -> Option<bool> {
+        let (x, y) = self.two_flonums(a, b)?;
+        Some(x <= y)
+    }
+
     /// Whether `a = b`, of two flonums; no for a NaN.
     #[inline]
     pub fn flonum_eq(&self, a: TaggedValue, b: TaggedValue) -> Option<bool> {

@@ -31,7 +31,7 @@
 
 use crate::types::Reg;
 use crate::types::code_object::{Arity, CodeBody};
-use crate::types::instruction::Instruction;
+use crate::types::instruction::{Instruction, Right};
 
 /// The registers live at each pc of a body.
 pub(super) struct Liveness {
@@ -218,30 +218,18 @@ fn for_each_read(instruction: &Instruction, mut f: impl FnMut(Reg)) {
         CallPrimitive { args, .. } | CallPrimitiveDirect { args, .. } => {
             args.iter().copied().for_each(f)
         }
-        &Add { a, b, .. }
-        | &Sub { a, b, .. }
-        | &Mul { a, b, .. }
-        | &Lt { a, b, .. }
-        | &NumEq { a, b, .. }
-        | &Eq { a, b, .. }
-        | &Cons { a, b, .. } => {
+        &Add { a, b, .. } | &Sub { a, b, .. } | &Mul { a, b, .. } | &Cons { a, b, .. } => {
             f(a);
             f(b);
         }
-        &TestJumpUnless { test, a, b, .. } => {
+        &Test { test, a, b, .. } | &TestJumpUnless { test, a, b, .. } => {
             f(a);
-            // Its `b` is no register of a test of one operand.
-            if test.arity() == 2 {
+            if test.right() == Right::Register {
                 f(b);
             }
         }
-        &AddImm { a, .. } | &SubImm { a, .. } | &LtImm { a, .. } | &NumEqImm { a, .. } => f(a),
-        &Car { src, .. }
-        | &Cdr { src, .. }
-        | &Not { src, .. }
-        | &NullP { src, .. }
-        | &PairP { src, .. }
-        | &VectorP { src, .. } => f(src),
+        &AddImm { a, .. } | &SubImm { a, .. } => f(a),
+        &Car { src, .. } | &Cdr { src, .. } | &Cxr { src, .. } => f(src),
         &VectorRef { v, i, .. } => {
             f(v);
             f(i);
@@ -417,21 +405,14 @@ pub(crate) fn destination(instruction: &Instruction) -> Option<Reg> {
         | Add { dst, .. }
         | Sub { dst, .. }
         | Mul { dst, .. }
-        | Lt { dst, .. }
-        | NumEq { dst, .. }
-        | Eq { dst, .. }
         | Cons { dst, .. }
         | Car { dst, .. }
         | Cdr { dst, .. }
-        | Not { dst, .. }
+        | Cxr { dst, .. }
+        | Test { dst, .. }
         | TestJumpUnless { dst, .. }
         | AddImm { dst, .. }
         | SubImm { dst, .. }
-        | LtImm { dst, .. }
-        | NumEqImm { dst, .. }
-        | NullP { dst, .. }
-        | PairP { dst, .. }
-        | VectorP { dst, .. }
         | VectorRef { dst, .. }
         | VectorSet { dst, .. }
         | CallWithValues { dst, .. }
@@ -509,21 +490,14 @@ pub(super) fn suspends_after(instruction: &Instruction) -> bool {
         | Add { .. }
         | Sub { .. }
         | Mul { .. }
-        | Lt { .. }
-        | NumEq { .. }
-        | Eq { .. }
         | Cons { .. }
         | Car { .. }
         | Cdr { .. }
-        | Not { .. }
+        | Cxr { .. }
+        | Test { .. }
         | TestJumpUnless { .. }
         | AddImm { .. }
         | SubImm { .. }
-        | LtImm { .. }
-        | NumEqImm { .. }
-        | NullP { .. }
-        | PairP { .. }
-        | VectorP { .. }
         | VectorRef { .. }
         | VectorSet { .. }
         | TailCall { .. }

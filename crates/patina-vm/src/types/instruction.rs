@@ -66,37 +66,80 @@ impl std::fmt::Debug for ClosureCode {
     }
 }
 
-/// Which predicate a [`Instruction::TestJumpUnless`] evaluates. Folding the
-/// test into the branch instruction (rather than minting one fused variant
-/// per predicate) keeps a single fused-branch arm, deopt path, and emission
-/// site as more predicates become fusable.
+/// The predicate that an [`Instruction::Test`] or a
+/// [`Instruction::TestJumpUnless`] answers, of register `a` and, by
+/// [`Self::right`], of what `b` is. A new predicate is a variant here, an
+/// answer in the dispatch loop (`answer!`) and a name in `inline_op_for`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestOp {
-    /// `(not a)` — total truthiness test.
+    /// `(not a)`: total, as are the five below.
     Not,
-    /// `(null? a)`, `(pair? a)`, `(vector? a)` — total bit tests.
     NullP,
     PairP,
     VectorP,
-    /// `(eq? a b)` — total identity test.
+    SymbolP,
+    /// `(eq? a b)`.
     Eq,
-    /// `(< a b)` / `(= a b)` — fixnum fast path, else two flonums'
-    /// (`flonum_op`), else the registry handler.
+    /// `(zero? a)`: two fixnums compared, or two flonums (`flonum_op`), and
+    /// any other operands the registry handler's, as in all below.
+    ZeroP,
     Lt,
+    Gt,
+    Le,
+    Ge,
     NumEq,
+    /// The five comparisons with a literal, a fixnum that fits `b`.
+    LtLiteral,
+    GtLiteral,
+    LeLiteral,
+    GeLiteral,
+    NumEqLiteral,
+}
+
+/// What the `b` of a test is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Right {
+    /// Nothing: a predicate of one operand.
+    Nothing,
+    Register,
+    /// A fixnum, by [`literal_operand`].
+    Literal,
 }
 
 impl TestOp {
-    /// Operand count — the single owner of which tests read `b`. The
-    /// dispatch arm's deopt argument list and the disassembler both read
-    /// it, so a new unary predicate can't be mistaken for a binary one.
+    /// What `b` is: the one owner of which tests read a register there.
     #[inline]
-    pub fn arity(self) -> usize {
+    pub fn right(self) -> Right {
+        use TestOp::*;
         match self {
-            TestOp::Not | TestOp::NullP | TestOp::PairP | TestOp::VectorP => 1,
-            TestOp::Eq | TestOp::Lt | TestOp::NumEq => 2,
+            Not | NullP | PairP | VectorP | SymbolP | ZeroP => Right::Nothing,
+            Eq | Lt | Gt | Le | Ge | NumEq => Right::Register,
+            LtLiteral | GtLiteral | LeLiteral | GeLiteral | NumEqLiteral => Right::Literal,
         }
     }
+
+    /// The same comparison with a literal in the place of register `b`.
+    pub fn with_literal(self) -> Option<TestOp> {
+        Some(match self {
+            TestOp::Lt => TestOp::LtLiteral,
+            TestOp::Gt => TestOp::GtLiteral,
+            TestOp::Le => TestOp::LeLiteral,
+            TestOp::Ge => TestOp::GeLiteral,
+            TestOp::NumEq => TestOp::NumEqLiteral,
+            _ => return None,
+        })
+    }
+}
+
+/// The fixnum that a test's `b` holds in a register's place.
+#[inline(always)]
+pub fn literal_operand(b: Reg) -> TaggedValue {
+    TaggedValue::fixnum(i64::from(b as i16))
+}
+
+/// `literal` as a test's `b`, if it is a fixnum that fits.
+pub fn as_literal_operand(literal: TaggedValue) -> Option<Reg> {
+    (i16::try_from(literal.as_fixnum()?).ok()).map(|n| n as Reg)
 }
 
 /// A control form with an instruction sequence of its own in head position
@@ -323,31 +366,6 @@ pub enum Instruction {
         func_id: PrimitiveFnId,
         link: LinkIdx,
     },
-    /// 2-arg `<`.
-    Lt {
-        a: Reg,
-        b: Reg,
-        dst: Reg,
-        func_id: PrimitiveFnId,
-        link: LinkIdx,
-    },
-    /// 2-arg `=`.
-    NumEq {
-        a: Reg,
-        b: Reg,
-        dst: Reg,
-        func_id: PrimitiveFnId,
-        link: LinkIdx,
-    },
-    /// 2-arg `eq?` — total, the two words compared, with no heap read
-    /// (4g.7, #1025).
-    Eq {
-        a: Reg,
-        b: Reg,
-        dst: Reg,
-        func_id: PrimitiveFnId,
-        link: LinkIdx,
-    },
     /// 2-arg `cons` — total, one `alloc_pair`.
     Cons {
         a: Reg,
@@ -371,15 +389,29 @@ pub enum Instruction {
         func_id: PrimitiveFnId,
         link: LinkIdx,
     },
-    /// 1-arg `not` — total truthiness test (only #f is falsy).
-    Not {
+    /// A composition of `car` and `cdr`, two steps or more: `path` holds them
+    /// from its lowest bit up, the first taken first, 1 for `car` and 0 for
+    /// `cdr`, under a 1 that ends it. Fast path: a pair at every step; the
+    /// handler has the error for any other.
+    Cxr {
+        path: u8,
         src: Reg,
         dst: Reg,
         func_id: PrimitiveFnId,
         link: LinkIdx,
     },
-    /// Fused test + branch (Track P P5). Emitted in place of a predicate
-    /// opcode whose result feeds the `JumpUnless` that *must still follow
+    /// The answer of a predicate as a value: see [`TestOp`]. One that a
+    /// branch reads is a [`Instruction::TestJumpUnless`] instead.
+    Test {
+        test: TestOp,
+        a: Reg,
+        b: Reg,
+        dst: Reg,
+        func_id: PrimitiveFnId,
+        link: LinkIdx,
+    },
+    /// Fused test + branch (Track P P5). Emitted in place of a
+    /// [`Instruction::Test`] whose result feeds the `JumpUnless` that *must still follow
     /// at the next pc*: the fast path writes `dst` and branches directly
     /// (to `target` when the test is false, over the following `JumpUnless`
     /// otherwise), saving one dispatch.
@@ -392,7 +424,7 @@ pub enum Instruction {
     /// construction, and the kept instruction is both the deopt landing and
     /// the fallback's branch.
     ///
-    /// `b` is unused for the unary tests (`Not`/`NullP`/`PairP`/`VectorP`).
+    /// `b` is what [`TestOp::right`] says.
     TestJumpUnless {
         test: TestOp,
         a: Reg,
@@ -418,43 +450,6 @@ pub enum Instruction {
     SubImm {
         a: Reg,
         imm: TaggedValue,
-        dst: Reg,
-        func_id: PrimitiveFnId,
-        link: LinkIdx,
-    },
-    /// 2-arg `<` with a literal right operand: `(< i n)`-shaped sites only.
-    LtImm {
-        a: Reg,
-        imm: TaggedValue,
-        dst: Reg,
-        func_id: PrimitiveFnId,
-        link: LinkIdx,
-    },
-    /// 2-arg `=` with a literal right operand: `(= x 0)`-shaped sites only.
-    NumEqImm {
-        a: Reg,
-        imm: TaggedValue,
-        dst: Reg,
-        func_id: PrimitiveFnId,
-        link: LinkIdx,
-    },
-    /// 1-arg `null?` — total bit test.
-    NullP {
-        src: Reg,
-        dst: Reg,
-        func_id: PrimitiveFnId,
-        link: LinkIdx,
-    },
-    /// 1-arg `pair?` — total bit test.
-    PairP {
-        src: Reg,
-        dst: Reg,
-        func_id: PrimitiveFnId,
-        link: LinkIdx,
-    },
-    /// 1-arg `vector?` — total bit test.
-    VectorP {
-        src: Reg,
         dst: Reg,
         func_id: PrimitiveFnId,
         link: LinkIdx,
@@ -727,21 +722,14 @@ impl Instruction {
             | Add { link, .. }
             | Sub { link, .. }
             | Mul { link, .. }
-            | Lt { link, .. }
-            | NumEq { link, .. }
-            | Eq { link, .. }
             | Cons { link, .. }
             | Car { link, .. }
             | Cdr { link, .. }
-            | Not { link, .. }
+            | Cxr { link, .. }
+            | Test { link, .. }
             | TestJumpUnless { link, .. }
             | AddImm { link, .. }
             | SubImm { link, .. }
-            | LtImm { link, .. }
-            | NumEqImm { link, .. }
-            | NullP { link, .. }
-            | PairP { link, .. }
-            | VectorP { link, .. }
             | VectorRef { link, .. }
             | VectorSet { link, .. } => Some(link),
             LoadConst { .. }
@@ -819,7 +807,7 @@ impl std::fmt::Debug for PrimitiveEntry {
 mod tests {
     use super::*;
 
-    /// `link` answers the operand of each of the 24 variants that name a
+    /// `link` answers the operand of each of the 17 variants that name a
     /// global, and nothing for a variant that names none, the two beside
     /// them that carry no link (`CallPrimitiveDirect`, `MakeClosure`) among
     /// them (#836).
@@ -859,51 +847,39 @@ mod tests {
                 func_id: f,
                 link: 6,
             },
-            Instruction::Lt {
+            Instruction::Cons {
                 a: 0,
                 b: 0,
                 dst: 0,
                 func_id: f,
                 link: 7,
             },
-            Instruction::NumEq {
-                a: 0,
-                b: 0,
-                dst: 0,
-                func_id: f,
-                link: 8,
-            },
-            Instruction::Eq {
-                a: 0,
-                b: 0,
-                dst: 0,
-                func_id: f,
-                link: 9,
-            },
-            Instruction::Cons {
-                a: 0,
-                b: 0,
-                dst: 0,
-                func_id: f,
-                link: 10,
-            },
             Instruction::Car {
                 src: 0,
                 dst: 0,
                 func_id: f,
-                link: 11,
+                link: 8,
             },
             Instruction::Cdr {
                 src: 0,
                 dst: 0,
                 func_id: f,
-                link: 12,
+                link: 9,
             },
-            Instruction::Not {
+            Instruction::Cxr {
+                path: 0b100,
                 src: 0,
                 dst: 0,
                 func_id: f,
-                link: 13,
+                link: 10,
+            },
+            Instruction::Test {
+                test: TestOp::Eq,
+                a: 0,
+                b: 0,
+                dst: 0,
+                func_id: f,
+                link: 11,
             },
             Instruction::TestJumpUnless {
                 test: TestOp::NullP,
@@ -912,60 +888,28 @@ mod tests {
                 dst: 0,
                 target: 0,
                 func_id: f,
-                link: 14,
+                link: 12,
             },
             Instruction::AddImm {
                 a: 0,
                 imm,
                 dst: 0,
                 func_id: f,
-                link: 15,
+                link: 13,
             },
             Instruction::SubImm {
                 a: 0,
                 imm,
                 dst: 0,
                 func_id: f,
-                link: 16,
-            },
-            Instruction::LtImm {
-                a: 0,
-                imm,
-                dst: 0,
-                func_id: f,
-                link: 17,
-            },
-            Instruction::NumEqImm {
-                a: 0,
-                imm,
-                dst: 0,
-                func_id: f,
-                link: 18,
-            },
-            Instruction::NullP {
-                src: 0,
-                dst: 0,
-                func_id: f,
-                link: 19,
-            },
-            Instruction::PairP {
-                src: 0,
-                dst: 0,
-                func_id: f,
-                link: 20,
-            },
-            Instruction::VectorP {
-                src: 0,
-                dst: 0,
-                func_id: f,
-                link: 21,
+                link: 14,
             },
             Instruction::VectorRef {
                 v: 0,
                 i: 0,
                 dst: 0,
                 func_id: f,
-                link: 22,
+                link: 15,
             },
             Instruction::VectorSet {
                 v: 0,
@@ -973,7 +917,7 @@ mod tests {
                 val: 0,
                 dst: 0,
                 func_id: f,
-                link: 23,
+                link: 16,
             },
         ];
         for (k, instr) in naming.iter().enumerate() {

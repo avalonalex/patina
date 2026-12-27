@@ -4,7 +4,7 @@
 //!   `,dis (expression)`  — compile and print bytecode without executing
 
 use crate::types::code_object::{Arity, CodeObject, CodeObjectId};
-use crate::types::instruction::Instruction;
+use crate::types::instruction::{Instruction, Right, TestOp, literal_operand};
 use patina_core::{LinkIdx, LinkTable};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -84,6 +84,15 @@ fn fmt_imm_prim(
         name,
         &[format!("r{}", a), format!("{:?}", imm)],
     )
+}
+
+/// A test, whose predicate the name shows, and its operands.
+fn fmt_test(mnemonic: &str, test: TestOp, dst: u16, name: &str, a: u16, b: u16) -> String {
+    match test.right() {
+        Right::Nothing => fmt_inline_prim(mnemonic, dst, name, &[a]),
+        Right::Register => fmt_inline_prim(mnemonic, dst, name, &[a, b]),
+        Right::Literal => fmt_imm_prim(mnemonic, dst, name, a, literal_operand(b)),
+    }
 }
 
 /// Shared layout for every inline-primitive mnemonic line.
@@ -221,15 +230,6 @@ pub fn format_instruction(
         Instruction::Mul {
             a, b, dst, link, ..
         } => fmt_inline_prim("Mul", *dst, &name(link), &[*a, *b]),
-        Instruction::Lt {
-            a, b, dst, link, ..
-        } => fmt_inline_prim("Lt", *dst, &name(link), &[*a, *b]),
-        Instruction::NumEq {
-            a, b, dst, link, ..
-        } => fmt_inline_prim("NumEq", *dst, &name(link), &[*a, *b]),
-        Instruction::Eq {
-            a, b, dst, link, ..
-        } => fmt_inline_prim("Eq", *dst, &name(link), &[*a, *b]),
         Instruction::Cons {
             a, b, dst, link, ..
         } => fmt_inline_prim("Cons", *dst, &name(link), &[*a, *b]),
@@ -239,9 +239,21 @@ pub fn format_instruction(
         Instruction::Cdr { src, dst, link, .. } => {
             fmt_inline_prim("Cdr", *dst, &name(link), &[*src])
         }
-        Instruction::Not { src, dst, link, .. } => {
-            fmt_inline_prim("Not", *dst, &name(link), &[*src])
-        }
+        Instruction::Cxr {
+            path: _,
+            src,
+            dst,
+            link,
+            ..
+        } => fmt_inline_prim("Cxr", *dst, &name(link), &[*src]),
+        Instruction::Test {
+            test,
+            a,
+            b,
+            dst,
+            link,
+            ..
+        } => fmt_test("Test", *test, *dst, &name(link), *a, *b),
         Instruction::TestJumpUnless {
             test,
             a,
@@ -251,12 +263,8 @@ pub fn format_instruction(
             link,
             ..
         } => {
-            let operands = [*a, *b];
-            format!(
-                "{} → {}",
-                fmt_inline_prim("TestJumpU", *dst, &name(link), &operands[..test.arity()]),
-                target
-            )
+            let test = fmt_test("TestJumpU", *test, *dst, &name(link), *a, *b);
+            format!("{test} → {target}")
         }
         Instruction::AddImm {
             a, imm, dst, link, ..
@@ -264,21 +272,6 @@ pub fn format_instruction(
         Instruction::SubImm {
             a, imm, dst, link, ..
         } => fmt_imm_prim("SubImm", *dst, &name(link), *a, *imm),
-        Instruction::LtImm {
-            a, imm, dst, link, ..
-        } => fmt_imm_prim("LtImm", *dst, &name(link), *a, *imm),
-        Instruction::NumEqImm {
-            a, imm, dst, link, ..
-        } => fmt_imm_prim("NumEqImm", *dst, &name(link), *a, *imm),
-        Instruction::NullP { src, dst, link, .. } => {
-            fmt_inline_prim("NullP", *dst, &name(link), &[*src])
-        }
-        Instruction::PairP { src, dst, link, .. } => {
-            fmt_inline_prim("PairP", *dst, &name(link), &[*src])
-        }
-        Instruction::VectorP { src, dst, link, .. } => {
-            fmt_inline_prim("VectorP", *dst, &name(link), &[*src])
-        }
         Instruction::VectorRef {
             v, i, dst, link, ..
         } => fmt_inline_prim("VectorRef", *dst, &name(link), &[*v, *i]),

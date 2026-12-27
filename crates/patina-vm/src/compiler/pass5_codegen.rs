@@ -32,7 +32,9 @@ use crate::error::CompileError;
 use crate::types::code_object::{
     Arity, CodeBody, CodeObject, CodeObjectId, ConstIdx, RegisterMaps,
 };
-use crate::types::instruction::{ClosureCode, ControlForm, Instruction, PrimitiveEntry, TestOp};
+use crate::types::instruction::{
+    ClosureCode, ControlForm, Instruction, PrimitiveEntry, as_literal_operand,
+};
 use patina_core::core_expr::Symbol;
 use patina_core::error::SourceLocation;
 use patina_core::tagged_value::TaggedValue;
@@ -468,43 +470,21 @@ fn registers(instructions: &[Instruction], num_params: u16) -> (u16, Liveness) {
 /// The caller must still emit the plain `JumpUnless` immediately after:
 /// the fused instruction's slow and deopt paths fall through to it.
 fn fuse_test_into_branch(cond: u16, cg: &mut Codegen<'_>) -> Option<usize> {
-    // Which opcodes are fusable, and their operands. Or-patterns bind the
-    // same names across each shape, so adding a predicate is one alternative
-    // in the matching group; anything else (arithmetic, `car`, vector ops)
-    // never produces a branch condition and stays unfused.
-    let (test, a, b, dst, func_id) = match cg.instructions.last()? {
-        Instruction::Not {
-            src, dst, func_id, ..
-        } => (TestOp::Not, *src, 0, *dst, *func_id),
-        Instruction::NullP {
-            src, dst, func_id, ..
-        } => (TestOp::NullP, *src, 0, *dst, *func_id),
-        Instruction::PairP {
-            src, dst, func_id, ..
-        } => (TestOp::PairP, *src, 0, *dst, *func_id),
-        Instruction::VectorP {
-            src, dst, func_id, ..
-        } => (TestOp::VectorP, *src, 0, *dst, *func_id),
-        Instruction::Eq {
-            a, b, dst, func_id, ..
-        } => (TestOp::Eq, *a, *b, *dst, *func_id),
-        Instruction::Lt {
-            a, b, dst, func_id, ..
-        } => (TestOp::Lt, *a, *b, *dst, *func_id),
-        Instruction::NumEq {
-            a, b, dst, func_id, ..
-        } => (TestOp::NumEq, *a, *b, *dst, *func_id),
-        _ => return None,
+    let &Instruction::Test {
+        test,
+        a,
+        b,
+        dst,
+        func_id,
+        link,
+    } = cg.instructions.last()?
+    else {
+        return None;
     };
     if dst != cond {
         return None;
     }
-    // The predicate's global operand carries over to the fused instruction.
-    let link = cg
-        .instructions
-        .pop()
-        .and_then(|test| test.link())
-        .expect("a fusable test names its primitive's global");
+    cg.instructions.pop();
     Some(cg.emit(Instruction::TestJumpUnless {
         test,
         a,
@@ -519,7 +499,7 @@ fn fuse_test_into_branch(cond: u16, cg: &mut Codegen<'_>) -> Option<usize> {
 /// Emit whatever code the arguments of a resolved-primitive call need and
 /// decide how they reach the instruction (Track P P5): the operand
 /// registers, plus at most one absorbed literal — always the *right*
-/// operand of one of the `InlineOp::has_imm_form` ops.
+/// operand of an op that `InlineOp::absorbs` it.
 ///
 /// When every argument is an atom (`writes_only_dst` — no argument's
 /// evaluation can clobber another's source), `LocalRef`s are read in place
@@ -548,8 +528,8 @@ fn primitive_operands<'e>(
         return Ok((arg_tmps.to_vec(), None));
     }
     let absorbed = match (inline, args.last()) {
-        (Some(op), Some(last)) if op.has_imm_form() => match &last.kind {
-            RegExprKind::Literal(v) if v.is_fixnum() => Some(*v),
+        (Some(op), Some(last)) => match &last.kind {
+            RegExprKind::Literal(v) if op.absorbs(*v) => Some(*v),
             _ => None,
         },
         _ => None,
@@ -589,8 +569,8 @@ fn primitive_call_instruction(
     let func_id = resolved.id;
     if let Some(imm) = imm {
         let a = regs[0];
-        // `primitive_operands` absorbs a literal only for the
-        // `has_imm_form` ops, so this match covers exactly that set.
+        // `primitive_operands` absorbs a literal only where
+        // `InlineOp::absorbs` says so: this match covers exactly that set.
         return match inline.expect("absorbed literal implies an inline op") {
             InlineOp::Add => Instruction::AddImm {
                 a,
@@ -606,16 +586,10 @@ fn primitive_call_instruction(
                 func_id,
                 link,
             },
-            InlineOp::Lt => Instruction::LtImm {
+            InlineOp::Test(test) => Instruction::Test {
+                test: test.with_literal().expect("a comparison absorbs"),
                 a,
-                imm,
-                dst,
-                func_id,
-                link,
-            },
-            InlineOp::NumEq => Instruction::NumEqImm {
-                a,
-                imm,
+                b: as_literal_operand(imm).expect("a literal absorbed fits"),
                 dst,
                 func_id,
                 link,
@@ -654,23 +628,17 @@ fn primitive_call_instruction(
             func_id,
             link,
         },
-        InlineOp::Lt => Instruction::Lt {
+        InlineOp::Test(test) => Instruction::Test {
+            test,
             a: regs[0],
-            b: regs[1],
+            b: regs.get(1).copied().unwrap_or(0),
             dst,
             func_id,
             link,
         },
-        InlineOp::NumEq => Instruction::NumEq {
-            a: regs[0],
-            b: regs[1],
-            dst,
-            func_id,
-            link,
-        },
-        InlineOp::Eq => Instruction::Eq {
-            a: regs[0],
-            b: regs[1],
+        InlineOp::Cxr(path) => Instruction::Cxr {
+            path,
+            src: regs[0],
             dst,
             func_id,
             link,
@@ -689,30 +657,6 @@ fn primitive_call_instruction(
             link,
         },
         InlineOp::Cdr => Instruction::Cdr {
-            src: regs[0],
-            dst,
-            func_id,
-            link,
-        },
-        InlineOp::Not => Instruction::Not {
-            src: regs[0],
-            dst,
-            func_id,
-            link,
-        },
-        InlineOp::NullP => Instruction::NullP {
-            src: regs[0],
-            dst,
-            func_id,
-            link,
-        },
-        InlineOp::PairP => Instruction::PairP {
-            src: regs[0],
-            dst,
-            func_id,
-            link,
-        },
-        InlineOp::VectorP => Instruction::VectorP {
             src: regs[0],
             dst,
             func_id,
