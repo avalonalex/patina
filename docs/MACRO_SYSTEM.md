@@ -540,19 +540,19 @@ such name.
   given reads its own binding by the second. Two expansions of one macro
   give one mention the same spelling; the guard keeps them apart. No test
   computes a spelling: a test that needs one reads it from an expansion.
-- **One reader.** `Desugarer::resolve_reference` resolves a head, a value
-  reference, a `set!` target and a `quote` head alike: bindings the
-  identifier's scopes select first, as always; then the form's table; then
-  the name. A relinked keyword is answered with the macro its record holds
-  and expanded; a relinked reference or assignment is emitted as a **link**
-  to the record under the spelling its template wrote (`linked_var`,
-  `linked_set`, `LinkKind::Relinked`), which both backends read and write in
-  place of any name and which never takes a fast path (`docs/VM_COMPILER.md`
-  §10). A linked node's errors, `--dump` and the trace print the written
-  spelling; a reference that settling gives back, and a definition an
-  expansion introduces, carry the spelling relinking gave and print it
-  (`undefined variable: hidden.466` on the tree-walker, `` unbound
-  variable: `hidden.429 #156` `` on the VM).
+- **One reader.** `Desugarer::resolve_reference` resolves a head, the head
+  of a transformer, a value reference, a `set!` target and a `quote` head
+  alike: bindings the identifier's scopes select first, as always; then the
+  form's table; then the name. A relinked keyword is answered with the macro
+  its record holds and expanded; a relinked reference or assignment is
+  emitted as a **link** to the record under the spelling its template wrote
+  (`linked_var`, `linked_set`, `LinkKind::Relinked`), which both backends
+  read and write in place of any name and which never takes a fast path
+  (`docs/VM_COMPILER.md` §10). A linked node's errors, `--dump` and the
+  trace print the written spelling; a reference that settling gives back,
+  and a definition an expansion introduces, carry the spelling relinking
+  gave and print it (`undefined variable: hidden.466` on the tree-walker,
+  `` unbound variable: `hidden.429 #156` `` on the VM).
 - **A binder of a relinked spelling is bound at its scopes.** A template's
   own `let`, parameter or internal `define` of the name is renamed with its
   references and binds as any scoped binder does, selected before the table

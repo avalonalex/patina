@@ -164,10 +164,9 @@ fn an_ordinary_identifier_compiles_to_a_call_of_itself() {
 
 /// `apply` is the one desugarer arm deliberately left out of `CoreForm`: it is
 /// special-cased *and* a real procedure binding. Like every keyword above, it
-/// is recognized only through its binding — since #443, when it was the last
-/// head recognized by spelling. `(apply a b)` is intercepted where `apply` is
-/// bound to the `apply` primitive, and is an ordinary call with nothing bound
-/// or with anything else bound.
+/// is recognized only through its binding (since #443). `(apply a b)` is
+/// intercepted where `apply` is bound to the `apply` primitive, and is an
+/// ordinary call with nothing bound or with anything else bound.
 #[test]
 fn apply_is_excluded_on_purpose() {
     assert!(patina_core::CoreForm::from_name("apply").is_none());

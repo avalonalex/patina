@@ -20,7 +20,9 @@
 //! changing every row after it.
 
 mod common;
-use common::{assert_program_eval_error, assert_program_eval_to};
+use common::{
+    ErrorClass, assert_program_eval_error, assert_program_eval_error_at, assert_program_eval_to,
+};
 
 // ============================================================================
 // A definition shadows a keyword (R7RS §5.3.1)
@@ -398,6 +400,189 @@ fn test_auxiliary_syntax_in_head_position_is_an_error() {
 // restated here: those are the regression guards
 // for `cond`/`case`, and a second copy only splits the failure across two
 // files.
+
+// ============================================================================
+// The head of a transformer (#1295)
+// ============================================================================
+
+/// What a transformer is refused with whose head is not `syntax-rules` where
+/// it stands: the head as the program wrote it, and what is wrong with it.
+fn not_the_keyword(head: &str) -> String {
+    format!("expected a `syntax-rules` transformer, but `{head}` is not bound to that keyword here")
+}
+
+/// `syntax-rules` is the head of a transformer by its binding, so the word
+/// bound to something else is refused, before its form runs. Until #1295 the
+/// word was the keyword whatever it was bound to. That a renamed or a
+/// prefixed one works is `expansion/keyword-bindings.scm`'s half, which also
+/// has the local shapes here, for chibi and Gauche to answer; what they
+/// cannot show is the message.
+#[test]
+fn a_transformer_headed_by_a_rebound_syntax_rules_is_refused() {
+    for program in [
+        // A parameter.
+        "((lambda (syntax-rules)
+            (define-syntax five (syntax-rules () ((_) 5)))
+            (five))
+          list)",
+        // A `let`.
+        "(let ((syntax-rules list))
+           (define-syntax five (syntax-rules () ((_) 5)))
+           (five))",
+        "(let ((syntax-rules list))
+           (let-syntax ((five (syntax-rules () ((_) 5)))) (five)))",
+        // A definition at top level, of a variable and of a macro.
+        "(define (syntax-rules . args) args)
+         (define-syntax five (syntax-rules () ((_) 5)))
+         (five)",
+        "(define-syntax syntax-rules (syntax-rules () ((_ . args) 'mine)))
+         (define-syntax five (syntax-rules () ((_) 5)))
+         (five)",
+        // A definition in the same body, which covers all of it, the forms
+        // before it included. chibi 0.12 and Gauche 0.9.15 refuse every
+        // program above, and take this one's transformer: `(5 1)`.
+        "(define (f)
+           (define-syntax five (syntax-rules () ((_) 5)))
+           (define syntax-rules 1)
+           (list (five) syntax-rules))
+         (f)",
+    ] {
+        assert_program_eval_error_at(
+            &format!("(import (scheme base)) {program}"),
+            ErrorClass::BeforeRun,
+            ErrorClass::BeforeRun,
+            &not_the_keyword("syntax-rules"),
+        );
+    }
+}
+
+/// Being a keyword is not enough: another one is refused, an auxiliary one
+/// included, and is named.
+#[test]
+fn a_transformer_headed_by_another_keyword_is_refused() {
+    for keyword in ["if", "else"] {
+        assert_program_eval_error_at(
+            &format!(
+                "(import (scheme base))
+                 (define-syntax five ({keyword} () ((_) 5)))
+                 (five)"
+            ),
+            ErrorClass::BeforeRun,
+            ErrorClass::BeforeRun,
+            &not_the_keyword(keyword),
+        );
+    }
+}
+
+/// A transformer that is empty, or has no identifier at its head, is refused
+/// too, with no name to give.
+#[test]
+fn a_transformer_with_no_identifier_at_its_head_is_refused() {
+    for transformer in ["()", "(7 () ((_) 5))", "((syntax-rules) () ((_) 5))"] {
+        assert_program_eval_error_at(
+            &format!(
+                "(import (scheme base))
+                 (define-syntax five {transformer})
+                 (five)"
+            ),
+            ErrorClass::BeforeRun,
+            ErrorClass::BeforeRun,
+            "expected a `syntax-rules` transformer",
+        );
+    }
+}
+
+/// A library that forgot to import `syntax-rules` is told which name is not
+/// bound. It compiled until #1295, where chibi and Gauche refuse it. An inline
+/// library is loaded as the program runs, so the refusal is `AtRuntime`.
+#[test]
+fn a_library_that_does_not_import_syntax_rules_cannot_use_it() {
+    assert_program_eval_error_at(
+        "(define-library (test no syntax-rules)
+           (import (only (scheme base) define define-syntax))
+           (export f)
+           (begin
+             (define-syntax five (syntax-rules () ((_) 5)))
+             (define (f) (five))))
+         (import (test no syntax-rules))
+         (f)",
+        ErrorClass::AtRuntime,
+        ErrorClass::AtRuntime,
+        &not_the_keyword("syntax-rules"),
+    );
+}
+
+/// A head that a library's template wrote is named as it was written there,
+/// not by the spelling an expansion gives a name the program cannot reach
+/// (`constant.430`). The head is the library's private macro, and a macro use
+/// is no transformer here; chibi and Gauche expand it first, and take it.
+#[test]
+fn a_librarys_head_is_named_as_its_template_wrote_it() {
+    assert_program_eval_error_at(
+        "(define-library (test macro as transformer)
+           (import (scheme base))
+           (export def-five)
+           (begin
+             (define-syntax constant
+               (syntax-rules () ((_ value) (syntax-rules () ((_) value)))))
+             (define-syntax def-five
+               (syntax-rules () ((_ name) (define-syntax name (constant 5)))))))
+         (import (scheme base) (test macro as transformer))
+         (def-five five)",
+        ErrorClass::BeforeRun,
+        ErrorClass::BeforeRun,
+        &not_the_keyword("constant"),
+    );
+}
+
+/// A head that two bindings could be is reported as ambiguous, as any other
+/// reference is, and not as a head that is no `syntax-rules`. `gen` defines the
+/// word at its expansion's scopes, and `g` defines it, as `gen`'s use wrote it, at
+/// its own, so the head `g`'s template writes carries the scopes of both.
+#[test]
+fn a_head_two_bindings_could_be_is_reported_as_ambiguous() {
+    assert_program_eval_error_at(
+        "(import (scheme base)
+                 (rename (only (scheme base) syntax-rules) (syntax-rules rules)))
+         (define-syntax gen
+           (rules ()
+             ((_ word)
+              (begin
+                (define syntax-rules 1)
+                (define-syntax g
+                  (rules ()
+                    ((_)
+                     (begin
+                       (define word 2)
+                       (define-syntax five (syntax-rules () ((_) 5)))))))))))
+         (gen syntax-rules)
+         (g)",
+        ErrorClass::BeforeRun,
+        ErrorClass::BeforeRun,
+        "ambiguous reference: `syntax-rules` at",
+    );
+}
+
+/// A bundled library whose macro writes a transformer into the library that
+/// uses it: `define-enumeration`. The user imports only what it writes, so the
+/// `syntax-rules` is one it cannot name, and until #1295 it could not be
+/// loaded. (The other shapes are rows of `expansion/relinked-names.scm`.)
+/// Gauche answers as asserted, and so does chibi, both with the three
+/// `(r6rs ...)` libraries of `lib/` this needs.
+#[test]
+fn define_enumeration_works_where_syntax_rules_is_not_imported() {
+    assert_program_eval_to(
+        "(define-library (test colours)
+           (import (only (scheme base) define) (r6rs enums))
+           (export colours)
+           (begin
+             (define-enumeration colour (black white red) colour-set)
+             (define (colours) (enum-set->list (colour-set white black)))))
+         (import (test colours))
+         (colours)",
+        "(black white)",
+    );
+}
 
 // ============================================================================
 // Keywords travel through import sets

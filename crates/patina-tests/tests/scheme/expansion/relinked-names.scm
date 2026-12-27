@@ -5,7 +5,7 @@
 ;; in the expansion, and what that spelling is bound to is the subject here.
 ;;
 ;; **This file is a scoreboard, landed before the change it scores** (#837's
-;; second PR). Every row but those the switch added and #1285's (listed
+;; second PR). Every row but those the switch, #1285 and #1295 added (listed
 ;; below) passed when it was written, on both backends, and says "nothing
 ;; about this shape changes": the rows are the relinking
 ;; shapes that no lane held — a generated macro over a private variable or
@@ -57,22 +57,28 @@
 ;;   definition" is an **expected failure** on both backends. The comment
 ;;   there says why.
 ;;
+;; **The rows #1295 added failed before it**, on both backends: the seven
+;; under "The keywords a generator writes" and the last row of the file. The
+;; head of a transformer was compared as text, so a generator's `syntax-rules`
+;; was refused where it is relinked, with "Expected syntax-rules". Gauche
+;; answers as asserted, and so does chibi, run as below.
+;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
 ;; Relinking applies to a macro from *another* library, so the macros are
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all fifty-three rows
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all sixty-one rows
 ;; as asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
 ;; files and the rest of this file as the program (2026-11-16; the second
 ;; batch's four rows, the definer row, the six rows on the spelling, and
 ;; the whole file again, 2026-11-17; the row on a definer's keyword beside
-;; an earlier generated macro, and the whole file again, 2026-11-20;
-;; #1285's rows, and the whole file again, 2026-12-25). It agrees on
-;; forty-four of the fifty-three. The nine it does not are seven of the
+;; an earlier generated macro, and the whole file again, 2026-11-20; the rows
+;; of #1285 and #1295, and the whole file again, 2026-12-25). It agrees on
+;; fifty-two of the sixty-one. The nine it does not are seven of the
 ;; nine rows on a keyword an expansion introduces under its library's
 ;; private spelling, the generated definer's row and the row on a
 ;; definer's keyword beside an earlier generated macro; the comment above
@@ -105,8 +111,9 @@
 ;; has not defined when a form is compiled, the comment says so. Three
 ;; places are ordered on purpose: the collision row is first, before the
 ;; program defines `secret`; the second definer library is defined and
-;; imported only after the first one's rows; and the `else` rows are last,
-;; since the program's definition of `else` is the program's for good.
+;; imported only after the first one's rows; and the `else` rows and then the
+;; row on the program's own `syntax-rules` are last, since what the program
+;; defines there is the program's for good.
 
 ;; `(scheme char)` is imported for the rows that define `char-upcase` and
 ;; `char-downcase`: the program and `(probe casing)` both import the two,
@@ -510,6 +517,89 @@
     (define-syntax use-else (syntax-rules () ((_ g) (g else))))
     (define-syntax via-cond (syntax-rules () ((_ x) (cond (#f 1) (else x)))))))
 
+;; Generators: templates that write a `define-syntax`, a `let-syntax` or a
+;; `letrec-syntax` with the `syntax-rules` it takes. The first makes a macro,
+;; the second a maker of macros and the third a maker of those.
+(define-library (probe transgen)
+  (export def-const def-const-maker def-const-maker-maker locally last-of)
+  (import (scheme base))
+  (begin
+    (define-syntax def-const
+      (syntax-rules ()
+        ((_ name value) (define-syntax name (syntax-rules () ((_) value))))))
+    (define-syntax def-const-maker
+      (syntax-rules ()
+        ((_ maker value)
+         (define-syntax maker
+           (syntax-rules ()
+             ((_ name) (define-syntax name (syntax-rules () ((_) value)))))))))
+    (define-syntax def-const-maker-maker
+      (syntax-rules ()
+        ((_ maker-maker value)
+         (define-syntax maker-maker
+           (syntax-rules ()
+             ((_ maker)
+              (define-syntax maker
+                (syntax-rules ()
+                  ((_ name)
+                   (define-syntax name (syntax-rules () ((_) value))))))))))))
+    (define-syntax locally
+      (syntax-rules ()
+        ((_ value) (let-syntax ((m (syntax-rules () ((_) value)))) (m)))))
+    (define-syntax last-of
+      (syntax-rules ()
+        ((_ x ...)
+         (letrec-syntax ((m (syntax-rules () ((_ y) y) ((_ y . more) (m . more)))))
+           (m x ...)))))))
+
+;; A library that uses them and can name none of the keywords they write: it
+;; imports what its own text uses.
+(define-library (probe transuser)
+  (export one-level two-levels three-levels in-bodies in-local-syntax)
+  (import (only (scheme base) define let list) (probe transgen))
+  (begin
+    (def-const c1 1)
+    (define (one-level) (c1))
+    (def-const-maker mk2 2)
+    (mk2 c2)
+    (define (two-levels) (c2))
+    (def-const-maker-maker mkmk3 3)
+    (mkmk3 mk3)
+    (mk3 c3)
+    (define (three-levels) (c3))
+    (define (in-bodies)
+      (def-const b1 4)
+      (list (b1) (let () (def-const-maker mk 5) (mk b2) (b2))))
+    (define (in-local-syntax) (list (locally 6) (last-of 1 2 7)))))
+
+;; One with a `syntax-rules` of its own, a procedure.
+(define-library (probe transown)
+  (export own-consts own-word)
+  (import (scheme base) (probe transgen))
+  (begin
+    (define (syntax-rules . args) (cons 'the-librarys args))
+    (def-const c1 8)
+    (def-const-maker mk2 9)
+    (mk2 c2)
+    (define (own-consts) (list (c1) (c2)))
+    (define (own-word) (syntax-rules 1))))
+
+;; A generator whose library has the two keywords under other names, and a
+;; library that uses it.
+(define-library (probe transrenamed)
+  (export def-renamed-const)
+  (import (rename (scheme base) (define-syntax defmac) (syntax-rules rules)))
+  (begin
+    (defmac def-renamed-const
+      (rules () ((_ name value) (defmac name (rules () ((_) value))))))))
+
+(define-library (probe transrenamed user)
+  (export renamed-const)
+  (import (only (scheme base) define) (probe transrenamed))
+  (begin
+    (def-renamed-const c 10)
+    (define (renamed-const) (c))))
+
 (import (probe collide) (probe getter) (probe later) (probe casing)
         (probe mint) (probe setter) (probe genset) (probe intro)
         (probe shadow) (probe kwgen) (probe kwintro) (probe defdef)
@@ -517,7 +607,9 @@
         (probe applying) (probe setcall) (probe control)
         (probe litguard) (probe litonly) (probe litcar) (probe litrename)
         (probe litshared) (prefix (only (probe litshared) shared-lit) their-)
-        (probe litgen))
+        (probe litgen)
+        (probe transgen) (probe transuser) (probe transown)
+        (probe transrenamed) (probe transrenamed user))
 
 (test-begin "relinked-names")
 
@@ -708,6 +800,42 @@
 (test-equal "and through two levels of generated macro, at top level and in a body"
   '((lib-label 7) (lib-label 8))
   (list (use2 7) (let () (mid local-use) (local-use 8))))
+
+;; ─── The keywords a generator writes ────────────────────────────────────────
+
+;; The `define-syntax` and the `syntax-rules` of a generator's template are its
+;; own library's. `(probe transuser)` can name neither, so both are relinked
+;; there, and the head of the transformer is the keyword all the same.
+
+(test-equal "a library that imports no syntax-rules uses a generator"
+  1
+  (one-level))
+
+(test-equal "and a maker of macros the generator made"
+  2
+  (two-levels))
+
+(test-equal "and a maker of those"
+  3
+  (three-levels))
+
+(test-equal "and in bodies"
+  '(4 5)
+  (in-bodies))
+
+(test-equal "and templates that write a let-syntax and a letrec-syntax"
+  '(6 7)
+  (in-local-syntax))
+
+(test-equal "a library's own syntax-rules captures no generator's"
+  '((8 9) (the-librarys 1))
+  (list (own-consts) (own-word)))
+
+(def-renamed-const renamed-in-the-program 11)
+
+(test-equal "a generator that has the keywords under other names"
+  '(10 11)
+  (list (renamed-const) (renamed-in-the-program)))
 
 ;; ─── An introduced keyword of a relinked spelling ───────────────────────────
 
@@ -1116,7 +1244,7 @@
   '(matched other)
   (list (shared-g their-shared-lit) (shared-g shared-lit)))
 
-;; Last in the file: the program defines `else`. The generated macro's
+;; Last but one in the file: the program defines `else`. The generated macro's
 ;; literal is the library's `else`, which is `cond`'s; the program's is not.
 (define else #f)
 (def-else-matcher else-g)
@@ -1130,5 +1258,19 @@
 (test-equal "and in a procedure, the else rows again"
   '(other lit 8)
   (else-in-proc))
+
+;; ─── The program's own syntax-rules ─────────────────────────────────────────
+
+;; Last in the file: the program defines `syntax-rules`, and then uses the
+;; generators, whose `syntax-rules` is their library's.
+(define (syntax-rules . args) (cons 'the-programs args))
+(def-const past-1 12)
+(def-const-maker past-maker 13)
+(past-maker past-2)
+(define (past-in-proc) (def-const past-3 14) (past-3))
+
+(test-equal "a program's own syntax-rules captures no generator's"
+  '(12 13 14 (the-programs 1))
+  (list (past-1) (past-2) (past-in-proc) (syntax-rules 1)))
 
 (test-end)
