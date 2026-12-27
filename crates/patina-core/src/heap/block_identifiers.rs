@@ -133,6 +133,14 @@ impl Heap {
         self.headered_as(value, IDENTIFIER).is_some()
     }
 
+    /// Whether `value` is an identifier relinking renamed (#837), whose name
+    /// is bound nowhere. Raw (`docs/README.md`): the macro compiler's
+    /// plumbing.
+    pub fn is_relinked_identifier(&self, value: TaggedValue) -> bool {
+        self.headered_as(value, IDENTIFIER)
+            .is_some_and(|(payload, _)| payload & RELINKED != 0)
+    }
+
     /// Whether `value` is an identifier the reader wrote, which has the
     /// binding behavior of a symbol.
     pub fn is_source_identifier(&self, value: TaggedValue) -> bool {
@@ -193,6 +201,7 @@ mod tests {
                 assert!(id.is_object() && heap.is_identifier(id));
                 assert_eq!(heap.get_object_type(id), HeapObjectType::Identifier);
                 assert_eq!(heap.is_source_identifier(id), written);
+                assert_eq!(heap.is_relinked_identifier(id), relinked);
                 let read = heap.identifier(id).unwrap();
                 assert_eq!(read.name, name);
                 assert_eq!(
@@ -208,6 +217,7 @@ mod tests {
         let pair = heap.alloc_pair(name, TaggedValue::NULL);
         for other in [name, pair, TaggedValue::NULL, TaggedValue::fixnum(4)] {
             assert!(!heap.is_identifier(other) && !heap.is_source_identifier(other));
+            assert!(!heap.is_relinked_identifier(other));
             assert!(heap.identifier(other).is_none());
         }
     }

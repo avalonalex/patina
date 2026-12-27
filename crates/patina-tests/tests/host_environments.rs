@@ -1156,13 +1156,14 @@ fn a_relinked_expansion_in_a_host_namespace<B: Backend>(
         .eval_program(
             "(import (scheme base) (patina debug))
              (define-library (host4b leak)
-               (export get-secret use-priv spell-secret)
+               (export get-secret use-priv keep-secret)
                (import (scheme base))
                (begin
                  (define secret 42)
                  (define-syntax priv (syntax-rules () ((_ x) (list 'priv x))))
-                 (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-                 (define-syntax spell-secret (syntax-rules () ((_) (quote-it secret))))
+                 (define-syntax keep-secret
+                   (syntax-rules ()
+                     ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))
                  (define-syntax get-secret (syntax-rules () ((_) secret)))
                  (define-syntax use-priv (syntax-rules () ((_ x) (priv x))))))",
         )
@@ -1191,20 +1192,13 @@ fn a_relinked_expansion_in_a_host_namespace<B: Backend>(
         .unwrap();
     let answer = interp.display_tagged(&answer);
     let after = global();
-    let spelling = interp.eval_str_in(&env, "(spell-secret)").unwrap();
-    let spelling = interp.display_tagged(&spelling);
-    assert!(
-        spelling.starts_with("secret") && spelling != "secret",
-        "the spelling relinking gave `secret`, read from an expansion: {spelling}"
-    );
+    interp.eval_program_in(&env, "(keep-secret kept)").unwrap();
+    let host = common::raw_environment(&interp, &env);
+    let spelling = common::carried_spelling(&interp, &host, "kept", "secret");
     let named = common::global_env(&interp).get(heap, &spelling).is_some()
         || common::global_env(&interp).local_slot(&spelling).is_some()
-        || common::raw_environment(&interp, &env)
-            .get(heap, &spelling)
-            .is_some()
-        || common::raw_environment(&interp, &env)
-            .local_slot(&spelling)
-            .is_some();
+        || host.get(heap, &spelling).is_some()
+        || host.local_slot(&spelling).is_some();
     (answer, [before, after], named)
 }
 

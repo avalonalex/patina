@@ -46,6 +46,10 @@ pub enum CoreForm {
     IncludeCi,
     SyntaxError,
     Expand,
+    /// `(%identifier-position identifier (identifier ...))`, by which
+    /// `define-record-type` finds a field; no public library exports it
+    /// (#887).
+    IdentifierPosition,
 
     // Auxiliary keywords — meaningful only inside an enclosing form.
     Unquote,
@@ -84,6 +88,7 @@ pub const ALL_CORE_FORMS: &[CoreForm] = &[
     CoreForm::IncludeCi,
     CoreForm::SyntaxError,
     CoreForm::Expand,
+    CoreForm::IdentifierPosition,
     CoreForm::Unquote,
     CoreForm::UnquoteSplicing,
     CoreForm::SyntaxRules,
@@ -120,6 +125,7 @@ impl CoreForm {
             CoreForm::IncludeCi => "include-ci",
             CoreForm::SyntaxError => "syntax-error",
             CoreForm::Expand => "expand",
+            CoreForm::IdentifierPosition => "%identifier-position",
             CoreForm::Unquote => "unquote",
             CoreForm::UnquoteSplicing => "unquote-splicing",
             CoreForm::SyntaxRules => "syntax-rules",
@@ -172,7 +178,7 @@ mod tests {
     fn all_core_forms_is_complete() {
         assert_eq!(
             ALL_CORE_FORMS.len(),
-            25,
+            26,
             "a CoreForm variant was added or removed; add it to ALL_CORE_FORMS \
              (and to lib/scheme/base.sld's export list if R7RS puts it in (scheme base)) \
              before updating this count"

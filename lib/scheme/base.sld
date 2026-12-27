@@ -221,7 +221,8 @@
     ;; keyword -- and `expand` is a Patina extension. Both are bound at the top
     ;; level instead, by `seed_top_level_syntax` in
     ;; crates/patina-runtime/src/stdlib/internal_syntax.rs, which each backend's
-    ;; bootstrap calls.
+    ;; bootstrap calls. `%identifier-position` is absent too, and bound at no
+    ;; top level: only base/records.scm uses it (#887).
 
     ;; === Primitive expression and definition forms (§4.1, §5) ===
     quote lambda if set! define define-syntax

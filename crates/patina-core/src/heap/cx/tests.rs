@@ -539,9 +539,8 @@ fn an_identifiers_name_is_its_spellings_interned_symbol() {
 /// A relinked identifier's name is a symbol no table holds (#837, #790):
 /// relinking adds no symbol, two relinked identifiers of one spelling are
 /// `eqv?` to each other and to the interned symbol of it whether or not
-/// they share a name, as every identifier of one spelling was, a copy stays
-/// relinked, and in quoted data one stands for its spelling interned, as
-/// quote stripping always gave it.
+/// they share a name, as every identifier of one spelling was, and a copy
+/// stays relinked.
 #[test]
 fn a_relinked_identifiers_spelling_stays_uninterned() {
     with_cx(|cx| {
@@ -577,13 +576,8 @@ fn a_relinked_identifiers_spelling_stays_uninterned() {
         assert!(cx.values_eqv(first, second) && cx.values_eqv(first, elsewhere));
         let plain = cx.alloc_identifier("secret".into(), ScopeSet::new());
         assert!(!cx.values_eqv(first, plain) && !cx.values_eqv(plain, first));
-        // Stripped, it is its spelling's interned symbol, the one a reader
-        // of the spelling gets, and so `eqv?` to every relinked identifier
-        // of it.
-        let datum = cx.identifier_datum(elsewhere).unwrap();
-        assert_eq!(cx.intern_symbol("secret.7-3"), datum);
-        assert_eq!(cx.identifier_datum(copy), Some(datum));
-        assert!(cx.values_eqv(datum, first) && cx.values_eqv(second, datum));
+        let interned = cx.intern_symbol("secret.7-3");
+        assert!(cx.values_eqv(interned, first) && cx.values_eqv(second, interned));
         assert_eq!(cx.heap.borrow().stats().symbols, symbols + 2);
     });
 }

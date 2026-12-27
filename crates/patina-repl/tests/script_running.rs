@@ -10,7 +10,9 @@
 
 mod common;
 
-use common::{BOTH_BACKENDS, expect_failure_on_both_backends, run_both_backends, run_patina};
+use common::{
+    BOTH_BACKENDS, expect_failure_on_both_backends, run_both_backends, run_patina, run_patina_env,
+};
 use std::fs;
 use tempfile::TempDir;
 
@@ -304,14 +306,15 @@ fn a_rename_of_an_identifier_not_provided_is_an_error() {
 /// define, and the load is refused as it is for any such name, on both
 /// backends. chibi and Gauche leave such a name undefined.
 ///
-/// The spelling is read from an expansion, never computed: `(probe b)`
-/// first exports what `(probe a)`'s quoting macro answers for the same
-/// identifier, a run prints it, and the library is then rewritten to export
-/// that name, which a run of the same program spells the same way. The
-/// test also tries `secret.0` to `secret.15`, the spellings an alias had
-/// until #837's second PR, when the expansion installed one in
-/// `(probe b)`'s namespace and exporting it was refused with an error of
-/// its own: each is "not defined" now, and none is refused as an alias.
+/// The spelling is read from the scope trace of a run, whose `RELINK`
+/// record gives it, and never computed; a quoting macro does not tell it,
+/// since the identifier is `secret` where it is data (#887). `(probe b)`
+/// is then rewritten to export that name, which a run of the same program
+/// spells the same way. The test also tries `secret.0` to `secret.15`,
+/// the spellings an alias had until #837's second PR, when the expansion
+/// installed one in `(probe b)`'s namespace and exporting it was refused
+/// with an error of its own: each is "not defined" now, and none is
+/// refused as an alias.
 #[test]
 fn a_library_cannot_export_a_relinked_spelling() {
     let temp = TempDir::new().unwrap();
@@ -321,11 +324,9 @@ fn a_library_cannot_export_a_relinked_spelling() {
         lib.join("a.sld"),
         "(define-library (probe a)
   (import (scheme base))
-  (export peek spell)
+  (export peek)
   (begin
     (define secret 0)
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell (syntax-rules () ((_) (quote-it secret))))
     (define-syntax peek (syntax-rules () ((_) secret)))))",
     )
     .unwrap();
@@ -341,7 +342,7 @@ fn a_library_cannot_export_a_relinked_spelling() {
                 "(define-library (probe b)
   (import (scheme base) (probe a))
   (export {export})
-  (begin (define b-saw (peek)) (define spelling (spell))))"
+  (begin (define b-saw (peek))))"
             ),
         )
         .unwrap();
@@ -349,12 +350,25 @@ fn a_library_cannot_export_a_relinked_spelling() {
     for backend in BOTH_BACKENDS {
         let mut args = backend.to_vec();
         args.extend(["-I", "lib", "probe.scm"]);
-        b_exporting("(rename spelling s)");
-        let (spelling, stderr, ok) = run_patina(temp.path(), &args);
-        assert!(ok, "{backend:?}: {stderr}");
+        b_exporting("(rename b-saw s)");
+        let trace = temp.path().join(format!("trace{}", backend.len()));
+        let traced = [("PATINA_SCOPE_TRACE", trace.to_str().unwrap())];
+        let (stdout, stderr, ok) = run_patina_env(temp.path(), &args, &traced);
+        assert!(ok && stdout == "0", "{backend:?}: {stdout}{stderr}");
+        let trace = fs::read_to_string(&trace).unwrap();
+        let record = trace
+            .lines()
+            .find(|line| line.starts_with("RELINK ") && line.contains(" name=\"secret\" "))
+            .unwrap_or_else(|| panic!("{backend:?}: nothing relinked `secret`"));
+        let spelling = record
+            .split(" spelling=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("the record's spelling")
+            .to_string();
         assert!(
             spelling.starts_with("secret") && spelling != "secret",
-            "{backend:?}: the spelling relinking gave `secret`, read from an expansion: {spelling}"
+            "{backend:?}: the spelling relinking gave `secret`: {record}"
         );
         let candidates = std::iter::once(spelling).chain((0..16).map(|n| format!("secret.{n}")));
         for name in candidates {

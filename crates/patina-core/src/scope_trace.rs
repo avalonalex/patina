@@ -90,11 +90,12 @@
 //!
 //! A `RELINK` record is written for each mention relinking decides to
 //! point at its macro's own binding (#837), whether or not the mention is
-//! ever a reference: `name`, the spelling the template wrote; `spelling`,
-//! the one the mention was given in the expansion; `guard`, the scope of
-//! the expansion that relinked it; `target`, how the binding is named
-//! (`byname`, `introduced`, `scoped-keyword`); and `record`, `linked` where
-//! the target had a binding record to link and `none` where it had not.
+//! ever a reference: `name`, the spelling the template wrote, or the one an
+//! earlier relinking gave the mention; `spelling`, the one the mention was
+//! given in the expansion; `guard`, the scope of the expansion that
+//! relinked it; `target`, how the binding is named (`byname`, `introduced`,
+//! `scoped-keyword`); and `record`, `linked` where the target had a binding
+//! record to link and `none` where it had not.
 //!
 //! ```text
 //! RELINK  phase=desugar name="secret" spelling="secret.3" guard=S140 target=byname record=linked
@@ -420,9 +421,10 @@ impl RelinkKind {
 }
 
 /// Record a mention relinking points at its macro's own binding (#837):
-/// the spelling the template `wrote`, the `spelling` the mention is given
-/// in the expansion, the scope of the expansion that relinked it, how the
-/// binding is named, and whether it had a record to link.
+/// the spelling the template `wrote`, or the one an earlier relinking gave
+/// the mention, the `spelling` the mention is given in the expansion, the
+/// scope of the expansion that relinked it, how the binding is named, and
+/// whether it had a record to link.
 ///
 /// Written for every such mention, a keyword's and a binder's included,
 /// which no `RESOLVE … via=relink` record names; and in every build, so

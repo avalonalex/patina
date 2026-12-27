@@ -20,15 +20,24 @@
 ;; be named as its type, or as a variable of the expansion. The templates
 ;; bind by applying a lambda, which is what `let` expands to, since each
 ;; `let` costs a step of expansion: as `let`s, they were a third of what
-;; defining a record type of two fields cost. The two helpers below are not
-;; exported: the template resolves them where they are defined, as `guard`'s
-;; does `%guard-aux`.
+;; defining a record type of two fields cost. Of the helpers below only
+;; `%define-field-accessors` is exported: the template resolves the others
+;; where they are defined, as `guard`'s does `%guard-aux`.
+;;
+;; A field's index is the place of its identifier among the record type's
+;; fields, found as the definition is expanded (`%identifier-position`), and
+;; not the place of its name. Two fields can be different identifiers of one
+;; name, since a macro's template can add a field of its own to those the
+;; program names, and quoted, the two are one symbol (#887). When the
+;; definition runs, `%record-type-field-index` answers that place, or raises
+;; an error if the type's name no longer means the type, as it does not
+;; after a constructor, a predicate or an accessor of the same name.
 
-;; The indices of the fields named `fields` in the record type `rtd`, as a
+;; The indices of the fields at `places` in the record type `rtd`, as a
 ;; vector: a constructor's, computed once when it is defined (#736).
-(define (%record-field-indices rtd fields)
+(define (%record-field-indices rtd places)
   (list->vector
-   (map (lambda (field) (%record-type-field-index rtd field)) fields)))
+   (map (lambda (place) (%record-type-field-index rtd place)) places)))
 
 ;; A constructor of the record type `type` with a formal for each field it
 ;; is given, which `indices` places. The formals are this macro's own rather
@@ -56,29 +65,48 @@
     ((_ type indices (f1 f2 f3 f4 . fields) (formal ...))
      (%record-constructor type indices fields (formal ... v1 v2 v3 v4)))))
 
-;; Helper macro to define accessor and optional mutator for a field
+;; Helper macro to define accessor and optional mutator for a field of the
+;; record type `rtd`, whose fields are `fields`
 (define-syntax %define-field-accessors
   (syntax-rules ()
     ;; Field with accessor only
-    ((%define-field-accessors rtd field-name accessor)
+    ((%define-field-accessors rtd fields field-name accessor)
      (define accessor
        ((lambda (field)
           (lambda (record)
             (%record-field record field)))
-        (cons rtd (%record-type-field-index rtd 'field-name)))))
+        (cons rtd
+              (%record-type-field-index
+               rtd (%identifier-position field-name fields))))))
     ;; Field with accessor and mutator
-    ((%define-field-accessors rtd field-name accessor mutator)
+    ((%define-field-accessors rtd fields field-name accessor mutator)
      (begin
        (define accessor
          ((lambda (field)
             (lambda (record)
               (%record-field record field)))
-          (cons rtd (%record-type-field-index rtd 'field-name))))
+          (cons rtd
+                (%record-type-field-index
+                 rtd (%identifier-position field-name fields)))))
        (define mutator
          ((lambda (field)
             (lambda (record value)
               (%record-field-set! record field value)))
-          (cons rtd (%record-type-field-index rtd 'field-name))))))))
+          (cons rtd
+                (%record-type-field-index
+                 rtd (%identifier-position field-name fields)))))))))
+
+;; Helper macro to hand each field the list of all of them. A field stays a
+;; macro use of its own, since at top level a definition declares its name
+;; as it is expanded, before anything has run: one step for all of them
+;; would leave the second field's `begin` and `define` to be read where an
+;; accessor of the first, named `begin`, has replaced the keyword.
+(define-syntax %define-record-fields
+  (syntax-rules ()
+    ((_ rtd fields (field-name accessor . maybe-mutator) ...)
+     (begin
+       (%define-field-accessors rtd fields field-name accessor . maybe-mutator)
+       ...))))
 
 ;; Main define-record-type macro
 ;; Syntax: (define-record-type <name>
@@ -108,8 +136,10 @@
        (define constructor
          ((lambda (type indices)
             (%record-constructor type indices (constructor-field ...) ()))
-          name (%record-field-indices name '(constructor-field ...))))
+          name
+          (%record-field-indices
+           name (%identifier-position (constructor-field ...) (field-name ...)))))
 
        ;; Create accessors and mutators for each field
-       (%define-field-accessors name field-name accessor . maybe-mutator)
-       ...))))
+       (%define-record-fields
+        name (field-name ...) (field-name accessor . maybe-mutator) ...)))))

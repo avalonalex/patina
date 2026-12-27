@@ -586,19 +586,36 @@ fn repeated_evals_of_a_guard_form_add_no_symbols() {
     assert_eq!(symbols(1000), symbols(3000), "[VM, tree-walker]");
 }
 
+/// The spelling relinking gives `written`, a private name of a library
+/// whose generator `keep` makes a macro of the program's that mentions it:
+/// read from what that macro carries (`common::carried_spelling`), and never
+/// computed. The macro is let go again, since it holds the binding of the
+/// library's that `written` means.
+fn spelling_given<B: patina_runtime::Backend>(
+    interp: &patina_interpreter::Interpreter<B>,
+    keep: &str,
+    written: &str,
+) -> String {
+    interp
+        .eval_program(&format!("({keep} kept)"))
+        .expect("the generator");
+    let spelling = common::carried_spelling(interp, &common::global_env(interp), "kept", written);
+    interp
+        .eval_program("(define kept #f)")
+        .expect("the program's own `kept`");
+    spelling
+}
+
 /// A library whose macros read and assign its private `secret`, use its
-/// private keyword `priv` as a value, and tell the spelling a template's
-/// `secret` has in an expansion: `(spell-secret)` hands it to a quoting
-/// macro, and a relinked identifier used as data keeps the spelling
-/// relinking gave it. A test that needs that spelling reads it so, and
-/// never computes it.
+/// private keyword `priv` as a value, and make a macro that keeps the
+/// identifier `secret` ([`spelling_given`]).
 const LEAK: &str = "(define-library (t leak)
-  (export get-secret bump-secret! spell-secret priv-as-a-value)
+  (export get-secret bump-secret! keep-secret priv-as-a-value)
   (import (scheme base))
   (begin
     (define secret 42)
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-secret (syntax-rules () ((_) (quote-it secret))))
+    (define-syntax keep-secret
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))
     (define-syntax get-secret (syntax-rules () ((_) secret)))
     (define-syntax bump-secret! (syntax-rules () ((_) (set! secret (+ secret 1)))))
     (define-syntax priv (syntax-rules () ((_ x) x)))
@@ -621,11 +638,7 @@ fn defining_the_relinked_spelling<B: patina_runtime::Backend>(
             "{LEAK}(define (h) (get-secret)) (define (b) (bump-secret!))"
         ))
         .unwrap();
-    let spelling = interp.display_tagged(interp.eval_str("(spell-secret)").unwrap());
-    assert!(
-        spelling.starts_with("secret") && spelling != "secret",
-        "the spelling relinking gave `secret`, read from an expansion: {spelling}"
-    );
+    let spelling = spelling_given(&interp, "keep-secret", "secret");
     interp
         .eval_program(&format!("(define {spelling} 'mine)"))
         .unwrap();
@@ -655,19 +668,20 @@ fn a_definition_of_a_relinked_spelling_captures_nothing() {
 }
 
 /// A library whose macros read its private `secret`, expand its private
-/// keyword `priv`, and tell the spelling a template's `secret` and `priv`
-/// have in an expansion.
+/// keyword `priv`, and make a macro that keeps the identifier `secret` or
+/// `priv` ([`spelling_given`]).
 const NO_NAME: &str = "(define-library (t noname)
-  (export get-secret spell-secret use-priv spell-priv)
+  (export get-secret keep-secret use-priv keep-priv)
   (import (scheme base))
   (begin
     (define secret 42)
     (define-syntax priv (syntax-rules () ((_ x) (list 'priv x))))
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
     (define-syntax get-secret (syntax-rules () ((_) secret)))
-    (define-syntax spell-secret (syntax-rules () ((_) (quote-it secret))))
+    (define-syntax keep-secret
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))
     (define-syntax use-priv (syntax-rules () ((_ x) (priv x))))
-    (define-syntax spell-priv (syntax-rules () ((_) (quote-it priv))))))
+    (define-syntax keep-priv
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_ x) (priv x)))))))))
 (import (scheme base) (t noname))
 ";
 
@@ -693,8 +707,8 @@ where
 }
 
 /// The spelling relinking gives a template identifier is no name in a
-/// program's text (#837, #873). The program reads each spelling from an
-/// expansion and writes it: as a reference, as an assignment's target, as
+/// program's text (#837, #873). The program writes each spelling, as only a
+/// test that read it can: as a reference, as an assignment's target, as
 /// the head of a form, for the library's private variable and for its
 /// private keyword. Each is an error about a name that is not defined, and
 /// the library's variable and keyword are what they were. chibi 0.12 and
@@ -712,16 +726,8 @@ where
     interp
         .eval_program(&format!("{NO_NAME}{NO_NAME_EXPANSIONS}"))
         .expect("the library and the expansions");
-    let spelling_of = |speller: &str, written: &str| {
-        let spelling = answer_or_error(&interp, speller).expect("spells");
-        assert!(
-            spelling.starts_with(written) && spelling != written,
-            "the spelling relinking gave `{written}`, read from an expansion: {spelling}"
-        );
-        spelling
-    };
-    let secret = spelling_of("(spell-secret)", "secret");
-    let keyword = spelling_of("(spell-priv)", "priv");
+    let secret = spelling_given(&interp, "keep-secret", "secret");
+    let keyword = spelling_given(&interp, "keep-priv", "priv");
     let refused = |source: String| match answer_or_error(&interp, &source) {
         Ok(answer) => format!("answered {answer}"),
         Err(message) => {
@@ -772,16 +778,8 @@ where
     interp
         .eval_program(&format!("{NO_NAME}{NO_NAME_EXPANSIONS}"))
         .expect("the library and the expansions");
-    let secret = answer_or_error(&interp, "(spell-secret)").expect("spells");
-    let keyword = answer_or_error(&interp, "(spell-priv)").expect("spells");
-    assert!(
-        secret.starts_with("secret") && secret != "secret",
-        "{secret}"
-    );
-    assert!(
-        keyword.starts_with("priv") && keyword != "priv",
-        "{keyword}"
-    );
+    let secret = spelling_given(&interp, "keep-secret", "secret");
+    let keyword = spelling_given(&interp, "keep-priv", "priv");
     let env = common::global_env(&interp);
     let heap = interp.backend().heap();
     let mut listed: Vec<String> = env
@@ -878,8 +876,7 @@ where
     interp
         .eval_program(&format!("{NO_NAME}{NO_NAME_EXPANSIONS}"))
         .expect("the library and the expansions");
-    let spelling = answer_or_error(&interp, "(spell-secret)").expect("spells");
-    assert!(spelling.starts_with("secret") && spelling != "secret");
+    let spelling = spelling_given(&interp, "keep-secret", "secret");
     interp
         .eval_program(&format!(
             "(define-syntax mine (syntax-rules () ((_) {spelling})))"
@@ -960,7 +957,7 @@ fn alone_in_a_process(test: &str) -> bool {
     false
 }
 
-/// The number a leaked spelling of `secret` starts with after its dot: the
+/// The number a relinked spelling of `secret` starts with after its dot: the
 /// part that tells one library's spelling from another's. Read only to
 /// write a range of names around it and to check the range was wide enough;
 /// what follows it is not read.
@@ -984,7 +981,7 @@ fn number_after_secret(spelling: &str) -> usize {
 /// library and to the program. The program reads each `secret.k` in a
 /// procedure of its own, under a `guard`. Answers what the template's
 /// `secret` read and what each `secret.k` read, having checked from the
-/// library's own leaked spelling that its number fell in the range and
+/// library's own relinked spelling that its number fell in the range and
 /// that it is one of the names the template writes.
 fn a_template_writing_the_relinked_spelling<B: patina_runtime::Backend>(
     interp: &patina_interpreter::Interpreter<B>,
@@ -996,16 +993,16 @@ where
     interp
         .eval_program(
             "(define-library (t first)
-  (export spell-first)
+  (export keep-first)
   (import (scheme base))
   (begin
     (define secret 'first)
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-first (syntax-rules () ((_) (quote-it secret))))))
+    (define-syntax keep-first
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))))
 (import (scheme base) (t first))",
         )
         .expect("the first library");
-    let first = number_after_secret(&answer_or_error(interp, "(spell-first)").expect("spells"));
+    let first = number_after_secret(&spelling_given(interp, "keep-first", "secret"));
     let names: Vec<String> = (first..=first + COLLISION_RANGE)
         .map(|k| format!("secret.{k}"))
         .collect();
@@ -1024,7 +1021,7 @@ where
     let import = if names_are == WrittenNames::Shared {
         "(t collide)"
     } else {
-        "(only (t collide) both spell-second)"
+        "(only (t collide) both keep-second)"
     };
     let thunks = names
         .iter()
@@ -1034,19 +1031,19 @@ where
     interp
         .eval_program(&format!(
             "(define-library (t collide)
-  (export both spell-second {exports})
+  (export both keep-second {exports})
   (import (scheme base))
   (begin
     (define secret 42)
     {definitions}
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-second (syntax-rules () ((_) (quote-it secret))))
+    (define-syntax keep-second
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))
     (define-syntax both (syntax-rules () ((_) (list secret (list {thunks})))))))
 (import {import})
 (define read (both))"
         ))
         .expect("the collision library");
-    let second_spelling = answer_or_error(interp, "(spell-second)").expect("spells");
+    let second_spelling = spelling_given(interp, "keep-second", "secret");
     let second = number_after_secret(&second_spelling);
     assert!(
         (first..=first + COLLISION_RANGE).contains(&second),
@@ -1174,7 +1171,7 @@ fn a_template_that_writes_the_relinked_spelling_reads_its_own() {
 /// second clause). The program reads each `secret.k` in a procedure of
 /// the made macro's template, under a `guard`. Answers what the handed
 /// `secret` read and what each `secret.k` read, having checked from the
-/// middle library's own leaked spelling that its number fell in the range
+/// middle library's own relinked spelling that its number fell in the range
 /// and that it is one of the names the generator wrote.
 fn a_generator_writing_the_relinked_spelling<B: patina_runtime::Backend>(
     interp: &patina_interpreter::Interpreter<B>,
@@ -1185,16 +1182,16 @@ where
     interp
         .eval_program(
             "(define-library (t gen-first)
-  (export spell-gen-first)
+  (export keep-gen-first)
   (import (scheme base))
   (begin
     (define secret 'first)
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-gen-first (syntax-rules () ((_) (quote-it secret))))))
+    (define-syntax keep-gen-first
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))))
 (import (scheme base) (t gen-first))",
         )
         .expect("the first library");
-    let first = number_after_secret(&answer_or_error(interp, "(spell-gen-first)").expect("spells"));
+    let first = number_after_secret(&spelling_given(interp, "keep-gen-first", "secret"));
     let names: Vec<String> = (first..=first + COLLISION_RANGE)
         .map(|k| format!("secret.{k}"))
         .collect();
@@ -1214,18 +1211,18 @@ where
         ((_ name s)
          (define-syntax name (syntax-rules () ((_) (list s (list {thunks}))))))))))
 (define-library (t gen-mid)
-  (export made spell-mid)
+  (export made keep-mid)
   (import (scheme base) (t gen-writes))
   (begin
     (define secret 42)
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-mid (syntax-rules () ((_) (quote-it secret))))
+    (define-syntax keep-mid
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))
     (gen made secret)))
 (import (t gen-mid))
 (define read (made))"
         ))
         .expect("the generator and the middle library");
-    let mid_spelling = answer_or_error(interp, "(spell-mid)").expect("spells");
+    let mid_spelling = spelling_given(interp, "keep-mid", "secret");
     let mid = number_after_secret(&mid_spelling);
     assert!(
         (first..=first + COLLISION_RANGE).contains(&mid),
@@ -1302,23 +1299,15 @@ fn defining_a_carried_spelling<B: patina_runtime::Backend>(
   (import (scheme base))
   (begin
     (define secret 42)
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
     (define-syntax def-getter
       (syntax-rules ()
-        ((_ name spell)
-         (begin
-           (define-syntax name (syntax-rules () ((_) secret)))
-           (define-syntax spell (syntax-rules () ((_) (quote-it secret))))))))))
+        ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))))
 (import (scheme base) (t gm))
-(def-getter get spell)
+(def-getter get)
 (define (early) (get))",
         )
         .unwrap();
-    let spelling = interp.display_tagged(interp.eval_str("(spell)").unwrap());
-    assert!(
-        spelling.starts_with("secret") && spelling != "secret",
-        "the spelling the generated macro carries, read from an expansion: {spelling}"
-    );
+    let spelling = common::carried_spelling(&interp, &common::global_env(&interp), "get", "secret");
     interp
         .eval_program(&format!("(define {spelling} 'mine) (define (late) (get))"))
         .unwrap();
@@ -1591,12 +1580,12 @@ fn an_ambiguous_relinked_reference_is_named_as_written() {
         interp
             .eval_program(
                 "(define-library (t amb)
-  (export gen spell-x)
+  (export gen keep-x)
   (import (scheme base))
   (begin
     (define x 'lib-x)
-    (define-syntax quote-it (syntax-rules () ((_ v) 'v)))
-    (define-syntax spell-x (syntax-rules () ((_) (quote-it x))))
+    (define-syntax keep-x
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) x))))))
     (define-syntax gen
       (syntax-rules ()
         ((_ u)
@@ -1607,7 +1596,7 @@ fn an_ambiguous_relinked_reference_is_named_as_written() {
 (import (scheme base) (t amb))",
             )
             .expect("the library");
-        let spelling = answer_or_error(&interp, "(spell-x)").expect("spells");
+        let spelling = spelling_given(&interp, "keep-x", "x");
         answer_or_error(&interp, &format!("(gen {spelling})")).expect("gen");
         let message = answer_or_error(&interp, "(g)").expect_err("an ambiguous reference");
         assert!(
@@ -1791,7 +1780,7 @@ fn a_macro_generated_across_two_libraries_reaches_the_first() {
 /// generator, so its template's `secret` was relinked there and the macro
 /// carries the identifier with `(t gena2)`'s record. `(t genb2)` also
 /// defines a variable under that very spelling, which the test reads from
-/// an expansion and writes into the library's text. Expanded in the
+/// a macro `mk` made and writes into the library's text. Expanded in the
 /// program, `get-b` reads `(t gena2)`'s 42: the carried identifier means
 /// its record, and its spelling being a name of the macro's own
 /// environment is a definition of that library's, which `get-own` reads.
@@ -1805,20 +1794,17 @@ where
     interp
         .eval_program(
             "(define-library (t gena2)
-  (export mk spell)
+  (export mk)
   (import (scheme base))
   (begin
     (define secret 42)
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell (syntax-rules () ((_) (quote-it secret))))
     (define-syntax mk
       (syntax-rules ()
         ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))))
 (import (scheme base) (t gena2))",
         )
         .expect("the first library");
-    let spelling = answer_or_error(&interp, "(spell)").expect("spells");
-    assert!(spelling.starts_with("secret") && spelling != "secret");
+    let spelling = spelling_given(&interp, "mk", "secret");
     interp
         .eval_program(&format!(
             "(define-library (t genb2)
@@ -2452,48 +2438,63 @@ fn an_expansions_own_definition_reached_before_it_runs_is_not_the_librarys() {
 /// keeps two bindings, and the spelling relinking gave the name is no name
 /// to the program. Gauche 0.9.15 answers as asserted; chibi 0.12 refuses a
 /// definition in an expression context. Before #837's switch the VM
-/// answered `(a b lib-hidden …)` too: each run defined the alias it was
+/// answered `(a b lib-hidden)` too: each run defined the alias it was
 /// given by name, and the alias was minted again after each definition.
 /// The switch gives both runs one spelling, which the VM bound by name in
 /// that position until #884 bound such a definition at its scopes: the
-/// switch's commits alone answered `(b b lib-hidden b)` on the VM.
+/// switch's commits alone answered `(b b lib-hidden)` on the VM, where the
+/// spelling read `b`.
 #[test]
 fn a_definer_run_twice_in_an_expression_keeps_two_bindings() {
-    let program = "(define-library (t pair)
-  (export def-pair lib-hidden spell-hidden)
+    fn check<B: patina_runtime::Backend>(interp: patina_interpreter::Interpreter<B>, backend: &str)
+    where
+        B::Error: std::fmt::Display,
+    {
+        let answer = interp
+            .eval_program(
+                "(define-library (t pair)
+  (export def-pair lib-hidden keep-hidden)
   (import (scheme base))
   (begin
     (define hidden 'lib-hidden)
     (define (lib-hidden) hidden)
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-hidden (syntax-rules () ((_) (quote-it hidden))))
+    (define-syntax keep-hidden
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) hidden))))))
     (define-syntax def-pair
       (syntax-rules () ((_ getter v) (begin (define hidden v) (define (getter) hidden)))))))
-(import (scheme base) (scheme eval) (scheme repl) (t pair))
+(import (scheme base) (t pair))
 (when #t (def-pair get-a 'a))
 (when #t (def-pair get-b 'b))
-(list (get-a) (get-b) (lib-hidden)
-      (guard (e (#t 'no-such-name)) (eval (spell-hidden) (interaction-environment))))";
-    let expected = "(a b lib-hidden no-such-name)";
-    assert_eq!(common::eval_program_vm(program), expected, "VM");
-    assert_eq!(
-        common::eval_program_tree_walker(program),
-        expected,
-        "tree-walker"
-    );
+(list (get-a) (get-b) (lib-hidden))",
+            )
+            .expect("the definer, twice");
+        assert_eq!(
+            interp.display_tagged(answer),
+            "(a b lib-hidden)",
+            "{backend}"
+        );
+        let spelling = spelling_given(&interp, "keep-hidden", "hidden");
+        assert!(
+            answer_or_error(&interp, &spelling).is_err(),
+            "{backend}: {spelling} is a name"
+        );
+    }
+    check(common::vm_interpreter(), "VM");
+    check(common::tree_walker_interpreter(), "tree-walker");
 }
 
 /// A library whose macro expands to a body headed by a private definer,
 /// a keyword the program cannot name and has a procedure of its own
 /// spelled like.
 const SCAN: &str = "(define-library (t scan)
-  (export with-private get-shown spell-definer)
+  (export with-private get-shown keep-definer)
   (import (scheme base))
   (begin
     (define shown 'lib-shown)
     (define-syntax get-shown (syntax-rules () ((_) shown)))
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-definer (syntax-rules () ((_) (quote-it def-private))))
+    (define-syntax keep-definer
+      (syntax-rules ()
+        ((_ name) (define-syntax name (syntax-rules () ((_ x) (def-private x 0)))))))
     (define-syntax def-private
       (syntax-rules () ((_ name value) (define name value))))
     (define-syntax with-private
@@ -2591,11 +2592,7 @@ fn a_body_scan_leaves_no_relinked_name_behind() {
         .expect("the bodies");
         assert_eq!(answer, "(1 3)", "{backend}");
         assert_eq!(names_and_records(&interp), before, "{backend}");
-        let spelling = answer_or_error(&interp, "(spell-definer)").expect("spells");
-        assert!(
-            spelling.starts_with("def-private") && spelling != "def-private",
-            "{backend}: {spelling}"
-        );
+        let spelling = spelling_given(&interp, "keep-definer", "def-private");
         assert!(!is_a_name(&interp, &spelling), "{backend}: {spelling}");
     }
     check(common::vm_interpreter(), "VM");
@@ -2753,15 +2750,15 @@ fn a_minted_spelling_defined_by_the_program_leaves_earlier_code_alone() {
 // Nothing is installed now, and each test below failed before the switch.
 
 /// A library whose exported `m` expands to its private macro `priv`, and
-/// whose `spell-priv` tells the spelling a template's `priv` has in an
-/// expansion (a relinked identifier used as data keeps it).
+/// whose `keep-priv` makes a macro that keeps the identifier `priv`
+/// ([`spelling_given`]).
 const KEYWORD_LIB: &str = "(define-library (t kw)
-  (export m spell-priv)
+  (export m keep-priv)
   (import (scheme base))
   (begin
     (define-syntax priv (syntax-rules () ((_ x) (+ x 1))))
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-priv (syntax-rules () ((_) (quote-it priv))))
+    (define-syntax keep-priv
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_ x) (priv x)))))))
     (define-syntax m (syntax-rules () ((_ x) (priv x))))))
 ";
 
@@ -2773,18 +2770,6 @@ fn is_a_name<B: patina_runtime::Backend>(
 ) -> bool {
     let env = common::global_env(interp);
     env.get(interp.backend().heap(), spelling).is_some() || env.local_slot(spelling).is_some()
-}
-
-/// The spelling relinking gives `(t kw)`'s `priv`, read from an expansion.
-fn spelling_of_priv<B: patina_runtime::Backend>(
-    interp: &patina_interpreter::Interpreter<B>,
-) -> String {
-    let spelling = interp.display_tagged(interp.eval_str("(spell-priv)").expect("spells"));
-    assert!(
-        spelling.starts_with("priv") && spelling != "priv",
-        "the spelling relinking gave `priv`, read from an expansion: {spelling}"
-    );
-    spelling
 }
 
 /// `(m 1)`'s answer, whether the spelling its `priv` was given is a name of
@@ -2800,7 +2785,7 @@ fn a_relinked_keyword_after_an_expansion<B: patina_runtime::Backend>(
     let answer = interp.eval_program("(m 1)").expect("the expansion");
     let answer = interp.display_tagged(&answer);
     let after = names_and_records(&interp);
-    let spelling = spelling_of_priv(&interp);
+    let spelling = spelling_given(&interp, "keep-priv", "priv");
     (answer, is_a_name(&interp, &spelling), before, after)
 }
 
@@ -2853,7 +2838,7 @@ fn the_old_library_namespace_after_a_redefinition<B: patina_runtime::Backend>(
             if expand { "(m 1)" } else { "" }
         ))
         .expect("the library and the import");
-    let spelling = expand.then(|| spelling_of_priv(&interp));
+    let spelling = expand.then(|| spelling_given(&interp, "keep-priv", "priv"));
     let old = {
         let env = common::global_env(&interp);
         let heap = interp.backend().heap();
@@ -2919,11 +2904,11 @@ fn a_relinked_keyword_keeps_no_definition_namespace() {
 /// A library like [`KEYWORD_LIB`] whose `priv` is imported from another
 /// library, [`PRIV_LIB`], which is defined once.
 const IMPORTED_KEYWORD_LIB: &str = "(define-library (t kw)
-  (export m spell-priv)
+  (export m keep-priv)
   (import (scheme base) (t kw-priv))
   (begin
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-priv (syntax-rules () ((_) (quote-it priv))))
+    (define-syntax keep-priv
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_ x) (priv x)))))))
     (define-syntax m (syntax-rules () ((_ x) (priv x))))))
 ";
 
@@ -2962,5 +2947,405 @@ fn a_relinked_imported_keyword_leaves_nothing_of_the_replaced_library() {
         ],
         [released; 2],
         "[VM, tree-walker]"
+    );
+}
+
+/// A private name of a library is a plain symbol where one of its templates
+/// uses it as data (#887): the shapes the suite file leaves out
+/// (`expansion/relinked-names.scm`, "A template's name used as data"), since
+/// chibi 0.12 and Gauche 0.9.15 differ on them. Until #887 each had the
+/// spelling relinking gave the name: in the answer, or in a requirement or
+/// an import set, which then named nothing. The references, measured
+/// 2026-12-25 with chibi's libraries as files:
+///
+/// - A vector literal: chibi answers the names, Gauche leaves its identifier
+///   objects in the vector.
+/// - The name of a definition a definer introduced in a second library,
+///   which is relinked twice: where that library runs the definer, and where
+///   the program uses a macro the definer made there. chibi answers the
+///   name, Gauche an uninterned symbol of its own.
+/// - A compound `cond-expand` requirement: Gauche answers as asserted, but
+///   for `(library …)`; chibi refuses a compound requirement of any
+///   template's.
+/// - A library's own `and`, `or`, `not`, `library` and `else` in one, where
+///   the grammar has names and no references: Gauche answers as asserted for
+///   the first three, chibi for `else`.
+/// - An import set: neither takes the declaration from a template. Gauche
+///   takes one whose `import` the program hands in, and answers as asserted.
+#[test]
+fn a_templates_name_is_data_past_what_the_references_agree_on() {
+    let program = "(define-library (t data)
+  (export literal def-counter requirements def-requirement)
+  (import (scheme base))
+  (begin
+    (define secret 1)
+    (define count 100)
+    (define full-unicode 2)
+    (define r7rs 3)
+    (define nonesuch 4)
+    (define scheme 5)
+    (define base 6)
+    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
+    (define-syntax literal (syntax-rules () ((_) #(secret (secret) b))))
+    (define-syntax def-counter
+      (syntax-rules ()
+        ((_ next! name sort)
+         (begin
+           (define count 0)
+           (define-syntax next!
+             (syntax-rules () ((_) (begin (set! count (+ count 1)) count))))
+           (define-syntax name (syntax-rules () ((_) (quote-it count))))
+           (define-syntax sort
+             (syntax-rules () ((_ v) (case v ((count) 'hit) (else 'miss)))))))))
+    (define-syntax requirements
+      (syntax-rules ()
+        ((_)
+         (list (cond-expand ((and full-unicode r7rs) 'and) (else 'no))
+               (cond-expand ((or nonesuch r7rs) 'or) (else 'no))
+               (cond-expand ((not full-unicode) 'no) (else 'not))
+               (cond-expand ((library (scheme base)) 'library) (else 'no))))))
+    (define-syntax def-requirement
+      (syntax-rules ()
+        ((_ name)
+         (define-syntax name
+           (syntax-rules ()
+             ((_)
+              (cond-expand
+                ((and r7rs (not nonesuch) (library (scheme base))) #(secret))
+                (else 'no))))))))))
+(define-library (t datacount)
+  (export next! name sort)
+  (import (scheme base) (t data))
+  (begin (def-counter next! name sort)))
+(define-library (t dataops)
+  (export operators)
+  (import (except (scheme base) and or not else))
+  (begin
+    (define and 1)
+    (define or 2)
+    (define not 3)
+    (define library 4)
+    (define else 5)
+    (define-syntax operators
+      (syntax-rules ()
+        ((_)
+         (list (cond-expand ((and r7rs full-unicode) 'and) (r7rs 'no))
+               (cond-expand ((or nonesuch r7rs) 'or) (r7rs 'no))
+               (cond-expand ((not nonesuch) 'not) (r7rs 'no))
+               (cond-expand ((library (scheme base)) 'library) (r7rs 'no))
+               (cond-expand (nonesuch 'no) (else 'else))))))))
+(define-library (t dataimport)
+  (export import-it)
+  (import (scheme base))
+  (begin
+    (define only 1)
+    (define scheme 2)
+    (define char 3)
+    (define char-upcase 4)
+    (define char-downcase 5)
+    (define prefix 6)
+    (define rename 7)
+    (define down 8)
+    (define-syntax import-it
+      (syntax-rules ()
+        ((_)
+         (import (only (scheme char) char-upcase)
+                 (rename (prefix (only (scheme char) char-downcase) a-)
+                         (a-char-downcase down))))))))
+(import (scheme base) (t data) (t datacount) (t dataops) (t dataimport))
+(import-it)
+(def-requirement made)
+(next!)
+(list (literal) (next!) (name) (sort 'count) (requirements) (made) (operators)
+      (char->integer (char-upcase #\\a)) (char->integer (down #\\A)))";
+    let expected = "(#(secret (secret) b) 2 count hit (and or not library) #(secret) \
+                    (and or not library else) 65 97)"
+        .to_string();
+    assert_eq!(
+        on_both_backends(program),
+        [expected.clone(), expected],
+        "[VM, tree-walker]"
+    );
+}
+
+/// Two fields of a record type can be different identifiers of one spelling,
+/// a library's and the program's, and each is a field of its own (#887).
+/// `define-record-type` found a field by its name's symbol, and here the
+/// symbols differed by the spelling relinking gave a name the library binds.
+/// Now that such a name is data as it was written, a field is found by its
+/// identifier (`%identifier-position`), and by less only where no field is
+/// that identifier (the two tests after this one).
+///
+/// chibi 0.12 answers as asserted, measured 2026-12-25 with the libraries as
+/// files, but for how a record prints, which is each implementation's own.
+/// Gauche 0.9.15 finds a field by its symbol, and an accessor of a repeated
+/// name answers `#<undef>`.
+///
+/// - `node`: a hidden field of a name the library binds, `name`, and the
+///   program's field `name`, which the constructor names in another order.
+/// - `file`: a hidden field that the constructor does not name.
+/// - `point`: two libraries add a field `id` each, and each binds the name.
+/// - `made`: a hidden field, through a macro the library's macro generates.
+/// - `triple`: three fields, each a temporary of one step of expansion, whose
+///   name no library binds. Patina answered `(3 3 3)` before #887.
+/// - A record type whose name the library binds prints by the name as written.
+#[test]
+fn a_records_fields_are_told_apart_by_identifier_not_by_name() {
+    let program = "(define-library (t counted)
+  (export define-counted)
+  (import (scheme base))
+  (begin
+    (define id 0)
+    (define-syntax define-counted
+      (syntax-rules ()
+        ((_ type (make arg ...) pred count-ref field ...)
+         (define-record-type type (make id arg ...) pred (id count-ref) field ...))))))
+(define-library (t records)
+  (export define-node define-cached define-named def-definer define-triple new-point)
+  (import (scheme base) (t counted))
+  (begin
+    (define (name x) x)
+    (define cache 'the-librarys)
+    (define id 'the-librarys)
+    (define point 'the-librarys)
+    (define-syntax define-node
+      (syntax-rules ()
+        ((_ type make pred label (field get) ...)
+         (define-record-type type (make field ... name) pred (name label) (field get) ...))))
+    (define-syntax define-cached
+      (syntax-rules ()
+        ((_ type make pred slot-ref slot-set! field ...)
+         (define-record-type type make pred (cache slot-ref slot-set!) field ...))))
+    (define-syntax define-named
+      (syntax-rules ()
+        ((_ type (make arg ...) pred count-ref name-ref field ...)
+         (define-counted type (make id arg ...) pred count-ref (id name-ref) field ...))))
+    (define-syntax def-definer
+      (syntax-rules ()
+        ((_ definer)
+         (define-syntax definer
+           (syntax-rules ()
+             ((_ type make label (field get))
+              (define-record-type type (make name field) pred (name label) (field get))))))))
+    (define-syntax define-triple
+      (syntax-rules ()
+        ((_ type make pred ref ...) (triple-fields type make pred (ref ...) ()))))
+    (define-syntax triple-fields
+      (syntax-rules ()
+        ((_ type make pred () ((field ref) ...))
+         (define-record-type type (make field ...) pred (field ref) ...))
+        ((_ type make pred (ref . refs) (done ...))
+         (triple-fields type make pred refs (done ... (field ref))))))
+    (define-syntax new-point
+      (syntax-rules ()
+        ((_) (let () (define-record-type point (make) point?) (make)))))))
+(import (scheme base) (scheme write) (t records))
+(define-node node make-node node? node-label (name node-name) (age node-age))
+(define-cached file (make-file name cache) file? file-slot set-file-slot!
+  (name file-name) (cache file-cache))
+(define-named point (make-point x) point? point-count point-name (x point-x))
+(def-definer define-made)
+(define-made made make-made made-label (name made-name))
+(define-triple triple make-triple triple? one two three)
+(define (written x)
+  (let ((port (open-output-string))) (write x port) (get-output-string port)))
+(let ((n (make-node 'mine 36 'hidden)) (f (make-file 'a 'mine)) (p (make-point 1 2 3))
+      (m (make-made 'hidden 'mine)) (t (make-triple 1 2 3)))
+  (set-file-slot! f 'hidden)
+  (list (list (node-label n) (node-name n) (node-age n))
+        (list (file-name f) (file-cache f) (file-slot f))
+        (list (point-count p) (point-name p) (point-x p))
+        (list (made-label m) (made-name m))
+        (list (one t) (two t) (three t))
+        (written (new-point))))";
+    let expected = "((hidden mine 36) (a mine hidden) (1 2 3) (hidden mine) (1 2 3) \
+                    \"#<record point>\")"
+        .to_string();
+    assert_eq!(
+        on_both_backends(program),
+        [expected.clone(), expected],
+        "[VM, tree-walker]"
+    );
+}
+
+/// A constructor can name a field by another identifier of the field's name:
+/// the constructor's field is the template's and the field the program's, or
+/// the reverse. No field is that identifier or has its spelling, so the field
+/// is found by its written name (`%identifier-position`), as Gauche 0.9.15
+/// finds it, whether or not the library binds the name. Until #887 Patina
+/// answered so only where the library does not: where it does, the record's
+/// constructor was refused when it ran ("index 0 names no field of record
+/// type crate"). chibi 0.12 refuses all four definitions ("unknown record
+/// field in constructor"). Measured 2026-12-26.
+#[test]
+fn a_constructors_field_is_found_by_name_where_no_field_is_that_identifier() {
+    for definition in ["", "(define label 'the-librarys)"] {
+        let program = format!(
+            "(define-library (t boxes)
+  (export define-boxed define-labelled)
+  (import (scheme base))
+  (begin
+    {definition}
+    (define-syntax define-boxed
+      (syntax-rules ()
+        ((_ type make pred field ...)
+         (define-record-type type (make label) pred field ...))))
+    (define-syntax define-labelled
+      (syntax-rules ()
+        ((_ type (make arg ...) pred get)
+         (define-record-type type (make arg ...) pred (label get)))))))
+(import (scheme base) (t boxes))
+(define-boxed crate make-crate crate? (weight crate-weight) (label crate-label))
+(define-labelled tin (make-tin label) tin? tin-label)
+(list (crate-label (make-crate 'fragile)) (tin-label (make-tin 'light)))"
+        );
+        assert_eq!(
+            on_both_backends(&program),
+            ["(fragile light)", "(fragile light)"],
+            "[VM, tree-walker], the library's definition: `{definition}`"
+        );
+    }
+}
+
+/// Where two fields have the name of a constructor's field, it is the one
+/// most like it: of its scopes, or else of its spelling, or else one that is
+/// no other field of the constructor and is not from outside the macro that
+/// names it (`%identifier-position`). In each program one field `tag` is the
+/// library's and one the program's, and the one that is not meant stands
+/// first.
+///
+/// - `stepped`: the library writes the constructor's `tag` in one macro and
+///   the field's in the next. If it binds `tag`, relinking gives both one
+///   spelling. If not, the program's field has that spelling too.
+/// - `passed`: the program does so, and the library adds a field in front.
+///   Where the library does not bind `tag`, all four mentions have one
+///   spelling, and the library's field is its own mention in the constructor.
+/// - `quoted`: a helper of the library's takes the field's `tag` out of a
+///   quote, where relinking leaves a name alone. The two mentions are one
+///   identifier, with one name and one scope set, under two spellings.
+/// - `made`: as `stepped`, but another macro of the library makes the second
+///   one, so that relinking gives the two mentions two spellings.
+///
+/// Where the library binds `tag`, `stepped` and `passed` answered as asserted
+/// before #887 too, and the constructors of `quoted` and `made` were refused
+/// when they ran. Where it does not, both accessors read one field. No reference arbitrates but for `quoted`, which chibi 0.12
+/// answers as asserted: it refuses the others ("unknown record field in
+/// constructor"), and Gauche 0.9.15 finds a field by its symbol. Measured
+/// 2026-12-26.
+#[test]
+fn a_constructors_field_is_the_one_most_like_it_where_two_have_its_name() {
+    for definition in ["", "(define tag 'the-librarys)"] {
+        let program = format!(
+            "(define-library (t tagged)
+  (export define-stepped define-fronted define-quoted define-made add-made)
+  (import (scheme base))
+  (begin
+    {definition}
+    (define-syntax define-stepped
+      (syntax-rules ()
+        ((_ type (make arg ...) pred own field ...)
+         (add-last type (make tag arg ...) pred own field ...))))
+    (define-syntax add-last
+      (syntax-rules ()
+        ((_ type maker pred own field ...)
+         (define-record-type type maker pred field ... (tag own)))))
+    (define-syntax define-fronted
+      (syntax-rules ()
+        ((_ type (make arg ...) pred own field ...)
+         (define-record-type type (make tag arg ...) pred (tag own) field ...))))
+    (define-syntax define-quoted
+      (syntax-rules ()
+        ((_ type (make arg ...) pred own field ...)
+         (add-opened 'tag type (make tag arg ...) pred own field ...))))
+    (define-syntax add-opened
+      (syntax-rules ()
+        ((_ (quo name) type maker pred own field ...)
+         (define-record-type type maker pred field ... (name own)))))
+    (define-syntax make-adder
+      (syntax-rules ()
+        ((_ adder)
+         (define-syntax adder
+           (syntax-rules ()
+             ((_ type maker pred own field)
+              (define-record-type type maker pred field (tag own))))))))
+    (make-adder add-made)
+    (define-syntax define-made
+      (syntax-rules ()
+        ((_ type (make arg) pred own field)
+         (add-made type (make tag arg) pred own field))))))
+(import (scheme base) (t tagged))
+(define-syntax define-passed
+  (syntax-rules ()
+    ((_ type make pred own mine) (pass-field type (make tag) pred own mine))))
+(define-syntax pass-field
+  (syntax-rules ()
+    ((_ type maker pred own mine) (define-fronted type maker pred own (tag mine)))))
+(define-stepped stepped (make-stepped tag) stepped? stepped-own (tag stepped-mine))
+(define-passed passed make-passed passed? passed-own passed-mine)
+(define-quoted quoted (make-quoted tag) quoted? quoted-own (tag quoted-mine))
+(define-made made (make-made tag) made? made-own (tag made-mine))
+(let ((s (make-stepped 'own 'mine)) (p (make-passed 'own 'mine))
+      (q (make-quoted 'own 'mine)) (m (make-made 'own 'mine)))
+  (list (list (stepped-own s) (stepped-mine s))
+        (list (passed-own p) (passed-mine p))
+        (list (quoted-own q) (quoted-mine q))
+        (list (made-own m) (made-mine m))))"
+        );
+        let expected = "((own mine) (own mine) (own mine) (own mine))".to_string();
+        assert_eq!(
+            on_both_backends(&program),
+            [expected.clone(), expected],
+            "[VM, tree-walker], the library's definition: `{definition}`"
+        );
+    }
+}
+
+/// `syntax-error` prints the name its template wrote (#887), as Gauche 0.9.15
+/// does, where the message had the spelling relinking gave it.
+#[test]
+fn a_syntax_error_prints_a_templates_name_as_written() {
+    let program = "(define-library (t refusing)
+  (export refuse)
+  (import (scheme base))
+  (begin
+    (define secret 1)
+    (define-syntax refuse
+      (syntax-rules () ((_ x) (syntax-error \"bad use of\" secret (secret x)))))))
+(import (t refusing))
+(refuse 7)";
+    for (backend, answer) in [
+        ("VM", common::try_eval_program_vm(program)),
+        ("tree-walker", common::try_eval_program_tree_walker(program)),
+    ] {
+        let message = answer.expect_err("a syntax error");
+        assert!(
+            message.contains("syntax-error: bad use of secret (secret 7)"),
+            "{backend}: {message}"
+        );
+    }
+}
+
+/// A library defined again and again, whose macro quotes its private name,
+/// leaves no symbol behind for each definition (#887). Each definition has
+/// an environment of its own, whose id is in the spelling relinking gives
+/// the name, so until then each quote made a symbol. Nothing is collected
+/// here: the intern table is weak (5c.6, #1055) and let the symbols go at a
+/// collection, but one was made each time.
+#[test]
+fn a_private_name_quoted_by_a_library_defined_again_makes_no_symbol() {
+    let prelude = "(import (scheme base) (patina debug))\n";
+    let form = "(define-library (t again)
+  (export show)
+  (import (scheme base))
+  (begin
+    (define secret 1)
+    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
+    (define-syntax show (syntax-rules () ((_) (quote-it secret))))))
+(import (t again))
+(show)";
+    assert_eq!(
+        symbols_after(prelude, form, 10),
+        symbols_after(prelude, form, 40),
+        "[VM, tree-walker] after 10 and 40 definitions"
     );
 }

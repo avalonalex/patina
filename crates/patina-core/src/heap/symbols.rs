@@ -403,9 +403,9 @@ impl Heap {
     /// `eqv?` of `a` and `b`, two objects that are not one, where each is a
     /// symbol or an identifier: by their names' words, since each spelling
     /// is one interned symbol (#790). A relinked identifier's name is a
-    /// symbol no table holds, which shares its spelling with another
-    /// relinked identifier's, or with the symbol quote stripping interns, so
-    /// its spelling is compared, as two symbols' are.
+    /// symbol no table holds, which can share its spelling with another
+    /// relinked identifier's, or with the interned symbol of a program that
+    /// writes that spelling, so its spelling is compared, as two symbols' are.
     #[cold]
     pub(super) fn names_eqv(&self, a: TaggedValue, b: TaggedValue) -> bool {
         match (self.identifier(a), self.identifier(b)) {

@@ -113,7 +113,12 @@ impl<'gc> Compiler<'gc> {
             //
             // Checked before the pattern-variable case, as the escape's own
             // walker did.
-            if self.escaped_ellipsis.as_ref() == Some(&s) {
+            //
+            // Not where relinking renamed it (#837): a generator's private
+            // name, which the macro it makes declares as its ellipsis. The
+            // name is made up, and only the token itself, kept below, says
+            // what it means and what it is as data (#887).
+            if self.escaped_ellipsis.as_ref() == Some(&s) && !cx.is_relinked_identifier(form) {
                 let stamped = cx.alloc_identifier(s.clone(), self.definition_scopes.clone());
                 return Ok(self.make_literal_template(stamped));
             }

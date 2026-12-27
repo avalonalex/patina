@@ -472,9 +472,13 @@ fn record_type_fields<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Valu
     Ok(result)
 }
 
-/// %record-type-field-index: Get the index of a field by name
+/// %record-type-field-index: Get the index of a field of a record type
 ///
-/// (%record-type-field-index rtd 'field-name) => integer or #f
+/// (%record-type-field-index rtd field) => integer or #f
+///
+/// `field` is the field's name, or what `%identifier-position` answered for
+/// it, its index or `#f`, which is answered as it is. `define-record-type`
+/// asks with that (#887), for the check that `rtd` is a record type.
 fn record_type_field_index<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
@@ -486,17 +490,20 @@ fn record_type_field_index<'gc>(
         });
     }
 
-    // An identifier's spelling is interned first, so the names compare by
-    // word (4g.5, #1023).
-    let field_name = extract_symbol_name(cx, args[1])?;
-    let field_name = cx.intern_symbol(&field_name);
-
     if !cx.is_record_type(args[0]) {
         return Err(EvalError::TypeError(format!(
             "%record-type-field-index: expected record-type, got {}",
             cx.type_name(args[0])
         )));
     }
+    if args[1].is_fixnum() || args[1] == Value::FALSE {
+        return Ok(args[1]);
+    }
+
+    // An identifier's spelling is interned first, so the names compare by
+    // word (4g.5, #1023).
+    let field_name = extract_symbol_name(cx, args[1])?;
+    let field_name = cx.intern_symbol(&field_name);
 
     match cx.record_type_field_index(args[0], field_name) {
         Some(index) => Ok(Value::fixnum(index as i64)),

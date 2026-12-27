@@ -524,7 +524,8 @@ impl std::fmt::Debug for Linkable<'_> {
 /// reads (#1026). Raw: the desugarer's link plumbing.
 #[derive(Clone, Debug, Trace)]
 pub struct CarriedRelink {
-    /// The spelling the identifier has in this macro.
+    /// The spelling the identifier has in this macro, or had before the
+    /// relinking that gave it that one (#887).
     #[trace(skip, reason = "a spelling")]
     spelling: Rc<str>,
     /// The scope of the expansion that relinked it.

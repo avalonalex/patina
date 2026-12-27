@@ -271,7 +271,8 @@ pub struct ScopeAddition<'gc> {
 /// table does not hold, so that a spelling bound nowhere is no name to any
 /// reader and is not kept for good. Opaque, so that no such symbol becomes
 /// a datum: the identifiers that carry it hold it, and stand in quoted data
-/// for their spelling interned ([`Cx::identifier_datum`]).
+/// for the name their template wrote, which the desugarer's table of the
+/// form answers (#887).
 ///
 /// Branded with its context's lifetime, so it cannot outlive the context,
 /// beneath which nothing collects (#702, #707). Raw (`docs/README.md`), as
@@ -1417,7 +1418,8 @@ impl<'gc> Cx<'gc> {
 
     /// `root` as quoted data: each identifier in it replaced by the symbol
     /// it stands for ([`Cx::identifier_datum`]), its name's, with no lookup
-    /// of its spelling (#790). The walk of
+    /// of its spelling (#790). For a form with no relinked identifier; one
+    /// that has any asks the desugarer's table for them (#887). The walk of
     /// [`Cx::map_syntax_identifiers_memo`], sharing `replacements` across
     /// the roots of one form as it does. Raw (`docs/README.md`): quote
     /// stripping's plumbing.

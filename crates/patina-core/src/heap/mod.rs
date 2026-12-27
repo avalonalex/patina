@@ -2066,12 +2066,21 @@ impl Heap {
     }
 
     /// The symbol the identifier `tv` stands for in quoted data (#790): its
-    /// name's, with no lookup, or `None` if `tv` is no identifier. A relinked
-    /// identifier's spelling is interned here, as quote stripping always
-    /// interned every spelling, so that the datum is the symbol any reader
-    /// of that spelling gets.
+    /// name's, with no lookup, or `None` if `tv` is no identifier.
+    ///
+    /// A relinked identifier (#837) stands for the name its template wrote,
+    /// which only the desugarer's table of the form knows, so the desugarer
+    /// asks the table before it asks this (#887). One asked for here is past
+    /// the table, a defect that a debug build reports; a release build
+    /// answers its spelling, interned.
     pub fn identifier_datum(&self, tv: TaggedValue) -> Option<TaggedValue> {
         let IdentifierData { name, relinked, .. } = self.identifier(tv)?;
+        debug_assert!(
+            !relinked,
+            "{}, a relinked identifier's spelling, is asked for as data past the table that has \
+             the name its template wrote",
+            self.symbol_spelling(name)
+        );
         if !relinked {
             return Some(name);
         }

@@ -232,6 +232,14 @@ impl ScopeSet {
         self.is_subset_of(other) && self.scopes.len() < other.scopes.len()
     }
 
+    /// The scopes of this set that were made before `scope`.
+    pub fn older_than(&self, scope: ScopeId) -> Self {
+        let older = self.scopes.iter().copied().take_while(|s| *s < scope);
+        ScopeSet {
+            scopes: older.collect(),
+        }
+    }
+
     /// Check if the scope set is empty
     pub fn is_empty(&self) -> bool {
         self.scopes.is_empty()

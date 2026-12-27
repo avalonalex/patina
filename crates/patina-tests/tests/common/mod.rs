@@ -105,6 +105,39 @@ pub fn global_env<B: Backend>(interp: &Interpreter<B>) -> Rc<Environment> {
     raw_environment(interp, &interp.backend().global_namespace())
 }
 
+/// The spelling relinking gave the name `written` of a library's template,
+/// from what the generated macro `mac` of `env` carries: one whose generator
+/// wrote that name in it (#837). A test that needs a relinked spelling reads
+/// it here and never computes it. A quoting macro does not tell it, since
+/// such an identifier is the name its template wrote where it is data (#887).
+///
+/// It is the spelling that the macros in the library's text give the name in
+/// every expansion, but for one whose own templates write that spelling, as
+/// `hygiene_matrix.rs`'s
+/// `a_generated_macro_carries_the_spelling_every_expansion_gives` checks
+/// against the scope trace. A macro that the library generated can give it
+/// another, since the scopes a mention carries are part of the spelling.
+pub fn carried_spelling<B: Backend>(
+    interp: &Interpreter<B>,
+    env: &Rc<Environment>,
+    mac: &str,
+    written: &str,
+) -> String {
+    let spelling = patina_core::NoGcScope::with_cx(interp.backend().heap(), |cx| {
+        let object = cx.lookup(env, mac)?;
+        cx.macro_relinks(object)
+            .into_iter()
+            .find(|carried| *carried.written == *written)
+            .map(|carried| carried.spelling.to_string())
+    })
+    .unwrap_or_else(|| panic!("`{mac}` carries no relinked `{written}`"));
+    assert!(
+        spelling.starts_with(written) && spelling != written,
+        "the spelling relinking gave `{written}`: {spelling}"
+    );
+    spelling
+}
+
 /// A tree-walker with [`test_lib_root`] on its search path — this lane's
 /// spelling of the `-A test-lib` the shell lanes pass.
 ///

@@ -112,7 +112,9 @@ pub fn convert_formals_tagged<'gc>(formals: Value<'gc>, cx: &Cx<'gc>) -> Result<
 /// In quoted data, identifiers from macro expansion should become plain symbols.
 /// Identifier scopes are only needed during desugaring for binding resolution,
 /// not in quoted output data. Each identifier becomes the symbol it carries,
-/// with no lookup of its spelling (`Cx::strip_identifiers_memo`, #790).
+/// with no lookup of its spelling (`Cx::strip_identifiers_memo`, #790). That
+/// is right only in a form in which nothing was relinked: where something
+/// was, `Desugarer::quoted_datum` asks the form's table (#887).
 pub fn strip_identifiers_tagged<'gc>(
     tv: Value<'gc>,
     cx: &mut Cx<'gc>,
@@ -238,6 +240,20 @@ mod tests {
             assert_eq!(cx.cdr(changed), unchanged_tail);
             let original_rest = cx.cdr(original);
             assert_eq!(cx.car(original_rest), identifier);
+        });
+    }
+
+    /// A relinked identifier is data through the form's table alone (#887).
+    /// Past it nothing knows the name its template wrote, and a debug build
+    /// says so rather than answer the spelling relinking gave it.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "is asked for as data past the table")]
+    fn stripping_a_relinked_identifier_past_its_table_panics() {
+        with_cx(|cx| {
+            let name = cx.relinked_name(Rc::from("secret.7-3"));
+            let identifier = cx.alloc_relinked_identifier(&name, ScopeSet::new());
+            strip_identifiers_tagged(identifier, cx, &mut HashMap::new());
         });
     }
 

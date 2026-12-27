@@ -57,6 +57,64 @@ fn test_define_syntax_also_shadows_a_syntactic_keyword() {
     );
 }
 
+/// A record's accessor or modifier can have a keyword's name too, and the
+/// fields after it are defined all the same. At top level a definition
+/// declares its name as it is expanded, before anything has run, and what
+/// follows it in the expansion is read with that name declared. So
+/// `define-record-type` leaves each field a macro use of its own
+/// (`lib/scheme/base/records.scm`): expanded in one step with the first, a
+/// second field's `begin` and `define` were read as the program's procedures.
+/// In a body, whose definitions are looked for before it is expanded, they
+/// were not. chibi 0.12 and Gauche 0.9.15 answer as asserted. Two shapes are
+/// left out, which the references take and Patina still refuses at top level:
+/// an accessor or a modifier named `lambda`, and an accessor named `define`
+/// of a field that has a modifier.
+#[test]
+fn a_records_accessor_can_have_a_keywords_name() {
+    for (program, expected) in [
+        (
+            "(define-record-type range (make-range begin end) range?
+               (begin begin set-begin!)
+               (end end))
+             (define r (make-range 1 5))
+             (set-begin! r 2)
+             (list (begin r) (end r) (range? r))",
+            "(2 5 #t)",
+        ),
+        (
+            "(define-record-type range (make-range start size end) range?
+               (start define)
+               (size begin)
+               (end end))
+             (let ((r (make-range 1 2 3))) (list (define r) (begin r) (end r)))",
+            "(1 2 3)",
+        ),
+        (
+            "(define-record-type range (make-range start end) range?
+               (start start define)
+               (end end set-end!))
+             (let ((r (make-range 1 3))) (define r 9) (list (start r) (end r)))",
+            "(9 3)",
+        ),
+    ] {
+        assert_program_eval_to(&format!("(import (scheme base)) {program}"), expected);
+    }
+    // The search for a body's definitions follows a use through so many steps
+    // of expansion and no more (`collect_produced_names`), and those that
+    // `define-record-type` takes count. With 62 of the program's around it, as
+    // many as before #887 gave it one more, its accessors are the last found.
+    let nested = format!(
+        "(import (scheme base))
+         (define-syntax nest
+           (syntax-rules () ((_ () form) form) ((_ (x . rest) form) (nest rest form))))
+         (let ()
+           (nest ({}) (define-record-type box (make-box value) box? (value when)))
+           (when (make-box 5)))",
+        "x ".repeat(62)
+    );
+    assert_program_eval_to(&nested, "5");
+}
+
 /// `define-library` and `library` are not keywords: no library binds them, and
 /// a top-level form headed by either defines a library only while the name is
 /// unbound. Bound to a procedure, a macro or an import, the form is a call or

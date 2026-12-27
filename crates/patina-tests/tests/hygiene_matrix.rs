@@ -1642,10 +1642,10 @@ fn relinked_literals_from_two_libraries_are_one_binding() {
 /// An identifier a program writes with the spelling relinking gave a
 /// library's private literal is not that literal (#837), in either
 /// direction. `(hm leaked-literal)`'s `def-matcher` makes a macro in the
-/// program whose literal is the library's private `lit`, relinked; its
-/// `feed` hands the library's `lit` to a macro of the program's; and
-/// `spell-lit` tells the spelling. The program writes that spelling as the
-/// generated macro's argument, and as the literal of a macro of its own
+/// program whose literal is the library's private `lit`, relinked, from
+/// which the test reads the spelling, and its `feed` hands the library's
+/// `lit` to a macro of the program's. The program writes that spelling as
+/// the generated macro's argument, and as the literal of a macro of its own
 /// that `feed` uses:
 ///
 /// - `(g <spelling>)` is `other`: the program's identifier is bound
@@ -1678,11 +1678,9 @@ fn a_program_identifier_spelled_as_a_relinked_literal_does_not_match() {
             .eval_program(
                 "(define-library (hm leaked-literal)
   (import (scheme base))
-  (export def-matcher feed use-lit spell-lit)
+  (export def-matcher feed use-lit)
   (begin
     (define lit 'the-library-binding)
-    (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax spell-lit (syntax-rules () ((_) (quote-it lit))))
     (define-syntax def-matcher
       (syntax-rules ()
         ((_ name)
@@ -1695,11 +1693,7 @@ fn a_program_identifier_spelled_as_a_relinked_literal_does_not_match() {
 (def-matcher g)",
             )
             .expect("the library and the generated macro");
-        let spelling = show("(spell-lit)");
-        assert!(
-            spelling.starts_with("lit") && spelling != "lit",
-            "the spelling relinking gave `lit`, read from an expansion: {spelling}"
-        );
+        let spelling = common::carried_spelling(&interp, &common::global_env(&interp), "g", "lit");
         interp
             .eval_program(&format!(
                 "(define-syntax k (syntax-rules ({spelling}) ((_ {spelling}) 'hit) ((_ x) 'miss)))"
@@ -2392,6 +2386,59 @@ fn every_relinking_writes_a_record_of_its_target() {
             case == "none",
             "{what}: {none} relinkings with no record"
         );
+    }
+}
+
+/// Set when this test binary runs itself as the child of
+/// [`a_generated_macro_carries_the_spelling_every_expansion_gives`]: the
+/// backend.
+const CARRIED_SPELLING_CASE: &str = "PATINA_HYGIENE_CARRIED_SPELLING_CASE";
+
+/// The spelling a generated macro carries for a name its generator's
+/// template wrote is the one every expansion of the macros in the library's
+/// text gives that name (#837): each `RELINK` record of the scope trace for
+/// `secret` says it, for a read at top level and in a procedure, for an
+/// assignment, and for the generator's own expansion. The tests in this
+/// process that need a relinked spelling read it from such a macro
+/// (`common::carried_spelling`, #887) and rest on this one.
+#[test]
+fn a_generated_macro_carries_the_spelling_every_expansion_gives() {
+    fn check<B: patina_runtime::Backend>(interp: patina_interpreter::Interpreter<B>) {
+        interp
+            .eval_program(&format!(
+                "{RELINKED}(define (h) (get-secret))\n(get-secret)\n(set-secret! 7)\n(def-getter get)"
+            ))
+            .expect("the library and the expansions");
+        let carried =
+            common::carried_spelling(&interp, &common::global_env(&interp), "get", "secret");
+        let trace = std::env::var("PATINA_SCOPE_TRACE").expect("the child is traced");
+        let trace = std::fs::read_to_string(trace).expect("the scope trace");
+        let given: Vec<String> = trace
+            .lines()
+            .filter(|line| line.starts_with("RELINK ") && trace_field(line, "name") == "\"secret\"")
+            .map(|line| trace_field(line, "spelling"))
+            .collect();
+        assert!(given.len() >= 4, "one for each expansion: {given:?}");
+        assert!(
+            given
+                .iter()
+                .all(|spelling| *spelling == format!("{carried:?}")),
+            "the generated macro carries {carried}: {given:?}"
+        );
+    }
+    match std::env::var(CARRIED_SPELLING_CASE).as_deref() {
+        Ok("vm") => check(common::vm_interpreter()),
+        Ok(_) => check(common::tree_walker_interpreter()),
+        Err(_) => {
+            for backend in ["vm", "tree-walker"] {
+                traced_child(
+                    "a_generated_macro_carries_the_spelling_every_expansion_gives",
+                    CARRIED_SPELLING_CASE,
+                    backend,
+                    backend,
+                );
+            }
+        }
     }
 }
 

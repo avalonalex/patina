@@ -819,6 +819,12 @@ impl<'gc> Cx<'gc> {
         self.heap().is_record_type(tv.tagged())
     }
 
+    /// [`Heap::is_relinked_identifier`](crate::Heap::is_relinked_identifier) on this context's heap.
+    #[inline]
+    pub fn is_relinked_identifier(&self, value: Value<'gc>) -> bool {
+        self.heap().is_relinked_identifier(value.tagged())
+    }
+
     /// [`Heap::is_source_identifier`](crate::Heap::is_source_identifier) on this context's heap.
     #[inline]
     pub fn is_source_identifier(&self, value: Value<'gc>) -> bool {

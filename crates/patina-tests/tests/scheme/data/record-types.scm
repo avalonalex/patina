@@ -22,7 +22,7 @@
 ;;
 ;; Divergences are recorded in `DIVERGENCES.tsv`, not restated here.
 
-(import (scheme base) (scheme write) (srfi 64))
+(import (scheme base) (scheme eval) (scheme write) (srfi 64))
 
 (test-begin "record-types")
 
@@ -91,6 +91,17 @@
   (let ((rtd (%make-record-type 'point '(x y z))))
     (list (%record-type-field-index rtd 'y)
           (%record-type-field-index rtd 'w))))
+
+;; Given an index, or the `#f` that stands for none, it answers that, of a
+;; record type.
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "%record-type-field-index checks the type of an index it is given"
+  '(2 #f error)
+  (let ((rtd (%make-record-type 'point '(x y z))))
+    (list (%record-type-field-index rtd 2)
+          (%record-type-field-index rtd #f)
+          (guard (e ((error-object? e) 'error))
+            (%record-type-field-index car 2)))))
 
 ;; R7RS binds the type name to "a representation of the record type itself"
 ;; and says nothing more; on Patina it is the descriptor `%make-record-type`
@@ -293,6 +304,60 @@
     (list (own? o) (own-type o) (own-indices o) (own-v1 o) (own-v2 o)
           (own-v3 o) (own-v4 o) (own-field o) (own-record o) (own-value o)
           (own-obj o))))
+
+;; Nor is a field a macro's template adds the program's field of that name:
+;; the two are different identifiers, so the record has both. Until #887
+;; Patina looked a field up by its symbol, and the two were one: the row
+;; answered `((red red 10) (blue blue 10) (other other 10))`. The shapes with
+;; a library that binds the field's name are a Rust test
+;; (`macro_definition_env.rs`'s
+;; `a_records_fields_are_told_apart_by_identifier_not_by_name`).
+(define-syntax define-tagged
+  (syntax-rules ()
+    ((_ type make pred tag-of set-tag-of! (field get set) ...)
+     (define-record-type type
+       (make tag field ...)
+       pred
+       (tag tag-of set-tag-of!)
+       (field get set) ...))))
+
+(define-tagged <item> make-item item? item-kind set-item-kind!
+  (tag item-tag set-item-tag!)
+  (size item-size set-item-size!))
+
+(test-equal "a field a macro's template adds is not the program's of that name"
+  '((kind red 10) (kind blue 10) (other blue 10))
+  (let* ((i (make-item 'kind 'red 10))
+         (all (lambda () (list (item-kind i) (item-tag i) (item-size i))))
+         (made (all))
+         (tagged (begin (set-item-tag! i 'blue) (all))))
+    (set-item-kind! i 'other)
+    (list made tagged (all))))
+
+;; A constructor, predicate or accessor of the type's own name takes the
+;; name from the type, which a later part of the definition needs; and a
+;; constructor's field has to be an identifier.
+(test-equal "a definition that cannot work is refused where it stands"
+  '(refused refused refused refused refused)
+  (map (lambda (definition)
+         (guard (e (#t 'refused))
+           (eval (list 'let '() definition ''defined)
+                 (environment '(scheme base)))))
+       '((define-record-type point (point x) point? (x px))
+         (define-record-type point (make x) point (x px))
+         (define-record-type point (make x y) point? (x point) (y py))
+         (define-record-type point (make "x") point? (x px))
+         (define-record-type point (make 0) point? (x px)))))
+
+;; A field has one modifier at most. chibi takes the definition and leaves
+;; the second name undefined (`DIVERGENCES.tsv`).
+(test-equal "a field with two modifiers is refused"
+  'refused
+  (guard (e (#t 'refused))
+    (eval '(let ()
+             (define-record-type point (make x) point? (x px set-px! put-px!))
+             'defined)
+          (environment '(scheme base)))))
 
 ;; ── Identity and equality ──────────────────────────────────────────────────
 
