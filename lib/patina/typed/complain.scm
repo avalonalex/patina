@@ -86,6 +86,7 @@
 (define (work!)
   (set! work (+ work 1))
   (if (> (work-so-far) work-limit) (too-long)))
+(set-worker! work!)
 (define (all-work-done?) (> all-work all-work-limit))
 (define (if-there-is-time thunk)
   (if (all-work-done?)

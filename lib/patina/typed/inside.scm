@@ -64,11 +64,13 @@
         ((eq? a 'any) (once a b s (lambda () (sub (cons 'or everything) b s))))
         ((tagged? b 'or) (sub-of-union a (cdr b) s))
         (else (sub-of-one a b s))))
-;; Does the condition p hold for each x that is an a?  Who knows more than types do says how to find
-;; out, and during one question always the same has to be known.  Without that nobody knows it.
-(define prover #f)
-(define (set-prover! f) (set! prover f))
-(define (conditions-hold? a x p) (and prover (prover a x p)))
+;; Does the condition p hold for each x that is an a, with all that is known at the place where the
+;; question came up?  During one question that is always the same, or more, see `sub-of-dependent`.
+(define known-here (make-parameter #f))
+(define (fits-here? a b sc) (parameterize ((known-here sc)) (fits? a b)))
+(define (conditions-hold? a x p)
+  (let* ((o (fresh 'x)) (sc (assume (list 'is o a) (or (known-here) nothing-known))))
+    (or (not sc) (prove (with-objects (list (cons x o)) p) sc))))
 (define (once a b s ask)                ; (ask) looks at what the types are made of
   ;; A pair type is compared with eq? and not weighed, because it is a part of a type that has been
   ;; weighed.  Otherwise a long list would be read again at each of its pairs.
@@ -187,12 +189,29 @@
            (cond ((not s2) #f)
                  ((pair? s) s2)         ; whoever has opened the others asks once more
                  (else (sub-of-procedures (solved a s2) b '())))))
+        ((or (pair? (fn-names a)) (pair? (fn-names b))) (sub-of-dependent a b s))
         (else
          (let ((s (sub (fn-result a) (fn-result b)
                        (sub-of-parameters (fn-params a) (fn-params b) (fn-rest a) (fn-rest b) s))))
            (if (and s (fn-test b))
                (sub-of-tests (fn-test a) (fn-test b) (first (fn-params b)) s)
                s)))))
+;; Conditions mention the parameters.  So each argument gets a name, and is what b's callers give.
+;; What is a no without knowing that can stay one, but no yes may be used where it is not known.
+(define (sub-of-dependent a b s)
+  (let* ((ids (map (lambda (p) (fresh 'argument)) (append (fn-params a) (fn-params b))))
+         (named (lambda (f)
+                  (let ((names (map cons (fn-names f) ids)))
+                    (define (in t) (with-objects-in-type names t))
+                    (make-fn '() (map in (fn-params f)) (in (fn-rest f)) (in (fn-result f))
+                             (and (fn-test f) (map in (fn-test f)))))))
+         (b (named b)) (yeses asked) (noes refused)
+         (sc (fold assume (or (known-here) nothing-known)
+                   (map (lambda (o t) (list 'is o t)) ids (fn-params b)))))
+    (if (not sc) s                      ; nobody can call it
+        (let ((answer (parameterize ((known-here sc)) (sub-of-procedures (named a) b s))))
+          (set! asked yeses) (set! refused noes)
+          answer))))
 (define (instance f ids)                ; without its All, and with the variables ids for its own
   (substitute (map (lambda (v id) (list v 'var id)) (fn-vars f) ids)
               (cons 'fn (cons '() (cddr f)))))
@@ -223,7 +242,8 @@
 (define (open? t s) (and (tagged? t 'var) (assv (second t) s) #t))
 (define (lowers v s) (cons 'or (second (assv (second v) s))))
 (define (bound v t below? s)            ; t has to be inside v, or v inside t
-  (let* ((b (assv (second v) s)) (lowers (second b)) (uppers (third b)))
+  (let* ((t (forgotten (second v) t below?))    ; a variable cannot mention what is younger
+         (b (assv (second v) s)) (lowers (second b)) (uppers (third b)))
     (cond ((not (one-value? t)) #f)
           ((member t (if below? lowers uppers)) s)
           (below? (fold (lambda (u s) (sub t u s))

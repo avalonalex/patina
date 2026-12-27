@@ -22,7 +22,8 @@
 ;;;   (or A ...)                   a union: flat, and no member is plainly inside another
 ;;; In a procedure type, vars are the variables of an (All (A ...) ...), params is a list of types,
 ;;; and rest is a type or #f.  test is #f, or (A B) for a procedure that tests its first argument:
-;;; when it gives a true value the argument is an A, and when it gives #f it is no B.
+;;; when it gives a true value the argument is an A, and when it gives #f it is no B.  A last part,
+;;; the numbers of the parameters, is there if a condition in the type mentions one of them.
 
 (define (tag t) (if (pair? t) (car t) t))
 (define (tagged? t . tags) (and (memq (tag t) tags) #t))
@@ -37,7 +38,9 @@
   counter)
 (define (spelling id) (if (integer? id) (list-ref spellings (- counter id)) id))
 
-(define (make-fn vars params rest result test) (list 'fn vars params rest result test))
+(define (make-fn vars params rest result test . names)
+  (append (list 'fn vars params rest result test) (if (member names '(() (()))) '() names)))
+(define (fn-names f) (if (null? (list-tail f 6)) '() (list-ref f 6)))
 (define (fn-vars f) (second f))
 (define (fn-params f) (third f))
 (define (fn-rest f) (list-ref f 3))
@@ -89,15 +92,33 @@
                   (if (tagged? (second p) 'sum) (sum->object (sum (cdr (second p))))
                       (object (second p)))
                   (type (third p)))))))
-(define (with-objects s p)              ; s: ((number . object) ...).  In types too: their
-  (define (object o)                    ; conditions can mention what stands around them
+(define (with-objects s p)              ; s: ((number . object) ...)
+  (define (object o)
     (cond ((assv o s) => cdr) ((pair? o) (list (car o) (object (second o)))) (else o)))
-  (define (type t)
-    (cond ((not (pair? t)) t)
-          ((eq? (car t) 'such) (list 'such (second t) (type (third t)) (with-objects s (fourth t))))
-          ((memq (car t) '(num sym text)) t)
-          (else (cons (type (car t)) (type (cdr t))))))
-  (changed-fact object type p))
+  (changed-fact object (lambda (t) (with-objects-in-type s t)) p))
+(define (with-objects-in-type s t)      ; its conditions can mention what stands around them
+  (define (but ids) (filter (lambda (b) (not (memv (car b) ids))) s))
+  (define (each s t) (if (pair? t) (cons (with-objects-in-type s (car t)) (each s (cdr t))) t))
+  (cond ((or (null? s) (not (pair? t)) (memq (car t) '(num sym text))) t)
+        ((eq? (car t) 'such)
+         (list 'such (second t) (with-objects-in-type s (third t))
+               (with-objects (but (list (second t))) (fourth t))))
+        ((eq? (car t) 'fn) (each (but (fn-names t)) t))
+        (else (each s t))))
+(define (objects-in t)                  ; the numbers of the values that conditions in t mention
+  (define (but ids l) (filter (lambda (o) (not (memv o ids))) l))
+  (define (of-sum s) (append-map (lambda (t) (of (car t))) (terms-of s)))
+  (define (of o)
+    (cond ((not (pair? o)) (list o)) ((eq? (car o) 'sum) (of-sum (cdr o))) (else (of (second o)))))
+  (define (of-fact p)
+    (case (car p)
+      ((and or) (append-map of-fact (cdr p))) ((ge) (of-sum (second p)))
+      (else (append (of (second p)) (objects-in (third p))))))
+  (cond ((or (not (pair? t)) (memq (car t) '(num sym text))) '())
+        ((eq? (car t) 'such)
+         (append (objects-in (third t)) (but (list (second t)) (of-fact (fourth t)))))
+        ((eq? (car t) 'fn) (but (fn-names t) (append-map objects-in (cdr t))))
+        (else (append (objects-in (car t)) (objects-in (cdr t))))))
 
 ;;; Definitions: of a named type, name -> (parameters type); of a record type, name -> (parameters
 ;;; field-types changes), where changes says of each field whether it can be changed.
@@ -256,19 +277,30 @@
 ;;; that is (rec Box), some box.  In the type t of its field stands `unknown` then.  What is read
 ;;; from the field has to have a type that is large enough for all that it can be: (seen t #t).  And
 ;;; what may be written into it one that is small enough, usually nothing: (seen t #f).
+;;;
+;;; And a condition can only be about values that are still the same.  One look at the body of a
+;;; procedure stands for many runs of it, and what is made in there is something else each time.  So
+;;; (forgotten limit t #t) is t without what it says about values younger than limit.
 (define unknown '(var 0))
-(define (seen t larger?)
-  (define (part t) (seen t larger?))
-  (define (given t) (seen t (not larger?)))
-  (cond ((not (memv 0 (type-variables t))) t)
+(define (seen t larger?) (blurred (lambda (t) (memv 0 (type-variables t))) t larger?))
+(define (forgotten limit t larger?)
+  (blurred (lambda (t) (any? (lambda (o) (and (integer? o) (> o limit))) (objects-in t))) t larger?))
+(define (blurred lost? t larger?)
+  (define (part t) (blurred lost? t larger?))
+  (define (given t) (blurred lost? t (not larger?)))
+  (define (clear? p) (not (lost? (list 'such (second t) 'any p))))
+  (cond ((not (lost? t)) t)
         ((tagged? t 'pair) (pair-type (part (second t)) (part (third t))))
         ((tagged? t 'or) (join* (map part (cdr t))))
-        ((tagged? t 'such) (if larger? (part (third t)) none))
+        ((and (tagged? t 'such) larger?)
+         (let ((p (fourth t)))
+           (make-such (second t) (part (third t))
+                      (cons 'and (filter clear? (if (eq? (car p) 'and) (cdr p) (list p)))))))
         ((tagged? t 'many) (cons 'many (map part (cdr t))))
         ((list-type? t) (list-of (part (third t))))
         ((and (tagged? t 'fn) (or larger? (not (fn-test t))))
          (make-fn (fn-vars t) (map given (fn-params t)) (given (fn-rest t))
-                  (part (fn-result t)) #f))
+                  (part (fn-result t)) #f (fn-names t)))
         ((not larger?) none)
         ((tagged? t 'rec 'own) (list (car t) (second t)))
         ((tagged? t 'vec) 'vector)
@@ -287,7 +319,7 @@
   (define (in-procedure s)
     (define (in t) (substitute s t))
     (make-fn (fn-vars t) (map in (fn-params t)) (in (fn-rest t)) (in (fn-result t))
-             (and (fn-test t) (map in (fn-test t)))))
+             (and (fn-test t) (map in (fn-test t))) (fn-names t)))
   (if (not (pair? t)) t
       (case (car t)
         ((var) (let ((b (assv (second t) s))) (if b (cdr b) t)))
@@ -340,5 +372,6 @@
             (else 'any))))
   (go d 0 0))
 (define (general t)                     ; for a place that can be written to: #f may become #t
-  (case (tag (plain t)) ((true false) '(or true false)) ((num nat) 'int) ((sym) 'symbol) ((text) 'string)
+  (case (tag (plain t))
+    ((true false) '(or true false)) ((num nat) 'int) ((sym) 'symbol) ((text) 'string)
     (else t)))

@@ -24,8 +24,7 @@
 ;; to a program in chapter 20 (definitions.scm), and to its macros (expand.scm).
 (define-library (patina typed check)
   (import (scheme base) (scheme write) (patina typed core)
-          (only (patina typed arithmetic) fixed just constant-of terms-of combine solve
-                conclusion absurd? steps-taken))
+          (only (patina typed arithmetic) fixed just constant-of terms-of combine))
   (export check-forms expand-forms standard-type watch-loops!
           accepted remember!           ; for the macro `typed`, in (patina typed)
           all-names                     ; for a test, of the names that `typed` finds
@@ -34,6 +33,6 @@
           complaints-of quiet separate-look typed-word print print-place last
           standard-library unchecked-library unchecked-meaning import-names library-in
           import-all library? library-unchecked? look-at-part)
-  (include "complain.scm" "facts.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "texts.scm"
+  (include "complain.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "texts.scm"
            "shapes.scm" "macros.scm" "expand.scm" "forms.scm" "definitions.scm" "lambdas.scm"
            "rules.scm" "records.scm" "table.scm" "known.scm" "imports.scm" "front.scm"))

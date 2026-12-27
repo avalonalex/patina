@@ -1,8 +1,9 @@
-;;; Facts are (is o A), (isnt o A), (and f ...), (or f ...) and (ge s), the sum s is at least 0.  Here o is an object, a name for a
-;;; value that never changes: the number of a variable that nobody assigns; (step o), a part of it;
-;;; or (values o ...) for several values.  So a fact stays true.  A step is car or cdr, because a
-;;; pair never changes here, or #(record field changes?), a field that cannot be changed.  A fact
-;;; about (car o) also says that o is a pair, as somebody has just taken its car.
+;;; Facts are (is o A), (isnt o A), (and f ...), (or f ...) and (ge s), the sum s is at least 0.
+;;; Here o is an object, a name for a value that never changes: the number of a variable that nobody
+;;; assigns; (step o), a part of it; (length o) and the like, its size; (sum . s), a sum of these; or
+;;; (values o ...) for several values.  So a fact stays true.  A step is car or cdr, because a pair
+;;; never changes here, or #(record field changes?), a field that cannot be changed.  A fact about
+;;; (car o) also says that o is a pair, as somebody has just taken its car.
 (define yes '(and))                     ; what is always so
 (define no '(or))                       ; what never is
 (define failed '(failed #f))            ; what is so after something that surely goes wrong.  There
@@ -86,7 +87,7 @@
         ((eq? (car f) 'or) (assume-one (cdr f) sc))
         ((eq? (car f) 'ge)
          (if (null? (terms-of (second f))) (and (<= 0 (constant-of (second f))) sc)
-             (with-sum (second f) sc)))
+             (fold decide (with-sum (second f) sc) (map car (terms-of (second f))))))
         ((tagged? (second f) 'values)
          (if (eq? (car f) 'is) (assume (for-each-value (cdr (second f)) (third f)) sc) sc))
         ((eq? (car f) 'is) (narrow (second f) (lambda (t) (meet t (third f))) sc))
@@ -149,7 +150,7 @@
              (cond ((not new) #f)
                    (else (with-choices (cons choice (scope-choices new)) new))))))))
 (define (possible? f sc)                ; with the sums in f, and all that is known in sc?
-  (let ((sums (sums-in f))) (or (null? sums) (not (impossible? sums sc)))))
+  (let ((sums (sums-in f))) (or (null? sums) (not (impossible? sums sc 0)))))
 (define (sums-in f)                     ; those that are at least 0 if f is so
   (case (car f) ((ge) (list (second f))) ((and) (append-map sums-in (cdr f))) (else '())))
 (define (learned-about new old)         ; the variables that have better types in the scope new
@@ -177,6 +178,17 @@
 ;;; found.  Types say it at once, or not.  And a sum is at least 0 if it cannot be below 0, with all
 ;;; that is known of its unknowns, and of the unknowns in that.
 (define proof-steps 3000)
+(define worker #f)                      ; who counts how much work this is
+(define (set-worker! f) (set! worker f))
+(define (work!) (if worker (worker)))
+(define (at-most a b) (list 'ge (combine 1 b -1 a)))
+(define (less a b) (at-most (combine 1 a 1 (fixed 1)) b))
+(define (compare op a b)                ; two sums of whole numbers
+  (case op
+    ((<) (less a b)) ((<=) (at-most a b)) ((>) (less b a)) ((>=) (at-most b a))
+    (else (conj (at-most a b) (at-most b a)))))
+(define (compare-all op l)              ; each with the next one
+  (if (null? (cdr l)) yes (conj (compare op (first l) (second l)) (compare-all op (cdr l)))))
 (define (prove f sc)
   (work!)
   (or (not sc)
@@ -187,7 +199,7 @@
                      (or (prove (car fs) sc) (next (cdr fs) (assume (opposite (car fs)) sc))))))
         ((is) (has-type? (second f) (third f) sc))
         ((isnt) (none? (meet (type-of (second f) sc) (third f))))
-        ((ge) (impossible? (list (second (opposite f))) sc))
+        ((ge) (impossible? (list (second (opposite f))) sc 2))
         (else #f))))
 (define (opposite f)
   (case (car f)
@@ -197,11 +209,20 @@
     ((isnt) (cons 'is (cdr f)))
     ((ge) (list 'ge (combine -1 (second f) 1 (fixed -1))))   ; not s >= 0: then -s - 1 >= 0
     (else yes)))
-(define (impossible? sums sc)
+(define (impossible? sums sc cases)     ; cases: so many choices are looked at both ways
   (let* ((facts (related sums sc)) (answer (solve facts proof-steps)))
     (let next ((n (quotient steps-taken 100))) (if (> n 0) (begin (work!) (next (- n 1)))))
-    (and (eq? 'no (car answer))         ; `solve` can be wrong, and its proof is read
-         (absurd? (conclusion (cdr answer) facts)))))
+    (define (about? c)                  ; does this choice say something about these sums?
+      (any? (lambda (s) (any? (lambda (t) (any? (lambda (u) (assoc (car t) (terms-of u))) facts))
+                              (terms-of s)))
+            (append-map sums-in (cdr c))))
+    (define (either-way? c)             ; is it impossible with each part of the choice?
+      (let ((sc (with-choices (filter (lambda (d) (not (eq? c d))) (scope-choices sc)) sc)))
+        (every? (lambda (f) (let ((sc (assume f sc))) (or (not sc) (impossible? sums sc (- cases 1)))))
+                (cdr c))))
+    (or (and (eq? 'no (car answer))     ; `solve` can be wrong, and its proof is read
+             (absurd? (conclusion (cdr answer) facts)))
+        (and (> cases 0) (any? either-way? (filter about? (scope-choices sc)))))))
 (define (related sums sc)               ; these, and all that has to do with their unknowns
   (let next ((new sums) (found '()) (left (scope-sums sc)) (seen '()))
     (if (null? new) found
@@ -229,15 +250,5 @@
                    (if (second b) (list (up-to (second b))) '())
                    (if (tagged? t 'such) (sums-in (condition-of t o)) '()))))
        (types-of o sc))))
-(define (size? o)
-  (tagged? o 'length 'vector-length 'string-length 'bytevector-length))
 
-;; A question about two types can come to a condition.  Then it is asked for any value, and with all
-;; that is known at the place where the question came up.
-(define known-here (make-parameter #f))
-(define (fits-here? a b sc) (parameterize ((known-here sc)) (fits? a b)))
-(set-prover!
- (lambda (a x p)
-   (let* ((o (fresh 'x)) (sc (assume (list 'is o a) (or (known-here) nothing-known))))
-     (or (not sc) (prove (with-objects (list (cons x o)) p) sc)))))
 (define nothing-known (make-scope '() '() '() '() '()))

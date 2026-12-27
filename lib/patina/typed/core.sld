@@ -2,7 +2,8 @@
 ;; Programs import `(patina typed types)`, which is the same with a small door.
 (define-library (patina typed core)
   (import (scheme base) (scheme write)
-          (only (patina typed arithmetic) fixed just constant-of terms-of combine))
+          (only (patina typed arithmetic) fixed just constant-of terms-of combine solve
+                conclusion absurd? steps-taken))
   (export standard-types define-types parse show fits? join meet minus type-of-datum fresh
           define-name! letter?
           ;; small things that R7RS leaves out
@@ -11,7 +12,12 @@
           tag tagged? none none? pair-type list-of list-type? make-fn fn-vars fn-params fn-rest
           fn-result fn-test instance spelling parts kinds-in join* one-value? general
           type-variables substitute seen field-types apart? promise-type?
-          make-such plain as-condition with-objects ->sum sum->object set-prover!    ; and conditions
+          make-such plain as-condition with-objects with-objects-in-type ->sum sum->object fn-names
+          forgotten
+          ;; what is known at a place
+          yes no failed conj disj opposite compare compare-all assume prove nothing-known make-scope
+          scope? scope-names scope-types nots-of scope-choices with-names with-name types-of
+          type-of has-type? fits-here? part-type owner size? set-worker! object-of-variable
           ;; what the variables of a call have to stand for
           fit solution uppers-of steps-so-far)
-  (include "lists.scm" "types.scm" "inside.scm" "notation.scm"))
+  (include "lists.scm" "types.scm" "facts.scm" "inside.scm" "notation.scm"))
