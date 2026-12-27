@@ -247,8 +247,8 @@ One recursive descent does three things:
 1. Assigns a monotonic `NodeId(u32)` to every Lambda node that becomes a
    procedure. The operator of a `LetForm` becomes none (§7.3)
 2. Collects the free variables of each such lambda
-3. Counts the assignments of every `Set` target and internal define in
-   `assigned`. Names are unique after `alpha_rename`, so one map answers for
+3. Counts the assignments of every `Set` target, and of every name a `Define`
+   gives a value, wherever it stands, in `assigned`. Names are unique after `alpha_rename`, so one map answers for
    every scope. An internal define counts as assigned because it is, after its
    body's frame exists (letrec* semantics)
 4. Goes through each body's statements in order, and puts in `made_first` a

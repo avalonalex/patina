@@ -1678,6 +1678,10 @@ mod tests {
             // Assigned twice.
             vec![once.clone(), set("f", procedure())],
             vec![once.clone(), lambda(&[], vec![set("f", procedure())])],
+            vec![
+                once.clone(),
+                if_(var("g"), define("f", procedure()), lit(1)),
+            ],
             // Referred to before, in a closure too.
             vec![var("f"), once.clone()],
             vec![lambda(&[], vec![var("f")]), once.clone()],
