@@ -982,4 +982,13 @@
   (: f (-> (i Natural) Any))
   (define (f i) i))
 
+;; Some systems compute the last argument first, and then x stays 5 (#1427)
+(refused "it is not known which argument is computed first"
+  (: f (-> Integer))
+  (define (f)
+    (define x 5)
+    (guard (e (#t 0)) (apply (begin (set! x "a") (lambda () 1)) (raise 1)))
+    (+ x 1))
+  (f))
+
 (test-end)

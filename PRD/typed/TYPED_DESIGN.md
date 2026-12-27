@@ -2054,8 +2054,8 @@ Where the guess is not good enough, a type line for the variable says it, at the
 
 ### A matrix that knows its size
 
-A matrix with `w` columns and `h` rows is a list of `h` rows, and each row is a list of `w` numbers. A type can say both.
-The program turns a matrix, so that its columns become the rows:
+A matrix with `w` columns and `h` rows is a list of `h` rows, and each row is a list of `w` numbers. A type can say
+both. The program turns a matrix, so that its columns become the rows:
 
 ```scheme
 (typed
@@ -2101,11 +2101,11 @@ refused.
 place by types alone: it takes a pair, and a list of `w` elements need not be one. The body of `first-one` is read here,
 where a test has shown that `w` is not 0.)
 
-What does it take to see that `turned` is right? `(map first-one m)` takes the first element of every row. There is one,
-since each row has `w` elements, and `w` is not 0. The new row has `h` elements, since there are `h` rows. In
-`(map others m)` each row is one shorter, so it is a matrix with `w - 1` columns, and `turned` can be called with it. What
-comes back has `w - 1` rows, and with the first one there are `w`. The checker does this for all sizes at once, and it takes
-a few hundredths of a second.
+What does it take to see that `turned` is right? `(map first-one m)` takes the first element of every row. There is
+one, since each row has `w` elements, and `w` is not 0. The new row has `h` elements, since there are `h` rows. In
+`(map others m)` each row is one shorter, so it is a matrix with `w - 1` columns, and `turned` can be called with it.
+What comes back has `w - 1` rows, and with the first one there are `w`. The checker does this for all sizes at once,
+and it takes a few hundredths of a second.
 
 The second program asks another question, and it looks just as good: go on until there are no more rows. It is wrong
 twice. If a matrix without rows is turned, there have to be `w` rows with nothing in them, and it gives none. And the
@@ -2469,6 +2469,16 @@ variables. So say it:
 0 + 0, and at each call of `loop` the third argument is the sum of the first two again. If a call does not keep it,
 the complaint is about that call. The rest the checker does alone. It adds up five or six facts, and none of them
 would be hard for you. But you would have to do it each time that you change the loop.
+
+
+Here are other things that it does not see, and what helps:
+
+| what it does not see | what helps |
+|---|---|
+| that `(quotient n 2)` is above 0 where `(even? n)` was so, and `n` is not 0. Tests such as `even?` say nothing about sums | name the half and compare: `(let ((h (quotient n 2))) (if (= n (* 2 h)) ...` |
+| that the number from `(digit-value c)` is below 10 | `(let ((d (digit-value c))) (and d (< d 10) ...` |
+| something about products, in a loop with many variables. It multiplies what it knows about the factors, but not everything with everything | a procedure for the place, `(: at (-> (w : Natural) (h : Natural) ... ))`, with its own type line. There it knows only what matters |
+| what holds for a variable that somebody assigns | a type line with the condition, `(: best (k : Natural where (< k 10)))` |
 
 ### A type line that says everything about the result
 
@@ -4108,6 +4118,7 @@ These places were found by running many thousand calls on all of them:
 | Patina | `(sqrt +nan.0)` | was a [complex number](https://github.com/avalonalex/patina/issues/1289) when this was written; elsewhere it is `+nan.0`, and that is a `Real` |
 | Gauche | `(log +nan.0)`, and `acos` and `asin` of a complex number that has `+nan.0` or `+inf.0` in it | an error |
 | Gauche | `(expt 2 (/ 1 (expt 10 400)))` | an error, "exponent too big" |
+| Patina | `(expt 2 (expt 2 32))`, and all larger exponents | [`+inf.0`](https://github.com/avalonalex/patina/issues/1393), and that is no `Natural`. Gauche raises an error from 2³¹ on |
 | Gauche | `(quotient (expt 2 70) 0)`, and the others that divide a large number by zero | 0 on Apple's processors. On Intel's it is stopped, and nobody can catch that. The other systems raise an error |
 | Gauche | a `guard` without a clause that fits, after `(raise 5)`, inside of a handler that returns | the value of the handler becomes the value of the `guard`, and can be of any type. The other systems say that a handler has returned |
 | Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2, because the first and the last `lambda` do nothing |
@@ -4436,7 +4447,8 @@ if typed code has made it, or if `make-span` was exported.
 * `and`, `or` and `not`,
 * `(: x A)`, which says that `x` is in the type `A`,
 * `<`, `<=`, `=`, `>`, `>=`, `zero?`, `positive?` and `negative?`, for whole numbers,
-* tests that ask what kind of thing something is, and have a type that says so: `pair?`, `string?`, `exact-integer?`, ...
+* tests that ask what kind of thing something is, and have a type that says so: `pair?`, `string?`, `exact-integer?`
+  and others,
 * `eq?`, `memq` and their relatives, with a symbol, `#t`, `#f` or `'()`, or a list of these, that stands there,
 * the name of something that may be `#f`, just by itself.
 
@@ -4847,7 +4859,10 @@ The first is what the program says, and the second what the macro has made of it
 
 | it says | it means | what helps |
 |---|---|---|
-| `nothing with this name is known here: m` | a test in a type can only mention what stands before it in the same type, and what has a name around the type line | give the argument a name, `(m : Integer)`. In the type line of a constructor a test is about its own field only |
+| `nothing with this name is known here: m` | a test in a type can only mention what stands before it in the same type, and what has a name around the type line | give the argument a name, `(m : Integer)` |
+| `this comes further on, so the condition has to stand there: v` | the same, and `v` is the name of an argument further to the right | `(-> (i : Natural) (v : Vector where (< i (vector-length v))) ...)` |
+| `the type of a field can only mention this field, and no other one` | [above](#the-types) | the condition goes to the procedures that need it, or an `assert` or a test into them |
+| `there is no type with this name, and a value with a name is written (i : Natural)` | in `(i Natural)` the colon is missing | `(i : Natural)` |
 | `this is not a test that a type can use: (even? n)`, or `this cannot stand in a type: (max a b)` | see [above](#the-types) for what is possible | say it in another way, such as `(<= a m) (<= b m)`. Or with `assert` in the program |
 | `in a condition this has to be Integer: x` | sums and comparisons are for whole numbers | `Integer` for `x`, if it is one |
 | `this product is too large for a type: ...` | more than four factors | a name for a part of it |
@@ -4907,18 +4922,18 @@ order the files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `arithmetic.scm` | 207 | sums, and whether some of them can all be true | 10 |
+| `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
 | `complain.scm` | 86 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 377 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
+| `facts.scm` | 378 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
 | `look.scm` | 225 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 113 | what helps, for a complaint that does not say it itself | 19 |
 | `forms.scm` | 273 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 318 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
+| `rules.scm` | 321 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 99 | procedures, held against their type lines | 5 |
-| `calls.scm` | 248 | calls, and what `A` is at each of them | 5, 6 |
-| `texts.scm` | 335 | procedures without a type line, and loops | 5, 8 |
+| `calls.scm` | 256 | calls, and what `A` is at each of them | 5, 6 |
+| `texts.scm` | 336 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 70 | what could stay true in every round of a loop | 8, 11 |
-| `cells.scm` | 134 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `cells.scm` | 143 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 347 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
 | `macros.scm`, `expand.scm` | 725 | what a macro stands for | [here](#what-a-macro-stands-for) |
@@ -5140,17 +5155,20 @@ The 0.4 seconds for loading are the price that one pays most often. With a faste
 library in a compiled form, they would go away. Most of the rest goes into keeping what is known at each place, and
 asking what follows from it.
 
-The checker that is in Patina already does less, and is faster. What takes longest in the table above, sums, it does not
-know yet. The time that it takes grows as the program does:
+This is the prototype. The checker that is in Patina already has been written again, and with sums and conditions it
+takes a little less time than that. The last two rows are the file checker, with the type files from its tests:
 
 | | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
 |---|---|---|---|---|---|
-| loading `(patina typed check)` | 3,900 | 0.2 | 0.2 | 0.3 | 0.2 |
-| and the thirty whole programs of its tests | 409 | 0.3 | 1.7 | 0.3 | 0.3 |
-| and nine times as much of the same kind | 3,681 | 1.5 | 14 | 2.4 | 1.5 |
-| loading `(patina typed)` | 4,300 | 0.2 | 0.2 | 0.2 | 0.2 |
-| and a `typed` around 50 small procedures | 200 | 0.6 | 1.4 | 0.8 | 0.4 |
-| and around 200 of them | 800 | 1.5 | 5.0 | 2.8 | 1.2 |
+| loading `(patina typed check)` | 5,800 | 0.3 | 0.6 | 0.2 | 0.2 |
+| and the thirty whole programs of its tests | 409 | 0.5 | 4.3 | 0.7 | 0.5 |
+| loading `(patina typed)` | 6,100 | 0.3 | 0.6 | 0.4 | 0.3 |
+| and a `typed` around 50 small procedures | 200 | 0.6 | 1.9 | 0.9 | 0.6 |
+| and around 200 of them | 800 | 1.3 | 6.1 | 2.9 | 1.9 |
+| a heap sort and an insertion sort with their helpers | 120 | 1.3 | 21 | 2.8 | 1.6 |
+| a sudoku solver | 245 | 2.5 | 49 | 6.3 | 3.3 |
+
+Programs with many indexes take the longest. Each index is a question about sums, and in a loop it is asked in each round.
 
 ### What can take long
 

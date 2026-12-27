@@ -72,10 +72,6 @@
   ;; the last argument never gives a value, and those before it are computed all the same (#1427)
   (bad (apply (begin (car 5) (lambda () 1)) (raise 1)))
   (bad (apply map (begin (car 5) (lambda (y) y)) (raise 'x)))
-  (bad (let ()
-         (define x 5)
-         (guard (e (#t 0)) (apply (begin (set! x "a") (lambda () 1)) (raise 1)))
-         (+ x 1)))
   ;; a procedure that comes out of something else
   (good (let () (define (giver n) (lambda () n)) (+ 1 (call-with-values (giver 1) (lambda (x) x)))) 2)
   (good (call-with-values (if (car '(#t)) (lambda () (values 1 "a")) (lambda () (values 2 "b")))
