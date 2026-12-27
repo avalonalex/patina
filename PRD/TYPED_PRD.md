@@ -268,7 +268,7 @@ is built, there is also what it has in `lib/`.
 | [T3](#t3), built | `typed` and `use` in a program | 370, built with 600 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308); [#1399](https://github.com/avalonalex/patina/pull/1399) |
 | [T4](#t4), built | Loops, and procedures without a type line | 420, built with 410 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309); [#1409](https://github.com/avalonalex/patina/pull/1409) |
 | [T5](#t5), built | Files and libraries. Then the look back: [D2](#d2) | 400, built with 920 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310); [#1417](https://github.com/avalonalex/patina/pull/1417) |
-| [T6](#t6), built | Numbers: conditions in types | 1,310, built with MORE | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311) |
+| [T6](#t6), built | Numbers: conditions in types | 1,310, built with 1,448 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311) |
 | [T7](#t7) | Guards at the border | 290 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312) |
 | [T8](#t8) | Your own tests in types, computed types, lemmas | 250 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313) |
 | [B1](#b1) | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314) |
@@ -277,8 +277,8 @@ is built, there is also what it has in `lib/`.
 A chapter comes with the stage that its last example needs.
 
 **Where one can stop.** After T5 there are types for everyday Scheme, in programs and in files. That was planned with
-4,900 lines, and there were 5,201. After T6, with LINES, there are types that mention values. T7 and T8 are
-small, and neither needs the other. With the lines planned for both it would be about TOTAL.
+4,900 lines, and there were 5,201. After T6, with 6,649, there are types that mention values. T7 and T8 are
+small, and neither needs the other. With the lines planned for both it would be 7,189.
 
 **The lines are those of whole files,** and the files do not come apart exactly where the stages do. What was tried is
 to switch the numbers off ([D0](#d0) (b)). No other stage was built alone. As it stands, T1 needs 180 lines of
@@ -337,10 +337,11 @@ nobody has checked it knows the names, and asks for a `believe`. And two librari
 
 <a id="t6"></a>**T6. Numbers.** `(i : Natural where (< i (vector-length v)))`. The method is of 1827: add up
 inequalities until a contradiction comes out. Products of two unknowns are there too, for the index in a matrix. Each
-answer is recomputed from its certificate. And the loops learn to guess conditions. It is in `lib/` since DATE. Two things
-of the prototype are left out: types that take a number, such as `(Below n)`, and conditions between two fields of a
-record. And in a condition there can be no test of the program itself, which is T8. An ordinary programmer's 156 small
-programs were tried on it: 126 were accepted as they were first written, and 5 of the others had a mistake.
+answer is recomputed from its certificate. And the loops learn to guess conditions. It is in `lib/` since 2026-12-27.
+Two things of the prototype are left out: types that take a number, such as `(Below n)`, and conditions between two
+fields of a record. And in a condition there can be no test of the program itself, which is T8. An ordinary
+programmer's 156 small programs were tried on it: 126 were accepted as they were first written, and 5 of the others
+had a mistake.
 
 <a id="t7"></a>**T7. Guards.** What comes in through an exported procedure is looked at, and an error says who is to
 blame.
@@ -397,8 +398,8 @@ Until then a program says with `believe` what it uses of them.
 6. **Code and chapter change together.** A script runs every example of the text and looks up every excerpt.
 7. **The runtime believes nothing.** No test in the virtual machine is left out because a program was accepted. A JIT
    may take a type line as a hint that it checks itself.
-8. **It does not grow beyond 7,000 lines.** The prototype has 6,750, and what is in `lib/` after T6 LINES. What makes it longer replaces something, or becomes a
-   library of its own.
+8. **It does not grow beyond 7,000 lines.** The prototype has 6,750, and what is in `lib/` after T6 has 6,649. What
+   makes it longer replaces something, or becomes a library of its own.
 9. **Somebody who has not written it tries to break each stage** before it lands, and reads the code to see where. In T0
    that found three serious mistakes which the tests and hundreds of thousands of random questions had not found. In the
    first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some

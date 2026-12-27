@@ -165,7 +165,7 @@
   (let ((vs (map (lambda (b) (new-variable (car b) b #f)) bs)))
     (define (first-value vb sc)
       (let* ((v (car vb)) (b (cdr vb)) (e (second b))
-             (r (or (text-of e sc) (one-value-of e (look-for-variable v e sc)))))
+             (r (or (text-of e sc) (one-value-of e (look e sc (contents-wanted v))))))
         (if (symbol? e) (must-be-there! e sc)
             (if (text? r) (look-in-the-end! r (lambda () (text-value r sc #f)))))
         (if (result? r) (note-new-vector! v e r sc))

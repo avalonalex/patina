@@ -214,7 +214,7 @@
          (t (and (symbol? e) (not line) (not (variable-holds v)) (text-named e sc))))
     (if t                               ; another name for a procedure without a type line
         (begin (must-be-there! e sc) (set-variable-text! v t) (value 'void))
-        (let ((r (one-value-of e (if (or line (block-top? b)) (look e sc line) (look-for-variable v e sc)))))
+        (let ((r (one-value-of e (look e sc (or line (contents-wanted v))))))
           (if (not (or line (block-top? b))) (note-new-vector! v e r sc))
           (gets x r b)))))
 (define (gets x r b)                    ; the variable x gets the value of r

@@ -98,7 +98,8 @@
          (t (if yes-scope (type-of o yes-scope) none))
          (b2 (if (assume (list 'is o t) no-scope) b (join t b)))
          (never-else? (not (assume (list 'isnt o a) yes-scope)))    ; if it can be, only a size can say more
-         (sure? (or never-else? (has-type? o a yes-scope))))
+         (sure? (or never-else? (has-type? o a yes-scope)))
+         (then (if (and sure? (not never-else?)) a t)))
     (if (not sure?)
         (complain (list "this can say yes, and I cannot see that" (code x) "is" (code (show a))
                         "then")))
@@ -106,5 +107,4 @@
         (complain (list "this can say no, and I cannot see that" (code x) "is not" (code (show b))
                         "then")
                   "if a no is to say nothing, write / Nothing at the end of the type"))
-    (and sc (not (and (none? b2) (equal? t (type-of o sc))))
-         (list (if (and sure? (not never-else?)) a t) b2))))
+    (and sc (not (and (none? b2) (equal? then (type-of o sc)))) (list then b2))))

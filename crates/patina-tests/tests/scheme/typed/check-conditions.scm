@@ -991,4 +991,94 @@
     (+ x 1))
   (f))
 
+;;; What was found when these repairs were attacked.
+;; A size that a value of this type cannot have: nothing can come there, and that is no mistake
+(good "the empty list or two elements, by the length"
+  (: f (-> (U Null (List Any Any)) Any))
+  (define (f x) (if (= (length x) 2) (cadr x) 0))
+  (f '(1 2))
+  2)
+(good "longer than nothing, and nothing"
+  (: f (-> (Listof Integer) Any))
+  (define (f l) (let ((n (length l))) (if (null? l) (if (> n 0) (car l) 0) (car l))))
+  (f '(4 5))
+  4)
+(good "two elements, and none after the first"
+  (: f (-> (Listof Integer) Any))
+  (define (f l) (if (= (length l) 2) (if (null? (cdr l)) (cadr l) (cadr l)) 0))
+  (f '(4 5))
+  5)
+(bad "a no that says something else"
+  (: f (-> (U Null (List Any Any)) Any))
+  (define (f x) (if (= (length x) 2) 0 (cadr x)))
+  (f '()))
+;; A promise about the yes that only a size keeps, and none about the no
+(good "two elements"
+  (: two? (-> (Listof Any) Boolean : (List Any Any) / Nothing))
+  (define (two? x) (= (length x) 2))
+  (: f (-> (Listof Any) Any))
+  (define (f l) (if (two? l) (cadr l) 0))
+  (f '(1 2))
+  2)
+(good "some elements"
+  (: some? (-> (Listof Integer) Boolean : (Pairof Integer (Listof Integer)) / Nothing))
+  (define (some? x) (< 0 (length x)))
+  (: f (-> (Listof Integer) Integer))
+  (define (f l) (if (some? l) (car l) 0))
+  (f '(3))
+  3)
+(good "an index"
+  (: index? (-> (i : Integer) (v : Vector) Boolean : (j : Natural where (< j (vector-length v))) / Nothing))
+  (define (index? i v) (and (<= 0 i) (< i (vector-length v))))
+  (index? 1 (vector 1 2))
+  #t)
+(bad "one more than the index"
+  (: index? (-> (i : Integer) (v : Vector) Boolean : (j : Natural where (< j (vector-length v))) / Nothing))
+  (define (index? i v) (and (<= 0 i) (<= i (vector-length v))))
+  (: f (-> Integer (Vectorof Integer) Any))
+  (define (f i v) (if (index? i v) (vector-ref v i) 0))
+  (f 1 (vector 5)))
+;; A vector of which nobody says more is for any Integer, and for Naturals if these are needed
+(good "a table of numbers that are taken out by a name"
+  (define (f)
+    (let ((v (make-vector 2 0)))
+      (vector-set! v 1 3)
+      (let ((n (vector-ref v 1))) (make-vector n 'a))))
+  (f)
+  #(a a a))
+(bad "and one of them is below 0"
+  (define (f)
+    (let ((v (make-vector 2 0)))
+      (vector-set! v 1 -3)
+      (let ((n (vector-ref v 1))) (make-vector n 'a))))
+  (f))
+(good "a vector in a procedure for map"
+  (define (g)
+    (map (lambda (x) (let ((v (vector 0))) (vector-set! v 0 (- x 5)) (vector-ref v 0))) '(1 2)))
+  (g)
+  (-4 -3))
+(good "a vector that is given back, and changed there"
+  (define (new) (let ((v (make-vector 2 0))) v))
+  (define (g) (let ((v (new))) (vector-set! v 0 -1) (vector-ref v 0)))
+  (g)
+  -1)
+(good "rows that a loop collects"
+  (: rows (-> Natural (Listof (Vectorof Integer))))
+  (define (rows n)
+    (let loop ((i 0) (l '()))
+      (if (= i n) l
+          (let ((v (make-vector 2 0))) (vector-set! v 0 (- i)) (loop (+ i 1) (cons v l))))))
+  (rows 2)
+  (#(-1 0) #(0 0)))
+(good "rows in a grid"
+  (: new-grid (-> Natural Natural (Vectorof (Vectorof Integer))))
+  (define (new-grid w h)
+    (let ((grid (make-vector h (vector))))
+      (let loop ((i 0))
+        (if (< i h)
+            (let ((row (make-vector w 0))) (vector-set! grid i row) (loop (+ i 1)))
+            grid))))
+  (new-grid 2 1)
+  #(#(0 0)))
+
 (test-end)

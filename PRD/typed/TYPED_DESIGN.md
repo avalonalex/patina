@@ -4933,7 +4933,7 @@ order the files are easiest to read:
 | `calls.scm` | 256 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 336 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 70 | what could stay true in every round of a loop | 8, 11 |
-| `cells.scm` | 143 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 347 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
 | `macros.scm`, `expand.scm` | 725 | what a macro stands for | [here](#what-a-macro-stands-for) |

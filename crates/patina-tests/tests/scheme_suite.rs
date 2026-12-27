@@ -200,7 +200,7 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/arithmetic.scm", 48),
     ("typed/check-calls.scm", 194),
     ("typed/check-changes.scm", 136),
-    ("typed/check-conditions.scm", 162),
+    ("typed/check-conditions.scm", 176),
     ("typed/check-decisions.scm", 155),
     ("typed/check-definitions.scm", 270),
     ("typed/check-earlier.scm", 141),

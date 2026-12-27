@@ -124,18 +124,7 @@
 (define (note-new-vector! v e r sc)     ; v gets the value of e, and that is r
   (set-variable-made! v (and (memq (spelling (result-object r)) '(#f it))       ; see `either`
                              (tagged? (without-conditions (result-type r)) 'vec) (cons e sc))))
-;; The value for the variable v.  Of a vector with nothing but numbers that are not below 0, nobody
-;; can say yet if others will come.  So at first it is for these alone.
-(define (look-for-variable v e sc)
-  (define (for t) (look e sc (list 'vec t)))
-  (if (variable-contents v) (for (variable-contents v))
-      (let ((r (look e sc #f)))
-        (or (and (pair? e) (any? (lambda (name) (standard? (car e) name sc)) '(vector make-vector))
-                 (equal? '(vec int) (without-conditions (result-type r)))
-                 (let ((better (attempt (lambda () (for 'nat)))))
-                   (if better (set-variable-contents! v 'nat))
-                   better))
-            r))))
+(define (contents-wanted v) (and (variable-contents v) (list 'vec (variable-contents v))))
 (define (make-again e r sc want)        ; e: the vector itself, or what is put into it
   (define (make-for v t)
     (let* ((t (if (younger? t (variable-age v)) 'any t)) (made (variable-made v)) (now (variable-contents v))
@@ -153,6 +142,15 @@
   (if (list? complaints)                ; in an attempt, or in a quiet look, nothing is made again
       (let ((v (new-vector (result-object r) sc)) (call (place))
             (ts (filter (lambda (m) (tagged? m 'vec)) (kinds-in want))))
+        ;; e is an Integer and has to be a Natural.  Where may it come from?  The vectors of which
+        ;; nobody has said more are for any Integer.  One after the other is made for Naturals
+        ;; alone, and again for others if one of them comes
+        (define (for-naturals b)
+          (let* ((o (object-of (cdr b))) (v (new-vector o sc)))
+            (if (and v (not (variable-contents v)) (equal? '(vec int) (plain (type-of o sc))))
+                (make-for v 'nat))))
+        (if (and (eq? 'nat (plain want)) (fits? (type-now r sc) 'int))
+            (for-each for-naturals (scope-names sc)))
         (cond ((and v (pair? ts) (null? (cdr ts))) (make-for v (second (car ts))))
               ((and (pair? call) (eq? e (last call))
                     (any? (lambda (name) (standard? (car call) name sc))

@@ -64,7 +64,7 @@
               (and (tagged? m 'many) (= (length m) (length o))
                    (every? (lambda (p) (has-type? (car p) (cdr p) sc)) (map cons (cdr o) (cdr m)))))
             (parts t))
-      (or (and (tagged? o 'sum 'times) (fits-here? 'int t sc)) (value-has-type? o t sc))))
+      (or (not sc) (and (tagged? o 'sum 'times) (fits-here? 'int t sc)) (value-has-type? o t sc))))
 (define (value-has-type? o t sc)
   (or (any? (lambda (u) (fits-here? u t sc)) (types-of o sc))
       ;; a condition is asked for this value, and not for any
