@@ -99,14 +99,15 @@ fi
 # 5e.10 (#1057) took two tests from host_environments, with the adapter and
 # the entries they tested. #887 gave hygiene_matrix a test and
 # macro_definition_env six, and #1394 gave the second one more; both were
-# measured again (2026-12-26).
+# measured again (2026-12-26). #1410 gave ephemerons four, measured
+# 2026-12-27.
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
 # raise_site_matrix's, which are midway between their two.
 TARGETS=(
     "callability 3 1866 13"                   # 3733 (0)
     "control_flow_matrix 3 4792 3"            # 9584 (0)
     "cps_features 3 4266 3"                   # 8532 (2)
-    "ephemerons 3 4271 34"                    # 8543 (220)
+    "ephemerons 3 6932 38"                    # 13864 (286)
     "escape_from_primitive 3 9327 26"         # 18655 (106)
     "finished_forms_release_code 3 4211 12"   # 8423 (15)
     "gc_tree_walker 101 251861 49"            # 283986 (219736)
