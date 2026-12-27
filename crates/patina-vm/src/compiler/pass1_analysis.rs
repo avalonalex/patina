@@ -41,8 +41,8 @@ pub struct AnalysisInfo {
     /// Per-lambda results, keyed by `NodeId`.
     pub lambdas: HashMap<NodeId, LambdaInfo>,
     /// Every variable the unit assigns, with the number of places that do:
-    /// the `set!` targets, and the internal definitions, which are assigned
-    /// after their body's frame exists (`letrec*`).
+    /// the `set!` targets, and what a `define` names, which is assigned after
+    /// its body's frame exists (`letrec*`).
     pub assigned: HashMap<Symbol, u32>,
     /// The variables a statement of their own scope's body makes a `lambda`,
     /// before anything in that body refers to them.
@@ -193,8 +193,13 @@ fn collect_inner(expr: &CoreExpr, counter: &mut u32, info: &mut AnalysisInfo) ->
 
         CoreExprKind::Begin(exprs) => collect_all(exprs, counter, info),
 
-        // The name is no reference.
-        CoreExprKind::Define { value, .. } => collect(value, counter, info),
+        // The name is no reference. It is assigned wherever the definition
+        // stands: one that is no statement of a body, as a branch of an `if`,
+        // may define again a variable that a statement made.
+        CoreExprKind::Define { name, value, .. } => {
+            info.assign(name);
+            collect(value, counter, info)
+        }
 
         CoreExprKind::App { func, args } => {
             if let Some(form) = LetForm::of(func, args) {
@@ -248,7 +253,6 @@ fn collect_body(
     }
     for name in internal_defines(body) {
         bind(&name, info);
-        info.assign(&name);
     }
     refs
 }
