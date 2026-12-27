@@ -51,7 +51,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | Does a Cranelift JIT make sense for Patina? | Yes, but last, and only if a trial passes. Over the improved interpreter it should make the benchmark suite about twice as fast, and programs that mostly call nearly five times. Chez, 30 times as fast as today's VM, would still be more than five times as fast | [§3](#3-what-there-is-to-win) |
 | What comes first? | The interpreter. One added attribute makes today's VM 1.35 times as fast, compiling `let` in place brings that to 1.58, and a new dispatch loop to 2.2–2.4. All three are measured on prototypes | [§3](#3-what-there-is-to-win), [V1](#v1)–[V4](#v4) |
 | How would the JIT work? | The interpreter counts how often each procedure is entered. A hot one is cut into pieces that end at calls, and Cranelift turns each piece, bytecode by bytecode, into machine code. That code works on the VM's own frames and jumps from procedure to procedure, so the native stack does not grow. It tests everything it relies on; when a test fails, it hands over to the interpreter at that bytecode | [§5](#5-design-of-the-compiled-tier) |
-| Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours, though only 7–12 in our probe. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
+| Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours, though only 6–12 in our probe. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
 | When can it start? | The interpreter's stages can: GC stage 5 is over and the probe has passed, so they wait only for the owner's word. The trial comes after them | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
@@ -78,7 +78,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 3. **After [V3](#v3), 29% of an average program's time is outside the bytecode,** in primitives and allocation [P].
    Compiled code cannot make that faster, so it limits what the JIT gains. [V4](#v4) and the GC plan work on it.
 4. **The JIT must earn its place.** The probe has shown what code Cranelift makes for us and what compiling costs: the
-   code costs 0.82–0.95 times what we assumed, on arm64 and on three x86-64 machines, and compiling 6.7–12 µs a bytecode
+   code costs 0.82–0.95 times what we assumed, on arm64 and on three x86-64 machines, and compiling 6–12 µs a bytecode
    instead of 25 [P]. A trial of three to four weeks then runs the whole suite. The JIT goes on only if it is at least
    1.5 times as fast as the interpreter of the day ([D2](#d2)). With [V4](#v4) done we predict about 2.5 at the probe's
    prices, and 1.7 if compiled code turns out twice as dear as the probe found it [I]. That is more than most others
@@ -341,7 +341,7 @@ costs 25 µs a bytecode, and time outside the bytecode is as today:
 With [V4](#v4) done, the first three rows read 2.25, 2.05 and 1.57 at 1 s.
 
 The probe [J1](#j1) has since measured both assumptions. Code costs 0.92 times what the table assumes on the Mac, and
-compiling 6.7 µs a bytecode [P]. The first row then reads 1.82, 2.06, 2.23, 2.34 and 2.44, and 2.49 at 1 s with
+compiling 6.1 µs a bytecode [P]. The first row then reads 1.84, 2.08, 2.24, 2.35 and 2.44, and 2.50 at 1 s with
 [V4](#v4) done [I] ([`measurements.md`](study/jit/measurements.md) §10).
 
 - **A low entry count is wrong for Cranelift.** Half of the hot bodies repay their compile after 16,000 to 38,000
@@ -390,7 +390,7 @@ about ten times as much as a first one.
 
 **What follows for us.** Teramim compiled a body after about 1,000 calls, on two extra threads, and `compiler` still
 spent three seconds of processor time on it. This design waits for 3,000 entries for each bytecode, so it compiles far
-less: 5 ms in a 1 s run of the median program, or 1.5 ms at the price the probe measured [I]. Whether that is enough is
+less: 5 ms in a 1 s run of the median program, or 1.4 ms at the price the probe measured [I]. Whether that is enough is
 what [J2](#j2) must show, and templates are the way out if it is not. CapyScheme's comparison is between two versions
 of a system, not two code generators.
 
@@ -408,7 +408,7 @@ it runs [S].
 | Overflow and tag tests | Plain instructions. An addition with an overflow branch takes four instructions; from 0.138 on x86-64 and from 0.140 on arm64 it takes two, if the branch is in the same block and the sum is used only after it. On arm64 a constant operand costs one more | Acceptable at first |
 | Code in our own memory | If every call goes through an address in a register, compiled bytes need one kind of patch: the addresses of a body's own fragments | We copy the bytes and fill those in ourselves ([§6](#6-using-cranelift)) |
 | The collector's roots | Stack maps, which we do not need | Values live in the VM's frames ([§5.3](#53-frames-and-values)) |
-| Fast compilation | 6.7 µs a bytecode in our probe on the Mac, 8.6 and 12.1 on two hosted x86-64 machines [P]; 25–50 in the nearest project, 7–25 in two others [R] | Compile little, late, and later on a second thread ([§5.9](#59-when-to-compile)) |
+| Fast compilation | 6.1 µs a bytecode in our probe on the Mac, 8.6 and 12.1 on two hosted x86-64 machines [P]; 25–50 in the nearest project, 7–25 in two others [R] | Compile little, late, and later on a second thread ([§5.9](#59-when-to-compile)) |
 | Inline caches, side exits, deoptimization | Nothing | The design needs none |
 
 ### 4.4 The alternatives
@@ -934,7 +934,7 @@ today's, checked root maps, the benchmark set, and no new dependency.
 
 | # | If | Then |
 |---|---|---|
-| <a id="jk1"></a>JK1 | the probe, with the Cranelift line of [D4](#d4) and on either processor, finds compiled code over 2.15 times as dear as the study assumed, at 25 µs a bytecode; over 2.05 times at 50 µs; or over 1.9 times at 100 µs [I]. There the study's computation ([`measured.py`](study/jit/probes/r7rs/measured.py)), with [V4](#v4) done, falls to one of the numbers of [D2](#d2) (b); for (a) the limits are 2.7, 2.6 and 2.5. How dear it is: the probe's cycles for `fib`, `tak` and the loop that still reads its procedure from a box, over the assumed 11, 10 and 9.5, as a geometric mean, with every result stored at once and windows not filled. On x86-64, where a hosted machine counts no cycles: the probe's time over the C model's, divided by 1.6. **Read 2026-12-26: passed.** 0.92 on the Mac, and 0.95, 0.92 and 0.82 on three x86-64 machines, at 6.7–12.1 µs a bytecode, where the limit is 2.2. Read again before [J2](#j2), with the finished interpreter's own profile | no trial with Cranelift. Put templates, or no JIT, to the owner |
+| <a id="jk1"></a>JK1 | the probe, with the Cranelift line of [D4](#d4) and on either processor, finds compiled code over 2.15 times as dear as the study assumed, at 25 µs a bytecode; over 2.05 times at 50 µs; or over 1.9 times at 100 µs [I]. There the study's computation ([`measured.py`](study/jit/probes/r7rs/measured.py)), with [V4](#v4) done, falls to one of the numbers of [D2](#d2) (b); for (a) the limits are 2.7, 2.6 and 2.5. How dear it is: the probe's cycles for `fib`, `tak` and the loop that still reads its procedure from a box, over the assumed 11, 10 and 9.5, as a geometric mean, with every result stored at once and windows not filled. On x86-64, where a hosted machine counts no cycles: the probe's time over the C model's, divided by 1.6. **Read 2026-12-26: passed.** 0.92 on the Mac, and 0.95, 0.92 and 0.82 on three x86-64 machines, at 6.1–12.1 µs a bytecode, where the limit is 2.2. Read again before [J2](#j2), with the finished interpreter's own profile | no trial with Cranelift. Put templates, or no JIT, to the owner |
 | <a id="jk2"></a>JK2 | the trial misses either of [D2](#d2)'s numbers on either processor, for any reason but compile time | stop. Keep [V1](#v1)–[V4](#v4), and record the result in the tracking issue |
 | <a id="jk3"></a>JK3 | a program stays over 3% slower than interpreted, in runs of 0.1 s or 1 s, after one round of repair. Read in cycles on the arm64 Mac, one binary with the JIT on and off | stop |
 | <a id="jk4"></a>JK4 | the trial misses [D2](#d2)'s numbers but would reach them if compile time were left out, or it adds over a quarter, and over 16 MB, to a program's peak memory | stop, and put the templates of [§4.4](#44-the-alternatives) to the owner as a decision of its own |

@@ -48,7 +48,7 @@ What limits the VM's speed today, what cheaper changes than a JIT buy, and how m
    (13).
 13. **Three days later a probe compiled the kernels with Cranelift** ([section
     10](#10-the-probe-with-cranelift-2026-12-26)). Its code costs 0.82–0.95 times what the prediction assumes, on the
-    Mac and on three x86-64 machines, and compiling 6.7–12 µs a bytecode instead of 25 [P]. At those prices the compiled
+    Mac and on three x86-64 machines, and compiling 6–12 µs a bytecode instead of 25 [P]. At those prices the compiled
     tier makes the suite 2.3 times as fast as the faster loop [I].
 
 ## 1. Where the VM stands
@@ -576,14 +576,16 @@ makes `fib` and `tak` cost 1.5 times as much on the Mac and the Intel machine, a
 **What compiling costs.** 311 bodies have over 1% of their program's executed bytecodes. 305 of them were compiled, 7,983
 bytecodes in 37 programs. They were found in the listings by their length, and six had no match there [P]:
 
-| | Mac | Two hosted machines |
-|---|---|---|
-| Time a bytecode | 6.7 µs | 8.6 and 12.1 µs |
-| The same with the single-pass register allocator, whose code is 1.8–1.9 times as large | 4.1 µs | 5.3 and 7.3 µs |
-| Machine code a bytecode | 49 B | 57–62 B |
+| | Mac | A hosted x86-64 machine | Another, in the first run |
+|---|---|---|---|
+| Time a bytecode | 6.1 µs | 8.6 µs | 12.1 µs |
+| The same with the single-pass register allocator, whose code is 1.8–1.9 times as large | 3.9 µs | 5.3 µs | 7.3 µs |
+| Machine code a bytecode | 46 B | 57 B | 62 B |
 
-One program's hot bodies take 0.8 ms in the median and 6.6 ms at most, on the Mac. The compiler's own memory for one
-body is 33 KiB in the median and 1 MiB at most.
+The last column was measured before the change of frame addresses told of below, so the two hosted machines cannot be
+compared. On the Mac that change took the price from 6.7 µs to 6.1, and the code from 49 B to 46. The predictions use
+12.1 µs for x86-64 all the same, as the worst seen. One program's hot bodies take 0.8 ms in the median and 5.8 ms at
+most, on the Mac. The compiler's own memory for one body is 34 KiB in the median and 1 MiB at most.
 
 **The prediction of section 6 at these prices** [I]. 28 programs, runs of 1 s, over the faster loop; the second figure
 of a pair leaves out the call kernels:
@@ -591,11 +593,11 @@ of a pair leaves out the call kernels:
 | | Time outside the bytecode as today | A quarter less, after V4 |
 |---|---|---|
 | As the study assumed, 25 µs | 2.14 / 1.86 | 2.25 / 1.97 |
-| As measured on the Mac | 2.34 / 2.04 | 2.49 / 2.19 |
-| At the dearest hosted machine's prices | 2.27 / 1.97 | 2.40 / 2.11 |
-| Twice as dear as measured | 1.66 / 1.52 | 1.71 / 1.58 |
+| As measured on the Mac | 2.35 / 2.05 | 2.50 / 2.20 |
+| At the dearest prices on a hosted machine | 2.27 / 1.97 | 2.40 / 2.11 |
+| Twice as dear as measured on the Mac | 1.66 / 1.53 | 1.71 / 1.58 |
 
-By the length of the run, as measured on the Mac: 1.82 at 0.03 s, 2.06 at 0.1 s, 2.23 at 0.3 s and 2.44 at 10 s. The
+By the length of the run, as measured on the Mac: 1.84 at 0.03 s, 2.08 at 0.1 s, 2.24 at 0.3 s and 2.44 at 10 s. The
 third row uses x86-64's prices with the Mac's interpreter: the faster loop was never timed on x86-64.
 
 **The GC plan's three questions** [P]. Bold is past its limit:
