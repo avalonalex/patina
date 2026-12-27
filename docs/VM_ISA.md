@@ -109,7 +109,7 @@ before it; the error's report stops there, as at a pc before the first
 entry. A procedure with no entry keeps an empty map, and the report skips
 its frame for its caller's.
 
-`register_roots` records completed temporary lifetimes (#423). Collection and
+`register_roots` names the registers live at each pc (#1410). Collection and
 continuation capture clear excluded slots; ordinary instruction dispatch
 does not consult the maps. It is a dense index, one `u16` per pc, into the
 unit's deduplicated bitsets, with `0xFFFF` at every pc no frame can be

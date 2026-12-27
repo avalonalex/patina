@@ -325,7 +325,6 @@ Annotates every `App` and `Apply` node with `is_tail: bool`.
 pub struct RegExpr {
     pub kind: RegExprKind,  // 20+ variants with register indices
     pub dst: u16,           // destination register for this expression
-    pub temp_end: u16,      // exclusive end of this expression's temporaries
 }
 
 pub struct RegLambda {
@@ -356,12 +355,9 @@ Linear scan per function:
 
 `SetLocal` / `WriteLocalCell` in `RegExprKind` embed `value: Box<RegExpr>`.
 
-Each expression records its own temporary high-water mark (`temp_end`),
-separately from the frame's `num_regs`. Bindings and earlier operands are
-below its destination; slots above the destination can be retired when the
-expression finishes. A discarded expression also retires its destination.
-The separate peak matters when a guarded control call loads its operator
-after its operands: the operator's range must not include those operands.
+The allocator says nothing of how long a register is needed: pass 5 works
+that out from the finished bytecode (§10.4), whatever order registers were
+given in.
 
 ---
 
@@ -399,14 +395,44 @@ Internal defines (letrec* semantics) use no new instructions:
 - Initialized to `UNSPECIFIED` (boxed ones get `AllocCell` too)
 - `Define` in lambda body → `SetLocal` / `WriteLocalCell`
 
-### 10.4 Temporary roots (#423)
+### 10.4 Register liveness (#1410)
 
-Codegen records retirement ranges at instruction boundaries, including both
-edges out of an `if` test. After return threading, a forward analysis
-computes per-PC bitsets of possible roots. Parameters start live, writes add
-their destinations, expression boundaries remove finished temporaries, and
-control-flow joins take the union. Fused predicates include their fast
-true/false edges and their deoptimization fallthrough.
+Once a body's code is final, after return threading, `liveness.rs` computes
+which registers are live at each PC: those that some path from there reads
+before it writes them. Every jump goes forward, so one sweep from the last
+instruction to the first is enough. At each PC it takes the union of the
+successors' sets, removes the register the instruction writes
+(`destination`) and adds the ones it reads (`for_each_read`). Both are
+exhaustive matches, so a new instruction has to be placed. A fused predicate
+has three successors: its fast true and false edges and the `JumpUnless` kept
+for its slow path.
+
+Two things about a frame that waits at a PC follow from what the instruction
+before it is doing there:
+
+- **A register that waits for a call's value** is in the set if the code goes
+  on to read the value. It holds nothing left over from before the call: once
+  a call has read its operands, and before it runs Scheme, it puts
+  `UNSPECIFIED` into its destination (`ExecutionState::await_destination`),
+  and an instruction that raised has the same done to its own
+  (`clear_failed_destination`, in `route_error`).
+- **A tail call has given its frame away**, so the set after one is empty,
+  though another branch's code may start at that PC. A frame is found there
+  while a primitive the tail call reached calls back into the program, or
+  while a handler runs for an error of the call's own.
+
+A variable is thus no root after its last use, though its procedure has not
+returned; `reference-barrier` is a use. Until #1410 the sets came from the
+ranges of registers pass 4 gave each expression (#423), by a forward
+analysis of what might have been written, and a variable was kept until its
+procedure returned.
+
+A check build checks each body it compiles by a second analysis, forward and
+from what is written (`Liveness::assert_written`): every register an
+instruction reads, and every one that the set at a suspension point names,
+was written on every path to it. And a collection or a capture in a check
+build refuses a set that names a register holding `DEAD_SLOT`
+(`gc_roots::assert_no_dead_slot`).
 
 A frame is scanned or copied only where it can be suspended, so only those
 PCs keep a bitset (#905, `PRD/GC_PRD.md` §11.1 invariant 2):
@@ -417,7 +443,7 @@ each padded with zero words to the unit's widest member (`RegisterMaps`).
 Pass 5 builds the table where it builds the unit's link table, and writes
 `0xFFFF` for every other PC. The suspension points are PC 0, where a frame's
 entry polls, and the PC after each instruction `suspends_after` names, an
-exhaustive match beside `written_register`: the calls that return to their
+exhaustive match beside `destination`: the calls that return to their
 frame, every
 inline primitive opcode (each has a shadow deoptimization that calls from
 there), the tail calls (a non-procedure callee raises from the frame, and a
@@ -425,8 +451,8 @@ primitive or parameter callee runs with the frame on the stack), the
 instructions that can raise (`LoadGlobal`, `StoreGlobal`, and `LoadConst`,
 `LoadClosure`, `ReadCell` and `WriteCell`, whose internal errors are
 catchable), and `AbortToPrompt`, `CaptureComposable` and
-`InvokeContinuation`. The bitset at a suspension point is the analysis's
-bitset there. A unit with more than 65,534 distinct bitsets gives the excess
+`InvokeContinuation`. The bitset at a suspension point is the row of the
+liveness there. A unit with more than 65,534 distinct bitsets gives the excess
 one all-ones bitset rather than fail to compile. On libload at the end of
 its imports (2026-11-22) the index and tables hold 601,586 B over 127,353
 PCs, 54,919 of them `0xFFFF`, where a `Vec` per PC held 5,094,120 B, 40 B a
@@ -443,9 +469,8 @@ read fails at that read (#625, `docs/GC_DESIGN.md` §11 item 6). A frame found
 at a `0xFFFF` PC means a missed suspension point: a check build panics where
 the walk meets it, naming the code, the PC and the instruction before it, and a
 plain release build keeps every register of the frame (#905).
-The entry map also retires stale slots in a reused tail-call window. Pending
-earlier operands and local bindings remain roots; this is expression lifetime
-tracking, not last-use analysis of local variables. Runtime-built stubs carry
+The entry map also retires stale slots in a reused tail-call window.
+Runtime-built stubs carry
 maps that keep every register at every PC (`RegisterMaps::all_live`), because
 their register protocols are not compiler output; only hand-built code has
 none.

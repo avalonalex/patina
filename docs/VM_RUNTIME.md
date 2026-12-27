@@ -492,8 +492,8 @@ dispatching loop with no driver it lends none, and the load is deferred.
 Each collection traces the register stack by walking the frames (#906,
 `gc_roots::trace_frames`): for each frame it reports the frame's code (once
 for a run of frames that share it, #983) and closure and the registers the
-map at the frame's pc keeps and, in the same pass, overwrites the rest, the
-completed temporaries (`docs/GC_DESIGN.md` §5.2, "Temporary retirement").
+map at the frame's pc keeps and, in the same pass, overwrites the rest, which
+nothing reads again (`docs/GC_DESIGN.md` §5.2, "Register retirement").
 The safe points themselves no longer retire registers first; they lend the
 machine's state, and nothing is cleared where no collection runs. A capture
 clears its copy by the same walk, with the hole its `deliver_reg` names
@@ -701,7 +701,7 @@ impl ExecutionState {
 
 All index word `register_base + r` of the register stack. `reg_at` takes
 the dispatch prologue's hoisted base, and `registers()` lends the stack's
-words as a read-only view. Only `execution_state.rs` writes a register, by two paths
+words as a read-only view. Only `execution_state.rs` writes a register, by three paths
 and a push (#904):
 
 - `set_top` is the top frame's own write, during its own instruction, with
@@ -710,8 +710,7 @@ and a push (#904):
 - `return_into` writes a frame something has returned into, or one below
   the top: the value a `Return` or a tail call delivers after its pop, a
   callee's answer once its callback's frames may have run above the caller,
-  a jump's or a composable invoke's arrival, and the register
-  `deliver_before_collecting` clears. Its `ReturnFrame` is `Top`, `TopAt`
+  and a jump's or a composable invoke's arrival. Its `ReturnFrame` is `Top`, `TopAt`
   (with the caller's hoisted base) or `Caller` (the frame below the top). At
   4d it only writes; stage 7 lowers the stack watermark in it first
   (`PRD/GC_PRD.md` §11.1).
@@ -741,6 +740,18 @@ and a push (#904):
   a larger earlier occupant left past the new code's count are filled in
   no build: the new code cannot name them, and retirement clears them the
   same way.
+
+- `await_destination` puts `UNSPECIFIED` into the destination of a call
+  that is about to run Scheme, once the call has read its operands, or of an
+  instruction that raised (#1410). The map at the pc after the call names the
+  register if the code goes on to read the value (`docs/VM_COMPILER.md`
+  §10.4), so what it held before would otherwise be kept for as long as the
+  callee runs, and by every continuation captured under it. Every path does it: a
+  closure's call as it copies the arguments, a generic call, `Apply`,
+  `CallWithValues`, a primitive that may call back or collect, a rebound
+  primitive's call, and `route_error`. A primitive that can do neither
+  pays nothing. It is an immediate, so a collection that scans only
+  the frames above a watermark misses nothing by it.
 
 A check build asserts the choice: `return_into` writes a frame below the top
 or a top frame that awaits a value, and `set_top` and a push's writes never
@@ -866,14 +877,10 @@ There are **two** probe sets, one per call shape, and they differ in order:
   collecting variant, `collect_stub`: `CollectAtCall` /
   `ResumePrimitive` / `Return`, with the same register window, so one frame
   can go from a call to a collection and back. The caller waits beneath it
-  at the call's return pc. `CollectAtCall` writes into the caller's register
-  file before any `Return`: it clears the register the call's value goes to
-  (deliver-first, `deliver_before_collecting`), because a liveness map keeps
-  a call's destination as a root from the call on. Then it collects through
+  at the call's return pc, its destination holding `UNSPECIFIED` as every
+  call's does (§3.4). `CollectAtCall` collects through
   `GcController::collect_at_call`, or posts the collection where it may not
-  collect (a nested loop with no driver, a holder's extent). It skips the clearing when the
-  stub frame sits at the loop's `exit_depth`, whose frame below belongs to
-  another loop. The stub frame keeps the primitive's state and nothing of
+  collect (a nested loop with no driver, a holder's extent). The stub frame keeps the primitive's state and nothing of
   the call: its callee, argument and result registers are filled by the
   push or the restart (§3.4), so they keep nothing alive through the
   collection. A read of standard input that would wait has its idle
@@ -913,7 +920,7 @@ There are **two** probe sets, one per call shape, and they differ in order:
   with the load in flight: re-entered after the load, the body form returns
   into the frame's register 0, and `ResumePrimitive` returns that value into
   the frame below's register 0 rather than the call's destination, which
-  keeps what the capture left in it: #779's part 2 as it stood when the
+  stays unspecified: #779's part 2 as it stood when the
   primitive loaded from Rust. A body that
   fails leaves its frames above the stub, as a failed nested loop does; the
   instruction resumes the primitive with the failure from the copy and the

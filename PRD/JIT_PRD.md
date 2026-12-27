@@ -53,9 +53,9 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | How would the JIT work? | The interpreter counts how often each procedure is entered. A hot one is cut into pieces that end at calls, and Cranelift turns each piece, bytecode by bytecode, into machine code. That code works on the VM's own frames and jumps from procedure to procedure, so the native stack does not grow. It tests everything it relies on; when a test fails, it hands over to the interpreter at that bytecode | [§5](#5-design-of-the-compiled-tier) |
 | Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours, though only 6–12 in our probe. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
-| When can it start? | The interpreter's stages can, and the first is done. The next, [V2](#v2), waits for [D1](#d1) and the owner's word. The trial comes after them | [§9](#9-stages) |
+| When can it start? | It has: the interpreter's first stage is done, and the second, [V2](#v2), started on 2026-12-27 ([#1410]). The trial comes after the interpreter's stages | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | [D1](#d1) next, before [V2](#v2) starts. The rest can wait for the stages that need it | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | [D3](#d3) next, before [V3](#v3) starts. The rest can wait for the stages that need it | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -97,12 +97,12 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 ## 2. Owner decisions
 
 **How to decide.** Write "Decided YYYY-MM-DD" and the option chosen in place of the recommendation. A decision still
-proposed when the stage that needs it starts blocks that stage's issue. [D2](#d2), [D6](#d6), [D9](#d9), [D10](#d10) and
-the first half of [D4](#d4) are decided; the others are **proposed**.
+proposed when the stage that needs it starts blocks that stage's issue. [D1](#d1), [D2](#d2), [D6](#d6), [D9](#d9),
+[D10](#d10) and the first half of [D4](#d4) are decided; the others are **proposed**.
 
 | # | Question | Recommended | Needed by |
 |---|---|---|---|
-| [D1](#d1) | What comes first, the interpreter or the JIT? | The interpreter | [V2](#v2) |
+| [D1](#d1) | What comes first, the interpreter or the JIT? | **Decided 2026-12-27:** the interpreter, all four stages, then the JIT if its trial passes | [V2](#v2) |
 | [D2](#d2) | What is the JIT for, and what must the trial show? | **Decided 2026-12-26:** speed, 1.5 times over the interpreter of that day, and 1.35 without the call kernels | [J1](#j1) |
 | [D3](#d3) | May the loop use threaded dispatch? | No: one readable `match` | [V3](#v3) |
 | [D4](#d4) | May Cranelift be fetched, and may it become a dependency? | **First half decided 2026-12-26:** it may be fetched for the probe. Recommended for the second: depend on it only after a passed trial, on its long-support line | [J1](#j1), [J3](#j3) |
@@ -126,7 +126,7 @@ the first half of [D4](#d4) are decided; the others are **proposed**.
 - **(c) The JIT on today's VM.** *For:* it starts soonest. *Against:* it would compile a closure call for every `let`,
   and its trial would take the credit for what [V1](#v1) and [V2](#v2) give without it.
 
-**Recommended: (a).** [V1](#v1) is worth doing under any of the three. Both (a) and (b) take liveness-based register
+**Decided 2026-12-27: (a),** as recommended. That takes liveness-based register
 allocation off the non-goals of `TRACK_P_PERFORMANCE_PRD.md` §3, because [V2](#v2)'s root maps need it. The JIT leaves
 that list when the trial has passed.
 
@@ -928,8 +928,8 @@ a poor guide in this project, so the limits in [§10](#10-kill-criteria-and-risk
 **If the JIT is refused** at [J1](#j1) or [J2](#j2), the project keeps an interpreter about 2.5 times as fast as
 today's, checked root maps, the benchmark set, and no new dependency.
 
-**What can start now.** [V2](#v2), once the owner has decided [D1](#d1) and says so: [V1](#v1) is done and GC stage 5
-is closed. The trial needs all four interpreter stages.
+**What can start now.** [V2](#v2), which started on 2026-12-27 ([#1410]). [V3](#v3) then waits for [D3](#d3) and the
+owner's word. The trial needs all four interpreter stages.
 
 ## 10. Kill criteria and risks
 
@@ -984,7 +984,7 @@ and [`GC_PRD.md`](GC_PRD.md): the sentence in §1 that said no JIT PRD exists, a
 descriptor's size as built), §11.2 (decision 8's status, and x86-64's native frames) and §12 (the poll's comparison).
 Its entry for stage 5e has named the bound of [#1205] since that moved there from [V2](#v2).
 
-**To change when a decision is made:** `TRACK_P_PERFORMANCE_PRD.md` §3 ([D1](#d1), [D3](#d3)); `GC_PRD.md` in every
+**To change when a decision is made:** `TRACK_P_PERFORMANCE_PRD.md` §3 ([D3](#d3); for [D1](#d1), done on 2026-12-27); `GC_PRD.md` in every
 place that [§7.3](#73-what-it-asks-to-change), [§7.4](#74-what-gc-stage-6-was-to-do), [D6](#d6) and [D10](#d10) name,
 each when its decision is made or its stage starts (for [D6](#d6) and the probe's readings, done on 2026-12-26);
 `docs/GC_DESIGN.md` §7 on returns (GC 5e, with [#1205]);
@@ -1019,3 +1019,4 @@ source is listed in the study's records.
 [#1215]: https://github.com/avalonalex/patina/pull/1215
 [#1397]: https://github.com/avalonalex/patina/issues/1397
 [#1403]: https://github.com/avalonalex/patina/issues/1403
+[#1410]: https://github.com/avalonalex/patina/issues/1410

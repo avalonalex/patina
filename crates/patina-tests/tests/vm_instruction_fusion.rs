@@ -169,6 +169,24 @@ fn fused_not_branch_deoptimizes_on_rebind() {
     );
 }
 
+/// A test of one operand names register 0 for the operand it does not have,
+/// and its slow path must not read it: here it is `k`, which nothing reads
+/// again, so that the collection has cleared it (#1410). A check build
+/// refuses the read of a cleared register.
+#[test]
+fn a_rebound_test_of_one_operand_reads_no_second() {
+    assert_eq!(
+        common::eval_program_vm(
+            "(import (scheme base) (patina debug))
+             (define (f k x) (pair? k) (gc) (if (null? x) 'a 'b))
+             (define before (f (list 1) '()))
+             (set! null? (lambda (x) (eq? x 5)))
+             (list before (f (list 1) '()) (f (list 1) 5))"
+        ),
+        "(a b a)"
+    );
+}
+
 #[test]
 fn imm_forms_compute_and_fall_back() {
     // Fixnum fast paths, plus the non-fixnum operand falling back to the

@@ -232,10 +232,10 @@ pub struct CodeBody {
     /// otherwise take the location before it.
     pub source_map: Vec<(usize, Option<SourceLocation>)>,
 
-    /// The possible register roots of a frame suspended at each pc, after
-    /// completed expression temporaries have been retired (#423): a dense
-    /// index into the unit's deduplicated bitsets (#905, [`RegisterMaps`]).
-    /// Locals stay conservative. A collection's walk of the frames reports
+    /// The registers live in a frame suspended at each pc (#1410,
+    /// `compiler::liveness`), a variable's no longer than a temporary's: a
+    /// dense index into the unit's deduplicated bitsets (#905,
+    /// [`RegisterMaps`]). A collection's walk of the frames reports
     /// the included slots and clears the excluded ones, and a continuation
     /// capture clears them in its copy (#906); normal dispatch does no work
     /// for these maps. Hand-built code uses `None` to retain every slot.

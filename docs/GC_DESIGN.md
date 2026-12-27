@@ -1838,7 +1838,7 @@ inventory below names a frame's parts as its view does (`CallFrame`).
 
 | Field | Root? | Notes |
 |-------|-------|-------|
-| the stack's registers | **yes** | Slots (`Cell`s, #682), reported by the walk of the frames (`gc_roots::trace_frames`, #906), which `trace_roots` runs after the derived trace, whose `ExecutionState` skips the register stack for it: for each frame, top first, the registers the per-PC compiler map at its pc keeps, a run at a time, and every other register of its window, a completed expression temporary (#423), overwritten as the walk passes it ("Temporary retirement" below); local bindings remain conservative. Every word lies in a frame (`PRD/GC_PRD.md` §11.1, invariant 1; #714): a frame is its header and its window, the walk goes from one frame to the next by the distance its header records, and a debug build first checks that the frames tile the buffer (`FrameStack::assert_frames_tile`). A push fills each register no argument or operand writes, a reused window's too. Until #908 the registers were a vector of their own, and the walk reported a register it found outside every window with the rest. Until #714 two words lay outside, rooted by the whole-vector trace of the time and left alone by retirement, which read only windows: the window a finished wind step left behind (`finish_wind_step`) and `run_apply_proc`'s scratch slot past the caller's window |
+| the stack's registers | **yes** | Slots (`Cell`s, #682), reported by the walk of the frames (`gc_roots::trace_frames`, #906), which `trace_roots` runs after the derived trace, whose `ExecutionState` skips the register stack for it: for each frame, top first, the registers the per-PC compiler map at its pc keeps, a run at a time, and every other register of its window, one nothing reads again (#423, #1410), overwritten as the walk passes it ("Register retirement" below). Every word lies in a frame (`PRD/GC_PRD.md` §11.1, invariant 1; #714): a frame is its header and its window, the walk goes from one frame to the next by the distance its header records, and a debug build first checks that the frames tile the buffer (`FrameStack::assert_frames_tile`). A push fills each register no argument or operand writes, a reused window's too. Until #908 the registers were a vector of their own, and the walk reported a register it found outside every window with the rest. Until #714 two words lay outside, rooted by the whole-vector trace of the time and left alone by retirement, which read only windows: the window a finished wind step left behind (`finish_wind_step`) and `run_apply_proc`'s scratch slot past the caller's window |
 | `answer` | **yes** | Pinned (#714). The value `return_into` was handed for a destination of `CallFrame::NO_RETURN`, a higher-order primitive's callback, which writes no register: `call_any` takes back an immediate callee's at once, with no safe point between; the loop a callback's frame runs on takes its own at its exit. A value nobody is there to take (a continuation that re-entered the callback after its primitive returned) is not stored: `return_into` refuses it (`DeadReturn`, #972). Beside it `answer_floor`, a depth and no value: where a live callback's value is taken |
 | a frame's `closure` | **yes** | A slot, the word of the frame's header below its first register, reported by the walk as the registers are (#908; by the frame's own derived trace while frames were a vector): the frame's VM closure, a `0101` word in the blocks since 5c.4, or the immediate `CallFrame::NO_CLOSURE` (`types/mod.rs`). A bare `Option<ObjectIndex>` with a visitor method of its own until #683 |
 | a frame's `code`, `running` | **yes** (#942) | Slots. Each frame's header holds its code's descriptor (a `T_CODE` object, "Code descriptors" below) as its `code` word, which the walk reports where it lives, for every frame (#908 made the header; until #942 the word was an address the walk read as a fixnum); and `RunningCode` (`execution_state.rs`) holds the descriptor of the code the dispatch loop's cache reads, written where the cache changes and put back when a nested loop ends,
@@ -2011,8 +2011,8 @@ namespace's store's entry (`LinkTable::read_cold`), which only a pass that
 dropped a placeholder a traced table links would leave
 (`link_table::tests::a_check_build_refuses_a_linked_placeholder_out_of_its_store`).
 
-**Temporary retirement (#423):** the compiler records possible-root bitsets at
-instruction boundaries (`docs/VM_COMPILER.md` §10.4), kept only at the pcs a
+**Register retirement (#423, #1410):** the compiler works out which registers
+are live at each pc (`docs/VM_COMPILER.md` §10.4), and keeps the bitsets only at the pcs a
 frame can be suspended at, through a dense `pc → u16` index into the unit's
 deduplicated bitsets, `0xFFFF` everywhere else (#905, GC_PRD §11.1
 invariant 2). An outermost
@@ -2026,7 +2026,9 @@ past the arguments up to the new code's register count; a plain release
 build does not (the owner's ruling of 2026-11-26 on #714's Q-4d3-1), and
 there a register the new activation has not written keeps the replaced
 one's word until retirement clears it. Either way a register a map calls
-live was written by its activation. The excess capacity past the code's
+live was written by its activation, on every path to the map's pc, which a
+check build checks as it compiles each body and again as each walk reads the
+register (§11 item 6). The excess capacity past the code's
 count, which no fill reaches, is what retirement alone clears.
 
 Retirement is the collection's own trace of the register stack, in one pass
@@ -2059,9 +2061,10 @@ capture, in the copy (`gc_roots::retire_snapshot`, before the continuation's
 object is made, 4e.5, #945), and with their hole: the register of the
 snapshot's top frame its `deliver_reg` names, which the capturing call never
 returns into and an arrival writes before the frame runs, and which the map
-keeps as a call's destination. (`call/cc`
-clears it in the live frame too, as it did before the capture cleared its
-own copy: the frame waits on the call while its procedure runs.) A
+names as a call's destination. It gets `UNSPECIFIED`, as every call's
+destination does in the live frame once the call has read its operands
+(#1410, `docs/VM_RUNTIME.md` §3.4), so that a waiting frame keeps nothing
+left over from before the call. A
 snapshot's trace still visits its every word, so snapshots and tracer
 register views never carry deliberately untraced pointers to swept objects.
 
@@ -2076,10 +2079,10 @@ Runtime stubs are no longer conservative by omission: each carries a map
 that keeps every register at every pc, so a stub's frame is kept by its map
 rather than skipped; only hand-built code has no map. A frame at a pc with
 no map is the compiler's miss: a check build panics where the walk meets it,
-and a plain release build keeps every register of the frame (§11 item 6). Local
-bindings are not retired at their last textual use: `reference-barrier`
-still roots its argument through the call, and a focused test pins that
-contract.
+and a plain release build keeps every register of the frame (§11 item 6). A
+local variable is no root after its last use (since #1410; until then it was
+one until its procedure returned). `reference-barrier` is a use, and roots its
+argument through the call, which a focused test pins.
 
 The pause at depth, where the frames are most of a collection's work
 (2026-11-23; release builds, a `(gc)` at the bottom of a non-tail recursion
@@ -4300,9 +4303,9 @@ stub frame's top (`docs/VM_RUNTIME.md`, `finish_displaced_load`).
 A continuation captured in the library's body and re-entered after the load
 keeps today's answer, #779's part 2, which its own PR changes: on the VM the
 stub finds its load still in flight and returns the re-entered form's value
-into the frame below's register 0, leaving the call's destination as the
-capture left it, as the form's return did when the primitive loaded from
-Rust.
+into the frame below's register 0, leaving the call's destination
+unspecified, as the call left it, and as the form's return did when the
+primitive loaded from Rust.
 
 Both go through `GcController::collect_at_call` with the running loop's
 driver, a poll site like a safe point. The loaders' collection after a read
@@ -4331,9 +4334,10 @@ library load holding the registry).
 
 It runs each again with every safe point's collection turned off
 (`Heap::set_skip_safe_points`, a `test-support` switch), where only a
-collection at the call can break the key. A VM-only test pins deliver-first:
-collecting before the destination is cleared keeps a key that an earlier
-call left in the same register.
+collection at the call can break the key. VM-only tests pin what a waiting
+frame keeps (#1410): no variable after its last use, nothing in the register
+that waits for the value, whatever kind of call it waits at, and nothing at
+all after a tail call.
 
 **Known limitation (accepted for good, bounded by K16):** a long-running
 nested execution — a higher-order primitive's callback run through
@@ -5950,7 +5954,11 @@ scope. The stress lane is the real safety net.
    push filled (`test_support::read_an_unwritten_register`, #714); and the
    store controls in `heap/check.rs`; the release GC lane runs both. The
    check sees a wrong map only at a pc where a collection or a capture
-   happens, which is why item 7 exists. Beside it, a frame at a pc
+   happens, which is why item 7 exists. The opposite mistake is refused too
+   (#1410): a map that names a register nothing has written. The compiler
+   checks each body for one (`Liveness::assert_written`), and a walk of the
+   frames panics where a register its map names holds `DEAD_SLOT`
+   (`gc_roots::assert_no_dead_slot`; controls beside each). Beside these, a frame at a pc
    whose code has no map at all, `0xFFFF` in its index (#905, GC_PRD §11.1
    invariants 2 and 5): the walk panics there in every check build,
    naming the code, the pc and the instruction before it, since the
