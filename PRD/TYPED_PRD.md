@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Date | 2026-12-27, repository `main` at `36c1bede` |
+| Date | 2026-12-27, repository `main` at `d93e2101` |
 | Status | **Begun.** The stages up to [T6](#t6) are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes; and [`check.scm`](../scripts/typed/check.scm) checks files. The owner looked back after T5 and decided [D2](#d2): one more stage, T6, and then the size is looked at again. That is next. For the other stages there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
@@ -268,7 +268,7 @@ is built, there is also what it has in `lib/`.
 | [T3](#t3), built | `typed` and `use` in a program | 370, built with 600 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308); [#1399](https://github.com/avalonalex/patina/pull/1399) |
 | [T4](#t4), built | Loops, and procedures without a type line | 420, built with 410 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309); [#1409](https://github.com/avalonalex/patina/pull/1409) |
 | [T5](#t5), built | Files and libraries. Then the look back: [D2](#d2) | 400, built with 920 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310); [#1417](https://github.com/avalonalex/patina/pull/1417) |
-| [T6](#t6), built | Numbers: conditions in types | 1,310, built with 1,448 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311) |
+| [T6](#t6), built | Numbers: conditions in types | 1,310, built with 1,448 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311); [#1429](https://github.com/avalonalex/patina/pull/1429) |
 | [T7](#t7) | Guards at the border | 290 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312) |
 | [T8](#t8) | Your own tests in types, computed types, lemmas | 250 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313) |
 | [B1](#b1) | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314) |
