@@ -18,6 +18,11 @@
 //! one would go back to what it was. So a register that holds a variable is
 //! written once, where the variable is bound.
 //!
+//! The exception is a procedure bound once (`AnalysisInfo::is_procedure`,
+//! #1410): a named `let`'s, a `do` loop's, a local `define`'s. Its register is
+//! written where its `lambda` is, and its own code, which captures it no more,
+//! finds it as the closure its frame runs (`SelfRef`).
+//!
 //! Boxing protocol:
 //! - **Binding site**: emit `AllocCell(name)` to heap-allocate the cell and
 //!   store the initial value, once every variable of the scope has its value
@@ -64,6 +69,7 @@ impl Drop for ClosedExpr {
                 | ClosedExprKind::Quasiquote
                 | ClosedExprKind::LocalRef { .. }
                 | ClosedExprKind::ClosureRef { .. }
+                | ClosedExprKind::SelfRef
                 | ClosedExprKind::GlobalRef { .. }
                 | ClosedExprKind::ReadLocalCell { .. }
                 | ClosedExprKind::ReadClosureCell { .. }
@@ -96,6 +102,8 @@ pub enum ClosedExprKind {
         name: Symbol,
         slot: u16,
     },
+    /// The procedure whose code this is, by the name it is bound to.
+    SelfRef,
     /// Plain global lookup: by its spelling, or for a reference the
     /// desugarer linked, through the record it linked (#837).
     GlobalRef {
@@ -120,7 +128,7 @@ pub enum ClosedExprKind {
         else_: Box<ClosedExpr>,
     },
 
-    /// `set!` on a plain local (non-boxed, non-captured).
+    /// Where a procedure bound once is made.
     SetLocal {
         var: Symbol,
         value: Box<ClosedExpr>,
@@ -170,6 +178,9 @@ pub struct ClosedLambda {
     /// Variables captured from the enclosing scope, in slot order.
     /// Slot `i` → `capture_list[i]`.
     pub capture_list: Vec<Symbol>,
+    /// The variable that is this procedure, if it is one bound once; it is
+    /// not in `capture_list`.
+    pub itself: Option<Symbol>,
     /// Parameters (and internal defines) that must be boxed (wrapped in `MutableCell`)
     /// on entry because they are assigned.
     pub boxed_params: HashSet<Symbol>,
@@ -187,7 +198,8 @@ pub struct ClosedLet {
     /// The variables, in declaration order, with what each starts as.
     pub vars: Vec<Symbol>,
     pub inits: Vec<ClosedExpr>,
-    /// Names introduced by internal `define` forms of the body.
+    /// Names introduced by internal `define` forms of the body, and by
+    /// `letrec` for a procedure bound once.
     pub internal_defines: Vec<Symbol>,
     /// The variables and internal defines that are boxed.
     pub boxed: HashSet<Symbol>,
@@ -206,6 +218,8 @@ enum VarLoc {
     Local,
     /// Local register holding a `MutableCell`.
     LocalBoxed,
+    /// The closure the frame runs.
+    Itself,
     /// Closure slot (not boxed).
     Closure(u16),
     /// Closure slot holding a `MutableCell`.
@@ -251,7 +265,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Convert `body` in the scope of `vars` and of its own `defines`, and
-    /// say which of them are boxed: those the unit assigns.
+    /// say which of them are boxed.
     fn convert_scope(
         &mut self,
         vars: &[Symbol],
@@ -261,7 +275,7 @@ impl<'a> Ctx<'a> {
         let mut boxed = HashSet::new();
         let mut locals = Vec::with_capacity(vars.len() + defines.len());
         for name in vars.iter().chain(defines) {
-            let loc = if self.analysis.all_mutated.contains(name) {
+            let loc = if self.analysis.is_boxed(name) {
                 boxed.insert(name.clone());
                 VarLoc::LocalBoxed
             } else {
@@ -321,6 +335,7 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
         } => match ctx.lookup(name) {
             VarLoc::Local => ClosedExprKind::LocalRef(name.clone()),
             VarLoc::LocalBoxed => ClosedExprKind::ReadLocalCell(name.clone()),
+            VarLoc::Itself => ClosedExprKind::SelfRef,
             VarLoc::Closure(slot) => ClosedExprKind::ClosureRef {
                 name: name.clone(),
                 slot,
@@ -353,7 +368,7 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
             link: None,
             scopes: _,
         } => {
-            let converted_val = convert(value, ctx);
+            let converted_val = convert_value_of(var, value, ctx);
             match ctx.lookup(var) {
                 VarLoc::Local => ClosedExprKind::SetLocal {
                     var: var.clone(),
@@ -363,9 +378,9 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
                     var: var.clone(),
                     value: Box::new(converted_val),
                 },
-                VarLoc::Closure(_) => ClosedExprKind::SetGlobal {
-                    // Non-boxed closure slot that is set! — treat as global
-                    // (shouldn't happen after analysis, but safe fallback).
+                VarLoc::Closure(_) | VarLoc::Itself => ClosedExprKind::SetGlobal {
+                    // An assigned variable is boxed wherever a closure has
+                    // it, so this cannot happen, and is no worse for it.
                     var: var.clone(),
                     value: Box::new(converted_val),
                     link: None,
@@ -382,58 +397,7 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
             }
         }
 
-        CoreExprKind::Lambda { params, body, .. } => {
-            let node_id = ctx.next_node_id();
-
-            let lambda_info = ctx.analysis.lambdas.get(&node_id);
-
-            // Capture list from Pass 1, filtered to only variables that are
-            // actually in an enclosing local/closure scope. Variables that
-            // resolve to Global are looked up dynamically via LoadGlobal and
-            // must NOT be snapshotted into the closure's free-var array
-            // (they may not be defined yet at closure creation time).
-            let raw_free_vars: Vec<Symbol> =
-                lambda_info.map(|i| i.free_vars.clone()).unwrap_or_default();
-            let capture_list: Vec<Symbol> = raw_free_vars
-                .into_iter()
-                .filter(|name| !matches!(ctx.lookup(name), VarLoc::Global))
-                .collect();
-
-            // Build closure slot locs: slot `i` → Closure(i), or
-            // ClosureBoxed(i) for a variable the unit assigns.
-            let all_mutated = &ctx.analysis.all_mutated;
-            let closure_locs: Vec<(Symbol, VarLoc)> = capture_list
-                .iter()
-                .enumerate()
-                .map(|(i, name)| {
-                    let loc = if all_mutated.contains(name) {
-                        VarLoc::ClosureBoxed(i as u16)
-                    } else {
-                        VarLoc::Closure(i as u16)
-                    };
-                    (name.clone(), loc)
-                })
-                .collect();
-
-            let (param_names, rest_param) = flatten_formals(params);
-            let internal_defines = internal_defines(body);
-
-            // Scope chain: closure slots (outer) then params + internal defines (inner, shadow).
-            ctx.scopes.push(closure_locs);
-            let (boxed_params, converted_body) =
-                ctx.convert_scope(&param_names, &internal_defines, body);
-            ctx.scopes.pop();
-
-            ClosedExprKind::Lambda(Box::new(ClosedLambda {
-                params: param_names,
-                rest_param,
-                capture_list,
-                boxed_params,
-                body: converted_body,
-                node_id,
-                internal_defines,
-            }))
-        }
+        CoreExprKind::Lambda { params, body, .. } => convert_lambda(params, body, None, ctx),
 
         CoreExprKind::If { test, then, else_ } => ClosedExprKind::If {
             test: Box::new(convert(test, ctx)),
@@ -446,7 +410,7 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
         }
 
         CoreExprKind::Define { name, value, .. } => {
-            let converted_val = convert(value, ctx);
+            let converted_val = convert_value_of(name, value, ctx);
             match ctx.lookup(name) {
                 VarLoc::Local => ClosedExprKind::SetLocal {
                     var: name.clone(),
@@ -466,9 +430,21 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
         CoreExprKind::App { func, args } => match LetForm::of(func, args) {
             Some(form) => {
                 // Outside the variables' scope, and first, as pass 1 went.
-                let inits = form.inits.iter().map(|a| convert(a, ctx)).collect();
-                let vars: Vec<Symbol> = form.vars.iter().map(|p| p.name.clone()).collect();
-                let internal_defines = internal_defines(form.body);
+                let mut internal_defines = internal_defines(form.body);
+                let mut vars = Vec::with_capacity(form.vars.len());
+                let mut inits = Vec::with_capacity(form.vars.len());
+                for (var, init) in form.vars.iter().zip(form.inits) {
+                    let constant =
+                        matches!(init.kind, CoreExprKind::Literal(_) | CoreExprKind::Quote(_));
+                    if constant && ctx.analysis.is_procedure(&var.name) {
+                        // `letrec`'s placeholder, which nothing reads: the
+                        // variable is a definition of the body.
+                        internal_defines.push(var.name.clone());
+                    } else {
+                        vars.push(var.name.clone());
+                        inits.push(convert(init, ctx));
+                    }
+                }
                 let (boxed, body) = ctx.convert_scope(&vars, &internal_defines, form.body);
                 ClosedExprKind::Let(Box::new(ClosedLet {
                     vars,
@@ -494,6 +470,78 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
         }
     };
     ClosedExpr::with_source(kind, source)
+}
+
+/// The value `value` that the variable `name` is assigned. Where that is a
+/// procedure bound once, the `lambda` is told its name.
+fn convert_value_of(name: &Symbol, value: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
+    match &value.kind {
+        CoreExprKind::Lambda { params, body, .. } if ctx.analysis.is_procedure(name) => {
+            let kind = convert_lambda(params, body, Some(name), ctx);
+            ClosedExpr::with_source(kind, value.source.clone())
+        }
+        _ => convert(value, ctx),
+    }
+}
+
+/// Convert a `lambda`; `itself` is the variable it is, if a procedure bound
+/// once.
+fn convert_lambda(
+    params: &Formals,
+    body: &[CoreExpr],
+    itself: Option<&Symbol>,
+    ctx: &mut Ctx<'_>,
+) -> ClosedExprKind {
+    let node_id = ctx.next_node_id();
+
+    let lambda_info = ctx.analysis.lambdas.get(&node_id);
+
+    // Capture list from Pass 1, filtered to only variables that are
+    // actually in an enclosing local/closure scope. Variables that
+    // resolve to Global are looked up dynamically via LoadGlobal and
+    // must NOT be snapshotted into the closure's free-var array
+    // (they may not be defined yet at closure creation time).
+    let raw_free_vars: Vec<Symbol> = lambda_info.map(|i| i.free_vars.clone()).unwrap_or_default();
+    let capture_list: Vec<Symbol> = raw_free_vars
+        .into_iter()
+        .filter(|name| itself != Some(name) && !matches!(ctx.lookup(name), VarLoc::Global))
+        .collect();
+
+    // Build closure slot locs: slot `i` → Closure(i), or
+    // ClosureBoxed(i) for a variable kept in a box.
+    let analysis = ctx.analysis;
+    let closure_locs: Vec<(Symbol, VarLoc)> = capture_list
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let loc = if analysis.is_boxed(name) {
+                VarLoc::ClosureBoxed(i as u16)
+            } else {
+                VarLoc::Closure(i as u16)
+            };
+            (name.clone(), loc)
+        })
+        .chain(itself.map(|name| (name.clone(), VarLoc::Itself)))
+        .collect();
+
+    let (param_names, rest_param) = flatten_formals(params);
+    let internal_defines = internal_defines(body);
+
+    // Scope chain: closure slots (outer) then params + internal defines (inner, shadow).
+    ctx.scopes.push(closure_locs);
+    let (boxed_params, converted_body) = ctx.convert_scope(&param_names, &internal_defines, body);
+    ctx.scopes.pop();
+
+    ClosedExprKind::Lambda(Box::new(ClosedLambda {
+        params: param_names,
+        rest_param,
+        capture_list,
+        itself: itself.cloned(),
+        boxed_params,
+        body: converted_body,
+        node_id,
+        internal_defines,
+    }))
 }
 
 fn flatten_formals(params: &Formals) -> (Vec<Symbol>, bool) {

@@ -279,6 +279,7 @@ fn for_each_read(instruction: &Instruction, mut f: impl FnMut(Reg)) {
         LoadConst { dst: _, idx: _ }
         | LoadImmediate { dst: _, val: _ }
         | LoadClosure { dst: _, slot: _ }
+        | LoadSelf { dst: _ }
         | LoadGlobal { dst: _, link: _ }
         | Jump { target: _ }
         | JumpUnlessShadowed { form: _, target: _ }
@@ -306,6 +307,7 @@ pub(crate) fn destination(instruction: &Instruction) -> Option<Reg> {
         | LoadImmediate { dst, .. }
         | Move { dst, .. }
         | LoadClosure { dst, .. }
+        | LoadSelf { dst }
         | LoadGlobal { dst, .. }
         | AllocCell { dst, .. }
         | ReadCell { dst, .. }
@@ -391,7 +393,7 @@ pub(super) fn is_suspension_point(instructions: &[Instruction], pc: usize) -> bo
 /// - an instruction that can raise, whose error a handler may catch with a
 ///   raise stub over the frame (`vm_raise_value`): an unbound global's read
 ///   or assignment, and the internal errors `LoadConst`, `LoadClosure`,
-///   `ReadCell` and `WriteCell` answer, which `is_catchable` lets a handler
+///   `LoadSelf`, `ReadCell` and `WriteCell` answer, which `is_catchable` lets a handler
 ///   catch too;
 /// - a capture or a jump of a continuation, which holds the frame at the
 ///   pc after it or raises from it: `AbortToPrompt`, `CaptureComposable`,
@@ -433,6 +435,7 @@ pub(super) fn suspends_after(instruction: &Instruction) -> bool {
         | StoreGlobal { .. }
         | LoadConst { .. }
         | LoadClosure { .. }
+        | LoadSelf { .. }
         | ReadCell { .. }
         | WriteCell { .. }
         | AbortToPrompt { .. }

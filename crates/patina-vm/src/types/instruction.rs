@@ -148,6 +148,10 @@ pub enum Instruction {
     /// `dst ← current_closure.free_vars[slot]`
     LoadClosure { dst: Reg, slot: u16 },
 
+    /// `dst ← current_closure`: how a procedure bound once refers to itself
+    /// (#1410).
+    LoadSelf { dst: Reg },
+
     /// `dst ←` the global the unit's link table names at `link` (error if
     /// unbound).
     LoadGlobal { dst: Reg, link: LinkIdx },
@@ -739,6 +743,7 @@ impl Instruction {
             | LoadImmediate { .. }
             | Move { .. }
             | LoadClosure { .. }
+            | LoadSelf { .. }
             | AllocCell { .. }
             | ReadCell { .. }
             | WriteCell { .. }
@@ -964,6 +969,7 @@ mod tests {
             },
             Instruction::LoadConst { dst: 0, idx: 0 },
             Instruction::LoadClosure { dst: 0, slot: 0 },
+            Instruction::LoadSelf { dst: 0 },
             Instruction::Call {
                 func: 0,
                 args: vec![0],

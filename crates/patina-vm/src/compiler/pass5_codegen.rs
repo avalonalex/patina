@@ -753,6 +753,7 @@ fn writes_only_dst(kind: &RegExprKind) -> bool {
             | RegExprKind::Quote(_)
             | RegExprKind::LocalRef { .. }
             | RegExprKind::ClosureRef { .. }
+            | RegExprKind::SelfRef
             | RegExprKind::GlobalRef { .. }
             | RegExprKind::ReadLocalCell { .. }
             | RegExprKind::ReadClosureCell { .. }
@@ -787,6 +788,7 @@ fn gen_expr_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), Com
             | RegExprKind::Quote(_)
             | RegExprKind::LocalRef { .. }
             | RegExprKind::ClosureRef { .. }
+            | RegExprKind::SelfRef
             | RegExprKind::ReadLocalCell { .. }
             | RegExprKind::ReadClosureCell { .. }
     ) {
@@ -832,6 +834,10 @@ fn gen_expr_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), Com
                 dst: expr.dst,
                 slot: *slot,
             });
+        }
+
+        RegExprKind::SelfRef => {
+            cg.emit(Instruction::LoadSelf { dst: expr.dst });
         }
 
         RegExprKind::GlobalRef { name, link } => {
@@ -894,12 +900,8 @@ fn gen_expr_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), Com
             });
         }
 
-        RegExprKind::SetLocal { value, var_reg } => {
+        RegExprKind::SetLocal { value } => {
             gen_expr(value, cg)?;
-            cg.emit(Instruction::Move {
-                dst: *var_reg,
-                src: value.dst,
-            });
             cg.emit(Instruction::LoadImmediate {
                 dst: expr.dst,
                 val: TaggedValue::UNSPECIFIED,
@@ -1319,6 +1321,10 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
                 });
                 *scratch
             }
+            CaptureSource::ParentItself { scratch } => {
+                cg.emit(Instruction::LoadSelf { dst: *scratch });
+                *scratch
+            }
             // A capture list holds pass 1's free variables, among which no
             // linked reference is, so a global capture is by name.
             CaptureSource::Global { name, scratch } => {
@@ -1577,6 +1583,107 @@ mod tests {
         let mut captured = captured.expect("a closure");
         captured.sort_unstable();
         assert_eq!(captured, vec![0, x.expect("a `car`")]);
+    }
+
+    /// `(letrec ((name (lambda …))) body …)`, as the macro writes it.
+    fn letrec(name: &str, value: CoreExpr, body: Vec<CoreExpr>) -> CoreExpr {
+        let mut statements = vec![set(name, value)];
+        statements.extend(body);
+        let no = CoreExprKind::Literal(Lit::immediate(TaggedValue::FALSE));
+        let_(vec![(name, CoreExpr::new(no))], statements)
+    }
+
+    fn boxes(code: &[CodeObject]) -> usize {
+        let of = |code| positions(code, |i| matches!(i, Instruction::AllocCell { .. })).len();
+        code.iter().map(of).sum()
+    }
+
+    /// A loop has no box (#1410): its procedure is made in its variable's
+    /// register, captures nothing for itself, and finds itself as the closure
+    /// it runs.
+    #[test]
+    fn a_procedure_bound_once_has_no_box() {
+        let again = call("loop", vec![call("cdr", vec![var("l")])]);
+        let loop_ = letrec(
+            "loop",
+            lambda(&["l"], vec![again]),
+            vec![call("loop", vec![var("p")])],
+        );
+        let code = compile_lambda(&["p"], vec![loop_]);
+        assert_eq!((code.len(), boxes(&code)), (2, 0));
+        // No placeholder either, which nothing would read.
+        assert!(matches!(
+            code[0].instructions[0],
+            Instruction::MakeClosure { ref free_vars, .. } if free_vars.is_empty()
+        ));
+        let itself = |i: &Instruction| matches!(i, Instruction::LoadSelf { .. });
+        assert_eq!(positions(&code[0], itself).len(), 0);
+        assert_eq!(positions(&code[1], itself).len(), 1);
+    }
+
+    /// A closure made in a procedure's own code captures the procedure from
+    /// the closure the frame runs.
+    #[test]
+    fn a_closure_captures_the_procedure_that_makes_it() {
+        let loop_ = letrec(
+            "loop",
+            lambda(&[], vec![lambda(&[], vec![call("loop", vec![])])]),
+            vec![call("loop", vec![])],
+        );
+        let code = compile_lambda(&[], vec![loop_]);
+        assert_eq!((code.len(), boxes(&code)), (3, 0));
+        let [
+            Instruction::LoadSelf { dst },
+            Instruction::MakeClosure { free_vars, .. },
+            ..,
+        ] = &code[1].instructions[..]
+        else {
+            panic!("{:?}", code[1].instructions);
+        };
+        assert_eq!(free_vars[..], [*dst]);
+    }
+
+    /// A variable that something could see before it is its procedure, or as
+    /// another one, keeps its box.
+    #[test]
+    fn a_procedure_that_can_be_seen_otherwise_has_a_box() {
+        let procedure = || lambda(&[], vec![lit(1)]);
+        let boxes_of = |body: Vec<CoreExpr>| boxes(&compile_lambda(&["f", "g"], body));
+        let once = set("f", procedure());
+        assert_eq!(boxes_of(vec![once.clone(), var("f")]), 0);
+        for body in [
+            // Assigned twice.
+            vec![once.clone(), set("f", procedure())],
+            vec![once.clone(), lambda(&[], vec![set("f", procedure())])],
+            // Referred to before, in a closure too.
+            vec![var("f"), once.clone()],
+            vec![lambda(&[], vec![var("f")]), once.clone()],
+            vec![call("car", vec![var("f")]), once.clone()],
+            // Not a statement of the body.
+            vec![if_(var("g"), once.clone(), lit(1)), var("f")],
+            vec![lambda(&[], vec![once.clone()]), var("f")],
+            vec![call("car", vec![once.clone()]), var("f")],
+            // Not a `lambda`.
+            vec![set("f", var("g"))],
+        ] {
+            assert_eq!(boxes_of(body.clone()), 1, "{body:?}");
+        }
+    }
+
+    /// Of two procedures that call each other, the one the other refers to
+    /// before it is made keeps its box.
+    #[test]
+    fn of_procedures_that_call_each_other_the_later_has_a_box() {
+        let calls = |name| lambda(&[], vec![call(name, vec![])]);
+        let code = compile_lambda(
+            &[],
+            vec![
+                define("even", calls("odd")),
+                define("odd", calls("even")),
+                call("even", vec![]),
+            ],
+        );
+        assert_eq!(boxes(&code), 1);
     }
 
     /// One source gives one code, the boxes of a procedure's variables in

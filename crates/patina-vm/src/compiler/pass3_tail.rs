@@ -44,6 +44,7 @@ impl Drop for TailedExpr {
                 | TailedExprKind::Quasiquote
                 | TailedExprKind::LocalRef { .. }
                 | TailedExprKind::ClosureRef { .. }
+                | TailedExprKind::SelfRef
                 | TailedExprKind::GlobalRef { .. }
                 | TailedExprKind::ReadLocalCell { .. }
                 | TailedExprKind::ReadClosureCell { .. }
@@ -74,6 +75,8 @@ pub enum TailedExprKind {
         name: Symbol,
         slot: u16,
     },
+    /// The procedure whose code this is.
+    SelfRef,
     /// A global, by spelling or by the record linked (#837).
     GlobalRef {
         name: Symbol,
@@ -143,6 +146,8 @@ pub struct TailedLambda {
     pub params: Vec<Symbol>,
     pub rest_param: bool,
     pub capture_list: Vec<Symbol>,
+    /// The variable that is this procedure, if it is one bound once.
+    pub itself: Option<Symbol>,
     /// Parameters (and internal defines) that must be wrapped in `MutableCell` on entry.
     pub boxed_params: HashSet<Symbol>,
     pub body: Vec<TailedExpr>,
@@ -202,6 +207,7 @@ fn mark_inner(expr: &ClosedExpr, tail: bool) -> TailedExpr {
             name: name.clone(),
             slot: *slot,
         },
+        ClosedExprKind::SelfRef => TailedExprKind::SelfRef,
         ClosedExprKind::GlobalRef { name, link } => TailedExprKind::GlobalRef {
             name: name.clone(),
             link: *link,
@@ -220,6 +226,7 @@ fn mark_inner(expr: &ClosedExpr, tail: bool) -> TailedExpr {
                 params: lam.params.clone(),
                 rest_param: lam.rest_param,
                 capture_list: lam.capture_list.clone(),
+                itself: lam.itself.clone(),
                 boxed_params: lam.boxed_params.clone(),
                 body,
                 node_id: lam.node_id,

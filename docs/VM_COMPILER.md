@@ -228,8 +228,12 @@ pub struct LambdaInfo {
 
 pub struct AnalysisInfo {
     pub lambdas: HashMap<NodeId, LambdaInfo>,
-    /// Every variable the unit assigns: `set!` targets and internal defines.
-    pub all_mutated: HashSet<Symbol>,
+    /// Every variable the unit assigns, `set!` targets and internal defines,
+    /// with the number of places that do.
+    pub assigned: HashMap<Symbol, u32>,
+    /// Those a statement of their scope's body makes a `lambda`, before
+    /// anything in the body refers to them.
+    made_first: HashSet<Symbol>,
 }
 
 /// `((lambda (x …) body …) a …)`, with an argument for each parameter.
@@ -243,10 +247,14 @@ One recursive descent does three things:
 1. Assigns a monotonic `NodeId(u32)` to every Lambda node that becomes a
    procedure. The operator of a `LetForm` becomes none (§7.3)
 2. Collects the free variables of each such lambda
-3. Adds every `Set` target and every internal define to `all_mutated`. Names
-   are unique after `alpha_rename`, so one set answers for every scope. An
-   internal define counts as assigned because it is, after its body's frame
-   exists (letrec* semantics)
+3. Counts the assignments of every `Set` target and internal define in
+   `assigned`. Names are unique after `alpha_rename`, so one map answers for
+   every scope. An internal define counts as assigned because it is, after its
+   body's frame exists (letrec* semantics)
+4. Goes through each body's statements in order, and puts in `made_first` a
+   variable of that body's scope that one of them makes a `lambda` before any
+   reference to it. One that is also assigned only once is a **procedure bound
+   once** (`AnalysisInfo::is_procedure`, §7.4)
 
 ---
 
@@ -265,6 +273,7 @@ pub enum VarLoc {
     LocalBoxed,         // local register holding a MutableCell
     Closure(u16),       // closure slot (immutable capture)
     ClosureBoxed(u16),  // closure slot holding a MutableCell
+    Itself,             // the closure the frame runs (§7.4)
     Global,             // global variable (LoadGlobal at runtime)
 }
 
@@ -272,6 +281,7 @@ pub struct ClosedLambda {
     pub params: Vec<Symbol>,
     pub rest_param: Option<Symbol>,
     pub capture_list: Vec<Symbol>,      // variables to snapshot at MakeClosure
+    pub itself: Option<Symbol>,         // the variable that is this procedure
     pub boxed_params: HashSet<Symbol>,  // params needing MutableCell wrapping
     pub body: Vec<ClosedExpr>,
     pub node_id: NodeId,
@@ -293,13 +303,14 @@ pub struct ClosedLet {
 - **Capture list filters out Global vars** — globals are read at runtime
   through the unit's link table, linked when the unit loads (§10.5), not
   snapshotted into closures
-- **Every assigned local is boxed**, captured or not. A closure that captured
+- **Every assigned local is boxed**, captured or not, but for a procedure
+  bound once (§7.4). A closure that captured
   it has to see later assignments, and so does a continuation entered again: a
   capture copies the frame's registers, so a variable kept in one would go
   back to what it was. A register that holds a variable is therefore written
   once, where the variable is bound
 - An internal define is a local; `Define` inside a body is converted to
-  `SetLocal` / `WriteLocalCell`
+  `WriteLocalCell`, or `SetLocal` (§7.4)
 
 ### 7.3 `let` in place (#1410)
 
@@ -323,6 +334,29 @@ What follows from it:
   (`docs/VM_ISA.md`, `source_map`).
 - A frame holds the variables of the `let`s that are open in it, and no
   register for one that has ended.
+
+### 7.4 Procedures bound once (#1410)
+
+A named `let`, a `do` loop and a local `define` of a `lambda` each assign a
+variable that then never changes. Such a variable has no box:
+
+- Its register is written where its `lambda` is made. `letrec`'s placeholder
+  is dropped, since nothing reads it.
+- Its own code refers to it as the closure its frame runs: `LoadSelf`. So it
+  does not capture itself.
+- Closures made later take the procedure from the register, and those made in
+  its own code from the frame's closure.
+
+It must be assigned in one place of the unit, by a statement of its own
+scope's body, with a `lambda`, and nothing before that statement may refer to
+it, in a closure or out of one. Of two procedures that call each other, the
+one made later fails the last condition and keeps its box.
+
+A program can tell only one thing apart. Where a continuation captured in the
+body before that statement is entered again, the statement makes a second
+procedure. A closure from the first time through keeps the first one, where a
+box would have given it the second. They are the same code over the same
+variables, so only `eq?` shows it.
 
 ---
 
@@ -382,13 +416,14 @@ pub struct RegLet {
 
 /// What is left to do once a scope's registers hold what it starts with.
 pub struct RegBindings {
-    pub defines: Vec<u16>,    // internal defines, which start UNSPECIFIED
+    pub defines: Vec<u16>,    // boxed internal defines, which start UNSPECIFIED
     pub boxed: Vec<u16>,      // to wrap in a `MutableCell`, in order
 }
 
 pub enum CaptureSource {
     ParentReg(u16),                      // read from the register, no copy
     ParentClosureSlot { slot, scratch }, // loaded into `scratch` first
+    ParentItself { scratch },            // likewise, the parent's own closure
     Global { name, scratch },            // likewise, through the link table
 }
 ```
@@ -408,6 +443,7 @@ A register is a `u16`. Code that needs more than 65,535 is refused with
 (#1412).
 
 `SetLocal` / `WriteLocalCell` in `RegExprKind` embed `value: Box<RegExpr>`.
+`SetLocal`'s value goes straight to the variable's register.
 
 The allocator says nothing of how long a register is needed: pass 5 works
 that out from the finished bytecode (§10.4), whatever order registers were
@@ -439,7 +475,7 @@ given in.
 
 At a lambda's entry, and after the last initialiser of a `let`, `gen_bindings`
 emits:
-1. `LoadImmediate UNSPECIFIED` for each internal define
+1. `LoadImmediate UNSPECIFIED` for each internal define that is boxed
 2. `AllocCell` for each boxed variable, internal defines among them, in the
    order of their registers, so that one source gives one code (#1398)
 
@@ -449,8 +485,8 @@ the first time through has assigned.
 
 ### 10.3 Internal Define Codegen
 
-Internal defines (letrec* semantics) use no new instructions: `Define` in a
-body → `SetLocal` / `WriteLocalCell`.
+`Define` in a body → `WriteLocalCell`, or for a procedure bound once (§7.4)
+`SetLocal`, which is the code of its `lambda` and no more.
 
 ### 10.4 Register liveness (#1410)
 
@@ -506,7 +542,7 @@ inline primitive opcode (each has a shadow deoptimization that calls from
 there), the tail calls (a non-procedure callee raises from the frame, and a
 primitive or parameter callee runs with the frame on the stack), the
 instructions that can raise (`LoadGlobal`, `StoreGlobal`, and `LoadConst`,
-`LoadClosure`, `ReadCell` and `WriteCell`, whose internal errors are
+`LoadClosure`, `LoadSelf`, `ReadCell` and `WriteCell`, whose internal errors are
 catchable), and `AbortToPrompt`, `CaptureComposable` and
 `InvokeContinuation`. The bitset at a suspension point is the row of the
 liveness there. A unit with more than 65,534 distinct bitsets gives the excess

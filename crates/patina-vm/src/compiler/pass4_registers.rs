@@ -65,6 +65,7 @@ impl Drop for RegExpr {
                 | RegExprKind::Quasiquote
                 | RegExprKind::LocalRef { .. }
                 | RegExprKind::ClosureRef { .. }
+                | RegExprKind::SelfRef
                 | RegExprKind::GlobalRef { .. }
                 | RegExprKind::ReadLocalCell { .. }
                 | RegExprKind::ReadClosureCell { .. }
@@ -94,6 +95,9 @@ pub enum RegExprKind {
         slot: u16,
     },
 
+    /// The closure this frame runs.
+    SelfRef,
+
     /// Load from the global environment: by spelling, or through the
     /// record the desugarer linked (#837).
     GlobalRef {
@@ -118,9 +122,10 @@ pub enum RegExprKind {
         else_: Box<RegExpr>,
     },
 
+    /// Where a procedure bound once is made: `value`'s `dst` is its
+    /// variable's register.
     SetLocal {
         value: Box<RegExpr>,
-        var_reg: u16,
     },
     /// `set!` through a `MutableCell` held in a local register.
     WriteLocalCell {
@@ -169,6 +174,8 @@ pub enum CaptureSource {
     ParentReg(u16),
     /// A free variable of the parent frame itself, to load into `scratch`.
     ParentClosureSlot { slot: u16, scratch: u16 },
+    /// The closure the parent frame runs, to load into `scratch`.
+    ParentItself { scratch: u16 },
     /// A global variable, to load into `scratch`.
     Global { name: Symbol, scratch: u16 },
 }
@@ -201,7 +208,8 @@ pub struct RegLet {
 /// what the variables start as, before its body runs.
 #[derive(Debug, Clone, Default)]
 pub struct RegBindings {
-    /// Registers of internal defines, which start as UNSPECIFIED.
+    /// Registers of internal defines that are boxed, which start as
+    /// UNSPECIFIED.
     pub defines: Vec<u16>,
     /// Registers to wrap in a `MutableCell`, in order: those of assigned
     /// variables, internal defines among them.
@@ -266,7 +274,11 @@ impl RegAlloc {
         for name in defines {
             let reg = self.alloc()?;
             self.bind(name.clone(), reg);
-            bindings.defines.push(reg);
+            // Another is a procedure bound once, which nothing reads before
+            // it is made.
+            if boxed.contains(name) {
+                bindings.defines.push(reg);
+            }
         }
         let assigned = vars.iter().chain(defines).filter(|n| boxed.contains(*n));
         bindings.boxed = assigned.filter_map(|name| self.lookup(name)).collect();
@@ -292,7 +304,7 @@ impl Pass4Registers {
     pub fn run(expr: &TailedExpr) -> Result<AllocatedExpr, CompileError> {
         let mut alloc = RegAlloc::new();
         let dst = alloc.alloc()?;
-        let expr = allocate_ctx(expr, dst, &mut alloc, &[])?;
+        let expr = allocate_ctx(expr, dst, &mut alloc, Own::default())?;
         Ok(AllocatedExpr {
             expr,
             num_regs: alloc.num_regs,
@@ -301,24 +313,31 @@ impl Pass4Registers {
 }
 
 /// Allocate registers for `expr`, whose result goes to `dst`.
-/// `own_captures` is the capture list of the immediately
+/// `own` is what the closure of the immediately
 /// enclosing lambda — needed so nested lambda nodes can resolve which parent
 /// closure slot each free variable comes from.
 fn allocate_ctx(
     expr: &TailedExpr,
     dst: u16,
     alloc: &mut RegAlloc,
-    own_captures: &[Symbol],
+    own: Own<'_>,
 ) -> Result<RegExpr, CompileError> {
     let watermark = alloc.next;
     // Grown with the depth of the code (#617).
-    let allocated = patina_core::walk::ensure_sufficient_stack(|| {
-        allocate_ctx_inner(expr, dst, alloc, own_captures)
-    })?;
+    let allocated =
+        patina_core::walk::ensure_sufficient_stack(|| allocate_ctx_inner(expr, dst, alloc, own))?;
     // `dst` is the caller's, and nothing else the expression took is read
     // once it has ended.
     alloc.free_above(watermark);
     Ok(allocated)
+}
+
+/// What the closure of the procedure being allocated answers for: the
+/// variables in its slots, and the one that is the procedure itself.
+#[derive(Clone, Copy, Default)]
+struct Own<'a> {
+    captures: &'a [Symbol],
+    itself: Option<&'a Symbol>,
 }
 
 /// Allocate a sequence, whose last expression's result goes to `dst` and the
@@ -327,7 +346,7 @@ fn allocate_body(
     exprs: &[TailedExpr],
     dst: u16,
     alloc: &mut RegAlloc,
-    own_captures: &[Symbol],
+    own: Own<'_>,
 ) -> Result<Vec<RegExpr>, CompileError> {
     let last = exprs.len().saturating_sub(1);
     exprs
@@ -336,7 +355,7 @@ fn allocate_body(
         .map(|(i, e)| {
             let watermark = alloc.next;
             let d = if i == last { dst } else { alloc.alloc()? };
-            let allocated = allocate_ctx(e, d, alloc, own_captures)?;
+            let allocated = allocate_ctx(e, d, alloc, own)?;
             alloc.free_above(watermark);
             Ok(allocated)
         })
@@ -347,7 +366,7 @@ fn allocate_ctx_inner(
     expr: &TailedExpr,
     dst: u16,
     alloc: &mut RegAlloc,
-    own_captures: &[Symbol],
+    own: Own<'_>,
 ) -> Result<RegExpr, CompileError> {
     let source = expr.source.clone();
     let kind = match &expr.kind {
@@ -361,6 +380,8 @@ fn allocate_ctx_inner(
         }
 
         TailedExprKind::ClosureRef { slot, .. } => RegExprKind::ClosureRef { slot: *slot },
+
+        TailedExprKind::SelfRef => RegExprKind::SelfRef,
 
         TailedExprKind::GlobalRef { name, link } => RegExprKind::GlobalRef {
             name: name.clone(),
@@ -377,19 +398,17 @@ fn allocate_ctx_inner(
         }
 
         TailedExprKind::Lambda(lam) => {
-            // own_captures is the parent lambda's capture list — nested lambdas
-            // use it to resolve ParentClosureSlot sources.
-            RegExprKind::Lambda(Box::new(allocate_lambda(lam, alloc, own_captures)?))
+            RegExprKind::Lambda(Box::new(allocate_lambda(lam, alloc, own)?))
         }
 
         TailedExprKind::If { test, then, else_ } => {
             let test_dst = alloc.alloc()?;
-            let test_reg = allocate_ctx(test, test_dst, alloc, own_captures)?;
+            let test_reg = allocate_ctx(test, test_dst, alloc, own)?;
             // The branch has read it before either arm begins.
             alloc.free_above(test_dst);
             // Reuse `dst` for both branches.
-            let then_reg = allocate_ctx(then, dst, alloc, own_captures)?;
-            let else_reg = allocate_ctx(else_, dst, alloc, own_captures)?;
+            let then_reg = allocate_ctx(then, dst, alloc, own)?;
+            let else_reg = allocate_ctx(else_, dst, alloc, own)?;
             RegExprKind::If {
                 test: Box::new(test_reg),
                 then: Box::new(then_reg),
@@ -398,19 +417,19 @@ fn allocate_ctx_inner(
         }
 
         TailedExprKind::SetLocal { var, value } => {
+            // Nothing reads the variable before it is made, its own code
+            // included.
             let var_reg = alloc.lookup(var).unwrap_or(0);
-            let tmp = alloc.alloc()?;
-            let val_expr = allocate_ctx(value, tmp, alloc, own_captures)?;
+            let val_expr = allocate_ctx(value, var_reg, alloc, own)?;
             RegExprKind::SetLocal {
                 value: Box::new(val_expr),
-                var_reg,
             }
         }
 
         TailedExprKind::WriteLocalCell { var, value } => {
             let var_reg = alloc.lookup(var).unwrap_or(0);
             let tmp = alloc.alloc()?;
-            let val_expr = allocate_ctx(value, tmp, alloc, own_captures)?;
+            let val_expr = allocate_ctx(value, tmp, alloc, own)?;
             RegExprKind::WriteLocalCell {
                 value: Box::new(val_expr),
                 var_reg,
@@ -419,7 +438,7 @@ fn allocate_ctx_inner(
 
         TailedExprKind::WriteClosureCell { slot, value } => {
             let tmp = alloc.alloc()?;
-            let val_reg = allocate_ctx(value, tmp, alloc, own_captures)?;
+            let val_reg = allocate_ctx(value, tmp, alloc, own)?;
             RegExprKind::WriteClosureCell {
                 slot: *slot,
                 value: Box::new(val_reg),
@@ -428,7 +447,7 @@ fn allocate_ctx_inner(
 
         TailedExprKind::SetGlobal { var, value, link } => {
             let tmp = alloc.alloc()?;
-            let val_reg = allocate_ctx(value, tmp, alloc, own_captures)?;
+            let val_reg = allocate_ctx(value, tmp, alloc, own)?;
             RegExprKind::SetGlobal {
                 name: var.clone(),
                 value: Box::new(val_reg),
@@ -436,9 +455,7 @@ fn allocate_ctx_inner(
             }
         }
 
-        TailedExprKind::Begin(exprs) => {
-            RegExprKind::Begin(allocate_body(exprs, dst, alloc, own_captures)?)
-        }
+        TailedExprKind::Begin(exprs) => RegExprKind::Begin(allocate_body(exprs, dst, alloc, own)?),
 
         TailedExprKind::Let(form) => {
             // An initialiser writes its variable's own register: it is
@@ -447,10 +464,10 @@ fn allocate_ctx_inner(
             for (name, init) in form.vars.iter().zip(&form.inits) {
                 let reg = alloc.alloc()?;
                 alloc.bind(name.clone(), reg);
-                inits.push(allocate_ctx(init, reg, alloc, own_captures)?);
+                inits.push(allocate_ctx(init, reg, alloc, own)?);
             }
             let bindings = alloc.bind_scope(&form.vars, &form.internal_defines, &form.boxed)?;
-            let body = allocate_body(&form.body, dst, alloc, own_captures)?;
+            let body = allocate_body(&form.body, dst, alloc, own)?;
             RegExprKind::Let(Box::new(RegLet {
                 inits,
                 bindings,
@@ -460,7 +477,7 @@ fn allocate_ctx_inner(
 
         TailedExprKind::Define { name, value } => {
             let tmp = alloc.alloc()?;
-            let val_reg = allocate_ctx(value, tmp, alloc, own_captures)?;
+            let val_reg = allocate_ctx(value, tmp, alloc, own)?;
             RegExprKind::Define {
                 name: name.clone(),
                 value: Box::new(val_reg),
@@ -473,7 +490,7 @@ fn allocate_ctx_inner(
             is_tail,
         } => {
             let func_dst = alloc.alloc()?;
-            let func_reg = allocate_ctx(func, func_dst, alloc, own_captures)?;
+            let func_reg = allocate_ctx(func, func_dst, alloc, own)?;
 
             // Evaluate args into fresh temporaries (overlap-safe for TailCall).
             let mut arg_regs: Vec<RegExpr> = Vec::with_capacity(args.len());
@@ -481,7 +498,7 @@ fn allocate_ctx_inner(
             for arg in args {
                 let tmp = alloc.alloc()?;
                 arg_tmps.push(tmp);
-                arg_regs.push(allocate_ctx(arg, tmp, alloc, own_captures)?);
+                arg_regs.push(allocate_ctx(arg, tmp, alloc, own)?);
             }
 
             RegExprKind::App {
@@ -498,14 +515,14 @@ fn allocate_ctx_inner(
             is_tail,
         } => {
             let func_dst = alloc.alloc()?;
-            let func_reg = allocate_ctx(func, func_dst, alloc, own_captures)?;
+            let func_reg = allocate_ctx(func, func_dst, alloc, own)?;
 
             let mut arg_regs: Vec<RegExpr> = Vec::with_capacity(args.len());
             let mut arg_tmps: Vec<u16> = Vec::with_capacity(args.len());
             for arg in args {
                 let tmp = alloc.alloc()?;
                 arg_tmps.push(tmp);
-                arg_regs.push(allocate_ctx(arg, tmp, alloc, own_captures)?);
+                arg_regs.push(allocate_ctx(arg, tmp, alloc, own)?);
             }
             RegExprKind::Apply {
                 func: Box::new(func_reg),
@@ -526,23 +543,28 @@ fn allocate_ctx_inner(
 fn allocate_lambda(
     lam: &TailedLambda,
     parent_alloc: &mut RegAlloc,
-    parent_captures: &[Symbol],
+    parent: Own<'_>,
 ) -> Result<RegLambda, CompileError> {
     // Resolve capture sources from the parent frame.
     // A free variable in `lam` may live in:
     //   1. A local register of the parent (parent_alloc.lookup succeeds).
-    //   2. A closure slot of the parent (parent_captures[i] matches).
-    //   3. A global (fall-through).
+    //   2. A closure slot of the parent (parent.captures[i] matches).
+    //   3. The parent itself.
+    //   4. A global (fall-through).
     let captures: Vec<CaptureSource> = lam
         .capture_list
         .iter()
         .map(|name| {
             Ok(if let Some(reg) = parent_alloc.lookup(name) {
                 CaptureSource::ParentReg(reg)
-            } else if let Some(slot) = parent_captures.iter().position(|n| n == name) {
+            } else if let Some(slot) = parent.captures.iter().position(|n| n == name) {
                 // Variable lives in the parent's own closure (pass-through).
                 CaptureSource::ParentClosureSlot {
                     slot: slot as u16,
+                    scratch: parent_alloc.alloc()?,
+                }
+            } else if parent.itself == Some(name) {
+                CaptureSource::ParentItself {
                     scratch: parent_alloc.alloc()?,
                 }
             } else {
@@ -565,10 +587,14 @@ fn allocate_lambda(
     let bindings = alloc.bind_scope(&lam.params, &lam.internal_defines, &lam.boxed_params)?;
 
     // The body's result has a register of its own, and the body is handed
-    // this lambda's capture_list so that nested lambdas can resolve variables
-    // that live in this lambda's closure slots.
+    // what this lambda's closure answers for, so that nested lambdas can
+    // resolve variables that live there.
     let result = alloc.alloc()?;
-    let body = allocate_body(&lam.body, result, &mut alloc, &lam.capture_list)?;
+    let own = Own {
+        captures: &lam.capture_list,
+        itself: lam.itself.as_ref(),
+    };
+    let body = allocate_body(&lam.body, result, &mut alloc, own)?;
 
     Ok(RegLambda {
         node_id: lam.node_id,

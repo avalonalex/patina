@@ -372,6 +372,7 @@ fn collect_callees_inner(expr: &RegExpr, out: &mut Callees) {
         | RegExprKind::Quasiquote
         | RegExprKind::LocalRef { .. }
         | RegExprKind::ClosureRef { .. }
+        | RegExprKind::SelfRef
         | RegExprKind::GlobalRef { .. }
         | RegExprKind::ReadLocalCell { .. }
         | RegExprKind::ReadClosureCell { .. } => {}
