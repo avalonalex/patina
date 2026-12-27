@@ -1,14 +1,14 @@
 ;;; Procedures.  If it is known what a lambda is needed for, then its parameters are what it will be
 ;;; given, and its body has to give what is needed.  Otherwise it can be given anything.
-(define (look-at-lambda e sc want) (look-at-clauses (list (cdr e)) sc want))
-(define (look-at-case-lambda e sc want) (look-at-clauses (cdr e) sc want))
-(define (look-at-clauses cs sc want)    ; cs: ((formals form ...) ...)
+(define (look-at-lambda e sc want) (look-at-clauses (list (cdr e)) sc want look-at-body))
+(define (look-at-case-lambda e sc want) (look-at-clauses (cdr e) sc want look-at-body))
+(define (look-at-clauses cs sc want read)       ; cs: ((formals form ...) ...)
   (let* ((ms (if want (filter (lambda (m) (tagged? m 'fn 'both)) (kinds-in want)) '()))
          (fs (cond ((or (null? ms) (pair? (cdr ms)))
                     (map (lambda (c) (for-anything (car c))) cs))
                    ((tagged? (car ms) 'both) (cdar ms))
                    (else ms)))
-         (ts (map-in-order (lambda (f) (look-as f cs sc)) fs)))
+         (ts (map-in-order (lambda (f) (look-as f cs sc read)) fs)))
     (value (if (null? (cdr ts)) (car ts) (cons 'both ts)))))
 (define (for-anything formals)          ; its result, #f, says that nobody knows what is needed
   (let ((params (map (lambda (x) 'any) (names-of formals))) (rest? (not (list? formals))))
@@ -16,8 +16,8 @@
              (and (pair? formals) (list 'any none)))))
 
 ;; The type of the procedure, when it is used as an f.  If f is an (All (A) ...), then A is the name
-;; of a type inside of the procedure.
-(define (look-as f cs sc)
+;; of a type inside of the procedure.  read looks at a clause: `look-at-body`, or see `text-value`.
+(define (look-as f cs sc read)
   (let* ((names (map spelling (fn-vars f))) (ids (map fresh names)) (f (instance f ids))
          (params (fn-params f)) (rest (fn-rest f))
          (sc (fold (lambda (b sc) (with-name (car b) (cdr b) sc)) sc
@@ -35,7 +35,7 @@
              f)
             ((types-for (caar left) params rest)
              => (lambda (ts)
-                  (let ((found (cons (look-at-body (car left) ts f sc) found)))
+                  (let ((found (cons (read (car left) ts f sc) found)))
                     (if (not (takes-all? (caar left) params rest)) (next (cdr left) found)
                         (make-fn ids params rest (join* (map first found))
                                  (if (null? (cdr found)) (second (car found)) (fn-test f)))))))
@@ -53,7 +53,7 @@
 
 (define (look-at-body c ts f sc)        ; c: (formals form ...), and ts the types of the names
   (let* ((xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
-         (untyped? (and (not (fn-result f)) (or (name-of-clause c) #t)))
+         (untyped? (and (not (fn-result f)) (or (name-of-clause c) (loop-of-clause c) #t)))
          (vs (map (lambda (x) (new-variable x (cdr c) untyped?)) xs))
          (rs (map (lambda (x t) (with-object x (value t))) xs ts))
          (r (begin

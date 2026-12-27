@@ -583,6 +583,84 @@
               (if (< rounds 2) (back 1))))))
   (gives 1 rounds))
 
+;; Its own form has read what it does, and other forms know nothing of it but a type, if one is good
+;; for everything that it can be given (#1309)
+(test-group "a procedure without a type line"
+  (gives 3 (typed (define (grow n) (+ n 1)) (define (first-one) 5) (define other first-one)
+                  (define (unread x) (list x)) (define twice-grow grow)
+                  (: grown (-> Integer Integer)) (define (grown n) (grow n))
+                  (: same-grown (-> Integer Integer)) (define (same-grown n) (twice-grow n))
+                  (first-one) (grown 2)))
+  (says ("in (use grow)"
+         "   nobody has said what grow takes and gives, and without that only its own form can call it: it needs a type line, such as (: grow (-> ...))")
+    (use grow) (grow 1))
+  (says ("in (use twice-grow)"
+         "   nobody has said what twice-grow takes and gives, and without that only its own form can call it: it needs a type line, such as (: twice-grow (-> ...))")
+    (use twice-grow) (twice-grow 1))
+  (gives 6 (typed (use first-one) (+ 1 (first-one))))
+  (gives 7 (typed (use other) (+ 2 (other))))
+  (gives ("a") (typed (use unread) (unread "a")))
+  (says ("in (string-append (unread \"a\") \"b\")"
+         "   (unread \"a\") is (List Any) and has to be String")
+    (use unread) (string-append (unread "a") "b"))
+  (says ("in (define grow)"
+         "   code that was checked before relies on what this did, and not only on its type, because it had no type line"
+         "   give the new one another name")
+    (: grow (-> Integer String)) (define (grow n) "a"))
+  (still 5 (typed (use grown) (grown 4)))
+  (says ("in (define twice-grow)"
+         "   code that was checked before relies on what this did, and not only on its type, because it had no type line"
+         "   give the new one another name")
+    (: twice-grow (-> Integer String)) (define (twice-grow n) "a"))
+  (still 5 (typed (use same-grown) (same-grown 4)))
+  (says ("in (define grown)"
+         "   code that was checked before relies on what this was: (: grown (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (define (growing n) (+ n 1)) (define grown growing) (growing 1))
+  ;; also if it has a type, and the new one has the same
+  (says ("in (define first-one)"
+         "   code that was checked before relies on what this did, and not only on its type, because it had no type line"
+         "   give the new one another name")
+    (define (first-one) 6))
+  ;; of this one others have only seen the type, and the new one fits
+  (fine (define (unread x) (list 5)))
+  (says ("in (define unread)"
+         "   code that was checked before relies on what this was: (: unread (-> Any (List Any) : Any)) and it is never assigned"
+         "   give the new one another name")
+    (define (unread) 5))
+  ;; and this one nobody has seen
+  (fine (define (alone x) x))
+  (fine (define (alone) 5))
+  (says ("alone: in (+ x 1)"
+         "   x is Any and has to be Number"
+         "   nobody has said what x is: alone needs a type line, such as (: alone (-> ...))")
+    (define (alone x) (+ x 1)))
+  ;; and if it is asked for, then what is wrong with it has not been forgotten
+  (gives (3 1)
+         (typed (define (one-or-that x) (if x 1 (list length-of))) (define (length-of x) (string-length x))
+                (list (length-of "abc") (one-or-that #t))))
+  (says ("in (use length-of)"
+         "   nobody has said what length-of takes and gives, and without that only its own form can call it: it needs a type line, such as (: length-of (-> ...))")
+    (use length-of) (length-of 5))
+  ;; that others could not call `one-up` is not said while nobody asks for it
+  (gives 2 (typed (define (one-up x) (+ x 1)) (define (up-one a) (if (pair? a) (list one-up) (one-up 1)))
+                  (up-one 1)))
+  ;; a form that runs once more defines the same
+  (gives (1 2)
+    (begin
+      (define (once-more n) (typed (believe n Integer) (define (grow-2 k) (+ k 1)) (define r (grow-2 n)) r))
+      (let* ((a (once-more 0)) (b (once-more 1))) (list a b)))))
+
+;; What is printed belongs to the look at this form.  Of what is only looked at for other forms, as
+;; `count-to` here, nothing is printed.
+(test-group "watch-loops!"
+  (test-equal '(3 "round 1: i is Natural" "round 2: i is Natural")
+    (run '(begin (watch-loops! #t)
+                 (typed (define (count-to n) (let loop ((i 0)) (if (eqv? i n) i (loop (+ i 1))))) (count-to 3)))))
+  (test-equal '(3 "round 1: i is Natural" "round 2: i is Natural")
+    (run '(typed (let loop ((i 0)) (if (= i 3) i (loop (+ i 1)))))))
+  (gives 3 (begin (watch-loops! #f) (typed (let loop ((i 0)) (if (= i 3) i (loop (+ i 1))))))))
+
 (test-group "a form in a procedure that calls itself"
   (gives 14
     (begin

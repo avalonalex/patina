@@ -3,8 +3,9 @@
 ;; one that has been checked without waiting for the checker.
 (define-library (patina typed notation)
   (import (scheme base) (patina typed words))
-  (export typed use : define-type believe ann trust assert)
+  (export typed use : define-type believe ann trust assert watch-loops!)
   (begin
+    (define (watch-loops! on?) (if #f #f))      ; nobody looks at a loop
     (define-syntax typed
       (syntax-rules (use)
         ((_ (use name ...) form ...) (begin form ...))

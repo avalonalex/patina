@@ -550,7 +550,7 @@
   (refused (if #t 5 (list if)))
   (refused (if #t 5 ()))
   (refused (if #t 5 (list 1 . 2)))
-  (refused (if #t 5 (do ((i 0 (+ i 1))) ((= i 5) i))))
+  (refused (if #t 5 (do ((i 0 1 2)) (#t))))
   ;; names of the form |x 1| are for the checker itself: otherwise this x would be the other one
   (refused (let ((x 5)) |x 1|))
   (refused (define |x 1| 5) 1))

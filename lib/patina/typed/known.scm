@@ -85,9 +85,11 @@
   (name thing-name)
   (kind thing-kind)                     ; `value`; `assigned`, a variable that gets other values;
                                         ; `belief`, that is about other code; `type` or `macro`
-  (type thing-type)                     ; of a `type`: how many it takes, and what it means
+  (type thing-type)                     ; of a `type`: how many it takes, and what it means; it is
+                                        ; `unsaid` of a procedure that has none
   (rule thing-rule)                     ; see `rule-of`
   (new? thing-new?)                     ; is it a procedure of which others know only this type?
+                                        ; `read` if its own form can have read its text at a call
   (late? thing-late?)                   ; does its form do something before it defines this?
   (thunk thing-thunk set-thing-thunk!)  ; says what the value is now; or #f, if a macro has defined
                                         ; this, and so nobody can say it
@@ -171,9 +173,14 @@
          ((variable)
           (let* ((v (second e)) (d (variable-definition v)))
             (thing (if (variable-holds v) 'assigned 'value)
-                   (or (variable-holds v) (definition-line d) (definition-type d) 'any)
+                   (or (variable-holds v) (definition-line d)
+                       (let ((t (variable-text v)))     ; it can be another name for a procedure
+                         (if t (or (definition-type (defined-in-program (text-name t) sc)) 'unsaid)
+                             (definition-type d)))
+                       'any)
                    (definition-rule d)
-                   ((kind? 'procedure) (definition-item d))
+                   (cond ((and (variable-text v) (definition-mentioned? d)) 'read)
+                         (else (and ((kind? 'procedure) (definition-item d)) #t)))
                    (and first-that-runs (<= first-that-runs (item-number (definition-item d))))
                    (definition-mentioned? d))))
          ((standard) (thing 'belief (second e) #f #t #f #t))
@@ -228,7 +235,13 @@
                     (wrong (list (code (thing-name other)) "has the same value now, and it gets others:"
                                  (code x) "could be another name for it")
                            (list "if it is not, say so:" (code (list 'believe x '...))))))
-              ((pair? checked) (or (any? (lambda (k) (and (called-x? k) k)) checked) (car checked)))
+              ((pair? checked)
+               (let ((k (or (any? (lambda (k) (and (called-x? k) k)) checked) (car checked))))
+                 (if (unsaid? k)
+                     (wrong (list "nobody has said what" (code x) "takes and gives, and without that only"
+                                  "its own form can call it: it" needs-a-line
+                                  (code (list ': (thing-name k) '(-> ...))))))
+                 k))
               ((null? ks)
                (wrong (list "I see no typed form that has defined this" (code x))
                       (list "if it is not typed, say what to expect of it:"
@@ -238,6 +251,7 @@
               (else (wrong (list "one typed form believes" (code (show (thing-type (car ks))))
                                  "of it, and another one something else: say here what it is, with"
                                  (code (list 'believe x '...))))))))))
+(define (unsaid? k) (eq? 'unsaid (thing-type k)))
 (define (assigned? k) (eq? 'assigned (thing-kind k)))
 (define (belief? k) (eq? 'belief (thing-kind k)))
 (define (simple? v)                     ; can the same value be in many places?
@@ -249,12 +263,13 @@
 ;;;
 ;;; Of a procedure other code knows only its type.  Of any other constant it can know more: tests
 ;;; have told something about this one value, and that can be in what is known of other variables.
-;;; So such a one cannot have another value.
+;;; So such a one cannot have another value.  And if a procedure has no type line, then its own form
+;;; knows more too: it has read what it does.
 (define (good-for? k new)
   (define (fits-in? a b) (fits? (thing-type a) (thing-type b)))
   (case (thing-kind new)
-    ((value) (and (not (assigned? k))
-                  (if (thing-new? k) (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k))
+    ((value) (and (not (or (assigned? k) (unsaid? new)))
+                  (if (eq? #t (thing-new? k)) (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k))
                       (and (tagged? (thing-type k) 'num 'sym 'true 'false 'null)        ; one value
                            (equal? (thing-type k) (thing-type new))))))
     ((assigned) (and (assigned? k) (fits-in? new k) (fits-in? k new)))
@@ -264,9 +279,13 @@
        ;; A form that runs once more defines all that it did, and in a procedure they are others.
        ;; But a continuation can go back to before a form, and then they are the same, and have
        ;; values: what comes first is new while the rest is still old, and something can be called.
+       ;; A procedure that was read has this very text again, and all that the form uses of others is
+       ;; still good for what was found in it.
        (not (and (eq? (thing-text k) (thing-text new))
-                 (null? (thing-value k))
-                 (equal? (show (thing-type k)) (show (thing-type new)))))))
+                 (or (read-by-its-form? k)
+                     (and (null? (thing-value k))
+                          (equal? (show (thing-type k)) (show (thing-type new)))))))))
+(define (read-by-its-form? k) (eq? 'read (thing-new? k)))
 (define (in-use? k new)
   (and (thing-relied? k) (same-variable? k (thing-name new) (thing-thunk new))))
 (define (may-be-defined! new)
@@ -303,9 +322,12 @@
     (apply complain lines)))
 (define (no-new-one! k new)
   (complain-about new
-                  (list "code that was checked before relies on what this was:"
-                        (code (list ': (thing-name new) (show (thing-type k))))
-                        (if (assigned? k) "and it is assigned" "and it is never assigned"))
+                  (if (read-by-its-form? k)
+                      (list "code that was checked before relies on what this did, and not only on its"
+                            "type, because it had no type line")
+                      (list "code that was checked before relies on what this was:"
+                            (code (list ': (thing-name new) (show (thing-type k))))
+                            (if (assigned? k) "and it is assigned" "and it is never assigned")))
                   (if (thing-thunk new) "give the new one another name"
                       (list "or that was another variable with this name: where macros are at work"
                             "I cannot see that, so give the new one another name"))))

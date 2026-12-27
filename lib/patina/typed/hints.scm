@@ -62,10 +62,14 @@
          (whose (and b (eq? 'variable (car b)) (variable-untyped? (second b)))))
     (and whose
          (append (list "nobody has said what" (code e) "is:")
-                 (if (symbol? whose)
-                     (list (code whose) needs-a-line (code (list ': whose '(-> ...))))
+                 (cond
+                   ((symbol? whose) (list (code whose) needs-a-line (code (list ': whose '(-> ...)))))
+                   ((text? whose)
+                    (list (code (text-name whose)) needs-a-line
+                          (code (list ': (text-name whose) '(-> ...))) "at the start of the loop"))
+                   (else
                      '("say what the procedure takes and gives, with"
-                       "(ann (lambda ...) (-> ...))"))))))
+                       "(ann (lambda ...) (-> ...))")))))))
 (define needs-a-line "needs a type line, such as")      ; see also `most-important`
 (define no-value-fits
   '("no value fits here.  If nobody has written Nothing, it was not found out what a procedure"

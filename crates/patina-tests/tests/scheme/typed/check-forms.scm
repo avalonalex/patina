@@ -99,9 +99,6 @@
   (refused else) (refused (else)) (refused (=> 1)) (refused (unquote 1)) (refused (... ...)))
 
 (test-group "forms that have to wait"
-  (refused (let loop ((i 0)) (if (< i 5) (loop (+ i 1)) i)))
-  (refused (do ((i 0 (+ i 1))) ((= i 5) i)))
-  (refused (letrec ((f (lambda () 1))) (f)))
   (refused (define-record-type point (make-point x) point? (x point-x)))
   (refused (let-syntax ((five (syntax-rules () ((_) 5)))) (five)))
   (refused (cond-expand (r7rs 1) (else 2)))

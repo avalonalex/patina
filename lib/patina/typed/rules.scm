@@ -21,7 +21,8 @@
       (let next ((steps steps) (x (car es)) (r (car rs)) (sc sc))
         (if (null? steps) r
             (let* ((r (with-object 'it r)) (step (car steps)) (needed (owner step))
-                   (r (if (good? r needed (learn r sc)) r (mismatch x r sc needed needed)))
+                   (r (if (good? r needed (learn r sc)) r
+                          (with-object 'it (mismatch x r sc needed needed))))
                    (sc (learn r sc)) (part (list step (result-object r))))
               (if (not sc) never
                   (also (result-after r)

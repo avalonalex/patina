@@ -130,7 +130,12 @@
                    ((hidden-word? m) (unknown! m))
                    ((and m (assq m expanders))
                     => (lambda (l)
-                         (well-formed! m e) (noted e (cons m ((second l) (cdr e) env)))))
+                         (well-formed! m e)
+                         (let ((new ((second l) (cdr e) env)))
+                           (case m
+                             ((do) (car new))
+                             ((letrec letrec*) (instead e (cons 'let new)))
+                             (else (noted e (cons m new)))))))
                    ((and (eq? m 'syntax-error) (list? e) (pair? (cdr e)))
                     (wrong (map (lambda (x) (if (string? x) x (code x))) (cdr e))))
                    ((and m (assq m definers))
@@ -157,8 +162,10 @@
     (list 'case-lambda
           (lambda (l env) (map-in-order (lambda (c) (expand-clause c env)) l)))
     (list 'let (lambda (l env)
-                 (if (identifier? (first l)) (wrong "this is a loop, and I do not know loops yet"))
-                 (expand-together l env)))
+                 (if (identifier? (first l)) (expand-named-let l env) (expand-together l env))))
+    (list 'do (lambda (l env) (expand-do l env)))
+    (list 'letrec (lambda (l env) (expand-letrec l env #t)))
+    (list 'letrec* (lambda (l env) (expand-letrec l env #f)))
     (list 'let-values (lambda (l env) (expand-together l env)))
     (list 'let* (lambda (l env) (expand-one-by-one l env)))
     (list 'let*-values (lambda (l env) (expand-one-by-one l env)))
@@ -200,6 +207,44 @@
          (inside (bind (append-map (lambda (b) (names-of (first b))) bs) env)))
     (cons (map (lambda (b e) (list (new-names (first b) inside) e)) bs es)
           (expand-body (cdr l) inside))))
+;; name ((x start) ...) form ...
+(define (expand-named-let l env)
+  (different! (cons (first l) (map first (second l))))          ; chibi calls the loop then
+  (let* ((bs (second l)) (starts (each (map second bs) env)) (around (bind (list (first l)) env))
+         (inside (bind (map first bs) around)))
+    (cons (as-variable (first l) around)
+          (cons (map (lambda (b e) (list (as-variable (first b) inside) e)) bs starts)
+                (expand-body (cddr l) inside)))))
+;; What stands for a do or a letrec consists of ordinary forms.  Complaints about these show the form
+;; that is in the program.
+(define (instead form new) (set! origins (cons (cons new (cons form (uses))) origins)) new)
+;; ((x start step) ...) (test value ...) form ...   That is a named let.
+(define (expand-do l env)
+  (let* ((bs (first l)) (end (second l)) (inside (bind (map first bs) env)) (loop (own-name 'do)))
+    (define (new . form) (instead (place) form))
+    (define (step b) (if (null? (cddr b)) (first b) (third b)))
+    (define starts (each (map second bs) env))
+    (define test (expand (first end) inside))
+    (define values (each (cdr end) inside))
+    (define forms (each (cddr l) inside))
+    (define steps (each (map step bs) inside))
+    (list (new 'let loop (map (lambda (b e) (list (as-variable (first b) inside) e)) bs starts)
+               (new 'if test (if (null? values) (new 'if #f #f) (apply new 'begin values))
+                    (apply new 'begin (append forms (list (apply new loop steps)))))))))
+;; ((x e) ...) form ...   Those are definitions at the start of a body.  If it is no letrec*, then
+;; nobody knows which e comes first.
+(define (expand-letrec l env together?)
+  (let* ((bs (first l)) (inside (bind (map first bs) env)) (es (each (map second bs) inside))
+         (xs (map (lambda (b) (as-variable (first b) inside)) bs)))
+    (if together?
+        (for-each (lambda (e)
+                    (let ((x (any? (lambda (x) (and (mentions? x e) x)) xs)))
+                      (if (and x (not (memq (car e) '(lambda case-lambda))))
+                          (wrong (list (code x) "may have no value yet when" (code e)
+                                       "is computed: write letrec* if they come in this order")))))
+                  (map (lambda (e) (if (pair? e) e (list e))) es)))
+    (cons '() (append (map (lambda (x e b) (instead b (list 'define x e))) xs es bs)
+                      (expand-body (cdr l) inside)))))
 (define (expand-one-by-one l env)       ; each e knows the names before it
   (let next ((bs (first l)) (env env) (done '()))
     (if (null? bs) (cons (reverse done) (expand-body (cdr l) env))
@@ -371,7 +416,7 @@
   (set-frame-asked! f (append (append-map all-of (written-names rules)) (frame-asked f))))
 (define parts-of-forms '(else => unquote unquote-splicing ... _ syntax-rules))
 (define words-for-later
-  '(define-library letrec letrec* do let-syntax letrec-syntax syntax-error cond-expand include
+  '(define-library let-syntax letrec-syntax syntax-error cond-expand include
     include-ci import begin-for-syntax))
 (define all-words
   (append (map first expanders) (map first definers) parts-of-forms words-for-later))

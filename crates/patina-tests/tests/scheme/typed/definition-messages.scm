@@ -121,7 +121,8 @@
     (string-length x)
     (string-length y))
   (says ("f: in (car 5)"
-         "   5 has to be (Pairof Any Any)")
+         "   5 has to be (Pairof Any Any)"
+         "   this is what it does for (f 1)")
     (define (f x) (car 5))
     (+ (f 1) 1)
     (string-length (f 2)))
@@ -169,9 +170,6 @@
          "   help needs a type line: then this is looked at later, when it can be called")
     (define (help) (length commands))
     (define commands (list (cons "help" help))))
-  (says ("f: in (f 0)"
-         "   f can call itself, so it needs a type line, such as (: f (-> ...))")
-    (define (f n) (if (eqv? n 0) 0 (f 0))))
   (says ("f: in (cdr '(1))"
          "   the systems do not agree what cdr is here, because it is defined further down: give that another name")
     (define (f) (cdr '(1)))
@@ -255,7 +253,7 @@
   (says ("f: in (+ x 1)"
          "   x is Any and has to be Number"
          "   nobody has said what x is: say what the procedure takes and gives, with (ann (lambda ...) (-> ...))")
-    (define (f) (let ((g (lambda (x) (+ x 1)))) (g 1))))
+    (define (f) (let ((g (lambda (x) (+ x 1)))) 1)))
   ;; the first thing to do.  Of the rest nobody knows whether it is a mistake
   (says ("f: in (+ x 1)"
          "   x is Any and has to be Number"
@@ -598,7 +596,7 @@
   (define (said forms) (lines (output-of (lambda () (check-forms forms)))))
   (test-equal "250" '() (said (chain 250)))
   (test-equal "400"
-    '("f301: in (define (f301) (f302))"
+    '("f301: in (f301)"
       "   this takes too long: type lines for the procedures that it uses will help, or ann around a lambda")
     (said (chain 400)))
   (test-equal "400, and one type line" '() (said (cons '(: f200 (-> Integer)) (chain 400))))

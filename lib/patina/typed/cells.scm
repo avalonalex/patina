@@ -5,28 +5,31 @@
 ;;; another kind.  Then this is written down in the variable, and everything is looked at once more,
 ;;; from the form on where the variable begins.  Everybody who knows it stands in there.
 (define-record-type variable
-  (make-variable object holds untyped? definition made contents rounds age) variable?
+  (make-variable object holds untyped? definition made contents text rounds age) variable?
   (object variable-object set-variable-object!)
   (holds variable-holds set-variable-holds!)
   (untyped? variable-untyped?)          ; a parameter, and nobody has said what it is.  If one
-                                        ; knows whose, this is the name of the procedure
+                                        ; knows whose, this is the name of the procedure, or the loop
   (definition variable-definition set-variable-definition!)     ; or #f, see definitions.scm
   (made variable-made set-variable-made!)       ; of a new vector: (expression . scope)
   (contents variable-contents set-variable-contents!)   ; and what it has to be made for, or #f
+  (text variable-text set-variable-text!)       ; of a procedure without a type line, or #f
   (rounds variable-rounds set-variable-rounds!)
   (age variable-age))                   ; type variables with a larger number are younger
 (define assigned '())                   ; ((form . name) ...): these are known to be assigned
 (define (new-variable x form untyped?)  ; form: where it begins
-  (make-variable #f (if (member-pair? form x assigned) none #f) untyped? #f #f #f 0 (fresh x)))
+  (make-variable #f (if (member-pair? form x assigned) none #f) untyped? #f #f #f #f 0
+                 (fresh x)))
 (define (member-pair? a b l)
   (any? (lambda (p) (and (eq? a (car p)) (eq? b (cdr p)))) l))
 (define (give-value! v r)               ; r: the result that it begins with
   (set-variable-object! v (result-object r))
-  (if (variable-holds v) (set-variable-holds! v (grown v (variable-holds v) (result-type r)))))
+  (if (variable-holds v) (set-variable-holds! v (grown (variable-age v) (variable-holds v) (result-type r)))))
 (define (settled vs thunk)              ; a look, until nothing new is found out about these
   (if (> (depth) depth-limit) (too-long))
   (let* ((outer complaints)
-         (r (guard (x ((memq x vs) x)) (parameterize ((depth (+ 1 (depth)))) (thunk)))))
+         (r (stopped-by (lambda (x) (memq x vs))
+                        (lambda () (parameterize ((depth (+ 1 (depth)))) (thunk))))))
     (if (memq r vs) (begin (set! complaints outer) (settled vs thunk)) r)))
 (define (once-more v)
   (set-variable-rounds! v (+ 1 (variable-rounds v)))
@@ -53,7 +56,7 @@
     (let* ((r (one-value-of (third e) (new-value v type (third e) sc))) (sc (learn r sc)))
       (if (not (good? r (variable-holds v) sc))
           (begin
-            (set-variable-holds! v (grown v (variable-holds v) (type-now r sc)))
+            (set-variable-holds! v (grown (variable-age v) (variable-holds v) (type-now r sc)))
             (once-more v)))
       (also (result-after r) (value 'void)))))
 
@@ -67,10 +70,10 @@
 ;;; A type for what v holds: for all that is in old, and in t.  That this is a 0 says nothing, as it
 ;;; will be another number soon.  And of what v holds from one call to the next, nobody may say that
 ;;; it is an A of this call.
-(define (grown v old t)
-  (let ((t (general-list (join old (widened (if (younger? t v) 'any t))))))
+(define (grown age old t)               ; age: of the variable
+  (let ((t (general-list (join old (widened (if (younger? t age) 'any t))))))
     (if (larger-than? 1000 t) (wrong it-grows) t)))
-(define (younger? t v) (any? (lambda (id) (> id (variable-age v))) (type-variables t)))
+(define (younger? t age) (any? (lambda (id) (> id age)) (type-variables t)))
 (define (widened t)
   (join* (map (lambda (m) (cond ((tagged? m 'num) (if (< (second m) 0) 'int 'nat))
                                 ((tagged? m 'text) 'string) (else m)))
@@ -114,7 +117,7 @@
 (define (contents-wanted v) (and (variable-contents v) (list 'vec (variable-contents v))))
 (define (make-again e r sc want)        ; e: the vector itself, or what is put into it
   (define (make-for v t)
-    (let* ((t (if (younger? t v) 'any t)) (made (variable-made v)) (now (variable-contents v))
+    (let* ((t (if (younger? t (variable-age v)) 'any t)) (made (variable-made v)) (now (variable-contents v))
            (often? (>= (variable-rounds v) 8)))
       (if (and often? (larger-than? 40 (list t now))) (wrong it-grows))
       (if (and (not often?) (not (equal? t now))

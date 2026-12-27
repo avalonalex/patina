@@ -33,18 +33,18 @@ PATINA = os.environ.get('PATINA', str(ROOT / 'target/release/patina'))
 SOURCES = [ROOT / 'lib/patina/typed', HERE / 'lib/patina/typed', HERE / 'tests', HERE / 'tests/files', HERE]
 MARK = '=-=-= block '
 # The sessions of these sections use the (patina typed) of lib/.  All others have the one of the prototype.
-OF_PATINA = ('Running the examples', 'From one `typed` to another')
+OF_PATINA = ('Running the examples', 'Without a type line', 'What to do about vectors', 'Does it end?', 'Loops without `let`',
+             'From one `typed` to another')
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files forget-program! forget-files! watch-loops! type-rule! set-prover! theorem def
            inductive axiom example check print reduce display newline for-each set! vector-set! begin'''.split()
 PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load)' # what the reader is told to import,
 OURS, PATINAS = '(patina typed)', '(patina typed check)'                    # and one of these two checkers
-# Chapters 3 to 7 are about what the checker of lib/ can do.  So there (typed ...) asks this one, and prints what it says.
+# Chapters 3 to 8 are about what the checker of lib/ can do.  So there (typed ...) asks this one, and prints what it says.
 # The prototype, which also runs the program, has to say yes and no in the same places.  But where one of these names is
-# mentioned, something is needed that a later stage brings, and only the prototype is asked: loops and procedures
-# without a type line (T4), conditions (T6).
-BUILT = ('3.', '4.', '5.', '6.', '7.')
-LATER = 'twice place-of total total2 exp?'
+# mentioned, something is needed that a later stage brings, and only the prototype is asked: conditions (T6).
+BUILT = ('3.', '4.', '5.', '6.', '7.', '8.')
+LATER = 'squares exp?'
 BOTH = r'''
 (define accepted '())                   ; the definitions that it has accepted, with their type lines
 (define (filtered ok? l) (cond ((null? l) '()) ((ok? (car l)) (cons (car l) (filtered ok? (cdr l)))) (else (filtered ok? (cdr l)))))
