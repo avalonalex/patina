@@ -248,3 +248,69 @@ fn a_programs_relative_include_resolves_beside_the_program() {
     let (value, _) = tw.eval_str_with_source_name(form, &main);
     assert_eq!(tw.display_tagged(value.expect("tree-walker form")), "42");
 }
+
+/// A definition in a file that a body includes binds over the whole body, as
+/// one written there does (R7RS 5.3.2). Until 2026-12-27 the body's scan did not
+/// read the file: `(when 3)` was the outer macro's, with no error, and
+/// `(+ if 1)` was refused (#1421).
+#[test]
+fn a_body_sees_an_included_files_definitions_ahead() {
+    let dir = TempDir::new().expect("temp dir");
+    std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+    for (name, text) in [
+        ("when.scm", "(define (when x) (list 'mine x))"),
+        ("fold.scm", "(DEFINE (When X) (LIST 'mine X))"),
+        (
+            "definer.scm",
+            "(define-syntax def
+               (syntax-rules () ((_ n) (define (n x) (list 'mine x)))))",
+        ),
+        ("sub/outer.scm", "(include \"inner.scm\")"),
+        ("sub/inner.scm", "(define (when x) (list 'mine x))"),
+    ] {
+        std::fs::write(dir.path().join(name), text).expect("write");
+    }
+    for body in [
+        "(include \"when.scm\") (when 3)",
+        "(define (g) (when 3)) (include \"when.scm\") (g)",
+        "(include-ci \"fold.scm\") (when 3)",
+        "(include \"sub/outer.scm\") (when 3)",
+        "(include \"definer.scm\") (def when) (when 3)",
+        "(cond-expand (r7rs (begin (include \"when.scm\")))) (when 3)",
+        "(let-syntax () (include \"when.scm\") (when 3))",
+        "(list (let () (include \"when.scm\") (when 1))
+               (let () (include \"when.scm\") (when 2)))",
+    ] {
+        let program = format!("(define (f) {body}) (f)");
+        let expected = if body.starts_with("(list") {
+            "((mine 1) (mine 2))"
+        } else {
+            "(mine 3)"
+        };
+        let main = scratch_path(&dir, "main.scm");
+        let vm = vm_interpreter();
+        let (value, _) = vm.eval_program_with_source_name(&program, &main);
+        assert_eq!(vm.display_tagged(value.expect(body)), expected, "{body}");
+        let tw = tree_walker_interpreter();
+        let (value, _) = tw.eval_program_with_source_name(&program, &main);
+        assert_eq!(tw.display_tagged(value.expect(body)), expected, "{body}");
+    }
+}
+
+/// A file that includes itself is refused in a body too, where the scan for
+/// definitions reads it first and has to stop by itself. Each file includes
+/// the other twice, so a scan that went round until it was 32 forms deep would
+/// go round 2^32 times.
+#[test]
+fn a_file_that_includes_itself_is_refused_in_a_body() {
+    let dir = TempDir::new().expect("temp dir");
+    let ping = scratch_path(&dir, "ping.scm");
+    let pong = scratch_path(&dir, "pong.scm");
+    std::fs::write(&ping, format!("(include \"{pong}\" \"{pong}\")")).expect("write ping");
+    std::fs::write(
+        &pong,
+        format!("(define a 1) (include \"{ping}\" \"{ping}\")"),
+    )
+    .expect("write pong");
+    assert_program_eval_error(&format!("(define (f) (include \"{ping}\") a) (f)"));
+}

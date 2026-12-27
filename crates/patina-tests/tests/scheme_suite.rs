@@ -129,7 +129,7 @@ const SUITE: &[(&str, i64)] = &[
     ("expansion/imported-names-in-templates.scm", 14),
     ("expansion/introduced-definitions.scm", 18),
     ("expansion/keyword-bindings.scm", 31),
-    ("expansion/let-syntax.scm", 35),
+    ("expansion/let-syntax.scm", 43),
     ("expansion/splicing-syntax.scm", 46),
     ("expansion/splicing-libraries.scm", 14),
     ("expansion/let-values.scm", 1),

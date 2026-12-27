@@ -53,7 +53,7 @@
 ;; "Gauche fails" below is true of the oracle this file is measured against,
 ;; not of Gauche, and the two register rows retire at the pin bump.
 
-(import (scheme base) (srfi 64))
+(import (scheme base) (scheme eval) (srfi 64))
 
 (test-begin "let-syntax")
 
@@ -506,5 +506,62 @@
   (eq? (if #f #f)
        (letrec-syntax ((m (syntax-rules () ((m) (begin)))))
          (m))))
+
+;; ── A definition binds over the whole body (#1421) ──────────────────────────
+;;
+;; R7RS §5.3.2, for this body as for a procedure's: until 2026-12-27 nothing
+;; read the body for its definitions first, so a name meant what it means
+;; outside until its definition was reached. The first row answered the
+;; unspecified value, the third `#t`, and neither raised an error.
+
+(test-equal "a definition in the body shadows a macro of its name" '(mine 3)
+  (let-syntax ()
+    (define (when x) (list 'mine x))
+    (when 3)))
+
+(test-equal "and a core form's, before the definition is reached" '(mine 3)
+  (let-syntax ()
+    (define (g) (if 3))
+    (define (if x) (list 'mine x))
+    (g)))
+
+(define-syntax q? (syntax-rules (q) ((_ q) #t) ((_ x) #f)))
+(test-equal "and is no literal of a macro's" #f
+  (letrec-syntax ()
+    (define q 1)
+    (q? q)))
+
+(test-equal "a definition that a keyword of the form makes does so too" '(mine 3)
+  (let-syntax ((def (syntax-rules () ((_ n) (define (n x) (list 'mine x))))))
+    (def when)
+    (when 3)))
+
+(test-equal "and one that a macro of the body makes" '(mine 3)
+  (letrec-syntax ()
+    (define-syntax def (syntax-rules () ((_ n) (define (n x) (list 'mine x)))))
+    (def when)
+    (when 3)))
+
+;; The transformers are outside the body, under `letrec-syntax` too, so what
+;; the body defines is none of theirs: it means what `(let () ...)` in its
+;; place means.
+(test-equal "a letrec-syntax transformer does not see the body's definition"
+  '(outer inner)
+  (let ((x 'outer))
+    (letrec-syntax ((m (syntax-rules () ((_) x))))
+      (define x 'inner)
+      (list (m) x))))
+
+(test-equal "nor is a core form in a transformer the body's" '(1 3)
+  (let-syntax ((m (syntax-rules () ((_ a) (if a 1 2)))))
+    (define if 3)
+    (list (m #t) if)))
+
+;; Evaluated, since chibi refuses it before the program runs.
+(test-equal "a body may define a keyword of its form again" 2
+  (eval '(let-syntax ((m (syntax-rules () ((_) 1))))
+           (define (m) 2)
+           (m))
+        (environment '(scheme base))))
 
 (test-end)
