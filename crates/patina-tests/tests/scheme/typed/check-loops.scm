@@ -237,11 +237,11 @@
   (says ("f: in (car i)"
          "   I do not know i - it is no variable here"
          "   if it comes from a library, say what it takes and gives: (believe i (-> ...))"
-         "f: in (car (map (lambda (y) (set! x #f)) '(1)))"
-         "   (map (lambda (y) (set! x #f)) '(1)) can be '() and has to be (Pairof Any Any)")
+         "f: in (car (cdr (map (lambda (y) (set! x #f)) '(1))))"
+         "   (cdr (map (lambda (y) (set! x #f)) '(1))) can be '() and has to be (Pairof Any Any)")
         (define (f)
           (define x 5)
-          (define (clobber!) (car (map (lambda (y) (set! x #f)) '(1))))
+          (define (clobber!) (car (cdr (map (lambda (y) (set! x #f)) '(1)))))
           (car i)
           (clobber!)
           x)
@@ -592,17 +592,19 @@
 
 (test-group "watching"
   (define (watched forms) (watch-loops! #t) (let ((l (printed forms))) (watch-loops! #f) l))
-  (test-equal '("round 1: l is (Listof Real); best is #f"
-                "round 2: l is (Listof Real); best is (U #f Real)"
-                "round 3: l is (Listof Real); best is (U #f Real)")
+  ;; what is so in each round, of numbers and of sizes
+  (test-equal '("round 1: l is (Listof Real); best is #f; (= (length numbers) (length l))"
+                "round 2: l is (Listof Real); best is (U #f Real); (<= (length l) (length numbers))"
+                "round 3: l is (Listof Real); best is (U #f Real); (<= (length l) (length numbers))")
     (watched '((: largest (-> (Listof Real) Any))
                (define (largest numbers)
                  (let loop ((l numbers) (best #f))
                    (if (null? l) best
                        (loop (cdr l) (if (or (not best) (< best (car l))) (car l) best))))))))
-  (test-equal '("round 1: i is Natural" "round 2: i is Natural")
+  (test-equal '("round 1: i is Natural; (= i 0)" "round 2: i is Natural; (<= i 5)")
     (watched '((do ((i 0 (+ i 1))) ((= i 5) i)))))
-  (test-equal '("round 1: i is Natural; f is Procedure" "round 2: i is Natural; f is Procedure")
+  (test-equal '("round 1: i is Natural; f is Procedure; (= i 0)"
+                "round 2: i is Natural; f is Procedure; (<= i 5)")
     (watched '((let loop ((i 0) (f (lambda (x) x))) (if (= i 5) (f i) (loop (+ i 1) f))))))
   (test-equal '() (watched '((let loop ((i 0)) 5))))
   (test-equal '() (watched '((define (f x) x) (f 1))))

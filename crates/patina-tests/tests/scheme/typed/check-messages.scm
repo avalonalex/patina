@@ -186,7 +186,7 @@
   (says ("in (vector-ref 0 v)"
          "   0 has to be Vector"
          "in (vector-ref 0 v)"
-         "   v is (Vectorof Integer) and has to be Integer")
+         "   v is (Vectorof Integer) and has to be Natural")
     (let ((v (vector 1 2))) (+ 1 (vector-ref 0 v))))
   ;; but this is certain
   (says ("in (string-append \"a\" 5)"
@@ -194,19 +194,19 @@
          "in (+ 1 (string-append \"a\" 5))"
          "   (string-append \"a\" 5) is String and has to be Number")
     (+ 1 (string-append "a" 5)))
-  ;; that comes with #1311
-  (says ("in (if (< n 256) n 255)"
+  ;; how large a number is
+  (says () (ann (lambda (n) (if (< n 256) n 255)) (-> Natural Byte)))
+  (says ("in (if (< n 257) n 255)"
          "   n is Natural and has to be Byte"
-         "   I cannot see yet how large a number is: write Natural in the type line, or (trust n Byte) if you know it")
-    (ann (lambda (n) (if (< n 256) n 255)) (-> Natural Byte)))
+         "   it is not so if (= n 256)")
+    (ann (lambda (n) (if (< n 257) n 255)) (-> Natural Byte)))
   (says ("in (lambda (x) x)"
-         "   x can be Integer and has to be (U Natural #f)"
-         "   I cannot see yet how large a number is: write (U Integer #f) in the type line, or (trust x (U Natural #f)) if you know it")
+         "   x can be Integer and has to be (U Natural #f)")
     (ann (lambda (x) x) (-> (U Integer #f) (U Natural #f))))
   ;; no test helps here
   (says ("in (lambda (v) (vector-ref v 0))"
          "   (vector-ref v 0) is Integer and has to be Natural"
-         "   I cannot see yet how large a number is: write Integer in the type line, or (trust (vector-ref v 0) Natural) if you know it")
+         "   it is not so if (= (vector-ref v 0) -1)")
     (ann (lambda (v) (vector-ref v 0))
                   (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Natural))))
 
@@ -247,7 +247,7 @@
     (ann (lambda (v) (string-length (vector-ref v 0)))
                   (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Integer)))
   (says ("in (vector-set! v \"0\" 1)"
-         "   \"0\" has to be Integer")
+         "   \"0\" has to be Natural")
     (let ((v (ann (vector 1 2) (Vectorof Integer)))) (vector-set! v "0" 1)))
   (says ("in (lambda (n) (display n))"
          "   (display n) is Void and has to be Integer")
@@ -385,7 +385,7 @@
          "   it takes String and may be given 'b")
     (map string-length '("a" b)))
   (says ("in (map string-ref '(\"a\" \"b\"))"
-         "   string-ref is (-> String Integer Char) and has to be (-> (U \"a\" \"b\") B)"
+         "   string-ref is (-> (s : String) (i : Natural where (< i (string-length s))) Char) and has to be (-> (U \"a\" \"b\") B)"
          "   it has to take 1 argument and does not")
     (map string-ref '("a" "b")))
   (says ("in (map car '(1 2 3))"
@@ -715,7 +715,7 @@
       (+ 1 1)
       (car 5))
     ;; there is a limit for all forms together, and each program begins at 0
-    (says ("in (+ 5 1)"
+    (says ("in (+ 4 1)"
            "   what stands before this has taken too long, so nobody looks at the rest:"
            "   type lines for the procedures that it uses will help")
       (+ 1 1) (+ 2 1) (+ 3 1) (+ 4 1) (+ 5 1) (+ 6 1) (+ 7 1) (+ 8 1))

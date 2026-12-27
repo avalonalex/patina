@@ -28,7 +28,7 @@
 (define standard-types-of-procedures
   (list
     ;; pairs and lists
-    '((cons) (All (A B) (-> A B (Pairof A B))))
+    (list '(cons) '(All (A B) (-> A B (Pairof A B))) (sized-rule 'cons 'length one-more))
     (list '(list) '(case-> (-> Null) (All (A) (-> A (List A))) (All (A B) (-> A B (List A B)))
                            (All (A B C) (-> A B C (List A B C))) (All (A) (-> A * (Listof A))))
           list-rule)
@@ -127,8 +127,7 @@
     '((floor/ truncate/) (-> Integer (b : Integer where (not (= b 0))) (Values Integer Integer)))
     '((gcd) (case-> (-> Natural * Natural) (-> Integer Integer Integer * Natural)
                     (-> Integer * Integer)))   ; chibi: (gcd -4) is -4
-    '((lcm) (case-> (-> (b : Natural where (< 0 b)) * Natural)
-                    (-> (b : Integer where (not (= b 0))) * Integer)))
+    '((lcm) (case-> (-> Natural * Natural) (-> Integer * Integer)))
     '((abs) (case-> (-> (a : Integer) (r : Natural where (<= a r) (<= (- a) r)))
                     (-> Rational Rational) (-> Real Real)))
     '((magnitude) (case-> (-> Integer Natural) (-> Rational Rational) (-> Number Real)))
@@ -179,7 +178,7 @@
     '((string=? string<? string>? string<=? string>=?
        string-ci=? string-ci<? string-ci>? string-ci<=? string-ci>=?)
       (-> String String String * Boolean))
-    (list '(string) '(-> Char * String) (sized-rule 'string 'string-length as-many))
+    (list '(string) '(-> Char * String) (as-many-as-arguments 'string 'string-length))
     '((make-string) (-> (n : Natural) ? Char (s : String where (= (string-length s) n))))
     (list '(string-length) '(-> String Natural) (size-rule 'string-length))
     '((string-ref) (-> (s : String) (i : Natural where (< i (string-length s))) Char))
@@ -200,7 +199,7 @@
     '((utf8->string) (-> (b : Bytevector) (part bytevector-length b) String))
     '((string->symbol) (-> String Symbol)) '((symbol->string) (-> Symbol String))
     ;; vectors.  Of a Vector nobody knows what is in it, and so it can only be read
-    (list '(vector) '(All (A) (-> A * (Vectorof A))) (sized-rule 'vector 'vector-length as-many))
+    (list '(vector) '(All (A) (-> A * (Vectorof A))) (as-many-as-arguments 'vector 'vector-length))
     (list '(vector-length) '(-> Vector Natural) (size-rule 'vector-length))
     '((make-vector)
       (case-> (-> (n : Natural) (v : (Vectorof Any) where (= (vector-length v) n)))
@@ -226,7 +225,7 @@
     '((list->vector)
       (All (A) (-> (l : (Listof A)) (v : (Vectorof A) where (= (vector-length v) (length l))))))
     ;; bytes
-    (list '(bytevector) '(-> Byte * Bytevector) (sized-rule 'bytevector 'bytevector-length as-many))
+    (list '(bytevector) '(-> Byte * Bytevector) (as-many-as-arguments 'bytevector 'bytevector-length))
     '((make-bytevector) (-> (n : Natural) ? Byte (b : Bytevector where (= (bytevector-length b) n))))
     (list '(bytevector-length) '(-> Bytevector Natural) (size-rule 'bytevector-length))
     '((bytevector-u8-ref) (-> (b : Bytevector) (i : Natural where (< i (bytevector-length b))) Byte))
@@ -318,7 +317,7 @@
     (let ((ts (append before more)))
       (cond (place? (append (first-ones ts (- (length ts) 1))
                             (list (item-with (last ts) `(<= (+ at ,n) (,(second p) to))) result)))
-            ((pair? (cdddr p)) (append ts (list `(r : ,result where (= (,(fourth p) r) ,n)))))
+            ((< 3 (length p)) (append ts (list `(r : ,result where (= (,(fourth p) r) ,n)))))
             (else (append ts (list result))))))
   (list (arrow '() all) (arrow `((i : Natural where (<= i ,all))) `(- ,all i))
         (arrow `((i : Natural) (j : Natural where (<= i j) (<= j ,all))) '(- j i))))

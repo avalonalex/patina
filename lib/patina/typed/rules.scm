@@ -20,9 +20,9 @@
     (lambda (es rs sc)
       (let next ((steps steps) (x (car es)) (r (car rs)) (sc sc))
         (if (null? steps) r
-            (let* ((r (with-object 'it r)) (step (car steps)) (needed (owner step))
+            (let* ((r (with-object x r)) (step (car steps)) (needed (owner step))
                    (r (if (good? r needed (learn r sc)) r
-                          (with-object 'it (mismatch x r sc needed needed))))
+                          (with-object x (mismatch x r sc needed needed))))
                    (sc (learn r sc)) (part (list step (result-object r))))
               (if (not sc) never
                   (also (result-after r)
@@ -131,10 +131,17 @@
 (define (sized-rule name size f)        ; f: from the arguments to a sum, or #f
   (typed-rule name (lambda (r rs sc) (of-that-size size (f size rs) r))))
 (define (of-that-size size s r)         ; r, where the size of the value is s
-  (if (not s) r
+  (if (or (not s) (never? r)) r
       (let ((x (fresh 'x)))
         (as-a (make-such x (plain (result-type r)) (compare '= (->sum (list size x)) s)) r))))
-(define (as-many size rs) (fixed (length rs)))
+(define (one-more size rs)              ; of (cons x l), if l is a list
+  (let ((s (all-together size (cdr rs)))) (and s (combine 1 s 1 (fixed 1)))))
+(define (one-more size rs)              ; of (cons x l), if l is a list
+  (let ((s (all-together size (cdr rs)))) (and s (combine 1 s 1 (fixed 1)))))
+(define (as-many-as-arguments name size)
+  (lambda (e sc want)
+    (of-that-size size (fixed (length (cdr e)))
+                  (apply-to (value (type-in-table name)) (read-arguments (cdr e) sc) sc want))))
 (define (all-together size rs)
   (and (every? (lambda (r) (and (result-object r) (fits? (result-type r) (cdr (assq size sizes))))) rs)
        (sum-of-all (map (lambda (r) (just (list size (result-object r)))) rs))))

@@ -160,7 +160,7 @@
 (define (set-object-of-variable! f) (set! object-of-variable f))
 (define (parse-tests ps names)
   (tests-in ps names
-    (fold (lambda (b sc) (if (and (eq? 'object (second b)) (pair? (cdddr b)) (pair? (fourth b))) (assume (fourth b) sc) sc))
+    (fold (lambda (b sc) (if (and (eq? 'object (second b)) (< 3 (length b)) (pair? (fourth b))) (assume (fourth b) sc) sc))
           (or (reading-scope) nothing-known) names)))
 (define (tests-in ps names sc)
   (if (null? ps) yes
@@ -229,7 +229,7 @@
                      (takes 1 1) (list (car e) (part 1 (cdr size)))))))))
   (if (or (eq? t 'any) (prove (list 'is o t) sc)) o
       (let ((b (and (symbol? e) (assq e names))))
-        (if (not (and b (eq? 'object (second b)) (pair? (cdddr b)) (procedure? (fourth b))))
+        (if (not (and b (eq? 'object (second b)) (< 3 (length b)) (procedure? (fourth b))))
             (wrong e "in a condition this has to be " (show t) ":"))
         ((fourth b) (list 'is o t))     ; it is a variable of a loop, and has to be this then
         o)))

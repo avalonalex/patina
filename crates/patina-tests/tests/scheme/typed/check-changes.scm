@@ -204,7 +204,9 @@
                 (-> (v : (Vectorof A) where (< 0 (vector-length v))) A A)))))
           (put (vector 1 2) 1/2))
         1/2)
-  (good (vector-ref (car (ann (list (vector 1)) (List (Vectorof Real)))) 0) 1)
+  (good (vector-ref (car (ann (list (vector 1)) (List (v : (Vectorof Real) where (< 0 (vector-length v))))))
+                    0)
+        1)
   ;; with a name, too, if everybody who knows it stands in the text
   (good (let ((v (make-vector 3 #f))) (vector-set! v 0 "Tom") v) #("Tom" #f #f))
   (good (let ((v (make-vector 3 #f))) (vector-set! v 0 "Tom") (ann v (Vectorof (U String #f))))
@@ -298,11 +300,11 @@
   ;; vectors in a vector
   (good (let ((m (make-vector 2 (vector 0))))
           (vector-set! m 0 (vector 1 2))
-          (+ 1 (vector-ref (vector-ref m 0) 1)))
+          (let ((row (vector-ref m 0))) (if (< 1 (vector-length row)) (+ 1 (vector-ref row 1)) 0)))
         3)
   (good (let ((v (vector (vector 1))))
           (vector-set! v 0 (vector "a"))
-          (vector-ref (vector-ref v 0) 0))
+          (let ((w (vector-ref v 0))) (if (= 0 (vector-length w)) #f (vector-ref w 0))))
         "a")
   (good (let ((v (vector))) (ann v (Vectorof String)) (vector-length v)) 0)
   ;; lists in a vector, that grow: this makes a table, and that a stack
@@ -340,7 +342,7 @@
   (good (let ((first-of (ann (lambda (v) (vector-ref v 0))
                 (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Real))))
           (list (first-of '#(1 2 3)) (first-of #(1 2 3))
-                (map (lambda (p) (first-of (cdr p)))
+                (map (lambda (p) (let ((v (cdr p))) (if (< 0 (vector-length v)) (first-of v) 0)))
                      (ann '((a . #(1 2)) (b . #(1/2))) (Listof (Pairof Symbol (Vectorof Real)))))))
         (1 1 (1 1/2)))
   (good (vector-ref (ann '#(1 2) (Vectorof (U Integer String))) 0) 1)

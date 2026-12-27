@@ -84,11 +84,12 @@
     (h)))
 
 (test-group "the type that everybody tries first"
+  (says () (: fact (-> Natural Natural)) (define (fact n) (if (= n 0) 1 (* n (fact (- n 1))))))
   (says ("fact: in (fact (- n 1))"
          "   (- n 1) is Integer and has to be Natural"
-         "   I cannot see yet how large a number is: write Integer in the type line, or (trust (- n 1) Natural) if you know it")
+         "   it is not so if (= n 0)")
     (: fact (-> Natural Natural))
-    (define (fact n) (if (= n 0) 1 (* n (fact (- n 1)))))))
+    (define (fact n) (if (= n 1) 1 (* n (fact (- n 1)))))))
 
 (test-group "nothing gets lost"
   (says ("in (+ 1 'a)"
@@ -277,7 +278,7 @@
   (says ("in (halve! v)"
          "   v is (Vectorof Integer) and has to be (Vectorof Real)"
          "   who gets it can write into it, so its type line has to say what it may hold: (: v (Vectorof Real))")
-    (: halve! (-> (Vectorof Real) Any))
+    (: halve! (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Any))
     (define (halve! v) (vector-set! v 0 1/2))
     (define v (vector 1 2))
     (halve! v)))

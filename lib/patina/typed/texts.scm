@@ -212,8 +212,8 @@
     (let ((outer complaints) (old (round-out round)))
       (set-round-number! round (+ 1 (round-number round)))
       (set-round-changed! round #f)
-      (if watching? (show-round (round-number round) xs (round-types round) (worth-showing (facts-now) (fold (lambda (id t sc) (if (text? t) sc (assume (list 'is id t) sc)))
-                                                      nothing-known ids (round-types round)))))
+      (if watching? (show-round (round-number round) xs (round-types round)
+                                (worth-showing (facts-now) ids (round-types round))))
       ;; if a text has become a type, then what it gives can be more in this round
       (inside round
         (lambda ()
@@ -226,13 +226,18 @@
         ;; what is wrong now will be wrong with larger types too
         (if (and (eq? outer complaints) (or (round-changed? round) (not (equal? old new)))) (next)
             (value new))))))
-;; Of what stays true: not what the types say (they are in sc), or what another fact says better.
-(define (worth-showing facts sc)
+;; Of what stays true: not what the types say, or what another fact says better.
+(define (worth-showing facts ids types)
+  (define sc
+    (fold assume nothing-known
+          (map (lambda (id t) (if (text? t) yes (list 'is id t))) ids types)))
+  (define (better? f g)                 ; f is what g says, or less
+    (and (< (constant-of (second g)) (constant-of (second f)))
+         (equal? (terms-of (second g)) (terms-of (second f)))))
+  (define (half-of-= f)                  ; and the other half is there too
+    (any? (lambda (g) (equal? (fixed 0) (combine 1 (second f) 1 (second g)))) facts))
   (filter (lambda (f)
-            (and (not (prove f sc))
-                 (not (any? (lambda (g) (and (< (constant-of (second g)) (constant-of (second f)))
-                                             (equal? (terms-of (second g)) (terms-of (second f)))))
-                            facts))))
+            (or (half-of-= f) (not (or (prove f sc) (any? (lambda (g) (better? f g)) facts)))))
           facts))
 ;; After two rounds, lists in a list, or at its end, are taken for lists of any length too, and of
 ;; several values those in one place go together.  40 rounds are enough for a loop that hands a value

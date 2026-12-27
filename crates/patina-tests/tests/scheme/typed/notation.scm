@@ -121,8 +121,6 @@
    (((Listof Integer) Integer) "this is not a type:" ((Listof Integer) Integer))
    ((Integer . String) "a type is a list, and this ends with a dot and something else:"
                        (Integer . String))
-   ((x : Integer where (< x 3)) "types with names and conditions in them are not there yet:"
-                                (x : Integer where (< x 3)))
    ((->) "the last type in it is that of the result, and there is none:" (->))
    ((-> Integer *) "the last type in it is that of the result, and there is none:" (-> Integer *))
    ((-> Integer * Real Real) "after the * comes the type of the result, and nothing else:"
