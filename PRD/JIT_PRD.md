@@ -457,11 +457,11 @@ The aim is the smallest tier that can pass [D2](#d2). Where a rule costs speed, 
 
 A body is cut after each call that is not a tail call. A fragment takes in all the code up to the next such call, so
 what follows an `if` with a call in one branch is translated twice. `fib` has three fragments, at bytecodes 0, 7 and 10
-(3 and 12 cannot be reached and are left out):
+(1, 3 and 12 are left out: compiled code reaches none of them, since 1 is where the interpreter goes on when 0 cannot
+answer):
 
 ```text
- 0  LtImm       r2 ← r0 < 2            fragment 1: entered by a call
- 1  JumpUnless  r2 → 4
+ 0  TestJump…   r0 < 2, else → 4        fragment 1: entered by a call
  2  Return      r0
  4  LoadGlobal  r6 ← fib
  5  SubImm      r7 ← r0 − 1
@@ -481,8 +481,7 @@ measured.
      fp.code, fp.closure, fp.registers ← fib's descriptor, clo, 13
      if the program has redefined < or − → exit(pc 0)       one bit test for the whole fragment
  0   n ← fp.r0 ;  if n is not a fixnum → exit(pc 0)
-     t ← n < 2 ;  fp.r2 ← t as a boolean
- 1   if not t, go to 4
+     if not n < 2, go to 4
  2   k ← fp.ret ;  if k = 0 → exit(pc 2) ;  jump k(fp, n)
  4   f ← the global's value ;  if unbound → exit(pc 4) ;  fp.r6 ← f
  5   a ← n − 1 ;  if it overflows → exit(pc 5) ;  fp.r7 ← a
@@ -501,9 +500,10 @@ table for debugging. So it holds no heap reference and no `unsafe` code, and it 
 a change. The interpreter installs what comes back, between runs of compiled code, and drops it if the unit was released
 meanwhile. The unit's id and generation tell; an address does not, because it may have been used again.
 
-Of the 45 opcodes the bytecode compiler emits today, 33 translate to inline code, four call a helper (`MakeClosure`,
-`AllocCell` and the two primitive calls), and eight always exit: `StoreGlobal`, `Define`, `PushWind`, `PopWind`,
-`Apply`, `TailApply` and the two `CallWithValues`. **An opcode the translator does not know is an exit,** so the tier
+Of the 38 opcodes the bytecode compiler emits today (45 before [V4](#v4) made one of the predicates), 26 translate to
+inline code, four call a helper (`MakeClosure`, `AllocCell` and the two primitive calls), and eight always exit:
+`StoreGlobal`, `Define`, `PushWind`, `PopWind`, `Apply`, `TailApply` and the two `CallWithValues`. **An opcode the
+translator does not know is an exit,** so the tier
 can grow one opcode at a time and every program runs from the first day.
 
 ### 5.3 Frames and values
@@ -918,7 +918,7 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 | # | Stage | Weeks | Gate | Waits for |
 |---|---|---|---|---|
 | <a id="j1"></a>**J1** | **The probe. Done 2026-12-26 ([#1397]), [JK1](#jk1) passed.** As planned: outside the repository, in one week; its x86-64 half on an unmerged branch. The C model's kernels, with the costs added that [§10](#10-kill-criteria-and-risks) says it leaves out, built through Cranelift 0.135 and 0.138 on both processors: `fib` and `tak`, each also with the entry one load away (for K7) and with Cranelift's ordinary calls and returns over the same frames (for K11); the loop; 64 return places; and floats in the three forms of [§5.7](#57-arithmetic-and-floats). And the time and memory it takes to compile the suite's hot bodies, which a throwaway script turns from `patina --dump` listings into Cranelift's form: right in size and shape only, because that code never runs. What [JK1](#jk1) reads comes first. On x86-64, a hosted machine, the C model runs beside it and the two are compared by time | 1 | [JK1](#jk1) | [D4](#d4), first half; [D2](#d2) |
-| <a id="j2"></a>**J2** | **The trial,** on a branch that is not merged. In order: the cost of entering and leaving; all 33 inline opcodes and the four helpers; captures that write zero return addresses; the suite, on arm64 and x86-64. It compares windows filled or not, and each result stored at once or at calls | 3–4 | [D2](#d2), on both processors ([D7](#d7)), read from the build that [J3](#j3) would merge: every result stored at once, windows as [D5](#d5) decides, compiled on the program's own thread; [JK3](#jk3), [JK4](#jk4) | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) |
+| <a id="j2"></a>**J2** | **The trial,** on a branch that is not merged. In order: the cost of entering and leaving; all 26 inline opcodes and the four helpers; captures that write zero return addresses; the suite, on arm64 and x86-64. It compares windows filled or not, and each result stored at once or at calls | 3–4 | [D2](#d2), on both processors ([D7](#d7)), read from the build that [J3](#j3) would merge: every result stored at once, windows as [D5](#d5) decides, compiled on the program's own thread; [JK3](#jk3), [JK4](#jk4) | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) |
 | <a id="j3"></a>**J3** | **The tier, merged and off by default,** behind the feature: code memory, helpers with checked classes, switches, statistics, test lanes, a document for readers | 8–12 | Eager lanes green, with the steady-state rows `eval-lambda` and `eval-redefine` among them; code bytes charged to the heap and shown in `(gc-stats)`; a host's `Leaf` primitive that allocates, called from compiled code, leaves the heap verifier clean; still at [D2](#d2)'s numbers; [JK5](#jk5), [JK6](#jk6) | a passed trial, [D4](#d4), GC decisions 20 and 25, the owner's word on item 9 of [§7.3](#73-what-it-asks-to-change) |
 | <a id="j4"></a>**J4** | **On by default.** A compile thread. Tuning on x86-64 | 3–6 | 30 clean nights, counted from the day the compile thread is in; still at [D2](#d2)'s numbers; no program over 3% slower than interpreted | [D8](#d8) |
 | <a id="j5"></a>**J5** | **Later, each with its own decision:** inlining and loops without calls, in the bytecode compiler, so both tiers gain; an inline barrier. One-load globals come with GC row C, which was decided on 2026-10-01 and waits only for GC decision 3 | not priced | – | measurements from [J4](#j4) |

@@ -710,7 +710,7 @@ pub enum Instruction {
 impl Instruction {
     /// The global operand, an index into the unit's link table, of an
     /// instruction that names a global: `LoadGlobal`, `StoreGlobal`,
-    /// `Define`, `CallPrimitive` and the 20 inline opcodes. Exhaustive, so a
+    /// `Define`, `CallPrimitive` and the 13 inline opcodes. Exhaustive, so a
     /// new variant says whether it names one.
     pub fn link(&self) -> Option<LinkIdx> {
         use Instruction::*;
@@ -772,10 +772,10 @@ impl Instruction {
 
 // Every dispatched instruction is fetched by value from this enum, so its
 // size is hot-loop-critical. 40 bytes is the current high-water mark, held by
-// `CallPrimitive` (a `Vec` beside its `dst`, `func_id` and `link`) and
-// `MakeClosure` (a `Vec` beside its `dst` and `code_id`); the next variants
-// down are at 32, and new variants must fit under it. It was 48 while the 24
-// global-naming variants carried their name, an `Rc<str>`, in place of a
+// `CallPrimitive` (its registers and its entry beside its `dst`, `func_id` and
+// `link`) and `MakeClosure` (a `Vec` beside its `dst` and `code_id`); the next
+// variants down are at 32, and new variants must fit under it. It was 48 while
+// the variants that name a global carried their name, an `Rc<str>`, in place of a
 // link index (#836).
 const _: () = assert!(std::mem::size_of::<Instruction>() <= 40);
 
