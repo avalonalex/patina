@@ -1216,5 +1216,29 @@
        "(+ 1 (cond-expand ((library (a)) \"s\") (else 1)))"))
      "main.scm:2:6: in (cond-expand ((library (a)) \"s\") (else 1))"
      "   the systems do not agree whether (a) is there: Gauche looks for it in another way"
+     "main.scm: refused, 1 complaint")
+  (refused "one text in two folders, and what it includes is the same: this can be one folder with two names" ("main.scm")
+     (("a.sld" "(define-library (a) (export v) (import (scheme base) (patina typed notation))"
+       "  (begin (: v Number)) (include \"x.scm\"))")
+      ("x.scm" "(define v (string-length \"x.scm\"))")
+      ("/lib/a.sld" "(define-library (a) (export v) (import (scheme base) (patina typed notation))"
+       "  (begin (: v Number)) (include \"x.scm\"))")
+      ("/lib/x.scm" "(define v (string-length \"x.scm\"))")
+      ("main.scm" "(import (scheme base) (a))"
+       "(string-length v)"))
+     "a.sld (a): accepted"
+     "main.scm:2:1: in (string-length v)"
+     "   v is Number and has to be String"
+     "main.scm: refused, 1 complaint")
+  (refused "and it is not the same in a file that the included file includes" ("main.scm")
+     (("a.sld" "(define-library (a) (export v) (import (scheme base)) (include \"x.scm\"))")
+      ("x.scm" "(include \"y.scm\")")
+      ("y.scm" "(define v 1)")
+      ("/lib/a.sld" "(define-library (a) (export v) (import (scheme base)) (include \"x.scm\"))")
+      ("/lib/x.scm" "(include \"y.scm\")")
+      ("/lib/y.scm" "(define v 2)")
+      ("main.scm" "(import (scheme base) (a))"))
+     "main.scm:1:23: in (a)"
+     "   (a) is in two files, a.sld and /lib/a.sld, and the systems do not agree which one they take"
      "main.scm: refused, 1 complaint"))
 (test-end)

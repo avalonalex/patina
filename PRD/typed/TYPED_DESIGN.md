@@ -4892,7 +4892,7 @@ later. In this order the files are easiest to read:
 | `islands.scm`, `standard.scm` | 235 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 289 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `imports.scm` | 208 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
-| `reader.scm`, `files.scm` | 541 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
+| `reader.scm`, `files.scm` | 551 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
 
