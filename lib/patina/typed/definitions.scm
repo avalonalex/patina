@@ -27,7 +27,9 @@
        (if (form-of? e 'ann)            ; the same as a type line
            (append (one 'line (list x) (third e)) (plain (second e)))
            (plain e)))
-     (cond ((form-of? f 'begin) (items-of (cdr f)))
+     (cond ((and (form-of? f 'begin) (pair? (cdr f)) (null? (cddr f)) (not (pair? (second f))))
+            (one 'expression '() (second f)))   ; its place is that of the begin
+           ((form-of? f 'begin) (items-of (cdr f)))
            ((form-of? f ':) (one 'line (list (second f)) (third f)))
            ((form-of? f 'define-type) (one 'type '() #f))
            ((form-of? f 'believe) (one 'belief (list (second f)) (third f)))

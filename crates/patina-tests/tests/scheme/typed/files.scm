@@ -21,7 +21,7 @@
 (define (answer names files)            ; (is everything accepted?  line ...)
   (define (text name) (let ((f (assoc name files))) (and f (joined (cdr f)))))
   (let* ((out (open-output-string))
-         (ok? (parameterize ((text-of text) (library-folders '("lib")) (current-output-port out))
+         (ok? (parameterize ((text-of text) (library-folders '("lib" "/lib")) (current-output-port out))
                 (apply check-files names))))
     (cons ok? (split (get-output-string out)))))
 (define-syntax accepted
@@ -974,7 +974,7 @@
       ("main.scm" "(import (scheme base))"
        "(+ 1 (cond-expand ((library (a)) 1) (else \"s\")))"))
      "main.scm:2:6: in (cond-expand ((library (a)) 1) (else \"s\"))"
-     "   the systems do not agree whether (a) is there: Gauche does not find it by itself"
+     "   the systems do not agree whether (a) is there: Gauche looks for it in another way"
      "main.scm: refused, 1 complaint")
   (refused "a macro makes a condition: chibi does not know this `not`" ("main.scm")
      (("main.scm" "(import (scheme base))"
@@ -988,7 +988,7 @@
      (("main.scm" "(import (prefix (scheme base) b:))"
        "(b:define-syntax m (b:syntax-rules () ((_ f x ...) (f x ...)) ((_ . r) \"s\")))"
        "(b:+ 1 (m b:+ 1 2 3))"))
-     "main.scm:2:1: in (b:define-syntax m (b:syntax-rules () ((b:_ f x ...) (f x ...)) ...))"
+     "main.scm:2:1: in (b:define-syntax m (b:syntax-rules () ((_ f x ...) (f x ...)) ...))"
      "   here ... is not imported, or under another name, and the systems do not agree which name stands for dots then"
      "main.scm: refused, 1 complaint")
   (refused "dots that are not imported" ("main.scm")
@@ -1041,5 +1041,180 @@
      "main.scm (a): accepted"
      "main.scm:3:23: in (x)"
      "   (x) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint"))
+
+(test-group "what the third attack has found"
+  (refused "an include can hide that a standard name is defined again" ("main.scm")
+     (("a.sld" "(define-library (a) (export car) (import (scheme base)) (begin (include \"x.scm\")))")
+      ("x.scm" "(define (car x) \"s\")")
+      ("main.scm" "(import (except (scheme base) car) (a))"
+       "(+ 1 (car '(1)))"))
+     "main.scm:2:6: in (car '(1))"
+     "   I do not know car"
+     "   it comes from (a) and nobody has checked that.  Say what it is, with (believe car ...)"
+     "main.scm: refused, 1 complaint")
+  (refused "dots that the library of the macro does not import: no expansion in chibi" ("main.scm")
+     (("a.sld" "(define-library (a) (export def) (import (only (scheme base) define-syntax syntax-rules quote))"
+       "  (begin (define-syntax def (syntax-rules ::: () ((_ n)"
+       "    (define-syntax n (syntax-rules () ((_ x ...) '(x ...)))))))))")
+      ("main.scm" "(import (scheme base) (a))"
+       "(def m)"
+       "(m 1 2 3)"))
+     "a.sld (a): accepted"
+     "main.scm:2:1: in (def m)"
+     "   this stands for (define-syntax m (syntax-rules () ((_ x ...) '(x ...))))"
+     "   here ... is not imported, or under another name, and the systems do not agree which name stands for dots then"
+     "main.scm: refused, 1 complaint")
+  (refused "and that the program does not need, if the library has them" ("main.scm")
+     (("a.sld" "(define-library (a) (export def) (import (scheme base))"
+       "  (begin (define-syntax def (syntax-rules ::: () ((_ n)"
+       "    (define-syntax n (syntax-rules () ((_ x ...) (list x ...)))))))))")
+      ("main.scm" "(import (except (scheme base) ...) (a))"
+       "(def m)"
+       "(string-length (m 1 2 3))"))
+     "a.sld (a): accepted"
+     "main.scm:3:1: in (string-length (m 1 2 3))"
+     "   (list 1 2 3) is (List 1 2 3) and has to be String"
+     "main.scm: refused, 1 complaint")
+  (refused "in a library an include is a declaration: chibi looks for this one beside the program" ("main.scm")
+     (("sub/a.sld" "(define-library (sub a) (export v) (import (scheme base) (patina typed notation))"
+       "  (begin (: v Number) (include \"x.scm\")))")
+      ("sub/x.scm" "(define v 1)")
+      ("x.scm" "(define v \"s\")")
+      ("main.scm" "(import (scheme base) (sub a))"
+       "(+ 1 v)"))
+     "sub/a.sld:2:23: in (include \"x.scm\")"
+     "   chibi looks for this where the program was started: in a library, put the include outside of the begin, as a declaration"
+     "sub/a.sld (sub a): refused, 1 complaint"
+     "main.scm:1:23: in (sub a)"
+     "   (sub a) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "this one is right everywhere" ("main.scm")
+     (("sub/a.sld" "(define-library (sub a) (export v) (import (scheme base) (patina typed notation))"
+       "  (begin (: v Number)) (include \"x.scm\"))")
+      ("sub/x.scm" "(define v 1)")
+      ("x.scm" "(define v \"s\")")
+      ("main.scm" "(import (scheme base) (sub a))"
+       "(string-length v)"))
+     "sub/a.sld (sub a): accepted"
+     "main.scm:2:1: in (string-length v)"
+     "   v is Number and has to be String"
+     "main.scm: refused, 1 complaint")
+  (refused "one text in two folders, and what it includes is not the same" ("main.scm")
+     (("a.sld" "(define-library (a) (export v) (import (scheme base) (patina typed notation))"
+       "  (begin (: v Number)) (include \"x.scm\"))")
+      ("x.scm" "(define v 1)")
+      ("/lib/a.sld" "(define-library (a) (export v) (import (scheme base) (patina typed notation))"
+       "  (begin (: v Number)) (include \"x.scm\"))")
+      ("/lib/x.scm" "(define v \"s\")")
+      ("main.scm" "(import (scheme base) (a))"
+       "(+ 1 v)"))
+     "main.scm:1:23: in (a)"
+     "   (a) is in two files, a.sld and /lib/a.sld, and the systems do not agree which one they take"
+     "main.scm: refused, 1 complaint")
+  (refused "complex numbers are written with ten digits: chibi does not read this" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "'#x1+2i"))
+     "   main.scm:2:2: I cannot read this: #x1+2i"
+     "main.scm: refused, 1 complaint")
+  (refused "other numbers and names that all systems read" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define x→y '(1.5E3 #X1F #E1.5 \"a\"b\"c\"))"
+       "(define n (car x→y))"
+       "(string-length n)"))
+     "main.scm:4:1: in (string-length n)"
+     "   n is Float and has to be String"
+     "main.scm: refused, 1 complaint")
+  (refused "a cond-expand for nothing, where nobody wants the value" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f x) (if x (begin (cond-expand (debugging (display \"f\")) (else)) x) 0))"
+       "(define (g x) (when x (cond-expand (debugging (display \"g\")) (else)) x))"
+       "(string-length (f 5))"))
+     "main.scm:4:1: in (string-length (f 5))"
+     "   (f 5) is 5 and has to be String"
+     "main.scm: refused, 1 complaint; 2 without")
+  (refused "and where somebody does" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f x) (if x (cond-expand (debugging (display \"f\")) (else)) 0))"))
+     "main.scm:2:21: f: in (cond-expand (debugging (display \"f\")) (else))"
+     "   there is nothing in this, and so no value"
+     "main.scm: refused, 1 complaint")
+  (refused "believed, and between it and what it needs nothing runs" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f) (* limit 2))"
+       "(define eps 1/10)"
+       "(define limit 5)"
+       "(string-length (f))")
+      ("main.types" "(believe f (-> Number))"))
+     "main.scm:5:1: in (string-length (f))"
+     "   (f) is Number and has to be String"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe f (-> Number))")
+  (refused "a type with one letter" ("main.scm")
+     (("a.sld" "(define-library (a) (export one) (import (scheme base) (patina typed notation))"
+       "  (begin (define-type P Integer) (: one P) (define one 1)))")
+      ("main.scm" "(import (scheme base) (a) (patina typed notation))"
+       "(: f (-> P P))"
+       "(define (f x) (* 2 x))"
+       "(string-length (f one))"))
+     "a.sld (a): accepted"
+     "main.scm:4:1: in (string-length (f one))"
+     "   (f one) is P and has to be String"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line")
+  (refused "a name alone, and nobody has imported begin" ("main.scm")
+     (("main.scm" "(import (only (scheme base) car))"
+       "car"
+       "undefined"))
+     "main.scm:3:1: in undefined"
+     "   I do not know undefined - it is no variable here"
+     "   if it comes from a library, say what it takes and gives: (believe undefined (-> ...))"
+     "main.scm: refused, 1 complaint")
+  (refused "a name alone in an included file" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(include \"x.scm\")")
+      ("x.scm" "; nothing but this"
+       "undefined"))
+     "x.scm:2:1: in undefined"
+     "   I do not know undefined - it is no variable here"
+     "   if it comes from a library, say what it takes and gives: (believe undefined (-> ...))"
+     "main.scm: refused, 1 complaint")
+  (refused "an included file with comments" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(include \"x.scm\")"
+       "(car 5)")
+      ("x.scm" "; to do"))
+     "main.scm:3:1: in (car 5)"
+     "   5 has to be (Pairof Any Any)"
+     "main.scm: refused, 1 complaint")
+  (refused "clauses that are none" ("a.sld" "b.sld")
+     (("a.sld" "(define-library (a) (export) (import (scheme base)) (cond-expand (r7rs . 5)))")
+      ("b.sld" "(define-library (b) (export) (import (scheme base)) (cond-expand 5))"))
+     "a.sld:1:53: in (cond-expand (r7rs . 5))"
+     "   a clause looks like this:"
+     "     (condition form ...)"
+     "a.sld: refused, 1 complaint"
+     "b.sld:1:53: in (cond-expand 5)"
+     "   a clause looks like this:"
+     "     (condition form ...)"
+     "b.sld: refused, 1 complaint")
+  (refused "a macro with a condition that somebody gives it" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define-syntax when-it (syntax-rules () ((_ is? a b) (cond-expand ((is? nowhere) a) (else b)))))"
+       "(string-length (when-it not 1 2))"))
+     "main.scm:3:1: in (string-length (when-it not 1 2))"
+     "   (begin 1) is 1 and has to be String"
+     "main.scm: refused, 1 complaint")
+  (refused "a number that Gauche does not read" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "#e1e999"))
+     "   main.scm:2:1: I cannot read this: #e1e999"
+     "main.scm: refused, 1 complaint")
+  (refused "for Gauche a.scm can be the library (a)" ("main.scm")
+     (("a.scm" "(define-library (a) (export) (import (scheme base)))")
+      ("main.scm" "(import (scheme base))"
+       "(+ 1 (cond-expand ((library (a)) \"s\") (else 1)))"))
+     "main.scm:2:6: in (cond-expand ((library (a)) \"s\") (else 1))"
+     "   the systems do not agree whether (a) is there: Gauche looks for it in another way"
      "main.scm: refused, 1 complaint"))
 (test-end)

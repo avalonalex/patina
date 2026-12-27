@@ -76,7 +76,9 @@
           (if (and runs? (memq (car l) needed))
               (wrong (list "nobody looks at" (code x) "then, and it needs"
                            (list-of-names (item-names (car l))) "which comes further down: put it below that")))
-          (next (cdr l) (or runs? (not ((kind? 'procedure 'line 'type 'belief 'record) (car l)))))))))
+          (next (cdr l) (or runs? (not (or ((kind? 'procedure 'line 'type 'belief 'record) (car l))
+                                             (and ((kind? 'value) (car l))
+                                                  (not (pair? (item-expression (car l)))))))))))))
 (define (list-of-names xs) (code (if (null? (cdr xs)) (car xs) xs)))
 (define (believe-in i sc)
   (parameterize ((place (item-form i)))
@@ -125,7 +127,7 @@
                     (first-ones (complaint-calls c) 3))))))
 ;; What stands for itself in a file, as x, comes as (begin x) from the reader.
 (define (without-begin x)
-  (if (and (pair? x) (eq? 'begin (car x)) (pair? (cdr x)) (null? (cddr x)) (not (pair? (second x))))
+  (if (and (pair? x) (eq? 'begin (spelled (car x))) (pair? (cdr x)) (null? (cddr x)) (not (pair? (second x))))
       (second x) x))
 (define (print-place p)                 ; (file line . column), or #f
   (if p (for-each display (list (first p) ":" (second p) ":" (cddr p) ": "))))

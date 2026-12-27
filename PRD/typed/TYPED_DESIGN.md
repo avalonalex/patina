@@ -4540,6 +4540,12 @@ what imports it. Libraries are looked for beside the program, beside the library
 that `library-folders` or `-I` give. A library that nobody has checked is named in the summary. Its procedures have only
 the types that somebody believes, and what it does while it is loaded nobody has seen.
 
+A file of types can also believe something about a procedure of the library itself. Then nobody looks at that procedure,
+and so it may not do what the checker has to know: give another value to a variable at the top, or need one that is
+defined further down. For the rest a `believe` says more than its type. It says that the whole procedure is right. If it
+puts a text into a vector of numbers, or calls `(add 1 "2")`, then the `believe` is false, even if what comes out has the
+type that stands there.
+
 **Types in a file of their own.** `sorts.sld` has code from [SRFI
 132](https://srfi.schemers.org/srfi-132/srfi-132.html), as it is, without a change. Its type lines are in `sorts.types`.
 Such a file can hold type lines, `define-type` and `believe`, and nothing else, because the program never sees it:
@@ -4570,8 +4576,12 @@ is above all:
 | has a `cond-expand` in which no clause fits | an error in Patina and Gauche, and nothing in chibi |
 | gets an `include` from a macro | nobody says beside which file one has to look |
 | is included from another folder, and has an `include` itself | in a program Patina and Gauche look beside the file, and chibi where it was started. In the declarations of a library all of them look beside the library |
+| has an `include` inside a `begin` of a library | chibi looks for that file where the program was started. Outside of the `begin`, as a declaration, all look beside the library |
 | wants the value of an `include` | `#f` in chibi, and in the others the value of the last expression |
 | imports a library that is in two of the folders, or that has the name of a standard one | they look into the folders in another order |
+| has an `import` in a library after a `begin` | Gauche does not know the names in what stands before |
+| asks with `cond-expand` for a library of yours, `(library (a))` | Gauche looks for it in another way |
+| does not import `...`, and has a macro with dots | chibi takes them for a variable |
 | imports a library whose file has something after it | chibi and Gauche run that too, and Patina does not |
 | uses a macro that looks for a word, such as `in`, that its library defines, and the program has another `in` | chibi finds it, or does not, in other cases than Patina |
 | has something that this system reads in another way than the checker | the checker needs the places, so it has a reader of its own. It reads each file with `read` as well, and compares |
@@ -4579,7 +4589,8 @@ is above all:
 
 A `cond-expand` is read for the system on which the checker runs. On another one the program is another program, so
 check it there too. The checker itself runs on all of them. And a library in the same file as its program is not for
-chibi 0.12, which knows `define-library` only in a file of its own: such a program stops there in its first line.
+chibi 0.12, which knows `define-library` only in a file of its own: such a program stops there in its first line. So
+does one with `(only (a) g)`, if `(a)` exports `g` with a `rename`: that chibi does not find it.
 
 What the attackers found here ([#1414](https://github.com/avalonalex/patina/issues/1414)) was nearly always the same
 mistake: the checker was right about the program that it had read, and the system then ran another one.
@@ -4874,14 +4885,14 @@ later. In this order the files are easiest to read:
 | `calls.scm` | 219 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 221 | procedures without a type line, and loops | 5, 8 |
 | `cells.scm` | 125 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 341 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 343 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 109 | what a `define-record-type` defines | 7 |
-| `macros.scm`, `expand.scm` | 654 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 414 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `macros.scm`, `expand.scm` | 703 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 452 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 235 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 289 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `imports.scm` | 192 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
-| `reader.scm`, `files.scm` | 366 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
+| `imports.scm` | 208 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `reader.scm`, `files.scm` | 541 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
 

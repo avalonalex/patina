@@ -39,7 +39,7 @@
     (let more ((out (reverse first)))
       (if (not (delimiter? (peek))) (more (cons (next) out))
           (let ((t (list->string (reverse out))))
-            (if (memv (peek) '(#\" #\| #\' #\` #\,)) (bad (now) "there has to be a blank after " t))
+            (if (memv (peek) '(#\| #\' #\` #\,)) (bad (now) "there has to be a blank after " t))
             t))))
   (define (character-of digits at)
     (let ((n (and (every? (lambda (c) (digit? c 16)) (string->list digits))
@@ -156,7 +156,7 @@
 (define (plain-name? t)
   (define (letter? c)
     (if (char<? c #\x80) (or (char-alphabetic? c) (digit? c 10) (memv c (string->list "!$%&*/:<=>?@^_~+-.")))
-        (char-alphabetic? c)))
+        (or (char-alphabetic? c) (char<=? #\x2190 c #\x22FF))))       ; arrows, and signs of mathematics
   (let ((cs (string->list t)))
     (and (every? letter? cs) (not (digit? (car cs) 10))
          (not (member (start-of t 6) '("+inf.0" "-inf.0" "+nan.0" "-nan.0")))
@@ -166,14 +166,16 @@
 ;; The number t, or #f.  12, -1/2, .5, 1.5e3, +inf.0, 1+2i, and #x, #b, #o, #d, #e, #i before it.
 (define (plain-number? t)
   (define radix 10)
+  (define longest 6)
   (define (digits cs)                   ; what comes after one or more digits, or #f
     (and (pair? cs) (digit? (car cs) radix)
          (let next ((cs cs)) (if (and (pair? cs) (digit? (car cs) radix)) (next (cdr cs)) cs))))
   (define (after c cs) (and (pair? cs) (char=? c (car cs)) (cdr cs)))
   (define (sign cs) (or (after #\+ cs) (after #\- cs)))
-  (define (power cs)                    ; one with five digits would take for ever, after #e
-    (let* ((e (after #\e cs)) (rest (and e (digits (or (sign e) e)))))
-      (cond ((not e) cs) (rest (and (< (- (length e) (length rest)) 6) rest)) (else #f))))
+  (define (power cs)                    ; one with five digits would take for ever, after #e, and
+                                        ; Gauche does not read #e1e999
+    (let* ((e (or (after #\e cs) (after #\E cs))) (rest (and e (digits (or (sign e) e)))))
+      (cond ((not e) cs) (rest (and (< (- (length e) (length rest)) longest) rest)) (else #f))))
   (define (size cs)                     ; what comes after a number without a sign, or #f
     (let ((rest (digits cs)))
       (cond ((and rest (after #\/ rest)) => digits)
@@ -182,14 +184,14 @@
              => (lambda (l) (let ((end (digits l))) (cond (end (power end)) (rest (power l)) (else #f)))))
             (else (and rest (power rest))))))
   (define (imaginary? cs)               ; +2i, and not 0
-    (let* ((from (sign cs)) (rest (and from (or (size from) from))))
+    (let* ((from (and (= radix 10) (sign cs))) (rest (and from (or (size from) from))))
       (and rest (equal? rest '(#\i))
            (or (eq? rest from) (any? (lambda (c) (memv c (string->list "123456789"))) from)))))
   (let next ((cs (string->list t)))
     (if (and (pair? cs) (char=? #\# (car cs)))
         (let ((r (and (pair? (cdr cs))
-                      (assv (cadr cs) '((#\x . 16) (#\b . 2) (#\o . 8) (#\d . 10) (#\e . #f) (#\i . #f))))))
-          (and r (begin (if (cdr r) (set! radix (cdr r))) (next (cddr cs)))))
+                      (assv (char-downcase (cadr cs)) '((#\x . 16) (#\b . 2) (#\o . 8) (#\d . 10) (#\e . #f) (#\i . #f))))))
+          (and r (begin (if (cdr r) (set! radix (cdr r))) (if (char-ci=? #\e (cadr cs)) (set! longest 3)) (next (cddr cs)))))
         (let ((rest (size (or (sign cs) cs))))
           (and (or (equal? rest '()) (imaginary? cs) (and rest (imaginary? rest))
                    (member t '("+inf.0" "-inf.0" "+nan.0" "-nan.0")))
@@ -222,5 +224,6 @@
   (let-values (((data forms) (read-with (lambda (port) (read-everything file port found!)))))
     (if (not (guard (e (#t #f)) (same? data (read-with as-the-system-reads))))
         (error (string-append file ": this system reads something else here than I do")))
-    (if (null? data) (error (string-append file ": there is nothing in this file")))
+    ;; what is no file can look so, a folder in chibi for example
+    (if (and (null? data) (equal? "" (text-in file))) (error (string-append file ": there is nothing in this file")))
     (k data forms)))

@@ -171,12 +171,24 @@
                     (wrong "a call is a list, and this ends with a dot and something else"))
                    (else (noted e (each e env)))))))))
 (define (each es env) (map-in-order (lambda (e) (expand e env)) es))
+;; Of all but the last one nobody wants the value, so a cond-expand can stand there for nothing.
+(define (in-a-row es env)
+  (define (nothing? e)
+    (parameterize ((place e))
+      (and (eq? 'cond-expand (head e env)) (assq 'cond-expand finders)
+           (null? (cdr (in-its-place 'cond-expand e env))))))
+  (cond ((null? es) '()) ((null? (cdr es)) (each es env))
+        ((nothing? (car es)) (in-a-row (cdr es) env))
+        (else (let ((new (expand (car es) env))) (cons new (in-a-row (cdr es) env))))))
 ;; What comes after the word.  Each of these gets the rest of the form, and gives the new one.
 (define expanders
   (append
    (map (lambda (word) (list word each))
-        '(if begin and or when unless delay delay-force))
+        '(if and or delay delay-force))
    (list
+    (list 'begin in-a-row)
+    (list 'when (lambda (l env) (let ((test (expand (car l) env))) (cons test (in-a-row (cdr l) env)))))
+    (list 'unless (lambda (l env) (let ((test (expand (car l) env))) (cons test (in-a-row (cdr l) env)))))
     (list 'quote (lambda (l env) (quoted l env)))
     (list 'quasiquote (lambda (l env) (list (expand-template (first l) 1 env))))
     (list 'set! (lambda (l env) (cons (as-variable (first l) env) (each (cdr l) env))))

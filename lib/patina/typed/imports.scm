@@ -110,7 +110,7 @@
 (define (import-all sets find) (fold (lambda (set l) (append (import-names set find #f) l)) '() sets))
 
 ;;; What is there before the part begins: see! for `look-at-program`.
-(define (see-imports! found libraries)
+(define (see-imports! found libraries letters)
   (define hidden-here '())
   (for-each (lambda (b)
               (if (not (eq? (car b) (cdr b))) (set! called (cons (cons (cdr b) (car b)) called)))
@@ -140,12 +140,19 @@
     (fold with-thing
           (fold with-thing start
                 ;; an A of another library would be in the way of (All (A) ...)
-                (filter (lambda (t) (not (or (assq (car t) found) (standard-name? (car t)) (letter? (car t)))))
+                (filter (lambda (t) (not (or (assq (car t) found) (standard-name? (car t))
+                                             (memq (car t) letters))))
                         (map as-written types)))
           (all-things libraries))))
 (define (all-things libraries)
   (fold (lambda (t all) (if (assq (car t) all) all (cons t all))) '()
         (append-map library-things libraries)))
+
+(define (letters-in x)                  ; the A of (All (A) ...)
+  (cond ((not (pair? x)) '())
+        ((and (identifier? (car x)) (eq? 'All (spelled (car x))) (pair? (cdr x)))
+         (append (written-names (second x)) (letters-in (cddr x))))
+        (else (append (letters-in (car x)) (letters-in (cdr x))))))
 
 ;;; A part of a file has a name if it is a library, and #f if it is the program.  exports: its forms
 ;;; (export x ...).  lines: more type lines for it.  The answer is what others can know of it, or #f if
@@ -160,7 +167,8 @@
                (let* ((found (import-all sets find))
                       (imported (map (lambda (s) (find (library-in s))) sets))
                       (sc (look-at-program (append lines forms)
-                                           (lambda () (see-imports! found imported)))))
+                                           (lambda ()
+                                             (see-imports! found imported (letters-in (append lines forms)))))))
                  (if sc (for-each (lambda (b)
                                     (let ((d (its-definition b sc)))
                                       (cond ((not (and d (item-expression (definition-item d))

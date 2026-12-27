@@ -65,15 +65,22 @@
     (if (and name (equal? end (end-of file (string-length end))))
         (string-copy file 0 (- (string-length file) (string-length end)))
         (folder file))))
+(define (absolute? f) (equal? "/" (string-copy f 0 (min 1 (string-length f)))))
+(define (same-file? a b)                ; as far as one can see: the text is all, if nothing is included
+  (define (includes? text)
+    (let next ((n 0))
+      (and (<= (+ n 7) (string-length text))
+           (or (string=? "include" (string-copy text n (+ n 7))) (next (+ n 1))))))
+  (or (equal? (short a) (short b))
+      (and (not (eq? (absolute? a) (absolute? b))) (there? a) (there? b)
+           (equal? (text-in a) (text-in b)) (not (includes? (text-in a))))))
+(define (files-called name end)
+  (filter there? (map (lambda (folder) (short (string-append folder (path-of name) end)))
+                      (append (roots-now) (map (lambda (f) (string-append f "/")) (library-folders))))))
 ;; The file of the library with this name, or #f.  Systems do not look into the folders in the same
 ;; order, so there may be only one.
 (define (file-with name)
-  (define (absolute? f) (equal? "/" (string-copy f 0 (min 1 (string-length f)))))
-  (define (same-file? a b)
-    (or (equal? a b) (and (not (eq? (absolute? a) (absolute? b))) (equal? (text-in a) (text-in b)))))
-  (let ((files (filter there? (map (lambda (folder) (short (string-append folder (path-of name) ".sld")))
-                                   (append (roots-now)
-                                           (map (lambda (f) (string-append f "/")) (library-folders)))))))
+  (let ((files (files-called name ".sld")))
     (cond ((null? files) #f)
           ((any? (lambda (f) (and (not (same-file? f (car files))) f)) files)
            => (lambda (other)
@@ -96,11 +103,19 @@
   (if (not (there? file)) (wrong (string-append file ": there is no such file")))
   (let ((x (guard (e ((error-object? e) (error-object-message e)))
              (read-file file (lambda (x line column) (note-place! x file line column))
-                        (lambda (data forms) (list forms data))))))
+                        (lambda (data forms)        ; the begin of (begin x) nobody has to import
+                          (for-each (lambda (d f) (if (not (pair? d)) (set-car! f (typed-word 'begin))))
+                                    data forms)
+                          (list forms data))))))
     (if (string? x) (wrong x) x)))
 ;; What stands in the place of (include name ...).  The files are looked for beside the one in which
 ;; this stands, as Patina and Gauche do for a program; chibi does that where it was started.
-(define (included names use?) (append-map car (contents-of names)))
+(define (included names use?)
+  (if (library-now)
+      (wrong (list "chibi looks for this where the program was started: in a library, put the include"
+                   "outside of the begin, as a declaration")))
+  (append-map car (contents-of names)))
+(define library-now (make-parameter #f))
 (define (contents-of names)
   (let ((here (place-now)))
     (if (not here) (wrong "a macro makes this, and the systems do not agree where the file is then"))
@@ -124,15 +139,16 @@
   (define (has-library? name)
     (if (not (library-name? name)) (wrong "this names no library:" (list (code name))))
     (or (member name libraries-here)
-        (and (file-with name) (not (patinas-own? (file-with name) name))
-             (wrong (list "the systems do not agree whether" (code name) "is there: Gauche does not find it"
-                          "by itself")))
+        (and (or (and (file-with name) (not (patinas-own? (file-with name) name)))
+                 (pair? (files-called name ".scm")) (pair? (files-called name ".sci")))  ; for Gauche
+             (wrong (list "the systems do not agree whether" (code name) "is there: Gauche looks for it in"
+                          "another way")))
         (eval (list 'cond-expand (list (list 'library name) #t) '(else #f))
               (environment '(scheme base)))))
   (define (so? r)
     (if (and (pair? r) (not (symbol? (car r))))
         (wrong "a macro makes this condition, and some systems do not know its words then"))
-    (cond ((symbol? r) (or (eq? r 'else) (memq r (features))))
+    (cond ((symbol? (as-data r)) (or (eq? (as-data r) 'else) (memq (as-data r) (features))))
           ((not (and (list? r) (pair? r))) (wrong "this is no name of a feature:" (list (code r))))
           ((eq? (car r) 'and) (every? so? (cdr r)))
           ((eq? (car r) 'or) (any? so? (cdr r)))
@@ -140,9 +156,11 @@
            (wrong "I do not know this condition:" (list (code r))))
           ((eq? (car r) 'not) (not (so? (second r))))
           (else (has-library? (second r)))))
+  (if (not (every? (lambda (c) (and (pair? c) (list? c))) clauses))
+      (wrong "a clause looks like this:" (list " " (code '(condition form ...)))))
   (if (memq 'else (map (lambda (c) (as-data (car c))) (if (pair? clauses) (cdr (reverse clauses)) '())))
       (wrong "else stands in the last clause"))
-  (let ((c (any? (lambda (c) (and (so? (if (pair? (car c)) (car c) (as-data (car c)))) c)) clauses)))
+  (let ((c (any? (lambda (c) (and (so? (car c)) c)) clauses)))
     (if c (cdr c) (wrong "no clause fits this system, and then not all systems go on"))))
 
 ;;; A file is some libraries, and perhaps a program after them.
@@ -151,11 +169,11 @@
     (if (not (without-complaint file #f
                (lambda ()
                  (parameterize ((roots-now (list (folder file))))
-                   (set! parts (parts-of file (forms-in file) #t))))))
+                   (set! parts (parts-of file (forms-in file) #t))
+                   (if (null? parts) (wrong (string-append file ": there is nothing in this file")))))))
         #f
-        (let ((types (append (filter (lambda (f) (not (member (short f) (map short more-types))))
-                                     (types-beside file))
-                             more-types)))
+        (let ((types (fold (lambda (f l) (if (any? (lambda (g) (same-file? f g)) l) l (append l (list f))))
+                           '() (append (types-beside file) more-types))))
           (for-each (lambda (p) (if (not (look-at p types file)) (set! fine? #f))) parts)
           fine?))))
 ;; A part is (name import-sets exports forms late), and the name of the program is #f.  exports: the
@@ -196,7 +214,7 @@
      (for-each (lambda (e) (if (not (export? e)) (wrong "this cannot be exported:" (list (code e))))) l)
      (list '() '() (list d) '()))
     ((begin) (list '() '() '() l))
-    ((include) (list '() '() '() (included l #f)))
+    ((include) (list '() '() '() (append-map car (contents-of l))))
     ((include-library-declarations) (list (append-map second (contents-of l)) '() '() '()))
     ((cond-expand) (list (chosen l #f) '() '() '()))
     (else (wrong "I do not know this declaration of a library"))))
@@ -207,7 +225,7 @@
     (define (seen! what) (if name (set! libraries-seen (cons (cons name what) libraries-seen))))
     (seen! 'open)
     (let ((new
-           (parameterize ((roots-now (cons (root file name) (roots-now))) (file-now file))
+           (parameterize ((roots-now (cons (root file name) (roots-now))) (file-now file) (library-now name))
             (and (without-complaint file name
                   (lambda ()
                     (for-each (lambda (set)
@@ -287,9 +305,12 @@
   (define (in? x f)
     (cond ((pair? f) (or (in? x (car f)) (in? x (cdr f)))) ((vector? f) (in? x (vector->list f)))
           (else (eq? x f))))
+  (define (hides? x)                    ; what an include brings nobody has read
+    (any? (lambda (b) (and (memq (cdr b) '(include include-ci)) (in? (car b) (fourth part)))) x))
   (define standard
     (or (and (every? (lambda (set) (standard-library (library-in set))) (second part))
-             (quiet (lambda () (import-all (second part) standard-library))))
+             (let ((all (quiet (lambda () (import-all (second part) standard-library)))))
+               (and all (not (hides? all)) all)))
         '()))
   (map (lambda (e)
          (let* ((x (if (pair? e) (second e) e)) (old (assq x standard)))

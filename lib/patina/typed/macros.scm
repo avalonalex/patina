@@ -26,6 +26,12 @@
         ((vector? x) (vector-map as-data x))
         (else (spelled x))))
 
+(define (outside-of x)                  ; what x means where it is written, if nothing there defines it
+  (if (alias? x)
+      (if (alias? (alias-name x)) (outside-of (alias-name x))
+          ((frame-outside (last (alias-env x))) (alias-name x)))
+      (outside x)))
+
 ;;; The rules, when a macro is defined.
 (define (macro-of rules env)            ; (syntax-rules ...), or (syntax-rules dots ...)
   (let* ((own? (and (list? rules) (pair? (cdr rules)) (identifier? (second rules))))
@@ -40,8 +46,10 @@
            (literal? (any? (lambda (x) (dots? x dots)) (car l)))
            (m (make-macro (car l) (cdr l) (and (not literal?) dots) env)))
       ;; chibi asks what ... means, and the others how it is written
-      (if (or (and (not own?) (part-of? '... (as-data (cdr l))) (not (means? '... '... env)))
-              (any? (lambda (c) (and (eq? '... (car c)) (part-of? (cdr c) (as-data (cdr l))))) called))
+      (if (any? (lambda (x)
+                  (if (eq? '... (spelled x)) (not (or own? (means? x '... env)))
+                      (eq? '... (outside-of x))))
+                (written-names (cdr l)))
           (wrong (list "here" (code '...) "is not imported, or under another name, and the systems do"
                        "not agree which name stands for dots then")))
       (for-each (lambda (r) (parameterize ((place r)) (check-rule! r m))) (cdr l))
