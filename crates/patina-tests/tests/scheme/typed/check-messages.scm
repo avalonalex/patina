@@ -186,7 +186,7 @@
   (says ("in (vector-ref 0 v)"
          "   0 has to be Vector"
          "in (vector-ref 0 v)"
-         "   v is (Vectorof Integer) and has to be Natural")
+         "   v is (Vectorof Natural) and has to be Natural")
     (let ((v (vector 1 2))) (+ 1 (vector-ref 0 v))))
   ;; but this is certain
   (says ("in (string-append \"a\" 5)"

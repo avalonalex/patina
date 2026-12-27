@@ -124,7 +124,18 @@
 (define (note-new-vector! v e r sc)     ; v gets the value of e, and that is r
   (set-variable-made! v (and (memq (spelling (result-object r)) '(#f it))       ; see `either`
                              (tagged? (without-conditions (result-type r)) 'vec) (cons e sc))))
-(define (contents-wanted v) (and (variable-contents v) (list 'vec (variable-contents v))))
+;; The value for the variable v.  Of a vector with nothing but numbers that are not below 0, nobody
+;; can say yet if others will come.  So at first it is for these alone.
+(define (look-for-variable v e sc)
+  (define (for t) (look e sc (list 'vec t)))
+  (if (variable-contents v) (for (variable-contents v))
+      (let ((r (look e sc #f)))
+        (or (and (pair? e) (any? (lambda (name) (standard? (car e) name sc)) '(vector make-vector))
+                 (equal? '(vec int) (without-conditions (result-type r)))
+                 (let ((better (attempt (lambda () (for 'nat)))))
+                   (if better (set-variable-contents! v 'nat))
+                   better))
+            r))))
 (define (make-again e r sc want)        ; e: the vector itself, or what is put into it
   (define (make-for v t)
     (let* ((t (if (younger? t (variable-age v)) 'any t)) (made (variable-made v)) (now (variable-contents v))

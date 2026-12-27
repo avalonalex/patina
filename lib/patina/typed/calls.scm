@@ -218,7 +218,13 @@
     (fold ask s ps))
   (define all (append others procedures))
   (let ((nothing (map (lambda (id) (list id '() '())) ids)))
-    (let next ((s (or (and want (asked all (fit (plain (fn-result f)) (plain want) nothing) #f))
+    (define (wanted want) (fit (plain (fn-result f)) want nothing))
+    (let next ((s (or (and want
+                           (or (asked all (wanted (plain want)) #f)
+                               ;; whether a condition is so, `held-against` finds out
+                               (and (has-inside? (plain want) '(such))
+                                    (asked all (wanted (without-any-condition want)) #f)
+                                    (wanted (plain want)))))
                       (asked all nothing #t)))
                (rounds 0))
       (let* ((new (fold read (asked procedures s #t) lambdas))
@@ -234,6 +240,10 @@
                (map (lambda (id) (cons id (best id (fn-result f) new))) ids))
               ((> rounds 6) (wrong it-grows))
               (else (next larger (+ rounds 1))))))))
+;; Not the ones inside of it either.
+(define (without-any-condition t)
+  (cond ((no-parts? t) t) ((eq? 'such (car t)) (without-any-condition (third t)))
+        (else (map without-any-condition t))))
 ;; A new vector can be made for more than what is in it, and only that has to go into p.
 (define (fit-elements t p s)
   (let ((t (plain t)))

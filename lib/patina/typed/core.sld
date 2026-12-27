@@ -13,7 +13,7 @@
           tag tagged? none none? pair-type list-of list-type? make-fn fn-vars fn-params fn-rest
           fn-result fn-test instance spelling parts kinds-in all-members join* one-value? general
           type-variables substitute seen field-types apart? promise-type?
-          make-such plain as-condition with-objects with-objects-in-type ->sum sum->object fn-names
+          make-such no-parts? plain as-condition with-objects with-objects-in-type ->sum sum->object fn-names
           forgotten objects-in-fact
           ;; what is known at a place
           yes no failed conj disj opposite compare compare-all less at-most assume prove nothing-known condition-of
