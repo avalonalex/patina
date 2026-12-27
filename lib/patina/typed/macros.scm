@@ -11,6 +11,7 @@
   (env alias-env)                       ; what is known where the macro stands
   (number alias-number))                ; of the use that has made it
 (define names-made 0)                   ; these are counted, and the uses of macros too
+(define names-of-others 0)              ; so many are in libraries that have been looked at
 (define (next-number!) (set! names-made (+ names-made 1)) names-made)
 (define-record-type macro
   (make-macro literals rules dots env) macro?

@@ -11,6 +11,10 @@
 (define place (make-parameter #f))      ; the expression that is being looked at
 (define uses (make-parameter '()))      ; and the uses of macros that it comes from, the last first
 
+;; If the program comes from files: ((form file line . column) ...), for each list that stands there.
+(define places '())
+(define (place-in-a-file x) (cond ((assq x places) => cdr) (else #f)))
+
 ;;; `complain` is for what may not be so.  Then the look goes on as if it was, because there can be
 ;;; more to complain about.  `wrong` is for what makes no sense, and ends the look.  In both, a line
 ;;; that is #f is left out.  (A name with a ! at its end says that something is changed, or that

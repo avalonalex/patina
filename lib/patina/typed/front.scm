@@ -3,13 +3,15 @@
 (define (check-forms forms)
   (listen (lambda () (look-at-program forms (lambda () start))) forms))
 (define (listen look forms)             ; prints the complaints of this look.  Were there none?
+  (= 0 (complaints-of look forms)))
+(define (complaints-of look forms)      ; how many were there?
   (set! complaints '()) (set! assigned '()) (set! read-already '())
   (set! for-the-end '())
   (parameterize ((place forms)) (catch look report))
   (let ((said (in-order (once-each (reverse complaints)))))
     (set! complaints '())
     (for-each print-complaint (filter (lambda (c) (pair? (complaint-lines c))) said))
-    (null? said)))
+    (length said)))
 ;;; (expand-forms '(form ...)) is the same program without macros.  It is #f if something is not
 ;;; written as it has to be, and then it says what.
 (define (expand-forms forms)
@@ -23,12 +25,24 @@
   (check-size! forms) (begin-work!) (set! all-work 0)
   (let ((new (expand-program forms (lambda () (set! sc (see!))))))
     (and new
-         (let ((items (items-of new)))
+         (let ((items (as-lines (items-of new))))
            (check-lines! items sc)
            (let ((names (append (types-of-program items sc) (scope-names sc))))
              (look-at-block items
                             (fold believe-in (with-names names sc) (filter (kind? 'belief) items))
                             #f #t))))))
+;; What is only believed of a procedure of this program is its type line, and then nobody looks at it.
+(define (as-lines items)
+  (define (defines? i j) (and (memq (car (item-names i)) (item-names j)) (not ((kind? 'line 'belief) j))))
+  (map (lambda (i)
+         (let ((d (and ((kind? 'belief) i) (any? (lambda (j) (and (defines? i j) j)) items))))
+           (cond ((not d) i)
+                 ((not ((kind? 'procedure) d))
+                  (parameterize ((place (item-form i)))
+                    (wrong "this is defined here, and it is no procedure: give it a type line")))
+                 (else (set-item-expression! d #f)
+                       (make-item 'line (item-form i) (item-names i) (item-expression i))))))
+       items))
 (define (believe-in i sc)
   (parameterize ((place (item-form i)))
     (with-outside (car (item-names i)) (type-written (item-expression i) sc) #f #f sc)))
@@ -59,8 +73,11 @@
   (let* ((place (complaint-place c)) (name (cdr (complaint-whose c)))
          (from (or (assq place origins) (cons place (cons place (complaint-uses c)))))
          (form (second from)) (place (as-written form (cddr from))))
+    (print-place (or (any? place-in-a-file (append (cdr from) (complaint-uses c)))
+                     (any? place-in-a-file
+                          (if (and (pair? places) (pair? form)) (filter pair? (pairs-on-top form)) '()))))
     (if name (begin (print name 60) (display ": ")))
-    (display "in ") (print place 60) (newline)
+    (if (not (string? place)) (begin (display "in ") (print place 60) (newline)))   ; a whole file
     (for-each (lambda (line)
                 (display "  ")
                 (for-each (lambda (part) (display " ") (print-part part))
@@ -71,6 +88,9 @@
                (complaint-lines c)
                (map (lambda (call) (list "this is what it does for" (vector (written call) 60)))
                     (first-ones (complaint-calls c) 3))))))
+(define (print-place p)                 ; (file line . column), or #f
+  (if p (for-each display (list (first p) ":" (second p) ":" (cddr p) ": "))))
+(define (pairs-on-top l) (if (pair? l) (cons (car l) (pairs-on-top (cdr l))) '()))
 (define (written form)                  ; as it stands in the program
   (cond ((assq form origins) => (lambda (from) (as-written (second from) (cddr from)))) (else form)))
 ;;; (watch-loops! #t): from now on one can see how the types of a loop are found.

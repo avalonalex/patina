@@ -26,7 +26,11 @@
   (import (scheme base) (scheme write) (patina typed core))
   (export check-forms expand-forms standard-type watch-loops!
           accepted remember!           ; for the macro `typed`, in (patina typed)
-          all-names)                    ; for a test, of the names that `typed` finds
+          all-names                     ; for a test, of the names that `typed` finds
+          ;; the rest is for `(patina typed files)`
+          begin-files! end-files! note-place! place-in-a-file place-now at splice! wrong code as-data
+          complaints-of quiet separate-look typed-word print print-place last
+          standard-library unchecked-library unchecked-meaning import-names library-in look-at-part)
   (include "complain.scm" "facts.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "texts.scm" "shapes.scm"
            "macros.scm" "expand.scm" "forms.scm" "definitions.scm" "lambdas.scm" "rules.scm"
-           "records.scm" "table.scm" "known.scm" "front.scm"))
+           "records.scm" "table.scm" "known.scm" "imports.scm" "front.scm"))

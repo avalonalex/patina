@@ -136,7 +136,7 @@
                           (substitute (filter (lambda (b) (not (none? (cdr b)))) guess) p))))))
 (define (holds-places? t)               ; something that can be written to
   (let next ((t t) (names '()))         ; names: of the types that we are inside of
-    (and (pair? t)
+    (and (pair? t) (not (eq? 'sym (car t)))     ; in (sym use) no type is called `use`
          (or (memq (car t) '(vec param rec own)) (next (car t) names) (next (cdr t) names)
              (and (eq? (car t) 'use) (not (memv (second t) names))
                   (any? (lambda (m) (next m (cons (second t) names))) (kinds-in t)))))))

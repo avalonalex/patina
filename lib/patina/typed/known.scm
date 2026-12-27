@@ -13,8 +13,7 @@
          (or (null? (cddr n)) (works? (cddr n))
              (begin (set! empty (cons (car n) empty)) #f))
          (second n)))
-  (define (hide! x)
-    (let ((new (own-name x))) (set! hidden (cons new hidden)) (put! x new) new))
+  (define (hide! x) (let ((new (hidden-name x))) (put! x new) new))
   (define (put! x m) (set! found (cons (cons x m) found)))
   (for-each (lambda (u)
               (let ((x (car u)))
@@ -40,11 +39,12 @@
                                                      "another name")))))
                             ((not (eq? m (cdr old))) (hide! x)))))))
             names)
-  (set! outside
+  (set-outside!
         (lambda (x)
           (cond ((assq x found) => cdr)
                 ((standard-name? x) (hide! x))  ; a macro has taken it out of a constant
                 (else x)))))
+(define (hidden-name x) (let ((new (own-name x))) (set! hidden (cons new hidden)) new))
 (define (reserve! x line) (set! reserved (cons (cons x line) reserved)))
 (define all-names                       ; those of standard Scheme, and the words of this library
   (append (map car standard-procedures) standard-procedures-for-later
@@ -55,7 +55,8 @@
   (let ((y (without-number x)))
     (define (known-as? . kinds)
       (any? (lambda (k) (and (eq? y (thing-name k)) (memq (thing-kind k) kinds))) known))
-    (cond ((null? libraries) #f)
+    (cond ((assq x not-known) => cdr)   ; it comes from another file
+          ((null? libraries) #f)
           ((memq x hidden)
            (cond ((any? (lambda (l) (and (memq y (cdr l)) (car l))) libraries)
                   => (lambda (library)

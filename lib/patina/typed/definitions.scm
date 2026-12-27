@@ -12,7 +12,8 @@
 ;;; line.
 (define-record-type item
   (new-item kind form names expression number) item?
-  (kind item-kind) (form item-form) (names item-names) (expression item-expression)
+  (kind item-kind) (form item-form) (names item-names)
+  (expression item-expression set-item-expression!)     ; #f for a procedure that is only believed
   (number item-number set-item-number!))
 (define (make-item kind form names expression) (new-item kind form names expression 0))
 (define (kind? . kinds) (lambda (i) (memq (item-kind i) kinds)))
@@ -84,7 +85,7 @@
   (type definition-type set-definition-type!)   ; or the one that a procedure turned out to have
   (rule definition-rule)                ; for reading a field, as for a standard procedure
   (state definition-state set-definition-state!)        ; `waiting`: a procedure that nobody has
-                                        ; looked at; `broken`: do not use it, there is a complaint;
+                                        ; looked at; `believed`: nobody will; `broken`: do not use it, there is a complaint;
                                         ; or #f, as for most
   (inside definition-inside set-definition-inside!)     ; definitions of what is in its value
   (mentioned? definition-mentioned? set-definition-mentioned!))         ; does somebody need it?
@@ -130,7 +131,8 @@
              (let ((line (assq x types)))
                (make-definition i b (and line (cdr line)) #f #f
                                 (cond ((or ((kind? 'record) i) (wrong-line? x)) 'broken)
-                                      (((kind? 'procedure) i) 'waiting) (else #f))
+                                      ((not ((kind? 'procedure) i)) #f)
+                                      ((item-expression i) 'waiting) (else 'believed))
                                 '() #f)))
            (item-names i))))
 ;; A variable that is assigned holds what its type line says.  If it has none, then it is no
