@@ -5,9 +5,9 @@
 ;; in the expansion, and what that spelling is bound to is the subject here.
 ;;
 ;; **This file is a scoreboard, landed before the change it scores** (#837's
-;; second PR). Every row but those the switch, #1285 and #1295 added (listed
-;; below) passed when it was written, on both backends, and says "nothing
-;; about this shape changes": the rows are the relinking
+;; second PR). Every row but those the switch, #1285, #1295 and #887 added
+;; (listed below) passed when it was written, on both backends, and says
+;; "nothing about this shape changes": the rows are the relinking
 ;; shapes that no lane held — a generated macro over a private variable or
 ;; keyword, in the form that made it and in later ones; a relinked
 ;; assignment; introduced state; a keyword an expansion introduces under a
@@ -38,12 +38,19 @@
 ;;   own scopes. Bound by name, the definer's keyword was what the
 ;;   generated macro expanded, `((kc-tag 1) (kc-tag 2) (lib-kc-priv 3))`.
 ;;   Gauche answers as asserted; chibi does not (below).
-;; - The six rows under "The spelling is no name". Until the switch the
-;;   spelling a relinked identifier was given was an alias in the using
-;;   namespace, a name a program could read, assign, expand, define over
-;;   and match as a literal. In the file's order the rows answered `(42
-;;   42)`, `(mine 42)`, `(assigned hacked)`, `((leak-kw 1) (leak-kw 9)
-;;   (leak-kw 3))`, `(matched matched other other)` and `(hit miss)`.
+;;
+;; It added six more, which #887 took out: that the spelling a relinked
+;; identifier is given is no name a program can read, assign, expand, define
+;; over or match as a literal. They read the spelling from a quoting macro,
+;; which answers the name the template wrote since #887, as it does under
+;; chibi and Gauche. They are Rust tests now, which read the spelling from
+;; what a generated macro carries: `macro_definition_env.rs`'s
+;; `a_relinked_spelling_is_no_name_in_the_programs_text` and
+;; `a_definition_of_a_relinked_spelling_captures_nothing`, and
+;; `hygiene_matrix.rs`'s
+;; `a_program_identifier_spelled_as_a_relinked_literal_does_not_match`. What
+;; two of them staged beside the spelling is the row "and in a library that
+;; imports another binding of the name", which #887 did not change.
 ;;
 ;; **#1285 added three rows**, on when a literal and a name spelled otherwise
 ;; are one binding. Gauche and chibi answer all three as asserted.
@@ -63,22 +70,26 @@
 ;; was refused where it is relinked, with "Expected syntax-rules". Gauche
 ;; answers as asserted, and so does chibi, run as below.
 ;;
+;; **#887 added eleven rows that failed before it**, on both backends: those
+;; under "A template's name used as data". The comments there say what they
+;; answered. Gauche and chibi answer all eleven as asserted.
+;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
 ;; Relinking applies to a macro from *another* library, so the macros are
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all sixty-one rows
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all sixty-seven rows
 ;; as asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
 ;; files and the rest of this file as the program (2026-11-16; the second
-;; batch's four rows, the definer row, the six rows on the spelling, and
-;; the whole file again, 2026-11-17; the row on a definer's keyword beside
-;; an earlier generated macro, and the whole file again, 2026-11-20; the rows
-;; of #1285 and #1295, and the whole file again, 2026-12-25). It agrees on
-;; fifty-two of the sixty-one. The nine it does not are seven of the
+;; batch's four rows, the definer row, and the whole file again,
+;; 2026-11-17; the row on a definer's keyword beside an earlier generated
+;; macro, and the whole file again, 2026-11-20; the rows of #1285, #1295 and
+;; #887, and the whole file again, 2026-12-26). It agrees on
+;; fifty-eight of the sixty-seven. The nine it does not are seven of the
 ;; nine rows on a keyword an expansion introduces under its library's
 ;; private spelling, the generated definer's row and the row on a
 ;; definer's keyword beside an earlier generated macro; the comment above
@@ -451,6 +462,34 @@
              ((_ anything) 'no-match))))))
     (define-syntax feed (syntax-rules () ((_ k) (k priv-lit))))))
 
+;; The two again, from libraries: `lit-m` is generated in one, and used in
+;; another that imports a third's bindings of the two private names.
+(define-library (probe litmade)
+  (export lit-m)
+  (import (scheme base) (probe litguard))
+  (begin (def-lit-matcher lit-m)))
+
+(define-library (probe litnames)
+  (export lit priv-lit)
+  (import (scheme base))
+  (begin
+    (define lit 'another-librarys)
+    (define priv-lit 'another-librarys)))
+
+(define-library (probe lituser)
+  (export lit-answers)
+  (import (scheme base) (probe litguard) (probe litonly) (probe litmade)
+          (probe litnames))
+  (begin
+    (define lit-answers
+      (list (use-lit lit-m)
+            (lit-m lit)
+            (lit-m 7)
+            (let-syntax ((k (syntax-rules (priv-lit)
+                              ((_ priv-lit) 'hit)
+                              ((_ x) 'miss))))
+              (list (feed k) (k priv-lit) (k 7)))))))
+
 ;; Two private variables that hold one procedure, `car`'s, the first of them
 ;; a generated macro's literal.
 (define-library (probe litcar)
@@ -605,7 +644,8 @@
         (probe shadow) (probe kwgen) (probe kwintro) (probe defdef)
         (probe kwcarry) (probe settle) (probe fwd)
         (probe applying) (probe setcall) (probe control)
-        (probe litguard) (probe litonly) (probe litcar) (probe litrename)
+        (probe litguard) (probe litonly) (probe lituser) (probe litcar)
+        (probe litrename)
         (probe litshared) (prefix (only (probe litshared) shared-lit) their-)
         (probe litgen)
         (probe transgen) (probe transuser) (probe transown)
@@ -621,7 +661,7 @@
 ;; longer meet the spelling a relinked `secret` is given (the library's
 ;; comment says why), so the row checks only that a template's own names
 ;; read their own values. The checks that can meet the spelling are Rust
-;; tests, which read it from an expansion and write a range of names
+;; tests, which read it from a generated macro and write a range of names
 ;; around it (`macro_definition_env.rs`'s
 ;; `a_template_that_writes_the_relinked_spelling_*`).
 (define collided (collide-all))
@@ -940,158 +980,183 @@
   '((lib-kc-priv 1) (kc-tag 2) (lib-kc-priv 3))
   (list (kc-k 1) (kc-d 2) (use-kc-priv 3)))
 
-;; ─── The spelling is no name ────────────────────────────────────────────────
+;; ─── A template's name used as data ─────────────────────────────────────────
 
-;; The rows the switch added (the header lists what each answered before).
+;; The rows #887 added. An identifier a template writes where it is data — a
+;; `case` datum, what a macro quotes or puts in a quasiquote, a
+;; `cond-expand` feature — is the name the template wrote, whatever its
+;; library means by it. `(probe data)` has a binding of its own for each
+;; name its templates use so: the variables `data-var` and `data-dots`, the
+;; keyword `data-kw` and `full-unicode`, a feature of all three
+;; implementations. So the expansion relinks them, and until #887's fix one
+;; that was data kept the spelling it was given: a list read
+;; `(data-var.428 …)`, no datum matched and no feature was found.
 ;;
-;; A relinked identifier is given a spelling of its own in the expansion,
-;; and a program can learn it: a quoting macro handed the identifier
-;; answers that spelling as a symbol, where chibi and Gauche answer the name
-;; the template wrote (an open defect of its own: a relinked identifier as
-;; data keeps the spelling relinking gave it). `(spell-…)` is that leak.
-;; The rows then use the symbol as a program would a name, through `eval`,
-;; and want what every implementation answers for a name the program bound
-;; nowhere: the spelling is bound nowhere either.
-;;
-;; **Each row is right under both readings of the leak.** Under chibi and
-;; Gauche the symbol is the written name, so each row has a private name of
-;; its own, which the program binds nowhere in this file, before or after:
-;; a row that left `leak-defined` defined would otherwise make the next
-;; row's assignment succeed there. The two literal rows bind the written
-;; name to something of another library's, `(probe leaknames)`, where it
-;; would otherwise be unbound, since chibi and Gauche disagree on a
-;; literal against an unbound name of its spelling (the header's last
-;; paragraph before "Staging").
-;;
-;; The first four rows `eval` in `(interaction-environment)`. That is this
-;; program's top level under Patina and chibi and another module under
-;; Gauche (`gosh -r7` runs a script in `r7rs.user` and answers `user`), so
-;; the rows ask it for nothing the program defined. The two literal rows
-;; need a macro in the environment they `eval` in, and take it from a
-;; library through `(environment …)`, which all three stage alike. The
-;; shape those two cannot stage, a program's own identifier and the
-;; generated macro in **one** namespace, is a Rust test
-;; (`a_program_identifier_spelled_as_a_relinked_literal_does_not_match`,
-;; `hygiene_matrix.rs`).
-(define-library (probe leak)
-  (export get-leak-read spell-leak-read
-          get-leak-defined spell-leak-defined
-          get-leak-assigned spell-leak-assigned
-          use-leak-kw spell-leak-kw
-          def-leak-matcher use-leak-lit spell-leak-lit
-          feed-leak spell-leak-fed)
+;; What the references answer differently from each other here, or cannot
+;; stage, is a Rust test (`macro_definition_env.rs`'s
+;; `a_templates_name_is_data_past_what_the_references_agree_on`).
+(define-library (probe data)
+  (export classify show-names quasi-names which-feature hand-name def-namers
+          def-escaper)
   (import (scheme base))
   (begin
-    (define leak-read 42)
-    (define leak-defined 42)
-    (define leak-assigned 42)
-    (define leak-lit 'the-library-binding)
-    (define leak-fed 'the-library-binding)
-    (define-syntax leak-kw (syntax-rules () ((_ x) (list 'leak-kw x))))
+    (define data-var 'the-librarys)
+    (define-syntax data-kw (syntax-rules () ((_ x) (list 'data-kw x))))
+    (define full-unicode 'the-librarys)
+    (define data-dots 'the-librarys)
     (define-syntax quote-it (syntax-rules () ((_ x) 'x)))
-    (define-syntax get-leak-read (syntax-rules () ((_) leak-read)))
-    (define-syntax spell-leak-read
-      (syntax-rules () ((_) (quote-it leak-read))))
-    (define-syntax get-leak-defined (syntax-rules () ((_) leak-defined)))
-    (define-syntax spell-leak-defined
-      (syntax-rules () ((_) (quote-it leak-defined))))
-    (define-syntax get-leak-assigned (syntax-rules () ((_) leak-assigned)))
-    (define-syntax spell-leak-assigned
-      (syntax-rules () ((_) (quote-it leak-assigned))))
-    (define-syntax use-leak-kw (syntax-rules () ((_ x) (leak-kw x))))
-    (define-syntax spell-leak-kw (syntax-rules () ((_) (quote-it leak-kw))))
-    (define-syntax def-leak-matcher
+    (define-syntax quasi-it
+      (syntax-rules () ((_ x y) `(x ,(+ 1 1) (y ,@(list 3)) #(y) . x))))
+    (define-syntax classify
+      (syntax-rules ()
+        ((_ v)
+         (case v
+           ((data-var) 'variable)
+           ((1 data-kw) 'keyword)
+           (else 'neither)))))
+    (define-syntax show-names
+      (syntax-rules ()
+        ((_) (quote-it (data-var (data-kw #(data-var)) . data-kw)))))
+    (define-syntax quasi-names
+      (syntax-rules () ((_) (quasi-it data-var data-kw))))
+    ;; The clause is code: its `data-var` is the library's variable.
+    (define-syntax which-feature
+      (syntax-rules ()
+        ((_)
+         (cond-expand
+           (data-var 'no-feature)
+           (full-unicode (list 'the-feature data-var))
+           (else 'neither)))))
+    (define-syntax hand-name (syntax-rules () ((_ m) (m data-var))))
+    (define-syntax def-namers
+      (syntax-rules ()
+        ((_ sort show feature)
+         (begin
+           (define-syntax sort
+             (syntax-rules ()
+               ((_ v)
+                (case v
+                  ((data-var) 'variable)
+                  ((data-kw) 'keyword)
+                  (else 'neither)))))
+           (define-syntax show
+             (syntax-rules () ((_ x) (quote-it (data-var x (data-kw))))))
+           (define-syntax feature
+             (syntax-rules ()
+               ((_)
+                (cond-expand
+                  (full-unicode 'the-feature)
+                  (else 'neither)))))))))
+    ;; What it makes has `data-dots` for its ellipsis, and escapes it.
+    (define-syntax def-escaper
       (syntax-rules ()
         ((_ name)
          (define-syntax name
-           (syntax-rules (leak-lit)
-             ((_ leak-lit) 'matched)
-             ((_ anything) 'other))))))
-    (define-syntax use-leak-lit (syntax-rules () ((_ m) (m leak-lit))))
-    (define-syntax spell-leak-lit (syntax-rules () ((_) (quote-it leak-lit))))
-    (define-syntax feed-leak (syntax-rules () ((_ k) (k leak-fed))))
-    (define-syntax spell-leak-fed
-      (syntax-rules () ((_) (quote-it leak-fed))))))
+           (syntax-rules data-dots ()
+             ((_ x data-dots)
+              (quote-it ((data-dots data-dots) x data-dots))))))))))
 
-;; Another library's bindings of the two literal names.
-(define-library (probe leaknames)
-  (export leak-lit leak-fed)
+;; The same names, relinked in a library's body: by `(probe data)`'s macros
+;; there, and by the ones its generator makes there.
+(define-library (probe datauser)
+  (export user-names use-show)
+  (import (scheme base) (probe data))
+  (begin
+    (def-namers user-sort user-show user-feature)
+    (define user-names
+      (list (classify 'data-var) (user-sort 'data-kw) (user-show 1)
+            (which-feature) (user-feature)))
+    (define-syntax use-show (syntax-rules () ((_ x) (user-show x))))))
+
+;; A macro that quasiquotes, made in a library that has a `quasiquote` of its
+;; own and a binding of the datum's name.
+(define-library (probe datagen)
+  (export def-tagged)
   (import (scheme base))
   (begin
-    (define leak-lit 'another-librarys)
-    (define leak-fed 'another-librarys)))
+    (define-syntax def-tagged
+      (syntax-rules ()
+        ((_ name)
+         (define-syntax name (syntax-rules () ((_ x) `(data-tag ,x)))))))))
 
-;; A library that runs `(probe leak)`'s generator: `leak-match`'s literal
-;; is `(probe leak)`'s private `leak-lit`, relinked here, and
-;; `leak-lit-spelling` is the spelling it was given here.
-(define-library (probe leakuser)
-  (export leak-match leak-lit-spelling)
-  (import (scheme base) (probe leak))
+(define-library (probe datamid)
+  (export tagged)
+  (import (except (scheme base) quasiquote) (probe datagen))
   (begin
-    (def-leak-matcher leak-match)
-    (define leak-lit-spelling (spell-leak-lit))))
+    (define-syntax quasiquote (syntax-rules () ((_ x) 'datamids-own)))
+    (define data-tag 'the-librarys)
+    (def-tagged tagged)))
 
-(import (scheme eval) (scheme repl) (probe leak) (probe leakuser))
+(import (scheme eval) (probe data) (probe datauser) (probe datamid))
 
-(test-equal "a relinked template reference leaves no name behind"
-  '(no-such-name 42)
-  (list (guard (e (#t 'no-such-name))
-          (eval (spell-leak-read) (interaction-environment)))
-        (get-leak-read)))
+(define (classify-later v) (classify v))
 
-;; `read-leak-defined` expanded the getter before the spelling is defined.
-(define (read-leak-defined) (get-leak-defined))
-(eval (list 'define (spell-leak-defined) ''mine) (interaction-environment))
+(test-equal "a case datum is the name its template wrote"
+  '(variable keyword neither variable)
+  (list (classify 'data-var) (classify 'data-kw) (classify 'other)
+        (classify-later 'data-var)))
 
-(test-equal "nor a name whose definition captures earlier code"
-  '(42 42)
-  (list (read-leak-defined) (get-leak-defined)))
+(test-equal "so is a name a macro quotes"
+  '(data-var (data-kw #(data-var)) . data-kw)
+  (show-names))
 
-(test-equal "nor one an assignment reaches"
-  '(refused 42)
-  (list (guard (e (#t 'refused))
-          (eval (list 'set! (spell-leak-assigned) ''hacked)
-                (interaction-environment))
-          'assigned)
-        (get-leak-assigned)))
+(test-equal "and one a macro puts in a quasiquote"
+  '(data-var 2 (data-kw 3) #(data-kw) . data-var)
+  (quasi-names))
 
-;; #873.
-(test-equal "a relinked keyword leaves no name behind"
-  '((leak-kw 1) no-such-keyword (leak-kw 3))
-  (list (use-leak-kw 1)
-        (guard (e (#t 'no-such-keyword))
-          (eval (list (spell-leak-kw) 9) (interaction-environment)))
-        (use-leak-kw 3)))
+(define-syntax name-of (syntax-rules () ((_ x) 'x)))
 
-;; `leak-match` and the spelling its literal was given come from
-;; `(probe leakuser)`. The library's own mention matches; the spelling as a
-;; program writes it, the written name bound by another library, and a
-;; number do not.
-(define leak-matching (environment '(probe leakuser) '(probe leaknames)))
+(test-equal "and one a macro of the program's is handed"
+  '(data-var #t)
+  (list (hand-name name-of)
+        (eq? (hand-name name-of) (string->symbol "data-var"))))
 
-(test-equal "a program's identifier spelled as a relinked literal does not match it"
-  '(matched other other other)
-  (list (use-leak-lit leak-match)
-        (eval (list 'leak-match leak-lit-spelling) leak-matching)
-        (eval '(leak-match leak-lit) leak-matching)
-        (eval '(leak-match 7) leak-matching)))
+(define (which-feature-later) (which-feature))
 
-;; The other direction: a macro whose literal is spelled as the library's
-;; relinked `leak-fed`, handed the library's own. The spelling is read in
-;; the environment the macro is then defined and used in.
-(define leak-feeding
-  (environment '(scheme base) '(probe leak) '(probe leaknames)))
-(define leak-fed-spelling (eval '(spell-leak-fed) leak-feeding))
+(test-equal "a feature is the one its template names, and its clause is code"
+  '((the-feature the-librarys) (the-feature the-librarys))
+  (list (which-feature) (which-feature-later)))
 
-(test-equal "nor does a relinked identifier match a literal a program spelled so"
-  '(miss miss)
-  (eval (list 'let-syntax
-              (list (list 'leak-k
-                          (list 'syntax-rules (list leak-fed-spelling)
-                                (list (list '_ leak-fed-spelling) ''hit)
-                                '((_ x) 'miss))))
-              '(list (feed-leak leak-k) (leak-k 7)))
-        leak-feeding))
+(def-namers made-sort made-show made-feature)
+(define (made-later) (list (made-sort 'data-kw) (made-show 2) (made-feature)))
+
+(test-equal "a generated macro writes the names its maker wrote"
+  '(variable (data-var 1 (data-kw)) the-feature
+    (keyword (data-var 2 (data-kw)) the-feature))
+  (list (made-sort 'data-var) (made-show 1) (made-feature) (made-later)))
+
+(def-escaper escaped)
+(define (escaped-later) (escaped 3))
+
+(test-equal "and escapes the ellipsis its maker named"
+  '((data-dots 1 2) (data-dots 3))
+  (list (escaped 1 2) (escaped-later)))
+
+(test-equal "in another library's body, and through that library's macro"
+  '((variable keyword (data-var 1 (data-kw)) (the-feature the-librarys)
+     the-feature)
+    (data-var 2 (data-kw)))
+  (list user-names (use-show 2)))
+
+;; From here on the program has bindings of the names too.
+(define data-var 'the-programs)
+(define-syntax data-kw (syntax-rules () ((_ . x) 'the-programs)))
+(define data-tag 'the-programs)
+(define (classify-after v) (classify v))
+
+(test-equal "where the program has the names too"
+  '(variable keyword (data-var 3 (data-kw)) data-var the-programs)
+  (list (classify-after 'data-var) (made-sort 'data-kw) (made-show 3)
+        (hand-name name-of) data-var))
+
+(test-equal "data under a quasiquote generated where the name is another"
+  '(data-tag 1)
+  (tagged 1))
+
+(test-equal "and in an environment of its own"
+  '(variable data-var (the-feature the-librarys))
+  (eval '(list (classify 'data-var) (car (show-names)) (which-feature))
+        (environment '(scheme base) '(probe data))))
 
 ;; ─── A definition an expansion produces beside a reference ──────────────────
 
@@ -1202,6 +1267,12 @@
 (test-equal "a literal-only generated macro matches its library's mention"
   'matched-the-literal
   (feed priv-g))
+
+;; Both ways round: a literal that is the first library's private name, and
+;; one that is the third library's, handed the first library's mention.
+(test-equal "and in a library that imports another binding of the name"
+  '(matched other other (miss hit miss))
+  lit-answers)
 
 ;; Holding one procedure makes no two bindings one (#1285): the library's
 ;; `first-of` is matched by its own mention alone, not by the library's

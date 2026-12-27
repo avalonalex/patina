@@ -97,7 +97,8 @@ fi
 # counting allocations to counting polls and so moved every one; what the
 # pins were before, and which change moved each, is in this file's history.
 # 5e.10 (#1057) took two tests from host_environments, with the adapter and
-# the entries they tested.
+# the entries they tested. #887 gave hygiene_matrix a test and
+# macro_definition_env six; both were measured again (2026-12-26).
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
 # raise_site_matrix's, which are midway between their two.
 TARGETS=(
@@ -110,10 +111,10 @@ TARGETS=(
     "gc_tree_walker 101 251861 49"            # 283986 (219736)
     "gc_vm 13 77778 64"                       # 98141 (57416)
     "host_environments 101 59855 34"          # 119711 (762)
-    "hygiene_matrix 3 15575 33"               # 31151 (2160)
+    "hygiene_matrix 3 16037 34"               # 32075 (2197)
     "interpreter_api 3 2298 28"               # 4596 (8)
     "library_loading 3 100 9"                 # 201 (0): see the header
-    "macro_definition_env 3 18724 62"         # 37449 (130): see the header
+    "macro_definition_env 3 19539 68"         # 39079 (64): see the header
     "owned_handles 101 59419 9"               # 118838 (14)
     "raise_site_matrix 3 135495 7"            # 159549 (111441)
     "rooted_loading 3 645 9"                  # 1291 (22)

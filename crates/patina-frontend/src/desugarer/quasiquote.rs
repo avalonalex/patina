@@ -72,9 +72,8 @@ impl Derivation<'_> {
         // Identifiers → convert to plain symbol (strip scope marks), as
         // `quote` does. Without this, identifiers inside quasiquote templates
         // retain hygiene marks and won't be `eq?` to the same-named symbol
-        // from a quote. The symbol is the one the identifier carries, with
-        // no lookup of its spelling (#790).
-        if let Some(sym) = cx.identifier_datum(template) {
+        // from a quote.
+        if let Some(sym) = self.desugarer.identifier_datum(template, cx) {
             return Ok(QuasiTemplate::Datum(cx.literals.add(sym)));
         }
 

@@ -217,8 +217,9 @@ enum Aliases<'gc> {
 /// macro's own templates write those: `taken` is what keeps it clear of the
 /// names they write and of the spellings the same expansion has already
 /// given, so that within one expansion a spelling means one binding. Across
-/// expansions the table's guard separates them, and nothing compares the
-/// spellings of two.
+/// expansions the table's guard separates them. Only `%identifier-position`
+/// compares the spellings of two, to tell apart fields that have one name
+/// (#887).
 ///
 /// Paired with [`is_quote_spelling`], the only reader of the shape.
 fn relink_spelling(
@@ -377,8 +378,8 @@ struct Relinked {
     /// The link to the target's record, in this form's pool
     /// (`LinkKind::Relinked`).
     link: Link,
-    /// The spelling the template wrote, for the emitted node and for
-    /// messages.
+    /// The spelling the template has, for the emitted node: what was written
+    /// there, or what an earlier relinking gave it (`written_spelling`).
     written: Rc<str>,
 }
 
@@ -401,6 +402,17 @@ struct RelinkedEmit {
     /// The occurrence's scopes.
     scopes: ScopeSet,
     /// The spelling relinking gave it.
+    spelling: Rc<str>,
+}
+
+/// What tells the fields of a record apart
+/// (`Desugarer::desugar_identifier_position_tagged`).
+struct FieldIdentity<'gc> {
+    /// The field's name as data.
+    name: Value<'gc>,
+    /// Its scopes, which with the name say which identifier it is.
+    scopes: ScopeSet,
+    /// Its spelling in the expansion.
     spelling: Rc<str>,
 }
 
@@ -988,7 +1000,9 @@ impl<'a> Desugarer<'a> {
         depth: usize,
         open: &mut OpenNodes,
     ) {
-        const DEPTH_LIMIT: usize = 64;
+        // One more than 64, for the step `define-record-type` takes to hand
+        // each field the list of all (#887).
+        const DEPTH_LIMIT: usize = 65;
         // Nor is one nested past the limit code is held to (#617): the
         // desugar that follows refuses it too. The scan grows its stack
         // until then.
@@ -1307,14 +1321,23 @@ impl<'a> Desugarer<'a> {
 
     /// The spelling a template wrote for the identifier `name` at `scopes`,
     /// if an expansion of this form relinked it (#837): what a message
-    /// names it by, since the spelling relinking gave it is no name a
-    /// program wrote.
+    /// should name it by, and what it is as data (#887), since the spelling
+    /// relinking gave it is no name a program wrote.
+    ///
+    /// A template can have a spelling of an earlier relinking, where it names
+    /// a definition that a macro introduced under its library's private name.
+    /// The table has that one's entry too, and it is asked until it has none:
+    /// under the older scopes alone, since only an earlier expansion can have
+    /// given a template its spelling. A later one can give the same spelling
+    /// to another name, where a library itself writes one that looks relinked.
     fn written_spelling(&self, name: &str, scopes: &ScopeSet) -> Option<Rc<str>> {
         if scopes.is_empty() || !self.early.any_relinked.get() {
             return None;
         }
         let (guard, _) = self.early.relinked(name, scopes)?;
-        Some(self.early.written(guard, name))
+        let written = self.early.written(guard, name);
+        let earlier = self.written_spelling(&written, &scopes.older_than(guard));
+        Some(earlier.unwrap_or(written))
     }
 
     /// Reject a reference to syntax where a value is expected.
@@ -1510,27 +1533,32 @@ impl<'a> Desugarer<'a> {
             return carried;
         }
         for &literal in literals {
-            let Some((name, scopes)) = cx.get_identifier_data(literal) else {
+            let Some((mut name, mut scopes)) = cx.get_identifier_data(literal) else {
                 continue;
             };
             if scopes.is_empty() {
                 continue;
             }
-            let Some((guard, link)) = self.early.relinked(&name, &scopes) else {
-                continue;
-            };
-            if carried
-                .iter()
-                .any(|seen| seen.guard == guard && seen.spelling == name)
-            {
-                continue;
+            // Its entry, and the one before it for as long as what the
+            // template had was itself a relinked spelling: the later form
+            // follows them to the name first written (`written_spelling`,
+            // #887).
+            while let Some((guard, link)) = self.early.relinked(&name, &scopes) {
+                if carried
+                    .iter()
+                    .any(|seen| seen.guard == guard && seen.spelling == name)
+                {
+                    break;
+                }
+                let written = self.early.written(guard, &name);
+                carried.push(patina_core::Carried {
+                    written: Rc::clone(&written),
+                    spelling: std::mem::replace(&mut name, written),
+                    guard,
+                    link: cx.linkable(cx.literals, link),
+                });
+                scopes = scopes.older_than(guard);
             }
-            carried.push(patina_core::Carried {
-                written: self.early.written(guard, &name),
-                spelling: name,
-                guard,
-                link: cx.linkable(cx.literals, link),
-            });
         }
         carried
     }
@@ -2419,9 +2447,11 @@ impl<'a> Desugarer<'a> {
     /// Substitute `renames` into evaluated positions of `tv`, for the
     /// identifiers this expansion introduced (`introduced_alias`).
     ///
-    /// `quote_depth` tracks quasiquotation: names inside quoted data denote
-    /// themselves, not bindings, so rewriting them there would corrupt the
-    /// datum. Depth rises through `quasiquote` and falls through `unquote` /
+    /// `quote_depth` tracks quasiquotation: names inside quoted data are left
+    /// alone, since they denote themselves, not bindings. (In a macro that the
+    /// expansion makes, one can be a pattern variable all the same.) One that
+    /// is rewritten is data under the name its template wrote (#887). Depth
+    /// rises through `quasiquote` and falls through `unquote` /
     /// `unquote-splicing`; a `quote` form has only its head rewritten.
     fn rewrite_refs<'gc>(
         &self,
@@ -2476,8 +2506,9 @@ impl<'a> Desugarer<'a> {
     /// [`Self::rewrite_refs`] for a vector.
     ///
     /// Vector elements are evaluated inside quasiquote, so they have to be
-    /// walked. A bare `#(...)` is self-evaluating data and is protected by
-    /// `quote_depth` like anything else.
+    /// walked. A bare `#(...)` is self-evaluating data, and outside any
+    /// quasiquote its names are renamed here too: `quoted_datum` reads them
+    /// back as their template wrote them (#887).
     fn rewrite_vector<'gc>(
         &self,
         tv: Value<'gc>,
@@ -2499,9 +2530,36 @@ impl<'a> Desugarer<'a> {
         cx.alloc_vector(out)
     }
 
+    /// `value` as data: each identifier in it replaced by the symbol
+    /// [`identifier_datum`](Self::identifier_datum) answers. Every step that
+    /// makes data of syntax reads the syntax through here: `quote`, a
+    /// self-evaluating vector, a `cond-expand` requirement and an import
+    /// set, whose grammars read names, what `syntax-error` prints, and the
+    /// names `%identifier-position` compares. A quasiquote's template asks
+    /// `identifier_datum` itself, node by node.
     fn quoted_datum<'gc>(&self, value: Value<'gc>, cx: &mut FormCx<'_, 'gc>) -> Value<'gc> {
         let FormCx { cx, quoted, .. } = cx;
-        utils::strip_identifiers_tagged(value, cx, quoted)
+        if !self.early.any_relinked.get() {
+            return utils::strip_identifiers_tagged(value, cx, quoted);
+        }
+        cx.map_syntax_identifiers_memo(value, quoted, |cx, identifier, _, _| {
+            self.identifier_datum(identifier, cx)
+        })
+    }
+
+    /// The symbol the identifier `tv` stands for as data, or `None` if `tv`
+    /// is no identifier: the name its template wrote, where the form's table
+    /// answers it (#887), since the spelling relinking gave it is no name a
+    /// program wrote, and otherwise the symbol it carries, with no lookup of
+    /// its spelling (`Cx::identifier_datum`, #790).
+    fn identifier_datum<'gc>(&self, tv: Value<'gc>, cx: &Cx<'gc>) -> Option<Value<'gc>> {
+        if self.early.any_relinked.get() {
+            let (name, scopes) = cx.get_identifier_data(tv)?;
+            if let Some(written) = self.written_spelling(&name, &scopes) {
+                return Some(cx.intern_symbol(&written));
+            }
+        }
+        cx.identifier_datum(tv)
     }
 
     /// Look up authoritative provenance for a syntax node.
@@ -2976,6 +3034,7 @@ impl<'a> Desugarer<'a> {
             CoreForm::IncludeCi => self.desugar_include_tagged(cdr, cx, true),
             CoreForm::SyntaxError => self.desugar_syntax_error_tagged(cdr, cx),
             CoreForm::Expand => self.desugar_expand_tagged(cdr, cx),
+            CoreForm::IdentifierPosition => self.desugar_identifier_position_tagged(cdr, cx),
 
             // Auxiliary keywords mean something only inside an enclosing form:
             // `else` inside `cond`, `unquote` inside a template, `syntax-rules`
@@ -3638,7 +3697,7 @@ impl<'a> Desugarer<'a> {
                 "import is only allowed at top level".into(),
             ));
         }
-        let import_sets = utils::list_to_vec_tagged(args, cx)?;
+        let import_sets = utils::list_to_vec_tagged(self.quoted_datum(args, cx), cx)?;
 
         if import_sets.is_empty() {
             return Err(DesugarError::InvalidSyntax(
@@ -3681,6 +3740,99 @@ impl<'a> Desugarer<'a> {
         Err(DesugarError::InvalidSyntax(
             "expand is not supported in executable code".into(),
         ))
+    }
+
+    /// `(%identifier-position identifier (field ...))`: the place in the
+    /// list of the field that the identifier names, or `#f`; and for a list
+    /// of identifiers in front, the list of their places.
+    ///
+    /// `define-record-type` finds its fields by it
+    /// (`lib/scheme/base/records.scm`). Two fields can be different
+    /// identifiers of one name, one the program's and one that a macro's
+    /// template adds, and quoted they are one symbol (#887). So of the fields
+    /// with the identifier's name as data it is the one with its scopes too,
+    /// or else the one most like it. One with its spelling comes first, which
+    /// every mention that the written macros of one library make of a name of
+    /// the library gets; then one that no other identifier in front is; then
+    /// one that is not from outside the macro that wrote the identifier, as
+    /// one with no scope that the identifier lacks is; and then the first.
+    fn desugar_identifier_position_tagged<'gc>(
+        &self,
+        args: Value<'gc>,
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> Result<CoreExpr> {
+        let args_vec = utils::list_to_vec_tagged(args, cx)?;
+        let [wanted, fields] = args_vec[..] else {
+            return Err(DesugarError::WrongArgCount {
+                form: CoreForm::IdentifierPosition.to_string(),
+                expected: "2".to_string(),
+                got: args_vec.len(),
+            });
+        };
+        let several = wanted.is_pair() || wanted.is_null();
+        let wanted = if several {
+            utils::list_to_vec_tagged(wanted, cx)?
+        } else {
+            vec![wanted]
+        };
+        let fields = utils::list_to_vec_tagged(fields, cx)?
+            .into_iter()
+            .map(|field| self.field_identity(field, cx))
+            .collect::<Result<Vec<_>>>()?;
+        let wanted = wanted
+            .into_iter()
+            .map(|identifier| self.field_identity(identifier, cx))
+            .collect::<Result<Vec<_>>>()?;
+        let itself = |wanted: &FieldIdentity<'gc>| {
+            let mut fields = fields.iter();
+            fields.position(|field| field.name == wanted.name && field.scopes == wanted.scopes)
+        };
+        let found: Vec<Option<usize>> = wanted.iter().map(itself).collect();
+        let most_like = |wanted: &FieldIdentity<'gc>| {
+            let named = fields.iter().enumerate();
+            let named = named.filter(|(_, field)| field.name == wanted.name);
+            // From the end, since the last of the greatest is what it answers.
+            let best = named.rev().max_by_key(|(place, field)| {
+                let taken = found.contains(&Some(*place));
+                let from_outside = field.scopes.is_subset_of(&wanted.scopes);
+                (field.spelling == wanted.spelling, !taken, !from_outside)
+            });
+            best.map(|(place, _)| place)
+        };
+        let places: Vec<Value<'gc>> = wanted
+            .iter()
+            .zip(&found)
+            .map(|(identifier, itself)| itself.or_else(|| most_like(identifier)))
+            .map(|place| place.map_or(Value::FALSE, |place| Value::fixnum(place as i64)))
+            .collect();
+        let places = if several {
+            cx.list_from_iter(places)
+        } else {
+            places[0]
+        };
+        let places = cx.literals.add(places);
+        Ok(CoreExpr::new(CoreExprKind::Literal(places)))
+    }
+
+    /// What `%identifier-position` compares of `field`.
+    fn field_identity<'gc>(
+        &self,
+        field: Value<'gc>,
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> Result<FieldIdentity<'gc>> {
+        let Some((spelling, scopes)) = utils::symbol_or_identifier(field, cx) else {
+            let datum = self.quoted_datum(field, cx);
+            return Err(DesugarError::InvalidSyntax(format!(
+                "Field name must be a symbol, got {}",
+                cx.format(datum)
+            )));
+        };
+        let name = self.identifier_datum(field, cx).unwrap_or(field);
+        Ok(FieldIdentity {
+            name,
+            scopes,
+            spelling,
+        })
     }
 
     /// Desugar let-syntax
@@ -4012,7 +4164,9 @@ impl<'a> Desugarer<'a> {
                 ));
             }
 
-            let requirement_tv = clause_list[0];
+            // Names, not references: `else`, the features, the operators
+            // and a library's name.
+            let requirement_tv = self.quoted_datum(clause_list[0], cx);
             let body_tvs = &clause_list[1..];
 
             // Check for 'else' clause
@@ -4089,7 +4243,7 @@ impl<'a> Desugarer<'a> {
         args: Value<'gc>,
         cx: &mut FormCx<'_, 'gc>,
     ) -> Result<CoreExpr> {
-        let parts = utils::list_to_vec_tagged(args, cx)?;
+        let parts = utils::list_to_vec_tagged(self.quoted_datum(args, cx), cx)?;
 
         if parts.is_empty() {
             return Err(DesugarError::InvalidSyntax(
@@ -4514,6 +4668,72 @@ mod tests {
     }
 
     // =========================================================================
+    // %identifier-position
+    // =========================================================================
+
+    /// `%identifier-position` answers the place of the same identifier, name
+    /// and scopes; where the list has none, that of one of the name with a
+    /// scope the identifier lacks, before an earlier one without; and `#f`
+    /// where the list has no such name. For a list of identifiers it answers
+    /// a list of that. It refuses what is not an identifier (#887). Where
+    /// relinking has renamed some of them, `macro_definition_env.rs` holds
+    /// what a record's fields are found by.
+    #[test]
+    fn an_identifiers_position_is_its_own_before_its_names() {
+        fn position<'gc>(
+            d: &TestDesugarer,
+            wanted: Value<'gc>,
+            fields: &[Value<'gc>],
+            cx: &mut Cx<'gc>,
+        ) -> String {
+            let fields = make_list(fields, cx);
+            let form = make_list(&[sym("%identifier-position", cx), wanted, fields], cx);
+            match &d.desugar_tagged(form, cx).unwrap().kind {
+                CoreExprKind::Literal(places) => cx.format(d.literals.value(cx, *places)),
+                other => panic!("not a literal: {other:?}"),
+            }
+        }
+        with_desugarer(|d, cx| {
+            let of = ScopeSet::singleton(ScopeId::fresh());
+            let (x, y, z) = (sym("x", cx), sym("y", cx), sym("z", cx));
+            let scoped = cx.alloc_identifier("x".into(), of.clone());
+            let the_same = cx.alloc_identifier("x".into(), of);
+            let stranger = cx.alloc_identifier("x".into(), ScopeSet::singleton(ScopeId::fresh()));
+            for (identifier, fields, expected) in [
+                (the_same, vec![y, x, scoped], "2"),
+                (x, vec![scoped, x], "1"),
+                (x, vec![y, x, x], "1"),
+                (stranger, vec![y, scoped, x], "1"),
+                (stranger, vec![y, x, scoped], "2"),
+                (stranger, vec![y, x, x], "1"),
+                (z, vec![x, y], "#f"),
+                (z, vec![], "#f"),
+                (Value::NULL, vec![x], "()"),
+            ] {
+                assert_eq!(position(d, identifier, &fields, cx), expected);
+            }
+            let several = make_list(&[the_same, z, x, stranger], cx);
+            assert_eq!(position(d, several, &[y, x, scoped], cx), "(2 #f 1 2)");
+
+            let fields = make_list(&[x], cx);
+            let nested = make_list(&[x, fields], cx);
+            for operands in [
+                vec![],
+                vec![x],
+                vec![x, y],
+                vec![x, fields, x],
+                vec![Value::fixnum(0), fields],
+                vec![nested, fields],
+            ] {
+                let mut form = vec![sym("%identifier-position", cx)];
+                form.extend(operands);
+                let form = make_list(&form, cx);
+                assert!(d.desugar_tagged(form, cx).is_err());
+            }
+        });
+    }
+
+    // =========================================================================
     // The spelling relinking gives a mention
     // =========================================================================
 
@@ -4662,6 +4882,38 @@ mod tests {
                 "a scan in a form that relinked nothing starts with nothing"
             );
             assert_eq!(idle.relinked("secret.1", &at(form_guard)), None);
+        });
+    }
+
+    /// `written_spelling` follows a spelling that an earlier expansion gave a
+    /// template back to the name first written, and stops at a library's own
+    /// name that looks like such a spelling, though a later expansion has
+    /// given that spelling to another name (#887).
+    #[test]
+    fn a_written_spelling_is_looked_for_in_earlier_expansions_only() {
+        with_desugarer(|d, cx| {
+            let env = Rc::clone(d.desugarer.env());
+            cx.define(NamespaceView::of(&env), Rc::from("x"), Value::fixnum(1));
+            let record = cx
+                .relink_link(NamespaceView::of(&env), "x", RelinkTarget::ByName)
+                .expect("a namespace's slot has a record");
+            let link = d.literals.add_link(record);
+            let (older, later) = (ScopeId::fresh(), ScopeId::fresh());
+            for (guard, spelling, written) in [
+                (older, "x.1", "x"),
+                (later, "x.1.2", "x.1"),
+                (older, "y.2.1", "y.2"),
+                (later, "y.2", "y"),
+            ] {
+                let written = Rc::from(written);
+                let entry = Relinked { link, written };
+                d.desugarer.early.relink(guard, Rc::from(spelling), entry);
+            }
+            let both = ScopeSet::singleton(older).with_scope(later);
+            let written = |name| d.desugarer.written_spelling(name, &both);
+            assert_eq!(written("x.1.2").as_deref(), Some("x"));
+            assert_eq!(written("y.2.1").as_deref(), Some("y.2"));
+            assert_eq!(written("x"), None);
         });
     }
 

@@ -5148,10 +5148,12 @@ Only the identifiers that carry it keep it, by their trace, and the sweep
 frees it with them; `symbols` never counts it. `eqv?` compares the spellings
 where either name is relinked, so two relinked identifiers of one spelling,
 and one and the interned symbol of its spelling, stay `eqv?`, as every
-identifier of one spelling was. `identifier_datum` interns a relinked
-spelling, as quote stripping always did, so a relinked identifier that
-reaches a quote is the same datum as before: the open defect
-`PRD/GC_PRD.md` §11.6's binding-records row records. The identifier allocators
+identifier of one spelling was. In quoted data a relinked identifier is the
+name its template wrote, which the desugarer's table of the form answers
+(#887; `docs/MACRO_SYSTEM.md`): `identifier_datum` answers the rest, and a
+debug build panics on a relinked one asked of it. Until then it interned the
+spelling, a symbol for each redefinition of a library whose template hands a
+private name to a macro that quotes it. The identifier allocators
 assert in debug builds that a name is an interned symbol of its heap, and
 that a relinked one's is a symbol the table does not hold.
 
@@ -5451,7 +5453,8 @@ placeholder, a read-through record or the by-name record
 one, and a `Carried` whose handle early binding branded. The byte account charges a relink its 48 bytes, `carried` of them since
 #1026. The desugarer
 makes one for each relinked identifier among the literals of a macro it
-compiles (`Desugarer::relinks_carried_by`), which only a generated macro
+compiles (`Desugarer::relinks_carried_by`), and one for each earlier
+relinking of such an identifier (#887), which only a generated macro
 has, and puts each back in the table of a form that expands the macro,
 pooled there, before the expansion (`put_back_carried`), since #837's
 second PR.

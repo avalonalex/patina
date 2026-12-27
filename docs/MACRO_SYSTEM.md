@@ -248,8 +248,9 @@ the spelling it is given; the reader, the copies, template instantiation and
 quote stripping take or answer the symbol itself, with no lookup
 (`docs/GC_DESIGN.md` §9.1). A relinked identifier's spelling is bound nowhere
 and interned nowhere: its name is a symbol object only the identifiers that
-carry it hold, made once per spelling a relinking gives (`Cx::relinked_name`),
-and it stands in quoted data for its spelling interned, as it always did.
+carry it hold, made once per spelling a relinking gives (`Cx::relinked_name`).
+In quoted data it stands for the name its template wrote, which the
+desugarer's table of the form answers (#887; "Data" under relinking, below).
 
 **Provenance** (#791). An identifier's location is its own span, its
 expansion chain, and, for a list's head, the list's span, its form span,
@@ -539,7 +540,8 @@ such name.
   `secret` and also, literally, the spelling `secret` would otherwise be
   given reads its own binding by the second. Two expansions of one macro
   give one mention the same spelling; the guard keeps them apart. No test
-  computes a spelling: a test that needs one reads it from an expansion.
+  computes a spelling: a test that needs one reads it from what a generated
+  macro carries (`common::carried_spelling`), or from the scope trace.
 - **One reader.** `Desugarer::resolve_reference` resolves a head, the head
   of a transformer, a value reference, a `set!` target and a `quote` head
   alike: bindings the identifier's scopes select first, as always; then the
@@ -553,6 +555,45 @@ such name.
   and a definition an expansion introduces, carry the spelling relinking
   gave and print it (`undefined variable: hidden.466` on the tree-walker,
   `` unbound variable: `hidden.429 #156` `` on the VM).
+- **Data.** A relinked identifier that ends up as data is the name its
+  template wrote (#887). chibi and Gauche both answer so in the shapes of
+  `expansion/relinked-names.scm`; where they differ is held by
+  `macro_definition_env.rs`'s
+  `a_templates_name_is_data_past_what_the_references_agree_on` and the tests
+  after it on a record's fields and on `syntax-error`. Every step that makes
+  data of syntax goes through `Desugarer::identifier_datum`, which asks the
+  table and then the identifier's own symbol: `quote` (and so a `case`
+  datum, and what a macro quotes), a self-evaluating vector, a quasiquote's
+  template, and, for their names, a `cond-expand` requirement, an import set
+  and what `syntax-error` prints. A name is relinked twice where one library
+  runs another's definer and a third place uses a macro the definer made
+  there. Each entry has the spelling the template then had, so
+  `Desugarer::written_spelling` goes from one to the one an earlier
+  expansion made, back to the name first written, and a macro object carries
+  them all. The private name
+  a generated macro has for its ellipsis can be data as well: a template
+  that escapes it, `(dots dots)`, holds the identifier itself, not a new one
+  of its name (`compiler/template.rs`). (Under a quote that the template
+  writes itself no name is relinked, the ellipsis neither, so there
+  `(dots dots)` stays a list of two names.) Until #887 a relinked identifier
+  was as data the spelling relinking gave it, interned, so no `case` datum
+  and no feature name of a private name matched. A debug assertion in
+  `Heap::identifier_datum` holds that no identifier marked as relinked is
+  asked past the table; one made anew of such a spelling has no mark, and
+  nothing would tell it. Two identifiers of one written name are then one
+  symbol, a library's and the program's among them. `define-record-type`
+  found a field by its symbol, so a field that a library's template adds and
+  one that the program names alike would have been one field. It asks for
+  the place of the field's identifier instead (`lib/scheme/base/records.scm`),
+  which `%identifier-position` answers, a keyword that only
+  `(patina internal syntax)` exports: of the fields with the identifier's
+  name as data, the one with its scopes. Where none has them, as where a
+  library writes a constructor's field in one macro and the field in the
+  next, it is one with its spelling, which is how a field was found until
+  #887. Of fields that are still alike, one that is another of the
+  constructor's identifiers comes last, and before it one from outside the
+  macro that wrote the identifier, as the program's own is. Some error messages
+  still show the spelling (`Duplicate parameter 'secret.428' in lambda`).
 - **A binder of a relinked spelling is bound at its scopes.** A template's
   own `let`, parameter or internal `define` of the name is renamed with its
   references and binds as any scoped binder does, selected before the table
@@ -596,20 +637,15 @@ such name.
 `expansion/relinked-names.scm` is the scoreboard of these shapes, scored by
 Gauche through the oracle lane and by chibi by hand.
 
-**Open, and unchanged by that PR**, each in an issue: a relinked
-identifier used as **data** keeps the spelling relinking gave it, so a
-`case` datum of a private name does not match, a quoting macro answers the
-spelling and not the written name, and a `cond-expand` feature name is not
-recognised (the renaming happens in the expansion's syntax, before an
-identifier is known to be a reference; the spelling a program can learn so
-differs by backend and by what was loaded first; #887); at top level a
+**Open, and unchanged by that PR**, each in an issue: at top level a
 binder a use passes in captures the template's own reference to that name
-(#888); data under a `quasiquote` whose head was relinked is renamed
-(#778's class, recorded there); a definition an expansion produces into a
-body does not shadow the library's private keyword of its name (#889); and
-a top-level `define-syntax` of a name that was *not* relinked is bound by
-name, so two uses of one definer share one keyword (#890, #269's remaining
-half).
+(#888); the markers of a quasiquote are recognised by spelling, so relinking
+does not see that a `quasiquote` whose head was relinked holds data (#778;
+since #887 that changes no name in the data); a definition an expansion
+produces into a body does not shadow the library's private keyword of its
+name (#889); and a top-level `define-syntax` of a name that was *not*
+relinked is bound by name, so two uses of one definer share one keyword
+(#890, #269's remaining half).
 
 **A template's reference to a name the use site imported is bound when it is
 expanded** (#438). Where the use site and the definition site reach one
@@ -677,7 +713,7 @@ family-40 rows refuse — pending the Larceny lanes and the compat corpus.
 `PRD/macro/SYNTAX_CASE_DESIGN.md`, "Scoped Relinking, Sized", has the
 measurement and the plan.
 
-**Quoted data in a template is not exempt from any of this.** `(quote datum)`
+**Quoted data in a template is exempt from relinking alone.** `(quote datum)`
 compiles as the list it is: the head is a reference resolved where the macro
 was written, and the datum's symbols are renamed like any others, with the
 evaluator stripping them back to symbols. The one form given special
@@ -1086,7 +1122,7 @@ RELINK  phase=desugar name="secret" spelling="secret.57" guard=S140 target=bynam
 
 | field | meaning |
 |---|---|
-| `name` | the spelling the template wrote. |
+| `name` | the spelling the template wrote, or, for a mention that an earlier expansion relinked, the spelling it was given there. |
 | `spelling` | the spelling the mention has in the expansion (`relink_spelling`: the written name, the macro's environment id, the mention's scope ids), which is bound nowhere. `RESOLVE` and `BIND` records name it by this one, except a `via=relink` record. A trace normaliser has to strip it: the environment id differs by backend and by what was loaded first. |
 | `guard` | the scope of the expansion that relinked it, which every identifier it stands for carries. |
 | `target` | how the binding is named: `byname` (what the name reaches in the macro's environment), `introduced` (a definition a macro introduced, which the mention's scopes select), `scoped-keyword` (a keyword bound at exactly the mention's scopes, a splice's). |
@@ -1097,8 +1133,8 @@ names of a run's `BIND … byname=true` records: nothing may be bound by name
 under a spelling relinking gave. And a `record=none` in a lane's traces is a
 relink target with no record that a program reached. A body is scanned for
 the definitions its macro uses produce before it is desugared, and the
-scan's expansions are relinked and recorded too, under spellings of their
-own.
+scan's expansions are relinked and recorded too: the same spellings, under
+guards of their own.
 
 `via=byname` is common — every reference to a global from a scoped context is
 one — so treat it as a filter, not a verdict. What is worth grepping is

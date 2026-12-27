@@ -2736,7 +2736,7 @@ loaded and called by an ordinary `Call`, `secret@linked` stored and read).
 `a_definition_of_a_relinked_spelling_captures_nothing` (a procedure
 compiled before a program's definition of the spelling relinking gave a
 template's `secret` reads and assigns the library's still; the spelling is
-read from an expansion, never computed) and
+read from what a generated macro carries, never computed) and
 `a_relinked_keyword_used_as_a_value_is_named_as_written`.
 `host_environments.rs`'s
 `code_compiled_before_a_hosts_nearer_definition_keeps_the_record_it_linked`
@@ -2800,34 +2800,30 @@ relinked, spelled differently, by the same rule), and the desugarer's
 moved: they are unit tests of crates the stress lane does not run.
 
 The switch itself: relinking installs no alias and itself interns nothing
-(a relinked identifier that reaches a quote is interned as data under its
-spelling, the open defect of a relinked identifier used as data, #887,
-older than the switch). The spelling it gives a mention is a function of the
+(until #887 a relinked identifier that reached a quote was interned as data
+under its spelling). The spelling it gives a mention is a function of the
 macro's environment, the name and the mention, kept clear of the names
 the macro's own templates write, and is bound nowhere; the identifier
 means its record in the form's table, and in the relinks of a generated
 macro that keeps it. The desugarer's `a_relinked_spelling_is_a_function_of_its_mention_clear_of_what_is_taken`
 and `a_spelling_is_taken_by_the_macros_own_names_and_by_the_expansions`
 are the function's unit tests. Every test that needs the spelling reads
-it from an expansion (a quoting macro of the library's, since a relinked
-identifier used as data keeps it) and none computes it.
-`expansion/relinked-names.scm` gains six rows, forty-nine in all, of which
-chibi by hand answers forty-one: the leaked spelling `eval`uated is
-unbound; a definition of it captures no earlier code; an assignment to it
-is refused and the library's variable is what it was; a form headed by a
-private keyword's is no macro use (#873); a program's identifier of the
-spelling does not match a generated macro's relinked literal; and a
-relinked identifier does not match a literal a program spelled so. Each
-row is written to be right under both readings of the leak, since chibi
-and Gauche answer the written name there: the file's comment above the
-rows says how. `macro_definition_env.rs`'s
-`a_relinked_spelling_is_no_name_in_the_programs_text` is the same in a
-program's own text, where an assignment to a private keyword's spelling
-is an error about an undefined name and no longer one about a macro;
+it and none computes it: until #887 from a quoting macro of the library's,
+since then from what a generated macro carries (below).
+`expansion/relinked-names.scm` gained six rows, which #887 took out again:
+they read the spelling from a quoting macro, and that answers the written
+name now. What they said is held by
+`macro_definition_env.rs`'s
+`a_relinked_spelling_is_no_name_in_the_programs_text` (a spelling the
+program writes is unbound; an assignment to it is refused and the library's
+variable is what it was; an assignment to a private keyword's is an error
+about an undefined name and no longer one about a macro; a form headed by it
+is no macro use, #873), by `a_definition_of_a_relinked_spelling_captures_nothing`,
+and by `hygiene_matrix.rs`'s literal test, below;
 `a_template_that_writes_the_relinked_spelling_unbound_reads_nothing`
 writes a template that names its private `secret` beside four hundred
 unbound `secret.k` around a spelling it has read, checks from the
-library's own leak that the range met it, and wants the private one to
+library's own spelling that the range met it, and wants the private one to
 read 42 and every other to be unbound (it runs alone in a child process:
 the numbers come from counters the process shares, and the file's other
 tests take thousands between two of its forms); and the three keyword
@@ -2841,8 +2837,9 @@ expansion or without) and
 `a_definition_over_an_alias_does_not_capture_the_next_expansion`, which
 scanned the namespace for the alias, went; its successor landed with the
 first step. `hygiene_matrix.rs`'s
-`a_program_identifier_spelled_as_a_relinked_literal_does_not_match` is
-the literal rows in one namespace, which no oracle's `eval` can stage,
+`a_program_identifier_spelled_as_a_relinked_literal_does_not_match`
+writes the spelling as a generated macro's argument and as a literal of the
+program's own macro, in one namespace, which no oracle's `eval` can stage,
 and `every_relinking_writes_a_record_of_its_target`'s raw frame reads its
 own `x` now: a mention with no record is left as written, where the alias
 read the macro's frame. The holder audit's `relink-variable` row reads
@@ -2923,21 +2920,21 @@ The switch's review added tests for what it found.
 `macro_definition_env.rs`'s
 `a_definer_run_twice_in_an_expression_keeps_two_bindings`: a library
 definer of its private name, run twice in a `when` at top level, keeps
-two bindings, and the spelling its runs share is no name,
-`(a b lib-hidden no-such-name)` on both backends as Gauche answers (chibi
-refuses a definition there). The switch gives the two runs one spelling,
+two bindings, `(a b lib-hidden)` on both backends as Gauche answers (chibi
+refuses a definition there), and the spelling its runs share is no name.
+The switch gives the two runs one spelling,
 which the VM bound by name in that position until #884, below the switch,
 bound such a definition at its scopes. Two answers the switch moves that
 its own list missed are pinned as well. `expansion/relinked-names.scm`
-gains a fiftieth row, "a definer's keyword captures no macro generated
+gains a row, "a definer's keyword captures no macro generated
 before it": a macro the library's generator made, then a definer of a
 keyword spelled as the library's private one run at top level, and the
 generated macro expands the library's keyword, `((lib-kc-priv 1) (kc-tag
 2) (lib-kc-priv 3))`, where before the switch it expanded the definer's.
 That is the second answer the switch moves from chibi's to Gauche's,
 beside the generated definer's: chibi by hand answers forty-one of the
-fifty, the nine it does not recorded in the file's header and the
-register's note. `macro_definition_env.rs`'s
+fifty rows it then had, the nine it does not recorded in the file's header
+and the register's note. `macro_definition_env.rs`'s
 `an_expansions_own_definition_reached_before_it_runs_is_not_the_librarys`:
 a template's reference to the private name its own expansion defines in a
 body, and an assignment to it, run before that definition, leave the
@@ -2947,8 +2944,8 @@ error, as for a body nothing expanded, where before the switch the
 tree-walker reached the library's binding by the alias's name, and
 assigned it. And `an_ambiguous_relinked_reference_is_named_as_written`
 holds the rewrite of the ambiguous-reference error's name, which no test
-had reached: a program hands a library's generator the spelling it learned
-for the library's private `x`, so the generated macro defines that
+had reached: a program hands a library's generator the spelling the test
+read for the library's private `x`, so the generated macro defines that
 spelling at its own scopes beside the generator's definition at its own,
 and the template's `x`, carrying both, is ambiguous; the error names `x`,
 where without the rewrite it named the spelling. The stress count of
@@ -3042,6 +3039,56 @@ field's trace removed. The stress lane's counts stayed as they were but
 counts what a tree-walker closure is charged for its frame, which fell
 with the frame, and with that estimate alone put back the count is 385
 again.
+
+**A template's name used as data (#887).** A relinked identifier that is
+data is the name its template wrote, so a quoting macro no longer tells the
+spelling relinking gave it, and the tests that need one read it another way.
+`common::carried_spelling` reads it from what a generated macro carries
+(`Cx::macro_relinks`), and `hygiene_matrix.rs`'s
+`a_generated_macro_carries_the_spelling_every_expansion_gives` holds it to
+the scope trace's `RELINK` records in a child process; `script_running.rs`'s
+`a_library_cannot_export_a_relinked_spelling`, which runs the binary, reads
+it from the trace. `expansion/relinked-names.scm` has eleven rows on names
+as data in place of the six on the spelling, each of which failed before the
+fix on both backends. One more keeps what two of the six staged beside the
+spelling, a generated macro's literal in a library that imports another
+binding of the name. It has sixty-seven in all, of which chibi by hand
+answers fifty-eight.
+`macro_definition_env.rs` holds what the two references answer differently
+(`a_templates_name_is_data_past_what_the_references_agree_on`:
+a vector literal, the name of a definition that a second library's
+expansion introduced, a compound `cond-expand` requirement and a library's
+own names for its operators, a template's import set), two fields of a
+record that have one spelling, a library's and the program's
+(`a_records_fields_are_told_apart_by_identifier_not_by_name`), a
+constructor's field that is another identifier than each field
+(`a_constructors_field_is_the_one_most_like_it_where_two_have_its_name`,
+`a_constructors_field_is_found_by_name_where_no_field_is_that_identifier`),
+what `syntax-error` prints
+(`a_syntax_error_prints_a_templates_name_as_written`), and that a library
+defined again and again leaves no symbol for each definition
+(`a_private_name_quoted_by_a_library_defined_again_makes_no_symbol`, with
+nothing collected, since a collection lets such symbols go).
+`data/record-types.scm` has the shape of two fields of one name that needs
+no library, two rows on definitions that were refused before and have to
+stay so, and one on what `%record-type-field-index` answers for an index.
+`core_syntax_bindings.rs`'s
+`a_records_accessor_can_have_a_keywords_name` holds `define-record-type` to a
+macro use for each field: a version that defined all fields in one step
+passed every other test, and refused a record at top level whose first
+field's accessor is named `begin`. It also holds the depth to which a body's
+definitions are looked for, which the step to those uses counts towards.
+`sld_file_loading.rs`'s
+`test_scheme_base_does_not_export_an_internal_keyword` keeps
+`%identifier-position` out of `(scheme base)`. In a debug
+build `Heap::identifier_datum` panics on a relinked identifier asked of it
+past the desugarer's table, which the desugarer's
+`stripping_a_relinked_identifier_past_its_table_panics` shows, so a new step
+that asks it past the table fails in the first test that reaches it. A step
+that reads an identifier's name by itself meets no assertion, and needs a
+test of what it answers. Each step that asks the table was taken back
+alone, and each time a test or a row failed. The stress counts of
+`macro_definition_env` and `hygiene_matrix` were re-pinned for the tests.
 
 **Every stress run must have collected (#626).** A lane that passes
 without collecting has tested nothing, and four have (#5, #164, #200, #201):

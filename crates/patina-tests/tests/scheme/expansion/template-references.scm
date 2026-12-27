@@ -322,7 +322,9 @@
 ;; relinked `quote` at any depth — leaving a `quote.N` symbol in the data — and
 ;; the template compiler had always inserted the quoted datum verbatim, so
 ;; `qq2`'s `,(helper 7)`, a library-private reference, was never relinked at
-;; all. The vector case is the same claim through `list->vector`.
+;; all. The vector case is the same claim through `list->vector`. Since #887
+;; a relinked name in data reads as its template wrote it, so the row holds
+;; the answer and no longer that nothing was rewritten there.
 (test-equal "a quote inside a quasiquote template is data, its unquotes evaluated"
   (r7:list (r7:list 'a (r7:list 'quote 'b) 1)
            (r7:list 'a (r7:list 'quote (r7:list 'b 42)) 1)
@@ -333,7 +335,8 @@
 ;; relinked is still `quote`: the relinker classifies a head by what it
 ;; *resolves to*, not by its spelling, so the datum after a `quote.N` head is
 ;; left alone. Pre-existing — it walked the datum and renamed its `list`, so
-;; the answer came back as `(list.7 1)`.
+;; the answer came back as `(list.7 1)`. Since #887 it would read `(list 1)`
+;; all the same: the row holds the answer.
 (test-equal "a relinked quote head still protects its datum"
   (r7:list 'list 1)
   (outer))

@@ -440,12 +440,13 @@ fn test_library_can_export_core_syntax() {
     );
 }
 
-/// Every syntactic keyword survives the export path — all 23, including the
-/// two `(scheme base)` does not carry.
+/// Every syntactic keyword survives the export path, including those that
+/// `(scheme base)` does not carry.
 ///
 /// The library imports `(patina internal syntax)` rather than `(scheme base)`
 /// because that is the one that exports the whole set: R7RS keeps `import` out
-/// of `(scheme base)`, and `expand` is a Patina extension.
+/// of `(scheme base)`, the two `splicing-` forms are SRFI 188's, and `expand`
+/// and `%identifier-position` are Patina's own.
 ///
 /// There is no list to pin any more. `build_library` treats a keyword like any
 /// other name, so what this checks is that the marker really is a binding the
@@ -466,6 +467,36 @@ fn test_every_core_syntax_name_is_exportable() {
             ),
             "done",
         );
+    }
+}
+
+/// A keyword that only the bundled libraries have a use for is not in
+/// `(scheme base)`, whose own definitions use it: a program that imports
+/// `(scheme base)` has no such name, and the global environment, which starts
+/// from that library's exports, has none either.
+#[test]
+fn test_scheme_base_does_not_export_an_internal_keyword() {
+    for (program, refusal) in [
+        (
+            "(import (only (scheme base) %identifier-position))",
+            "'%identifier-position' not found in import set",
+        ),
+        (
+            "(import (scheme base)) (%identifier-position car (car))",
+            "variable: ",
+        ),
+        ("(%identifier-position car (car))", "variable: "),
+    ] {
+        for (backend, answer) in [
+            ("VM", common::try_eval_program_vm(program)),
+            ("tree-walker", common::try_eval_program_tree_walker(program)),
+        ] {
+            let message = answer.expect_err(program);
+            assert!(
+                message.contains(refusal) && message.contains("%identifier-position"),
+                "{backend}: {program}: {message}"
+            );
+        }
     }
 }
 

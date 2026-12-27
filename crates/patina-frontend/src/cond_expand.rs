@@ -84,7 +84,9 @@ where
         return Ok(features.has_feature(name));
     }
 
-    // Check for identifier (from macro expansion)
+    // An identifier: one the reader made, in a `define-library` form's
+    // declarations. A requirement in code comes here as data, its
+    // identifiers symbols by the names their templates wrote (#887).
     if let Some((name, _)) = cx.get_identifier_data_any(req) {
         return Ok(features.has_feature(&name));
     }
