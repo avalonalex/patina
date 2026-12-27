@@ -3645,6 +3645,14 @@ a basis is taken only that way:
   above 1.02. The probes' geomean, taken per round, fails when its interval
   lies wholly above 1.01. A probe whose figure is not positive has no ratio:
   it fails, the geomean leaves it out, and the others are judged (#1213).
+  **`abort100` fails this since 2026-12-27, by the owner's word** (#1422):
+  13,967 instructions per op, +43.87% [42.88, 44.61] over its basis. It is no
+  slower: the program takes 34% fewer instructions since the interpreter's new
+  loop, and its twin, which returns through the frames the probe cuts, 50%
+  fewer, so the figure that is left rose. The basis of all twelve is taken
+  again once, after the interpreter's last stage (#1425), which moves the same
+  figures. Until then a run in which this clause alone is red has found
+  nothing new, unless its figure has risen.
 - **Charged bytes per op:** identical in every run, and never above the
   basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
   bytes between runs of one binary, under 0.01 B per op (measured
