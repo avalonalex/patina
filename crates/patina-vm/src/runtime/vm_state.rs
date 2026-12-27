@@ -3134,6 +3134,12 @@ macro_rules! inline_primitive {
 
 /// Dispatch a single instruction. Returns `Ok(Some(val))` if the loop should
 /// exit, `Ok(None)` to continue, or `Err` on error.
+///
+/// `inline(always)`, because LLVM finds it too large to inline into the loop,
+/// its one caller. As a call it saved and restored twelve registers and passed
+/// its result through memory for every instruction, a quarter of the time of
+/// the R7RS benchmarks (#1203).
+#[inline(always)]
 fn dispatch_one_instruction(
     state: &mut VmState,
     cur_code: &CurCode,
