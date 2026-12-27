@@ -573,8 +573,8 @@ and 9.5 cycles the prediction assumes. On x86-64, the time over the C model's on
 is known, as the plan's [V2](../../JIT_PRD.md#v2) would make it, takes 3.5 cycles a turn on the Mac. Filling new windows
 makes `fib` and `tak` cost 1.5 times as much on the Mac and the Intel machine, and 1.3 times on the AMD ones.
 
-**What compiling costs.** All 305 bodies with over 1% of a program's executed bytecodes, 7,983 bytecodes in 37 programs
-[P]:
+**What compiling costs.** 311 bodies have over 1% of their program's executed bytecodes. 305 of them were compiled, 7,983
+bytecodes in 37 programs. They were found in the listings by their length, and six had no match there [P]:
 
 | | Mac | Two hosted machines |
 |---|---|---|
