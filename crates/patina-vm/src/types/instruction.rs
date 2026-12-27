@@ -69,7 +69,7 @@ impl std::fmt::Debug for ClosureCode {
 /// The predicate that an [`Instruction::Test`] or a
 /// [`Instruction::TestJumpUnless`] answers, of register `a` and, by
 /// [`Self::right`], of what `b` is. A new predicate is a variant here, an
-/// answer in the dispatch loop (`answer!`) and a name in `inline_op_for`.
+/// answer in the dispatch loop (`test!`) and a name in `inline_op_for`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestOp {
     /// `(not a)`: total, as are the five below.
