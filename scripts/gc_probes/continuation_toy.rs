@@ -36,7 +36,8 @@
 //! Each line reports the best of seven runs, in ns per operation of the
 //! probe less its twin, and the bytes allocated per operation; the
 //! retention line reports the bytes live per kept capture. The A/T column
-//! is the expectation `targets.json` reports beside each probe's cycles:
+//! is the expectation that the capture targets reported beside each probe's
+//! cycles until 2026-12-27, when their basis moved to a build that has A:
 //! not a gate, since the model's descriptor read may be cheaper than
 //! 4e.2's real one (ruling 5 on #782, 2026-11-28).
 //!
