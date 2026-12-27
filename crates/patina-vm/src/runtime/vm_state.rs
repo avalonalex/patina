@@ -3251,6 +3251,16 @@ fn dispatch_one_instruction(
             state.execution.set_top(base, dst, val);
         }
 
+        Instruction::LoadSelf { dst } => {
+            let closure = state
+                .execution
+                .closure_of_top(base)
+                .ok_or_else(|| VmError::Runtime {
+                    message: "LoadSelf in non-closure frame".into(),
+                })?;
+            state.execution.set_top(base, dst, closure);
+        }
+
         Instruction::LoadGlobal { dst, link } => {
             // link[k] → record → cell → value, under one shared borrow of
             // the heap (#836): the unit's table, linked where it was

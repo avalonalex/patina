@@ -124,6 +124,7 @@ pub fn format_instruction(
         Instruction::Move { dst, src } => {
             format!("Move         r{} ← r{}", dst, src)
         }
+        Instruction::LoadSelf { dst } => format!("LoadSelf     r{} ← closure", dst),
         Instruction::LoadClosure { dst, slot } => {
             format!("LoadClosure  r{} ← closure[{}]", dst, slot)
         }

@@ -10,9 +10,10 @@
 //! **1b. Free variables** — for each such lambda, the variables referenced
 //! but not bound within it.
 //!
-//! **1c. Assigned variables** — every `set!` target and every internal
-//! definition of the unit. Names are unique by now (`alpha_rename`), so one
-//! set answers for every scope.
+//! **1c. Assigned variables** — how often each `set!` target and internal
+//! definition of the unit is assigned, and which of them are procedures bound
+//! once (`AnalysisInfo::is_procedure`). Names are unique by now
+//! (`alpha_rename`), so one map answers for every scope.
 //!
 //! Output: `AnalysisInfo` consumed by Pass 2.
 //!
@@ -39,10 +40,40 @@ pub struct LambdaInfo {
 pub struct AnalysisInfo {
     /// Per-lambda results, keyed by `NodeId`.
     pub lambdas: HashMap<NodeId, LambdaInfo>,
-    /// Every variable the unit assigns: the `set!` targets, and the internal
-    /// definitions, which are assigned after their body's frame exists
-    /// (`letrec*`).
-    pub all_mutated: HashSet<Symbol>,
+    /// Every variable the unit assigns, with the number of places that do:
+    /// the `set!` targets, and what a `define` names, which is assigned after
+    /// its body's frame exists (`letrec*`).
+    pub assigned: HashMap<Symbol, u32>,
+    /// The variables a statement of their own scope's body makes a `lambda`,
+    /// before anything in that body refers to them.
+    made_first: HashSet<Symbol>,
+}
+
+impl AnalysisInfo {
+    /// Whether the local variable `name` is a procedure that is bound once
+    /// (#1410): one place assigns it, a statement of its scope's body, the
+    /// value is a `lambda`, and nothing refers to it before, in a closure or
+    /// out of one.
+    ///
+    /// So nothing can see it without its procedure, or with another one, and
+    /// it needs no box: its register is written there, and closures made
+    /// later take the procedure itself. One thing differs, and only where a
+    /// continuation enters its body again before that statement: a closure
+    /// from the first time through keeps the procedure of the first time,
+    /// where a box would have given it the second's. The two are made of the
+    /// same code over the same variables, so only `eq?` tells them apart.
+    pub fn is_procedure(&self, name: &Symbol) -> bool {
+        self.made_first.contains(name) && self.assigned.get(name) == Some(&1)
+    }
+
+    /// Whether the variable `name`, a local one, is kept in a box.
+    pub fn is_boxed(&self, name: &Symbol) -> bool {
+        self.assigned.contains_key(name) && !self.is_procedure(name)
+    }
+
+    fn assign(&mut self, name: &Symbol) {
+        *self.assigned.entry(name.clone()).or_default() += 1;
+    }
 }
 
 /// `((lambda (x …) body …) a …)`, a call of a `lambda` where it is written,
@@ -135,7 +166,7 @@ fn collect_inner(expr: &CoreExpr, counter: &mut u32, info: &mut AnalysisInfo) ->
             link: None,
             scopes: _,
         } => {
-            info.all_mutated.insert(var.clone());
+            info.assign(var);
             let mut refs = collect(value, counter, info);
             refs.insert(var.clone());
             refs
@@ -162,8 +193,13 @@ fn collect_inner(expr: &CoreExpr, counter: &mut u32, info: &mut AnalysisInfo) ->
 
         CoreExprKind::Begin(exprs) => collect_all(exprs, counter, info),
 
-        // The name is no reference.
-        CoreExprKind::Define { value, .. } => collect(value, counter, info),
+        // The name is no reference. It is assigned wherever the definition
+        // stands: one that is no statement of a body, as a branch of an `if`,
+        // may define again a variable that a statement made.
+        CoreExprKind::Define { name, value, .. } => {
+            info.assign(name);
+            collect(value, counter, info)
+        }
 
         CoreExprKind::App { func, args } => {
             if let Some(form) = LetForm::of(func, args) {
@@ -203,15 +239,60 @@ fn collect_body(
     counter: &mut u32,
     info: &mut AnalysisInfo,
 ) -> HashSet<Symbol> {
-    let mut refs = collect_all(body, counter, info);
-    for name in vars {
+    let mut refs = HashSet::new();
+    let mut made = HashSet::new();
+    collect_statements(body, counter, info, &mut refs, &mut made);
+    let mut bind = |name: &Symbol, info: &mut AnalysisInfo| {
         refs.remove(name);
+        if made.remove(name) {
+            info.made_first.insert(name.clone());
+        }
+    };
+    for name in vars {
+        bind(name, info);
     }
     for name in internal_defines(body) {
-        refs.remove(&name);
-        info.all_mutated.insert(name);
+        bind(&name, info);
     }
     refs
+}
+
+/// Add to `refs` what a body's statements refer to, one after the other, and
+/// to `made` each variable that one of them makes a `lambda` while none
+/// before it has referred to it. Such a variable may be another scope's.
+fn collect_statements(
+    statements: &[CoreExpr],
+    counter: &mut u32,
+    info: &mut AnalysisInfo,
+    refs: &mut HashSet<Symbol>,
+    made: &mut HashSet<Symbol>,
+) {
+    for statement in statements {
+        let (name, value) = match &statement.kind {
+            CoreExprKind::Begin(inner) => {
+                // Grown with the depth of the code (#617).
+                patina_core::walk::ensure_sufficient_stack(|| {
+                    collect_statements(inner, counter, info, refs, made)
+                });
+                continue;
+            }
+            CoreExprKind::Set {
+                var,
+                value,
+                link: None,
+                ..
+            } => (Some(var), Some(value)),
+            CoreExprKind::Define { name, value, .. } => (Some(name), Some(value)),
+            _ => (None, None),
+        };
+        if let (Some(name), Some(value)) = (name, value)
+            && matches!(value.kind, CoreExprKind::Lambda { .. })
+            && !refs.contains(name)
+        {
+            made.insert(name.clone());
+        }
+        refs.extend(collect(statement, counter, info));
+    }
 }
 
 /// The names a lambda's body defines, through `Begin` at any depth.
@@ -274,7 +355,7 @@ mod tests {
     fn literal_has_no_free_vars() {
         let info = Pass1Analysis::run(&lit(42));
         assert!(info.lambdas.is_empty());
-        assert!(info.all_mutated.is_empty());
+        assert!(info.assigned.is_empty());
     }
 
     #[test]
@@ -340,7 +421,7 @@ mod tests {
         ));
         let expr = lambda(vec!["x"], vec![set_x, var("x")]);
         let info = Pass1Analysis::run(&expr);
-        assert!(info.all_mutated.contains(&Rc::from("x")));
+        assert!(info.assigned.contains_key(&Rc::from("x")));
     }
 
     #[test]
@@ -357,7 +438,7 @@ mod tests {
         let outer = lambda(vec!["log"], vec![mid]);
         let info = Pass1Analysis::run(&outer);
 
-        assert!(info.all_mutated.contains(&Rc::from("log")));
+        assert!(info.assigned.contains_key(&Rc::from("log")));
 
         // outer = NodeId(0), mid = NodeId(1), inner = NodeId(2)
         let mid_info = &info.lambdas[&NodeId(1)];

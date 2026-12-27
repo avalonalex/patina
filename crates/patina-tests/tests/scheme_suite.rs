@@ -96,7 +96,7 @@ const SUITE: &[(&str, i64)] = &[
     ("control/cps-features.scm", 117),
     ("control/guard.scm", 22),
     ("control/internal-escape-boundaries.scm", 13),
-    ("control/local-bindings.scm", 15),
+    ("control/local-bindings.scm", 27),
     ("control/parameters.scm", 41),
     ("control/prompts.scm", 88),
     ("control/tail-recursion.scm", 39),

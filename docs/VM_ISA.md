@@ -54,7 +54,8 @@ fp+40  r0 … rₙ₋₁
   captured copy of it lives (#943).
 - `meta`: the pc the frame resumes at, an instruction index below 2²⁹, and
   `return_reg`, the register of the caller that `Return` writes.
-- `closure`: read only for a closure's free variables (`LoadClosure`).
+- `closure`: read for a closure's free variables (`LoadClosure`), and by a
+  procedure that refers to itself (`LoadSelf`).
 
 A continuation's snapshot is a copy of the stack's words. `CallFrame` is a
 read-only view of a header (`pc`, `register_base`, `num_regs`, `closure`,
@@ -167,9 +168,10 @@ closure lives and counts the closure's free variables, and no environment:
 its code reads its globals through its unit's link table.
 
 Free-variable analysis at compile time determines which variables are captured.
-Mutable captured variables (`set!` after capture) are boxed in a
-`MutableCell`, a 16 B object of the collector's blocks (GC stage 5c.10), at the
-binding site; the cell pointer is what gets captured.
+Assigned local variables are boxed in a `MutableCell`, a 16 B object of the
+collector's blocks (GC stage 5c.10), at the binding site; the cell pointer is
+what gets captured. A local procedure bound once is not (#1410,
+`VM_COMPILER.md` §7.4).
 
 ---
 
@@ -207,6 +209,7 @@ disassembler, the tracer) reads it there (#836).
 | `LoadImmediate` | `dst: Reg, val: TaggedValue` | `dst ← val` (fixnum/bool/char/null inline) |
 | `Move` | `dst: Reg, src: Reg` | `dst ← src` (register copy, covers local loads) |
 | `LoadClosure` | `dst: Reg, slot: u16` | `dst ← current_closure.free_vars[slot]` |
+| `LoadSelf` | `dst: Reg` | `dst ← current_closure`, in the code of a procedure bound once (`VM_COMPILER.md` §7.4) |
 | `LoadGlobal` | `dst: Reg, link: LinkIdx` | `dst ←` the binding the unit's link table's entry `link` links (error if unbound) |
 | `StoreGlobal` | `link: LinkIdx, src: Reg` | that binding's cell `← src` (error if unbound) |
 

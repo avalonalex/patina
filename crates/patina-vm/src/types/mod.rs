@@ -59,8 +59,9 @@ pub struct CallFrame<'a> {
     /// runs none: top-level code,
     /// wherever it was compiled (the program, a library's body form, a host
     /// namespace's form), which reads through its unit's link table, and the
-    /// stubs (#779, #836). Read only for a closure's free variables
-    /// (`LoadClosure`), never for an environment. A word of the stack like
+    /// stubs (#779, #836). Read for a closure's free variables
+    /// (`LoadClosure`) and for the closure itself (`LoadSelf`), never for an
+    /// environment. A word of the stack like
     /// a register, and traced as one (#682).
     pub closure: TaggedValue,
     /// Register in the *caller's* frame where `Return` should write its result.

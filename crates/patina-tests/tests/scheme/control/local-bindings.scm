@@ -8,6 +8,11 @@
 ;; of one `let`, a variable seen by its own initialiser. That a `let`'s body is
 ;; in tail position is `tail-recursion.scm`'s to test, whose long loops the
 ;; zeal lane leaves out (scripts/run_gc_zeal.sh).
+;;
+;; A local procedure bound once has no box since then either: its register is
+;; written where it is made, its own code finds it as the closure it runs, and
+;; closures made later take it itself. The rows under "Procedures" are the
+;; ways in which that could show.
 
 (import (scheme base) (srfi 64))
 
@@ -169,5 +174,121 @@
         (set! seen (cons r seen))
         (set! n (+ n 1))
         (if (< n 3) (k n) (reverse seen))))))
+
+;; ── Procedures ─────────────────────────────────────────────────────────────
+
+(test-equal "a procedure is one object, to its own code and to others" '(#t #t #t #t)
+  (let ()
+    (define (f) f)
+    (define (g) (list f (lambda () g)))
+    (let loop ((i 0) (itself #f))
+      (if (= i 0)
+          (loop 1 loop)
+          (list (eq? itself loop)
+                (eq? f (f))
+                (eq? f (car (g)))
+                (eq? g ((cadr (g)))))))))
+
+(test-equal "a closure in a loop's body calls the loop" '(3 2 1 0)
+  (let loop ((i 3))
+    (cons i
+          (if (= i 0)
+              '()
+              (let ((next (lambda () (loop (- i 1)))))
+                (next))))))
+
+(test-equal "a closure two deep in a loop's body calls the loop, and one around it"
+  '((0 0) (1 0) (1 1) (2 0) (2 1) (2 2))
+  (let ((seen '()))
+    (let outer ((i 0))
+      (let inner ((j 0))
+        (define (note) (set! seen (cons (list i j) seen)))
+        (cond ((> i 2) (reverse seen))
+              ((> j i) ((lambda () ((lambda () (outer (+ i 1)))))))
+              (else (note) ((lambda () ((lambda () (inner (+ j 1))))))))))))
+
+(test-equal "procedures that call each other, defined in either order"
+  '(#t #f #f #t (4 3 2 1 0))
+  (let ()
+    (define (even2? n) (if (= n 0) #t (odd2? (- n 1))))
+    (define (odd2? n) (if (= n 0) #f (even2? (- n 1))))
+    (define (down n) (if (= n 0) '(0) (cons n (down-from (- n 1)))))
+    (define down-from (lambda (n) (down n)))
+    (list (even2? 10) (even2? 7) (odd2? 10) (odd2? 7) (down 4))))
+
+(test-equal "a procedure assigned again is the new one to every closure"
+  '((old new) (new new) (made again))
+  (let ()
+    (define (f) 'old)
+    (define (call-f) (f))
+    (define before (list (call-f)))
+    (define g #f)
+    (define (call-g) (g))
+    (set! f (lambda () 'new))
+    (set! g (lambda () 'made))
+    (let* ((after (call-f)) (made (call-g)))
+      (set! g (lambda () 'again))
+      (list (append before (list after)) (list (f) (call-f)) (list made (call-g))))))
+
+(test-equal "a procedure assigned in one branch, or by another procedure"
+  '((first 1) (second 2))
+  (let ((f (lambda () 'first)) (g #f))
+    (define (choose! n)
+      (if (= n 2) (set! f (lambda () 'second)))
+      (set! g (lambda () n)))
+    (choose! 1)
+    (let ((one (list (f) (g))))
+      (choose! 2)
+      (list one (list (f) (g))))))
+
+(test-equal "a parameter that is made a procedure" '((given) (made 5) (made 5))
+  (let ()
+    (define (remake f x)
+      (let ((before (f)))
+        (set! f (lambda () (list 'made x)))
+        (list before (f) ((lambda () (f))))))
+    (define (replace f x)
+      (set! f (lambda (n) (if (= n 0) x (f (- n 1)))))
+      (f 3))
+    (remake (lambda () '(given)) (replace #f 5))))
+
+(test-equal "a variable referred to before its procedure is made" '(#f 7)
+  (let ((f #f))
+    (let ((before f) (call (lambda () (f))))
+      (set! f (lambda () 7))
+      (list before (call)))))
+
+(test-equal "a first value that a procedure replaces is computed all the same" '(1 made)
+  (let ((computed 0))
+    (define (compute!) (set! computed (+ computed 1)) 'first)
+    (let ((f (compute!)))
+      (set! f (lambda () 'made))
+      (list computed (f)))))
+
+(test-equal "a procedure whose register a later let takes" '(1 2 3 1)
+  (let* ((f (let () (define (f) 1) (lambda () (f))))
+         (g (let () (define (g) 2) (lambda () (g))))
+         (h (let () (define (h) 3) (lambda () (h)))))
+    (list (f) (g) (h) (f))))
+
+(test-equal "a body entered again before its procedures are made" '((0 0) (1 0) (2 1))
+  (let ((k #f) (calls '()) (count 0))
+    (let ()
+      (define last count)
+      (define now (call-with-current-continuation (lambda (c) (set! k c) 0)))
+      (define (f n) (if (= n 0) (list now last) (f (- n 1))))
+      (set! calls (cons (f 3) calls))
+      (set! last count)
+      (set! count (+ count 1))
+      (if (< count 3) (k count) (reverse calls)))))
+
+(test-equal "a body entered again after its procedures are made" '(3 3 3)
+  (let ((k #f) (seen '()))
+    (let ()
+      (define n 0)
+      (define (length-of l) (if (null? l) n (+ 1 (length-of (cdr l)))))
+      (call-with-current-continuation (lambda (c) (set! k c)))
+      (set! seen (cons (length-of '(a b c)) seen))
+      (if (< (length seen) 3) (k #f) seen))))
 
 (test-end)

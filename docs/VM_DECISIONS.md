@@ -101,9 +101,12 @@ reads them at run time through the record the unit's link table linked at
 load, so a later definition or import of the name is seen
 (`docs/VM_ISA.md` §4.1).
 
-**Mutable captured variables** (those `set!` after capture, or internal defines
-captured by nested lambdas) are wrapped in a heap-allocated `MutableCell` at
-the binding site. Only the cell pointer is captured.
+**Assigned local variables**, those a `set!` names and internal defines, are
+wrapped in a heap-allocated `MutableCell` at the binding site, captured or not:
+a continuation entered again restores registers, and must not undo an
+assignment. Only the cell pointer is captured. A local procedure that is bound
+once, a loop's or a local `define`'s, needs none (#1410, `docs/VM_COMPILER.md`
+§7.4).
 
 ---
 
