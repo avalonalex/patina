@@ -112,8 +112,12 @@ static PN void halt(struct Frame *fp, struct Mut *m, V val, V clo, uint64_t argc
 /* ───────────────────────── fib ───────────────────────── */
 /* r0=n; 13 registers (pass 4's allocation today) */
 #define FIBN 13
+#if defined(__aarch64__)
 #include <arm_neon.h>
 #define VFILL(fp, from, to) do { uint64x2_t u_ = vdupq_n_u64(UNSPEC); int i_ = (from); for (; i_ + 1 < (to); i_ += 2) vst1q_u64(&fp->r[i_], u_); if (i_ < (to)) fp->r[i_] = UNSPEC; } while (0)
+#else   /* t1fillv is arm64's; elsewhere it is t1fill */
+#define VFILL(fp, from, to) FILL(fp, from, to)
+#endif
 #define FIBX(NAME, FILLIT, KNOWN, N_, SV)                                                    \
     static PN void NAME##_1(struct Frame *, struct Mut *, V, V, uint64_t);          \
     static PN void NAME##_2(struct Frame *, struct Mut *, V, V, uint64_t);          \

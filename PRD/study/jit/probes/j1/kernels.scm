@@ -1,0 +1,6 @@
+(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(define (tak x y z) (if (not (< y x)) z (tak (tak (- x 1) y z) (tak (- y 1) z x) (tak (- z 1) x y))))
+(define (sumto n) (let loop ((i n) (acc 0)) (if (= i 0) acc (loop (- i 1) (+ acc i)))))
+(define (ema i x) (if (= i 0) x (ema (- i 1) (+ (* x 0.5) 1.0))))
+(define (mand i zr zi cr ci) (if (= i 0) zr (let ((a (* zr zr)) (b (* zi zi))) (if (< 1e9 (+ a b)) zr (let ((p (* zr zi))) (mand (- i 1) (+ (- a b) cr) (+ (+ p p) ci) cr ci))))))
+(define (sumv i s v) (if (= i 0) s (sumv (- i 1) (+ s (vector-ref v i)) v)))

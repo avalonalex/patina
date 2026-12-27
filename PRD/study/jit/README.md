@@ -2,15 +2,16 @@
 
 The research record behind [`PRD/JIT_PRD.md`](../../JIT_PRD.md).
 
-- **Date:** 2026-12-23.
+- **Date:** 2026-12-23. The probe with Cranelift followed on 2026-12-26.
 - **Revision:** `main` at `a8469135`. Line numbers in every file here are that revision's. `main` moved during the day
   (`20ab39d5`, #1195); that change touched no file of `crates/patina-vm`.
 - **Machine:** Apple M4 Pro (8 performance and 4 efficiency cores), 24 GiB, macOS 27.2 arm64, Rust 1.97.1 release
-  builds. Nothing was measured on x86-64 or Linux.
+  builds. The probe of 2026-12-26 also ran on three hosted x86-64 Linux machines.
 - **Status:** a dated record, not maintained. Where it differs from `PRD/JIT_PRD.md`, the PRD holds. Where a record in
   `research/` or `understand/` differs from the report on it in `checks/`, the check holds.
-- **Limit:** no Cranelift code was compiled, because fetching its packages needs the owner's approval. What compiled
-  code could reach is estimated from a hand-written C model.
+- **Limit:** no Cranelift code had been compiled when the study was written, because fetching its packages needed the
+  owner's approval. What compiled code could reach was estimated from a hand-written C model. The probe, plan stage J1,
+  has since checked that estimate ([`measurements.md`](measurements.md) §10); the other records do not know its results.
 
 ## Question
 
@@ -53,7 +54,7 @@ and three about speed and memory ([#1203](https://github.com/avalonalex/patina/i
 
 | File | What it holds |
 |---|---|
-| [`measurements.md`](measurements.md) | Every figure of our own: where the VM stands, four changes to the interpreter, the C model, the prediction, compile time, and floats and calls for the GC plan's K6 and K7 |
+| [`measurements.md`](measurements.md) | Every figure of our own: where the VM stands, four changes to the interpreter, the C model, the prediction, compile time, floats and calls for the GC plan's K6 and K7, and the probe with Cranelift |
 | [`understand/gc-contract.md`](understand/gc-contract.md) | What `GC_PRD.md` fixes for compiled code, and 25 gaps in it |
 | [`understand/patina-source.md`](understand/patina-source.md) | Every opcode with what it would compile to; calls, returns, primitives, tests and what a compiler could reuse |
 | [`research/cranelift-abi.md`](research/cranelift-abi.md) | Tail calls, frames, the pinned register, code shapes and alias rules, from Cranelift's source |
