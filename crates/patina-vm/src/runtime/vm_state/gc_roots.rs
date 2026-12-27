@@ -374,12 +374,15 @@ fn scan_frames(
             each(Scanned::Live(window));
             continue;
         };
+        // A map of nothing but ones keeps every register, written or not: a
+        // stub's, and the one a unit of too many maps falls back to.
+        let keeps_all = GC_CHECK && roots.iter().all(|&word| word == u64::MAX);
         scan_window(
             window,
             roots,
             switches::dropped(roots, num_regs),
             &mut |run| {
-                if GC_CHECK && !maps.are_all_live() {
+                if GC_CHECK && !keeps_all {
                     assert_no_dead_slot(window, run, pc, code);
                 }
                 each(Scanned::Live(run))

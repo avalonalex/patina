@@ -791,7 +791,8 @@ fn a_window_wider_than_its_map_is_cleared_past_the_map() {
 /// A check build refuses a map that names a register holding `DEAD_SLOT`
 /// (#1410): the frame never wrote it, or an earlier map called it dead, and
 /// the frame would go on to read it. A stub's map names every register,
-/// written or not, and is not asked.
+/// written or not, and is not asked; nor is the map that a unit of too many
+/// falls back to, one of a table of others.
 #[test]
 fn a_map_that_names_an_unwritten_register_is_refused() {
     if !patina_core::GC_CHECK {
@@ -810,6 +811,7 @@ fn a_map_that_names_an_unwritten_register_is_refused() {
     let mut stub = (*mapped_code(2, &[&[0b01], &[0b11]])).clone();
     stub.body.register_roots = Some(RegisterMaps::all_live(1));
     assert_eq!(walk(&Rc::new(stub)), None);
+    assert_eq!(walk(&mapped_code(2, &[&[0b01], &[u64::MAX]])), None);
     let message = walk(&mapped_code(2, &[&[0b01], &[0b11]])).expect("refused");
     assert!(
         message.contains("names r1, which holds DEAD_SLOT"),
