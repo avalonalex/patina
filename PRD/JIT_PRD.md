@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-23, repository `main` at `a8469135`. Line numbers quoted from other files are that revision's |
-| Status | **[V1](#v1), the interpreter's quick wins, is done: 1.39 times as fast (2026-12-26, [#1403]). The probe [J1](#j1) passed on the same day ([#1397]). [V2](#v2), the bytecode compiler, is done: 1.24 times as fast again (2026-12-27, [#1410]). [V3](#v3), the dispatch loop, is done: 1.53 times as fast again (2026-12-27, [#1422]). [V4](#v4) is next. No other stage has started.** Floats stay in the value word (the owner's ruling of that day on [K6](#74-what-gc-stage-6-was-to-do)). [D1](#d1), [D2](#d2), [D3](#d3), [D6](#d6), [D9](#d9), [D10](#d10) and the first half of [D4](#d4) are decided, the rest of [§2](#2-owner-decisions) is open. What exists beyond V1 to V3 is throwaway: the study's prototypes, and the probe |
+| Status | **[V1](#v1), the interpreter's quick wins, is done: 1.39 times as fast (2026-12-26, [#1403]). The probe [J1](#j1) passed on the same day ([#1397]). [V2](#v2), the bytecode compiler, is done: 1.24 times as fast again (2026-12-27, [#1410]). [V3](#v3), the dispatch loop, is done: 1.53 times as fast again (2026-12-27, [#1422]). [V4](#v4), the runtime operations, is done, and with it the interpreter: 1.12 times as fast again, about 3 times in all (2026-12-27, [#1425]). No other stage has started.** Floats stay in the value word (the owner's ruling of that day on [K6](#74-what-gc-stage-6-was-to-do)). [D1](#d1), [D2](#d2), [D3](#d3), [D6](#d6), [D9](#d9), [D10](#d10) and the first half of [D4](#d4) are decided, the rest of [§2](#2-owner-decisions) is open. What exists beyond V1 to V4 is throwaway: the study's prototypes, and the probe |
 | When | After stage 5 of the garbage-collector redesign ([#647]), which closed on 2026-12-26. Each stage starts on the owner's word. [V1](#v1)'s two bug fixes went ahead of that ([#1215]) |
 | Takes over from | [`VM_OPTIMIZATION_ROADMAP.md`](VM_OPTIMIZATION_ROADMAP.md): its §10 (JIT) and §2 (flat encoding), and the parts of §4 and §5 that [V2](#v2) names |
 | Builds on | [`GC_PRD.md`](GC_PRD.md) §11.2, §13, §14 and stage 6, the collector's contract with compiled code. [§7](#7-fit-with-the-gc-plan) says what this plan uses, what it leaves out and what it asks to change |
@@ -53,9 +53,9 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | How would the JIT work? | The interpreter counts how often each procedure is entered. A hot one is cut into pieces that end at calls, and Cranelift turns each piece, bytecode by bytecode, into machine code. That code works on the VM's own frames and jumps from procedure to procedure, so the native stack does not grow. It tests everything it relies on; when a test fails, it hands over to the interpreter at that bytecode | [§5](#5-design-of-the-compiled-tier) |
 | Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours, though only 6–12 in our probe. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
-| When can it start? | It has: the interpreter's first three stages, [V1](#v1), [V2](#v2) and [V3](#v3), are done, and [V4](#v4) is next. The trial comes after it | [§9](#9-stages) |
+| When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), are done. The trial is next, on the owner's word | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | Nothing for the interpreter's last stage. The trial, [J2](#j2), needs [D5](#d5) and [D7](#d7), and the rest can wait for the stages that need it | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | The trial, [J2](#j2), needs [D5](#d5) and [D7](#d7), and the rest can wait for the stages that need it | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -64,7 +64,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | [V1](#v1): the dispatch function inlined | 1.35 | measured, 36 programs; 1.35 again as merged, and 1.39 with the rest of V1 |
 | [V2](#v2): `let` compiled in place | 1.58 | measured, the same programs; about 1.7 as merged, with the rest of V1 and V2: 1.39 times 1.24 |
 | [V3](#v3): a loop that keeps its state in local variables | 2.2–2.4 | measured on a prototype, the same programs; about 2.6 as merged: 1.39 times 1.24 times 1.53 |
-| [V4](#v4): a quarter less time outside the bytecode | about 2.5 | predicted |
+| [V4](#v4): a quarter less time outside the bytecode | about 2.5 | predicted; about 3 as merged: 1.39 times 1.24 times 1.53 times 1.12 |
 | [J3](#j3): the compiled tier | 5.2–5.7, or 4.0 if its code is twice as dear as we assume | predicted before the probe, 28 of the programs, runs of 1 s with compile time. The probe found the code no dearer than we assume |
 | *For scale: Chibi, Gauche, Chez* | *0.6, 2.1, 30* | *measured on 33 to 36 of the same programs, in elapsed time* |
 
@@ -76,7 +76,8 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
    [P]. Compiled code gains from [V2](#v2) and [V4](#v4) too, but hardly from [V3](#v3): a faster loop and compiled code
    save the same time, so whichever comes second looks smaller.
 3. **After [V3](#v3), 29% of an average program's time is outside the bytecode,** in primitives and allocation [P].
-   Compiled code cannot make that faster, so it limits what the JIT gains. [V4](#v4) and the GC plan work on it.
+   Compiled code cannot make that faster, so it limits what the JIT gains. [V4](#v4) and the GC plan work on it. In
+   samples of the 36 programs it was 21% on average before V4 and 14% after.
 4. **The JIT must earn its place.** The probe has shown what code Cranelift makes for us and what compiling costs: the
    code costs 0.82–0.95 times what we assumed, on arm64 and on three x86-64 machines, and compiling 6–12 µs a bytecode
    instead of 25 [P]. A trial of three to four weeks then runs the whole suite. The JIT goes on only if it is at least
@@ -898,7 +899,7 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 | <a id="v1"></a>**V1** | **Quick wins.** Inline `dispatch_one_instruction`, one attribute ([#1203]). Find cycles in `length` and `list?` without a hash set ([#1204]). Give the benchmark runner a set `r7rs` of the study's 36 programs, those with a figure under "Inlined" in [`measurements.md`](study/jit/measurements.md) §6, so that `run_gc_benchmarks.sh --base` measures the gates. Fix [#1200] and [#1201], because later stages are tested against the interpreter. **Done 2026-12-26 ([#1403])** | 0.5–1 | At least 1.3 times the build it starts from; suites unchanged. **Read: 1.39** [1.35, 1.44], and no program slower | [D10](#d10), for the first two |
 | <a id="v2"></a>**V2** | **The bytecode compiler,** by the four rules below this table. **Done 2026-12-27 ([#1410])** | 4–7 | At least 1.1 times the build it starts from; stress and zeal lanes green; the capture targets (`docs/TEST_ORGANIZATION.md`) hold, or the owner has their basis taken again, because frames change size; [#1205]'s program still waits for little more than 64 MiB, with a `let` around its recursive call too. **Read: 1.24** [1.17, 1.33], no program over 4% slower, start-up and library loading 2.6% faster; the capture targets run 40% fewer instructions than their basis, and one clause, `poll-callcc`'s bytes, fails on noise around zero, as before the stage; [#1205]'s program waits for 64 MiB either way | [D1](#d1), [D9](#d9), [#1205] in GC 5e |
 | <a id="v3"></a>**V3** | **The loop.** Program counter, frame address and code address in local variables, and one way out that writes them back, which a type enforces. Each frequent instruction does its work in its arm, without a call or a `Result`; calls and returns come first. Operands and jump targets are checked once, when code is loaded. The instruction type stays. Check builds run the same loop. **Done 2026-12-27 ([#1422])** | 3–5 | At least 1.3 times the build it starts from, which already has GC 5e.2 and 5f.2, and still one readable `match`. Else it is dropped, and [D2](#d2)'s mark goes back to the owner, because a slow loop flatters the JIT. **Read: 1.53** [1.47, 1.59] with one `match`, and no program slower; start-up takes 0.9% more instructions and the loading of libraries 4.7% fewer. Every program of the capture targets takes fewer instructions than before the stage, but the clause for `abort100`'s instructions fails: its figure is that program less a twin that returns through the same 100 frames, and the stage took 34% of the program's instructions and 50% of the twin's. The owner accepted it that day, recorded as red, and the targets' basis is taken again once, after [V4](#v4) | [V2](#v2), [D3](#d3), GC 5e.2, 5f.2 |
-| <a id="v4"></a>**V4** | **Runtime operations,** from profiles. Primitive calls whose argument count is checked once, at load, and whose arguments are read from the frame. Then what the profiles of the slowest programs name. Allocation, continuation copies and floats are the GC plan's own work | 3–5 | A quarter less time outside bytecode in the median program, from the build it starts from. What GC 5e and 5f save does not count | [V3](#v3) or its refusal |
+| <a id="v4"></a>**V4** | **Runtime operations,** from profiles. Primitive calls whose argument count is checked once, at load, and whose arguments are read from the frame. Then what the profiles of the slowest programs name. Allocation, continuation copies and floats are the GC plan's own work. **Done 2026-12-27 ([#1425])** | 3–5 | A quarter less time outside bytecode in the median program, from the build it starts from. What GC 5e and 5f save does not count. **Read: 55% less,** the middle half of the programs between 35% and 80%: what a program saves in cycles over what it spent outside the loop, for the 31 programs with 5% or more there. That counts what the loop itself gained too, so it was read a second way: the share of samples outside the loop times the cycles, before and after, is 47% less. The programs are 1.12 times as fast [1.09, 1.16]: 11.0% fewer cycles and 9.0% fewer instructions, and none is slower. Four take 2.7% to 8.1% more instructions, `takl` the most, in no more cycles. Start-up and the loading of libraries take at most 0.4% more instructions | [V3](#v3) or its refusal |
 
 **The rules of [V2](#v2), in the order they land.**
 
@@ -926,11 +927,11 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 **Total [I]:** 11–18 weeks for the interpreter and 15–23 for the JIT, then about 2–3 a year to keep it. Weeks have been
 a poor guide in this project, so the limits in [§10](#10-kill-criteria-and-risks) count lines and results instead.
 
-**If the JIT is refused** at [J1](#j1) or [J2](#j2), the project keeps an interpreter about 2.5 times as fast as
-today's, checked root maps, the benchmark set, and no new dependency.
+**If the JIT is refused** at [J2](#j2), the project keeps an interpreter about 3 times as fast as the one this plan
+began with, checked root maps, the benchmark set, and no new dependency.
 
-**What can start now.** [V4](#v4), on the owner's word of 2026-12-27 to finish the interpreter. The trial needs all four
-interpreter stages.
+**What can start now.** The trial, [J2](#j2), once the owner has decided [D5](#d5) and [D7](#d7) and says so: the four
+interpreter stages it waited for are done.
 
 ## 10. Kill criteria and risks
 
@@ -1023,3 +1024,4 @@ source is listed in the study's records.
 [#1403]: https://github.com/avalonalex/patina/issues/1403
 [#1410]: https://github.com/avalonalex/patina/issues/1410
 [#1422]: https://github.com/avalonalex/patina/issues/1422
+[#1425]: https://github.com/avalonalex/patina/issues/1425

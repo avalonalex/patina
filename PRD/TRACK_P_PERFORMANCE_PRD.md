@@ -429,7 +429,7 @@ extremes.**
 ## 3. Non-goals (deferred — clarity tradeoff)
 Flat `Vec<u32>` bytecode encoding, threaded dispatch, NaN-boxed inline floats, bytecode serialization, continuation stack-slicing, JIT. Tracked in `PRD/VM_OPTIMIZATION_ROADMAP.md` (P2/P6/P7/P8/P9/P10). If revisited, the readable match-based loop must remain as a documented reference path.
 
-Liveness-based register allocation was on this list until 2026-12-27, when the owner put the interpreter's stages first ([`JIT_PRD.md`](JIT_PRD.md), D1): its stage V2 builds it. Its stage V3 rebuilt the dispatch loop without threaded dispatch, which stays a non-goal (D3 there, 2026-12-27): the loop is one `match`, and is the reference path.
+Liveness-based register allocation was on this list until 2026-12-27, when the owner put the interpreter's stages first ([`JIT_PRD.md`](JIT_PRD.md), D1): its stage V2 builds it. Its stage V3 rebuilt the dispatch loop without threaded dispatch, which stays a non-goal (D3 there, 2026-12-27): the loop is one `match`, and is the reference path. Its stage V4 (#1425), which settles a primitive call when its code is loaded and gives every predicate one instruction, was the last of the interpreter's stages.
 
 ---
 
