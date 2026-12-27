@@ -281,7 +281,7 @@ pub(crate) struct Reserved {
 /// recursion deep enough to matter, so the committed bytes read close to
 /// what was written, and large against a frame, so the path out of line
 /// is taken once in thousands of calls into new depth: a 10 M-frame
-/// recursion, 1.2 GB, takes it some 4,600 times.
+/// recursion, 0.96 GB, takes it some 3,700 times.
 const GRANT_WORDS: usize = (256 << 10) / WORD_BYTES;
 
 /// What an observation never gives back: the first MiB of words. A stack
