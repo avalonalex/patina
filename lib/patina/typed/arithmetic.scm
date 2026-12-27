@@ -75,7 +75,8 @@
                 (map (lambda (t) (cons (number-of (car t)) (cdr t))) (terms-of s)))
           (list 'known s)))
   (define (named e) (map (lambda (b) (cons (vector-ref unknowns (car b)) (cdr b))) e))
-  (define (step! n) (set! steps-taken (+ steps-taken n)) (<= steps-taken limit))
+  (define (step! n)                     ; are these still to be made?
+    (let ((all (+ steps-taken n))) (and (<= all limit) (begin (set! steps-taken all) #t))))
   (set! steps-taken 0)
   (let ((answer (without-unknowns (map row facts) '() step!)))
     (if (not (eq? 'yes (car answer))) answer

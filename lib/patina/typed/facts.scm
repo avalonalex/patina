@@ -247,7 +247,7 @@
         (let* ((answer (solve facts proof-steps))
                (never? (and (eq? 'no (car answer))      ; `solve` can be wrong, and its proof is read
                             (absurd? (conclusion (cdr answer) facts)))))
-          (let next ((n (quotient steps-taken 100))) (if (> n 0) (begin (work!) (next (- n 1)))))
+          (let next ((n (quotient steps-taken 25))) (if (> n 0) (begin (work!) (next (- n 1)))))
           (vector-set! kept-answers place
                        (cons (cons facts never?)
                              (first-ones (vector-ref kept-answers place)
