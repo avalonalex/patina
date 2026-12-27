@@ -898,5 +898,88 @@
   (define (exp? x)
     (if (exact-integer? x) #t
         (and (list? x) (>= (length x) 3) (eq? (car x) 'add) (exp? (cadr x)) (exp? (caddr x))))))
+;;; What the attackers of #1311 found.
+;; Nobody gets to the second loop in the first round of the first one.
+(good "a loop after a loop"
+  (: f (-> Integer Any))
+  (define (f a)
+    (let loop ((i (min a 0)) (n 0))
+      (if (< n 1) (loop (+ i 1) (+ n 1)) (let down ((j a)) (if (> j 0) (down (- j 1)) 0)))))
+  (f 3)
+  0)
+(bad "a loop after a loop, and a mistake in it"
+  (: f (-> Integer Any))
+  (define (f a)
+    (let loop ((i (min a 0)) (n 0))
+      (if (< n 1) (loop (+ i 1) (+ n 1)) (let down ((j a)) (if (> j 0) (down (- j 1)) (car 5))))))
+  (f 3))
+(good "a loop that nobody gets to"
+  (: f (-> Integer Any))
+  (define (f b)
+    (let ((x (min -7 b))) (if (positive? (abs x)) 0 (let loop ((i b)) (if (= i 0) 0 (loop i))))))
+  (f 3)
+  0)
+;; Of a new vector it is not said at first that there may be numbers below 0 in it.
+(good "a table of natural numbers"
+  (: fib (-> Natural Natural))
+  (define (fib n)
+    (let ((t (make-vector (+ n 2) 0)))
+      (vector-set! t 1 1)
+      (do ((i 2 (+ i 1))) ((> i n) (vector-ref t n))
+        (vector-set! t i (+ (vector-ref t (- i 1)) (vector-ref t (- i 2)))))))
+  (fib 30)
+  832040)
+(good "and one of others"
+  (: f (-> Integer Integer))
+  (define (f n) (let ((t (make-vector 2 0))) (vector-set! t 1 n) (vector-ref t 1)))
+  (f -5)
+  -5)
+(bad "and one of others, that are taken for natural ones"
+  (: f (-> Integer Natural))
+  (define (f n) (let ((t (make-vector 2 0))) (vector-set! t 1 n) (vector-ref t 1)))
+  (vector-ref (vector 1 2) (f -5)))
+(bad "somebody else puts them in"
+  (: put! (-> (Vectorof Integer) Any))
+  (define (put! v) (vector-fill! v -1))
+  (: f (-> Natural))
+  (define (f) (let ((t (make-vector 2 0))) (put! t) (vector-ref t 1)))
+  (vector-ref (vector 1 2) (f)))
+(good "a vector of its own indexes"
+  (: parents (-> (n : Natural) (Vectorof (q : Natural where (< q n)))))
+  (define (parents n)
+    (if (= n 0) (vector)
+        (let ((v (make-vector n 0))) (do ((i 0 (+ i 1))) ((= i n) v) (vector-set! v i i)))))
+  (parents 3)
+  #(0 1 2))
+(good "made for a condition about a variable"
+  (: f (-> (n : Natural where (< 0 n)) (Vectorof (q : Natural where (< q n)))))
+  (define (f n) (make-vector n 0))
+  (f 2)
+  #(0 0))
+(bad "made for a condition that does not hold"
+  (: f (-> (n : Natural) (Vectorof (q : Natural where (< q n)))))
+  (define (f n) (vector 0))
+  (: g (-> (n : Natural) Any))
+  (define (g n) (vector-ref (make-vector n 0) (vector-ref (f n) 0)))
+  (g 0))
+(says "and what it says then"
+  ("f: in (vector 0)" "   I cannot see that (< 0 n)" "   it is not so if (= n 0)")
+  (: f (-> (n : Natural) (Vectorof (q : Natural where (< q n)))))
+  (define (f n) (vector 0)))
+(says "a condition about something that comes later"
+  ("f: in (: f (-> (i : Natural where (< i (vector-length v))) (v : Vector) ...))"
+   "   this comes further on, so the condition has to stand there: v")
+  (: f (-> (i : Natural where (< i (vector-length v))) (v : Vector) Any))
+  (define (f i v) (vector-ref v i)))
+(says "a condition about another field"
+  ("in (: make-stack (-> (d : Vector) (t : Natural where (<= t (vector-length ...))) ...))"
+   "   the type of a field can only mention this field, and no other one: d")
+  (: make-stack (-> (d : Vector) (t : Natural where (<= t (vector-length d))) stack))
+  (define-record-type stack (make-stack d t) stack? (d stack-d) (t stack-t)))
+(says "a name without a colon"
+  ("f: in (: f (-> (i Natural) Any))"
+   "   there is no type with this name, and a value with a name is written (i : Natural): (i Natural)")
+  (: f (-> (i Natural) Any))
+  (define (f i) i))
 
 (test-end)

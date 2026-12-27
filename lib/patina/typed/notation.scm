@@ -49,7 +49,7 @@
         ((not (list? t)) (wrong t "a type is a list, and this ends with a dot and something else:"))
         ((and (memq '-> (cdr t)) (not (eq? (car t) 'quote)))
          (wrong t "the arrow comes first, as in (-> Integer String):"))
-        ((named-item? t) (parse-item t names (lambda (x type names) type)))
+        ((named-item? t) (parse-item t names '() (lambda (x type names) type)))
         (else
          (case (car t)
            ((quote)
@@ -96,6 +96,11 @@
                  (wrong name "a list of any length is a (Listof A), and one with two elements is a"
                              " (List A B), but this is no type by itself:"))
                 ((memq name words) (wrong name "this word is no type by itself:"))
+                ((and (= 1 (length arguments)) (symbol? (car arguments))
+                      (type-named (car arguments) names)
+                      (char<=? #\a (string-ref (symbol->string name) 0) #\z))
+                 (wrong t "there is no type with this name, and a value with a name is written"
+                        " (" name " : " (car arguments) "):"))
                 ((letter? name)
                  (wrong name "there is no type with this name (for any type, write (All (" name
                              ") (-> ...)) or (define-type (name " name ") ...)):"))
@@ -125,8 +130,9 @@
           (rest (wrong t "after the * comes the type of the result, and nothing else:"))
           ((eq? (second ts) '*) (next (cddr ts) ids params (one (first ts)) names))
           ((named-item? (first ts))
-           (parse-item (first ts) names
-             (lambda (x type names) (next (cdr ts) (cons x ids) (cons type params) #f names))))
+           (let ((further-on (map first (filter named-item? (filter pair? (cdr ts))))))
+             (parse-item (first ts) names further-on
+               (lambda (x type names) (next (cdr ts) (cons x ids) (cons type params) #f names)))))
           (else (next (cdr ts) (cons (fresh 'argument) ids) (cons (one (first ts)) params) #f
                       names)))))
 (define (parse-test t after names)      ; A, or A / B
@@ -139,13 +145,15 @@
 ;;; in a procedure type can mention x, too.  So k gets a number for it, the type, and more names.
 (define (named-item? t)
   (and (pair? t) (pair? (cdr t)) (eq? ': (second t)) (not (eq? 'quote (car t)))))
-(define (parse-item t names k)
+(define to-come (make-parameter '()))    ; the names of parameters that come later
+(define (parse-item t names further-on k)
   (if (not (and (list? t) (<= 3 (length t)) (names? (list (first t)))
                 (or (= 3 (length t)) (and (eq? 'where (fourth t)) (< 4 (length t))))))
       (wrong t "I want (name : type) or (name : type where test ...):"))
   (let* ((x (first t)) (o (fresh x)) (a (parse-one (third t) names))
          (known (lambda (o a) (cons (list x 'object o (list 'is o a)) names)))
-         (p (if (= 3 (length t)) yes (parse-tests (list-tail t 4) (known o a))))
+         (p (if (= 3 (length t)) yes
+                (parameterize ((to-come further-on)) (parse-tests (list-tail t 4) (known o a)))))
          (own? (lambda (p) (and (eq? 'is (car p)) (eqv? o (second p)))))    ; (string? x): a type
          (ps (if (eq? 'and (car p)) (cdr p) (list p)))
          (a (fold (lambda (p a) (if (own? p) (meet a (third p)) a)) a ps))
@@ -231,7 +239,11 @@
     (cond ((whole? e) (cons 'sum (fixed e)))
           ((symbol? e)
            (let ((b (assq e names)))
-             (cond ((not b) (wrong e "nothing with this name is known here:"))
+             (cond ((and (not b) (memq e (to-come)))
+                    (wrong e "this comes further on, so the condition has to stand there:"))
+                   ((and (not b) (tagged? (definition-read) 'record))
+                    (wrong e "the type of a field can only mention this field, and no other one:"))
+                   ((not b) (wrong e "nothing with this name is known here:"))
                    ((memq (second b) '(object later)) (third b))
                    ((and object-of-variable (object-of-variable b)))
                    (else (wrong e (string-append "a type can mention the parameters before it, and"
