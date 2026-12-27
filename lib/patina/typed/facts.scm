@@ -52,18 +52,19 @@
 (define (types-of o sc)
   (cond ((and (not (tagged? o 'car 'cdr)) (assoc o (scope-types sc))) => cdr)
         ((and (tagged? o 'sum) (null? (terms-of (cdr o)))) (list (list 'num (constant-of (cdr o)))))
-        ((tagged? o 'sum) '(int)) ((size? o) '(nat))
+        ((tagged? o 'sum) (list (if (prove (list 'ge (cdr o)) sc) 'nat 'int))) ((size? o) '(nat))
         ((pair? o) (map (lambda (t) (part-type (car o) t)) (types-of (second o) sc)))
         (else '(any))))
 (define (type-of o sc) (car (types-of o sc)))
 (define (nots-of o sc) (cond ((assoc o (scope-nots sc)) => cdr) (else '())))
 (define (has-type? o t sc)
   (or (any? (lambda (u) (fits-here? u t sc)) (types-of o sc))
-      (any? (lambda (m)                 ; a condition is asked for this value, and not for any
-              (let ((m (as-condition m)))
-                (and m (has-type? o (third m) sc)
-                     (prove (with-objects (list (cons (second m) o)) (fourth m)) sc))))
-            (parts t))
+      ;; a condition is asked for this value, and not for any
+      (let* ((ms (filter (lambda (m) (and m (has-type? o (third m) sc))) (map as-condition
+                              (parts (if (and (tagged? t 'use) (not (as-condition t))) (unfold t) t)))))
+             (fs (map (lambda (m) (with-objects (list (cons (second m) o)) (fourth m))) ms)))
+        (or (any? (lambda (f) (prove f sc)) fs)
+            (and (< 1 (length fs) 5) (prove (apply disj fs) sc))))    ; it is 0 or 1
       (let ((ms (parts (type-of o sc))))        ; or each of the types that it can have, one by one
         (and (pair? (cdr ms)) (any? (lambda (m) (tagged? m 'such)) (parts t))
              (every? (lambda (m)
@@ -79,8 +80,8 @@
              (not (none? (meet (type-of o sc) 'null)))
              (prove (list 'ge (combine 1 (just n) 1 (fixed -1))) sc)
              (has-type? o t (assume (list 'isnt o 'null) sc))))))
-;; A step is car, cdr or #(record field changes? accessor).  If nobody knows what a record was made for, its
-;; parts can be anything.
+;; A step is car, cdr or #(record field changes? accessor).  If nobody knows what a record was made
+;; for, its parts can be anything.
 (define (part-type step t)
   (define (field m)
     (if (tagged? m 'rec) (seen (list-ref (field-types m) (vector-ref step 1)) #t) 'any))
@@ -236,6 +237,7 @@
     (or (any? (lambda (s) (any? (lambda (f) (absurd? (combine 1 s 1 f))) facts)) sums)  ; at once
         (never-all? facts)
         (and (> cases 0) (any? either-way? (choices-about facts sc))))))
+(define (nobody-gets-here? sc) (or (not sc) (impossible? (scope-sums sc) sc 0)))
 ;; Can these sums not all be at least 0?  A loop asks the same many times, so answers are kept.
 (define kept-answers (make-vector 97 '()))
 (define (never-all? facts)
@@ -313,7 +315,7 @@
       ((or) (fold (lambda (t b)
                     (map (lambda (which a b) (and a b (which a b))) (list min max) (bounds t) b))
                   (bounds (second t)) (cddr t)))
-      ((such use) (let ((c (as-condition t))) (if c (bounds (third c)) '(#f #f))))
+      ((such) (bounds (third t))) ((use) (bounds (unfold t)))
       (else '(#f #f))))
   (append (if (size? o) (about-size o sc) '())
       (append-map

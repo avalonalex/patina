@@ -17,8 +17,8 @@
           ;; what is known at a place
           yes no failed conj disj opposite compare compare-all assume prove nothing-known make-scope
           scope? scope-names scope-types nots-of scope-choices with-names with-name types-of
-          type-of has-type? fits-here? part-type owner size? set-worker! set-object-of-variable! sizes reading-scope
-          term-in written-tests written-object gap numbers-against
+          type-of has-type? fits-here? part-type owner size? set-worker! set-object-of-variable! set-field-read! type-named sizes reading-scope
+          term-in written-tests written-object gap nobody-gets-here? numbers-against
           ;; what the variables of a call have to stand for
           fit solution uppers-of steps-so-far)
   (include "lists.scm" "types.scm" "facts.scm" "inside.scm" "notation.scm"))

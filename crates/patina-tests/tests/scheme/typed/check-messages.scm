@@ -706,7 +706,7 @@
   ;; long to test.  So here each step is as good as many.  (By the standard one must not assign a name
   ;; that is imported.  All of our systems do it.)
   (let ((right steps-so-far) (steps 0))
-    (set! steps-so-far (lambda () (set! steps (+ steps 30000)) steps))
+    (set! steps-so-far (lambda () (set! steps (+ steps 25000)) steps))
     (says ("in (+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)"
            "   this takes too long: type lines for the procedures that it uses will help, or ann around a lambda"
            "in (car 5)"                 ; and the look goes on with what comes after it
@@ -715,7 +715,7 @@
       (+ 1 1)
       (car 5))
     ;; there is a limit for all forms together, and each program begins at 0
-    (says ("in (+ 4 1)"
+    (says ("in (+ 5 1)"
            "   what stands before this has taken too long, so nobody looks at the rest:"
            "   type lines for the procedures that it uses will help")
       (+ 1 1) (+ 2 1) (+ 3 1) (+ 4 1) (+ 5 1) (+ 6 1) (+ 7 1) (+ 8 1))

@@ -22,6 +22,8 @@
 (define type-of-sums
   '(case-> (-> Natural * Natural) (-> Integer * Integer) (-> Rational * Rational)
            (-> Real * Real) (-> Number * Number)))
+(define type-of-products
+  (append '(case-> (-> (a : Natural where (< 0 a)) * (r : Natural where (< 0 r)))) (cdr type-of-sums)))
 (define type-of-quotients
   '(case-> (-> Natural (b : Natural where (< 0 b)) Natural)
            (-> Integer (b : Integer where (not (= b 0))) Integer)))
@@ -106,7 +108,7 @@
     (list '(positive?) '(-> Real Boolean) (compare-rule 'positive? '> zero))
     (list '(negative?) '(-> Real Boolean) (compare-rule 'negative? '< zero))
     '((even? odd?) (-> Integer Boolean))
-    (list '(+) type-of-sums (sum-rule '+ sum-of-all)) (list '(*) type-of-sums (sum-rule '* product))
+    (list '(+) type-of-sums (sum-rule '+ sum-of-all)) (list '(*) type-of-products (sum-rule '* product))
     (list '(-) '(case-> (-> Integer Integer * Integer) (-> Rational Rational * Rational)
                         (-> Real Real * Real) (-> Number Number * Number))
           (sum-rule '- difference))
@@ -156,7 +158,8 @@
     '((log) (case-> (-> Natural Real) (-> Number Number) (-> Natural Natural Real)
                     (-> Number Number Number)))
     (list '(expt)                       ; Gauche: (expt -1 +i) is an error
-          `(case-> (-> Natural Natural Natural) (-> Integer Natural Integer)
+          `(case-> (-> (a : Natural where (< 0 a)) Natural (r : Natural where (< 0 r)))
+                   (-> Natural Natural Natural) (-> Integer Natural Integer)
                    (-> Rational Natural Rational) (-> ,not-0 Integer Rational) (-> Real Natural Real)
                    (-> (U Float ,not-0) Integer Real) (-> Number Natural Number)
                    (-> (U Float Complex ,not-0) Real Number)))

@@ -126,7 +126,9 @@
 (define definitions '())
 (define (define-name! name . definition)
   (set! definitions (cons (cons name definition) definitions)))
-(define (definition name) (cdr (assv name definitions)))
+(define (definition name)
+  (cdr (or (assv name definitions)      ; `define-types` reads first what a condition needs
+           (wrong (definition-read) "this type stands in a test of its own:"))))
 (define unfolded '())                   ; the last answers of `unfold`, which is often asked
 (define (unfold t)                      ; a (use name A ...), one step
   (cond ((null? (cddr t)) (second (definition (second t))))

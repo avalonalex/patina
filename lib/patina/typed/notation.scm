@@ -158,10 +158,21 @@
 (define reading-scope (make-parameter #f))
 (define object-of-variable #f)          ; from its entry in the names, or #f; see look.scm
 (define (set-object-of-variable! f) (set! object-of-variable f))
+(define field-read #f)                  ; from the entry of a reader: (step type), or #f; see records.scm
+(define (set-field-read! f) (set! field-read f))
+;; What a condition needs to make sense, as that n is an Integer in (< i n), is a part of it, if
+;; nobody can know that yet: n can be a variable of a loop, or be defined further down.
+(define need! (make-parameter #f))
 (define (parse-tests ps names)
-  (tests-in ps names
-    (fold (lambda (b sc) (if (and (eq? 'object (second b)) (< 3 (length b)) (pair? (fourth b))) (assume (fourth b) sc) sc))
-          (or (reading-scope) nothing-known) names)))
+  (define needed '())
+  (parameterize ((need! (lambda (f) (if (not (member f needed)) (set! needed (cons f needed))))))
+    (let ((p (tests-in ps names
+               (fold (lambda (b sc)
+                       (if (and (eq? 'object (second b)) (< 3 (length b)) (pair? (fourth b)))
+                           (assume (fourth b) sc)
+                           sc))
+                     (or (reading-scope) nothing-known) names))))
+      (apply conj (append needed (list p))))))
 (define (tests-in ps names sc)
   (if (null? ps) yes
       (let ((p (test-in (car ps) names sc))) (conj p (tests-in (cdr ps) names (or (assume p sc) sc))))))
@@ -172,7 +183,11 @@
   (define (takes least most)
     (if (not (<= least (length (cdr p)) most)) (wrong p "the number of arguments is not right:")))
   (define (tests ps) (tests-in ps names sc))
+  (define (x) (term-in (second p) 'any names sc))
+  (define (against-0 op)
+    (takes 1 1) (compare op (->sum (term-in (second p) 'int names sc)) (fixed 0)))
   (cond ((boolean? p) (if p yes no))
+        ((symbol? p) (list 'isnt (term-in p 'any names sc) 'false))
         ((not (and (pair? p) (list? p) (symbol? (car p)))) (wrong p "this is not a test:"))
         (else
          (case (standard-word (car p) names)
@@ -182,7 +197,14 @@
            ((< <= = > >=)
             (takes 2 100)
             (compare-all (car p) (map-in-order (lambda (e) (->sum (term-in e 'int names sc))) (cdr p))))
-           ((:) (takes 2 2) (list 'is (term-in (second p) 'any names sc) (parse-one (third p) names)))
+           ((:) (takes 2 2) (list 'is (x) (parse-one (third p) names)))
+           ((zero?) (against-0 '=)) ((positive?) (against-0 '>)) ((negative?) (against-0 '<))
+           ((eq? eqv? equal?) (takes 2 2) (list 'is (x) (constant-in-test (third p))))
+           ((memq memv member)
+            (takes 2 2)
+            (let ((l (if (quoted? (third p)) (second (third p)) (third p))))
+              (if (not (list? l)) (wrong p "this is not a test that a type can use:"))
+              (list 'is (x) (join* (map (lambda (d) (constant-in-test (list 'quote d))) l)))))
            (else
             (let* ((b (assq (car p) names)) (f (and b (eq? 'standard (second b)) (third b)))
                    (test (and (tagged? f 'fn) (fn-test f))))
@@ -190,6 +212,12 @@
                   (wrong p "this is not a test that a type can use:"))
               (takes 1 1)
               (list 'is (term-in (second p) (first (fn-params f)) names sc) (first test))))))))
+(define (quoted? e) (and (pair? e) (eq? 'quote (car e)) (list? e) (= 2 (length e))))
+(define (constant-in-test e)            ; a value that all of these tests know by itself
+  (let ((d (if (quoted? e) (second e) e)))
+    (cond ((and (symbol? d) (quoted? e)) (list 'sym d)) ((boolean? d) (if d 'true 'false))
+          ((and (null? d) (quoted? e)) 'null)
+          (else (wrong e "a type can ask for symbols, #t, #f and '() this way, and not for:")))))
 (define sizes '((length . (use Listof any)) (vector-length . vector) (string-length . string)
                 (bytevector-length . bytes)))
 (define (size? o) (and (pair? o) (assq (car o) sizes) #t))
@@ -204,12 +232,14 @@
           ((symbol? e)
            (let ((b (assq e names)))
              (cond ((not b) (wrong e "nothing with this name is known here:"))
-                   ((eq? 'object (second b)) (third b))
+                   ((memq (second b) '(object later)) (third b))
                    ((and object-of-variable (object-of-variable b)))
                    (else (wrong e (string-append "a type can mention the parameters before it, and"
                                                  " variables that are never assigned, and this is"
                                                  " neither:"))))))
           ((not (and (pair? e) (list? e) (symbol? (car e)))) (wrong e "this cannot stand in a type:"))
+          ((field-read (assq (car e) names) names)
+           => (lambda (l) (takes 1 1) (list (first l) (part 1 (second l)))))
           (else
            (case (standard-word (car e) names)
              ((+) (sum->object (fold (plus 1) (fixed 0) (cdr e))))
@@ -229,9 +259,9 @@
                      (takes 1 1) (list (car e) (part 1 (cdr size)))))))))
   (if (or (eq? t 'any) (prove (list 'is o t) sc)) o
       (let ((b (and (symbol? e) (assq e names))))
-        (if (not (and b (eq? 'object (second b)) (< 3 (length b)) (procedure? (fourth b))))
+        (if (not (and b (memq (second b) '(later variable)) (eq? 'any (type-of o sc))))
             (wrong e "in a condition this has to be " (show t) ":"))
-        ((fourth b) (list 'is o t))     ; it is a variable of a loop, and has to be this then
+        ((need!) (list 'is o t))
         o)))
 
 ;;; Named types: ((define-type name type) (define-type (name A ...) type) ...).  They can mention
@@ -256,11 +286,13 @@
                                            (car ids))))
                              forms heads ids)
                         names)))
-    (define (each-type f)
-      (for-each (lambda (form head ids)
-                  (if (or (record? form) (pair? (cddr form)))
-                      (parameterize ((definition-read form)) (f form head ids))))
-                forms heads ids))
+    (define all-forms (map list forms heads ids))
+    (define (each-type f ls)
+      (for-each (lambda (l)
+                  (let ((form (first l)))
+                    (if (or (record? form) (pair? (cddr form)))
+                        (parameterize ((definition-read form)) (apply f l)))))
+                ls))
     (if (twice? (map car heads)) (wrong (map car heads) "one of these names is defined twice:"))
     (each-type
      (lambda (form head ids)
@@ -268,15 +300,30 @@
        (if (record? form)
            (define-name! (car ids) (cdr ids) (map-in-order type (map first (cddr form)))
              (map second (cddr form)))
-           (define-name! (car ids) (cdr ids) (type (third form))))))
+           (define-name! (car ids) (cdr ids) (type (third form)))))
+     (those-inside-first all-forms))
     (let* ((all (needed (map car ids))) (tops (tops-of all)) (tests (tests-of all))
            (steps (table all numbers-in)))
       (each-type
        (lambda (form head ids)
          (define (comes-back? first next) (leads-to? (after (car ids) first) (car ids) next))
          (if (comes-back? tops tops) (wrong form "this type is defined by nothing but itself:"))
-         (if (comes-back? tests steps) (wrong form "this type stands in a test of its own:")))))
+         (if (comes-back? tests steps) (wrong form "this type stands in a test of its own:")))
+       all-forms))
     names))
+
+;; ls: ((form (name A ...) ids) ...).  A condition in one can need to know another one.
+(define (those-inside-first ls)
+  (define begun '())
+  (define out '())
+  (define (visit! l)
+    (if (not (memq l begun))
+        (begin (set! begun (cons l begun)) (look-in! (cddr (first l))) (set! out (cons l out)))))
+  (define (look-in! x)
+    (cond ((pair? x) (look-in! (car x)) (look-in! (cdr x)))
+          ((symbol? x) (for-each (lambda (l) (if (eq? x (car (second l))) (visit! l))) ls))))
+  (for-each visit! ls)
+  (reverse out))
 
 ;;; Two kinds of definitions make no sense, because a name in them comes back to itself.  Only the
 ;;; names and variables are followed here, as the types behind them can grow for ever.  A table has

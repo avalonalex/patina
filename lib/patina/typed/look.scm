@@ -32,7 +32,8 @@
 (set-object-of-variable!                ; if it is never assigned.  A type can mention it then
  (lambda (b)
    (and (eq? 'variable (second b)) (not (variable-holds (third b))) (not (variable-text (third b)))
-        (variable-object (third b)))))
+        (or (variable-object (third b)) (variable-in-types (third b))
+            (let ((o (fresh (car b)))) (set-variable-in-types! (third b) o) o)))))
 (define (as-a t r)                      ; what is known of its size stays known
   (define u (result-type r))
   (make-result (if (and (tagged? u 'such) (not (tagged? t 'such)) (measures-of t))
@@ -142,6 +143,7 @@
   (let ((x (call-with-current-continuation
             (lambda (out)
               (with-exception-handler (lambda (x) (out (vector x))) (lambda () (list (read))))))))
+    (if (and (vector? x) (null? (error-object-irritants (vector-ref x 0)))) (raise (vector-ref x 0)))
     (if (vector? x)
         (k (error-object-message (vector-ref x 0)) (error-object-irritants (vector-ref x 0)))
         (car x))))
@@ -173,6 +175,9 @@
 ;;; what is known of it says the opposite, it has no name any more, and this way has `failed`.
 ;;; shown is want too, but with the names of the type variables that are not known.
 (define (mismatch e r sc want shown)
+  (if (nobody-gets-here? sc) never
+      (mismatch-here e r sc want shown)))
+(define (mismatch-here e r sc want shown)
   (let* ((sc (learn r sc)) (o (result-object r)) (t (type-now r sc))
          ;; a condition is worth a word only where the rest is right
          (kind-of (if (fits? (without-conditions t) (without-conditions want)) (lambda (t) t)

@@ -219,7 +219,9 @@
   (let* ((v (variable-of x b)) (line (definition-line (variable-definition v)))
          (sc (learn r (block-scope b)))
          (r (with-object x (cond ((not line) r) ((good? r line sc) (as-a line r))
-                                 (else (mismatch x r sc line line))))))   ; of define-values
+                                 (else (mismatch x r sc line line)))))    ; of define-values
+         (o (variable-in-types v))
+         (r (if (and o (result-object r)) (also (same-value o (result-object r) (result-type r)) r) r)))
     (if line (set-variable-object! v (result-object r)) (give-value! v r))
     (if (and (block-top? b) (result-object r))  ; for other typed forms
         (set-definition-type! (variable-definition v) (result-type r)))

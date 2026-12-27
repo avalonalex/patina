@@ -64,6 +64,9 @@
         ((eq? a 'any) (once a b s (lambda () (sub (cons 'or everything) b s))))
         ((tagged? b 'or) (sub-of-union a (cdr b) s))
         (else (sub-of-one a b s))))
+;; The condition for being in the type t of numbers, about x.
+(define (condition-for x)
+  (lambda (t) (let ((c (as-condition t))) (with-objects (list (cons (second c) x)) (fourth c)))))
 ;; Does the condition p hold for each x that is an a, with all that is known at the place where the
 ;; question came up?  During one question that is always the same, or more, see `sub-of-dependent`.
 (define known-here (make-parameter #f))
@@ -97,7 +100,13 @@
     (or (one-of (filter (lambda (b) (not (open? b s))) bs))
         (one-that-has-it open)
         (one-of open)
-        (and (tagged? a 'such) (sub (third a) (cons 'or bs) s))
+        (and (tagged? a 'such)
+             (or (sub (third a) (cons 'or bs) s)
+                 (let ((ns (filter (lambda (b) (tagged? b 'nat 'byte 'num)) bs)))       ; 0 or 1
+                   (and (pair? ns) (sub (third a) 'int s)
+                        (conditions-hold? (third a) (second a)
+                          (disj (opposite (fourth a)) (apply disj (map (condition-for (second a)) ns))))
+                        s))))
         (and (tagged? a 'pair) (sub-of-several a bs s)))))
 (define (sub-of-several a bs s)         ; those that have no part in it are left out
   ;; Can something be in both, or is nothing in a, and so everything of it in b?  `meet` knows more,

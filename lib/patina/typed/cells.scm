@@ -5,7 +5,8 @@
 ;;; another kind.  Then this is written down in the variable, and everything is looked at once more,
 ;;; from the form on where the variable begins.  Everybody who knows it stands in there.
 (define-record-type variable
-  (make-variable object holds untyped? definition made contents text rounds age) variable?
+  (make-variable object holds untyped? definition made contents text rounds age in-types)
+  variable?
   (object variable-object set-variable-object!)
   (holds variable-holds set-variable-holds!)
   (untyped? variable-untyped?)          ; a parameter, and nobody has said what it is.  If one
@@ -15,11 +16,12 @@
   (contents variable-contents set-variable-contents!)   ; and what it has to be made for, or #f
   (text variable-text set-variable-text!)       ; of a procedure without a type line, or #f
   (rounds variable-rounds set-variable-rounds!)
-  (age variable-age))                   ; type variables with a larger number are younger
+  (age variable-age)                    ; type variables with a larger number are younger
+  (in-types variable-in-types set-variable-in-types!))  ; its object in type lines before it, or #f
 (define assigned '())                   ; ((form . name) ...): these are known to be assigned
 (define (new-variable x form untyped?)  ; form: where it begins
   (make-variable #f (if (member-pair? form x assigned) none #f) untyped? #f #f #f #f 0
-                 (fresh x)))
+                 (fresh x) #f))
 (define (member-pair? a b l)
   (any? (lambda (p) (and (eq? a (car p)) (eq? b (cdr p)))) l))
 (define (give-value! v r)               ; r: the result that it begins with

@@ -61,8 +61,8 @@
           (list (list 'is o (like name t))
                 (if (known-exactly? name t) (list 'isnt o t) yes)))))
   (let ((x (one-way a b)) (y (one-way b a)) (s (whole-ones-compared '= a b)))
-    (answer (conj (first x) (first y) s)
-            (conj (second x) (second y) (if (equal? s yes) yes (opposite s))))))
+    (answer (conj (first x) (first y) s)        ; eq? may say no to the same large number
+            (conj (second x) (second y) (if (or (equal? s yes) (eq? name 'eq?)) yes (opposite s))))))
 (define (whole-ones-compared op a b)    ; what a yes says about two whole numbers that have names
   (define (sum? r) (and (result-object r) (fits? (result-type r) 'int)))
   (if (and (sum? a) (sum? b)) (compare op (->sum (result-object a)) (->sum (result-object b))) yes))
@@ -102,7 +102,9 @@
     (lambda (r rs sc)
       (let ((s (and (every? (lambda (r) (fits? (result-type r) 'int)) rs)
                     (f (map (lambda (r) (->sum (result-object r))) rs)))))
-        (if s (named-sum (result-type r) s r) r)))))
+        (cond ((not s) r)
+              ((and (fits? 'nat (result-type r)) (prove (list 'ge s) sc)) (named-sum 'nat s r))
+              (else (named-sum (result-type r) s r)))))))
 (define (sum-of-all ss) (fold (lambda (a s) (combine 1 s 1 a)) (fixed 0) ss))
 (define (difference ss)
   (if (null? (cdr ss)) (combine -1 (car ss) 0 (fixed 0))
@@ -117,9 +119,11 @@
 ;; For a number k, q is the whole part of a/k.  So a - k*q is between 0 and k - 1; or, if a is below
 ;; 0 and q is not rounded down, between 1 - k and 0.
 (define (quotient-rule name)
+  (lambda (e sc want) ((quotient-named e name) e sc want)))
+(define (quotient-named e name)
   (typed-rule name
     (lambda (r rs sc)
-      (let* ((r (with-object 'quotient r)) (o (result-object r))
+      (let* ((r (with-object e r)) (o (result-object r))
              (a (->sum (result-object (car rs)))) (b (->sum (result-object (cadr rs))))
              (k (constant-of b)) (rest (combine 1 a (- k) (just o))))
         (if (not (and (null? (terms-of b)) (< 0 k) (fits? (result-type (car rs)) 'int))) r
