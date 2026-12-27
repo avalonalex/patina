@@ -3651,7 +3651,7 @@ a basis is taken only that way:
   loop, and its twin, which returns through the frames the probe cuts, 50%
   fewer, so the figure that is left rose. The basis of all twelve is taken
   again once, after the interpreter's last stage (#1425), which moves the same
-  figures. Until then a run in which this clause alone is red has found
+  figures. Until then a run in which nothing else has turned red has found
   nothing new, unless its figure has risen.
 - **Charged bytes per op:** identical in every run, and never above the
   basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
