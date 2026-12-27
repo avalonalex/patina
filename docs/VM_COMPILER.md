@@ -36,12 +36,13 @@ CoreExpr          (from patina-frontend)
     │
     ▼
  Pass 1: Analysis (pass1_analysis.rs)
-    │  AnalysisInfo — free vars, mutations, internal defines per lambda
+    │  AnalysisInfo — free vars per lambda, assigned variables
     │
     ▼
  Pass 2: Closure Conversion (pass2_closure.rs)
     │  ClosedExpr — flat capture lists, MutableCell boxing
     │  Internal defines → SetLocal/WriteLocalCell
+    │  `((lambda (x …) …) a …)`, a `let` → a Let in the frame around it
     │
     ▼
  Pass 3: Tail Position Marking (pass3_tail.rs)
@@ -223,30 +224,29 @@ struct Binding {
 pub struct LambdaInfo {
     /// Variables referenced in this lambda's body from outer scopes.
     pub free_vars: Vec<Symbol>,
-
-    /// Variables bound by this lambda that are mutated (set! or internal define).
-    pub mutated_bindings: HashSet<Symbol>,
-
-    /// Names from internal define forms in this lambda's body.
-    pub internal_defines: Vec<Symbol>,
 }
 
 pub struct AnalysisInfo {
     pub lambdas: HashMap<NodeId, LambdaInfo>,
-    /// Global set of all mutated variable names.
+    /// Every variable the unit assigns: `set!` targets and internal defines.
     pub all_mutated: HashSet<Symbol>,
 }
+
+/// `((lambda (x …) body …) a …)`, with an argument for each parameter.
+struct LetForm<'e> { vars, inits, body }
 ```
 
 ### 6.2 Algorithm
 
-1. Pre-pass assigns monotonic `NodeId(u32)` to every Lambda node
-2. Recursive descent collects free variables per lambda
-3. Scans all `Set` nodes to build `all_mutated`; cross-references with each
-   lambda's bound vars to populate `mutated_bindings`
-4. Internal defines are added to `bound` set and marked as mutated in
-   `mutated_bindings` and `all_mutated` (letrec* semantics — they need
-   MutableCell boxing when captured by nested lambdas)
+One recursive descent does three things:
+
+1. Assigns a monotonic `NodeId(u32)` to every Lambda node that becomes a
+   procedure. The operator of a `LetForm` becomes none (§7.3)
+2. Collects the free variables of each such lambda
+3. Adds every `Set` target and every internal define to `all_mutated`. Names
+   are unique after `alpha_rename`, so one set answers for every scope. An
+   internal define counts as assigned because it is, after its body's frame
+   exists (letrec* semantics)
 
 ---
 
@@ -277,6 +277,15 @@ pub struct ClosedLambda {
     pub node_id: NodeId,
     pub internal_defines: Vec<Symbol>,
 }
+
+/// A `let` whose variables are locals of the frame around it.
+pub struct ClosedLet {
+    pub vars: Vec<Symbol>,
+    pub inits: Vec<ClosedExpr>,
+    pub internal_defines: Vec<Symbol>,
+    pub boxed: HashSet<Symbol>,
+    pub body: Vec<ClosedExpr>,
+}
 ```
 
 ### 7.2 Key Rules
@@ -284,10 +293,36 @@ pub struct ClosedLambda {
 - **Capture list filters out Global vars** — globals are read at runtime
   through the unit's link table, linked when the unit loads (§10.5), not
   snapshotted into closures
-- A variable needs MutableCell boxing if it is **mutated AND captured by a
-  nested lambda** (including self-references for recursive internal defines)
-- Internal defines get `VarLoc::Local`; `Define` inside lambda bodies is
-  converted to `SetLocal` / `WriteLocalCell`
+- **Every assigned local is boxed**, captured or not. A closure that captured
+  it has to see later assignments, and so does a continuation entered again: a
+  capture copies the frame's registers, so a variable kept in one would go
+  back to what it was. A register that holds a variable is therefore written
+  once, where the variable is bound
+- An internal define is a local; `Define` inside a body is converted to
+  `SetLocal` / `WriteLocalCell`
+
+### 7.3 `let` in place (#1410)
+
+`let`, and all that expands to it (`let*`, `do`, `case`, `guard`, …), arrives
+as a call of a `lambda` where it is written. Until #1410 the VM ran it as one: it
+made a closure, called it and dropped it. Now such a call becomes a `Let`
+node, whose variables are registers of the frame around it. It makes no
+closure, pushes no frame, and captures nothing.
+
+A call whose argument count is wrong stays a call, which reports it, and so
+does one of a `lambda` with a rest parameter. A tail call in a `let`'s body is
+one of the procedure around it, and its internal defines are locals of that
+procedure's frame.
+
+What follows from it:
+
+- A `let` is no poll. A recursion with a `let` around its recursive call
+  posts a collection and then waits for a return, whose wait #1205 bounds.
+- An error in a `let`'s body is located in the procedure around it. If that
+  has no location for it, the report goes to its caller, as for any procedure
+  (`docs/VM_ISA.md`, `source_map`).
+- A frame holds the variables of the `let`s that are open in it, and no
+  register for one that has ended.
 
 ---
 
@@ -299,13 +334,15 @@ pub struct ClosedLambda {
 
 Annotates every `App` and `Apply` node with `is_tail: bool`.
 
-`TailedLambda` carries `boxed_params` and `internal_defines` through to Pass 4.
+`TailedLambda` and `TailedLet` carry the boxed variables and
+`internal_defines` through to Pass 4.
 
 ### 8.1 Tail Position Rules (R7RS §3.5)
 
 | Expression | Subexpressions in tail position |
 |---|---|
 | `Lambda` body | Last expression of body |
+| `Let` body | Last expression (if the `Let` itself is in tail); an initialiser never |
 | `Begin` | Last expression (if Begin itself is in tail) |
 | `If` | Both `then` and `else_` (if If is in tail) |
 | `App`/`Apply` | None — arguments are never in tail |
@@ -334,14 +371,25 @@ pub struct RegLambda {
     pub num_regs: u16,
     pub body: Vec<RegExpr>,
     pub captures: Vec<CaptureSource>,
-    pub boxed_param_regs: HashSet<u16>,
-    pub internal_define_regs: Vec<u16>,
+    pub bindings: RegBindings,
+}
+
+pub struct RegLet {
+    pub inits: Vec<RegExpr>,  // each writes its variable's register
+    pub bindings: RegBindings,
+    pub body: Vec<RegExpr>,
+}
+
+/// What is left to do once a scope's registers hold what it starts with.
+pub struct RegBindings {
+    pub defines: Vec<u16>,    // internal defines, which start UNSPECIFIED
+    pub boxed: Vec<u16>,      // to wrap in a `MutableCell`, in order
 }
 
 pub enum CaptureSource {
-    ParentReg(u16),           // captured from parent's local register
-    ParentClosureSlot(u16),   // captured from parent's closure slot
-    Global(Symbol),           // global (read through the unit's link table)
+    ParentReg(u16),                      // read from the register, no copy
+    ParentClosureSlot { slot, scratch }, // loaded into `scratch` first
+    Global { name, scratch },            // likewise, through the link table
 }
 ```
 
@@ -350,8 +398,14 @@ pub enum CaptureSource {
 Linear scan per function:
 - `r0..r(n-1)`: parameters
 - Next slots: internal define registers (after params)
-- Temporaries allocated from monotonically increasing counter, freed on last use
+- A `let`'s variables, its body's defines and the temporaries: the next free
+  registers, free again when the expression that took them ends
+- An expression writes its own `dst` and registers it took itself, no other
 - `num_regs = high_water_mark`
+
+A register is a `u16`. Code that needs more than 65,535 is refused with
+`CompileError::TooManyRegisters`, which a program can catch around `eval`
+(#1412).
 
 `SetLocal` / `WriteLocalCell` in `RegExprKind` embed `value: Box<RegExpr>`.
 
@@ -381,19 +435,22 @@ given in.
 - **Link indices** — an instruction that names a global carries a `LinkIdx`
   into the unit's link table (§10.5)
 
-### 10.2 Lambda Prologue
+### 10.2 A scope's prologue
 
-For each lambda, codegen emits:
-1. `AllocCell` for each boxed parameter (MutableCell wrapping)
-2. Initialize internal define registers to `UNSPECIFIED`
-3. `AllocCell` for boxed internal defines
+At a lambda's entry, and after the last initialiser of a `let`, `gen_bindings`
+emits:
+1. `LoadImmediate UNSPECIFIED` for each internal define
+2. `AllocCell` for each boxed variable, internal defines among them, in the
+   order of their registers, so that one source gives one code (#1398)
+
+A `let`'s boxes wait for its **last** initialiser. A continuation captured in
+a later initialiser and entered again would otherwise come back to a box that
+the first time through has assigned.
 
 ### 10.3 Internal Define Codegen
 
-Internal defines (letrec* semantics) use no new instructions:
-- Registers allocated after params
-- Initialized to `UNSPECIFIED` (boxed ones get `AllocCell` too)
-- `Define` in lambda body → `SetLocal` / `WriteLocalCell`
+Internal defines (letrec* semantics) use no new instructions: `Define` in a
+body → `SetLocal` / `WriteLocalCell`.
 
 ### 10.4 Register liveness (#1410)
 

@@ -100,7 +100,8 @@ names each descriptor, weakly, in the slot its `CodeObjectId` gives
 
 `source_map` is sorted by pc, and an error at a pc reports the last entry at
 or before it. Codegen adds an entry before the code of each expression that
-has a location, and again before an instruction that follows its operands'
+has a location, but not of a constant or a local variable, whose code cannot
+fail (#1410), and again before an instruction that follows its operands'
 code and can fail (a call, an apply, a global store), where a call with no
 location of its own takes the nearest enclosing expression's in the same
 procedure (#792). With neither, it adds an entry of no location if the map
@@ -179,7 +180,7 @@ Each instruction is a Rust enum variant. The VM does not use a binary wire forma
 
 ```rust
 pub type Reg = u16;         // register index (frame-relative)
-pub type ConstIdx = u16;    // index into CodeObject::constants
+pub type ConstIdx = u32;    // index into CodeObject::constants
 pub type LinkIdx = u32;     // index into CodeObject::links (patina_core)
 ```
 
