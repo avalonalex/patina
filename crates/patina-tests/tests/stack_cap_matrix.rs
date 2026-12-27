@@ -13,7 +13,7 @@
 //!
 //! # How a row is scored
 //!
-//! Each row is a program whose recursion is bounded: 20,000 frames, which
+//! Each row is a program whose recursion is bounded: 30,000 frames, which
 //! is about 2.7 MiB of stack on the VM, past the 2 MiB cap the rows run
 //! under ([`CAP`], the least a configuration can ask for). A row records
 //! two answers:
@@ -46,7 +46,7 @@
 //! finds the reserve open again; after thunks on a `guard`'s escape and on
 //! the hard-cap path; and a delimited continuation's re-entry. Beside it,
 //! #1029's: a prompt handler that aborts through its prompt again, called in
-//! tail position, so that 20,000 rounds fit under the cap, with one value,
+//! tail position, so that 30,000 rounds fit under the cap, with one value,
 //! two and three, one row for each of the VM's abort stubs.
 
 mod common;
@@ -56,7 +56,7 @@ use patina_runtime::Backend;
 use patina_vm::VmBackend;
 
 /// The cap the rows run under: 2 MiB, the floor, so the soft limit is 1 MiB
-/// and a frame of `deep`'s is met about 8,700 deep.
+/// and a frame of `deep`'s is met about 10,900 deep.
 const CAP: u64 = 2 << 20;
 
 /// A cap every row's recursion fits under.
@@ -67,7 +67,7 @@ const ERROR: &str = "<error>";
 
 const PRELUDE: &str = "\
 (import (scheme base) (patina limits) (patina debug))
-;; A bounded non-tail recursion: 20,000 frames is past the 2 MiB cap.
+;; A bounded non-tail recursion: 30,000 frames is past the 2 MiB cap.
 (define (deep n) (if (= n 0) 0 (+ 1 (deep (- n 1)))))
 ;; `thunk` called with `n` frames below it, each waiting for its value.
 (define (at-depth n thunk)
@@ -86,75 +86,75 @@ struct Row {
 const ROWS: &[Row] = &[
     Row {
         name: "caught by guard, told apart by its predicate",
-        program: "(guard (e ((stack-exhausted? e) 'exhausted)) (deep 20000))",
+        program: "(guard (e ((stack-exhausted? e) 'exhausted)) (deep 30000))",
         capped: "exhausted",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "an error object: its message, and the cap as its irritant",
         program: "(guard (e ((error-object? e)
             (list (error-object-message e) (error-object-irritants e))))
-  (deep 20000))",
+  (deep 30000))",
         capped: "(\"stack exhausted\" (2097152))",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "caught by a handler that escapes",
         program: "(call/cc (lambda (k)
   (with-exception-handler
     (lambda (e) (k (if (stack-exhausted? e) 'escaped 'other)))
-    (lambda () (deep 20000)))))",
+    (lambda () (deep 30000)))))",
         capped: "escaped",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "a handler that returns: the raise is not continuable",
         program: "(guard (outer (#t (if (stack-exhausted? outer) 'the-same 'secondary)))
   (with-exception-handler
     (lambda (e) 'returned)
-    (lambda () (deep 20000))))",
+    (lambda () (deep 30000))))",
         capped: "secondary",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "uncaught",
-        program: "(deep 20000)",
+        program: "(deep 30000)",
         capped: "<error>: stack exhausted: the stack reached its limit, 1 MiB under its cap of 2097152 bytes (--stack-max or PATINA_STACK_MAX raises the cap)",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "the handler's room: 3,000 frames of the last MiB",
         program: "(call/cc (lambda (k)
   (with-exception-handler
     (lambda (e) (k (list 'handler-ran (deep 3000))))
-    (lambda () (deep 20000)))))",
+    (lambda () (deep 30000)))))",
         capped: "(handler-ran 3000)",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "the hard cap: a handler that runs through the last MiB",
         program: "(with-exception-handler
-  (lambda (e) (deep 20000))
-  (lambda () (deep 20000)))",
+  (lambda (e) (deep 30000))
+  (lambda () (deep 30000)))",
         capped: "<error>: stack exhausted: a handler for the first exhaustion ran out of room in the last MiB under the cap of 2097152 bytes, and the form was abandoned",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "a second catch in the same form",
-        program: "(list (guard (e ((stack-exhausted? e) 'first)) (deep 20000))
-      (guard (e ((stack-exhausted? e) 'second)) (deep 20000)))",
+        program: "(list (guard (e ((stack-exhausted? e) 'first)) (deep 30000))
+      (guard (e ((stack-exhausted? e) 'second)) (deep 30000)))",
         capped: "(first second)",
-        free: "(20000 20000)",
+        free: "(30000 30000)",
     },
     Row {
         name: "a clause just under the limit crosses it again: the next handler out",
         program: "(guard (outer ((stack-exhausted? outer) 'outer))
   (at-depth 5000
     (lambda ()
-      (guard (inner ((stack-exhausted? inner) (deep 20000)))
-        (deep 20000)))))",
+      (guard (inner ((stack-exhausted? inner) (deep 30000)))
+        (deep 30000)))))",
         capped: "outer",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "caught twice by a handler that aborts to a prompt",
@@ -164,12 +164,12 @@ const ROWS: &[Row] = &[
     (lambda ()
       (with-exception-handler
         (lambda (e) (abort-current-continuation tag 'aborted))
-        (lambda () (deep 20000))))
+        (lambda () (deep 30000))))
     tag
     (lambda (v . _) v)))
 (list (once) (once))",
         capped: "(aborted aborted)",
-        free: "(20000 20000)",
+        free: "(30000 30000)",
     },
     Row {
         name: "a handler's own prompt, aborted to inside the reserve",
@@ -183,9 +183,9 @@ const ROWS: &[Row] = &[
                  (lambda () (abort-current-continuation tag 'aborted))
                  tag
                  (lambda (v . _) (deep 2000) v))))
-        (lambda () (deep 20000))))))",
+        (lambda () (deep 30000))))))",
         capped: "aborted",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "the same through a wind: the landing an abort travels to keeps the reserve",
@@ -203,9 +203,9 @@ const ROWS: &[Row] = &[
                      (lambda () #f)))
                  tag
                  (lambda (v . _) (deep 2000) v))))
-        (lambda () (deep 20000))))))",
+        (lambda () (deep 30000))))))",
         capped: "aborted",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "a guard that declines raises the same condition again, not a second one",
@@ -213,9 +213,9 @@ const ROWS: &[Row] = &[
   (guard (outer ((stack-exhausted? outer)
                  (if (eq? outer seen) 'the-same-object 'another-object)))
     (guard (inner ((begin (set! seen inner) #f) 'never))
-      (deep 20000))))",
+      (deep 30000))))",
         capped: "the-same-object",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "an after thunk runs on the guard's escape, with the reserve",
@@ -223,14 +223,14 @@ const ROWS: &[Row] = &[
   (guard (e ((stack-exhausted? e) (reverse (cons 'caught log))))
     (dynamic-wind
       (lambda () (set! log (cons 'before log)))
-      (lambda () (deep 20000))
+      (lambda () (deep 30000))
       (lambda () (deep 2000) (set! log (cons 'after log))))))",
         capped: "(before after caught)",
-        free: "20000",
+        free: "30000",
     },
     Row {
         name: "a handler that aborts through its prompt again runs in tail position",
-        // 20,000 aborts, each handled by a call that makes the next prompt.
+        // 30,000 aborts, each handled by a call that makes the next prompt.
         // The handler is called in tail position of its prompt's call
         // (#1029), so the stack does not grow; until then the VM called it
         // from a frame that waited for its value, and this loop met the soft
@@ -243,7 +243,7 @@ const ROWS: &[Row] = &[
         (lambda () (abort-current-continuation tag i))
         tag
         (lambda (v) (loop (- v 1))))))
-(guard (e ((stack-exhausted? e) 'exhausted)) (loop 20000))",
+(guard (e ((stack-exhausted? e) 'exhausted)) (loop 30000))",
         capped: "ok",
         free: "ok",
     },
@@ -259,7 +259,7 @@ const ROWS: &[Row] = &[
         (lambda () (abort-current-continuation tag i 'two))
         tag
         (lambda (v w) (loop (- v 1))))))
-(guard (e ((stack-exhausted? e) 'exhausted)) (loop 20000))",
+(guard (e ((stack-exhausted? e) 'exhausted)) (loop 30000))",
         capped: "ok",
         free: "ok",
     },
@@ -274,7 +274,7 @@ const ROWS: &[Row] = &[
         (lambda () (abort-current-continuation tag i 'two 'three))
         tag
         (lambda (v w x) (loop (- v 1))))))
-(guard (e ((stack-exhausted? e) 'exhausted)) (loop 20000))",
+(guard (e ((stack-exhausted? e) 'exhausted)) (loop 30000))",
         capped: "ok",
         free: "ok",
     },
@@ -381,7 +381,7 @@ fn rows_score_as_recorded() {
 /// collection is one of the places the soft limit is armed again, and the
 /// handler's frames sit above the limit while one runs. Only three, and
 /// only under the cap: a collection at each of 8,700 nested calls scans
-/// thirty million frames, and with room the recursion is 20,000 deep.
+/// thirty million frames, and with room the recursion is 30,000 deep.
 #[test]
 fn three_rows_score_as_recorded_under_zeal() {
     let under_zeal = [
@@ -400,7 +400,7 @@ fn three_rows_score_as_recorded_under_zeal() {
 }
 
 /// The check counts what 4d.7's interleaved stack will hold, 40 bytes a
-/// frame and 8 a register: `deep`'s frame is met about 8,700 deep under the
+/// frame and 8 a register: `deep`'s frame is met about 10,900 deep under the
 /// 2 MiB cap, whose soft limit is 1 MiB, and twice as deep, less the fixed
 /// megabyte, under 3 MiB.
 #[test]
@@ -417,11 +417,11 @@ fn the_limit_is_met_where_the_bytes_say() {
     };
     let at_two = depth_at(2 << 20);
     let at_three = depth_at(3 << 20);
-    // A megabyte of `count`'s frames, 120 bytes each today (a 40-byte
-    // header and ten registers): 8,735 deep. The range allows a register
-    // more or less, and not a frame counted without its header (13,100) or
-    // with two (6,500).
-    assert!((8_100..=9_400).contains(&at_two), "{at_two}");
+    // A megabyte of `count`'s frames, 96 bytes each today (a 40-byte
+    // header and seven registers): 10,920 deep. The range allows a register
+    // more or less, and not a frame counted without its header (18,700) or
+    // with two (7,700).
+    assert!((10_000..=12_000).contains(&at_two), "{at_two}");
     // The soft limit doubles, from 1 MiB to 2: so does the depth, within a
     // frame or two of the first form's own.
     assert!(
@@ -438,12 +438,12 @@ fn the_interpreter_goes_on_after_the_hard_cap() {
     let interp = vm(CAP);
     let lost = answer(
         &interp,
-        "(with-exception-handler (lambda (e) (deep 20000)) (lambda () (deep 20000)))",
+        "(with-exception-handler (lambda (e) (deep 30000)) (lambda () (deep 30000)))",
     );
     assert!(lost.contains("ran out of room"), "{lost}");
     for _ in 0..3 {
         let again = interp
-            .eval_program("(guard (e ((stack-exhausted? e) 'again)) (deep 20000))")
+            .eval_program("(guard (e ((stack-exhausted? e) 'again)) (deep 30000))")
             .map(|value| interp.display_tagged(&value))
             .unwrap_or_else(|e| e.to_string());
         assert_eq!(again, "again");
@@ -468,7 +468,7 @@ fn the_hard_cap_runs_no_after_thunk() {
 (dynamic-wind
   (lambda () (set! log (cons 'before log)))
   (lambda ()
-    (with-exception-handler (lambda (e) (deep 20000)) (lambda () (deep 20000))))
+    (with-exception-handler (lambda (e) (deep 30000)) (lambda () (deep 30000))))
   (lambda () (set! log (cons 'after log))))",
     );
     assert!(lost.contains("ran out of room"), "{lost}");
@@ -481,7 +481,7 @@ fn the_hard_cap_runs_no_after_thunk() {
 
 /// A re-entry that would not fit under the cap is refused before it is
 /// appended, and raises the catchable condition: under a 4 MiB cap, a
-/// region of 16,000 frames, about 2.2 MiB, re-entered with 16,000 frames
+/// region of 20,000 frames, about 1.8 MiB, re-entered with 20,000 frames
 /// already below it. Nothing has crossed the 3 MiB soft limit, so this is
 /// the first exhaustion, not the hard cap.
 #[test]
@@ -499,13 +499,13 @@ fn a_reentry_that_would_not_fit_raises_the_condition() {
 (define (deep-abort n)
   (if (= n 0) (abort/k tag 0) (+ 1 (deep-abort (- n 1)))))
 (define k (call-with-continuation-prompt
-            (lambda () (deep-abort 16000)) tag (lambda (v k) k)))
+            (lambda () (deep-abort 20000)) tag (lambda (v k) k)))
 (list (guard (e ((stack-exhausted? e) 'exhausted))
-        (at-depth 16000 (lambda () (k 0))))
+        (at-depth 20000 (lambda () (k 0))))
       ;; Re-entered with room, the same region returns its count.
       (k 0))",
     );
-    assert_eq!(caught, "(exhausted 16000)");
+    assert_eq!(caught, "(exhausted 20000)");
 }
 
 /// A re-entry refused under the soft limit raises the condition with the
@@ -527,9 +527,9 @@ fn a_reentry_refused_under_the_soft_limit_leaves_it_armed() {
 (define (deep-abort n)
   (if (= n 0) (abort/k tag 0) (+ 1 (deep-abort (- n 1)))))
 (define k (call-with-continuation-prompt
-            (lambda () (deep-abort 18000)) tag (lambda (v k) k)))
+            (lambda () (deep-abort 22000)) tag (lambda (v k) k)))
 (guard (outer ((stack-exhausted? outer) 'a-second-condition))
-  (at-depth 18000
+  (at-depth 22000
     (lambda ()
       (with-exception-handler
         (lambda (e) (deep 40000))
@@ -549,7 +549,7 @@ fn the_condition_reaches_a_handler_outside_a_nested_loop() {
         &vm(CAP),
         "(import (prefix (only (patina internal lists) member) internal:))
 (guard (e ((stack-exhausted? e) (list 'kept-its-kind (error-object-irritants e))))
-  (internal:member 1 '(1) (lambda (a b) (deep 20000))))",
+  (internal:member 1 '(1) (lambda (a b) (deep 30000))))",
     );
     assert_eq!(got, "(kept-its-kind (2097152))");
 }
@@ -564,13 +564,13 @@ fn the_hard_cap_inside_a_nested_loop_is_not_caught() {
         "(import (prefix (only (patina internal lists) member) internal:))
 (guard (e (#t 'caught-the-hard-cap))
   (with-exception-handler
-    (lambda (e) (internal:member 1 '(1) (lambda (a b) (deep 20000))))
-    (lambda () (deep 20000))))",
+    (lambda (e) (internal:member 1 '(1) (lambda (a b) (deep 30000))))
+    (lambda () (deep 30000))))",
     );
     assert!(lost.contains("ran out of room"), "{lost}");
     // And the next form starts afresh.
     let again = interp
-        .eval_program("(guard (e ((stack-exhausted? e) 'again)) (deep 20000))")
+        .eval_program("(guard (e ((stack-exhausted? e) 'again)) (deep 30000))")
         .map(|value| interp.display_tagged(&value))
         .unwrap_or_else(|e| e.to_string());
     assert_eq!(again, "again");
@@ -612,7 +612,7 @@ fn stack_limit_reads_the_cap() {
     // The tree-walker takes a configuration and keeps no cap.
     let walker = Interpreter::new(TreeWalker::with_config(HeapConfig::new().max_stack(CAP)));
     assert_eq!(answer(&walker, KEY), "0");
-    assert_eq!(answer(&walker, "(deep 20000)"), "20000");
+    assert_eq!(answer(&walker, "(deep 30000)"), "30000");
 }
 
 /// A cap above the machine's memory budget is held to the budget (#929,
@@ -657,14 +657,14 @@ fn a_cap_above_the_memory_budget_is_held_to_it() {
     }
     // A cap held to B is a cap like any other: the recursion that fits
     // under 64 MiB fits under it.
-    assert_eq!(answer(&machines[99], "(deep 20000)"), "20000");
+    assert_eq!(answer(&machines[99], "(deep 30000)"), "30000");
 }
 
 /// The default cap holds what runs today (#907's acceptance): a recursion
-/// 10 M deep, 1.2 GB of stack as the cap counts it (120 bytes a frame),
+/// 10 M deep, 0.96 GB of stack as the cap counts it (96 bytes a frame),
 /// where the machine's default is at least 1.5 GiB, as it is on both CI
 /// runners (a quarter of 7 GB is 1.75 GB). On a machine whose default is
-/// under 1 GiB the same recursion meets the cap and is caught; between the
+/// under 896 MiB the same recursion meets the cap and is caught; between the
 /// two, which of them happens turns on the frame's exact size, and either
 /// is right.
 #[test]
@@ -679,7 +679,7 @@ fn the_default_cap_holds_a_ten_million_frame_recursion() {
         assert_eq!(got, "10000000", "under a default cap of {cap} bytes");
     } else {
         eprintln!("the default cap here is {cap} bytes: the recursion may meet it");
-        if cap < 1 << 30 {
+        if cap < 896 << 20 {
             assert_eq!(got, "exhausted", "under a default cap of {cap} bytes");
         } else {
             assert!(
@@ -695,7 +695,7 @@ fn the_default_cap_holds_a_ten_million_frame_recursion() {
 const COMMITTED: &str = "(cdr (assq 'committed-stack-bytes (gc-stats)))";
 
 /// A recursion's pages go back at the second collection after it returns
-/// (#909): 300,000 frames are 36 MB of stack, held after the return and
+/// (#909): 300,000 frames are 28.8 MB of stack, held after the return and
 /// after one `(gc)`, and all but the first MiB given back by the second.
 /// The stack is granted room in steps of 256 KiB, so a machine that has
 /// run little holds a whole number of them, inside the first MiB. The
@@ -712,7 +712,7 @@ fn a_recursions_pages_go_back_at_the_second_collection() {
        (two (begin (gc) {COMMITTED}))
        (three (begin (gc) {COMMITTED})))
   (list (and (< 0 start 1048577) (modulo start 262144)) depth
-        (>= grown 36000000) (< grown 36400000) (= one grown) two three))"
+        (>= grown 28800000) (< grown 29200000) (= one grown) two three))"
     );
     assert_eq!(
         answer(&vm(ROOMY), &program),
@@ -731,7 +731,7 @@ fn a_recursion_in_every_cycle_keeps_its_pages() {
         "(begin (gc)
   (let loop ((i 0) (seen '()))
     (if (= i 10)
-        (list (length seen) (apply = seen) (>= (car seen) 36000000))
+        (list (length seen) (apply = seen) (>= (car seen) 28800000))
         (begin (deep 300000) (gc) (loop (+ i 1) (cons {COMMITTED} seen))))))"
     );
     assert_eq!(answer(&vm(ROOMY), &program), "(10 #t #t)");
@@ -744,7 +744,7 @@ fn a_recursion_in_every_cycle_keeps_its_pages() {
 #[test]
 fn committed_stack_bytes_after_the_cap_and_on_the_tree_walker() {
     let program = format!(
-        "(let* ((caught (guard (e ((stack-exhausted? e) 'exhausted)) (deep 20000)))
+        "(let* ((caught (guard (e ((stack-exhausted? e) 'exhausted)) (deep 30000)))
        (held {COMMITTED})
        (after (begin (gc) (gc) {COMMITTED})))
   (list caught (> held 1048576) (<= held 2097152) after))"
@@ -755,7 +755,7 @@ fn committed_stack_bytes_after_the_cap_and_on_the_tree_walker() {
     assert_eq!(
         answer(
             &walker,
-            &format!("(begin (deep 20000) (gc) (gc) {COMMITTED})")
+            &format!("(begin (deep 30000) (gc) (gc) {COMMITTED})")
         ),
         "0"
     );
@@ -763,7 +763,7 @@ fn committed_stack_bytes_after_the_cap_and_on_the_tree_walker() {
 
 /// Row 4d's gate, per PR (#910; the nightly's `stack-returned` row holds it
 /// at 10 M frames on the release build): a recursion 1 M deep under the
-/// default cap, 120 MB of stack, whose pages go back at the second
+/// default cap, 96 MB of stack, whose pages go back at the second
 /// collection after it returns. The key then reads the first MiB, which
 /// is never given back, and `stack-limit` the cap the machine was built
 /// with. It collects before it recurses, as the test of the second
@@ -783,7 +783,7 @@ fn a_million_frames_under_the_default_cap_go_back_after_two_collections() {
        (grown {COMMITTED})
        (one (begin (gc) {COMMITTED}))
        (two (begin (gc) {COMMITTED})))
-  (list depth (>= grown 120000000) (= one grown) two
+  (list depth (>= grown 96000000) (= one grown) two
         (cdr (assq 'stack-limit (gc-stats)))))"
     );
     assert_eq!(

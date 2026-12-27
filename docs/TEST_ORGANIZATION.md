@@ -3234,7 +3234,7 @@ must lie between the two values the row gives for the backend. No mark may
 name a bound, which is a gate, and a row whose program did not make the
 reading fails. `stack-returned` is the row with bounds, and row 4d's gate
 (`PRD/GC_PRD.md` §19, and §17.4's limits row): a 10 M-frame recursion on
-the VM under the default cap, 1.2 GB of register stack, and 1 M frames on
+the VM under the default cap, 0.96 GB of register stack, and 1 M frames on
 the tree-walker, which a row's arguments may now give per backend. After
 it returns and two `(gc)`s, `committed-stack-bytes` reads at most 1 MiB,
 and above 0 on the VM, so that a key no longer published does not pass for

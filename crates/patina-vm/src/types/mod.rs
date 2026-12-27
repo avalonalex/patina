@@ -51,8 +51,7 @@ pub struct CallFrame<'a> {
     /// The index in the register stack's words of this frame's r0. Its
     /// header is the five words below.
     pub register_base: usize,
-    /// Number of registers this frame's window holds: its code's, or more
-    /// where a tail call reused a larger window.
+    /// Number of registers this frame's window holds: its code's.
     pub num_regs: u16,
     /// The closure this activation runs, a `0101` word in the collector's
     /// blocks (5c.4, #1055), or [`CallFrame::NO_CLOSURE`] for code that

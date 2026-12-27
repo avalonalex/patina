@@ -1,6 +1,6 @@
 ;; Server-style: a deep recursion's stack, returned (PRD/GC_PRD.md §19's
 ;; row 4d and §17.4's limits row; #910). One non-tail recursion, argument 2
-;; deep, under the default cap: 10 M frames on the VM, 1.2 GB of register
+;; deep, under the default cap: 10 M frames on the VM, 0.96 GB of register
 ;; stack, and 1 M on the tree-walker, which keeps no such stack. It returns,
 ;; and after two (gc)s the row reads what the stack still holds and the cap
 ;; it ran under, which the runner holds to the row's bounds; then a loop

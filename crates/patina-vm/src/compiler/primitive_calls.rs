@@ -32,7 +32,7 @@ use patina_core::procedure::Procedure;
 use patina_primitives::PrimitiveRegistry;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::pass4_registers::{AllocatedExpr, RegExpr, RegExprKind};
+use super::pass4_registers::{RegExpr, RegExprKind};
 use super::{LinkedOperand, OperandKey};
 use crate::types::instruction::{ControlForm, PrimitiveFnId};
 use patina_core::core_expr::Symbol;
@@ -181,13 +181,13 @@ pub(crate) fn is_excluded(qualified_name: &str) -> bool {
 /// unresolvable simply stays on the generic `Call` path — at worst slower,
 /// never wrong.
 pub fn resolve_primitive_calls(
-    allocated: &AllocatedExpr,
+    allocated: &RegExpr,
     heap: &SharedHeap,
     env: &Rc<Environment>,
     registry: &PrimitiveRegistry,
 ) -> PrimitiveCallMap {
     let mut callees = Callees::default();
-    collect_callees(&allocated.expr, &mut callees);
+    collect_callees(allocated, &mut callees);
 
     let mut map = PrimitiveCallMap::default();
     let view = NamespaceView::of(env);

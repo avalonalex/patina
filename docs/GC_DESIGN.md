@@ -2016,20 +2016,19 @@ are live at each pc (`docs/VM_COMPILER.md` §10.4), and keeps the bitsets only a
 frame can be suspended at, through a dense `pc → u16` index into the unit's
 deduplicated bitsets, `0xFFFF` everywhere else (#905, GC_PRD §11.1
 invariant 2). An outermost
-collection replaces excluded slots with `UNSPECIFIED`, including
-excess capacity in reused tail-call windows; a check build writes `DEAD_SLOT`
+collection replaces excluded slots with `UNSPECIFIED`; a check build writes `DEAD_SLOT`
 instead and panics where one is read (#625, §11 item 6). A push fills the
 registers of its window that no argument or operand writes the same way
 (#714): a fresh window whole, the registers a reused window grows by, and
 a stub's next round. A check build fills a tail call's reused window too,
-past the arguments up to the new code's register count; a plain release
+past the arguments; a plain release
 build does not (the owner's ruling of 2026-11-26 on #714's Q-4d3-1), and
 there a register the new activation has not written keeps the replaced
 one's word until retirement clears it. Either way a register a map calls
 live was written by its activation, on every path to the map's pc, which a
 check build checks as it compiles each body and again as each walk reads the
-register (§11 item 6). The excess capacity past the code's
-count, which no fill reaches, is what retirement alone clears.
+register (§11 item 6). A window has its code's registers and no more since
+#1410, a reused one too: a tail call to code of fewer gives the others back.
 
 Retirement is the collection's own trace of the register stack, in one pass
 (#906, GC_PRD §11.1 invariant 3; `gc_roots::trace_frames`): the root
