@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-23, repository `main` at `a8469135`. Line numbers quoted from other files are that revision's |
-| Status | **The probe [J1](#j1) passed on 2026-12-26 ([#1397]); no other stage has started.** [D2](#d2), [D6](#d6), [D9](#d9), [D10](#d10) and the first half of [D4](#d4) are decided, the rest of [§2](#2-owner-decisions) is open. What exists is throwaway: prototypes of the interpreter changes, and the probe |
+| Status | **The probe [J1](#j1) passed on 2026-12-26 ([#1397]); no other stage has started.** Floats stay in the value word (the owner's ruling of that day on [K6](#74-what-gc-stage-6-was-to-do)). [D2](#d2), [D6](#d6), [D9](#d9), [D10](#d10) and the first half of [D4](#d4) are decided, the rest of [§2](#2-owner-decisions) is open. What exists is throwaway: prototypes of the interpreter changes, and the probe |
 | When | After stage 5 of the garbage-collector redesign ([#647]), which closed on 2026-12-26. Each stage starts on the owner's word. Before that, only the two bug fixes in the first interpreter stage, [V1](#v1), went ahead ([#1215]) |
 | Takes over from | [`VM_OPTIMIZATION_ROADMAP.md`](VM_OPTIMIZATION_ROADMAP.md): its §10 (JIT) and §2 (flat encoding), and the parts of §4 and §5 that [V2](#v2) names |
 | Builds on | [`GC_PRD.md`](GC_PRD.md) §11.2, §13, §14 and stage 6, the collector's contract with compiled code. [§7](#7-fit-with-the-gc-plan) says what this plan uses, what it leaves out and what it asks to change |
@@ -55,7 +55,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
 | When can it start? | The interpreter's stages can: GC stage 5 is over and the probe has passed, so they wait only for the owner's word. The trial comes after them | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | Now: whether floats stay in the value word, since K6 passed on arm64 and missed on x86-64 ([§7.4](#74-what-gc-stage-6-was-to-do)), and when [V1](#v1) starts. The rest can wait for the stages that need it, [D1](#d1) first | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | Now: when [V1](#v1) starts. The rest can wait for the stages that need it, [D1](#d1) first | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -590,15 +590,16 @@ at its next turn, because each turn passes the procedure's entry.
 - **Fixnum arithmetic is inline,** with overflow and tag tests. An overflow, a bignum or a wrong type exits. A helper
   would serve these cases too, but a call on a rare path puts a native frame on the common one
   ([§4.3](#43-what-cranelift-gives-and-what-we-must-supply)).
-- **Float arithmetic is inline as well, on the encoding that GC stage 5f settles.** That is why the trial waits for 5f.
-  If 5f keeps self-tagged floats, compiled code should carry the decoded number in a register beside the tagged word.
+- **Float arithmetic is inline as well, on the self-tagged floats of GC stage 5f,** which the owner ruled on 2026-12-26
+  stay in the value word. Compiled code should carry the decoded number in a register beside the tagged word.
   The C model shows why: translated one operation at a time, self-tagged floats run at 0.6–1.1 times the speed of boxed
   ones, because each result crosses between float and general registers twice. With the decoded number carried they run
   3.3–6.1 times as fast as boxed ones [P]. A box can carry its number too, and against that form the probe found 1.39
   times on the Mac and 1.16–1.29 on x86-64 ([§7.4](#74-what-gc-stage-6-was-to-do)) [P]. No type profile is needed, since
   decoding a word that is not a float is harmless as long as the word is tested before the number is used.
-- **If floats go back to boxes,** every float result needs an allocation. Then floats stay in helpers at first, and
-  float code gains little. Inline boxes that carry their number would gain more, once compiled code may allocate them.
+- **A float outside the encoding's range** (a zero, or a very large or small magnitude) is still a box. The probe's code
+  left for the interpreter when a result was one. That is too dear for zeros, which are 13% of `fibfp`'s results
+  ([#1058]): zeros share one box for each sign, so compiled code can answer that box instead. [J2](#j2) settles how.
 
 ### 5.8 Allocation and stores
 
@@ -823,7 +824,7 @@ while a fragment waits below it. Here no fragment ever waits.
 
 | | Question | First answer, from the C model [P] | The probe's answer, 2026-12-26 [P] |
 |---|---|---|---|
-| K6 | Do self-tagged floats make compiled float code at least 1.3 times as fast? | 3.3–6.1 times, but only if the compiler carries the decoded number; 0.6–1.1 times otherwise | **Yes on arm64, 1.39 times; no on x86-64, 1.16–1.29.** The rival is a box that also carries its decoded number, which the C model did not try; over plain boxes the gain is 1.4–2.4. The other four clauses passed at 5f.6. By the rule a miss sends the floats back to boxes; whether it does is the owner's ruling, and it is **open** |
+| K6 | Do self-tagged floats make compiled float code at least 1.3 times as fast? | 3.3–6.1 times, but only if the compiler carries the decoded number; 0.6–1.1 times otherwise | **Yes on arm64, 1.39 times; no on x86-64, 1.16–1.29.** The rival is a box that also carries its decoded number, which the C model did not try; over plain boxes the gain is 1.4–2.4. The other four clauses passed at 5f.6. By the rule a miss sends the floats back to boxes. **The owner ruled on 2026-12-26 that they stay in the value word** ([#1397]) |
 | K7 | Does a call through two loads cost over 3% more than through one? | No measurable cost | **No,** but for `tak` on one of three x86-64 machines, 3.8%. The others are between 3.3% faster and 2.1% slower. The two-load call stays |
 | K11 | Are fragments over 8% slower than native calls and returns? | No: 5.4 against 5.5 cycles in `fib`, 5.6 against 6.0 in `tak` | **No,** on every machine: from 14% faster to 3.9% slower. With 64 return places in random order, which is reported and not judged, 20–34% slower |
 
@@ -835,7 +836,7 @@ while a fragment waits below it. Here no fragment ever waits.
 | K2's compiled half | Before an inline barrier is written ([J5](#j5)). Until then K2 is judged without it |
 | K7's second half, the poll that counts for the deterministic scheduler | The GC plan's SRFI 18 row, for the interpreter's poll only: that scheduler runs interpreted ([§5.10](#510-exits-errors-and-continuations)) |
 | The helper table with its call-graph test, and refusing a body compiled for other heap attributes | [J3](#j3) |
-| When the heap bit, the eight tags and the 61-bit fixnum become binding, so that K6 can no longer fire | With the owner's ruling on K6, the row above |
+| When the heap bit, the eight tags and the 61-bit fixnum become binding, so that K6 can no longer fire | Done: they are binding since the owner's ruling on K6 of 2026-12-26, the row above |
 | The code-memory interface | [J3](#j3), with GC decision 20 |
 | The instructions for `car` and `vector-ref` on arm64, and the barrier's slow path as a stub that saves every register | [J2](#j2); and with an inline barrier ([J5](#j5)) |
 | The frozen `Mutator` and `GcAttrs` | Not frozen. The tests of their offsets stay |

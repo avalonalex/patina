@@ -617,6 +617,7 @@ third row uses x86-64's prices with the Mac's interpreter: the faster loop was n
   closes: the box is still allocated and stored, but no later operation waits for it. That form is the fair rival, and
   it is 1.7 to 2.6 times as fast as a plain box in the first loop. In cycles on the Mac: 6.4 against 8.4, 17.2 against
   26.4, and 5.6 against 7.5. The comparison still leaves out collection, which favours boxes.
+- **The owner kept the floats in the value word** on 2026-12-26, though x86-64 is under the limit.
 - **K6 with 0.138.2** is 1.40 on the Mac, 1.35 and 1.31 on the AMD machines and 1.18 on the Intel one.
 - **K7: `tak` on one AMD machine is the one miss,** 3.8% with a 95% interval of 3.4–4.2%. Half of it is the load and
   half is where the tests stand.
