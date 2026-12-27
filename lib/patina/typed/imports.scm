@@ -40,7 +40,7 @@
 (define (standard-library name)         ; or #f
   (let* ((typed? (member name '((patina typed) (patina typed notation))))
          (rows (filter (lambda (row) (equal? (car row) (if typed? '(patina typed) name))) libraries))
-         (names (append (if typed? '(typed) '()) (append-map cdr rows))))
+         (names (append (if typed? '(typed use) '()) (append-map cdr rows))))
     (and (pair? rows)
          (make-library name (map (lambda (x) (cons x x)) names)
                        (not (equal? name '(scheme r5rs)))       ; of that one the rows have a part
@@ -87,7 +87,9 @@
                                                                   (symbol->string (car b))))
                                    (cdr b)))
                            (inner #f)))
-            (else (let* ((l (inner #f)) (pairs (cddr set))
+            (else (if (twice? (map first (cddr set)))
+                      (wrong "one name is renamed twice here, and the systems do not agree what comes out"))
+                  (let* ((l (inner #f)) (pairs (cddr set))
                          (new (append (map (lambda (p) (cons (second p) (cdr (the-one (first p) l))))
                                            pairs)
                                       (all-but (map first pairs) l))))
@@ -121,9 +123,9 @@
    (lambda (x)
      (cond ((assq x found) => cdr)
            ((assq x hidden-here) => cdr)
-           ((or (standard-name? x) (eq? x 'typed))
+           ((or (standard-name? x) (memq x '(typed use)))
             (let ((new (hidden-name x)))
-              (if (eq? x 'typed)
+              (if (memq x '(typed use))
                   (set! not-known
                         (cons (list new "it is a word of (patina typed), and that is not imported here")
                               not-known)))
@@ -137,7 +139,8 @@
     (set! known-by-others (map car (all-things libraries)))
     (fold with-thing
           (fold with-thing start
-                (filter (lambda (t) (not (or (assq (car t) found) (standard-name? (car t)))))
+                ;; an A of another library would be in the way of (All (A) ...)
+                (filter (lambda (t) (not (or (assq (car t) found) (standard-name? (car t)) (letter? (car t)))))
                         (map as-written types)))
           (all-things libraries))))
 (define (all-things libraries)
@@ -167,7 +170,7 @@
                                             (else (set! without (+ without 1))))))
                                   (frame-names program-frame)))
                  (if (and sc (null? complaints))
-                     (set! new (part-as-library name exports sc found imported forms)))))
+                     (set! new (part-as-library name exports sc found imported forms lines)))))
              forms)))
     (set! names-of-others (max names-made names-of-others))
     (k (and (= n 0) new) n with without
@@ -176,7 +179,7 @@
 (define (its-definition b sc) (and (symbol? (second b)) (defined-in-program (second b) sc)))
 
 ;; After this the names of the part mean the same for ever: its macros still look for them here.
-(define (part-as-library name exports sc found imported forms)
+(define (part-as-library name exports sc found imported forms lines)
   (define f program-frame)
   (define own                           ; ((name meaning thing) ...)
     (map (lambda (b k)
@@ -202,6 +205,12 @@
                                   (whose (cons 0 x)))
                      (complain (list "this is exported, so it" needs-a-line
                                      (code (list ': x '(-> ...)))))))
+                  ((and o (any? (lambda (l) (and (eq? 'define-type (spelled (car l))) (pair? (cdr l))
+                                                 (eq? x (if (pair? (second l)) (car (second l)) (second l)))))
+                                lines))
+                   (parameterize ((place form))
+                     (complain (list (code x) "is a type that only the file of types knows.  The others"
+                                     "get to know it without an export"))))
                   (o (second o))
                   ((assq x found) => cdr)
                   (else (parameterize ((place form))

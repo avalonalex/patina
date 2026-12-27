@@ -80,13 +80,12 @@
                 (wrong (list (code name) "is in two files," (car files) "and" (string-append other ",")
                              "and the systems do not agree which one they take"))))
           (else (car files)))))
+(define (patinas-own? file name) (there? (string-append (root file name) "patina/typed/files.sld")))
 ;; Nobody can put another library in the place of a standard one, but in Patina's own folder it is.
 (define (standard-one name)
   (let ((l (standard-library name)))
-    (define (another? file)
-      (not (there? (string-append (root file name) "patina/typed/files.sld"))))
     (if (and l (or (member name libraries-here)
-                   (let ((file (file-with name))) (and file (another? file)))))
+                   (let ((file (file-with name))) (and file (not (patinas-own? file name))))))
         (wrong (list (code name) "is a library of standard Scheme, and here is another one")))
     l))
 
@@ -101,7 +100,7 @@
     (if (string? x) (wrong x) x)))
 ;; What stands in the place of (include name ...).  The files are looked for beside the one in which
 ;; this stands, as Patina and Gauche do for a program; chibi does that where it was started.
-(define (included names) (append-map car (contents-of names)))
+(define (included names use?) (append-map car (contents-of names)))
 (define (contents-of names)
   (let ((here (place-now)))
     (if (not here) (wrong "a macro makes this, and the systems do not agree where the file is then"))
@@ -118,16 +117,21 @@
              (contents (string-append beside name)))))
      names)))
 ;; What stands in (typed (use x ...) form ...).  In a file everybody knows where x comes from.
-(define (without-use forms)
-  (if (and (pair? forms) (pair? (car forms)) (eq? 'use (caar forms))) (cdr forms) forms))
+(define (without-use forms use?)
+  (if (and (pair? forms) (pair? (car forms)) (use? (caar forms))) (cdr forms) forms))
 ;; And of (cond-expand clause ...): the first one that this system would take.
-(define (chosen clauses)
+(define (chosen clauses use?)
   (define (has-library? name)
     (if (not (library-name? name)) (wrong "this names no library:" (list (code name))))
-    (or (member name libraries-here) (file-with name)
+    (or (member name libraries-here)
+        (and (file-with name) (not (patinas-own? (file-with name) name))
+             (wrong (list "the systems do not agree whether" (code name) "is there: Gauche does not find it"
+                          "by itself")))
         (eval (list 'cond-expand (list (list 'library name) #t) '(else #f))
               (environment '(scheme base)))))
   (define (so? r)
+    (if (and (pair? r) (not (symbol? (car r))))
+        (wrong "a macro makes this condition, and some systems do not know its words then"))
     (cond ((symbol? r) (or (eq? r 'else) (memq r (features))))
           ((not (and (list? r) (pair? r))) (wrong "this is no name of a feature:" (list (code r))))
           ((eq? (car r) 'and) (every? so? (cdr r)))
@@ -138,7 +142,7 @@
           (else (has-library? (second r)))))
   (if (memq 'else (map (lambda (c) (as-data (car c))) (if (pair? clauses) (cdr (reverse clauses)) '())))
       (wrong "else stands in the last clause"))
-  (let ((c (any? (lambda (c) (and (so? (as-data (car c))) c)) clauses)))
+  (let ((c (any? (lambda (c) (and (so? (if (pair? (car c)) (car c) (as-data (car c)))) c)) clauses)))
     (if c (cdr c) (wrong "no clause fits this system, and then not all systems go on"))))
 
 ;;; A file is some libraries, and perhaps a program after them.
@@ -154,8 +158,8 @@
                              more-types)))
           (for-each (lambda (p) (if (not (look-at p types file)) (set! fine? #f))) parts)
           fine?))))
-;; A part is (name import-sets exports forms), and the name of the program is #f.  exports: the forms
-;; (export x ...).  here?: is this the file itself, or that of a library which is imported?
+;; A part is (name import-sets exports forms late), and the name of the program is #f.  exports: the
+;; forms (export x ...).  late: an import that comes after some of the forms, or #f.  here?: is this the file itself, or that of a library which is imported?
 (define (parts-of file forms here?)
   (define (import? f) (and (pair? f) (eq? 'import (car f)) (list? f)))
   (let next ((forms forms) (parts '()) (sets '()))
@@ -169,18 +173,20 @@
            (if (null? (cdar forms)) (at (car forms) (lambda () (wrong "this imports nothing"))))
            (next (cdr forms) parts (append sets (cdar forms))))
           (else (reverse (if (and (null? forms) (null? sets)) parts
-                             (cons (list #f sets '() forms) parts)))))))
+                             (cons (list #f sets '() forms #f) parts)))))))
 (define (library-part file form)
   (if (not (and (list? form) (pair? (cdr form)) (library-name? (second form))))
       (at form (lambda () (wrong "this is no library:" (list (code form))))))
   (parameterize ((roots-now (cons (root file (second form)) (roots-now))) (file-now file))
+    (define late #f)
     (let next ((ds (cddr form)) (sets '()) (exports '()) (forms '()))
-      (if (null? ds) (list (second form) sets exports forms)
+      (if (null? ds) (list (second form) sets exports forms late)
           (let ((l (at (car ds) (lambda () (declared (car ds))))))
+            (if (and (pair? (second l)) (pair? forms)) (set! late (car ds)))
             (next (append (first l) (cdr ds)) (append sets (second l)) (append exports (third l))
                   (append forms (fourth l))))))))
 (define (declared d)                    ; (declarations import-sets exports forms), what d stands for
-  (define l (if (and (list? d) (pair? d)) (cdr d) '()))
+  (define l (if (and (list? d) (pair? d)) (cdr d) (wrong "I do not know this declaration of a library")))
   (define (export? e)
     (or (symbol? e)
         (and (list? e) (= 3 (length e)) (every? symbol? e) (eq? 'rename (car e)))))
@@ -190,9 +196,9 @@
      (for-each (lambda (e) (if (not (export? e)) (wrong "this cannot be exported:" (list (code e))))) l)
      (list '() '() (list d) '()))
     ((begin) (list '() '() '() l))
-    ((include) (list '() '() '() (included l)))
+    ((include) (list '() '() '() (included l #f)))
     ((include-library-declarations) (list (append-map second (contents-of l)) '() '() '()))
-    ((cond-expand) (list (chosen l) '() '() '()))
+    ((cond-expand) (list (chosen l #f) '() '() '()))
     (else (wrong "I do not know this declaration of a library"))))
 
 ;;; What is imported comes first.
@@ -207,6 +213,11 @@
                     (for-each (lambda (set)
                                 (at set (lambda () (get-ready! (library-in set)))))
                               sets)
+                    (if (list-ref part 4)
+                        (at (list-ref part 4)
+                          (lambda ()
+                            (wrong (list "this comes after a part of the library, and in Gauche that does"
+                                         "not know the names yet: put it before that")))))
                     (set! lines (append-map type-lines types))))
                  (look-at-part name sets (third part) lines (fourth part) library-seen
                                (lambda (new wrong with without unknown believed)
@@ -225,7 +236,9 @@
   (define (seen! what) (set! libraries-seen (cons (cons name what) libraries-seen)))
   (if (not (library-name? name)) (wrong "this names no library"))
   (let ((old (assoc name libraries-seen)))
-    (cond ((not old)
+    (cond ((and (not old) (member name libraries-here))
+           (wrong "this library comes further down in this file"))
+          ((not old)
            (let* ((standard (standard-one name)) (file (and (not standard) (file-with name))))
              (cond (standard (seen! standard))
                    ((not file) (seen! (unchecked-library name '() #f)))

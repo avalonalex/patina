@@ -139,7 +139,7 @@
              (cond ((macro? m)
                     (parameterize ((uses (cons e (uses)))) (expand (expansion e m env) env)))
                    ((or (hidden-word? m) (nobody-knows? m)) (unknown! m))
-                   ((in-its-place m e)
+                   ((in-its-place m e env)
                     => (lambda (new)
                          (if (eq? m 'include) (wrong no-value-in-chibi))
                          (if (null? (cdr new)) (wrong "there is nothing in this, and so no value"))
@@ -329,16 +329,32 @@
 (define (as-type t env)
   (cond ((and (pair? t) (eq? 'quote (spelled (car t)))) (as-data t))
         ((pair? t)
-         (if (and (eq? 'All (spelled (car t))) (pair? (cdr t))) (own-letters! (second t) (cddr t)))
-         (cons (as-type (car t) env) (as-type (cdr t) env)))
+         (if (and (eq? 'All (spelled (car t))) (pair? (cdr t)))
+             (begin (own-letters! (second t) (cddr t)) (cons 'All (as-type-for (second t) (cdr t) env)))
+             (cons (as-type (car t) env) (as-type (cdr t) env))))
         ((made-for-all t env)
          => (lambda (b)
               (if (macro? (second b)) (wrong (list (code t) "is a macro, and not a type")))
               (second b)))
+        ((alias? t)                     ; it means what it means where the macro stands
+         (let ((m (meaning t env)) (x (spelled t)))
+           (cond ((standard-name? m) x)
+                 ((not (memq m nothing-there)) m)
+                 ((or (memq x words-in-types) (assq x standard-types)) x)
+                 (else (wrong (list "a macro has the type" (code x) "in its template, and the library"
+                                    "of the macro defines no such type"))))))
         ;; a name that is hidden here can be the name of a type of this program
         ((and (symbol? t) (not (memq t '(* :))))
          (let ((m (outside t))) (if (standard-name? m) t m)))
         (else (as-data t))))
+(define words-in-types '(U List Values -> case-> All * : /))
+;; The type t, or a list of them, in which these letters stand for some type.
+(define (as-type-for letters t env)
+  (define names (as-data letters))
+  (let next ((t t))
+    (cond ((and (pair? t) (not (eq? 'quote (spelled (car t))))) (cons (next (car t)) (next (cdr t))))
+          ((and (identifier? t) (list? names) (memq (spelled t) names)) (spelled t))
+          (else (as-type t env)))))
 (define (own-letters! letters t)        ; the A of a template is not the A that somebody gives it
   (for-each (lambda (x)
               (if (mixed-up? (cons x (written-names t)))
@@ -371,7 +387,7 @@
         (cond ((macro? m)
                (parameterize ((uses (cons form from))) (prepare (expansion form m env) env)))
               ((hidden-word? m) (unknown! m))
-              ((or (in-its-place m form) (and (eq? m 'begin) (list? form) form))
+              ((or (in-its-place m form env) (and (eq? m 'begin) (list? form) form))
                => (lambda (new)
                     (if (and (null? (cdr new)) (frame-last f)) (set-frame-last! f 'nothing))
                     (let ((thunks (map-in-order (lambda (form) (prepare form env)) (cdr new))))
@@ -425,8 +441,10 @@
              (if (pair? head) (own-letters! (cdr head) (cdr l)))
              (lambda ()
                (let ((x (as-variable x env)))
-                 (cons 'define-type (cons (if (pair? head) (cons x (as-type (cdr head) env)) x)
-                                          (as-type (cdr l) env))))))))
+                 (cons 'define-type
+                       (if (pair? head)
+                           (cons (cons x (as-data (cdr head))) (as-type-for (cdr head) (cdr l) env))
+                           (cons x (as-type (cdr l) env)))))))))
    (list 'define-record-type            ; name (maker field ...) test (field reader modifier) ...
          (lambda (l env)
            (let ((maker (second l)) (fields (list-tail l 3)))
@@ -464,14 +482,16 @@
 (define (nobody-knows? m)
   (and (memq m unchecked) (not (memq m known-by-others))
        (not (memq m (map second (frame-names program-frame))))))
-;; In a file there are words for which other forms have to be found: ((include read) ...), see
-;; imports.scm.  Such a form is a (begin form ...).
+;; In a file there are words for which other forms have to be found: ((include find) ...), see
+;; imports.scm.  Such a form is a (begin form ...), and find gets what comes after the word, and a
+;; procedure that says whether something there means `use`.
 (define finders '())
 (define no-value-in-chibi
-  "in chibi an include has no value: in a body, or where a value is wanted, only definitions can come from it")
-(define (in-its-place m e)
+  '("in chibi an include has no value: in a body, or where a value is wanted, only definitions can"
+    "come from it"))
+(define (in-its-place m e env)
   (let ((l (and m (assq m finders))))
-    (and l (begin (well-formed! m e) (cons 'begin ((second l) (cdr e)))))))
+    (and l (begin (well-formed! m e) (cons 'begin ((second l) (cdr e) (lambda (x) (means? x 'use env))))))))
 (define (define-all! xs env) (for-each (lambda (x) (define! x #f env)) xs))
 (define (for-name x env thunk)          ; complaints begin with the name, if x is known everywhere
   (if (pair? (cdr env)) thunk

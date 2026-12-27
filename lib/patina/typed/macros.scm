@@ -39,6 +39,11 @@
     (let* ((dots (if own? (second rules) '...))
            (literal? (any? (lambda (x) (dots? x dots)) (car l)))
            (m (make-macro (car l) (cdr l) (and (not literal?) dots) env)))
+      ;; chibi asks what ... means, and the others how it is written
+      (if (or (and (not own?) (part-of? '... (as-data (cdr l))) (not (means? '... '... env)))
+              (any? (lambda (c) (and (eq? '... (car c)) (part-of? (cdr c) (as-data (cdr l))))) called))
+          (wrong (list "here" (code '...) "is not imported, or under another name, and the systems do"
+                       "not agree which name stands for dots then")))
       (for-each (lambda (r) (parameterize ((place r)) (check-rule! r m))) (cdr l))
       ;; in chibi _ is a variable of the pattern then
       (if (and (part-of? '_ (as-data (map cdr (map first (cdr l))))) (not (means? '_ '_ env)))

@@ -868,4 +868,178 @@
      "main.scm:2:13: in (include \"data.scm\")"
      "   in chibi an include has no value: in a body, or where a value is wanted, only definitions can come from it"
      "main.scm: refused, 1 complaint"))
+
+(test-group "what the second attack has found"
+  (refused "a type in a template is that of the library of the macro: (string-length (num 5)) stops everywhere" ("main.scm")
+     (("a.sld" "(define-library (a) (export num) (import (scheme base) (patina typed notation))"
+       "  (begin (define-type T Number) (define-syntax num (syntax-rules () ((_ e) (trust e T))))))")
+      ("b.sld" "(define-library (b) (export s) (import (scheme base) (patina typed notation))"
+       "  (begin (define-type T String) (: s T) (define s \"s\")))")
+      ("main.scm" "(import (scheme base) (a) (b))"
+       "(string-length (num 5))"))
+     "a.sld (a): accepted"
+     "b.sld (b): accepted"
+     "main.scm:2:1: in (string-length (num 5))"
+     "   (trust 5 T) is T and has to be String"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.scm:2:16: (num 5)")
+  (refused "and one that it does not have" ("main.scm")
+     (("a.sld" "(define-library (a) (export num) (import (scheme base) (patina typed notation))"
+       "  (begin (define-syntax num (syntax-rules () ((_ e) (trust e T))))))")
+      ("main.scm" "(import (scheme base) (a) (patina typed notation))"
+       "(define-type T Number)"
+       "(num 5)"))
+     "a.sld (a): accepted"
+     "main.scm:3:1: in (num 5)"
+     "   this stands for (trust 5 T)"
+     "   a macro has the type T in its template, and the library of the macro defines no such type"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.scm:3:1: (num 5)")
+  (refused "a type with letters in a template" ("main.scm")
+     (("a.sld" "(define-library (a) (export same) (import (scheme base) (patina typed notation))"
+       "  (begin (define-syntax same (syntax-rules () ((_ f) (begin (: f (All (A) (-> A (Listof A) (U A #f)))) (define (f x l) x)))))))")
+      ("main.scm" "(import (scheme base) (a))"
+       "(same f)"
+       "(string-length (f 5 '()))"))
+     "a.sld (a): accepted"
+     "main.scm:3:1: in (string-length (f 5 '()))"
+     "   (f 5 '()) is (U 5 #f) and has to be String"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line")
+  (refused "what is believed of a procedure hides that it assigns: (g) stops everywhere" ("main.scm")
+     (("a.sld" "(define-library (a) (export g) (import (scheme base))"
+       "  (begin (define v 1) (define (f) (set! v \"s\") #t) (define (g) (f) (+ 1 v))))")
+      ("a.types" "(believe f (-> Boolean))"
+       "(: g (-> Number))")
+      ("main.scm" "(import (scheme base) (a))"
+       "(g)"))
+     "a.types:1:1: in (believe f (-> Boolean))"
+     "   nobody looks at f then, and it gives other values to v"
+     "   give it a type line, and put a trust where one is needed"
+     "a.sld (a): refused, 1 complaint"
+     "  nobody has checked this:"
+     "    a.types:1:1: (believe f (-> Boolean))"
+     "main.scm:1:23: in (a)"
+     "   (a) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (accepted "its own variables it can assign" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define v 1)"
+       "(define (f) (let ((v 1)) (set! v 2) v))"
+       "(+ v (f))")
+      ("main.types" "(believe f (-> Integer))"))
+     "main.scm: accepted"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe f (-> Integer))")
+  (refused "and that it needs what is not there yet: v is not defined when this runs" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f) (g))"
+       "(define (g) v)"
+       "(f)"
+       "(define v 1)")
+      ("main.types" "(believe f (-> Number))"))
+     "main.types:1:1: in (believe f (-> Number))"
+     "   nobody looks at f then, and it needs v which comes further down: put it below that"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe f (-> Number))")
+  (refused "a use that is not the one of (patina typed)" ("main.scm")
+     (("main.scm" "(import (scheme base) (only (patina typed notation) typed :))"
+       "(: use (-> Number Number))"
+       "(define (use x) (+ 1 x))"
+       "(typed (use \"one\") 1)"))
+     "main.scm:4:8: in (use \"one\")"
+     "   \"one\" has to be Number"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line")
+  (refused "and one that is" ("main.scm")
+     (("main.scm" "(import (scheme base) (only (patina typed) typed use))"
+       "(define n 1)"
+       "(typed (use n) (string-length n))"))
+     "main.scm:3:16: in (string-length n)"
+     "   n is 1 and has to be String"
+     "main.scm: refused, 1 complaint")
+  (refused "an import after something that needs it: x is unbound in Gauche" ("main.scm")
+     (("a.sld" "(define-library (a) (export f) (begin (define (f x) x)) (import (scheme base) (patina typed notation)))")
+      ("main.scm" "(import (scheme base) (a))"
+       "(f 1)"))
+     "a.sld:1:57: in (import (scheme base) (patina typed notation))"
+     "   this comes after a part of the library, and in Gauche that does not know the names yet: put it before that"
+     "a.sld (a): refused, 1 complaint"
+     "main.scm:1:23: in (a)"
+     "   (a) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "a library that is beside the program and not imported: Gauche does not find it here" ("main.scm")
+     (("a.sld" "(define-library (a) (export) (import (scheme base)))")
+      ("main.scm" "(import (scheme base))"
+       "(+ 1 (cond-expand ((library (a)) 1) (else \"s\")))"))
+     "main.scm:2:6: in (cond-expand ((library (a)) 1) (else \"s\"))"
+     "   the systems do not agree whether (a) is there: Gauche does not find it by itself"
+     "main.scm: refused, 1 complaint")
+  (refused "a macro makes a condition: chibi does not know this `not`" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define-syntax m (syntax-rules () ((_ a b) (cond-expand ((not nowhere) a) (else b)))))"
+       "(m 1 2)"))
+     "main.scm:3:1: in (m 1 2)"
+     "   this stands for (cond-expand ((not nowhere) 1) (else 2))"
+     "   a macro makes this condition, and some systems do not know its words then"
+     "main.scm: refused, 1 complaint")
+  (refused "dots under another name: \"s\" in chibi" ("main.scm")
+     (("main.scm" "(import (prefix (scheme base) b:))"
+       "(b:define-syntax m (b:syntax-rules () ((_ f x ...) (f x ...)) ((_ . r) \"s\")))"
+       "(b:+ 1 (m b:+ 1 2 3))"))
+     "main.scm:2:1: in (b:define-syntax m (b:syntax-rules () ((b:_ f x ...) (f x ...)) ...))"
+     "   here ... is not imported, or under another name, and the systems do not agree which name stands for dots then"
+     "main.scm: refused, 1 complaint")
+  (refused "dots that are not imported" ("main.scm")
+     (("main.scm" "(import (except (scheme base) ...))"
+       "(define-syntax m (syntax-rules () ((_ x ...) (list x ...))))"
+       "(m 1 2 3)"))
+     "main.scm:2:1: in (define-syntax m (syntax-rules () ((_ x ...) (list x ...))))"
+     "   here ... is not imported, or under another name, and the systems do not agree which name stands for dots then"
+     "main.scm: refused, 1 complaint")
+  (refused "one name renamed twice" ("main.scm")
+     (("a.sld" "(define-library (a) (export f) (import (scheme base)) (begin (define-syntax f (syntax-rules () ((_) 1)))))")
+      ("main.scm" "(import (scheme base) (rename (a) (f g) (f h)))"
+       "(+ (g) (h))"))
+     "a.sld (a): accepted"
+     "main.scm:1:23: in (rename (a) (f g) (f h))"
+     "   one name is renamed twice here, and the systems do not agree what comes out"
+     "main.scm: refused, 1 complaint")
+  (refused "a type that only the file of types knows cannot be exported: Patina does not load the library then" ("main.scm")
+     (("a.sld" "(define-library (a) (export T f) (import (scheme base)) (begin (define (f) 5)))")
+      ("a.types" "(define-type T Number)"
+       "(: f (-> T))")
+      ("main.scm" "(import (scheme base) (a))"
+       "(f)"))
+     "a.sld:1:21: in (export T f)"
+     "   T is a type that only the file of types knows.  The others get to know it without an export"
+     "a.sld (a): refused, 1 complaint; 1 procedure with a type line"
+     "main.scm:1:23: in (a)"
+     "   (a) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "an A of a library is not in the way" ("main.scm")
+     (("a.sld" "(define-library (a) (export one) (import (scheme base) (patina typed notation))"
+       "  (begin (define-type A Integer) (: one A) (define one 1)))")
+      ("main.scm" "(import (scheme base) (a) (patina typed notation))"
+       "(: id (All (A) (-> A A)))"
+       "(define (id x) x)"
+       "(string-length (id one))"))
+     "a.sld (a): accepted"
+     "main.scm:4:1: in (string-length (id one))"
+     "   (id one) is A and has to be String"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line")
+  (refused "another library with this name comes later in the file" ("main.scm")
+     (("main.scm" "(define-library (x) (export y) (import (scheme base) (a)) (begin (define-syntax y (syntax-rules () ((_) 1)))))"
+       "(define-library (a) (export) (import (scheme base)))"
+       "(import (scheme base) (x))"
+       "(y)")
+      ("a.sld" "(define-library (a) (export) (import (scheme base)))"))
+     "main.scm:1:54: in (a)"
+     "   this library comes further down in this file"
+     "main.scm (x): refused, 1 complaint"
+     "main.scm (a): accepted"
+     "main.scm:3:23: in (x)"
+     "   (x) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint"))
 (test-end)
