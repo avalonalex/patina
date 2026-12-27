@@ -4536,8 +4536,9 @@ that has a file of types next to it. In them, what is exported needs a type line
 its type. (It can do without, if it is right for every value and the library itself does not use it.) And those that
 define only macros, because they need no types. Of every other library it knows the names, and no
 more. A program that uses one of these says what it expects, with `believe`. If a library is refused, nobody looks at
-what imports it. Libraries are looked for beside the program, and then in the folders that `library-folders` or `-I`
-give.
+what imports it. Libraries are looked for beside the program, beside the library that wants them, and in the folders
+that `library-folders` or `-I` give. A library that nobody has checked is named in the summary. Its procedures have only
+the types that somebody believes, and what it does while it is loaded nobody has seen.
 
 **Types in a file of their own.** `sorts.sld` has code from [SRFI
 132](https://srfi.schemers.org/srfi-132/srfi-132.html), as it is, without a change. Its type lines are in `sorts.types`.
@@ -4568,11 +4569,20 @@ is above all:
 | defines a name that it also imports | in a library, a procedure above the definition calls the new one in Patina and the old one in Gauche, and chibi stops. Leave the name out, with `except` |
 | has a `cond-expand` in which no clause fits | an error in Patina and Gauche, and nothing in chibi |
 | gets an `include` from a macro | nobody says beside which file one has to look |
+| is included from another folder, and has an `include` itself | in a program Patina and Gauche look beside the file, and chibi where it was started. In the declarations of a library all of them look beside the library |
+| wants the value of an `include` | `#f` in chibi, and in the others the value of the last expression |
+| imports a library that is in two of the folders, or that has the name of a standard one | they look into the folders in another order |
+| imports a library whose file has something after it | chibi and Gauche run that too, and Patina does not |
 | uses a macro that looks for a word, such as `in`, that its library defines, and the program has another `in` | chibi finds it, or does not, in other cases than Patina |
 | has something that this system reads in another way than the checker | the checker needs the places, so it has a reader of its own. It reads each file with `read` as well, and compares |
+| has a name or a number that is not written as in the standard, or `1@0` or `1+0i` | `1@0` is 1 in Patina and 1.0 in Gauche, and `a\|b\|` is one name in chibi and two in Patina |
 
 A `cond-expand` is read for the system on which the checker runs. On another one the program is another program, so
-check it there too. The checker itself runs on all of them.
+check it there too. The checker itself runs on all of them. And a library in the same file as its program is not for
+chibi 0.12, which knows `define-library` only in a file of its own: such a program stops there in its first line.
+
+What the attackers found here ([#1414](https://github.com/avalonalex/patina/issues/1414)) was nearly always the same
+mistake: the checker was right about the program that it had read, and the system then ran another one.
 
 ### A whole program
 
@@ -4791,6 +4801,10 @@ The first is what the program says, and the second what the macro has made of it
 | `car is imported, and the systems do not agree what it is if it is defined here too` | the program defines a name that it imports | `(except (scheme base) car)` in the import |
 | `a macro has looked for in before, as a name that means nothing` | `(for x in l)`, and further down something is called `in` | another name for that |
 | `a macro looks for the in of its library here, and this is another one` | the library defines the word that its macro looks for, and does not export it, or you have another one | import the word too, if the library exports it. Or another name for yours |
+| `(a) is in two files, x/a.sld and y/a.sld` | the systems look into the folders in another order | take one of them away, or give fewer folders |
+| `in a.sld I want this library, and nothing else` | after the library the file has a program, or a second library | give each a file of its own |
+| `I cannot read this: 1+0i` | see the table above: not all systems read this, or not as the same thing | write it in another way |
+| `there has to be a blank after a` | in `a"b"` or `a'b` some systems see one thing and some two | a blank |
 | `these libraries import each other` | `(a)` needs `(b)`, and `(b)` needs `(a)` | what both need goes into a third one |
 | `this system reads something else here than I do` | a way to write something that is not in the standard, or not the same on all systems | write it in another way |
 

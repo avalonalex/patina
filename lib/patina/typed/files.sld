@@ -11,8 +11,8 @@
 ;; `shapes.types` for `shapes.sld`.  Of all others it knows the names, and a program that uses one says
 ;; what to expect of it, with `believe`.
 ;;
-;; A library (a b) is looked for as a/b.sld, beside the program or where the library that wants it would
-;; be too, and then in the `library-folders`.  Programs pay nothing for this: they need not even import
+;; A library (a b) is looked for as a/b.sld, beside the program, where the library that wants it would
+;; be too, and in the `library-folders`.  It may be in one of them only.  Programs pay nothing for this: they need not even import
 ;; `(patina typed)`.
 ;;
 ;; An experiment: until #1315 is finished, names here may change without notice.
