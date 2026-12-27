@@ -2851,24 +2851,27 @@ macro_rules! gc_shared_tests {
         fn a_procedure_that_drops_itself_and_tail_calls_has_its_unit_traced_at_the_callee_s_entry(
         ) {
             // `h` sets the only binding of itself to `#f` and tail-calls
-            // `g`, which takes `h`'s frame. From `g`'s entry, where zeal
-            // collects, until the next dispatch, `h`'s unit is held only by
-            // the code store and the dispatch loop's `cur_code`, which no
-            // frame, closure or continuation names: on the VM the running
-            // code's id (`RunningCode`) is all that has the collection trace
-            // the unit's table, and a check build asserts that every unit a
-            // collection keeps had its table traced (#836). The code does
-            // not run again, so nothing reads what the table would have
-            // kept; the assertion is what fails. On the tree-walker it is
-            // an ordinary tail call.
+            // `g`, which takes `h`'s frame. At `g`'s entry, where zeal
+            // collects, no frame, closure or continuation names `h`'s unit.
+            // Called with more arguments than the VM's dispatch loop stages,
+            // `g` is entered outside the loop, by an instruction of `h`
+            // still: the running code's id (`RunningCode`) is all that has
+            // the collection trace the unit's table, and a check build
+            // asserts that every unit a collection keeps had its table
+            // traced (#836). The code does not run again, so nothing reads
+            // what the table would have kept; the assertion is what fails.
+            // With none, the call is made in the loop, which holds nothing
+            // of `h` at the poll (#1422), and the unit is freed there. On
+            // the tree-walker both are ordinary tail calls.
             assert_gc_and_zeal_eval_to(
                 r#"
                 (import (scheme base) (patina debug))
-                (define (g) (vector 2))
+                (define (g . rest) (vector 2 (length rest)))
                 (define (h) (set! h #f) (g))
-                (list (h) h)
+                (define (k) (set! k #f) (g 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17))
+                (list (h) h (k) k)
                 "#,
-                "(#(2) #f)",
+                "(#(2 0) #f #(2 17) #f)",
             );
         }
 

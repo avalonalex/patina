@@ -109,19 +109,19 @@ fp+40  r0 … rₙ₋₁
     copies into the payload of the continuation's heap object (4e.5, #945;
     §2.6), and an arrival copies back from it. Until 4e.5 the copies were
     vectors.
-- **The top frame's pc is a field, not a header word.** The dispatch loop
-  reads and advances a pc once an instruction, so the top frame's lives in
-  `pc`, beside `base` and `top_code`: three loads from fixed offsets. A
+- **The top frame's pc is a field, not a header word.** It lives in `pc`,
+  beside `base` and `top_code`, and while the dispatch loop runs bytecode
+  all three are in local variables of the loop's (`Running`, §3.3). A
   frame's header takes its pc when another frame is pushed above it, and
   the top frame's header holds whatever it held last. Every reader of a pc
   goes through `FrameStack::frames` or `top`, which answer the field for
   the top frame, so nothing sees the stale word; a copy is a clone, and
   carries the field. `PRD/GC_PRD.md` §11.1 calls the word "pc of the last
   suspension point", and decision A3 on #782 had the interpreter write it
-  at every instruction: a pc held in a Rust local would have needed a spill
-  at each suspension point, and a missed one would have had the collector
-  read the wrong map. Held in the stack's own type, with no reader outside
-  it, there is no spill to miss.
+  at every instruction: a pc held in a Rust local needs a spill at each
+  suspension point, and a missed one would have the collector read the wrong
+  map. The loop has held one since #1422, and cannot miss it: it owns the
+  machine, and the one way to reach a suspension point writes the pc first.
 
 `CallFrame` is a read-only view of one frame, which `frames()` and `top()`
 answer and nothing stores:
@@ -180,15 +180,14 @@ adding drivers; see `GC_DESIGN.md` §5.2.
 
 Beside the five components `ExecutionState` holds the descriptor of the
 code the innermost running dispatch loop runs (`RunningCode`, #836, #942),
-a slot, traced as a frame's code word is: written where the loop's cache
-changes (§3.3), and put back by `run_loop_until_outcome` when a nested loop
-ends, so that a collection at the poll a tail call makes before the next
-dispatch (at the callee's entry, or on the return of a tail-called
-primitive, parameter or control primitive), while only the cache reads the
-code it left, still marks that descriptor, its constants and its unit's
-table. Since it is rooted, no other descriptor takes its object slot, so
-the loop's compare of the top frame's code word with it cannot match a
-freed and reused descriptor (decision D3 on #782). A nested loop saves the
+a slot, traced as a frame's code word is: written where the loop gives the
+machine back for an instruction to go on outside it (§3.3), and put back by
+`run_loop_until_outcome` when a nested loop ends. What goes on outside is
+still an instruction of that code, whose operands it borrows, and a tail
+call made there gives the code's frame away and then polls (at the callee's
+entry, or on the return of a tail-called primitive, parameter or control
+primitive): the collection still marks the descriptor, its constants and
+its unit's table (decision D3 on #782). A nested loop saves the
 outer loop's descriptor in a Rust local, no root. Beneath a nested loop with
 no driver that is sound because nothing collects: it runs under a
 `GcDeferGuard`, whose drop panics in a check build if a collection ran
@@ -455,7 +454,7 @@ enum LoopDriver<'l> {
 }
 ```
 
-Runs `dispatch_one_instruction()` in a loop until the stack's depth is back
+Runs `run_bytecode()` (§3.3) again and again until the stack's depth is back
 to `exit_depth` (a `Depth`, in bytes).
 Catchable errors are routed through exception handlers via `vm_raise_value()`.
 
@@ -625,72 +624,80 @@ row.
 ### 3.3 Instruction Dispatch
 
 ```rust
-struct CurCode {
-    desc:   TaggedValue,          // the running descriptor, which `running` roots
-    body:   *const CodeBody,      // its body, in the heap's code store
-    consts: *const TaggedValue,   // its constants, the descriptor's own words
-    nconst: u32,
-    links:  *const LinkTable,     // its unit's link table (#946)
-}
-
-fn dispatch_one_instruction(
+fn run_bytecode<const TRACED: bool>(
     state: &mut VmState,
-    cur_code: &CurCode,
     exit_depth: Depth,
 ) -> Result<Option<TaggedValue>, VmError>
 ```
 
-Returns `Ok(Some(val))` to exit the loop, `Ok(None)` to continue. It is one
-function in the source and `inline(always)`, part of the loop in the program:
-LLVM finds it too large to inline by itself, and the call cost a quarter of
-the time of the R7RS benchmarks (#1203).
+Answers `Ok(Some(val))` to end the loop with a value, and `Ok(None)` where an
+instruction finished outside it, for the loop to go on. It is one `match` over
+the instruction, in a loop of its own, with no function call between two
+instructions that need none (stage V3 of `PRD/JIT_PRD.md` §9, #1422; one
+readable `match` and no threaded dispatch is decision D3 there).
 
-`cur_code` is the loop's cache of the top frame's code (#942): its
-descriptor, its body, its constants and its link table. The body and the
-table are outside the blocks. The constants are the descriptor's own words,
-in the non-moving space, or, of a descriptor too large for that, outside the
-blocks too; either way they stay where they are while the descriptor lives.
-Three rules for this path come from 4e.2's spike (`PRD/GC_PRD.md`
-§9.7):
+**What the loop holds.** `Running` (`runtime/vm_state/running.rs`) keeps in
+local variables what every instruction needs: the address of the next
+instruction, the addresses of the top frame's registers (`Top`), and the
+running code. Until #1422 each instruction read them from the machine and
+wrote the pc back.
 
-- **The cache is read by reference.** Each instruction's function takes
-  `&CurCode`; a copy of it into every instruction cost
-  instructions.
-- **The dispatch loop compares, not the instruction.** Before each
-  instruction the loop compares the cached descriptor with the top frame's
-  code word, the stack's `top_code`, and refreshes the cache out of line
-  where they differ (`ExecutionState::refresh_code`). Made inside the
-  instruction's function, the compare's layout put the refresh on the
-  fall-through path, one more taken branch per bytecode, which doubled the
-  front end's idle slots.
-- **A self call reuses the cached body.** A call or tail call whose
-  closure's code word is the cached descriptor reads no descriptor
-  (`CodeRef::of_closure_word`), and a self tail call is recognised from the
-  word before anything else is built.
+**One way out.** `Running` owns the machine: it is made of the only
+`&mut VmState`, whose pc, stack length and running code are out of date until
+they are written back. The one way to have the machine back is to give the
+`Running` up (`Running::leave`), which writes them first. So whatever needs the
+machine whole goes through it, and the borrow checker refuses a path that
+forgets: a collection, a continuation's capture or arrival, a handler, a
+nested loop, an error's location. An arm that needs any of them ends with
+`return run.outside(|state, base| …)`, whose closure is the rest of the
+instruction, out of line. A panic that unwinds out of the loop writes them
+back too (`Drop`).
 
-The refresh reads the descriptor unchecked, and the cache's pointers are
-read without a heap borrow: each such read keeps a `debug_assert` and a
-`SAFETY` comment naming its invariant (the top frame's word is a live
-descriptor whose unit the frame keeps in use). `LoadConst` and
-`MakeClosure` read the cached constants, bounds-checked against the cached
-length. (Decision D3 on #782 had them outside the heap; since 5c.3 what makes
-the pointer safe is that a descriptor never moves.)
+**What each arm does itself.** Moves, constants, globals, cells, closures,
+jumps and tests; the inline primitives' fast paths; a call of any primitive
+that takes the context (`PrimitiveFn::new_cx`), which reaches the heap and no
+frame; and a closure's call, tail call and return, unless a rare condition
+takes it outside. Those are: a callee that is no closure or does not take that
+many arguments, a stack with no room granted for the frame, a tail call of
+more than 16 arguments, and a return to the loop's exit depth or one that may
+close a prompt or a handler. Nothing collects while a `Running` lives, since
+the driver is in the machine it holds. An allocation, or a primitive, only
+posts a collection, which the next poll services, outside.
 
-The prologue reads `pc` (folding in its advance) and the top frame's
-`base`, fields of the register stack (§2.1), with no frame to find; until
-#908 it computed the last frame's address in a vector of frames at every
-instruction. Each change of the cache is mirrored in `ExecutionState`'s
-running code (§2.2): the refresh writes the new descriptor, and so does
-`current_code`, which the loop's start and its escape landing take the
-cache from. A self-call or self-return keeps the same code and writes
-nothing.
+**Checked once.** The arms ask nothing about an instruction's operands.
+`check_operands` (`compiler/liveness.rs`) does where the code is loaded,
+compiled and hand-built alike (`VmState::load_unit`, `load`): every register is
+in the code's window, which is the frame's (#1410), every constant, link and
+free variable is one that the code has, and every jump goes forward to an
+instruction of the code. A register is then read and written by address, and a
+check build still refuses a `DEAD_SLOT` read as an operand (§3.4).
+
+**The same loop in every build.** A check build runs it with its checks
+compiled in. A traced run (`docs/VM_STEPPER.md`) runs `run_bytecode::<true>`,
+the same source, which goes outside after each instruction for the tracer to
+see the machine.
+
+`Running`'s methods are `inline(always)`, and none hands `self` to a function
+that is not: a borrow of it would keep all of it in memory. For the same reason
+an arm's closure borrows the heap from a local of its own and not from the
+`Running`.
+
+A self call reads no descriptor (#942): a callee whose code word is the
+running descriptor's has the body the loop holds. A constant and the link table
+are read through the running descriptor, by an unchecked read whose `SAFETY`
+comment names its invariant: the top frame roots the descriptor and keeps its
+unit in use, and a descriptor never moves (decision D3 on #782, 5c.3).
 
 ### 3.4 Register Access
 
 ```rust
 impl VmState {
     pub(super) fn reg(&self, r: Reg) -> TaggedValue;
-    fn reg_at(&self, base: usize, r: Reg) -> TaggedValue;      // dispatch loop
+    fn reg_at(&self, base: usize, r: Reg) -> TaggedValue;      // outside the loop
+}
+impl Running<'_> {                                             // in the loop, by address
+    unsafe fn get(&self, r: Reg) -> TaggedValue;
+    unsafe fn set(&mut self, r: Reg, value: TaggedValue);
 }
 impl ExecutionState {
     pub(super) fn registers(&self) -> Registers<'_>;           // reads only
@@ -699,13 +706,16 @@ impl ExecutionState {
 }
 ```
 
-All index word `register_base + r` of the register stack. `reg_at` takes
-the dispatch prologue's hoisted base, and `registers()` lends the stack's
-words as a read-only view. Only `execution_state.rs` writes a register, by three paths
-and a push (#904):
+All read word `register_base + r` of the register stack. `reg_at` takes the
+base that `Running::outside` hands on, and `registers()` lends the stack's
+words as a read-only view. The dispatch loop reads and writes its own top
+frame's registers through `Running`, whose operands were checked when the code
+was loaded (§3.3), and initializes a callee's window as a push does (below).
+Outside it only `execution_state.rs` writes a register, by three paths and a
+push (#904):
 
 - `set_top` is the top frame's own write, during its own instruction, with
-  the hoisted base. Only instruction arms that cannot push or pop a frame
+  that base. Only instruction arms that cannot push or pop a frame
   before the write may use it.
 - `return_into` writes a frame something has returned into, or one below
   the top: the value a `Return` or a tail call delivers after its pop, a
@@ -719,8 +729,8 @@ and a push (#904):
   `set_top`, the stub being the top frame. Every register of the window
   that no argument or operand writes gets an immediate, `FILL` (#714,
   `PRD/GC_PRD.md` §11.1, invariant 1): `NULL` in a plain release build,
-  `DEAD_SLOT` in a check build, which `reg_at` refuses, so a read of a
-  register the activation never wrote panics there. A fresh window is
+  `DEAD_SLOT` in a check build, which `reg_at` and `Running::get` refuse, so
+  a read of a register the activation never wrote panics there. A fresh window is
   filled whole, and so are the registers a reused window grows by. A
   stub's next round is filled from the registers it keeps (`restart_stub`:
   a resume stub keeps the primitive's index, a wind step its target and
@@ -780,8 +790,10 @@ reports whether a frame remains to run (§4.5).
 
 ### 4.2 `call_closure_resolved`
 
-The dispatcher resolves a compiled closure's code id before reaching this
-helper. It checks arity, pushes the frame, its header and its window in one
+A `Call` of a closure is made in the dispatch loop (§3.3), and comes here
+only where the stack has no room granted for the frame. The other callers,
+`apply` and the control primitives among them, always do. The dispatcher
+resolves a compiled closure's code before reaching this helper. It checks arity, pushes the frame, its header and its window in one
 write at the stack's top (`FrameStack::push`), copies arguments and builds
 any rest list. The push first writes the caller's pc into the caller's
 header (§2.1). The frame's code word is the callee's descriptor, which keeps
@@ -792,7 +804,9 @@ thunks both use `call_any`.
 
 ### 4.3 Tail Call
 
-For `TailCall` to a closure, the current frame is reused:
+For `TailCall` to a closure, the current frame is reused, in the dispatch
+loop (`Running::tail_call`) or, with more than 16 arguments or no room
+granted, outside it:
 - Read all arg values into temporaries first
 - Give the frame the callee's code (`tail_replace`), or, for the frame's own
   code, its closure (`restart_closure`): pc 0, the window grown or cut to
@@ -804,7 +818,10 @@ For `TailCall` to a closure, the current frame is reused:
 
 ### 4.4 Return
 
-On `Return { val }`:
+On `Return { val }`, the dispatch loop itself returns to a frame above every
+open prompt's and handler's and above its own exit depth (`Running::floor`),
+if the call has a destination: it writes the value there and runs on. Any
+other return goes on outside it:
 1. Read result value
 2. Pop the current frame, header and window together: the stack is cut at
    the frame's header, and the caller's pc and its code word are taken up
@@ -1697,7 +1714,7 @@ derived trace skips (`trace_frames`, #906, #908), over the
 | `vm.execution`'s `prompt_stack` | Each prompt's tag and handler |
 | `vm.execution`'s `dynamic_winds` | Each wind record's `before` and `after` thunks and its handler extent (#944) |
 | `vm.execution`'s `exception_handlers` | The live handlers, and the extent last made of them while one is kept (#944) |
-| `vm.execution`'s `running` | The descriptor of the code the innermost running dispatch loop runs (#836, #942) |
+| `vm.execution`'s `running` | The descriptor of the code whose instruction goes on outside the innermost dispatch loop (§2.2, §3.3; #836, #942) |
 | `vm.execution.answer` | The value a callee answered to a call with no destination, until `call_any` takes it (§4.4) |
 | `vm.wind_jump_code` … `vm.force_code`, `vm.resume_codes` | Each stub's descriptor, once built, kept for the machine's life (#942) |
 | `vm.globals` | The program's global environment |

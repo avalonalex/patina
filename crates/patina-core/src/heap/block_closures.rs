@@ -290,6 +290,48 @@ impl Heap {
         self.spilled_free_var(closure, start, counts, slot)
     }
 
+    /// Free variable `slot` of the closure `closure`, whose code captures
+    /// `nfree`: [`Heap::get_vm_closure_free_var`] for one known to be live,
+    /// with no validation in a plain release build. The VM's `LoadClosure`,
+    /// whose closure its frame roots, and whose slot was checked when the
+    /// code was loaded (#1422).
+    ///
+    /// # Safety
+    ///
+    /// `closure` is a live VM closure of this heap, of code that captures
+    /// `nfree` free variables, and `slot < nfree`. A check build checks it.
+    #[inline(always)]
+    #[track_caller]
+    pub unsafe fn vm_closure_free_var_unchecked(
+        &self,
+        closure: TaggedValue,
+        nfree: usize,
+        slot: usize,
+    ) -> TaggedValue {
+        let start = Address::of_word(closure.to_word());
+        if GC_CHECK {
+            let of = self.closure_start(closure).map(|(code, _)| {
+                let counts = self.counts_of_code(read_closure_word(closure, code));
+                (counts == ClosureCounts::of(nfree), slot < nfree)
+            });
+            assert_eq!(
+                of,
+                Some((true, true)),
+                "free variable {slot} of {nfree} of {closure:?}"
+            );
+        }
+        if nfree > ClosureCounts::MAX_INLINE {
+            let counts = ClosureCounts::of(nfree);
+            return (self.spilled_free_var(closure, start, counts, slot))
+                .expect("a slot of the closure's");
+        }
+        let at = Address::new(start.get() + 8 * (1 + slot));
+        // SAFETY: the caller's contract: word `1 + slot` of a live closure of
+        // this heap's blocks, reached through the reservation's provenance,
+        // and read as every accessor of the blocks reads a word.
+        read_closure_word(closure, unsafe { HeapSlot::at(self.reservation_base, at) })
+    }
+
     /// [`Heap::get_vm_closure_free_var`] past the free variables in place:
     /// a spilled closure's, from its vector; `None` for any other.
     #[cold]
@@ -416,6 +458,9 @@ mod tests {
             assert_eq!(heap.get_vm_closure_code(closure), Some(desc));
             for (k, &v) in free.iter().enumerate() {
                 assert_eq!(heap.get_vm_closure_free_var(closure, k), Some(v));
+                // SAFETY: a live closure of `n`, and one of them.
+                let read = unsafe { heap.vm_closure_free_var_unchecked(closure, n, k) };
+                assert_eq!(read, v);
             }
             assert_eq!(heap.get_vm_closure_free_var(closure, n), None);
             assert_eq!(heap.get_vm_closure(closure), Some((desc, free)));
@@ -453,6 +498,9 @@ mod tests {
             heap.get_vm_closure_free_var(closure, n - 1),
             Some(free[n - 1])
         );
+        // SAFETY: a live closure of `n`, and the last of them.
+        let read = unsafe { heap.vm_closure_free_var_unchecked(closure, n, n - 1) };
+        assert_eq!(read, free[n - 1]);
         assert_eq!(heap.get_vm_closure_free_var(closure, n), None);
         assert!(heap.set_vm_closure_free_var(closure, 0, TaggedValue::TRUE));
         assert_eq!(

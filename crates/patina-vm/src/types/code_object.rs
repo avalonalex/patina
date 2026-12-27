@@ -342,22 +342,28 @@ impl CodeRef {
         })
     }
 
-    /// The code a frame's code word `desc` names, read unchecked in a plain
-    /// build: what a walk of frames reads where the word changes, as the
-    /// frame switch reads it (`ExecutionState::switch_code`). Since 5c.3
-    /// (#1055) the checked read [`Self::of`] validates the word as the
-    /// marker does, which a capture's walk paid at every run of frames
-    /// (`ctakdeep` +10% instructions). `None` for a word that is no block
-    /// object.
+    /// The code that `desc`, the code word of a frame or of a closure, names,
+    /// read unchecked in a plain build: what a call, a return and a walk of
+    /// frames read where the code changes. Since 5c.3 (#1055) the checked
+    /// read [`Self::of`] validates the word as the marker does, which a
+    /// capture's walk paid at every run of frames (`ctakdeep` +10%
+    /// instructions). `None` for a word that is no block object, as a retired
+    /// closure's `#f`.
     ///
     /// # Safety
     ///
     /// `desc`, if a block object, is a live descriptor whose body its entry
-    /// holds: a frame's code word, on the stack or in a copy of it, which
-    /// the frame roots and whose unit the frame keeps in use (`CodeRef`'s
-    /// comment). A check build checks it.
+    /// holds:
+    /// - a frame's code word, on the stack or in a copy of it, which the
+    ///   frame roots and whose unit the frame keeps in use (the type's
+    ///   comment);
+    /// - or a closure's, which the closure keeps alive, and whose unit
+    ///   escaped when the closure was made (`CodeBody::escaped`), so that it
+    ///   is not released before the descriptor dies (#943).
+    ///
+    /// A check build checks it.
     #[inline(always)]
-    pub unsafe fn of_frame_word(heap: &patina_core::Heap, desc: TaggedValue) -> Option<CodeRef> {
+    pub unsafe fn of_word(heap: &patina_core::Heap, desc: TaggedValue) -> Option<CodeRef> {
         if !desc.is_headered() {
             return None;
         }
@@ -375,59 +381,8 @@ impl CodeRef {
     #[inline(always)]
     pub fn of_closure(heap: &patina_core::Heap, closure: TaggedValue) -> Option<CodeRef> {
         let word = heap.get_vm_closure_code(closure)?;
-        // A retired closure's code word is `#f`.
-        if !word.is_headered() {
-            return None;
-        }
-        // SAFETY: a closure's code word that is a block object is a live
-        // descriptor, which the closure keeps alive, and whose unit escaped
-        // when the closure was made (`CodeBody::escaped`), so it is not
-        // released before the descriptor dies (#943), as for
-        // `of_closure_word`. Unchecked since 5c.3 (#1055), as that read
-        // is: the checked read validates the word as the marker does, which
-        // the call path need not repeat. A check build checks it.
-        let parts = unsafe { heap.vm_code_parts_unchecked(word) };
-        Some(CodeRef {
-            desc: word,
-            body: body_pointer(heap, word, parts.body),
-        })
-    }
-
-    /// The code that `word`, a VM closure's code word, names: the running
-    /// code's body `cur_body` with no heap read where the word is
-    /// `cur_desc`, the running code's descriptor (#942's third tuning
-    /// rule); otherwise the descriptor read unchecked; `None` for a retired
-    /// closure's `#f`.
-    #[inline(always)]
-    pub(crate) fn of_closure_word(
-        heap: &patina_core::Heap,
-        word: TaggedValue,
-        cur_desc: TaggedValue,
-        cur_body: *const CodeBody,
-    ) -> Option<CodeRef> {
-        if word.raw() == cur_desc.raw() {
-            debug_assert!(!cur_body.is_null());
-            return Some(CodeRef {
-                desc: word,
-                // SAFETY: the running code's body, never null: the dispatch
-                // loop's cache of the descriptor `RunningCode` roots, whose
-                // unit the top frame keeps in use.
-                body: unsafe { std::ptr::NonNull::new_unchecked(cur_body.cast_mut()) },
-            });
-        }
-        if !word.is_headered() {
-            return None;
-        }
-        // SAFETY: a closure's code word that is a block object is a live
-        // descriptor, which the closure keeps alive, and whose unit escaped
-        // when the closure was made (`CodeBody::escaped`), so it is not
-        // released before the descriptor dies (#943). A debug build checks
-        // it.
-        let parts = unsafe { heap.vm_code_parts_unchecked(word) };
-        Some(CodeRef {
-            desc: word,
-            body: body_pointer(heap, word, parts.body),
-        })
+        // SAFETY: a closure's code word.
+        unsafe { Self::of_word(heap, word) }
     }
 
     /// The body's address.

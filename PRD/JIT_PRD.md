@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-23, repository `main` at `a8469135`. Line numbers quoted from other files are that revision's |
-| Status | **[V1](#v1), the interpreter's quick wins, is done: 1.39 times as fast (2026-12-26, [#1403]). The probe [J1](#j1) passed on the same day ([#1397]). [V2](#v2), the bytecode compiler, is done: 1.24 times as fast again (2026-12-27, [#1410]). No other stage has started.** Floats stay in the value word (the owner's ruling of that day on [K6](#74-what-gc-stage-6-was-to-do)). [D1](#d1), [D2](#d2), [D6](#d6), [D9](#d9), [D10](#d10) and the first half of [D4](#d4) are decided, the rest of [§2](#2-owner-decisions) is open. What exists beyond V1 and V2 is throwaway: prototypes of the later interpreter changes, and the probe |
+| Status | **[V1](#v1), the interpreter's quick wins, is done: 1.39 times as fast (2026-12-26, [#1403]). The probe [J1](#j1) passed on the same day ([#1397]). [V2](#v2), the bytecode compiler, is done: 1.24 times as fast again (2026-12-27, [#1410]). [V3](#v3), the dispatch loop, is done: 1.53 times as fast again (2026-12-27, [#1422]). [V4](#v4) is next. No other stage has started.** Floats stay in the value word (the owner's ruling of that day on [K6](#74-what-gc-stage-6-was-to-do)). [D1](#d1), [D2](#d2), [D3](#d3), [D6](#d6), [D9](#d9), [D10](#d10) and the first half of [D4](#d4) are decided, the rest of [§2](#2-owner-decisions) is open. What exists beyond V1 to V3 is throwaway: the study's prototypes, and the probe |
 | When | After stage 5 of the garbage-collector redesign ([#647]), which closed on 2026-12-26. Each stage starts on the owner's word. [V1](#v1)'s two bug fixes went ahead of that ([#1215]) |
 | Takes over from | [`VM_OPTIMIZATION_ROADMAP.md`](VM_OPTIMIZATION_ROADMAP.md): its §10 (JIT) and §2 (flat encoding), and the parts of §4 and §5 that [V2](#v2) names |
 | Builds on | [`GC_PRD.md`](GC_PRD.md) §11.2, §13, §14 and stage 6, the collector's contract with compiled code. [§7](#7-fit-with-the-gc-plan) says what this plan uses, what it leaves out and what it asks to change |
@@ -53,9 +53,9 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | How would the JIT work? | The interpreter counts how often each procedure is entered. A hot one is cut into pieces that end at calls, and Cranelift turns each piece, bytecode by bytecode, into machine code. That code works on the VM's own frames and jumps from procedure to procedure, so the native stack does not grow. It tests everything it relies on; when a test fails, it hands over to the interpreter at that bytecode | [§5](#5-design-of-the-compiled-tier) |
 | Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours, though only 6–12 in our probe. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
-| When can it start? | It has: the interpreter's first two stages, [V1](#v1) and [V2](#v2), are done. The trial comes after the other two | [§9](#9-stages) |
+| When can it start? | It has: the interpreter's first three stages, [V1](#v1), [V2](#v2) and [V3](#v3), are done, and [V4](#v4) is next. The trial comes after it | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | [D3](#d3) next, before [V3](#v3) starts. The rest can wait for the stages that need it | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | Nothing for the interpreter's last stage. The trial, [J2](#j2), needs [D5](#d5) and [D7](#d7), and the rest can wait for the stages that need it | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -63,7 +63,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 |---|---|---|
 | [V1](#v1): the dispatch function inlined | 1.35 | measured, 36 programs; 1.35 again as merged, and 1.39 with the rest of V1 |
 | [V2](#v2): `let` compiled in place | 1.58 | measured, the same programs; about 1.7 as merged, with the rest of V1 and V2: 1.39 times 1.24 |
-| [V3](#v3): a loop that keeps its state in local variables | 2.2–2.4 | measured on a prototype, the same programs |
+| [V3](#v3): a loop that keeps its state in local variables | 2.2–2.4 | measured on a prototype, the same programs; about 2.6 as merged: 1.39 times 1.24 times 1.53 |
 | [V4](#v4): a quarter less time outside the bytecode | about 2.5 | predicted |
 | [J3](#j3): the compiled tier | 5.2–5.7, or 4.0 if its code is twice as dear as we assume | predicted before the probe, 28 of the programs, runs of 1 s with compile time. The probe found the code no dearer than we assume |
 | *For scale: Chibi, Gauche, Chez* | *0.6, 2.1, 30* | *measured on 33 to 36 of the same programs, in elapsed time* |
@@ -97,14 +97,14 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 ## 2. Owner decisions
 
 **How to decide.** Write "Decided YYYY-MM-DD" and the option chosen in place of the recommendation. A decision still
-proposed when the stage that needs it starts blocks that stage's issue. [D1](#d1), [D2](#d2), [D6](#d6), [D9](#d9),
-[D10](#d10) and the first half of [D4](#d4) are decided; the others are **proposed**.
+proposed when the stage that needs it starts blocks that stage's issue. [D1](#d1), [D2](#d2), [D3](#d3), [D6](#d6),
+[D9](#d9), [D10](#d10) and the first half of [D4](#d4) are decided; the others are **proposed**.
 
 | # | Question | Recommended | Needed by |
 |---|---|---|---|
 | [D1](#d1) | What comes first, the interpreter or the JIT? | **Decided 2026-12-27:** the interpreter, all four stages, then the JIT if its trial passes | [V2](#v2) |
 | [D2](#d2) | What is the JIT for, and what must the trial show? | **Decided 2026-12-26:** speed, 1.5 times over the interpreter of that day, and 1.35 without the call kernels | [J1](#j1) |
-| [D3](#d3) | May the loop use threaded dispatch? | No: one readable `match` | [V3](#v3) |
+| [D3](#d3) | May the loop use threaded dispatch? | **Decided 2026-12-27:** no, one readable `match` | [V3](#v3) |
 | [D4](#d4) | May Cranelift be fetched, and may it become a dependency? | **First half decided 2026-12-26:** it may be fetched for the probe. Recommended for the second: depend on it only after a passed trial, on its long-support line | [J1](#j1), [J3](#j3) |
 | [D5](#d5) | May release builds stop filling new windows? | Yes, if each collection clears the unused part of the stack | [J2](#j2) |
 | [D6](#d6) | What becomes of GC stage 6? | **Decided 2026-12-26:** the probe and the trial replace it, and freeze nothing | GC 5f's closing |
@@ -157,7 +157,8 @@ one jump from which every bytecode leaves takes 21% of the time [P].
   kernels, measured in C [P]. *Against:* stable Rust does not guarantee the tail calls it needs. And the loop can no
   longer be read as the VM's specification, or there are two loops to keep in step.
 
-**Recommended: (a).**
+**Decided 2026-12-27: (a),** as recommended, with the owner's word to finish the interpreter: [V3](#v3), then
+[V4](#v4).
 
 <a id="d4"></a>**D4. May Cranelift be fetched, and may it become a dependency?** It brings about 28 new packages and
 267,000 lines of Rust, all under permissive licences (Cranelift's own is Apache-2.0 with the LLVM exception), and added
@@ -896,7 +897,7 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 |---|---|---|---|---|
 | <a id="v1"></a>**V1** | **Quick wins.** Inline `dispatch_one_instruction`, one attribute ([#1203]). Find cycles in `length` and `list?` without a hash set ([#1204]). Give the benchmark runner a set `r7rs` of the study's 36 programs, those with a figure under "Inlined" in [`measurements.md`](study/jit/measurements.md) §6, so that `run_gc_benchmarks.sh --base` measures the gates. Fix [#1200] and [#1201], because later stages are tested against the interpreter. **Done 2026-12-26 ([#1403])** | 0.5–1 | At least 1.3 times the build it starts from; suites unchanged. **Read: 1.39** [1.35, 1.44], and no program slower | [D10](#d10), for the first two |
 | <a id="v2"></a>**V2** | **The bytecode compiler,** by the four rules below this table. **Done 2026-12-27 ([#1410])** | 4–7 | At least 1.1 times the build it starts from; stress and zeal lanes green; the capture targets (`docs/TEST_ORGANIZATION.md`) hold, or the owner has their basis taken again, because frames change size; [#1205]'s program still waits for little more than 64 MiB, with a `let` around its recursive call too. **Read: 1.24** [1.17, 1.33], no program over 4% slower, start-up and library loading 2.6% faster; the capture targets run 40% fewer instructions than their basis, and one clause, `poll-callcc`'s bytes, fails on noise around zero, as before the stage; [#1205]'s program waits for 64 MiB either way | [D1](#d1), [D9](#d9), [#1205] in GC 5e |
-| <a id="v3"></a>**V3** | **The loop.** Program counter, frame address and code address in local variables, and one way out that writes them back, which a type enforces. Each frequent instruction does its work in its arm, without a call or a `Result`; calls and returns come first. Operands and jump targets are checked once, when code is loaded. The instruction type stays. Check builds run the same loop | 3–5 | At least 1.3 times the build it starts from, which already has GC 5e.2 and 5f.2, and still one readable `match`. Else it is dropped, and [D2](#d2)'s mark goes back to the owner, because a slow loop flatters the JIT | [V2](#v2), [D3](#d3), GC 5e.2, 5f.2 |
+| <a id="v3"></a>**V3** | **The loop.** Program counter, frame address and code address in local variables, and one way out that writes them back, which a type enforces. Each frequent instruction does its work in its arm, without a call or a `Result`; calls and returns come first. Operands and jump targets are checked once, when code is loaded. The instruction type stays. Check builds run the same loop. **Done 2026-12-27 ([#1422])** | 3–5 | At least 1.3 times the build it starts from, which already has GC 5e.2 and 5f.2, and still one readable `match`. Else it is dropped, and [D2](#d2)'s mark goes back to the owner, because a slow loop flatters the JIT. **Read: 1.53** [1.47, 1.59] with one `match`, and no program slower; start-up takes 0.9% more instructions and the loading of libraries 4.7% fewer. Every program of the capture targets takes fewer instructions than before the stage, but the clause for `abort100`'s instructions fails: its figure is that program less a twin that returns through the same 100 frames, and the stage took 34% of the program's instructions and 50% of the twin's. The owner accepted it that day, recorded as red, and the targets' basis is taken again once, after [V4](#v4) | [V2](#v2), [D3](#d3), GC 5e.2, 5f.2 |
 | <a id="v4"></a>**V4** | **Runtime operations,** from profiles. Primitive calls whose argument count is checked once, at load, and whose arguments are read from the frame. Then what the profiles of the slowest programs name. Allocation, continuation copies and floats are the GC plan's own work | 3–5 | A quarter less time outside bytecode in the median program, from the build it starts from. What GC 5e and 5f save does not count | [V3](#v3) or its refusal |
 
 **The rules of [V2](#v2), in the order they land.**
@@ -928,8 +929,8 @@ a poor guide in this project, so the limits in [§10](#10-kill-criteria-and-risk
 **If the JIT is refused** at [J1](#j1) or [J2](#j2), the project keeps an interpreter about 2.5 times as fast as
 today's, checked root maps, the benchmark set, and no new dependency.
 
-**What can start now.** Nothing without the owner: [V3](#v3) waits for [D3](#d3) and their word. The trial needs all
-four interpreter stages.
+**What can start now.** [V4](#v4), on the owner's word of 2026-12-27 to finish the interpreter. The trial needs all four
+interpreter stages.
 
 ## 10. Kill criteria and risks
 
@@ -954,7 +955,8 @@ four interpreter stages.
   pays an exit and an entry each time. Nobody has measured that cost. In [V3](#v3)'s prototype, leaving the loop often
   enough ate all its gain. It is the trial's first measurement.
 - **[V3](#v3)'s prototype is not [V3](#v3).** It is unchecked code in the files of the day, and GC 5e and 5f will change
-  what surrounds it. Its gate is set below its measurement for that reason. And the better the loop, the smaller the JIT
+  what surrounds it. Its gate is set below its measurement for that reason. **Settled:** as built, checked when code is
+  loaded and the only loop, it gave 1.53 times where the prototype gave 1.43. And the better the loop, the smaller the JIT
   looks: over the leanest prototype we predict 1.9–2.1, or 1.44 if compiled code is twice as dear as we assume, which
   would miss [D2](#d2)'s mark.
 - **Root maps carry more weight** once windows are not filled ([D5](#d5)). The first version of the `let` prototype
@@ -984,8 +986,8 @@ and [`GC_PRD.md`](GC_PRD.md): the sentence in §1 that said no JIT PRD exists, a
 descriptor's size as built), §11.2 (decision 8's status, and x86-64's native frames) and §12 (the poll's comparison).
 Its entry for stage 5e has named the bound of [#1205] since that moved there from [V2](#v2).
 
-**To change when a decision is made:** `TRACK_P_PERFORMANCE_PRD.md` §3 ([D3](#d3); for [D1](#d1), done on 2026-12-27); `GC_PRD.md` in every
-place that [§7.3](#73-what-it-asks-to-change), [§7.4](#74-what-gc-stage-6-was-to-do), [D6](#d6) and [D10](#d10) name,
+**To change when a decision is made:** `TRACK_P_PERFORMANCE_PRD.md` §3 (for [D1](#d1) and [D3](#d3), done on 2026-12-27);
+`GC_PRD.md` in every place that [§7.3](#73-what-it-asks-to-change), [§7.4](#74-what-gc-stage-6-was-to-do), [D6](#d6) and [D10](#d10) name,
 each when its decision is made or its stage starts (for [D6](#d6) and the probe's readings, done on 2026-12-26);
 `docs/GC_DESIGN.md` §7 on returns (GC 5e, with [#1205]);
 `docs/VM_DECISIONS.md`, `docs/VM_COMPILER.md`, `docs/VM_ISA.md` and `docs/VM_RUNTIME.md` with [V2](#v2), [V3](#v3) and
@@ -1020,3 +1022,4 @@ source is listed in the study's records.
 [#1397]: https://github.com/avalonalex/patina/issues/1397
 [#1403]: https://github.com/avalonalex/patina/issues/1403
 [#1410]: https://github.com/avalonalex/patina/issues/1410
+[#1422]: https://github.com/avalonalex/patina/issues/1422

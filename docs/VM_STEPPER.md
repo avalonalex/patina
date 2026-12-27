@@ -258,8 +258,10 @@ The tracer is implemented in `crates/patina-vm/src/tracer.rs`:
 
 Integration points in `crates/patina-vm/src/runtime/vm_state.rs`:
 
-- `dispatch_one_instruction()` — pre/post instruction hooks
+- `dispatch_loop()` — `trace_before()` and `trace_after()` around
+  `run_bytecode::<true>()`, which runs one instruction and comes back
 - `VmState.tracer: Option<TracerHandle>` — the tracer field
 
-When `tracer` is `None`, the overhead is a single `if let Some(...)` branch
-per instruction (no allocation, no formatting).
+When `tracer` is `None`, `dispatch_loop` runs `run_bytecode::<false>()`, the
+same source with no trace of the tracer in it, so an untraced instruction pays
+nothing.

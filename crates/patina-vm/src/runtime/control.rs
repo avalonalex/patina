@@ -137,7 +137,7 @@ use crate::types::frame_stack::{Frames, HEADER_WORDS, WORD_BYTES};
 use crate::types::instruction::{ControlForm, Instruction, PrimitiveFnId};
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack};
 use patina_core::continuation::{WindStep, next_wind_step_by_id};
-use patina_core::heap::{Heap, PromiseState, SharedHeap};
+use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, Room, ValueSlot};
@@ -173,77 +173,6 @@ fn call_closure_resolved(
     store_args_in_window(state, base, arity, args);
 
     Ok(())
-}
-
-/// `call_closure_resolved` sourcing arguments directly from the caller's
-/// registers — the `Call` instruction's closure fast path. The callee
-/// window is freshly allocated above the caller's, so the copy cannot
-/// overlap and no intermediate argument buffer of any kind is needed.
-/// (Tail calls can't use this: they reuse the caller's window in place.)
-///
-/// # State contract
-///
-/// Requires the live caller base, valid argument registers and a verified
-/// closure/code-id pair. Appends one frame/window on success, preserving all
-/// three dynamic-context stacks; re-read frame/base before further dispatch.
-pub(super) fn call_closure_from_regs(
-    state: &mut VmState,
-    closure_val: TaggedValue,
-    code: CodeRef,
-    caller_base: usize,
-    arg_regs: &[u16],
-    return_reg: u16,
-) -> Result<(), VmError> {
-    check_arity(code.arity, arg_regs.len())?;
-
-    let arity = code.arity;
-    let base = match state
-        .execution
-        .push_closure_frame(code, closure_val, return_reg)
-    {
-        Ok(base) => base,
-        Err(refused) => return Err(state.no_stack_room(refused)),
-    };
-    if let Arity::Variadic(fixed) = &arity {
-        let fixed = *fixed as usize;
-        for (i, &r) in arg_regs.iter().take(fixed).enumerate() {
-            let value = argument_reg(state, caller_base, r);
-            state.execution.init_arg(base, i, value);
-        }
-        // Cons the rest list straight from the caller's registers — no
-        // staging Vec. Variadic calls are hot in practice: `map` and every
-        // rest-arg stdlib procedure land here per call.
-        let rest = state.heap().borrow().list_from_iter(
-            arg_regs[fixed..]
-                .iter()
-                .map(|&r| argument_reg(state, caller_base, r)),
-        );
-        state.execution.init_arg(base, fixed, rest);
-    } else {
-        for (i, &r) in arg_regs.iter().enumerate() {
-            let value = argument_reg(state, caller_base, r);
-            state.execution.init_arg(base, i, value);
-        }
-    }
-    state.execution.await_destination(caller_base, return_reg);
-    // The callee's entry: a poll site (§12, #700), with its frame complete
-    // and still at pc 0, whose map lists the arguments.
-    super::vm_state::poll(state)?;
-
-    Ok(())
-}
-
-/// A caller's register, read for `call_closure_from_regs`' argument copy.
-/// The copy does not go through `reg_at`, so it makes `reg_at`'s check of a
-/// retired register itself (#625). The callee's frame is already pushed, so
-/// the reading frame is the one below the top.
-#[inline(always)]
-fn argument_reg(state: &VmState, caller_base: usize, reg: u16) -> TaggedValue {
-    let value = state.execution.registers().at(caller_base + reg as usize);
-    if GC_CHECK && value == TaggedValue::DEAD_SLOT {
-        state.read_of_a_retired_register(1, reg, "as a call's argument");
-    }
-    value
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -4929,7 +4858,7 @@ pub(super) fn tail_call_closure_resolved(
 ///
 /// As `tail_call_closure_resolved`'s, and `new_code_id` is not the id of the
 /// top frame's code.
-pub(super) fn tail_call_other_closure(
+fn tail_call_other_closure(
     state: &mut VmState,
     func_val: TaggedValue,
     new_code: CodeRef,
@@ -4959,7 +4888,7 @@ pub(super) fn tail_call_other_closure(
 /// Requires base and code from the current frame and a callee with that
 /// same code id. Updates its argument window, pc and closure; preserves
 /// frame count, code and all three dynamic-context stacks.
-pub(super) fn self_tail_call(
+fn self_tail_call(
     state: &mut VmState,
     base: usize,
     code: &CodeBody,
@@ -5059,41 +4988,6 @@ pub(super) fn exec_call_primitive(
     exec_call_primitive_direct(state, base, func_id, arg_vals, dst)
 }
 
-/// The slow path of an arithmetic opcode, whose operands are not both
-/// fixnums: `op`'s answer for two flonums, and [`exec_call_primitive`]'s for
-/// any others, `op` answering `None`, and where the name is rebound (5f.2,
-/// #1058). `op` is what the registry's handler answers two flonums by
-/// (`Heap::flonum_add` and the rest), so the two answer alike. It is a
-/// function of its own because the dispatch loop holds no more than fixnums
-/// need: with the flonums' code in it, `tak` took 3% more instructions.
-///
-/// # State contract
-///
-/// [`exec_call_primitive`]'s.
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(super) fn exec_flonum_op(
-    state: &mut VmState,
-    base: usize,
-    func_id: PrimitiveFnId,
-    link: LinkIdx,
-    arg_vals: &[TaggedValue],
-    dst: u16,
-    exit_depth: Depth,
-    op: impl FnOnce(&Heap, TaggedValue, TaggedValue) -> Option<TaggedValue>,
-) -> Result<Option<TaggedValue>, VmError> {
-    if let &[x, y] = arg_vals
-        && !state.is_primitive_shadowed(func_id.0 as usize)
-    {
-        let result = op(&state.heap().borrow(), x, y);
-        if let Some(result) = result {
-            state.execution.set_top(base, dst, result);
-            return Ok(None);
-        }
-    }
-    exec_call_primitive(state, base, func_id, link, arg_vals, dst, exit_depth)
-}
-
 /// Dispatch to the registry primitive at `func_id` by index, with no
 /// shadow check: the `CallPrimitiveDirect` site names the procedure itself,
 /// not a global that could since have been rebound, so there is nothing to
@@ -5179,7 +5073,7 @@ pub(super) fn exec_call_primitive_direct(
 /// pushes one frame returning to dst; calls no Scheme.
 #[cold]
 #[inline(never)]
-fn cx_call_failed(
+pub(super) fn cx_call_failed(
     state: &mut VmState,
     base: usize,
     dst: u16,

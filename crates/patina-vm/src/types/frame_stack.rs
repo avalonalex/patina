@@ -117,13 +117,25 @@ fn payload(word: TaggedValue) -> u64 {
 /// registers. The flags are zero until stage 7 has one to set.
 #[inline(always)]
 fn link_word(distance: usize, num_regs: u16) -> TaggedValue {
-    TaggedValue::fixnum(((distance * WORD_BYTES) as u64 | (num_regs as u64) << HIGH_SHIFT) as i64)
+    link_word_of_bytes(distance * WORD_BYTES, num_regs)
+}
+
+/// [`link_word`] of a distance in bytes.
+#[inline(always)]
+fn link_word_of_bytes(distance: usize, num_regs: u16) -> TaggedValue {
+    TaggedValue::fixnum((distance as u64 | (num_regs as u64) << HIGH_SHIFT) as i64)
 }
 
 /// The distance a `link` word holds, in words.
 #[inline(always)]
 fn link_distance(link: TaggedValue) -> usize {
-    (payload(link) & DISTANCE_MASK) as usize / WORD_BYTES
+    link_bytes(link) / WORD_BYTES
+}
+
+/// The distance a `link` word holds, in bytes.
+#[inline(always)]
+fn link_bytes(link: TaggedValue) -> usize {
+    (payload(link) & DISTANCE_MASK) as usize
 }
 
 /// The registers a `link` word counts.
@@ -613,6 +625,253 @@ impl LiveStack {
     }
 }
 
+/// The live stack's top frame as addresses (#1422): what the dispatch loop
+/// keeps in local variables while it runs bytecode, in place of the word
+/// indices [`LiveStack`] keeps. The buffer never moves, so an address holds
+/// as long as the frame does.
+///
+/// A copy, and the stack knows nothing of what is done with it: frames that
+/// [`Self::push`] and [`Self::caller`] make and leave are the stack's only
+/// once [`LiveStack::take_top`] has them. So each method that reads or writes
+/// a word is `unsafe`, with one contract, that the `Top` is **current**: it is
+/// the one `lend_top` answered or the last one made from that, and nothing
+/// else has pushed, popped or cut the stack since.
+#[derive(Clone, Copy)]
+pub(crate) struct Top {
+    /// The frame's first register.
+    regs: *const ValueSlot,
+    /// The end of its window, which is the stack's.
+    end: *const ValueSlot,
+    /// The end of the room the stack was granted ([`Reserved::granted`]):
+    /// what a push past it takes is granted out of line, through the stack.
+    granted: *const ValueSlot,
+}
+
+impl LiveStack {
+    /// The top frame's addresses and its pc. Panics with no frame.
+    #[inline(always)]
+    pub(crate) fn lend_top(&self) -> (Top, usize) {
+        assert!(self.base != 0, "no active frame");
+        let top = Top {
+            regs: self.address_of(self.base * WORD_BYTES),
+            end: self.address_of(self.words.len * WORD_BYTES),
+            granted: self.address_of(self.words.granted * WORD_BYTES),
+        };
+        (top, self.pc)
+    }
+
+    /// Take the stack to be what `top` says it is, with that frame at `pc`
+    /// running `code`.
+    ///
+    /// # Safety
+    ///
+    /// `top` is current ([`Top`]), and every register of the frames pushed
+    /// since it was lent has been written.
+    #[inline(always)]
+    pub(crate) unsafe fn take_top(&mut self, top: Top, pc: usize, code: TaggedValue) {
+        let index = |at: *const ValueSlot| (at.addr() - self.base_address()) / WORD_BYTES;
+        let (base, len) = (index(top.regs), index(top.end));
+        debug_assert!(HEADER_WORDS <= base && base <= len && len <= self.words.granted);
+        self.base = base;
+        self.words.len = len;
+        self.pc = pc;
+        self.top_code.set(code);
+        debug_assert_eq!(self.header(base, CODE).get().raw(), code.raw());
+        debug_assert_eq!(self.top_end(), len);
+    }
+
+    /// The address `bytes` above the stack's first word.
+    #[inline(always)]
+    pub(crate) fn address_of(&self, bytes: usize) -> *const ValueSlot {
+        self.words.first().cast_const().wrapping_byte_add(bytes)
+    }
+}
+
+impl Top {
+    /// How many registers the frame has.
+    #[inline(always)]
+    pub(crate) fn num_regs(self) -> usize {
+        (self.end.addr() - self.regs.addr()) / WORD_BYTES
+    }
+
+    /// The address of the frame's header: the stack's top once it returns.
+    #[inline(always)]
+    pub(crate) fn header_address(self) -> *const ValueSlot {
+        self.regs.wrapping_sub(HEADER_WORDS)
+    }
+
+    /// The stack's top.
+    #[inline(always)]
+    pub(crate) fn end_address(self) -> *const ValueSlot {
+        self.end
+    }
+
+    /// Register `reg`.
+    ///
+    /// # Safety
+    ///
+    /// The top is current, and `reg` is one of the frame's registers.
+    #[inline(always)]
+    pub(crate) unsafe fn reg<'a>(self, reg: Reg) -> &'a ValueSlot {
+        // SAFETY: a word of the frame's window, by the contract, which is in
+        // the reservation and initialized; and a cell, so that a shared
+        // reference allows the stack's writes.
+        unsafe { &*self.regs.add(reg as usize) }
+    }
+
+    /// Header word `field`, as [`FrameStack::header`] counts them.
+    ///
+    /// # Safety
+    ///
+    /// The top is current, or the frame's header is being written (`push`).
+    #[inline(always)]
+    unsafe fn header<'a>(self, field: usize) -> &'a ValueSlot {
+        // SAFETY: every frame has its header right below its registers, and a
+        // word of the reservation is readable before anything is written there:
+        // it is a fresh page's zero, or what an earlier frame left.
+        unsafe { &*self.regs.sub(field) }
+    }
+
+    /// The closure the frame runs.
+    ///
+    /// # Safety
+    ///
+    /// The top is current.
+    #[inline(always)]
+    pub(crate) unsafe fn closure(self) -> TaggedValue {
+        // SAFETY: the caller's.
+        unsafe { self.header(CLOSURE) }.get()
+    }
+
+    /// The descriptor of the code the frame runs and, where a frame was
+    /// pushed above it, the pc it goes on from.
+    ///
+    /// # Safety
+    ///
+    /// The top is current.
+    #[inline(always)]
+    pub(crate) unsafe fn code_and_pc(self) -> (TaggedValue, usize) {
+        // SAFETY: the caller's.
+        let (code, meta) = unsafe { (self.header(CODE), self.header(META)) };
+        (code.get(), meta_pc(meta.get()))
+    }
+
+    /// Push a frame of `num_regs` registers for `code` and `closure` above
+    /// this one, which goes on from `pc`: [`FrameStack::push`], but for the
+    /// registers, each of which the caller writes. `None`, with nothing
+    /// written, where the stack was not granted the room.
+    ///
+    /// # Safety
+    ///
+    /// The top is current. The one answered is, once its registers have been
+    /// written, and this one no longer.
+    #[inline(always)]
+    pub(crate) unsafe fn push(
+        self,
+        pc: usize,
+        code: TaggedValue,
+        closure: TaggedValue,
+        return_reg: Reg,
+        num_regs: u16,
+    ) -> Option<Top> {
+        let regs = self.end.wrapping_add(HEADER_WORDS);
+        let frame = Top {
+            regs,
+            end: regs.wrapping_add(num_regs as usize),
+            granted: self.granted,
+        };
+        if frame.end > frame.granted {
+            return None;
+        }
+        // SAFETY: this frame's header, by the contract; and the new one's,
+        // inside the room the stack was granted, checked above.
+        unsafe {
+            let meta = self.header(META);
+            meta.set(meta_with_pc(meta.get(), pc));
+            let distance = regs.addr() - self.regs.addr();
+            frame.header(HEADER_WORDS).set(TaggedValue::fixnum(0));
+            frame
+                .header(LINK)
+                .set(link_word_of_bytes(distance, num_regs));
+            frame.header(CODE).set(code);
+            frame.header(META).set(meta_word(0, return_reg));
+            frame.header(CLOSURE).set(closure);
+        }
+        Some(frame)
+    }
+
+    /// The frame this one returns to, and the register of it that takes the
+    /// value, which is past every register where the call asked for none.
+    ///
+    /// # Safety
+    ///
+    /// The top is current, and its frame is not the stack's first. The one
+    /// answered is current once this one's frame counts as popped.
+    #[inline(always)]
+    pub(crate) unsafe fn caller(self) -> (Top, Reg) {
+        // SAFETY: this frame's header, by the contract.
+        let (link, meta) = unsafe { (self.header(LINK).get(), self.header(META).get()) };
+        let caller = Top {
+            regs: self.regs.wrapping_byte_sub(link_bytes(link)),
+            end: self.header_address(),
+            granted: self.granted,
+        };
+        (caller, meta_return_reg(meta))
+    }
+
+    /// Give the frame to `code` and `closure`, with `num_regs` registers, any
+    /// it grows by holding `fill`: [`FrameStack::replace_top`]. Answers
+    /// `false`, with nothing written, where the stack was not granted the room.
+    ///
+    /// # Safety
+    ///
+    /// The top is current, and stays so.
+    #[inline(always)]
+    pub(crate) unsafe fn replace(
+        &mut self,
+        code: TaggedValue,
+        closure: TaggedValue,
+        num_regs: u16,
+        fill: TaggedValue,
+    ) -> bool {
+        let end = self.regs.wrapping_add(num_regs as usize);
+        if end != self.end {
+            if end > self.granted {
+                return false;
+            }
+            // SAFETY: the words from the window's end to its new one, inside
+            // the room the stack was granted; and the frame's header.
+            unsafe {
+                let mut at = self.end;
+                while at < end {
+                    (*at).set(fill);
+                    at = at.add(1);
+                }
+                let link = self.header(LINK);
+                link.set(link_word_of_bytes(link_bytes(link.get()), num_regs));
+            }
+            self.end = end;
+        }
+        // SAFETY: the frame's header, by the contract.
+        unsafe {
+            self.header(CODE).set(code);
+            self.header(CLOSURE).set(closure);
+        }
+        true
+    }
+
+    /// Give the frame to another closure of the code it runs.
+    ///
+    /// # Safety
+    ///
+    /// The top is current.
+    #[inline(always)]
+    pub(crate) unsafe fn restart(self, closure: TaggedValue) {
+        // SAFETY: the caller's.
+        unsafe { self.header(CLOSURE) }.set(closure);
+    }
+}
+
 /// A copy of a captured copy.
 impl Clone for FrameStack {
     fn clone(&self) -> Self {
@@ -770,14 +1029,6 @@ impl<B: Buffer> FrameStack<B> {
         (self.base != 0).then(|| self.header(self.base, CLOSURE).get())
     }
 
-    /// The closure word of the frame whose first register is word `base`:
-    /// the top frame's for the dispatch loop, which has its base in hand,
-    /// under one range check.
-    #[inline(always)]
-    pub(crate) fn closure_at(&self, base: usize) -> TaggedValue {
-        self.words[base - CLOSURE].get()
-    }
-
     /// The top frame's code word, its descriptor, or [`NO_CODE`] with no
     /// frame, which no descriptor is: what the dispatch loop compares with
     /// the descriptor it caches, with no test of whether a frame is there.
@@ -846,17 +1097,6 @@ impl<B: Buffer> FrameStack<B> {
     }
 
     // ── The dispatch loop's ─────────────────────────────────────────────
-
-    /// One instruction's prologue: the pc, advanced past the instruction.
-    /// The dispatch loop compares its cached descriptor with
-    /// [`Self::top_code_word`] before it, out of the instruction's own
-    /// function (#942's second tuning rule).
-    #[inline(always)]
-    pub(crate) fn take_pc(&mut self) -> usize {
-        let pc = self.pc;
-        self.pc = pc + 1;
-        pc
-    }
 
     #[inline(always)]
     pub(crate) fn set_pc(&mut self, pc: usize) {
@@ -1491,21 +1731,20 @@ mod tests {
         stack.push(r(&f), TaggedValue::FALSE, 3, 1, FILL).unwrap();
         stack.set_pc(4);
         assert_eq!((stack.pop(), stack.pc()), (3, 6));
-        assert_eq!(stack.take_pc(), 6);
         assert_eq!(stack.top_code_word(), r(&f).desc);
         stack.assert_frames_tile();
     }
 
-    /// The dispatch loop's prologue takes the pc, and its cache follows the
-    /// top frame's code word, the stack's copy of it, which a push, a pop
-    /// and a cut keep (#942).
+    /// What the dispatch loop starts from, the pc and the top frame's code
+    /// word, the stack's copies of them, follow a push, a pop and a cut
+    /// (#942).
     #[test]
-    fn the_dispatch_prologue_follows_the_top_frames_code() {
+    fn the_stacks_copies_follow_the_top_frame() {
         let mut stack = three();
         assert_eq!(stack.top_code_word(), TaggedValue::fixnum(3));
-        assert_eq!((stack.take_pc(), stack.take_pc()), (0, 1));
+        assert_eq!(stack.pc(), 0);
         stack.pop();
-        assert_eq!(stack.take_pc(), 7);
+        assert_eq!(stack.pc(), 7);
         assert_eq!(stack.top_code_word(), TaggedValue::fixnum(2));
         stack.truncate(0);
         assert_eq!(stack.top_code_word(), NO_CODE, "no frame, no descriptor");
@@ -1753,7 +1992,6 @@ mod tests {
             [TaggedValue::fixnum(7); 4]
         );
         assert_eq!(stack.top_closure(), Some(TaggedValue::TRUE));
-        assert_eq!(stack.closure_at(stack.base()), TaggedValue::TRUE);
         stack.assert_frames_tile();
         stack.set_pc(3);
         stack.restart_top(TaggedValue::FALSE);
@@ -1770,6 +2008,124 @@ mod tests {
         stack.recode_top(r(&next));
         assert_eq!(shape(&stack)[0], (6, 0, 17, 6, 2));
         stack.assert_frames_tile();
+    }
+
+    // ── The top frame by addresses (#1422) ──────────────────────────────
+
+    /// Two stacks go through the same pushes, returns and tail calls, one by
+    /// its own methods and one by [`Top`]'s, given back to it at every step,
+    /// or at every fifth: they hold the same words, and say the same of
+    /// their top frame.
+    #[test]
+    fn frames_moved_by_address_are_the_stacks_own() {
+        for every in [1, 5] {
+            let mut own = LiveStack::reserved(1 << 20, 1 << 20);
+            let mut lent = LiveStack::reserved(1 << 20, 1 << 20);
+            let bottom = code(1, 3);
+            for stack in [&mut own, &mut lent] {
+                stack
+                    .push(r(&bottom), TaggedValue::FALSE, 0, 3, FILL)
+                    .unwrap();
+            }
+            let (mut top, mut pc) = lent.lend_top();
+            assert_eq!(pc, 0);
+            let mut running = r(&bottom).desc;
+            let mut depth = 1;
+            let mut seed = 0x9e37_79b9_u64;
+            for step in 0..2_000_u64 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let regs = (seed >> 8) as u16 % 20;
+                let next = code(2 + (seed >> 16) % 50, regs);
+                let closure = TaggedValue::fixnum(step as i64);
+                let before = (seed >> 24) as usize % 1000;
+                own.set_pc(before);
+                // SAFETY: `top` is `lent`'s, and the one the step before made
+                // of it; and each new register is written below.
+                unsafe {
+                    match seed % 4 {
+                        0 | 1 if depth < 40 => {
+                            let dst = (seed >> 40) as Reg;
+                            own.push(r(&next), closure, dst, regs, FILL).unwrap();
+                            top = top
+                                .push(before, r(&next).desc, closure, dst, regs)
+                                .expect("room for it");
+                            for reg in 0..regs {
+                                top.reg(reg).set(FILL);
+                            }
+                            (running, pc, depth) = (r(&next).desc, 0, depth + 1);
+                        }
+                        2 if depth > 1 => {
+                            let dst = own.pop();
+                            let (caller, register) = top.caller();
+                            assert_eq!(register, dst);
+                            top = caller;
+                            (running, pc) = top.code_and_pc();
+                            depth -= 1;
+                        }
+                        _ if r(&next).desc == running => {
+                            own.restart_top(closure);
+                            top.restart(closure);
+                            pc = 0;
+                        }
+                        _ => {
+                            own.replace_top(r(&next), closure, FILL).unwrap();
+                            assert!(top.replace(r(&next).desc, closure, regs, FILL));
+                            (running, pc) = (r(&next).desc, 0);
+                        }
+                    }
+                    assert_eq!(pc, own.pc());
+                    assert_eq!(running, own.top_code_word());
+                    assert_eq!(
+                        top.header_address(),
+                        lent.address_of((own.base() - HEADER_WORDS) * WORD_BYTES)
+                    );
+                    assert_eq!(top.num_regs(), own.top_end() - own.base());
+                    assert_eq!(top.closure(), own.top_closure().unwrap());
+                    if step % every == 0 {
+                        lent.take_top(top, pc, running);
+                        (top, pc) = lent.lend_top();
+                        assert_eq!(pc, own.pc());
+                        let words = |stack: &LiveStack| {
+                            let words = stack.words().iter().map(ValueSlot::get);
+                            words.collect::<Vec<_>>()
+                        };
+                        // The top frame's pc is in no word but its stack's.
+                        assert_eq!(words(&lent), words(&own), "step {step}");
+                        lent.assert_frames_tile();
+                    }
+                }
+            }
+        }
+    }
+
+    /// A push or a tail call for which the stack has no room granted leaves
+    /// the frame as it was, for the stack's own methods, which grant it.
+    #[test]
+    fn a_frame_with_no_room_granted_is_not_written() {
+        let mut stack = LiveStack::reserved(1 << 20, 1 << 20);
+        let f = code(1, 3);
+        stack.push(r(&f), TaggedValue::TRUE, 7, 3, FILL).unwrap();
+        stack.set_pc(5);
+        let words = |stack: &LiveStack| {
+            let words = stack.words().iter().map(ValueSlot::get);
+            words.collect::<Vec<_>>()
+        };
+        let before = words(&stack);
+        let (mut top, pc) = stack.lend_top();
+        top.granted = top.end.wrapping_add(HEADER_WORDS + 2);
+        let next = r(&code(2, 3)).desc;
+        // SAFETY: the stack's own top frame.
+        unsafe {
+            assert!(top.push(pc, next, TaggedValue::FALSE, 0, 3).is_none());
+            assert!(!top.replace(next, TaggedValue::FALSE, 3 + 8, FILL));
+            stack.take_top(top, pc, r(&f).desc);
+            assert_eq!(words(&stack), before);
+            // And exactly the room there is does.
+            assert!(top.push(pc, next, TaggedValue::FALSE, 0, 2).is_some());
+            assert!(top.replace(next, TaggedValue::FALSE, 3 + 7, FILL));
+        }
     }
 
     // ── The reservation's pages (4d.8, #909) ────────────────────────────

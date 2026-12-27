@@ -340,7 +340,7 @@ The fallback for every opcode is `exec_call_primitive` — the same registry
 handler the generic path calls — so results, numeric promotion, and error
 messages are identical by construction, not by parallel implementation.
 
-Two flonums are answered between the two, by `exec_flonum_op` (5f.2, #1058):
+Two flonums are answered between the two, by `flonum_op` (5f.2, #1058):
 the call the fallback makes, with no handler, context or arity check behind
 it. It runs `Heap::flonum_add` and its fellows, which the handler's own
 arithmetic answers two flonums by, so the two cannot differ. `TestJumpUnless`

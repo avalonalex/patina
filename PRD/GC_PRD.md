@@ -1260,8 +1260,8 @@ that a deep recursion's ascent cannot hold one off for good ([#1205]).
 | return to the driver | services pending work | the same | — |
 
 **No collection sees a half-built frame**: the frame-entry check may detect an event early, but servicing waits until
-the frame is complete (today `TailCall` stages arguments in a Rust buffer, in its arm of `dispatch_one_instruction`,
-`vm_state.rs` [S]). The cold path tells a genuine stack limit from a posted event (`reg_limit == 0`). The interpreter's
+the frame is complete (today `TailCall` stages arguments in a Rust buffer, `Running::tail_call` in
+`vm_state/running.rs` [S]). The cold path tells a genuine stack limit from a posted event (`reg_limit == 0`). The interpreter's
 per-instruction `gc_pending` load (+1.1–1.4%, as `docs/GC_DESIGN.md` §6.1 at `28a94f8` reports; not re-run) goes in
 stage 3. Allocation and barrier slow paths only post. Zeal `entry` services an event at every poll site.
 
