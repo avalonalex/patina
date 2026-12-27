@@ -185,8 +185,9 @@ struct Renames<'a, 'gc> {
     aliases: &'a HashMap<Rc<str>, Aliases<'gc>>,
     /// The expansion's own scope — see `MacroExpansion::scope`.
     expansion_scope: ScopeId,
-    /// The pairs and vectors the rewrite is inside (`rewrite_refs`).
-    open: RefCell<OpenNodes>,
+    /// Each pair and vector the rewrite has met, with its copy
+    /// (`rewrite_refs`).
+    met: RefCell<FxHashMap<Value<'gc>, Value<'gc>>>,
 }
 
 /// The spellings relinking gave the mentions of one written spelling, each
@@ -220,8 +221,6 @@ enum Aliases<'gc> {
 /// expansions the table's guard separates them. Only `%identifier-position`
 /// compares the spellings of two, to tell apart fields that have one name
 /// (#887).
-///
-/// Paired with [`is_quote_spelling`], the only reader of the shape.
 fn relink_spelling(
     name: &str,
     def_env: &Environment,
@@ -253,17 +252,6 @@ fn spelling_is_taken(
     compiled.template_symbols.contains(candidate)
         || compiled.inherited_identifiers.contains_key(candidate)
         || given.iter().any(|spelling| &**spelling == candidate)
-}
-
-/// Is this spelling `quote`, or one relinking gave a `quote`?
-///
-/// The cheap half of the head test: answered from a `&str` the caller
-/// already has, so the environment lookup in
-/// [`Desugarer::head_resolves_to_quote`] is reached only for a head that
-/// could be `quote` at all. A filter: a name a program wrote that starts so
-/// passes it, and the resolution decides.
-fn is_quote_spelling(name: &str) -> bool {
-    name == "quote" || name.starts_with("quote.")
 }
 
 /// The spelling a head must have for `(apply f args)` to be lowered to
@@ -1926,9 +1914,9 @@ impl<'a> Desugarer<'a> {
         let renames = Renames {
             aliases: &renames,
             expansion_scope,
-            open: RefCell::default(),
+            met: RefCell::default(),
         };
-        self.rewrite_refs(expanded, &renames, 0, cx)
+        self.rewrite_refs(expanded, &renames, cx)
     }
 
     /// Relink one mention (#837): spell it (`relink_spelling`, clear of the
@@ -2318,168 +2306,61 @@ impl<'a> Desugarer<'a> {
         }
     }
 
-    /// Does this list head *resolve* to `quote`?
+    /// Substitute `renames` into `tv`, for the identifiers this expansion
+    /// introduced (`introduced_alias`), wherever they stand, inside a quote
+    /// too. Whether one is a reference is not known yet, since a macro may
+    /// still take the quote apart or make a pattern variable of it, and need
+    /// not be: as data it is the name its template wrote (`identifier_datum`,
+    /// #887).
     ///
-    /// Asked by resolution, not spelling, because after relinking a head is
-    /// spelled otherwise and is still `quote`, and under an import that
-    /// rebinds `quote` a head spelled `quote` can be a macro. Reached only
-    /// for a head [`is_quote_spelling`] admits — that test is answered from
-    /// a `&str` the caller already holds, so an ordinary call pays neither
-    /// the name clone this makes nor the environment walk.
-    fn head_resolves_to_quote<'gc>(&self, car: Value<'gc>, cx: &mut FormCx<'_, 'gc>) -> bool {
-        let Some((name, scopes)) = self.identifier_of(car, cx) else {
-            return false;
-        };
-        // An ambiguous head is not `quote`, and saying so is not a guess
-        // about the program: the form is walked as an ordinary one and the
-        // dispatch raises when it resolves the same head.
-        matches!(
-            self.resolve_syntax(&name, &scopes, cx),
-            Ok(Some(SyntaxRef::CoreSyntax(CoreForm::Quote)))
-        )
-    }
-
-    /// Rewrite one *form* — a list read the way the evaluator reads it, with a
-    /// head that may be a quoting operator.
-    ///
-    /// The spine is walked here rather than by recursing on each cdr, and that
-    /// is the whole point. A cdr is a *tail*, not a form: in `(f quote x)` the
-    /// tail is `(quote x)`, so re-reading it as a form saw a quote and treated
-    /// everything after the argument `quote` as inert data. Head position is
-    /// decided once, here.
-    fn rewrite_form<'gc>(
-        &self,
-        tv: Value<'gc>,
-        renames: &Renames<'_, 'gc>,
-        quote_depth: u32,
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> Value<'gc> {
-        // Read the head once: the name is borrowed only while the depth and
-        // the quote test read it, and is never copied out.
-        let (car, cdr, rest_depth, head_spelled_quote) = {
-            let (car, cdr) = cx.get_pair(tv);
-            let name = cx.get_symbol_or_identifier_name(car);
-            let depth = match name {
-                Some("quasiquote") => quote_depth + 1,
-                Some("unquote") | Some("unquote-splicing") => quote_depth.saturating_sub(1),
-                _ => quote_depth,
-            };
-            (car, cdr, depth, name.is_some_and(is_quote_spelling))
-        };
-
-        // A quoted datum denotes itself, so nothing *inside* it is a reference
-        // — but the head is one, and it is the occurrence most in need of
-        // relinking. A library may export its own `quote`, as SRFI 101 does,
-        // and then the use site resolves a template's `quote` to that macro
-        // rather than to the `quote` the template meant. Returning the form
-        // untouched here is what let the expansion of `(quote x)` contain a
-        // `quote` that expanded again, without end — the import half of
-        // Larceny family 33. Rewrite the head; leave the datum alone.
-        //
-        // Only at depth zero. Inside a quasiquote a `(quote b)` is data —
-        // two symbols — and an `unquote` within it is still evaluated, so
-        // there the form is walked like any other list: its head is a plain
-        // symbol the leaf rule leaves alone, and its `,(helper x)` is
-        // reached.
-        if quote_depth == 0 && head_spelled_quote && self.head_resolves_to_quote(car, cx) {
-            let renamed = self.rewrite_refs(car, renames, 0, cx);
-            if renamed == car {
-                return tv;
-            }
-            return cx.alloc_pair(renamed, cdr);
-        }
-
-        // Flatten the spine so the head can be told from the arguments. The
-        // tail is whatever ends the list — `()` for a proper one, an atom for
-        // a dotted one.
-        // A circular spine is left as it is (#459), like any cycle
-        // `rewrite_refs` meets: the desugarer refuses it as code.
-        let Some((mut elems, tail)) = list_to_vec_with_tail(tv, cx) else {
-            return tv;
-        };
-
-        // `` `(a . ,e) `` reads as `(quasiquote (a unquote e))`: the unquote
-        // keyword sits in the spine's *interior*, in cdr position, and governs
-        // the one element after it. Head position alone cannot see that, so
-        // the walk above rewrote `e` a level too deep and a library-private
-        // helper inside it was never relinked.
-        //
-        // The dual of the case #68 fixed, and guarded the same way: outside a
-        // template `(f unquote x)` is an ordinary call whose second argument
-        // happens to be spelled `unquote`, so this fires only at
-        // `quote_depth > 0`, and only for the `(… unquote x)` shape that ends
-        // the list — which is the only shape a dotted unquote can take.
-        let dotted_unquote = (quote_depth > 0 && tail.is_null() && elems.len() >= 3)
-            .then(|| {
-                let i = elems.len() - 2;
-                matches!(
-                    cx.get_symbol_or_identifier_name(elems[i]),
-                    Some("unquote") | Some("unquote-splicing")
-                )
-                .then_some(i + 1)
-            })
-            .flatten();
-
-        let mut changed = false;
-        for (i, e) in elems.iter_mut().enumerate() {
-            // The head is read at the enclosing depth; a quoting head governs
-            // its arguments, not itself.
-            let depth = if i == 0 {
-                quote_depth
-            } else if Some(i) == dotted_unquote {
-                quote_depth.saturating_sub(1)
-            } else {
-                rest_depth
-            };
-            let new_e = self.rewrite_refs(*e, renames, depth, cx);
-            changed |= new_e != *e;
-            *e = new_e;
-        }
-        let new_tail = self.rewrite_refs(tail, renames, rest_depth, cx);
-        changed |= new_tail != tail;
-
-        if !changed {
-            return tv;
-        }
-        cx.list_from_iter_with_tail(elems, new_tail)
-    }
-
-    /// Substitute `renames` into evaluated positions of `tv`, for the
-    /// identifiers this expansion introduced (`introduced_alias`).
-    ///
-    /// `quote_depth` tracks quasiquotation: names inside quoted data are left
-    /// alone, since they denote themselves, not bindings. (In a macro that the
-    /// expansion makes, one can be a pattern variable all the same.) One that
-    /// is rewritten is data under the name its template wrote (#887). Depth
-    /// rises through `quasiquote` and falls through `unquote` /
-    /// `unquote-splicing`; a `quote` form has only its head rewritten.
+    /// An expansion can be circular, share a part many times or be nested
+    /// deeper than code may be: the reader accepts datum labels, a macro
+    /// passes on what it was given (#459), and `quote` keeps a datum of any
+    /// depth (#617). So a pair or vector met again is not walked again, but is
+    /// its copy, or itself where it is met inside itself; and the walk grows
+    /// its stack.
     fn rewrite_refs<'gc>(
         &self,
         tv: Value<'gc>,
         renames: &Renames<'_, 'gc>,
-        quote_depth: u32,
         cx: &mut FormCx<'_, 'gc>,
     ) -> Value<'gc> {
         if tv.is_pair() || tv.is_vector() {
-            // An expansion can be circular: the reader accepts datum labels,
-            // and a macro passes what it was given (#459). A pair or vector
-            // met again inside itself is left as it is, rather than walked
-            // until the stack overflows. As code the desugarer refuses it; as
-            // quoted data it needs no relinking.
-            if !renames.open.borrow_mut().enter(tv.tagged()) {
-                return tv;
+            if let Some(&copy) = renames.met.borrow().get(&tv) {
+                return copy;
             }
-            let rewritten = if tv.is_pair() {
-                self.rewrite_form(tv, renames, quote_depth, cx)
-            } else {
-                self.rewrite_vector(tv, renames, quote_depth, cx)
-            };
-            renames.open.borrow_mut().leave();
+            renames.met.borrow_mut().insert(tv, tv);
+            let rewritten = patina_core::walk::ensure_sufficient_stack(|| {
+                let (mut elems, tail) = if tv.is_vector() {
+                    (cx.vector_elements(tv).to_vec(), None)
+                } else {
+                    match list_to_vec_with_tail(tv, cx) {
+                        Some((elems, tail)) => (elems, Some(tail)),
+                        // A circular spine is left as it is, with what the
+                        // template wrote in front of it: the desugarer
+                        // refuses it as code, and as data a name that is
+                        // not relinked is itself.
+                        None => return tv,
+                    }
+                };
+                let mut changed = false;
+                let mut rewrite = |old| {
+                    let new = self.rewrite_refs(old, renames, cx);
+                    changed |= new != old;
+                    new
+                };
+                for elem in &mut elems {
+                    *elem = rewrite(*elem);
+                }
+                let tail = tail.map(rewrite);
+                match tail {
+                    _ if !changed => tv,
+                    Some(tail) => cx.list_from_iter_with_tail(elems, tail),
+                    None => cx.alloc_vector(elems),
+                }
+            });
+            renames.met.borrow_mut().insert(tv, rewritten);
             return rewritten;
-        }
-
-        if quote_depth > 0 {
-            return tv;
         }
         let Some(alias) = self.introduced_alias(tv, renames, cx) else {
             return tv;
@@ -2501,33 +2382,6 @@ impl<'a> Desugarer<'a> {
         // original's source id, form span and all, with no write to the
         // document tables (#791).
         cx.alloc_relinked_copy(tv, &alias, scopes)
-    }
-
-    /// [`Self::rewrite_refs`] for a vector.
-    ///
-    /// Vector elements are evaluated inside quasiquote, so they have to be
-    /// walked. A bare `#(...)` is self-evaluating data, and outside any
-    /// quasiquote its names are renamed here too: `quoted_datum` reads them
-    /// back as their template wrote them (#887).
-    fn rewrite_vector<'gc>(
-        &self,
-        tv: Value<'gc>,
-        renames: &Renames<'_, 'gc>,
-        quote_depth: u32,
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> Value<'gc> {
-        let elems = cx.vector_elements(tv).to_vec();
-        let mut out = Vec::with_capacity(elems.len());
-        let mut changed = false;
-        for e in elems {
-            let new_e = self.rewrite_refs(e, renames, quote_depth, cx);
-            changed |= new_e != e;
-            out.push(new_e);
-        }
-        if !changed {
-            return tv;
-        }
-        cx.alloc_vector(out)
     }
 
     /// `value` as data: each identifier in it replaced by the symbol
@@ -4772,15 +4626,6 @@ mod tests {
             });
             assert!(third != first && third != second);
             assert!(third.starts_with("secret."));
-
-            // What a `quote` is given passes the filter in front of the
-            // head test, as `quote` itself does and another name does not.
-            assert!(is_quote_spelling("quote"));
-            assert!(is_quote_spelling(&relink_spelling(
-                "quote", &env, &scoped, free
-            )));
-            assert!(!is_quote_spelling(&first));
-            assert!(!is_quote_spelling("quotes"));
         });
     }
 

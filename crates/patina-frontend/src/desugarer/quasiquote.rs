@@ -127,6 +127,16 @@ impl Derivation<'_> {
         derived
     }
 
+    /// The marker `tv` is, if it is one: by its name as data, which for a
+    /// relinked identifier is the one its template wrote
+    /// (`Desugarer::identifier_datum`).
+    fn marker<'gc>(&self, tv: Value<'gc>, cx: &Cx<'gc>) -> Option<&'static str> {
+        let datum = self.desugarer.identifier_datum(tv, cx).unwrap_or(tv);
+        ["quasiquote", "unquote", "unquote-splicing"]
+            .into_iter()
+            .find(|marker| cx.is_named(datum, marker))
+    }
+
     /// Derive a pair: a nested template, an unquotation, or a list.
     fn form_template<'gc>(
         &self,
@@ -136,15 +146,7 @@ impl Derivation<'_> {
     ) -> Result<QuasiTemplate> {
         let (car, cdr) = cx.get_pair(template);
 
-        // Compared under the one borrow rather than copied out as a `String`:
-        // this runs for every pair of every template.
-        let keyword = cx.get_symbol_or_identifier_name(car).and_then(|name| {
-            ["quasiquote", "unquote", "unquote-splicing"]
-                .into_iter()
-                .find(|keyword| *keyword == &*name)
-        });
-
-        match keyword {
+        match self.marker(car, cx) {
             Some("quasiquote") => {
                 // Nested quasiquote: increment depth. One operand, like the
                 // outermost one: the rest used to be dropped, so that
@@ -321,7 +323,7 @@ impl Derivation<'_> {
 
             // Check for tail unquote: current IS (unquote expr) — from dotted
             // pair after splice
-            if depth == 0 && cx.is_named(car, "unquote") {
+            if depth == 0 && self.marker(car, cx) == Some("unquote") {
                 let operand = cx.try_pair(cdr);
                 if let Some((uq_expr, rest)) = operand
                     && rest.is_null()
@@ -347,17 +349,9 @@ impl Derivation<'_> {
             // measured at +40% when it was routed through segments.
             if depth == 0 && car.is_pair() {
                 let (inner_car, inner_cdr) = cx.get_pair(car);
-                let (splicing, unquoting) = (
-                    cx.is_named(inner_car, "unquote-splicing"),
-                    cx.is_named(inner_car, "unquote"),
-                );
-
-                if splicing || unquoting {
-                    let keyword = if splicing {
-                        "unquote-splicing"
-                    } else {
-                        "unquote"
-                    };
+                if let Some(keyword @ ("unquote" | "unquote-splicing")) = self.marker(inner_car, cx)
+                {
+                    let splicing = keyword == "unquote-splicing";
                     let operands = operand_list(inner_cdr, cx).ok_or_else(|| {
                         invalid(&format!(
                             "{keyword}: operands must be a proper, finite list"
@@ -384,7 +378,7 @@ impl Derivation<'_> {
             if depth == 0 && cdr.is_pair() {
                 let (cdr_car, cdr_cdr) = cx.get_pair(cdr);
 
-                let is_unquote = cx.is_named(cdr_car, "unquote");
+                let is_unquote = self.marker(cdr_car, cx) == Some("unquote");
                 let operand = cx.try_pair(cdr_cdr);
                 if is_unquote
                     && let Some((unquote_expr, rest)) = operand

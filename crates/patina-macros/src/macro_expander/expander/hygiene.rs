@@ -176,9 +176,9 @@ impl<'gc> Expander<'gc> {
         // substituted value shaped like `(f quote y)` had its tail `(quote y)`
         // read as a quote form: `y`, and everything after it, never received
         // the macro scope. A tail is not a form — the same defect #68 fixed in
-        // the desugarer's `rewrite_form` and the audit's C1 fixed in its dotted
-        // case. Flatten the spine once and decide head-ness at element 0,
-        // which is what `compile_template` and `rewrite_form` already do.
+        // the desugarer's relinking walk, which no longer reads heads at all.
+        // Flatten the spine once and decide head-ness at element 0, which is
+        // what `compile_template` already does.
         if tv.is_pair() {
             let Some((elements, tail)) = list_to_vec_with_tail(tv, cx) else {
                 return Mark::Circular;
