@@ -116,7 +116,8 @@
 ;;; One after the other: each knows what the ones before it have shown.
 (define (sequence es sc want)
   (if (null? (cdr es)) (look (car es) sc want)
-      (let ((r (look (car es) sc #f)))
+      (let* ((r (look (car es) sc #f))  ; what its condition says of others is so, used or not
+             (r (if (tagged? (result-type r) 'such) (with-object (car es) r) r)))
         (also (result-after r) (sequence (cdr es) (learn r sc) want)))))
 (define (look-at-begin e sc want) (sequence (cdr e) sc want))
 

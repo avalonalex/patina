@@ -9,7 +9,7 @@
 ;; PRD/typed/TYPED_DESIGN.md explains the method in chapter 10.
 (define-library (patina typed arithmetic)
   (import (scheme base))
-  (export fixed just constant-of terms-of factor combine true-in?     ; sums
+  (export fixed just constant-of terms-of combine multiply factor unknowns-in true-in?  ; sums
           solve example                                                     ; questions
           conclusion absurd? steps-taken)                                   ; why, and how much work
   (include "lists.scm" "arithmetic.scm"))

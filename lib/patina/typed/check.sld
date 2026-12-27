@@ -24,7 +24,7 @@
 ;; to a program in chapter 20 (definitions.scm), and to its macros (expand.scm).
 (define-library (patina typed check)
   (import (scheme base) (scheme write) (patina typed core)
-          (only (patina typed arithmetic) fixed just constant-of terms-of combine))
+          (only (patina typed arithmetic) fixed just constant-of terms-of combine multiply))
   (export check-forms expand-forms standard-type watch-loops!
           accepted remember!           ; for the macro `typed`, in (patina typed)
           all-names                     ; for a test, of the names that `typed` finds

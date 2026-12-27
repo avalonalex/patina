@@ -17,17 +17,48 @@
                 (map (lambda (u) (if (eq? u same) (cons (car u) k) u)) ts))))))
   (cons (+ (* j (constant-of s)) (* k (constant-of t)))
         (fold add (times j (terms-of s)) (times k (terms-of t)))))
+;; To the method a product of unknowns is one more unknown, (times x y ...).  Its factors stand in one
+;; order, so that x*y is y*x.  The product of two sums, or #f if it is too large:
+(define (multiply s t)
+  (define (factors x) (if (tagged? x 'times) (cdr x) (list x)))
+  (define (with x l) (if (or (null? l) (before? x (car l))) (cons x l) (cons (car l) (with x (cdr l)))))
+  (define (both x y) (cons 'times (fold with (factors x) (factors y))))
+  (define (times-one-more t sum)        ; and sum
+    (combine 1 sum (cdr t)
+             (fold (lambda (u s) (combine 1 s (cdr u) (just (both (car t) (car u)))))
+                   (if (= 0 (constant-of s)) (fixed 0) (combine (constant-of s) (just (car t)) 0 '(0)))
+                   (terms-of s))))
+  (let* ((n (length (terms-of s))) (m (length (terms-of t)))
+         (p (and (<= (* n m) 16)
+                 (fold times-one-more
+                       (if (= 0 (constant-of t)) (fixed 0) (combine (constant-of t) s 0 '(0)))
+                       (terms-of t)))))
+    (and p (every? (lambda (t) (<= (length (factors (car t))) 4)) (terms-of p)) p)))
+(define (before? a b)                   ; some order for numbers, symbols, vectors and lists of these
+  (define (kind x) (cond ((number? x) 0) ((symbol? x) 1) ((null? x) 2) ((vector? x) 3) ((pair? x) 4) (else 5)))
+  (cond ((not (= (kind a) (kind b))) (< (kind a) (kind b))) ((number? a) (< a b))
+        ((symbol? a) (string<? (symbol->string a) (symbol->string b)))
+        ((vector? a) (before? (vector->list a) (vector->list b)))
+        ((pair? a) (or (before? (car a) (car b)) (and (equal? (car a) (car b)) (before? (cdr a) (cdr b)))))
+        (else #f)))
+(define (unknowns-in s)                 ; and the factors of those that are products
+  (append-map (lambda (t) (cons (car t) (if (tagged? (car t) 'times) (cdr (car t)) '()))) (terms-of s)))
+(define (tagged? x tag) (and (pair? x) (eq? (car x) tag)))
 (define (true-in? e s)                  ; e: ((unknown . number) ...).  What has none is 0
   (<= 0 (value-in e s)))
 (define (value-in e s)
-  (fold (lambda (t n) (let ((b (assoc (car t) e))) (if b (+ n (* (cdr t) (cdr b))) n)))
-        (constant-of s) (terms-of s)))
+  (define (value x)
+    (if (tagged? x 'times) (fold (lambda (x n) (* n (value x))) 1 (cdr x))
+        (let ((b (assoc x e))) (if b (cdr b) 0))))
+  (fold (lambda (t n) (+ n (* (cdr t) (value (car t))))) (constant-of s) (terms-of s)))
 
 ;;; Facts are sums that are at least 0.  A proof shows that one more sum is:
 ;;;   (known s)            s is one of the facts
 ;;;   (added j p k q)      j times what p shows and k times what q shows; j and k are more than 0
 ;;;   (divided d p)        d divides all factors.  The constant is rounded down: all the rest is a
 ;;;                        whole number, so the sum is still at least 0
+;;;   (product p q)        what p shows times what q shows
+;;;   (square x)           x times x, which is never below 0
 ;;; `solve` can be wrong, and nobody has to believe it: `conclusion` reads the proof.  It gives the
 ;;; sum that is shown, or #f if nothing is.  A part can stand in many places, and is read once.
 (define (conclusion proof facts)
@@ -47,6 +78,8 @@
        (let ((d (second p)) (s (shown (third p))))
          (and s (positive? d) (every? (lambda (t) (= 0 (floor-remainder (cdr t) d))) (terms-of s))
               (divided d s))))
+      ((product) (let ((s (shown (second p))) (t (shown (third p)))) (and s t (multiply s t))))
+      ((square) (multiply (just (second p)) (just (second p))))
       (else #f)))
   (shown proof))
 (define (divided d s)
@@ -62,23 +95,49 @@
 ;;; numbers a yes can be wrong, and a no never is.
 (define steps-taken 0)                  ; by the last question
 (define (solve facts limit)
+  (define rows (map (lambda (s) (cons s (list 'known s))) facts))
+  (set! steps-taken 0)
+  (let* ((answer (solve-rows rows facts limit))
+         (more (if (eq? 'no (car answer)) '() (products rows))))
+    (if (null? more) answer (solve-rows (append rows more) facts (+ limit steps-taken)))))
+;; What a product has to do with its factors: a fact about one, times a fact about the other, is a
+;; fact.  Which of them help?  All are tried, but not more than this:
+(define product-limit 200)
+(define (products rows)
+  (define (known-of xs)                 ; one fact about each of xs, multiplied, in all ways
+    (let ((ps (filter (lambda (r) (not (= 0 (factor (car xs) (car r))))) rows)))
+      (if (null? (cdr xs)) ps
+          (let ((qs (known-of (cdr xs))))
+            (if (> (* (length ps) (length qs)) product-limit) '()
+                (append-map (lambda (p) (append-map (lambda (q) (one-product p q)) qs)) ps))))))
+  (define (one-product p q)
+    (let ((s (multiply (car p) (car q)))) (if s (list (cons s (list 'product (cdr p) (cdr q)))) '())))
+  (define (about x)
+    (append (if (equal? (second x) (third x))
+                (list (cons (multiply (just (second x)) (just (second x))) (list 'square (second x)))) '())
+            (known-of (cdr x))))
+  (define (new x l) (if (and (tagged? x 'times) (not (member x l))) (cons x l) l))
+  (let ((all (append-map about (fold new '() (append-map (lambda (r) (unknowns-in (car r))) rows)))))
+    (first-ones all (min product-limit (length all)))))
+(define (solve-rows rows facts limit)   ; a row is (sum . proof)
   (define unknowns
-    (list->vector (fold (lambda (s xs)
-                          (fold (lambda (t xs) (if (member (car t) xs) xs (append xs (list (car t)))))
-                                xs (terms-of s)))
-                        '() facts)))
+    (list->vector
+     (fold (lambda (r xs)
+             (fold (lambda (t xs) (if (member (car t) xs) xs (append xs (list (car t)))))
+                   xs (terms-of (car r))))
+           '() rows)))
   (define (number-of x)
     (let next ((n 0)) (if (equal? x (vector-ref unknowns n)) n (next (+ n 1)))))
-  ;; here an unknown is its number, and a row is (sum . proof)
-  (define (row s)
-    (cons (cons (constant-of s)
-                (map (lambda (t) (cons (number-of (car t)) (cdr t))) (terms-of s)))
-          (list 'known s)))
-  (define (named e) (map (lambda (b) (cons (vector-ref unknowns (car b)) (cdr b))) e))
+  (define (numbered r)                  ; here an unknown is its number
+    (cons (cons (constant-of (car r))
+                (map (lambda (t) (cons (number-of (car t)) (cdr t))) (terms-of (car r))))
+          (cdr r)))
+  (define (named e)
+    (filter (lambda (b) (not (tagged? (car b) 'times)))
+            (map (lambda (b) (cons (vector-ref unknowns (car b)) (cdr b))) e)))
   (define (step! n)                     ; are these still to be made?
     (let ((all (+ steps-taken n))) (and (<= all limit) (begin (set! steps-taken all) #t))))
-  (set! steps-taken 0)
-  (let ((answer (without-unknowns (map row facts) '() step!)))
+  (let ((answer (without-unknowns (map numbered rows) '() step!)))
     (if (not (eq? 'yes (car answer))) answer
         (cons 'yes (lambda () (find? (lambda (e) (every? (lambda (s) (true-in? e s)) facts))
                                      (map named ((cdr answer)))))))))

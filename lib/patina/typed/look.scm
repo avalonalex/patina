@@ -143,7 +143,9 @@
   (let ((x (call-with-current-continuation
             (lambda (out)
               (with-exception-handler (lambda (x) (out (vector x))) (lambda () (list (read))))))))
-    (if (and (vector? x) (null? (error-object-irritants (vector-ref x 0)))) (raise (vector-ref x 0)))
+    (if (and (vector? x)
+             (not (and (error-object? (vector-ref x 0)) (pair? (error-object-irritants (vector-ref x 0))))))
+        (raise (vector-ref x 0)))       ; that is no complaint about the type
     (if (vector? x)
         (k (error-object-message (vector-ref x 0)) (error-object-irritants (vector-ref x 0)))
         (car x))))

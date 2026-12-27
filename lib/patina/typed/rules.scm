@@ -100,24 +100,23 @@
 (define (sum-rule name f)               ; f: from the sums of the arguments to a sum, or #f
   (typed-rule name
     (lambda (r rs sc)
-      (let ((s (and (every? (lambda (r) (fits? (result-type r) 'int)) rs)
-                    (f (map (lambda (r) (->sum (result-object r))) rs)))))
+      (let* ((ss (map (lambda (r) (->sum (result-object r))) rs))
+             (s (and (every? (lambda (r) (fits? (result-type r) 'int)) rs) (f ss))))
         (cond ((not s) r)
+              ((and (eq? f product) (= 2 (length ss)) (equal? (first ss) (second ss)))
+               (also (at-most (fixed 0) s) (named-sum 'nat s r)))         ; a square
               ((and (fits? 'nat (result-type r)) (prove (list 'ge s) sc)) (named-sum 'nat s r))
               (else (named-sum (result-type r) s r)))))))
 (define (sum-of-all ss) (fold (lambda (a s) (combine 1 s 1 a)) (fixed 0) ss))
 (define (difference ss)
   (if (null? (cdr ss)) (combine -1 (car ss) 0 (fixed 0))
       (fold (lambda (a s) (combine 1 s -1 a)) (car ss) (cdr ss))))
-(define (product ss) (fold times-a-number (fixed 1) ss))
-(define (times-a-number a b)
-  (cond ((not (and a b)) #f) ((null? (terms-of a)) (combine (constant-of a) b 0 (fixed 0)))
-        ((null? (terms-of b)) (combine (constant-of b) a 0 (fixed 0))) (else #f)))
+(define (product ss) (fold (lambda (a s) (and s (multiply s a))) (fixed 1) ss))
 (define (size-rule name)
   (typed-rule name
     (lambda (r rs sc) (named-sum (result-type r) (just (list name (result-object (car rs)))) r))))
-;; For a number k, q is the whole part of a/k.  So a - k*q is between 0 and k - 1; or, if a is below
-;; 0 and q is not rounded down, between 1 - k and 0.
+;; q is the whole part of a/b, and b is more than 0.  So a - b*q is between 0 and b - 1; or, if a is
+;; below 0 and q is not rounded down, between 1 - b and 0.
 (define (quotient-rule name)
   (lambda (e sc want) ((quotient-named e name) e sc want)))
 (define (quotient-named e name)
@@ -125,21 +124,22 @@
     (lambda (r rs sc)
       (let* ((r (with-object e r)) (o (result-object r))
              (a (->sum (result-object (car rs)))) (b (->sum (result-object (cadr rs))))
-             (k (constant-of b)) (rest (combine 1 a (- k) (just o))))
-        (if (not (and (null? (terms-of b)) (< 0 k) (fits? (result-type (car rs)) 'int))) r
-            (also (conj (compare '< rest (fixed k))
-                        (compare '<= (fixed (if (or (eq? name 'floor-quotient) (prove (list 'ge a) sc)) 0
-                                                (- 1 k)))
-                                 rest))
-              r))))))
+             (whole (multiply b (just o))))
+        (if (not (and whole (every? (lambda (r) (fits? (result-type r) 'int)) (first-ones rs 2))
+                      (prove (less (fixed 0) b) sc)))
+            r
+            (let ((rest (combine 1 a -1 whole)))
+              (also (conj (less rest b)
+                          (if (or (eq? name 'floor-quotient) (prove (list 'ge a) sc))
+                              (at-most (fixed 0) rest)
+                              (less (combine -1 b 0 b) rest)))
+                r)))))))
 (define (sized-rule name size f)        ; f: from the arguments to a sum, or #f
   (typed-rule name (lambda (r rs sc) (of-that-size size (f size rs) r))))
 (define (of-that-size size s r)         ; r, where the size of the value is s
   (if (or (not s) (never? r)) r
       (let ((x (fresh 'x)))
         (as-a (make-such x (plain (result-type r)) (compare '= (->sum (list size x)) s)) r))))
-(define (one-more size rs)              ; of (cons x l), if l is a list
-  (let ((s (all-together size (cdr rs)))) (and s (combine 1 s 1 (fixed 1)))))
 (define (one-more size rs)              ; of (cons x l), if l is a list
   (let ((s (all-together size (cdr rs)))) (and s (combine 1 s 1 (fixed 1)))))
 (define (as-many-as-arguments name size)

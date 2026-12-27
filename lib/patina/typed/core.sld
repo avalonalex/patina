@@ -2,7 +2,8 @@
 ;; Programs import `(patina typed types)`, which is the same with a small door.
 (define-library (patina typed core)
   (import (scheme base) (scheme write)
-          (only (patina typed arithmetic) fixed just constant-of terms-of combine solve
+          (only (patina typed arithmetic) fixed just constant-of terms-of combine multiply
+                unknowns-in solve
                 example conclusion absurd? steps-taken))
   (export standard-types define-types parse show fits? join meet minus type-of-datum whole? fresh
           define-name! letter?
@@ -15,7 +16,7 @@
           make-such plain as-condition with-objects with-objects-in-type ->sum sum->object fn-names
           forgotten
           ;; what is known at a place
-          yes no failed conj disj opposite compare compare-all assume prove nothing-known make-scope
+          yes no failed conj disj opposite compare compare-all less at-most assume prove nothing-known make-scope
           scope? scope-names scope-types nots-of scope-choices with-names with-name types-of
           type-of has-type? fits-here? part-type owner size? set-worker! set-object-of-variable! set-field-read! type-named sizes reading-scope
           term-in written-tests written-object gap nobody-gets-here? numbers-against
