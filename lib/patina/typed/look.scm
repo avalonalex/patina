@@ -85,7 +85,9 @@
       (wrong (append (told e (result-type r) (result-type r)) '("has to be one value")))))
 
 ;;; Names.  An entry is (variable v form), see cells.scm; (standard type rule), a standard
-;;; procedure; (word look), a word of the language; or (type n meaning), see notation.scm.
+;;; procedure; (word look), a word of the language; or (type n meaning), see notation.scm.  What
+;;; comes from other typed forms is a `standard` one, too, if it is a procedure, and other values
+;;; are (object o).
 (define (lookup x sc) (cond ((assq x (scope-names sc)) => cdr) (else #f)))
 (define (reference x sc)
   (let ((b (lookup x sc)))
@@ -98,17 +100,24 @@
                ((and d (or (definition-line d) (definition-type d))) => value)  ; a procedure
                (else (as-a none (value 'any))))))       ; there is a complaint about its value
       ((standard) (value (second b)))
+      ((object) (value-of (second b) sc))
       ((type) (wrong (list (code x) "is a type, and not a value")))
       (else
        (let ((later? (memq x standard-procedures-for-later)))
-         (wrong (list "I do not know" (code x) (if later? "yet" "- it is no variable here"))
-                (list (if later? "say" "if it comes from a library, say") "what it takes and gives:"
-                      (code (list 'trust x '(-> ...))))))))))
+         (unknown! x (if later? "yet" "- it is no variable here")
+                   (list (if later? "say" "if it comes from a library, say") "what it takes and"
+                         "gives:" (code (list 'believe x '(-> ...))))))))))
+(define (unknown! x . more)             ; more: what to say if nothing better is known
+  (let ((line (about-unknown x)))
+    (if line (wrong (list "I do not know" (code x)) line)
+        (wrong (list "I do not know" (code x) (first more)) (second more)))))
 (define (type-written t sc)             ; t: as a program writes it
   (not-too-large! t)
   (reading-types (lambda () (parse t (scope-names sc))) wrong-in-type))
 (define (not-too-large! t) (if (larger-than? 1000 t) (wrong "this type is too large")))
-(define (wrong-in-type message parts) (wrong (list message (code (car parts)))))
+(define (wrong-in-type message parts)
+  (wrong (list message (code (car parts)))
+         (and (symbol? (car parts)) (about-unknown (car parts)))))
 (define (reading-types read k)          ; k gets the message and a list: the part that makes no
                                         ; sense, and the definition in which it stands, if it does
   (let ((x (call-with-current-continuation

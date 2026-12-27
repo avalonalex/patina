@@ -1,0 +1,576 @@
+;; Typed forms of `(patina typed)` one after the other, as at a prompt; chapter 16 of
+;; PRD/typed/TYPED_DESIGN.md (#1308).  What was checked before relies on what a name was then.  So
+;; if the name is defined again, the new thing has to be good for the old code.  And a refused form
+;; defines nothing, runs nothing, and changes nothing that the checker remembers.
+;;
+;; (gives value form)          evaluates the form in the environment of the prompt.
+;; (says (line ...) form ...)  is a typed form that is refused with these words.
+(import (scheme base) (scheme write) (scheme eval) (scheme repl) (srfi 64))
+
+(define here                            ; in Gauche programs are not at the place of its prompt
+  (cond-expand (gauche (eval '(find-module 'r7rs.user) (interaction-environment)))
+               (else (interaction-environment))))
+(for-each (lambda (form) (eval form here))
+          '((import (scheme base)) (import (scheme write)) (import (patina typed))
+            (import (prefix (only (scheme base) vector-fill!) base:))
+            (import (prefix (only (islands one) total) one:))))
+(define (as-text x) (let ((out (open-output-string))) (write x out) (get-output-string out)))
+(define (not-of-chibi? line)            ; which says this if a definition comes after an expression
+  (not (and (< 7 (string-length line)) (string=? "WARNING" (string-copy line 0 7)))))
+(define (lines text)
+  (let next ((chars (string->list text)) (line '()) (found '()))
+    (define (all) (let ((l (list->string (reverse line)))) (if (not-of-chibi? l) (cons l found) found)))
+    (cond ((null? chars) (reverse found))
+          ((char=? (car chars) #\newline) (next (cdr chars) '() (all)))
+          (else (next (cdr chars) (cons (car chars) line) found)))))
+(define (run form)                      ; the value or the message, and what the checker said
+  (let* ((said (open-output-string))
+         (value (parameterize ((current-error-port said))
+                  (guard (e ((error-object? e) (error-object-message e)) ((symbol? e) (list 'raised e)))
+                    (eval form here)))))
+    (cons value (lines (get-output-string said)))))
+(define-syntax gives
+  (syntax-rules () ((_ value form) (test-equal (as-text 'form) '(value) (run 'form)))))
+(define-syntax fine                     ; it is accepted; nobody asks for the value
+  (syntax-rules () ((_ form ...) (test-equal (as-text '(form ...)) '() (cdr (run '(typed form ...)))))))
+;; When chibi compiles a definition, the name loses its value, also if the definition never runs.
+;; So after a refused form at its prompt the name is nothing.  In Gauche this happens to a name that
+;; was imported.  `still` is for what is as before in the others, and `still-in-patina` for that.
+(define-syntax still
+  (syntax-rules () ((_ value form) (cond-expand (chibi #f) (else (gives value form))))))
+(define-syntax still-in-patina
+  (syntax-rules () ((_ value form) (cond-expand (chibi #f) (gauche #f) (else (gives value form))))))
+(define-syntax says
+  (syntax-rules ()
+    ((_ (line ...) form ...)
+     (test-equal (as-text '(form ...))
+       '("typed: this program is refused, and was not run" line ...)
+       (run '(typed form ...))))))
+
+(test-begin "typed-again")
+
+(test-group "a procedure that is defined again"
+  (gives 2 (typed (: next (-> Integer Integer)) (define (next n) (+ n 1)) (next 1)))
+  (gives 3 (typed (use next) (: later (-> Integer Integer)) (define (later n) (next (next n)))
+                  (later 1)))
+  (says ("in (define next)"
+         "   code that was checked before relies on what this was: (: next (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: next (-> Integer String)) (define (next n) (number->string n)))
+  (still 3 (typed (use later) (later 1)))       ; it was refused, so nothing has changed
+  (gives 11 (typed (: next (-> Integer Natural)) (define (next n) (+ 10 (abs n))) (next 1)))
+  (gives 21 (typed (use later) (later 1)))
+  (fine (: tried (-> Integer Integer)) (define (tried n) n))
+  (gives "5" (typed (: tried (-> Integer String)) (define (tried n) (number->string n)) (tried 5)))
+  (gives 6 (typed (: odd-one (-> Integer Integer)) (define (odd-one n) (+ n 5)) (odd-one 1)))
+  (gives #t (begin (define (odd-one n) "not typed") #t))
+  (says ("in (use odd-one)" "   I see no typed form that has defined this odd-one"
+         "   if it is not typed, say what to expect of it: (believe odd-one ...)")
+    (use odd-one) (+ 1 (odd-one 1)))
+  (cond-expand
+   (chibi #f)                           ; there it has no value here, and the message says so
+   (gauche #f)
+   (else (says ("in (define next 5)"
+                "   next comes from another typed form, by (use ...), and cannot be defined here too")
+           (use next) (define next 5) next))))
+
+(test-group "values"
+  (gives 1 (typed (define numbers '(1 2 3)) (: first-number (-> Integer))
+                  (define (first-number) (car numbers)) (first-number)))
+  (says ("in (define numbers)"
+         "   code that was checked before relies on what this was: (: numbers (List 1 2 3)) and it is never assigned"
+         "   give the new one another name")
+    (define numbers 5))
+  (says ("in (define numbers)"
+         "   code that was checked before relies on what this was: (: numbers (List 1 2 3)) and it is never assigned"
+         "   give the new one another name")
+    (: numbers (List Integer Integer Integer)) (define numbers '(1 2 3)) (set! numbers '(4 5 6)))
+  (gives 1 (typed (: digits (Listof Natural)) (define digits '(1 2 3)) (: first-digit (-> Natural))
+                  (define (first-digit) (if (pair? digits) (car digits) 0)) (first-digit)))
+  ;; a test tells what digits is only because nobody assigns it
+  (says ("in (define digits)"
+         "   code that was checked before relies on what this was: (: digits (Listof Natural)) and it is never assigned"
+         "   give the new one another name")
+    (: digits (Listof Natural)) (define digits '(7)) (set! digits '()))
+  ;; nor may it get another value of this type: the checked code can know more of this one
+  (says ("in (define digits)"
+         "   code that was checked before relies on what this was: (: digits (Listof Natural)) and it is never assigned"
+         "   give the new one another name")
+    (: digits (Listof Natural)) (define digits '()))
+  (still 1 (typed (use first-digit) (first-digit)))
+  ;; of these there can be many with the same value, so the name counts too
+  (fine (define symbol 'abc) (define nothing '()) (define yes #t) (define letter-a #\a)
+        (define end (eof-object)))
+  (gives #t (begin (define symbol-2 'abc) (define nothing-2 '()) (define yes-2 #t)
+                   (define letter-2 #\a) (define end-2 (eof-object)) #t))
+  (says ("in (use symbol-2)" "   I see no typed form that has defined this symbol-2"
+         "   if it is not typed, say what to expect of it: (believe symbol-2 ...)")
+    (use symbol-2) symbol-2)
+  (says ("in (use nothing-2)" "   I see no typed form that has defined this nothing-2"
+         "   if it is not typed, say what to expect of it: (believe nothing-2 ...)")
+    (use nothing-2) nothing-2)
+  (says ("in (use yes-2)" "   I see no typed form that has defined this yes-2"
+         "   if it is not typed, say what to expect of it: (believe yes-2 ...)")
+    (use yes-2) yes-2)
+  (says ("in (use letter-2)" "   I see no typed form that has defined this letter-2"
+         "   if it is not typed, say what to expect of it: (believe letter-2 ...)")
+    (use letter-2) letter-2)
+  (says ("in (use end-2)" "   I see no typed form that has defined this end-2"
+         "   if it is not typed, say what to expect of it: (believe end-2 ...)")
+    (use end-2) end-2)
+  (gives abc (typed (use symbol) symbol)))
+
+(test-group "a variable that gets other values"
+  (fine (define one (list 1)) (: two (U (Listof Integer) String)) (define two one)
+        (: change! (-> Void)) (define (change!) (set! two "s"))
+        (: in-one (-> Integer)) (define (in-one) (car one)))
+  (says ("in (use one)"                         ; at this moment it has the value of two
+         "   two has the same value now, and it gets others: one could be another name for it"
+         "   if it is not, say so: (believe one ...)")
+    (use one) (list-ref one 0))
+  (says ("in (use two)"
+         "   two gets other values, and only the form that defines it sees when: define a procedure there that gives its value")
+    (use two change!) (change!) (list-ref two 0))
+  (gives #t (begin (define another-one one) #t))
+  (says ("in (use another-one)"
+         "   two has the same value now, and it gets others: another-one could be another name for it"
+         "   if it is not, say so: (believe another-one ...)")
+    (use another-one) (car another-one))
+  (gives #t (begin (change!) #t))
+  (gives 1 (typed (use another-one) (car another-one)))
+  ;; the old code writes into it too, so the new one has to take the same
+  (gives 1 (typed (: level Integer) (define level 1) (: level-now (-> Integer))
+                  (define (level-now) level) (: level-set! (-> Integer Void))
+                  (define (level-set! n) (set! level n)) (level-now)))
+  (says ("in (define level)"
+         "   code that was checked before relies on what this was: (: level Integer) and it is assigned"
+         "   give the new one another name")
+    (: level Integer) (define level 5))
+  (says ("in (define level)"
+         "   code that was checked before relies on what this was: (: level Integer) and it is assigned"
+         "   give the new one another name")
+    (: level Natural) (define level 5) (set! level 6))
+  (says ("in (define level)"
+         "   code that was checked before relies on what this was: (: level Integer) and it is assigned"
+         "   give the new one another name")
+    (: level (U Integer #f)) (define level 5) (set! level 6))
+  (gives 7 (typed (: level Integer) (define level 5) (set! level 7) level))
+  (gives 7 (typed (use level-now) (level-now))))
+
+(test-group "records"
+  (gives 3 (typed (: make-named (-> (U String #f) named))
+                  (define-record-type named (make-named name) named? (name name-of))
+                  (: long (-> named Integer))
+                  (define (long x) (if (and (named? x) (name-of x)) (string-length (name-of x)) 0))
+                  (long (make-named "abc"))))
+  ;; the reader of a field gives the same each time, and the checked code relies on that
+  (says ("in (define name-of)"
+         "   code that was checked before relies on what this was: (: name-of (-> named (U String #f))) and it is never assigned"
+         "   give the new one another name")
+    (use named) (: name-of (-> named (U String #f))) (define (name-of x) #f))
+  (says ("in (define named?)"
+         "   code that was checked before relies on what this was: (: named? (-> Any Boolean : named)) and it is never assigned"
+         "   give the new one another name")
+    (: named? (-> Any Boolean)) (define (named? x) #t)))
+
+(test-group "names of standard Scheme"
+  (gives 2 (typed (list-ref '(1 2) 1)))
+  (says ("in (define list-ref)"
+         "   code that was checked before uses the list-ref of standard Scheme here: give this one another name")
+    (: list-ref (-> Integer Integer)) (define (list-ref n) n))
+  (still-in-patina 2 (list-ref '(1 2) 1))
+  (gives "abab" (typed (: square (-> String String)) (define (square s) (string-append s s))
+                       (square "ab")))
+  (gives 4 (typed (use square) (string-length (square "ab"))))
+  (gives "a" (typed (: square (-> String String)) (define (square s) s) (square "a")))
+  (gives 2 (typed (vector-ref (vector 1 2) 1)))
+  (gives 2 (typed (believe vector-ref (-> Any Any Integer)) (vector-ref (vector 1 2) 1)))
+  (cond-expand
+   (chibi #f)                           ; these two have a new variable here, before anybody looks
+   (gauche #f)
+   (else (says ("in (define (base:vector-fill! v) v)"
+                "   base:vector-fill! is vector-fill! of standard Scheme here, so this needs another name")
+           (define (base:vector-fill! v) v))))
+  (gives (1 2) (typed (append '(1) '(2))))
+  (gives #t (begin (define (append x) x) #t))   ; what other code does is another matter
+  (gives 5 (typed (: append (-> Integer Integer)) (define (append x) x) (append 5)))
+  ;; If a macro writes the form, one name can mean two things in it.
+  (gives #t (begin (define-syntax add-3 (syntax-rules () ((_ e) (typed (+ (string-length "abc") e)))))
+                   #t))
+  (gives 4 (add-3 1))
+  (test-equal "string-length, and another string-length"
+    '("typed: this program is refused, and was not run" "in (string-length \"abc\")"
+      "   I do not know string-length"
+      "   it is not the one of (scheme base) here: that is not imported, or something hides it")
+    (run '(let ((string-length car)) (add-3 (string-length '(1 2)))))))
+
+(test-group "types"
+  (gives 1 (typed (define-type Size Natural) (: size (-> Size)) (define (size) 1) (size)))
+  (gives "L" (typed (define-type Size (U 'small 'large)) (: letter (-> Size String))
+                    (define (letter s) (if (eq? s 'small) "S" "L")) (letter 'large)))
+  (says ("in (letter (size))" "   (size) is Size and has to be Size"
+         "   two types have this name: there are two definitions or two (All (A) ...), or one that means another type at each call")
+    (use letter size) (letter (size)))
+  (gives "S" (typed (use letter Size) (: small Size) (define small 'small) (letter small))))
+
+(test-group "a macro defines it, or it becomes a macro"
+  (fine (: add-one (-> Integer Integer)) (define (add-one n) (+ n 1))
+        (: add-two (-> Integer Integer)) (define (add-two n) (add-one (add-one n))))
+  (says ("in (define add-one)"
+         "   code that was checked before relies on what this was: (: add-one (-> Integer Integer)) and it is never assigned"
+         "   or that was another variable with this name: where macros are at work I cannot see that, so give the new one another name")
+    (define-syntax def (syntax-rules () ((_ x e) (define x e)))) (def add-one (lambda (n) "no")))
+  (says ("in (define add-one)"
+         "   code that was checked before relies on what this was: (: add-one (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (define-values (first-of . add-one) (values 1 2 3)))
+  (still 3 (typed (use add-two) (add-two 1)))
+  (gives "hey!!" (typed (define-syntax def (syntax-rules () ((_ x e) (define x e))))
+                        (: shout (-> String String)) (def shout (lambda (s) (string-append s "!")))
+                        (: shout-twice (-> String String)) (define (shout-twice s) (shout (shout s)))
+                        (shout-twice "hey")))
+  (says ("in (define shout)"
+         "   code that was checked before relies on what this was: (: shout (-> String String)) and it is never assigned"
+         "   give the new one another name")
+    (: shout (-> String Integer)) (define (shout s) (string-length s)))
+  (gives 2 (typed (define-syntax thrice (syntax-rules () ((_ e) (begin e e e)))) (thrice 2)))
+  (says ("in (thrice 2)" "   I do not know thrice"
+         "   a macro is known only in the typed form that defines it")
+    (thrice 2))
+  ;; Such a form is refused, too.  But a system defines a macro when it reads the form, and that is
+  ;; before the checker has its say.
+  (says ("in (define-syntax add-one)"
+         "   code that was checked before relies on what this was: (: add-one (-> Integer Integer)) and it is never assigned"
+         "   or that was another variable with this name: where macros are at work I cannot see that, so give the new one another name")
+    (define-syntax add-one (syntax-rules () ((_ n) "no"))))
+  (gives "no" (add-one 1)))
+
+(test-group "what somebody believes"
+  (gives #t (begin (define (believed n) (+ n 1)) #t))
+  (fine (believe believed (-> Integer Integer)) (believe not-yet (-> Integer Integer))
+        (: both (-> Integer Integer)) (define (both n) (believed (not-yet n))))
+  (fine (: not-yet (-> Integer Natural)) (define (not-yet n) (abs n)))
+  (gives 6 (typed (use both) (both -5)))
+  (says ("in (define believed)"
+         "   code that was checked before relies on what this was: (: believed (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: believed (-> Integer String)) (define (believed n) "no"))
+  (says ("in (define not-yet)"
+         "   code that was checked before relies on what this was: (: not-yet (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: not-yet (-> Integer String)) (define (not-yet n) "no"))
+  ;; it was said of what was there then
+  (gives #t (begin (define (half n) (quotient n 2)) #t))
+  (fine (believe half (-> Integer Integer)))
+  (gives 3 (typed (use half) (half 6)))
+  (gives #t (begin (define (half n) "no") #t))
+  (says ("in (use half)" "   I see no typed form that has defined this half"
+         "   if it is not typed, say what to expect of it: (believe half ...)")
+    (use half) (half 6)))
+
+(test-group "another name for the same thing"
+  (gives #t (begin (typed (: minus-one (-> Integer Integer)) (define (minus-one n) (- n 1)))
+                   (define one-less minus-one) #t))
+  (gives -2 (typed (use one-less) (: three-less (-> Integer Integer))
+                   (define (three-less n) (- (one-less n) 2)) (three-less 1)))
+  (says ("in (define one-less)"
+         "   code that was checked before relies on what this was: (: one-less (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: one-less (-> Integer String)) (define (one-less n) "no"))
+  ;; the code that uses one-less does not see the variable minus-one
+  (gives "x" (typed (: minus-one (-> Integer String)) (define (minus-one n) "x") (minus-one 1)))
+  (still -2 (typed (use three-less) (three-less 1))))
+
+(test-group "a refused form changes nothing"
+  (gives #t (begin (define witness (vector 0)) #t))
+  (gives 1 (typed (: v Integer) (define v 1) (: v-now (-> Integer)) (define (v-now) v) (v-now)))
+  (says ("in (+ 1 \"a\")" "   \"a\" has to be Number")
+    (: cddr (-> Any String)) (define (cddr x) "s") (define brand-new 5)
+    (believe witness (Vectorof Any)) (vector-set! witness 0 'seen) (+ 1 "a"))
+  (gives 0 (vector-ref witness 0))
+  (still-in-patina () (cddr '(1 2)))
+  (cond-expand
+   (chibi #f)
+   (else (says ("in (use brand-new)" "   brand-new has no value here") (use brand-new) 1)))
+  (says ("in (+ 1 \"a\")" "   \"a\" has to be Number")
+    (: v-now (-> Natural)) (define (v-now) 5) (define-type Size String) (+ 1 "a"))
+  (still 1 (typed (use v-now) (v-now)))
+  (says ("in (+ 1 \"a\")" "   \"a\" has to be Number") (use v) (+ 1 "a"))
+  (fine (: cadr (-> Any String)) (define (cadr x) "s"))         ; no checked code has used it
+  (gives "s" (typed (use cadr) (cadr 1))))
+
+(test-group "forms that are left before their end"
+  ;; what it has defined is known before its last expression runs
+  (gives (raised stop)
+    (typed (: raise-it (-> Any Nothing)) (define (raise-it x) (raise x))
+           (: kept (-> Integer Integer)) (define (kept n) (* n 2)) (raise-it 'stop)))
+  (gives 4 (typed (use kept) (kept 2)))
+  (gives #t (begin (define (stop-here) (raise 'stop)) #t))
+  (gives (raised stop)
+    (typed (: lost (-> Integer Integer)) (define (lost n) (* n 2)) (believe stop-here (-> Integer))
+           (define v2 (stop-here)) v2))
+  (says ("in (use lost)" "   I see no typed form that has defined this lost"
+         "   if it is not typed, say what to expect of it: (believe lost ...)")
+    (use lost) (lost 2))
+  ;; a continuation comes back into a form that has been left
+  (gives 2 (typed (: again (U #f (-> Integer Nothing))) (define again #f)
+                  (define x (ann (call/cc (lambda (k) (set! again k) 1)) Integer))
+                  (let ((k again)) (set! again #f) (if k (k 2))) x))
+  ;; an error leaves a typed form inside a procedure that another one calls, which goes on
+  (gives #t
+    (begin
+      (define (stop) (raise 'stop))
+      (define (try)
+        (guard (e (#t 5)) (let () (typed (believe stop (-> Integer)) (define got (stop)) got))))
+      #t))
+  (fine (believe try (-> Any)) (: tried-it Any) (define tried-it (try))
+        (: third (-> Integer Integer)) (define (third n) (quotient n 3)))
+  (gives 2 (typed (use third) (third 7))))
+
+(test-group "another name for it"
+  (gives #t (begin (define my-total one:total) #t))
+  (fine (use my-total) (: nothing (-> Integer)) (define (nothing) (my-total '())))
+  (fine (: my-total (-> Any Natural)) (define (my-total b) 0))
+  (says ("in (define my-total)"
+         "   code that was checked before relies on what this was: (: my-total (-> Basket Natural)) and it is never assigned"
+         "   give the new one another name")
+    (: my-total (-> Any String)) (define (my-total b) "no")))
+
+(test-group "a name that was imported"
+  (gives 0 (typed (use one:total) (: nothing-to-pay (-> Integer)) (define (nothing-to-pay) (one:total '()))
+                  (nothing-to-pay)))
+  (says ("in (define one:total)"
+         "   code that was checked before relies on what this was: (: one:total (-> Basket Natural)) and it is never assigned"
+         "   give the new one another name")
+    (: one:total (-> Any String)) (define (one:total b) "all of it")))
+
+;; The same text runs again, and what others rely on is as before.
+(test-group "a form that runs twice"
+  (gives #t (begin (define form '(typed (: same (-> Integer Integer)) (define (same n) (+ n 1)))) #t))
+  (test-equal "the first time" '() (cdr (run (eval 'form here))))
+  (gives 2 (typed (use same) (: same-too (-> Integer Integer)) (define (same-too n) (same n))
+                  (same-too 1)))
+  (test-equal "and once more" '() (cdr (run (eval 'form here))))
+  (says ("in (define same)"
+         "   code that was checked before relies on what this was: (: same (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: same (-> Integer String)) (define (same n) "no"))
+  ;; and now it is the same form, because a continuation goes back to the place before it
+  (gives #t (begin (define back #f) (define out #f) #t))
+  (gives #t (begin (call-with-current-continuation (lambda (k) (set! back k)))
+                   (typed (: once (-> Integer Integer)) (define (once n) (+ n 1)))
+                   (if out (out 'again))
+                   #t))
+  (gives 2 (typed (use once) (: once-too (-> Integer Integer)) (define (once-too n) (once n))
+                  (once-too 1)))
+  (gives again (call-with-current-continuation (lambda (k) (set! out k) (back 1))))
+  (says ("in (define once)"
+         "   code that was checked before relies on what this was: (: once (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: once (-> Integer String)) (define (once n) "no")))
+
+(test-group "small forms"
+  (fine (use kept))
+  (gives 5 (typed (begin (define in-begin 5)) in-begin))
+  (gives 6 (typed (use in-begin) (+ in-begin 1))))
+
+;; The same form can run many times, and each time defines other variables.
+(test-group "typed in a procedure"
+  (gives (11 12 13)
+    (begin
+      (define (adder n)
+        (typed (believe n Integer) (: add (-> Integer Integer)) (define (add m) (+ n m)) add))
+      (map (lambda (n) ((adder n) 10)) '(1 2 3))))
+  (gives (1 (2 3))
+    (begin
+      (define (first-and-rest l)
+        (typed (believe l (Pairof Any Any)) (list (car l) (cdr l))))
+      (first-and-rest '(1 2 3)))))
+
+;; The rest is from somebody who tried to get wrong programs accepted, and got them.
+(test-group "others can know more than a type"
+  (fine (: a (Listof Integer)) (define a '()) (: b Boolean) (define b (pair? a))
+        (: g (-> Integer)) (define (g) (if b (car a) 0)))
+  (says ("in (define b)"
+         "   code that was checked before relies on what this was: (: b Boolean) and it is never assigned"
+         "   give the new one another name")
+    (: b Boolean) (define b #t))
+  (still 0 (typed (use g) (g)))
+  (fine (define text "abc") (: same-text (U String #f)) (define same-text text)
+        (: length-of-it (-> Integer)) (define (length-of-it) (string-length same-text)))
+  (says ("in (define same-text)"
+         "   code that was checked before relies on what this was: (: same-text (U String #f)) and it is never assigned"
+         "   give the new one another name")
+    (: same-text (U String #f)) (define same-text #f))
+  (fine (define five 5) (: more (-> Integer Integer)) (define (more n) (+ n five)))
+  (fine (define five 5))                ; this is no other value
+  (says ("in (define five)"
+         "   code that was checked before relies on what this was: (: five 5) and it is never assigned"
+         "   give the new one another name")
+    (define five 6)))
+
+(test-group "a new version of a whole form"
+  (fine (: down (-> Integer Integer)) (define (down n) (if (< n 1) n (down (- n 1)))))
+  (fine (: down (-> Integer Natural)) (define (down n) (if (< n 1) 0 (down (- n 1)))))
+  ;; the old one relies on itself, and somebody could still have it
+  (says ("in (define down)"
+         "   code that was checked before relies on what this was: (: down (-> Integer Natural)) and it is never assigned"
+         "   give the new one another name")
+    (: down (-> Integer String)) (define (down n) (if (< n 1) "0" (down (- n 1)))))
+  (gives #t (begin (define records '(typed (: make-p (-> Integer p)) (define-record-type p (make-p x) p? (x p-x))
+                                           (: get (-> p Integer)) (define (get v) (p-x v))))
+                   #t))
+  (test-equal "with a record" '() (cdr (run (eval 'records here))))
+  (test-equal "and once more: p is another type now"
+    '("in (define p-x)"
+      "   code that was checked before relies on what this was: (: p-x (-> p Integer)) and it is never assigned"
+      "   give the new one another name")
+    (cdr (run (eval 'records here))))
+  (still 4 (typed (use make-p get) (get (make-p 4))))
+  (fine (define-type Amount Integer))
+  (fine (use Amount) (: twice (-> Amount Amount)) (define (twice n) (* 2 n)))
+  (fine (define-type Amount String))    ; when a program runs, types are gone
+  (gives 4 (typed (use twice) (twice 2))))
+
+;; `also-top` is the old one, and it calls whatever `bottom` is.
+(test-group "a form that is not forgotten"
+  (fine (: bottom (-> Integer)) (define (bottom) 1) (: top (-> Integer)) (define (top) (+ 1 (bottom))))
+  (gives #t (begin (define also-top top) #t))
+  (gives 2 (typed (use also-top) (: far (-> Integer)) (define (far) (also-top)) (far)))
+  (says ("in (define bottom)"
+         "   code that was checked before relies on what this was: (: bottom (-> Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: bottom (-> String)) (define (bottom) "no") (: top (-> Integer)) (define (top) 5))
+  (still 2 (typed (use far) (far)))
+  (fine (: under (-> Integer)) (define (under) 1))
+  (gives #t (begin (define over (typed (use under) (ann (lambda () (+ 1 (under))) (-> Integer)))) #t))
+  (says ("in (define under)"            ; it is in use, and no name says so
+         "   code that was checked before relies on what this was: (: under (-> Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: under (-> String)) (define (under) "no"))
+  (fine (: hook-1 (-> Integer Any)) (define (hook-1 n) n)
+        (: set-hook! (-> Void)) (define (set-hook!) (set! hook-1 (lambda (n) "a text"))))
+  (says ("in (define hook-1)"
+         "   code that was checked before relies on what this was: (: hook-1 (-> Integer Any)) and it is assigned"
+         "   give the new one another name")
+    (: hook-1 (-> Integer Integer)) (define (hook-1 n) n))
+  (fine (: thing Any) (define (thing) 1) (: call-it (-> Any))
+        (define call? (procedure? thing)) (define (call-it) (if call? thing 0)))
+  (says ("in (define thing)"
+         "   code that was checked before relies on what this was: (: thing Any) and it is never assigned"
+         "   give the new one another name")
+    (: thing Any) (define thing 5)))
+
+;; What a name means can change between the moment when a form is read and the one when it runs.
+(test-group "later"
+  (gives #t (begin (define (e-and-1) (typed (+ 1 (exp 1)))) #t))
+  (gives #t (begin (define (exp x) "s") #t))
+  (test-equal "exp is not imported"
+    '("typed: this program is refused, and was not run" "in (exp 1)" "   I do not know exp"
+      "   it is not the one of (scheme inexact) here: that is not imported, or something hides it")
+    (run '(e-and-1)))
+  ;; while a form runs, another one is checked that relies on what the first one is to replace
+  (cond-expand
+   (chibi #f)                           ; there it has no value while the form runs
+   (else
+    (gives #t (begin (define (hook)
+                       (eval '(typed (use old) (: of-old (-> Integer)) (define (of-old) (+ 1 (old 1)))) here)
+                       0)
+                     #t))
+    (fine (: old (-> Integer Integer)) (define (old n) n))
+    (says ("in ((: of-old (-> Integer)) (define (of-old) (+ 1 (old 1))))"
+           "   a typed form that has not come to its end defines old in another way, and this one would rely on what it was"
+           "   if that one was stopped by an error, take another name here")
+      (believe hook (-> Any)) (define waited (hook)) (: old (-> Integer String)) (define (old n) "no"))))
+  ;; the same for a name of standard Scheme; in chibi and Gauche it is empty at that moment
+  (cond-expand
+   (chibi #f) (gauche #f)
+   (else
+    (gives #t (begin (define (hook-2)
+                       (eval '(typed (: three (-> Integer)) (define (three) (+ 1 (truncate 3)))) here))
+                     #t))
+    (says ("in ((: three (-> Integer)) (define (three) (+ 1 (truncate 3))))"
+           "   a typed form that has not come to its end defines truncate in another way, and this one would rely on what it was"
+           "   if that one was stopped by an error, take another name here")
+      (believe hook-2 (-> Any)) (define also-waited (hook-2))
+      (: truncate (-> Integer String)) (define (truncate n) "no"))))
+  ;; on some systems a name is empty while the form runs that defines it again
+  (fine (: step (-> Integer Integer)) (define (step n) (+ n 1))
+        (: two-steps (-> Integer Integer)) (define (two-steps n) (step (step n))))
+  (says ("in (define step)"
+         "   code that was checked before uses this, and this form does something before it defines it again: define it first")
+    (use two-steps) (define three (two-steps 1))
+    (: step (-> Integer Integer)) (define (step n) (+ n 2)))
+  (says ("in (define step)"             ; it does something before it has a value itself
+         "   code that was checked before uses this, and this form does something before it defines it again: define it first")
+    (use two-steps) (: step (-> Integer Integer)) (define step (begin (two-steps 1) (lambda (n) (+ n 2)))))
+  (cond-expand (chibi #f)
+   (else
+    (gives 5 (typed (use two-steps) (: step (-> Integer Integer)) (define (step n) (+ n 2))
+                    (define five-now (two-steps 1)) five-now))
+    ;; this calls nothing that others could have written
+    (fine (define table (vector 1 (+ 1 1))) (: step (-> Integer Integer)) (define (step n) (+ n 3))))))
+
+;; A form in a recursive procedure is there more than once at a time, and each run is for itself.
+(test-group "a form in the middle of itself"
+  (fine (: num (-> Integer Integer)) (define (num n) n) (: str (-> Integer String)) (define (str n) "s"))
+  (gives #t
+    (begin
+      (define (island g go)
+        (typed (use g) (believe go (-> Any)) (define went (go)) (define f g) f))
+      #t))
+  ;; the run in the middle is refused, except in Gauche: f has no value yet, so it could be the other f
+  (test-equal "the first run ends last" 6
+    (car (run '(begin
+                 (define h (island num (lambda () (guard (e (#t 0)) (island str (lambda () (raise 'stop)))))))
+                 (typed (use h) (+ 1 (h 5))))))))
+
+;; The run in the middle is at its end, and the first one is not: it will give `found` another value.
+(test-group "one of two runs has ended"
+  (gives #t
+    (begin
+      (define runs 0)
+      (define finds '(typed (believe find (-> (Listof Integer))) (: found (Listof Integer)) (define found (find))))
+      (define (find)
+        (set! runs (+ runs 1))
+        (if (= runs 2) '(1)
+            (begin (eval finds here)
+                   (eval '(typed (use found) (: any-found? Boolean) (define any-found? (pair? found))) here)
+                   '())))
+      #t))
+  (test-equal "found is not to be used yet"
+    '("typed: this program is refused, and was not run"
+      "in ((: any-found? Boolean) (define any-found? (pair? found)))"
+      "   a typed form that has not come to its end defines found in another way, and this one would rely on what it was"
+      "   if that one was stopped by an error, take another name here")
+    (run '(eval finds here))))
+
+(test-group "a form in a procedure that calls itself"
+  (gives 14
+    (begin
+      (define (count-up n)
+        (typed (believe n Integer) (believe count-up (-> Integer Integer))
+               (define before (if (= n 0) 10 (count-up (- n 1))))
+               (: next-one (-> Integer)) (define (next-one) (+ 1 before))
+               (next-one)))
+      (count-up 3))))
+
+(test-group "a number that is not equal to itself"
+  (gives #t (typed (: q Real) (define q (/ 0. 0.)) (: is-q (-> Boolean)) (define (is-q) (= q q)) #t))
+  (says ("in (define q)"
+         "   code that was checked before relies on what this was: (: q Real) and it is never assigned"
+         "   give the new one another name")
+    (: q String) (define q "no")
+    (: also-q String) (define also-q q)))
+
+(test-group "a macro that writes typed forms"
+  (gives 1
+    (begin
+      (define-syntax with-helper
+        (syntax-rules ()
+          ((_ name) (typed (: helper (-> Integer)) (define (helper) 1)
+                           (: name (-> Integer)) (define (name) (helper))))))
+      (with-helper from-macro)
+      (typed (use from-macro) (from-macro)))))
+
+(test-end "typed-again")

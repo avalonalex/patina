@@ -8,7 +8,7 @@
   (cons (maker-of f) (cons (list-ref f 3) (append-map cdr (fields-of f)))))
 
 ;; For the scope: the types and record types of a program, which can mention each other.
-(define (types-of-program items)
+(define (types-of-program items sc)     ; sc: what is there before
   (define lines (filter (kind? 'line) items))
   (define types (filter (kind? 'type 'record) items))
   (define new
@@ -27,7 +27,7 @@
             (wrong (string-copy message 0 (- (string-length message) 1)))     ; without the colon
             (wrong-in-type message parts)))))
   (if (> (length types) 1000) (wrong "one program can have up to 1000 types"))
-  (first-ones (reading-types (lambda () (define-types new standard-types)) complain-about)
+  (first-ones (reading-types (lambda () (define-types new (scope-names sc))) complain-about)
               (length new)))
 (define (line-of x lines) (any? (lambda (l) (and (eq? x (car (item-names l))) l)) lines))
 (define (as-a-type f lines)             ; (record (Box A) (A #t)), as `define-types` wants it

@@ -452,11 +452,11 @@
 (test-group "names"
   (says ("in (list size)"
          "   I do not know size - it is no variable here"
-         "   if it comes from a library, say what it takes and gives: (trust size (-> ...))")
+         "   if it comes from a library, say what it takes and gives: (believe size (-> ...))")
     (list size))
   (says ("in (load \"tea.scm\")"
          "   I do not know load yet"
-         "   say what it takes and gives: (trust load (-> ...))")
+         "   say what it takes and gives: (believe load (-> ...))")
     (load "tea.scm"))
   (says ("in (set! size 5)"
          "   I know no variable size")
@@ -509,7 +509,7 @@
          "   the systems do not agree what such a word does as an element of a vector")
     (quasiquote #(1 unquote 5)))
   (says ("in `(1 ,(+ 1 1))"
-         "   the systems do not agree what unquote does in a template when it is a variable")
+         "   the systems do not agree what unquote does in a template when it means something else here")
     (let ((unquote list)) `(1 ,(+ 1 1))))
   (says ("in `(1 `(2 unquote (3 ,(+ 1 1))))"
          "   if one template is in another one, the systems do not agree what ` , and ,@ mean after a dot")

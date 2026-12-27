@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25, repository `main` at `5c51ed36` |
-| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). Two are in `lib/`: [T0](#t0), [`(patina typed types)`](../lib/patina/typed/types.sld), and [T1](#t1), [`(patina typed check)`](../lib/patina/typed/check.sld). For the others there is a design, and a prototype that runs |
+| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). Those up to [T3](#t3) are in `lib/`: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives each procedure a type line. For the others there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -260,7 +260,7 @@ is built, there is also what it has in `lib/`.
 | [T0](#t0), built | Types as sets of values, and how one writes them | 740, built with 670 | [D0](#d0), [D1](#d1), [D5](#d5), [D6](#d6) | 2, 19 | [#1305](https://github.com/avalonalex/patina/issues/1305); [#1350](https://github.com/avalonalex/patina/pull/1350) |
 | [T1](#t1), built | The checker for everyday types | 2,370, built with 1,820 | T0, [D3](#d3) | 3, 4, 6, 7, most of 5 | [#1306](https://github.com/avalonalex/patina/issues/1306); [#1369](https://github.com/avalonalex/patina/pull/1369), [#1373](https://github.com/avalonalex/patina/pull/1373) |
 | [T2](#t2), built | A type for everything in standard Scheme; macros | 610, built with 740 | T1 | 19, part of 20 | [#1307](https://github.com/avalonalex/patina/issues/1307); [#1390](https://github.com/avalonalex/patina/pull/1390) |
-| [T3](#t3) | `typed` and `use` in a program | 370 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
+| [T3](#t3), built | `typed` and `use` in a program | 370, built with 600 | T2 | part of 16 | [#1308](https://github.com/avalonalex/patina/issues/1308) |
 | [T4](#t4) | Loops, and procedures without a type line | 420 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309) |
 | [T5](#t5) | Files and libraries. Then the look back: [D2](#d2) | 400 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310) |
 | [T6](#t6) | Numbers: conditions in types | 1,310 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311) |
@@ -313,8 +313,10 @@ random programs with macros are run as they are and as the expander makes them, 
 2026-12-26. It refuses a macro about which the systems do not agree.
 
 <a id="t3"></a>**T3. `typed`.** The macro, and what makes it safe: a name in the text means what the program means by
-it, not what the checker thinks. From here on a program can use the library, with a type line for each procedure and
-each loop.
+it, not what the checker thinks. From here on a program can use the library, with a type line for each procedure, and
+loops written as procedures. It is in `lib/` since 2026-12-26. It is longer than in the prototype, because it remembers
+which names checked code relies on, and refuses a later form that would give one of them something else. The prototype
+lets nobody change the type of a name, whether somebody relies on it or not.
 
 <a id="t4"></a>**T4. Loops, and what has no type line.** The checker guesses what the variables of a loop hold, and then
 checks the guess. A procedure without a type line is read again at each call. This is what makes type lines inside of
@@ -391,6 +393,8 @@ Until then a program says with `believe` what it uses of them.
    first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some
    that killed the checker itself. In the second part it was three kinds, of which one stands with the [known
    gaps](typed/TYPED_DESIGN.md#the-promise-exactly) now, and again some that killed it.
+   In T3 there were two rounds. The first one found ten kinds. The second one found nine more, and half of them were in
+   a rule that had been put in after the first. That rule is gone.
 
 ## 6. Beside the collector and the JIT
 
@@ -463,7 +467,7 @@ and chibi and Gauche put in a replacement character.
   three designs, and those who compared the four.
 - Nobody has written a program with it for longer than an hour. What annoys on the third day is not known.
 - Typed Racket was asked through a web service that checks and does not run. TypeScript was run in its playground.
-- Of the stages, only T0 and T1 were built alone ([§4](#stages)). What the tests of the others cost
+- Of the stages, only those up to T3 were built alone ([§4](#stages)). What the tests of the others cost
   in CI is not known.
 - The code of the other three designs was not kept. What is said about them here was measured while it was there.
 - All times are from one machine, an Apple M4 Pro.

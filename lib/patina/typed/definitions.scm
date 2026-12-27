@@ -8,7 +8,8 @@
 ;;; name is no call yet.  Then it can be called when something runs that mentions this name.
 
 ;;; An item is a form of a program or a body, and it knows its number.  The kinds are `expression`,
-;;; `value`, `procedure`, `values` (of define-values), `record`, `type` and `line`, a type line.
+;;; `value`, `procedure`, `values` (of define-values), `record`, `type`, `belief` and `line`, a type
+;;; line.
 (define-record-type item
   (new-item kind form names expression number) item?
   (kind item-kind) (form item-form) (names item-names) (expression item-expression)
@@ -28,6 +29,7 @@
      (cond ((form-of? f 'begin) (items-of (cdr f)))
            ((form-of? f ':) (one 'line (list (second f)) (third f)))
            ((form-of? f 'define-type) (one 'type '() #f))
+           ((form-of? f 'believe) (one 'belief (list (second f)) (third f)))
            ((form-of? f 'define-record-type) (one 'record (record-names f) #f))
            ((form-of? f 'define-values) (one 'values (names-of (second f)) (third f)))
            ((not (form-of? f 'define)) (one 'expression '() f))
@@ -44,7 +46,8 @@
             (begin (check-lines! items sc) (look-at-block items sc want #f))))))
 ;; Each type line belongs to one definition.
 (define (check-lines! items sc)
-  (define defined (append-map item-names (filter (lambda (i) (not ((kind? 'line) i))) items)))
+  (define defined (append-map item-names
+                              (filter (lambda (i) (not ((kind? 'line 'belief) i))) items)))
   (fold (lambda (i names)
           (let ((x (car (item-names i))))
             (parameterize ((place (item-form i)))
@@ -75,7 +78,7 @@
                                         ; line.  Then the look can go on to the end, and one more is
                                         ; enough for all variables of this kind
 (define-record-type definition
-  (make-definition item block line type rule state inside) definition?
+  (make-definition item block line type rule state inside mentioned?) definition?
   (item definition-item) (block definition-block)
   (line definition-line)                ; the type that somebody has said, or #f
   (type definition-type set-definition-type!)   ; or the one that a procedure turned out to have
@@ -83,9 +86,10 @@
   (state definition-state set-definition-state!)        ; `waiting`: a procedure that nobody has
                                         ; looked at; `broken`: do not use it, there is a complaint;
                                         ; or #f, as for most
-  (inside definition-inside set-definition-inside!))    ; definitions of what is in its value
+  (inside definition-inside set-definition-inside!)     ; definitions of what is in its value
+  (mentioned? definition-mentioned? set-definition-mentioned!))         ; does somebody need it?
 (define (look-at-block items sc want top?)
-  (let* ((forms (filter (lambda (i) (not ((kind? 'line 'type) i))) items))
+  (let* ((forms (filter (lambda (i) (not ((kind? 'line 'type 'belief) i))) items))
          (entries                       ; for the scope
           (append-map (lambda (i)
                         (map (lambda (x)
@@ -100,7 +104,7 @@
         b))
     (let number ((l items) (n 1))
       (if (pair? l) (begin (set-item-number! (car l) n) (number (cdr l) (+ n 1)))))
-    (settled vs (lambda () (run-items forms (new-block) want)))))
+    (let ((r (settled vs (lambda () (run-items forms (new-block) want))))) (if top? sc r))))
 (define (can-be-assigned! x d)          ; if it cannot be, that is a complaint
   (if ((kind? 'record) (definition-item d))
       (wrong (list (code x) "belongs to a record type, and cannot be assigned")))
@@ -119,14 +123,14 @@
 (define (definitions-of i b types)
   (define (wrong-line? x) (let ((line (assq x types))) (and line (not (cdr line)))))
   (if (and ((kind? 'record) i) (not (wrong-line? (car (item-names i)))))
-      (map (lambda (p) (make-definition i b (first p) #f (second p) #f '()))
+      (map (lambda (p) (make-definition i b (first p) #f (second p) #f '() #f))
            (record-procedures (item-form i) types (block-scope b)))
       (map (lambda (x)
              (let ((line (assq x types)))
                (make-definition i b (and line (cdr line)) #f #f
                                 (cond ((or ((kind? 'record) i) (wrong-line? x)) 'broken)
                                       (((kind? 'procedure) i) 'waiting) (else #f))
-                                '())))
+                                '() #f)))
            (item-names i))))
 ;; A variable that is assigned holds what its type line says.  If it has none, then it is no
 ;; procedure that could wait: its value is needed to know what it holds.
@@ -159,8 +163,19 @@
                           (finish r)))))))))
 (define (variable-of x b) (second (lookup x (block-scope b))))
 (define (definition-of x b) (variable-definition (variable-of x b)))
+;; The number of the first item of the program that can call something of others, or #f.
+(define first-that-runs #f)
+(define (quiet? e sc)                   ; this one cannot
+  (or (not (pair? e)) (form-of? e 'quote 'lambda 'case-lambda)
+      (and (list? e)
+           (or (makes-record? (car e) sc)
+               (any? (lambda (name) (standard? (car e) name sc))
+                     '(cons list vector append make-vector make-string string-append + - * /)))
+           (every? (lambda (e) (quiet? e sc)) (cdr e)))))
 (define (run-item i b want)
   (let ((sc (block-scope b)) (e (item-expression i)))
+    (if (and (block-top? b) (not (quiet? e sc)))
+        (set! first-that-runs (min (item-number i) (or first-that-runs (item-number i)))))
     (set-block-keeps! b (if ((kind? 'value) i) (cons (item-form i) (keeps e sc)) '()))
     ;; a complaint about the value of a body names the whole body, as if there were no definitions
     (parameterize ((place (if (and ((kind? 'expression) i) (not (block-top? b))) (place)
@@ -190,6 +205,8 @@
          (r (with-object x (cond ((not line) r) ((good? r line sc) (as-a line r))
                                  (else (mismatch x r sc line line))))))   ; of define-values
     (if line (set-variable-object! v (result-object r)) (give-value! v r))
+    (if (and (block-top? b) (result-object r))  ; for other typed forms
+        (set-definition-type! (variable-definition v) (result-type r)))
     r))
 (define (keeps e sc)                    ; the calls in e that only put things into its value
   (define (puts-into? . names) (any? (lambda (name) (standard? (car e) name sc)) names))
@@ -202,6 +219,7 @@
 ;;; Somebody mentions the name x, that is defined by d, and so needs its value.
 (define (use! x d)
   (let* ((b (definition-block d)) (now (block-now b)) (n (item-number (definition-item d))))
+    (set-definition-mentioned! d #t)
     (cond ((and now (>= n (item-number now))) (too-early x (item-form now)))
           ((and (block-top? b) (< (car (whose)) n)
                 (or (assq x standard-procedures) (memq x standard-procedures-for-later)))

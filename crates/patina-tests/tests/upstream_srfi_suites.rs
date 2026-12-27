@@ -583,12 +583,24 @@ const NO_SUITE: &[(&str, &str)] = &[
         "a reader of what Lean 4.38 exports, for (patina proof kernel); tests/scheme/proof/lean.scm has its tests, and patina-repl's proof_file.rs checks theorems that Lean proved",
     ),
     (
+        "patina typed",
+        "Patina's own types for parts of a program (#1304, #1308); tests/scheme/typed/islands.scm and again.scm are its tests, which chibi and Gauche run too",
+    ),
+    (
         "patina typed check",
         "Patina's own type checker for Scheme (#1304), for whole programs without loops; tests/scheme/typed/check-*.scm are its tests, which chibi and Gauche run too",
     ),
     (
         "patina typed core",
         "the inside of (patina typed types), for the checker alone; the tests of both cover it",
+    ),
+    (
+        "patina typed notation",
+        "the words of (patina typed) without the checker; tests/scheme/typed/islands.scm runs each of its right programs with it, too",
+    ),
+    (
+        "patina typed standard",
+        "what the names in a program mean, for the macro of (patina typed); tests/scheme/typed/islands.scm covers it, and compares its names with those of the checker",
     ),
     (
         "patina typed types",
@@ -730,6 +742,14 @@ const NO_SUITE: &[(&str, &str)] = &[
     (
         "srfi 64",
         "its upstream suite is a *program* (compat/vendor/srfi-64/test.scm, 259 lines testing SRFI 64 through SRFI 64's own runner API), not a `(… test)` library, so it does not fit suite_tests!'s shape. It runs today as the srfi-64 corpus package; the next build_corpus.py run drops that package because we now bundle the library, and #193's driver is the intended new home. This entry retires when it lands there",
+    ),
+    (
+        "islands one",
+        "ours, in test-lib/: typed forms in a library, for tests/scheme/typed/islands.scm (#1308)",
+    ),
+    (
+        "islands two",
+        "ours, in test-lib/: a second one with the same names for other things, likewise",
     ),
     (
         "chibi test",

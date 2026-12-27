@@ -12,7 +12,7 @@
     (parameterize (_ ((_ _) ...) _ _ ...)) (delay (_ _)) (delay-force (_ _)) (quasiquote (_ _))
     (ann (_ _ type)) (trust (_ _ type))
     (define (_ name _) (_ (name . formals) _ _ ...)) (define-values (_ formals _))
-    (: (_ name type))
+    (: (_ name type)) (believe (_ name type))
     (define-type (_ name type) (_ (name A ...) type) (_ name) (_ (name A ...)))
     (define-record-type (_ name (maker field ...) test (field reader modifier ...) ...))
     (define-syntax (_ name _))))

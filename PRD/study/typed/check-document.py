@@ -32,6 +32,8 @@ ROOT = HERE.parents[2]
 PATINA = os.environ.get('PATINA', str(ROOT / 'target/release/patina'))
 SOURCES = [ROOT / 'lib/patina/typed', HERE / 'lib/patina/typed', HERE / 'tests', HERE / 'tests/files', HERE]
 MARK = '=-=-= block '
+# The sessions of these sections use the (patina typed) of lib/.  All others have the one of the prototype.
+OF_PATINA = ('Running the examples', 'From one `typed` to another')
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files forget-program! forget-files! watch-loops! type-rule! set-prover! theorem def
            inductive axiom example check print reduce display newline for-each set! vector-set! begin'''.split()
@@ -94,11 +96,12 @@ class Block:
 
 def blocks_of(lines):
     """The fenced blocks, each with its chapter and the text block that belongs to it."""
-    chapter, block, out = '', None, []
+    chapter = whole = ''; block, out = None, []
     for i, line in enumerate(lines):
         if block is None:
-            m = re.match(r'^## (.*)', line)
-            if m: chapter = m.group(1)
+            m = re.match(r'^##(#?) (.*)', line)
+            if m and not m.group(1): chapter = whole = m.group(2)
+            elif m: chapter = '%s: %s' % (whole, m.group(2)) if m.group(2) in OF_PATINA else whole
             m = re.match(r'^```(\S*)\s*(.*)$', line)
             if m: block = Block(m.group(1), m.group(2).strip(), i); block.chapter = chapter
         elif line.startswith('```'): block.end = i; out.append(block); block = None
@@ -145,6 +148,8 @@ def has_value(form, head):
         return not m or has_value(last, m.group(1))
     return head not in QUIET
 
+def of_patina(blocks): return blocks[0].chapter.endswith(OF_PATINA)
+
 def program(blocks):
     libraries, body = forms(PROMPT), []
     if not any(PATINAS in line for b in blocks for line in b.lines): libraries.append(OURS)
@@ -155,14 +160,14 @@ def program(blocks):
             if head == 'load': body.append("((eval 'load env) %s env)" % f.strip()[5:-1])
             elif head == 'import': libraries += [l for l in forms(f.strip()[7:-1]) if l not in libraries]
             else: body.append("(run '%s\n %s)" % (f, '#t' if has_value(f, head) else '#f'))
-    both = BOTH if blocks[0].chapter.startswith(BUILT) else '(define (ask-both form) (eval form env))\n'
+    both = BOTH if blocks[0].chapter.startswith(BUILT) and not of_patina(blocks) else '(define (ask-both form) (eval form env))\n'
     return HEADER % ' '.join(libraries) + both + '\n'.join(body) + '\n'
 
-def run(command, source):
+def run(command, source, ours):
     with tempfile.NamedTemporaryFile('w', suffix='.scm', delete=False, encoding='utf-8') as f: f.write(source)
     try:
         # The prototype comes first.  An -I would not do that here, because it is ./lib too (#1358).
-        env = dict(os.environ, PATINA_LIBRARY_PATH='%s:%s' % (HERE / 'lib', ROOT / 'lib'))
+        env = dict(os.environ, PATINA_LIBRARY_PATH=str(ROOT / 'lib') if ours else '%s:%s' % (HERE / 'lib', ROOT / 'lib'))
         r = subprocess.run(command + [f.name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=HERE, env=env, timeout=120)
     finally: os.unlink(f.name)
     text = r.stdout.decode('utf-8').replace('(quote ())', "'()")
@@ -208,6 +213,8 @@ def main():
     hosts = [('Patina', [PATINA])]
     with tempfile.TemporaryDirectory() as only:         # what chibi and Gauche find of lib/, and nothing else
         os.makedirs(only + '/patina/typed'); os.symlink(ROOT / 'lib/patina', only + '/there')
+        os.makedirs(only + '/own/patina')
+        for name in ('typed.sld', 'typed'): os.symlink(ROOT / 'lib/patina' / name, only + '/own/patina/' + name)
         for name in ('proof.sld', 'proof'): os.symlink(ROOT / 'lib/patina' / name, only + '/patina/' + name)
         # chibi looks for "types.scm" in every place, and would take the one of the prototype
         for library in (ROOT / 'lib/patina/typed').glob('*.sld'):
@@ -217,7 +224,7 @@ def main():
         if '--hosts' in options:
             hosts.append(('Patina --tree-walker', [PATINA, '--tree-walker']))
             for name, command in (('chibi', ['chibi-scheme']), ('Gauche', ['gosh', '-r7'])):
-                if shutil.which(command[0]): hosts.append((name, command + ['-I', str(lib), '-I', only]))
+                if shutil.which(command[0]): hosts.append((name, command))
                 else: print('no %s here: skipped' % name)
         for b in blocks:
             if b.file:
@@ -235,7 +242,10 @@ def main():
                 if not chapters or chapters[-1][0].chapter != b.chapter: chapters.append([])
                 chapters[-1].append(b)
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as pool:
-            runs = [(c, name, pool.submit(run, command, program(c))) for c in chapters for name, command in hosts]
+            def where(name, c):
+                if name.startswith('Patina'): return []
+                return ['-I', only + '/own'] if of_patina(c) else ['-I', str(lib), '-I', only]
+            runs = [(c, name, pool.submit(run, command + where(name, c), program(c), of_patina(c))) for c in chapters for name, command in hosts]
             for chapter, name, running in runs:
                 out = running.result()
                 if 'failed' in out:

@@ -627,27 +627,27 @@ a kernel checks every theorem, and nothing else has to be right.
 exercises. No knowledge of Lean or of type theory is needed for it. The kernel can
 also check theorems that Lean itself has proved and written to a file.
 
-`(patina typed)` will be a type checker for Scheme programs, as a library in portable
-Scheme. So far it takes programs without loops, in which each procedure has a line with
-its type:
+`(patina typed)` is a type checker for Scheme programs, as a library in portable Scheme.
+So far it takes programs without loops, in which each procedure has a line with its type:
 
 ```scheme
-(import (scheme base) (patina typed check))
-(check-forms
- '((: size (-> (U String #f) Integer))
-   (define (size x) (if (string? x) (string-length x) x))
-   (size "tea")))
+(import (scheme base) (patina typed))
+(typed
+  (: size (-> (U String #f) Integer))
+  (define (size x) (if (string? x) (string-length x) x))
+  (size "tea"))
 ```
 
-This gives `#f`, and says why:
+This does not run. It says why, and ends with an error:
 
 ```text
 size: in (if (string? x) (string-length x) x)
    x is #f and has to be Integer
 ```
 
-A program that has such lines runs with `(import (patina typed words))`, where they stand
-for nothing.
+With `0` in place of the last `x` it gives 3. What is accepted runs as plain Scheme, and the
+types are gone. What another `typed` form has defined, in the same program or in a library,
+comes with `(typed (use size) ...)`.
 
 It is an experiment: until [it is finished](https://github.com/avalonalex/patina/issues/1315)
 its names may change without notice. [Its design](PRD/typed/TYPED_DESIGN.md) is also a

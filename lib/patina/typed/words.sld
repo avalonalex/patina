@@ -1,12 +1,23 @@
 ;; What a program writes for `(patina typed)` (#1304).  All of it stands for ordinary Scheme, or for
-;; nothing, so that a program is the same with it and without it.  A program with type lines imports
-;; this, and runs.  `(patina typed check)` looks at them.
+;; nothing, so that a program is the same with it and without it.  `(patina typed)` and
+;; `(patina typed notation)` have these words, and `typed` as well.  `(patina typed check)` looks at
+;; them.
 (define-library (patina typed words)
   (import (scheme base))
-  (export ann trust assert : define-type)
+  (export ann trust assert : define-type believe use)
   (begin
     (define-syntax ann (syntax-rules () ((_ e type) e)))        ; e, and the checker has to agree
     (define-syntax trust (syntax-rules () ((_ e type) e)))      ; e, and nobody checks the type
     (define-syntax : (syntax-rules () ((_ name type) (begin)))) ; what the name stands for
-    (define-syntax define-type (syntax-rules () ((_ . definition) (begin))))
+    (define-syntax believe (syntax-rules () ((_ name type) (begin))))   ; of other code
+    ;; What a typed form takes from others; `typed` knows it.  It is a word with a meaning of its own,
+    ;; since at Gauche's prompt `use` is something else.
+    (define-syntax use
+      (syntax-rules () ((_ . x) (error "typed: (use ...) comes first in a typed form"))))
+    ;; The name of a type is defined, so that a library can export it, and other typed forms can use
+    ;; it: they find it by its value.
+    (define-syntax define-type
+      (syntax-rules ()
+        ((_ (name . parameters) . type) (define name (list 'type 'name)))
+        ((_ name . type) (define name (list 'type 'name)))))
     (define (assert ok) (if (not ok) (error "assertion failed")))))
