@@ -490,8 +490,9 @@
              (m))
            (f))
   (refused (define (f) (display "") (define-syntax m (syntax-rules () ((_) 1))) (m)) (f))
-  ;; two macros with one name: Patina takes the `if` for something that is defined here (#1380), and
-  ;; in chibi (n) is 2 after the second one, because it has changed the macro of the program
+  ;; two macros with one name: until #1406 Patina took the `if` for something that is defined here
+  ;; (#1380), and in chibi (n) is 2 after the second one, because it has changed the macro of the
+  ;; program
   (refused (define-syntax m (syntax-rules () ((_ p) (define (p) 1))))
            (define (f) (define-syntax m (syntax-rules () ((_ y) y))) (m (if #t 3 4)))
            (f))

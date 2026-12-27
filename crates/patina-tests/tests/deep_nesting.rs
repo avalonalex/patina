@@ -292,6 +292,31 @@ fn a_program_nested_past_the_limit_is_refused_before_it_runs() {
     });
 }
 
+/// A macro that expands into two uses of itself is refused as one that expands
+/// into a single use is. A body is scanned for what its macros define before it
+/// is desugared, and the scan bounded only how deep it follows an expansion: it
+/// reached the bound 2^65 times, and the program hung (#1406).
+#[test]
+fn a_macro_that_uses_itself_twice_forever_is_refused_in_a_body() {
+    const TWICE: &str = "(define-syntax twice \
+                         (syntax-rules () ((_ x) (begin (twice x) (twice x)))))";
+    on_small_stack(|| {
+        for (whose, program) in [
+            ("the program's", format!("{TWICE} (define (f) (twice 1))")),
+            ("the body's", format!("(define (f) {TWICE} (twice 1))")),
+        ] {
+            let program = format!("(import (scheme base)) {program}");
+            for (backend, outcome) in on_both_backends(&program) {
+                let error = outcome.expect_err(&format!("{whose} macro on the {backend}"));
+                assert!(
+                    error.contains("nested too deeply"),
+                    "{whose} macro on the {backend}: {error}"
+                );
+            }
+        }
+    });
+}
+
 /// How deep the recursions below go: the depth at which the tree-walker
 /// aborted on the main thread's 8 MiB (#725).
 const DEEP_RECURSION: usize = 300_000;

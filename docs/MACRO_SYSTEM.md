@@ -397,6 +397,20 @@ views are discarded on success or error; actual variable assignment remains
 the runtime's job. The isolated programs in `core_syntax_bindings.rs` exercise
 these cases on both backends.
 
+**What a body defines (§5.3.2).** A definition in a body binds over all of it,
+so the desugarer reads a body for its definitions before it desugars any form.
+It reads the definitions written there first (`body_definition_names`), and
+enters them. Then it expands each macro use of the body, only to see what the
+expansion defines, and throws the expansion away (`produced_definition_names`).
+Both read a `begin` and the clause that a `cond-expand` takes as part of the
+body. The second goes through the forms in order, in an environment of its own,
+where it binds the macros that the body defines and each variable it finds, so
+that a later form means there what it will mean when it is desugared (#1406,
+#1380). It follows an expansion 65 deep, and gives up on a form that gets there
+more than 64 times. A name that an expansion introduces is not entered (#889).
+The body of a `let-syntax` or `letrec-syntax`, and the forms of an `include`,
+are not read so.
+
 **Splicing local syntax (#424).** `(srfi 188)` exports
 `splicing-let-syntax` and `splicing-letrec-syntax`. They share keyword binding
 and transformer compilation with the ordinary forms, but in a definition
