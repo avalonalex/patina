@@ -640,7 +640,10 @@ fn dispatch_one_instruction(
 ) -> Result<Option<TaggedValue>, VmError>
 ```
 
-Returns `Ok(Some(val))` to exit the loop, `Ok(None)` to continue.
+Returns `Ok(Some(val))` to exit the loop, `Ok(None)` to continue. It is one
+function in the source and `inline(always)`, part of the loop in the program:
+LLVM finds it too large to inline by itself, and the call cost a quarter of
+the time of the R7RS benchmarks (#1203).
 
 `cur_code` is the loop's cache of the top frame's code (#942): its
 descriptor, its body, its constants and its link table. The body and the
