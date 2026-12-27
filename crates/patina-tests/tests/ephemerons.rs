@@ -20,7 +20,8 @@
 //! code that `eval`, `load`, a parameter's converter or a re-entered
 //! continuation runs — with every safe point's collection turned off as well;
 //! where collection is deferred `(gc)` posts the collection and counts it
-//! instead; and the VM clears the caller's destination before it collects.
+//! instead; and that a waiting frame of the VM keeps nothing it has finished
+//! with (#1410).
 
 mod common;
 use common::*;
@@ -577,31 +578,169 @@ fn gc_in_a_library_body_collects_at_its_call() {
     );
 }
 
-/// The VM clears the register `(gc)`'s value goes to before it collects
-/// (`deliver_before_collecting`). A liveness map keeps a call's destination
-/// as a root from the call on, so what the register held before the call
-/// would otherwise survive the collection: here the key, which `(take!)`
-/// returned into the register the allocator gives `(gc)`'s value as well
-/// (`patina --dump` shows both calls writing `r4`), and which nothing reads
-/// in between. Collecting first and clearing after answers `#f`, and no
-/// check build notices, since keeping a value longer frees nothing early.
-///
-/// The VM only, because the tree-walker keeps the key for another reason:
-/// the CPS transform binds a sequence's discarded value to the parameter of
-/// the continuation for the rest of the body, which holds it until the
-/// procedure returns. The program shape answers `#f` there with or without
-/// #639.
-#[test]
-fn gc_on_the_vm_clears_its_destination_before_it_collects() {
-    let program = "(import (scheme base) (scheme ephemeron) (patina debug))
-         (define box (list #f))
-         (define e (let ((k (list 'key))) (set-car! box k) (make-ephemeron k 'datum)))
+// ─── What a waiting frame of the VM keeps ────────────────────────────────────
+//
+// The VM only: the tree-walker's environments and continuations keep what a
+// procedure has finished with until it returns. Each program collects at a
+// call where nothing reads the key again (#1410), and is run again with every
+// safe point's collection turned off, as the tests above are.
+
+fn assert_vm_eval_to(body: &str, expected: &str) {
+    let program = format!(
+        "(import (scheme base) (scheme lazy) (scheme ephemeron) (patina debug))
+         (define e #f)
+         (define (watch! k) (set! e (make-ephemeron k 'datum)))
          (define (id x) x)
+         (define (collect) (gc) 'collected)
+         (define (broken?) (ephemeron-broken? e))
+         {body}"
+    );
+    assert_eq!(eval_program_vm(&program), expected, "{body}");
+    assert_eq!(
+        eval_program_vm_without_safe_points(&program),
+        expected,
+        "without safe points: {body}"
+    );
+}
+
+/// A variable that nothing reads again is no root, though its procedure has
+/// not returned: a parameter, a rest list, a `let` variable, one that a
+/// closure the procedure no longer needs has captured, and one that only the
+/// branch not taken reads. Until #1410 a variable was a root until its
+/// procedure returned.
+#[test]
+fn a_variable_is_no_root_after_its_last_use_on_the_vm() {
+    for run in [
+        "(define (run k) (watch! k) (gc) (broken?)) (run (list 'key))",
+        "(define (run . ks) (watch! ks) (collect) (broken?)) (run 'a 'key)",
+        "(define (run) (let ((k (list 'key))) (watch! k) (gc) (broken?))) (run)",
+        "(define (run k) ((lambda () (watch! k))) (gc) (broken?)) (run (list 'key))",
+        "(define (run k again?) (watch! k) (collect) (if again? k (broken?)))
+         (run (list 'key) #f)",
+    ] {
+        // The branch that reads `k` is in the code, so its frame keeps it.
+        let expected = if run.contains("again?") { "#f" } else { "#t" };
+        assert_vm_eval_to(run, expected);
+    }
+    // Decided before the collection, the branch is not in the way.
+    assert_vm_eval_to(
+        "(define (run k again?) (watch! k) (if again? k (begin (gc) (broken?))))
+         (run (list 'key) #f)",
+        "#t",
+    );
+}
+
+/// A `reference-barrier` is a use, so what it names is kept until it.
+#[test]
+fn a_barrier_keeps_a_variable_on_the_vm() {
+    assert_vm_eval_to(
+        "(define (run k) (watch! k) (gc) (let ((b (broken?))) (reference-barrier k) b))
+         (run (list 'key))",
+        "#f",
+    );
+}
+
+/// A register that waits for a call's value holds nothing left over from
+/// before the call (#639, #1410). The map of the waiting frame names it,
+/// since the code goes on to read the value, so what the register held would
+/// otherwise live for as long as the callee runs: here the key, which
+/// `(take!)` returned into the register the allocator gives the next value as
+/// well (`patina --dump` shows both calls writing it), and which nothing reads
+/// in between. No check build notices, since keeping a value longer frees
+/// nothing early.
+///
+/// Every way for a frame to wait: at a call of a primitive, of a closure
+/// (whose own body collects), of a value, of a control primitive and of a
+/// parameter's converter, at `apply` and at `call-with-values`' consumer; and
+/// at an instruction that raised, while the handler runs.
+#[test]
+fn a_register_that_waits_for_a_value_keeps_nothing_on_the_vm() {
+    for call in [
+        "(gc)",
+        "(collect)",
+        "((id gc))",
+        "((id collect))",
+        "(apply collect '())",
+        "(apply (id gc) '())",
+        "(call-with-values (lambda () (values 1 2)) (lambda (a b) (gc)))",
+        "(call-with-values values gc)",
+        "(call/cc (lambda (k) (gc)))",
+        "((id call/cc) (lambda (k) (k (gc))))",
+        "(dynamic-wind (lambda () #f) gc (lambda () #f))",
+        "(with-exception-handler (lambda (c) (gc)) (lambda () (id (raise-continuable 'c))))",
+        "(make-parameter 1 (lambda (x) (gc) x))",
+        "(force (make-promise (gc)))",
+        "(force (delay (gc)))",
+        "(guard (c (#t 'caught)) (with-exception-handler (lambda (c) (gc) (raise c))
+                                   (lambda () (car 5))))",
+    ] {
+        assert_vm_eval_to(
+            &format!(
+                "(define box (list #f))
+                 (define (take!) (let ((k (car box))) (set-car! box #f) k))
+                 (set-car! box (list 'key))
+                 (watch! (car box))
+                 (define (run) (id (id (take!))) (id {call}) (broken?))
+                 (run)"
+            ),
+            "#t",
+        );
+    }
+    // The values a consumer is called with arrive in the register that then
+    // waits for its value, so here the key is one of them.
+    assert_vm_eval_to(
+        "(define (take!) (let ((k (list 'key))) (watch! k) k))
+         (define (run) (id (call-with-values take! (lambda (k) (gc)))) (broken?))
+         (run)",
+        "#t",
+    );
+    // A primitive's name, rebound since `run` was compiled.
+    assert_vm_eval_to(
+        "(define box (list #f))
          (define (take!) (let ((k (car box))) (set-car! box #f) k))
-         (define (run) (id (id (take!))) (id (gc)) (ephemeron-broken? e))
-         (run)";
-    assert_eq!(eval_program_vm(program), "#t");
-    assert_eq!(eval_program_vm_without_safe_points(program), "#t");
+         (set-car! box (list 'key))
+         (watch! (car box))
+         (define (run) (id (id (take!))) (id (vector-length #(1))) (broken?))
+         (set! vector-length (lambda (v) (gc)))
+         (run)",
+        "#t",
+    );
+    // The failing instruction's own frame, under a handler that collects.
+    for failing in [
+        "(car 5)",
+        "(vector-ref 5 0)",
+        "(+ 'a 1)",
+        "(5)",
+        "(collect 1)",
+        "unbound",
+    ] {
+        assert_vm_eval_to(
+            &format!(
+                "(define box (list #f))
+                 (define (take!) (let ((k (car box))) (set-car! box #f) k))
+                 (set-car! box (list 'key))
+                 (watch! (car box))
+                 (define (fail) (id (id (take!))) (id {failing}) 'not-reached)
+                 (call/cc (lambda (k)
+                   (with-exception-handler (lambda (c) (gc) (k (broken?))) fail)))"
+            ),
+            "#t",
+        );
+    }
+}
+
+/// A tail call has given its frame away, so a frame found just after one
+/// keeps nothing, though another branch's code starts at that pc and reads
+/// the key. The callee is no procedure, and the handler collects.
+#[test]
+fn a_frame_keeps_nothing_after_its_tail_call_on_the_vm() {
+    assert_vm_eval_to(
+        "(define (run k callee) (watch! k) (if callee (callee) (id k)))
+         (call/cc (lambda (return)
+           (with-exception-handler (lambda (c) (gc) (return (broken?)))
+                                   (lambda () (run (list 'key) 5) 'not-reached))))",
+        "#t",
+    );
 }
 
 // ─── `gc` as a control primitive's thunk ─────────────────────────────────────

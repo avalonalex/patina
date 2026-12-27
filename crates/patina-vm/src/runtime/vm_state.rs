@@ -16,14 +16,15 @@ pub(super) use lent::{lend_for_load, would_lend};
 use super::control::{
     Reentry, WindStub, abort_to_prompt, across_reentry, call_any, call_closure_from_regs,
     call_value, call_value_with_probe, capture_delimited, captured_handlers, classify_error,
-    deliver_before_collecting, exec_call_primitive, exec_call_primitive_direct, exec_flonum_op,
-    find_prompt, finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
+    exec_call_primitive, exec_call_primitive_direct, exec_flonum_op, find_prompt,
+    finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
     pop_resolved_extents, push_invoke_step, raise_step, resume_step, self_tail_call,
     spread_apply_args, step_wind_jump, step_wind_jump_with, tail_call_closure_resolved,
     tail_call_other_closure, tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
     unpack_values, vm_raise_value, wind_step,
 };
 use super::execution_state::{CurCode, ReturnFrame};
+use crate::compiler::liveness::destination;
 use crate::error::{VmError, frame_refusal};
 use crate::types::code_object::{CodeBody, CodeObject, CodeRef, RegisterMapCensus, RegisterMaps};
 use crate::types::continuation::{
@@ -2705,6 +2706,7 @@ fn route_error(state: &mut VmState, e: VmError, exit_depth: Depth) -> Result<(),
     if state.execution.take_dead_return() {
         pop_resolved_extents(state, exit_depth);
     }
+    clear_failed_destination(state);
     // Attach source location from the current frame's code object if available.
     let e = attach_source_location(state, e);
 
@@ -2735,6 +2737,27 @@ fn route_error(state: &mut VmState, e: VmError, exit_depth: Depth) -> Result<(),
         return vm_raise_value(state, exception, 0, false);
     }
     Err(e)
+}
+
+/// The harmless value in the destination of the instruction the top frame is
+/// just past, which raised (`ExecutionState::await_destination`): the frame
+/// waits there while a handler runs, and nothing will be delivered to it. A
+/// call has done this already unless it failed before its callee ran, and a
+/// frame at its entry is past no instruction.
+#[cold]
+fn clear_failed_destination(state: &mut VmState) {
+    let Some(frame) = state.execution.top_frame() else {
+        return;
+    };
+    let (pc, base) = (frame.pc, frame.register_base);
+    // The top frame's code, which its frame roots.
+    let Ok(code) = state.code_ref(frame.desc) else {
+        return;
+    };
+    let failed = pc.checked_sub(1).and_then(|pc| code.instructions.get(pc));
+    if let Some(dst) = failed.and_then(destination) {
+        state.execution.await_destination(base, dst);
+    }
 }
 
 /// GC safe point: the VM's root set, handed to the shared driver. Returns
@@ -3392,6 +3415,7 @@ fn dispatch_one_instruction(
             } else {
                 let arg_vals: Vec<TaggedValue> =
                     args.iter().map(|&r| state.reg_at(base, r)).collect();
+                state.execution.await_destination(base, dst);
                 call_value_with_probe(state, func_val, None, &arg_vals, dst)?;
                 // A generic call's return: a poll site (§12). A closure's
                 // frame polls at its entry instead.
@@ -3458,6 +3482,7 @@ fn dispatch_one_instruction(
             // The same dispatcher `Call` uses, so `apply` accepts every
             // callee a direct call accepts — continuations and VM-intercepted
             // control primitives included.
+            state.execution.await_destination(base, dst);
             call_value(state, func_val, &arg_vals, dst)?;
             poll(state)?;
         }
@@ -3506,6 +3531,7 @@ fn dispatch_one_instruction(
         } => {
             let consumer_val = state.reg_at(base, consumer);
             let produced_vals = unpack_values(state, state.reg_at(base, producer_result));
+            state.execution.await_destination(base, dst);
             if let Some(result) = call_any(state, consumer_val, &produced_vals, dst)? {
                 state.execution.return_into(ReturnFrame::Top, dst, result)?;
             }
@@ -3563,8 +3589,7 @@ fn dispatch_one_instruction(
 
         Instruction::CollectAtCall { at } => {
             // A resumable primitive asked for a collection at its call; see
-            // [`Instruction::CollectAtCall`]. Deliver first, then collect.
-            deliver_before_collecting(state, exit_depth);
+            // [`Instruction::CollectAtCall`].
             let collected = collect_at_call(state, at);
             state
                 .execution
@@ -3573,9 +3598,7 @@ fn dispatch_one_instruction(
 
         Instruction::LoadLibraryAtCall => {
             // A built-in primitive asked for a library to be loaded at its
-            // call; see [`Instruction::LoadLibraryAtCall`]. No delivery
-            // first: a continuation captured in the library's body reads
-            // the caller's destination as it was (#779).
+            // call; see [`Instruction::LoadLibraryAtCall`].
             super::control::load_at_call(state, base)?;
         }
 
@@ -3725,6 +3748,7 @@ fn dispatch_one_instruction(
         Instruction::CaptureComposable { dst, tag } => {
             let tag_val = state.reg_at(base, tag);
             let prompt_idx = find_prompt(state, tag_val)?;
+            state.execution.await_destination(base, dst);
             // `dst` is both where the continuation object goes and the hole
             // it delivers into: invoking it makes *this* call return again,
             // with the delivered value in place of the continuation.
@@ -4023,7 +4047,14 @@ fn dispatch_one_instruction(
                     // handler writes dst (identical result and error message
                     // to the unfused opcode), then control falls through to the kept
                     // `JumpUnless dst`, which branches.
-                    let operands = [x, state.reg_at(base, b)];
+                    // A test of one operand has none in `b`, whose register
+                    // may be dead.
+                    let y = if test.arity() == 2 {
+                        state.reg_at(base, b)
+                    } else {
+                        x
+                    };
+                    let operands = [x, y];
                     let args = &operands[..test.arity()];
                     let flonums = move |heap: &Heap, x, y| match test {
                         TestOp::Lt => heap.flonum_lt(x, y).map(TaggedValue::boolean),

@@ -195,7 +195,8 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// with nothing to report, so that each register its frame's map calls dead
 /// is overwritten with [`RETIRED`] in the copy; and with it `hole`, the
 /// register of the copy's top frame that invoking the continuation delivers
-/// into. `words` and `base` are the copy in the payload the capture is
+/// into, with `UNSPECIFIED`, as a register that waits for a value holds
+/// (`ExecutionState::await_destination`). `words` and `base` are the copy in the payload the capture is
 /// writing, before its object is made (#945); the object's trace then
 /// visits its every word, so no continuation carries a pointer nothing
 /// traces.
@@ -203,7 +204,7 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// **The hole.** The capturing call never returns a value into it, and an
 /// arrival writes it before the frame runs again (`step_wind_jump`,
 /// `append_delimited`), so it is dead by construction, though the frame's
-/// map keeps it: a call's destination is a root from the call on. Whatever
+/// map names it: a call's destination is live from the call on. Whatever
 /// it still holds would be retained for the continuation's whole life, and
 /// chains: `guard`'s expansion is `((call/cc …))`, so the register holds the
 /// thunk the previous `guard` delivered, which closes over its own
@@ -220,8 +221,8 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// again after its form has finished, so the form's end must not release
 /// it, and it lives while the continuation marks its descriptor.
 ///
-/// **The hole first.** Its write comes before the walk, which writes only
-/// `RETIRED` and reads no register, so the order changes nothing in the
+/// **The hole first.** Its write comes before the walk, which reads no
+/// register but in a check build, so the order changes nothing in the
 /// copy. Written after, the hole stayed live across the walk, and with the
 /// bit's store in the loop the walk spilt it and made its constants again
 /// at every frame, about 3,500 instructions per capture of a 1,000-frame
@@ -267,7 +268,7 @@ pub(in crate::runtime) fn retire_snapshot(
         && let Some(hole) = hole
         && hole != CallFrame::NO_RETURN
     {
-        words[base + hole as usize].set(RETIRED);
+        words[base + hole as usize].set(TaggedValue::UNSPECIFIED);
     }
     scan_frames(
         words,
@@ -377,7 +378,12 @@ fn scan_frames(
             window,
             roots,
             switches::dropped(roots, num_regs),
-            &mut |run| each(Scanned::Live(run)),
+            &mut |run| {
+                if GC_CHECK && !maps.are_all_live() {
+                    assert_no_dead_slot(window, run, pc, code);
+                }
+                each(Scanned::Live(run))
+            },
         );
     }
 }
@@ -414,6 +420,24 @@ fn scan_window(
     }
     if run < window.len() {
         live(&window[run..]);
+    }
+}
+
+/// A check build's refusal of a frame whose map at `pc` names a register of
+/// `run` that holds `DEAD_SLOT`: one the frame never wrote, or that an earlier
+/// map called dead (#1410). The frame would go on to read it, and in a plain
+/// release build it holds whatever the window held before.
+fn assert_no_dead_slot(window: &[ValueSlot], run: &[ValueSlot], pc: usize, code: &CodeBody) {
+    if let Some(dead) = run.iter().find(|r| r.get() == TaggedValue::DEAD_SLOT) {
+        let reg = window.iter().position(|slot| std::ptr::eq(slot, dead));
+        let after = pc.checked_sub(1).and_then(|pc| code.instructions.get(pc));
+        panic!(
+            "the map of code {} ({:?}) at pc {pc}, after {after:?}, names r{}, \
+             which holds DEAD_SLOT (#1410)",
+            code.id,
+            code.name,
+            reg.expect("a run of the window's own slots"),
+        )
     }
 }
 
@@ -750,9 +774,10 @@ mod tests {
         let heap = Heap::new();
         retire_snapshot(stack.words(), stack.base(), Some(1), &heap);
         let words: Vec<_> = stack.words().iter().map(|slot| slot.get()).collect();
-        assert_eq!(words[stack.base() + 1], RETIRED);
+        let cleared = TaggedValue::UNSPECIFIED;
+        assert_eq!(words[stack.base() + 1], cleared);
         assert_eq!(
-            words.iter().filter(|&&word| word == RETIRED).count(),
+            words.iter().filter(|&&word| word == cleared).count(),
             1,
             "only the hole is cleared"
         );

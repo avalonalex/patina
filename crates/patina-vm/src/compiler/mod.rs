@@ -16,6 +16,7 @@
 
 pub(crate) mod alpha_rename;
 mod body_defines;
+pub(crate) mod liveness;
 pub mod pass1_analysis;
 pub mod pass2_closure;
 pub mod pass3_tail;

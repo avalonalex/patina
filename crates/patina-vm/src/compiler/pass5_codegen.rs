@@ -24,6 +24,7 @@
 //!
 //! See VM_COMPILER.md §Pass 5.
 
+use super::liveness::{Liveness, is_suspension_point};
 use super::pass4_registers::{AllocatedExpr, CaptureSource, RegExpr, RegExprKind, RegLambda};
 use super::primitive_calls::{InlineOp, PrimitiveCallMap, ResolvedPrimitive};
 use super::{LinkedOperand, OperandKey};
@@ -33,7 +34,7 @@ use crate::types::instruction::{ClosureCode, ControlForm, Instruction, TestOp};
 use patina_core::core_expr::Symbol;
 use patina_core::error::SourceLocation;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{BindingLink, LinkIdx, LinkTable};
+use patina_core::{BindingLink, GC_CHECK, LinkIdx, LinkTable};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -60,9 +61,6 @@ struct Codegen<'e> {
     /// time; `App`s on these emit `CallPrimitive` instead of `LoadGlobal` +
     /// `Call`. Empty when compiling without an environment.
     prim_calls: Rc<PrimitiveCallMap>,
-    /// Expression lifetime ends at instruction boundaries; these generate
-    /// GC metadata, not instructions on the execution path (#423).
-    retirements: Vec<(usize, std::ops::Range<u16>)>,
     /// The unit's global operands so far, one interner for the whole unit:
     /// `gen_lambda` moves it into each child `Codegen` and back.
     links: UnitLinks,
@@ -98,9 +96,9 @@ struct Member {
     /// The free variables a closure of it captures (5c.4, #1055).
     num_free: u16,
     source_map: Vec<(usize, Option<SourceLocation>)>,
-    /// The possible roots at each pc, `register_root_maps`' answer, which
-    /// the unit's maps index (`UnitMaps`).
-    pc_roots: Vec<Vec<u64>>,
+    /// The registers live at each pc, which the unit's maps index
+    /// (`UnitMaps`).
+    liveness: Liveness,
 }
 
 impl Member {
@@ -148,15 +146,9 @@ impl UnitMaps {
     /// `RegisterMaps::NEVER` and the overflow map's.
     const DISTINCT: usize = RegisterMaps::NEVER as usize - 1;
 
-    /// The table of the unit whose members' per-pc maps are `members`.
-    fn new<'a>(members: impl IntoIterator<Item = &'a [Vec<u64>]>) -> Self {
-        let width = members
-            .into_iter()
-            .flat_map(|maps| maps.first())
-            .map(Vec::len)
-            .max()
-            .unwrap_or(0)
-            .max(1);
+    /// The table of the unit whose members' liveness is `members`.
+    fn new<'a>(members: impl IntoIterator<Item = &'a Liveness>) -> Self {
+        let width = members.into_iter().map(Liveness::width).max().unwrap_or(1);
         UnitMaps {
             width,
             ids: FxHashMap::default(),
@@ -196,16 +188,15 @@ impl UnitMaps {
     /// suspended at, `RegisterMaps::NEVER` at every other
     /// ([`is_suspension_point`]).
     fn index(&mut self, member: &Member) -> Box<[u16]> {
-        debug_assert_eq!(member.pc_roots.len(), member.instructions.len() + 1);
-        self.index_where(&member.pc_roots, |pc| {
+        self.index_where(&member.liveness, |pc| {
             is_suspension_point(&member.instructions, pc)
         })
     }
 
-    /// The index of a member whose map at each pc is `pc_roots`' entry,
-    /// with a map only at each pc `mapped` says.
-    fn index_where(&mut self, pc_roots: &[Vec<u64>], mapped: impl Fn(usize) -> bool) -> Box<[u16]> {
-        (pc_roots.iter().enumerate())
+    /// The index of a member whose map at each pc is `liveness`' row, with a
+    /// map only at each pc `mapped` says.
+    fn index_where(&mut self, liveness: &Liveness, mapped: impl Fn(usize) -> bool) -> Box<[u16]> {
+        (liveness.rows().enumerate())
             .map(|(pc, roots)| {
                 if mapped(pc) {
                     self.id(roots)
@@ -232,7 +223,6 @@ impl<'e> Codegen<'e> {
             source_map: Vec::new(),
             enclosing: Vec::new(),
             prim_calls,
-            retirements: Vec::new(),
             links,
         }
     }
@@ -367,7 +357,9 @@ impl Pass5Codegen {
         // Top-level: emit a Return of the expression's result.
         cg.emit(Instruction::Return { val: expr.dst });
         thread_returns(&mut cg.instructions);
-        let pc_roots = register_root_maps(&cg, allocated.num_regs.max(1), 0);
+        // The Pass 4 high-water mark, so that all temps are covered.
+        let num_regs = allocated.num_regs.max(1);
+        let liveness = liveness(&cg.instructions, num_regs, 0);
         let UnitLinks { names, links, .. } = cg.links;
         let links = Rc::new(if links.iter().any(Option::is_some) {
             LinkTable::with_links(names.into_boxed_slice(), &links)
@@ -379,19 +371,18 @@ impl Pass5Codegen {
             name: cg.name,
             instructions: cg.instructions,
             constants: cg.constants,
-            // Use the Pass 4 high-water mark so all temps are covered.
-            num_regs: allocated.num_regs.max(1),
+            num_regs,
             arity: Arity::Fixed(0),
             // No closure is made of a unit's top-level code.
             num_free: 0,
             source_map: cg.source_map,
-            pc_roots,
+            liveness,
         };
         // The unit's maps, interned across its members, top first.
         let mut maps = UnitMaps::new(
             std::iter::once(&top)
                 .chain(&cg.nested)
-                .map(|member| &member.pc_roots[..]),
+                .map(|member| &member.liveness),
         );
         let top_index = maps.index(&top);
         let nested_indexes: Vec<_> = cg.nested.iter().map(|member| maps.index(member)).collect();
@@ -454,248 +445,14 @@ fn thread_returns(instructions: &mut [Instruction]) {
     }
 }
 
-/// Forward may-root analysis over the final bytecode. A write makes its slot
-/// a possible root; an expression's lifetime end retires its temporaries.
-/// Union at joins preserves a value needed on either path. This deliberately
-/// keeps local bindings through the frame's lifetime, rather than predicting
-/// their last use. No instructions are added to the normal execution path.
-fn register_root_maps(cg: &Codegen<'_>, num_regs: u16, num_params: u16) -> Vec<Vec<u64>> {
-    use std::collections::VecDeque;
-    let len = cg.instructions.len();
-    let mut retire = vec![Vec::new(); len + 1];
-    for (pc, range) in &cg.retirements {
-        retire[*pc].push(range.clone());
+/// The liveness of a body's final code, checked in a check build
+/// ([`Liveness::assert_written`]) on every body it compiles.
+fn liveness(instructions: &[Instruction], num_regs: u16, num_params: u16) -> Liveness {
+    let liveness = Liveness::of(instructions, num_regs);
+    if GC_CHECK {
+        liveness.assert_written(instructions, num_params);
     }
-    let mut incoming = vec![vec![0u64; (num_regs as usize).div_ceil(64)]; len + 1];
-    for reg in 0..num_params as usize {
-        incoming[0][reg / 64] |= 1 << (reg % 64);
-    }
-    let mut reached = vec![false; len + 1];
-    reached[0] = true;
-    let mut queue = VecDeque::from([0]);
-    while let Some(pc) = queue.pop_front() {
-        let mut roots = incoming[pc].clone();
-        for range in &retire[pc] {
-            retire_root_range(&mut roots, range);
-        }
-        let Some(instruction) = cg.instructions.get(pc) else {
-            continue;
-        };
-        if let Some(dst) = written_register(instruction) {
-            roots[dst as usize / 64] |= 1 << (dst % 64);
-        }
-        // A fused predicate has three successors: fast true skips the kept
-        // branch, fast false jumps, and a slow/deopt result uses that branch.
-        let successors: &[usize] = match *instruction {
-            Instruction::Jump { target } => &[target],
-            Instruction::JumpIf { target, .. }
-            | Instruction::JumpUnless { target, .. }
-            | Instruction::JumpUnlessShadowed { target, .. } => &[pc + 1, target],
-            Instruction::TestJumpUnless { target, .. } => &[pc + 1, pc + 2, target],
-            Instruction::Return { .. }
-            | Instruction::TailCall { .. }
-            | Instruction::TailApply { .. }
-            | Instruction::TailCallWithValues { .. } => &[],
-            _ => &[pc + 1],
-        };
-        for &next in successors {
-            let mut changed = !reached[next];
-            reached[next] = true;
-            for (dest, &root) in incoming[next].iter_mut().zip(&roots) {
-                changed |= root & !*dest != 0;
-                *dest |= root;
-            }
-            if changed {
-                queue.push_back(next);
-            }
-        }
-    }
-    for (pc, roots) in incoming.iter_mut().enumerate() {
-        if !reached[pc] {
-            // Runtime-created control landings are not compiler CFG edges.
-            // Be conservative if a future one lands in otherwise dead code.
-            roots.fill(u64::MAX);
-        } else {
-            for range in &retire[pc] {
-                retire_root_range(roots, range);
-            }
-        }
-    }
-    incoming
-}
-
-fn retire_root_range(roots: &mut [u64], range: &std::ops::Range<u16>) {
-    for reg in range.clone() {
-        roots[reg as usize / 64] &= !(1 << (reg % 64));
-    }
-}
-
-/// Exhaustive so a new destination-bearing opcode cannot silently lose a
-/// root. Calls mark their result even while waiting for the callee: its old
-/// slot is conservative until the result (or continuation value) arrives.
-fn written_register(instruction: &Instruction) -> Option<u16> {
-    use Instruction::*;
-    match *instruction {
-        LoadConst { dst, .. }
-        | LoadImmediate { dst, .. }
-        | Move { dst, .. }
-        | LoadClosure { dst, .. }
-        | LoadGlobal { dst, .. }
-        | AllocCell { dst, .. }
-        | ReadCell { dst, .. }
-        | MakeClosure { dst, .. }
-        | Call { dst, .. }
-        | Apply { dst, .. }
-        | CallPrimitive { dst, .. }
-        | CallPrimitiveDirect { dst, .. }
-        | Add { dst, .. }
-        | Sub { dst, .. }
-        | Mul { dst, .. }
-        | Lt { dst, .. }
-        | NumEq { dst, .. }
-        | Eq { dst, .. }
-        | Cons { dst, .. }
-        | Car { dst, .. }
-        | Cdr { dst, .. }
-        | Not { dst, .. }
-        | TestJumpUnless { dst, .. }
-        | AddImm { dst, .. }
-        | SubImm { dst, .. }
-        | LtImm { dst, .. }
-        | NumEqImm { dst, .. }
-        | NullP { dst, .. }
-        | PairP { dst, .. }
-        | VectorP { dst, .. }
-        | VectorRef { dst, .. }
-        | VectorSet { dst, .. }
-        | CallWithValues { dst, .. }
-        | AbortToPrompt { dst, .. }
-        | CaptureComposable { dst, .. } => Some(dst),
-        StoreGlobal { .. }
-        | WriteCell { .. }
-        | Jump { .. }
-        | JumpIf { .. }
-        | JumpUnless { .. }
-        | JumpUnlessShadowed { .. }
-        | TailCall { .. }
-        | TailApply { .. }
-        | Return { .. }
-        | TailCallWithValues { .. }
-        | PushWind { .. }
-        | PopWind
-        | Define { .. }
-        | InvokeContinuation { .. }
-        | Nop => None,
-        ResumeWindJump
-        | ResumeComposableInvoke
-        | ResumeRaise
-        | ResumeForce
-        | ResumePrimitive
-        | CollectAtCall { .. }
-        | LoadLibraryAtCall => {
-            unreachable!("never compiled: the runtime builds its stubs with every register live")
-        }
-    }
-}
-
-/// Whether a frame running `instructions` can be suspended at `pc`, where a
-/// collection can scan it or a capture copy it (GC_PRD §11.1 invariant 2,
-/// #905): its pc 0, where a frame's entry polls, and the pc after each
-/// instruction [`suspends_after`] names. A frame is never found anywhere
-/// else, so only these pcs have a map, and a check build refuses a frame
-/// found at any other (`gc_roots::scan_frames`).
-fn is_suspension_point(instructions: &[Instruction], pc: usize) -> bool {
-    pc == 0 || suspends_after(&instructions[pc - 1])
-}
-
-/// Whether a frame can be suspended just after `instruction`, with its pc
-/// past it (#905). Exhaustive, as [`written_register`] is, so that a new
-/// opcode has to be placed. Yes for:
-/// - a call that returns to the frame, whose generic return polls and from
-///   whose pc a resumable primitive's stub or a callee runs: `Call`,
-///   `Apply`, `CallWithValues`, `CallPrimitive`, `CallPrimitiveDirect`;
-/// - every inline primitive opcode, the total ones too: each deoptimizes to
-///   a call of whatever its name is bound to once that is shadowed
-///   (`exec_call_primitive`), from this pc, and the partial ones take the
-///   same path on operands the fast path cannot answer (the fused test's
-///   pc after is the kept `JumpUnless`);
-/// - a tail call, which raises from its frame when its callee is no
-///   procedure, and runs a primitive or parameter callee with the frame
-///   still on the stack, so that a capture in its callback holds the frame
-///   at the pc after it;
-/// - an instruction that can raise, whose error a handler may catch with a
-///   raise stub over the frame (`vm_raise_value`): an unbound global's read
-///   or assignment, and the internal errors `LoadConst`, `LoadClosure`,
-///   `ReadCell` and `WriteCell` answer, which `is_catchable` lets a handler
-///   catch too;
-/// - a capture or a jump of a continuation, which holds the frame at the
-///   pc after it or raises from it: `AbortToPrompt`, `CaptureComposable`,
-///   `InvokeContinuation`.
-///
-/// No for an instruction that neither calls, polls, raises nor captures.
-fn suspends_after(instruction: &Instruction) -> bool {
-    use Instruction::*;
-    match *instruction {
-        Call { .. }
-        | Apply { .. }
-        | CallWithValues { .. }
-        | CallPrimitive { .. }
-        | CallPrimitiveDirect { .. }
-        | Add { .. }
-        | Sub { .. }
-        | Mul { .. }
-        | Lt { .. }
-        | NumEq { .. }
-        | Eq { .. }
-        | Cons { .. }
-        | Car { .. }
-        | Cdr { .. }
-        | Not { .. }
-        | TestJumpUnless { .. }
-        | AddImm { .. }
-        | SubImm { .. }
-        | LtImm { .. }
-        | NumEqImm { .. }
-        | NullP { .. }
-        | PairP { .. }
-        | VectorP { .. }
-        | VectorRef { .. }
-        | VectorSet { .. }
-        | TailCall { .. }
-        | TailApply { .. }
-        | TailCallWithValues { .. }
-        | LoadGlobal { .. }
-        | StoreGlobal { .. }
-        | LoadConst { .. }
-        | LoadClosure { .. }
-        | ReadCell { .. }
-        | WriteCell { .. }
-        | AbortToPrompt { .. }
-        | CaptureComposable { .. }
-        | InvokeContinuation { .. } => true,
-        LoadImmediate { .. }
-        | Move { .. }
-        | MakeClosure { .. }
-        | AllocCell { .. }
-        | Jump { .. }
-        | JumpIf { .. }
-        | JumpUnless { .. }
-        | JumpUnlessShadowed { .. }
-        | Return { .. }
-        | Define { .. }
-        | PushWind { .. }
-        | PopWind
-        | Nop => false,
-        ResumeWindJump
-        | ResumeComposableInvoke
-        | ResumeRaise
-        | ResumeForce
-        | ResumePrimitive
-        | CollectAtCall { .. }
-        | LoadLibraryAtCall => {
-            unreachable!("never compiled: the runtime builds its stubs with every register live")
-        }
-    }
+    liveness
 }
 
 /// Fold a just-emitted predicate opcode into a fused test+branch
@@ -1000,46 +757,20 @@ fn writes_only_dst(kind: &RegExprKind) -> bool {
 
 /// Generate instructions for `expr` into `cg`.
 fn gen_expr<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), CompileError> {
-    gen_expr_value(expr, cg)?;
-    // Tail transfers replace the frame. Its callee starts with only the
-    // parameter slots live, so no caller retirement point is needed.
-    if !matches!(
-        expr.kind,
-        RegExprKind::App { is_tail: true, .. } | RegExprKind::Apply { is_tail: true, .. }
-    ) {
-        retire_temporaries(expr.dst + 1, expr.temp_end, cg);
-    }
-    Ok(())
-}
-
-fn retire_temporaries(start: u16, end: u16, cg: &mut Codegen<'_>) {
-    if start < end {
-        cg.retirements.push((cg.current_pc(), start..end));
-    }
-}
-
-/// A sequence discards the expression's result as well as its temporaries.
-fn gen_discarded_expr<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), CompileError> {
-    gen_expr_value(expr, cg)?;
-    retire_temporaries(expr.dst, expr.temp_end, cg);
-    Ok(())
-}
-
-fn gen_expr_value<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), CompileError> {
     // Grown with the depth of the code (#617).
     patina_core::walk::ensure_sufficient_stack(|| {
         // A located expression encloses what it evaluates (#792).
         let Some(location) = &expr.source else {
-            return gen_expr_value_inner(expr, cg);
+            return gen_expr_inner(expr, cg);
         };
         cg.enclosing.push(location);
-        let generated = gen_expr_value_inner(expr, cg);
+        let generated = gen_expr_inner(expr, cg);
         cg.enclosing.pop();
         generated
     })
 }
 
-fn gen_expr_value_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), CompileError> {
+fn gen_expr_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(), CompileError> {
     // Record source location before emitting instructions for this expression.
     cg.record_source(&expr.source);
 
@@ -1098,7 +829,7 @@ fn gen_expr_value_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(
 
         RegExprKind::If { test, then, else_ } => {
             // Evaluate test.
-            gen_expr_value(test, cg)?;
+            gen_expr(test, cg)?;
             // A predicate feeding the branch fuses into `TestJumpUnless`,
             // which branches directly on the fast path (Track P P5). The
             // plain `JumpUnless` is still emitted right after it: the fused
@@ -1109,9 +840,6 @@ fn gen_expr_value_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(
             let fused = fuse_test_into_branch(test.dst, cg);
             // Jump to else if false.
             let jump_else = cg.emit_jump_unless_placeholder(test.dst);
-            // The test is consumed on either edge. Keep the predicate and
-            // branch adjacent so fused tests retain their deopt landing.
-            retire_temporaries(test.dst, test.temp_end, cg);
             // Then branch.
             gen_expr(then, cg)?;
             // Jump over else.
@@ -1122,7 +850,6 @@ fn gen_expr_value_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(
             if let Some(idx) = fused {
                 cg.patch_jump(idx, else_start);
             }
-            retire_temporaries(test.dst, test.temp_end, cg);
             gen_expr(else_, cg)?;
             let end = cg.current_pc();
             cg.patch_jump(jump_end, end);
@@ -1204,12 +931,8 @@ fn gen_expr_value_inner<'e>(expr: &'e RegExpr, cg: &mut Codegen<'e>) -> Result<(
         }
 
         RegExprKind::Begin(exprs) => {
-            for (i, e) in exprs.iter().enumerate() {
-                if i + 1 == exprs.len() {
-                    gen_expr(e, cg)?;
-                } else {
-                    gen_discarded_expr(e, cg)?;
-                }
+            for e in exprs {
+                gen_expr(e, cg)?;
             }
         }
 
@@ -1511,16 +1234,12 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
         }
     }
 
-    // Generate body instructions for the child.
-    let body_len = lam.body.len();
-    for (i, e) in lam.body.iter().enumerate() {
-        if i == body_len - 1 {
-            gen_expr(e, &mut child_cg)?;
-            // Return last result.
-            child_cg.emit(Instruction::Return { val: e.dst });
-        } else {
-            gen_discarded_expr(e, &mut child_cg)?;
-        }
+    // Generate body instructions for the child, and return the last result.
+    for e in &lam.body {
+        gen_expr(e, &mut child_cg)?;
+    }
+    if let Some(last) = lam.body.last() {
+        child_cg.emit(Instruction::Return { val: last.dst });
     }
     cg.links = std::mem::take(&mut child_cg.links);
 
@@ -1531,7 +1250,7 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
     };
 
     thread_returns(&mut child_cg.instructions);
-    let pc_roots = register_root_maps(&child_cg, lam.num_regs, lam.num_params);
+    let liveness = liveness(&child_cg.instructions, lam.num_regs, lam.num_params);
     // The heap sizes a closure by the count its descriptor holds: the
     // captures `MakeClosure` below takes, a register of the maker's each, so
     // fewer than its registers' 2¹⁶.
@@ -1555,7 +1274,7 @@ fn gen_lambda<'e>(lam: &'e RegLambda, dst: u16, cg: &mut Codegen<'e>) -> Result<
         arity,
         num_free,
         source_map: child_cg.source_map,
-        pc_roots,
+        liveness,
     };
 
     // Collect nested from child.
@@ -1792,10 +1511,9 @@ mod tests {
     #[test]
     fn a_global_a_lambda_captures_is_given_its_index_after_the_lambdas_body() {
         use crate::compiler::pass1_analysis::NodeId;
-        let expr = |kind, dst, temp_end| RegExpr {
+        let expr = |kind, dst| RegExpr {
             kind,
             dst,
-            temp_end,
             source: None,
         };
         // (lambda () h), capturing the global `g` into its slot 0.
@@ -1810,14 +1528,13 @@ mod tests {
                     link: None,
                 },
                 0,
-                1,
             )],
             captures: vec![CaptureSource::Global(Rc::from("g"))],
             boxed_params: Default::default(),
             internal_define_regs: Vec::new(),
         };
         let unit = AllocatedExpr {
-            expr: expr(RegExprKind::Lambda(Box::new(lambda)), 0, 2),
+            expr: expr(RegExprKind::Lambda(Box::new(lambda)), 0),
             num_regs: 2,
         };
         let (top, nested) =
@@ -1930,9 +1647,9 @@ mod tests {
     /// the padding (#905).
     #[test]
     fn a_units_maps_are_interned_across_members_and_padded() {
-        let narrow = vec![vec![0b01], vec![0b11], vec![0b01]];
-        let wide = vec![vec![0b01, 0], vec![0b11, 1], vec![0, 0]];
-        let mut maps = UnitMaps::new([&narrow[..], &wide[..]]);
+        let narrow = Liveness::from_rows(1, vec![0b01, 0b11, 0b01]);
+        let wide = Liveness::from_rows(2, vec![0b01, 0, 0b11, 1, 0, 0]);
+        let mut maps = UnitMaps::new([&narrow, &wide]);
         let narrow_index = maps.index_where(&narrow, |_| true);
         let wide_index = maps.index_where(&wide, |_| true);
         assert_eq!(&*narrow_index, &[0, 1, 0]);
@@ -1943,13 +1660,13 @@ mod tests {
         assert_eq!(&*block, &[0b01, 0, 0b11, 0, 0b11, 1, 0, 0]);
         let narrow_maps = RegisterMaps::from_parts(narrow_index, Arc::clone(&block), width);
         let wide_maps = RegisterMaps::from_parts(wide_index, block, width);
-        for (pc, roots) in narrow.iter().enumerate() {
-            let mut padded = roots.clone();
+        for (pc, roots) in narrow.rows().enumerate() {
+            let mut padded = roots.to_vec();
             padded.resize(2, 0);
             assert_eq!(narrow_maps.at(pc), Some(&padded[..]), "narrow, pc {pc}");
         }
-        for (pc, roots) in wide.iter().enumerate() {
-            assert_eq!(wide_maps.at(pc), Some(&roots[..]), "wide, pc {pc}");
+        for (pc, roots) in wide.rows().enumerate() {
+            assert_eq!(wide_maps.at(pc), Some(roots), "wide, pc {pc}");
         }
         assert_eq!(wide_maps.at(3), None, "past the index");
     }
@@ -1971,7 +1688,7 @@ mod tests {
                 let mapped = maps.at(pc + 1).is_some();
                 assert_eq!(
                     mapped,
-                    suspends_after(instruction),
+                    crate::compiler::liveness::suspends_after(instruction),
                     "{:?}, after {instruction:?} at {pc}",
                     code.id
                 );
@@ -2037,14 +1754,14 @@ mod tests {
     #[test]
     fn maps_past_the_last_id_keep_every_register() {
         let distinct = UnitMaps::DISTINCT as u64;
-        let pc_roots: Vec<Vec<u64>> = (0..distinct + 3).map(|n| vec![n, 0]).collect();
-        let mut maps = UnitMaps::new([&pc_roots[..]]);
-        let index = maps.index_where(&pc_roots, |_| true);
+        let rows = Liveness::from_rows(2, (0..distinct + 3).flat_map(|n| [n, 0]).collect());
+        let mut maps = UnitMaps::new([&rows]);
+        let index = maps.index_where(&rows, |_| true);
         let (block, width) = maps.into_block();
         let maps = RegisterMaps::from_parts(index, block, width);
         let last = distinct as usize - 1;
         assert_eq!(maps.at(last), Some(&[last as u64, 0][..]));
-        for pc in last + 1..pc_roots.len() {
+        for pc in last + 1..rows.rows().count() {
             assert_eq!(maps.at(pc), Some(&[u64::MAX, u64::MAX][..]), "pc {pc}");
         }
     }
