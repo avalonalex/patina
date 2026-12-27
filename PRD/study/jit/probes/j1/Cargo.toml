@@ -1,0 +1,24 @@
+# Stage 6's experiment (GC plan) and J1 (JIT plan): throwaway, outside Patina's workspace.
+[package]
+name = "probe6"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+c135 = ["dep:cg135", "dep:cf135", "dep:cn135"]
+c138 = ["dep:cg138", "dep:cf138", "dep:cn138"]
+
+[dependencies]
+cg135 = { package = "cranelift-codegen", version = "=0.135.12", optional = true }
+cf135 = { package = "cranelift-frontend", version = "=0.135.12", optional = true }
+cn135 = { package = "cranelift-native", version = "=0.135.12", optional = true }
+cg138 = { package = "cranelift-codegen", version = "=0.138.2", optional = true }
+cf138 = { package = "cranelift-frontend", version = "=0.138.2", optional = true }
+cn138 = { package = "cranelift-native", version = "=0.138.2", optional = true }
+libc = "0.2"
+
+[profile.release]
+debug = 1

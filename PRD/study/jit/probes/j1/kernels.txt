@@ -1,0 +1,168 @@
+┌─ CodeObject #89 "<anonymous>" (0 args, 2 regs, 4 instructions)
+│     0  MakeClosure  r1 ← closure(#90, [])
+│     1  Define       globals[fib] ← r1
+│     2  LoadImm      r0 ← TaggedValue::UNSPECIFIED
+│     3  Return       r0
+└─ end #89
+
+  ┌─ CodeObject #90 "<anonymous>" (1 args, 13 regs, 13 instructions)
+  │     0  LtImm        r2 ← <(r0, TaggedValue::fixnum(2))
+  │     1  JumpUnless   r2 → 4
+  │     2  Return       r0
+  │     3  Return       r1
+  │     4  LoadGlobal   r6 ← globals[fib]
+  │     5  SubImm       r7 ← -(r0, TaggedValue::fixnum(1))
+  │     6  Call         r5 ← r6(r7)
+  │     7  LoadGlobal   r8 ← globals[fib]
+  │     8  SubImm       r9 ← -(r0, TaggedValue::fixnum(2))
+  │     9  Call         r7 ← r8(r9)
+  │    10  Add          r1 ← +(r5, r7)
+  │    11  Return       r1
+  │    12  Return       r1
+  └─ end #90
+┌─ CodeObject #91 "<anonymous>" (0 args, 2 regs, 4 instructions)
+│     0  MakeClosure  r1 ← closure(#92, [])
+│     1  Define       globals[tak] ← r1
+│     2  LoadImm      r0 ← TaggedValue::UNSPECIFIED
+│     3  Return       r0
+└─ end #91
+
+  ┌─ CodeObject #92 "<anonymous>" (3 args, 17 regs, 23 instructions)
+  │     0  Lt           r6 ← <(r1, r0)
+  │     1  TestJumpU    r4 ← not(r6) → 5
+  │     2  JumpUnless   r4 → 5
+  │     3  Return       r2
+  │     4  Return       r3
+  │     5  LoadGlobal   r6 ← globals[tak]
+  │     6  LoadGlobal   r8 ← globals[tak]
+  │     7  SubImm       r9 ← -(r0, TaggedValue::fixnum(1))
+  │     8  Move         r11 ← r1
+  │     9  Move         r12 ← r2
+  │    10  Call         r7 ← r8(r9, r11, r12)
+  │    11  LoadGlobal   r10 ← globals[tak]
+  │    12  SubImm       r11 ← -(r1, TaggedValue::fixnum(1))
+  │    13  Move         r13 ← r2
+  │    14  Move         r14 ← r0
+  │    15  Call         r9 ← r10(r11, r13, r14)
+  │    16  LoadGlobal   r12 ← globals[tak]
+  │    17  SubImm       r13 ← -(r2, TaggedValue::fixnum(1))
+  │    18  Move         r15 ← r0
+  │    19  Move         r16 ← r1
+  │    20  Call         r11 ← r12(r13, r15, r16)
+  │    21  TailCall     r6(r7, r9, r11)
+  │    22  Return       r3
+  └─ end #92
+┌─ CodeObject #93 "<anonymous>" (0 args, 2 regs, 4 instructions)
+│     0  MakeClosure  r1 ← closure(#94, [])
+│     1  Define       globals[sumto] ← r1
+│     2  LoadImm      r0 ← TaggedValue::UNSPECIFIED
+│     3  Return       r0
+└─ end #93
+
+  ┌─ CodeObject #94 "<anonymous>" (1 args, 6 regs, 7 instructions)
+  │     0  MakeClosure  r3 ← closure(#95, [])
+  │     1  LoadImm      r4 ← TaggedValue::FALSE
+  │     2  Call         r2 ← r3(r4)
+  │     3  Move         r4 ← r0
+  │     4  LoadImm      r5 ← TaggedValue::fixnum(0)
+  │     5  TailCall     r2(r4, r5)
+  │     6  Return       r1
+  └─ end #94
+
+    ┌─ CodeObject #95 "<anonymous>" (1 args, 4 regs, 6 instructions)
+    │     0  AllocCell    r0 ← box(r0)
+    │     1  MakeClosure  r2 ← closure(#96, [r0])
+    │     2  WriteCell    *r0 ← r2
+    │     3  LoadImm      r1 ← TaggedValue::UNSPECIFIED
+    │     4  ReadCell     r3 ← *r0
+    │     5  Return       r3
+    └─ end #95
+
+      ┌─ CodeObject #96 "<anonymous>" (2 args, 12 regs, 10 instructions)
+      │     0  NumEqImm     r3 ← =(r0, TaggedValue::fixnum(0))
+      │     1  JumpUnless   r3 → 4
+      │     2  Return       r1
+      │     3  Return       r2
+      │     4  LoadClosure  r5 ← closure[0]
+      │     5  ReadCell     r5 ← *r5
+      │     6  SubImm       r6 ← -(r0, TaggedValue::fixnum(1))
+      │     7  Add          r8 ← +(r1, r0)
+      │     8  TailCall     r5(r6, r8)
+      │     9  Return       r2
+      └─ end #96
+┌─ CodeObject #97 "<anonymous>" (0 args, 2 regs, 4 instructions)
+│     0  MakeClosure  r1 ← closure(#98, [])
+│     1  Define       globals[ema] ← r1
+│     2  LoadImm      r0 ← TaggedValue::UNSPECIFIED
+│     3  Return       r0
+└─ end #97
+
+  ┌─ CodeObject #98 "<anonymous>" (2 args, 14 regs, 12 instructions)
+  │     0  NumEqImm     r3 ← =(r0, TaggedValue::fixnum(0))
+  │     1  JumpUnless   r3 → 4
+  │     2  Return       r1
+  │     3  Return       r2
+  │     4  LoadGlobal   r5 ← globals[ema]
+  │     5  SubImm       r6 ← -(r0, TaggedValue::fixnum(1))
+  │     6  LoadConst    r13 ← const[0]
+  │     7  Mul          r10 ← *(r1, r13)
+  │     8  LoadConst    r12 ← const[1]
+  │     9  Add          r8 ← +(r10, r12)
+  │    10  TailCall     r5(r6, r8)
+  │    11  Return       r2
+  └─ end #98
+┌─ CodeObject #99 "<anonymous>" (0 args, 2 regs, 4 instructions)
+│     0  MakeClosure  r1 ← closure(#100, [])
+│     1  Define       globals[mand] ← r1
+│     2  LoadImm      r0 ← TaggedValue::UNSPECIFIED
+│     3  Return       r0
+└─ end #99
+
+  ┌─ CodeObject #100 "<anonymous>" (5 args, 24 regs, 25 instructions)
+  │     0  NumEqImm     r6 ← =(r0, TaggedValue::fixnum(0))
+  │     1  JumpUnless   r6 → 4
+  │     2  Return       r1
+  │     3  Return       r5
+  │     4  Mul          r8 ← *(r1, r1)
+  │     5  Mul          r9 ← *(r2, r2)
+  │     6  LoadConst    r12 ← const[0]
+  │     7  Add          r13 ← +(r8, r9)
+  │     8  TestJumpU    r10 ← <(r12, r13) → 12
+  │     9  JumpUnless   r10 → 12
+  │    10  Return       r1
+  │    11  Return       r5
+  │    12  Mul          r12 ← *(r1, r2)
+  │    13  LoadGlobal   r13 ← globals[mand]
+  │    14  SubImm       r14 ← -(r0, TaggedValue::fixnum(1))
+  │    15  Sub          r18 ← -(r8, r9)
+  │    16  Move         r20 ← r3
+  │    17  Add          r16 ← +(r18, r20)
+  │    18  Add          r20 ← +(r12, r12)
+  │    19  Move         r22 ← r4
+  │    20  Add          r18 ← +(r20, r22)
+  │    21  Move         r20 ← r3
+  │    22  Move         r21 ← r4
+  │    23  TailCall     r13(r14, r16, r18, r20, r21)
+  │    24  Return       r5
+  └─ end #100
+┌─ CodeObject #101 "<anonymous>" (0 args, 2 regs, 4 instructions)
+│     0  MakeClosure  r1 ← closure(#102, [])
+│     1  Define       globals[sumv] ← r1
+│     2  LoadImm      r0 ← TaggedValue::UNSPECIFIED
+│     3  Return       r0
+└─ end #101
+
+  ┌─ CodeObject #102 "<anonymous>" (3 args, 16 regs, 12 instructions)
+  │     0  NumEqImm     r4 ← =(r0, TaggedValue::fixnum(0))
+  │     1  JumpUnless   r4 → 4
+  │     2  Return       r1
+  │     3  Return       r3
+  │     4  LoadGlobal   r6 ← globals[sumv]
+  │     5  SubImm       r7 ← -(r0, TaggedValue::fixnum(1))
+  │     6  Move         r11 ← r1
+  │     7  VectorRef    r12 ← vector-ref(r2, r0)
+  │     8  Add          r9 ← +(r11, r12)
+  │     9  Move         r11 ← r2
+  │    10  TailCall     r6(r7, r9, r11)
+  │    11  Return       r3
+  └─ end #102
