@@ -23,9 +23,10 @@
 (define (accepted? forms)
   (parameterize ((current-output-port (open-output-string))) (check-forms forms)))
 (define (outcome forms)
-  (list (if (accepted? forms) (if (accepted? (append forms '((car 5)))) 'end-not-seen 'accepted)
-            'refused)
+  (list (cond ((not (accepted? forms)) 'refused) ((end-seen? forms) 'accepted) (else 'end-not-seen))
         (run forms)))
+(define (end-seen? forms)               ; the checker is the same everywhere, and that one is slow
+  (cond-expand (patina-tree-walker #t) (else (not (accepted? (append forms '((car 5))))))))
 (define-syntax good
   (syntax-rules ()
     ((_ name form ... value) (test-equal name '(accepted value) (outcome '(form ...))))))

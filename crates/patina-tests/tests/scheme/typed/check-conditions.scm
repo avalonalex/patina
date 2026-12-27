@@ -22,9 +22,10 @@
 (define (accepted? forms)
   (parameterize ((current-output-port (open-output-string))) (check-forms forms)))
 (define (outcome forms)
-  (list (if (accepted? forms) (if (accepted? (append forms '((car 5)))) 'end-not-seen 'accepted)
-            'refused)
+  (list (cond ((not (accepted? forms)) 'refused) ((end-seen? forms) 'accepted) (else 'end-not-seen))
         (run forms)))
+(define (end-seen? forms)               ; the checker is the same everywhere, and that one is slow
+  (cond-expand (patina-tree-walker #t) (else (not (accepted? (append forms '((car 5))))))))
 (define-syntax good
   (syntax-rules ()
     ((_ name form ... value) (test-equal name '(accepted value) (outcome '(form ...))))))
@@ -712,7 +713,9 @@
 ;;; with (f x y), and run.  A yes where the program says no, or where it ends with an error, would be a
 ;;; hole.  A no where the program says yes is right only if the test makes no sense for all values of
 ;;; the types: then the line itself is refused.
-(define values-to-try '(-1 0 1 2 1.5 #t #f a () (1) (1 2) "" "ab" #\a))
+(define values-to-try
+  (cond-expand (patina-tree-walker '(0 1.5 #f a (1) "ab"))       ; there it takes long
+               (else '(-1 0 1 2 1.5 #t #f a () (1) (1 2) "" "ab" #\a))))
 (define tests-to-try
   '((< x y) (<= x y) (= x y) (> x y) (>= x y) (< x 1 y) (= x 1) (not (= x 1)) (< (+ x 1) y)
     (= (* 2 x) y) (<= (* x x) y) (< (- x) y) (= (- x y 1) 0) (zero? x) (positive? x) (negative? x)
@@ -730,6 +733,7 @@
 (define (meanings-that-differ)
   (define (forms test t . call) `((: f (-> (x : ,t) (y : ,t where ,test) Any)) (define (f x y) 1) ,@call))
   (define out '())
+  (define (mentions-y? e) (if (pair? e) (or (mentions-y? (car e)) (mentions-y? (cdr e))) (eq? e 'y)))
   (define (ask test t xs ys)
     (if (accepted? (forms test t))
         (for-each
@@ -743,8 +747,8 @@
          xs)
         (set! left-out (cons (cons t test) left-out))))
   (for-each (lambda (test)
-              (ask test 'Integer '(-1 0 1 2) '(-1 0 2))
-              (ask test 'Any values-to-try '(0 #f a)))
+              (ask test 'Integer '(-1 0 1 2) (if (mentions-y? test) '(-1 0 2) '(0)))
+              (ask test 'Any values-to-try (if (mentions-y? test) '(0 #f a) '(0))))
             tests-to-try)
   (reverse out))
 (define left-out '())

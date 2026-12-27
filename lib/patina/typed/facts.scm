@@ -283,18 +283,28 @@
     ((and) (every? (lambda (f) (true-with? e f)) (cdr f)))
     ((or) (any? (lambda (f) (true-with? e f)) (cdr f)))
     (else #f)))
-(define nobody-gets-to '(#f . #t))      ; the last answer
+(define places-asked-about '())         ; the last answers: (((sums . types) . answer) ...)
 (define (nobody-gets-here? sc)
-  (if (not (eq? sc (car nobody-gets-to)))
-      (set! nobody-gets-to (cons sc (impossible? (scope-sums sc) sc 0))))
-  (cdr nobody-gets-to))
+  (define (same? a) (and (eq? (caar a) (scope-sums sc)) (eq? (cdar a) (scope-types sc))))
+  (let ((old (any? (lambda (a) (and (same? a) a)) places-asked-about)))
+    (if old (cdr old)
+        (let ((answer (impossible? (scope-sums sc) sc 0)))
+          (set! places-asked-about
+                (cons (cons (cons (scope-sums sc) (scope-types sc)) answer)
+                      (first-ones places-asked-about (min 7 (length places-asked-about)))))
+          answer))))
 ;; Are there numbers with which these sums are all at least 0?  `none`; or the answer of `solve`, if it
 ;; has found some; or #f if nobody knows.  A loop asks the same many times, so answers are kept.
 (define kept-answers (make-vector 97 '()))
 (define (numbers-for facts)
   (let* ((place (floor-remainder (fold (lambda (s n) (+ (* 3 n) (constant-of s) (length s))) 0 facts) 97))
-         (old (assoc facts (vector-ref kept-answers place))))
-    (if old (cdr old)
+         (old (assoc facts (vector-ref kept-answers place)))
+         (e (and (not old) (any? (lambda (e) (and (every? (lambda (s) (true-in? e s)) facts) e)) kept-examples))))
+    (cond
+      (old (cdr old))
+      (e (set! kept-examples (cons e (filter (lambda (x) (not (eq? x e))) kept-examples)))
+         (cons 'yes (lambda () e)))
+      (else
         (let* ((answer (solve facts proof-steps))
                (numbers (case (car answer)
                           ((yes) answer)
@@ -306,7 +316,11 @@
                        (cons (cons facts numbers)
                              (first-ones (vector-ref kept-answers place)
                                          (min 12 (length (vector-ref kept-answers place))))))
-          numbers))))
+          (let ((e (and (pair? numbers) (example numbers))))
+            (if e (set! kept-examples
+                        (cons e (first-ones kept-examples (min 7 (length kept-examples)))))))
+          numbers)))))
+(define kept-examples '())              ; one that makes a wrong guess wrong does so for many others
 (define (choices-about sums sc)         ; those that say something about these sums
   (define (in-them? x) (any? (lambda (s) (member x (unknowns-in s))) sums))
   (filter (lambda (c) (any? (lambda (s) (any? in-them? (unknowns-in s)))
