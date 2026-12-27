@@ -43,9 +43,10 @@ pub enum Join { Fragments, /// Cranelift's ordinary calls and returns over the s
     NativeHost }
 #[derive(Clone, Copy, Debug)]
 pub struct Form { pub join: Join, pub entry: Entry, pub floats: Floats, pub fill: bool, /// A self tail call is known to be one: a loop.
-    pub known: bool, /// The checks the study's C model leaves out: redefined primitives, the entry count, the harmless value.
+    pub known: bool, /// The float half of an operation that could be either is moved out of the way.
+    pub cold: bool, /// The checks the study's C model leaves out: redefined primitives, the entry count, the harmless value.
     pub extras: bool }
-impl Form { pub const DESIGN: Form = Form { join: Join::Fragments, entry: Entry::TwoLoads, floats: Floats::TaggedCarry, fill: false, known: false, extras: true }; }
+impl Form { pub const DESIGN: Form = Form { join: Join::Fragments, entry: Entry::TwoLoads, floats: Floats::TaggedCarry, fill: false, known: false, cold: false, extras: true }; }
 
 /// Addresses the translator may embed.
 pub struct Places { pub desc: u64, pub global: Box<dyn Fn(&str) -> u64> }
@@ -73,11 +74,11 @@ pub fn isa(verify: bool, single_pass: bool, optimize: bool) -> OwnedTargetIsa {
     b.finish(settings::Flags::new(f)).unwrap()
 }
 
-fn trusted() -> MemFlagsData { MemFlagsData::trusted() }
+pub fn trusted() -> MemFlagsData { MemFlagsData::trusted() }
 
 struct T<'a, 'b> { b: FunctionBuilder<'a>, body: &'b Body, form: Form, places: &'b Places, vm: Value, fp: Value,
     w: HashMap<u16, Variable>, d: HashMap<u16, Variable>, st: State, cond: HashMap<u16, Value>, exits: HashMap<usize, ir::Block>, pc: usize,
-    tail_sig: ir::SigRef, names: HashMap<usize, ir::FuncRef>, header: Option<ir::Block>, decoded_args: Vec<u16>, clo: Value, host: CallConv }
+    tail_sig: ir::SigRef, names: HashMap<usize, ir::FuncRef>, header: Option<ir::Block>, decoded_args: Vec<u16>, clo: Value, host: CallConv, numeric: Vec<bool> }
 
 impl<'a, 'b> T<'a, 'b> {
     fn iconst(&mut self, n: i64) -> Value { self.b.ins().iconst(I64, n) }
@@ -152,7 +153,7 @@ impl<'a, 'b> T<'a, 'b> {
             }
             self.st.k[r as usize] = Kind::Flo;
         }
-        if self.carries() && self.st.d[r as usize] { let v = self.dvar(r); return self.b.use_var(v) }
+        if self.st.d[r as usize] { let v = self.dvar(r); return self.b.use_var(v) }
         let d = if self.tagged() { self.decode_word(x) } else { self.b.ins().load(F64, trusted(), x, 8 - 15) };
         if self.carries() { self.hold_double(r, d) }
         d
@@ -181,12 +182,12 @@ impl<'a, 'b> T<'a, 'b> {
         }
         if only_flo {
             let (x, y) = (self.number(a), self.number(b)); let r = flo(self, x, y);
-            if let Some(dst) = dst { let w = self.flonum(r); self.write(dst, w, Kind::Flo); if self.carries() { self.hold_double(dst, r) } return None } return Some(r)
+            if let Some(dst) = dst { let w = self.flonum(r); self.write(dst, w, Kind::Flo); if self.carries() && self.numeric[dst as usize] { self.hold_double(dst, r) } return None } return Some(r)
         }
         let (x, y) = (self.read(a), self.read(b)); let o = if a == b { x } else { self.b.ins().bor(x, y) }; let not_fix = self.tag_is_not(o, 7, 0);
-        let (ff, lf, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let (ff, lf, join) = (self.b.create_block(), self.b.create_block(), self.b.create_block()); if self.form.cold { self.b.set_cold_block(lf) }
         self.b.ins().brif(not_fix, lf, &[], ff, &[]); self.b.seal_block(ff); self.b.seal_block(lf);
-        let before = self.st.clone(); let out = self.b.declare_var(if dst.is_some() { I64 } else { I8 }); let dout = (dst.is_some() && self.carries()).then(|| self.b.declare_var(F64));
+        let before = self.st.clone(); let out = self.b.declare_var(if dst.is_some() { I64 } else { I8 }); let dout = (self.carries() && dst.is_some_and(|d| self.numeric[d as usize])).then(|| self.b.declare_var(F64));
         self.b.switch_to_block(ff); let r = fix(self, x, y); self.b.def_var(out, r); if let Some(v) = dout { let z = self.b.ins().f64const(0.0); self.b.def_var(v, z) } self.b.ins().jump(join, &[]);
         let mut after = self.st.clone(); self.st = before;
         self.b.switch_to_block(lf); let (p, q) = (self.number(a), self.number(b)); let r = flo(self, p, q);
@@ -207,6 +208,9 @@ impl<'a, 'b> T<'a, 'b> {
         }
     }
     fn checked(&mut self, r: (Value, Value)) -> Value { self.guard(r.1); r.0 }
+
+    /// Leave if the program has redefined a primitive this code has inline.
+    fn unshadowed(&mut self) { let vm = self.vm; let s = self.load(vm, SHADOW); let m = self.b.ins().band_imm_s(s, 0xfff); let bad = self.b.ins().icmp_imm_s(IntCC::NotEqual, m, 0); self.guard(bad) }
 
     // ── calls ──
     /// The tests before a call through `f`, whose frame would start at `new`: a procedure of this many arguments, and
@@ -242,6 +246,8 @@ impl<'a, 'b> T<'a, 'b> {
             let i = self.b.ins().call_indirect(self.tail_sig, entry, &a); let r = self.b.inst_results(i)[0];
             let n = self.st.w.len(); self.st = State { w: vec![false; n], d: vec![false; n], k: vec![Kind::Any; n] }; self.cond.clear();
             self.write(dst, r, Kind::Any);
+            // The callee may have redefined a primitive: what a fragment asks at its start, this asks after each call.
+            if self.form.extras { self.pc = next; self.unshadowed() }
         }
     }
     fn name(&mut self, start: usize) -> ir::FuncRef {
@@ -303,6 +309,19 @@ pub fn starts(body: &Body) -> Vec<usize> {
     }
     out
 }
+/// Registers a float operation reads, also through a move or round a loop: only their numbers are worth carrying.
+fn numeric(body: &Body, here: &[bool], known: bool) -> Vec<bool> {
+    let mut u = vec![false; body.regs.max(body.args) + 1];
+    loop {
+        let before = u.clone();
+        for (i, o) in body.ops.iter().enumerate() { if here[i] { match o {
+            Op::Add(_, a, b) | Op::Sub(_, a, b) | Op::Mul(_, a, b) | Op::Test(Test::Lt | Test::NumEq, _, a, b) | Op::TestJump(Test::Lt | Test::NumEq, _, a, b, _) => { u[*a as usize] = true; u[*b as usize] = true }
+            Op::Move(d, s) if u[*d as usize] => u[*s as usize] = true,
+            Op::TailCall(_, a) if known => for (i, r) in a.iter().enumerate() { if u[i] { u[*r as usize] = true } },
+            _ => {} } } }
+        if u == before { return u }
+    }
+}
 fn reachable(body: &Body, start: usize, whole: bool) -> Vec<bool> {
     let mut here = vec![false; body.ops.len()]; let mut todo = vec![start];
     while let Some(pc) = todo.pop() {
@@ -353,26 +372,28 @@ impl Compiler {
         let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.fb); let e = b.create_block(); b.append_block_params_for_function_params(e); b.switch_to_block(e); b.seal_block(e);
         let p = b.block_params(e).to_vec(); let tail_sig = b.import_signature(sig); let n = body.regs.max(body.args) + 1;
         let mut t = T { b, body, form, places, vm: p[0], fp: p[1], w: HashMap::new(), d: HashMap::new(), st: State { w: vec![false; n], d: vec![false; n], k: vec![Kind::Any; n] },
-            cond: HashMap::new(), exits: HashMap::new(), pc: start, tail_sig, names: HashMap::new(), header: None, decoded_args: vec![], clo: p[2], host: self.isa.default_call_conv() };
+            cond: HashMap::new(), exits: HashMap::new(), pc: start, tail_sig, names: HashMap::new(), header: None, decoded_args: vec![], clo: p[2], host: self.isa.default_call_conv(), numeric: vec![] };
         let size = frame_bytes(body.regs) as i64; let here = reachable(body, start, whole);
+        let mut desc = None;
         if start == 0 {
             let fp = t.fp;
             if form.entry != Entry::TwoLoads {
                 let bad = t.b.ins().icmp_imm_u(IntCC::NotEqual, p[3], body.args as i64); t.guard(bad);
                 let end = t.b.ins().iadd_imm_s(fp, size); let vm = t.vm; let lim = t.load(vm, LIMIT); let bad = t.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, end, lim); t.guard(bad);
             }
-            let d = t.iconst(places.desc as i64); let dw = t.b.ins().iadd_imm_s(d, T_HDR); t.store(dw, fp, CODE); t.store(p[2], fp, CLO);
+            let d = t.iconst(places.desc as i64); desc = Some(d); let dw = t.b.ins().iadd_imm_s(d, T_HDR); t.store(dw, fp, CODE); t.store(p[2], fp, CLO);
             let l = t.b.ins().iconst(I32, (body.regs as i64) << 3); t.b.ins().store(trusted(), l, fp, LINK + 4);
             if form.fill { let u = t.iconst(UNSPEC); for r in body.args..body.regs { t.store(u, fp, slot(r as u16)) } }
         } else {
             t.fp = t.b.ins().iadd_imm_s(p[1], -size); let Op::Call(dst, ..) = &body.ops[start - 1] else { panic!() }; t.write(*dst, p[2], Kind::Any);
         }
         let primitives = (0..body.ops.len()).any(|i| here[i] && matches!(body.ops[i], Op::Add(..) | Op::Sub(..) | Op::Mul(..) | Op::Test(..) | Op::TestJump(..) | Op::AddImm(..) | Op::SubImm(..) | Op::LtImm(..) | Op::NumEqImm(..) | Op::Cons(..) | Op::Car(..) | Op::Cdr(..) | Op::VectorRef(..) | Op::VectorSet(..)));
-        if form.extras && primitives { let vm = t.vm; let s = t.load(vm, SHADOW); let m = t.b.ins().band_imm_s(s, 0xfff); let bad = t.b.ins().icmp_imm_s(IntCC::NotEqual, m, 0); t.guard(bad) }
-        if form.extras && start == 0 { let d = t.iconst(places.desc as i64); let c = t.load(d, 24); let c = t.b.ins().iadd_imm_s(c, 1); t.store(c, d, 24) }
+        if form.extras && primitives { t.unshadowed() }
+        if form.extras && start == 0 { let d = desc.unwrap(); let c = t.load(d, 24); let c = t.b.ins().iadd_imm_s(c, 1); t.store(c, d, 24) }
+        t.numeric = numeric(body, &here, form.known);
         if form.known && start == 0 {
             // The registers a float operation reads: an argument among them is carried around the loop decoded.
-            let mut used = vec![false; n]; for (i, o) in body.ops.iter().enumerate() { if here[i] { match o { Op::Add(_, a, b) | Op::Sub(_, a, b) | Op::Mul(_, a, b) | Op::Test(Test::Lt | Test::NumEq, _, a, b) | Op::TestJump(Test::Lt | Test::NumEq, _, a, b, _) => { used[*a as usize] = true; used[*b as usize] = true } Op::Move(_, a) => used[*a as usize] = true, _ => {} } } }
+            let used = t.numeric.clone();
             for r in 0..body.args as u16 { let x = t.read(r); if t.carries() && used[r as usize] { t.decoded_args.push(r); let d = t.decode_any(x); t.hold_double(r, d) } }
             let h = t.b.create_block(); t.b.ins().jump(h, &[]); t.b.switch_to_block(h); t.header = Some(h);
         }
@@ -396,9 +417,9 @@ impl Compiler {
                 Op::Const(d, i) => match body.consts.get(*i).copied().flatten() {
                     Some(x) if form.floats != Floats::Exit => {
                         let w = if t.tagged() { (x.to_bits().wrapping_sub(BIAS as u64)).rotate_left(4) } else { places.desc + 32 + 16 * *i as u64 + 15 };
-                        let v = t.iconst(w as i64); t.write(*d, v, Kind::Flo); if t.carries() { let f = t.b.ins().f64const(x); t.hold_double(*d, f) } }
+                        let v = t.iconst(w as i64); t.write(*d, v, Kind::Flo); let f = t.b.ins().f64const(x); t.hold_double(*d, f) }
                     _ => { let k = t.iconst(places.desc as i64); let v = t.load(k, 32 + 8 * *i as i32); t.write(*d, v, Kind::Any) } },
-                Op::Move(d, s) => { let v = t.read(*s); let k = t.kind(*s); let dd = (t.carries() && t.st.d[*s as usize]).then(|| { let x = t.dvar(*s); t.b.use_var(x) }); t.write(*d, v, k); if let Some(x) = dd { t.hold_double(*d, x) } }
+                Op::Move(d, s) => { let v = t.read(*s); let k = t.kind(*s); let dd = t.st.d[*s as usize].then(|| { let x = t.dvar(*s); t.b.use_var(x) }); t.write(*d, v, k); if let Some(x) = dd { t.hold_double(*d, x) } }
                 Op::LoadClosure(d, i) => { let fp = t.fp; let c = if start == 0 && !whole { t.clo } else { t.load(fp, CLO) }; let v = t.load(c, 8 + 8 * *i as i32 - 5); t.write(*d, v, Kind::Any) }
                 Op::LoadGlobal(d, name) => {
                     if form.known && matches!(body.ops.iter().rev().find(|o| matches!(o, Op::TailCall(..))), Some(Op::TailCall(f, _)) if f == d) { let v = t.iconst(UNSPEC); t.hold(*d, v, Kind::Any); continue }
