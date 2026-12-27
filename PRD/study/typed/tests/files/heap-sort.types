@@ -1,0 +1,26 @@
+;; Like crates/patina-repl/tests/fixtures/typed/sorts.types, but one of the exported procedures is looked at.
+(: vector-portion-copy
+   (All (A) (-> (vec : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length vec)))
+                (new : (Vectorof Any) where (= (vector-length new) (- end start))))))
+(: vector-portion-copy!
+   (All (A) (-> (target : (Vectorof A)) (src : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length src))
+                                     (<= (- end start) (vector-length target)))
+                Void)))
+(: %vector-insert-sort!
+   (All (A) (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= end (vector-length v)))
+                Void)))
+(: really-vector-heap-sort!
+   (All (A) (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length v)))
+                Void)))
+;; What the exported procedures say here is only believed, except for the one that is asked about.
+(: vector-copy (All (A) (-> (Vectorof A) Vector)))
+(: vector-start+end (-> Vector (Listof Natural) (Values Natural Natural)))
+(: vectors-start+end-2 (-> Vector Vector (Listof Integer) (Values Integer Integer Integer Integer)))
+(believe vector-insert-sort! (All (A) (-> (-> A A Any) (Vectorof A) Natural * Void)))
+(believe vector-insert-sort (All (A) (-> (-> A A Any) (Vectorof A) Natural * (Vectorof A))))
+(: vector-heap-sort! (All (A) (-> (-> A A Any) (Vectorof A) Natural * Void)))
+(believe vector-heap-sort (All (A) (-> (-> A A Any) (Vectorof A) Natural * (Vectorof A))))

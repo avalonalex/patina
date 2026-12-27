@@ -74,7 +74,7 @@
         (or (any? (lambda (f) (prove f sc)) fs)
             (and (< 1 (length fs) 5) (prove (apply disj fs) sc))))    ; it is 0 or 1
       (let ((ms (parts (type-of o sc))))        ; or each of the types that it can have, one by one
-        (and (pair? (cdr ms)) (any? (lambda (m) (tagged? m 'such)) (parts t))
+        (and (pair? (cdr ms)) (or (length-known? o sc) (any? (lambda (m) (tagged? m 'such)) (parts t)))
              (every? (lambda (m)
                        (let ((sc (assume (list 'is o m) sc)))
                          (or (not sc)
@@ -87,13 +87,18 @@
                    (and (tagged? m 'pair) (has-type? (list 'car o) (second m) sc)
                         (has-type? (list 'cdr o) (third m) sc)))
                  (all-members t)))
-      (let ((n (list 'length o)))       ; a list that is not of length 0 is a pair
-        (and (let said? ((o o))
-               (or (any? (lambda (s) (assoc (list 'length o) (terms-of s))) (scope-sums sc))
-                   (and (tagged? o 'cdr) (said? (second o)))))
+      (let ((n (list 'length o)))       ; a list of length 0 is '(), and any other one is a pair
+        (define (at-least n s) (prove (list 'ge (combine 1 s 1 (fixed (- n)))) sc))
+        (and (length-known? o sc)
              (not (none? (meet (type-of o sc) 'null)))
-             (prove (list 'ge (combine 1 (just n) 1 (fixed -1))) sc)
-             (has-type? o t (assume (list 'isnt o 'null) sc))))))
+             (cond ((at-least 1 (just n)) (has-type? o t (assume (list 'isnt o 'null) sc)))
+                   ((and (fits-here? 'null t sc) (fits? (type-of o sc) (list-of 'any)))
+                    (at-least 0 (combine -1 (just n) 1 (fixed 0))))
+                   (else #f))))))
+(define (length-known? o sc)            ; or something about it
+  (or (any? (lambda (s) (assoc (list 'length o) (terms-of s)))
+            (append (scope-sums sc) (append-map sums-in (append-map cdr (scope-choices sc)))))
+      (and (tagged? o 'cdr) (length-known? (second o) sc))))
 (define (short? o) (let next ((o o) (n 4)) (or (not (tagged? o 'car 'cdr)) (and (> n 0) (next (second o) (- n 1))))))
 ;; A step is car, cdr or #(record field changes? accessor).  If nobody knows what a record was made
 ;; for, its parts can be anything.

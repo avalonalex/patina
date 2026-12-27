@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-27, repository `main` at `36c1bede` |
-| Status | **Begun.** The stages up to [T5](#t5) are to be built, one at a time, and then the owner looks back ([D0](#d0)). These are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use; and [`check.scm`](../scripts/typed/check.scm) checks files. So the look back is next, [D2](#d2). For the others there is a design, and a prototype that runs |
+| Status | **Begun.** The stages up to [T6](#t6) are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes; and [`check.scm`](../scripts/typed/check.scm) checks files. The owner looked back after T5 and decided [D2](#d2): one more stage, T6, and then the size is looked at again. That is next. For the other stages there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -29,7 +29,7 @@ design.
 | Does it work? | Yes. The prototype runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) after five type lines, names for four types and one `assert`, and of ten mistakes put into that program it finds nine. Code from four existing libraries is accepted as it is: the inner procedures of a heap sort and of an insertion sort, a list library, a vector editor and a bit vector, 300 lines with 29 type lines in files beside them. In other libraries that Patina ships it found five mistakes that no test had noticed: three in SRFI 128 ([#1290](https://github.com/avalonalex/patina/issues/1290)), one behind SRFI 146 ([#1291](https://github.com/avalonalex/patina/issues/1291)) and one in SRFI 101, which does no harm on Patina. On seven harder pieces of code it refused between 4 and 38 percent of the definitions. Most of these are right, and to find out why they were refused was most of the work | chapters 17, 19, 20, [README](study/typed/README.md#on-code-that-exists) |
 | What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](typed/TYPED_DESIGN.md#c-what-is-left-out) |
 | What does it cost? | Nothing once the program runs. But a program with `(typed ...)` in it is checked at each start: 0.4 seconds to load the checker, and one to four seconds for 120 to 170 lines of code, on the virtual machine. The tree-walker takes about ten times as long. The kernel of `(patina proof)`, 850 lines, takes half a minute. If the file checker looks at a program instead, the program itself pays nothing. And there are 6,750 lines of Scheme that somebody has to look after. That was the first decision | chapter 21, [D0](#d0) |
-| What is there to decide? | Decided are how much of it is built, which programs get types, what happens in doubt, where the library lives, and how one writes a type. Open are how far the types go, and what is promised at the border with other code | [§3](#decisions) |
+| What is there to decide? | Decided are how much of it is built, which programs get types, how far the types go, what happens in doubt, where the library lives, and how one writes a type. Open is what is promised at the border with other code, and whether T7 and T8 fit into the size | [§3](#decisions) |
 
 ## 2. Goals and limits
 
@@ -81,13 +81,13 @@ Only what is hard to change later. Everything else is decided in [chapter
 To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
 On 2026-12-25 the owner decided [D0](#d0), [D1](#d1), [D3](#d3), [D5](#d5) and [D6](#d6), each as it was recommended.
-That is all that the stages up to [T5](#t5) need. [D2](#d2) is next, and belongs to the look back after T5.
+That is all that the stages up to [T5](#t5) need. [D2](#d2) was decided at the look back after T5, on 2026-12-27.
 
 | # | Question | Recommended or decided | Needed by |
 |---|---|---|---|
 | [D0](#d0) | How much of it? | Decided: all stages, one at a time, and a look back after [T5](#t5) | [T0](#t0) |
 | [D1](#d1) | Which programs get types? | Decided: Scheme programs as they are | [T0](#t0) |
-| [D2](#d2) | How far do the types go? | Conditions about values, with lemmas for the rest | [T6](#t6) |
+| [D2](#d2) | How far do the types go? | Decided: conditions about values. First only [T6](#t6), and then the size is looked at again | [T6](#t6) |
 | [D3](#d3) | What happens in doubt? | Decided: the program is refused, and one writes a test | [T1](#t1) |
 | [D4](#d4) | What is promised where other code begins? | Nothing, except where one asks for a guard | [T7](#t7) |
 | [D5](#d5) | Where does it live, and under what name? | Decided: `(patina typed)`, bundled, marked as an experiment | [T0](#t0) |
@@ -164,11 +164,11 @@ it ([P1](#p1)): that would be thousands of type lines for other people's code, s
   What computing and searching do not find, somebody has to prove, and that takes hours where an `assert` takes a
   minute. And with programs that may run for ever, an endless loop would prove anything.
 
-**Recommended: (a).** The stages up to [T5](#t5) are (b), and useful by themselves. So this can be decided when T5 is
-there, and that is the look back of [D0](#d0).
+**Decided 2026-12-27: (a),** at the look back of [D0](#d0). But not at once for all that is left. [T6](#t6), the numbers,
+is built, and then somebody looks at the size again before [T7](#t7) or [T8](#t8) begins.
 
-**For the look back.** There are 5,201 lines, where 4,900 were planned. With the lines planned for T6 to T8 it would be
-about 7,040, and [rule 8](#5-rules-for-every-stage) says 7,000. So with (a) something has to become shorter, or leave.
+**What was on the table.** There were 5,201 lines, where 4,900 had been planned. With the lines planned for T6 to T8 it
+would be about 7,040, and [rule 8](#5-rules-for-every-stage) says 7,000. So something has to become shorter, or leave.
 Of the 68 ordinary programs with 95 type lines, 54 are accepted, and 61 if the lines say `Integer` where they said
 `Natural`. The other numbers are in [#1310](https://github.com/avalonalex/patina/issues/1310).
 

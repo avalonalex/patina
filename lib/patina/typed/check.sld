@@ -19,9 +19,10 @@
 ;; the program without its macros.
 ;;
 ;; An experiment: until #1315 is finished, names here may change without notice.
-;; PRD/typed/TYPED_DESIGN.md explains the code: tests are in chapter 4 (facts.scm and rules.scm),
-;; calls in chapters 5 and 6 (calls.scm), what can change in chapter 7 (cells.scm), and what happens
-;; to a program in chapter 20 (definitions.scm), and to its macros (expand.scm).
+;; PRD/typed/TYPED_DESIGN.md explains the code: tests are in chapter 4 (rules.scm), calls in chapters
+;; 5 and 6 (calls.scm), what can change in chapter 7 (cells.scm), loops in chapters 8 and 11 (texts.scm
+;; and guesses.scm), and what happens to a program in chapter 20 (definitions.scm), and to its macros
+;; (expand.scm).
 (define-library (patina typed check)
   (import (scheme base) (scheme write) (patina typed core)
           (only (patina typed arithmetic) fixed just constant-of terms-of combine multiply))

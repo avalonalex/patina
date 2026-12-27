@@ -866,4 +866,37 @@
   (vector-ref (vector 1 2) 2)
   (car 5))
 
+;;; How long a list is says what it is made of, in both directions.
+(good "a list of three"
+  (: three (-> Any (U (List Any Any Any) #f)))
+  (define (three x) (and (list? x) (= (length x) 3) x))
+  (list (three '(1 2 3)) (three '(1 2)) (three 5))
+  ((1 2 3) #f #f))
+(good "a whole grammar"
+  (define-type Exp (U Integer (List 'add Exp Exp)))
+  (: exp? (-> Any Boolean : Exp))
+  (define (exp? x)
+    (or (exact-integer? x)
+        (and (list? x) (= (length x) 3) (eq? (car x) 'add) (exp? (cadr x)) (exp? (caddr x)))))
+  (: size (-> Any Integer))
+  (define (size x) (cond ((not (exp? x)) 0) ((pair? x) (+ (size (cadr x)) (size (caddr x)))) (else 1)))
+  (map size '((add 1 (add 2 3)) (add 1) 7))
+  (3 0 1))
+(bad "one more"
+  (: three (-> Any (U (List Any Any Any) #f)))
+  (define (three x) (and (list? x) (= (length x) 4) x))
+  (let ((l (three '(1 2 3 4)))) (if (and l (pair? (cdddr l))) (car 5) 0)))
+(bad "or more"
+  (: three (-> Any (U (List Any Any Any) #f)))
+  (define (three x) (and (list? x) (>= (length x) 3) x))
+  (let ((l (three '(1 2 3 4)))) (if (and l (pair? (cdddr l))) (car 5) 0)))
+(says "a grammar with four"
+  ("exp?: in (if (exact-integer? x) #t (and (list? x) (>= (length x) 3) (eq? ...) ...))"
+   "   this can say yes, and I cannot see that x is Exp then")
+  (define-type Exp (U Integer (List 'add Exp Exp)))
+  (: exp? (-> Any Boolean : Exp))
+  (define (exp? x)
+    (if (exact-integer? x) #t
+        (and (list? x) (>= (length x) 3) (eq? (car x) 'add) (exp? (cadr x)) (exp? (caddr x))))))
+
 (test-end)
