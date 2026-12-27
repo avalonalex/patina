@@ -8,10 +8,11 @@
   (set! complaints '()) (set! assigned '()) (set! read-already '())
   (set! for-the-end '())
   (parameterize ((place forms)) (catch look report))
-  (let ((said (in-order (once-each (reverse complaints)))))
+  (let* ((said (in-order (once-each (reverse complaints))))
+         (shown (filter (lambda (c) (pair? (complaint-lines c))) said)))
     (set! complaints '())
-    (for-each print-complaint (filter (lambda (c) (pair? (complaint-lines c))) said))
-    (length said)))
+    (for-each print-complaint shown)
+    (if (null? said) 0 (max 1 (length shown)))))
 ;;; (expand-forms '(form ...)) is the same program without macros.  It is #f if something is not
 ;;; written as it has to be, and then it says what.
 (define (expand-forms forms)
@@ -72,7 +73,7 @@
                                  (print (vector-ref part 0) (vector-ref part 1))))
   (let* ((place (complaint-place c)) (name (cdr (complaint-whose c)))
          (from (or (assq place origins) (cons place (cons place (complaint-uses c)))))
-         (form (second from)) (place (as-written form (cddr from))))
+         (form (second from)) (place (without-begin (as-written form (cddr from)))))
     (print-place (or (any? place-in-a-file (append (cdr from) (complaint-uses c)))
                      (any? place-in-a-file
                           (if (and (pair? places) (pair? form)) (filter pair? (pairs-on-top form)) '()))))
@@ -84,10 +85,14 @@
                           (if (pair? line) line (list line)))
                 (newline))
               (append
-               (if (eq? form place) '() (list (list "this stands for" (vector form 60))))
+               (if (eq? (without-begin form) place) '() (list (list "this stands for" (vector form 60))))
                (complaint-lines c)
                (map (lambda (call) (list "this is what it does for" (vector (written call) 60)))
                     (first-ones (complaint-calls c) 3))))))
+;; What stands for itself in a file, as x, comes as (begin x) from the reader.
+(define (without-begin x)
+  (if (and (pair? x) (eq? 'begin (car x)) (pair? (cdr x)) (null? (cddr x)) (not (pair? (second x))))
+      (second x) x))
 (define (print-place p)                 ; (file line . column), or #f
   (if p (for-each display (list (first p) ":" (second p) ":" (cddr p) ": "))))
 (define (pairs-on-top l) (if (pair? l) (cons (car l) (pairs-on-top (cdr l))) '()))

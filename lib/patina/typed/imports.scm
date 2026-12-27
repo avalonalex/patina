@@ -7,13 +7,14 @@
 ;;; is under whatever name others import it.  The meaning of a standard name is the name itself, and a
 ;;; macro is its own.
 (define-record-type library
-  (make-library name exports all? things types) library?
+  (make-library name exports all? things types unchecked?) library?
   (name library-name)
   (exports library-exports set-library-exports!)        ; ((name . meaning) ...)
   (all? library-all?)                   ; are there no others?
   (things library-things)               ; ((meaning type rule type?) ...): what is known of its
                                         ; names, and of those that it imports; its macros use them all
-  (types library-types))                ; those of its things that are types
+  (types library-types)                 ; those of its things that are types
+  (unchecked? library-unchecked?))
 (define not-known '())                  ; ((meaning . line) ...): why others know nothing of it
 (define (new-meaning x)
   (set! names-made (max names-made names-of-others))
@@ -43,9 +44,9 @@
     (and (pair? rows)
          (make-library name (map (lambda (x) (cons x x)) names)
                        (not (equal? name '(scheme r5rs)))       ; of that one the rows have a part
-                       '() '()))))
+                       '() '() #f))))
 ;; Of a library that nobody has checked others know its names, or if all? is #f not even that.
-(define (unchecked-library name exports all?) (make-library name exports all? '() '()))
+(define (unchecked-library name exports all?) (make-library name exports all? '() '() #t))
 (define (unchecked-meaning x name)
   (let ((m (new-meaning x)))
     (set! unchecked (cons m unchecked))
@@ -144,9 +145,10 @@
         (append-map library-things libraries)))
 
 ;;; A part of a file has a name if it is a library, and #f if it is the program.  exports: its forms
-;;; (export x ...).  lines: more type lines for it.  The answer is what others can know of it, or #f if something is wrong.  k gets that,
-;;; and what the summary says: how many complaints there are, how many procedures with a type line and
-;;; without one, how many exported names nobody has checked, and all that was only believed.
+;;; (export x ...).  lines: more type lines for it.  The answer is what others can know of it, or #f if
+;;; something is wrong.  k gets that, and what the summary says: how many complaints there are, how many
+;;; procedures with a type line and without one, how many exported names nobody has checked, and all
+;;; that was only believed.
 (define (look-at-part name sets exports lines forms find k)
   (set! only-believed '())
   (let* ((new #f) (with 0) (without 0)
@@ -157,8 +159,10 @@
                       (sc (look-at-program (append lines forms)
                                            (lambda () (see-imports! found imported)))))
                  (if sc (for-each (lambda (b)
-                                    (let ((d (procedure-named b sc)))
-                                      (cond ((not (and d (item-expression (definition-item d)))))
+                                    (let ((d (its-definition b sc)))
+                                      (cond ((not (and d (item-expression (definition-item d))
+                                                       (or ((kind? 'procedure) (definition-item d))
+                                                           (tagged? (or (definition-line d) 'any) 'fn 'both)))))
                                             ((definition-line d) (set! with (+ with 1)))
                                             (else (set! without (+ without 1))))))
                                   (frame-names program-frame)))
@@ -169,9 +173,7 @@
     (k (and (= n 0) new) n with without
        (if (and (= n 0) new) (length (filter nobody-knows? (map cdr (library-exports new)))) 0)
        (reverse only-believed))))
-(define (procedure-named b sc)          ; its definition, or #f
-  (let ((d (and (symbol? (second b)) (defined-in-program (second b) sc))))
-    (and d ((kind? 'procedure) (definition-item d)) d)))
+(define (its-definition b sc) (and (symbol? (second b)) (defined-in-program (second b) sc)))
 
 ;; After this the names of the part mean the same for ever: its macros still look for them here.
 (define (part-as-library name exports sc found imported forms)
@@ -217,4 +219,4 @@
           (cond ((not (and (eq? m x) (not (assq x found)))) m)
                 ((any? (lambda (n) (and (eq? x (without-number n)) n)) nothing-there))
                 (else (let ((n (new-meaning x))) (set! nothing-there (cons n nothing-there)) n))))))
-    (make-library name exported #t (append things (all-things imported)) (filter fourth things))))
+    (make-library name exported #t (append things (all-things imported)) (filter fourth things) #f)))

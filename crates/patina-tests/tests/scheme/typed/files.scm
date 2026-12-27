@@ -21,7 +21,8 @@
 (define (answer names files)            ; (is everything accepted?  line ...)
   (define (text name) (let ((f (assoc name files))) (and f (joined (cdr f)))))
   (let* ((out (open-output-string))
-         (ok? (parameterize ((text-of text) (current-output-port out)) (apply check-files names))))
+         (ok? (parameterize ((text-of text) (library-folders '("lib")) (current-output-port out))
+                (apply check-files names))))
     (cons ok? (split (get-output-string out)))))
 (define-syntax accepted
   (syntax-rules ()
@@ -104,7 +105,8 @@
      "main.scm: accepted"
      "  nobody has checked this:"
      "    main.scm:2:1: (believe iota (-> Integer (Listof Integer)))"
-     "    main.scm:3:13: (trust (list->vector (iota 3)) (Vectorof Integer))")
+     "    main.scm:3:13: (trust (list->vector (iota 3)) (Vectorof Integer))"
+     "    the library (scheme list)")
   (accepted "a procedure of its own can be believed" ("main.scm")
      (("a.sld" "(define-library (a) (export f g) (import (scheme base))"
        "  (begin (define (f x) (car x)) (define (g) (+ 1 (f 5)))))")
@@ -330,7 +332,8 @@
        "(+ 1 (f 5))"))
      "main.scm: accepted"
      "  nobody has checked this:"
-     "    main.scm:2:1: (believe f (-> Number Number))")
+     "    main.scm:2:1: (believe f (-> Number Number))"
+     "    the library (a)")
   (refused "not found" ("main.scm")
      (("main.scm" "(import (scheme base) (nowhere at all))"))
      "main.scm:1:23: in (nowhere at all)"
@@ -343,7 +346,8 @@
        "(+ 1 (here))"))
      "main.scm: accepted"
      "  nobody has checked this:"
-     "    main.scm:2:1: (believe here (-> Number))")
+     "    main.scm:2:1: (believe here (-> Number))"
+     "    the library (nowhere at all)")
   (refused "in a ring" ("main.scm")
      (("a.sld" "(define-library (a) (export f) (import (scheme base) (b) (patina typed notation)) (begin (define f 1)))")
       ("b.sld" "(define-library (b) (export g) (import (scheme base) (a) (patina typed notation)) (begin (define g 1)))")
@@ -447,26 +451,57 @@
 (test-group "files in files"
   (refused "include" ("main.scm")
      (("main.scm" "(import (scheme base))"
-       "(include \"parts/one.scm\")"
+       "(include \"parts/one.scm\" \"parts/two.scm\" \"three.scm\")"
        "(string-length n)")
-      ("parts/one.scm" "(include \"two.scm\")"
-       "(string-length m)")
+      ("three.scm" "(include \"four.scm\")")
+      ("four.scm" "(string-length (+ m k))")
+      ("parts/one.scm" "(define k 1)")
       ("parts/two.scm" "(define n 1)"
        "(define m 2)"))
-     "parts/one.scm:2:1: in (string-length m)"
-     "   m is 2 and has to be String"
+     "four.scm:1:1: in (string-length (+ m k))"
+     "   (+ m k) is Natural and has to be String"
      "main.scm:3:1: in (string-length n)"
      "   n is 1 and has to be String"
      "main.scm: refused, 2 complaints")
-  (refused "include in a body" ("main.scm")
+  (refused "an included file includes another, and is in another folder: chibi looks for that where it was started" ("main.scm")
      (("main.scm" "(import (scheme base))"
-       "(define (f) (include \"body.scm\"))"
+       "(include \"parts/one.scm\")")
+      ("parts/one.scm" "(include \"two.scm\")")
+      ("parts/two.scm" "(define n 1)"))
+     "parts/one.scm:1:1: in (include \"two.scm\")"
+     "   this file is included itself, from another folder, and the systems do not agree in which of the two they look then"
+     "main.scm: refused, 1 complaint")
+  (refused "in a library all look beside the library, for this one: v is a text then" ("main.scm")
+     (("l.sld" "(define-library (l) (export v) (import (scheme base) (patina typed notation))"
+       "  (include-library-declarations \"sub/d.scm\"))")
+      ("sub/d.scm" "(include \"b.scm\")")
+      ("sub/b.scm" "(: v Integer) (define v 1)")
+      ("b.scm" "(define v \"one\")")
+      ("main.scm" "(import (scheme base) (l))"
+       "(+ 1 v)"))
+     "sub/d.scm:1:1: in (include \"b.scm\")"
+     "   this file is included itself, from another folder, and the systems do not agree in which of the two they look then"
+     "l.sld (l): refused, 1 complaint"
+     "main.scm:1:23: in (l)"
+     "   (l) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "include in a body, with definitions" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f) (include \"body.scm\") x)"
        "(+ 1 (f))")
-      ("body.scm" "(define x \"body\")"
-       "x"))
+      ("body.scm" "(define x \"body\")"))
      "main.scm:3:1: in (+ 1 (f))"
      "   (f) is \"body\" and has to be Number"
      "main.scm: refused, 1 complaint; 1 without")
+  (refused "and with the value of the body: #f in chibi" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f) (include \"body.scm\"))"
+       "(string-length (f))")
+      ("body.scm" "(define x \"body\")"
+       "x"))
+     "main.scm:2:13: f: in (include \"body.scm\")"
+     "   in chibi an include has no value: in a body, or where a value is wanted, only definitions can come from it"
+     "main.scm: refused, 1 complaint")
   (refused "includes itself" ("main.scm")
      (("main.scm" "(import (scheme base))"
        "(include \"main.scm\")"))
@@ -614,5 +649,223 @@
        "	\"äöü\" (car 5)"))
      "main.scm:2:8: in (car 5)"
      "   5 has to be (Pairof Any Any)"
+     "main.scm: refused, 1 complaint")
+  (refused "only what all systems read alike" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(vector-ref '#(1 2) 1@0)"))
+     "   main.scm:2:21: I cannot read this: 1@0"
+     "main.scm: refused, 1 complaint")
+  (refused "a complex number that is whole is an index on some systems, and none on others" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(vector-ref '#(1 2) 1+0i)"))
+     "   main.scm:2:21: I cannot read this: 1+0i"
+     "main.scm: refused, 1 complaint")
+  (refused "a name ends before a bar on some systems" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "'(a|b|)"))
+     "   main.scm:2:4: there has to be a blank after a"
+     "main.scm: refused, 1 complaint")
+  (refused "a character that some systems do not know" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "#\\x+41"))
+     "   main.scm:2:1: I do not know this character: x+41"
+     "main.scm: refused, 1 complaint")
+  (refused "numbers and names that all systems read" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "'(-1/2 .5 5. +5 -1.5e-3 #xFF #e1.5 #b-101 +i 1+2i -inf.0 -nan.0 ... .a - + -> <=? a.b a@b @ λ ~ ^ _)"
+       "(string-length 5)"))
+     "main.scm:3:1: in (string-length 5)"
+     "   5 has to be String"
+     "main.scm: refused, 1 complaint")
+  (refused "nothing in a file" ("main.scm")
+     (("main.scm" "; to do"))
+     "   main.scm: there is nothing in this file"
+     "main.scm: refused, 1 complaint")
+  (refused "too deep" ("main.scm")
+     (("main.scm" "(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("))
+     "   main.scm:1:5001: there are too many lists in each other"
+     "main.scm: refused, 1 complaint"))
+
+(test-group "what does not count twice, and what has to be said"
+  (refused "an empty list has no place, but the form around it has" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "()"
+       "(let ((x '())) ())"))
+     "main.scm:2:1: in ()"
+     "   () is no expression; the empty list is written '()"
+     "main.scm:3:1: in (let ((x '())) ())"
+     "   () is no expression; the empty list is written '()"
+     "main.scm: refused, 2 complaints")
+  (refused "what follows from another mistake is not counted" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define v (car 3))"
+       "(define w v)"))
+     "main.scm:2:11: v: in (car 3)"
+     "   3 has to be (Pairof Any Any)"
+     "main.scm: refused, 1 complaint")
+  (accepted "one trust that a macro uses twice" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina typed notation))"
+       "(define-syntax twice (syntax-rules () ((_ x) (+ x x))))"
+       "(twice (trust (car '(1)) Integer))"))
+     "main.scm: accepted"
+     "  nobody has checked this:"
+     "    main.scm:3:8: (trust (car '(1)) Integer)")
+  (accepted "a procedure that is no lambda" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina typed notation))"
+       "(: next (-> Integer))"
+       "(define next (let ((n 0)) (lambda () (set! n (+ n 1)) n)))"))
+     "main.scm: accepted; 1 procedure with a type line")
+  (accepted "types that are given and stand beside the file too" ("area.sld" "area.types")
+     (("area.sld" "(define-library (area) (export twice) (import (scheme base)) (begin (define (twice x) (* 2 x))))")
+      ("area.types" "(: twice (-> Number Number))"))
+     "area.sld (area): accepted; 1 procedure with a type line")
+  (accepted "types beside the library are not for the program with its name" ("area.scm")
+     (("area.sld" "(define-library (area) (export twice) (import (scheme base)) (begin (define (twice x) (* 2 x))))")
+      ("area.types" "(: twice (-> Number Number))")
+      ("area.scm" "(import (scheme base) (area))"
+       "(twice 5)"))
+     "area.sld (area): accepted; 1 procedure with a type line"
+     "area.scm: accepted"))
+
+(test-group "which library is it"
+  (refused "a standard procedure that is defined again, in a library without types: (assq 1 '((1 . 2))) stops everywhere" ("main.scm")
+     (("a.sld" "(define-library (a) (export assq) (import (scheme base))"
+       "  (begin (define-record-type t (assq x) t? (x t-x))))")
+      ("main.scm" "(import (except (scheme base) assq) (a))"
+       "(assq 1 '((1 . 2)))"))
+     "main.scm:2:1: in (assq 1 '((1 . 2)))"
+     "   I do not know assq"
+     "   it comes from (a) and nobody has checked that.  Say what it is, with (believe assq ...)"
+     "main.scm: refused, 1 complaint")
+  (refused "a standard procedure that is only passed on" ("main.scm")
+     (("a.sld" "(define-library (a) (export (rename car head)) (import (scheme base)) (begin (define x 1)))")
+      ("main.scm" "(import (scheme base) (a))"
+       "(head 5)"))
+     "main.scm:2:1: in (head 5)"
+     "   5 has to be (Pairof Any Any)"
+     "main.scm: refused, 1 complaint")
+  (refused "more in the file of an import: chibi and Gauche run it, and Patina does not" ("main.scm")
+     (("k.sld" "(define-library (k) (export f) (import (scheme base) (patina typed notation))"
+       "  (begin (: f (-> Integer)) (define (f) 1)))"
+       "(car 5)")
+      ("main.scm" "(import (scheme base) (k))"
+       "(f)"))
+     "main.scm:1:23: in (k)"
+     "   in k.sld I want this library, and nothing else: some systems would run what is there besides, and some would not"
+     "main.scm: refused, 1 complaint")
+  (refused "two libraries with one name" ("main.scm")
+     (("main.scm" "(define-library (k) (export f) (import (scheme base)) (begin (define (f) 1)))"
+       "(define-library (k) (export f) (import (scheme base)) (begin (define (f) \"1\")))"
+       "(import (scheme base) (k))"
+       "(+ 1 (f))"))
+     "main.scm:2:1: in (define-library (k) (export f) (import (scheme base)) (begin ...))"
+     "   there is a library with this name already"
+     "main.scm: refused, 1 complaint")
+  (refused "a library that cannot be read" ("main.scm")
+     (("k.sld" "(define-library (k) (export f) (import (scheme base))"
+       "  (begin (define (f) 1))")
+      ("main.scm" "(import (scheme base) (k))"
+       "(f)"))
+     "   k.sld:1:1: this list does not end"
+     "k.sld (k): refused, 1 complaint"
+     "main.scm:1:23: in (k)"
+     "   (k) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "in two folders, the one of the program and lib: systems look into them in another order" ("main.scm")
+     (("j.sld" "(define-library (j) (export f) (import (scheme base) (patina typed notation))"
+       "  (begin (: f (-> String)) (define (f) \"1\")))")
+      ("lib/j.sld" "(define-library (j) (export f) (import (scheme base) (patina typed notation))"
+       "  (begin (: f (-> Integer)) (define (f) 1)))")
+      ("lib/k.sld" "(define-library (k) (export g) (import (scheme base) (j) (patina typed notation))"
+       "  (begin (: g (-> Integer)) (define (g) (+ 1 (f)))))")
+      ("main.scm" "(import (scheme base) (k))"
+       "(+ 1 (g))"))
+     "lib/k.sld:1:54: in (j)"
+     "   (j) is in two files, lib/j.sld and j.sld, and the systems do not agree which one they take"
+     "lib/k.sld (k): refused, 1 complaint"
+     "main.scm:1:23: in (k)"
+     "   (k) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "another library with a standard name" ("main.scm")
+     (("scheme/char.sld" "(define-library (scheme char) (export char-upcase) (import (scheme base))"
+       "  (begin (define (char-upcase c) 5)))")
+      ("main.scm" "(import (scheme base) (scheme char))"
+       "(string (char-upcase #\\a))"))
+     "main.scm:1:23: in (scheme char)"
+     "   (scheme char) is a library of standard Scheme, and here is another one"
+     "main.scm: refused, 1 complaint")
+  (refused "one file leaves nothing behind for the next: here (q) is in the file itself, there it is not" ("one.scm" "two.scm")
+     (("one.scm" "(define-library (q) (export f) (import (scheme base) (patina typed notation))"
+       "  (begin (: f (-> Integer)) (define (f) 1)))"
+       "(import (scheme base) (q))"
+       "(+ 1 (f))")
+      ("q.sld" "(define-library (q) (export f) (import (scheme base) (patina typed notation))"
+       "  (begin (: f (-> String)) (define (f) \"1\")))")
+      ("two.scm" "(import (scheme base) (q))"
+       "(+ 1 (f))"))
+     "one.scm (q): accepted; 1 procedure with a type line"
+     "one.scm: accepted"
+     "q.sld (q): accepted; 1 procedure with a type line"
+     "two.scm:2:1: in (+ 1 (f))"
+     "   (f) is String and has to be Number"
+     "two.scm: refused, 1 complaint")
+  (refused "what one file believes does not make a library for the next" ("one.scm" "two.scm")
+     (("one.scm" "(import (scheme base) (only (no where) f) (patina typed notation))"
+       "(believe f (-> Integer))")
+      ("two.scm" "(import (scheme base))"
+       "(cond-expand ((library (no where)) 1) (else (car '())))"))
+     "one.scm: accepted"
+     "  nobody has checked this:"
+     "    one.scm:2:1: (believe f (-> Integer))"
+     "    the library (no where)"
+     "two.scm:2:45: in (car '())"
+     "   '() has to be (Pairof Any Any)"
+     "two.scm: refused, 1 complaint")
+  (refused "a library in this file is there for cond-expand" ("main.scm")
+     (("main.scm" "(define-library (a) (export x) (import (scheme base)) (begin (define x 1)))"
+       "(define-library (b) (export y) (import (scheme base) (patina typed notation))"
+       "  (cond-expand ((library (a)) (begin (: y Integer) (define y 1)))"
+       "               (else (begin (: y String) (define y \"1\")))))"
+       "(import (scheme base) (b))"
+       "(string-length y)"))
+     "main.scm (a): accepted"
+     "main.scm (b): accepted"
+     "main.scm:6:1: in (string-length y)"
+     "   y is Integer and has to be String"
+     "main.scm: refused, 1 complaint")
+  (refused "else before the end" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(cond-expand (else 1) (r7rs 2))"))
+     "main.scm:2:1: in (cond-expand (else 1) (r7rs 2))"
+     "   else stands in the last clause"
+     "main.scm: refused, 1 complaint")
+  (refused "no name of a library" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(cond-expand ((library (a b . c)) 1) (else 2))"))
+     "main.scm:2:1: in (cond-expand ((library (a b . c)) 1) (else 2))"
+     "   this names no library:"
+     "   (a b . c)"
+     "main.scm: refused, 1 complaint")
+  (refused "this cannot be the name of a library: how would one import it?" ("main.scm")
+     (("main.scm" "(define-library (only a) (export) (import (scheme base)))"
+       "(import (scheme base))"
+       "1"))
+     "main.scm:1:1: in (define-library (only a) (export) (import (scheme base)))"
+     "   this is no library:"
+     "   (define-library (only a) (export) (import (scheme base)))"
+     "main.scm: refused, 1 complaint")
+  (refused "an import of nothing" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(import)"
+       "1"))
+     "main.scm:2:1: in (import)"
+     "   this imports nothing"
+     "main.scm: refused, 1 complaint")
+  (refused "the value of an include: #f in chibi" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(vector-ref (include \"data.scm\") 0)")
+      ("data.scm" "'#(1 2 3)"))
+     "main.scm:2:13: in (include \"data.scm\")"
+     "   in chibi an include has no value: in a body, or where a value is wanted, only definitions can come from it"
      "main.scm: refused, 1 complaint"))
 (test-end)
