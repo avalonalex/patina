@@ -149,8 +149,8 @@
   (define (has-library? name)
     (if (not (library-name? name)) (wrong "this names no library:" (list (code name))))
     (or (member name libraries-here)
-        (and (or (and (file-with name) (not (patinas-own? (file-with name) name)))
-                 (pair? (files-called name ".scm")) (pair? (files-called name ".sci")))  ; for Gauche
+        (and (if (file-with name) (not (patinas-own? (file-with name) name))
+                 (or (pair? (files-called name ".scm")) (pair? (files-called name ".sci"))))  ; for Gauche
              (wrong (list "the systems do not agree whether" (code name) "is there: Gauche looks for it in"
                           "another way")))
         (eval (list 'cond-expand (list (list 'library name) #t) '(else #f))

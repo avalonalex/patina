@@ -97,6 +97,8 @@ fn real_code_is_accepted_with_a_file_of_types() {
         fixture("bitvector.types"),
         "examples/sudoku.scm".to_string(),
         fixture("sudoku.types"),
+        // It imports (srfi 115), which asks for (srfi 130), in two files.
+        "lib/scheme/regex.sld".to_string(),
     ];
     let (status, said) = check(&root, &[], &files.each_ref().map(|f| f.as_str()));
     let verdicts: Vec<_> = said.lines().filter(|l| l.contains(": accepted")).collect();
@@ -107,10 +109,11 @@ fn real_code_is_accepted_with_a_file_of_types() {
         "(vector-edit): accepted; 3 procedures with type lines",
         "(patina bitvector): accepted; 6 procedures with type lines; 3 without",
         "examples/sudoku.scm: accepted; 3 procedures with type lines; 18 without",
+        "lib/scheme/regex.sld (scheme regex): accepted",
     ]) {
         assert!(verdict.ends_with(expected), "{said}");
     }
-    assert_eq!(verdicts.len(), 5, "{said}");
+    assert_eq!(verdicts.len(), 6, "{said}");
     // What was only believed is there, with its place.
     assert!(said.contains("sudoku.types:11:1: (believe digit-value (-> Char Digit))"));
     assert_eq!(said.matches("(believe ").count(), 7, "{said}");
