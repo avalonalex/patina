@@ -4386,6 +4386,9 @@ These places were found by running many thousand calls on all of them:
 | chibi | `(let loop ((loop 1)) loop)` | the loop and not 1. The other systems take the variable |
 | chibi | `(- 1/2 +i)`, `(atan +i)`, `(expt +i 0)` | chibi itself crashes |
 | chibi | a continuation goes back into a `string-map` that has finished | an error: "port is closed" |
+| chibi | the procedure of a `vector-map` writes into the vector that is just being read | it still sees the old elements. In the other systems it sees the new ones |
+| Gauche | the procedure of a `string-map` writes into the string that is just being read | here it is Gauche that still sees the old ones |
+| Gauche | the word `unquote` or `unquote-splicing` alone, in a template inside of a template: `` `(1 `(,unquote-splicing)) `` | an error, "invalid unquote-splicing form in this context". The other systems take it for a symbol |
 | chibi | the last procedure of a `dynamic-wind` calls a continuation from outside of it | "out of stack space" |
 
 The first line of the longer table looks like this:
