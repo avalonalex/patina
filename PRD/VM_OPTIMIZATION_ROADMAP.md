@@ -145,15 +145,15 @@ made 36 benchmark programs 1.58 times as fast ([`study/jit/measurements.md`](stu
 
 **Current:** Interpreter only.
 
-**Plan:** [`JIT_PRD.md`](JIT_PRD.md) (proposed 2026-12-23), which takes over from this section. It puts a faster
-interpreter first and builds the JIT only if a trial passes a gate.
+**Plan:** [`JIT_PRD.md`](JIT_PRD.md) (proposed 2026-12-23), which takes over from this section. It put a faster
+interpreter first, which is done, and built the JIT only if a trial passed its gate, which it did on 2026-12-27.
 
 **Target:** Baseline JIT compiling hot bytecode to native code. Potentially tiered: interpreter -> baseline JIT -> optimizing JIT.
 
 **Reference:** LuaJIT (tracing JIT), Chez (AOT native), Racket CS (via Chez), V8/SpiderMonkey (tiered).
 
 **Estimated impact:** about twice as fast as a good interpreter, and about five times as fast as today's VM together
-with it (the PRD's prediction; no measurement or published first tier supports this section's earlier "10-100x").
+with it (the PRD's prediction; the trial measured 3.4 times the finished interpreter, and about 10 with it; no earlier measurement or published first tier supports this section's earlier "10-100x").
 
 **GC contract:** `PRD/GC_PRD.md` (§11.2, §13, §14 and stage 6): values in VM register frames at every non-`Leaf` call,
 no Cranelift stack maps, and a throwaway spike before the interface freezes. `JIT_PRD.md` §7 says what it uses of that.
