@@ -45,7 +45,8 @@ All 5 priorities done. Archived at `PRD/ARCHIVE/phase1_cleanup_2026_03/PHASE1_CL
 trait. See the [VM decisions](../docs/VM_DECISIONS.md),
 [Track P](TRACK_P_PERFORMANCE_PRD.md) and the [GC PRD](GC_PRD.md). The
 [JIT PRD](JIT_PRD.md) plans what follows the GC redesign: a faster interpreter,
-then compiled code. It waits until stage 5 of that redesign is done.
+then compiled code. The interpreter's stages and the JIT's trial are done, and
+the tier is being merged in steps (#1441), behind a feature that is off.
 
 ### Phase 3: syntax-case (Procedural Macros)
 **Status**: Designed

@@ -230,14 +230,14 @@ jobs:
       if: ${{ !cancelled() }}
       run: python3 scripts/run_steady_state.py --quick
     # The shipped build's own windows. A plain release build is the one
-    # build that does not fill the window a tail call reuses (#714's
-    # Q-4d3-1, the owner's ruling of 2026-11-26), and every other lane runs
-    # these two files in a check build, which fills it. Here
+    # build that does not fill the window of a call or the one a tail call
+    # reuses (D5 (c) of PRD/JIT_PRD.md, and #714's Q-4d3-1), and every other
+    # lane runs these two files in a check build, which fills them. Here
     # retired_registers pins what a plain build reads in a register its
-    # activation never wrote, and ephemerons holds that what a tail call
+    # activation never wrote, before a collection and after one, and ephemerons holds that what a tail call
     # leaves in its window does not outlive a collection. Last in the job:
     # the tests' own features rebuild the VM.
-    - name: Reused windows in the plain release build
+    - name: Unfilled windows in the plain release build
       if: ${{ !cancelled() }}
       run: cargo test --release -p patina-tests --test retired_registers --test ephemerons
 
