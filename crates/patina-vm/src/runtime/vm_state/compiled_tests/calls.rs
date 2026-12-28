@@ -149,6 +149,7 @@ const PROLOGUE: &str = "
     (define (run thunk)
       (set! ticks 0)
       (set! left 200)
+      (set! saved #f) ; which could start another run again
       (show (call/cc (lambda (k)
         (set! out k)
         (with-exception-handler (lambda (e) (k (list 'raised e))) thunk)))))";

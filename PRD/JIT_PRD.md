@@ -530,7 +530,8 @@ can grow one opcode at a time and every program runs from the first day.
 - **A body gains three words:** `entry`, the address to jump to; the count of [§5.9](#59-when-to-compile); and
   `takes` with `window`, the number of arguments a call must pass and the bytes of the registers. They are in the VM's
   `CodeBody`, not in the heap's descriptor as the trial had them: so the heap's layout stays, and a build without the
-  feature is what it was ([#1441], step 3). A call then reads one word more to find them, which costs WORDCOST (step 5).
+  feature is what it was ([#1441], step 3). A call then reads one word more to find them. One more such
+  read on top made the 13 programs that call most 2% slower, and `fib` 5% (step 5), so they stay there.
 - **No call matches the `takes` of a body that has no compiled code,** so the test of the argument count also tells
   whether there is any, and the interpreter makes the call and counts the entry. The stub that this plan had for it is
   not needed. The same goes for procedures with rest arguments, whose list the interpreter builds. Primitives,
