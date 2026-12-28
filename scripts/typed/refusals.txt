@@ -168,8 +168,10 @@ expand.scm: a macro makes two fields here that have one name: chibi mixe
 expand.scm: I know only macros that are made with syntax-rules
     test
 expand.scm: a macro looks for
-    systems
+    gallery a-literal-behind-a-guard
 expand.scm: a macro looks for #2
+    systems
+expand.scm: a macro looks for #3
     test
 expand.scm: a macro looks for the
     systems
@@ -301,8 +303,8 @@ guards.scm: its condition mentions something that has no value outside
     unknown
 guards.scm: its condition asks for a test that has no value outside
     unknown
-guards.scm: its condition asks for a test of something with a procedure
-    unknown
+guards.scm: its condition asks whether two things are the same, and what
+    careful
 guards.scm: a macro has made what reads the field in its condition
     unknown
 imports.scm: is not exported there
@@ -339,6 +341,10 @@ known.scm: code that was checked before uses the
     gallery a-later-form
 known.scm: code that was checked before uses this, and this form does
     careful
+known.scm: a typed form defines a
+    gallery a-variable-that-a-macro-defines
+known.scm: a typed form gives this variable other values, so it does no
+    gallery believed-and-assigned-elsewhere
 known.scm: a typed form that has not come to its end defines
     gallery while-it-still-runs
 known.scm: a type of code that was checked before asks for this test, o

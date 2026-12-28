@@ -829,4 +829,71 @@
     (: one (-> Any Any)) (define (one x) "s"))
   (still 2 (typed (use one) (+ 1 (one 1)))))
 
+;; The attacks of #1314 (#1460).
+(define no-same "   same-1? asks whether two things are the same, with (eqv? a b) - and what has a procedure in it is another thing behind a guard")
+(define no-same-2 "   so where something is exported, or used that was, a type can only ask for it if no procedure fits its type line, and Any fits all")
+(define (refused . lines) (cons "typed: this program is refused, and was not run" lines))
+(test-group "a guard makes another object, and a test can see that"
+  (fine (export same-1?) (: same-1? (-> (-> Integer Integer) (-> Integer Integer) Boolean))
+        (define (same-1? a b) (eqv? a b)))
+  (test-equal "the test itself has a guard" (refused "h-1: in (: h-1 (-> (g : (-> Integer Integer)) (x : Integer where (same-1? ...))))" no-same no-same-2)
+    (run '(typed (use same-1?)
+            (: h-1 (-> (g : (-> Integer Integer)) (x : Integer where (same-1? g g))))
+            (define (h-1 g) (if (same-1? g g) 5 (raise 1)))
+            (let* ((g (ann (lambda (x) x) (-> Integer Integer))) (y (h-1 g))) (if (same-1? g g) y (car '()))))))
+  ;; definitions have what is behind the guards, and expressions have not
+  (fine (export l-2 g-2) (: l-2 (-> Integer Integer)) (define (l-2 x) x) (: g-2 (-> Integer Integer)) (define g-2 l-2))
+  (test-equal "of what has a guard" "typed: this program is refused, and was not run"
+    (car (run '(typed (use l-2 g-2)
+                 (: same-2? (-> Any Any Boolean)) (define (same-2? a b) (eqv? a b))
+                 (: k-2 (x : Integer where (same-2? l-2 g-2)))
+                 (define k-2 (if (same-2? l-2 g-2) 1 (raise 1)))
+                 (if (same-2? l-2 g-2) 'fine (car '()))))))
+  ;; the type is from a form without any guard
+  (fine (: same-3? (-> Any Any Boolean)) (define (same-3? a b) (eqv? a b))
+        (define-type Twins (p : (Pairof Any Any) where (same-3? (car p) (cdr p)))))
+  (says ("in (export l-3)"
+         "   (-> Twins Integer) cannot pass the border:"
+         "   its condition asks whether two things are the same, and what has a procedure in it is another thing behind a guard")
+    (export l-3) (use Twins same-3?) (: l-3 (-> Twins Integer)) (define (l-3 p) 1)))
+(test-group "an assigned variable and another thing with this value"
+  (fine (define-syntax def (syntax-rules () ((_ x e) (define x e))))
+        (define one-4 (list 1))
+        (: two-4 (U (Listof Integer) String)) (def two-4 one-4)
+        (: change-4! (-> Void)) (define (change-4!) (set! two-4 "s")))
+  (says ("in (use two-4)"
+         "   a typed form defines a two-4 that gets other values, in a macro or in a procedure that ran twice, and I cannot see whether this is that one: define a procedure there that gives its value")
+    (use two-4 change-4!) (change-4!) (+ 1 (car two-4)))
+  (fine (define one-5 (list 1)))
+  (test-equal "a procedure that calls itself" "typed: this program is refused, and was not run"
+    (car (run '(let ()
+      (define (q n)
+        (typed (: two-5 (U (Listof Integer) String)) (define two-5 "s")
+               (: put! (-> (U (Listof Integer) String) Void)) (define (put! x) (set! two-5 x)))
+        (if (> n 0)
+            (begin (q 0) (put! one-5)
+              (let () (typed (use two-5) (: g (-> Integer)) (define (g) (car two-5)))
+                      (put! "s") (g)))
+            0))
+      (q 1)))))
+  (fine (: x-6 (U #f Integer)) (define x-6 1) (: clear-6! (-> Void)) (define (clear-6!) (set! x-6 #f)))
+  (says ("in (believe x-6 (U #f Integer))"
+         "   a typed form gives this variable other values, so it does not stay what it is:"
+         "   define a procedure there that gives its value")
+    (use clear-6!) (believe x-6 (U #f Integer))
+    (: g-6 (-> Integer)) (define (g-6) (if x-6 (begin (clear-6!) (+ x-6 1)) 0))))
+(test-group "a macro that looks for a used name"
+  (fine (export f-7) (: f-7 (-> Integer Integer)) (define (f-7 x) x))
+  (says ("g-7: in (m f-7)"
+         "   a macro looks for f-7 here.  That comes from another typed form, and where it has a guard, a definition gets what is behind it: then the macro does not find it")
+    (use f-7) (define-syntax m (syntax-rules (f-7) ((_ f-7) 1) ((_ x) "a")))
+    (: g-7 (-> Integer)) (define (g-7) (m f-7)))
+  (fine (: f-8 (-> Integer Integer)) (define (f-8 x) x))
+  (gives 1 (typed (use f-8) (define-syntax m (syntax-rules (f-8) ((_ f-8) 1) ((_ x) "a"))) (+ 0 (m f-8)))))
+(test-group "a test that is defined again"
+  (fine (: ok-9? (-> Any Boolean)) (define (ok-9? x) (eqv? x 5)) (define-type Five (x : Any where (ok-9? x))))
+  (fine (: ok-9? (-> Any Boolean)) (define (ok-9? x) (eqv? x 6)))
+  (says ("f-9: in (car '())" "   '() has to be (Pairof Any Any)")
+    (use Five ok-9?) (: f-9 (-> Five Integer)) (define (f-9 x) (if (ok-9? x) 1 (car '())))))
+
 (test-end "typed-again")

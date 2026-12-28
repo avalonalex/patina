@@ -636,6 +636,10 @@
   (catch (lambda () (macro-of e env))
          (lambda (c) (report c) (make-macro '() #f #f env))))
 
+;; What this program takes, by (use x ...), from forms that export something: see `with-behind`.
+(define names-behind '())
+(define (note-behind! names) (set! guards-near? #t) (set! names-behind (append names names-behind)))
+
 ;;; What may the input be for a literal of a macro?  The same name, and this is the only thing that
 ;;; counts: it has to mean here what the literal means where the macro stands.
 (define (literal? p m x env)
@@ -644,7 +648,10 @@
          (let ((b (assq x (frame-names (car env)))))
            (if b (fourth b) (macro-defines-it? (cdr env))))))
   (let ((a (meaning p (macro-env m))) (b (meaning x env)))
-    (cond ((and (memq a nothing-there) (eq? b (without-number a))
+    (cond ((and (eq? a b) (memq (spelled x) names-behind))
+           (wrong (list "a macro looks for" (code p) "here.  That comes from another typed form, and where it"
+                        "has a guard, a definition gets what is behind it: then the macro does not find it")))
+          ((and (memq a nothing-there) (eq? b (without-number a))
                 (not (assq b (frame-names program-frame))))
            ;; `in` for example, in (for x in l), if neither the library nor this program defines it
            (reserve! b (list "a macro has looked for" (code b) "before, as a name that means nothing:"
@@ -669,7 +676,7 @@
   (set! forms-seen 0) (set! names-made names-of-others) (set! macro-steps-of-all 0) (set! origins '())
   (set! reserved '()) (set! hidden '()) (set! only-believed '()) (set! guarded-in-files '())
   (set! types-behind '()) (set! believed-behind '()) (set! believed-here '()) (set! asked-in-types '()) (set! computed-here '())
-  (set! proved '())
+  (set! proved '()) (set! names-behind '()) (set! guards-near? #f)
   (set! called '()) (set! empty '()) (set! first-that-runs #f)
   (set! program-frame (make-frame '() '() 0 #f)) (set-outside! (lambda (x) x))
   (see!)

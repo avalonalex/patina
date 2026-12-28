@@ -62,7 +62,7 @@ def run(library, program):
     said, status = scheme(program, library)
     refused = 'typed: ' in said         # by the checker, or by a guard
     alone, unchecked = scheme(program.replace('(patina typed)', '(patina typed notation)'), library)
-    crashes = unchecked != 0 and (refused or status != 0)
+    crashes = unchecked != 0 if refused else status != 0
     return said + ('REFUSED ' if refused else 'ACCEPTED ') + ('CRASHES' if crashes else 'RUNS')
 
 def weakened(patches, folder):
@@ -83,7 +83,8 @@ def examine(entry):
         if misfit: return name, about, [misfit], ''
         true, weak = run(library, program), run(weak_library, program)
     wrong = []
-    if 'REFUSED CRASHES' not in true: wrong.append('the checker as it is: ' + true.strip()[-400:])
+    # some go wrong only behind a guard, and without the checker there is none
+    if 'REFUSED ' + ('' if '(export ' in program else 'CRASHES') not in true: wrong.append('the checker as it is: ' + true.strip()[-400:])
     if 'ACCEPTED CRASHES' not in weak: wrong.append('the weakened checker: ' + weak.strip()[-600:])
     return name, about, wrong, true
 

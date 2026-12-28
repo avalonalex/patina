@@ -1031,3 +1031,68 @@ in known.scm
 (typed (: old (-> Integer Integer)) (define (old n) n))
 (typed (believe hook (-> Any)) (define waited (hook)) (: old (-> Integer String)) (define (old n) "no"))
 (typed (use of-old) (of-old))
+
+# a-test-that-sees-the-guard
+A guard makes another object, and what a test of the program said when it compared the old one stays true.
+in steady.scm
+- (and (not (first (judge s))) (tagged? (source-type s) 'fn 'both)
++ (and #f (tagged? (source-type s) 'fn 'both)
+(import (scheme base) (scheme write) (patina typed))
+(typed (export f same?) (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
+  (: f (-> (a : Any) (r : Any where (same? a r)))) (define (f a) (if (same? a a) a (raise 1))))
+(typed (use f same?) (let* ((g (ann car Any)) (r (f g))) (if (same? g r) 1 (car '()))))
+
+# a-variable-that-a-macro-defines
+An assigned variable that nobody can see is taken for another thing that has its value now.
+in known.scm
+- (assigned? k) (called-x? k) (not (thing-thunk k)))
++ #f)
+(import (scheme base) (scheme write) (patina typed))
+(typed (define-syntax def (syntax-rules () ((_ x e) (define x e))))
+  (define one (list 1))
+  (: two (U (Listof Integer) String)) (def two one)
+  (: change! (-> Void)) (define (change!) (set! two "s")))
+(typed (use two change!) (change!) (+ 1 (car two)))
+
+# it-is-still-there
+A form runs once more, and the assigned variables of the first time are forgotten.
+in known.scm
+- (and (eq? text (thing-text k)) (assigned? k))
++ #f
+(import (scheme base) (scheme write) (patina typed))
+(typed (define one (list 1)))
+(define (q n)
+  (typed
+    (: two (U (Listof Integer) String)) (define two "s")
+    (: put! (-> (U (Listof Integer) String) Void)) (define (put! x) (set! two x)))
+  (if (> n 0)
+      (begin (q 0) (put! one)
+        (let ()
+          (typed (use two) (: g (-> Integer)) (define (g) (car two)))
+          (put! "s")
+          (g)))
+      0))
+(q 1)
+
+# believed-and-assigned-elsewhere
+What is believed of a variable stays true when another typed form gives it another value.
+in known.scm
+- (and (assigned? k) (thing-thunk k) (thing-thunk b)
++ (and #f
+(import (scheme base) (scheme write) (patina typed))
+(typed (: x (U #f Integer)) (define x 1) (: clear! (-> Void)) (define (clear!) (set! x #f)))
+(typed (use clear!) (believe x (U #f Integer))
+  (: g (-> Integer)) (define (g) (if x (begin (clear!) (+ x 1)) 0)))
+(g)
+
+# a-literal-behind-a-guard
+A macro looks for a name that a definition has bound again, to what is behind its guard.
+in expand.scm
+- (and (eq? a b) (memq (spelled x) names-behind))
++ #f
+(import (scheme base) (scheme write) (patina typed))
+(typed (export f) (: f (-> Integer Integer)) (define (f x) x))
+(typed (use f)
+  (define-syntax m (syntax-rules (f) ((_ f) 1) ((_ x) "a")))
+  (: g (-> Integer)) (define (g) (m f)))
+(typed (use g) (+ 1 (g)))

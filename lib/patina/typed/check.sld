@@ -31,7 +31,7 @@
           accepted remember! guarded guarded? behind    ; for the macro `typed`, in (patina typed)
           all-names                     ; for a test, of the names that `typed` finds
           ;; the rest is for `(patina typed files)`
-          begin-files! end-files! note-place! place-in-a-file place-now at splice! wrong code as-data
+          begin-files! end-files! note-place! place-in-a-file place-now at splice! note-behind! wrong code as-data
           complaints-of quiet separate-look typed-word print print-place last
           standard-library unchecked-library unchecked-meaning import-names library-in
           import-all library? library-unchecked? look-at-part)

@@ -158,9 +158,10 @@
           ((typed-in rest)
            => (lambda (form)
                 (wrong (list "a typed form cannot stand in another one:" (code form)))))
-          ((not (first-is? 'export rest)) rest)
+          ((begin (if used? (note-behind! (map as-data (cdar forms)))) (not (first-is? 'export rest))) rest)
           ((not (list? (car rest))) (wrong "I want (export name ...)"))
           (else
+           (note-behind! '())
            (cons car (cons (cdar rest)
                            (if (and (not used?) (first-is? 'use (cdr rest))) (cddr rest) (cdr rest))))))))
 ;; And of (cond-expand clause ...): the first one that this system would take.

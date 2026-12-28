@@ -126,12 +126,15 @@
             (lambda ()
               (let* ((found (map-in-order (lambda (u) (cons (car u) (used-thing u))) used))
                      (sc (look-at-program text (lambda ()
+                                                 (let ((l (filter (lambda (f) (thing-door (cdr f))) found)))
+                                                   (if (or exports (pair? l)) (note-behind! (map car l))))
                                                  (see-outside! names found)
                                                  (fold with-used start found)))))
                 (if (and sc (null? complaints))
                     (begin
                       (set! records (records-of sc))
                       (set! things (things-of sc (or exports defined) text))
+                      (for-each not-assigned-elsewhere! (filter belief? things))
                       (if exports       ; what it believes is about the outside
                           (set! things (append (exported things sc records exports defined used)
                                                (filter belief? (things-of sc defined text)))))
@@ -156,8 +159,13 @@
                                                    (note-replaced! (thing-rule k))))
                                    known))
                        things)
-             ;; if this form has run before, as one in a procedure can, then that is forgotten
+             ;; If this form has run before, as one in a procedure can, then that is forgotten.  But a
+             ;; variable of then can still be there, and get other values: its name stays.
              (set! known (append uses things
+                                 (map (lambda (x) (make-thing x 'assigned 'any #f #f #f #f text '() #f #f))
+                                      (once-each-item
+                                       (map thing-name (filter (lambda (k) (and (eq? text (thing-text k)) (assigned? k)))
+                                                               known))))
                                  (filter (lambda (k) (not (eq? text (thing-text k)))) known)))
              (set! relied-on
                    (append (filter (lambda (x) (not (memq x relied-on))) standard) relied-on))
@@ -249,6 +257,11 @@
                              (if (cdr u)
                                  "if it is a type: where it is defined, it has to be exported, too"
                                  #f)))
+      ;; nobody sees what that variable holds, so another thing with this value would be taken for it
+      (if (any? (lambda (k) (and (assigned? k) (called-x? k) (not (thing-thunk k)))) known)
+          (wrong (list "a typed form defines a" (code x) "that gets other values, in a macro or in a"
+                       "procedure that ran twice, and I cannot see whether this is that one:"
+                       "define a procedure there that gives its value")))
       (let* ((ks (filter has-this-value? known))
              (checked (filter (lambda (k) (not (belief? k))) ks)))
         (cond ((any? (lambda (k) (and (assigned? k) (called-x? k))) ks)
@@ -332,6 +345,14 @@
         ((and (thing-late? new) (any? used? known))
          (complain-about new (list "code that was checked before uses this, and this form does"
                                    "something before it defines it again: define it first")))))
+;; To believe something of a variable is to believe that it stays what it is.
+(define (not-assigned-elsewhere! b)
+  (if (any? (lambda (k) (and (assigned? k) (thing-thunk k) (thing-thunk b)
+                             (same-variable? k (thing-name b) (thing-thunk b))))
+            known)
+      (parameterize ((place (list 'believe (thing-name b) (show (thing-type b)))))
+        (complain "a typed form gives this variable other values, so it does not stay what it is:"
+                  "define a procedure there that gives its value"))))
 (define (standard-until-now? x) (or (standard-here? x) (and empty-at-first? (memq x empty))))
 ;; While one form runs, it can call something that has this one checked.  And this one cannot rely on
 ;; what the first one will change when it goes on.

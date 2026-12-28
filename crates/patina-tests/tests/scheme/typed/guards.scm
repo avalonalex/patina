@@ -562,27 +562,35 @@
       (: look (-> N Integer)) (define (look l) 1))
     (look (deep 40)))))
 
-;; What has a procedure in it is another object inside.  So the test that the program defines would be
-;; asked about something that the program never sees.
-(test-group "tests of the program (#1313)"
+;; What has a procedure in it is another object behind a guard, and with eqv? a test can see that.  So
+;; here no type asks for one that takes procedures.  More of that is at the end of again.scm.
+(test-group "tests of the program (#1313, #1460)"
+  (define (compares line)
+    (list "typed: this program is refused, and was not run" (string-append "f: in " line)
+          "   same? asks whether two things are the same, with (eqv? a b) - and what has a procedure in it is another thing behind a guard"
+          "   so where something is exported, or used that was, a type can only ask for it if no procedure fits its type line, and Any fits all"))
   (test-equal "of a procedure"
-    (no-guard "f" "(-> (g : (-> Integer Integer)) (h : (-> Integer Integer) where (same? g h)) Integer)"
-      "its condition asks for a test of something with a procedure in it: that gets a guard here, so it is another one inside, and the test can have another answer there")
+    (compares "(: f (-> (g : (-> Integer Integer)) (h : (-> Integer Integer) ...) ...))")
     (run '((export f) (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
            (: f (-> (g : (-> Integer Integer)) (h : (-> Integer Integer) where (same? g h)) Integer))
            (define (f g h) (if (same? g h) 1 (car '()))))))
   (test-equal "of what a procedure that comes in gives"
-    (no-guard "f" "(-> (-> (a : Any) (r : Any where (same? a r))) Integer)"
-      "its condition asks for a test of something with a procedure in it: that gets a guard here, so it is another one inside, and the test can have another answer there")
+    (compares "(: f (-> (-> (a : Any) (r : Any where (same? a r))) Integer))")
     (run '((export f) (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
            (: f (-> (-> (a : Any) (r : Any where (same? a r))) Integer)) (define (f g) (g f) 1))))
-  (gives '(1 #t) (let ()
-    (typed (export f near)
-      (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
-      (: f (-> (a : Any) (b : Any where (same? a b)) Integer)) (define (f a b) (if (same? a b) 1 (car '())))
+  (test-equal "of what goes out"
+    (compares "(: f (-> (a : Any) (r : Any where (same? a r))))")
+    (run '((export f) (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
+           (: f (-> (a : Any) (r : Any where (same? a r)))) (define (f a) (if (same? a a) a (raise 1))))))
+  (gives '(1 #t #t) (let ()              ; no procedure fits these, or the test does not compare
+    (typed (export f near five)
+      (: same? (-> (U Symbol Integer) (U Symbol Integer) Boolean)) (define (same? a b) (eqv? a b))
+      (: five? (-> Any Boolean)) (define (five? a) (eqv? a 5))
+      (: f (-> (a : Symbol) (b : Symbol where (same? a b)) Integer)) (define (f a b) (if (same? a b) 1 (car '())))
       (: near (-> (g : (-> Integer Integer)) (n : Integer where (same? n 5)) Boolean))
-      (define (near g n) (same? n 5)))
-    (list (f car car) (near abs 5))))
+      (define (near g n) (same? n 5))
+      (: five (-> (g : Any where (five? g)) Boolean)) (define (five g) (five? g)))
+    (list (f 'a 'a) (near abs 5) (five 5))))
   (gives '((5) 6 1) (let ()              ; of parts that are the same on both sides, and of what goes out
     (typed (export some first-of nth)
       (: short? (-> (Listof Any) Boolean)) (define (short? l) (or (null? l) (null? (cdr l))))

@@ -88,7 +88,15 @@
 ;; Code that calls the procedure of this rule gets a new one from now on, and s is the old text.
 (define (note-replaced! rule)
   (let ((s (source-of-rule rule)))
-    (if s (begin (set-source-replaced?! s #t) (set-source-calls! s #f)))))     ; that look says nothing now
+    (if s
+        (begin
+          (set-source-replaced?! s #t)
+          (for-each (lambda (l)         ; those looks say nothing now
+                      (let ((v (source-verdict (cdr l))))
+                        (if (and v (memq s (cddr v)))
+                            (begin (set-source-calls! (cdr l) #f) (set-source-verdict! (cdr l) #f)))))
+                    sources)
+          (set-source-calls! s #f) (set-source-verdict! s #f)))))
 (define (assigned-in-home? x home)
   (define (assigned e)
     (cond ((or (not (pair? e)) (eq? 'quote (car e))) '())
@@ -151,6 +159,12 @@
                                  (append (list "this is in the way:" (code (car bad)))
                                          (if (and (form-of? (car bad) 'define) (equal? '(...) (cddr (car bad))))
                                              '("in a later typed form") '()))))
+                        ((and guards-near? (sees-guards? s))
+                         => (lambda (e)
+                              (no (list (code x) "asks whether two things are the same, with" (code e) "- and what"
+                                        "has a procedure in it is another thing behind a guard")
+                                  (list "so where something is exported, or used that was, a type can only ask for"
+                                        "it if no procedure fits its type line, and" (code 'Any) "fits all"))))
                         (else (list (source-id s) (for-any-type t))))))
              ((and b (eq? 'variable (second b)) (not (reads-a-field? x (with-names names nothing-known))))
               (no (list "a type can only ask for a procedure that is defined at the top of a program, with"
@@ -161,6 +175,7 @@
 ;;; it come to an end that is no call of a procedure of the program; the sources that it calls; and for
 ;;; each call of itself what the arguments are.
 (define (walk-through s)
+  (define compares #f)                  ; a call that asks whether two things are the same object
   (define wrong-place #f) (define ends? #t) (define callees '()) (define own-calls '())
   (define home (source-home s))
   (define (bad! e) (if (not wrong-place) (set! wrong-place (list e))))
@@ -251,7 +266,9 @@
              (let ((o (assq f (home-outside home))))
                (cond ((not (and o (eq? 'standard (second o)) (standard-name-of f))) (bad! e))
                      ((not (steady-call? e)) (bad! e))
-                     (else (if (not (ends-for-sure? e)) (set! ends? #f)) (arguments))))))))
+                     (else (if (not (ends-for-sure? e)) (set! ends? #f))
+                           (if (compares-objects? e) (set! compares e))
+                           (arguments))))))))
   ;; what e is a part of
   (define (part-of e env)
     (cond ((symbol? e) (let ((b (assq e env))) (and b (pair? (cdr b)) (cdr b))))
@@ -267,7 +284,20 @@
   (if (assigned-in-home? (source-name s) home) (bad! (list 'set! (source-name s) '...)))
   (if (source-replaced? s) (bad! (list 'define (source-name s) '...)))
   (body (cdr (source-lines s)) (append (map (lambda (x) (cons x (cons x #f))) xs) '()))
-  (list wrong-place ends? callees own-calls (and (list? formals) formals)))
+  (list wrong-place ends? callees own-calls (and (list? formals) formals) compares))
+;; What has a procedure in it is another object behind a guard.  A test that compares objects can have
+;; one answer there, and another one here; and in a form that uses something with a guard, a definition
+;; has what is behind it, and an expression has not.  So where there are guards, no type can speak of
+;; such a test, if it can get a procedure at all.
+(define guards-near? #f)                ; does this program export something, or use what has a guard?
+(define (sees-guards? s)                ; the call that compares, or #f
+  (define (secret? t)
+    (somewhere? (lambda (t) (cond ((tagged? t 'fn 'both 'any 'void 'procedure 'var) #t)
+                                  ((tagged? t 'rec 'own 'vec) #f) (else 'inside)))
+                t))
+  (and (not (first (judge s))) (tagged? (source-type s) 'fn 'both)
+       (or (tagged? (source-type s) 'both) (any? secret? (fn-params (source-type s))))
+       (any? (lambda (s) (list-ref (source-calls s) 5)) (cdr (judge s)))))
 (define (field-read-by x i)             ; the field of this record type that x reads
   (any? (lambda (field) (and (eq? x (second field)) field)) (fields-of (item-form i))))
 (define (path-name? x) (and (assq x standard-procedures) (memq x names-of-paths) #t))
@@ -302,6 +332,9 @@
                 (or (and (pair? a) (one? (car a)))
                     (and (pair? b) ((if (memq f '(eq? equal?)) one? each?) (car b)))))))
         (else (or (memq f always-ends) (memq f can-fail)))))
+(define (compares-objects? e)
+  (define (constant? e) (if (pair? e) (eq? 'quote (car e)) (not (symbol? e))))
+  (and (memq (car e) '(eqv? memv assv)) (not (any? constant? (cdr e)))))
 (define (ends-for-sure? e)              ; without an error, if the arguments are what it takes
   (cond ((path-name? (car e)) #t)
         ((memq (car e) '(remainder modulo quotient floor-quotient
@@ -440,7 +473,7 @@
       (let ((rule (rule-for s))) (set! rules-of-sources (cons (cons rule s) rules-of-sources)) rule)))
 (define (rule-if-asked x d rule)        ; for a call of x: d is its definition, or it has this rule
   (let ((s (cond ((not meaning-of) #f) (d (source-of-item (definition-item d))) (else (source-of-rule rule)))))
-    (if s (and (source-asked? s) (not (first (judge s))) (tagged? (source-type s) 'fn) (rule-for s))
+    (if s (and (source-asked? s) (not (first (judge s))) (not (and guards-near? (sees-guards? s))) (tagged? (source-type s) 'fn) (rule-for s))
         (if d (definition-rule d) rule))))
 (define (rule-for-others x type)        ; so that the types of other programs can ask for it
   (let ((s (and (tagged? type 'fn 'both) (not (assigned-in-home? x home-now)) (source-of x home-now))))
