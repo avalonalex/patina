@@ -2096,7 +2096,7 @@ turned2: in (turned2 (- w 1) h (map others m))
    (- w 1) is Integer and has to be Natural
    it is not so if (= w 0)
 turned2: in (turned2 (- w 1) h (map others m))
-   (map others m) is (Listof (Listof Integer)) and has to be (Listof (row : (Listof Integer) where (= (length row) w)))
+   (map others m) is (Listof (Listof Integer)) and has to be (Listof (row : (Listof Integer) where (= (+ (length row) 1) w)))
 ```
 
 A `(Matrix w h)` goes in, and a `(Matrix h w)` comes out. Whoever gives the matrix back as it is, or forgets a row, is
