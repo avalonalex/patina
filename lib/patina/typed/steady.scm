@@ -9,7 +9,7 @@
 ;;; A source is a procedure at the top of a program, as somebody has written it.  It is kept when the
 ;;; program has been checked, since a type in a later one can ask for it.
 (define-record-type source
-  (new-source item lines home id type asked? calls verdict meaning tries) source?
+  (new-source item lines home id type asked? calls verdict meaning tries replaced?) source?
   (item source-item) (lines source-lines)       ; the formals and the body
   (home source-home)                    ; the program
   (id source-id set-source-id!)         ; its number in facts, if a type asks for it
@@ -18,7 +18,8 @@
   (calls source-calls set-source-calls!)        ; from one look at the text, see `walk-through`
   (verdict source-verdict set-source-verdict!)  ; see `judged`
   (meaning source-meaning set-source-meaning!)  ; ((id ...) yes . no)
-  (tries source-tries set-source-tries!))       ; so often it could not be read
+  (tries source-tries set-source-tries!)        ; so often it could not be read
+  (replaced? source-replaced? set-source-replaced?!))   ; has another form defined its variable again?
 (define-record-type home
   (new-home items outside sources names scope assigned) home?
   (items home-items)
@@ -41,7 +42,7 @@
     (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) (home-items home)))
   (define (new i)
     (let ((e (item-expression i)))
-      (and ((kind? 'procedure) i) (form-of? e 'lambda) (new-source i (cdr e) home #f #f #f #f #f #f 0))))
+      (and ((kind? 'procedure) i) (form-of? e 'lambda) (new-source i (cdr e) home #f #f #f #f #f #f 0 #f))))
   ;; (define y x) is a second name for it, as what a typed form in a file exports is one for what is
   ;; behind the guard
   (define (first-name x n)
@@ -73,6 +74,20 @@
       (begin (set-source-asked?! s #t) (set-source-id! s (fresh (source-name s)))
              (set! sources (cons (cons (source-id s) s) sources))
              (set-meaning-of! answer-means))))
+;; A program that is refused has asked for nothing.
+(define (as-asked-before before thunk)  ; before: `sources` then.  thunk: was it accepted?
+  (let ((fine? (thunk)))
+    (if (not fine?)
+        (let next ()
+          (if (not (eq? sources before))
+              (let ((s (cdar sources)))
+                (set-source-asked?! s #f) (set-source-id! s #f) (set-source-verdict! s #f)
+                (set-source-meaning! s #f) (set-source-tries! s 0)
+                (set! sources (cdr sources)) (next)))))
+    fine?))
+;; Code that calls the procedure of this rule gets a new one from now on, and s is the old text.
+(define (note-replaced! rule)
+  (let ((s (source-of-rule rule))) (if s (set-source-replaced?! s #t))))
 (define (assigned-in-home? x home)
   (define (assigned e)
     (cond ((or (not (pair? e)) (eq? 'quote (car e))) '())
@@ -132,7 +147,9 @@
                                    "arguments, and" (code x) "is" (code (show t)))))
                         (bad (no (list "I do not see that" (code x) "always gives the same answer for the same"
                                        "arguments, so a type cannot speak of it")
-                                 (list "this is in the way:" (code (car bad)))))
+                                 (append (list "this is in the way:" (code (car bad)))
+                                         (if (and (form-of? (car bad) 'define) (equal? '(...) (cddr (car bad))))
+                                             '("in a later typed form") '()))))
                         (else (list (source-id s) (for-any-type t))))))
              ((and b (eq? 'variable (second b)) (not (reads-a-field? x (with-names names nothing-known))))
               (no (list "a type can only ask for a procedure that is defined at the top of a program, with"
@@ -205,7 +222,8 @@
               items))
   (define (value-there? x)              ; a variable of the program that stays what it is
     (cond ((item-of x) => (lambda (i) (and ((kind? 'value 'values) i) (not (assigned-in-home? x home)))))
-          ((assq x (home-outside home)) => (lambda (b) (eq? 'object (second b))))
+          ((assq x (home-outside home))     ; of what is only believed, nobody knows that it stays
+           => (lambda (b) (and (eq? 'object (second b)) (null? (cdr (cddr b))))))
           (else #f)))
   (define (item-of x)
     (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) (home-items home)))
@@ -246,6 +264,7 @@
   (define formals (first (source-lines s)))
   (define xs (names-of formals))
   (if (assigned-in-home? (source-name s) home) (bad! (list 'set! (source-name s) '...)))
+  (if (source-replaced? s) (bad! (list 'define (source-name s) '...)))
   (body (cdr (source-lines s)) (append (map (lambda (x) (cons x (cons x #f))) xs) '()))
   (list wrong-place ends? callees own-calls (and (list? formals) formals)))
 (define (field-read-by x i)             ; the field of this record type that x reads
@@ -354,6 +373,7 @@
   (cond ((source-meaning s))
         ((or (in-a-question?) (memq s (being-read)) (not (tagged? (source-type s) 'fn)) (not (ends? s))
              (not (home-scope (source-home s)))
+             (not (list? (first (source-lines s))))
              (not (= (length (fn-params (source-type s))) (length (first (source-lines s)))))
              (> (source-tries s) 20))
          #f)
@@ -422,7 +442,7 @@
     (if s (and (source-asked? s) (not (first (judge s))) (tagged? (source-type s) 'fn) (rule-for s))
         (if d (definition-rule d) rule))))
 (define (rule-for-others x type)        ; so that the types of other programs can ask for it
-  (let ((s (and (tagged? type 'fn) (not (assigned-in-home? x home-now)) (source-of x home-now))))
+  (let ((s (and (tagged? type 'fn 'both) (not (assigned-in-home? x home-now)) (source-of x home-now))))
     (and s (rule-of-source s type))))
 (define (tests-for t)                   ; those that the types of this program ask for, about one value like that
   (append-map (lambda (x)

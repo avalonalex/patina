@@ -161,7 +161,8 @@
               new))
            (else x))))
   (let ((types (append-map library-types libraries)))   ; they come along without being asked for
-    (define (with-thing t sc) (apply with-outside (append t (list sc))))
+    (define (with-thing t sc)
+      (with-outside (first t) (second t) (third t) (if (fourth t) 'type 'value) sc))
     (define (as-written t) (cons (without-number (car t)) (cdr t)))
     (set! known-by-others (map car (all-things libraries)))
     (fold with-thing

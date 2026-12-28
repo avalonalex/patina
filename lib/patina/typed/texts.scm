@@ -250,7 +250,8 @@
                     given)))
       (let* ((now (map now xs ids (round-types round) (round-kept round)))
              ;; with these facts it can turn out that nobody gets here at all
-             (known (fold assume sc (facts-now)))
+             ;; (first the types, as what a test means is only read if its arguments have the right ones)
+             (known (fold assume (fold learn sc (filter result? (map cdr now))) (facts-now)))
              (r (if known (inside round (lambda () (read-once t c now known want))) never))
              (new (larger old r)))
         (set-round-out! round new)

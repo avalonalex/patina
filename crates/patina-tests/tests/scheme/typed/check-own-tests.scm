@@ -438,4 +438,53 @@
     (: f (-> (n : Integer) (m : Integer where (if (= n 0) (= m 0) (> m n))) Natural)) (define (f n m) (- m n))
     (f 0 1)))
 
+(test-group "a loop over something that has passed a test"
+  (good "it stays so"
+    (: least (-> (l : (Listof Integer) where (sorted? l) (pair? l)) Integer)) (define (least l) (car l))
+    (: sum (-> (l : (Listof Integer) where (sorted? l)) Integer))
+    (define (sum l) (let loop ((m l) (o 0)) (if (null? m) o (loop (cdr m) (+ o (least m))))))
+    (sum '(1 2 3)) 6)
+  (good "and the test says something of each element"
+    (: digits? (-> (Listof Integer) Boolean))
+    (define (digits? l) (or (null? l) (and (<= 0 (car l) 9) (digits? (cdr l)))))
+    (: sum (-> (l : (Listof Integer) where (digits? l)) Natural))
+    (define (sum l) (let loop ((m l) (o 0)) (if (pair? m) (loop (cdr m) (+ o (car m))) o)))
+    (: count (-> (l : (Listof Integer) where (digits? l)) (Vectorof Integer)))
+    (define (count l)
+      (define v (make-vector 10 0))
+      (let loop ((m l))
+        (: m (l : (Listof Integer) where (digits? l)))
+        (if (pair? m) (begin (vector-set! v (car m) (+ 1 (vector-ref v (car m)))) (loop (cdr m)))))
+      v)
+    (list (sum '(1 2 3)) (count '(1 2 1))) (6 #(0 2 1 0 0 0 0 0 0 0)))
+  (bad "with other elements"
+    (: digits? (-> (Listof Integer) Boolean))
+    (define (digits? l) (or (null? l) (and (<= 0 (car l) 10) (digits? (cdr l)))))
+    (: count (-> (l : (Listof Integer) where (digits? l)) (Vectorof Integer)))
+    (define (count l)
+      (define v (make-vector 10 0))
+      (let loop ((m l))
+        (if (pair? m) (begin (vector-set! v (car m) (+ 1 (vector-ref v (car m)))) (loop (cdr m)))))
+      v)
+    (count '(1 10)))
+  (bad "something else is put in front"
+    (: least (-> (l : (Listof Integer) where (sorted? l) (pair? l)) Integer))
+    (define (least l) (if (sorted? l) (car l) (car '())))
+    (: sum (-> (l : (Listof Integer) where (sorted? l)) Integer))
+    (define (sum l)
+      (let loop ((m l) (o 0) (n 0)) (if (or (null? m) (< 5 n)) o (loop (cons 7 m) (+ o (least m)) (+ n 1)))))
+    (sum '(1 2 3))))
+
+(test-group "a test that takes any number of arguments"
+  (says "nothing is known of its answer"
+    ("in (f 1)" "   I cannot see that (some? 1)")
+    (: some? (-> Integer Boolean)) (define (some? . xs) (pair? xs))
+    (: f (-> (x : Integer where (some? x)) Integer)) (define (f x) 1) (f 1))
+  (says "one and more"
+    ("in (f 1)" "   I cannot see that (some? 1)")
+    (: some? (-> Integer Boolean)) (define (some? x . xs) (null? xs))
+    (: f (-> (x : Integer where (some? x)) Integer)) (define (f x) 1) (f 1))
+  (good "and what comes later is as it was"
+    (: k (-> Integer Integer)) (define (k n) (+ n 3)) (k 3) 6))
+
 (test-end)

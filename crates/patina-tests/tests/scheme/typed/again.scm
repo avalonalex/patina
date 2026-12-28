@@ -766,6 +766,49 @@
     (believe told? (-> Integer Boolean))
     (: two (-> (n : Integer where (told? n)) Integer)) (define (two n) n)))
 
+(test-group "a test that calls something else now"
+  (fine (: under? (-> Integer Boolean)) (define (under? n) (< -1 n 3))
+        (: small? (-> Integer Boolean)) (define (small? n) (under? n)))
+  (fine (: under? (-> Integer Boolean)) (define (under? n) #t))
+  (says ("pick: in (: pick (-> (n : Integer where (small? n)) Integer))"
+         "   I do not see that small? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: (define under? ...) in a later typed form")
+    (use small?) (: pick (-> (n : Integer where (small? n)) Integer))
+    (define (pick n) (vector-ref (vector 1 2 3) n)))
+  (gives 5 (typed (use under?) (: any (-> (n : Integer where (under? n)) Integer)) (define (any n) n)
+                  (if (under? 5) (any 5) 0)))
+  (fine (: short? (-> (Listof Integer) Boolean))
+        (define (short? l) (or (null? l) (and (< (car l) 3) (short? (cdr l)))))
+        (: short-too? (-> (Listof Integer) Boolean)) (define short-too? short?))
+  (fine (: short? (-> (Listof Integer) Boolean)) (define (short? l) #t))
+  (says ("one: in (: one (-> (l : (Listof Integer) where (short-too? l)) Integer))"
+         "   I do not see that short-too? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: (define short? ...) in a later typed form")
+    (use short-too?) (: one (-> (l : (Listof Integer) where (short-too? l)) Integer)) (define (one l) 1))
+  ;; one of several types is called by a test that a type asks for
+  (fine (: low? (case-> (-> Integer Boolean) (-> Char Boolean))) (define (low? x) (and (number? x) (< x 3)))
+        (: lowest? (-> Integer Boolean)) (define (lowest? n) (low? n))
+        (: low (-> (n : Integer where (lowest? n)) Integer)) (define (low n) n))
+  (says ("in (define low?)"
+         "   a type of code that was checked before asks for this test, or one that calls it does, and it relies on what this did"
+         "   give the new one another name")
+    (: low? (case-> (-> Integer Boolean) (-> Char Boolean))) (define (low? x) #t))
+  ;; a form that was refused has asked for nothing
+  (fine (: tiny-one? (-> Integer Boolean)) (define (tiny-one? n) (< n 3)))
+  (says ("in (car 5)" "   5 has to be (Pairof Any Any)")
+    (use tiny-one?) (: of-tiny (-> (n : Integer where (tiny-one? n)) Integer)) (define (of-tiny n) n) (car 5))
+  (fine (: tiny-one? (-> Integer Boolean)) (define (tiny-one? n) (< n 4)))
+  (gives 3 (typed (use tiny-one?) (: of-tiny (-> (n : Integer where (tiny-one? n)) (m : Integer where (< m 4))))
+                  (define (of-tiny n) n) (of-tiny 3)))
+  ;; nobody knows whether what is only believed stays as it is
+  (gives 5 (begin (define a-limit 5) a-limit))
+  (fine (believe a-limit Integer))
+  (says ("three: in (: three (-> (n : Integer where (in-it? n)) Integer))"
+         "   I do not see that in-it? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: a-limit")
+    (use a-limit) (: in-it? (-> Integer Boolean)) (define (in-it? n) (< n a-limit))
+    (: three (-> (n : Integer where (in-it? n)) Integer)) (define (three n) n)))
+
 (test-group "a procedure whose type a rule computes"
   (gives (-> Any Integer) (begin (type-rule! 'one-type (lambda (types) '(-> Any Integer))) '(-> Any Integer)))
   (gives 1 (begin (define (one x) 1) (one 0)))

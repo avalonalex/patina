@@ -118,6 +118,7 @@
   (define standard '())
   (define replaced '())                 ; names of standard Scheme that it defines
   (define records '())                  ; see `records-of`
+  (define asked-before sources)
   (no-rule-runs!) (set! libraries home) (set! runs-in-a-body? (and exports #t))
   (parameterize ((current-output-port (current-error-port)))
     (let ((fine?
@@ -147,8 +148,14 @@
                                 running)))))
             text)))
       (set! libraries '()) (set! runs-in-a-body? #f)
-      (and fine?
+      (and (as-asked-before asked-before (lambda () fine?))
            (let ((old (assq text running)))
+             (for-each (lambda (new)
+                         (for-each (lambda (k) (if (and (not (belief? new)) (not (belief? k))
+                                                        (same-variable? k (thing-name new) (thing-thunk new)))
+                                                   (note-replaced! (thing-rule k))))
+                                   known))
+                       things)
              ;; if this form has run before, as one in a procedure can, then that is forgotten
              (set! known (append uses things
                                  (filter (lambda (k) (not (eq? text (thing-text k)))) known)))
@@ -161,13 +168,13 @@
 (define (defined? x) (assq x (frame-names program-frame)))
 (define (standard-here? x) (and (symbol? x) (standard-name? (outside x)) #t))
 (define (with-used f sc)                ; f: (name . thing)
-  (with-outside (outside (car f)) (thing-type (cdr f)) (thing-rule (cdr f))
-                (eq? 'type (thing-kind (cdr f))) sc))
-(define (with-outside x t rule type? sc)        ; something that is there before the program begins
-  (cond (type? (with-name x (cons 'type t) sc))
+  (with-outside (outside (car f)) (thing-type (cdr f)) (thing-rule (cdr f)) (thing-kind (cdr f)) sc))
+(define (with-outside x t rule kind sc) ; something that is there before the program begins
+  (cond ((eq? 'type kind) (with-name x (cons 'type t) sc))
         ((tagged? t 'fn 'both) (with-name x (list 'standard t rule) sc))
         (else (let ((o (fresh x)))
-                (or (assume (list 'is o t) (with-name x (list 'object o) sc))
+                (or (assume (list 'is o t)
+                            (with-name x (append (list 'object o) (if (eq? 'belief kind) '(believed) '())) sc))
                     (wrong "nothing has this type"))))))
 
 ;; What this program defines or believes.  sc: what is known in it

@@ -3,8 +3,8 @@
 ;;; that it stays inside of a vector that is read with an index in the loop; the comparisons that
 ;;; stand in the text; that the sum or the difference of two variables never falls or never rises;
 ;;; and that one of two is never larger than the other.  And that a test which the program defines, and
-;;; which its types ask for, says yes to a variable, as for a list that stays sorted.  A guess is a fact, and a wrong one does no
-;;; harm: it is crossed out, see texts.scm.
+;;; which its types ask for, says yes to a variable, as for a list that stays sorted.  A guess is a
+;;; fact, and a wrong one does no harm: it is crossed out, see texts.scm.
 (define guess-limit 60)
 (define (guesses t c xs ids types places sc)    ; places: ((id . object) ...), where it starts
   (define typed (filter (lambda (l) (not (text? (third l)))) (map list xs ids types)))

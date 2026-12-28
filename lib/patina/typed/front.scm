@@ -1,7 +1,8 @@
 ;;; (check-forms '(form ...)) says what is wrong with a program, and nothing else happens to it.
 ;;; The answer is #t if nothing is wrong.
 (define (check-forms forms)
-  (listen (lambda () (look-at-program forms (lambda () start))) forms))
+  (let ((before sources))
+    (as-asked-before before (lambda () (listen (lambda () (look-at-program forms (lambda () start))) forms)))))
 (define (listen look forms)             ; prints the complaints of this look.  Were there none?
   (= 0 (complaints-of look forms)))
 (define (complaints-of look forms)      ; how many were there?
@@ -87,7 +88,7 @@
 (define (believe-in i sc)
   (parameterize ((place (item-form i)))
     (let ((x (car (item-names i))) (t (type-written (item-expression i) sc)))
-      (with-outside x t (computed-by x t sc) #f sc))))
+      (with-outside x t (computed-by x t sc) 'belief sc))))
 (define (check-size! forms)
   (if (larger-than? 300000 forms)       ; that would be about 30,000 lines
       (wrong "this is a circle, or far too long"))
