@@ -624,7 +624,7 @@ row.
 ### 3.3 Instruction Dispatch
 
 ```rust
-fn run_bytecode<const TRACED: bool>(
+fn run_bytecode<const TRACED: bool, const TIER: bool>(
     state: &mut VmState,
     exit_depth: Depth,
 ) -> Result<Option<TaggedValue>, VmError>
@@ -652,6 +652,14 @@ nested loop, an error's location. An arm that needs any of them ends with
 `return run.outside(|state, base| …)`, whose closure is the rest of the
 instruction, out of line. A panic that unwinds out of the loop writes them
 back too (`Drop`).
+
+**Compiled code** (#1441, the feature `jit`, off by default). With `TIER` the
+loop is a copy of its own, which counts the entries of each body where a frame
+is at its code's start, after the poll, and has the body compiled when it is
+due (`Running::enter_compiled`, `compile_top`). Compiled code runs on the same
+frame and stores every result there at once, so it can leave at any
+instruction: it answers a pc, and the loop goes on from it. The loop without
+`TIER` has none of this. `PRD/JIT_PRD.md` §5 is the design.
 
 **What each arm does itself.** Moves, constants, globals, cells, closures,
 jumps and tests; the inline primitives' fast paths; a call of any primitive

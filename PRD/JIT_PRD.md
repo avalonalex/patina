@@ -462,8 +462,8 @@ The aim is the smallest tier that can pass [D2](#d2). Where a rule costs speed, 
   than that one call, and leaving is an ordinary return.
 - **The bytecode is the source.** Its program counters are already the points where errors, continuations and the
   collector find a procedure, and no other form of the code is kept after loading.
-- **There is one direction of dependency.** The interpreter knows two things about compiled code: a code descriptor's
-  entry address, and a nonzero return address in a frame.
+- **There is one direction of dependency.** The interpreter knows two things about compiled code: a body's entry
+  address, and a nonzero return address in a frame.
 
 ### 5.2 From bytecode to fragments
 
@@ -527,11 +527,13 @@ can grow one opcode at a time and every program runs from the first day.
   program counter. In the C model this costs 1.6 cycles a call in `fib` and 2.8 in `tak`.
 - **Nothing else is kept across a call, a poll or an exit.** A collector that moves objects (GC stage 8) needs nothing
   more from the tier.
-- **The descriptor gains two words:** `entry`, the address to jump to, and `shape`, the argument count and the frame's
-  size. An uncompiled body's `entry` is a stub that finishes the header and exits, so no caller has to test for it. Some
-  descriptors hold a count that no call matches, so every call to them exits: those of procedures with rest arguments,
-  whose list the interpreter builds, and, once GC 5f gives all procedures one tag, those of primitives, parameters and
-  continuations, which have no bytecode.
+- **A body gains two words:** `entry`, the address to jump to, and the count of [§5.9](#59-when-to-compile). They are in
+  the VM's `CodeBody`, not in the heap's descriptor as the trial had them: so the heap's layout stays, and a build
+  without the feature is what it was ([#1441], step 3). A call then reads one word more to find them, which step 5
+  measures. A call also needs `shape`, the argument count and the frame's size. An uncompiled body's `entry` is a stub
+  that finishes the header and exits, so no caller has to test for it. Some descriptors hold a count that no call
+  matches, so every call to them exits: those of procedures with rest arguments, whose list the interpreter builds, and,
+  once GC 5f gives all procedures one tag, those of primitives, parameters and continuations, which have no bytecode.
 
 ### 5.4 Calls, returns and tail calls
 

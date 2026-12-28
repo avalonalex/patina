@@ -249,6 +249,9 @@ pub struct CodeBody {
     /// released at once, with no collection; an escaped one lives while a
     /// descriptor of it is marked. It has no bearing on what the code does.
     pub escaped: Escaped,
+
+    /// What the compiled tier keeps of it.
+    pub tier: Tier,
 }
 
 // C11 (`PRD/GC_PRD.md` §18.6, #946): a code body is `Send + Sync`, so that
@@ -302,6 +305,56 @@ impl Escaped {
     /// Whether `self` and `other` are one unit's bit.
     pub fn shares(&self, other: &Escaped) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// What the compiled tier keeps of a body (`PRD/JIT_PRD.md` §5, #1441): where
+/// its machine code is, and how many entries it waits for that. Nothing, in a
+/// build without the feature `jit`.
+#[derive(Debug, Default)]
+pub struct Tier {
+    /// The machine code's address, or 0 while there is none.
+    #[cfg(feature = "jit")]
+    entry: std::sync::atomic::AtomicUsize,
+    /// The entry that has the body compiled, counted from the next one, which
+    /// is 1. At 0 none does: a stub of the runtime's, or a body that is not to
+    /// be compiled.
+    #[cfg(feature = "jit")]
+    wait: std::sync::atomic::AtomicU32,
+}
+
+/// A copy of a body is another body, which has no machine code.
+impl Clone for Tier {
+    fn clone(&self) -> Self {
+        Tier::default()
+    }
+}
+
+#[cfg(feature = "jit")]
+impl Tier {
+    #[inline(always)]
+    pub(crate) fn entry(&self) -> usize {
+        self.entry.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_entry(&self, entry: usize) {
+        self.entry.store(entry, Ordering::Relaxed);
+    }
+
+    /// Have the `n`th entry from here compile the body, or none if `n` is 0.
+    pub(crate) fn wait_for(&self, n: u32) {
+        self.wait.store(n, Ordering::Relaxed);
+    }
+
+    /// Count an entry. Whether it is the one that has the body compiled, which
+    /// leaves none that does.
+    #[inline(always)]
+    pub(crate) fn count(&self) -> bool {
+        let wait = self.wait.load(Ordering::Relaxed);
+        if wait != 0 {
+            self.wait.store(wait - 1, Ordering::Relaxed);
+        }
+        wait == 1
     }
 }
 
@@ -581,6 +634,7 @@ impl CodeBody {
             source_map,
             register_roots,
             escaped: _,
+            tier: _,
         } = self;
         size_of::<CodeBody>()
             + instructions.capacity() * size_of::<Instruction>()

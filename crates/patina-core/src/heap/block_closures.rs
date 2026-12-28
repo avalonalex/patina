@@ -332,6 +332,13 @@ impl Heap {
         read_closure_word(closure, unsafe { HeapSlot::at(self.reservation_base, at) })
     }
 
+    /// How far from its closure's address free variable `slot` is, where the
+    /// closure's code captures `nfree` and so holds them in place: for compiled
+    /// code (#1441), which reads it there.
+    pub fn free_variable_offset(nfree: usize, slot: usize) -> Option<usize> {
+        (nfree <= ClosureCounts::MAX_INLINE && slot < nfree).then(|| 8 * (1 + slot))
+    }
+
     /// [`Heap::get_vm_closure_free_var`] past the free variables in place:
     /// a spilled closure's, from its vector; `None` for any other.
     #[cold]

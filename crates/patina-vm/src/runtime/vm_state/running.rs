@@ -189,6 +189,36 @@ impl<'s> Running<'s> {
         unsafe { &*instruction }
     }
 
+    /// Whether the top frame is at its code's start.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn at_start(&self) -> bool {
+        self.next == self.first
+    }
+
+    /// Count an entry of the running code, whose start this is, and run it
+    /// compiled, if it is, up to the instruction the interpreter goes on with
+    /// (#1441). Answers whether it is to be compiled first.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn enter_compiled(&mut self) -> bool {
+        let entry = self.code.tier.entry();
+        if entry == 0 {
+            return self.code.tier.count();
+        }
+        let jit = self.state.jit.as_ref().expect("who compiled it");
+        // SAFETY: `top` is current, its frame complete and at its start, and
+        // `entry` its code's. A register is a cell, lent to nothing here.
+        let pc = unsafe {
+            let (frame, closure) = (self.top.header_address(), self.top.closure());
+            jit.enter(entry, self.carrier.words(), frame, closure)
+        };
+        // An instruction of the code: the one that its translation left at.
+        debug_assert!(pc < self.code.instructions.len());
+        self.next = self.first.wrapping_add(pc);
+        false
+    }
+
     /// Go on past the next instruction, which the one running stands for too.
     ///
     /// # Safety

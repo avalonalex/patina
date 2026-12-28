@@ -1683,6 +1683,7 @@ fn runtime_stub(
             id: CodeObjectId::label(),
             name: Some(Arc::from(name)),
             escaped: Default::default(),
+            tier: Default::default(),
             instructions,
             num_regs,
             arity: Arity::Fixed(0),

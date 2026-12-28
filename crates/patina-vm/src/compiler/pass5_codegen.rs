@@ -114,6 +114,7 @@ impl Member {
                 // spelling a named procedure, made as it is compiled.
                 name: self.name.as_deref().map(Arc::from),
                 escaped: Default::default(),
+                tier: Default::default(),
                 instructions: self.instructions,
                 num_regs: self.num_regs,
                 arity: self.arity,

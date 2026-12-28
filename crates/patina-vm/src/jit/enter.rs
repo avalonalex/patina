@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 #[repr(C)]
 #[derive(Debug)]
 pub(super) struct Left {
-    /// Why it came back, over the pc to go on at.
+    /// The pc that the interpreter goes on at.
     pub(super) exit: u64,
     /// The header of the frame that is on top now.
     pub(super) frame: *const ValueSlot,

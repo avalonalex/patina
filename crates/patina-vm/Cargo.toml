@@ -31,7 +31,7 @@ patina-core = { path = "../patina-core", features = ["test-support"] }
 
 [features]
 # The compiled tier (`src/jit/`, #1441), which is being merged in steps: off by
-# default, and until a later step nothing in the VM calls it.
+# default. With it, `PATINA_JIT=off` switches the tier off.
 jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:libc"]
 # Compile `test_support`, the switches the check builds' positive controls
 # drive: the wrong-map switch of the `DEAD_SLOT` controls (#625,
