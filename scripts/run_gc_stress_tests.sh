@@ -43,7 +43,9 @@
 # deep recursion, in zeal halves or in long loops, so they run at 13 or 101,
 # where each still collects about as often as it did when stress counted
 # sixteen allocations (gc_tree_walker's deep recursion had not finished in
-# 280 s at 7). scheme_suite.rs runs every tests/scheme file on both backends,
+# 280 s at 7). scheme_suite.rs runs every tests/scheme file on both backends
+# (under stress the type checker's typed/check-*.scm on the VM alone, since
+# #1311: the tree-walker took longer for them than for all the others),
 # more than a billion polls, most of them one file's,
 # srfi/regex-graphemes.scm, which matches a regex with a large live heap of
 # character sets. The intervals are odd, and mostly prime, so that a loop
@@ -101,6 +103,8 @@ fi
 # macro_definition_env six, and #1394 gave the second one more; both were
 # measured again (2026-12-26). #1410 gave ephemerons four, and #1422
 # vm_callprimitive two, measured 2026-12-27.
+# scheme_suite was measured again that day, with the type checker's files as
+# #1311 left them and on the VM alone under stress.
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
 # raise_site_matrix's, which are midway between their two.
 TARGETS=(
@@ -121,7 +125,7 @@ TARGETS=(
     "raise_site_matrix 3 135495 7"            # 159549 (111441)
     "rooted_loading 3 645 9"                  # 1291 (22)
     "vm_callprimitive 13 12462 25"            # 24925 (3)
-    "scheme_suite 32749 17560 11"             # 35121 (3143)
+    "scheme_suite 32749 43597 11"             # 87195 (12226)
 )
 
 OUT=$(mktemp -d)
