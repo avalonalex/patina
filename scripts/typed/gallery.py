@@ -8,10 +8,11 @@ what the rule is for, and that this program would notice if the rule were lost. 
 entry wants to change is gone, that is an error too: nobody edits a rule without looking at its
 program.
 
-With --random the programs of the gallery are not used.  Each weakened checker gets changed test
-programs for so many seconds (random-programs.py), and is caught if it accepts one that fails.
---right changes only the right ones.  So this says what the random programs are worth.  The checker as
-it is gets them first, three times as long: nothing may fail there.
+With --random the programs of the gallery are not used.  random-programs.py makes changed test
+programs for so many seconds, and the checker as it is may accept none that fails.  It keeps some of
+those that the checker refuses and that do fail, a few for each kind of complaint.  Then each weakened
+checker is asked about these, and is caught if it accepts one.  --right changes only the right
+programs.  So this says what the random programs are worth.
 
 PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time
 (default 4).  See PRD/typed/TYPED_DESIGN.md, chapter 17."""
@@ -89,17 +90,20 @@ def examine(entry):
     if 'ACCEPTED CRASHES' not in weak: wrong.append('the weakened checker: ' + weak.strip()[-600:])
     return name, about, wrong, true
 
-def hunt(entry, times=1):
-    """How many changed programs fail that this weakened checker accepts, or what is wrong."""
+def random_programs(*options):
+    command = [sys.executable, '-B', str(here / 'random-programs.py'), *options]
+    done = subprocess.run(command, capture_output=True, text=True)
+    return done.stdout + done.stderr
+
+def hunt(entry):
+    """How many of the programs that are kept this weakened checker accepts, or what is wrong."""
     with tempfile.TemporaryDirectory() as d:
         weak_library, misfit = weakened(entry[2], d)
         if misfit: return entry[0], misfit, None
-        search = [sys.executable, '-B', str(here / 'random-programs.py'), str(times * int(seconds[0])), '--seed=7']
-        done = subprocess.run(search + [f'--library={weak_library}'] + right, capture_output=True, text=True)
-        checked = re.search(r'(\d+) programs were checked', done.stdout)
-        failed = re.search(r'(\d+) failed', done.stdout)
-    if not failed: return entry[0], (done.stdout + done.stderr)[-400:], None
-    return entry[0], f'{failed[1]} of {checked[1]} programs', int(failed[1])
+        said = random_programs('0', f'--ask={kept}', f'--library={weak_library}')
+    through = re.search(r'(\d+) programs were asked about, and (\d+) got through', said)
+    if not through: return entry[0], said[-400:], None
+    return entry[0], f'{through[2]} of {through[1]} programs' + ''.join(said.split('\n')[1:2]), int(through[2])
 
 names = [a for a in sys.argv[1:] if not a.startswith('--')]
 seconds = [a[9:] for a in sys.argv[1:] if a.startswith('--random=')]
@@ -108,9 +112,11 @@ chosen = [e for e in entries() if not names or e[0] in names]
 unknown = set(names) - {e[0] for e in chosen}
 if unknown: sys.exit('not in gallery.txt: ' + ', '.join(sorted(unknown)))
 if seconds:
-    _, said, failed = hunt(('', '', [], ''), 3)
+    folder = tempfile.TemporaryDirectory()
+    kept = os.path.join(folder.name, 'kept')
+    said = random_programs(seconds[0], '--seed=7', f'--jobs={os.environ.get("JOBS", 4)}', f'--keep={kept}', *right)
     print(f'the checker as it is: {said}', flush=True)
-    if failed != 0: sys.exit('so this says nothing about the others')
+    if not re.search(r'(?m)^ *0 failed', said): sys.exit('so this says nothing about the others')
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as pool:
         found = []
         for name, said, failed in pool.map(hunt, chosen):

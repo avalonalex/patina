@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted]
-                          [--library=FOLDER] [--out=FILE]
+                          [--library=FOLDER] [--out=FILE] [--keep=FILE] [--ask=FILE]
 
 Looks for programs that the checker accepts and that fail all the same.
 
@@ -25,13 +25,16 @@ program that changes a constant is left out, because the checker does not look f
 --planted         makes one change to a right program: a mistake, such as (car 5), before an expression
 --library=FOLDER  the checker is patina/typed.sld in this folder (default: lib of this checkout)
 --out=FILE        gets what was found, each time a whole program that can be run again
+--keep=FILE       gets programs that this checker refuses and that do fail, a few for each kind of
+                  complaint, for --ask with another checker
+--ask=FILE        makes no programs: which of those in this file does this checker accept?
 
 PATINA is the binary (default: target/release/patina of this checkout), and PATINA_LIBRARY_PATH says
 where the standard libraries are (default: lib of this checkout).  The exit status is 1 if a program
 is accepted and fails.  Each Scheme process gets a few seconds and 1000 MB, and none is left when
 this script ends or is interrupted.
 """
-import argparse, collections, concurrent.futures, itertools, math, os, pathlib, random, re, signal
+import argparse, json, collections, concurrent.futures, itertools, math, os, pathlib, random, re, signal
 import subprocess, sys, tempfile, threading, time
 from programs import patina, programs, root
 
@@ -818,7 +821,7 @@ def session(program, rnd, others):
         arguments = [y for y, _ in bindings]
         if guarded and rnd.random() < .05: arguments = arguments[1:]
         call = [x] + arguments
-        if guarded: call = ['let', [['r', call]], ['if', ['procedure?', 'r'], ['r', types.value('Any')], 'r']]
+        if guarded: call = ['let', [['r', call]], ['if', ['and', ['procedure?', 'r'], ['not', ['eqv?', 'r', 'car']]], ['r', types.value('Any')], 'r']]     # car can be what came in
         elif rnd.random() < .7: call = ['typed', ['use', x], ['let*', bindings, call]] ; bindings = []
         calls.append(('call', ['let*', bindings, call]))
     if guarded:                         # the calls make records, so the constructors come out, too
@@ -931,7 +934,8 @@ SESSION = """(import (scheme base) (scheme char) (scheme cxr) (scheme inexact) (
   (k (guard (e ((error-object? e) (list (error-object-message e) (error-object-irritants e))) (else (list "" e)))
        (parameterize ((current-output-port (open-output-string))) (eval form here)) #f)))
 (define (starts? s m) (let ((n (string-length s))) (and (<= n (string-length m)) (string=? s (string-copy m 0 n)))))
-(define (by-the-checker? m)             ; or by a guard, or before the checker, if it is no program
+(define (by-the-checker? m) (and (stopped? m) (begin (say "@stopped " m) #t)))
+(define (stopped? m)                    ; or by a guard, or before the checker, if it is no program
   (or (starts? "eval: desugar error" (car m)) (starts? "eval: macro error" (car m)) (equal? (cadr m) 'no-value) (starts? "typed:" (car m))))
 (define (fails m form) (set! going? #f) (say "@fails " m " in " form))
 (define (form f) (if going? (go f (lambda (m) (cond ((not m) #t) ((by-the-checker? m) (set! going? #f)) (else (fails m f)))))))
@@ -1008,6 +1012,7 @@ class Search:
         # The longer a program is, the more time it takes, and the less often it comes.
         self.weights = [len(show(program)) ** -.5 for _, program in self.starts]
         self.counts, self.findings = collections.Counter(), []
+        self.kept, self.keep = collections.defaultdict(list), False
         (folder / 'random-programs.sld').write_text(LIBRARY)
 
     def go_on(self, jobs, seconds):
@@ -1062,6 +1067,9 @@ class Search:
         elif milliseconds > SLOW * 1000: found('slow', '%.1f seconds' % (milliseconds / 1000))
         if 'this is a mistake of the checker' in words: found('stumble', words)
         how, calls = 'refused', 0
+        if not accepted and self.keep and len(re.findall(r'^(?=\S)', words, re.M)) == 1:
+            kept = self.kept[what_it_says(words)]
+            if len(kept) < KEPT and self.run(program, number)[0] == 'fails': kept.append((number, 'program', show(program)))
         if accepted:
             how, calls, message, call = self.run(program, number)
             if never and how == 'goes well':
@@ -1103,7 +1111,7 @@ class Search:
     def session(self, program, number):
         """Runs an accepted program as typed forms: (message, text) if something fails."""
         rnd = random.Random('%d, session %d' % (self.seed, number))
-        if rnd.random() < .5: return None       # a session takes as long as ten other programs
+        if rnd.random() < .5 and not self.keep: return None       # a session takes as long as ten other programs
         try: forms = session(program, rnd, self.starts)
         except NO_SENSE: forms = None
         if not forms: return None
@@ -1111,7 +1119,35 @@ class Search:
         said, why = self.run_text(text, SESSION_SECONDS)
         with self.lock: self.counts.update({'sessions': 1, 'calls in sessions': said.count('@called')})
         failed = re.search(r'@fails (.*)', said)
+        stopped = re.search(r'@stopped (.*)', said)
+        if stopped and not failed and self.keep:
+            kept = self.kept['session: ' + what_it_says(said)]
+            if len(kept) < KEPT: kept.append((number, 'session', text))
         if failed and not STOPS.search(said): return failed[1], text
+
+    def ask(self, kept):
+        """Which of the programs that another run has kept does this checker let through?"""
+        programs = [(number, read(text)) for _, number, kind, text in kept if kind == 'program']
+        through = []
+        for i in range(0, len(programs), BATCH):
+            batch = programs[i:i + BATCH]
+            for (number, program), answer in zip(batch, self.check([p for _, p in batch])):
+                if answer and answer[0]: through.append((number, show(program)))
+        for _, number, kind, text in kept:
+            if kind == 'session':
+                failed = re.search(r'@fails (.*)', self.run_text(text, SESSION_SECONDS)[0])
+                if failed and not STOPS.search(failed[1]): through.append((number, failed[1]))
+        return through
+
+KEPT = 10                               # so many programs are kept for each thing that the checker says
+def what_it_says(words):
+    """A complaint without what is special in this program: the texts of the library that are in it."""
+    global texts_of_the_library
+    if not texts_of_the_library:
+        texts_of_the_library = {s for file in (root / 'lib/patina/typed').glob('*.scm')
+                                for s in re.findall(r'"([^"\\\n]{6,})"', file.read_text())}
+    return ' ... '.join(sorted(s for s in texts_of_the_library if s in words)) or 'nothing'
+texts_of_the_library = set()
 
 def as_program(finding):
     """The text of a program that can be run again, with a comment that says what is wrong."""
@@ -1158,15 +1194,29 @@ def main():
     parser.add_argument('--planted', action='store_true')
     parser.add_argument('--library', type=pathlib.Path, default=root / 'lib')
     parser.add_argument('--out', type=pathlib.Path)
+    parser.add_argument('--keep', type=pathlib.Path)
+    parser.add_argument('--ask', type=pathlib.Path)
     options = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP): signal.signal(number, signal.default_int_handler)
     interrupted = False
     with tempfile.TemporaryDirectory() as folder:
         search = Search(options.seed, options.library.resolve(), pathlib.Path(folder).resolve(),
                         options.right or options.planted, options.planted)
+        search.keep = bool(options.keep)
+        if options.ask:
+            kept = json.loads(options.ask.read_text())
+            try: through = search.ask(kept)
+            finally: stop_all()
+            print('%d programs were asked about, and %d got through' % (len(kept), len(through)))
+            for number, text in through[:3]: print('   program %d: %s' % (number, text[:300]))
+            sys.exit(bool(through))
         try: search.go_on(options.jobs, options.seconds)
         except KeyboardInterrupt: interrupted = True
         finally: stop_all()
+    if options.keep:
+        kept = [(says, *l) for says, ls in sorted(search.kept.items()) for l in ls]
+        options.keep.write_text(json.dumps(kept))
+        print('%d programs were kept, for %d different complaints' % (len(kept), len(search.kept)))
     # What fails comes first, and small programs come before large ones.
     kinds = ['fails', 'stumble', 'slow', 'syntax']
     findings = sorted(search.findings, key=lambda f: (kinds.index(f.kind), len(show(f.program))))
