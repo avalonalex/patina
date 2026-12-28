@@ -1556,6 +1556,22 @@
      "   this is in the way: limit"
      "other.scm: refused, 1 complaint; 1 without"))
 
+(test-group "a library that only defines macros"        ; #1449
+  (accepted "it cannot be read, but what it imports is in the summary all the same" ("main.scm")
+     (("swap.sld" "(define-library (swap) (export swap)"
+       "  (import (scheme base) (not there) (three))"
+       "  (begin (define-syntax swap (syntax-rules () ((_ l) (list (cadr l) (car l)))))))")
+      ("three.sld" "(define-library (three) (export three) (import (scheme base) (patina typed))"
+       "  (begin (typed (: three String) (define three (trust 3 String)))))")
+      ("main.scm" "(import (scheme base) (patina typed) (swap) (three))"
+       "(typed (use three) (string-length three))"))
+     "three.sld (three): accepted"
+     "  nobody has checked this:"
+     "    three.sld:2:48: (trust 3 String)"
+     "main.scm: accepted"
+     "  nobody has checked this:"
+     "    the library (swap)"))
+
 (test-group "what the list of unchecked things says about rules and lemmas"
   (refused "a rule that is there computes, but not for what is assigned" ("main.scm" "main.types")
      (("main.scm" "(import (scheme base))"

@@ -49,7 +49,8 @@
       (make-library name
                     (append (map (lambda (x) (cons x nothing)) commands-of-proof)
                             (map (lambda (x) (cons x (unchecked-meaning x name)))
-                                 '(axioms tactic! run-tactic trace-proofs proof-environment declare!)))
+                                 '(axioms tactic! run-tactic trace-proofs proof-environment declare!
+                                   notation!)))
                     #t '() '() #t))))
 (define (library-of-typed name more)    ; more: ((name type) ...)
   (let ((meanings (map (lambda (p) (new-meaning (first p))) more)))

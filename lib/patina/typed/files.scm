@@ -322,9 +322,10 @@
           ;; if it defines no variable, then it needs no types: its macros are known, if they are
           ;; made with syntax-rules
           ((and (every? (lambda (f) (and (pair? f) (eq? 'define-syntax (car f)))) (fourth part))
-                (let ((before libraries-seen))
+                (let ((before libraries-seen) (said-before said))
                   (let-values (((text ok?) (listen look)))
-                    (if ok? (say-once text) (set! libraries-seen before))
+                    (if ok? (say-once text)
+                        (begin (set! libraries-seen before) (set! said said-before)))
                     ok?))))
           (else (seen! (unchecked-library name (names-of-unchecked part) #t))))))
 ;; The names that a library exports which nobody has checked.  What it only passes on from standard

@@ -5,7 +5,8 @@
 ;;
 ;; (gives value form ...)       is a typed form that is accepted and gives this value.
 ;; (says (line ...) form ...)   is one that is refused with these words.
-(import (scheme base) (scheme write) (srfi 64) (patina proof) (patina typed) (patina typed proof))
+(import (scheme base) (scheme write) (srfi 64) (patina proof) (patina typed) (patina typed proof)
+        (prefix (patina proof kernel) k:))
 
 (define (lines text)
   (let ((in (open-input-string text)))
@@ -219,6 +220,24 @@
   (define-lemma wrong (-> (a : Natural) (b : Natural) (p : Void where (= (* a b) (+ a b)))) by times))
 (notation! '+ 'Nat.add)
 
+;; (_root_.x is the constant x, unless somebody tells the kernel of a constant with this very name.)
+(let* ((env (proof-environment)) (mul (k:environment-ref env 'Nat.mul)))
+  (k:add-definition! env '_root_.Nat.add '() (k:declaration-type mul) (k:declaration-value mul)))
+(says "a constant with a name that one takes for that of another"
+  ("wrong: in (define-lemma wrong (-> (a : Natural) (b : Natural) (p : Void ...)) ...)"
+   "   the theorem times has to prove (forall ((a : Nat) (b : Nat)) (= (* a b) (+ a b)))"
+   "   type mismatch times has type (forall ((a b : Nat)) (= (* a b) (* a b))) but is expected to have type (forall ((a b : Nat)) (= (* a b) (+ a b)))")
+  (define-lemma wrong (-> (a : Natural) (b : Natural) (p : Void where (= (* a b) (+ a b)))) by times))
+
+;; The library itself declares the name f.eq_1, for what the definition of f says about 0.
+(notation! 'f.eq_1 'all_equal)
+(def (f (n : Nat)) Nat (match n (zero 0) ((succ k) (f k))))
+(says "a notation with the name of a theorem"
+  ("equal: in (define-lemma equal (-> (a : Natural) (b : Natural) (p : Void ...)) ...)"
+   "   the theorem f.eq_1 has to prove (forall ((a : Nat) (b : Nat)) (= a b))"
+   "   type mismatch f.eq_1 has type (= (f 0) 0) but is expected to have type (forall ((a b : Nat)) (= a b))")
+  (define-lemma equal (-> (a : Natural) (b : Natural) (p : Void where (= a b))) by f.eq_1))
+
 (define-syntax no-lemma                 ; the line after "in (define-lemma ...)"
   (syntax-rules ()
     ((_ line type)
@@ -240,6 +259,10 @@
     (-> (a : Natural) (p : Void where (<= 0 (- a 1)))))
   (no-lemma "   this type cannot be a lemma: numbers are 0, 1, 2 ... there, with + and *, and this is something else: -1"
     (-> (a : Natural) (p : Void where (<= -1 a))))
+  (no-lemma "   this type cannot be a lemma: a number in it is 1000 at most, and not 1000000000"
+    (-> (a : Natural) (p : Void where (<= a 1000000000))))
+  (no-lemma "   this type cannot be a lemma: each argument needs a name, and this is none: _"
+    (-> (_ : Natural) (p : Void where (<= 0 1))))
   (no-lemma "   this type cannot be a lemma: a test in it compares numbers, and this does not: (even? a)"
     (-> (a : Natural where (even? a)) (p : Void where (<= 0 a)))))
 (test-group "statements"

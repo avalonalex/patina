@@ -10,12 +10,14 @@
 ;;; program, and its tests mention nothing but its own arguments.
 
 ;; type: (-> (x : Natural where test ...) ... (y : Void where test ...)).  In the statement each word of
-;; `(patina proof)` is (word x): a program can give another meaning to the notation +, but not to
-;; what the kernel calls _root_.Nat.add.  (no why x) does not come back.
+;; `(patina proof)` is (word x), since a program can give another meaning to the notation +, see
+;; proof.sld.  (no why x) does not come back.
 (define (statement type word no)
   (define (term names)
     (lambda (e)
-      (cond ((memq e names) e) ((and (exact-integer? e) (>= e 0)) e)
+      (cond ((memq e names) e)
+            ((and (exact-integer? e) (<= 0 e 1000)) e)     ; the kernel counts that far, one by one
+            ((and (exact-integer? e) (< 0 e)) (no "a number in it is 1000 at most, and not" e))
             ((symbol? e) (no "a test in it can only mention what the lemma takes, and not" e))
             ((and (list? e) (pair? e) (memq (car e) '(+ *)) (pair? (cdr e)))
              (fold (lambda (b a) (list (word (car e)) a b)) ((term names) (second e))
@@ -59,17 +61,14 @@
             ((not (and named? (eq? 'Natural (third i)) (or (pair? tests) (= 3 (length i)))))
              (no "each argument is (x : Natural) or (x : Natural where test ...), and not" i))
             ((memq (car i) names) (no "two things in it have one name:" (car i)))
+            ((eq? '_ (car i)) (no "each argument needs a name, and this is none:" '_))
             (else (let ((names (cons (car i) names)))
                     (next (cdr items) names (append (reverse (map (test names) tests)) conditions))))))))
 (define (statement-of type)             ; as one would write it
   (statement type (lambda (x) x)
              (lambda (why x) (error (string-append "typed: this type cannot be a lemma: " why) x))))
-(define (rooted x)                      ; and what it means, whatever the program has done to the names
-  (cdr (assq x '((Nat . _root_.Nat) (Nat.succ . _root_.Nat.succ) (+ . _root_.Nat.add) (* . _root_.Nat.mul)
-                 (= . _root_.Eq) (and . _root_.And) (or . _root_.Or) (not . _root_.Not)))))
-
-(define prover                          ; (prover statement as-written theorem): #t, or what is wrong
-  (lambda (statement as-written theorem)
+(define prover                          ; (prover statement-with as-written theorem): #t, or what is wrong
+  (lambda (statement-with as-written theorem)
     '("a lemma needs (import (patina typed proof)): that asks whether its theorem says the same")))
 (define (set-prover! p) (set! prover p))
 (define proved '())                     ; the forms of this program that are in order
@@ -81,6 +80,6 @@
                (reading-types (lambda () (parse type (scope-names start))) wrong-in-type)))
          (as-written (statement type (lambda (x) x) no)))
     (if (and (null? places) (not (memq form proved)))
-        (let ((x (prover (statement type rooted no) as-written (last form))))
+        (let ((x (prover (lambda (word) (statement type word no)) as-written (last form))))
           (if (eq? x #t) (set! proved (cons form proved)) (apply wrong x))))
     new))
