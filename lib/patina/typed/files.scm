@@ -99,7 +99,9 @@
                              "and the systems do not agree which one they take"))))
           ((and (pair? files)           ; in one folder a.sld comes first
                 (any? (lambda (end)
-                        (any? (lambda (f) (and (not (equal? (folder f) (folder (car files)))) f))
+                        (any? (lambda (f)
+                                (and (not (there? (string-append (string-copy f 0 (- (string-length f) 4)) ".sld")))
+                                     f))
                               (files-called name end)))
                       '(".scm" ".sci")))
            => (lambda (f) (wrong (list "Gauche can take" f "for the library" (code name)))))
