@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-27 |
-| The library | It moves into Patina one part after the other. So far [`(patina typed)`](../../lib/patina/typed.sld) can do what chapters 1 to 11 and chapter 16 are about: types as sets, the checker, conditions about numbers and sizes, and guards. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
+| The library | It moves into Patina one part after the other. [`(patina typed)`](../../lib/patina/typed.sld) can do what chapters 1 to 16 are about, but for two sections of chapter 9. For these there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
 | Plan | [`PRD/TYPED_PRD.md`](../TYPED_PRD.md): what it is for, what there is to decide, and in which order it could be built |
 | Written for | somebody who knows Scheme and how languages are implemented, and knows no type theory |
 | Where it runs | on both backends of Patina, on chibi and on Gauche. It asks for nothing that is not in R7RS-small |
@@ -24,7 +24,7 @@ a program, and says how other languages do the same. Some show the lines of the 
 | And the types of Lean? | There a type can be computed by any program, and be true only by a proof. That is [`(patina proof)`](../../docs/PROOF_LIBRARY.md). The two libraries meet where adding up is not enough | [13](#13-types-that-are-computed)–[15](#15-a-proof-where-the-machine-gives-up) |
 | What do I have to write? | One line above each procedure that others may call. Inside, almost nothing | [5](#5-procedures), [8](#8-loops) |
 | What does "accepted" promise? | No call of something that is no procedure, no argument of a wrong kind, no index out of range, no division by zero. Not that the program ends, and not that it does what you meant | [17](#17-how-a-checker-goes-wrong) |
-| And in Patina today? | `typed` is there, and it can do what chapters 1 to 11 and 16 are about. Your own procedures in types, types that are computed, and theorems are only in the prototype | [19](#what-is-in-patina-so-far) |
+| And in Patina today? | `typed` is there, and it can do nearly all that this course is about. Only a condition between two fields of a record, and types that take a number, are left to the prototype | [19](#what-is-in-patina-so-far) |
 | What does it cost? | Nothing inside of checked code: types are gone when it runs. Where other code calls it, a guard looks at what comes in | [16](#16-typed-code-meets-other-code), [21](#21-how-fast-it-is) |
 | Does Patina have to change? | No. It is a library in portable Scheme | [18](#18-decisions-and-their-reasons) |
 
@@ -92,8 +92,8 @@ half: in (quotient n "2")
 If you import `(patina typed notation)` in place of `(patina typed)`, there is no checker. The words stay, and a program
 runs without waiting for anything.
 
-Chapters 1 to 11 are about what the library in Patina can do, and their examples are answered by it. Two sections of
-chapter 9 and all that comes after chapter 11 need more. The prototype has it, and is started in another way:
+The examples of chapters 1 to 16 are answered by the library in Patina. Only two sections of chapter 9, chapter 14 and
+some examples after chapter 16 need the prototype. That is started in another way:
 
 ```bash
 cd PRD/study/typed && ../../../target/release/patina -I lib
@@ -2623,8 +2623,8 @@ clear at every place of the program whether the test has been made, and it is ma
 ### What a yes means
 
 But the checker can also read. For `(least '(1 2 3))` it had to find out whether `(sorted? '(1 2 3))` is true. It
-looked at the text of `sorted?`, and followed it to the end of the list. For that a test needs a type line, as here.
-Without one it is only a name with an answer.
+looked at the text of `sorted?`, and followed it to the end of the list. A test in a type has to have a type line, as
+here. That says what one may ask it about, and that it answers with yes or no.
 
 A constant has an end. For a list that the checker does not know, one look at the text has to do. It says what a yes
 means for `l`, and what it means for `(cdr l)` is another fact with the name `sorted?`:
@@ -2639,7 +2639,7 @@ means for `l`, and what it means for `(cdr l)` is another fact with the name `so
           (else (cons (car l) (insert x (cdr l)))))))
 ```
 ```text
-insert: in (cons (car l) (insert x (cdr l)))
+insert: in (cond ((null? l) (list x)) ((<= x (car l)) (cons x l)) (else ...))
    I cannot see that (sorted? (cons (car l) (insert x (cdr l))))
 ```
 
@@ -2734,8 +2734,9 @@ But two things can go wrong. The first is a test that does not always give the s
   (define (start v) 1))
 ```
 ```text
-in (full? v)
+start: in (: start (-> (v : (Vectorof Boolean) where (full? v)) Integer))
    I do not see that full? always gives the same answer for the same arguments, so a type cannot speak of it
+   this is in the way: (vector-ref v 0)
 ```
 
 Somebody can write into `v` after the test. So a test in a type has to be *steady*: it only looks at what never
@@ -2763,7 +2764,8 @@ every one.)
 
 Is the text of `liar?` wrong? No. It calls itself for ever, so `(liar? n)` is neither true nor false. It just never
 comes to an answer, and the mistake would be to speak about its answer as if there were one. That is why the library
-reads the text of a test only if it can see that the test always ends. There has to be one argument that is, at every
+reads the text of a test only if it can see that the test always ends. Without that the test is only a name: if it has
+said yes once for some arguments, it says yes again. There has to be one argument that is, at every
 call to itself, a part of what it was, or a smaller natural number. It must be the same one at all the calls.
 `sorted?` is called with `(cdr l)`, and lists do not go on for ever. For the same reason Lean lets types and proofs
 look into a definition only if it has seen that it ends. There a program that never ends would be a proof of
@@ -2843,15 +2845,20 @@ answers with the type that `format` has *for this call*:
 in (format "~a is ~d years old" "Tom" "nine")
    "nine" has to be Integer
 in (format "~a is ~d years old" "Tom")
-   this takes 3 arguments and gets 2
+   by its type this takes 3 arguments and gets 2
 line: in (format text n)
    text is String and has to be Nothing
 ```
 
 In Scheme this is little work, because types are lists and symbols, like everything else. The rule can read
 `"~a is ~d years old"` because it gets a constant string, or a constant number, as it is and not as `String` or
-`Integer`. What a rule answers is read at the place where `believe` stands, so `Integer` in it means what it means
-there.
+`Integer`.
+
+**A computed type means the same wherever the procedure is called.** What a rule answers is read at the place where
+`believe` stands. So `circle` in it is the `circle` of that place, whatever the caller calls by this name. The names of
+standard Scheme always mean the standard here, and a program that has an `Integer` of its own is refused. If the caller
+gives the procedure something of a type with the same name as another one at `believe`, then the rule gets it under a
+new name. It can hand on what it has got, and never takes the one for the other.
 
 In the last program the text is not known. The rule gets `String`, and there is nothing to read in that. What should
 it answer? Each type that allows the call would be a guess, since the text could contain anything. So it gives a type
@@ -2861,6 +2868,10 @@ accept.**
 
 (`believe` gives the type of something that is defined elsewhere, and nobody checks it. The rule is believed as well:
 if it says something wrong about `format`, the checker is wrong.)
+
+In a [file](#a-checker-for-files) nothing runs, and so nobody is there to say what `format-type` does. Then the type in
+the line counts, also for each call, and the summary lists the line among the things that nobody has checked. But
+whoever calls `check-files` can give the rule a meaning before, with `type-rule!`.
 
 How is this elsewhere? A C compiler knows `printf`, and warns when the arguments do not fit. That knowledge is built
 in. One can tell the compiler that a function of one's own takes the same kind of text, but one cannot teach it a new
@@ -3118,9 +3129,8 @@ the two ways as programs. They have the same type line, and it says that the res
 ```
 ```text
 5050
-fast: in (quotient (* n (+ n 1)) 2)
-   I cannot see that (= (+ n (* n n)) (* 2 (quotient (* n (+ n 1)) 2)))
-   I do see that (<= (+ n (* n n)) (+ (* 2 (quotient (* n (+ n 1)) 2)) 1)) and (<= (* 2 (quotient (* n (+ n 1)) 2)) (+ n (* n n))) and (<= 0 n)
+fast: in (define (fast n) (quotient (* n (+ n 1)) 2))
+   I cannot see that (<= (+ n (* n n)) (* 2 (quotient (* n (+ n 1)) 2)))
 ```
 
 The slow one is accepted. The type line says what Gauss found, and nobody told the checker why it is true. For 0 the
@@ -3130,9 +3140,10 @@ checker is good at it.
 
 The fast one is refused, although it is right as well. `quotient` rounds down. If `n (n + 1)` were odd, the result
 would be too small by a half. It is never odd, because of two neighbours one is always even. But this is no question
-of more or less, and the checker does not think of it. (There is no example in the message this time, because the
-checker found no numbers for which the promise is false. Then it says what it knows about the same things: twice the
-quotient is at most `n (n + 1)`, and at most 1 less.)
+of more or less, and the checker does not think of it. (Two numbers are
+equal if none of them is below the other. The message has only one half of that, because the checker knows the other
+one: twice the quotient is at most `n (n + 1)`. And there is no example below it, because it has found no numbers for
+which the promise is false.)
 
 So what is missing? Only this: *n (n + 1) is never 2 q + 1*. The rest are sums, and the machine can do those. This is
 the first thing to learn about working with such a machine: **cut out the smallest piece that it cannot do, and deal
@@ -3283,18 +3294,24 @@ If you promise more than was proved, or something else, the two do not fit toget
     by never_odd_proof))
 ```
 ```text Patina
-in never-odd
+never-odd: in (define-lemma never-odd (-> (n : Natural) (q : Natural) (p : ...)) ...)
    the theorem never_odd_proof has to prove (forall ((n : Nat) (q : Nat)) (not (= (* n (+ n 2)) (+ (* 2 q) 1))))
    type mismatch never_odd_proof has type (forall ((n q : Nat)) (not (= (* n (+ n 1)) (+ (* 2 q) 1)))) but is expected to have type (forall ((n q : Nat)) (not (= (* n (+ n 2)) (+ (* 2 q) 1))))
 ```
 
 So who believes whom? The checker believes the kernel, and the kernel checks each step of the proof. In between stands
-the translation, about sixty lines, and nobody checks it. It is small because it knows only natural numbers, `+`, `*`
-and comparisons. It refuses everything else, also a lemma that gives a value, and one that uses a name twice. Most of
-its care goes into names. If a program has a constant `limit` and the proof library has another one, a lemma about
-`limit` could be proved for the one and used for the other. So a lemma can only speak of its own arguments. And a
-theorem that rests on `sorry`, which is how one leaves a gap in a proof, or on an axiom of your own, does not count.
-There somebody believes something, and the word for that is `believe`.
+the [translation](../../lib/patina/typed/lemmas.scm), about fifty lines, and nobody checks it. It is small because it
+knows only natural numbers, `+`, `*` and comparisons. It refuses everything else, also a lemma that gives a value, and
+one that uses a name twice. Most of its care goes into names. If a program has a constant `limit` and the proof library
+has another one, a lemma about `limit` could be proved for the one and used for the other. So a lemma can only speak of
+its own arguments, and `Natural` in it is always that of the numbers. On the other side the notation `+` can get
+another meaning, `(notation! '+ 'Nat.mul)`. So the kernel is not asked about `+`, but about the constant `Nat.add`,
+which nobody can define again.
+
+And a theorem that rests on `sorry`, which is how one leaves a gap in a proof, or on an axiom of your own, does not
+count. There somebody believes something, and the word for that is `believe`. In a [file](#a-checker-for-files) the
+kernel is not asked, because nothing runs. So a lemma is among the things that the summary lists, and that nobody has
+checked. The kernel looks at it when the program runs.
 
 ### Which of the three?
 
@@ -4415,10 +4432,12 @@ to do when the checker complains.
 
 ### What is in Patina so far
 
-A part of this. The rest of the chapter is about all of it, as the prototype has it.
+Nearly all of this. The rest of the chapter is about all of it, as the prototype has it.
 
-* `(import (patina typed))` gives `typed`, with `use` and `export`, the words `:`, `define-type`, `believe`, `ann`,
-  `trust` and `assert`, and `watch-loops!`. There is no `define-lemma` yet.
+* `(import (patina typed))` gives `typed`, with `use` and `export`, the words `:`, `define-type`, `define-lemma`,
+  `believe`, `ann`, `trust` and `assert`, and the procedures `watch-loops!` and `type-rule!`.
+* `(import (patina typed proof))` is there for [lemmas](#a-reason-that-is-a-theorem). Without it each of them is refused,
+  and nobody who has none waits for the proof library. It also gives `statement-of`.
 * `(import (patina typed notation))` gives the same words, and they check nothing. (Only `assert` looks, when the program
   runs.)
 * `(import (patina typed files))` gives `check-file` and `check-files`, for [programs and libraries in
@@ -4436,6 +4455,9 @@ A part of this. The rest of the chapter is about all of it, as the prototype has
 * It guesses what the variables of a loop hold ([chapter 8](#8-loops)), and what stays true of them in every round
   ([chapter 11](#11-what-stays-true-in-every-round)). A loop with a variable that has the loop's own name is refused,
   because the systems do not agree which of the two is meant.
+* A type can ask for a test of the program that is made with `define` at its top, and has a type line with one arrow. The
+  test may read nothing that changes ([chapter 12](#which-tests-may-stand-in-a-type)). A test of another typed form comes
+  in with `use`.
 * It knows how large a number is only for exact ones that are whole. A `Real` can be tested, `(< 0 x)`, and nothing
   follows from the answer.
 * If two of the four systems on which it is tested do not agree what a form means, it refuses the form.
@@ -4547,8 +4569,11 @@ They can be about names that are never assigned, constants, `car` and `cdr`, fie
 a test may need the ones before it: `(x : Any where (pair? x) (number? (car x)))`. The names in a type are those of the
 standard, also where a program imports them under other names.
 
-The prototype can also have `(if this that other)`, `even?` and other tests that are about numbers, numbers in
-`memv`, and [your own tests](#12-your-own-tests-in-types).
+And [your own tests](#12-your-own-tests-in-types) are possible. The type that a [rule](#13-types-that-are-computed)
+computes cannot ask for them, but the name of a type that does can stand in it.
+
+The prototype can also have `(if this that other)`, `even?` and other tests that are about numbers, and numbers in
+`memv`.
 
 ### What the types of standard Scheme leave open
 
@@ -4831,8 +4856,9 @@ they are quite different, the tables have both. Everything that the one in Patin
 of its tests, each with a program that is as small as possible:
 [`check-messages.scm`](../../crates/patina-tests/tests/scheme/typed/check-messages.scm) for expressions, and
 [`definition-messages.scm`](../../crates/patina-tests/tests/scheme/typed/definition-messages.scm) for definitions. For
-the prototype these are `tests/messages.scm` and `tests/again.scm`. What it
-says about names from outside of a `typed` is in `islands.scm` and `again.scm` next to them.
+the prototype these are `tests/messages.scm` and `tests/again.scm`. What the one in Patina says about names from outside
+of a `typed` is in `islands.scm` and `again.scm` next to them, and what it says about chapters 12, 13 and 15 in
+`own-tests.scm`, `computed-types.scm` and `lemmas.scm`.
 
 **About values:**
 
@@ -4956,13 +4982,19 @@ The first is what the program says, and the second what the macro has made of it
 | `in a condition this has to be Integer: x` | sums and comparisons are for whole numbers | `Integer` for `x`, if it is one |
 | `this product is too large for a type: ...` | more than four factors | a name for a part of it |
 
-**Only the prototype says these**, because they are about something that Patina does not have yet:
+**About the border, your own tests in types, rules and lemmas:**
 
 | it says | it means | what helps |
 |---|---|---|
-| `big? has no type line, so I do not read what its answer means` | a type uses your test, and the checker goes by its name alone | a type line for `big?` |
-| `I do not see that f? always ends, so I do not read what its answer means` | the same. The meaning of a test that may never end is not used ([chapter 12](#12-your-own-tests-in-types)) | let one argument get smaller at each call. Or settle it with `assert` or a lemma |
 | `... cannot pass the border` | nothing can look at values of this type from outside | [chapter 16](#16-typed-code-meets-other-code). Let another type stand in the type line of what is exported |
+| `a type asks for big? - then it needs a type line` | a type uses your test, and nobody has said what one may ask it about | `(: big? (-> Integer Boolean))` |
+| `I do not see that full? always gives the same answer for the same arguments, so a type cannot speak of it` | the test reads something that can change. The line below it says what | give it only what never changes, such as numbers, symbols and lists. Vectors and strings can change |
+| `I do not see that f? always ends, so I do not read what its answer means` | this comes below another complaint. The test may stand in the type, but the checker goes by its name alone ([chapter 12](#12-your-own-tests-in-types)) | let one argument get smaller at each call. Or settle the condition with `assert` or a lemma |
+| `there is no type rule with this name: format-type` | the rule has to be there when the form with `believe` is checked | `(type-rule! 'format-type ...)` before it |
+| `the type rule format-type gives ...`, or `the type rule format-type ends with an error for ...` | what the rule has answered is no type for a procedure, or the rule itself is wrong | call the rule yourself, with the types that stand in the message |
+| `the theorem T has to prove ...` | the type of the lemma says something else than the theorem. Below it is what the proof library says | `(statement-of 'type)` shows what a theorem has to prove |
+| `the proof of T has a hole: sorry`, or `the theorem T rests on the axiom A` | somebody believes this, and nobody has proved it | `believe`, if you do too |
+| `this type cannot be a lemma: ...` | the translation knows only natural numbers, `+`, `*` and comparisons | say it with these |
 
 ## 20. How it is built, and how it is tested
 
@@ -5006,31 +5038,34 @@ core. If a list is in several types together and in none of them alone, they get
 pigeons sit in two holes, one in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this
 as a question about types, and they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 4,000 lines more, `typed` with its guards and all else that belongs to it 1,000, and the reader
+The checker has about 4,600 lines more, `typed` with its guards and all else that belongs to it 1,000, and the reader
 of files 550. In this order the files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
 | `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
 | `complain.scm` | 86 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 378 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
-| `look.scm` | 225 | an expression, and what comes out of it | 3 |
-| `hints.scm` | 113 | what helps, for a complaint that does not say it itself | 19 |
+| `facts.scm` | 423 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
+| `look.scm` | 229 | an expression, and what comes out of it | 3 |
+| `hints.scm` | 114 | what helps, for a complaint that does not say it itself | 19 |
 | `forms.scm` | 273 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 321 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
+| `rules.scm` | 348 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 99 | procedures, held against their type lines | 5 |
 | `calls.scm` | 256 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 336 | procedures without a type line, and loops | 5, 8 |
-| `guesses.scm` | 70 | what could stay true in every round of a loop | 8, 11 |
+| `guesses.scm` | 74 | what could stay true in every round of a loop | 8, 11 |
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 348 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 356 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `macros.scm`, `expand.scm` | 809 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 538 | how each form is written; what standard Scheme has; `check-forms` | 19 |
-| `islands.scm`, `standard.scm` | 268 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 382 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `guards.scm` | 362 | what stands at the door of a form with `(export ...)` | 16 |
-| `imports.scm` | 217 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `steady.scm` | 387 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `computed.scm` | 117 | types that a rule computes for each call | 13 |
+| `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
+| `macros.scm`, `expand.scm` | 819 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 543 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
+| `known.scm` | 397 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `guards.scm` | 373 | what stands at the door of a form with `(export ...)` | 16 |
+| `imports.scm` | 241 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 568 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
