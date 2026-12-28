@@ -356,8 +356,8 @@ impl Reserved {
     /// given back are ones it did not reach in a whole period between two
     /// observations: the hysteresis that keeps a program which recurses
     /// as deep in every period from paying for its pages each time. They
-    /// are above the top, so they hold nothing: a pushed frame writes its
-    /// every word.
+    /// are above the top, so they hold nothing. A page given back reads as
+    /// zeros, as what [`Self::clear_unused`] wrote does.
     fn observe(&mut self) {
         let capacity = self.capacity();
         let keep = self.granted.max(KEPT_WORDS).min(capacity);
@@ -374,6 +374,17 @@ impl Reserved {
             }
         }
         self.granted = self.len.next_multiple_of(GRANT_WORDS).min(capacity);
+    }
+
+    /// Write zero over every word past the last one held that may have been
+    /// written since the last observation: up to the granted end, which nothing
+    /// is written past.
+    fn clear_unused(&mut self) {
+        // SAFETY: granted words of the reservation, which are committed, past
+        // the ones that `deref` lends. A word of zeros is a `ValueSlot`.
+        unsafe {
+            (self.first().add(self.len)).write_bytes(0, self.granted - self.len);
+        }
     }
 
     /// Publish the committed end where `(gc-stats)` reads it.
@@ -594,7 +605,13 @@ impl LiveStack {
     /// An observation, which a collection is (#909): the stack's pages
     /// above what it has reached since the observation before go back to
     /// the system, the first MiB excepted ([`Reserved::observe`]).
+    ///
+    /// And every word past its top is cleared, since the collection may have
+    /// freed what one names, and a call does not write the whole window it
+    /// takes there (`fill_unwritten`, D5 (c) of `PRD/JIT_PRD.md`). It costs
+    /// about 1 µs, and after a deep recursion 4.5 µs for each MiB it wrote.
     pub(crate) fn observe(&mut self) {
+        self.words.clear_unused();
         self.words.observe();
     }
 
@@ -758,13 +775,14 @@ impl Top {
 
     /// Push a frame of `num_regs` registers for `code` and `closure` above
     /// this one, which goes on from `pc`: [`FrameStack::push`], but for the
-    /// registers, each of which the caller writes. `None`, with nothing
-    /// written, where the stack was not granted the room.
+    /// registers. The caller writes the arguments', and in a check build the
+    /// rest (`fill_unwritten`). `None`, with nothing written, where the stack was
+    /// not granted the room.
     ///
     /// # Safety
     ///
-    /// The top is current. The one answered is, once its registers have been
-    /// written, and this one no longer.
+    /// The top is current. The one answered is, and this one no longer. No word
+    /// the stack holds past its top names a freed object.
     #[inline(always)]
     pub(crate) unsafe fn push(
         self,
@@ -2165,6 +2183,15 @@ mod tests {
         unsafe { (*stack.words.first().add(index)).get().raw() }
     }
 
+    /// Where the first word past the stack's top and under `bytes` that is not
+    /// zero is, if there is one.
+    fn first_word_past_the_top(stack: &LiveStack, bytes: usize) -> Option<usize> {
+        assert!(stack.bytes() < bytes && bytes <= stack.capacity_bytes());
+        // SAFETY: as in `word_near`.
+        (stack.bytes() / WORD_BYTES..bytes / WORD_BYTES)
+            .find(|&at| unsafe { (*stack.words.first().add(at)).get().raw() } != 0)
+    }
+
     const MIB: usize = 1 << 20;
     const STEP: usize = GRANT_WORDS * WORD_BYTES;
 
@@ -2225,10 +2252,10 @@ mod tests {
         assert_ne!(word_near(&stack, 3 * MIB), 0, "written by the descent");
 
         // The first observation after the return: the period it ends went
-        // to 4 MiB, so nothing goes.
+        // to 4 MiB, so nothing goes. What is past the top is cleared.
         stack.observe();
         assert_eq!(stack.committed_bytes(), deep);
-        assert_ne!(word_near(&stack, 3 * MIB), 0);
+        assert_eq!(first_word_past_the_top(&stack, deep), None);
 
         // The second: the stack has not been above its top since.
         stack.observe();
@@ -2236,8 +2263,7 @@ mod tests {
             (stack.committed_bytes(), carrier.stack_committed()),
             (kept, kept)
         );
-        assert_eq!(word_near(&stack, 3 * MIB), 0, "the page went back");
-        assert_eq!(word_near(&stack, kept + STEP), 0, "from the mark up");
+        assert_eq!(first_word_past_the_top(&stack, deep), None);
         assert_ne!(word_near(&stack, MIB), 0, "and not from under the top");
         assert_eq!(shape(&stack), frames);
         stack.assert_frames_tile();
@@ -2273,8 +2299,8 @@ mod tests {
         for _ in 0..10 {
             drain_to(&mut stack, 0);
             stack.observe();
-            assert_eq!(stack.committed_bytes(), deep);
-            assert_ne!(word_near(&stack, 3 * MIB), 0, "no page went back");
+            assert_eq!(stack.committed_bytes(), deep, "no page went back");
+            assert_eq!(first_word_past_the_top(&stack, deep), None);
             fill_to(&mut stack, &f, 4 * MIB);
         }
         // A period that reaches only 3 MiB gives back what is above that.
@@ -2285,8 +2311,7 @@ mod tests {
         drain_to(&mut stack, 0);
         stack.observe();
         assert_eq!(stack.committed_bytes(), reached);
-        assert_ne!(word_near(&stack, 3 * MIB - STEP), 0);
-        assert_eq!(word_near(&stack, 4 * MIB - STEP), 0);
+        assert_eq!(first_word_past_the_top(&stack, deep), None);
     }
 
     /// The first MiB is never given back: a stack that moves within it
@@ -2302,7 +2327,6 @@ mod tests {
         for _ in 0..3 {
             stack.observe();
             assert_eq!(stack.committed_bytes(), held);
-            assert_ne!(word_near(&stack, 2 * STEP), 0);
         }
         // Past it, what goes back is what lies above the first MiB.
         fill_to(&mut stack, &f, 2 * MIB);
@@ -2310,7 +2334,6 @@ mod tests {
         stack.observe();
         stack.observe();
         assert_eq!(stack.committed_bytes(), MIB);
-        assert_ne!(word_near(&stack, MIB - STEP), 0);
-        assert_eq!(word_near(&stack, MIB + STEP), 0);
+        assert_eq!(first_word_past_the_top(&stack, 3 * MIB), None);
     }
 }

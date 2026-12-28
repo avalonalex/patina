@@ -30,7 +30,7 @@
 //! whose value is a constant loaded after it, and the switch drops the
 //! argument before it.
 //!
-//! Three more controls, of the same check from the other side: a push fills
+//! Five more controls, of the same check from the other side: a push fills
 //! every register of its window that no argument or operand writes with
 //! `DEAD_SLOT` in a check build (#714, `PRD/GC_PRD.md` §11.1, invariant 1),
 //! the reused windows of a tail call, a self tail call and a stub's next
@@ -39,9 +39,10 @@
 //! Correct code reads no such register, so patina-vm runs hand-assembled
 //! code that does, on a machine of its own
 //! (`test_support::read_an_unwritten_register`), and no switch is involved.
-//! A plain release build fills a stub's next round and not a tail call's
-//! window (the owner's ruling of 2026-11-26 on #714's Q-4d3-1), which
-//! [`a_plain_release_build_fills_a_stub_s_window_and_not_a_tail_call_s`]
+//! A plain release build fills a stub's next round and not the window of a
+//! call or a tail call (the owner's rulings: #714's Q-4d3-1, 2026-11-26, and
+//! D5 (c) of `PRD/JIT_PRD.md`, 2026-12-27), which
+//! [`a_plain_release_build_fills_a_stub_s_window_and_not_a_call_s`]
 //! pins; CI runs this file in that build too, beside `ephemerons.rs`,
 //! whose tail-call tests hold what such a window keeps across a collection.
 //!
@@ -158,6 +159,16 @@ macro_rules! unwritten_control {
 }
 
 unwritten_control!(
+    an_unwritten_register_after_a_call_panics_at_reg_at,
+    Reuse::Call,
+    "read of a retired register as an instruction's operand: r2"
+);
+unwritten_control!(
+    an_unwritten_register_after_a_collection_and_a_call_panics_at_reg_at,
+    Reuse::CallAfterACollection,
+    "read of a retired register as an instruction's operand: r2"
+);
+unwritten_control!(
     an_unwritten_register_after_a_tail_call_panics_at_reg_at,
     Reuse::TailCall,
     "read of a retired register as an instruction's operand: r2"
@@ -173,25 +184,29 @@ unwritten_control!(
     "read of a retired register as an instruction's operand: r1"
 );
 
-/// What a plain release build reads in each of those registers (#714's
-/// Q-4d3-1, the owner's ruling of 2026-11-26, option (b)). A stub's next
-/// round is filled in every build, so it reads the fill, `NULL`. A tail
-/// call's window and a self tail call's are filled in a check build only,
-/// so they read the 99 the window's earlier occupant wrote: correct code
-/// reads no register it has not written, which the three controls above
-/// hold every check build to, and the next collection or capture clears
+/// What a plain release build reads in each of those registers (the owner's
+/// rulings: #714's Q-4d3-1, option (b), and D5 (c) of `PRD/JIT_PRD.md`). A
+/// stub's next round is filled in every build, so it reads the fill, `NULL`.
+/// The windows of a call, a tail call and a self tail call are filled in a
+/// check build only, so they read the 99 the window's earlier occupant wrote:
+/// correct code reads no register it has not written, which the five controls
+/// above hold every check build to, and the next collection or capture clears
 /// the register (`ephemerons.rs`'s `a_tail_call_retires_the_previous_
-/// register_window` and `a_self_tail_call_retires_its_argument_copies`).
-/// A change to either answer is a change to that ruling.
+/// register_window` and `a_self_tail_call_retires_its_argument_copies`). After
+/// a collection a call finds zero there: each one clears the stack past its
+/// top, and without that the word could name an object it freed. A change to
+/// any answer is a change to those rulings.
 ///
 /// Compiled out of a check build, where the reads panic, rather than
 /// ignored, so that `--include-ignored` in CI's controls step runs only
 /// controls.
 #[test]
 #[cfg(not(any(debug_assertions, feature = "gc-check")))]
-fn a_plain_release_build_fills_a_stub_s_window_and_not_a_tail_call_s() {
+fn a_plain_release_build_fills_a_stub_s_window_and_not_a_call_s() {
     let stale = TaggedValue::fixnum(99);
     for (reuse, expected) in [
+        (Reuse::Call, stale),
+        (Reuse::CallAfterACollection, TaggedValue::fixnum(0)),
         (Reuse::TailCall, stale),
         (Reuse::SelfTailCall, stale),
         (Reuse::StubRestart, TaggedValue::NULL),

@@ -730,13 +730,25 @@ push (#904):
   that no argument or operand writes gets an immediate, `FILL` (#714,
   `PRD/GC_PRD.md` §11.1, invariant 1): `NULL` in a plain release build,
   `DEAD_SLOT` in a check build, which `reg_at` and `Running::get` refuse, so
-  a read of a register the activation never wrote panics there. A fresh window is
-  filled whole, and so are the registers a reused window grows by. A
+  a read of a register the activation never wrote panics there. The window of a
+  frame the runtime pushes, a stub's or a procedure's, is filled whole, and so
+  are the registers a reused window grows by. A
   stub's next round is filled from the registers it keeps (`restart_stub`:
   a resume stub keeps the primitive's index, a wind step its target and
   value).
-- A tail call's window is filled in a check build only (the owner's ruling
-  of 2026-11-26 on #714's Q-4d3-1). There `tail_replace` (a tail call) and
+- The window of the loop's own call (`Running::call`) is filled in a check
+  build only, past the arguments (the owner's ruling of 2026-12-27, D5 (c) of
+  `PRD/JIT_PRD.md`): the stores cost the interpreter 4% of its instructions,
+  and compiled code more. In a plain release build such a register holds what
+  the stack had there, until the activation writes it or the next collection
+  or capture clears it as a dead register. The word never names a freed
+  object, because each collection also clears every word the stack holds past
+  its top (`LiveStack::observe`): what is found there was written since, and
+  nothing is freed between two collections. So a register map that is wrong,
+  and one that is missing, can keep garbage alive in that build and cannot
+  lead the collector to freed memory. `retired_registers.rs` pins both halves.
+- A tail call's window is filled in a check build only as well (the owner's
+  ruling of 2026-11-26 on #714's Q-4d3-1). There `tail_replace` (a tail call) and
   `restart_closure` (a self tail call) fill the new code's registers past
   its arguments' (`[0, n)` for `Fixed(n)`, `[0, k+1)` for `Variadic(k)`,
   which `store_args_in_window` writes), one store each. A plain release
