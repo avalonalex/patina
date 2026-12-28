@@ -59,6 +59,12 @@ jobs:
         SKIP_CHIBI_TESTS: 1
       run: cargo test --all --lib --tests
 
+    # The compiled tier (#1441) is behind a feature that is off, so the step
+    # above does not build it. Here on both processors it is for: arm64 on the
+    # Mac, x86-64 on Linux.
+    - name: The compiled tier (feature `jit`)
+      run: 'cargo test -p patina-vm --lib --features jit -- jit::'
+
     # The compile-time refusals, as `compile_fail` doctests beside examples
     # that compile, which `--lib --tests` above does not build:
     # `#[derive(Trace)]`'s two (#686), on `patina_core::Trace`; the views that
