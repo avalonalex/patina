@@ -50,6 +50,8 @@ fi
 
 cd "$(dirname "$0")/.."
 BIN="${1:-target/release/patina}"
+. scripts/compiled_tier.sh
+require_compiled_tier "$BIN"
 
 # How often the stress lane collects, in polls (5e.4, #1057; allocations
 # until then): the VM's interval. The VM polls at a closure's entry and where
@@ -187,7 +189,7 @@ LENT_EXPECTED="((4 3 2 1 0) (in out) (caught boom) 20 19999)"
 LENT_FLOOR=1000
 
 fail=0
-for backend_flag in "" "--tree-walker"; do
+for backend_flag in "${LANE_BACKENDS[@]}"; do
     name=${backend_flag:-"vm"}
     name=${name#--}
     STRESS=$STRESS_VM

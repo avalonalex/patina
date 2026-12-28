@@ -8,7 +8,8 @@ on each backend, under a timeout, a heap limit (`--heap-max`) and a
 resident-size watchdog of the same size, and holds it to the clauses it
 declares:
 
-  SS1  L(4N) - L(N) <= 3N * 8 B + 64 KiB          (L: live-bytes after (gc))
+  SS1  L(4N) - L(N) <= 3N * 8 B + 64 KiB          (L: live-bytes after (gc),
+       less the compiled tier's blocks)
   SS2  footprint <= F(L) at N and at 4N, F(L) = 1.1 * (L + max(8 MiB, 2L))
        plus the free reserve, max(8 blocks of 32 KiB, 5% of L + max(8 MiB, 2L))
        (footprint: committed-bytes plus external-bytes); on a row that says
@@ -28,6 +29,8 @@ declares:
        cost per cycle, (L(4N) - L(N))/3N, at most PIN_TOLERANCE (1.05) times
        the bytes pinned for it (K17; R9 on #782); held at the row's own N
        only, since a capacity charge steps with N
+  blocks  under --jit, the compiled tier's blocks grow by at most BLOCK_GROWTH
+       from N to 4N; a run that compiled nothing fails its row
   bound:<key>  on a row that declares one (`Row.bounds`, #910), a key of
        (gc-stats) between two values, in every run, where the row's program
        reads it: after two (gc)s at the point it calls the driver's
@@ -51,6 +54,7 @@ it fails: a cost past the cap is past the pin.
 
 usage: run_steady_state.py [--quick] [--backend vm|tree-walker|both]
                            [--row NAME ...] [--runs 3] [--binary PATH]
+                           [--jit on|eager]
 """
 import argparse
 import dataclasses
@@ -93,6 +97,10 @@ PER_OWNER_KEYS = ('symbols', 'ports', 'namespaces', 'cells', 'binding-records', 
 IDLE_KEYS = ('live-bytes', 'committed-bytes', 'external-bytes', 'sparse-bytes', 'collections')
 # What a pin allows above the cost it pins: the owner's ruling R9 on #782.
 PIN_TOLERANCE = 1.05
+# What the compiled tier's blocks (patina-vm/src/jit/memory.rs) may grow by
+# over a row: three of them, since which block has room steps as bodies come and
+# go. One a cycle would be a leak.
+BLOCK_GROWTH = 3 * 64 * KIB
 
 
 @dataclasses.dataclass(frozen=True)
@@ -457,8 +465,14 @@ def evaluate(row, backend, runs, n):
     median = lambda f: statistics.median(f(r) for r in runs)
     first = lambda r: r['after'][n]
     last = lambda r: r['after'][4 * n]
-    live1, live4 = median(lambda r: first(r)['live-bytes']), median(lambda r: last(r)['live-bytes'])
+    # The compiled tier's blocks come 64 KiB at a time: they are held apart.
+    blocks = lambda reading: reading.get('block-bytes') or 0
+    live = lambda reading: reading['live-bytes'] - blocks(reading)
+    live1, live4 = median(lambda r: live(first(r))), median(lambda r: live(last(r)))
     results = {}
+    if any(blocks(last(r)) for r in runs):
+        growth = median(lambda r: blocks(last(r)) - blocks(first(r)))
+        results['blocks'] = (growth, BLOCK_GROWTH, growth <= BLOCK_GROWTH)
     if 'SS1' in row.clauses:
         bound = 3 * n * 8 + 64 * KIB
         results['SS1'] = (live4 - live1, bound, live4 - live1 <= bound)
@@ -672,7 +686,7 @@ def program_text(row, n):
     return '\n'.join(parts) + '\n'
 
 
-def run_once(binary, row, backend, n, timeout, cap_mib, scratch):
+def run_once(binary, row, backend, n, timeout, cap_mib, scratch, jit=None):
     """One run: (readings, failure or None, seconds, max RSS in MiB)."""
     # The heap's limit is the cap (5e.7, #1057). The watchdog below stays for
     # what the limit does not count: the VM's stack, the tree-walker's pending
@@ -696,6 +710,8 @@ def run_once(binary, row, backend, n, timeout, cap_mib, scratch):
     # (macOS's `Malloc...` variables, which move SS4's times and the
     # resident size; scripts/gc_bench.py's ALLOCATOR_SETTINGS, #862).
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PATINA_', 'Malloc'))}
+    if jit:
+        env['PATINA_JIT'] = jit
     # SS3's counts, one line per collection.
     log = Path(scratch) / 'gc.csv'
     log.unlink(missing_ok=True)
@@ -744,6 +760,8 @@ def run_once(binary, row, backend, n, timeout, cap_mib, scratch):
         readings['log'] = parse_log(log.read_text())
     if failure is None:
         failure = reading_failure(row, readings, n)
+    if failure is None and jit == 'eager' and not readings['after'][4 * n].get('block-bytes'):
+        failure = 'no machine code: the build has no compiled tier, or the row uses none of it'
     return readings, failure, seconds, maxrss
 
 
@@ -756,6 +774,8 @@ def main(argv=None):
     parser.add_argument('--binary', default=str(ROOT / 'target/release/patina'))
     parser.add_argument('--timeout', type=int, default=600, help='seconds per run')
     parser.add_argument('--cap', type=int, default=4096, help="each run's heap limit and resident-size cap, MiB")
+    parser.add_argument('--jit', choices=['on', 'eager'],
+                        help='run the VM alone, with its compiled tier (a build with the feature `jit`)')
     parser.add_argument('--scale', type=float, default=1.0, help='multiply every N')
     args = parser.parse_args(argv)
     errors = [e for row in ROWS for e in mark_errors(row)]
@@ -766,7 +786,9 @@ def main(argv=None):
                for row in ROWS if set(row.backends) - set(row.n)]
     if errors:
         parser.error('; '.join(errors))
-    backends = BACKENDS if args.backend == 'both' else (args.backend,)
+    if args.jit and args.backend == 'tree-walker':
+        parser.error('--jit: the tree-walker has no compiled tier')
+    backends = ('vm',) if args.jit else BACKENDS if args.backend == 'both' else (args.backend,)
     rows = [r for r in ROWS if (not args.quick or r.pr) and (not args.row or r.name in args.row)]
     if args.row and len(rows) != len(args.row):
         parser.error(f'unknown rows: {sorted(set(args.row) - {r.name for r in ROWS})}')
@@ -780,7 +802,7 @@ def main(argv=None):
                 runs, problem, seconds, maxrss = [], None, 0.0, 0.0
                 for _ in range(args.runs):
                     readings, failure, secs, rss = run_once(args.binary, row, backend, n,
-                                                            args.timeout, args.cap, scratch)
+                                                            args.timeout, args.cap, scratch, args.jit)
                     seconds, maxrss = seconds + secs, max(maxrss, rss)
                     if failure:
                         problem = failure

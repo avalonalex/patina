@@ -9,11 +9,15 @@ use crate::types::{CallFrame, FrameStack};
 use patina_core::{GcMode, HeapConfig, Mutator, event};
 use patina_interpreter::Interpreter;
 
-/// An interpreter whose tier is in `mode`, or `None` where the tier does not
-/// run.
-pub(super) fn interpreter(backend: VmBackend, mode: Mode) -> Option<Interpreter<VmBackend>> {
-    let jit = Jit::new(mode, 8 << 20);
-    if jit.is_none() && mode != Mode::Off {
+/// An interpreter whose tier is as `switches` say, or `None` where the tier
+/// does not run.
+pub(super) fn interpreter(
+    backend: VmBackend,
+    switches: impl Into<Switches>,
+) -> Option<Interpreter<VmBackend>> {
+    let switches = switches.into();
+    let jit = Jit::new(switches, 8 << 20);
+    if jit.is_none() && switches.mode != Mode::Off {
         return None;
     }
     let machine = backend.machine();
@@ -264,38 +268,43 @@ impl Random {
 }
 
 /// Random programs answer the same compiled and interpreted, with a collection
-/// at every few polls too.
+/// at every few polls too, and where code leaves at every few of its tests.
 #[test]
 fn compiled_programs_answer_as_the_interpreters_do() {
     let (mut answers, rounds) = (Vec::new(), if cfg!(debug_assertions) { 12 } else { 60 });
-    for round in 0..rounds {
+    let (first, times) = seeds();
+    for round in 0..rounds * times {
+        let exits = |every| Switches {
+            exit_every: Some(every),
+            ..Mode::Eager.into()
+        };
         // New ones each time: a mark that a program sets stays.
-        let stress = GcMode::Stress(89 + 40 * round);
+        let stress = |interval| VmBackend::with_gc_mode(GcMode::Stress(interval));
+        let every = [1, 2, 3, 5, 7, 11, 29][round as usize % 7];
         let sides = [
-            (VmBackend::new(), Mode::Off),
-            (VmBackend::new(), Mode::Eager),
-            (VmBackend::with_gc_mode(stress), Mode::Eager),
+            (VmBackend::new(), Mode::Off.into()),
+            (VmBackend::new(), Mode::Eager.into()),
+            (stress(89 + 40 * (round as usize % 60)), Mode::Eager.into()),
+            (stress(1_013), exits(every)),
         ];
-        let sides = sides.map(|(backend, mode)| interpreter(backend, mode));
-        let [Some(off), Some(eager), Some(stressed)] = sides else {
+        let sides = sides.map(|(backend, switches)| interpreter(backend, switches));
+        let [Some(off), Some(eager), Some(stressed), Some(exiting)] = sides else {
             return;
         };
-        for side in [&off, &eager, &stressed] {
+        for side in [&off, &eager, &stressed, &exiting] {
             evaluate(side, PROLOGUE);
         }
         for seed in 0..40 {
-            let program = Random(round as u64 * 1_000 + seed).program();
+            let program = Random(first + round * 1_000 + seed).program();
             let answer = evaluate(&off, &program);
-            assert_eq!(
-                evaluate(&eager, &program),
-                answer,
-                "{round} {seed}: {program}"
-            );
-            assert_eq!(
-                evaluate(&stressed, &program),
-                answer,
-                "stress, {round} {seed}: {program}"
-            );
+            for (side, is) in [
+                (&eager, "compiled"),
+                (&stressed, "stressed"),
+                (&exiting, "leaving"),
+            ] {
+                let text = || format!("{is}, {first} + {round} * 1000 + {seed}: {program}");
+                assert_eq!(evaluate(side, &program), answer, "{}", text());
+            }
             answers.push(answer);
         }
     }

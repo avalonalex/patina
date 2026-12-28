@@ -724,10 +724,12 @@ hosted Macs do not enforce its protection [S], so only a real Mac could test it.
 
   | File | Holds |
   |---|---|
-  | `mod.rs` | What a fragment, an exit and a helper are; the switches; `(jit-stats)` |
-  | `input.rs` | All that the translator may see |
-  | `translate.rs` | One function for each opcode, in the order of the interpreter's `match`, each naming its exits. The only file that names Cranelift, and without `unsafe` |
+  | `mod.rs` | What a fragment is; when to compile; the switches; `(jit-stats)` |
+  | `translate.rs` and the files under it | The translator: one function for each kind of opcode. They alone name Cranelift, and have no `unsafe` |
+  | `marks.rs` | The bits for what a program redefines |
   | `code_memory.rs`, `enter.rs`, `helpers.rs` | The `unsafe` code |
+
+  [`docs/VM_JIT.md`](../docs/VM_JIT.md) describes it for readers.
 
 - **Outside the module these things change:** the descriptor's two words (`patina-core`); the loop, which counts entries
   and handles those words and a nonzero return address; the word for redefined primitives; the class each primitive
@@ -752,8 +754,9 @@ hosted Macs do not enforce its protection [S], so only a real Mac could test it.
   | `call-exits`, `return-exits`, `other-exits` | How often compiled code left at a call or a return that is the interpreter's, or at another instruction |
   | `failures` | How often it left because a helper failed, which raises an error |
 
-  Not built yet: `patina --dump` marks fragments and exits, a build with Cranelift's disassembler prints the machine
-  code beside the bytecode, and on Linux a map file for `perf`.
+  `PATINA_JIT_STOP=n` prints the bytecode of the `n`th body it compiles ([§8](#8-testing)). Not built, since nothing has
+  needed them: `patina --dump` marking fragments and exits, a build with Cranelift's disassembler, and on Linux a map file
+  for `perf`.
 
 ## 6. Using Cranelift
 
@@ -955,6 +958,15 @@ feature; an exit lane at n = 7 beside GC stress. That adds about 60 job-minutes 
 (`main` at `b17eea3f`; that day's runs took 106–122) [P]. Before the default changes ([D8](#d8)), 30 nights without a
 difference.
 
+**As built** ([J3](#j3)'s eighth step): CI's job "Compiled tier" and three nightly lanes, which
+[`docs/TEST_ORGANIZATION.md`](../docs/TEST_ORGANIZATION.md) lists. Four things differ from the table. The count of
+compiled entries is the count of exits that [§5.12](#512-module-switches-and-tools) has: before its work, each lane runs a
+recursion of 1,973 calls and fails if it left compiled code 100 times, which is what running only first fragments looks
+like. The generator is the one that the tier's own tests grew, with calls, escapes, re-entries, raises and winds; [#587]'s
+wider one stays its own issue. A turn to fail that falls on a helper comes before the helper runs, since what it did is
+not done twice. And the steady-state lane takes the blocks of machine code off its count of live bytes and limits their
+growth apart, because one block is most of what a short row may grow by.
+
 ## 9. Stages
 
 Each stage has its own issue and can be the last one. Gates are geometric means in cycles over the study's 36 programs,
@@ -1005,7 +1017,8 @@ that each leave every program right. Where the trial found a better way than [§
 the step that builds it changes the text there. With its fourth step, compiled code does arithmetic, tests, pairs,
 vectors and globals; with its fifth, calls between compiled procedures; with its sixth, helpers for closures, assigned
 variables, primitives and every other call. With its seventh, machine code goes with the code it was made from, has a
-limit and counts in the heap, and `(jit-stats)` reports it. The test lanes and the document for readers are left.
+limit and counts in the heap, and `(jit-stats)` reports it. Its eighth step added the test lanes of [§8](#8-testing) and
+[`docs/VM_JIT.md`](../docs/VM_JIT.md). That was the last: what comes next is [D8](#d8), the owner's.
 
 ## 10. Kill criteria and risks
 
@@ -1065,7 +1078,8 @@ each when its decision is made or its stage starts (for [D6](#d6) and the probe'
 `docs/GC_DESIGN.md` §7 on returns (GC 5e, with [#1205]);
 `docs/VM_DECISIONS.md`, `docs/VM_COMPILER.md`, `docs/VM_ISA.md` and `docs/VM_RUNTIME.md` with [V2](#v2), [V3](#v3) and
 [J3](#j3); `docs/TEST_ORGANIZATION.md` with the new lanes, and its list of crates, which still expects a crate
-`patina-jit`. [J3](#j3) would add one document for readers, `docs/VM_JIT.md`, if the owner agrees then.
+`patina-jit`. [J3](#j3) added one document for readers, [`docs/VM_JIT.md`](../docs/VM_JIT.md), as the owner agreed on
+2026-12-28.
 
 **Cranelift documentation used:** the [release and support policy](https://docs.wasmtime.dev/stability-release.html),
 the [support tiers](https://github.com/bytecodealliance/wasmtime/blob/v52.0.1/docs/stability-tiers.md), the [release

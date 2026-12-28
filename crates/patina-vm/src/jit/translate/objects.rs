@@ -110,6 +110,12 @@ impl Translator<'_, '_> {
     /// frame. An exit where it answers no value: the interpreter then does this
     /// instruction, or raises what the helper failed with.
     pub(super) fn help(&mut self, address: usize, args: &[Value]) -> Value {
+        if self.body.exit_every.is_some() {
+            // Once the helper has done it, the instruction is not done again: its
+            // turn to fail is before.
+            let never = self.int(0);
+            self.exit_if(never);
+        }
         let args = [&[self.vm, self.frame], args].concat();
         let mut signature = Signature::new(self.platform);
         signature.params = vec![AbiParam::new(I64); args.len()];
@@ -120,7 +126,8 @@ impl Translator<'_, '_> {
         let value = self.b.inst_results(call)[0];
         let none = helpers::NONE as i64;
         let none = self.b.ins().icmp_imm_s(IntCC::Equal, value, none);
-        self.exit_if(none);
+        let exit = self.exit();
+        self.go_if(none, exit);
         value
     }
 }

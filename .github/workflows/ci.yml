@@ -59,18 +59,6 @@ jobs:
         SKIP_CHIBI_TESTS: 1
       run: cargo test --all --lib --tests
 
-    # The compiled tier (#1441) is behind a feature that is off, so the step
-    # above does not build it. Here on both processors it is for: arm64 on the
-    # Mac, x86-64 on Linux.
-    - name: The compiled tier (feature `jit`)
-      env:
-        # Every body compiled at its first entry.
-        PATINA_JIT: eager
-        SKIP_CHIBI_TESTS: 1
-      run: |
-        cargo test -p patina-vm --features jit
-        cargo test -p patina-tests --features patina-vm/jit --test scheme_suite
-
     # The compile-time refusals, as `compile_fail` doctests beside examples
     # that compile, which `--lib --tests` above does not build:
     # `#[derive(Trace)]`'s two (#686), on `patina_core::Trace`; the views that
@@ -241,17 +229,45 @@ jobs:
     # lane runs these two files in a check build, which fills them. Here
     # retired_registers pins what a plain build reads in a register its
     # activation never wrote, before a collection and after one, and ephemerons holds that what a tail call
-    # leaves in its window does not outlive a collection. Last in the job,
-    # with the next: the tests' own features rebuild the VM.
+    # leaves in its window does not outlive a collection. Last in the job:
+    # the tests' own features rebuild the VM.
     - name: Unfilled windows in the plain release build
       if: ${{ !cancelled() }}
       run: cargo test --release -p patina-tests --test retired_registers --test ephemerons
-    # And the compiled tier's bodies (#1441). In a check build, which every
-    # other lane of the tier is, compiled code leaves each `cons` to the
-    # interpreter, so its own is only run here.
-    - name: The compiled tier in the plain release build
-      if: ${{ !cancelled() }}
-      run: cargo test --release -p patina-vm --features jit --lib -- compiled_tests
+
+  # The VM's compiled tier (#1441, PRD/JIT_PRD.md §8), which is behind a feature
+  # that is off, so no other job builds it: every body is compiled at its first
+  # entry. On both processors it is for, and on macOS, which has rules of its own
+  # for memory that code runs from. The script has the lanes. On an M-series Mac
+  # the debug part takes about 5 minutes and the release part about 7.
+  compiled-tier:
+    name: Compiled tier (${{ matrix.os }}, ${{ matrix.part }})
+    # A pull request in a GitHub stack runs this job only at the stack's bottom
+    # (its lowest unmerged pull request) and at its top, whose diff against
+    # the stack's base holds every change below it. Pushes, schedules and pull
+    # requests outside a stack run it as before. See
+    # docs/TEST_ORGANIZATION.md, "CI trigger scope".
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.stack == null
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size
+      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        part: [debug, release]
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install Rust
+      run: rustup show
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ matrix.part }}
+    - name: Every body compiled (${{ matrix.part }})
+      run: ./scripts/run_compiled_tier_tests.sh ${{ matrix.part }}
 
   # The two GC lanes (#10, docs/GC_DESIGN.md §11): the chibi suite must
   # be byte-identical with GC off, under stress, and under the adaptive mode,

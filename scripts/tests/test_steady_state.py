@@ -17,6 +17,7 @@ steady = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(steady)
 
 MIB = 1 << 20
+KIB = 1 << 10
 
 
 def collection(number, reason='bytes', **work):
@@ -78,6 +79,17 @@ class Clauses(unittest.TestCase):
         fails = steady.evaluate(self.row, 'vm', [run(n, live=(0, bound + 1))], n)['SS1']
         self.assertEqual((holds[2], fails[2]), (True, False))
         self.assertAlmostEqual(steady.leak_floor(n), bound / (3 * n))
+
+    def test_the_compiled_tier_s_blocks_are_held_apart_from_l(self):
+        block = 64 * KIB
+        for growth, holds in ((0, True), (3, True), (4, False)):
+            reading = run(1000, live=(100_000 + block, 100_000 + (1 + growth) * block))
+            for at, blocks in ((1000, 1), (4000, 1 + growth)):
+                reading['after'][at]['block-bytes'] = blocks * block
+            results = steady.evaluate(self.row, 'vm', [reading] * 3, 1000)
+            self.assertEqual(results['SS1'][0], 0)
+            self.assertEqual(results['blocks'], (growth * block, 3 * block, holds))
+        self.assertNotIn('blocks', steady.evaluate(self.row, 'vm', [run(1000)] * 3, 1000))
 
     def test_ss2_is_f_of_l_and_vacuous_without_two_paced_collections(self):
         live = 1 * MIB
@@ -679,12 +691,13 @@ class Driver(unittest.TestCase):
         self.assertIsNotNone(after)
         self.assertIn('steady-per-owner-keys', after.group(1))
         reading = self.driver[self.driver.index('(define (steady-reading'):]
-        self.assertRegex(reading, r'\(gc\)\s*\(gc\)\s*\(steady-settle\)\s*\(let \(\(after \(gc-stats\)\)\)')
+        self.assertRegex(reading, r'\(gc\)\s*\(gc\)\s*\(steady-settle\)\s*'
+                                  r'\(let \(\(after \(append \(gc-stats\) \(jit-stats\)\)\)\)')
         self.assertIn('(steady-print "STEADY-AFTER" at steady-after-keys after)', reading)
 
     def test_every_key_is_read_through_one_lookup(self):
         # No `assq` outside `steady-value`, which prints `none` for a key
-        # (gc-stats) lacks or one that answers #f.
+        # the statistics lack or one that answers #f.
         lookup = self.driver.index('(define (steady-value')
         rest = self.driver[:lookup] + self.driver[self.driver.index('(define (steady-print'):]
         self.assertNotIn('assq', rest)
@@ -710,6 +723,12 @@ class Environment(unittest.TestCase):
                 warnings.simplefilter('ignore', ResourceWarning)
                 steady.run_once(binary, row, 'vm', 1, 60, 4096, scratch)
             names = json.loads((Path(scratch) / 'environment.json').read_text())
+            # The tier is the runner's to ask for.
+            with mock.patch.dict(os.environ, {'PATINA_JIT': 'off'}), warnings.catch_warnings():
+                warnings.simplefilter('ignore', ResourceWarning)
+                steady.run_once(binary, row, 'vm', 1, 60, 4096, scratch, 'eager')
+            asked = json.loads((Path(scratch) / 'environment.json').read_text())
+        self.assertEqual([name for name in asked if name.startswith('PATINA_')], ['PATINA_JIT'])
         self.assertIn('STEADY_TEST_KEPT', names)
         self.assertEqual([name for name in names if name.startswith(('PATINA_', 'Malloc'))], [])
 

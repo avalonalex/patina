@@ -285,7 +285,8 @@ fn compiled_operations_answer_as_the_interpreters_do() {
         return;
     };
     let (mut answers, mut errors) = (0, 0);
-    for seed in 0..6_000 {
+    let (first, times) = seeds();
+    for seed in first..first + 6_000 * times {
         if seed % 1_000 == 0 {
             // Its memory for code is not full by then.
             state = machine_with_primitives().unwrap();

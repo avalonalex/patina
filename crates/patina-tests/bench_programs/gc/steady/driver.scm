@@ -13,7 +13,8 @@
 ;; steps, in which the memory the second (gc) found empty again goes back to
 ;; the system (5e.5, #1057): what the collection found, live-bytes, the
 ;; footprint's two parts, sparse-bytes and the per-owner counts, then the times. (gc)
-;; collects at its call, so these readings are deterministic. The segments
+;; collects at its call, so these readings are deterministic. `block-bytes` is
+;; the compiled tier's memory, from (jit-stats), `none` where it is off. The segments
 ;; [N, 2N) and [3N, 4N) are timed by cpu-us less pause-total-us, and the
 ;; forced collections fall outside them.
 ;;
@@ -21,7 +22,7 @@
 ;; its own in the runner (`SS5:<key>`), whose PER_OWNER_KEYS must be this
 ;; list: a test keeps the two equal. A key comes with the PR that adds it to
 ;; (gc-stats). Every key is read through `steady-value`, which prints `none`
-;; for a key (gc-stats) lacks or one that answers #f, and the runner fails a
+;; for a key the statistics lack or one that answers #f, and the runner fails a
 ;; row that reads `none` in a key one of its clauses reads.
 ;;
 ;; A row that holds a key to a bound (the runner's `Row.bounds`, #910) calls
@@ -50,9 +51,9 @@
 (define steady-after-keys
   (append '(live-bytes committed-bytes external-bytes sparse-bytes)
           steady-per-owner-keys
-          '(resident-bytes cpu-us pause-total-us collections)))
+          '(block-bytes resident-bytes cpu-us pause-total-us collections)))
 
-;; `key`'s value in `stats`, or `none` when (gc-stats) has no such key or it
+;; `key`'s value in `stats`, or `none` when they have no such key or it
 ;; answers #f, as `resident-bytes` and `cpu-us` do where they cannot be read.
 (define (steady-value key stats)
   (let ((entry (assq key stats)))
@@ -85,7 +86,7 @@
           (gc)
           (gc)
           (steady-settle)
-          (let ((after (gc-stats)))
+          (let ((after (append (gc-stats) (jit-stats))))
             (steady-print "STEADY" at steady-before-keys before)
             (steady-print "STEADY-AFTER" at steady-after-keys after)))
         (steady-print "STEADY" at steady-before-keys before))))

@@ -97,7 +97,7 @@ class Lanes(unittest.TestCase):
         self.root = Path(self.temporary.name)
         (self.root / 'scripts').mkdir()
         for name in ('run_gc_stress_tests.sh', 'run_larceny_gc_stress.sh',
-                     'run_larceny_tests.sh', 'larceny_report.py'):
+                     'run_larceny_tests.sh', 'larceny_report.py', 'compiled_tier.sh'):
             shutil.copy2(SOURCE / 'scripts' / name, self.root / 'scripts' / name)
         self.bin = self.root / 'bin'
         self.bin.mkdir()

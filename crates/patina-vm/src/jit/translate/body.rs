@@ -24,6 +24,7 @@ use cranelift_frontend::Variable;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{GC_CHECK, Heap, LinkIdx, LinkTable, Mutator, StampTable, compiled as heap};
 use rustc_hash::FxHashMap;
+use std::cell::Cell;
 
 /// All that the translator is given of a body. What it makes may be run while
 /// the body's descriptor is alive, since it names the constants by address.
@@ -42,6 +43,9 @@ pub(in super::super) struct Body<'a> {
     /// The heap's two zeros that are flonums, and its stamps if it has any.
     pub(in super::super) zeros: [TaggedValue; 2],
     pub(in super::super) stamps: Option<StampTable>,
+    /// What counts the tests until one is to fail, and from what
+    /// (`Switches::exit_every`).
+    pub(in super::super) exit_every: Option<(&'a Cell<u32>, u32)>,
 }
 
 impl Compiler {
@@ -219,6 +223,7 @@ impl Translator<'_, '_> {
             let at = i32::from(Mutator::REDEFINED_OFFSET);
             let set = self.b.ins().load(I32, trusted(), self.vm, at);
             let set = self.b.ins().band_imm_u(set, i64::from(self.marks));
+            let set = self.or_now(set);
             let exit = self.exit();
             self.b.ins().brif(set, exit, &[], on, &[]);
         } else {
@@ -457,8 +462,26 @@ impl Translator<'_, '_> {
     }
 
     pub(super) fn exit_if(&mut self, bad: Value) {
+        let bad = self.or_now(bad);
         let exit = self.exit();
         self.go_if(bad, exit);
+    }
+
+    /// `bad`, or whether it is this test's turn to fail
+    /// (`Switches::exit_every`).
+    pub(super) fn or_now(&mut self, bad: Value) -> Value {
+        let Some((left, every)) = self.body.exit_every else {
+            return bad;
+        };
+        let at = self.int(left.as_ptr().addr() as i64);
+        let left = self.b.ins().load(I32, trusted(), at, 0);
+        let left = self.b.ins().iadd_imm_s(left, -1);
+        let now = self.b.ins().icmp_imm_s(IntCC::Equal, left, 0);
+        let every = self.b.ins().iconst(I32, i64::from(every));
+        let left = self.b.ins().select(now, every, left);
+        self.b.ins().store(trusted(), left, at, 0);
+        let bad = self.b.ins().icmp_imm_s(IntCC::NotEqual, bad, 0);
+        self.b.ins().bor(bad, now)
     }
 
     /// Go to `block` if `so`.

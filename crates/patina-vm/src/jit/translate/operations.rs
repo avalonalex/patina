@@ -186,6 +186,7 @@ impl Translator<'_, '_> {
             return self.b.use_var(variable);
         }
         let boxed = self.lacks(word, heap::FLONUM_TAG, heap::FLONUM);
+        let boxed = self.or_now(boxed);
         let [own, zero, on] = [(); 3].map(|()| self.b.create_block());
         self.b.set_cold_block(zero);
         self.b.ins().brif(boxed, zero, &[], own, &[]);
@@ -241,6 +242,7 @@ impl Translator<'_, '_> {
         let out = self.b.declare_var(I64);
         self.b.def_var(out, word);
         let boxed = self.lacks(word, heap::FLONUM_TAG, heap::FLONUM);
+        let boxed = self.or_now(boxed);
         let [zero, on] = [(); 2].map(|()| self.b.create_block());
         self.b.set_cold_block(zero);
         self.b.ins().brif(boxed, zero, &[], on, &[]);

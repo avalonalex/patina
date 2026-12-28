@@ -2,7 +2,7 @@
 
 use super::tests::{code, load_in_globals};
 use super::*;
-use crate::jit::{Jit, Mode};
+use crate::jit::{Jit, Mode, Switches};
 use crate::types::code_object::Arity;
 use crate::types::frame_stack::FRAME_HEADER_BYTES;
 use patina_core::ValueSlot;
@@ -11,6 +11,7 @@ mod calls;
 mod helpers;
 mod memory;
 mod operations;
+mod tools;
 
 const FREE: u16 = 3;
 const REGS: u16 = 6;
@@ -85,6 +86,18 @@ fn call(
 /// The same numbers from one seed each time.
 struct Random(u64);
 
+/// The first seed of the random tests, and how many times as many as in a pull
+/// request to try: `PATINA_RANDOM=<n>x<times>` asks for others, for the nightly
+/// lane.
+fn seeds() -> (u64, u64) {
+    let Ok(asked) = std::env::var("PATINA_RANDOM") else {
+        return (0, 1);
+    };
+    let parts = asked.split_once('x').expect("PATINA_RANDOM=<n>x<times>");
+    let number = |text: &str| text.parse::<u64>().expect("a number in PATINA_RANDOM");
+    (number(parts.0) << 24, number(parts.1))
+}
+
 impl Random {
     fn below(&mut self, n: usize) -> usize {
         self.0 = (self.0.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1_442_695_041);
@@ -138,7 +151,12 @@ fn compiled_code_answers_as_the_interpreter_does() {
     };
     let pair = (state.heap.borrow()).alloc_pair(fixnum(1), TaggedValue::NULL);
     let constants = [pair, fixnum(50), TaggedValue::FALSE, TaggedValue::TRUE];
-    for seed in 0..3_000 {
+    let (first, times) = seeds();
+    for seed in first..first + 3_000 * times {
+        if seed % 1_000 == 0 {
+            // Its memory for code is not full by then.
+            state = machine(Mode::Eager).unwrap();
+        }
         let object = Random(seed).body(&constants);
         let text = format!("seed {seed}: {:?}", object.body.instructions);
         let (closure, code) = closure_of(&mut state, object);

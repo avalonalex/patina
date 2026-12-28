@@ -1,7 +1,7 @@
 # Patina VM: Runtime Design
 
 **Status:** Implemented — Phase 2A complete
-**See also:** [VM_ISA.md](./VM_ISA.md), [VM_COMPILER.md](./VM_COMPILER.md), [VM_DECISIONS.md](./VM_DECISIONS.md)
+**See also:** [VM_ISA.md](./VM_ISA.md), [VM_COMPILER.md](./VM_COMPILER.md), [VM_DECISIONS.md](./VM_DECISIONS.md), [VM_JIT.md](./VM_JIT.md)
 
 ---
 
@@ -675,7 +675,8 @@ handler, so the loop enters it for no frame below its floor
 Machine code goes with its body, where `release_unit` or `absorb_dead_code`
 releases the body's unit (`release_machine_code`), and has a limit, past which
 nothing more is compiled until some goes (`HeapConfig::max_code`).
-`(jit-stats)` of `(patina debug)` counts bodies, bytes and exits. The loop without `TIER` has none of this. `PRD/JIT_PRD.md` §5 is the design.
+`(jit-stats)` of `(patina debug)` counts bodies, bytes and exits. The loop
+without `TIER` has none of this. [VM_JIT.md](./VM_JIT.md) describes the tier.
 
 **What each arm does itself.** Moves, constants, globals, cells, closures,
 jumps and tests; the inline primitives' fast paths; a call of any primitive
