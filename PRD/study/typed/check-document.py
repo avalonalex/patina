@@ -194,7 +194,8 @@ def main():
     with tempfile.TemporaryDirectory() as only:         # what chibi and Gauche find of lib/, and nothing else
         os.makedirs(only + '/patina/typed'); os.symlink(ROOT / 'lib/patina', only + '/there')
         os.makedirs(only + '/own/patina')
-        for name in ('typed.sld', 'typed'): os.symlink(ROOT / 'lib/patina' / name, only + '/own/patina/' + name)
+        for name in ('typed.sld', 'typed', 'proof.sld', 'proof'):
+            os.symlink(ROOT / 'lib/patina' / name, only + '/own/patina/' + name)
         for name in ('proof.sld', 'proof'): os.symlink(ROOT / 'lib/patina' / name, only + '/patina/' + name)
         # chibi looks for "types.scm" in every place, and would take the one of the prototype
         for library in (ROOT / 'lib/patina/typed').glob('*.sld'):

@@ -5315,9 +5315,9 @@ takes a little less time than that. The last two rows are the file checker, with
 
 | | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
 |---|---|---|---|---|---|
-| loading `(patina typed check)` | 7,300 | 0.4 | 0.7 | 0.4 | 0.2 |
+| loading `(patina typed check)` | 7,300 | 0.4 | 0.7 | 0.8 | 0.2 |
 | and the thirty whole programs of its tests | 409 | 0.5 | 4.3 | 0.7 | 0.5 |
-| loading `(patina typed)` | 7,600 | 0.4 | 0.7 | 0.6 | 0.2 |
+| loading `(patina typed)` | 7,600 | 0.4 | 0.8 | 1.7 | 0.2 |
 | and a `typed` around 50 small procedures | 200 | 0.6 | 1.9 | 0.9 | 0.6 |
 | and around 200 of them | 800 | 1.3 | 6.1 | 2.9 | 1.9 |
 | a heap sort and an insertion sort with their helpers | 120 | 1.3 | 21 | 2.8 | 1.6 |
