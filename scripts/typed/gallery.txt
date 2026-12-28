@@ -1225,3 +1225,32 @@ in guards.scm
       (if (< 0 (vector-length x)) (+ 1 (vector-ref x 0)) 0))
     (g v)))
 (display (f (lambda (x) #t)))
+
+# any-vector-is-a-vector-of-anything
+A test from outside may say that something is a vector of anything, since no vector stops being one.
+in guards.scm
+- (somewhere? (lambda (t) (cond ((tagged? t 'vec) #t)
++ (somewhere? (lambda (t) (cond ((tagged? t 'vec) (not (eq? 'any (second t))))
+(import (scheme base) (scheme write) (patina typed))
+(typed (export f)
+  (: spoil (-> (-> Any Boolean : (Vectorof Any)) Any Void))
+  (define (spoil test x)
+    (if (and (test x) (< 0 (vector-length x))) (vector-set! x 0 "s")))
+  (: f (-> (-> Any Boolean : (Vectorof Any)) Integer))
+  (define (f test)
+    (let ((v (ann (vector 1) (Vectorof Integer))))
+      (spoil test v)
+      (if (< 0 (vector-length v)) (+ 1 (vector-ref v 0)) 0))))
+(write (f vector?))
+
+# others-call-only-what-is-there
+Something is defined again, and nobody asks whether code of other forms can call it too early.
+in definitions.scm
+- (if (called-by-others? x) (called! (definition-of x b)))
++ #f
+(import (scheme base) (scheme write) (patina typed))
+(typed (: f (-> Integer Integer)) (define (f x) x)
+       (: g (-> Integer Integer)) (define (g x) (f x)))
+(typed (use g)
+       (: f (-> Integer Integer)) (define (f x) (+ x w))
+       (define w (g 1)))

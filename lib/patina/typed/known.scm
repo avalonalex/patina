@@ -119,7 +119,11 @@
   (define replaced '())                 ; names of standard Scheme that it defines
   (define records '())                  ; see `records-of`
   (define asked-before sources)
+  (define (relied-on? x)                ; in a body these are other variables
+    (and (not exports)
+         (any? (lambda (k) (and (eq? x (thing-name k)) (thing-relied? k) (not (eq? text (thing-text k))))) known)))
   (no-rule-runs!) (set! libraries home) (set! runs-in-a-body? (and exports #t))
+  (set! called-by-others? relied-on?)
   (parameterize ((current-output-port (current-error-port)))
     (let ((fine?
            (listen
@@ -150,7 +154,7 @@
                       (for-each (lambda (r) (may-be-used! (append uses things) standard r text))
                                 running)))))
             text)))
-      (set! libraries '()) (set! runs-in-a-body? #f)
+      (set! libraries '()) (set! runs-in-a-body? #f) (set! called-by-others? (lambda (x) #f))
       (and (as-asked-before asked-before (lambda () fine?))
            (let ((old (assq text running)))
              (for-each (lambda (new)

@@ -607,7 +607,7 @@
   (no-guard-for (-> Any Boolean : (Vectorof Integer)) "(-> Any Boolean : (Vectorof Integer))"
     "this test can only see what is in it now, and somebody can write into it later")
   (gives '(3 0) (let ()
-    (typed (export f) (: f (-> (-> Any Boolean : (Vectorof Any)) Any Integer))
+    (typed (export f) (: f (-> (-> Any Boolean : Vector) Any Integer))
       (define (f v? x) (if (v? x) (vector-length x) 0)))
     (list (f vector? (vector 1 2 3)) (f vector? 5))))
   (blames "typed: the result of argument 1 of f has to say whether argument 1 is Integer, and for this one it is wrong:" "a"
@@ -630,8 +630,13 @@
     (car (run '((export f)
                 (: f (-> (-> Any Boolean : (q : (Pairof Any Any) where (: (car q) (Vectorof Integer))) / Nothing) Integer))
                 (define (f look) 1)))))
+  ;; who has one can write anything into it (#1478)
+  (no-guard-for (-> Any Boolean : (Vectorof Any)) "(-> Any Boolean : (Vectorof Any))" 
+    "this test can only see what is in it now, and somebody can write into it later")
+  (no-guard-for (-> (x : Any) (b : Boolean where (: x (Vectorof Any)))) "(Vectorof Any)"
+    "a condition can only see what is in it now, and somebody can write into it later")
   (gives 3 (let ()
-    (typed (export f) (: f (-> (-> (x : Any) (b : Boolean where (: x (Vectorof Any)))) Any Integer))
+    (typed (export f) (: f (-> (-> (x : Any) (b : Boolean where (: x Vector))) Any Integer))
       (define (f v? x) (v? x) (vector-length x)))
     (f vector? (vector 1 2 3)))))
 

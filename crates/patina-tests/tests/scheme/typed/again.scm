@@ -913,4 +913,22 @@
          "   code that was checked before uses the abs of standard Scheme here: give this one another name")
     (define-syntax abs (syntax-rules () ((_ x) x)))))
 
+;; The fourth round (#1314, #1479): what is defined again needs all that is in it when others can call it.
+(test-group "what others can call too early"
+  (fine (: f-12 (-> Integer Integer)) (define (f-12 x) x)
+        (: g-12 (-> Integer Integer)) (define (g-12 x) (f-12 x)))
+  (says ("f-12: in (+ x w-12)" "   (define w-12 (g-12 1)) can get here, and then w-12 has no value yet")
+    (use g-12) (: f-12 (-> Integer Integer)) (define (f-12 x) (+ x w-12)) (define w-12 (g-12 1)))
+  (says ("f-12: in (+ x w-12)" "   (display 1) can get here, and then w-12 has no value yet")
+    (: f-12 (-> Integer Integer)) (define (f-12 x) (+ x w-12)) (display 1) (define w-12 1))
+  (says ("h-12: in (* v-12 2)" "   (define v-12 (g-12 1)) can get here, and then v-12 has no value yet")
+    (use g-12) (: h-12 (-> Integer)) (define (h-12) (* v-12 2))
+    (: f-12 (-> Integer Integer)) (define (f-12 x) (h-12)) (define v-12 (g-12 1)))
+  (fine (use g-12) (define w-12 1) (: f-12 (-> Integer Integer)) (define (f-12 x) (+ x w-12)) (define u-12 (g-12 1)))
+  (gives 2 (typed (use g-12) (g-12 1)))
+  (fine (: f-12 (-> Integer Integer)) (define (f-12 x) (if (= x 0) 0 (k-12 (- x 1))))   ; nothing runs in between
+        (: k-12 (-> Integer Integer)) (define (k-12 x) (if (= x 0) 1 (f-12 (- x 1)))) (define t-12 (f-12 2)))
+  (gives 1 (typed (use g-12) (g-12 1)))
+  (fine (: other-12 (-> Integer)) (define (other-12) s-12) (display "") (define s-12 1)))       ; nobody has this one yet
+
 (test-end "typed-again")

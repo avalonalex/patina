@@ -392,10 +392,12 @@
       (somewhere? (lambda (t) (cond ((tagged? t 'fn 'both 'any 'void 'procedure) #t)
                                     ((tagged? t 'rec 'own 'vec) #f) (else 'inside)))
                   t)))
-(define (can-stop-being? t)             ; a (Vectorof Integer), say, that is a (Vectorof Any), too
+;; A (Vectorof Integer), say, that is a (Vectorof Any), too.  Or the other way round: who believes the
+;; second can write anything into it.
+(define (can-stop-being? t)
   (define (said? p)                     ; or a condition says so of a part
     (case (car p) ((and or) (any? said? (cdr p))) ((is isnt) (can-stop-being? (third p))) (else #f)))
-  (somewhere? (lambda (t) (cond ((tagged? t 'vec) (not (eq? 'any (second t))))
+  (somewhere? (lambda (t) (cond ((tagged? t 'vec) #t)
                                 ((and (tagged? t 'rec) (pair? (cddr t))) #t)
                                 ((and (tagged? t 'such) (said? (fourth t))) #t) (else 'inside)))
               t))
