@@ -11,7 +11,7 @@ program.
 With --random nobody asks about the programs of the gallery.  random-programs.py makes changed test
 programs for so many seconds, and small ones, and the checker as it is may accept none that fails.  It keeps some of
 those that the checker refuses and that do fail, a few for each kind of complaint.  Then each weakened
-checker is asked about 6,000 of these, and is caught if it accepts one.  (First about those where the
+checker is asked about 15,000 of these, and is caught if it accepts one.  (First about those where the
 complaint is most like the one about the program of the gallery.)  --right changes only the right
 programs.  So this says what the random programs are worth.
 
@@ -101,6 +101,12 @@ def hunt(entry):
     with tempfile.TemporaryDirectory() as d:
         weak_library, misfit = weakened(entry[2], d)
         if misfit: return entry[0], misfit, None
+        # This is asked in the same way about its own program first, and that has to get through.
+        if not re.match('==|\\(import', entry[3]):
+            own = os.path.join(d, 'own')
+            with open(own, 'w') as f: json.dump([['', 0, 'program', f'({entry[3]})', '']], f)
+            said = random_programs('0', f'--ask={own}', f'--library={weak_library}')
+            if ' and 1 of the first' not in said: return entry[0], 'its own program is not found: ' + said[-400:], None
         said = random_programs('0', f'--ask={kept}', f'--library={weak_library}', '--about=' + run(library, entry[3]))
     through = re.search(r'(\d+) programs were asked about, and (\d+) of the first ones got through', said)
     if not through: return entry[0], said[-400:], None

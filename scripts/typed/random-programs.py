@@ -1170,7 +1170,7 @@ class Search:
         how, calls = 'refused', 0
         if not accepted and self.keep and len(re.findall(r'^(?=\S)', words, re.M)) == 1:
             kept = self.kept[what_it_says(words) + ' in ' + where]
-            if len(kept) < KEPT and self.run(program, number)[0] == 'fails': kept.append((number, 'program', show(program)))
+            if len(kept) < KEPT and self.run(program, number)[0] == 'fails': kept.append((number, 'program', show(program), words))
         if accepted:
             how, calls, message, call = self.run(program, number)
             if never and how == 'goes well':
@@ -1223,36 +1223,37 @@ class Search:
         stopped = re.search(r'@stopped (.*)', said)
         if stopped and not failed and self.keep:
             kept = self.kept['session: ' + what_it_says(said) + ' in ' + where]
-            if len(kept) < KEPT: kept.append((number, 'session', text))
+            if len(kept) < KEPT: kept.append((number, 'session', text, said[-600:]))
         if failed and not STOPS.search(said): return failed[1], text
 
     def ask(self, kept):
         """Which of the programs that another run has kept does this checker let through?"""
-        programs = [(number, read(text)) for _, number, kind, text in kept if kind == 'program']
+        programs = [(number, read(text)[0]) for _, number, kind, text, _ in kept if kind == 'program']
         through = []
         for i in range(0, len(programs), BATCH):
             batch = programs[i:i + BATCH]
             for (number, program), answer in zip(batch, self.check([p for _, p in batch])):
                 if answer and answer[0]: through.append((number, show(program)))
             if through: return through
-        for _, number, kind, text in kept:
+        for _, number, kind, text, _ in kept:
             if kind == 'session':
                 failed = re.search(r'@fails (.*)', self.run_text(text, SESSION_SECONDS)[0])
                 if failed and not STOPS.search(failed[1]): return [(number, failed[1])]
         return through
 
 KEPT = 2        # so many programs are kept for each complaint and each program of the tests that they come from
-ASKED = {'program': 6000, 'session': 400}       # and another checker is asked about so many
+ASKED = {'program': 15000, 'session': 200}       # and another checker is asked about so many
 def nearest_first(kept, about):
-    """(complaint, number, kind, text) for each.  First come those where the complaint is most like
-    what is said in `about`; and of these one for every complaint, then a second one, and so on."""
-    wanted, rounds, order = set(what_it_says(about).split(' ... ')), collections.Counter(), []
-    for k in kept:
-        says = k[0].rpartition(' in ')[0].removeprefix('session: ')
-        texts = set(says.split(' ... '))
-        rounds[says, k[2]] += 1
-        order.append((-len(wanted & texts) / len(wanted | texts), rounds[says, k[2]], len(order), k))
-    return [k for kind, most in ASKED.items() for k in [o[3] for o in sorted(order) if o[3][2] == kind][:most]]
+    """(complaint, number, kind, text, its words) for each.  First come those where the complaint has
+    the same words as `about`, above all the rare ones; and of these the short programs."""
+    def words_of(text): return set(re.findall(r"""[^\s()'"]+""", text))
+    all_words = [words_of(k[4]) for k in kept]
+    often = collections.Counter(w for words in all_words for w in words)
+    wanted = words_of(about)
+    def weight(words): return sum(math.log(1 + len(kept) / (1 + often[w])) for w in words)
+    def likeness(words): return round(weight(wanted & words) / (weight(wanted | words) or 1), 2)
+    order = sorted((-likeness(words), len(k[3]), n) for n, (k, words) in enumerate(zip(kept, all_words)))
+    return [k for kind, most in ASKED.items() for k in [kept[n] for *_, n in order if kept[n][2] == kind][:most]]
 
 def what_it_says(words):
     """A complaint without what is special in this program: the texts of the library that are in it."""
