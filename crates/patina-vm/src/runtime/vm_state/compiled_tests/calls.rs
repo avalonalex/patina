@@ -331,7 +331,8 @@ fn a_recursion_fills_the_stack_as_the_interpreters_does() {
 }
 
 /// A call and a turn of a loop are polls that count, one each, in a build that
-/// counts them: so the collections come at the same ones.
+/// counts them: so the collections come at the same ones. But for a tail
+/// `apply`, where the interpreter has two.
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "a plain build counts none of them")]
 fn compiled_polls_count_as_the_interpreters_do() {
@@ -341,9 +342,12 @@ fn compiled_polls_count_as_the_interpreters_do() {
         (define (loop n) (if (= n 0) 0 (loop (- n 1))))
         (define (even n) (if (= n 0) #t (odd (- n 1))))
         (define (odd n) (if (= n 0) #f (even (- n 1))))
+        (define (all . l) l)
+        (define (others n) (if (= n 0) 0 (begin (all n) (apply all '(1)) (others (- n 1)))))
+        (define (primitives p n) (if (> n 0) (begin (p n) (primitives p (- n 1)))))
         (define (collections) (cdr (assq 'collections (gc-stats))))
         (define before (collections))
-        (fib 12) (loop 3000) (even 3000)
+        (fib 12) (loop 3000) (even 3000) (others 1000) (primitives list 3000)
         (- (collections) before)";
     let counts = [Mode::Off, Mode::Eager].map(|mode| {
         let backend = VmBackend::with_gc_mode(GcMode::Stress(97));

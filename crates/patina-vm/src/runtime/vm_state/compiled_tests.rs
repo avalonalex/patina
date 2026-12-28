@@ -293,6 +293,30 @@ fn a_read_of_a_retired_register_panics() {
     let _ = call(&mut state, closure, &[]);
 }
 
+/// So does one by a helper.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "a plain build has no fill")]
+#[should_panic(expected = "read of a retired register r4 by compiled code")]
+fn a_helpers_read_of_a_retired_register_panics() {
+    let Some(mut state) = machine(Mode::Eager) else {
+        panic!("read of a retired register r4 by compiled code, where the tier does not run");
+    };
+    let list = state.heap.borrow().alloc_pair(fixnum(1), TaggedValue::NULL);
+    let object = body(
+        vec![
+            Instruction::LoadConst { dst: 1, idx: 0 },
+            Instruction::TailApply {
+                func: 1,
+                args: vec![4, 1],
+            },
+        ],
+        vec![list],
+        0,
+    );
+    let (closure, _) = closure_of(&mut state, object);
+    let _ = call(&mut state, closure, &[]);
+}
+
 /// A body falls due where little is left of the native stack, which Cranelift
 /// needs up to 96 KiB of for the longest one. It gets a segment of its own.
 #[test]

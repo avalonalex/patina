@@ -315,6 +315,45 @@ fn a_hosts_primitives_are_called_by_their_class() {
     );
 }
 
+/// A primitive that has done something by the time it fails is called once, and
+/// so is one whose value goes to a frame of the interpreter's.
+#[test]
+fn a_helper_calls_a_primitive_once() {
+    fn puts<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
+        let (first, rest) = (cx.car(args[0]), cx.cdr(args[0]));
+        let new = cx.alloc_pair(first, rest);
+        cx.set_cdr(args[0], new);
+        if args[1].is_fixnum() {
+            return Ok(args[1]);
+        }
+        Err(EvalError::TypeError("puts: no number".into()))
+    }
+    let program = "
+        (import (host))
+        (define l (list 0))
+        (define (calls p x) (list (p l x)))
+        (define (calls-last p x) (p l x))
+        (define (names x) (list (puts l x)))
+        (define (try f . r)
+          (call/cc (lambda (k) (with-exception-handler (lambda (e) (k 'raised)) (lambda () (apply f r))))))
+        (define (all) (list (try calls puts 1) (try calls-last puts 1) (try names 1)
+                            (try calls puts 'a) (try calls-last puts 'a) (try names 'a)))
+        (all)
+        (calls-last puts 1)
+        (list (all) (length l))";
+    for mode in [Mode::Off, Mode::Eager] {
+        let Some(mut interpreter) = interpreter(VmBackend::new(), mode) else {
+            continue;
+        };
+        let (arity, class) = (host::Arity::Exact(2), PrimClass::Leaf);
+        #[rustfmt::skip]
+        let spec = PrimSpec { f: puts, arity, class };
+        (interpreter.register_primitive(&["host"], "puts", spec)).unwrap();
+        let answer = evaluate(&interpreter, program);
+        assert_eq!(answer, "(((1) 1 (1) raised raised raised) 14)");
+    }
+}
+
 /// A panic of a primitive's comes out of the evaluation as the interpreter's
 /// does, and not through compiled code, which could not let it by.
 #[test]
