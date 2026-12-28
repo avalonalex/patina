@@ -67,7 +67,9 @@ fn a_full_machine_compiles_again_once_code_goes() {
     let Some(interpreter) = interpreter(VmBackend::new(), Mode::Eager) else {
         return;
     };
-    interpreter.backend().machine().borrow_mut().jit = Jit::new(Mode::Eager, BLOCK);
+    let small = Jit::new(Mode::Eager, BLOCK);
+    let machine = interpreter.backend().machine();
+    machine.borrow_mut().replace_compiled_tier(small);
     let form = "(lambda (x) (+ x (car (cons x x)) (car (cons x x)) (car (cons x x))))";
     let keep = format!("(set! kept (cons {form} kept)) ((car kept) 2)");
     evaluate(&interpreter, "(define kept '())");
@@ -86,20 +88,27 @@ fn a_full_machine_compiles_again_once_code_goes() {
         before,
         "nothing is translated in vain"
     );
-    // The newest is not compiled, and is once there is room, after as many
-    // entries again.
+    // The newest is not compiled while one that is keeps the block, and is once
+    // there is room, after as many entries again.
     evaluate(
         &interpreter,
-        "(define newest (car kept)) (set! kept '()) (gc)",
+        "(define newest (car kept)) (define oldest (list-ref kept 399)) (set! kept '()) (gc)",
     );
     let compiled = || {
         let newest = interpreter.lookup("newest").unwrap();
-        let machine = interpreter.backend().machine().borrow();
+        let machine = machine.borrow();
         let desc = (machine.heap().borrow()).get_vm_closure_code(interpreter.raw_value(&newest));
         machine.code_ref(desc.unwrap()).unwrap().tier.entry() != 0
     };
+    let twice = || assert_eq!(evaluate(&interpreter, "(newest 2) (newest 2)"), "8");
+    twice();
+    assert_eq!(counts(&interpreter, ["bodies", "block-bytes"]), [1, BLOCK]);
+    assert_eq!(translated(&interpreter), before);
     assert!(!compiled());
-    assert_eq!(evaluate(&interpreter, "(newest 2) (newest 2)"), "8");
+    evaluate(&interpreter, "(set! oldest #f) (gc)");
+    for _ in 0..4 {
+        twice();
+    }
     assert!(compiled());
     assert_eq!(evaluate(&interpreter, "(newest 2)"), "8");
 }

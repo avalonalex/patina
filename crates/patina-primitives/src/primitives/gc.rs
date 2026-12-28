@@ -243,7 +243,8 @@
 //!   charges, are not in it: they stay in `external-bytes`.
 //! - `code-bytes` (#1354): the part of `external-bytes` that is compiled
 //!   code. On the VM each loaded body, with its instructions and source map,
-//!   and each unit's link table and register maps; on the tree-walker each
+//!   and each unit's link table and register maps, and the blocks of its
+//!   machine code (#1441); on the tree-walker each
 //!   lambda of which, or of one around it, a closure has been made. The
 //!   pacing leaves it out of the live bytes it doubles (`live-bytes`).
 //!

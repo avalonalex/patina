@@ -560,7 +560,9 @@ cargo test --release -p patina-vm --features jit --lib -- compiled_tests
 any suite can run on compiled code, in a build with the feature: `cargo build --release -p patina-repl --features jit`,
 then `PATINA_JIT=eager ./scripts/run_chibi_tests.sh`. A build without the feature refuses the variable, rather than pass
 a lane that compiled nothing. `off` compiles nothing, and unset, a body is compiled at its 2,000th entry, or later where
-much has been compiled before it.
+much has been compiled before it. `(jit-stats)` of `(patina debug)` says which it is, and whether anything was
+compiled. `run_steady_state.py` drops every `PATINA_` variable, so give it a `--binary` that sets this one: a script of
+two lines, `export PATINA_JIT=eager` and `exec target/release/patina "$@"`.
 
 The tier's own tests are of two kinds. `jit/translate/tests.rs` runs fragments made by hand: what the entry function
 passes and answers, ten million jumps from one fragment to another, code added to a page whose code has run, memory that
@@ -575,7 +577,9 @@ escape, come back, raise and wind, each run interpreted, compiled, and compiled 
 `compiled_tests/helpers.rs` has what goes to a helper: a table of the calls and objects that stay in compiled code and of
 those that are the interpreter's, from a record of the instructions that compiled code left at; the errors, with their
 place in the text; a host's primitives, by their class, one of which allocates under the verifier; a primitive that
-needs a collection first; and a collection that waits while a recursion returns. A debug build
+needs a collection first; and a collection that waits while a recursion returns. `compiled_tests/memory.rs` has the
+memory: machine code that goes with its unit, at a form's end and at a collection; a memory that is full, and compiles
+again once some of it goes; its charge to the heap and its limits; and what `(jit-stats)` counts. A debug build
 runs Cranelift's verifier and its register-allocation checker on all of it. On an Intel Mac, which the tier is not for,
 the tests pass without running any code.
 

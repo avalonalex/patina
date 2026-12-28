@@ -87,17 +87,20 @@ impl CodeMemory {
         places.map(|places| places[0])
     }
 
-    /// The body whose first fragment is at `entry` is no more.
-    pub(super) fn release(&mut self, entry: usize) {
+    /// The body whose first fragment is at `entry` is no more. Answers whether
+    /// that was the last of its block, which makes room for others.
+    pub(super) fn release(&mut self, entry: usize) -> bool {
         let holds = |shared: &Shared| {
             let start = shared.block.base.as_ptr().addr();
             (start..start + shared.block.used).contains(&entry)
         };
         let at = self.blocks.iter().position(holds).expect("its block");
         self.blocks[at].bodies -= 1;
-        if self.blocks[at].bodies == 0 {
+        let last = self.blocks[at].bodies == 0;
+        if last {
             self.blocks.swap_remove(at);
         }
+        last
     }
 }
 

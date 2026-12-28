@@ -237,9 +237,10 @@ impl Jit {
     pub(crate) fn release(&mut self, body: &CodeBody) {
         let entry = body.tier.entry();
         if entry != 0 {
-            self.memory.release(entry);
             self.bodies[1] += 1;
-            self.full = false;
+            if self.memory.release(entry) {
+                self.full = false;
+            }
         }
     }
 

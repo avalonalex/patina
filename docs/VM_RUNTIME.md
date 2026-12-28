@@ -672,7 +672,10 @@ is zero in every other frame, says where in compiled code the frame returns
 to. `Return` in this loop goes on there. Compiled code closes no prompt and no
 handler, so the loop enters it for no frame below its floor
 (`may_run_compiled`), and a continuation's copy of a frame has the word zero.
-The loop without `TIER` has none of this. `PRD/JIT_PRD.md` §5 is the design.
+Machine code goes with its body, where `release_unit` or `absorb_dead_code`
+releases the body's unit (`release_machine_code`), and has a limit, past which
+nothing more is compiled until some goes (`HeapConfig::max_code`).
+`(jit-stats)` of `(patina debug)` counts bodies, bytes and exits. The loop without `TIER` has none of this. `PRD/JIT_PRD.md` §5 is the design.
 
 **What each arm does itself.** Moves, constants, globals, cells, closures,
 jumps and tests; the inline primitives' fast paths; a call of any primitive

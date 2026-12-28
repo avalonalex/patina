@@ -254,7 +254,7 @@ decision 11.
 | 17 | syntax-case timing | Decided 2026-12-27 (decisions 1 and 2 of `macro/SYNTAX_CASE_DESIGN.md`) | **After stage 5, when the owner wants it**, with an `ExpansionContext` (a literal pool and epoch-checked memos) that is a heap object and no root provider, and that retires the last `NoGcScope` at point C on the VM; sooner if [K16](#k16) fires there ([§11.3](#113-rust-code-the-soundness-boundary)) | Earlier: expansion needs rooting before the funnel exists | — | after 5 |
 | 18 | Continuation end state | Decided 2026-11-28 (Q1 on [#782]) | **Design A** at stage 4e, in the interim shape: one arena object whose payload is a boxed slice of register-stack words, with winds, handlers and prompts as separate immutable heap objects; the slice charged as heap bytes from its first PR; a delimited capture records only the handlers and winds inside its own extent; C′ only if post-JIT capture-at-depth benchmarks demand it ([K15](#k15)), which records capture and reinstatement separately. Its case is exact accounting and the weak tables' deletion, not speed: in the toy as the research of 2026-11-28 on [#782] re-modelled it, it moves a depth-1,000 capture by −1 to −5% (−1 to −2% in 4e.1's re-run, [#941]), since the dead-slot walk is about 80% of the cost ([§13](#13-continuations-and-stacks)) | C′ earlier: O(1) capture sooner, at medium-high risk to the matrix | chibi, MIT Scheme, Guile, Racket BC and GHC's `control0#` copy eagerly (A); Chez (C′); Larceny and Gambit reinstate a frame at a time, C′'s family rather than A's | 4e |
 | 19 | Recording divergences | Decided 2026-11-01, as stage 0 acted on it | **Record now the rebinding cases of decision 3 under R ([#603]); then each semantic change, in its own PR, with its oracle-scored rows** ([§19](#19-stages)'s rules) | — | — | 0 |
-| 20 | JIT code memory | Proposed | **Patina's own `MAP_JIT` reservation, W^X toggled only in `install_code`, replaced bodies freed by epoch, per-unit freeing through slabs under a cap** ([§9.7](#97-code-liveness-including-the-eager-release-contract), [§17.2](#172-the-memory-contract)); stage 6 was to freeze its interface and froze nothing (D6 (b) of `JIT_PRD.md`) | `cranelift-jit`'s `JITModule` cannot free single functions, so long REPL sessions would grow | — | 6 (interface); the JIT track's first merged stage (allocator and cap) |
+| 20 | JIT code memory | Decided 2026-12-28 (J3's seventh step, [#1441]) | **Blocks of 64 KiB in ordinary pages (`mmap`, `mprotect`), each writable only while a body is copied in, and unmapped with its last body, under a cap** ([§9.7](#97-code-liveness-including-the-eager-release-contract), [§17.2](#172-the-memory-contract); [`JIT_PRD.md`](JIT_PRD.md) §5.11). Until then the proposal was one `MAP_JIT` reservation with slabs and epochs | A `MAP_JIT` reservation works in a hardened macOS app with the narrower of Apple's two entitlements (`allow-jit`), but hosted Macs do not enforce its protection, so no lane could test it. Freeing single bodies would keep less memory where one of a block's bodies lives | — | the JIT track's first merged stage |
 | 21 | Budget order | Decided 2026-11-01, as stages 1–3 acted on it | **Representation first** (stages 1–5), algorithms second (7–8) ([§4](#4-thesis-and-key-bets)) | Collector-first builds an algorithm on 72 B slots and `Rc` payloads that must be rewritten anyway | — | before 1 |
 | 22 | Home of the design and the plan | Decided 2026-10-01 | **One PRD file, this one**, superseding the archived stage-5 PRD; `docs/GC_DESIGN.md` stays the as-built description; the research record is `PRD/study/gc/`; work-item detail lives in the stage issues ([§22](#22-work-items)) | — | — | — |
 | 23 | Threads blocked for ever | Proposed | **Rooted until they terminate**, through the scheduler's root provider, and scored by hand against Gambit and chibi on the `blocked-threads` probe (100 K threads blocked for ever on fresh mutexes nothing else reaches) ([§18.1](#181-the-m1-design-and-its-n-ready-interfaces)) | Collecting such a thread frees its stack and table entry through `FinalKind::Thread`, but diverges from both oracles (observable through Gambit's `thread-group->thread-list`, and through memory under SRFI 18 alone) and needs a `DIVERGENCES.tsv` row against each | Gambit (thread groups); chibi (its list of paused threads) | 9 |
@@ -514,7 +514,7 @@ reservation:  [ metadata: 1 byte per 16 B granule ][ block table: 16 B per block
 meta_bias = meta_base − (data_base >> 4);   meta(a) = *(meta_bias + (a >> 4))        // one shift, one load
 separate:     per-mutator store buffer (256 MiB VA, lazily committed, guard page at the hard end);
               green-thread register stacks (main: min(8 GiB, 25%·B); others 256 MiB; §11.1, §18);
-              per-heap code reservation (MAP_JIT on macOS arm64)
+              machine code: blocks of 64 KiB, mapped as needed (decision 20)
 ```
 
 **Spaces**, composed in the style of MMTk plans:
@@ -747,11 +747,9 @@ escaped; the check is the marker's, which refuses a released descriptor it reach
 caches hold traced descriptor references (strong, or weak and cleared at epilogue step 5; stored as §11.2 says), so a
 reused address never matches a stale entry.
 
-**JIT bodies** go with their unit and are freed by epoch: tier-up and invalidation are `Transfer` helpers, so no native
-activation resumes a replaced body, which is freed only when the outermost driver sees no JIT activation on the native
-stack, after the fix-up walk (§13); a nested driver never frees bodies (§11.3). Freeing is batched with W^X toggled
-once, into size-segregated slabs with a coalescing list, under a cap (decision 20), with BTI landing pads if enabled.
-The zeal mode `jit-invalidate` invalidates every body at every poll.
+**JIT bodies** go with their unit, at either of its two releases (decision 20). No body is ever replaced or
+invalidated, and a unit is released only when no frame, closure or continuation has its code, so no epoch is needed. A
+body's machine code is in a block of 64 KiB, which goes back to the system with the last body in it.
 
 ### 9.8 Identity hash
 
@@ -1808,7 +1806,7 @@ lanes, or removed by a stated stage; the choice is made at that gate. Off and nu
 | off | `PATINA_GC=0`: no automatic trigger, but `(gc)` still runs a full major, as `GcMode::Off` does today | the differential reference run |
 | null | `PATINA_GC=null`: no automatic trigger, `(gc)` a no-op, `BarrierKind::None`; a run that reaches `max_heap` fails | measurement only, not offered to embedders: the lower bound (JEP 318) |
 | stress | `PATINA_GC_STRESS=n`: a collection at every nth poll (since 5e.4; every n allocations before) | differential lane |
-| zeal | `PATINA_GC_ZEAL=major\|minor\|alternate\|move-all\|entry` (`jit-invalidate` once a JIT exists), `PATINA_GC_VERIFY=1`, `PATINA_GC_VERIFY_ROOTS=1` | torture lanes |
+| zeal | `PATINA_GC_ZEAL=major\|minor\|alternate\|move-all\|entry`, `PATINA_GC_VERIFY=1`, `PATINA_GC_VERIFY_ROOTS=1` | torture lanes |
 | debug-poison | debug builds: eager poisoning sweep, hole quarantine, `DEAD_SLOT` fill | use-after-free detection |
 | two-mutator | `PATINA_GC_MUTATORS=2`: two `Mutator`s alternate deterministically on one OS thread | N-readiness lane, generalized at stage 9 into a seeded multi-carrier simulation |
 | GC workers | `PATINA_GC_WORKERS=n` (stage P); 1 in the deterministic lanes | large live heaps |
@@ -2027,7 +2025,7 @@ criterion for now (decision 10 on [#782]).
 | Provenance; scope sets | A document owns its location table and compacts it while streaming; expansion chains are interned per document; the scope-set table is weak (ids recycled), and reports which expansion scopes live identifiers still carry. Built at 4c.2 ([#788]): a per-heap table, a plain `Heap` field under the heap's borrow (decision 18 on [#782]), each identifier holding its set's id, freed by the sweep for every set no marked identifier carries, charged as external bytes, counted by `scope-sets` (`docs/GC_DESIGN.md` §9.9). The report, built at 4c.3 ([#789]), is `Heap::scope_is_carried`, a scan of the table when asked: it counts the identifiers' sets and each live macro object's compiled-template scopes, which the macro object interns as one set and marks, and not tree-walker code (decision 19 on [#782]), which 5c.9's marking counts beside it ([#1055]; `docs/GC_DESIGN.md` §9.10) | [#612]; [#788]; [#789] | 1 chains; 4c |
 | `CoreExpr` literal pool | Scoped to one compilation (§11.3) | — | 3 |
 | Descriptors, record types | Mark-region with hole reuse inside the NMS; [K3](#k3) reports it | steady | 5c |
-| JIT code | Freed per unit, through size-segregated slabs and a coalescing list; fragmentation shown in `GcStats`; capped; gated by `eval-lambda` and `eval-redefine`. Stage 6 is a spike on an unmerged branch, so it freezes only the interface: `install_code` and per-unit free | — | 6 interface; the JIT track's first merged stage (decision 20) |
+| JIT code | Freed per unit; a block of 64 KiB goes back with its last body; its blocks counted in `code-bytes` and its bodies in `(jit-stats)`; capped; gated by `eval-lambda` and `eval-redefine` | — | the JIT track's first merged stage (decision 20) |
 | JIT embedded addresses | §11.2's fourth case: an NMS object that the unit's constants or link table reference may be embedded; under R a cell behind a re-pointable record stays under `WATCHED` | — | 5c, 6 |
 | Heap blocks, LOS cache, mark segments | Empty runs returned within 2 majors (one at an idle trim); empty blocks in partly occupied runs decommitted one by one; partly occupied blocks reused, then evacuated by the footprint trigger (M5) | [#616] | 5e, 8 |
 | Green-thread stacks | Fixed-size, never relocated, lazily committed, trimmed by page and charged, under a per-heap bound on stack address space; whether each thread gets its own reservation or a slot in a chunked one is decided by stage 9's probe (§18.1's stack rule). No guard page, since every push passes the frame-entry check (§11.1) | — | 9 |
@@ -2037,7 +2035,7 @@ The design also fixes the failures that §17.5 lists without an issue, and those
 their peak length (4–16 B per slot).
 
 Each per-owner key arrives with its table, `code-units` ahead of 4b.9's link tables (§17.1's SS5 row): `symbols`,
-`namespaces`, `cells`, `binding-records`, `code-units`, `descriptor-bytes`, `jit-code-bytes`, `external-bytes` by kind,
+`namespaces`, `cells`, `binding-records`, `code-units`, `descriptor-bytes`, machine code (a part of `code-bytes`; alone in `(jit-stats)`), `external-bytes` by kind,
 `scope-sets`, `documents`, `ports` and `threads`. Alongside them `(gc-stats)` carries `metadata-bytes`,
 `sparse-bytes` and `bytes-decommitted`; the in-pause work counters; from stage 0 `resident-bytes` and `cpu-us`; from 5e `memory-budget`.
 
@@ -2072,7 +2070,7 @@ has its own budget, as now. It is not a singleton (§14): an embedder that wants
 | Threads | started, unterminated | charged stacks under `max_heap`; one `--stack-max` slot of address space each | optional `PATINA_MAX_THREADS` | `thread-start!` raises `&heap-exhausted` | 9 |
 | Native (Rust) stack | Rust recursion in the reader, expander, compiler and printer | the OS thread's stack (the main thread's `ulimit -s`; carriers spawned at the same size) | — | a catchable error from a depth guard; today a process abort ([#617]) | now |
 | Descriptors | open file ports | `RLIMIT_NOFILE` | OS; lanes pin it | post a major when opens − closes since the last major reach min(128, limit/4); on `EMFILE`, collect and retry once, then a file error ([#607]) | 1, 4a |
-| JIT code | installed bodies | set by the JIT track's first merged stage | `PATINA_JIT_CODE_MAX` | stop tiering up; no error | first merged JIT stage |
+| JIT code | blocks of machine code | 8 MiB, or a 16th of the heap's limit where that is less | `HeapConfig::max_code` | stop tiering up; no error | first merged JIT stage |
 | Address space | heap reservation (from the ceiling); main stack; 256 MiB store buffer per mutator; JIT reservation; green-thread stacks | fitted under `RLIMIT_AS`; a stack cap or a heap ceiling that is set above B is held to B before it is reserved ([#929]; 5a builds the heap's) | — | smaller reservations, then [K13](#k13)'s fallback; the store buffer's soft limit collects first | 4d, 5a, 5e, 7, 9 |
 
 **At the heap limit:**
@@ -2503,7 +2501,7 @@ the plan stops after it.
 | 9 | Threads readiness: the `GreenThread` split; thread, mutex and condition-variable objects with their root rule and `FinalKind::Thread`, on both backends; deep-bound `parameterize`; safe regions | 7–10 | the Linux stack probe, then per-thread or chunked stacks as it decides (§18.1), under the per-heap stack address-space bound; idle trims at thread waits and mid-datum reads; the thread rows of the steady-state lane | the seeded multi-carrier simulation lane (addition C8); `GreenThread` asserted (C11) | two-mutator lane green; thread-lifetime tests on both backends; decision 23 recorded; ≤ 1% in instructions | SRFI 18 (M:1) can start | — |
 | SRFI 18 | The SRFI 18 library on M:1, VM first, including the helper pool for blocking I/O (outside this plan) | 6–11 [I] (§18.3), outside the totals | — | — | matrix rows for thread switches, cross-thread continuations and `thread-terminate!` on both backends; if JIT code is merged, Tick-mode counts equal to the interpreter's (§12) | programs get SRFI 18 threads; §18.7's start condition 2 needs it | filed when it starts |
 | P | Parallel stop-the-world marking (§14): triggered by measurement, budgeted | 4–6 | — | the worker loop callable from any thread (addition C7) | starts only if `large-live`'s major at 1 GiB live exceeds 100 ms after stage 5, which the estimate (120–320 ms) predicts; then marking ≥ 2.5× faster on 4 workers, with output identical to one worker | majors on large live heaps scale with cores, with no threading decision | — |
-| JIT | The JIT track's first merged stage (outside this plan) | outside this plan | the code allocator (slabs, coalescing list), its cap `PATINA_JIT_CODE_MAX`, and the `eval-lambda` and `eval-redefine` rows | — | once the SRFI 18 row has landed, Tick-mode counts equal to the interpreter's (§12); once stage 7 has landed, `jit-invalidate` zeal on a generational heap with the verifier on (§13); the host-`Leaf` allocation test (§16). Stage 7 and the SRFI 18 row carry the same two gates, so each gates whichever of the two rows lands second | — | — |
+| JIT | The JIT track's first merged stage (outside this plan) | outside this plan | the code memory (decision 20), its cap, and the `eval-lambda` and `eval-redefine` rows | — | once the SRFI 18 row has landed, Tick-mode counts equal to the interpreter's (§12); once stage 7 has landed, the eager lanes on a generational heap with the verifier on (`jit-invalidate` was planned here, but nothing is ever invalidated: decision 20); the host-`Leaf` allocation test (§16). Stage 7 and the SRFI 18 row carry the same two gates, so each gates whichever of the two rows lands second | — | — |
 | — | *Optional, each on its own trigger:* copying nursery ([K4](#k4)); C′ (decision 18, [K15](#k15)); boot-image static space (its immutable part only, §7); incremental marking (a latency goal, §14's prerequisites); evaluator-owned `StepRoots` for the tree-walker; native call/ret ([K11](#k11)); isolates (decision 7, §18.1) | — | — | — | — | — | filed when triggered |
 
 **Documents each stage updates**, besides `docs/GC_DESIGN.md`, which every stage rewrites (the stage issues carry
