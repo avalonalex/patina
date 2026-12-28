@@ -50,7 +50,9 @@
     (let ((c (next)))
       (if (eof-object? c) (bad at "something is missing after this"))
       (let ((name (token (list c))))
-        (cond ((= 1 (string-length name)) c)
+        (cond ((and (= 1 (string-length name)) (char<=? c #\xFFFF)) c)
+              ((= 1 (string-length name))       ; chibi reads another one in a program
+               (bad at "write this character with its number: #\\x" (number->string (char->integer c) 16)))
               ((assoc name '(("space" . 32) ("newline" . 10) ("tab" . 9) ("return" . 13)
                              ("null" . 0) ("alarm" . 7) ("backspace" . 8) ("delete" . 127)
                              ("escape" . 27)))
@@ -163,35 +165,42 @@
          (or (not (memv (car cs) '(#\+ #\- #\.))) (null? (cdr cs))
              (not (or (digit? (cadr cs) 10)
                       (and (char=? #\. (cadr cs)) (pair? (cddr cs)) (digit? (third cs) 10))))))))
-;; The number t, or #f.  12, -1/2, .5, 1.5e3, +inf.0, 1+2i, and #x, #b, #o, #d, #e, #i before it.
+;; The number t, or #f.  12, -1/2, .5, 1.5e3, +inf.0, 1+2i, and #x, #b, #o, #d, #e, #i before it.  But
+;; chibi reads #e4.35 as a number that is only near to it, and a long one before an e as an exact one.
 (define (plain-number? t)
   (define radix 10)
-  (define longest 6)
+  (define mark #f)                      ; #\e or #\i, if it says so
   (define (digits cs)                   ; what comes after one or more digits, or #f
     (and (pair? cs) (digit? (car cs) radix)
          (let next ((cs cs)) (if (and (pair? cs) (digit? (car cs) radix)) (next (cdr cs)) cs))))
   (define (after c cs) (and (pair? cs) (char=? c (car cs)) (cdr cs)))
   (define (sign cs) (or (after #\+ cs) (after #\- cs)))
-  (define (power cs)                    ; one with five digits would take for ever, after #e, and
-                                        ; Gauche does not read #e1e999
+  (define (power cs)                    ; an exponent has at most four digits
     (let* ((e (or (after #\e cs) (after #\E cs))) (rest (and e (digits (or (sign e) e)))))
-      (cond ((not e) cs) (rest (and (< (- (length e) (length rest)) longest) rest)) (else #f))))
+      (cond ((not e) cs) (rest (and (not (eqv? mark #\e)) (< (- (length e) (length rest)) 6) rest)) (else #f))))
   (define (size cs)                     ; what comes after a number without a sign, or #f
     (let ((rest (digits cs)))
       (cond ((and rest (after #\/ rest)) => digits)
             ((not (= radix 10)) rest)
             ((after #\. (or rest cs))
-             => (lambda (l) (let ((end (digits l))) (cond (end (power end)) (rest (power l)) (else #f)))))
-            (else (and rest (power rest))))))
+             => (lambda (l)
+                  (let ((end (digits l)))
+                    (cond ((eqv? mark #\e) #f) (end (power end)) (rest (power l)) (else #f)))))
+            (else (and rest (or (null? rest) (< (- (length cs) (length rest)) 16)
+                                (not (memv (car rest) '(#\e #\E))))
+                       (power rest))))))
+  (define (zero? cs)                    ; before the / or the e of one that begins here
+    (cond ((or (null? cs) (memv (car cs) '(#\/ #\e #\E #\i))) #t)
+          ((memv (car cs) '(#\0 #\.)) (zero? (cdr cs)))
+          (else #f)))
   (define (imaginary? cs)               ; +2i, and not 0
-    (let* ((from (and (= radix 10) (sign cs))) (rest (and from (or (size from) from))))
-      (and rest (equal? rest '(#\i))
-           (or (eq? rest from) (any? (lambda (c) (memv c (string->list "123456789"))) from)))))
+    (let* ((from (and (= radix 10) (not mark) (sign cs))) (rest (and from (or (size from) from))))
+      (and rest (equal? rest '(#\i)) (or (eq? rest from) (not (zero? from))))))
   (let next ((cs (string->list t)))
     (if (and (pair? cs) (char=? #\# (car cs)))
         (let ((r (and (pair? (cdr cs))
                       (assv (char-downcase (cadr cs)) '((#\x . 16) (#\b . 2) (#\o . 8) (#\d . 10) (#\e . #f) (#\i . #f))))))
-          (and r (begin (if (cdr r) (set! radix (cdr r))) (if (char-ci=? #\e (cadr cs)) (set! longest 3)) (next (cddr cs)))))
+          (and r (begin (if (cdr r) (set! radix (cdr r)) (set! mark (car r))) (next (cddr cs)))))
         (let ((rest (size (or (sign cs) cs))))
           (and (or (equal? rest '()) (imaginary? cs) (and rest (imaginary? rest))
                    (member t '("+inf.0" "-inf.0" "+nan.0" "-nan.0")))

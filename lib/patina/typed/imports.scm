@@ -105,7 +105,10 @@
         (begin
           (well-formed! (car set) set)
           (case (car set)
-            ((only) (let ((l (inner (cddr set)))) (map (lambda (x) (the-one x l)) (cddr set))))
+            ((only) (if (let changed? ((s (second set)))
+                          (and (changes-names? s) (or (memq (car s) '(prefix rename)) (changed? (second s)))))
+                        (wrong "chibi does not find these names behind a new one: put the only inside"))
+                    (let ((l (inner (cddr set)))) (map (lambda (x) (the-one x l)) (cddr set))))
             ((except) (let ((l (inner #f)))
                         (for-each (lambda (x) (the-one x l)) (cddr set))
                         (all-but (cddr set) l)))

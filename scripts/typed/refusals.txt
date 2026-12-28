@@ -185,6 +185,16 @@ expand.scm: a macro looks for #3
     test
 expand.scm: a macro looks for the
     systems
+files.scm: Gauche can take
+    systems
+files.scm: Gauche imports this library when it is asked for it:
+    systems
+files.scm: chibi looks for this in the folders of all libraries, and th
+    systems
+files.scm: one of the systems has a library
+    systems
+files.scm: the systems do not agree whether #2
+    systems
 files.scm: is in two files,
     systems
 files.scm: is a library of standard Scheme, and here is another one
@@ -319,6 +329,8 @@ guards.scm: its condition asks whether two things are the same, and what
     careful
 guards.scm: a macro has made what reads the field in its condition
     unknown
+imports.scm: chibi does not find these names behind a new one: put the on
+    systems
 imports.scm: is not exported there
     unknown
 imports.scm: one name is renamed twice here, and the systems do not agree

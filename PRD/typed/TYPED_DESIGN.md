@@ -4836,23 +4836,25 @@ is above all:
 | has a `cond-expand` in which no clause fits | an error in Patina and Gauche, and nothing in chibi |
 | gets an `include` from a macro | nobody says beside which file one has to look |
 | is included from another folder, and has an `include` itself | in a program Patina and Gauche look beside the file, and chibi where it was started. In the declarations of a library all of them look beside the library |
-| has an `include` inside a `begin` of a library | chibi looks for that file where the program was started. Outside of the `begin`, as a declaration, all look beside the library |
+| has an `include` inside a `begin` of a library | chibi looks for that file where the program was started. Outside of the `begin`, as a declaration, all look beside the library. But chibi looks beside the *other* libraries too, so there may be no second file with this name |
 | wants the value of an `include` | `#f` in chibi, and in the others the value of the last expression |
-| imports a library that is in two of the folders, or that has the name of a standard one | they look into the folders in another order |
+| imports a library that is in two of the folders, or that has the name of a standard one | they look into the folders in another order. And Gauche takes `a.scm` for the library `(a)`, if it comes first |
+| imports a library of yours with the name `(user)`, `(meta)`, `(null)`, or one that begins with `chibi`, `gauche` or `r7rs` | one of them has such a library from the start, and never opens your file |
+| imports `(only (prefix (a) b:) b:c)` | chibi looks for the name that was there before. The `only` has to be inside |
 | has an `import` in a library after a `begin` | Gauche does not know the names in what stands before |
-| asks with `cond-expand` for a library of yours, `(library (a))` | Gauche looks for it in another way |
+| asks with `cond-expand` for a library of yours, `(library (a))`, or for `srfi-43` | Gauche looks for the first in another way, and the second it *imports* when it is asked for it. Then `vector-map` is another one |
 | does not import `...`, and has a macro with dots | chibi takes them for a variable |
 | imports a library whose file has something after it | chibi and Gauche run that too, and Patina does not |
 | uses a macro that looks for a word, such as `in`, that its library defines, and the program has another `in` | chibi finds it, or does not, in other cases than Patina |
 | has something that this system reads in another way than the checker | the checker needs the places, so it has a reader of its own. It reads each file with `read` as well, and compares |
-| has a name or a number that is not written as in the standard, or `1@0` or `1+0i` | `1@0` is 1 in Patina and 1.0 in Gauche, and `a\|b\|` is one name in chibi and two in Patina |
+| has a name or a number that is not written as in the standard, or `1@0` or `1+0i` | `1@0` is 1 in Patina and 1.0 in Gauche, and `a\|b\|` is one name in chibi and two in Patina. `#e4.35` is a number near to 4.35 in chibi, and exact in the others |
 
 A `cond-expand` is read for the system on which the checker runs. On another one the program is another program, so
 check it there too. The checker itself runs on all of them. And a library in the same file as its program is not for
 chibi 0.12, which knows `define-library` only in a file of its own: such a program stops there in its first line. So
 does one with `(only (a) g)`, if `(a)` exports `g` with a `rename`: that chibi does not find it.
 
-What the attackers found here ([#1414](https://github.com/avalonalex/patina/issues/1414)) was nearly always the same
+What the attackers found here ([#1414](https://github.com/avalonalex/patina/issues/1414), [#1473](https://github.com/avalonalex/patina/issues/1473)) was nearly always the same
 mistake: the checker was right about the program that it had read, and the system then ran another one.
 
 ### A whole program

@@ -85,9 +85,9 @@
                        (filter (lambda (name) (< 0 (string-length name) 200)) (names a)))))))
   (or (equal? (short a) (short b))
       (and (not (eq? (absolute? a) (absolute? b))) (there? a) (there? b) (same? a b))))
+(define (all-roots) (append (roots-now) (map (lambda (f) (string-append f "/")) (library-folders))))
 (define (files-called name end)
-  (filter there? (map (lambda (folder) (short (string-append folder (path-of name) end)))
-                      (append (roots-now) (map (lambda (f) (string-append f "/")) (library-folders))))))
+  (filter there? (map (lambda (folder) (short (string-append folder (path-of name) end))) (all-roots))))
 ;; The file of the library with this name, or #f.  Systems do not look into the folders in the same
 ;; order, so there may be only one.
 (define (file-with name)
@@ -97,7 +97,18 @@
            => (lambda (other)
                 (wrong (list (code name) "is in two files," (car files) "and" (string-append other ",")
                              "and the systems do not agree which one they take"))))
+          ((and (pair? files)           ; in one folder a.sld comes first
+                (any? (lambda (end)
+                        (any? (lambda (f) (and (not (equal? (folder f) (folder (car files)))) f))
+                              (files-called name end)))
+                      '(".scm" ".sci")))
+           => (lambda (f) (wrong (list "Gauche can take" f "for the library" (code name)))))
           (else (car files)))))
+;; A system has libraries of its own from the start, and does not open a file for one of these.
+(define (taken? name)
+  (or (memq (car name) '(chibi gauche r7rs))
+      (member name '((user) (scheme) (keyword) (null) (util match) (file util) (meta) (auto)))
+      (and (pair? (cdr name)) (equal? '(patina internal) (list (car name) (second name))))))
 (define (patinas-own? file name) (there? (string-append (root file name) "patina/typed/files.sld")))
 ;; Nobody can put another library in the place of a standard one, but in Patina's own folder it is.
 (define (standard-one name)
@@ -140,8 +151,20 @@
              (if (not (equal? (short beside) (short (folder (file-now)))))
                  (wrong (list "this file is included itself, from another folder, and the systems do"
                               "not agree in which of the two they look then")))
-             (contents (string-append beside name)))))
+             (let ((file (string-append beside name)))
+               (cond ((and (library-read)
+                           (any? (lambda (f) (and (there? f) (not (same-file? f file)) f))
+                                 (map (lambda (root) (string-append root (folder (path-of (library-read))) name))
+                                      ;; if the library is there too, then who imports it hears of that
+                                      (filter (lambda (root)
+                                                (not (there? (string-append root (path-of (library-read)) ".sld"))))
+                                              (all-roots)))))
+                      => (lambda (other)
+                           (wrong (list "chibi looks for this in the folders of all libraries, and there is another one,"
+                                        (string-append other ":") "give this one another name")))))
+               (contents file)))))
      names)))
+(define library-read (make-parameter #f))       ; the name of the library whose declarations we read
 ;; What stands in (typed (use x ...) form ...).  In a file everybody knows where x comes from.  With
 ;; (export x ...) others see only these, and a procedure in front says so.
 (define (what-is-typed forms means?)
@@ -168,6 +191,8 @@
 (define (chosen clauses use?)
   (define (has-library? name)
     (if (not (library-name? name)) (wrong "this names no library:" (list (code name))))
+    (if (eq? 'patina (car name))
+        (wrong (list "the systems do not agree whether" (code name) "is there")))
     (or (member name libraries-here)
         (and (if (file-with name) (not (patinas-own? (file-with name) name))
                  (or (pair? (files-called name ".scm")) (pair? (files-called name ".sci"))))  ; for Gauche
@@ -178,7 +203,10 @@
   (define (so? r)
     (if (and (pair? r) (not (symbol? (car r))))
         (wrong "a macro makes this condition, and some systems do not know its words then"))
-    (cond ((symbol? (as-data r)) (or (eq? (as-data r) 'else) (memq (as-data r) (features))))
+    (cond ((and (symbol? (as-data r)) (equal? "srfi-" (start-of (symbol->string (as-data r)) 5)))
+           (wrong (list "Gauche imports this library when it is asked for it:" (code r))
+                  (list "ask for a library:" (code '(library (srfi n))))))
+          ((symbol? (as-data r)) (or (eq? (as-data r) 'else) (memq (as-data r) (features))))
           ((not (and (list? r) (pair? r))) (wrong "this is no name of a feature:" (list (code r))))
           ((eq? (car r) 'and) (every? so? (cdr r)))
           ((eq? (car r) 'or) (any? so? (cdr r)))
@@ -225,7 +253,11 @@
 (define (library-part file form)
   (if (not (and (list? form) (pair? (cdr form)) (library-name? (second form))))
       (at form (lambda () (wrong "this is no library:" (list (code form))))))
-  (parameterize ((roots-now (cons (root file (second form)) (roots-now))) (file-now file))
+  (if (taken? (second form))
+      (at form (lambda () (wrong (list "one of the systems has a library" (code (second form))
+                                       "of its own, and does not look for another one")))))
+  (parameterize ((roots-now (cons (root file (second form)) (roots-now))) (file-now file)
+                 (library-read (second form)))
     (define late #f)
     (let next ((ds (cddr form)) (sets '()) (exports '()) (forms '()))
       (if (null? ds) (list (second form) sets exports forms late)
