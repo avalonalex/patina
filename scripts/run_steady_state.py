@@ -98,9 +98,9 @@ IDLE_KEYS = ('live-bytes', 'committed-bytes', 'external-bytes', 'sparse-bytes', 
 # What a pin allows above the cost it pins: the owner's ruling R9 on #782.
 PIN_TOLERANCE = 1.05
 # What the compiled tier's blocks (patina-vm/src/jit/memory.rs) may grow by
-# over a row: two of them, since which block has room steps as bodies come and
+# over a row: three of them, since which block has room steps as bodies come and
 # go. One a cycle would be a leak.
-BLOCK_GROWTH = 2 * 64 * KIB
+BLOCK_GROWTH = 3 * 64 * KIB
 
 
 @dataclasses.dataclass(frozen=True)

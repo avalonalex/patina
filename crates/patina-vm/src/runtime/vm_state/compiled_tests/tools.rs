@@ -36,12 +36,15 @@ fn a_machine_stops_after_so_many_bodies() {
 fn compiled_code_leaves_as_often_as_it_is_told() {
     let program = "
         (define v (make-vector 3 1))
+        (define port (open-output-string))
         (define (sum l) (if (pair? l) (+ (sum (cdr l)) (car l)) 0))
         (define (loop n x)
           (vector-set! v 1 x)
+          (write-char #\\x port)
           (if (< n 1) (vector-ref v 1) (loop (- n 1) (* x 1.5))))
         (define (again n) (if (= n 0) '() (cons (cons n (loop 3 1.)) (again (- n 1)))))
-        (let ((l (again 40))) (list (sum (map car l)) (cdar l)))";
+        (let ((l (again 40))) (list (sum (map car l)) (cdar l)
+          (string-length (get-output-string port))))";
     let mut counts = Vec::new();
     let mut seen = Vec::new();
     // Many, since a loop falls in step with some of them.
@@ -56,7 +59,11 @@ fn compiled_code_leaves_as_often_as_it_is_told() {
         let machine = interpreter.backend().machine();
         let record = |left| machine.borrow().jit.as_ref().unwrap().left_at.replace(left);
         record(Some(Vec::new()));
-        assert_eq!(evaluate(&interpreter, program), "(820 3.375)", "{every}");
+        assert_eq!(
+            evaluate(&interpreter, program),
+            "(820 3.375 160)",
+            "{every}"
+        );
         let left = record(None).unwrap();
         counts.push(left.len());
         seen.extend(left);

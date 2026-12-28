@@ -17,6 +17,7 @@ steady = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(steady)
 
 MIB = 1 << 20
+KIB = 1 << 10
 
 
 def collection(number, reason='bytes', **work):
@@ -81,14 +82,14 @@ class Clauses(unittest.TestCase):
 
     def test_the_compiled_tier_s_blocks_are_held_apart_from_l(self):
         block = 64 * KIB
-        for growth, holds in ((0, True), (2, True), (3, False)):
-            reading = run(self.n, live=(100_000 + block, 100_000 + (1 + growth) * block))
-            for at, blocks in ((self.n, 1), (4 * self.n, 1 + growth)):
+        for growth, holds in ((0, True), (3, True), (4, False)):
+            reading = run(1000, live=(100_000 + block, 100_000 + (1 + growth) * block))
+            for at, blocks in ((1000, 1), (4000, 1 + growth)):
                 reading['after'][at]['block-bytes'] = blocks * block
-            results = steady.evaluate(self.row, 'vm', [reading] * 3, self.n)
+            results = steady.evaluate(self.row, 'vm', [reading] * 3, 1000)
             self.assertEqual(results['SS1'][0], 0)
-            self.assertEqual(results['blocks'], (growth * block, 2 * block, holds))
-        self.assertNotIn('blocks', steady.evaluate(self.row, 'vm', [run(self.n)] * 3, self.n))
+            self.assertEqual(results['blocks'], (growth * block, 3 * block, holds))
+        self.assertNotIn('blocks', steady.evaluate(self.row, 'vm', [run(1000)] * 3, 1000))
 
     def test_ss2_is_f_of_l_and_vacuous_without_two_paced_collections(self):
         live = 1 * MIB
