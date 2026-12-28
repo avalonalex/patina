@@ -4,10 +4,11 @@
 //! code is added from Rust, on the thread that runs it, so none of it runs
 //! meanwhile.
 //!
-//! A block goes back to the system with the last body in it. Code never moves
-//! and no body gets another, so nothing waits for old code to finish: the
-//! machine gives a body up once no frame, closure or continuation has it, and
-//! only then its code.
+//! A block goes back to the system with the last body in it, but for one, which
+//! stays for the next body: a program may run many forms that are each compiled
+//! and gone again, and each would map a block. Code never moves and no body gets
+//! another, so nothing waits for old code to finish: the machine gives a body up
+//! once no frame, closure or continuation has it, and only then its code.
 
 use super::Fragment;
 use patina_core::Heap;
@@ -96,11 +97,16 @@ impl CodeMemory {
         };
         let at = self.blocks.iter().position(holds).expect("its block");
         self.blocks[at].bodies -= 1;
-        let last = self.blocks[at].bodies == 0;
-        if last {
-            self.blocks.swap_remove(at);
+        if self.blocks[at].bodies > 0 {
+            return false;
         }
-        last
+        let empty = self.blocks.iter().filter(|shared| shared.bodies == 0);
+        if empty.count() > 1 || self.blocks[at].block.len > BLOCK {
+            self.blocks.swap_remove(at);
+        } else {
+            self.blocks[at].block.used = 0;
+        }
+        true
     }
 }
 

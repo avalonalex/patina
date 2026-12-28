@@ -702,8 +702,9 @@ anew at each turn.
 A machine maps blocks of 64 KiB as it needs them, with ordinary page protection (`mprotect`). A block is writable only
 while the interpreter copies a finished body into it, and executable the rest of the time. That is possible because the
 interpreter installs a body only when no compiled code of that machine is running. A body holds its block until the GC
-releases the code's unit, and a block is unmapped with its last body. Bodies are never replaced, so nothing has to wait
-for old code to finish. A body that needs more than a block has one of its own, of as many times 64 KiB as it takes.
+releases the code's unit, and a block is unmapped with its last body, but for one empty block, which stays for the next
+body: a program can run many forms that are each compiled and gone again. Bodies are never replaced, so nothing has to
+wait for old code to finish. A body that needs more than a block has one of its own, of as many times 64 KiB as it takes.
 
 Each block is charged to the heap as code is (`Heap::charge_code`), so it is in `(gc-stats)`'s `code-bytes` and counts
 toward the heap's limit. A program of the benchmark set holds 12 KiB of machine code in the median, and `compiler`,
@@ -745,7 +746,7 @@ hosted Macs do not enforce its protection [S], so only a real Mac could test it.
   |---|---|
   | `bodies`, `bodies-compiled` | The bodies that have machine code now, and all that ever had |
   | `bodies-refused` | The times that a body was due and there was no room for it |
-  | `instructions-compiled` | The bytecodes of the bodies compiled |
+  | `instructions-compiled` | The bytecodes translated, with those of a body that then had no room |
   | `block-bytes`, `block-limit` | The bytes of the blocks, and the most there may be |
   | `compile-us` | Microseconds spent compiling |
   | `call-exits`, `return-exits`, `other-exits` | How often compiled code left at a call or a return that is the interpreter's, or at another instruction |

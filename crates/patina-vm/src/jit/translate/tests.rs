@@ -193,13 +193,27 @@ fn blocks_go_back_with_their_last_body() {
     // A small one still has room, beside the first two.
     held.push((memory.add(&heap, &body(6, 100)).unwrap(), 6));
     check(&memory, &held, 4);
-    for (first, blocks) in [(0, 4), (2, 2), (0, 2), (0, 1), (0, 0)] {
+    for (first, blocks) in [(0, 4), (2, 2), (0, 2), (0, 2), (0, 1)] {
         memory.release(held.remove(first).0);
         check(&memory, &held, blocks);
     }
-    // And all of it is there again.
-    let at = memory.add(&heap, &body(7, 4 * BLOCK - 64)).unwrap();
-    check(&memory, &[(at, 7)], 4);
+    // The one that stays has all its room again, and code that is over other
+    // code runs. It goes too once another is empty.
+    let whole = [7, 8].map(|exit| (memory.add(&heap, &body(exit, BLOCK - 64)).unwrap(), exit));
+    check(&memory, &whole, 2);
+    for (at, _) in whole {
+        memory.release(at);
+    }
+    check(&memory, &[], 1);
+    let [first, again] = [9, 10].map(|exit| {
+        let at = memory.add(&heap, &body(exit, 100)).unwrap();
+        check(&memory, &[(at, exit)], 1);
+        memory.release(at);
+        at
+    });
+    assert_eq!(first, again);
+    let at = memory.add(&heap, &body(11, 3 * BLOCK - 64)).unwrap();
+    check(&memory, &[(at, 11)], 4);
     drop(memory);
     assert_eq!(heap.code_bytes(), charged);
 }
