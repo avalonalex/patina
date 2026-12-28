@@ -736,4 +736,34 @@
     (export hoped-limit) (define hoped-limit "a"))
   (still 1 (below 1)))
 
+(test-group "a test that a type asks for (#1313)"
+  (fine (: tiny? (-> Integer Boolean)) (define (tiny? n) (below? n 10))
+        (: below? (-> Integer Integer Boolean)) (define (below? n k) (< n k)))
+  (gives 4 (typed (use tiny?) (: root (-> (n : Integer where (tiny? n)) (r : Integer where (< r 10))))
+                  (define (root n) n) (root 4)))
+  (says ("in (root 40)" "   I cannot see that (tiny? 40)") (use root) (root 40))
+  (gives 5 (typed (use root tiny?) (: tiny-root (-> Integer Integer)) (define (tiny-root n) (if (tiny? n) (root n) 0)) (tiny-root 5)))
+  (says ("in (define tiny?)"
+         "   a type of code that was checked before asks for this test, or one that calls it does, and it relies on what this did"
+         "   give the new one another name")
+    (: tiny? (-> Integer Boolean)) (define (tiny? n) #t))
+  (says ("in (define below?)"
+         "   a type of code that was checked before asks for this test, or one that calls it does, and it relies on what this did"
+         "   give the new one another name")
+    (: below? (-> Integer Integer Boolean)) (define (below? n k) #t))
+  (still 5 (typed (use tiny-root) (tiny-root 5)))
+  (fine (: free? (-> Integer Boolean)) (define (free? n) (and (< n 10) (not (free? (+ n 1))))))
+  (gives #t (typed (: free? (-> Integer Boolean)) (define (free? n) #t) (free? 5)))
+  (says ("one: in (: one (-> (n : Integer where (tall? n)) Integer))"
+         "   I do not see that tall? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: (set! tall? ...)")
+    (: tall? (-> Integer Boolean)) (define (tall? n) (< 10 n))
+    (: one (-> (n : Integer where (tall? n)) Integer)) (define (one n) n)
+    (set! tall? (lambda (n) #t)))
+  (fine (believe told? (-> Integer Boolean)))
+  (says ("two: in (: two (-> (n : Integer where (told? n)) Integer))"
+         "   this is not a test that a type can use: (told? n)")
+    (believe told? (-> Integer Boolean))
+    (: two (-> (n : Integer where (told? n)) Integer)) (define (two n) n)))
+
 (test-end "typed-again")

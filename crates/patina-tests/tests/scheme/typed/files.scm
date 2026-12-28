@@ -1506,4 +1506,51 @@
      "main.scm:2:33: in (: v Integer)"
      "   v has a type line already"
      "main.scm: refused, 1 complaint"))
+(test-group "a type asks for a test of another part (#1313)"
+  (accepted "one that a library exports, with a guard and another name" ("main.scm")
+     (("lib/own/order.sld" "(define-library (own order)"
+       "  (export sorted? least)"
+       "  (import (scheme base) (patina typed))"
+       "  (begin"
+       "    (typed (export sorted? least)"
+       "      (: sorted? (-> (Listof Integer) Boolean))"
+       "      (define (sorted? l)"
+       "        (or (null? l) (null? (cdr l)) (and (<= (car l) (cadr l)) (sorted? (cdr l)))))"
+       "      (: least (-> (l : (Listof Integer) where (sorted? l) (pair? l)) Integer))"
+       "      (define (least l) (car l)))))")
+      ("main.scm" "(import (scheme base) (patina typed notation) (rename (own order) (sorted? in-order?)))"
+       "(: rest (-> (l : (Listof Integer) where (in-order? l)) (r : (Listof Integer) where (in-order? r))))"
+       "(define (rest l) (if (null? l) l (cdr l)))"
+       "(define (sorted? x) #t)"
+       "(least '(1 2))"))
+     "lib/own/order.sld (own order): accepted; 2 procedures with type lines"
+     "main.scm: accepted; 1 procedure with a type line; 1 without")
+  (refused "what it says is not so, and a test that looks at what is assigned" ("main.scm" "other.scm")
+     (("lib/own/limit.sld" "(define-library (own limit)"
+       "  (export small? now?)"
+       "  (import (scheme base) (patina typed notation))"
+       "  (begin"
+       "    (: small? (-> Integer Boolean))"
+       "    (define (small? n) (< n 10))"
+       "    (: limit Integer)"
+       "    (define limit 5)"
+       "    (: now? (-> Integer Boolean))"
+       "    (define (now? n) (< n limit))"
+       "    (set! limit 6)))")
+      ("main.scm" "(import (scheme base) (patina typed notation) (own limit))"
+       "(: f (-> (n : Integer where (small? n)) (r : Integer where (< r 10))))"
+       "(define (f n) n)"
+       "(f 10)")
+      ("other.scm" "(import (scheme base) (patina typed notation) (own limit))"
+       "(: f (-> (n : Integer where (now? n)) Integer))"
+       "(define (f n) n)"))
+     "lib/own/limit.sld (own limit): accepted; 2 procedures with type lines"
+     "main.scm:4:1: in (f 10)"
+     "   I cannot see that (small? 10)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"
+     "other.scm:2:1: f: in (: f (-> (n : Integer where (now? n)) Integer))"
+     "   I do not see that now? always gives the same answer for the same arguments, so a type cannot speak of it"
+     "   this is in the way: limit"
+     "other.scm: refused, 1 complaint; 1 without"))
+
 (test-end)

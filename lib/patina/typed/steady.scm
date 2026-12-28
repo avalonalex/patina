@@ -16,7 +16,7 @@
   (type source-type set-source-type!)   ; from its type line; `open` while that is being read; or #f
   (asked? source-asked? set-source-asked?!)     ; does a type ask for it?
   (calls source-calls set-source-calls!)        ; from one look at the text, see `walk-through`
-  (verdict source-verdict set-source-verdict!)  ; (what-is-wrong ends? source ...), see `judge`
+  (verdict source-verdict set-source-verdict!)  ; see `judged`
   (meaning source-meaning set-source-meaning!)  ; ((id ...) yes . no)
   (tries source-tries set-source-tries!))       ; so often it could not be read
 (define-record-type home
@@ -37,19 +37,36 @@
   (set! home-now (new-home items (scope-names sc) '() #f #f #f))
   (for-each (lambda (x) (let ((s (source-of x home-now))) (if s (ask-for! s)))) asked-in-types))
 (define (source-of x home)              ; of this name in that program, or #f
-  (cond ((assq x (home-sources home)) => cdr)
-        ((any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) (home-items home))
-         => (lambda (i)
-              (and ((kind? 'procedure) i) (item-expression i) (form-of? (item-expression i) 'lambda)
-                   (let ((s (new-source i (cdr (item-expression i)) home #f #f #f #f #f #f 0)))
-                     (set-home-sources! home (cons (cons x s) (home-sources home)))
-                     s))))
-        ((assq x (home-outside home))
-         => (lambda (b) (and (eq? 'standard (second b)) (source-of-rule (fourth b)))))
-        (else #f)))
+  (define (item-of x)
+    (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) (home-items home)))
+  (define (new i)
+    (let ((e (item-expression i)))
+      (and ((kind? 'procedure) i) (form-of? e 'lambda) (new-source i (cdr e) home #f #f #f #f #f #f 0))))
+  ;; (define y x) is a second name for it, as what a typed form in a file exports is one for what is
+  ;; behind the guard
+  (define (first-name x n)
+    (let* ((i (item-of x)) (e (and i (item-expression i))))
+      (if (and (symbol? e) (< n 5) (item-of e) (not (assigned-in-home? x home))) (first-name e (+ n 1)) x)))
+  (define (found x)
+    (cond ((assq x (home-sources home)) => cdr)
+          ((item-of x)
+           => (lambda (i)
+                (let ((s (new i))) (set-home-sources! home (cons (cons x s) (home-sources home))) s)))
+          ((assq x (home-outside home))
+           => (lambda (b) (and (eq? 'standard (second b)) (source-of-rule (fourth b)))))
+          (else #f)))
+  (found (first-name x 0)))
 (define (source-name s) (car (item-names (source-item s))))
 (define (source-form s) (item-form (source-item s)))
-(define (source-of-item i) (any? (lambda (l) (and (eq? i (source-item (cdr l))) (cdr l))) sources))
+(define (source-of-item i)              ; if a type asks for it
+  (define second-name? (symbol? (item-expression i)))
+  (any? (lambda (l)
+          (let ((s (cdr l)))
+            (and (or (eq? i (source-item s))
+                     (and second-name? (memq i (home-items (source-home s)))
+                          (eq? s (source-of (car (item-names i)) (source-home s)))))
+                 s)))
+        sources))
 (define (source-of-rule rule) (cond ((and rule (assq rule rules-of-sources)) => cdr) (else #f)))
 (define (ask-for! s)
   (if (not (source-asked? s))
@@ -93,16 +110,16 @@
 (set-own-test!
  (lambda (p names)
    (let* ((x (car p)) (b (assq x names)))
-     (define (no . lines) (parameterize ((place p)) (apply wrong lines)))
+     (define (no . lines) (apply wrong lines))
      (define (its-source)
        (cond ((and b (eq? 'standard (second b))) (source-of-rule (fourth b)))
              ((or (not b) (eq? 'variable (second b))) (source-of x home-now))
              (else #f)))
      (let ((s (and home-now (its-source))))
        (cond (s (ask-for! s)
-                (let ((t (type-of-source s names)) (bad (first (judge s))))
+                (let* ((t (type-of-source s names)) (bad (first (judge s))))
                   ;; and what an answer means can be that another one is so
-                  (for-each (lambda (s) (if (type-of-source s names) (ask-for! s))) (cddr (judge s)))
+                  (for-each (lambda (s) (if (type-of-source s names) (ask-for! s))) (cdr (judge s)))
                   (cond ((not t) (no (list "a type asks for" (code x) "- then it" needs-a-line
                                            (code (list ': x '(-> ... Boolean))))))
                         ((or (not (tagged? t 'fn)) (fn-rest t))
@@ -264,8 +281,9 @@
 
 ;;; All that s calls, directly or not, has to be steady.  And it ends if all of these do, if none leads
 ;;; back to s, and if there is one argument that is, at every call of itself, a part of what it was, or
-;;; a smaller natural number.
-(define (judge s)
+;;; a smaller natural number.  (judge s) is (what-is-wrong source ...), and what is wrong is (e) or #f.
+(define (judge s) (cdr (judged s)))
+(define (judged s)                      ; (do-the-texts-end? what-is-wrong source ...)
   (or (source-verdict s)
       (let ((seen '()) (bad #f) (ends? #t))
         (define (visit! s path)
@@ -275,7 +293,7 @@
                  (if (not (source-calls s)) (set-source-calls! s (walk-through s)))
                  (let ((l (source-calls s)))
                    (if (and (first l) (not bad)) (set! bad (first l)))
-                   (if (not (and (second l) (or (null? (fourth l)) (falling-argument s)))) (set! ends? #f))
+                   (if (not (second l)) (set! ends? #f))
                    (for-each (lambda (other) (visit! other (cons s path))) (third l))))
                 ((leads-back? s path) (set! ends? #f))))
         (define (leads-back? s path)    ; it was looked at before; does it come to one of these?
@@ -283,9 +301,11 @@
             (cond ((null? todo) #f) ((memq (car todo) path) #t) ((memq (car todo) done) (next (cdr todo) done))
                   (else (next (append (third (source-calls (car todo))) (cdr todo)) (cons (car todo) done))))))
         (visit! s '())
-        (let ((v (cons bad (cons (and (not bad) ends?) seen))))
-          (if (or bad (not (eq? 'open (source-type s)))) (set-source-verdict! s v))
-          v))))
+        (set-source-verdict! s (cons (and (not bad) ends?) (cons bad seen)))
+        (source-verdict s))))
+(define (ends? s)                       ; for this the type lines have to be known
+  (and (first (judged s))
+       (every? (lambda (s) (or (null? (fourth (source-calls s))) (falling-argument s))) (cdr (judge s)))))
 (define (falling-argument s)            ; its number, or #f
   (let* ((l (source-calls s)) (formals (list-ref l 4)) (t (source-type s)))
     (and formals
@@ -320,7 +340,7 @@
             (if (not r) (cons no no)
                 (cons (as-far-as (result-then r) last-id) (as-far-as (result-else r) last-id))))))
   (cond ((source-meaning s))
-        ((or (in-a-question?) (memq s (being-read)) (not (tagged? (source-type s) 'fn)) (not (cadr (judge s))) (not (home-scope (source-home s)))
+        ((or (in-a-question?) (memq s (being-read)) (not (tagged? (source-type s) 'fn)) (not (ends? s)) (not (home-scope (source-home s)))
              (not (= (length (fn-params (source-type s))) (length (first (source-lines s)))))
              (> (source-tries s) 20))
          #f)
@@ -400,5 +420,5 @@
 (define (why-not-read f)
   (let* ((a (and (memq (car f) '(is isnt)) (tagged? (second f) 'ask) (second f)))
          (s (and a (assv (second a) sources))))
-    (and s (not (cadr (judge (cdr s))))
+    (and s (not (ends? (cdr s)))
          (list "I do not see that" (code (source-name (cdr s))) "always ends, so I do not read what its answer means"))))
