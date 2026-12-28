@@ -10,7 +10,7 @@ pub mod apply_context;
 pub mod primitives;
 pub mod registry;
 
-pub use apply_context::ApplyContext;
+pub use apply_context::{ApplyContext, JitStats};
 #[doc(hidden)]
 pub use registry::{
     BuiltinStart, BuiltinStep, LoadOutcome, LoadedResume, TaggedBuiltinStep, call_again_step,

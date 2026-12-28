@@ -292,11 +292,8 @@ impl<'s> Running<'s> {
         }
         // An instruction of the code: the one that its translation left at.
         debug_assert!(left.pc < self.code.instructions.len());
-        #[cfg(test)]
-        if let Some(all) = &mut *jit.left_at.borrow_mut() {
-            all.push(format!("{:?}", self.code.instructions[left.pc]));
-        }
         let failed = jit.failure.get().is_some();
+        jit.note_exit(&self.code.instructions[left.pc], failed);
         self.next = self.first.wrapping_add(left.pc + usize::from(failed));
         failed
     }

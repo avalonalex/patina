@@ -22,15 +22,17 @@
 //! (`frame_stack::compiled::RETURN`): where the interpreter returns from one,
 //! the loop goes on in the caller's code (`Running::go_on_compiled`).
 //!
-//! `PATINA_JIT=off` compiles nothing, and `PATINA_JIT=eager` every body at its
-//! first entry, for tests: there, a body that Cranelift fails on ends the
-//! process.
+//! `PATINA_JIT=off` compiles nothing, as `HeapConfig::max_code(0)` does for a
+//! host, and `PATINA_JIT=eager` every body at its first entry, for tests: there,
+//! a body that Cranelift fails on ends the process. `(jit-stats)` says what a
+//! machine compiled and how often that code left ([`Jit::stats`]).
 //!
 //! In the order to read them:
 //!
 //! - [`translate`] makes fragments. It alone names Cranelift, and it has no
 //!   `unsafe` code.
-//! - [`code_memory`] holds them, and makes them executable.
+//! - [`code_memory`] holds them, makes them executable, and gives the memory
+//!   back once nothing can run them.
 //! - [`enter`] calls them.
 //! - [`helpers`] are what they call. They have `unsafe` code too.
 
@@ -40,14 +42,16 @@ mod helpers;
 pub(crate) mod marks;
 mod translate;
 
-use crate::types::code_object::CodeRef;
+use crate::types::code_object::{CodeBody, CodeRef};
+use crate::types::instruction::Instruction;
 use code_memory::CodeMemory;
 use enter::{Entry, Left};
 use helpers::Failure;
 use patina_core::walk::ensure_sufficient_stack;
 use patina_core::{Heap, Mutator, TaggedValue, ValueSlot};
-use patina_primitives::PrimitiveRegistry;
-use std::cell::OnceCell;
+use patina_primitives::{JitStats, PrimitiveRegistry};
+use std::cell::{Cell, OnceCell};
+use std::time::{Duration, Instant};
 use translate::{Body, Compiler};
 
 /// Machine code for one function, which has no address yet.
@@ -72,9 +76,6 @@ const MORE_ENTRIES: u32 = 2;
 /// together: what follows a call is in more than one of them.
 const MOST: usize = 500;
 const MOST_IN_FRAGMENTS: usize = 1_000;
-
-/// The most code of a machine. It is address space until it is used.
-const MEMORY: usize = 8 << 20;
 
 /// When a machine compiles.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,20 +108,33 @@ pub(crate) struct Jit {
     /// What a helper failed with, until the loop that entered the code that
     /// called it has it.
     pub(crate) failure: OnceCell<Failure>,
+    /// Of what compiled code left at, how often it was each of [`EXITS`].
+    exits: [Cell<u64>; EXITS.len()],
     /// The instructions that compiled code left at, for a test that asks.
     #[cfg(test)]
     pub(crate) left_at: std::cell::RefCell<Option<Vec<String>>>,
     /// Made when the first body is compiled, since many machines compile none.
-    parts: Option<(Compiler, CodeMemory)>,
+    compiler: Option<Compiler>,
+    memory: CodeMemory,
+    /// Whether the memory had no room for the last body.
+    full: bool,
+    /// The bodies compiled, those of them that are no more, and those that there
+    /// was no room for, each time that they were due.
+    bodies: [u64; 3],
+    took: Duration,
 }
 
+/// Where compiled code leaves: at a call or a return that is the interpreter's
+/// to make, at an instruction whose operands are, and past one that failed.
+const EXITS: [&str; 4] = ["call-exits", "return-exits", "other-exits", "failures"];
+
 impl Jit {
-    /// `None` where nothing is to be compiled, or nothing can be on this
-    /// system.
-    pub(crate) fn new(mode: Mode) -> Option<Jit> {
+    /// A tier for a machine that is to keep `most` bytes of code at most. `None`
+    /// where nothing is to be compiled, or nothing can be on this system.
+    pub(crate) fn new(mode: Mode, most: usize) -> Option<Jit> {
         let due = match mode {
             // A census counts each load and store in Rust.
-            _ if patina_core::census::GC_CENSUS => return None,
+            _ if patina_core::census::GC_CENSUS || most == 0 => return None,
             Mode::Off => return None,
             Mode::On => ENTRIES,
             Mode::Eager => 1,
@@ -130,9 +144,14 @@ impl Jit {
             due,
             compiled: 0,
             failure: OnceCell::new(),
+            exits: Default::default(),
             #[cfg(test)]
             left_at: Default::default(),
-            parts: None,
+            compiler: None,
+            memory: CodeMemory::new(most),
+            full: false,
+            bodies: [0; 3],
+            took: Duration::ZERO,
         })
     }
 
@@ -158,12 +177,17 @@ impl Jit {
         if marked || !translate::suits(&heap.gc_attrs()) {
             return;
         }
-        if self.parts.is_none() {
-            self.parts = Compiler::new().zip(CodeMemory::new(MEMORY));
+        if self.full {
+            self.bodies[2] += 1;
+            return code.tier.wait_as_long_again();
         }
-        let Some((compiler, memory)) = &mut self.parts else {
+        if self.compiler.is_none() {
+            self.compiler = Compiler::new();
+        }
+        let Some(compiler) = &mut self.compiler else {
             return;
         };
+        let from = Instant::now();
         // SAFETY: the top frame's descriptor, which the frame roots, and whose
         // unit it keeps in use, and so its constants and its link table.
         let (constants, links) = unsafe {
@@ -187,18 +211,74 @@ impl Jit {
         };
         // The loop that runs may be a nested one, with little of the native
         // stack left. Cranelift needs under 96 KiB for the longest body.
-        match ensure_sufficient_stack(|| compiler.body(&body)) {
+        let compiled = ensure_sufficient_stack(|| compiler.body(&body));
+        self.took += from.elapsed();
+        match compiled {
             Ok(None) => {}
             Ok(Some(fragments)) => {
                 self.compiled += code.instructions.len() as u32;
-                if let Some(at) = memory.add(fragments) {
-                    code.set_entry(at[0]);
+                if let Some(entry) = self.memory.add(heap, &fragments) {
+                    self.bodies[0] += 1;
+                    code.set_entry(entry);
+                } else {
+                    self.full = true;
+                    self.bodies[2] += 1;
+                    code.tier.wait_as_long_again();
                 }
             }
             // A test's lane is to see it. Elsewhere the program is right
             // without it.
             Err(failure) => assert!(self.due != 1, "{}: {failure}", code.id),
         }
+    }
+
+    /// `body` is about to go: no frame, closure or continuation has it, so none
+    /// of its code runs again.
+    pub(crate) fn release(&mut self, body: &CodeBody) {
+        let entry = body.tier.entry();
+        if entry != 0 {
+            self.memory.release(entry);
+            self.bodies[1] += 1;
+            self.full = false;
+        }
+    }
+
+    /// Compiled code left at `instruction`, or past it, having `failed`.
+    #[inline(always)]
+    pub(crate) fn note_exit(&self, instruction: &Instruction, failed: bool) {
+        use Instruction::*;
+        let kind = match instruction {
+            _ if failed => 3,
+            Call { .. } | TailCall { .. } | Apply { .. } | TailApply { .. } => 0,
+            Return { .. } => 1,
+            _ => 2,
+        };
+        self.exits[kind].set(self.exits[kind].get() + 1);
+        #[cfg(test)]
+        if let Some(all) = &mut *self.left_at.borrow_mut() {
+            all.push(format!("{instruction:?}"));
+        }
+    }
+
+    /// What `(jit-stats)` says of a machine's tier, or of a machine that has
+    /// none.
+    pub(crate) fn stats(tier: Option<&Jit>) -> JitStats {
+        let Some(tier) = tier else {
+            let can_be = Entry::get().is_some();
+            return (if can_be { "off" } else { "unavailable" }, Vec::new());
+        };
+        let [compiled, released, refused] = tier.bodies;
+        let mut stats = vec![
+            ("bodies", compiled - released),
+            ("bodies-compiled", compiled),
+            ("bodies-refused", refused),
+            ("instructions-compiled", tier.compiled.into()),
+            ("block-bytes", tier.memory.bytes() as u64),
+            ("block-limit", tier.memory.most() as u64),
+            ("compile-us", tier.took.as_micros() as u64),
+        ];
+        stats.extend(EXITS.into_iter().zip(tier.exits.iter().map(Cell::get)));
+        (if tier.due == 1 { "eager" } else { "on" }, stats)
     }
 
     /// Run the code at `entry`, and answer where it left: the pc to go on at,

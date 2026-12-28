@@ -12,11 +12,12 @@ use patina_interpreter::Interpreter;
 /// An interpreter whose tier is in `mode`, or `None` where the tier does not
 /// run.
 pub(super) fn interpreter(backend: VmBackend, mode: Mode) -> Option<Interpreter<VmBackend>> {
-    let jit = Jit::new(mode);
+    let jit = Jit::new(mode, 8 << 20);
     if jit.is_none() && mode != Mode::Off {
         return None;
     }
-    backend.machine().borrow_mut().jit = jit;
+    let machine = backend.machine();
+    machine.borrow_mut().replace_compiled_tier(jit);
     let interpreter = Interpreter::new(backend);
     evaluate(&interpreter, "(import (scheme base))");
     Some(interpreter)

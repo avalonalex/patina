@@ -281,6 +281,8 @@ impl VmBackend {
             mode,
             config.stack_cap(),
         );
+        #[cfg(feature = "jit")]
+        state.start_compiled_tier(config.code_cap());
         // Deliberately *not* `install_primitives()` — that bound every
         // registered primitive into globals regardless of the import set
         // (`cadddr` was callable with only `(scheme base)` imported).

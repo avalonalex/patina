@@ -9,6 +9,7 @@ use patina_core::ValueSlot;
 
 mod calls;
 mod helpers;
+mod memory;
 mod operations;
 
 const FREE: u16 = 3;
@@ -21,7 +22,7 @@ fn fixnum(n: i64) -> TaggedValue {
 /// A machine whose tier is in `mode`, or `None` where the tier does not run.
 fn machine(mode: Mode) -> Option<VmState> {
     let mut state = VmState::on_a_fresh_heap();
-    state.jit = Jit::new(mode);
+    state.jit = Jit::new(mode, 8 << 20);
     let runs =
         cfg!(any(target_arch = "aarch64", target_os = "linux")) && !patina_core::census::GC_CENSUS;
     assert_eq!(state.jit.is_some(), runs && mode != Mode::Off);
