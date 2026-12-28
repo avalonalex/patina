@@ -79,6 +79,7 @@
   (try-case-lambda w ((w ((x) x)) #t))
   (try-delay w (promise? (w (never))))
   (try-line w (let () (w x Any) #t))
+  (try-lemma w (let () (w x Any by y) #t))
   (try-ann w (w #t (never))))
 (define-standard standard-names ()
   (base-word
@@ -167,4 +168,4 @@
     (display write write-shared write-simple)))
   (typed-word
    ((patina typed) ()
-    ((: try-line) (believe try-line) (define-type try-line) (ann try-ann) (trust try-ann)) (assert))))
+    ((: try-line) (believe try-line) (define-type try-line) (define-lemma try-lemma) (ann try-ann) (trust try-ann)) (assert))))

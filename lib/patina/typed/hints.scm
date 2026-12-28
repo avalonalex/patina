@@ -18,7 +18,7 @@
             "value a name with let, and test that"))
      ((and (eq? rest 'void) (else-missing? e))
       "it does not always give a value: an else is missing")
-     ((none? want) no-value-fits)
+     ((none? want) (and (not (nothing-is-written?)) no-value-fits))
      ((and (tagged? t 'fn 'both) (tagged? want 'fn)) (where-they-differ t want))
      ((and (tagged? want 'pair) (exact-length want) (fits? t '(use Listof any))
            (not (eqv? (exact-length t) (exact-length want))))
@@ -68,6 +68,7 @@
                      '("say what the procedure takes and gives, with"
                        "(ann (lambda ...) (-> ...))")))))))
 (define needs-a-line "needs a type line, such as")      ; see also `most-important`
+(define nothing-is-written? (make-parameter #f))        ; as in the line of `format`, see computed.scm
 (define no-value-fits
   '("no value fits here.  If nobody has written Nothing, it was not found out what a procedure"
     "takes: say it where it is made, with (ann ... (-> ...))"))
@@ -107,7 +108,7 @@
     (define (differ given p)
       (let ((p (substitute (map (lambda (id) (cons id 'any)) ids) p)))
         (cond ((fits? given p) #f)
-              ((none? p) no-value-fits)
+              ((none? p) (and (not (nothing-is-written?)) no-value-fits))
               (else (list "it takes" (code (show p)) "and may be given"
                           (code (show (unfit given p))))))))
     (if (not params)

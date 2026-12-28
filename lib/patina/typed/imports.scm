@@ -37,14 +37,41 @@
 (define (separate-look thunk)
   (let ((before complaints)) (thunk) (set! complaints before)))
 
+;; Of `(patina proof)` a file can use the commands, and here they do nothing: a kernel checks them when the
+;; program runs.  So it stays a library that nobody has checked.
+(define commands-of-proof
+  '(def theorem inductive axiom example check reduce print show-proof define-tactic))
+(define (proof-library)
+  (let ((f (make-frame '() #f 0 #f)) (before program-frame) (name '(patina proof)))
+    (set-frame-outside! f (lambda (x) x)) (set! program-frame f)
+    (let ((nothing (macro-from '(syntax-rules () ((_ . x) (begin))) (list f))))
+      (set! program-frame before)
+      (make-library name
+                    (append (map (lambda (x) (cons x nothing)) commands-of-proof)
+                            (map (lambda (x) (cons x (unchecked-meaning x name)))
+                                 '(axioms tactic! run-tactic trace-proofs proof-environment declare!
+                                   notation!)))
+                    #t '() '() #t))))
+(define (library-of-typed name more)    ; more: ((name type) ...)
+  (let ((meanings (map (lambda (p) (new-meaning (first p))) more)))
+    (make-library name (map (lambda (p m) (cons (first p) m)) more meanings) #t
+                  (map (lambda (p m) (list m (parse (second p) standard-types) #f #f)) more meanings) '() #f)))
 (define (standard-library name)         ; or #f
+  (cond ((equal? name '(patina proof)) (proof-library))
+        ((equal? name '(patina typed proof)) (library-of-typed name '((statement-of (-> Any Any)))))
+        (else (one-in-the-table name))))
+(define (one-in-the-table name)
   (let* ((typed? (member name '((patina typed) (patina typed notation))))
          (rows (filter (lambda (row) (equal? (car row) (if typed? '(patina typed) name))) libraries))
-         (names (append (if typed? '(typed use export) '()) (append-map cdr rows))))
+         (names (append (if typed? '(typed use export) '()) (append-map cdr rows)))
+         (more (library-of-typed name (if typed? procedures-of-typed '()))))
     (and (pair? rows)
-         (make-library name (map (lambda (x) (cons x x)) names)
+         (make-library name (append (map (lambda (x) (cons x x)) names) (library-exports more))
                        (not (equal? name '(scheme r5rs)))       ; of that one the rows have a part
-                       '() '() #f))))
+                       (library-things more) '() #f))))
+(define procedures-of-typed             ; its words are in standard.scm
+  '((type-rule! (-> Symbol (-> (Listof Any) Any) Void)) (watch-loops! (-> Any Void))
+    (check-forms (-> Any Boolean))))
 ;; Of a library that nobody has checked others know its names, or if all? is #f not even that.
 (define (unchecked-library name exports all?) (make-library name exports all? '() '() #t))
 (define (unchecked-meaning x name)
@@ -134,7 +161,8 @@
               new))
            (else x))))
   (let ((types (append-map library-types libraries)))   ; they come along without being asked for
-    (define (with-thing t sc) (apply with-outside (append t (list sc))))
+    (define (with-thing t sc)
+      (with-outside (first t) (second t) (third t) (if (fourth t) 'type 'value) sc))
     (define (as-written t) (cons (without-number (car t)) (cdr t)))
     (set! known-by-others (map car (all-things libraries)))
     (fold with-thing

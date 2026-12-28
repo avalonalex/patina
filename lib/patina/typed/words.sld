@@ -4,12 +4,15 @@
 ;; them.
 (define-library (patina typed words)
   (import (scheme base))
-  (export ann trust assert : define-type believe use (rename export-word export) in-a-list define-in-turn)
+  (export ann trust assert : define-type define-lemma believe use (rename export-word export) in-a-list define-in-turn)
   (begin
     (define-syntax ann (syntax-rules () ((_ e type) e)))        ; e, and the checker has to agree
     (define-syntax trust (syntax-rules () ((_ e type) e)))      ; e, and nobody checks the type
     (define-syntax : (syntax-rules () ((_ name type) (begin)))) ; what the name stands for
-    (define-syntax believe (syntax-rules () ((_ name type) (begin))))   ; of other code
+    (define-syntax believe              ; of other code
+      (syntax-rules () ((_ name type) (begin)) ((_ name type by rule) (begin))))
+    (define-syntax define-lemma         ; a procedure that does nothing: what counts is its type
+      (syntax-rules () ((_ name type by theorem) (define (name . arguments) (if #f #f)))))
     ;; What a typed form takes from others; `typed` knows it.  It is a word with a meaning of its own,
     ;; since at Gauche's prompt `use` is something else.
     (define-syntax use

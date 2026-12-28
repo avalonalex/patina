@@ -118,7 +118,8 @@
   (define standard '())
   (define replaced '())                 ; names of standard Scheme that it defines
   (define records '())                  ; see `records-of`
-  (set! libraries home) (set! runs-in-a-body? (and exports #t))
+  (define asked-before sources)
+  (no-rule-runs!) (set! libraries home) (set! runs-in-a-body? (and exports #t))
   (parameterize ((current-output-port (current-error-port)))
     (let ((fine?
            (listen
@@ -147,8 +148,14 @@
                                 running)))))
             text)))
       (set! libraries '()) (set! runs-in-a-body? #f)
-      (and fine?
+      (and (as-asked-before asked-before (lambda () fine?))
            (let ((old (assq text running)))
+             (for-each (lambda (new)
+                         (for-each (lambda (k) (if (and (not (belief? new)) (not (belief? k))
+                                                        (same-variable? k (thing-name new) (thing-thunk new)))
+                                                   (note-replaced! (thing-rule k))))
+                                   known))
+                       things)
              ;; if this form has run before, as one in a procedure can, then that is forgotten
              (set! known (append uses things
                                  (filter (lambda (k) (not (eq? text (thing-text k)))) known)))
@@ -161,13 +168,13 @@
 (define (defined? x) (assq x (frame-names program-frame)))
 (define (standard-here? x) (and (symbol? x) (standard-name? (outside x)) #t))
 (define (with-used f sc)                ; f: (name . thing)
-  (with-outside (outside (car f)) (thing-type (cdr f)) (thing-rule (cdr f))
-                (eq? 'type (thing-kind (cdr f))) sc))
-(define (with-outside x t rule type? sc)        ; something that is there before the program begins
-  (cond (type? (with-name x (cons 'type t) sc))
+  (with-outside (outside (car f)) (thing-type (cdr f)) (thing-rule (cdr f)) (thing-kind (cdr f)) sc))
+(define (with-outside x t rule kind sc) ; something that is there before the program begins
+  (cond ((eq? 'type kind) (with-name x (cons 'type t) sc))
         ((tagged? t 'fn 'both) (with-name x (list 'standard t rule) sc))
         (else (let ((o (fresh x)))
-                (or (assume (list 'is o t) (with-name x (list 'object o) sc))
+                (or (assume (list 'is o t)
+                            (with-name x (append (list 'object o) (if (eq? 'belief kind) '(believed) '())) sc))
                     (wrong "nothing has this type"))))))
 
 ;; What this program defines or believes.  sc: what is known in it
@@ -190,12 +197,13 @@
                          (if t (or (definition-type (defined-in-program (text-name t) sc)) 'unsaid)
                              (definition-type d)))
                        'any)
-                   (definition-rule d)
+                   (or (definition-rule d) (and (definition-line d)
+                                                (rule-for-others (second b) (definition-line d))))
                    (cond ((and (variable-text v) (definition-mentioned? d)) 'read)
                          (else (and ((kind? 'procedure) (definition-item d)) #t)))
                    (and first-that-runs (<= first-that-runs (item-number (definition-item d))))
                    (definition-mentioned? d))))
-         ((standard) (thing 'belief (second e) #f #t #f #t))
+         ((standard) (thing 'belief (second e) (third e) #t #f #t))
          (else (new 'belief (type-of (second e) sc) #t)))))
    (frame-names program-frame)))
 ;; Now the form has run, and what it has defined has its value.  If it was left by an error, it never
@@ -238,7 +246,9 @@
     (define (called-x? k) (eq? x (thing-name k)))
     (parameterize ((place (list 'use x)))
       (if (null? now) (wrong (list (code x) "has no value here")
-                             (if (cdr u) "if it is a type: where it is defined, it has to be exported, too" #f)))
+                             (if (cdr u)
+                                 "if it is a type: where it is defined, it has to be exported, too"
+                                 #f)))
       (let* ((ks (filter has-this-value? known))
              (checked (filter (lambda (k) (not (belief? k))) ks)))
         (cond ((any? (lambda (k) (and (assigned? k) (called-x? k))) ks)
@@ -261,7 +271,8 @@
                (wrong (list "I see no typed form that has defined this" (code x))
                       (list "if it is not typed, say what to expect of it:"
                             (code (list 'believe x '...)))))
-              ((every? (lambda (k) (equal? (show (thing-type k)) (show (thing-type (car ks))))) ks)
+              ((every? (lambda (k) (and (equal? (show (thing-type k)) (show (thing-type (car ks))))
+                                      (same-computing? (thing-rule k) (thing-rule (car ks))))) ks)
                (car ks))
               (else (wrong (list "one typed form believes" (code (show (thing-type (car ks))))
                                  "of it, and another one something else: say here what it is, with"
@@ -284,7 +295,11 @@
   (define (fits-in? a b) (fits? (thing-type a) (thing-type b)))
   (case (thing-kind new)
     ((value) (and (not (or (assigned? k) (unsaid? new)))
-                  (if (eq? #t (thing-new? k)) (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k))
+                  (if (and (thing-new? k) (not (was-read? k)))
+                      (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k)
+                           ;; what a rule has said was not in the type line
+                           (or (not (assq (thing-rule k) computed-rules))
+                               (same-computing? (thing-rule k) (thing-rule new))))
                       (and (tagged? (thing-type k) 'num 'sym 'true 'false 'null)        ; one value
                            (equal? (thing-type k) (thing-type new))))))
     ((assigned) (and (assigned? k) (fits-in? new k) (fits-in? k new)))
@@ -297,10 +312,12 @@
        ;; A procedure that was read has this very text again, and all that the form uses of others is
        ;; still good for what was found in it.
        (not (and (eq? (thing-text k) (thing-text new))
-                 (or (read-by-its-form? k)
+                 (or (was-read? k)
                      (and (null? (thing-value k))
                           (equal? (show (thing-type k)) (show (thing-type new)))))))))
-(define (read-by-its-form? k) (eq? 'read (thing-new? k)))
+(define (was-read? k) (or (eq? 'read (thing-new? k)) (asked-for? k)))
+(define (asked-for? k)                  ; by a type, or by a test that a type asks for
+  (let ((s (source-of-rule (thing-rule k)))) (and s (source-asked? s))))
 (define (in-use? k new)
   (and (thing-relied? k) (same-variable? k (thing-name new) (thing-thunk new))))
 (define (may-be-defined! new)
@@ -337,9 +354,14 @@
     (apply complain lines)))
 (define (no-new-one! k new)
   (complain-about new
-                  (cond ((read-by-its-form? k)
+                  (cond ((asked-for? k)
+                         (list "a type of code that was checked before asks for this test, or one that calls it"
+                               "does, and it relies on what this did"))
+                        ((was-read? k)
                          (list "code that was checked before relies on what this did, and not only on its"
                                "type, because it had no type line"))
+                        ((and (thing-rule k) (assq (thing-rule k) computed-rules))
+                         (list "code that was checked before relies on what a type rule has said of this"))
                         ((thing-door k)
                          (list "code that was checked before has the procedure behind the guard of this one,"
                                "and would not see another"))
@@ -382,7 +404,8 @@
             (cons (list-ref f 3) (map second fields)))))
    (once-each-item
     (append-map (lambda (b) (let ((d (and (symbol? (second b)) (defined-in-program (second b) sc))))
-                              (if (and d ((kind? 'record) (definition-item d))) (list (definition-item d)) '())))
+                              (if (and d ((kind? 'record) (definition-item d))) (list (definition-item d))
+                                     '())))
                 (frame-names program-frame)))))
 (define (once-each-item l)
   (fold (lambda (i out) (if (memq i out) out (cons i out))) '() l))
@@ -391,7 +414,8 @@
 (define (remember-records! this-run names)
   (for-each (lambda (r)
               (let ((n (assq (cdr r) names)))
-                (if n (set! records-known (cons (cons (second this-run) (cons (car r) ((cdr n)))) records-known)))))
+                (if n (set! records-known (cons (cons (second this-run) (cons (car r) ((cdr n))))
+                                                records-known)))))
             (third this-run)))
 (define (exported things sc records exports defined used)
   (define now #f)                       ; the values, when the form has run: ((name . thunk) ...)
@@ -402,7 +426,16 @@
            => (lambda (r) (and (assq (cdr r) defined) (let ((f (later (cdr r)))) (lambda (v) ((f) v))))))
           ((pair? finders) car)         ; in a file: where it comes from is not looked at
           (else (any? (lambda (r) (and (equal? key (second r)) (cddr r))) records-known))))
-  (define (value-of o)                  ; a thunk for what a variable holds, or #f
+  (define (value-of-test o)             ; o: its number, or a name of standard Scheme
+    (let* ((s (cond ((assv o sources) => cdr) (else #f))) (x (and s (name-of (source-name s)))))
+      (cond ((not s) (let ((test (assq o standard-tests))) (and test (lambda () (cdr test)))))
+            ((pair? finders) (lambda () car))
+            ((eq? home-now (source-home s)) (and x (assq x defined) (later x)))
+            (else (any? (lambda (k) (and (eq? s (source-of-rule (thing-rule k))) (pair? (thing-value k))
+                                         (lambda () (car (thing-value k)))))
+                        known)))))
+  (define (value-of o) (if (or (symbol? o) (assv o sources)) (value-of-test o) (value-of-variable o)))
+  (define (value-of-variable o)         ; a thunk for what a variable holds, or #f
     (let* ((b (any? (lambda (b) (and (memq (second b) '(variable object))
                                      (or (eqv? o (object-of (cdr b)))
                                          (and (eq? 'variable (second b))
@@ -447,6 +480,7 @@
        (filter thing-door (first this-run)) values-of-them))
 (define (behind v)                      ; what is behind this guard, or v
   (let ((k (and (procedure? v)
-                (any? (lambda (k) (let ((d (thing-door k))) (and d (pair? (cdr d)) (eq? v (third d)) k))) known))))
+                (any? (lambda (k) (let ((d (thing-door k))) (and d (pair? (cdr d)) (eq? v (third d)) k)))
+                      known))))
     (if k (second (thing-door k)) v)))
 (define (guarded? . vs) (any? (lambda (v) (not (eq? v (behind v)))) vs))

@@ -607,6 +607,10 @@ const NO_SUITE: &[(&str, &str)] = &[
         "the words of (patina typed) without the checker; tests/scheme/typed/islands.scm runs each of its right programs with it, too",
     ),
     (
+        "patina typed proof",
+        "lemmas of (patina typed) that are theorems of (patina proof) (#1313); tests/scheme/typed/check-lemmas.scm has its tests, which chibi and Gauche run too",
+    ),
+    (
         "patina typed standard",
         "what the names in a program mean, for the macro of (patina typed); tests/scheme/typed/islands.scm covers it, and compares its names with those of the checker",
     ),

@@ -790,14 +790,14 @@
   (: f (-> (i : Integer where 5) Integer))
   (define (f i) i))
 (says "a test with if"
-  ("f: in (: f (-> (i : Integer where (if i #t #f)) Integer))"
-   "   this is not a test that a type can use: (if i #t #f)")
-  (: f (-> (i : Integer where (if i #t #f)) Integer))
+  ("f: in (: f (-> (i : Integer where (if (< i 1) #t)) Integer))"
+   "   the number of arguments is not right: (if (< i 1) #t)")
+  (: f (-> (i : Integer where (if (< i 1) #t)) Integer))
   (define (f i) i))
 (says "a test that no type can use"
-  ("f: in (: f (-> (i : Integer where (even? i)) Integer))"
-   "   this is not a test that a type can use: (even? i)")
-  (: f (-> (i : Integer where (even? i)) Integer))
+  ("f: in (: f (-> (i : Integer where (square i)) Integer))"
+   "   this is not a test that a type can use: (square i)")
+  (: f (-> (i : Integer where (square i)) Integer))
   (define (f i) i))
 (says "eq? of two names"
   ("f: in (: f (-> (i : Integer) (j : Any where (eq? i j)) Integer))"
@@ -816,13 +816,13 @@
   (define (f v) 1))
 (says "a string where a number has to be"
   ("f: in (: f (-> (v : String where (< v 1)) Integer))"
-   "   in a condition this has to be Integer: v")
+   "   in a condition this has to be Real: v")
   (: f (-> (v : String where (< v 1)) Integer))
   (define (f v) 1))
 (says "a number that need not be whole"
-  ("f: in (: f (-> (x : Real where (< x 1)) Integer))"
+  ("f: in (: f (-> (x : Real where (< (* 2 x) 1)) Integer))"
    "   in a condition this has to be Integer: x")
-  (: f (-> (x : Real where (< x 1)) Integer))
+  (: f (-> (x : Real where (< (* 2 x) 1)) Integer))
   (define (f v) 1))
 (says "five factors"
   ("f: in (: f (-> (a : Integer) (b : Integer) (c : Integer where (< (* ...) ...)) ...))"

@@ -20,8 +20,8 @@
                   (apply-to r (read-arguments (cdr e) sc) sc want))))))
 (define (rule-of x sc)                  ; if there is more to say of a call than the type of x says
   (let ((b (lookup x sc)) (d (defined-in-program x sc)))
-    (cond (d (use! x d) (definition-rule d))
-          ((and b (eq? 'standard (car b))) (third b))
+    (cond (d (use! x d) (rule-if-asked x d #f))
+          ((and b (eq? 'standard (car b))) (rule-if-asked x #f (third b)))
           (else #f))))
 (define (read-arguments es sc)
   (define (read e sc)

@@ -1,7 +1,8 @@
 ;;; Facts are (is o A), (isnt o A), (and f ...), (or f ...) and (ge s), the sum s is at least 0.
 ;;; Here o is an object, a name for a value that never changes: the number of a variable that nobody
 ;;; assigns; (step o), a part of it; (length o) and the like, its size; (sum . s), a sum of these; or
-;;; (values o ...) for several values.  So a fact stays true.  A step is car or cdr, because a pair
+;;; (values o ...) for several values; or (ask test o ...), what a test says of these, see steady.scm.
+;;; So a fact stays true.  A step is car or cdr, because a pair
 ;;; never changes here, or #(record field changes? accessor), a field that cannot be changed.  A fact about
 ;;; (car o) also says that o is a pair, as somebody has just taken its car.
 (define yes '(and))                     ; what is always so
@@ -54,6 +55,7 @@
         ((and (tagged? o 'sum) (null? (terms-of (cdr o)))) (list (list 'num (constant-of (cdr o)))))
         ((tagged? o 'sum 'times) (list (if (prove (list 'ge (->sum o)) sc) 'nat 'int))) ((size? o) '(nat))
         ((tagged? o 'values) (list (cons 'many (map (lambda (o) (type-of o sc)) (cdr o)))))
+        ((tagged? o 'ask) '((or true false)))
         ((pair? o) (map (lambda (t) (part-type (car o) t)) (types-of (second o) sc)))
         (else '(any))))
 (define (type-of o sc) (car (types-of o sc)))
@@ -99,7 +101,8 @@
   (or (any? (lambda (s) (assoc (list 'length o) (terms-of s)))
             (append (scope-sums sc) (append-map sums-in (append-map cdr (scope-choices sc)))))
       (and (tagged? o 'cdr) (length-known? (second o) sc))))
-(define (short? o) (let next ((o o) (n 4)) (or (not (tagged? o 'car 'cdr)) (and (> n 0) (next (second o) (- n 1))))))
+(define (short? o) (let next ((o o) (n 4))
+                     (or (not (tagged? o 'car 'cdr)) (and (> n 0) (next (second o) (- n 1))))))
 ;; A step is car, cdr or #(record field changes? accessor).  If nobody knows what a record was made
 ;; for, its parts can be anything.
 (define (part-type step t)
@@ -161,7 +164,50 @@
   (let ((sc (decide (list o) sc)))
     (cond ((and (or (tagged? o 'sum) (tagged? t 'such 'use)) (as-condition t))
            => (lambda (t) (assume (condition-of t o) sc)))
+          (meaning-of (what-it-means o t sc))
           (else sc))))
+;;; A test that the program defines.  (meaning-of (ask test o ...) yes? sc) says what is so if the
+;;; answer is yes, or if it is no; or it is #f.  That can mention other answers, of the same test for a
+;;; part of the data, and `looks` says how many of those are looked up in turn.
+(define meaning-of #f)                  ; see steady.scm.  #f if no type of the program asks for a test
+(define (set-meaning-of! f) (set! meaning-of f))
+(define looks (make-parameter 1))
+(define supposing? (make-parameter #f)) ; are we only looking what would be if?
+(define (supposed thunk) (if meaning-of (parameterize ((supposing? #t)) (thunk)) (thunk)))
+(define (what-it-means o t sc)          ; the answer o is a t
+  (let ((m (and sc (tagged? o 'ask) (not (supposing?)) (not (none? t))
+                   (meaning-of o (eq? 'true (type-of o sc)) sc))))
+    (if m (m (lambda (f) (assume f sc))) sc)))
+(define (said-by-its-text? f sc)        ; f: about an answer.  It has one, so if it cannot be the other
+  (let ((m (meaning-of (second f) (eq? 'isnt (car f)) sc)))
+    (or (and m (m (lambda (f) (and (definite? f) (prove (opposite f) sc))))) (in-each-case? f sc))))
+(define (in-each-case? f sc)            ; one of these is so, and the answer follows from each of them
+  (define (about-it? g)
+    (if (memq (car g) '(and or)) (any? about-it? (cdr g)) (equal? (second g) (second f))))
+  (any? (lambda (c)
+          (let ((sc (without-choice c sc)))
+            (every? (lambda (g) (let ((sc (supposed (lambda () (assume g sc))))) (or (not sc) (prove f sc))))
+                    (cdr c))))
+        (filter about-it? (scope-choices sc))))
+(define (definite? f) (if (memq (car f) '(and or)) (every? definite? (cdr f)) (not (eq? 'failed (car f)))))
+(define (facts-about o new sc)          ; what is known of o, said of new, which is the same value
+  (define (renamed f)
+    (let ((g (changed-fact (lambda (x) (and (equal? x o) new)) (lambda (t) t) f)))
+      (if (equal? f g) '() (list g))))
+  (define (of-types tag l)
+    (append-map (lambda (b)
+                  (if (or (equal? o (car b)) (not (eq? b (assoc (car b) l)))) '()
+                      (append-map (lambda (t) (renamed (list tag (car b) t))) (cdr b))))
+                l))
+  (append (of-types 'is (scope-types sc)) (of-types 'isnt (scope-nots sc))
+          (append-map renamed (scope-choices sc))
+          (append-map (lambda (s) (renamed (list 'ge s))) (scope-sums sc))))
+(define (yes-to test . os) (list 'is (cons 'ask (cons test os)) 'true))
+(define (compared-as op a b)            ; two numbers that need not be whole ones: only the answer counts
+  (define (first? a b) (or (tagged? b 'sum) (and (integer? a) (integer? b) (< a b))))
+  (case op
+    ((>) (yes-to '< b a)) ((>=) (yes-to '<= b a))
+    ((=) (if (first? a b) (yes-to '= a b) (yes-to '= b a))) (else (yes-to op a b))))
 (define (condition-of t o)              ; for the value o of the type (such x A P)
   (let ((p (with-objects (list (cons (second t) o)) (fourth t)))
         (more (and (tagged? (third t) 'such 'use) (as-condition (third t)))))
@@ -184,7 +230,7 @@
 (define (assume-one fs sc)
   (let* ((alone (with-choices '() sc))
          (tried (filter (lambda (t) (and (cdr t) (possible? (car t) (cdr t))))
-                        (map-in-order (lambda (f) (cons f (assume f alone))) fs)))
+                        (supposed (lambda () (map-in-order (lambda (f) (cons f (assume f alone))) fs)))))
          (choice (cons 'or (map car tried))) (scopes (map cdr tried)))
     (cond ((null? tried) #f)
           ((null? (cdr tried)) (assume (caar tried) sc))
@@ -242,9 +288,12 @@
         ((and) (every? (lambda (f) (prove f sc)) (cdr f)))
         ((or) (let next ((fs (cdr f)) (sc sc))  ; one of them has to be so if the others are not
                 (and (pair? fs)
-                     (or (prove (car fs) sc) (next (cdr fs) (assume (opposite (car fs)) sc))))))
-        ((is) (has-type? (second f) (third f) sc))
-        ((isnt) (none? (meet (type-of (second f) sc) (third f))))
+                     (or (prove (car fs) sc)
+                         (next (cdr fs) (supposed (lambda () (assume (opposite (car fs)) sc))))))))
+        ((is) (or (has-type? (second f) (third f) sc)
+                  (and meaning-of (tagged? (second f) 'ask) (eq? 'true (third f)) (said-by-its-text? f sc))))
+        ((isnt) (or (none? (meet (type-of (second f) sc) (third f)))
+                    (and meaning-of (tagged? (second f) 'ask) (eq? 'true (third f)) (said-by-its-text? f sc))))
         ((ge) (or (not-negative? (second f) sc) (impossible? (list (second (opposite f))) sc 2)))
         (else #f))))
 (define (not-negative? s sc)            ; at once: nothing in it is
@@ -267,12 +316,14 @@
   (let ((facts (related sums sc)))
     (define (either-way? c)             ; is it impossible with each part of the choice?
       (let ((sc (without-choice c sc)))
-        (every? (lambda (f) (let ((sc (assume f sc))) (or (not sc) (impossible? sums sc (- cases 1)))))
+        (every? (lambda (f) (let ((sc (supposed (lambda () (assume f sc)))))
+                              (or (not sc) (impossible? sums sc (- cases 1)))))
                 (cdr c))))
     (define (against? s f)              ; at once: together they are a number below 0
       (and (= (length s) (length f))
            (or (null? (terms-of s))
-               (and (= 0 (+ (cdar (terms-of s)) (cdar (terms-of f)))) (equal? (caar (terms-of s)) (caar (terms-of f)))))
+               (and (= 0 (+ (cdar (terms-of s)) (cdar (terms-of f))))
+                    (equal? (caar (terms-of s)) (caar (terms-of f)))))
            (absurd? (combine 1 s 1 f))))
     (or (any? (lambda (s) (any? (lambda (f) (against? s f)) facts)) sums)
         (let* ((answer (numbers-for facts))
@@ -305,7 +356,8 @@
 (define (numbers-for facts)
   (let* ((place (floor-remainder (fold (lambda (s n) (+ (* 3 n) (constant-of s) (length s))) 0 facts) 97))
          (old (assoc facts (vector-ref kept-answers place)))
-         (e (and (not old) (any? (lambda (e) (and (every? (lambda (s) (true-in? e s)) facts) e)) kept-examples))))
+         (e (and (not old) (any? (lambda (e) (and (every? (lambda (s) (true-in? e s)) facts) e))
+                                 kept-examples))))
     (cond
       (old (cdr old))
       (e (set! kept-examples (cons e (filter (lambda (x) (not (eq? x e))) kept-examples)))
@@ -342,6 +394,10 @@
                 (or (gap (second f) sc) (gap (cons 'and (cddr f)) (assume (second f) sc)))))
     ((ge) (and (pair? (terms-of (second f))) (not (prove f sc)) f))
     ((or) (and (not (prove f sc)) f))
+    ((is isnt) (if (tagged? (second f) 'ask) (and (not (prove f sc)) f) (gap-in-type f sc)))
+    (else #f)))
+(define (gap-in-type f sc)
+  (case (car f)
     ((is) (any? (lambda (m)
                   (let ((m (as-condition m)) (o (second f)))
                     (and m (if (has-type? o (third m) sc) (gap (condition-of m o) sc)
@@ -369,7 +425,8 @@
                  (and e (possible-with? e sc)
                       (fold (lambda (o e*)
                               (if (assoc o e*) e* (append e* (list (or (assoc o e) (cons o 0))))))
-                            '() (filter (lambda (o) (not (tagged? o 'times))) (append-map unknowns-in sums))))))))))
+                            '() (filter (lambda (o) (not (tagged? o 'times)))
+                                        (append-map unknowns-in sums))))))))))
 (define (shares? s u) (let ((os (unknowns-in u))) (any? (lambda (o) (member o os)) (unknowns-in s))))
 (define (related sums sc)               ; these, and all that has to do with their unknowns
   (let next ((new sums) (found '()) (left (scope-sums sc)) (seen '()))
@@ -377,7 +434,8 @@
         (let* ((os (fold (lambda (o os) (if (or (member o seen) (member o os)) os (cons o os)))
                          '() (append-map unknowns-in new)))
                (near? (lambda (s) (mentions-one? s os))))
-          (next (append (filter near? left) (append-map (lambda (o) (if (tagged? o 'times) '() (said-by-type o sc))) os))
+          (next (append (filter near? left)
+                        (append-map (lambda (o) (if (tagged? o 'times) '() (said-by-type o sc))) os))
                 (append new found) (filter (lambda (s) (not (near? s))) left) (append os seen))))))
 (define (said-by-type o sc)             ; the sums that are at least 0 because of what o is
   (define (from n) (combine 1 (just o) 1 (fixed (- n))))
