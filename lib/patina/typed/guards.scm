@@ -29,6 +29,7 @@
 ;; (value-of o) is a thunk for what a variable of the program holds; or #f, if there is none.
 ;; (cannot! type why) says that there is no guard.
 (define (guard-for t in? test-of reader-of value-of cannot!)
+  (define whole-type t)
   (define open '())                     ; the guards of types with a name: they can mention themselves
   (define bound '())                    ; the numbers that env has a value for
   (define (test p) (cons (lambda (v env) (p v)) #f))
@@ -38,7 +39,7 @@
     (define (once wrap? make)
       (define key (cons in? t))
       (cond ((assoc key open) => cdr)
-            ((> (length open) 200) (refuse t "it has too many different parts"))
+            ((> (length open) 200) (refuse whole-type "it has too many different parts"))
             (else
              (let* ((whole #f)
                     (g (cons (lambda (v env) ((car whole) v env))

@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Date | 2026-12-26 |
-| The library | It moves into Patina one part after the other. So far there are types as sets, which is chapter 2; a checker, which is chapters 3 to 8 without sizes and conditions; and with [`(patina typed)`](../../lib/patina/typed.sld) a program can use it, which is the first half of chapter 16. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
+| Date | 2026-12-27 |
+| The library | It moves into Patina one part after the other. So far [`(patina typed)`](../../lib/patina/typed.sld) can do what chapters 1 to 11 and chapter 16 are about: types as sets, the checker, conditions about numbers and sizes, and guards. For everything else there is a prototype, [`PRD/study/typed/`](../study/typed/). What is shown here runs, on the one or the other |
 | Plan | [`PRD/TYPED_PRD.md`](../TYPED_PRD.md): what it is for, what there is to decide, and in which order it could be built |
 | Written for | somebody who knows Scheme and how languages are implemented, and knows no type theory |
 | Where it runs | on both backends of Patina, on chibi and on Gauche. It asks for nothing that is not in R7RS-small |
@@ -24,7 +24,7 @@ a program, and says how other languages do the same. Some show the lines of the 
 | And the types of Lean? | There a type can be computed by any program, and be true only by a proof. That is [`(patina proof)`](../../docs/PROOF_LIBRARY.md). The two libraries meet where adding up is not enough | [13](#13-types-that-are-computed)–[15](#15-a-proof-where-the-machine-gives-up) |
 | What do I have to write? | One line above each procedure that others may call. Inside, almost nothing | [5](#5-procedures), [8](#8-loops) |
 | What does "accepted" promise? | No call of something that is no procedure, no argument of a wrong kind, no index out of range, no division by zero. Not that the program ends, and not that it does what you meant | [17](#17-how-a-checker-goes-wrong) |
-| And in Patina today? | `typed` is there, and it can do what chapters 1 to 11 are about. Your own procedures in types, types that are computed, theorems and guards are only in the prototype | [19](#what-is-in-patina-so-far) |
+| And in Patina today? | `typed` is there, and it can do what chapters 1 to 11 and 16 are about. Your own procedures in types, types that are computed, and theorems are only in the prototype | [19](#what-is-in-patina-so-far) |
 | What does it cost? | Nothing inside of checked code: types are gone when it runs. Where other code calls it, a guard looks at what comes in | [16](#16-typed-code-meets-other-code), [21](#21-how-fast-it-is) |
 | Does Patina have to change? | No. It is a library in portable Scheme | [18](#18-decisions-and-their-reasons) |
 
@@ -3366,15 +3366,16 @@ There is a second form. It names what the outside may use:
 ```
 ```text
 3
-error: typed: argument 1 of average has to be (l : (Listof Real) where (pair? l)), and it is ()
-error: typed: argument 1 of average has to be (l : (Listof Real) where (pair? l)), and it is (1 "2")
+error: typed: argument 1 of average has to be (Pairof Real (Listof Real)), and it is ()
+error: typed: argument 1 of average has to be (Pairof Real (Listof Real)), and it is (1 "2")
 error: typed: argument 1 of label has to be (U 'small 'large), and it is medium
 ```
 
 Now `average` is known to the outside only in a wrapper, a *guard*, and the guard was made from the type line. It
-looks at the arguments before the procedure sees them. What about the result? Nobody has to look at that: the checker
-has seen already that it is a number. So a guard has work to do in one direction only, and **what it finds is always a
-mistake of the outside.**
+looks at the arguments before the procedure sees them. (The message says `(Pairof Real (Listof Real))` where the line
+says "a list, and it is a pair". That is the same set, and the checker keeps it in the shorter form.) What about the
+result? Nobody has to look at that: the checker has seen already that it is a number. So a guard has work to do in one
+direction only, and **what it finds is always a mistake of the outside.**
 
 A list is easy to look at. A procedure is not. Is `(lambda (n) (/ n 2))` a procedure that gives integers? One cannot
 find that out by looking at it, and one cannot try all numbers. But one can wait:
@@ -3408,8 +3409,64 @@ such as the `(Matrix w h)` of [chapter 9](#9-sizes):
 (element (vector 'a 'b) 2)
 ```
 ```text
-error: typed: argument 2 of element has to be (i : Integer where (<= 0 i) (< i (vector-length v))), and it is 2
+error: typed: argument 2 of element has to be (i : Natural where (< i (vector-length v))), and it is 2
 ```
+
+### Behind the door
+
+With `export` the forms stand in a body, and only the names in the list come out of it. That has three consequences. The
+first is that the outside cannot disturb what lies inside. Here somebody gives `limit` another value and thinks that
+this changes `clip`:
+
+```scheme
+(typed (export clip)
+  (define limit 10)
+  (: clip (-> Integer Integer))
+  (define (clip n) (if (> n limit) limit n)))
+(define limit "none")
+(clip 12)
+(typed (use limit) limit)
+```
+```text
+10
+in (use limit)
+   I see no typed form that has defined this limit
+   if it is not typed, say what to expect of it: (believe limit ...)
+```
+
+In a plain `(typed ...)` the second `limit` would have been the one that `clip` sees, and `(clip 12)` an error.
+
+The second is that in a body the definitions come first and the expressions behind them. Standard Scheme wants it so,
+and the checker says it if they do not. And a variable that is assigned with `set!` cannot be exported: the outside
+would get the value that it has at this moment, and never the next one. Export a procedure that gives its value.
+
+The third is about other typed code. It has been checked, so it needs no guard. When it says `use`, it gets the
+procedure *behind* the guard:
+
+```scheme
+(typed (export total)
+  (: total (-> (Listof Integer) Integer))
+  (define (total l) (apply + l)))
+(typed (use total)
+  (: mean (-> (Listof Integer) Real))
+  (define (mean l) (if (null? l) 0 (/ (total l) (length l)))))
+(mean '(1 2 6))
+(total '(1 "2" 6))
+```
+```text
+3
+error: typed: argument 1 of total has to be (Listof Integer), and it is (1 "2" 6)
+```
+
+`mean` calls `total`, and nobody walks through the list to look for strings. The checker did it, once, with the text.
+So the guard is not a part of the procedure. It stands at the door to a place where nobody has looked. The price is
+that a procedure with a guard cannot be defined again once typed code uses it: what uses it has the old one from behind
+the door in its hands, and would never see a new one.
+
+In a file that is checked with [`check-files`](#a-checker-for-files) everybody inside of it is typed code, and the
+checker holds the rest of the file to the type lines. The guards are still made when the program runs, for whoever
+imports it without having been checked. What `(typed (export ...) ...)` does not export, the rest of the file does not
+see.
 
 ### The other way round
 
@@ -3606,7 +3663,8 @@ in (exact-integer-sqrt 17)
 A guard walks through the whole list, at each call. That is nothing for `average`, which walks through it anyway. It
 is much for a procedure that only looks at the first element, and if a loop outside calls it for the rest of a list
 again and again, then a program that took *n* steps takes *n*² steps. Inside of `(typed ...)` this never happens. The
-procedures there call each other directly.
+procedures there call each other directly. For the smallest things a call through a guard takes about a microsecond,
+where the call alone takes a fortieth of that.
 
 And some things cannot be guarded, at least not in a library for standard Scheme:
 
@@ -3616,13 +3674,15 @@ And some things cannot be guarded, at least not in a library for standard Scheme
   (define (call-all v) (vector-for-each (lambda (f) (f 1)) v)))
 ```
 ```text
-error: typed: (Vectorof (-> Integer Integer)) cannot pass the border, because a vector cannot be shared and have its elements wrapped
+in (export call-all)
+   (Vectorof (-> Integer Integer)) cannot pass the border:
+   a vector cannot be shared and have its elements wrapped
 ```
 
 The procedures in the vector would have to be wrapped. If the guard changes the vector, the outside sees that. If it
 makes a new one, then typed code changes a vector that nobody else has. Racket has a special kind of vector for this,
 which looks like the old one and does something when it is touched. That needs help from the language. So here such a
-type is refused at the border, with this message.
+type is refused at the border, and that is said *before* the program runs, as for any other mistake.
 
 Some other types are refused there. The first is a procedure *from outside* that is said to work for every type:
 
@@ -3632,7 +3692,9 @@ Some other types are refused there. The first is a procedure *from outside* that
   (define (pair-up f) (cons (f 1) (f "a"))))
 ```
 ```text
-error: typed: (All (A) (-> A A)) cannot pass the border, because nobody can see that a procedure works for every type
+in (export pair-up)
+   (All (A) (-> A A)) cannot pass the border:
+   nobody can see that a procedure works for every type
 ```
 
 Is it `(lambda (x) x)`, or does it look at `x`? Its answers do not tell. (Racket puts everything that has the type `A`
@@ -4333,8 +4395,8 @@ to do when the checker complains.
 
 A part of this. The rest of the chapter is about all of it, as the prototype has it.
 
-* `(import (patina typed))` gives `typed`, with `use`, the words `:`, `define-type`, `believe`, `ann`, `trust` and
-  `assert`, and `watch-loops!`. There is no `(typed (export ...) ...)` yet, and no `define-lemma`.
+* `(import (patina typed))` gives `typed`, with `use` and `export`, the words `:`, `define-type`, `believe`, `ann`,
+  `trust` and `assert`, and `watch-loops!`. There is no `define-lemma` yet.
 * `(import (patina typed notation))` gives the same words, and they check nothing. (Only `assert` looks, when the program
   runs.)
 * `(import (patina typed files))` gives `check-file` and `check-files`, for [programs and libraries in
@@ -4367,7 +4429,7 @@ A part of this. The rest of the chapter is about all of it, as the prototype has
 |---|---|
 | `(typed form ...)` | check these forms, and then run them as if `typed` were not there. If something is wrong, it is printed, and nothing runs |
 | `(typed (use name ...) form ...)` | the same. These names come from other typed forms, in this program or in a library, with the types that they have there ([chapter 16](#16-typed-code-meets-other-code)) |
-| `(typed (export name ...) form ...)` | the same, but only these names are defined, and what comes in through them is looked at. `use` can stand before or after it |
+| `(typed (export name ...) form ...)` | the same, but only these names are defined, and what comes in through them is looked at. `use` can stand before or after it. The definitions come before the expressions |
 | `(: name type)` | the type of `name`. It stands before or after the definition. At the start of a body it can also be about a parameter, or a variable of the loop or the `let` that the body belongs to |
 | `(define-type name type)` | a name for a type. With `(define-type (name A (n : Integer)) type)` it takes types and numbers. Without a `type`, nothing but the name is known of it |
 | `(ann e type)` | the value of `e`. *The checker* has to see that it is in this type. What it knows of the value already it does not forget. If a new vector is to hold more later, the type goes around the whole: `(ann (make-vector 2 #f) (Vectorof (U #f Integer)))` |

@@ -34,7 +34,7 @@ SOURCES = [ROOT / 'crates/patina-repl/tests/fixtures/typed', ROOT / 'lib/patina/
 MARK = '=-=-= block '
 # The sessions of these chapters and sections use the (patina typed) of lib/, but not those of these sections.
 # All others have the one of the prototype.
-OF_PATINA = ('1. ', '2. ', '3. ', '4. ', '5. ', '6. ', '7. ', '8. ', '9. ', '10. ', '11. ')
+OF_PATINA = ('1. ', '2. ', '3. ', '4. ', '5. ', '6. ', '7. ', '8. ', '9. ', '10. ', '11. ', '16. ')
 SECTIONS = ('Running the examples', 'From one `typed` to another', 'A checker for files', 'A whole program')
 OF_THE_PROTOTYPE = ('Two fields that belong together', 'Names for such types')
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
