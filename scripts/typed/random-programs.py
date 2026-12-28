@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--library=FOLDER] [--out=FILE]
+"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted]
+                          [--library=FOLDER] [--out=FILE]
 
 Looks for programs that the checker accepts and that fail all the same.
 
@@ -18,6 +19,7 @@ program that changes a constant is left out, because the checker does not look f
                   programs, and the time says how many of them.
 --jobs=N          so many Scheme processes run at a time (default 1)
 --right           changes only the programs that are right, not those that have to be refused
+--planted         makes one change to a right program: a mistake, such as (car 5), before an expression
 --library=FOLDER  the checker is patina/typed.sld in this folder (default: lib of this checkout)
 --out=FILE        gets what was found, each time a whole program that can be run again
 
@@ -178,6 +180,8 @@ SOME_TYPES = read('''Integer String Symbol Any Boolean Null Real Natural (Listof
 KINDS = '''boolean? char? exact-integer? list? null? number? pair? procedure? real? string? symbol?
     vector?'''.split()
 FAIL = ['5']                    # a call of 5: accepted only where the checker expects nobody
+MISTAKES = read('''(car 5) (5) (string-length "a" "b") (vector-ref (vector 1) 1) nobody-defines-this
+    (/ 1 0) (letrec ((it (it))) it)''')
 
 # How often each kind of change is made: to a program, to a word, to a longer form in a type line,
 # and to a longer form elsewhere.
@@ -185,7 +189,7 @@ TO_A_PROGRAM = {'at one place': 45, 'a word': 17, 'ask again': 22, 'one more cal
                 'another name': 4, 'move a definition': 5}
 TO_A_WORD = {'one like it': 75, 'a name': 15, 'a constant': 10}
 TO_A_FORM = {'a part of it': 17, 'exchange': 13, 'leave out': 13, 'twice': 8, 'from elsewhere': 24}
-TO_CODE = dict(TO_A_FORM, **{'change something first': 10, 'fail': 4, 'detour': 11})
+TO_CODE = dict(TO_A_FORM, **{'change something first': 10, 'fail': 4, 'detour': 11, 'mistake first': 4})
 
 def one_of(rnd, weights): return rnd.choices(list(weights), weights.values())[0]
 
@@ -203,6 +207,12 @@ class Change:
                     or any(i == 2 and at(program, p[:n])[:1] == ['ann'] for n, i in enumerate(p) if n))
         self.in_types = [p for p in all_places if in_a_type(p)]
         self.in_code = [p for p in all_places if program[p[0]][0] != ':' and not in_a_type(p)]
+
+    def plant(self):
+        """A mistake before one expression."""
+        place = self.rnd.choice([p for p in self.in_code if (len(p) > 2 or p[-1] > 1)
+                                 and at(self.program, p) != '.'])
+        return with_at(self.program, place, ['begin', self.rnd.choice(MISTAKES), at(self.program, place)])
 
     def make(self):
         """The changed program, or None if what was tried does not fit."""
@@ -263,6 +273,7 @@ class Change:
             return at(self.program, rnd.choice(self.in_types if in_a_type else self.in_code))
         if kind == 'change something first': return ['begin', self.something_changes(place), form]
         if kind == 'fail': return FAIL
+        if kind == 'mistake first': return ['begin', rnd.choice(MISTAKES), form]
         if kind == 'detour': return self.detour(form)
         parts = range(1 if form and isinstance(form[0], str) else 0, len(form))     # not the head
         if not parts: return None
@@ -366,8 +377,11 @@ class Change:
             new = ['begin', self.something_changes(place, variables_in(test)), new]
         return with_at(self.program, place, new)
 
-def changed(program, rnd, others=()):
+def changed(program, rnd, others=(), planted=False):
     """The program after one, two or three changes.  others: where a form can come from."""
+    if planted:
+        try: return Change(program, rnd).plant()
+        except NO_SENSE: return program
     while True:
         new = program
         for _ in range(rnd.choice([1, 1, 1, 2, 2, 3])):
@@ -868,8 +882,8 @@ def stop_all():
 Finding = collections.namedtuple('Finding', 'kind number where program call message')
 
 class Search:
-    def __init__(self, seed, library, folder, right):
-        self.seed, self.library, self.folder, self.lock = seed, library, folder, threading.Lock()
+    def __init__(self, seed, library, folder, right, planted=False):
+        self.planted, self.seed, self.library, self.folder, self.lock = planted, seed, library, folder, threading.Lock()
         self.starts, self.seen, self.made = list(programs_of_the_tests(right)), set(), 0
         # The longer a program is, the more time it takes, and the less often it comes.
         self.weights = [len(show(program)) ** -.5 for _, program in self.starts]
@@ -902,7 +916,7 @@ class Search:
             self.made += 1
             rnd = random.Random('%d, program %d' % (self.seed, self.made))
             where, program = rnd.choices(self.starts, self.weights)[0]
-            program = changed(program, rnd, self.starts)
+            program = changed(program, rnd, self.starts, self.planted)
             if show(program) not in self.seen: batch.append((self.made, where, program))
             self.seen.add(show(program))
         return batch
@@ -992,6 +1006,7 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--right', action='store_true')
+    parser.add_argument('--planted', action='store_true')
     parser.add_argument('--library', type=pathlib.Path, default=root / 'lib')
     parser.add_argument('--out', type=pathlib.Path)
     options = parser.parse_args()
@@ -999,7 +1014,7 @@ def main():
     interrupted = False
     with tempfile.TemporaryDirectory() as folder:
         search = Search(options.seed, options.library.resolve(), pathlib.Path(folder).resolve(),
-                        options.right)
+                        options.right or options.planted, options.planted)
         try: search.go_on(options.jobs, options.seconds)
         except KeyboardInterrupt: interrupted = True
         finally: stop_all()

@@ -561,6 +561,37 @@ jobs:
     - name: Attack the kernel
       run: python3 scripts/proof/check_kernel.py --jobs=4
 
+  # What the refusing rules of (patina typed) are for (#1314): each checker
+  # with one rule weakened accepts a program that fails, each place that
+  # refuses something has a reason, and programs that nobody has written are
+  # refused or do not fail. The seeds are fixed, so a faster runner only gets
+  # further in the same programs. Longer runs are by hand: chapter 17 of
+  # PRD/typed/TYPED_DESIGN.md.
+  typed-library:
+    name: Typed library (rules and random programs)
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.stack == null
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size
+      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install Rust
+      run: rustup show
+    - uses: Swatinem/rust-cache@v2
+    - name: Build release
+      run: cargo build --release
+    - name: Every place that refuses has a reason
+      run: python3 -B scripts/typed/refusals.py --quick
+    - name: Every weakened checker accepts a program that fails
+      run: python3 -B scripts/typed/gallery.py
+    - name: Random programs, planted mistakes, and a small world
+      run: |
+        python3 -B scripts/typed/random-programs.py 20 --jobs=4
+        python3 -B scripts/typed/random-programs.py 10 --jobs=4 --planted
+        ./target/release/patina scripts/typed/small-world.scm 10
+
   fmt:
     name: Rustfmt
     # A pull request in a GitHub stack runs this job only at the stack's bottom
