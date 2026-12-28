@@ -1022,7 +1022,8 @@ the step that builds it changes the text there. With its fourth step, compiled c
 vectors and globals; with its fifth, calls between compiled procedures; with its sixth, helpers for closures, assigned
 variables, primitives and every other call. With its seventh, machine code goes with the code it was made from, has a
 limit and counts in the heap, and `(jit-stats)` reports it. Its eighth step added the test lanes of [§8](#8-testing) and
-[`docs/VM_JIT.md`](../docs/VM_JIT.md). That was the last. The owner decided on [D8](#d8) that day: the tier stays off by default for now.
+[`docs/VM_JIT.md`](../docs/VM_JIT.md). That was the last. The owner decided on [D8](#d8) that day:
+the tier stays off by default for now.
 
 **What [J4](#j4) starts from: short runs on x86-64.** In runs of 0.1 s the tier makes the suite 1.75 times as fast there, but
 three programs are slower than interpreted: `maze` by 7%, `dynamic` by 6% and `compiler` by 5% (the medians of 15 rounds
