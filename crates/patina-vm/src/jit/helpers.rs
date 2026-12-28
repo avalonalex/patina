@@ -319,7 +319,10 @@ unsafe fn make_call(
     } else {
         back
     };
-    if back == 0 {
+    // A call that pushes no frame polls as it returns (§12): the interpreter's
+    // to do where the poll is due.
+    // SAFETY: compiled code's machine.
+    if back == 0 || unsafe { (*vm).limit() } == 0 {
         return Err(NOT_DONE);
     }
     let word = if let Some(handler) = state.plain_primitive(callee, count) {

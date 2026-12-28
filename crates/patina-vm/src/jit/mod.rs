@@ -129,6 +129,12 @@ pub(crate) struct Jit {
     bar: u64,
     /// Whether the bar is a number of entries, whatever the body's size.
     by_entries: bool,
+    /// How much the bar rises for each instruction compiled: a program that
+    /// has compiled much already must want the next body more.
+    grows: u64,
+    compiled: u64,
+    /// The entries that were asked of a body whose bar rose meanwhile.
+    waits: rustc_hash::FxHashMap<u64, u64>,
     form: Form,
     late: bool,
     compiler: Option<Compiler>,
@@ -167,7 +173,7 @@ impl Jit {
             "eager" => 0,
             _ => (std::env::var("PATINA_JIT_AT").ok())
                 .and_then(|at| at.parse().ok())
-                .unwrap_or(3000),
+                .unwrap_or(2000),
         };
         let form = match std::env::var("PATINA_JIT_FORM").as_deref() {
             Ok("exit") => Form::ExitAtOnce,
@@ -183,6 +189,11 @@ impl Jit {
             shared: (bar != u64::MAX).then(shared).flatten(),
             bar,
             by_entries: std::env::var_os("PATINA_JIT_BY_SIZE").is_none(),
+            grows: (std::env::var("PATINA_JIT_GROWS").ok())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(2),
+            compiled: 0,
+            waits: Default::default(),
             form,
             late: std::env::var_os("PATINA_JIT_LATE").is_some(),
             compiler: None,
@@ -222,6 +233,22 @@ impl Jit {
     /// Compile `code`, which runs as `closure`. One that cannot be is not asked
     /// about again.
     pub(crate) fn compile(&mut self, heap: &Heap, code: CodeRef, closure: TaggedValue) {
+        let need = match self.bar {
+            0 => 0,
+            bar => bar + self.grows * self.compiled,
+        };
+        let had = self
+            .waits
+            .get(&code.desc.raw())
+            .copied()
+            .unwrap_or(self.bar);
+        if had < need {
+            self.waits.insert(code.desc.raw(), need);
+            // SAFETY: the top frame's descriptor, which the frame roots.
+            unsafe { heap.vm_code_tier(code.desc, CODE_COUNT).set(need - had) };
+            return;
+        }
+        self.compiled += code.instructions.len() as u64;
         let started = std::time::Instant::now();
         let entry = self.try_compile(heap, code, closure);
         if self.counts
