@@ -76,6 +76,49 @@ fn define_after_use_deoptimizes() {
     );
 }
 
+/// Code of the form that redefines the name, and code that got the name from a
+/// macro, follow the new binding too: each is compiled before the definition
+/// runs, and what it stands on is noted then (#1482).
+#[test]
+fn define_after_use_deoptimizes_in_one_form_and_through_a_macro() {
+    assert_eq!(
+        eval(
+            "(begin (define (f p) (car p)) (define before (f '(1 2))) \
+                    (define (car p) 'mine)) \
+             (list before (f '(1 2)))"
+        ),
+        "(1 mine)"
+    );
+    assert_eq!(
+        eval(
+            "(define-syntax first (syntax-rules () ((_ p) (car p)))) \
+             (define (f p) (first p)) \
+             (define before (f '(1 2))) \
+             (define (car p) 'mine) \
+             (list before (f '(1 2)))"
+        ),
+        "(1 mine)"
+    );
+}
+
+/// A library's code keeps the built-in a program defines a name of its own
+/// over, however often either has run.
+#[test]
+fn a_programs_own_definition_leaves_a_librarys_alone() {
+    assert_eq!(
+        eval(
+            "(define-library (heads) (export head) (import (scheme base)) \
+               (begin (define (head p) (car p)))) \
+             (import (scheme base) (heads)) \
+             (define before (head '(1 2))) \
+             (define (car p) 'mine) \
+             (define (f p) (car p)) \
+             (list before (head '(1 2)) (f '(1 2)))"
+        ),
+        "(1 1 mine)"
+    );
+}
+
 #[test]
 fn set_after_use_deoptimizes() {
     assert_eq!(eval("(define (g) (+ 40 2)) (set! + -) (g)"), "38");

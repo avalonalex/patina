@@ -234,13 +234,21 @@ pub fn resolve_primitive_calls(
         let Some(proc) = heap.borrow().get_procedure(val) else {
             continue;
         };
+        // For a callee that gets a fast path: its code does not read the
+        // binding, so whoever changes that has to know of it (#1482).
+        let rely = || match link {
+            Some(operand) => operand.link.rely(&heap.borrow()),
+            None => view.rely_on(&heap.borrow(), &name),
+        };
         if let Some(form) = control_form(&proc) {
+            rely();
             map.control.insert(key, form);
             continue;
         }
         let Some((index, canonical)) = primitive_entry(&proc, registry) else {
             continue;
         };
+        rely();
         map.by_name.insert(
             key,
             ResolvedPrimitive {
@@ -423,7 +431,8 @@ mod tests {
     /// unlinked one by its spelling, eligible through the environment's own
     /// binding; a linked one by its record, eligible when the record's cell
     /// holds the primitive, whatever `car` means in the environment, and
-    /// not when it holds anything else.
+    /// not when it holds anything else. The record it stands on is noted, in
+    /// the library whose record that is (#1482).
     #[test]
     fn a_linked_callee_is_keyed_and_judged_by_its_record() {
         use super::{OperandKey, resolve_primitive_calls};
@@ -434,7 +443,7 @@ mod tests {
         use crate::types::instruction::Instruction;
         use patina_core::core_expr::{CoreExpr, CoreExprKind, Formals, ScopedParam};
         use patina_core::environment::Environment;
-        use patina_core::{LiteralPool, ScopeId, ScopeSet, TaggedValue};
+        use patina_core::{LiteralPool, NamespaceView, ScopeId, ScopeSet, TaggedValue};
         use std::rc::Rc;
 
         let mut state = VmState::on_a_fresh_heap();
@@ -477,7 +486,10 @@ mod tests {
         let closed = pass2_closure::Pass2Closure::run(&renamed, &analysis, &literals);
         let tailed = pass3_tail::Pass3Tail::run(&closed);
         let allocated = pass4_registers::Pass4Registers::run(&tailed).expect("allocates");
+        let relied_on = || NamespaceView::of(&importer).relied_on_value(&heap.borrow(), "car");
+        assert_eq!(relied_on(), None);
         let map = resolve_primitive_calls(&allocated, &heap, &env, state.primitive_registry());
+        assert_eq!(relied_on(), env.get(&heap, "car"));
         let key = |link| {
             OperandKey::of(
                 &Rc::from("car"),
