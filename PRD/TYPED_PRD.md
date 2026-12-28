@@ -268,7 +268,7 @@ is built, there is also what it has in `lib/`.
 | [T4](#t4), built | Loops, and procedures without a type line | 420, built with 410 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309); [#1409](https://github.com/avalonalex/patina/pull/1409) |
 | [T5](#t5), built | Files and libraries. Then the look back: [D2](#d2) | 400, built with 920 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310); [#1417](https://github.com/avalonalex/patina/pull/1417) |
 | [T6](#t6), built | Numbers: conditions in types | 1,310, built with 1,448 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311); [#1429](https://github.com/avalonalex/patina/pull/1429) |
-| [T7](#t7), built | Guards at the border | 290, built with 619 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312); PULL7 |
+| [T7](#t7), built | Guards at the border | 290, built with 619 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312); [#1440](https://github.com/avalonalex/patina/pull/1440) |
 | [T8](#t8) | Your own tests in types, computed types, lemmas | 250 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313) |
 | [B1](#b1) | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314) |
 | [L1](#l1) | Types for some of the libraries that Patina ships; the course moves to `docs/` | tests | B1 | 14, 20, 21 | [#1315](https://github.com/avalonalex/patina/issues/1315) |
