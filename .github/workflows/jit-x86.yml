@@ -1,0 +1,45 @@
+# The merged tier's speed on x86-64 (D7 and J3's gate, PRD/JIT_PRD.md, #1441). This branch is never merged.
+name: jit x86
+on:
+  push:
+    branches: [jit-j3-x86]
+permissions:
+  contents: read
+env:
+  LARCENY_COMMIT: fef550c7d3923deb7a5a1ccd5a628e54cf231c75
+  WORK: /tmp/work
+  R7RS: /tmp/larceny/test/Benchmarking/R7RS
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - run: cargo build --release -p patina-repl --bin patina --features jit && mkdir -p out/target/release && cp target/release/patina out/target/release/ && cp -r lib Cargo.toml out/
+    - uses: actions/upload-artifact@v4
+      with: { name: bin-jit, path: out }
+  measure:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { what: one-second-1, rounds: 6, ms: 700 }
+        - { what: one-second-2, rounds: 6, ms: 700 }
+        - { what: tenth, rounds: 15, ms: 45 }
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with: { path: /tmp/bins, pattern: "bin-*" }
+    - name: Programs
+      run: |
+        git init -q /tmp/larceny && cd /tmp/larceny && git remote add origin https://github.com/larcenists/larceny.git
+        git sparse-checkout set test/Benchmarking/R7RS && git fetch -q --depth 1 --filter=blob:none origin "$LARCENY_COMMIT" && git checkout -q FETCH_HEAD
+        find /tmp/bins -name patina -type f | xargs chmod +x; find /tmp/bins -name patina; lscpu | grep -E 'Model name|^CPU\(s\)|L2|L3'
+    - name: Time
+      run: P=$(find /tmp/bins -name patina -type f); python3 -B x86/bench.py ${{ matrix.rounds }} ${{ matrix.ms }} /tmp/out.json off=$P@PATINA_JIT=off on=$P
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with: { name: "out-${{ matrix.what }}", path: /tmp/out.json }
