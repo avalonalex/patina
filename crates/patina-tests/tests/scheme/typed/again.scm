@@ -292,7 +292,8 @@
   (still-in-patina () (cddr '(1 2)))
   (cond-expand
    (chibi #f)
-   (else (says ("in (use brand-new)" "   brand-new has no value here") (use brand-new) 1)))
+   (else (says ("in (use brand-new)" "   brand-new has no value here"
+         "   if it is a type: where it is defined, it has to be exported, too") (use brand-new) 1)))
   (says ("in (+ 1 \"a\")" "   \"a\" has to be Number")
     (: v-now (-> Natural)) (define (v-now) 5) (define-type Size String) (+ 1 "a"))
   (still 1 (typed (use v-now) (v-now)))

@@ -148,6 +148,13 @@
     1 (strings-of (lambda (x) #t) '("a" 1)))
   (blames "typed: the result of argument 1 of strings-of has to say whether argument 1 is String, and for this one it is wrong:"
     "a" (strings-of (lambda (x) #f) '(1 "a")))
+  (let ()
+    (typed (export count-of)
+      (: count-of (-> (-> Any Boolean : (n : Integer where (< 5 n))) (Listof Any) Integer))
+      (define (count-of ok? l) (if (null? l) 0 (+ (if (ok? (car l)) 1 0) (count-of ok? (cdr l))))))
+    (gives 1 (count-of (lambda (x) (and (number? x) (> x 5))) '(1 a 7)))
+    (blames "typed: the result of argument 1 of count-of has to say whether argument 1 is (n : Integer where (< 5 n)), and for this one it is wrong:"
+      7 (count-of (lambda (x) (eqv? x 6)) '(1 7))))
   (gives 3 (smallest 3))
   (gives 3 (smallest 4 3))
   (blames "typed: argument 1 of smallest has to be Integer, and it is" 'a (smallest 'a))

@@ -224,7 +224,7 @@
     (define test                        ; what a type variable is, nobody knows but the outside
       (and in? (fn-test f)
            (list (first (fn-test f))
-                 (join* (filter (lambda (m) (not (tagged? m 'var))) (kinds-in (second (fn-test f))))))))
+                 (join* (filter (lambda (m) (not (tagged? m 'var))) (parts (second (fn-test f))))))))
     (set! bound (append (fn-names f) bound))
     (if (and (pair? manys)
              (not (and (= (length manys) (length (parts (fn-result f))))
