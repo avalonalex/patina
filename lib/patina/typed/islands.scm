@@ -107,7 +107,7 @@
     ((_ how (define-values formals e)) (values-of how formals))
     ((_ how (define-type (name . parameters) . type)) (list (how name name)))
     ((_ how (define-type name . type)) (list (how name name)))
-    ((_ how (believe name type)) (list (value-named name name)))
+    ((_ how (believe name type . by)) (list (value-named name name)))
     ((_ how (define-record-type type (maker . x) test (field name ...) ...))
      (append (list (how type type) (how maker maker) (how test test))
              (list (how name name) ...) ...))

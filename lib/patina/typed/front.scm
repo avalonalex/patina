@@ -85,7 +85,8 @@
 (define (list-of-names xs) (code (if (null? (cdr xs)) (car xs) xs)))
 (define (believe-in i sc)
   (parameterize ((place (item-form i)))
-    (with-outside (car (item-names i)) (type-written (item-expression i) sc) #f #f sc)))
+    (let ((x (car (item-names i))) (t (type-written (item-expression i) sc)))
+      (with-outside x t (computed-by x t sc) #f sc))))
 (define (check-size! forms)
   (if (larger-than? 300000 forms)       ; that would be about 30,000 lines
       (wrong "this is a circle, or far too long"))

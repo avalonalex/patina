@@ -40,11 +40,17 @@
 (define (standard-library name)         ; or #f
   (let* ((typed? (member name '((patina typed) (patina typed notation))))
          (rows (filter (lambda (row) (equal? (car row) (if typed? '(patina typed) name))) libraries))
-         (names (append (if typed? '(typed use export) '()) (append-map cdr rows))))
+         (names (append (if typed? '(typed use export) '()) (append-map cdr rows)))
+         (more (if typed? procedures-of-typed '())) (meanings (map (lambda (p) (new-meaning (first p))) more)))
     (and (pair? rows)
-         (make-library name (map (lambda (x) (cons x x)) names)
+         (make-library name
+                       (append (map (lambda (x) (cons x x)) names) (map (lambda (p m) (cons (first p) m)) more meanings))
                        (not (equal? name '(scheme r5rs)))       ; of that one the rows have a part
-                       '() '() #f))))
+                       (map (lambda (p m) (list m (parse (second p) standard-types) #f #f)) more meanings)
+                       '() #f))))
+(define procedures-of-typed             ; its words are in standard.scm
+  '((type-rule! (-> Symbol (-> (Listof Any) Any) Void)) (watch-loops! (-> Any Void))
+    (check-forms (-> Any Boolean))))
 ;; Of a library that nobody has checked others know its names, or if all? is #f not even that.
 (define (unchecked-library name exports all?) (make-library name exports all? '() '() #t))
 (define (unchecked-meaning x name)

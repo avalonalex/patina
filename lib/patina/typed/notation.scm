@@ -434,6 +434,8 @@
   (append '((true . #t) (false . #f) (null . '()))
           (map (lambda (l) (cons (list-ref l 3) (first l))) standard-types)))
 (define (show t) (question (lambda () (written t))))    ; it can need new variables, see below
+(define naming (make-parameter #f))     ; how a type that a program defines is called, see computed.scm
+(define (named t) (if (naming) ((naming) t) (spelling (second t))))
 (define (written t)
   (cond ((assoc t shown) => cdr)
         (else
@@ -450,12 +452,12 @@
                    (if (null? (cdr ts)) (car ts) (cons 'U ts))))
            ((many) (cons 'Values (map written (cdr t))))
            ((both) (cons 'case-> (map written (cdr t))))
-           ((var) (spelling (second t)))
+           ((var) (named t))
            ((such) (cons (spelling (second t))
                          (cons ': (cons (written (third t))
                                         (cons 'where (written-tests (list (fourth t))))))))
            ((use rec own)
-            (let ((name (spelling (second t))))
+            (let ((name (named t)))
               (if (null? (cddr t)) name (cons name (map written (cddr t))))))
            (else
             (let* ((t (told-apart t)) (test (fn-test t)) (names (fn-names t))

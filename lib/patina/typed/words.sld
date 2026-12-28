@@ -9,7 +9,8 @@
     (define-syntax ann (syntax-rules () ((_ e type) e)))        ; e, and the checker has to agree
     (define-syntax trust (syntax-rules () ((_ e type) e)))      ; e, and nobody checks the type
     (define-syntax : (syntax-rules () ((_ name type) (begin)))) ; what the name stands for
-    (define-syntax believe (syntax-rules () ((_ name type) (begin))))   ; of other code
+    (define-syntax believe              ; of other code
+      (syntax-rules () ((_ name type) (begin)) ((_ name type by rule) (begin))))
     ;; What a typed form takes from others; `typed` knows it.  It is a word with a meaning of its own,
     ;; since at Gauche's prompt `use` is something else.
     (define-syntax use

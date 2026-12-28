@@ -15,7 +15,7 @@
           type-variables substitute seen unknown unfold field-types
           record-changes fields-as-written apart? promise-type?
           make-such no-parts? plain as-condition with-objects with-objects-in-type ->sum sum->object fn-names
-          forgotten objects-in-fact
+          forgotten blurred objects-in objects-in-fact naming
           ;; what is known at a place
           yes no failed conj disj opposite compare compare-all less at-most assume prove nothing-known condition-of
           make-scope

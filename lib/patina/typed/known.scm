@@ -195,7 +195,7 @@
                          (else (and ((kind? 'procedure) (definition-item d)) #t)))
                    (and first-that-runs (<= first-that-runs (item-number (definition-item d))))
                    (definition-mentioned? d))))
-         ((standard) (thing 'belief (second e) #f #t #f #t))
+         ((standard) (thing 'belief (second e) (third e) #t #f #t))
          (else (new 'belief (type-of (second e) sc) #t)))))
    (frame-names program-frame)))
 ;; Now the form has run, and what it has defined has its value.  If it was left by an error, it never
@@ -261,7 +261,8 @@
                (wrong (list "I see no typed form that has defined this" (code x))
                       (list "if it is not typed, say what to expect of it:"
                             (code (list 'believe x '...)))))
-              ((every? (lambda (k) (equal? (show (thing-type k)) (show (thing-type (car ks))))) ks)
+              ((every? (lambda (k) (and (equal? (show (thing-type k)) (show (thing-type (car ks))))
+                                      (same-computing? (thing-rule k) (thing-rule (car ks))))) ks)
                (car ks))
               (else (wrong (list "one typed form believes" (code (show (thing-type (car ks))))
                                  "of it, and another one something else: say here what it is, with"

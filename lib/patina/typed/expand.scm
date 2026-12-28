@@ -552,7 +552,11 @@
              (define! x (and (assq (spelled x) standard-procedures) (own-name x)) env)
              (set! believed-behind (cons (just-defined x env) believed-behind))
              (if (and (null? (uses)) (alias? (car (place)))) (set! believed-here (cons x believed-here)))
-             (lambda () (list 'believe (as-variable x env) (as-type (second l) env))))))
+             (lambda ()
+               (let ((new (list 'believe (as-variable x env) (as-type (second l) env))))
+                 (if (null? (cddr l)) new
+                     (let ((form (append new (list 'by (as-data (fourth l))))))
+                       (to-compute! (second form) form (last form) env) form)))))))
    (list 'define-type
          (lambda (l env)
            (let* ((head (first l)) (x (if (pair? head) (car head) head)))
@@ -659,7 +663,7 @@
 (define (expand-program forms see!)
   (set! forms-seen 0) (set! names-made names-of-others) (set! macro-steps-of-all 0) (set! origins '())
   (set! reserved '()) (set! hidden '()) (set! only-believed '()) (set! guarded-in-files '())
-  (set! types-behind '()) (set! believed-behind '()) (set! believed-here '()) (set! asked-in-types '())
+  (set! types-behind '()) (set! believed-behind '()) (set! believed-here '()) (set! asked-in-types '()) (set! computed-here '())
   (set! called '()) (set! empty '()) (set! first-that-runs #f)
   (set! program-frame (make-frame '() '() 0 #f)) (set-outside! (lambda (x) x))
   (see!)

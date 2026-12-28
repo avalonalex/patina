@@ -85,7 +85,8 @@
   (item definition-item) (block definition-block)
   (line definition-line)                ; the type that somebody has said, or #f
   (type definition-type set-definition-type!)   ; or the one that a procedure turned out to have
-  (rule definition-rule)                ; for reading a field, as for a standard procedure
+  (rule definition-rule)                ; for reading a field, as for a standard procedure, or if a
+                                        ; program computes the type
   (state definition-state set-definition-state!)        ; `waiting`: a procedure that nobody has
                                         ; looked at; `believed`: nobody will; `broken`: do not use it, there is a complaint;
                                         ; or #f, as for most
@@ -134,7 +135,8 @@
            (record-procedures (item-form i) types (block-scope b)))
       (map (lambda (x)
              (let ((line (assq x types)))
-               (make-definition i b (and line (cdr line)) #f #f
+               (make-definition i b (and line (cdr line)) #f
+                                (and line (cdr line) (computed-by x (cdr line) (block-scope b)))
                                 (cond ((or ((kind? 'record) i) (wrong-line? x)) 'broken)
                                       ((not ((kind? 'procedure) i)) #f)
                                       ((item-expression i) 'waiting) (else 'believed))

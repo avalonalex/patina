@@ -107,6 +107,7 @@
   (if (null? (fn-vars f)) f
       (substitute (map (lambda (v) (cons v 'any)) (fn-vars f)) (cons 'fn (cons '() (cddr f))))))
 ;; For the types, see `test-in`.  p: (test term ...)
+(define in-an-answer? (make-parameter #f))      ; see computed.scm
 (set-own-test!
  (lambda (p names)
    (let* ((x (car p)) (b (assq x names)))
@@ -116,6 +117,9 @@
              ((or (not b) (eq? 'variable (second b))) (source-of x home-now))
              (else #f)))
      (let ((s (and home-now (its-source))))
+       (if (and s (in-an-answer?))
+           (no (list "a type rule can only ask for tests of standard Scheme, and not for" (code x))
+               "give the type a name, with define-type beside the believe, and use that"))
        (cond (s (ask-for! s)
                 (let* ((t (type-of-source s names)) (bad (first (judge s))))
                   ;; and what an answer means can be that another one is so
