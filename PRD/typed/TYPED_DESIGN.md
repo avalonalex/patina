@@ -4163,7 +4163,7 @@ What was done about it, besides three repairs?
 
 The checker that is in Patina now was written afterwards, with this chapter at hand. Each of its stages was attacked
 when it was ready. Then came one more stage, which was to add nothing at all, and only to break what was there.
-@ROUNDS@ Here are four of the holes. All of them look different, and all of them are old acquaintances.
+@ROUNDS@ Here are five of the holes. All of them look different, and all of them are old acquaintances.
 
 ```scheme
 (typed (export l same?)
@@ -4257,6 +4257,26 @@ An argument is one value and not two, and for that there was a rule. But a `lamb
 later, when it is known what is wanted of it. This rule stood in one of the two places. No person found this one. The
 random programs did, when four attackers had just been at work.
 
+```scheme
+(import (scheme lazy))
+(typed
+  (: f (-> Boolean Any))
+  (define (f c)
+    (let ((x (force (make-promise (if c (lambda () 1) (make-promise 5))))))
+      (if (or (procedure? x) (promise? x)) 1 (car '()))))
+  (f #f))
+```
+```text
+f: in (car '())
+   '() has to be (Pairof Any Any)
+```
+
+`make-promise` gives a promise back as it is, and makes one of anything else. So its rule asked: is there anything
+among the kinds of this argument that can be a promise? There was not, as there were no kinds at all. The argument has a
+`lambda` in it, and so it was to be looked at later. A list without elements passes every test of the form "each of
+these is ...". **I know of none is not the same as there is none.** So `x` was a
+procedure or a promise, always, and 5 was forgotten.
+
 How good is the net? The weakened checkers can say it again. At first each of them got changed programs of its own for
 one minute, as with the prototype, and @OLD@ were caught. Nearly all that minute went into programs that every checker
 refuses. So now the *strong* checker looks at the programs, for a longer time, and whatever it refuses is run without
@@ -4266,7 +4286,10 @@ is asked about the kept ones only. A single one that it accepts is enough. @NEW@
 And who tests the tests? A line that said "15 of 15 are caught" stood in the notes for this chapter for half a day. It was wrong.
 The random programs had failed for each of the fifteen, and they failed for the strong checker too, because the tool
 gave a procedure to somebody who wanted another one. Since then a run begins with the strong checker, and if anything
-fails there, it says nothing about the others and stops.
+fails there, it says nothing about the others and stops. The next tool was wrong in the other direction. It read the kept programs with
+one pair of parentheses too many, so each weakened checker saw a call of something that is no procedure, and refused. Hardly
+anything was caught, and that looked like bad luck. Now each of them first gets the program of its own entry in the gallery, on
+the same way as all the others. If it does not accept that one, then it is the tool that has to be repaired.
 
 ### The other direction
 
