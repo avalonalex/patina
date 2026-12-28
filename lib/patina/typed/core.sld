@@ -17,12 +17,15 @@
           make-such no-parts? plain as-condition with-objects with-objects-in-type ->sum sum->object fn-names
           forgotten blurred objects-in objects-in-fact naming
           ;; what is known at a place
-          yes no failed conj disj opposite compare compare-all less at-most assume prove nothing-known condition-of
+          yes no failed conj disj opposite compare compare-all less at-most assume prove
+          nothing-known condition-of
           make-scope
           scope? scope-names scope-types nots-of scope-choices with-names with-name types-of
-          type-of has-type? length-by-type fits-here? part-type owner size? set-worker! set-object-of-variable! set-field-read! type-named sizes reading-scope
+          type-of has-type? length-by-type fits-here? part-type owner size? set-worker! set-object-of-variable!
+          set-field-read! type-named sizes reading-scope
           term-in written-tests written-object gap nobody-gets-here? numbers-against
-          set-meaning-of! meaning-of looks in-a-question? set-own-test! yes-to compared-as tests-by-name facts-about
+          set-meaning-of! meaning-of looks in-a-question? set-own-test! yes-to compared-as
+          tests-by-name facts-about
           ;; what the variables of a call have to stand for
           fit solution uppers-of steps-so-far)
   (include "lists.scm" "types.scm" "facts.scm" "inside.scm" "notation.scm"))

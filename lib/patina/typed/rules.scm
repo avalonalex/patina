@@ -66,13 +66,15 @@
 (define (whole-ones-compared op a b by-name?)    ; what a yes says about two whole numbers that have names
   (define (sum? r) (and (result-object r) (fits? (result-type r) 'int)))
   (cond ((and (sum? a) (sum? b)) (compare op (->sum (result-object a)) (->sum (result-object b))))
-        ((and by-name? (result-object a) (result-object b)) (compared-as op (result-object a) (result-object b)))
+        ((and by-name? (result-object a) (result-object b))
+         (compared-as op (result-object a) (result-object b)))
         (else yes)))
 (define (answer-rule name)              ; what this test says of a value is all that is known of it
   (typed-rule name
     (lambda (r rs sc)
       (let ((f (apply yes-to name (map result-object rs))))
-        (make-result (result-type r) (conj (result-then r) f) (conj (result-else r) (opposite f)) (result-after r) #f)))))
+        (make-result (result-type r) (conj (result-then r) f) (conj (result-else r) (opposite f))
+                     (result-after r) #f)))))
 (define (known-exactly? name t)
   (case (tag t)
     ((null true false sym) #t)
@@ -181,7 +183,8 @@
       (let ((r (with-object e r)))
         (let next ((o (result-object r)) (rs rs) (fs '()))
           (define (about part r)
-            (if r (cons (same-parts part (result-object r) (type-now r sc) 3) (facts-about (result-object r) part sc)) '()))
+            (if r (cons (same-parts part (result-object r) (type-now r sc) 3) (facts-about (result-object r) part sc))
+                  '()))
           (cond ((null? rs) (also (apply conj fs) r))
                 ((pair? rs) (next (list 'cdr o) (cdr rs) (append (about (list 'car o) (car rs)) fs)))
                 (else (next o '() (append (about o rs) fs))))))))
@@ -237,7 +240,8 @@
             (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f r #f)
             ;; what comes of it is as long as the shortest of them
             (let* ((x (fresh 'x)) (each (lambda (op)
-                                          (map (lambda (id) (compare op (just (list size x)) (just (list size id))))
+                                          (map (lambda (id) (compare op (just (list size x))
+                                                                        (just (list size id))))
                                                (cdr ids)))))
               (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f
                        (make-such x r (conj (apply conj (each '<=)) (apply disj (each '>=)))) #f ids)))))))

@@ -100,7 +100,8 @@
          (let ((t (stopped-by (lambda (x) #t)   ; if there is something wrong with it
                     (lambda ()
                       (parameterize ((reading-scope #f))
-                        (list (parse (item-expression line) (or (home-names (source-home s)) (outer names)))))))))
+                        (list (parse (item-expression line)
+                                     (or (home-names (source-home s)) (outer names)))))))))
            (set-source-type! s (and (pair? t) (car t)))
            (if (pair? t) (car t) (raise t))))))
 (define (for-any-type f)                ; the type f, where each A of an (All (A) ...) is Any
@@ -219,11 +220,13 @@
              (set! own-calls (cons (map (lambda (e) (part-of e env)) (cdr e)) own-calls)) (arguments))
             ((and i ((kind? 'record) i))
              (let ((field (field-read-by f i)))
-               (if (or (and field (null? (cddr field))) (memq f (list (maker-of (item-form i)) (list-ref (item-form i) 3))))
+               (if (or (and field (null? (cddr field)))
+                       (memq f (list (maker-of (item-form i)) (list-ref (item-form i) 3))))
                    (arguments)
                    (bad! e))))
             ((source-of f home)
-             => (lambda (other) (if (not (memq other callees)) (set! callees (cons other callees))) (arguments)))
+             => (lambda (other) (if (not (memq other callees)) (set! callees (cons other callees)))
+                                (arguments)))
             (i (bad! e))
             (else
              (let ((o (assq f (home-outside home))))
@@ -253,7 +256,8 @@
 ;; A list, a pair and a number never change here.  Strings and vectors do, but their length does not.
 (define always-ends
   '(null? pair? list? string? symbol? char? boolean? vector? procedure? bytevector? eof-object? number? complex?
-    real? rational? integer? exact-integer? exact? inexact? not finite? infinite? nan? even? odd? boolean=? symbol=?
+    real? rational? integer? exact-integer? exact? inexact? not finite? infinite? nan? even? odd?
+    boolean=? symbol=?
     length append reverse list-copy gcd lcm abs square floor ceiling truncate round char=? char<? char>? char<=?
     char>=? char-alphabetic? char-numeric? char-whitespace? char-upper-case? char-lower-case? char-upcase
     char-downcase digit-value char->integer string-length vector-length bytevector-length cons list + - *
@@ -267,7 +271,8 @@
   (define (one? d)                      ; is there only one of it?
     (or (symbol? d) (boolean? d) (null? d) (and (not (memq f '(eq? memq assq))) (or (number? d) (char? d)))))
   (define (each? l)
-    (and (list? l) (every? (if (memq f '(assq assv assoc)) (lambda (d) (and (pair? d) (one? (car d)))) one?) l)))
+    (and (list? l) (every? (if (memq f '(assq assv assoc))
+                               (lambda (d) (and (pair? d) (one? (car d)))) one?) l)))
   (cond ((path-name? f) #t)
         ((memq f '(eqv? memv assv)) (= 3 (length e)))
         ;; eq? can say no to the same number, and equal? looks into strings and vectors
@@ -279,7 +284,8 @@
         (else (or (memq f always-ends) (memq f can-fail)))))
 (define (ends-for-sure? e)              ; without an error, if the arguments are what it takes
   (cond ((path-name? (car e)) #t)
-        ((memq (car e) '(remainder modulo quotient floor-quotient floor-remainder truncate-quotient truncate-remainder))
+        ((memq (car e) '(remainder modulo quotient floor-quotient
+                         floor-remainder truncate-quotient truncate-remainder))
          (and (= 3 (length e)) (whole? (third e)) (not (= 0 (third e)))))
         (else (memq (car e) always-ends))))
 
@@ -334,24 +340,28 @@
     (let* ((f (for-any-type (source-type s))) (formals (first (source-lines s))) (ids (map fresh formals))
            (places (map cons (if (null? (fn-names f)) ids (fn-names f)) ids))
            (names (home-scope (source-home s)))
-           (sc (fold (lambda (id+t sc) (assume (list 'is (car id+t) (with-objects-in-type places (cdr id+t))) sc))
+           (sc (fold (lambda (id+t sc) (assume (list 'is (car id+t) (with-objects-in-type places (cdr id+t)))
+                                               sc))
                      (with-names names nothing-known) (map cons ids (fn-params f))))
            (last-id (fresh 'limit))
            (text (parameterize ((whose (cons 0 (source-name s))))
                    (make-text #f (cons 'lambda (source-lines s)) (with-names names nothing-known))))
-           (r (and sc (apply-text text (map (lambda (x id) (make-argument x sc (value-of id sc))) formals ids) sc #f))))
+           (r (and sc (apply-text text (map (lambda (x id) (make-argument x sc (value-of id sc)))
+                                            formals ids) sc #f))))
       (cons ids
             (if (not r) (cons no no)
                 (cons (as-far-as (result-then r) last-id) (as-far-as (result-else r) last-id))))))
   (cond ((source-meaning s))
-        ((or (in-a-question?) (memq s (being-read)) (not (tagged? (source-type s) 'fn)) (not (ends? s)) (not (home-scope (source-home s)))
+        ((or (in-a-question?) (memq s (being-read)) (not (tagged? (source-type s) 'fn)) (not (ends? s))
+             (not (home-scope (source-home s)))
              (not (= (length (fn-params (source-type s))) (length (first (source-lines s)))))
              (> (source-tries s) 20))
          #f)
         (else
          (let ((m (let ((watched watching?))
                     (set! watching? #f)
-                    (let ((m (parameterize ((nothing-runs? #t) (being-read (cons s (being-read))) (place (source-form s)) (active '()) (readings '())
+                    (let ((m (parameterize ((nothing-runs? #t) (being-read (cons s (being-read)))
+                                            (place (source-form s)) (active '()) (readings '())
                                             (insides '()) (exactly? #f) (looks 0))
                                (quietly read (lambda (m fine?) (and fine? m))))))
                       (set! watching? watched)
@@ -374,13 +384,15 @@
 (define (answer-means a yes? sc)        ; (m k) gives what k makes of the fact
   (let* ((s (cond ((assv (second a) sources) => cdr) (else #f))) (os (cddr a))
          (again? (and s (source-calls s) (pair? (fourth (source-calls s)))))
-         (known? (and again? (let ((i (falling-argument s))) (and i (all-there? (type-of (list-ref os i) sc))))))
+         (known? (and again? (let ((i (falling-argument s)))
+                               (and i (all-there? (type-of (list-ref os i) sc))))))
          (left (if (or (not again?) known?) (looks) (- (looks) 1))))
     (and s (<= 0 left) (< (deep) 200)
          (let ((m (what-it-says s)))
            (and m (= (length os) (length (car m)))
                 (let* ((f (for-any-type (source-type s)))
-                       (places (append (map cons (car m) os) (if (null? (fn-names f)) '() (map cons (fn-names f) os)))))
+                       (places (append (map cons (car m) os)
+                                       (if (null? (fn-names f)) '() (map cons (fn-names f) os)))))
                   (and (every? (lambda (o+t) (has-type? (car o+t) (with-objects-in-type places (cdr o+t)) sc))
                                (map cons os (fn-params f)))
                        (lambda (k)
@@ -425,4 +437,5 @@
   (let* ((a (and (memq (car f) '(is isnt)) (tagged? (second f) 'ask) (second f)))
          (s (and a (assv (second a) sources))))
     (and s (not (ends? (cdr s)))
-         (list "I do not see that" (code (source-name (cdr s))) "always ends, so I do not read what its answer means"))))
+         (list "I do not see that" (code (source-name (cdr s)))
+               "always ends, so I do not read what its answer means"))))

@@ -37,4 +37,5 @@
           import-all library? library-unchecked? look-at-part)
   (include "complain.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "texts.scm"
            "guesses.scm" "shapes.scm" "macros.scm" "expand.scm" "forms.scm" "definitions.scm" "lambdas.scm"
-           "rules.scm" "records.scm" "steady.scm" "computed.scm" "lemmas.scm" "table.scm" "guards.scm" "known.scm" "imports.scm" "front.scm"))
+           "rules.scm" "records.scm" "steady.scm" "computed.scm" "lemmas.scm"
+           "table.scm" "guards.scm" "known.scm" "imports.scm" "front.scm"))

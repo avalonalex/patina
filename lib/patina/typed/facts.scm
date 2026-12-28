@@ -101,7 +101,8 @@
   (or (any? (lambda (s) (assoc (list 'length o) (terms-of s)))
             (append (scope-sums sc) (append-map sums-in (append-map cdr (scope-choices sc)))))
       (and (tagged? o 'cdr) (length-known? (second o) sc))))
-(define (short? o) (let next ((o o) (n 4)) (or (not (tagged? o 'car 'cdr)) (and (> n 0) (next (second o) (- n 1))))))
+(define (short? o) (let next ((o o) (n 4))
+                     (or (not (tagged? o 'car 'cdr)) (and (> n 0) (next (second o) (- n 1))))))
 ;; A step is car, cdr or #(record field changes? accessor).  If nobody knows what a record was made
 ;; for, its parts can be anything.
 (define (part-type step t)
@@ -174,7 +175,8 @@
 (define supposing? (make-parameter #f)) ; are we only looking what would be if?
 (define (supposed thunk) (if meaning-of (parameterize ((supposing? #t)) (thunk)) (thunk)))
 (define (what-it-means o t sc)          ; the answer o is a t
-  (let ((m (and sc (tagged? o 'ask) (not (supposing?)) (not (none? t)) (meaning-of o (eq? 'true (type-of o sc)) sc))))
+  (let ((m (and sc (tagged? o 'ask) (not (supposing?)) (not (none? t))
+                   (meaning-of o (eq? 'true (type-of o sc)) sc))))
     (if m (m (lambda (f) (assume f sc))) sc)))
 (define (said-by-its-text? f sc)        ; f: about an answer.  It has one, so if it cannot be the other
   (let ((m (meaning-of (second f) (eq? 'isnt (car f)) sc)))
@@ -190,7 +192,8 @@
 (define (definite? f) (if (memq (car f) '(and or)) (every? definite? (cdr f)) (not (eq? 'failed (car f)))))
 (define (facts-about o new sc)          ; what is known of o, said of new, which is the same value
   (define (renamed f)
-    (let ((g (changed-fact (lambda (x) (and (equal? x o) new)) (lambda (t) t) f))) (if (equal? f g) '() (list g))))
+    (let ((g (changed-fact (lambda (x) (and (equal? x o) new)) (lambda (t) t) f)))
+      (if (equal? f g) '() (list g))))
   (define (of-types tag l)
     (append-map (lambda (b)
                   (if (or (equal? o (car b)) (not (eq? b (assoc (car b) l)))) '()
@@ -285,7 +288,8 @@
         ((and) (every? (lambda (f) (prove f sc)) (cdr f)))
         ((or) (let next ((fs (cdr f)) (sc sc))  ; one of them has to be so if the others are not
                 (and (pair? fs)
-                     (or (prove (car fs) sc) (next (cdr fs) (supposed (lambda () (assume (opposite (car fs)) sc))))))))
+                     (or (prove (car fs) sc)
+                         (next (cdr fs) (supposed (lambda () (assume (opposite (car fs)) sc))))))))
         ((is) (or (has-type? (second f) (third f) sc)
                   (and meaning-of (tagged? (second f) 'ask) (eq? 'true (third f)) (said-by-its-text? f sc))))
         ((isnt) (or (none? (meet (type-of (second f) sc) (third f)))
@@ -312,12 +316,14 @@
   (let ((facts (related sums sc)))
     (define (either-way? c)             ; is it impossible with each part of the choice?
       (let ((sc (without-choice c sc)))
-        (every? (lambda (f) (let ((sc (supposed (lambda () (assume f sc))))) (or (not sc) (impossible? sums sc (- cases 1)))))
+        (every? (lambda (f) (let ((sc (supposed (lambda () (assume f sc)))))
+                              (or (not sc) (impossible? sums sc (- cases 1)))))
                 (cdr c))))
     (define (against? s f)              ; at once: together they are a number below 0
       (and (= (length s) (length f))
            (or (null? (terms-of s))
-               (and (= 0 (+ (cdar (terms-of s)) (cdar (terms-of f)))) (equal? (caar (terms-of s)) (caar (terms-of f)))))
+               (and (= 0 (+ (cdar (terms-of s)) (cdar (terms-of f))))
+                    (equal? (caar (terms-of s)) (caar (terms-of f)))))
            (absurd? (combine 1 s 1 f))))
     (or (any? (lambda (s) (any? (lambda (f) (against? s f)) facts)) sums)
         (let* ((answer (numbers-for facts))
@@ -350,7 +356,8 @@
 (define (numbers-for facts)
   (let* ((place (floor-remainder (fold (lambda (s n) (+ (* 3 n) (constant-of s) (length s))) 0 facts) 97))
          (old (assoc facts (vector-ref kept-answers place)))
-         (e (and (not old) (any? (lambda (e) (and (every? (lambda (s) (true-in? e s)) facts) e)) kept-examples))))
+         (e (and (not old) (any? (lambda (e) (and (every? (lambda (s) (true-in? e s)) facts) e))
+                                 kept-examples))))
     (cond
       (old (cdr old))
       (e (set! kept-examples (cons e (filter (lambda (x) (not (eq? x e))) kept-examples)))
@@ -418,7 +425,8 @@
                  (and e (possible-with? e sc)
                       (fold (lambda (o e*)
                               (if (assoc o e*) e* (append e* (list (or (assoc o e) (cons o 0))))))
-                            '() (filter (lambda (o) (not (tagged? o 'times))) (append-map unknowns-in sums))))))))))
+                            '() (filter (lambda (o) (not (tagged? o 'times)))
+                                        (append-map unknowns-in sums))))))))))
 (define (shares? s u) (let ((os (unknowns-in u))) (any? (lambda (o) (member o os)) (unknowns-in s))))
 (define (related sums sc)               ; these, and all that has to do with their unknowns
   (let next ((new sums) (found '()) (left (scope-sums sc)) (seen '()))
@@ -426,7 +434,8 @@
         (let* ((os (fold (lambda (o os) (if (or (member o seen) (member o os)) os (cons o os)))
                          '() (append-map unknowns-in new)))
                (near? (lambda (s) (mentions-one? s os))))
-          (next (append (filter near? left) (append-map (lambda (o) (if (tagged? o 'times) '() (said-by-type o sc))) os))
+          (next (append (filter near? left)
+                        (append-map (lambda (o) (if (tagged? o 'times) '() (said-by-type o sc))) os))
                 (append new found) (filter (lambda (s) (not (near? s))) left) (append os seen))))))
 (define (said-by-type o sc)             ; the sums that are at least 0 because of what o is
   (define (from n) (combine 1 (just o) 1 (fixed (- n))))

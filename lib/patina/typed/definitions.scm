@@ -90,8 +90,8 @@
   (rule definition-rule)                ; for reading a field, as for a standard procedure, or if a
                                         ; program computes the type
   (state definition-state set-definition-state!)        ; `waiting`: a procedure that nobody has
-                                        ; looked at; `believed`: nobody will; `broken`: do not use it, there is a complaint;
-                                        ; or #f, as for most
+                                        ; looked at; `believed`: nobody will; `broken`: do not use it;
+                                        ; there is a complaint; or #f, as for most
   (inside definition-inside set-definition-inside!)     ; definitions of what is in its value
   (mentioned? definition-mentioned? set-definition-mentioned!))         ; does somebody need it?
 (define (look-at-block items sc want top?)
